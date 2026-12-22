@@ -10,11 +10,14 @@ import subprocess
 import sys
 import tempfile
 import threading
+import together
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 import worker
+
+socket.getfqdn = str  # A real lookup takes seconds on some Macs.
 
 REQUEST = {
     "version": 1,
@@ -226,7 +229,7 @@ class AdapterTests(unittest.TestCase):
 
     def fake_cli(self, name, code):
         path = self.home / name
-        path.write_text("#!" + sys.executable + "\n" + code)
+        path.write_text("#!" + sys.executable + " -IS\n" + code)
         path.chmod(0o700)
 
     def test_cli_isolation_and_flags(self):
@@ -250,7 +253,7 @@ class AdapterTests(unittest.TestCase):
             ),
             ("claude", ["--tools", "", "--restricted", "--strict-mcp-config"]),
             ("glm", ["--tools", "", "--restricted", "--strict-mcp-config"]),
-            ("grok", ["--tools=", "--deny", "MCPTool", "--no-memory", "--no-subagents"]),
+            ("grok", ["--tools=", "--deny", "MCPTool", "--no-memory", "--no-subagents", "--verbatim"]),
             ("devin", ["--print", "--config"]),
         ]:
             with self.subTest(provider=name):
@@ -276,7 +279,7 @@ class AdapterTests(unittest.TestCase):
             ANTHROPIC_BASE_URL="https://example.invalid",
             ZAI_CODING_PLAN_KEY="glm-stub",
         )
-        args = SimpleNamespace(provider="claude", model=None, timeout=2, quota_events=False, replace=False)
+        args = SimpleNamespace(provider="claude", model=None, timeout=2, quota_events=False, replace=False, steps=worker.Steps())
         with (
             patch.dict(os.environ, self.env, clear=True),
             patch.object(sys, "platform", "darwin"),
@@ -538,6 +541,7 @@ print(json.dumps(dict(event="result", result=dict(
         miss = dict(file="x.py", before="missing", after="PRIVATE_STDERR")
         failed = dict(brief="fix", replacements=[miss])
         text = json.dumps(failed)
+        jobs = []
         for raw in (
             EDIT_RECEIPT.decode(), text[:-1], text + text, json.dumps(ANSWER),
             json.dumps(dict(failed, tokens=10)), json.dumps(dict(failed, brief=" ")),
@@ -548,17 +552,25 @@ print(json.dumps(dict(event="result", result=dict(
                 [miss, dict(miss, after="\ud800")], [miss, dict(miss, extra=1)],
             )),
         ):
-            self.fake_cli("codex", f"import sys\nsys.stdin.read()\nprint({raw!r})")
-            self.expect_failure(self.invoke("codex", "--allow-remote", "--replace"))
+            jobs.append((
+                {"raw": raw},
+                lambda copy, raw=raw: (
+                    copy.fake_cli("codex", f"import sys\nsys.stdin.read()\nprint({raw!r})"),
+                    copy.expect_failure(copy.invoke("codex", "--allow-remote", "--replace")),
+                ),
+            ))
         for code in (0, 1, 65, 75):
-            self.fake_cli("codex", f"import sys\nsys.stdin.read()\nprint({text!r})\nsys.exit({code})")
-            if code:
-                self.expect_failure(self.invoke("codex", "--allow-remote", "--replace"))
-            else:
-                self.expect_failure(self.invoke("codex", "--allow-remote"))
-                self.expect_failure(self.invoke(
-                    "codex", "--allow-remote", "--replace", request=dict(REQUEST, role="reader")
-                ))
+            def one(copy, code=code):
+                copy.fake_cli("codex", f"import sys\nsys.stdin.read()\nprint({text!r})\nsys.exit({code})")
+                if code:
+                    copy.expect_failure(copy.invoke("codex", "--allow-remote", "--replace"))
+                else:
+                    copy.expect_failure(copy.invoke("codex", "--allow-remote"))
+                    copy.expect_failure(copy.invoke(
+                        "codex", "--allow-remote", "--replace", request=dict(REQUEST, role="reader")
+                    ))
+            jobs.append(({"code": code}, one))
+        together.cases(self, jobs)
 
     def test_no_model_output_on_error(self):
         for code in (
@@ -675,6 +687,16 @@ sys.exit({code})
     def test_terminal_events_distinguish_unconfirmed_stream_stages(self):
         init, reply, result = claude_completed("PRIVATE_STDERR")
         message = reply["message"]
+        jobs = []
+
+        def uncertain(stage, stream, code=0):
+            jobs.append((
+                {"stage": stage, "stream": stream, "code": code},
+                lambda copy, stage=stage, stream=stream, code=code: copy.expect_uncertain(
+                    copy.invoke_claude_stream(stream, code=code, terminal=True), stage
+                ),
+            ))
+
         for stage, stream in (
             ("stream_decode", [init, "{broken", result]),
             ("stream_decode", [init, '{"type":"assistant","type":"result"}', result]),
@@ -699,27 +721,26 @@ sys.exit({code})
             ("text_mismatch", [init, reply, dict(result, result="different")]),
             ("usage", [init, dict(reply, message=dict(message, usage=dict(output_tokens=False))), result]),
         ):
-            with self.subTest(stage=stage, stream=stream):
-                self.expect_uncertain(self.invoke_claude_stream(stream, code=0, terminal=True), stage)
+            uncertain(stage, stream)
         for change in (
             dict(is_error=True), dict(is_error=0), dict(subtype="error_max_turns"),
             dict(num_turns=2), dict(terminal_reason="aborted_streaming"), dict(api_error_status=429),
             dict(permission_denials=["x"]), dict(stop_reason="max_tokens"), dict(queued_turn_count=1),
         ):
-            with self.subTest(change=change):
-                self.expect_uncertain(self.invoke_claude_stream(
-                    [init, reply, dict(result, **change)], code=0, terminal=True
-                ), "terminal")
+            stream = [init, reply, dict(result, **change)]
+            jobs.append((
+                {"change": change},
+                lambda copy, stream=stream: copy.expect_uncertain(
+                    copy.invoke_claude_stream(stream, code=0, terminal=True), "terminal"
+                ),
+            ))
         for usage in (None, {}, {"input_tokens": 1}, dict(input_tokens=1, output_tokens=0),
                       dict(input_tokens=-1, output_tokens=1), dict(input_tokens=1, output_tokens=True),
                       dict(input_tokens=1, output_tokens=1, server_tool_use={"web_search_requests": 1})):
-            self.expect_uncertain(self.invoke_claude_stream(
-                [init, reply, dict(result, usage=usage)], code=0, terminal=True
-            ), "usage")
+            uncertain("usage", [init, reply, dict(result, usage=usage)])
         for code, stage in ((1, "terminal"), (66, "transport"), (75, "transport")):
-            self.expect_uncertain(self.invoke_claude_stream(
-                [init, reply, result], code=code, terminal=True
-            ), stage)
+            uncertain(stage, [init, reply, result], code)
+        together.cases(self, jobs)
 
     def test_thinking_progress_is_ignored_only_with_a_complete_reply(self):
         init, reply, result = claude_completed(json.dumps(REPLACEMENT))
@@ -754,6 +775,7 @@ sys.exit({code})
     def test_thinking_progress_rejects_malformed_or_stale_frames(self):
         init, reply, result = claude_completed(json.dumps(ANSWER))
         frame = claude_progress()
+        jobs = []
         for change in (
             dict(estimated_tokens=True), dict(estimated_tokens=8.0),
             dict(estimated_tokens_delta=False), dict(estimated_tokens_delta=-1),
@@ -762,9 +784,13 @@ sys.exit({code})
             dict(user_message_uuid="PRIVATE_TURN"), dict(error="PRIVATE_ERROR"),
             dict(subtype="informational"), dict(text="PRIVATE_TEXT"),
         ):
-            self.expect_uncertain(self.invoke_claude_stream(
-                [init, dict(frame, **change), reply, result], code=0, terminal=True
-            ), "event_system_other")
+            stream = [init, dict(frame, **change), reply, result]
+            jobs.append((
+                {"change": change},
+                lambda copy, stream=stream: copy.expect_uncertain(
+                    copy.invoke_claude_stream(stream, code=0, terminal=True), "event_system_other"
+                ),
+            ))
         other = dict(claude_progress(2, 12, 4), user_message_uuid=claude_progress(3)["uuid"])
         for stream in (
             [init, {k: v for k, v in frame.items() if k != "uuid"}, reply, result],
@@ -772,13 +798,16 @@ sys.exit({code})
             [init, frame, claude_progress(2, 7, 1), reply, result],
             [init, dict(frame, user_message_uuid=claude_progress(4)["uuid"]), other, reply, result],
             [init, reply, frame, result],
+            [init, dict(frame, session_id="PRIVATE_OTHER"), reply, result],
         ):
-            self.expect_uncertain(self.invoke_claude_stream(
-                stream, code=0, terminal=True
-            ), "event_system_other")
-        self.expect_uncertain(self.invoke_claude_stream(
-            [init, dict(frame, session_id="PRIVATE_OTHER"), reply, result], code=0, terminal=True
-        ), "session")
+            stage = "session" if stream[1].get("session_id") == "PRIVATE_OTHER" else "event_system_other"
+            jobs.append((
+                {"stage": stage, "stream": stream},
+                lambda copy, stream=stream, stage=stage: copy.expect_uncertain(
+                    copy.invoke_claude_stream(stream, code=0, terminal=True), stage
+                ),
+            ))
+        together.cases(self, jobs)
 
     def test_thinking_progress_precludes_quota_pause_even_with_zero_usage(self):
         init, *rest = claude_refusal()
@@ -894,6 +923,7 @@ sys.exit({code})
             process = self.invoke_claude_stream([dict(init, plugins=plugins), limit, assistant, result])
             self.assertEqual(process.returncode, 75, process.stderr)
             self.assertEqual(process.stdout, QUOTA_RECEIPT)
+        jobs = []
         for plugins in (
             None,
             builtin,
@@ -906,18 +936,27 @@ sys.exit({code})
             [dict(builtin, hooks=[])],
             [dict(name=builtin["name"], source=builtin["source"])],
         ):
-            with self.subTest(plugins=plugins):
-                self.expect_failure(
-                    self.invoke_claude_stream([dict(init, plugins=plugins), limit, assistant, result])
-                )
+            jobs.append((
+                {"plugins": plugins},
+                lambda copy, plugins=plugins: copy.expect_failure(
+                    copy.invoke_claude_stream([dict(init, plugins=plugins), limit, assistant, result])
+                ),
+            ))
         for key in ("tools", "mcp_servers"):
             changed = dict(init, plugins=claude_builtins())
             changed[key] = ["custom"]
-            self.expect_failure(self.invoke_claude_stream([changed, limit, assistant, result]))
+            jobs.append((
+                {"key": key},
+                lambda copy, changed=changed: copy.expect_failure(
+                    copy.invoke_claude_stream([changed, limit, assistant, result])
+                ),
+            ))
+        together.cases(self, jobs)
 
     def test_claude_ambiguous_or_malformed_streams_stay_failures(self):
         init, limit, assistant, result = claude_refusal()
         message = assistant["message"]
+        jobs = []
         for change in (
             {"is_error": 1},
             {"is_error": False},
@@ -940,10 +979,12 @@ sys.exit({code})
             {"usage": dict(result["usage"], input_tokens=False)},
             {"usage": dict(result["usage"], server_tool_use={"web_search_requests": 1})},
         ):
-            with self.subTest(change=change):
-                self.expect_failure(
-                    self.invoke_claude_stream([init, limit, assistant, dict(result, **change)])
-                )
+            jobs.append((
+                {"change": change},
+                lambda copy, change=change: copy.expect_failure(
+                    copy.invoke_claude_stream([init, limit, assistant, dict(result, **change)])
+                ),
+            ))
         for events in (
             [limit],
             [dict(limit, rate_limit_info={"status": "allowed_warning"}), assistant],
@@ -965,11 +1006,24 @@ sys.exit({code})
             [limit, assistant, "PRIVATE_STDERR"],
             [limit, assistant, '{"type":"result","type":"object"}'],
         ):
-            with self.subTest(events=events):
-                self.expect_failure(self.invoke_claude_stream([init, *events, result]))
-        self.expect_failure(self.invoke_claude_stream([init, limit, assistant]))
+            jobs.append((
+                {"events": events},
+                lambda copy, events=events: copy.expect_failure(
+                    copy.invoke_claude_stream([init, *events, result])
+                ),
+            ))
+        jobs.append((
+            {"events": "no result"},
+            lambda copy: copy.expect_failure(copy.invoke_claude_stream([init, limit, assistant])),
+        ))
         for code in (0, 75):
-            self.expect_failure(self.invoke_claude_stream([init, limit, assistant, result], code))
+            jobs.append((
+                {"code": code},
+                lambda copy, code=code: copy.expect_failure(
+                    copy.invoke_claude_stream([init, limit, assistant, result], code)
+                ),
+            ))
+        together.cases(self, jobs)
 
     def test_quota_events_explicit_opt_in_only(self):
         for provider in ("codex", "devin", "grok", "local", "ollama", *worker.API):
@@ -986,7 +1040,7 @@ sys.exit({code})
         self.expect_failure(self.invoke("claude", "--allow-remote", "--quota-events"))
 
     def test_cli_transfers_the_remaining_deadline_without_resetting_the_clock(self):
-        args = SimpleNamespace(provider="codex", model=None, timeout=90, quota_events=False, replace=False)
+        args = SimpleNamespace(provider="codex", model=None, timeout=90, quota_events=False, replace=False, steps=worker.Steps())
         with (
             patch.dict(os.environ, self.env, clear=True),
             patch.object(worker.signal, "setitimer", return_value=(8.5, 0)) as alarm,
@@ -1077,7 +1131,7 @@ assert os.environ["PATH"].split(":") == [
         self.observe("subscription", "unavailable", "cli_missing", "codex", "--allow-remote")
         for name in ("codex", "claude", "grok", "devin"):
             self.fake_cli(name, 'from pathlib import Path;(Path.home() / "called").touch()')
-        for name in ("codex", "claude", "grok"):
+        for name in ("codex", "claude"):
             self.observe("subscription", "available", "cli_present", name, "--allow-remote")
         self.observe("subscription", "unavailable", "settings_missing", "glm", "--allow-remote")
         self.env["ZAI_CODING_PLAN_KEY"] = "KEY_STUB"
@@ -1094,6 +1148,56 @@ assert os.environ["PATH"].split(":") == [
         self.observe("subscription", "unavailable", "settings_missing", "codex", "--allow-remote")
         self.expect_failure(self.invoke("codex", "--probe"))
         self.assertFalse((self.home / "called").exists())
+
+    @unittest.skipIf(worker.WINDOWS, "fake CLIs are scripts")
+    def test_a_call_that_ended_says_so_and_leaves_nothing_running(self):
+        stopped = b'{"version":1,"status":"worker_stopped"}'
+        rejected = b'{"version":1,"status":"proposal_rejected"}'
+        cases = (
+            ('raise SystemExit("PRIVATE_STDERR")', 68, stopped),
+            ('print("PRIVATE prose, not a proposal")', 66, rejected),
+            ('print("{}")', 66, rejected),
+            ('print(\'{"brief":"a","brief":"b","edits":{}}\')', 66, rejected),
+        )
+        jobs = []
+        for script, code, receipt in cases:
+            def one(copy, script=script, code=code, receipt=receipt):
+                copy.fake_cli("codex", script)
+                result = copy.invoke("codex", "--allow-remote", "--stop-events")
+                copy.assertEqual((result.returncode, result.stdout, result.stderr), (code, receipt, b""))
+                # Without the operator's opt-in the outcome stays unknown.
+                copy.expect_failure(copy.invoke("codex", "--allow-remote"))
+            jobs.append(({"script": script}, one))
+        together.cases(self, jobs)
+        # A CLI closed at its deadline can leave a helper of its own behind.
+        self.fake_cli("codex", """
+import os, pathlib, subprocess, sys, time
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+pathlib.Path(os.environ["HOME"], "helper").write_text(str(child.pid))
+time.sleep(30)
+""")
+        result = subprocess.run(
+            [sys.executable, worker.__file__, "codex", "--allow-remote", "--stop-events", "--timeout", "1"],
+            env=self.env, input=json.dumps(REQUEST).encode(), capture_output=True, timeout=10,
+            start_new_session=True,
+        )
+        self.assertEqual((result.returncode, result.stdout), (68, stopped))
+        helper = int((self.home / "helper").read_text())
+        state = subprocess.run(["ps", "-o", "stat=", "-p", str(helper)], capture_output=True, text=True)
+        self.assertIn(state.stdout.strip()[:1], ("", "Z"))
+        for provider in ("claude", "openai"):
+            self.expect_failure(self.invoke(provider, "--allow-remote", "--stop-events", "--model", "m"))
+
+    def test_a_signed_out_grok_is_skipped_and_an_api_key_never_signs_it_in(self):
+        self.env["XAI_API_KEY"] = "KEY_STUB"
+        self.fake_cli("grok", """import os, sys
+assert sys.argv[1:] == ["models"]
+assert "XAI_API_KEY" not in os.environ
+print("You are not authenticated.")
+""")
+        self.observe("subscription", "unavailable", "signed_out", "grok", "--allow-remote")
+        self.fake_cli("grok", 'print("You are logged in.")')
+        self.observe("subscription", "available", "cli_present", "grok", "--allow-remote")
 
     @patch.dict(os.environ, {}, clear=True)
     def test_api_probe_reports_presence_only(self):
@@ -1197,6 +1301,7 @@ assert os.environ["PATH"].split(":") == [
     def test_probe_missing_server_deadline_and_placeholder(self):
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))  # Reserved but not listening.
+            # Nothing accepts the port. One second is the shortest probe deadline.
             self.observe(
                 "local",
                 "unavailable",
@@ -1206,16 +1311,20 @@ assert os.environ["PATH"].split(":") == [
                 str(sock.getsockname()[1]),
                 "--model",
                 "m",
+                "--timeout",
+                "1",
             )
 
         def delay(_):
-            threading.Event().wait(3)
+            threading.Event().wait(1.5)
 
         port, requests = self.serve(delay)
         args = ("ollama", "--port", port, "--model")
         self.observe("local", "unavailable", "placeholder", *args, "OLLAMA_MODEL")
         self.assertFalse(requests)
-        self.observe("local", "unavailable", "server_unreachable", *args, "m")
+        self.observe(
+            "local", "unavailable", "server_unreachable", *args, "m", "--timeout", "1"
+        )
         self.assertEqual(len(requests), 1)
 
     def test_real_loopback_services(self):
@@ -1520,7 +1629,8 @@ assert os.environ["PATH"].split(":") == [
                 content, usage = worker.api_request(args, "data", "writer")
                 self.assertEqual(json.loads(content), ANSWER)
                 self.assertEqual(usage, 11)
-                factory.assert_called_once_with(host, timeout=3)
+                factory.assert_called_once_with(host, timeout=3, context=ANY)
+                self.assertTrue(factory.call_args.kwargs["context"].check_hostname)
                 method, url, raw, headers = http.request.call_args.args
                 self.assertEqual((method, url), ("POST", path))
                 self.assertEqual(headers, {"Content-Type": "application/json", **auth_headers})
@@ -1670,3 +1780,19 @@ assert os.environ["PATH"].split(":") == [
             timeout=5,
         )
         self.assertEqual(check.returncode, 1)
+
+
+def load_tests(loader, tests, pattern):
+    # These replace process-wide state and cannot run beside other tests.
+    return together.suite(
+        tests,
+        alone=(
+            "test_only_macos_claude_uses_the_effective_os_username",
+            "test_invalid_macos_username_is_private_and_stops_before_dispatch",
+            "test_cli_transfers_the_remaining_deadline_without_resetting_the_clock",
+            "test_api_probe_reports_presence_only",
+            "test_deadline_during_probe_cleanup_is_still_a_probe_result",
+            "test_ollama_generation_flags_are_provider_specific",
+            "test_mock_org_apis",
+        ),
+    )

@@ -1,16 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="1024" height="1024" fill="none">
-  <defs>
-    <linearGradient id="ink" x1="32" x2="218" y1="0" y2="246" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#687bff"/><stop offset=".51" stop-color="#4759e2"/><stop offset="1" stop-color="#2926a3"/>
-    </linearGradient>
-    <linearGradient id="thread" x1="84" x2="167" y1="201" y2="51" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#b7dbff"/><stop offset=".65" stop-color="white"/>
-    </linearGradient>
-  </defs>
-  <path fill="url(#ink)" d="M128 6C28 6 6 28 6 128s22 122 122 122 122-22 122-122S228 6 128 6Z"/>
-  <path stroke="#fff" stroke-opacity=".21" stroke-width="2" d="M128 8C29 8 8 29 8 128s21 120 120 120 120-21 120-120S227 8 128 8Z"/>
-  <g stroke="url(#thread)" stroke-width="18" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M67 102 175 53c17-8 29 18 13 26L70 134c-16 8-4 34 13 26l93-43c17-8 29 18 13 26L69 199"/>
-    <path d="m105 50-38 18m122 111-47 22"/>
-  </g>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="none" role="img" aria-label="Spool"><path fill="#3f4bd1" d="M128 6C28 6 6 28 6 128s22 122 122 122 122-22 122-122S228 6 128 6Z"/><mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="999" height="999"><path fill="#fff" d="M0 0h999v999H0Z"/><path d="M164 87A36 36 0 1 0 110.77 118.61L145.23 137.39A36 36 0 1 1 92 169" stroke="#000" fill="none" stroke-width="42"/></mask><path d="M164 87A36 36 0 0 1 145.23 118.61L110.77 137.39A36 36 0 0 0 92 169" stroke="#8f9bff" fill="none" stroke-width="32" mask="url(#m)"/><path d="M164 87A36 36 0 1 0 110.77 118.61L145.23 137.39A36 36 0 1 1 92 169" stroke="#fff" fill="none" stroke-width="32"/></svg>

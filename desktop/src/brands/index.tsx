@@ -3,11 +3,11 @@ import { brandKey, brandTones } from './catalog'
 import './marks.css'
 
 export { brandKey }
-export { identityMark } from './catalog'
+export { identityMark, workerMarks } from './catalog'
 
-export function Brand({ id, size = 18 }: { id: string; size?: number }) {
+export function Brand({ id, size = 22 }: { id: string; size?: number }) {
   const key = brandKey(id)
-  const side = Number.isFinite(size) && size > 0 ? size : 18
+  const side = Number.isFinite(size) && size > 0 ? size : 22
   if (!key) {
     const Icon = id === 'search' ? Search
       : /^(?:instinct|imessage)\b/i.test(id) ? MessageSquare

@@ -237,7 +237,9 @@ def project(result, op, actor, scope, offset):
     if op == "inbox":
         require(number(total, 0, 2048) and isinstance(result["messages"], list)
                 and len(result["messages"]) == max(0, min(total - offset, 16)))
-        page["messages"] = [message(m, actor) for m in result["messages"]]
+        messages = [message(m, actor) for m in result["messages"]]
+        require(len({m["id"] for m in messages}) == len(messages))
+        page["messages"] = messages
         end = offset + len(page["messages"])
         nxt = result.get("next_offset")
         require((nxt is None and end >= total)

@@ -14,7 +14,6 @@ import { Dot, Empty, IconButton, Spin } from './ui'
 import type { App } from './useSpool'
 import type { InboxThread } from './types'
 import { useReport } from './useReport'
-import './bus.css'
 
 export type BusReport={
   version:1; enabled:boolean; share_all:boolean; pool_sha256:string; as_of:number; head:number; oldest:number
@@ -82,7 +81,7 @@ function name(id:string){
 }
 function Transport({id}:{id:string}){
   const label=transports.get(id)
-  return <span className="bsTransport">{label&&brandKey(id)?<Brand id={id} size={15}/>:<MessageSquare size={14}/>}
+  return <span className="bsTransport">{label&&brandKey(id)?<Brand id={id} size={19}/>:<MessageSquare size={14}/>}
     {label??'External route'}</span>
 }
 function Person({id,people}:{id:string; people:People}){
@@ -91,7 +90,7 @@ function Person({id,people}:{id:string; people:People}){
   const brand=identityMark(agent.provider,agent.worker)
   return <button className="bsPerson" aria-label={'Focus '+name(id)} aria-pressed={id===people.selected}
     title={'Focus '+name(id)} onClick={()=>people.choose(id)}>
-    {id==='operator'?<UserRound size={15}/>:brand?<Brand id={brand} size={15}/>:<Bot size={15}/>}
+    {id==='operator'?<UserRound size={15}/>:brand?<Brand id={brand} size={19}/>:<Bot size={15}/>}
     <span>{name(id)}</span>
   </button>
 }
@@ -199,7 +198,7 @@ function Delivery({row,people,controls,saved}:{row:Receipt; people:People; contr
     {row.transport==='slack'&&controls.shared&&['awaiting_review','submitted'].includes(row.state)&&
       <button className="btn" disabled={controls.stale||!!controls.active} onClick={()=>controls.review(row)}
         title="Open the private message and check the connected Slack account. Sends nothing.">
-        <Brand id="slack" size={14}/>{row.state==='submitted'?'Review Slack receipt':'Review Slack draft'}
+        <Brand id="slack" size={18}/>{row.state==='submitted'?'Review Slack receipt':'Review Slack draft'}
       </button>}
     {row.transport==='slack'&&row.thread_root!=null&&row.state!=='awaiting_review'&&
       <p className="caption">Reply in an existing Slack thread. Check replies on the original delivery.</p>}

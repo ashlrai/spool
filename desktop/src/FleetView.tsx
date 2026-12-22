@@ -1,26 +1,22 @@
-import { lazy, Suspense, useState } from 'react'
+import { useState } from 'react'
 import { ArrowRight, CheckCircle2, Clock3, RotateCw, TicketCheck } from 'lucide-react'
-import type { AnalyticsReport } from './Analytics'
-import type { ComputeReport } from './Compute'
-import type { ConnectionReport } from './Connections'
-import type { ProviderReport } from './Providers'
+import { Analytics, type AnalyticsReport } from './Analytics'
+import { Compute, type ComputeReport } from './Compute'
+import { Connections, type ConnectionReport } from './Connections'
+import { Providers, type ProviderReport } from './Providers'
+import { Models } from './Models'
+import { Updates } from './Updates'
+import { TimeSpent } from './TimeSpent'
 import { Usage } from './Overview'
 import { GrokUsage } from './GrokUsage'
 import { GrantUsage } from './GrantUsage'
 import { MacAccess } from './MacAccess'
 import { absolute, duration, elapsed, views } from './model'
-import { ResourceName, Spin } from './ui'
-import type { Operation } from './types'
+import { ResourceName } from './ui'
+import type { Operation, TraceSummary } from './types'
 import { useReport, type Report } from './useReport'
 import type { App } from './useSpool'
 import './fleet-view.css'
-
-const Analytics=lazy(()=>import('./Analytics').then(m=>({default:m.Analytics})))
-const Compute=lazy(()=>import('./Compute').then(m=>({default:m.Compute})))
-const Connections=lazy(()=>import('./Connections').then(m=>({default:m.Connections})))
-const Models=lazy(()=>import('./Models').then(m=>({default:m.Models})))
-const Updates=lazy(()=>import('./Updates').then(m=>({default:m.Updates})))
-const Providers=lazy(()=>import('./Providers').then(m=>({default:m.Providers})))
 
 type Props={app:App}
 
@@ -39,19 +35,21 @@ export function FleetView({app}:Props){
   const op:Operation|null=page==='analytics'?{op:'analytics',days}:page==='compute'||page==='integrations'?{op:page,refresh:false}:null
   const report=useReport<AnalyticsReport|ComputeReport|ConnectionReport>(app,op,
     page==='compute'&&monitoring?10000:page==='analytics'&&app.snapshot?.queue.consumer_active?12000:0)
+  const spent=useReport<TraceSummary>(app,page==='analytics'?{op:'traceSummary',days}:null,app.snapshot?.queue.consumer_active?60000:0)
   if(!app.session?.access.trusted)return <div className="view"><h1>{views[page]}</h1><NeedAccess app={app}/></div>
   const shared={snapshot:app.snapshot!,busy:report.busy,onWorker:(id:string)=>app.open({type:'agent',id}),onSettings:()=>app.open({type:'access'})}
-  return <Suspense fallback={<Spin text={'Opening '+views[page]+'…'}/>}>
-    <Failure error={report.error}/>
+  return <>
+    <Failure error={report.error||spent.error}/>
     {page==='analytics'&&<Analytics {...shared} data={report.data as AnalyticsReport|null}
-      days={days} onDays={setDays} onRefresh={()=>void report.load({op:'analytics',days})}/>}
+      days={days} onDays={setDays} onRefresh={()=>{void report.load({op:'analytics',days});void spent.load({op:'traceSummary',days})}}>
+      <TimeSpent app={app} data={spent.data}/></Analytics>}
     {page==='compute'&&<Compute {...shared} app={app} data={report.data as ComputeReport|null}
       monitoring={monitoring} onRefresh={()=>void report.load({op:'compute',refresh:true})}/>}
     {page==='integrations'&&<Connections app={app} {...shared} data={report.data as ConnectionReport|null}
       onUpdates={()=>app.navigate('updates')} onRefresh={()=>void report.load({op:'integrations',refresh:true})}/>}
     {page==='models'&&<Models app={app}/>}
     {page==='updates'&&<Updates app={app}/>}
-  </Suspense>
+  </>
 }
 
 type Benefit={observed_at:number;weekly_expires_at:number|null;boost_until:number|null;matched:boolean;holiday_weekly:boolean;
@@ -110,12 +108,12 @@ function Offers({app}:Props){
 
 function ResourceCatalog({app,onGrok}:Props&{onGrok?:()=>void}){
   const {data,error,busy,load}=useReport<ProviderReport>(app,{op:'providers',refresh:false})
-  return <Suspense fallback={<Spin text="Opening resources…"/>}>
+  return <>
     <Failure error={error}/>
     <Providers data={data} snapshot={app.snapshot!} busy={busy} allIn={!!app.session?.access.allIn}
       onRefresh={cloud=>void load({op:'providers',refresh:true,cloud})}
       onWorker={id=>app.open({type:'agent',id})} onSettings={()=>app.open({type:'access'})} onGrok={onGrok} onCopy={app.copy}/>
-  </Suspense>
+  </>
 }
 export function UsageView({app}:Props){
   const [tab,setTab]=useState('Allowances')

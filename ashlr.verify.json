@@ -180,6 +180,7 @@
     "tests/ssh_loopback.py",
     "tests/support/mod.rs",
     "tests/support/storage_fixture.py",
+    "tests/support/worker.rs",
     "tests/team_cases.rs",
     "tests/team_work.rs",
     "tests/team_work/promote.rs",

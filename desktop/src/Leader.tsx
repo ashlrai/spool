@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { ArrowRight, ArrowUp, Check, ChevronDown, CircleAlert, History, ListRestart, LoaderCircle, MessageSquareText, Settings2, X } from 'lucide-react'
 import { currentJobs, elapsed, meterName, percent, pretty, sortedWindows, time, usedPercent, workerName } from './model'
 import {ResourceName} from './ui'
 import type { Action, Turn } from './types'
 import type { App } from './useSpool'
+import { leaderRange, type LayoutState } from './layout'
 import { Dot, IconButton, Mark, WorkerMark } from './ui'
+import { Markdown } from './Reading'
 
-const suggestions=['What should run next?','Which limits could block work?','Summarize this factory.']
 const actions:Record<Exclude<Action,'none'>,string>={
   status:'Open overview',queue:'Open work queue',usage:'Inspect usage',agents:'Inspect agents',changes:'Review changes',
   refresh:'Refresh readings',pause:'Pause admissions',resume:'Open admissions',checkpoint:'Stop at checkpoint',drain:'Drain queue',
@@ -27,9 +29,9 @@ function Reply({app,turn}:{app:App;turn:Turn}){
   return <div className="turn">
     {turn.focus&&<div className="turnMeta" title={turn.focus.id}><MessageSquareText size={13}/>With a message from {turn.focus.from==='operator'?'you':workerName(turn.focus.from)}</div>}
     {turn.message&&<div className="question">{turn.message}</div>}
-    <div className="speaker">{turn.writer?<WorkerMark id={turn.writer} size={16}/>:<Mark size={16}/>}
+    <div className="speaker">{turn.writer?<WorkerMark id={turn.writer} size={20}/>:<Mark size={16}/>}
       <b>{turn.writer?workerName(turn.writer):'Leader'}</b><small>{time(turn.at)}</small></div>
-    {turn.status==='verified'&&turn.answer?<div className="answer">{turn.answer}</div>:<div className="held">
+    {turn.status==='verified'&&turn.answer?<div className="answer"><Markdown app={app} text={turn.answer} title={'Reply from '+(turn.writer?workerName(turn.writer):'the leader')}/></div>:<div className="held">
       <CircleAlert size={16}/><div><strong>{pretty(turn.status)}</strong>
         <p>{turn.status==='uncertain'?'The worker may have spent this call. Its reservation is being held.':'There is no checked reply for this turn.'}</p>
         {['paused','interrupted'].includes(turn.status)&&(turn.resume?.live&&turn.resume.allIn===app.session?.access.allIn?
@@ -55,19 +57,48 @@ function Digest({app}:{app:App}){
   return <div className="digest">
     <div className="speaker"><Mark size={18}/><b>Factory update</b><small>Local</small></div>
     <strong>{headline}</strong>
-    <p>{q.counts.verified??0} jobs verified{last?' · latest '+elapsed(last.updated_at,app.now):''}.</p>
+    <p>{q.counts.verified??0} {q.counts.verified===1?'job':'jobs'} verified{last?' · latest '+elapsed(last.updated_at,app.now):''}.</p>
     {highest&&<p><ResourceName id={highest[0]}>{meterName(highest[0])}</ResourceName> is {percent(usedPercent(highest[1],app.now))} used.</p>}
-    {s.pending_reservations>0&&<p>{s.pending_reservations} calls reserved.</p>}
+    {s.pending_reservations>0&&<p>{s.pending_reservations} {s.pending_reservations===1?'call':'calls'} reserved.</p>}
     {!app.leaders.length&&<p>Choose a model with a live probe to start a conversation.</p>}
   </div>
 }
-export function Leader({app}:{app:App}){
+function Resize({state}:{state:LayoutState}){
+  const [moving,setMoving]=useState(false)
+  const width=useRef(0)
+  const side=state.layout.side
+  const clamp=(n:number)=>Math.round(Math.min(leaderRange[1],innerWidth*.44,Math.max(leaderRange[0],n)))
+  const now=()=>document.querySelector('.leader')!.getBoundingClientRect().width
+  // Move the CSS variable while dragging so no view renders until release.
+  function drag(e:React.PointerEvent<HTMLDivElement>){
+    if(e.button!==0)return
+    e.preventDefault()
+    const handle=e.currentTarget,start=e.clientX,from=now(),shell=handle.closest<HTMLElement>('.shell')!
+    width.current=from;handle.setPointerCapture(e.pointerId);setMoving(true);document.body.classList.add('resizing')
+    const slide=(m:PointerEvent)=>{width.current=clamp(from+(m.clientX-start)*(side==='left'?1:-1));shell.style.setProperty('--leader',width.current+'px')}
+    const stop=()=>{
+      handle.removeEventListener('pointermove',slide);handle.removeEventListener('lostpointercapture',stop)
+      document.body.classList.remove('resizing')
+      // Saved before anything else can happen, such as closing the window.
+      flushSync(()=>{setMoving(false);state.change({leader:width.current})})
+    }
+    handle.addEventListener('pointermove',slide);handle.addEventListener('lostpointercapture',stop)
+  }
+  return <div className={'leaderSize'+(moving?' moving':'')} role="separator" aria-orientation="vertical" aria-label="Resize leader" tabIndex={0}
+    aria-valuemin={leaderRange[0]} aria-valuemax={leaderRange[1]} aria-valuenow={state.layout.leader??324} title="Drag to resize. Double-click to reset."
+    onPointerDown={drag} onDoubleClick={()=>state.change({leader:null})} onKeyDown={e=>{
+      const step=e.key==='ArrowLeft'?-16:e.key==='ArrowRight'?16:0
+      if(step){e.preventDefault();state.change({leader:clamp(now()+(side==='left'?step:-step))})}
+    }}/>
+}
+export function Leader({app,state}:{app:App;state:LayoutState}){
   const [input,setInput]=useState('')
   const [useContext,setContext]=useState(false)
   const [all,setAll]=useState(false)
   const ref=useRef<HTMLDivElement>(null)
   const box=useRef<HTMLTextAreaElement>(null)
   const ready=app.session?.access.trusted&&!!app.leaders.length
+  const prompts=state.layout.prompts.filter(x=>x.trim())
   const shown=app.history.turns.slice(0,all?40:4).reverse()
   const latest=app.history.turns[0]?.id
   useEffect(()=>{if(ref.current)ref.current.scrollTop=ref.current.scrollHeight},[latest,app.sending])
@@ -81,7 +112,7 @@ export function Leader({app}:{app:App}){
     box.current?.focus()
   }
   const pickRoute=()=>{if(app.requireTrust())app.open({type:'route'})}
-  return <aside className="leader" aria-label="Leader">
+  return <aside className="leader" aria-label="Leader"><Resize state={state}/>
     <div className="leaderTitle"><MessageSquareText size={18}/><h2>Leader</h2><span className="push"/>
       <IconButton text="Reload conversation" icon={History} run={()=>app.pullHistory().catch(app.report)} disabled={!app.session?.access.trusted}/>
       <IconButton text="Leader order" icon={Settings2} run={pickRoute}/>
@@ -95,7 +126,7 @@ export function Leader({app}:{app:App}){
       {app.pending&&<><div className="question">{app.pending.message}</div><div className="thinking" role="status"><LoaderCircle size={15} className="spin"/>Waiting for a checked reply…</div></>}
     </div>
     <div className="composeArea">
-      {ready&&!app.sending&&!input&&<div className="suggestions">{suggestions.slice(0,shown.length?2:3).map(t=><button key={t} onClick={()=>{setInput(t);box.current?.focus()}}>{t}</button>)}</div>}
+      {ready&&!app.sending&&!input&&prompts.length>0&&<div className="suggestions">{prompts.map(t=><button key={t} onClick={()=>{setInput(t);box.current?.focus()}}>{t}</button>)}</div>}
       {ready&&shown.length>0&&<label className="inlineCheck"><input type="checkbox" checked={useContext} onChange={e=>setContext(e.target.checked)}/>Include up to 4 recent turns{app.history.turns.some(t=>t.focus)&&' (excludes message reviews)'}</label>}
       {ready?<div className="composer">
         <textarea id="leader-message" ref={box} placeholder="Message the leader…" aria-label="Message the leader" rows={3} value={input}
@@ -104,7 +135,7 @@ export function Leader({app}:{app:App}){
           }}/>
         <div className="between">
           <button className="routeButton" title={app.leaders.map(workerName).join(' → ')} onClick={pickRoute}>
-            <WorkerMark id={app.leaders[0]} size={16}/><b>{workerName(app.leaders[0])}</b>
+            <WorkerMark id={app.leaders[0]} size={20}/><b>{workerName(app.leaders[0])}</b>
             {app.leaders.length>1&&<span>+{app.leaders.length-1}</span>}<ChevronDown size={13}/>
           </button>
           <button className="send" aria-label="Send message" onClick={send} disabled={!input.trim()||app.sending}><ArrowUp size={18}/></button>

@@ -12,6 +12,8 @@ defines who can work, what each call costs and which limits overlap.
 
 [Download Spool](https://github.com/ashlrai/spool/releases) · [Try it offline](#try-it-offline) · [Open the desktop app](desktop/README.md) · [Connect an agent](docs/team-mcp.md) · [Start a factory](examples/community/README.md#start-your-own-factory) · [Contribute a test](CONTRIBUTING.md)
 
+[Run a pilot](docs/adoption.md) · [Join Ashlr Engineering Lab on Discord](https://discord.gg/rtBcPuDJxG)
+
 ![Spool's Agents view shows how one worker connects to its model, computer, account and allowance. A leader conversation is open alongside.](docs/images/topology.png)
 
 *The desktop examples use synthetic accounts and readings.*
@@ -21,12 +23,15 @@ defines who can work, what each call costs and which limits overlap.
 | Goal | Where to start |
 | --- | --- |
 | Run locally on macOS, Linux or Windows | [Desktop setup](desktop/README.md) · [Windows CLI](docs/windows.md) · [Verified downloads](docs/releases.md) |
+| Evaluate Spool with others | [Team handoff](docs/adoption.md#teams) · [Organization pilot](docs/adoption.md#organizations) · [Public sector evaluation](docs/adoption.md#government) |
 | Connect a provider or another machine | [Workers](docs/providers.md) · [Local sign-ins](docs/access.md) · [SSH peers](docs/three-macs.md) · [Cloud inventory](docs/cloud-inventory.md) |
 | Share project knowledge and hand work to a teammate | [Team and memory](docs/team.md) · [Agent network](docs/bus.md) · [Leader](docs/lead.md) · [Parallel replies](docs/team-work.md) |
 | Use capacity before it expires | [Usage](docs/usage.md) · [All-in mode](docs/all-in.md) · [Promotional grants](docs/promotions.md) · [Free resets](docs/offers.md) |
+| Watch and steer from anywhere | [Phone page](docs/phone.md) · [Telegram, Slack, Discord and email](docs/chat.md) · [Live view](docs/live.md) · [Notes to running jobs](docs/queue.md#steer-a-job-with-a-note) |
 | Keep a queue moving | [Queue](docs/queue.md) · [Discovery](docs/discovery.md) · [Dependent repairs](docs/advance.md) · [Recovery](docs/protocol.md#recover-a-run) |
 | Understand and improve routing | [Analytics](docs/analytics.md) · [Train a planner](training/README.md) · [Evaluate a change](docs/evaluation.md) |
-| Maintain a fleet | [Compute](docs/compute.md) · [Storage](docs/storage.md) · [Provider updates](docs/provider-updates.md) · [Model sources](docs/model-sources.md) |
+| Follow upstream changes and adopt them | [What's new](docs/news.md) · [Provider updates](docs/provider-updates.md) · [Model sources](docs/model-sources.md) |
+| Maintain a fleet | [Compute](docs/compute.md) · [Storage](docs/storage.md) · [Releases](docs/releases.md) |
 | Build an integration | [Assistant skill](docs/agents.md) · [Agent API](docs/protocol.md) · [Integrations](docs/integrations.md) · [Design](docs/design.md) |
 
 ## Try it offline

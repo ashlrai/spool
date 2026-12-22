@@ -20,6 +20,7 @@
   mask-image:linear-gradient(0deg,transparent,#000 14%,#000 87%,transparent);-webkit-mask-image:linear-gradient(0deg,transparent,#000 14%,#000 87%,transparent)}
 .wires{position:absolute;inset:0;overflow:visible;pointer-events:none}
 .wires path{fill:none;stroke-width:1.4px;stroke-linecap:round}
+.wires .closed{stroke-dasharray:2 5;opacity:.75}
 .wires .flow{stroke-dasharray:6 6;stroke-width:1.7px;animation:flow 1.4s linear infinite}
 @keyframes flow{to{stroke-dashoffset:-24}}
 .chart .origin{position:absolute;left:13.4%;transform:translate(-50%,-50%);isolation:isolate;flex-direction:column;height:60px;width:80px}

@@ -531,7 +531,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: Options) -
                 break;
             }
             thread::sleep(
-                Duration::from_millis(250).min(end.saturating_duration_since(Instant::now())),
+                Duration::from_millis(100).min(end.saturating_duration_since(Instant::now())),
             );
         }
         if Instant::now() >= end {

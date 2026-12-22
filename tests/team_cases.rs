@@ -95,12 +95,12 @@ fn replay(case: Case, first: &str, team_fits: bool) {
     let report = cli(root, &work);
     let jobs = &report["jobs"];
     assert_eq!(jobs[0]["writer"], first, "{case:?} {report}");
-    assert_eq!(jobs[0]["status"], "verified", "{case:?}");
+    assert_eq!(jobs[0]["status"], "verified", "{case:?} {report}");
     let charged = if team_fits { total } else { 0 };
     assert_eq!(report["units"], 1 + charged, "{case:?} {report}");
     assert_eq!(jobs[1]["units"], charged, "{case:?}");
     if team_fits {
-        assert_eq!(jobs[1]["status"], "verified", "{case:?}");
+        assert_eq!(jobs[1]["status"], "verified", "{case:?} {report}");
         assert_eq!(jobs[1]["writer"], "w");
         let record: Value =
             serde_json::from_slice(&fs::read(root.join(".spool/runs/q-flex/record.json")).unwrap())

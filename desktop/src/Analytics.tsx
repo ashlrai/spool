@@ -1,10 +1,9 @@
-import { Fragment, useId, useMemo, useState, type KeyboardEvent, type PointerEvent } from 'react'
+import { Fragment, useId, useMemo, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
 import { ArrowDown, ArrowUp, ChartNoAxesCombined, ChevronRight, History, Info, RefreshCw, Search } from 'lucide-react'
 import { Brand } from './brands'
-import { absolute, formatNum, percent, workerName } from './model'
+import { absolute, formatNum, ms, percent, workerName } from './model'
 import type { Snapshot } from './types'
 import { Empty, IconButton, Spin, WorkerLabel } from './ui'
-import './analytics.css'
 
 type Stats = {
   runs:number; reader_runs:number; writer_runs:number; calls:number; writer_calls:number; reader_calls:number
@@ -20,7 +19,7 @@ export type AnalyticsReport = {
   coverage:{records:number; unreadable:number; truncated:boolean; ungrouped_calls:number; unmodeled_calls:number; unattributed_units:number}
 }
 type Props = {
-  data:AnalyticsReport|null; snapshot:Snapshot; busy:boolean; days:number
+  data:AnalyticsReport|null; snapshot:Snapshot; busy:boolean; days:number; children?:ReactNode
   onDays:(n:number)=>void; onRefresh:()=>void; onWorker:(id:string)=>void
 }
 type Dimension = 'workers'|'groups'|'models'
@@ -40,13 +39,6 @@ function range(r:AnalyticsReport){
 }
 const ratio = (s:Stats)=>s.writer_runs ? s.verified*100/s.writer_runs : null
 const fraction = (s:Stats)=>formatNum(s.verified)+' / '+formatNum(s.writer_runs)
-function ms(n:number|null){
-  if(n==null)return '—'
-  if(n<1000)return formatNum(n)+' ms'
-  if(n<60_000)return Number((n/1000).toFixed(1))+' s'
-  const seconds=Math.round(n/1000)
-  return Math.floor(seconds/60)+'m'+(seconds%60?' '+seconds%60+'s':'')
-}
 function label(id:string,dim:Dimension){
   // A receipt can contain IDs that happen to name JavaScript built-ins.
   return dim==='workers'&&!Object.hasOwn(Object.prototype,id)?workerName(id):id
@@ -230,7 +222,7 @@ function Compare({report,snapshot,onWorker}:Loaded){
         <tbody>{rows.slice(0,limit).map(([id,s],i)=>{
           const current=dim==='workers'&&Object.hasOwn(snapshot.workers,id)&&!Object.hasOwn(Object.prototype,id)
           const mark=dim==='workers'&&!Object.hasOwn(Object.prototype,id)?<WorkerLabel id={id}/>:
-            <span className="inlineName"><Brand id={id} size={15}/><span>{id}</span></span>
+            <span className="inlineName"><Brand id={id} size={19}/><span>{id}</span></span>
           const expanded=open===id
           const detailId=base+'-'+i
           return <Fragment key={id}>
@@ -289,7 +281,7 @@ function Coverage({report:r}:{report:AnalyticsReport}){
   </details>
 }
 
-export function Analytics({data,snapshot,busy,days,onDays,onRefresh,onWorker}:Props){
+export function Analytics({data,snapshot,busy,days,children,onDays,onRefresh,onWorker}:Props){
   const options=[...new Set([1,7,14,30,90,365,days])].sort((a,b)=>a-b)
   const r=data?.pool_sha256===snapshot.pool_sha256?data:null
   const partial=r&&(r.coverage.truncated||r.coverage.unreadable>0)
@@ -314,6 +306,7 @@ export function Analytics({data,snapshot,busy,days,onDays,onRefresh,onWorker}:Pr
         {r.coverage.unreadable>0&&' '+count(r.coverage.unreadable,'record')+' could not be read.'}</div>}
       {r.workload.calls>0?<>
         <Trend report={r} key={r.days}/>
+        {children}
         <Compare report={r} snapshot={snapshot} onWorker={onWorker}/>
       </>:<Empty icon={ChartNoAxesCombined} title="No workload in this period"
         body="Choose a longer period or run a mission. Leader turns and model checks are counted separately."/>}

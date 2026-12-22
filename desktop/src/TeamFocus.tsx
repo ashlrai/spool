@@ -88,14 +88,14 @@ export function TeamFocus({app,team,mail,proof,disabled,close,route,setRoute,acc
       <MessageSquareText size={15}/>Ask leader about this</button>
   </div>
   return <section className="tmRelay tmFocus" aria-label="Ask leader about this message">
-    {fallback&&<b><WorkerMark id={fallback} size={15}/>Written by {workerName(fallback)} after handoff</b>}
+    {fallback&&<b><WorkerMark id={fallback} size={19}/>Written by {workerName(fallback)} after handoff</b>}
     <label className="field">Question for the leader
       <textarea autoFocus maxLength={8192} rows={3} value={question} dir="auto" disabled={waiting||known}
         placeholder="What should we do with this finding?" onChange={e=>setQuestion(e.target.value)}/>
     </label>
     {size>8192&&<small className="bad">Shorten the question to 8,192 bytes.</small>}
     <div className="tmFocusRoute" aria-label="Eligible workers">
-      {route.map(id=><span key={id} title={id}><WorkerMark id={id} size={14}/>{workerName(id)}</span>)}
+      {route.map(id=><span key={id} title={id}><WorkerMark id={id} size={18}/>{workerName(id)}</span>)}
     </div>
     <p className="caption">The selected workers may receive this message, your question, shared notes and fleet data. Spool omits other messages and chat history. This item stays pending.</p>
     {known?<p role="status">This turn is already in leader history.</p>:

@@ -1,0 +1,213 @@
+#![cfg(unix)]
+//! A shift keeps its computers awake and lets go of them however it ends.
+//! A fake SSH client stands in for the peer. Nothing leaves this computer.
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::Path,
+    process::{Child, Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+const SSH: &str = r#"#!/bin/sh
+while [ "$1" != "--" ]; do shift; done
+echo "$2" >> "$SPOOL_FAKE/hosts"
+shift 2
+case "$*" in
+  *caffeinate*)
+    [ -e "$SPOOL_FAKE/down" ] && exit 255
+    [ -e "$SPOOL_FAKE/plain" ] && { echo "Welcome to the peer"; exit 1; }
+    echo "Welcome to the peer"
+    echo held; touch "$SPOOL_FAKE/holding"; cat >/dev/null; touch "$SPOOL_FAKE/released";;
+  *) exec sh -c "$*";;
+esac
+"#;
+
+const WORKER: &str = r#"
+import json, sys, time
+from pathlib import Path
+root = Path(sys.argv[1])
+if "--probe" in sys.argv:
+    print(json.dumps(dict(version=1, state="available", evidence="worker_ready")))
+    sys.exit(0)
+json.load(sys.stdin)
+(root / "started").touch()
+deadline = time.monotonic() + 20
+while not (root / "release").exists() and time.monotonic() < deadline:
+    time.sleep(0.02)
+print(json.dumps(dict(brief="done", edits={"code":"fixed\n"})))
+"#;
+
+struct Shift(tempfile::TempDir);
+
+impl Shift {
+    fn new() -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let shift = Self(tempfile::tempdir().unwrap());
+        let root = shift.root();
+        fs::create_dir(root.join("bin")).unwrap();
+        // The transport clears the environment, so the fake carries its own path.
+        let ssh = SSH.replace("$SPOOL_FAKE", root.to_str().unwrap());
+        fs::write(root.join("bin/ssh"), ssh).unwrap();
+        fs::set_permissions(root.join("bin/ssh"), fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(root.join("worker.py"), WORKER).unwrap();
+        fs::write(root.join("code"), "broken\n").unwrap();
+        let command = json!(["python3", "-I", "-S", root.join("worker.py"), root]);
+        let pool = json!({"version":1,"default":"peer",
+            "resources":{
+                "peer":{"host":"studio","group":"shared","units":1,"context_bytes":8192,"probe":true,"command":command},
+                "off":{"host":"attic","disabled":true,"group":"shared","units":1,"context_bytes":8192,"probe":true,"command":command}},
+            "groups":{"shared":{"billing":"local","slots":1,"limit":30}},
+            "actions":{"peer":{"writer":"peer"}}});
+        fs::write(root.join("pool.json"), pool.to_string()).unwrap();
+        fs::write(
+            root.join("m.json"),
+            json!({"version":1,"family":"repair","goal":"fix","root":".","files":["code"],
+            "writable":["code"],"verify":["grep","-qx","fixed","code"],"budget":2,"timeout_ms":30000})
+            .to_string(),
+        )
+        .unwrap();
+        shift.json(&["queue", "add", "m.json", "--id", "job"]);
+        shift
+    }
+
+    fn root(&self) -> &Path {
+        self.0.path()
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let path = std::env::var("PATH").unwrap();
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_spool"));
+        cmd.current_dir(self.root())
+            .env(
+                "PATH",
+                format!("{}:{path}", self.root().join("bin").display()),
+            )
+            .args(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        cmd
+    }
+
+    fn json(&self, args: &[&str]) -> Value {
+        let out = self.command(args).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?}: {err}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+
+    fn work(&self, flags: &[&str]) -> Child {
+        let mut args = vec!["queue", "work", "--allow", "ssh"];
+        args.extend(flags);
+        self.command(&args).spawn().unwrap()
+    }
+
+    fn until(&self, what: &str, done: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(20), "no {what}");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn file(&self, name: &str) {
+        self.until(name, || self.root().join(name).exists());
+    }
+
+    fn awake(&self) -> Value {
+        self.json(&["queue", "status"])["awake"].clone()
+    }
+
+    fn finish(&self, mut work: Child) {
+        fs::write(self.root().join("release"), "").unwrap();
+        assert!(work.wait().unwrap().success());
+        assert_eq!(self.json(&["queue", "status", "job"])["status"], "verified");
+    }
+}
+
+#[test]
+fn a_live_shift_holds_its_peers_and_releases_them_when_it_ends() {
+    let shift = Shift::new();
+    let work = shift.work(&["--live"]);
+    shift.file("holding");
+    shift.file("started");
+    shift.until("held peer", || shift.awake()["hosts"]["studio"] == "held");
+    // A disabled worker's computer is not part of this shift.
+    let hosts = fs::read_to_string(shift.root().join("hosts")).unwrap();
+    assert!(!hosts.contains("attic"));
+    if cfg!(target_os = "macos") {
+        shift.until("local hold", || shift.awake()["here"] == "held");
+    }
+    assert_eq!(shift.json(&["status"])["queue"]["awake"], shift.awake());
+    assert!(!shift.root().join("released").exists());
+    shift.finish(work);
+    shift.file("released");
+    assert_eq!(shift.awake(), Value::Null);
+}
+
+#[test]
+fn a_killed_shift_cannot_leave_a_computer_awake() {
+    let shift = Shift::new();
+    let mut work = shift.work(&["--live"]);
+    shift.file("holding");
+    // Look for the real macOS holder too, not only the fake peer.
+    let parent = work.id().to_string();
+    let holder = || {
+        let out = Command::new("pgrep")
+            .args(["-P", &parent, "-f", "caffeinate -i"])
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    let mut local = String::new();
+    if cfg!(target_os = "macos") {
+        shift.until("local holder", || !holder().is_empty());
+        local = holder();
+    }
+    work.kill().unwrap();
+    work.wait().unwrap();
+    shift.file("released");
+    for pid in local.lines() {
+        shift.until("local release", || {
+            !Command::new("kill")
+                .args(["-0", pid])
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        });
+    }
+    fs::write(shift.root().join("release"), "").unwrap();
+}
+
+#[test]
+fn sleep_can_be_allowed_and_an_offline_shift_contacts_no_peer() {
+    for (flags, here) in [(&["--live", "--allow-sleep"][..], "allowed"), (&[], "")] {
+        let shift = Shift::new();
+        let work = shift.work(flags);
+        shift.file("started");
+        let awake = shift.awake();
+        assert_eq!(awake["hosts"], json!({}));
+        if !here.is_empty() {
+            assert_eq!(awake["here"], here);
+        }
+        shift.finish(work);
+        assert!(!shift.root().join("holding").exists());
+    }
+}
+
+#[test]
+fn a_peer_that_cannot_stay_awake_is_reported_and_still_works() {
+    for (file, state) in [("down", "unreachable"), ("plain", "unsupported")] {
+        let shift = Shift::new();
+        fs::write(shift.root().join(file), "").unwrap();
+        let work = shift.work(&["--live"]);
+        shift.file("started");
+        shift.until(state, || shift.awake()["hosts"]["studio"] == state);
+        let ending = Instant::now();
+        shift.finish(work);
+        // A pending retry must not hold up the end of the shift.
+        assert!(ending.elapsed() < Duration::from_secs(15));
+    }
+}

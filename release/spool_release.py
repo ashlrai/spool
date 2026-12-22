@@ -28,14 +28,15 @@ BRANCH = "refs/heads/main"
 PREDICATE = "https://slsa.dev/provenance/v1"
 PLATFORMS = {
     "aarch64-apple-darwin": ("app", ".app.zip"),
+    "x86_64-apple-darwin": ("app", ".app.zip"),
     "x86_64-unknown-linux-gnu": ("deb", ".deb"),
+    "aarch64-unknown-linux-gnu": ("deb", ".deb"),
     "x86_64-pc-windows-msvc": ("nsis", "-setup.exe"),
+    "aarch64-pc-windows-msvc": ("nsis", "-setup.exe"),
 }
 # Keep these names aligned with ci.yml. A successful workflow may contain skipped jobs.
-REQUIRED_CI = {
-    "check (ubuntu-latest)", "check (macos-latest)", "Windows CLI",
-    "Desktop / ubuntu-24.04", "Desktop / macos-latest", "Desktop / windows-latest",
-}
+REQUIRED_CI = {"macOS"} | {f"{where} {part}" for where, parts in (("Linux", 4), ("Interface", 5), ("Windows", 3))
+                          for part in range(1, parts + 1)}
 
 
 class ReleaseError(Exception):
@@ -125,6 +126,10 @@ def check_ci(sha):
             and latest["conclusion"] == "success",
             f"Wait for the latest Verify main push run to pass on {sha}.")
     jobs = api(f"/actions/runs/{int(latest['id'])}/jobs?filter=latest&per_page=100")
+    job_names = [j["name"] for j in jobs["jobs"]]
+    require(jobs.get("total_count", len(job_names)) == len(job_names)
+            and all(job_names.count(name) <= 1 for name in REQUIRED_CI),
+            "Incomplete or ambiguous Verify job list.")
     passed = {j["name"] for j in jobs["jobs"]
               if j["head_sha"] == sha and j["status"] == "completed" and j["conclusion"] == "success"}
     missing = REQUIRED_CI - passed
@@ -223,20 +228,24 @@ def stage(tag, target, native, engine, output):
     cli, desktop = names(tag, target)
     kind, suffix = PLATFORMS[target]
     output.mkdir(parents=True, exist_ok=False)
+    # The standalone bytes can differ from the application's signed sibling.
+    # Inspect and exercise the exact copy that will be uploaded, under its release name.
+    binary = output / cli
+    original = digest(engine)
+    shutil.copy2(engine, binary)
+    require(digest(binary) == original, "Standalone CLI changed while staging.")
     with tempfile.TemporaryDirectory(prefix="Spool package ") as temp:
         package = Path(temp) / "checked"
         run(sys.executable, "-I", "-S", "-O", ROOT / "tests/desktop_bundle.py", kind,
-            "--release", native, "--out", package, timeout=480)
+            "--target", target, "--standalone", binary, "--release", native, "--out", package,
+            timeout=480)
         (installer,) = [p for p in package.iterdir() if p.name.endswith(suffix)]
         checksum = digest(installer)
         require((package / "SHA256SUMS").read_text(encoding="utf-8") == f"{checksum}  {installer.name}\n",
                 "Package changed after the bundled engine smoke test.")
         shutil.copyfile(installer, output / desktop)
         require(digest(output / desktop) == checksum, "Staged installer digest changed.")
-    # The native build may sign the bundled engine. Test the standalone bytes independently.
-    binary = output / cli
-    shutil.copy2(engine, binary)
-    original = digest(binary)
+    require(digest(binary) == original, "Standalone CLI changed after architecture verification.")
     require(run(binary, "--version") == f"spool {version_for(tag)}", "Standalone CLI version mismatch.")
     run(sys.executable, "-I", "-S", "-O", ROOT / "tests/platform_smoke.py", binary, timeout=300)
     require(digest(binary) == original, "Standalone CLI changed during the smoke test.")

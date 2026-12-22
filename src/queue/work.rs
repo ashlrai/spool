@@ -5,6 +5,7 @@ mod placement;
 use super::*;
 use crate::{
     Permissions,
+    awake::Awake,
     engine::{Choice, Engine},
     health, meter, outcomes,
 };
@@ -215,12 +216,17 @@ impl Task {
 
     fn execute(self, queue: &Queue, pool: &Pool, options: &Options) -> Entry {
         let Self {
-            mission,
+            mut mission,
             files,
             verifier,
             mut entry,
             staged: _,
         } = self;
+        // The improvement loop puts what was measured in its own goals, and a
+        // reviewer judges only the change.
+        if !matches!(mission.family.as_str(), "improve" | "review") {
+            mission.last_time = crate::trace::last_time(queue.state, &entry.run, &mission, &files);
+        }
         let engine = Engine {
             state: queue.state,
             pool,
@@ -341,7 +347,7 @@ impl Queue<'_> {
         if let Some(stage) = staged {
             let dir = run_dir(self.state, &old.run)?;
             ensure!(!dir.try_exists()?, "run directory already exists");
-            fs::rename(stage.path(), &dir)?;
+            rename(stage.path(), &dir)?;
             sync_directory(dir.parent().unwrap())?;
         }
         if current.status != new.status
@@ -672,6 +678,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         }
         guard
     };
+    let awake = Awake::shift(pool, &opts.permissions, queue.dir.join("awake.json"));
     let end = Instant::now() + Duration::from_secs(opts.for_seconds);
     let signals = Signals::default();
     let feeds = discover::prepare(queue, pool, pool_path, profiles, &signals.cancelled, end)?;
@@ -704,6 +711,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         }
         Ok((report?, scanned))
     })?;
+    drop(awake);
     drop(consumer);
     let mut summary = queue.summary()?;
     summary["skipped"] = json!(report.skipped);
@@ -764,6 +772,8 @@ fn consume(
     let mut waiting_for_peer = BTreeSet::new();
     let mut skipped = Map::<String>::new();
     let mut next_scan = Instant::now();
+    let watched = ["queue/jobs", "queue/registered", "capacity.json"].map(|p| queue.state.join(p));
+    let mut last_saved = [None; 3];
     let mut final_rescan = false;
     let mut finished = 0usize;
     let mut inbox = advance::inbox::Inbox::default();
@@ -843,6 +853,12 @@ fn consume(
             if stopping && active.is_empty() {
                 break;
             }
+            // A new job, a new plan or a changed ledger is worth a look at once.
+            let latest = watched.each_ref().map(|path| saved(path));
+            if latest != last_saved {
+                last_saved = latest;
+                next_scan = Instant::now();
+            }
             let mut started = false;
             if !stopping
                 && Instant::now() >= next_scan
@@ -850,7 +866,8 @@ fn consume(
                 && (!timed || Instant::now() < end)
                 && !queue.paused()?
             {
-                next_scan = Instant::now() + Duration::from_millis(500);
+                // Windows reset on whole seconds, so always look right then.
+                next_scan = Instant::now() + next_second().min(Duration::from_millis(500));
                 // Keep local verifier latency off the dispatch thread. At most
                 // one generation per plan can be in production at a time.
                 if producers.len() < MAX_PRODUCERS {

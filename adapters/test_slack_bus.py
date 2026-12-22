@@ -7,7 +7,7 @@ import tempfile
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 import slack_bus as bus
 
@@ -46,6 +46,48 @@ class SlackTests(unittest.TestCase):
         self.assertEqual(labels, {"channel_name": "développement_42"})
 
 
+    def test_threaded_posts_scan_their_parent_thread_from_the_post_boundary(self):
+        parent = "1700000000.000001"
+        posted = "1700000000.000100"
+        answer = "1700000000.000101"
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=posted,
+                      thread=parent, text=BODY, page_sha256="1" * 64, after=None,
+                      expect="2" * 64)
+        parent_row = dict(ts=parent, thread_ts=parent, text="thread start")
+        outbound = dict(ts=posted, thread_ts=parent, text=BODY)
+        reply = dict(ts=answer, thread_ts=parent, text="answer")
+        pages = []
+        requests = []
+
+        def call(action, msg, digest=None, data=None):
+            if action == "thread":
+                return packet
+            pages.append((digest, data))
+            return {"state": "recorded", "id": msg, "imported": len(data["rows"])}
+
+        def service(token, method, args):
+            self.assertEqual((token, method), (TOKEN, "conversations.replies"))
+            requests.append(args)
+            if args["ts"] != parent:
+                return {"messages": []}
+            after = args.get("oldest")
+            rows = [parent_row] + [row for row in (outbound, reply)
+                                   if after is None or row["ts"] > after]
+            return {"messages": rows}
+
+        local = SimpleNamespace(call=call)
+        with patch.object(bus, "connected", return_value=USER), \
+                patch.object(bus, "api", side_effect=service):
+            result = bus.receive(local, TOKEN, "issue")
+        self.assertEqual(result["imported"], 1)
+        self.assertEqual(result["after"], answer)
+        self.assertEqual(requests[0]["ts"], parent)
+        self.assertEqual(requests[0]["oldest"], posted)
+        self.assertEqual(requests[0]["inclusive"], "false")
+        self.assertEqual(pages[0][1]["rows"],
+                         [dict(ROUTE, external_id=answer, thread=parent, text="answer")])
+
+
     def test_identity_and_external_shares_are_checked_before_release(self):
         with patch.object(bus, "api", return_value={"team_id": "T1111111111"}) as api:
             with self.assertRaisesRegex(bus.Hold, "different_workspace"):
@@ -68,7 +110,8 @@ class SlackTests(unittest.TestCase):
                 req.getresponse.return_value.status = code
                 with self.assertRaises(bus.Hold):
                     bus.api(TOKEN, "auth.test", {})
-                http.assert_called_once_with("slack.com", 443, timeout=15)
+                http.assert_called_once_with("slack.com", 443, timeout=15, context=ANY)
+                self.assertTrue(http.call_args.kwargs["context"].check_hostname)
                 self.assertEqual(req.request.call_count, 1)
                 req.close.assert_called_once()
         with self.assertRaises(bus.Hold):

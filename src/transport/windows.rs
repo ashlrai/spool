@@ -196,11 +196,13 @@ pub(super) fn run(command: Command, input: &[u8], timeout_ms: u64, limit: usize)
         // handle tears down the pipe peers before scope joins blocked I/O.
         let mut group = Group::spawn(command)?;
         let stdin = group.child.stdin.take().context("missing stdin pipe")?;
-        let stdout = group.child.stdout.take().context("missing stdout pipe")?;
+        // None when it goes to a file.
+        let stdout = group.child.stdout.take();
         let (writer, results) = mpsc::channel();
         let reader = writer.clone();
         thread::Builder::new().spawn_scoped(scope, move || {
-            let _ = reader.send(read_output(stdout, limit).map(Some));
+            let read = stdout.map_or(Ok(vec![]), |pipe| read_output(pipe, limit));
+            let _ = reader.send(read.map(Some));
         })?;
         thread::Builder::new().spawn_scoped(scope, move || {
             let _ = writer.send(write_input(stdin, input).map(|()| None));

@@ -1,5 +1,5 @@
 use crate::session::{Access, GrantSource};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 // Only omission can select another operation. An explicit null must not
 // turn a malformed readback request into a publish request.
@@ -38,10 +38,24 @@ pub struct Maintenance {
     pub integrations: bool,
     #[serde(default)]
     pub cleanup: bool,
+    #[serde(default)]
+    pub news: bool,
+    #[serde(default)]
+    pub news_readers: Vec<String>,
+    #[serde(default)]
+    pub keep_improve: bool,
     pub spool_cli: bool,
     pub spool_desktop: bool,
     pub source: bool,
     pub interval_hours: u16,
+}
+
+/// What a paired phone may do beyond watching, pausing and sending notes.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PhonePolicy {
+    pub start: bool,
+    pub leaders: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -127,6 +141,46 @@ pub enum Request {
     },
     Analytics {
         days: u16,
+    },
+    Activity {
+        minutes: u32,
+    },
+    TraceSummary {
+        days: u16,
+    },
+    Phone {},
+    PhoneAccess {
+        policy: Option<PhonePolicy>,
+    },
+    PhonePair {},
+    PhoneConnect {
+        on: bool,
+    },
+    PhoneRevoke {
+        id: String,
+    },
+    News {},
+    NewsCheck {
+        all: bool,
+    },
+    NewsRead {
+        resources: Vec<String>,
+    },
+    NewsDismiss {
+        id: String,
+    },
+    ChatApps {},
+    ChatAdd {
+        service: String,
+        secret: String,
+        person: Option<String>,
+        servers: Option<(String, String)>,
+    },
+    ChatLink {
+        service: String,
+    },
+    ChatRemove {
+        service: String,
     },
     PeerSetup {
         pool_sha256: String,
@@ -247,6 +301,13 @@ pub enum Request {
     TeamForget {
         id: String,
         expect: String,
+    },
+    Note {
+        id: String,
+        text: String,
+    },
+    Notes {
+        id: String,
     },
     TeamSend {
         id: String,
@@ -400,5 +461,13 @@ pub enum Request {
     },
     Export {
         id: String,
+    },
+    Improve {},
+    ImproveIdea {
+        area: String,
+        text: String,
+    },
+    ImproveHold {
+        paused: bool,
     },
 }

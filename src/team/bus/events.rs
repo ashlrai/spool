@@ -248,7 +248,7 @@ pub(super) fn page(
     let mut team = get(pool, state)?;
     while team.bus.head == after && Instant::now() < end {
         std::thread::sleep(
-            Duration::from_millis(250).min(end.saturating_duration_since(Instant::now())),
+            Duration::from_millis(50).min(end.saturating_duration_since(Instant::now())),
         );
         let updated = path.metadata()?.modified()?;
         if updated != stamp || Instant::now() >= end {

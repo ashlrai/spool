@@ -676,7 +676,9 @@ fn reset_needs_fresh_grok_evidence_and_grant_before_automatic_placement() {
     assert!(result.status.success());
     let plan = ["plan", "mission.json", "--allow", "subscription"];
     assert_eq!(f.cli(&plan, 0)["action"], "local");
-    std::thread::sleep(std::time::Duration::from_secs(2));
+    while now() < at + 2 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     assert_eq!(f.cli(&plan, 0)["action"], "local");
     f.message(grok(now()), true);
     assert_eq!(f.cli(&["plan", "mission.json"], 0)["action"], "local");

@@ -1,5 +1,5 @@
-import { Brand, brandKey } from './brands'
-import { useEffect, useRef, type ReactNode } from 'react'
+import { Brand, brandKey, workerMarks } from './brands'
+import { createContext, useContext, useLayoutEffect, useRef, type ReactNode } from 'react'
 import { Check, ChevronRight, CircleDot, Command, LoaderCircle, Monitor, Network, X, type LucideIcon } from 'lucide-react'
 import { absolute, agentColor, jobState, pretty, workerName, workerState } from './model'
 import type { Snapshot } from './types'
@@ -10,18 +10,23 @@ export function IconButton({text,icon:Icon,run,active=false,busy=false,disabled=
     {busy?<LoaderCircle className="spin" size={17}/>:<Icon size={17}/>}
   </button>
 }
-export function WorkerMark({id,size=18}:{id:string;size?:number}){
-  return <Brand id={id} size={size}/>
+export const Workers=createContext<Snapshot['workers']>({})
+/** The tool a worker drives. Where there is room, its model's maker too. */
+export function WorkerMark({id,size=22}:{id:string;size?:number}){
+  const workers=useContext(Workers), worker=Object.hasOwn(workers,id)?workers[id]:undefined
+  const {tool,maker}=workerMarks(id,worker?.tool,worker?.model)
+  const mark=<Brand id={tool??id} size={size}/>
+  return maker&&size>20?<span className="workerMark" title={worker?.model??undefined}>{mark}<span><Brand id={maker} size={Math.round(size*.5)}/></span></span>:mark
 }
 export function ResourceName({id,children}:{id:string;children?:ReactNode}){
   const key=id==='google'?'gemini':id
-  return <span className="inlineName">{brandKey(key)&&<Brand id={key} size={16}/>}{children??id}</span>
+  return <span className="inlineName">{brandKey(key)&&<Brand id={key} size={20}/>}{children??id}</span>
 }
 export function WorkerNames({ids}:{ids:string[]}){
   return <span className="resourceNames">{ids.map(id=><WorkerLabel id={id} key={id}/>)}</span>
 }
 export function WorkerLabel({id}:{id:string|null|undefined}){
-  return id?<span className="inlineName"><WorkerMark id={id} size={15}/><span>{workerName(id)}</span></span>:<span className="secondary">Unassigned</span>
+  return id?<span className="inlineName"><WorkerMark id={id} size={19}/><span>{workerName(id)}</span></span>:<span className="secondary">Unassigned</span>
 }
 export function Dot({tone}:{tone:string}){return <i className={'dot '+tone} aria-hidden/>}
 export function Status({state}:{state:string}){
@@ -47,9 +52,10 @@ export function MetricBar({value}:{value:number|null}){
     {value!=null&&<span style={{width:Math.min(100,value)+'%'}}/>}
   </div>
 }
-export function Modal({app,title,children,wide=false}:{app:App;title:string;children:ReactNode;wide?:boolean}){
+export function Modal({app,title,children,wide=false,close=app.close}:{app:App;title:string;children:ReactNode;wide?:boolean;close?:()=>void}){
   const dialog=useRef<HTMLDialogElement>(null)
-  useEffect(()=>{
+  // Closed while still on the page, so focus returns to what opened it.
+  useLayoutEffect(()=>{
     const d=dialog.current!
     d.showModal()
     const target=d.querySelector<HTMLElement>('[data-focus]')
@@ -57,9 +63,10 @@ export function Modal({app,title,children,wide=false}:{app:App;title:string;chil
     return ()=>d.close()
   },[])
   return <dialog ref={dialog} aria-label={title} className={wide?'wide':''}
-    onClick={e=>{if(e.target===e.currentTarget)app.close()}} onCancel={e=>{e.preventDefault();app.close()}}>
+    onKeyDown={e=>e.stopPropagation()} onClick={e=>{if(e.target===e.currentTarget)close()}}
+    onCancel={e=>{e.preventDefault();e.stopPropagation();close()}}>
     <div className="modalContent">
-      <div className="modalTitle"><h2>{title}</h2><IconButton icon={X} text="Close" run={app.close}/></div>
+      <div className="modalTitle"><h2>{title}</h2><IconButton icon={X} text="Close" run={close}/></div>
       {app.error&&<div className="errorBox" role="alert">{app.error}</div>}
       {children}
     </div>

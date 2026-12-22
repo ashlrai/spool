@@ -62,21 +62,6 @@ fn nonblocking(pipe: &impl AsRawFd) -> io::Result<()> {
     Ok(())
 }
 
-fn spawn(command: &mut Command) -> io::Result<Child> {
-    // Darwin creates pipes and sets close-on-exec in separate steps. A
-    // simultaneous spawn can inherit the other reader's stdin writer. Both
-    // readers then wait forever for EOF or for their peer to finish. Only
-    // serialize pipe setup and spawning. All I/O and child work stay parallel.
-    #[cfg(target_os = "macos")]
-    let _guard = {
-        static SPAWN: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        SPAWN
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    };
-    command.spawn()
-}
-
 pub(super) fn run(
     mut command: Command,
     mut input: &[u8],
@@ -87,18 +72,21 @@ pub(super) fn run(
     let start = Instant::now();
     let timeout = Duration::from_millis(timeout_ms);
     let mut group = Group {
-        child: spawn(&mut command).context("could not start command")?,
+        child: super::spawn(&mut command).context("could not start command")?,
         stopped: false,
     };
     let mut stdin = group.child.stdin.take();
-    let mut stdout = group.child.stdout.take().context("missing stdout pipe")?;
-    nonblocking(&stdout).context("configure stdout")?;
+    // None when it goes to a file.
+    let mut stdout = group.child.stdout.take();
+    if let Some(reader) = &stdout {
+        nonblocking(reader).context("configure stdout")?;
+    }
     if let Some(writer) = &stdin {
         nonblocking(writer).context("configure stdin")?;
     }
     let mut output = Vec::new();
     let mut buffer = [0; 16384];
-    let mut eof = false;
+    let mut idle = 1;
     loop {
         ensure!(start.elapsed() < timeout, "command timed out");
         let exited = match group.exited() {
@@ -127,12 +115,14 @@ pub(super) fn run(
                 Err(e) => return Err(e).context("write command input"),
             }
         }
-        if !eof {
-            match stdout.read(&mut buffer) {
-                Ok(0) => eof = true,
+        if let Some(reader) = &mut stdout {
+            match reader.read(&mut buffer) {
+                // It closes this as it leaves, so look again right away.
+                Ok(0) => (stdout, idle) = (None, 1),
                 Ok(n) => {
                     ensure!(n <= limit - output.len(), "command output exceeds limit");
                     output.extend_from_slice(&buffer[..n]);
+                    idle = 1;
                     continue;
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
@@ -143,9 +133,13 @@ pub(super) fn run(
         if exited {
             break;
         }
-        if !progress {
+        if progress {
+            idle = 1;
+        } else {
             // Poll in short intervals to observe leader exit even if a
-            // descendant inherits a pipe and keeps it open indefinitely.
+            // descendant inherits a pipe and keeps it open indefinitely. A
+            // quick command is noticed at once. An agent that thinks for an
+            // hour costs almost nothing.
             let mut fds = [
                 libc::pollfd {
                     fd: stdin.as_ref().map_or(-1, AsRawFd::as_raw_fd),
@@ -153,12 +147,16 @@ pub(super) fn run(
                     revents: 0,
                 },
                 libc::pollfd {
-                    fd: if eof { -1 } else { stdout.as_raw_fd() },
+                    fd: stdout.as_ref().map_or(-1, AsRawFd::as_raw_fd),
                     events: libc::POLLIN,
                     revents: 0,
                 },
             ];
-            let ms = timeout.saturating_sub(start.elapsed()).as_millis().min(10) as i32;
+            let ms = timeout
+                .saturating_sub(start.elapsed())
+                .as_millis()
+                .min(idle) as i32;
+            idle = (idle * 2).min(100);
             // SAFETY: both entries in fds remain live throughout poll.
             if unsafe { libc::poll(fds.as_mut_ptr(), 2, ms) } < 0 {
                 let e = io::Error::last_os_error();

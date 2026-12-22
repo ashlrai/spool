@@ -1,6 +1,9 @@
 //! Offline tests for paid-class routing. Every adapter runs in a tempdir.
+#[path = "support/worker.rs"]
+mod worker;
+
 use serde_json::{Value, json};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{fs, process::Command};
 
 const WORKER: &str = r#"
@@ -8,19 +11,6 @@ from pathlib import Path
 import json, sys
 root = Path(__file__).parent
 key = sys.argv[1]
-if key == 'check':
-    if Path("code").read_text() == "fixed": sys.exit(0)
-    print(json.dumps({"version":1, "failed":["repair"]}))
-    sys.exit(1)
-if '--probe' in sys.argv:
-    if (root/'after-primary').exists():
-        with (root/'retry-probes').open('a') as log:
-            print(key, file=log)
-    if (root/(key + '.offline')).exists():
-        print(json.dumps(dict(version=1, state="unavailable", evidence="worker_unavailable")))
-        sys.exit(0)
-    print(json.dumps(dict(version=1, state="available", evidence="worker_ready")))
-    sys.exit(0)
 data = json.load(sys.stdin)
 with (root/'calls').open('a') as out:
     out.write(key + '\n')
@@ -50,7 +40,7 @@ if key in ('review', 'long') and not (root/key).exists():
 mode = (root/key).read_text()
 if key == 'primary' and (root/'drop-review').exists():
     (root/'review.offline').touch()
-    (root/'after-primary').touch()
+    (root/'probes').touch()
 if mode == 'wrong-then-stop':
     mode = 'wrong' if json.loads(data["feedback"])["stage"] == "baseline" else "stop"
 if mode.startswith("receipt:"):
@@ -98,8 +88,17 @@ else:
 print(json.dumps(dict(brief="proposal", edits=dict(code=content))))
 "#;
 
+const CHECK: &str =
+    r#"[ "$(cat code)" = fixed ] || { echo '{"version":1,"failed":["repair"]}'; exit 1; }"#;
 const REJECT: &str = r#"receipt:66:{"version":1,"status":"proposal_rejected"}"#;
+const STOPPED: &str = r#"receipt:68:{"version":1,"status":"worker_stopped"}"#;
 const UNKNOWN: &str = r#"receipt:70:{"version":1,"status":"uncertain","stage":"proposal_json"}"#;
+
+/// The short window of these pools starts again with every second.
+fn next_second() {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    std::thread::sleep(Duration::from_secs(now.as_secs() + 1) - now);
+}
 
 struct Fixture {
     dir: tempfile::TempDir,
@@ -113,7 +112,7 @@ impl Fixture {
         let root = dir.path();
         fs::write(root.join("worker.py"), WORKER).unwrap();
         fs::write(root.join("code"), "broken").unwrap();
-        let cmd = |id: &str| json!(["python3", "-I", "-S", root.join("worker.py"), id]);
+        let cmd = |id: &str| worker::command(&root.join("worker.py"), &[id]);
         let resource = |id: &str, group: &str| json!({"group":group,"command":cmd(id),"units":1,"probe":true,"context_bytes":8192});
         let pool = json!({"version":1,"default":"team",
             "groups":{
@@ -133,7 +132,7 @@ impl Fixture {
             }
         });
         let mission = json!({"version":1,"root":".","family":"test","files":["code"],"writable":["code"],
-            "budget":6,"attempts":2,"timeout_ms":5000, "goal":"fix the text","verify":cmd("check"),
+            "budget":6,"attempts":2,"timeout_ms":5000, "goal":"fix the text","verify":["sh","-c",CHECK],
             "verify_hints":{"repair":"PRIVATE_HINT"}});
         fs::write(root.join("primary"), "stop").unwrap();
         fs::write(root.join("backup"), "fixed").unwrap();
@@ -388,7 +387,7 @@ fn distinct_failed_edits_or_a_required_team_keep_the_original_route() {
 
 #[test]
 fn rejected_solo_writer_cannot_keep_its_incomplete_team_paused() {
-    for mode in ["edit", REJECT] {
+    for mode in ["edit", REJECT, STOPPED] {
         let mut f = Fixture::interrupted_team(mode);
         f.mission["allow_resources"] = json!(["review", "primary"]);
         let out = f.run(1);
@@ -410,7 +409,7 @@ fn a_different_writer_rejecting_in_the_same_group_preserves_the_team() {
     assert_eq!(f.calls(), "review\nalias\n");
 
     fs::remove_file(f.dir.path().join("review")).unwrap();
-    std::thread::sleep(std::time::Duration::from_secs(1));
+    next_second();
     let done = f.resume(0);
     assert_eq!(done["status"], "verified");
     assert_eq!(done["units"], 4);
@@ -419,7 +418,7 @@ fn a_different_writer_rejecting_in_the_same_group_preserves_the_team() {
 
 #[test]
 fn resuming_after_a_solo_rejection_leaves_the_budget_for_a_viable_backup() {
-    for mode in ["edit", REJECT] {
+    for mode in ["edit", REJECT, STOPPED] {
         let f = Fixture::interrupted_team(mode);
         let offline = f.dir.path().join("backup.offline");
         fs::write(&offline, "").unwrap();
@@ -436,7 +435,7 @@ fn resuming_after_a_solo_rejection_leaves_the_budget_for_a_viable_backup() {
         // only one unit for the two-unit backup, the sole viable writer.
         fs::remove_file(offline).unwrap();
         fs::remove_file(f.dir.path().join("review")).unwrap();
-        std::thread::sleep(std::time::Duration::from_secs(1));
+        next_second();
         let done = &f.cli(&shift, 0)["jobs"][0];
         assert_eq!(done["status"], "verified");
         assert_eq!(done["writer"], "backup");
@@ -635,6 +634,8 @@ fn model_text_and_unstructured_exit_are_never_receipts() {
         "unconfirmed",
         r#"receipt:0:{"version":1,"status":"proposal_rejected"}"#,
         r#"receipt:65:{"version":1,"status":"proposal_rejected"}"#,
+        r#"receipt:68:{"version":1,"status":"proposal_rejected"}"#,
+        r#"receipt:1:{"version":1,"status":"worker_stopped"}"#,
         r#"receipt:66:{"version":1,"status":"edit_rejected"}"#,
         r#"receipt:66:{"version":1,"status":"proposal_rejected","extra":"PRIVATE_ERROR"}"#,
         r#"receipt:66:{"version":1,"status":"proposal_rejected","status":"proposal_rejected"}"#,
@@ -668,7 +669,7 @@ fn unknown(f: &Fixture, id: &str) -> Value {
 
 #[test]
 fn a_reader_cannot_reject_an_edit_or_proposal() {
-    for mode in ["edit", REJECT] {
+    for mode in ["edit", REJECT, STOPPED] {
         let mut f = Fixture::new();
         f.pool["resources"]["review"]["command"][4] = json!("untrusted");
         fs::write(f.dir.path().join("untrusted"), mode).unwrap();
@@ -854,7 +855,11 @@ fn all_in_starter_can_allocate_the_last_basis_point_without_enabling_other_accou
 
 #[test]
 fn terminal_rejections_use_a_different_writer_without_pausing_the_account() {
-    for (mode, kind) in [("edit", "edit_rejected"), (REJECT, "proposal_rejected")] {
+    for (mode, kind) in [
+        ("edit", "edit_rejected"),
+        (REJECT, "proposal_rejected"),
+        (STOPPED, "worker_stopped"),
+    ] {
         let mut f = Fixture::new();
         f.mission["allow_resources"] = json!(["review", "primary", "backup"]);
         fs::write(f.dir.path().join("primary"), mode).unwrap();
@@ -874,7 +879,7 @@ fn terminal_rejections_use_a_different_writer_without_pausing_the_account() {
 
 #[test]
 fn rejected_writers_are_not_replayed_on_a_later_resume() {
-    for mode in ["edit", REJECT] {
+    for mode in ["edit", REJECT, STOPPED] {
         let mut f = Fixture::new();
         f.mission["allow_resources"] = json!(["review", "primary", "backup"]);
         fs::write(f.dir.path().join("primary"), mode).unwrap();
@@ -1387,7 +1392,7 @@ fn an_offline_shared_reader_is_probed_just_once_for_multiple_successors() {
     let got = f.run(1);
     assert_eq!(got["status"], "paused");
     assert_eq!(f.calls(), "review\nprimary\n");
-    let log = fs::read_to_string(root.join("retry-probes")).unwrap();
+    let log = fs::read_to_string(root.join("probes")).unwrap();
     assert_eq!(log.lines().filter(|v| *v == "review").count(), 1);
     assert!(!log.lines().any(|v| matches!(v, "primary" | "third")));
     fs::remove_file(root.join("review.offline")).unwrap();
@@ -1443,7 +1448,7 @@ fn a_missing_api_grant_on_resume_cannot_retire_an_unfinished_review() {
     assert_eq!(paused["status"], "paused");
     assert_eq!(paused["units"], 1);
     fs::remove_file(f.dir.path().join("review")).unwrap();
-    std::thread::sleep(std::time::Duration::from_secs(1));
+    next_second();
     // The reader recovered, but paying it still requires a permitted writer.
     assert_eq!(f.resume(1), paused);
     assert_eq!(f.calls(), "review\n");
@@ -1505,4 +1510,20 @@ fn fresh_review_cannot_be_funded_by_an_ineligible_backup() {
         assert_eq!(f.resume(1), out);
         assert_eq!(f.calls(), "review\nprimary\n", "{case}");
     }
+}
+
+#[test]
+fn an_unaffordable_incomplete_team_reports_budget_exhausted_after_solo_rejection() {
+    let mut f = Fixture::interrupted_team("edit");
+    f.pool["resources"]["primary"]["units"] = json!(2);
+    f.pool["resources"]["backup"]["units"] = json!(1);
+    f.mission["budget"] = json!(3);
+    f.pool["actions"].as_object_mut().unwrap().remove("solo");
+    fs::write(f.dir.path().join("backup"), "edit").unwrap();
+    let out = f.run(1);
+    assert_eq!(out["status"], "failed");
+    assert_eq!(out["units"], 2);
+    assert!(f.invoke(&["trace", "live"], 0).contains("budget_exhausted"));
+    assert_eq!(f.resume(1), out);
+    assert_eq!(f.calls(), "review\nbackup\n");
 }

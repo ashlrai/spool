@@ -1,0 +1,284 @@
+//! Notes from the operator to one job, sent while it waits, runs or pauses.
+//!
+//! The mission, checks, files and limits stay frozen. A note is extra text for
+//! the agents, never a permission. Every call starts without memory of the last
+//! one, so each later call carries every note. That also makes a handoff or a
+//! resumed job repeat them without any delivery state to lose in a crash. The
+//! run's own dispatch events are the only record of what was sent.
+use super::*;
+use std::io::Read;
+
+pub(crate) const MAX_BYTES: usize = 2000;
+pub(crate) const MAX_NOTES: usize = 8;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Note {
+    pub id: u8,
+    pub at: u64,
+    pub text: String,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Book {
+    version: u8,
+    notes: Vec<Note>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Input {
+    text: String,
+}
+
+pub(super) fn stdin() -> Result<String> {
+    // JSON can spend six bytes on one escaped character.
+    let limit = MAX_BYTES * 6 + 64;
+    let mut raw = vec![];
+    std::io::stdin()
+        .take(limit as u64 + 1)
+        .read_to_end(&mut raw)?;
+    ensure!(raw.len() <= limit, "a note can hold {MAX_BYTES} bytes");
+    let input: Input = crate::transport::object(&raw).context("expected JSON text on stdin")?;
+    Ok(input.text)
+}
+
+fn clean(text: &str) -> Result<String> {
+    let text = text.replace("\r\n", "\n");
+    let text = text.trim();
+    ensure!(!text.is_empty(), "a note needs some text");
+    ensure!(
+        text.len() <= MAX_BYTES,
+        "a note can hold {MAX_BYTES} bytes, this one has {}",
+        text.len()
+    );
+    ensure!(
+        !text
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\t')),
+        "a note cannot contain control characters"
+    );
+    Ok(text.into())
+}
+
+/// Who a note went to, read from the run. A refusal or quota stop confirmed by
+/// the worker's launcher means that agent did no work, so it doesn't count.
+fn recipients(rec: &Record, id: u8) -> Vec<Value> {
+    let has = |detail: &Value, key: &str| {
+        detail[key]
+            .as_array()
+            .is_some_and(|ids| ids.iter().any(|n| n == id))
+    };
+    let mut out = Vec::new();
+    for (at, event) in rec.events.iter().enumerate() {
+        let detail = &event["detail"];
+        if event["event"] != "dispatch" || !has(detail, "notes") {
+            continue;
+        }
+        for worker in detail["workers"].as_array().into_iter().flatten() {
+            // One step can dispatch to several writers. Only this call's
+            // outcome counts, so stop at the next dispatch.
+            let outcome = rec.events[at + 1..]
+                .iter()
+                .take_while(|e| e["event"] != "dispatch")
+                .find(|e| {
+                    e["detail"]["worker"] == *worker
+                        && matches!(
+                            e["event"].as_str(),
+                            Some(
+                                "reply"
+                                    | "unknown"
+                                    | "quota_paused"
+                                    | "dispatch_declined"
+                                    | "edit_rejected"
+                                    | "proposal_rejected"
+                                    | "worker_stopped"
+                            )
+                        )
+                })
+                .and_then(|e| e["event"].as_str());
+            if matches!(outcome, Some("quota_paused" | "dispatch_declined")) {
+                continue;
+            }
+            out.push(json!({
+                "worker":worker, "step":detail["step"], "role":detail["role"], "at":event["at"],
+                "replied":matches!(outcome, Some("reply" | "edit_rejected" | "proposal_rejected")),
+            }));
+        }
+    }
+    out
+}
+
+fn omitted(rec: &Record, id: u8) -> bool {
+    rec.events.iter().any(|e| {
+        e["event"] == "dispatch"
+            && e["detail"]["notes_omitted"]
+                .as_array()
+                .is_some_and(|ids| ids.iter().any(|n| n == id))
+    })
+}
+
+impl Queue<'_> {
+    fn note_path(&self, id: &str) -> PathBuf {
+        self.path(id).join("notes.json")
+    }
+
+    /// Notes in the order they were written. The engine reads this right before
+    /// it builds a request, so a note written during a call reaches the next.
+    pub(crate) fn notes(&self, id: &str) -> Result<Vec<Note>> {
+        validate_id(id)?;
+        let path = self.note_path(id);
+        if !path.try_exists()? {
+            return Ok(vec![]);
+        }
+        let book: Book = read(&path)?;
+        ensure!(
+            book.version == 1
+                && book.notes.len() <= MAX_NOTES
+                && book.notes.iter().enumerate().all(|(i, note)| {
+                    usize::from(note.id) == i + 1
+                        && clean(&note.text).is_ok_and(|text| text == note.text)
+                }),
+            "saved notes are damaged"
+        );
+        Ok(book.notes)
+    }
+
+    pub(super) fn add_note(&self, id: &str, text: &str) -> Result<Value> {
+        let text = clean(&crate::words::heard(text, self.state))?;
+        // Claims and completions hold this lock too, so a job cannot finish
+        // between the status check and the write.
+        let lock = self.edit()?;
+        let entry = self.get(id)?;
+        ensure!(
+            self.accepts_notes(&entry)?,
+            "this job will not call another agent, so no agent would read a note"
+        );
+        // The hosted runner accepts one exact public request. Any extra text
+        // would make it stop after the call was already reserved.
+        let mission: Mission = read(&self.path(id).join("mission.json"))?;
+        ensure!(
+            mission.family != "community-pace",
+            "community cases run one fixed public request, so they cannot take notes"
+        );
+        let mut notes = self.notes(id)?;
+        // A repeated click or retried command must not send the text twice.
+        let duplicate = notes.last().is_some_and(|note| note.text == text);
+        if !duplicate {
+            ensure!(
+                notes.len() < MAX_NOTES,
+                "this job already has {MAX_NOTES} notes"
+            );
+            notes.push(Note {
+                id: notes.len() as u8 + 1,
+                at: now(),
+                text,
+            });
+            save(&self.note_path(id), &Book { version: 1, notes })?;
+        }
+        drop(lock);
+        let mut report = self.note_report(id)?;
+        report["duplicate"] = json!(duplicate);
+        Ok(report)
+    }
+
+    /// An unconfirmed call blocks every later one, whatever the receipt says.
+    fn accepts_notes(&self, entry: &Entry) -> Result<bool> {
+        let view = self.view(entry, &Ledger::load(self.state)?, self.consumer_active()?)?;
+        Ok(view["status"] != "uncertain" && (entry.resumable() || entry.status == Status::Held))
+    }
+
+    /// Private: contains the text. Queue status and exports never do.
+    pub(super) fn note_report(&self, id: &str) -> Result<Value> {
+        let entry = self.get(id)?;
+        let record = read::<Record>(&run_dir(self.state, &entry.run)?.join("record.json"))
+            .ok()
+            .filter(|rec| entry.matches_record(rec));
+        let open = self.accepts_notes(&entry)?;
+        let notes: Vec<_> = self
+            .notes(id)?
+            .into_iter()
+            .map(|note| {
+                let sent = record.as_ref().map_or(vec![], |r| recipients(r, note.id));
+                let state = if !sent.is_empty() {
+                    "sent"
+                } else if record.as_ref().is_some_and(|r| omitted(r, note.id)) {
+                    "too_large"
+                } else if open {
+                    "waiting"
+                } else {
+                    "unread"
+                };
+                json!({"id":note.id,"at":note.at,"text":note.text,"state":state,"recipients":sent})
+            })
+            .collect();
+        Ok(json!({
+            "version":1, "job":id, "open":open, "notes":notes,
+            "remaining":MAX_NOTES - notes.len(), "max_bytes":MAX_BYTES
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_is_bounded_and_normalized() {
+        assert_eq!(clean("  use\r\nthe cache \n").unwrap(), "use\nthe cache");
+        assert!(clean(" \n\t").is_err());
+        assert!(clean("bell\u{7}").is_err());
+        assert!(clean("escape\u{1b}[2J").is_err());
+        assert!(clean(&"x".repeat(MAX_BYTES)).is_ok());
+        assert!(clean(&"é".repeat(MAX_BYTES / 2 + 1)).is_err());
+    }
+
+    fn record(events: Vec<Value>) -> Record {
+        Record {
+            batch_sha256: None,
+            id: "q-job".into(),
+            input_sha256: String::new(),
+            pool_sha256: String::new(),
+            policy_sha256: String::new(),
+            action: String::new(),
+            live: false,
+            status: "running".into(),
+            units: 0,
+            events,
+            candidate_sha256: None,
+            replies: Default::default(),
+            hint_ids: Default::default(),
+        }
+    }
+
+    #[test]
+    fn a_declined_or_paused_agent_never_counts_as_a_recipient() {
+        let send = |worker: &str| {
+            json!({"event":"dispatch","at":7,
+            "detail":{"step":1,"role":"writer","workers":[worker],"notes":[1]}})
+        };
+        let end =
+            |kind: &str, worker: &str| json!({"event":kind,"detail":{"step":1,"worker":worker}});
+        let stopped = record(vec![
+            send("a"),
+            end("quota_paused", "a"),
+            send("b"),
+            end("dispatch_declined", "b"),
+        ]);
+        assert!(recipients(&stopped, 1).is_empty());
+        let moved = record(vec![
+            send("a"),
+            end("quota_paused", "a"),
+            send("b"),
+            end("reply", "b"),
+        ]);
+        assert_eq!(
+            recipients(&moved, 1),
+            [json!({"worker":"b","step":1,"role":"writer","at":7,"replied":true})]
+        );
+        assert!(recipients(&moved, 2).is_empty());
+        let running = record(vec![send("a")]);
+        assert_eq!(recipients(&running, 1)[0]["replied"], false);
+    }
+}

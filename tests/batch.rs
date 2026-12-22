@@ -217,12 +217,8 @@ print(json.dumps(dict(version=1, observed_at=now,
     }
 
     fn observe(&self, window: &str, reset: u64) {
-        self.observe_at(window, reset, now());
-    }
-
-    fn observe_at(&self, window: &str, reset: u64, at: u64) {
         let path = self.root().join("sample.json");
-        let sample = json!({"version":1,"observed_at":at,
+        let sample = json!({"version":1,"observed_at":now(),
             "windows":{(window):{"remaining_bps":10000,"reset_at":reset}}});
         fs::write(&path, sample.to_string()).unwrap();
         let result = Command::new(env!("CARGO_BIN_EXE_spool"))
@@ -667,14 +663,22 @@ fn early_wake_and_unrelated_updates_share_one_wait_budget() {
     // One grant can fund only the first job. Waking partway through the wait
     // must leave just its unused portion for the second job.
     let batch = Batch::with_passive_window(&[("first", "credit"), ("second", "credit")]);
-    let initial = now() - 3;
-    let reset = initial + 3600;
-    batch.observe_at("dashboard", reset, initial);
-    // Start with a previously accepted reading whose five-second TTL has
-    // elapsed. The next valid reading belongs to the same provider period.
-    thread::sleep(Duration::from_secs(2));
+    let reset = now() + 3600;
+    batch.observe("dashboard", reset);
+    // Age the accepted reading past the five seconds one stays valid. The
+    // next valid reading belongs to the same provider period.
+    let mut ledger = batch.ledger();
+    let reading = &mut ledger["usage"]["dashboard"]["observation"]["observed_at"];
+    *reading = json!(reading.as_u64().unwrap() - 10);
+    fs::write(
+        batch.root().join(".spool/capacity.json"),
+        ledger.to_string(),
+    )
+    .unwrap();
+    let wait = Duration::from_secs(3);
+    let began = Instant::now();
     thread::scope(|scope| {
-        let running = scope.spawn(|| batch.run(&["--allow", "credit", "--wait-seconds", "4"], 1));
+        let running = scope.spawn(|| batch.run(&["--allow", "credit", "--wait-seconds", "3"], 1));
         let first = batch.waiting_report();
         assert!(
             first["jobs"][0]["reason"]
@@ -683,24 +687,20 @@ fn early_wake_and_unrelated_updates_share_one_wait_budget() {
                 .contains("stale observation")
         );
         let start = Instant::now();
-        for _ in 0..6 {
+        for _ in 0..4 {
             batch.observe("other", reset);
             thread::sleep(Duration::from_millis(250));
         }
         assert!(!batch.root().join("calls").exists());
+        let woken = start.elapsed();
         batch.observe("dashboard", reset);
         let finished = running.join().unwrap();
         let elapsed = start.elapsed();
         assert_eq!(finished["jobs"][0]["status"], "verified");
         assert_eq!(finished["jobs"][1]["status"], "blocked");
         assert_eq!(batch.calls(), "credit writer\n");
-        assert!(
-            elapsed >= Duration::from_millis(3500),
-            "wait cut short: {elapsed:?}"
-        );
-        assert!(
-            elapsed < Duration::from_millis(5700),
-            "wait restarted: {elapsed:?}"
-        );
+        assert!(began.elapsed() >= wait, "wait cut short: {elapsed:?}");
+        // A second full wait would begin at the first wake.
+        assert!(elapsed < woken + wait, "wait restarted: {elapsed:?}");
     });
 }

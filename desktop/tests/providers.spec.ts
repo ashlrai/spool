@@ -1,4 +1,5 @@
-import { expect, test, type Page } from '@playwright/test'
+import { type Page } from '@playwright/test'
+import { expect, test } from './app'
 import type { ProviderReport } from '../src/Providers'
 import type { Operation, Snapshot } from '../src/types'
 

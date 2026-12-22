@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import type { Theme } from './layout'
 import { invoke } from '@tauri-apps/api/core'
 import type { Access, Catalog, Control, Draft, Factory, History, LeadFocus, Maintenance, Operation, Page, Setup, Sheet, Snapshot, Turn, Workspace } from './types'
 import { leaderRouting, workerName } from './model'
@@ -30,7 +31,11 @@ export function useSpool(){
   const [sheet,setSheet]=useState<Sheet|null>(null)
   const [page,setPage]=useState<Page>('overview')
   const [panel,setPanel]=useState(window.innerWidth>=1140)
-  const [theme,setTheme]=useState(()=>localStorage.getItem('theme')??(window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'))
+  const [theme,setTheme]=useState<Theme>(()=>{
+    const saved=localStorage.getItem('theme')
+    if(saved==='light'||saved==='dim'||saved==='dark')return saved
+    return window.matchMedia('(prefers-color-scheme: dark)').matches?'dim':'light'
+  })
   const [notice,setNotice]=useState('')
   const [error,setError]=useState('')
   const [readError,setReadError]=useState('')
@@ -59,7 +64,12 @@ export function useSpool(){
   const close=useCallback(()=>{setSheet(null)},[])
   const open=useCallback((value:Sheet)=>{setError('');setSheet(value)},[])
 
-  useEffect(()=>{document.documentElement.dataset.theme=theme;localStorage.setItem('theme',theme)},[theme])
+  // Dim is a shade of dark, so every existing dark rule applies to both.
+  useEffect(()=>{
+    const root=document.documentElement
+    root.dataset.theme=theme==='light'?'light':'dark';root.dataset.shade=theme==='dim'?'dim':''
+    localStorage.setItem('theme',theme)
+  },[theme])
   useEffect(()=>{if(notice){const t=setTimeout(()=>setNotice(''),4400);return()=>clearTimeout(t)}},[notice])
   useEffect(()=>{
     const t=setInterval(()=>{if(!document.hidden)setNow(seconds())},1000)

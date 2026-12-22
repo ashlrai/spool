@@ -1,5 +1,6 @@
-import { test as base, expect, type Page } from '@playwright/test'
-import type { Maintenance, Operation, Snapshot, Workspace } from '../src/types'
+import { type Locator, type Page } from '@playwright/test'
+import { test as base, expect } from './app'
+import type { Maintenance, News, Operation, Snapshot, Workspace } from '../src/types'
 import type { ComputeSample } from '../src/Compute'
 
 // Drive the shipped views at the Tauri boundary. No underlying command,
@@ -8,7 +9,12 @@ const pool='1'.repeat(64),approval='2'.repeat(64),gb=1024**3
 const cached={op:'models',refresh:false,qualify:false}
 const candidate='gpt-example-2'
 const qualify={op:'models',refresh:false,qualify:true,resource:'codex',expectModel:candidate}
-const button=(page:Page,name:string)=>page.getByRole('button',{name,exact:true})
+const button=(page:Page|Locator,name:string)=>page.getByRole('button',{name,exact:true})
+// With SPOOL_TEST_SHOTS set, keep a picture of the state for review.
+const shot=async(page:Page,name:string)=>{
+  const dir=process.env.SPOOL_TEST_SHOTS
+  if(dir)await page.screenshot({path:`${dir}/${name}.png`,fullPage:true})
+}
 const visit=(page:Page,name:string)=>page.getByRole('navigation').getByRole('button',{name,exact:true}).click()
 
 function factory(){
@@ -51,7 +57,8 @@ function factory(){
     categories:{inventory:{files:2,bytes:1024},scratch:{files:1,bytes:gb-1024}}})
   const plans={local:plan('a'),studio:plan('b'),lab:{...plan('c'),state:'blocked',truncated:true},offline:{scan_failed:true}}
   const calls:Operation[]=[]
-  const state={workspace,snapshot,models,releases,calls,policy:policy as Maintenance|null,changed:false,maintenanceBusy:false,cleanup:'applied'}
+  const state={workspace,snapshot,models,releases,calls,policy:policy as Maintenance|null,changed:false,maintenanceBusy:false,cleanup:'applied',
+    news:{checked_at:0,unread:0,findings:[],sources:[]} as News}
   function invoke(req:Operation){
     calls.push(req)
     switch(req.op){
@@ -73,10 +80,21 @@ function factory(){
         return {...header,tools,machines,current:'0.1.0',source_supported:true,maintaining:state.maintenanceBusy,
           authorized:!!p&&workspace.maintenance===approval,policy_sha256:p?approval:null,last:null,next_at:p?0:null,
           policy:p&&{version:1,pool_sha256:pool,hosts:p.fleet?['local','studio']:['local'],tools:p.tools,
-            models:p.models,qualify:p.qualify,integrations:p.integrations,cleanup:p.cleanup,spool_cli:p.spoolCli,
+            models:p.models,qualify:p.qualify,integrations:p.integrations,cleanup:p.cleanup,news:p.news,news_readers:p.newsReaders,spool_cli:p.spoolCli,
             spool_desktop:p.spoolDesktop,source:p.source,interval_hours:p.intervalHours},
           releases:p?.spoolCli?releases:null,checked:req.refresh?{...header,machines,releases}:undefined}
       }
+      case 'news':return state.news
+      case 'newsCheck':return state.news={...state.news,checked_at:now,unread:3,sources:[
+        {id:'codex',name:'Codex',used:true,url:'https://learn.chatgpt.com/docs/changelog',read_at:now,failing:false,unread:2,latest:{title:'Codex CLI Release: 0.179.0',at:now-86400*4,url:'https://learn.chatgpt.com/docs/changelog'}},
+        {id:'claude-code',name:'Claude Code',used:true,url:'https://code.claude.com/docs/en/changelog',read_at:now,failing:false,unread:1,latest:{title:'2.1.354',at:null,url:'https://code.claude.com/docs/en/changelog'}},
+        {id:'ollama',name:'Ollama',used:true,url:'https://github.com/ollama/ollama/releases',read_at:now-86400,failing:true,unread:0,latest:null}]}
+      case 'newsRead':return state.news={...state.news,status:'read',unread:0,read:{entries:3,found:2,by:'codex',units:1},findings:[
+        {id:'aaaaaaaaaaaa',source:'codex',name:'Codex',title:'Codex CLI Release: 0.179.0',at:now-86400*4,url:'https://learn.chatgpt.com/docs/changelog',kind:'breaking',
+          summary:'The example flag is retired next month.',advice:'Move the Codex worker to `--new-flag` before then.',spool:true,by:'codex',found_at:now},
+        {id:'bbbbbbbbbbbb',source:'claude-code',name:'Claude Code',title:'2.1.354',at:null,url:'https://code.claude.com/docs/en/changelog',kind:'feature',
+          summary:'Print mode can report when each limit resets.',advice:'Read resets from it, so work lands before a limit expires.',spool:false,by:'codex',found_at:now}]}
+      case 'newsDismiss':return state.news={...state.news,read:undefined,findings:state.news.findings.filter(f=>f.id!==req.id)}
       case 'maintenance':
         state.policy=req.policy
         workspace.maintenance=req.policy?approval:null
@@ -103,7 +121,7 @@ const test=base.extend<{fixture:ReturnType<typeof factory>['state']}>({
     page.on('pageerror',err=>violations.push(err.message))
     await page.route(/^https?:\/\//,route=>{
       const origin=new URL(route.request().url()).origin
-      if(origin===new URL(baseURL!).origin)return route.continue()
+      if(origin===new URL(baseURL!).origin)return route.fallback()
       violations.push(origin)
       return route.abort()
     })
@@ -203,6 +221,11 @@ test('saved policy needs local approval before idle maintenance, and approval ca
   await button(page,'Review scope').click()
   await page.getByRole('checkbox',{name:/Include connected/}).check()
   await page.getByRole('checkbox',{name:/Storage cleanup/}).check()
+  await page.getByRole('checkbox',{name:/^Changelogs/}).check()
+  const reader=page.getByRole('combobox',{name:/Read by/})
+  await expect(page.getByText('Uses no calls.')).toBeVisible()
+  await reader.selectOption('codex')
+  await expect(page.getByText(/One call a pass/)).toBeVisible()
   const cli=page.getByRole('checkbox',{name:/Update the managed CLI/})
   const desktop=page.getByRole('checkbox',{name:/Pair Desktop/})
   await expect(desktop).toBeDisabled()
@@ -212,11 +235,11 @@ test('saved policy needs local approval before idle maintenance, and approval ca
   await cli.uncheck()
   await expect(desktop).not.toBeChecked()
   await expect(page.getByRole('checkbox',{name:/Build Desktop/})).not.toBeChecked()
-  await page.getByRole('combobox').selectOption('12')
+  await page.getByRole('combobox',{name:/Check when idle/}).selectOption('12')
   await button(page,'Approve maintenance').click()
   await expect(page.getByText('Approved on this device')).toBeVisible()
   expect(fixture.calls.filter(c=>c.op==='maintenance')).toEqual([{op:'maintenance',policy:{
-    tools:['codex'],fleet:true,cleanup:true,models:false,qualify:false,integrations:false,
+    tools:['codex'],fleet:true,cleanup:true,news:true,newsReaders:['codex'],keepImprove:false,models:false,qualify:false,integrations:false,
     source:false,spoolCli:false,spoolDesktop:false,intervalHours:12}}])
   await button(page,'Run maintenance').click()
   await expect(page.getByText(/Deferred until active/)).toBeVisible()
@@ -225,6 +248,28 @@ test('saved policy needs local approval before idle maintenance, and approval ca
   await button(page,'Confirm removal').click()
   await expect(button(page,'Set up maintenance')).toBeVisible()
   expect(fixture.calls.filter(c=>c.op==='maintenance').at(-1)).toEqual({op:'maintenance',policy:null})
+})
+
+test('changelogs are collected free, read by one worker and shown as short advice',async({page,fixture})=>{
+  await page.goto('/')
+  await visit(page,'Updates')
+  const news=page.getByRole('region',{name:'What’s new'})
+  await expect(news.getByText(/follow the official changelogs/)).toBeVisible()
+  await button(news,'Check changelogs').click()
+  await expect(news.getByText('3 new entries')).toBeVisible()
+  await expect(news.getByText('1 unavailable')).toBeVisible()
+  expect(fixture.calls.some(c=>c.op==='newsRead')).toBe(false)
+  await button(news,'Read them').click()
+  await expect(news.getByRole('heading',{name:'The example flag is retired next month.'})).toBeVisible()
+  await expect(news.locator('.newsItem code')).toHaveText('--new-flag')
+  await expect(news.getByText('Spool itself could adopt this.')).toBeVisible()
+  // Text from outside never becomes a link that a click could follow.
+  await expect(news.getByRole('link')).toHaveCount(0)
+  await news.locator('summary').click()
+  await shot(page,'desk-news')
+  await news.getByRole('button',{name:'Dismiss'}).first().click()
+  await expect(news.getByRole('heading',{name:/example flag/})).toHaveCount(0)
+  expect(fixture.calls.filter(c=>c.op.startsWith('news')).map(c=>c.op)).toEqual(['news','newsCheck','newsRead','newsDismiss'])
 })
 
 test('normal quit is suggested only for staged versions with a matching revision',async({page,fixture})=>{

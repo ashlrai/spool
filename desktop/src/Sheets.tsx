@@ -1,10 +1,14 @@
 import { useEffect, useState } from 'react'
-import { ArrowRight, Check, ChevronRight, Clipboard, Copy, Download, FileDiff, GitFork, ListTodo, Play, Search, Settings2 } from 'lucide-react'
-import { absolute, currentJobs, elapsed, formatNum, jobName, meterName, otherCapabilities, pretty, recent, shortId, targetLabel, targetReady, time, views, workerName } from './model'
+import { ArrowRight, Check, Clipboard, Copy, Download, FileDiff, GitFork, ListTodo, Play, Search, Settings2 } from 'lucide-react'
+import { absolute, currentJobs, duration, elapsed, formatNum, jobName, meterName, otherCapabilities, pretty, recent, runName, shortId, targetLabel, targetReady, views, workerName } from './model'
 import { AddJob, LeaderOrder, NewFactory, Review, Settings, SetupGuide, WorkControls } from './Factory'
 import { CheckRow, Detail, Empty, Host, Kbd, Modal, Spin, State, Status, WorkerLabel, WorkerMark, WorkerNames, ResourceName } from './ui'
+import { PhoneAccess } from './Phone'
+import { NoteBar, NoteList, takesNotes, useNotes } from './Notes'
+import { TraceView } from './Trace'
+import { Markdown } from './Reading'
 import type { App } from './useSpool'
-import type { Case, Challenge, Details, Job, Page, Sheet, Trace } from './types'
+import type { Case, Challenge, Details, Job, Page, Sheet } from './types'
 
 function AgentDetail({app,id}:{app:App;id:string}){
   const s=app.snapshot!, w=s.workers[id]
@@ -49,44 +53,30 @@ function Diff({patch}:{patch:string}){
     {lines.length>4000&&<p className="caption">Showing 4,000 lines. Save the patch for the complete diff.</p>}
   </div>
 }
-function TraceRows({events}:{events:Trace[]}){
-  return <div className="events">{[...events].reverse().map(e=><details key={e.seq}>
-    <summary><ChevronRight size={13}/><time title={absolute(e.at)}>{time(e.at)}</time><b>{pretty(e.event)}</b>
-      {Array.isArray(e.detail.workers)&&<WorkerNames ids={e.detail.workers}/>}
-      {typeof e.detail.passed==='boolean'&&<span className={e.detail.passed?'good':'bad'}>{e.detail.passed?'Passed':'Failed'}</span>}
-      {typeof e.detail.elapsed_ms==='number'&&<span>{(e.detail.elapsed_ms/1000).toFixed(1)}s</span>}
-    </summary>
-    <pre>{JSON.stringify(e.detail,null,2)}</pre>
-  </details>)}</div>
-}
-
-function JobSheet({app,job:j,diff}:{app:App;job:Job;diff:boolean}){
-  const [tab,setTab]=useState(diff&&j.status==='verified'?'diff':'details')
+function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:string}){
+  const [tab,setTab]=useState(diff&&j.status==='verified'?'diff':focus!==undefined?'trace':'details')
   const [details,setDetails]=useState<Details>()
-  const [trace,setTrace]=useState<Trace[]>()
   const [patch,setPatch]=useState<string>()
   const [failure,setFailure]=useState('')
-  const loaded=tab==='details'?!!details:tab==='trace'?!!trace:!!patch
+  const {notes,failure:noteFailure,setNotes}=useNotes(app,j)
+  const loaded=tab==='notes'||tab==='trace'||(tab==='details'?!!details:!!patch)
   const call=app.call
   useEffect(()=>{
     let alive=true
-    let timer: ReturnType<typeof setTimeout>
     async function get(){
       setFailure('')
+      if(tab==='notes'||tab==='trace')return
       try{
         if(tab==='details'){
           const d=await call<Details>({op:'describe',id:j.id});if(alive)setDetails(d)
-        }else if(tab==='trace'){
-          const rows=await call<Trace[]>({op:'trace',run:j.run})
-          if(alive){setTrace(rows);if(j.status==='running')timer=setTimeout(get,1800)}
         }else{
           const data=await call<{patch:string}>({op:'patch',id:j.id});if(alive)setPatch(data.patch)
         }
       }catch(e){if(alive)setFailure(String(e))}
     }
     void get()
-    return()=>{alive=false;clearTimeout(timer)}
-  },[call,tab,j.id,j.run,j.status])
+    return()=>{alive=false}
+  },[call,tab,j.id,j.status])
   const save=()=>app.perform(async()=>{
     const out=await call<{file:string}|null>({op:'save',kind:'patch',id:j.id})
     if(out){app.close();app.tell('Saved '+out.file)}
@@ -94,17 +84,21 @@ function JobSheet({app,job:j,diff}:{app:App;job:Job;diff:boolean}){
   const community=details?.family==='community-pace'||j.id.startsWith('community-')
   return <Modal app={app} title={jobName(j.id)} wide>
     <div className="body">
-      <div className="jobMeta"><Status state={j.status}/><WorkerLabel id={j.writer}/><span>{j.units} units</span><span>{j.handoffs} handoffs</span></div>
+      <div className="jobMeta"><Status state={j.status}/>
+        {j.calling?<><WorkerNames ids={j.calling.workers}/><span>{j.calling.role==='reader'?'reviewing':'writing'}, attempt {j.calling.step}, {duration(app.now-j.calling.at)}</span></>:
+          <WorkerLabel id={j.writer}/>}
+        <span>{j.units} {j.units===1?'unit':'units'}</span>{j.handoffs>0&&<span>{j.handoffs} {j.handoffs===1?'handoff':'handoffs'}</span>}</div>
       <div className="segmented">
         <button aria-pressed={tab==='details'} onClick={()=>setTab('details')}>Mission</button>
+        {(takesNotes(j)||!!j.notes)&&<button aria-pressed={tab==='notes'} onClick={()=>setTab('notes')}>Notes{!!j.notes&&<span>{j.notes}</span>}</button>}
         <button disabled={!j.binding} aria-pressed={tab==='trace'} onClick={()=>setTab('trace')}>Trace</button>
         {j.status==='verified'&&<button aria-pressed={tab==='diff'} onClick={()=>setTab('diff')}><FileDiff size={14}/>Patch</button>}
       </div>
-      {j.pending&&<div className="hint">This job has an outstanding reservation. Confirm that the worker stopped before manual settlement.</div>}
+      {j.pending&&j.status!=='running'&&<div className="hint">This job has an outstanding reservation. Confirm that the worker stopped before manual settlement.</div>}
       {j.reason&&<p className="hint">{pretty(j.reason)}</p>}
       {failure?<div className="errorBox">{failure}</div>:!loaded?<Spin text="Reading receipt…"/>:
-      tab==='diff'?<Diff patch={patch!}/>:tab==='trace'?<TraceRows events={trace!}/>:details&&<>
-        <p className="statement">{details.goal}</p>
+      tab==='notes'?<NoteList app={app} job={j} notes={notes} failure={noteFailure}/>:tab==='diff'?<Diff patch={patch!}/>:tab==='trace'?<TraceView app={app} run={j.run} live={j.status==='running'} focus={focus}/>:details&&<>
+        <div className="statement"><Markdown app={app} text={details.goal} title="Goal"/></div>
         <Detail label="Job ID"><code>{j.id}</code></Detail>
         <Detail label="Family">{details.family}</Detail>
         <Detail label="Writable">{details.writable.join(', ')}</Detail>
@@ -116,6 +110,7 @@ function JobSheet({app,job:j,diff}:{app:App;job:Job;diff:boolean}){
         <Detail label="Pool revision"><code>{j.pool_sha256}</code></Detail>
       </>}
     </div>
+    {takesNotes(j)&&!community&&<NoteBar app={app} job={j} notes={notes} sent={n=>{setNotes(n);setTab('notes')}}/>}
     <div className="modalActions">
       {j.status==='verified'&&community&&<button className="btn" onClick={()=>app.perform(async()=>{
         const item=await call<Case>({op:'export',id:j.id});app.open({type:'case',item,job:j.id})
@@ -197,6 +192,7 @@ function CommandMenu({app}:{app:App}){
   const actions=Object.entries(views).map(([page,name],i)=>({name,key:i<10?String((i+1)%10):'',run:()=>app.navigate(page as Page)}))
   const list=[...actions,{name:'New job',key:'N',run:()=>{if(app.requireTrust())app.open({type:'add'})}},
     {name:'Settings',key:',',run:()=>app.open({type:'access'})},
+    {name:'Phone access',key:'',run:()=>{if(app.requireTrust())app.open({type:'phone'})}},
     {name:'Refresh usage and probes',key:'R',run:()=>{app.close();void app.pull(true)}},
     {name:'Message the leader',key:'L',run:()=>{app.close();app.setPanel(true);requestAnimationFrame(()=>document.getElementById('leader-message')?.focus())}},
     ...Object.keys(app.snapshot?.workers??{}).map(id=>({worker:id,name:workerName(id)+' · '+id,key:'',run:()=>app.open({type:'agent',id})})),
@@ -206,14 +202,15 @@ function CommandMenu({app}:{app:App}){
     <div className="body">
       <label className="search wideSearch"><Search size={16}/><input type="search" aria-label="Search views, agents and jobs" placeholder="Search views, agents and jobs…" data-focus value={value} onChange={e=>{setValue(e.target.value);setIndex(0)}}
         onKeyDown={e=>{
-          if(e.key==='Enter')list[index]?.run()
+          // The same key press must not reach the button that gets focus back.
+          if(e.key==='Enter'){e.preventDefault();list[index]?.run()}
           if((e.key==='ArrowDown'||e.key==='ArrowUp')&&list.length){e.preventDefault()
             const next=(index+(e.key==='ArrowDown'?1:-1)+list.length)%list.length;setIndex(next)
             document.getElementById('option-'+next)?.scrollIntoView({block:'nearest'})
           }
         }}/></label>
       <div className="commands">{list.map((item,i)=><button type="button" key={i} id={'option-'+i} className={index===i?'focused':''} onMouseMove={()=>setIndex(i)} onClick={item.run}>
-        {'worker' in item?<WorkerMark id={String(item.worker)} size={16}/>:item.name==='Settings'?<Settings2 size={15}/>:item.key?<ArrowRight size={15}/>:<ListTodo size={15}/>}<span>{item.name}</span>
+        {'worker' in item?<WorkerMark id={String(item.worker)} size={20}/>:item.name==='Settings'?<Settings2 size={15}/>:item.key?<ArrowRight size={15}/>:<ListTodo size={15}/>}<span>{item.name}</span>
         {item.key&&<Kbd command>{item.key}</Kbd>}</button>)}</div>
       {!list.length&&<Empty title="No matches" body="Try a worker name or job ID."/>}
     </div>
@@ -225,6 +222,7 @@ export function Sheets({app,sheet}:{app:App;sheet:Sheet}){
     case 'factory':return <NewFactory app={app} starter={sheet.starter}/>
     case 'access':return <Settings app={app}/>
     case 'route':return <LeaderOrder app={app}/>
+    case 'phone':return <PhoneAccess app={app}/>
     case 'add':return <AddJob app={app}/>
     case 'setup':return <SetupGuide app={app} setup={sheet.setup}/>
     case 'work':return <WorkControls app={app}/>
@@ -233,9 +231,10 @@ export function Sheets({app,sheet}:{app:App;sheet:Sheet}){
     case 'case':return <CaseDetail app={app} item={sheet.item} job={sheet.job}/>
     case 'challenge':return <ChallengeDetail app={app} challenge={sheet.challenge}/>
     case 'command':return <CommandMenu app={app}/>
+    case 'trace':return <Modal app={app} title={runName(sheet.run)} wide><div className="body"><TraceView app={app} run={sheet.run} focus={sheet.call}/></div></Modal>
     case 'job':{
       const job=app.snapshot?.queue.jobs.find(j=>j.id===sheet.id)
-      return job?<JobSheet app={app} job={job} diff={!!sheet.diff}/>:<Modal app={app} title="Missing job"><p className="body">This job is missing from the latest queue receipt.</p></Modal>
+      return job?<JobSheet app={app} job={job} diff={!!sheet.diff} focus={sheet.call}/>:<Modal app={app} title="Missing job"><p className="body">This job is missing from the latest queue receipt.</p></Modal>
     }
   }
 }

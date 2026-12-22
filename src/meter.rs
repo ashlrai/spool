@@ -301,10 +301,9 @@ impl Collected {
                         .usage
                         .observed_at(id)
                         .is_none_or(|t| t <= self.observed_at)
-                    && ledger
-                        .failures
-                        .get(id)
-                        .is_none_or(|f| f.at <= self.observed_at && !f.passive),
+                    && ledger.failures.get(id).is_none_or(
+                        |f| f.at < self.observed_at || (f.at == self.observed_at && !f.passive)
+                    ),
                 "disabled window changed during collection"
             );
         }

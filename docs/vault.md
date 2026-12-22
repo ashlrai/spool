@@ -1,0 +1,124 @@
+# Keys and accounts
+
+Agents need keys to do useful work, and an agent that holds a key can leak it:
+into a log, a commit, a prompt or a chat. Spool lets an agent **use** a key
+without ever **holding** it.
+
+```sh
+spool vault set OPENAI_API_KEY        # paste it once, it is never shown again
+spool vault run -- claude             # agents get a stand-in that works
+```
+
+Inside that program `OPENAI_API_KEY` is a random stand-in and
+`OPENAI_BASE_URL` points at a small proxy on this computer. The proxy swaps
+the stand-in for the key, only in request headers, and only on the way to
+`api.openai.com`. Sent anywhere else, the stand-in is refused. If an answer
+quotes the key, the program sees `[OPENAI_API_KEY]`. When the program ends,
+the stand-in stops working.
+
+## Bring the keys you already have
+
+```sh
+spool vault import .env --clean
+```
+
+Spool knows where the keys of about twenty services belong. It keeps those,
+lists the ones it doesn't recognize, and with `--clean` takes the values out
+of the file. If a name is there twice, the last line counts, as it does for
+programs. The other one stays in the file and is listed. Comments and references
+such as `${OTHER_KEY}` are left alone. For any other key, say where it may go:
+
+```sh
+spool vault set ACME_API_KEY --for api.acme.dev
+```
+
+Every key `NAME` also gets a `NAME_URL`, so an agent can call any service:
+
+```sh
+curl "$ACME_API_KEY_URL/v1/items" -H "Authorization: Bearer $ACME_API_KEY"
+```
+
+This works with `Bearer`, custom headers such as `x-api-key`, and the name and
+password form that Git and Stripe use. Answers stream as they arrive. A service
+on your own computer works too: `--for localhost:8124`.
+
+Some tools insist on the real key. `gh` and most other command line tools call
+their service directly, and a stand-in in `GH_TOKEN` even hides the sign-in that
+`gh` has. Telegram wants its token in the address. `--open` keeps a key that is
+handed over as it is, only when you name it with `--with`. Its value is taken
+out of whatever the program prints into a pipe, but the program itself can do
+anything with it.
+
+## One vault for everything
+
+Keys are per person, not per project. A worker in your pool that lists
+`OPENAI_API_KEY` under `env` finds it in the vault when it isn't set. It gets
+the key itself, not a stand-in. To use a key on another of your computers:
+
+```sh
+spool vault send OPENAI_API_KEY --to studio
+```
+
+The value travels inside SSH and is never part of a command.
+
+## The right account for each organization
+
+`gh`, `aws` and most tools act as whoever signed in last on the whole computer.
+That is how a change for one client lands in another client's account.
+
+```sh
+spool account add work --owner acme --email you@acme.dev
+spool as work -- gh auth login        # once
+spool as -- gh pr create              # from then on
+```
+
+The owner of the repository's Git remote decides which account is used. That is
+the one called `origin`, or the only one. If an account isn't for that owner, or
+none is, Spool says so and runs nothing. The program gets that account's own
+sign-ins for `gh`, `aws`, `gcloud`, `az`, `docker`, `kubectl` and `npm`, its own
+Git address and all of its own keys (`spool vault set work/GH_TOKEN --open`).
+Keys that aren't for an account come along as stand-ins, except those that sign
+in to a tool, such as `GITHUB_TOKEN`. Tokens in variables of the surrounding shell
+are left behind, and so are Git settings from `GIT_CONFIG_COUNT`.
+
+It works for MCP servers as well. Put `spool` in front of the server's command:
+
+```json
+{"command": "spool", "args": ["as", "work", "--", "npx", "-y", "some-mcp-server"]}
+```
+
+## What it does and doesn't protect
+
+- Keys are kept in the login keychain on a Mac. Elsewhere, and in a Mac session
+  without a keychain such as SSH, they are in files that only you can read. So
+  are keys of more than about 1,900 characters. `spool vault list` says which.
+- A stand-in protects a key from logs, prompts, commits, crash reports and
+  other hosts. An agent can still *use* the key at its service while it runs.
+- A key is taken out of an answer in the form it was sent. If a service encodes
+  it in another way, splits it, or compresses its answer unasked, the program
+  can see it.
+- Stand-ins need a program on this computer and a direct connection. A container
+  has a `localhost` of its own, WebSockets are refused, and the proxy doesn't use
+  `HTTPS_PROXY`. If your shell sets `HTTP_PROXY`, add `127.0.0.1` to `NO_PROXY`.
+- With an `--open` key and a pipe, Spool also waits for anything the program left
+  running that still holds its output.
+- Programs that run as you can ask the keychain or read your files, as they
+  always could. Run agents you don't trust in a sandbox.
+- With an account, Git over SSH uses the keys on this computer unless the
+  account has its own: `--ssh-key ~/.ssh/work`. If the server refuses that key,
+  an `IdentityFile` for the same host in `~/.ssh/config` is tried next. Git over
+  HTTPS has a password for github.com only, from the account's `gh`.
+- `gh` keeps its tokens in the keychain of the whole computer, by user name.
+  Before the first `gh auth login` in an account, `gh auth token` answers with
+  the sign-in from outside it.
+- `glab` has one sign-in for each host on the whole computer. Give an account
+  its own with `spool vault set work/GITLAB_TOKEN --open`. The same goes for
+  tools that aren't named above, such as `vercel` or `wrangler`.
+- `aws` keeps SSO sign-ins in `~/.aws` by the name of the session. Give each
+  account's session a name of its own.
+- `docker` keeps an account's passwords in a file that only you can read, not in
+  the keychain. It doesn't see your contexts, so set `DOCKER_HOST` if your engine
+  isn't at `/var/run/docker.sock`.
+- `spool account remove` deletes the account's folder. Run `gh auth logout` in
+  the account first to take its token out of the keychain. Its keys stay in the
+  vault until you remove them.

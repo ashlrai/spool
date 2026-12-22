@@ -75,7 +75,7 @@ export function TeamClient({team,app,refresh,close,accepted}:Props){
   return <dialog ref={box} aria-label="MCP setup" className="tmDialog tmClient"
     onCancel={e=>{e.preventDefault();if(!busy)close()}} onKeyDown={e=>e.stopPropagation()}>
     <div className="modalContent">
-      <div className="modalTitle"><h2><Brand id="mcp" size={19}/>MCP setup</h2>
+      <div className="modalTitle"><h2><Brand id="mcp" size={23}/>MCP setup</h2>
         <IconButton icon={X} text="Close MCP setup" disabled={busy} run={close}/></div>
       <div className="body">
         <p>Give a local agent its own inbox on this computer. The client starts Spool over standard input and output.</p>
@@ -88,7 +88,7 @@ export function TeamClient({team,app,refresh,close,accepted}:Props){
             maxLength={64} onChange={e=>{reset();setId(e.target.value)}}/></label>
           {id&&!available&&<p className="caption bad">Use a new ID with letters, digits, hyphens or underscores. Start with a letter or digit. The gb- prefix is reserved.</p>}
           <label className="field">Provider label<span className="tmProvider">
-            <Brand id={identityMark(provider)??'mcp'} size={18}/>
+            <Brand id={identityMark(provider)??'mcp'} size={22}/>
             <select value={provider} disabled={busy} onChange={e=>{reset();setProvider(e.target.value)}}>
               {providers.map(([value,name])=><option key={value} value={value}>{name}</option>)}
             </select>

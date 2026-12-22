@@ -1,0 +1,150 @@
+{
+  "version": 1,
+  "tools": [["rustc", "--version"], ["python3", "--version"], ["node", "--version"]],
+  "groups": [
+    {
+      "id": "style",
+      "run": ["cargo", "fmt", "--all", "--", "--check"],
+      "needs": ["Cargo.*", "src/**/*.rs", "tests/**/*.rs"]
+    },
+    {
+      "id": "lint",
+      "run": ["cargo", "clippy", "--all-targets", "--locked", "--", "-D", "warnings"],
+      "needs": ["Cargo.*", "src/**", "tests/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "desktop/public/**"],
+      "keep": ["target"],
+      "cores": 6
+    },
+    {
+      "id": "unit",
+      "run": ["python3", "-B", "tests/rust.py", "run", "spool"],
+      "needs": ["Cargo.*", "src/**", "tests/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "desktop/public/**"],
+      "first": ["python3", "-B", "tests/rust.py", "build"],
+      "keep": ["target"],
+      "cores": 3
+    },
+    {
+      "id": "engine",
+      "each": "tests/{name}.rs",
+      "run": ["python3", "-B", "tests/rust.py", "run", "{name}"],
+      "needs": ["Cargo.*", "src/**", "tests/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "desktop/public/**"],
+      "first": ["python3", "-B", "tests/rust.py", "build"],
+      "keep": ["target"],
+      "cores": 3
+    },
+    {
+      "id": "journeys",
+      "run": ["python3", "-B", "tests/journeys.py", "target/debug/spool"],
+      "needs": ["Cargo.*", "src/**", "tests/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "desktop/public/**"],
+      "first": ["python3", "-B", "tests/rust.py", "build"],
+      "keep": ["target"]
+    },
+    {
+      "id": "smoke",
+      "run": ["python3", "-I", "-S", "-O", "tests/platform_smoke.py", "target/debug/spool"],
+      "needs": ["Cargo.*", "src/**", "tests/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "desktop/public/**"],
+      "first": ["python3", "-B", "tests/rust.py", "build"],
+      "keep": ["target"]
+    },
+    {
+      "id": "recovery",
+      "run": ["python3", "-B", "examples/recovery.py", "target/debug/spool"],
+      "needs": ["Cargo.*", "src/**", "tests/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "desktop/public/**"],
+      "first": ["python3", "-B", "tests/rust.py", "build"],
+      "keep": ["target"]
+    },
+    {
+      "id": "proposals",
+      "run": ["sh", "-c", "SPOOL_BIN=target/debug/spool python3 -I -S -O examples/proposals.py"],
+      "needs": ["Cargo.*", "src/**", "tests/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "desktop/public/**"],
+      "first": ["python3", "-B", "tests/rust.py", "build"],
+      "keep": ["target"]
+    },
+    {
+      "id": "adapters",
+      "each": "adapters/test_{name}.py",
+      "run": ["python3", "-B", "-m", "unittest", "discover", "-s", "adapters", "-p", "test_{name}.py"],
+      "needs": ["adapters/**", "docs/**", "examples/**", "brand/**", "release/**", "!release/test_*"]
+    },
+    {
+      "id": "installer",
+      "each": "release/test_{name}.py",
+      "run": ["python3", "-I", "-S", "-O", "-m", "unittest", "discover", "-s", "release", "-p", "test_{name}.py"],
+      "needs": ["LICENSE", "release/**", "docs/releases.md", "adapters/**", "src/**", "tests/*.py", "Cargo.*", ".github/**", "desktop/*.*", "desktop/scripts/**", "desktop/src-tauri/**"]
+    },
+    {
+      "id": "bundle",
+      "each": "tests/test_{name}.py",
+      "run": ["python3", "-B", "-m", "unittest", "discover", "-s", "tests", "-p", "test_{name}.py"],
+      "needs": ["LICENSE", "tests/*.py", "release/**", "Cargo.*", "desktop/*.*", "desktop/scripts/**", "desktop/src-tauri/**"]
+    },
+    {
+      "id": "browser",
+      "run": ["sh", "-c", "node --test adapters/browser/*.test.js adapters/claude-usage/read.test.mjs"],
+      "needs": ["adapters/browser/**", "adapters/claude-usage/**"]
+    },
+    {
+      "id": "bench",
+      "run": ["python3", "-B", "-m", "unittest", "discover", "-s", "bench"],
+      "needs": ["bench/**"]
+    },
+    {
+      "id": "training",
+      "run": ["python3", "-B", "-m", "unittest", "discover", "-s", "training"],
+      "needs": ["training/**"]
+    },
+    {
+      "id": "cycle",
+      "run": ["python3", "-B", "-m", "unittest", "discover", "-s", "examples/cycle-repair"],
+      "needs": ["examples/cycle-repair/**"]
+    },
+    {
+      "id": "brands",
+      "run": ["node", "--experimental-strip-types", "--test", "desktop/src/brands/catalog.test.mjs"],
+      "needs": ["desktop/src/brands/**", "desktop/src/Spools.tsx", "desktop/public/**", "brand/**"]
+    },
+    {
+      "id": "markdown",
+      "run": ["node", "--experimental-strip-types", "--test", "desktop/src/markdown.test.mjs"],
+      "needs": ["desktop/src/markdown*"]
+    },
+    {
+      "id": "examples",
+      "run": ["python3", "-B", "-m", "unittest", "discover", "-s", "examples/discover"],
+      "needs": ["examples/**", "adapters/**", "!adapters/test_*", "src/**"]
+    },
+    {
+      "id": "ui",
+      "each": "desktop/tests/{name}.spec.ts",
+      "run": ["sh", "-c", "cd desktop && npx playwright test tests/{name}.spec.ts --workers 3"],
+      "needs": ["Cargo.*", "src/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "skills/**", "desktop/**", "!desktop/README.md"],
+      "first": ["sh", "-c", "cd desktop && npm ci --ignore-scripts --no-audit --no-fund && npm run pretest"],
+      "keep": ["target", "desktop/node_modules", "desktop/dist", "desktop/src-tauri/target", "desktop/src-tauri/binaries", "desktop/src-tauri/gen"],
+      "env": ["SPOOL_TEST_CHROME"],
+      "cores": 2
+    },
+    {
+      "id": "types",
+      "run": ["sh", "-c", "cd desktop && npx tsc --noEmit"],
+      "needs": ["Cargo.*", "src/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "skills/**", "desktop/**", "!desktop/README.md"],
+      "first": ["sh", "-c", "cd desktop && npm ci --ignore-scripts --no-audit --no-fund && npm run pretest"],
+      "keep": ["target", "desktop/node_modules", "desktop/dist", "desktop/src-tauri/target", "desktop/src-tauri/binaries", "desktop/src-tauri/gen"]
+    },
+    {
+      "id": "bridge",
+      "run": ["sh", "-c", "cd desktop/src-tauri && cargo fmt --all -- --check && cargo clippy --locked --no-default-features --all-targets -- -D warnings && cargo test --locked --no-default-features --all-targets"],
+      "needs": ["Cargo.*", "src/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "skills/**", "desktop/**", "!desktop/README.md"],
+      "first": ["sh", "-c", "cd desktop && npm ci --ignore-scripts --no-audit --no-fund && npm run pretest"],
+      "keep": ["target", "desktop/node_modules", "desktop/dist", "desktop/src-tauri/target", "desktop/src-tauri/binaries", "desktop/src-tauri/gen"],
+      "cores": 2
+    },
+    {
+      "id": "app",
+      "on": ["macos"],
+      "run": ["sh", "-c", "cd desktop/src-tauri && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked --all-targets"],
+      "needs": ["Cargo.*", "src/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "skills/**", "desktop/**", "!desktop/README.md"],
+      "first": ["sh", "-c", "cd desktop && npm ci --ignore-scripts --no-audit --no-fund && npm run pretest"],
+      "keep": ["target", "desktop/node_modules", "desktop/dist", "desktop/src-tauri/target", "desktop/src-tauri/binaries", "desktop/src-tauri/gen"],
+      "cores": 4
+    }
+  ]
+}

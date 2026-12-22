@@ -1,0 +1,1147 @@
+//! Run the checks a change needs, side by side, and never the same one twice.
+//!
+//! A check runs in a folder that holds only the files it is said to need. A
+//! missing file makes it fail, so a pass is a fact about exactly those files
+//! and can be remembered for as long as they stay the same. Every agent,
+//! worktree and branch shares that memory.
+use crate::{
+    spec::{Map, command_ok, hash, read, source_path},
+    store::{lock, now, save},
+    transport,
+};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    fs::{self, File},
+    path::{Path, PathBuf},
+    sync::{Condvar, Mutex},
+    time::Instant,
+};
+
+pub(crate) const FILE: &str = "checks.json";
+const MONTH: u64 = 30 * 86_400;
+const NAME: &str = "{name}";
+
+#[derive(clap::Args)]
+pub struct Options {
+    /// A folder inside the Git repository to check.
+    #[arg(default_value = ".")]
+    repo: PathBuf,
+    /// Check one commit instead of the files as they are now.
+    #[arg(long)]
+    commit: Option<String>,
+    /// Say what would run, and what is already known to pass.
+    #[arg(long)]
+    list: bool,
+    /// Run everything again, whatever is remembered.
+    #[arg(long)]
+    all: bool,
+    /// Only these groups, or checks such as `engine/vault`.
+    #[arg(long, value_name = "GROUP", conflicts_with = "except")]
+    only: Vec<String>,
+    /// Everything but these.
+    #[arg(long, value_name = "GROUP")]
+    except: Vec<String>,
+    /// One share of the checks, such as `2/3`, for computers that split them.
+    #[arg(long, value_name = "K/N", value_parser = share)]
+    part: Option<(usize, usize)>,
+    /// Processor cores to use. The default is whatever other work leaves free.
+    #[arg(long, value_parser = clap::value_parser!(u16).range(1..=256))]
+    jobs: Option<u16>,
+    /// Where passes, logs and build output are kept.
+    #[arg(long)]
+    memory: Option<PathBuf>,
+}
+
+fn share(text: &str) -> Result<(usize, usize), String> {
+    let part = text
+        .split_once('/')
+        .and_then(|(k, n)| Some((k.parse().ok()?, n.parse().ok()?)));
+    part.filter(|(k, n)| (1..=*n).contains(k))
+        .ok_or_else(|| "write it as 2/3".into())
+}
+
+/// Which checks to look at. The default is all of them.
+#[derive(Default)]
+pub(crate) struct Choice<'a> {
+    again: bool,
+    list: bool,
+    only: &'a [String],
+    except: &'a [String],
+    part: Option<(usize, usize)>,
+}
+
+/// `checks.json`, at the top of the repository.
+#[derive(schemars::JsonSchema, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Plan {
+    #[schemars(range(min = 1, max = 1))]
+    version: u8,
+    /// Commands whose output says which tools are installed, such as
+    /// `rustc --version`. A new tool version means every pass is earned again.
+    #[serde(default)]
+    tools: Vec<Vec<String>>,
+    #[schemars(length(min = 1, max = 64))]
+    groups: Vec<Group>,
+}
+
+#[derive(schemars::JsonSchema, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Group {
+    id: String,
+    /// The command. `{name}` stands for the part of `each` that varies.
+    run: Vec<String>,
+    /// One check for every file like this one, such as `tests/test_{name}.py`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    each: Option<String>,
+    /// Files the check can use. `*` matches inside a folder, `**` through
+    /// folders, and a leading `!` leaves files out again.
+    needs: Vec<String>,
+    /// Systems the group is for: `linux`, `macos` or `windows`. The default is
+    /// all of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    on: Vec<String>,
+    /// A build the whole group shares. It runs once, before the checks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    first: Vec<String>,
+    /// Build output to keep between runs, such as `target`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    keep: Vec<String>,
+    /// Environment variables to pass on. Everything but the path is withheld.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    env: Vec<String>,
+    /// Processor cores one of these checks keeps busy.
+    #[serde(default = "one")]
+    #[schemars(range(min = 1, max = 64))]
+    cores: usize,
+    /// How long one of these checks may take. One that takes ten times as long
+    /// as it used to is stopped sooner. A shared build has an hour.
+    #[serde(default = "seconds")]
+    #[schemars(range(min = 1, max = 7200))]
+    seconds: u64,
+}
+fn one() -> usize {
+    1
+}
+fn seconds() -> u64 {
+    300
+}
+
+/// Git's name for a file's content, and its mode.
+pub(crate) type Files = Map<(String, String)>;
+
+/// `*` stays inside one folder. `**` does not.
+fn matches(pattern: &[u8], path: &[u8]) -> bool {
+    match pattern {
+        [] => path.is_empty(),
+        [b'*', b'*', b'/', rest @ ..] => {
+            matches(rest, path)
+                || (0..path.len()).any(|i| path[i] == b'/' && matches(rest, &path[i + 1..]))
+        }
+        [b'*', b'*', rest @ ..] => (0..=path.len()).any(|i| matches(rest, &path[i..])),
+        [b'*', rest @ ..] => {
+            let end = path.iter().position(|c| *c == b'/').unwrap_or(path.len());
+            (0..=end).any(|i| matches(rest, &path[i..]))
+        }
+        [c, rest @ ..] => path.first() == Some(c) && matches(rest, &path[1..]),
+    }
+}
+
+fn select(files: &Files, patterns: &[String]) -> Files {
+    files
+        .iter()
+        .filter(|(path, _)| {
+            patterns
+                .iter()
+                .fold(false, |in_, p| match p.strip_prefix('!') {
+                    Some(p) => in_ && !matches(p.as_bytes(), path.as_bytes()),
+                    None => in_ || matches(p.as_bytes(), path.as_bytes()),
+                })
+        })
+        .map(|(path, id)| (path.clone(), id.clone()))
+        .collect()
+}
+
+fn varying<'a>(each: &str, path: &'a str) -> Option<&'a str> {
+    let (before, after) = each.split_once(NAME)?;
+    let name = path.strip_prefix(before)?.strip_suffix(after)?;
+    (!name.is_empty() && !name.contains('/')).then_some(name)
+}
+
+impl Group {
+    /// Its checks share one folder that outlives them.
+    fn built(&self) -> bool {
+        !self.first.is_empty() || !self.keep.is_empty()
+    }
+    fn shares(&self, other: &Self) -> bool {
+        self.built()
+            && self.first == other.first
+            && self.keep == other.keep
+            && self.needs == other.needs
+    }
+}
+
+impl Plan {
+    fn parse(raw: &[u8]) -> Result<Self> {
+        let plan: Self = serde_json::from_slice(raw).context("invalid checks.json")?;
+        let ids: BTreeSet<_> = plan.groups.iter().map(|g| &g.id).collect();
+        ensure!(
+            plan.version == 1
+                && (1..=64).contains(&plan.groups.len())
+                && ids.len() == plan.groups.len()
+                && plan.tools.iter().all(|t| command_ok(t)),
+            "checks.json needs version 1 and 1–64 groups with distinct names"
+        );
+        for g in &plan.groups {
+            crate::spec::identifier(&g.id)?;
+            ensure!(
+                command_ok(&g.run)
+                    && (g.first.is_empty() || command_ok(&g.first))
+                    && !g.needs.is_empty()
+                    && (1..=7200).contains(&g.seconds)
+                    && (1..=64).contains(&g.cores)
+                    && g.keep.iter().all(|k| source_path(k))
+                    && g.each.as_ref().is_none_or(|e| e.matches(NAME).count() == 1),
+                "group {} needs a command, the files it uses, and one {NAME} in `each`",
+                g.id
+            );
+        }
+        Ok(plan)
+    }
+}
+
+/// One repository, read through Git and never written to. What Git has to
+/// store about files not committed yet goes to the memory folder.
+pub(crate) struct Source<'a> {
+    repo: PathBuf,
+    /// Where Git keeps what this repository and its worktrees share.
+    objects: PathBuf,
+    memory: &'a Path,
+}
+
+fn objects(repo: &Path) -> Result<PathBuf> {
+    let cmd = transport::project_command(repo, &["rev-parse", "--git-common-dir"])?;
+    let out = transport::run(cmd, &[], 10_000, 1 << 16)?;
+    ensure!(out.success, "not a Git repository");
+    let dir = String::from_utf8(out.stdout)?;
+    Ok(repo.join(dir.trim()).canonicalize()?.join("objects"))
+}
+
+impl Source<'_> {
+    fn git(&self, args: &[&str], input: &[u8], limit: usize) -> Result<Vec<u8>> {
+        let mut cmd = transport::project_command(&self.repo, args)?;
+        cmd.env("GIT_INDEX_FILE", self.memory.join("index"))
+            .env("GIT_OBJECT_DIRECTORY", self.memory.join("objects"))
+            .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", &self.objects);
+        let out = transport::run(cmd, input, 300_000, limit)?;
+        ensure!(out.success, "git {} failed", args[0]);
+        Ok(out.stdout)
+    }
+
+    fn tree(&self, commit: Option<&str>) -> Result<String> {
+        if let Some(commit) = commit {
+            return Ok(format!("{commit}^{{tree}}"));
+        }
+        // The files as they are, ignored ones aside, without touching the
+        // operator's own index. Kept between runs, so only changes are read.
+        fs::create_dir_all(self.memory.join("objects"))?;
+        let _guard = lock(&self.memory.join("index-user"))?;
+        self.git(&["add", "--all", "--", ":/"], &[], 1 << 20)?;
+        let id = String::from_utf8(self.git(&["write-tree"], &[], 1 << 10)?)?;
+        Ok(id.trim().to_owned())
+    }
+
+    pub(crate) fn files(&self, tree: &str) -> Result<Files> {
+        let raw = self.git(
+            &["ls-tree", "-r", "-z", "--full-tree", tree],
+            &[],
+            256 << 20,
+        )?;
+        let mut files = Files::new();
+        for row in raw.split(|b| *b == 0).filter(|r| !r.is_empty()) {
+            let row = std::str::from_utf8(row).context("a file name is not UTF-8")?;
+            let (about, path) = row.split_once('\t').context("unexpected Git output")?;
+            let mut about = about.split(' ');
+            let (mode, kind, id) = (about.next(), about.next(), about.next());
+            // A submodule has no content here.
+            if kind == Some("blob") {
+                let entry = (id.unwrap_or_default(), mode.unwrap_or_default());
+                files.insert(path.to_owned(), (entry.0.into(), entry.1.into()));
+            }
+        }
+        Ok(files)
+    }
+
+    fn contents(&self, ids: BTreeSet<&str>) -> Result<BTreeMap<String, Vec<u8>>> {
+        let mut asked = String::new();
+        for id in &ids {
+            asked.push_str(id);
+            asked.push('\n');
+        }
+        let raw = self.git(&["cat-file", "--batch"], asked.as_bytes(), 2 << 30)?;
+        let mut rest = &raw[..];
+        let mut out = BTreeMap::new();
+        for id in ids {
+            let end = rest.iter().position(|b| *b == b'\n');
+            let (head, body) = rest.split_at(end.context("unexpected Git output")? + 1);
+            let size = std::str::from_utf8(head)?.trim().rsplit(' ').next();
+            let size: usize = size.unwrap_or_default().parse().context("missing file")?;
+            ensure!(body.len() > size, "unexpected Git output");
+            out.insert(id.to_owned(), body[..size].to_vec());
+            rest = &body[size + 1..];
+        }
+        Ok(out)
+    }
+
+    /// Make a folder hold exactly these files. Files already right are left
+    /// alone, so a build tool sees only what really changed.
+    fn lay(
+        &self,
+        dir: &Path,
+        was: &Files,
+        files: &Files,
+        own: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<()> {
+        for path in was.keys().filter(|p| !files.contains_key(*p)) {
+            let _ = fs::remove_file(dir.join(path));
+        }
+        let changed: Vec<_> = files
+            .iter()
+            .filter(|(path, id)| was.get(*path) != Some(id))
+            .collect();
+        let stored = changed.iter().filter(|(path, _)| !own.contains_key(*path));
+        let bodies = self.contents(stored.map(|(_, id)| id.0.as_str()).collect())?;
+        for (path, (id, mode)) in changed {
+            ensure!(source_path(path), "unsupported file name: {path}");
+            let to = dir.join(path);
+            fs::create_dir_all(to.parent().context("missing parent")?)?;
+            let _ = fs::remove_file(&to);
+            let body = own.get(path).unwrap_or_else(|| &bodies[id]);
+            #[cfg(unix)]
+            if mode == "120000" {
+                use std::os::unix::ffi::OsStrExt;
+                let target = std::ffi::OsStr::from_bytes(body);
+                std::os::unix::fs::symlink(target, &to)?;
+                continue;
+            }
+            fs::write(&to, body)?;
+            #[cfg(unix)]
+            if mode == "100755" {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&to, fs::Permissions::from_mode(0o755))?;
+            }
+            #[cfg(not(unix))]
+            let _ = mode;
+        }
+        Ok(())
+    }
+}
+
+/// The files each file names. A name counts where it is written in full, or on
+/// a line that imports it. Missing one is safe: the check fails in its small
+/// folder and gets the whole set instead.
+type Links<'a> = HashMap<&'a str, BTreeSet<&'a str>>;
+
+fn links<'a>(among: &'a Files, text: &BTreeMap<String, Vec<u8>>) -> Links<'a> {
+    let (mut names, mut stems) = (Links::new(), Links::new());
+    for path in among.keys() {
+        let base = path.rsplit('/').next().unwrap_or(path);
+        names.entry(base).or_default().insert(path);
+        let stem = base.split('.').next().unwrap_or(base);
+        stems.entry(stem).or_default().insert(path);
+    }
+    let part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.');
+    let mut out = Links::new();
+    for (path, (id, _)) in among {
+        // A document may be read by a test, but it uses none of what it names.
+        let prose = [".md", ".txt", ".html", ".css", ".svg"];
+        let Some(body) = text
+            .get(id)
+            .filter(|_| !prose.iter().any(|end| path.ends_with(end)))
+        else {
+            continue;
+        };
+        let near = out.entry(path).or_default();
+        for line in String::from_utf8_lossy(body).lines() {
+            let start = line.trim_start();
+            let import = ["import ", "from ", "mod ", "use ", "export ", "require"]
+                .iter()
+                .any(|k| start.starts_with(k))
+                || line.contains("import(")
+                || line.contains("import_module(")
+                || line.contains("require(");
+            for word in line.split(|c| !part(c)) {
+                near.extend(names.get(word.trim_matches('.')).into_iter().flatten());
+                if import {
+                    near.extend(word.split('.').filter_map(|w| stems.get(w)).flatten());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A file, the files it names, and the files those name in turn.
+fn follow<'a>(start: &'a str, links: &Links<'a>) -> BTreeSet<&'a str> {
+    let mut found = BTreeSet::from([start]);
+    let mut open = vec![start];
+    while let Some(path) = open.pop() {
+        for near in links.get(path).into_iter().flatten() {
+            if found.insert(near) {
+                open.push(near);
+            }
+        }
+    }
+    found
+}
+
+/// What earlier runs taught about one check.
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct Habit {
+    seconds: f64,
+    /// It uses files that nothing it names leads to.
+    #[serde(default)]
+    wide: bool,
+}
+
+struct Check<'a> {
+    id: String,
+    group: &'a Group,
+    run: Vec<String>,
+    files: Files,
+    /// Everything the group allows, when `files` is a smaller guess.
+    all: Option<Files>,
+    key: String,
+    known: bool,
+    /// Seconds it may take.
+    limit: u64,
+}
+
+struct Outcome {
+    id: String,
+    seconds: f64,
+    passed: bool,
+    /// What the first try said, when there was a second.
+    first: Option<String>,
+    log: PathBuf,
+}
+
+/// The end of a log, where the reason is.
+fn tail(log: &Path) -> String {
+    let text = fs::read(log).unwrap_or_default();
+    let text = String::from_utf8_lossy(&text);
+    let lines: Vec<_> = text.lines().collect();
+    lines[lines.len().saturating_sub(30)..].join("\n")
+}
+
+struct Room<'a> {
+    source: Source<'a>,
+    memory: &'a Path,
+    tools: Vec<String>,
+}
+
+impl Room<'_> {
+    fn key(&self, group: &Group, run: &[String], files: &Files) -> Result<String> {
+        let place = (std::env::consts::OS, std::env::consts::ARCH);
+        hash(&(
+            "check-v1",
+            place,
+            &self.tools,
+            run,
+            &group.first,
+            &group.env,
+            files,
+        ))
+    }
+
+    fn pass(&self, key: &str) -> PathBuf {
+        self.memory.join("passed").join(key)
+    }
+
+    fn command(
+        &self,
+        id: &str,
+        argv: &[String],
+        env: &[String],
+        limit: u64,
+        dir: &Path,
+    ) -> Result<bool> {
+        let (log, began) = (&self.log(id), Instant::now());
+        let file = File::create(log)?;
+        let command = transport::command(argv, dir, env)?;
+        // Too slow counts as a failure of the check, not of Spool.
+        let out = transport::run_logged(command, limit * 1000, file);
+        // For whoever watches. The report follows on stdout.
+        let mark = if matches!(out, Ok(true)) {
+            "✓"
+        } else {
+            "✗"
+        };
+        eprintln!("{mark} {id} {:.1} s", began.elapsed().as_secs_f64());
+        if let Err(error) = &out {
+            use std::io::Write;
+            let mut file = File::options().append(true).open(log)?;
+            writeln!(file, "\nspool: {error}")?;
+        }
+        Ok(out.unwrap_or(false))
+    }
+
+    fn check(&self, check: &Check, dir: &Path) -> Result<bool> {
+        self.command(&check.id, &check.run, &check.group.env, check.limit, dir)
+    }
+
+    /// In a fresh folder with a few files.
+    fn alone(&self, check: &Check, files: &Files) -> Result<bool> {
+        let dir = tempfile::tempdir()?;
+        // Without links on the way, as a real checkout would be.
+        let path = dir.path().canonicalize()?;
+        self.source
+            .lay(&path, &Files::new(), files, &BTreeMap::new())?;
+        self.check(check, &path)
+    }
+
+    fn log(&self, id: &str) -> PathBuf {
+        let name: String = id
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '.'
+                }
+            })
+            .collect();
+        self.memory.join("logs").join(name + ".log")
+    }
+}
+
+/// A folder kept between runs, for a group that builds something first.
+pub(crate) struct Kept {
+    pub(crate) dir: PathBuf,
+    list: PathBuf,
+    was: Files,
+    _guard: File,
+}
+
+impl Kept {
+    /// The first folder nobody else is using, cleared of what earlier checks
+    /// left behind. Only `keep` survives.
+    pub(crate) fn take(memory: &Path, name: &str, keep: &[String]) -> Result<Self> {
+        let base = memory.join("built").join(name);
+        fs::create_dir_all(&base)?;
+        for n in 0.. {
+            ensure!(n < 32, "too many builds of {name} at once");
+            let Ok(guard) = lock(&base.join(format!("{n}.lock"))) else {
+                continue;
+            };
+            let dir = base.join(n.to_string());
+            let list = base.join(format!("{n}.json"));
+            fs::create_dir_all(&dir)?;
+            let was: Files = if list.exists() {
+                read(&list)?
+            } else {
+                Files::new()
+            };
+            Self::clear(&dir, Path::new(""), &was, keep)?;
+            return Ok(Self {
+                dir,
+                list,
+                was,
+                _guard: guard,
+            });
+        }
+        unreachable!()
+    }
+
+    /// The locks of folders that were last laid out more than a week ago.
+    fn unused(memory: &Path) -> Result<Vec<PathBuf>> {
+        let mut found = Vec::new();
+        for group in fs::read_dir(memory.join("built")).into_iter().flatten() {
+            for item in fs::read_dir(group?.path())? {
+                let path = item?.path();
+                let list = path.with_extension("json");
+                let old = |p: &Path| {
+                    let at = p.metadata().and_then(|m| m.modified()).ok();
+                    let age = at.and_then(|at| at.elapsed().ok());
+                    age.is_some_and(|age| age.as_secs() > 7 * 86400)
+                };
+                if path.extension().is_some_and(|e| e == "lock") && old(&list) {
+                    found.push(path);
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// Hold these files, with the caller's own in place of some of them.
+    pub(crate) fn lay(
+        &mut self,
+        source: &Source,
+        files: &Files,
+        own: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<()> {
+        // Interrupted halfway, the folder is laid out again from nothing.
+        let _ = fs::remove_file(&self.list);
+        let mut now = files.clone();
+        for (path, body) in own {
+            ensure!(source_path(path), "unsupported file name: {path}");
+            let mode = files
+                .get(path)
+                .map_or_else(|| "100644".into(), |f| f.1.clone());
+            // Never mistaken for one of Git's own names.
+            now.insert(path.clone(), (format!("own-{}", hash(body)?), mode));
+        }
+        source.lay(&self.dir, &self.was, &now, own)?;
+        save(&self.list, &now)?;
+        self.was = now;
+        Ok(())
+    }
+
+    fn clear(top: &Path, at: &Path, was: &Files, keep: &[String]) -> Result<()> {
+        for item in fs::read_dir(top.join(at))? {
+            let item = item?;
+            let path = at.join(item.file_name());
+            let name = path.to_string_lossy().replace('\\', "/");
+            if keep.contains(&name) {
+                continue;
+            }
+            if item.file_type()?.is_dir() {
+                Self::clear(top, &path, was, keep)?;
+                // Fails unless empty, which is the point.
+                let _ = fs::remove_dir(item.path());
+            } else if !was.contains_key(&name) {
+                fs::remove_file(item.path())?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn plan_checks<'a>(
+    room: &Room,
+    plan: &'a Plan,
+    files: &Files,
+    habits: &Map<Habit>,
+) -> Result<Vec<Check<'a>>> {
+    let mut checks = vec![];
+    for group in &plan.groups {
+        let among = select(files, &group.needs);
+        let mut add = |id: String, run: Vec<String>, files: Files, all: Option<Files>| {
+            let key = room.key(group, &run, &files)?;
+            let known = room.pass(&key).exists();
+            let usual = habits.get(&id).map_or(f64::MAX, |h| h.seconds);
+            let limit = ((usual * 10.0) as u64).saturating_add(60);
+            checks.push(Check {
+                limit: limit.min(group.seconds),
+                id,
+                group,
+                run,
+                files,
+                all,
+                key,
+                known,
+            });
+            Ok::<_, anyhow::Error>(())
+        };
+        let Some(each) = &group.each else {
+            add(group.id.clone(), group.run.clone(), among, None)?;
+            continue;
+        };
+        let names: Vec<_> = files
+            .keys()
+            .filter_map(|p| Some((p, varying(each, p)?)))
+            .collect();
+        ensure!(!names.is_empty(), "no file matches `each` in {}", group.id);
+        // Tests of the same kind need each other only where one names another.
+        let shared: Files = among
+            .iter()
+            .filter(|(p, _)| varying(each, p).is_none())
+            .map(|(p, id)| (p.clone(), id.clone()))
+            .collect();
+        let text = if !group.built() {
+            let ids = shared.values().chain(names.iter().map(|(p, _)| &files[*p]));
+            room.source
+                .contents(ids.map(|id| id.0.as_str()).collect())?
+        } else {
+            BTreeMap::new()
+        };
+        let mut every = shared.clone();
+        every.extend(names.iter().map(|(p, _)| ((*p).clone(), files[*p].clone())));
+        let links = links(&every, &text);
+        for (path, name) in names {
+            let few: Files = follow(path, &links)
+                .into_iter()
+                .map(|p| (p.to_owned(), every[p].clone()))
+                .collect();
+            let mut all = shared.clone();
+            all.extend(few.clone());
+            let id = format!("{}/{name}", group.id);
+            let run = group.run.iter().map(|a| a.replace(NAME, name)).collect();
+            let wide = group.built() || habits.get(&id).is_some_and(|h| h.wide);
+            if wide {
+                add(id, run, all, None)?;
+                continue;
+            }
+            add(id, run, few, Some(all))?;
+        }
+    }
+    Ok(checks)
+}
+
+enum Task<'a, 'b> {
+    Build(&'a Group, Vec<&'b Check<'a>>),
+    Check(&'b Check<'a>, Option<std::sync::Arc<Kept>>),
+}
+
+impl Task<'_, '_> {
+    /// A build uses every core it can get, so nothing should start beside it
+    /// that measures time. It still leaves some for the shorter checks.
+    fn cores(&self, all: usize) -> usize {
+        match self {
+            Self::Build(..) => all.div_ceil(2),
+            Self::Check(check, _) => check.group.cores.min(all),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Board<'a, 'b> {
+    open: Vec<Task<'a, 'b>>,
+    running: usize,
+    busy: usize,
+    done: Vec<Outcome>,
+    error: Option<anyhow::Error>,
+}
+
+/// Every pass this repository still needs, with nothing repeated.
+pub(crate) fn run_all(
+    repo: &Path,
+    commit: Option<&str>,
+    plan: Option<&[u8]>,
+    memory: &Path,
+    jobs: usize,
+    choice: Choice,
+) -> Result<Value> {
+    let start = Instant::now();
+    let jobs = jobs.max(1);
+    for dir in ["passed", "logs", "objects"] {
+        fs::create_dir_all(memory.join(dir))?;
+    }
+    let memory = &memory.canonicalize()?;
+    let source = source(repo, memory)?;
+    let tree = source.tree(commit)?;
+    let files = source.files(&tree)?;
+    let own;
+    let mut plan = Plan::parse(match plan {
+        Some(plan) => plan,
+        None => {
+            let id = &files
+                .get(FILE)
+                .context("this repository has no checks.json")?
+                .0;
+            own = source.contents(BTreeSet::from([id.as_str()]))?;
+            &own[id]
+        }
+    })?;
+    let Choice { only, except, .. } = choice;
+    let of = |id: &String, g: &Group| id.split('/').next() == Some(g.id.as_str());
+    for id in only.iter().chain(except) {
+        ensure!(plan.groups.iter().any(|g| of(id, g)), "no group {id}");
+    }
+    plan.groups.retain(|g| {
+        (g.on.is_empty() || g.on.iter().any(|os| os == std::env::consts::OS))
+            && (only.is_empty() || only.iter().any(|id| of(id, g)))
+            && !except.contains(&g.id)
+    });
+    let mut tools = vec![];
+    for tool in &plan.tools {
+        let out = transport::invoke(tool, &source.repo, &[], 30_000, 1 << 16, &[])?;
+        ensure!(out.success, "cannot run {}", tool.join(" "));
+        tools.push(String::from_utf8_lossy(&out.stdout).into_owned());
+    }
+    let room = Room {
+        source,
+        memory,
+        tools,
+    };
+    let habits_at = memory.join("habits.json");
+    let habits: Map<Habit> = if habits_at.exists() {
+        read(&habits_at)?
+    } else {
+        Map::new()
+    };
+    let mut checks = plan_checks(&room, &plan, &files, &habits)?;
+    for id in only.iter().chain(except).filter(|id| id.contains('/')) {
+        ensure!(checks.iter().any(|c| c.id == *id), "no check {id}");
+    }
+    let named = |ids: &[String], c: &Check| ids.contains(&c.id) || ids.contains(&c.group.id);
+    checks.retain(|c| (only.is_empty() || named(only, c)) && !named(except, c));
+    // By name, so that a new check moves no other away from the computer that
+    // remembers it.
+    if let Some((k, n)) = choice.part {
+        checks.retain(|c| {
+            let name = hash(&c.id).expect("a name is text");
+            name.bytes().map(usize::from).sum::<usize>() % n == k - 1
+        });
+    }
+    if choice.again {
+        checks.iter_mut().for_each(|c| c.known = false);
+    }
+    let time = |id: &str| habits.get(id).map_or(f64::MAX, |h| h.seconds);
+    let saved: f64 = checks
+        .iter()
+        .filter(|c| c.known)
+        .filter_map(|c| habits.get(&c.id).map(|h| h.seconds))
+        .sum();
+    let known = checks.iter().filter(|c| c.known).count();
+    let mut todo: Vec<&Check> = checks.iter().filter(|c| !c.known).collect();
+    let mut out = json!({"version":1,"checks":checks.len(),"known":known,"saved_seconds":saved.round() as u64});
+    if choice.list {
+        out["status"] = json!("listed");
+        out["run"] = json!(
+            todo.iter()
+                .map(|c| json!({"id":c.id,"files":c.files.len()}))
+                .collect::<Vec<_>>()
+        );
+        return Ok(out);
+    }
+
+    // Longest first, so nothing long is left for the end. New ones count as long.
+    todo.sort_by(|a, b| time(&a.id).total_cmp(&time(&b.id)));
+    let mut open: Vec<Task> = vec![];
+    for check in todo.iter().filter(|c| !c.group.built()) {
+        open.push(Task::Check(check, None));
+    }
+    for (n, group) in plan.groups.iter().enumerate() {
+        if group.built() && !plan.groups[..n].iter().any(|g| g.shares(group)) {
+            let own: Vec<_> = todo
+                .iter()
+                .copied()
+                .filter(|c| c.group.shares(group))
+                .collect();
+            if !own.is_empty() {
+                open.push(Task::Build(group, own));
+            }
+        }
+    }
+    let board = Mutex::new(Board {
+        open,
+        ..Board::default()
+    });
+    let changed = Condvar::new();
+    let habits = Mutex::new(habits);
+    let builds = Mutex::new(vec![]);
+    let one = |check: &Check, kept: Option<&Kept>| -> Result<Outcome> {
+        let began = Instant::now();
+        let mut key = check.key.clone();
+        let mut passed = match kept {
+            Some(kept) => room.check(check, &kept.dir)?,
+            None => room.alone(check, &check.files)?,
+        };
+        let mut wide = check.all.is_none();
+        if let (false, Some(all)) = (passed, &check.all) {
+            passed = room.alone(check, all)?;
+            key = room.key(check.group, &check.run, all)?;
+            wide = passed;
+        }
+        let seconds = began.elapsed().as_secs_f64();
+        if passed {
+            fs::write(room.pass(&key), format!("{}\n", check.id))?;
+            let habit = Habit {
+                seconds,
+                wide: wide && !check.group.built(),
+            };
+            habits
+                .lock()
+                .expect("habits")
+                .insert(check.id.clone(), habit);
+        }
+        Ok(Outcome {
+            id: check.id.clone(),
+            seconds,
+            passed,
+            first: None,
+            log: room.log(&check.id),
+        })
+    };
+    std::thread::scope(|scope| {
+        for _ in 0..jobs {
+            scope.spawn(|| {
+                loop {
+                    let mut b = board.lock().expect("checks");
+                    let task = loop {
+                        if b.error.is_some() || (b.open.is_empty() && b.running == 0) {
+                            return;
+                        }
+                        let free = jobs - b.busy;
+                        // The last that fits. Alone, anything fits.
+                        if let Some(n) = b.open.iter().rposition(|t| t.cores(jobs) <= free) {
+                            break b.open.remove(n);
+                        }
+                        b = changed.wait(b).expect("checks");
+                    };
+                    b.running += 1;
+                    b.busy += task.cores(jobs);
+                    drop(b);
+                    let done: Result<(Vec<Outcome>, Vec<Task>)> = match &task {
+                        Task::Check(check, kept) => {
+                            one(check, kept.as_deref()).map(|o| (vec![o], vec![]))
+                        }
+                        Task::Build(group, own) => (|| {
+                            let began = Instant::now();
+                            let mut files = Files::new();
+                            for check in own {
+                                files.extend(check.files.clone());
+                            }
+                            let mut kept = Kept::take(memory, &group.id, &group.keep)?;
+                            kept.lay(&room.source, &files, &BTreeMap::new())?;
+                            let id = format!("{}: first", group.id);
+                            let (first, env) = (&group.first, &group.env);
+                            if first.is_empty() || room.command(&id, first, env, 3600, &kept.dir)? {
+                                let seconds = began.elapsed().as_secs();
+                                let row = json!({"id":group.id,"seconds":seconds});
+                                builds.lock().expect("builds").push(row);
+                                let kept = std::sync::Arc::new(kept);
+                                let next = own.iter().map(|c| Task::Check(c, Some(kept.clone())));
+                                return Ok((vec![], next.collect()));
+                            }
+                            let seconds = began.elapsed().as_secs_f64();
+                            Ok((
+                                vec![Outcome {
+                                    log: room.log(&id),
+                                    id,
+                                    seconds,
+                                    passed: false,
+                                    first: None,
+                                }],
+                                vec![],
+                            ))
+                        })(),
+                    };
+                    let mut b = board.lock().expect("checks");
+                    b.running -= 1;
+                    b.busy -= task.cores(jobs);
+                    match done {
+                        Ok((outcomes, next)) => {
+                            b.done.extend(outcomes);
+                            b.open.extend(next);
+                        }
+                        Err(error) => b.error = Some(error),
+                    }
+                    drop(b);
+                    changed.notify_all();
+                }
+            });
+        }
+    });
+    let board = board.into_inner().expect("checks");
+    if let Some(error) = board.error {
+        return Err(error);
+    }
+    let mut outcomes = board.done;
+    // A busy computer can fail a good check. Once more, with nothing beside
+    // it. A pass is reported, but not remembered: it has to be earned cleanly.
+    let failed = outcomes.iter().filter(|o| !o.passed).count();
+    if failed <= 8 {
+        for outcome in outcomes.iter_mut().filter(|o| !o.passed) {
+            if let Some(check) = todo.iter().find(|c| c.id == outcome.id) {
+                let all = check.all.as_ref().unwrap_or(&check.files);
+                let said = tail(&outcome.log);
+                // A group's build is found in its kept folder, not repeated.
+                outcome.passed = if !check.group.built() {
+                    room.alone(check, all)?
+                } else {
+                    // It has the name of the first group that uses it.
+                    let same = plan.groups.iter().find(|g| g.shares(check.group));
+                    let first = same.expect("the group itself");
+                    let mut kept = Kept::take(memory, &first.id, &first.keep)?;
+                    kept.lay(&room.source, all, &BTreeMap::new())?;
+                    room.check(check, &kept.dir)?
+                };
+                outcome.first = Some(said);
+            }
+        }
+    }
+    save(&habits_at, &habits.into_inner().expect("habits"))?;
+    for item in fs::read_dir(memory.join("passed"))?.filter_map(|e| e.ok()) {
+        let age = item.metadata()?.modified()?.elapsed().unwrap_or_default();
+        if age.as_secs() > MONTH {
+            let _ = fs::remove_file(item.path());
+        }
+    }
+    // A kept build nobody has used for a week belongs to an older plan.
+    for lock_at in Kept::unused(memory)? {
+        let dir = lock_at.with_extension("");
+        if let Ok(_guard) = lock(&lock_at) {
+            fs::remove_dir_all(dir)?;
+            let _ = fs::remove_file(lock_at.with_extension("json"));
+            let _ = fs::remove_file(lock_at);
+        }
+    }
+    outcomes.sort_by(|a, b| b.seconds.total_cmp(&a.seconds));
+    let failed: Vec<_> = outcomes
+        .iter()
+        .filter(|o| !o.passed)
+        .map(|o| json!({"id":o.id,"log":o.log,"end":tail(&o.log),"first":o.first}))
+        .collect();
+    let unsteady: Vec<_> = outcomes
+        .iter()
+        .filter(|o| o.passed)
+        .filter_map(|o| Some(json!({"id":o.id,"end":o.first.as_ref()?})))
+        .collect();
+    out["status"] = json!(if failed.is_empty() {
+        "passed"
+    } else {
+        "failed"
+    });
+    out["ran"] = json!(outcomes.len());
+    out["seconds"] = json!((start.elapsed().as_secs_f64() * 10.0).round() / 10.0);
+    out["unsteady"] = json!(unsteady);
+    out["builds"] = json!(builds.into_inner().expect("builds"));
+    out["slowest"] = json!(
+        outcomes
+            .iter()
+            .take(3)
+            .map(|o| json!({"id":o.id,"seconds":(o.seconds * 10.0).round() / 10.0}))
+            .collect::<Vec<_>>()
+    );
+    out["failed"] = json!(failed);
+    out["at"] = json!(now());
+    Ok(out)
+}
+
+/// Cores this computer has been using over the last minute.
+fn load() -> usize {
+    #[cfg(unix)]
+    {
+        let mut average = [0f64; 1];
+        // SAFETY: writes at most the one value there is room for.
+        if unsafe { libc::getloadavg(average.as_mut_ptr(), 1) } == 1 {
+            return average[0].max(0.0) as usize;
+        }
+    }
+    0
+}
+
+/// Cores left over by whatever else runs here.
+pub(crate) fn jobs() -> usize {
+    let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+    (cores - load().min(cores / 2)).max(2)
+}
+
+/// A source for one commit of a repository, for callers with a memory of
+/// their own to lay files from.
+pub(crate) fn source<'a>(repo: &Path, memory: &'a Path) -> Result<Source<'a>> {
+    fs::create_dir_all(memory.join("objects"))?;
+    let repo = repo.canonicalize()?;
+    Ok(Source {
+        objects: objects(&repo)?,
+        repo,
+        memory,
+    })
+}
+
+/// Folders the project's own plan keeps between builds.
+pub(crate) fn kept(source: &Source, files: &Files) -> Result<Vec<String>> {
+    let Some((id, _)) = files.get(FILE) else {
+        return Ok(vec![]);
+    };
+    let raw = source.contents(BTreeSet::from([id.as_str()]))?;
+    let plan = Plan::parse(&raw[id])?;
+    let keep: BTreeSet<_> = plan.groups.into_iter().flat_map(|g| g.keep).collect();
+    Ok(keep.into_iter().collect())
+}
+
+/// One memory per repository, shared by all of its worktrees.
+pub(crate) fn home(repo: &Path) -> Result<PathBuf> {
+    let name = hash(&objects(&repo.canonicalize()?)?.to_string_lossy())?;
+    let base = if let Some(dir) = std::env::var_os("XDG_CACHE_HOME") {
+        PathBuf::from(dir)
+    } else if cfg!(windows) {
+        PathBuf::from(std::env::var_os("LOCALAPPDATA").context("use --memory")?)
+    } else {
+        let home = PathBuf::from(std::env::var_os("HOME").context("use --memory")?);
+        home.join(if cfg!(target_os = "macos") {
+            "Library/Caches"
+        } else {
+            ".cache"
+        })
+    };
+    Ok(base.join("spool").join("checks").join(&name[..16]))
+}
+
+pub fn run(opts: Options) -> Result<Value> {
+    let top = transport::project_command(&opts.repo, &["rev-parse", "--show-toplevel"])?;
+    let top = transport::run(top, &[], 10_000, 1 << 16)?;
+    ensure!(top.success, "not inside a Git repository");
+    let repo = PathBuf::from(String::from_utf8(top.stdout)?.trim());
+    let memory = match opts.memory {
+        Some(dir) => dir,
+        None => home(&repo)?,
+    };
+    let jobs = opts.jobs.map_or_else(jobs, usize::from);
+    let out = run_all(
+        &repo,
+        opts.commit.as_deref(),
+        None,
+        &memory,
+        jobs,
+        Choice {
+            again: opts.all,
+            list: opts.list,
+            only: &opts.only,
+            except: &opts.except,
+            part: opts.part,
+        },
+    )?;
+    if out["status"] == "failed" {
+        println!("{}", serde_json::to_string_pretty(&out)?);
+        std::process::exit(1);
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn patterns_stay_inside_folders_unless_told_otherwise() {
+        let hit = |p: &str, f: &str| matches(p.as_bytes(), f.as_bytes());
+        assert!(hit("src/*.rs", "src/main.rs") && !hit("src/*.rs", "src/a/b.rs"));
+        assert!(hit("src/**", "src/a/b.rs") && hit("**/b.rs", "src/a/b.rs"));
+        assert!(hit("**/b.rs", "b.rs") && !hit("**/b.rs", "src/ab.rs"));
+        let files: Files = ["a/x.py", "a/test_x.py", "docs/y.md"]
+            .map(|p| (p.to_owned(), Default::default()))
+            .into();
+        let some = select(&files, &["a/**".into(), "!a/test_*".into()]);
+        assert_eq!(some.keys().collect::<Vec<_>>(), ["a/x.py"]);
+        assert_eq!(varying("a/test_{name}.py", "a/test_x.py"), Some("x"));
+        assert_eq!(varying("a/test_{name}.py", "a/x.py"), None);
+    }
+
+    #[test]
+    fn a_test_leads_to_the_files_it_names_and_no_others() {
+        let body = [
+            ("test_a.py", "import a\nfrom b import thing\n"),
+            ("a.py", "# talks about c and models\nRUN = 'tool.sh'\n"),
+            ("b.py", ""),
+            ("c.py", ""),
+            ("models.py", ""),
+            ("tool.sh", "python3 deep.py"),
+            ("deep.py", ""),
+        ];
+        let files: Files = body
+            .map(|(p, _)| (p.into(), (p.into(), String::new())))
+            .into();
+        let text = body
+            .map(|(p, t)| (p.to_owned(), t.as_bytes().to_vec()))
+            .into();
+        let found: Vec<_> = follow("test_a.py", &links(&files, &text))
+            .into_iter()
+            .collect();
+        assert_eq!(found, ["a.py", "b.py", "deep.py", "test_a.py", "tool.sh"]);
+    }
+}

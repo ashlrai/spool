@@ -91,33 +91,65 @@ also supports Chrome on Linux.
    verify it locally and save a patch to a new file.
 6. Open **Changes** to review a verified queue patch. A mailbox answer only
    passes a format check. Engineering missions run their own verifier.
+   Open **Improve** to watch the improvement loop, including what landed,
+   what was refused, and whether a change was merged and released.
 
 ![The Network tab shows route activity, receipts and device evidence beside the leader conversation. All data is synthetic.](../docs/images/network.png)
 
+## Steer a running job
+
+Open a job and write in the box at the bottom. The agent working now
+finishes first. Every later call gets your note, and **Notes** shows which
+agents received it and whether they replied. The box stays in place while you
+watch **Trace**. See [note limits](../docs/queue.md#steer-a-job-with-a-note).
+
+## Arrange the window
+
+Open **Customize** in the sidebar. Pick Light, Dim or Dark, an accent color
+and roomy or compact spacing. Drag pages and Overview panels into order, or
+use the arrow buttons. Hidden pages stay reachable from Search. You can
+also write up to six quick prompts for the leader.
+
+Collapse the sidebar with `Cmd+B`, or `Ctrl+B` on Windows and Linux. Drag
+the leader's edge to resize it and double-click to reset. These choices are
+saved on this computer. They never change a pool, its access or a job.
+
+The control at the foot of the sidebar shows whether the factory is
+**Local only** or **All-in**. Switching saves the same access setting as
+Factory access. Going back to Local only also clears early and free resets.
+
 ## Test and package
 
-Run these commands inside `desktop/` after installing dependencies.
-The native tests build against the same locked manifest as the app.
-Playwright uses a separate preview on loopback port 1421. Tests use
-synthetic accounts and temporary pools. Some invoke the native bridge
-with a real local engine. Others simulate the bridge for UI edge cases.
+`spool check` in the repository runs everything a change needs, including the
+interface in Chromium. To work on one part, run these inside `desktop/`.
 
 ```sh
-npm run prepare:engine -- --debug
-npm run build
-cargo test --manifest-path src-tauri/Cargo.toml --locked --all-targets
+npm ci
 npx playwright install chromium
 npm test
+npx playwright test tests/team.spec.ts --trace on
 ```
 
-To test a local package, use the bundle for the current platform.
-Use `app` on macOS, `deb` on the supported Linux target or `nsis` on Windows.
+Tests use synthetic accounts and temporary pools. Some use the native bridge
+with a real local engine. Others simulate the bridge for rare cases. The page
+is read from `dist`, so no server runs and test files can share a computer.
+
+To test a local package, use the bundle for the current platform. This
+macOS example uses an ad hoc signature to seal the app and its resources.
+It does not grant Developer ID or notarization.
 
 ```sh
-npm run package -- --ci --bundles app -- --locked
+APPLE_SIGNING_IDENTITY=- npm run package -- --ci --bundles app -- --locked
+python3 -I -S -O ../tests/desktop_bundle.py app --out ../target/package-check-1
 ```
 
+Choose a new `--out` folder each time. The check won't overwrite one.
+
+On Ubuntu or Windows, omit the signing variable and use `deb` or `nsis`
+respectively in both commands. On Windows use `python` and install 7-Zip
+to inspect the installer without launching it.
+
 Check the artifact using [the package tests](../tests/desktop_bundle.py)
-and the [verification workflow](../.github/workflows/ci.yml). Keep the
+and the [release workflow](../.github/workflows/release.yml). Keep the
 desktop and bundled CLI together. See [release verification](../docs/releases.md)
 for provenance, checksums and upgrades.

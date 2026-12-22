@@ -10,7 +10,6 @@ import {
   ProposalFiles, ProposalReview, Transfer, agentId, digest, reviewable, validId, validPacket, validReview, validRow,
   type Packet, type Review, type Row,
 } from './ProposalReview'
-import './proposals.css'
 
 type List={pool_sha256:string;proposals:Row[]}
 type Saved={bytes:number;sha256:string}
@@ -205,7 +204,7 @@ export function ProposalView({app,team}:{app:App;team:TeamReport}){
           return <div className="proposalRow" key={row.id}>
             <div className="tmTitle">
               <b title={row.id}>{row.id}</b>
-              <span className="tmIdentity">{mark?<Brand id={mark} size={14}/>:<Bot size={14}/>}<span>{row.agent}</span></span>
+              <span className="tmIdentity">{mark?<Brand id={mark} size={18}/>:<Bot size={14}/>}<span>{row.agent}</span></span>
             </div>
             <div className="tmTitle">
               <span className={'status '+(row.status==='verified'?'good':row.status==='failed'?'bad':row.status==='submitted'?'blue':'')}>
@@ -249,7 +248,7 @@ export function ProposalView({app,team}:{app:App;team:TeamReport}){
               {item&&<span className="status spacer"><Dot tone={item.status==='verified'?'good':item.status==='failed'?'bad':'blue'}/>{pretty(item.status)}</span>}
             </div>}
             {panel.kind==='offer'&&<>
-              <ProposalFiles packet={panel.offer.request}/>
+              <ProposalFiles app={app} packet={panel.offer.request}/>
               <details className="proposalPins">
                 <summary>Proposal identifiers · SHA-256 · <code>{panel.offer.offer_sha256.slice(0,12)}</code></summary>
                 <div className="proposalProof">
@@ -263,7 +262,7 @@ export function ProposalView({app,team}:{app:App;team:TeamReport}){
             </>}
             {panel.kind==='packet'&&<>
               <Transfer packet={panel.packet}/>
-              <ProposalFiles packet={panel.packet}/>
+              <ProposalFiles app={app} packet={panel.packet}/>
             </>}
             {review&&<>
               <ProposalReview review={review}/>

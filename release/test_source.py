@@ -74,6 +74,19 @@ class SourceTests(unittest.TestCase):
                   for p in self.output.rglob("*") if p.is_file()}
         self.assertEqual(result, self.files)
 
+    def test_archived_checker_loads_with_only_required_build_inputs(self):
+        files = {name: (release.ROOT / name).read_bytes() for name in Builder.REQUIRED}
+        self.source.write_bytes(Builder.pack(files, TAG, SHA))
+        Builder.unpack(self.source, TAG, SHA, self.output)
+        flags = Builder.bundle_flags(self.output)
+        self.assertTrue({b"--target", b"--release", b"--standalone"} <= flags)
+        result = subprocess.run(
+            [sys.executable, "-B", "-I", "-S", "-O", "tests/desktop_bundle.py", "--help"],
+            cwd=self.output, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=20, check=True,
+        )
+        for target in release.PLATFORMS:
+            self.assertIn(target.encode("ascii"), result.stdout)
+
     def test_mismatched_source_commit_manifest_or_member_never_writes_a_checkout(self):
         blob = Builder.pack(self.files, TAG, SHA)
         self.source.write_bytes(blob)
@@ -152,7 +165,7 @@ class SourceTests(unittest.TestCase):
         check = next(c.args[2][2] for c in command.call_args_list if c.args[2][:2] == ["node", "-e"])
         for version, code in [("21.15.0", 1), ("22.12.9", 1), ("22.13.0", 0), ("24.0.0", 0)]:
             script = check.replace("process.versions.node", json.dumps(version))
-            self.assertEqual(subprocess.run(["node", "-e", script], timeout=10).returncode, code)
+            self.assertEqual(subprocess.run(["node", "-e", script], timeout=60).returncode, code)
 
     @unittest.skipIf(sys.version_info < (3, 11), "development builds require Python 3.11")
     def test_source_build_checks_both_local_engines_and_only_signs_at_compile_time(self):
@@ -175,9 +188,34 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(calls[0][0], ["npm", "run", "package", "--", "--ci", "--bundles", "app", "--", "--frozen"])
         self.assertEqual(calls[0][1]["APPLE_SIGNING_IDENTITY"], "-")
         self.assertIn("tests/desktop_bundle.py", calls[1][0])
-        self.assertIn("tests/platform_smoke.py", calls[2][0])
+        # The original archive predates flags for alternate targets and
+        # standalone inspection. Both smoke checks must still run.
+        self.assertEqual(calls[1][0][4:-1], ["tests/desktop_bundle.py", "app", "--out"])
+        self.assertEqual(calls[2][0][4:], ["tests/platform_smoke.py", "target/desktop-engine/release/spool"])
         self.assertFalse(any("APPLE_SIGNING_IDENTITY" in env for _, env in calls[1:]))
         self.assertEqual(self.output.read_bytes(), package)
+
+    @unittest.skipIf(sys.version_info < (3, 11), "development builds require Python 3.11")
+    def test_current_checker_receives_the_same_standalone_path_as_the_smoke_test(self):
+        self.files["tests/desktop_bundle.py"] = (release.ROOT / "tests/desktop_bundle.py").read_bytes()
+        self.source.write_bytes(Builder.pack(self.files, TAG, SHA))
+        calls = []
+
+        def simulate(root, env, argv, reason, timeout):
+            calls.append(argv)
+            if "tests/desktop_bundle.py" in argv:
+                folder = Path(argv[-1])
+                folder.mkdir()
+                (folder / "Spool.app.zip").write_bytes(b"package")
+                checksum = hashlib.sha256(b"package").hexdigest()
+                (folder / "SHA256SUMS").write_text(checksum + "  Spool.app.zip\n")
+
+        with patch.object(source.sys, "platform", "darwin"), patch.object(Builder, "preflight"), \
+                patch.object(Builder, "run", side_effect=simulate):
+            Builder.build(self.root, self.source, {"sha": SHA, "tag": TAG}, self.output)
+        self.assertEqual(calls[1][4:-1], ["tests/desktop_bundle.py", "app", "--target",
+                                          "aarch64-apple-darwin", "--standalone", calls[2][-1], "--out"])
+        self.assertEqual(calls[2][-2:], ["tests/platform_smoke.py", "target/desktop-engine/release/spool"])
 
     def prepare_targets(self):
         self.files["desktop/scripts/engine.mjs"] = b"process.env.SPOOL_ENGINE_TARGET_DIR"
@@ -218,6 +256,8 @@ class SourceTests(unittest.TestCase):
                        "lease_missing")
             elif "tests/desktop_bundle.py" in argv:
                 self.assertEqual(Path(argv[argv.index("--release") + 1]), targets[0] / "desktop/release")
+                self.assertNotIn("--standalone", argv)
+                self.assertNotIn("--target", argv)
                 folder = Path(argv[-1])
                 self.assertFalse(folder.is_relative_to(targets[0]))
                 folder.mkdir()

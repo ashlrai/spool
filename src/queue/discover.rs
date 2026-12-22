@@ -523,10 +523,9 @@ impl Scanner<'_> {
             verifier: s.mission.verifier(Path::new("."))?,
             mission: &s.mission,
         };
-        ensure!(
-            hash(&(&s.mission, &s.files, &engine.verifier))? == s.identity.input_sha256,
-            "source changed"
-        );
+        if hash(&(&s.mission, &s.files, &engine.verifier))? != s.identity.input_sha256 {
+            return Ok(Detection::Interrupted("unstable"));
+        }
         let (clean, ids) = engine.assess(&s.files)?;
         if clean {
             return Ok(Detection::Clean);

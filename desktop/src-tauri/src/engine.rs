@@ -6,7 +6,7 @@ use std::{
     env, fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
 };
 
 #[derive(Clone)]
@@ -132,17 +132,19 @@ impl Engine {
         serde_json::from_slice(&bytes).context("Spool did not return a JSON receipt")
     }
 
-    pub fn bytes(
-        &self,
-        pool: Option<&Path>,
-        args: &[&str],
-        input: Option<Value>,
-    ) -> Result<Vec<u8>> {
-        let mut cmd = command(
-            &self.0,
-            args,
-            pool.is_some_and(Path::is_absolute) && input.is_none(),
-        );
+    /// A long-running engine that ends when its input closes.
+    pub fn attach(&self, pool: &Path, args: &[String]) -> Result<Child> {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.prepare(Some(pool), &args, false)?
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .context("Could not start the bundled engine")
+    }
+
+    fn prepare(&self, pool: Option<&Path>, args: &[&str], bare: bool) -> Result<Command> {
+        let mut cmd = command(&self.0, args, pool.is_some_and(Path::is_absolute) && bare);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -173,13 +175,23 @@ impl Engine {
         if let Some(p) = pool {
             cmd.arg("--pool").arg(p);
         }
+        cmd.args(args);
+        Ok(cmd)
+    }
+
+    pub fn bytes(
+        &self,
+        pool: Option<&Path>,
+        args: &[&str],
+        input: Option<Value>,
+    ) -> Result<Vec<u8>> {
+        let mut cmd = self.prepare(pool, args, input.is_none())?;
         let data = input.as_ref().map(serde_json::to_vec).transpose()?;
         ensure!(
             data.as_ref().is_none_or(|s| s.len() <= 65_536),
             "Shorten the message or clear the conversation context"
         );
         let mut child = cmd
-            .args(args)
             .stdin(if data.is_some() {
                 Stdio::piped()
             } else {

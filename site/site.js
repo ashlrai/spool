@@ -1,0 +1,443 @@
+'use strict'
+const one = (s, el = document) => el.querySelector(s)
+const all = (s, el = document) => [...el.querySelectorAll(s)]
+const {PI, cos, sin, min, max, hypot, floor} = Math
+const clamp = v => min(1, max(0, v))
+const ease = v => v * v * (3 - 2 * v)
+const mix = (a, b, p) => a + (b - a) * p
+
+/* One picture, four shapes: a tangle, a map, a night and a loop. Every tool
+   keeps its bead and its piece of thread from one shape to the next. */
+function story(canvas) {
+  const ctx = canvas.getContext('2d'), steps = all('.step'), marks = all('[data-mark]')
+  const still = matchMedia('(prefers-reduced-motion: reduce)'), dark = matchMedia('(prefers-color-scheme: dark)')
+  const POINTS = 24, CELL = 128, ROW = 8, TURN = 110 // TURN: seconds to go round the loop
+  const sprite = new Image(), logo = new Image(), beads = document.createElement('canvas')
+  let W, H, wide, color, tools, groups, shapes, hub, time, ring, spots = [], hot = -1, seen = true, asked = 0, seed
+
+  const random = () => (seed = seed * 16807 % 2147483647) / 2147483647
+  const thread = at => Float64Array.from({length: POINTS * 2}, (_, j) => at((j >> 1) / (POINTS - 1))[j & 1])
+  const type = (size, weight = 500) => { ctx.font = `${weight} ${size}px system-ui, sans-serif` }
+
+  /* A bead is a small disc with a mark on it. Each is drawn once, and copied. */
+  function paint() {
+    const style = getComputedStyle(document.documentElement)
+    color = Object.fromEntries(['paper', 'ink', 'soft', 'line', 'dye', 'behind', 'bead'].map(n => [n, style.getPropertyValue('--' + n).trim()]))
+    beads.width = ROW * CELL
+    beads.height = Math.ceil(marks.length / ROW) * CELL
+    const c = beads.getContext('2d'), cell = document.createElement('canvas'), m = cell.getContext('2d')
+    cell.width = cell.height = CELL
+    marks.forEach((el, i) => {
+      const x = i % ROW * CELL, y = floor(i / ROW) * CELL, s = sprite.width / ROW
+      c.beginPath()
+      c.arc(x + CELL / 2, y + CELL / 2, CELL / 2 - 3, 0, 2 * PI)
+      c.fillStyle = color.bead
+      c.fill()
+      c.lineWidth = 2.5
+      c.strokeStyle = color.line
+      c.stroke()
+      m.globalCompositeOperation = 'source-over'
+      m.clearRect(0, 0, CELL, CELL)
+      m.drawImage(sprite, i % ROW * s, floor(i / ROW) * s, s, s, 30, 30, CELL - 60, CELL - 60)
+      if (!el.dataset.thread) { // A mark without a color of its own takes the ink.
+        m.globalCompositeOperation = 'source-in'
+        m.fillStyle = color.ink
+        m.fillRect(0, 0, CELL, CELL)
+      }
+      c.drawImage(cell, x, y)
+    })
+  }
+
+  function measure() {
+    const dpr = min(2, devicePixelRatio || 1)
+    W = canvas.clientWidth
+    H = canvas.clientHeight
+    wide = W > 900
+    seed = 11
+    canvas.width = W * dpr
+    canvas.height = H * dpr
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    groups = all('.tools section').map(el => {
+      const mine = all('[data-mark]', el)
+      return {name: one('h3', el).textContent, mine: wide ? mine : mine.slice(0, mine.length / 2)}
+    })
+    tools = groups.flatMap((g, group) => g.mine.map(el => (
+      {name: el.textContent, mark: el.dataset.mark, thread: el.dataset.thread, cell: marks.indexOf(el), group})))
+    const left = wide ? max(...steps.slice(1).map(s => s.getBoundingClientRect().left + 480)) + 46 : 16
+    const box = {x: left, y: wide ? 96 : 14, w: W - left - (wide ? 48 : 16), h: H - (wide ? 140 : 28)}
+    shapes = [tangle(), map(box), night(box), loop(box)]
+  }
+
+  function tangle() {
+    const top = steps[0].getBoundingClientRect().top, size = wide ? 50 : 36, at = []
+    const words = wide ? all('.step:first-of-type > *').map(el => el.getBoundingClientRect()) : []
+    const taken = ([x, y]) => words.some(r => x > r.left - 46 && x < r.right + 40 && y > r.top - top - 40 && y < r.bottom - top + 40)
+    while (at.length < tools.length) {
+      let best, far = -1
+      for (let t = 0; t < 6; t++) {
+        const a = random() * 2 * PI, r = random() ** .6
+        const p = wide ? [W * .73 + cos(a) * r * W * .36, H * .53 + sin(a) * r * H * .52] : [W / 2 + cos(a) * r * W * .5, H / 2 + sin(a) * r * H * .48]
+        if (taken(p) || p[1] < (wide ? 84 : 20) || p[1] > H - 24 || p[0] > W - 20 || p[0] < 20) continue
+        const near = min(1e4, ...at.map(q => hypot(p[0] - q[0], p[1] - q[1])))
+        if (near > far) [best, far] = [p, near]
+      }
+      if (best) at.push(best)
+    }
+    // The thread goes on to one of the nearest, and now and then right across.
+    const next = [], from = [], free = new Set(at.keys())
+    const away = (a, b) => hypot(at[a][0] - at[b][0], at[a][1] - at[b][1])
+    let here = 0
+    free.delete(0)
+    while (free.size) {
+      const near = [...free].sort((a, b) => away(a, here) - away(b, here))
+      const to = near[floor(random() * (random() < .24 ? 1 : .12) * near.length)]
+      next[here] = to
+      from[to] = here
+      free.delete(here = to)
+    }
+    next[here] = 0
+    from[0] = here
+    // It bends on its way through each bead, but never folds.
+    const way = at.map((_, i) => Math.atan2(at[next[i]][1] - at[from[i]][1], at[next[i]][0] - at[from[i]][0]) + (random() - .5) * 2.6)
+    const hold = (x, y) => wide ? [min(W + 80, max(W * .42, x)), min(H + 60, max(92, y))] : [x, max(8, y)]
+    return {
+      at: at.map(([x, y]) => [x, y, size * (.82 + random() * .5), (random() - .5) * 1.1, 1]),
+      line: at.map((a, i) => {
+        const j = next[i], d = at[j], bend = 30 + away(i, j) * .55
+        const b = hold(a[0] + cos(way[i]) * bend, a[1] + sin(way[i]) * bend), c = hold(d[0] - cos(way[j]) * bend, d[1] - sin(way[j]) * bend)
+        return thread(t => [0, 1].map(k => (1 - t) ** 3 * a[k] + 3 * (1 - t) ** 2 * t * b[k] + 3 * (1 - t) * t * t * c[k] + t ** 3 * d[k]))
+      }),
+      width: 2.4, alpha: .92, own: 1,
+    }
+  }
+
+  /* Who works on the left, what they work with on the right, Spool between. */
+  function map(box) {
+    const columns = wide ? 4 : 3, label = wide ? 34 : 20, gap = 12, at = [], line = []
+    const rows = g => Math.ceil(g.mine.length / columns), tall = side => side.reduce((n, g) => n + rows(g), 0)
+    const sides = [groups.slice(0, 3), groups.slice(3)]
+    const cell = min(58, box.w * (wide ? .32 : .36) / columns, (box.h - 4 * label - 3 * gap) / max(...sides.map(tall)))
+    hub = {x: box.x + box.w / 2, y: box.y + box.h / 2, size: cell * (wide ? 2 : 1.5), labels: []}
+    sides.forEach((side, right) => {
+      const x0 = right ? box.x + box.w - columns * cell : box.x, edge = right ? x0 : x0 + columns * cell
+      let y = hub.y - (tall(side) * cell + side.length * label + (side.length - 1) * gap) / 2, row = 0
+      for (const g of side) {
+        hub.labels.push([g.name, x0 + 6, y + label - 13])
+        y += label
+        g.mine.forEach((_, i) => {
+          const c = i % columns, r = floor(i / columns), u = x0 + (c + .5) * cell, v = y + (r + .5) * cell
+          const end = hub.y + (row + r - (tall(side) - 1) / 2) * hub.size * .09 + (c - 1.5) * 1.6
+          at.push([u, v, cell * .8, 0, 1])
+          line.push(thread(t => {
+            const x = mix(u, hub.x, t)
+            return [x, mix(v, end, ease(clamp((x - edge) / (hub.x - edge))))]
+          }))
+        })
+        row += rows(g)
+        y += rows(g) * cell + gap
+      }
+    })
+    return {at, line, width: 2, alpha: .8, own: 1}
+  }
+
+  /* Every bar is a run from the table on the page. */
+  function night(box) {
+    const lanes = [], runs = [], kept = []
+    for (const tr of all('#night tbody tr')) {
+      const landed = tr.dataset.state === 'landed'
+      const mine = all('[data-lane]', tr).map(el => {
+        const [from, to] = all('time', el).map(t => Date.parse(t.dateTime)), id = el.dataset.lane
+        let lane = lanes.find(l => l.id === id)
+        if (!lane) lanes.push(lane = {id, name: el.firstChild.textContent.trim(), rows: [], tool: tools.findIndex(t => t.mark === el.dataset.tool)})
+        return {from, to, lane, landed, froze: el.dataset.end === 'stopped', judged: el.parentElement.cellIndex === 2}
+      })
+      runs.push(...mine)
+      if (landed) kept.push({at: Date.parse(one('td:last-child time', tr).dateTime), runs: mine.filter(r => !r.froze)})
+    }
+    lanes.sort((a, b) => a.name.localeCompare(b.name))
+    runs.sort((a, b) => a.from - b.from)
+    for (const r of runs) { // Runs at the same time take a line each.
+      r.row = r.lane.rows.findIndex(end => end < r.from)
+      if (r.row < 0) r.row = r.lane.rows.length
+      r.lane.rows[r.row] = r.to
+    }
+    const start = min(...runs.map(r => r.from)) - 3e5, stop = max(...runs.map(r => r.to)) + 1e5
+    const count = lanes.reduce((n, l) => n + l.rows.length, 0), x0 = box.x + (wide ? 58 : 40), x1 = box.x + box.w
+    const step = min(27, (box.h - 70 - lanes.length * 26) / (count + 1.5))
+    let y = box.y + (box.h - count * step - lanes.length * 26 - step * 1.5 - 30) / 2
+    for (const l of lanes) {
+      l.y = y + 22
+      l.middle = l.y + l.rows.length * step / 2
+      y = l.y + l.rows.length * step + 4
+    }
+    const base = y + step * 1.1, rails = [...lanes.flatMap(l => l.rows.map((_, r) => l.y + (r + .5) * step)), base]
+    time = {lanes, runs, kept, step, x0, base, start, stop, x: t => mix(x0, x1, (t - start) / (stop - start)), y: r => r.lane.y + (r.row + .5) * step}
+    return {
+      at: tools.map((_, i) => {
+        const lane = lanes.find(l => l.tool === i)
+        return lane ? [box.x + 20, lane.middle, wide ? 40 : 30, 0, 1] : [mix(x0, x1, (i + .5) / tools.length), rails[i % rails.length], 6, 0, 0]
+      }),
+      line: tools.map((_, i) => thread(t => [mix(x0, x1, t), rails[i % rails.length]])),
+      width: 1, alpha: .09, own: 0,
+    }
+  }
+
+  /* The thread round two reels, as in the name, starting with the part behind. */
+  function loop(box) {
+    const upright = !wide && box.h > box.w * 1.2, long = upright ? min(box.h, box.w * 1.9) : min(box.w, box.h * 1.9)
+    const r = long / 205 * 39, half = r * 47 / 39, lean = Math.acos(r / half), reach = Math.sqrt(half * half - r * r)
+    const turn = (x, a, b) => ({long: Math.abs(b - a) * r, at: t => [x + r * cos(mix(a, b, t)), r * sin(mix(a, b, t))]})
+    const across = way => ({long: 2 * reach, at: t => [way * mix(-1, 1, t) * (half - r * cos(lean)), mix(-1, 1, t) * r * sin(lean)]})
+    const parts = [turn(-half, -PI / 2, -lean), across(1), turn(half, PI - lean, PI / 2), turn(half, PI / 2, lean - PI), across(-1), turn(-half, lean, 1.5 * PI)]
+    const total = parts.reduce((sum, p) => sum + p.long, 0), upto = m => parts.slice(0, m).reduce((sum, p) => sum + p.long, 0) / total
+    const x = box.x + box.w / 2, y = box.y + box.h / 2, n = tools.length, size = min(wide ? 52 : 34, total / n * .94)
+    const at = u => {
+      let s = (u - floor(u)) * total, p
+      for (p of parts) {
+        if (s <= p.long) break
+        s -= p.long
+      }
+      const [a, b] = p.at(min(1, s / p.long))
+      return upright ? [x - b, y + a] : [x + a, y + b]
+    }
+    // Each tool's piece lies on one side of the place where the color changes.
+    const behind = upto(3), few = Math.round(behind * n)
+    const cut = j => j <= few ? behind * j / few : behind + (1 - behind) * (j - few) / (n - few)
+    ring = {at, cut, behind, size, band: size * 1.5, cross: (upto(4) + upto(5)) / 2}
+    return {
+      line: tools.map((_, i) => thread(t => at(min(.99999, mix(cut(i), cut(i + 1) + (i + 1 === few ? 0 : .001), t))))),
+      width: 3, alpha: 1, own: 0,
+    }
+  }
+
+  /* Where the page is: the number of a shape, and how far on to the next. */
+  function where() {
+    const eye = wide ? innerHeight / 2 : innerHeight * .74
+    const away = steps.map((el, i) => {
+      const r = el.getBoundingClientRect()
+      return (i || wide ? r.top + min(r.height, innerHeight) / 2 : r.bottom - innerHeight * .1) - eye
+    })
+    let k = 0
+    while (k < away.length - 2 && away[k + 1] < 0) k++
+    return k + clamp(-away[k] / (away[k + 1] - away[k]))
+  }
+
+  function stroke(line, width, style) {
+    ctx.beginPath()
+    ctx.moveTo(line[0], line[1])
+    for (let j = 2; j < line.length - 2; j += 2) ctx.quadraticCurveTo(line[j], line[j + 1], (line[j] + line[j + 2]) / 2, (line[j + 1] + line[j + 3]) / 2)
+    ctx.lineTo(line[line.length - 2], line[line.length - 1])
+    ctx.lineWidth = width
+    ctx.strokeStyle = style
+    ctx.stroke()
+  }
+
+  function dot(x, y, r, style) {
+    ctx.beginPath()
+    ctx.arc(x, y, r, 0, 2 * PI)
+    ctx.fillStyle = style
+    ctx.fill()
+  }
+
+  function bead(cell, x, y, size, turn = 0, alpha = 1) {
+    if (alpha < .01) return
+    ctx.save()
+    ctx.globalAlpha = alpha
+    ctx.translate(x, y)
+    ctx.rotate(turn)
+    ctx.drawImage(beads, cell % ROW * CELL, floor(cell / ROW) * CELL, CELL, CELL, -size / 2, -size / 2, size, size)
+    ctx.restore()
+  }
+
+  function draw(now) {
+    asked = 0
+    const s = still.matches ? Math.round(where()) : where(), t = still.matches ? 0 : now / 1000, n = tools.length
+    const k = min(2, floor(s)), winding = k === 2, p = clamp((s - k - .2) / (winding ? .7 : .6)), a = shapes[k], b = shapes[k + 1]
+    const shown = i => i === k ? 1 - p : i === k + 1 ? p : 0
+    // The thread winds up one piece after another. Before that they go in no order.
+    const gone = i => ease(clamp(winding ? p * 2.6 - 1.6 * i / n : p * 1.5 - .5 * (i * 7 % n) / n))
+    const swell = winding ? ease(clamp((p - .82) / .18)) : 0, sway = k ? 0 : 1
+    ctx.clearRect(0, 0, W, H)
+    ctx.lineCap = swell ? 'butt' : 'round'
+    ctx.lineJoin = 'round'
+    spots = tools.map((tool, i) => {
+      const q = gone(i), u = (i / n + t / TURN) % 1, to = winding ? [...ring.at(u), ring.size, 0, 1] : b.at[i]
+      const [x, y, size, turn, alpha] = a.at[i].map((v, j) => mix(v, to[j], q)), loose = sway * (1 - q)
+      return {tool, i, u, size, alpha, x: x + sin(t * .5 + i * 1.7) * 5 * loose, y: y + cos(t * .4 + i * 2.3) * 5 * loose, turn: turn + sin(t * .3 + i) * .06 * loose}
+    })
+    const pieces = tools.map((_, i) => {
+      const q = gone(i)
+      return {i, q, u: (ring.cut(i) + ring.cut(i + 1)) / 2, line: a.line[i].map((v, j) => mix(v, b.line[i][j], q))}
+    })
+    const pull = ({i, q, u, line}) => {
+      const mine = hot === i && s < 1.5, own = tools[i].thread || color.ink
+      if (sway) stroke(line, 7 * (1 - p), color.paper)
+      ctx.globalAlpha = mix(a.alpha, b.alpha, q) * (hot < 0 || s > 1.5 || mine ? 1 : .22)
+      stroke(line, mix(mix(a.width, b.width, q), ring.band, swell) * (mine ? 2 : 1), mix(a.own, b.own, q) > .5 ? own : u < ring.behind ? color.behind : color.dye)
+      ctx.globalAlpha = 1
+    }
+    const place = o => bead(o.tool.cell, o.x, o.y, o.size * (hot === o.i ? 1.25 : 1), o.turn, o.alpha)
+    if (swell) {
+      const back = o => o.u < ring.behind, front = o => !back(o)
+      pieces.filter(back).forEach(pull)
+      spots.filter(back).forEach(place)
+      // The part behind stops just short of the part in front.
+      for (const o of pieces) if (Math.abs(o.u - ring.cross) < .06) stroke(o.line, (ring.band + ring.size * .5) * swell, color.paper)
+      pieces.filter(front).forEach(pull)
+      spots.filter(front).forEach(place)
+    } else {
+      pieces.forEach(pull)
+      if (shown(1) > .98) jobs(t, pieces)
+      if (shown(1)) center(shown(1) ** 3)
+      if (shown(2)) hours(shown(2) ** 3, clamp((s - 1.55) / .42))
+      spots.forEach(place)
+    }
+    name(spots[hot])
+    if (seen && !still.matches && shown(2) < .98) ask()
+  }
+
+  function center(alpha) {
+    ctx.globalAlpha = alpha
+    ctx.drawImage(logo, hub.x - hub.size / 2, hub.y - hub.size / 2, hub.size, hub.size)
+    ctx.fillStyle = color.ink
+    type(wide ? 15 : 12, 600)
+    for (const label of hub.labels) ctx.fillText(...label)
+    ctx.globalAlpha = 1
+  }
+
+  /* A job comes from whoever takes it, and goes on to whatever it needs. */
+  function jobs(t, pieces) {
+    const left = tools.findIndex(o => o.group === 3)
+    for (let j = 0; j < 9; j++) {
+      const at = t / 3.4 + j / 9, trip = floor(at), u = (at - trip) * 2, out = u > 1, pick = trip * 7 + j * 13
+      const i = out ? left + pick % (tools.length - left) : pick % left, {line} = pieces[i]
+      const f = ease(out ? 2 - u : u) * (POINTS - 1), m = 2 * min(POINTS - 2, floor(f)), q = f - m / 2
+      dot(mix(line[m], line[m + 2], q), mix(line[m + 1], line[m + 3], q), wide ? 5 : 3.5, out ? color.dye : tools[i].thread || color.ink)
+    }
+  }
+
+  function hours(alpha, play) {
+    const {lanes, runs, kept, step, x0, base, start, stop, x, y} = time
+    const until = mix(start, stop, still.matches ? 1 : play), thick = min(13, step * .56), done = kept.filter(c => c.at < until)
+    for (const l of lanes) if (spots[l.tool].tool && lanes.find(o => o.tool === l.tool) !== l) bead(tools[l.tool].cell, x0 - (wide ? 38 : 20), l.middle, wide ? 40 : 30, 0, alpha)
+    ctx.globalAlpha = alpha
+    // From whoever wrote it, to whoever judged it, to the project.
+    for (const c of kept) {
+      c.runs.forEach((r, i) => {
+        const to = c.runs[i + 1], at = to ? to.from : c.at
+        if (at > until) return
+        const u = x(r.to), v = y(r), w = x(at), z = to ? y(to) : base, m = max(12, (w - u) / 2)
+        ctx.beginPath()
+        ctx.moveTo(u, v)
+        ctx.bezierCurveTo(u + m, v, w - m, z, w, z)
+        ctx.lineWidth = 1.5
+        ctx.strokeStyle = color.behind
+        ctx.stroke()
+      })
+    }
+    for (const r of runs) {
+      if (r.from > until) continue
+      const u = x(r.from), whole = r.landed && !r.froze, fill = r.judged ? color.behind : color.dye
+      ctx.beginPath()
+      ctx.roundRect(u, y(r) - thick / 2, max(thick, x(min(r.to, until)) - u), thick, thick / 2)
+      ctx.fillStyle = whole ? fill : color.paper
+      ctx.fill()
+      ctx.strokeStyle = whole ? fill : r.froze ? color.ink : color.behind
+      ctx.stroke()
+    }
+    for (const c of done) dot(x(c.at), base, thick * .55, color.ink)
+    type(wide ? 14 : 11)
+    ctx.fillStyle = color.soft
+    ctx.strokeStyle = color.paper
+    ctx.lineWidth = 5
+    for (const [text, v] of [...lanes.map(l => [l.name, l.y - 5]), [done.length ? `${done.length} merged` : 'Merged', base - 12]]) {
+      ctx.strokeText(text, x0, v)
+      ctx.fillText(text, x0, v)
+    }
+    ctx.textAlign = 'center'
+    for (let h = Math.ceil(start / 18e5) * 18e5; h < stop; h += 18e5) {
+      if (wide || h % 36e5 === 0) ctx.fillText(new Date(h).toLocaleTimeString('en-US', {hour: 'numeric', minute: '2-digit', timeZone: 'America/New_York'}), x(h), base + 30)
+    }
+    ctx.textAlign = 'left'
+    ctx.globalAlpha = 1
+  }
+
+  function name(o) {
+    if (!o || o.alpha < .5) return
+    type(15, 600)
+    const w = ctx.measureText(o.tool.name).width + 22, x = min(W - w - 6, max(6, o.x - w / 2)), y = o.y - o.size * .7 - 32
+    ctx.beginPath()
+    ctx.roundRect(x, y, w, 28, 8)
+    ctx.fillStyle = color.ink
+    ctx.fill()
+    ctx.fillStyle = color.paper
+    ctx.fillText(o.tool.name, x + 11, y + 19)
+  }
+
+  function point(e) {
+    const r = canvas.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top
+    const i = e.pointerType === 'mouse' ? spots.findIndex(o => o.alpha > .5 && hypot(o.x - x, o.y - y) < o.size / 2 + 4) : -1
+    if (i !== hot) {
+      hot = i
+      ask()
+    }
+  }
+
+  const ask = () => { asked ||= requestAnimationFrame(draw) }
+  sprite.onload = async () => {
+    await document.fonts.ready
+    paint()
+    new ResizeObserver(() => { measure(); ask() }).observe(canvas)
+    new IntersectionObserver(([e]) => { if (seen = e.isIntersecting) ask() }).observe(canvas)
+    addEventListener('scroll', ask, {passive: true})
+    one('.story').addEventListener('pointermove', point)
+    dark.addEventListener('change', () => { paint(); ask() })
+    still.addEventListener('change', ask)
+  }
+  logo.src = '/mark.svg'
+  sprite.src = '/logos.svg'
+}
+
+const canvas = one('.stage canvas')
+if (canvas) story(canvas)
+
+/* The mark has two reels. This draws the same thread round any number of them. */
+const turns = one('.turns')
+if (turns) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  const paths = Object.fromEntries(['behind', 'gap', 'front'].map(name => {
+    const path = document.createElementNS(svg.namespaceURI, 'path')
+    path.setAttribute('class', name)
+    path.setAttribute('pathLength', 1)
+    svg.append(path)
+    return [name, path]
+  }))
+  svg.setAttribute('aria-hidden', 'true')
+  turns.prepend(svg)
+  const draw = () => {
+    const x = svg.clientWidth === 160 ? 58 : 38, r = x - 1
+    const reels = all('img', turns).map(el => el.parentElement.offsetTop + el.offsetTop + el.offsetHeight / 2)
+    const lean = i => Math.asin(min(1, 2 * r / (reels[i + 1] - reels[i])))
+    // The side it passes on changes from one reel to the next.
+    const strand = way => reels.map((y, i) => {
+      const s = i % 2 ? -way : way, a = i && lean(i - 1), b = i < reels.length - 1 && lean(i)
+      const from = i ? [x + s * r * cos(a), y - r * sin(a)] : [x, y - r], to = i < reels.length - 1 ? [x + s * r * cos(b), y + r * sin(b)] : [x, y + r]
+      return `${i ? 'L' : 'M'}${from} A${r} ${r} 0 0 ${s > 0 ? 1 : 0} ${to}`
+    }).join('')
+    paths.behind.setAttribute('d', strand(1))
+    for (const name of ['gap', 'front']) paths[name].setAttribute('d', strand(-1))
+  }
+  new ResizeObserver(draw).observe(turns)
+}
+
+for (const box of all('.copy')) {
+  const button = document.createElement('button')
+  button.className = 'button'
+  button.textContent = 'Copy'
+  button.onclick = async () => {
+    await navigator.clipboard.writeText(one('code', box).textContent)
+    button.textContent = 'Copied'
+    setTimeout(() => { button.textContent = 'Copy' }, 1600)
+  }
+  box.append(button)
+}

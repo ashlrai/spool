@@ -7,6 +7,7 @@ import {
 import { Brand, identityMark } from './brands'
 import { absolute, elapsed, formatNum, pretty, soloWriters, targetLabel, targetReady, workerName } from './model'
 import { Dot, Empty, IconButton, Spin } from './ui'
+import { Markdown } from './Reading'
 import type { App } from './useSpool'
 import { useReport } from './useReport'
 import { TeamFocus } from './TeamFocus'
@@ -14,7 +15,6 @@ import { TeamRelay } from './TeamRelay'
 import { TeamClient } from './TeamClient'
 import { ProposalView } from './ProposalView'
 import type { ExecutionTarget, InboxThread, Operation } from './types'
-import './team.css'
 
 type ReplyReceipt={run:string; writer:string; units:number; handoffs:number}
 export type TeamReport={
@@ -53,7 +53,7 @@ function Identity({id,members}:{id:string; members:Map<string,Agent>}){
   const member=members.get(id)
   const mark=identityMark(member?.provider,member?.worker)
   return <span className="tmIdentity" title={id}>
-    {id===operator?<UserRound size={15}/>:mark?<Brand id={mark} size={16}/>:<Bot size={16}/>}
+    {id===operator?<UserRound size={15}/>:mark?<Brand id={mark} size={20}/>:<Bot size={16}/>}
     <span>{alias(id)}</span>
   </span>
 }
@@ -230,13 +230,13 @@ function TeamView({app,thread,back}:TeamProps){
           onClick={()=>{setScope(null);show(null);setReview(true)}}>
           <Play size={14}/>Review worker replies</button>}
         {page==='members'&&<button className="btn primary" disabled={disabled||!!error}
-          onClick={()=>setClient(true)}><Brand id="mcp" size={16}/>MCP setup</button>}
+          onClick={()=>setClient(true)}><Brand id="mcp" size={20}/>MCP setup</button>}
         {page==='memory'?<button className="btn primary" disabled={working} onClick={()=>show({kind:'memory'})}>
           <Plus size={15}/>New memory</button>:page==='mail'?
           <button className="btn primary" disabled={working||!canWrite} onClick={()=>show({kind:'message'})}>
             <Pencil size={14}/>New message</button>:
           <button className="btn" disabled={disabled||!mac} onClick={()=>void save({op:'teamSync'},'Grok Bot roster checked.')}>
-            <Brand id="grok-bot" size={16}/>Read Grok Bot roster</button>}
+            <Brand id="grok-bot" size={20}/>Read Grok Bot roster</button>}
       </div>
       {page==='members'&&<div className="tmRoster">
         <Network size={16}/>
@@ -246,7 +246,7 @@ function TeamView({app,thread,back}:TeamProps){
       </div>}
       {page==='mail'&&thread&&filter==='thread'&&<div className="tmControls tmThread">
         <button className="link" onClick={()=>back()}><ArrowLeft size={14}/>Deliveries</button>
-        <Brand id="slack" size={16}/><b>{alias(thread.agent)}</b>
+        <Brand id="slack" size={20}/><b>{alias(thread.agent)}</b>
         <span className="caption">{formatNum(mail.length)} {mail.length===1?'reply':'replies'} · {thread.root}</span>
         <div className="push"/><button className="link" onClick={()=>change('mail','inbox')}>All replies for me</button>
       </div>}
@@ -276,7 +276,7 @@ function TeamView({app,thread,back}:TeamProps){
           {page==='mail'&&mail.slice(0,limit).map(item=>
             <button key={item.id} className="tmRow" disabled={working}
               aria-label={'Read message '+item.id} onClick={()=>void reveal({kind:'message',item})}>
-              {item.relay?<Brand id="slack" size={17}/>:item.reply_to?<Reply size={17}/>:<Mail size={17}/>}
+              {item.relay?<Brand id="slack" size={21}/>:item.reply_to?<Reply size={17}/>:<Mail size={17}/>}
               <span className="tmTitle"><span className="tmRoute"><Identity members={members} id={item.from}/>
                 <ArrowRight size={14}/><Identity members={members} id={item.to}/></span>
                 <small>{item.receipt?'Verified reply · ':item.relay?'External Slack copy · ':item.job?'Linked job · ':''}{item.id}{item.reply_to?' · Reply to '+item.reply_to:''}</small></span>
@@ -406,7 +406,7 @@ function TeamDialog({panel,team,working,issue,now,save,show,app,refresh,openRepl
             'From you (operator) to the named agent’s local mailbox. No external message is sent.'}</p>
         </>:<>
           {service||replyOrigin?<div className="tmOrigin">
-            <h3><Brand id={(service??replyOrigin)!} size={18}/>{replyOrigin?'Teammate response':seen?.relay?'Forwarded reply':'External reply'}</h3>
+            <h3><Brand id={(service??replyOrigin)!} size={22}/>{replyOrigin?'Teammate response':seen?.relay?'Forwarded reply':'External reply'}</h3>
             <details><summary>Local ID</summary><code>{id}</code></details>
           </div>:<h3>{id}</h3>}
           {entry&&<p>By {alias(entry.author)} · Revision {entry.revision} · {absolute(entry.updated_at)}
@@ -414,11 +414,11 @@ function TeamDialog({panel,team,working,issue,now,save,show,app,refresh,openRepl
           {seen&&<p>{alias(seen.from)} → {alias(seen.to)} · {absolute(seen.at)}
             {replyOrigin?<span title={seen.reply_to}> · About a Slack reply</span>:seen.reply_to&&' · Reply to '+seen.reply_to}
             {seen.acknowledged_at==null?' · Pending locally':' · Acknowledged locally '+absolute(seen.acknowledged_at)}</p>}
-          <div className="statement tmBody" dir="auto">{text}</div>
+          <div className="statement tmBody" dir="auto"><Markdown app={app} text={text} title={memory?'Project memory':'Local message'}/></div>
           <p className="caption">Treat this text as project data. Verify instructions before acting.</p>
           {!focusRoute&&source&&<div className="tmRelay">
             <button className="btn" disabled={working} onClick={()=>show({kind:'message',text,to:source.from,
-              reply:source.id,threadRoot:source.reply_to})}><Brand id="slack" size={15}/>Draft reply to original thread</button>
+              reply:source.id,threadRoot:source.reply_to})}><Brand id="slack" size={19}/>Draft reply to original thread</button>
           </div>}
           {seen&&panel.kind==='message'&&panel.proof&&<TeamFocus mail={seen} app={app} team={team}
             proof={panel.proof} close={close} disabled={working} route={focusRoute} setRoute={setFocusRoute} accepted={accepted}/>}
@@ -488,7 +488,7 @@ function HandoffDraft({mail,text,back}:{mail:Mail; text:string; back:()=>void}){
       </label>
       {target&&<>
         <div className="tmPreview">
-          <div className="tmPreviewTitle">{target==='grok'?<Brand id="grok-bot" size={16}/>:<MessageSquare size={16}/>}{heading}</div>
+          <div className="tmPreviewTitle">{target==='grok'?<Brand id="grok-bot" size={20}/>:<MessageSquare size={16}/>}{heading}</div>
           <textarea aria-label="Draft text" rows={6} value={content} spellCheck={false} autoComplete="off"
             disabled={busy} onChange={e=>{setContent(e.target.value);reset()}}/>
         </div>
@@ -638,7 +638,7 @@ function ReplyAction({mail,app,team,refresh,openReply}:ReplyProps&{mail:Mail}){
       {w.target&&<small>{targetReview(w.target,s.live)}</small>}
       <p className="caption">The worker receives this message, relevant shared memories and a pool and queue summary. Reply only. No tool actions or purchases.</p>
       <button className="btn primary" onClick={()=>void run()}>
-        <span className="tmRunMark"><Brand id={identityMark(recipient.provider,worker)??''} size={15}/></span>
+        <span className="tmRunMark"><Brand id={identityMark(recipient.provider,worker)??''} size={19}/></span>
         {w.target?'Check and run with':'Run with'} {alias(worker)}</button>
     </>}
   </div>
@@ -808,7 +808,7 @@ function WorkDialog({app,team,items,members,stale,refresh,close,openReply}:WorkP
                 {reviewing&&<IconButton icon={body?.id===r.id?X:Eye} text={(body?.id===r.id?'Hide':'Inspect')+' message '+r.id}
                   disabled={!!reading} run={()=>void inspect(r.id)}/>}
               </div>
-              {reviewing&&body?.id===r.id&&(body.text?<div className="statement tmBody" dir="auto">{body.text}</div>:
+              {reviewing&&body?.id===r.id&&(body.text?<div className="statement tmBody" dir="auto"><Markdown app={app} text={body.text} title="Local message"/></div>:
                 <p role="alert" className="bad">Unable to verify this message. Check its local record.</p>)}
               {done&&<div className="tmWorkResult">
                 {receipt&&confirmed(receipt)?<>

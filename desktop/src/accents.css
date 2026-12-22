@@ -1,0 +1,25 @@
+/* Accent dyes. Generated once as plain hex: macOS 12.3 WebKit has no color-mix. */
+:root{--solid:#495be1;--solid-hover:#374acb;--fill:#6577e9}
+:root[data-accent=indigo][data-theme=dark]{--brand:#a3adf2;--brand-hover:#b0b9f1;--tint:#2f3242;--haze:#252833;--tint-edge:#444862;--link-strong:#767eae;--solid:#4556d1;--solid-hover:#3b4ab4;--fill:#7c84b7}
+:root[data-accent=indigo][data-theme=dark][data-shade=dim]{--brand:#a3adf2;--brand-hover:#b0b8f1;--tint:#393d4e;--haze:#303441;--tint-edge:#4c516c;--link-strong:#7a82b3;--solid:#4657d3;--solid-hover:#3c4bb5;--fill:#7f87bb}
+:root[data-accent=woad]{--brand:#1f6091;--brand-hover:#1e547e;--tint:#e4ecf2;--haze:#eff4f7;--tint-edge:#c3d4e1;--link-strong:#6793b4;--solid:#2a6d9c;--solid-hover:#245e86;--fill:#5087ae}
+:root[data-accent=woad][data-theme=dark]{--brand:#8bbbdd;--brand-hover:#9dc4e0;--tint:#2b353e;--haze:#232931;--tint-edge:#3c4d5b;--link-strong:#6687a0;--solid:#286692;--solid-hover:#22587e;--fill:#6b8ea8}
+:root[data-accent=woad][data-theme=dark][data-shade=dim]{--brand:#8bbbdd;--brand-hover:#9cc3e0;--tint:#353f4b;--haze:#2d353f;--tint-edge:#445665;--link-strong:#6a8ba5;--solid:#296793;--solid-hover:#23597e;--fill:#6e91ac}
+:root[data-accent=verdigris]{--brand:#1a7263;--brand-hover:#1a6259;--tint:#e4eeec;--haze:#eff5f4;--tint-edge:#c1d9d5;--link-strong:#639f95;--solid:#1f7969;--solid-hover:#1b685a;--fill:#479184}
+:root[data-accent=verdigris][data-theme=dark]{--brand:#7cc7b5;--brand-hover:#91cdc0;--tint:#283738;--haze:#212a2d;--tint-edge:#37514e;--link-strong:#5c8f85;--solid:#1e7163;--solid-hover:#1a6155;--fill:#60968b}
+:root[data-accent=verdigris][data-theme=dark][data-shade=dim]{--brand:#7cc7b5;--brand-hover:#90cdc0;--tint:#324144;--haze:#2c363b;--tint-edge:#3f5a59;--link-strong:#609389;--solid:#1f7264;--solid-hover:#1b6256;--fill:#639a8f}
+:root[data-accent=cochineal]{--brand:#b3284f;--brand-hover:#942749;--tint:#f6e5ea;--haze:#faf0f3;--tint-edge:#eac5cf;--link-strong:#cb6d87;--solid:#b8315a;--solid-hover:#9e2a4d;--fill:#c55678}
+:root[data-accent=cochineal][data-theme=dark]{--brand:#eba0b3;--brand-hover:#eaaebf;--tint:#3b3037;--haze:#2c262d;--tint-edge:#5b444e;--link-strong:#a77583;--solid:#ab2f55;--solid-hover:#932849;--fill:#b07a89}
+:root[data-accent=cochineal][data-theme=dark][data-shade=dim]{--brand:#eba0b3;--brand-hover:#e9aebe;--tint:#453b44;--haze:#37323a;--tint-edge:#634d58;--link-strong:#ab7988;--solid:#ac3056;--solid-hover:#94294a;--fill:#b37e8d}
+:root[data-accent=walnut]{--brand:#80543a;--brand-hover:#6b4a39;--tint:#f0eae7;--haze:#f6f3f1;--tint-edge:#ddd1ca;--link-strong:#a98b79;--solid:#875a3f;--solid-hover:#744d36;--fill:#9d7862}
+:root[data-accent=walnut][data-theme=dark]{--brand:#d3b29c;--brand-hover:#d6bdac;--tint:#373333;--haze:#2a282b;--tint-edge:#534a46;--link-strong:#978174;--solid:#7e553c;--solid-hover:#6c4934;--fill:#9e8779}
+:root[data-accent=walnut][data-theme=dark][data-shade=dim]{--brand:#d3b29c;--brand-hover:#d6bcac;--tint:#413e40;--haze:#353438;--tint-edge:#5b5351;--link-strong:#9b8578;--solid:#7f563e;--solid-hover:#6d4a35;--fill:#a28b7d}
+:root[data-accent=graphite]{--brand:#465064;--brand-hover:#3d475a;--tint:#e9eaec;--haze:#f2f3f4;--tint-edge:#cdd0d5;--link-strong:#818896;--solid:#4d586c;--solid-hover:#424c5d;--fill:#6d7686}
+:root[data-accent=graphite][data-theme=dark]{--brand:#b7bfce;--brand-hover:#c0c7d4;--tint:#32353c;--haze:#272a30;--tint-edge:#4a4e56;--link-strong:#848a96;--solid:#495366;--solid-hover:#3f4758;--fill:#8a919d}
+:root[data-accent=graphite][data-theme=dark][data-shade=dim]{--brand:#b7bfce;--brand-hover:#c0c7d4;--tint:#3c4048;--haze:#32353d;--tint-edge:#525761;--link-strong:#888e9a;--solid:#4a5467;--solid-hover:#404859;--fill:#8e94a1}
+[data-dye=indigo]{--dye:#495be1}
+[data-dye=woad]{--dye:#2a6d9c}
+[data-dye=verdigris]{--dye:#1f7969}
+[data-dye=cochineal]{--dye:#b8315a}
+[data-dye=walnut]{--dye:#875a3f}
+[data-dye=graphite]{--dye:#4d586c}

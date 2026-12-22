@@ -1,12 +1,12 @@
 //! The webview never supplies a file path or arbitrary command. Native choices
 //! become pool-scoped handles. The engine owns all locks and job state.
 use crate::{
+    dialog,
     engine::{Engine, digest, read_limited},
     requests::{Artifact, Control, Factory, Request},
     session::{Access, Draft, Workspace, identifier, names},
 };
 use anyhow::{Context, Result, bail, ensure};
-use rfd::FileDialog;
 use serde_json::{Value, json};
 use std::{
     io::Write,
@@ -28,6 +28,8 @@ use grok::Meter;
 mod mission;
 #[path = "bridge/peer.rs"]
 mod peer;
+#[path = "bridge/phone.rs"]
+mod phone;
 #[path = "bridge/proposal.rs"]
 mod proposal;
 #[path = "bridge/relay.rs"]
@@ -58,6 +60,7 @@ pub struct Bridge {
     peer: peer::Gate,
     proposal: proposal::Gate,
     slack: slack::Gate,
+    phone: phone::Gate,
     #[cfg(test)]
     case_save_dir: Option<PathBuf>,
 }
@@ -91,6 +94,7 @@ impl Bridge {
             peer: peer::Gate::default(),
             proposal: proposal::Gate::default(),
             slack: Mutex::default(),
+            phone: Mutex::default(),
             #[cfg(test)]
             case_save_dir: None,
         }
@@ -140,6 +144,9 @@ impl Bridge {
         state.draft = None;
         state.checked_case = None;
         state.pool = Some(ws.clone());
+        drop(state);
+        // Phone access follows the factory and access it was allowed for.
+        self.phone_sync(&ws);
         Ok(json!(ws))
     }
 
@@ -336,6 +343,14 @@ impl Bridge {
     }
 
     pub fn handle(&self, token: &str, request: Request) -> Result<Value> {
+        // A window that reloads during work asks for the factory it already
+        // had. Handing that back changes nothing, so it need not wait.
+        if matches!(request, Request::Bootstrap {})
+            && let Ok(_active) = self.session.try_read()
+            && let Some(ws) = self.selected()?
+        {
+            return Ok(json!(ws));
+        }
         // Pin the selected factory and its permissions *before* reading
         // either. Work, controls and replies may run together. Changing
         // factories also covers setup so a busy session creates no files.
@@ -380,10 +395,7 @@ impl Bridge {
                 return self.public_case(&["community", "demo", identifier(&challenge)?]);
             }
             Request::CheckCase {} => {
-                let Some(path) = FileDialog::new()
-                    .add_filter("Contribution", &["json"])
-                    .pick_file()
-                else {
+                let Some(path) = dialog::file("Choose a contribution", "Contribution") else {
                     return Ok(Value::Null);
                 };
                 return self.public_case(&["community", "check", path_str(&path)?]);
@@ -399,29 +411,21 @@ impl Bridge {
                 return self.save_case(&case_sha256, format, choose);
             }
             Request::Choose {} => {
-                let Some(path) = FileDialog::new()
-                    .set_title("Choose a trusted Spool pool")
-                    .add_filter("Pool", &["json"])
-                    .pick_file()
-                else {
+                let Some(path) = dialog::file("Choose a trusted Spool pool", "Pool") else {
                     return Ok(Value::Null);
                 };
                 return self.select(Workspace::open(&path)?);
             }
             Request::Create { factory } => {
                 factory.validate_connections()?;
-                let Some(parent) = FileDialog::new()
-                    .set_title("Choose where to create your factory")
-                    .pick_folder()
-                else {
+                let Some(parent) = dialog::folder("Choose where to create your factory") else {
                     return Ok(Value::Null);
                 };
                 // Keep this path native. Cancelling either picker leaves both
                 // the factory and the trusted workspace untouched.
                 let workspace = if factory.connects("devin") {
-                    let Some(path) = FileDialog::new()
-                        .set_title("Choose an empty folder already trusted by Devin")
-                        .pick_folder()
+                    let Some(path) =
+                        dialog::folder("Choose an empty folder already trusted by Devin")
                     else {
                         return Ok(Value::Null);
                     };
@@ -461,15 +465,9 @@ impl Bridge {
                 );
                 self.proposal.handle(proposal, checked_call, |title| {
                     if saving {
-                        return FileDialog::new()
-                            .set_title("Save proposal to a new file")
-                            .set_file_name(title)
-                            .save_file();
+                        return dialog::save("Save proposal to a new file", title);
                     }
-                    FileDialog::new()
-                        .set_title(title)
-                        .add_filter("JSON", &["json"])
-                        .pick_file()
+                    dialog::file(title, "JSON")
                 })
             }
             Request::PeerSetup {
@@ -630,6 +628,19 @@ impl Bridge {
                     &expect,
                 ])
             }
+            Request::Note { id, text } => {
+                ws.trusted()?;
+                // Private text goes through stdin, never the process list.
+                self.engine.json(
+                    pool,
+                    &["queue", "note", identifier(&id)?],
+                    Some(json!({"text":text})),
+                )
+            }
+            Request::Notes { id } => {
+                ws.trusted()?;
+                call(&["queue", "notes", identifier(&id)?])
+            }
             Request::TeamSend {
                 id,
                 to,
@@ -722,6 +733,75 @@ impl Bridge {
             Request::Analytics { days } => {
                 ensure!((1..=365).contains(&days), "Choose 1–365 days");
                 call(&["analytics", "--days", &days.to_string()])
+            }
+            Request::TraceSummary { days } => {
+                ensure!((1..=365).contains(&days), "Choose 1–365 days");
+                call(&["trace", "--summary", "--days", &days.to_string()])
+            }
+            Request::Activity { minutes } => {
+                ensure!(
+                    (1..=10_080).contains(&minutes),
+                    "Choose a range of up to 7 days"
+                );
+                call(&["activity", "--minutes", &minutes.to_string()])
+            }
+            Request::Phone {} => {
+                ws.trusted()?;
+                self.phone_status(&ws)
+            }
+            Request::PhoneAccess { policy } => {
+                ws.trusted()?;
+                self.phone_access(&ws, policy)
+            }
+            Request::PhonePair {} => {
+                ws.trusted()?;
+                self.phone_pair(&ws)
+            }
+            Request::PhoneConnect { on } => {
+                ws.trusted()?;
+                self.phone_connect(&ws, on)
+            }
+            Request::News {} => call(&["news", "status"]),
+            Request::NewsCheck { all } => {
+                ws.trusted()?;
+                call(if all {
+                    &["news", "check", "--all"]
+                } else {
+                    &["news", "check"]
+                })
+            }
+            Request::NewsRead { resources } => {
+                ws.trusted()?;
+                let by = names(&resources, 16)?;
+                let mut args = vec!["news", "read", "--resource", &by, "--live"];
+                ws.flags(&mut args);
+                call(&args)
+            }
+            Request::NewsDismiss { id } => call(&["news", "dismiss", identifier(&id)?]),
+            Request::ChatApps {} => {
+                ws.trusted()?;
+                call(&["remote", "chat", "list"])
+            }
+            Request::ChatAdd {
+                service,
+                secret,
+                person,
+                servers,
+            } => {
+                ws.trusted()?;
+                self.chat_add(&ws, &service, secret, person, servers)
+            }
+            Request::ChatLink { service } => {
+                ws.trusted()?;
+                call(&["remote", "chat", "link", identifier(&service)?])
+            }
+            Request::ChatRemove { service } => {
+                ws.trusted()?;
+                call(&["remote", "chat", "remove", identifier(&service)?])
+            }
+            Request::PhoneRevoke { id } => {
+                ws.trusted()?;
+                self.phone_revoke(&ws, &id)
             }
             Request::Compute { refresh } => {
                 ws.trusted()?;
@@ -992,8 +1072,17 @@ impl Bridge {
                         tools = names(&p.tools, 64)?;
                         args.extend(["--tool", &tools]);
                     }
+                    let readers;
+                    if p.news && !p.news_readers.is_empty() {
+                        readers = names(&p.news_readers, 16)?;
+                        args.extend(["--news-reader", &readers]);
+                        if p.keep_improve {
+                            args.push("--keep-improve");
+                        }
+                    }
                     for (enabled, flag) in [
                         (p.fleet, "--fleet"),
+                        (p.news, "--news"),
                         (p.models, "--models"),
                         (p.qualify, "--qualify"),
                         (p.integrations, "--integrations"),
@@ -1200,10 +1289,8 @@ impl Bridge {
                 message_id,
             } => {
                 ws.trusted()?;
-                let Some(path) = FileDialog::new()
-                    .set_title("Choose a trusted mission for this request")
-                    .add_filter("Mission", &["json"])
-                    .pick_file()
+                let Some(path) =
+                    dialog::file("Choose a trusted mission for this request", "Mission")
                 else {
                     return Ok(Value::Null);
                 };
@@ -1213,11 +1300,7 @@ impl Bridge {
             }
             Request::ChooseMission {} => {
                 ws.trusted()?;
-                let Some(path) = FileDialog::new()
-                    .set_title("Choose a trusted mission")
-                    .add_filter("Mission", &["json"])
-                    .pick_file()
-                else {
+                let Some(path) = dialog::file("Choose a trusted mission", "Mission") else {
                     return Ok(Value::Null);
                 };
                 let id = format!("job-{}", stamp()?);
@@ -1265,6 +1348,22 @@ impl Bridge {
                 id,
                 priority,
             } => self.submit(&ws, &draft, &id, priority),
+            Request::Improve {} => call(&["improve", "status"]),
+            Request::ImproveIdea { area, text } => {
+                ws.trusted()?;
+                let area = identifier(&area)?;
+                ensure!(
+                    (4..=2000).contains(&text.trim().chars().count()),
+                    "Describe the idea in 4 to 2000 characters"
+                );
+                // The text is one argument. "--" keeps a leading dash from
+                // looking like a flag.
+                call(&["improve", "idea", "--", area, text.trim()])
+            }
+            Request::ImproveHold { paused } => {
+                ws.trusted()?;
+                call(&["improve", if paused { "pause" } else { "continue" }])
+            }
             _ => bail!("Unknown operation"),
         }
     }

@@ -1,6 +1,8 @@
 import { FileCode, ShieldAlert } from 'lucide-react'
 import { Brand } from './brands'
 import { formatNum } from './model'
+import { Markdown, ReadButton } from './Reading'
+import type { App } from './useSpool'
 
 type Target={id:string;agent:string}
 export type Row=Target&{
@@ -58,10 +60,10 @@ export async function validReview(r:Review,row:Row,pool:string){
   return Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('')===r.patch_sha256
 }
 
-export function ProposalFiles({packet:p}:{packet:Packet}){
+export function ProposalFiles({app,packet:p}:{app:App;packet:Packet}){
   const files=Object.entries(p.files)
   return <>
-    <p className="statement">{p.goal}</p>
+    <div className="statement"><Markdown app={app} text={p.goal} title="Goal"/></div>
     <div className="between"><h3>Shared files · {files.length}</h3><small>{p.writable.length} writable</small></div>
     <div className="proposalFiles">
       {files.map(([path,text])=><details key={path}>
@@ -69,6 +71,7 @@ export function ProposalFiles({packet:p}:{packet:Packet}){
           <small>{formatNum(new TextEncoder().encode(text).length)} bytes</small>
           {p.writable.includes(path)?<b className="blue">Writable</b>:<span>Read only</span>}
         </span></summary>
+        {/\.(md|markdown)$/i.test(path)&&<ReadButton app={app} text={text} title={path}/>}
         <pre tabIndex={0}>{text}</pre>
       </details>)}
     </div>
@@ -82,7 +85,7 @@ export function Transfer({packet:p}:{packet:Packet}){
     <p>Save the packet as a new JSON file or copy it to a trusted agent. It includes file contents.
       Ask for one JSON response with full replacement text for changed writable paths.</p>
     <details><summary>Response format</summary><pre>{JSON.stringify(response,null,2)}</pre></details>
-    <h3><Brand id="mcp" size={16}/>Proposal-only MCP client</h3>
+    <h3><Brand id="mcp" size={20}/>Proposal-only MCP client</h3>
     <p>This configuration limits the client to this request and its response. The team inbox stays separate.
       Run under the same OS user, replacing POOL_PATH with this pool’s path. Add the configuration to a trusted client. Refresh proposals after submission.</p>
     <pre>spool --pool "POOL_PATH" mcp --config --agent {p.agent} --proposal {p.id} --contribute</pre>

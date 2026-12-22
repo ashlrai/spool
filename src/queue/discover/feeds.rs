@@ -231,7 +231,7 @@ pub(in crate::queue) fn follow(
                 break;
             }
             thread::sleep(
-                Duration::from_millis(150).min(wake.saturating_duration_since(Instant::now())),
+                Duration::from_millis(50).min(wake.saturating_duration_since(Instant::now())),
             );
         }
         // A release after this reset either appears in the fresh snapshot or

@@ -3,7 +3,6 @@ import { AlertCircle, ArrowUpRight, CheckCheck, ChevronDown, Copy, FlaskConical,
 import { absolute, duration, elapsed, pretty, shortId, until, workerName } from './model'
 import { Dot, Empty, IconButton, ResourceName, Spin, WorkerLabel } from './ui'
 import type { App } from './useSpool'
-import './models.css'
 
 type Entry={id:string;channels:string[]}
 type Source={attempted_at:number|null;observed_at:number|null;fresh:boolean;failed:boolean;models:Entry[]}

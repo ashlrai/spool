@@ -5,121 +5,36 @@ on:
   pull_request:
 permissions:
   contents: read
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  CARGO_TERM_COLOR: never
 
+# `checks.json` lists every check, here and on your own computer. Spool runs
+# those a change needs, side by side, and remembers each pass. Several runners
+# split the list. Packages are built once, when there is something to release.
 jobs:
   check:
+    name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
     timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.13'
-      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
-      - run: rustup default stable
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --all-targets --locked -- -D warnings
-      - run: cargo build --locked
-      - run: cargo test --locked
-      - run: python3 -I -S -O tests/platform_smoke.py target/debug/spool
-      - run: python3 -I -S -O -m unittest discover -s release -v
-      - run: python3 -m unittest discover -s bench -v
-      - run: python3 -m unittest discover -s examples/discover -v
-      - run: python3 examples/recovery.py target/debug/spool
-      - run: SPOOL_BIN=target/debug/spool python3 -I -S -O examples/proposals.py
-      - run: SPOOL_BIN=target/debug/spool python3 -m unittest discover -s adapters -v
-      - run: node --test adapters/browser/*.test.js adapters/claude-usage/read.test.mjs
-      - run: python3 -m unittest discover -s training -v
-      - run: python3 -m unittest discover -s examples/cycle-repair -v
-      - run: python3 examples/cycle-repair/prepare.py target/repair
-      - run: target/debug/spool run target/repair/mission.json --id repair --live --pool target/repair/pool.json
-      - run: cmp target/repair/.spool/runs/repair/candidate/src/lab.rs target/repair/fixed.txt
-      - run: target/debug/spool up target/demo --live
-      - run: target/debug/spool trace next --pool target/demo/pool.json
-      - run: target/debug/spool patch target/demo/next/mission.json --id next --pool target/demo/pool.json
-      - name: Submit a repair, learn from both attempts and export its patch
-        run: |
-          example=target/queue
-          SPOOL_BIN=target/debug/spool
-          set -eu
-          python3 examples/cycle-repair/prepare.py "$example"
-          python3 -I adapters/watch.py --once --interval 0.05 --spool "$SPOOL_BIN" --pool "$example/pool.json" --mission "$example/mission.json" >"$example/submitted.json"
-          id=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])' <"$example/submitted.json")
-          "$SPOOL_BIN" queue work --pool "$example/pool.json" --live --learn >"$example/report.json"
-          "$SPOOL_BIN" queue patch "$id" --pool "$example/pool.json" >"$example/repair.patch"
-          cmp "$example/.spool/runs/q-$id/candidate/src/lab.rs" "$example/fixed.txt"
-          python3 -c 'import json, sys; q=json.load(sys.stdin); sys.exit(not (q["counts"]=={"verified":1} and q["jobs"][0]["evidence_recorded"] and q["units"]==2))' <"$example/report.json"
-
-  windows:
-    name: Windows CLI
-    runs-on: windows-latest
-    timeout-minutes: 30
-    env:
-      CARGO_BUILD_JOBS: '2'
-      RUST_TEST_THREADS: '2'
-      # Keep the lint and runtime selections identical. Other integration
-      # suites still depend on Unix signals, shell programs or file modes.
-      WINDOWS_TARGETS: >-
-        --bin spool
-        --test analytics --test bus --test community --test declined
-        --test grants --test init_devin --test inventory --test lead
-        --test mcp --test models --test overview --test peer --test proposal --test repair
-        --test schema --test slack --test team_cases --test team_work
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.13'
-      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
-      - run: rustup default stable
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --locked ${{ env.WINDOWS_TARGETS }} -- -D warnings
-      - id: windows_cli
-        run: cargo build --locked --bin spool
-      - run: cargo test --locked --no-fail-fast ${{ env.WINDOWS_TARGETS }}
-      - name: Check Windows adapters and offline team bridges against the native CLI
-        if: ${{ !cancelled() && steps.windows_cli.outcome == 'success' }}
-        working-directory: adapters
-        env:
-          SPOOL_BIN: ${{ github.workspace }}/target/debug/spool.exe
-        run: >-
-          python -m unittest -v test_windows test_access test_cloud_inventory
-          test_storage test_context_import test_team_mcp test_slack_bus test_grokbot
-      - run: python -I -S -O -m unittest discover -s release -v
-      - run: python -I -S -O tests/platform_smoke.py target/debug/spool.exe
-      - run: python -I -S -O examples/proposals.py
-        env:
-          SPOOL_BIN: ${{ github.workspace }}/target/debug/spool.exe
-
-  desktop:
-    name: Desktop / ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
+        # `build` is what a runner compiles. Those with the same share a cache.
         include:
-          - os: ubuntu-24.04
-            bundle: deb
-          - os: macos-latest
-            bundle: app
-          - os: windows-latest
-            bundle: nsis
-    env:
-      CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_PROFILE_TEST_DEBUG: '0'
-    defaults:
-      run:
-        working-directory: desktop
+          - {name: Linux 1, os: ubuntu-latest, build: lint, part: 1/1, groups: --only style --only lint}
+          - {name: Linux 2, os: ubuntu-latest, build: unit, part: 1/3, groups: &engine --except style --except lint --except app --except ui --except types --except bridge}
+          - {name: Linux 3, os: ubuntu-latest, build: unit, part: 2/3, groups: *engine}
+          - {name: Linux 4, os: ubuntu-latest, build: unit, part: 3/3, groups: *engine}
+          # Everything else runs on the Mac a change is made on, before it lands.
+          - {name: macOS, os: macos-latest, build: unit, part: 1/1, groups: --only unit --only smoke --only installer --only engine/awake --only engine/browser --only engine/vault --only adapters/access --only adapters/vault}
+          - {name: Interface 1, os: ubuntu-latest, build: ui, part: 1/5, groups: &interface --only ui --only types --only bridge}
+          - {name: Interface 2, os: ubuntu-latest, build: ui, part: 2/5, groups: *interface}
+          - {name: Interface 3, os: ubuntu-latest, build: ui, part: 3/5, groups: *interface}
+          - {name: Interface 4, os: ubuntu-latest, build: ui, part: 4/5, groups: *interface}
+          - {name: Interface 5, os: ubuntu-latest, build: ui, part: 5/5, groups: *interface}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -129,38 +44,89 @@ jobs:
           python-version: '3.13'
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '22.22.3'
-          cache: npm
-          cache-dependency-path: desktop/package-lock.json
-      - run: node --experimental-strip-types --test src/brands/catalog.test.mjs
-      - name: Install GTK and WebKit build dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential file libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev \
-            libssl-dev libayatana-appindicator3-dev librsvg2-dev
-      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
-      - run: rustup default stable
-      - run: npm ci --ignore-scripts --no-audit --no-fund
-      - run: npm run prepare:engine -- --debug
-      - run: npm run build
-      - run: cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
-      - run: cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings
-      - run: cargo test --manifest-path src-tauri/Cargo.toml --locked --all-targets
-      - name: Exercise the UI and native bridge in Chromium
-        if: runner.os == 'Linux'
-        run: |
-          npx playwright install --with-deps chromium
-          npm test
-      - name: Package the desktop and release engine
-        run: npm run package -- --ci --bundles ${{ matrix.bundle }} -- --locked
-      - name: Inspect the package and exercise its bundled CLI
-        run: python -I -S -O ../tests/desktop_bundle.py ${{ matrix.bundle }}
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          node-version: '22'
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
+      # Compiled dependencies, and enough of the last build to continue it.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          name: Spool-${{ runner.os }}-${{ runner.arch }}
-          path: target/ci-artifacts/
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 7
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            ~/.npm
+            ${{ runner.temp }}/checks/built
+          key: built-${{ runner.os }}-${{ matrix.build }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'desktop/src-tauri/Cargo.*', 'desktop/package-lock.json') }}
+      # What has passed so far, a few kilobytes, new with every commit.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/checks/passed
+            ${{ runner.temp }}/checks/habits.json
+          key: passed-${{ matrix.name }}-${{ github.sha }}-${{ github.run_attempt }}
+          restore-keys: |
+            passed-${{ matrix.name }}-${{ github.sha }}-
+            passed-${{ matrix.name }}-
+      # Spool checks Spool. Its own build is kept until the checker changes.
+      - id: checker
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/debug/spool
+          key: checker-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'src/checks.rs', 'src/spec.rs', 'src/store.rs', 'src/transport.rs') }}
+      - if: steps.checker.outputs.cache-hit != 'true'
+        run: |
+          built="$RUNNER_TEMP/checks/built/${{ matrix.build }}/0/target"
+          cargo build --locked --target-dir "$built"
+          mkdir -p target/debug
+          cp "$built/debug/spool" target/debug/spool
+      - run: target/debug/spool check --jobs 6 --memory "$RUNNER_TEMP/checks" --part ${{ matrix.part }} ${{ matrix.groups }}
+        env:
+          SPOOL_TEST_CHROME: ${{ runner.os == 'Linux' && '/usr/bin/google-chrome' || '' }}
+      # After a failure too, so the next try runs only what failed.
+      - if: always()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/checks/passed
+            ${{ runner.temp }}/checks/habits.json
+          key: passed-${{ matrix.name }}-${{ github.sha }}-${{ github.run_attempt }}
+
+  windows:
+    name: Windows ${{ matrix.part }}
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Have these exact files passed here before?
+        id: seen
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .passed
+          key: windows-${{ matrix.part }}-${{ hashFiles('.github/**', 'Cargo.*', 'LICENSE', 'adapters/**', 'bench/**', 'brand/**', 'examples/**', 'release/**', 'skills/**', 'src/**', 'tests/**') }}
+      - if: steps.seen.outputs.cache-hit != 'true'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - if: steps.seen.outputs.cache-hit != 'true'
+        run: rustup default stable
+      - if: steps.seen.outputs.cache-hit != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            target
+          key: built-Windows-${{ matrix.part }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
+      - if: steps.seen.outputs.cache-hit != 'true'
+        run: python -B tests/windows.py ${{ matrix.part }}/3
+        # The disk with the checkout is the faster one.
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+      - if: steps.seen.outputs.cache-hit != 'true'
+        shell: bash
+        run: echo yes > .passed

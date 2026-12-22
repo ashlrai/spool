@@ -1,4 +1,5 @@
-import { test as base, expect, type Page } from '@playwright/test'
+import { type Page } from '@playwright/test'
+import { test as base, expect } from './app'
 import { spawn, execFileSync } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { join, resolve } from 'node:path'
@@ -6,21 +7,19 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import type { Operation, Workspace } from '../src/types'
 
-const manifest = 'src-tauri/Cargo.toml'
-const metadata = JSON.parse(execFileSync('cargo',['metadata','--format-version','1','--locked','--no-deps','--manifest-path',manifest],{encoding:'utf8'}))
 const ext = process.platform==='win32'?'.exe':''
 const host = /^host: (\S+)/m.exec(execFileSync('rustc',['-vV'],{encoding:'utf8'}))![1]
-const bridge = join(metadata.target_directory,'debug','examples','desktop_test'+ext)
-const engine = resolve('src-tauri','binaries','spool-'+host+ext)
+const bridge = resolve('src-tauri','target','debug','examples','desktop_test'+ext)
+export const engine = resolve('src-tauri','binaries','spool-'+host+ext)
 
 type Frame = {token:string;request:Operation}
 type Ticket = {resolve:(data:unknown)=>void; reject:(error:Error)=>void}
 
-export function nativeBridge(root:string) {
+export function nativeBridge(root:string,extra:Record<string,string>={}) {
   // Even if Spool is connected on the developer's machine, synthetic Slack
   // threads must never reach a workspace. Windows env names ignore case.
   const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>key.toUpperCase()!=='SPOOL_SLACK_TOKEN'))
-  const child=spawn(bridge,[],{cwd:root,env:{...env,SPOOL_TEST_ENGINE:engine},stdio:['pipe','pipe','inherit']})
+  const child=spawn(bridge,[],{cwd:root,env:{...env,SPOOL_TEST_ENGINE:engine,...extra},stdio:['pipe','pipe','inherit']})
   const pending=new Map<number,Ticket>()
   let seq=0
   function rejectAll(err:Error){
@@ -65,6 +64,8 @@ export function nativeBridge(root:string) {
   }
   return {
     root,load,invoke,trust,
+    // Access cannot change while the app still reads something.
+    idle:()=>expect.poll(()=>pending.size).toBe(0),
     cli:(...args:string[])=>JSON.parse(execFileSync(engine,args,{cwd:root,env,encoding:'utf8'})),
     input:(body:unknown,...args:string[])=>JSON.parse(execFileSync(engine,args,{cwd:root,env,input:JSON.stringify(body),encoding:'utf8'})),
     async close(){child.stdin.end();await closed},
@@ -72,7 +73,7 @@ export function nativeBridge(root:string) {
 }
 
 export const test=base.extend<{native:ReturnType<typeof nativeBridge>}>({
-  native:async({page},use)=>{
+  native:async({page,baseURL},use)=>{
     // Exercise paths containing spaces while displaying a stable project name.
     const sandbox=mkdtempSync(join(tmpdir(),'spool desktop '))
     const root=join(sandbox,'Atlas')
@@ -84,7 +85,7 @@ export const test=base.extend<{native:ReturnType<typeof nativeBridge>}>({
     const external:string[]=[]
     await page.route(/^https?:\/\//,route=>{
       const url=new URL(route.request().url())
-      if(url.origin==='http://127.0.0.1:1421')return route.continue()
+      if(url.origin===new URL(baseURL!).origin)return route.fallback()
       external.push(url.origin)
       return route.abort()
     })

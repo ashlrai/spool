@@ -63,7 +63,7 @@ class GlmTests(unittest.TestCase):
         self.addCleanup(ctx.stop)
         return ctx.start()
 
-    def invoke(self, data, *args, expected=None):
+    def invoke(self, data, *args, expected=None, reason=None):
         raw = data if isinstance(data, bytes) else json.dumps(data).encode()
         self.stdin.buffer.read.return_value = raw
         self.response.read.return_value = raw
@@ -75,10 +75,13 @@ class GlmTests(unittest.TestCase):
             self.assertNotEqual(code, 0)
             self.assertEqual(out.getvalue(), "")
             self.assertTrue(err.getvalue().startswith("No GLM quota reading."))
+            if reason:
+                self.assertIn(reason, err.getvalue())
         else:
             self.assertEqual(code, 0, err.getvalue())
             self.assertEqual(err.getvalue(), "")
-            sample = {"version": 1, "observed_at": NOW, "windows": expected}
+            sample = {"version": 1, "observed_at": NOW}
+            sample["periods" if "--summary" in args else "windows"] = expected
             if "--map" not in args:
                 sample["source"] = "glm-coding-plan"
             self.assertEqual(json.loads(out.getvalue()), sample)
@@ -109,6 +112,104 @@ class GlmTests(unittest.TestCase):
                 "weekly": {"remaining_bps": 10000, "reset_at": NOW + 4 * 86400},
             },
         )
+
+    def test_summary_complete_missing_exhausted_and_disabled(self):
+        short = {"state": "reported", "remaining_bps": 8765, "reset_at": NOW + 600}
+        week = {"state": "exhausted", "remaining_bps": 0, "reset_at": NOW + 4 * 86400}
+        self.invoke(
+            envelope(WEEK, MCP, SHORT),
+            "--fetch",
+            "--summary",
+            expected={"5h": short, "weekly": week},
+        )
+        self.connection.request.assert_called_once()
+        self.invoke(
+            envelope(SHORT, MCP),
+            "--summary",
+            expected={"5h": short, "weekly": {"state": "missing"}},
+        )
+        self.invoke(envelope(SHORT), *MAPS, reason="--summary")
+        # Disabled rows can carry stale numbers. Never return those numbers.
+        disabled = envelope(dict(SHORT, disabled=True), WEEK)
+        self.invoke(disabled, "--summary", expected={"5h": {"state": "disabled"}, "weekly": week})
+        self.invoke(disabled, *MAPS, reason="disabled")
+        self.invoke(
+            envelope(dict(SHORT, percentage=99.999)),
+            "--summary",
+            expected={
+                "5h": dict(short, remaining_bps=0),
+                "weekly": {"state": "missing"},
+            },
+        )
+
+    def test_summary_diagnoses_resets_without_creating_an_observation(self):
+        for reset, state in (
+            (None, "reset_missing"),
+            (NOW * 1000, "reset_elapsed"),
+            ((NOW - 30) * 1000, "reset_elapsed"),
+            (NOW + 5, "reset_invalid"),
+            ((NOW + 5 * 3600 + 1) * 1000, "reset_invalid"),
+            (PRIVATE, "reset_invalid"),
+            (True, "reset_invalid"),
+        ):
+            with self.subTest(reset=reset):
+                data = envelope(dict(SHORT, nextResetTime=reset), WEEK)
+                self.invoke(
+                    data,
+                    "--summary",
+                    expected={
+                        "5h": {"state": state, "remaining_bps": 8765, "reset_at": None},
+                        "weekly": {
+                            "state": "exhausted",
+                            "remaining_bps": 0,
+                            "reset_at": NOW + 4 * 86400,
+                        },
+                    },
+                )
+                self.invoke(data, *MAPS, reason="--summary")
+        self.https.assert_not_called()
+
+    def test_summary_refuses_ambiguity_malformed_input_and_mixing_modes(self):
+        self.invoke(
+            envelope(SHORT, dict(SHORT, type="CREDIT_LIMIT")), "--summary", reason="Duplicate"
+        )
+        self.invoke(envelope(dict(WEEK, disabled=True), WEEK), "--summary", reason="Duplicate")
+        self.invoke(envelope(MCP), "--summary", reason="No model quota")
+        for data in (
+            envelope(dict(SHORT, percentage=PRIVATE)),
+            envelope(dict(SHORT, unit=True)),
+            envelope(dict(WEEK, disabled=1)),
+            b'{"code":200,"code":200}',
+            b"\xff",
+        ):
+            self.invoke(data, "--summary")
+        self.invoke(envelope(SHORT), "--fetch", "--summary", *MAPS, reason="--map")
+        self.invoke(envelope(WEEK), "--fetch", *MAPS, "--summary", reason="--map")
+        self.https.assert_not_called()
+
+    def test_fixed_fetch_guidance_never_returns_exception_or_provider_details(self):
+        for status, reason in (
+            (401, "authorized"),
+            (403, "authorized"),
+            (429, "rate limited"),
+            (500, "later"),
+        ):
+            self.response.status = status
+            self.invoke(envelope(WEEK), "--fetch", "--summary", reason=reason)
+        self.response.read.assert_not_called()
+        self.response.status = 200
+        for error, reason in (
+            (TimeoutError(PRIVATE), "timed out"),
+            (ssl.SSLError(PRIVATE), "TLS"),
+            (ValueError(PRIVATE), "response"),
+        ):
+            self.response.read.side_effect = error
+            self.invoke(envelope(WEEK), "--fetch", "--summary", reason=reason)
+        with patch.object(glm_usage, "WINDOWS", True):
+            self.response.read.side_effect = glm_usage.FutureTimeout(PRIVATE)
+            self.invoke(envelope(WEEK), "--fetch", "--summary", reason="timed out")
+        del glm_usage.os.environ["ZAI_CODING_PLAN_KEY"]
+        self.invoke(envelope(WEEK), "--fetch", "--summary", reason="ZAI_CODING_PLAN_KEY")
 
     def test_missing_stale_mistyped_or_implausible_reset_never_admits(self):
         unknown = {"5h": {"remaining_bps": 8765, "reset_at": None}}
@@ -246,6 +347,22 @@ class GlmTests(unittest.TestCase):
             {
                 "5h": {"remaining_bps": 8765, "reset_at": None},
             },
+        )
+
+    def test_unrecognized_model_unit_is_not_spent_or_called_missing(self):
+        extra = {
+            "type": "TOKENS_LIMIT",
+            "unit": 8,
+            "number": 1,
+            "percentage": 100,
+            "nextResetTime": (NOW + 3600) * 1000,
+        }
+        self.invoke(envelope(SHORT, extra), reason="unrecognized")
+        self.invoke(envelope(SHORT, extra), "--summary", reason="unrecognized")
+        self.invoke(
+            envelope(dict(extra, type="CREDIT_LIMIT")),
+            "--summary",
+            reason="unrecognized",
         )
 
 

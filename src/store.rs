@@ -8,7 +8,7 @@ use std::fs;
 use std::{
     fs::File,
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 pub fn now() -> u64 {
@@ -18,18 +18,97 @@ pub fn now() -> u64 {
         .as_secs()
 }
 
+/// How long until `now` changes. Windows reset on whole seconds, so nothing
+/// that waits for one needs to look in between.
+pub(crate) fn next_second() -> Duration {
+    let part = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .subsec_nanos();
+    Duration::from_nanos(1_000_000_000 - u64::from(part))
+}
+
+/// When a file was last saved. It costs far less than reading the file again.
+/// Two saves in one clock tick can look alike, so a caller also has to read
+/// the file now and then.
+pub(crate) fn saved(path: &Path) -> Option<SystemTime> {
+    fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+/// This person's own Spool folder, shared by every project. Private, like all
+/// that Spool writes.
+pub(crate) fn home() -> Result<PathBuf> {
+    use std::env::var_os;
+    let base = if let Some(dir) = var_os("XDG_CONFIG_HOME") {
+        PathBuf::from(dir)
+    } else if cfg!(windows) {
+        PathBuf::from(var_os("APPDATA").context("APPDATA is not set")?)
+    } else {
+        PathBuf::from(var_os("HOME").context("HOME is not set")?).join(".config")
+    };
+    Ok(base.join("spool"))
+}
+
 pub fn save<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     let dir = path.parent().unwrap();
+    // One write. Straight to the file would be a system call per JSON token,
+    // which was once nine tenths of the time a run took.
+    let raw = serde_json::to_vec_pretty(value)?;
     let mut temp = tempfile::NamedTempFile::new_in(dir)?;
-    serde_json::to_writer_pretty(&mut temp, value)?;
-    temp.as_file().sync_all()?;
-    let persisted = temp.persist(path)?;
-    // Windows FlushFileBuffers requires a writable file handle. Flush again
-    // after the temporary attribute has been removed and the file renamed.
-    #[cfg(windows)]
-    persisted.sync_all()?;
-    drop(persisted);
+    std::io::Write::write_all(&mut temp, &raw)?;
+    replace(temp, path)?;
     sync_directory(dir)
+}
+
+/// Put a finished file in the place of an older one.
+pub(crate) fn replace(new: tempfile::NamedTempFile, path: &Path) -> Result<()> {
+    // Windows does not flush a file that is still marked as temporary.
+    let (file, new) = new.keep()?;
+    let done = sync_file(&file).and_then(|()| Ok(rename(&new, path)?));
+    if done.is_err() {
+        let _ = fs::remove_file(new);
+    }
+    done
+}
+
+/// Windows moves nothing that somebody has open, which can be another Spool
+/// or a virus scanner that looks at every new file. Both are soon done.
+pub(crate) fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut left = if cfg!(windows) { 300 } else { 0 };
+    loop {
+        let done = fs::rename(from, to);
+        // Access denied, or in use.
+        let busy = |e: &std::io::Error| matches!(e.raw_os_error(), Some(5 | 32));
+        if left == 0 || !done.as_ref().is_err_and(busy) {
+            return done;
+        }
+        left -= 1;
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// Only a power failure can lose what is not flushed yet. A development build
+/// does without, because its tests write thousands of records and cut no power.
+const DURABLE: bool = !cfg!(debug_assertions);
+
+/// Put a file on the drive ahead of whatever is written next. On macOS this
+/// does not wait for the drive to empty its own cache, which is slow. The
+/// `sync_directory` that must follow does that once, for everything before it.
+pub(crate) fn sync_file(file: &File) -> Result<()> {
+    if !DURABLE {
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: the descriptor stays open for the call, which has no pointer.
+        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_BARRIERFSYNC) } == 0 {
+            return Ok(());
+        }
+        // Not every file system has it.
+    }
+    file.sync_all()?;
+    Ok(())
 }
 
 /// Unix can fsync the containing directory after a rename or deletion.
@@ -37,7 +116,9 @@ pub fn save<T: Serialize>(path: &Path, value: &T) -> Result<()> {
 /// themselves and rely on the filesystem for directory metadata durability.
 pub(crate) fn sync_directory(_dir: &Path) -> Result<()> {
     #[cfg(unix)]
-    File::open(_dir)?.sync_all()?;
+    if DURABLE {
+        File::open(_dir)?.sync_all()?;
+    }
     Ok(())
 }
 
@@ -48,6 +129,14 @@ pub fn lock(path: &Path) -> Result<File> {
         .create(true)
         .truncate(false)
         .open(path)?;
+    // A program being started holds a copy of every descriptor until it runs,
+    // so a lock another thread just released can look taken for a moment.
+    for _ in 0..40 {
+        if f.try_lock().is_ok() {
+            return Ok(f);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
     f.try_lock()
         .context("busy, another coordinator holds the lock")?;
     Ok(f)
@@ -404,6 +493,18 @@ pub fn valid_stage(stage: &str) -> bool {
 }
 
 impl Record {
+    /// The agents on a call right now, for a job whose consumer is alive.
+    /// Nothing is recorded between a dispatch and its results, including those
+    /// of parallel reviewers, so an open call is always the last event.
+    pub(crate) fn open_call(&self) -> Option<Value> {
+        let call = self.events.last().filter(|e| e["event"] == "dispatch")?;
+        let detail = &call["detail"];
+        Some(json!({
+            "workers":detail["workers"], "role":detail["role"],
+            "step":detail["step"], "at":call["at"]
+        }))
+    }
+
     pub fn uncertain_stage(&self) -> Option<&str> {
         if !matches!(self.status.as_str(), "running" | "uncertain") {
             return None;
@@ -528,6 +629,31 @@ pub fn settle(state: &Path, id: &str) -> Result<()> {
 mod tests {
     use super::*;
     use crate::quota::Window;
+
+    #[test]
+    fn what_someone_looks_at_for_a_moment_can_still_be_moved() {
+        let dir = tempfile::tempdir().unwrap();
+        let [file, folder] = ["state.json", "folder"].map(|n| dir.path().join(n));
+        save(&file, &0).unwrap();
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("inside"), "").unwrap();
+        let mut options = File::options();
+        options.read(true);
+        #[cfg(windows)]
+        std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 1);
+        let open = [&file, &folder.join("inside")].map(|p| options.open(p).unwrap());
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                drop(open);
+            });
+            save(&file, &1).unwrap();
+            rename(&folder, &dir.path().join("moved")).unwrap();
+        });
+        assert_eq!(read::<u8>(&file).unwrap(), 1);
+        assert!(dir.path().join("moved/inside").exists());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
 
     #[test]
     fn nested_candidate_paths_use_mission_separators() -> Result<()> {

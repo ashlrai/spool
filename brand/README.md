@@ -1,0 +1,45 @@
+# Spool brand
+
+One thread, wound across two reels, with no beginning and no end.
+
+That is what Spool does. Work goes out to every agent, results come back, and
+each result starts the next job. It never runs out and it never sits still.
+
+- **Standing up**, the thread in front draws an S. That is the mark.
+- **Lying down**, the same thread is the "oo" in the name. The letters are one
+  loop because the work is one loop.
+- **The lighter part** is the same thread behind, on its way back. It is what
+  is still coming. Never leave it out: without it there is only a letter.
+
+| File | Use |
+| --- | --- |
+| `spool-mark.svg` | App icon, avatars and favicons, at any size |
+| `spool-app-icon.png` | The mark on Apple's icon grid |
+| `spool-wordmark.svg`, `spool-wordmark-dark.svg` | The name on light and dark |
+| `spool-lockup.svg`, `spool-lockup-dark.svg` | Mark and name together |
+| `spool-mark-mono.svg`, `spool-wordmark-mono.svg` | One-color print and engraving |
+
+Every file comes from `draw.py`. Change the drawing there and run it, never
+one file by hand. Leave clear space around the mark as wide as its thread.
+Avoid outlines, shadows, gradients and tilting it.
+
+The thread may move, and only along itself, when agents are really working.
+It stands still when nothing runs.
+
+## Color
+
+Indigo is a thread dye. The shades run from a light wash to a full dye.
+
+| Name | Light | Dark | Use |
+| --- | --- | --- | --- |
+| Dye | `#3F4BD1` | `#A2AFFF` | Mark, loop and brand accents |
+| Ink | `#171A3D` | `#F2F4FA` | Name and headings |
+| Wash | `#C3CAFF` | `#C3CAFF` | Quiet fills and the thread behind |
+| Paper | `#FFFFFF` | `#17191E` | Surfaces |
+
+## Allowance spools
+
+Each provider has a thread color in the app. The thickness of the thread is
+the share of an allowance that is left. Always print the percentage beside
+it. An empty allowance shows a bare core. A missing reading uses a dashed
+core and is never drawn as zero. Provider logos belong to their owners.

@@ -162,6 +162,36 @@ The standalone adapter previews a fixed request and requires both
 repository. An uncertain dispatch is reconciled by status using the existing
 receipt. The same guide covers a direct public handoff to Grok Bot.
 
+## Let an agent use its own tools
+
+By default an agent sees only the files a request names and answers with text.
+Coding agents are better at their own way of working: searching the project,
+running its tests, fixing what breaks and trying again. `--project` lets them.
+
+```json
+"command": ["python3", "-I", "/absolute/path/to/worker.py", "claude", "--allow-remote",
+            "--stop-events", "--timeout", "1500", "--project", "/absolute/path/to/repository", "--at", "main"]
+```
+
+It works with `claude`, `codex` and `grok` on macOS and Linux. For each request
+the worker makes a private copy of that commit, puts the request's files on
+top and starts the agent inside it. When the agent is done, whatever it left in
+the writable files comes back as an ordinary proposal. Spool then checks,
+judges and accounts for it exactly as before, so nothing else in a pool or
+mission changes. If it also changed other files, the brief names them.
+
+* The copy shares the original's history, cannot change it and has no remote
+  to push to. It is deleted afterwards.
+* Each agent's own sandbox keeps its writes inside the copy: `workspace` for
+  Grok, `workspace-write` for Codex and Claude Code's sandboxed shell. It can
+  still **read** files the account can read, and its model provider sees what
+  it reads. Use an account or a machine that holds only what it may see.
+* Connectors act on the outside world, so MCP servers stay off.
+* Variables ending in `KEY`, `TOKEN`, `SECRET` or `PASSWORD` are not passed on.
+  An agent signed in to a plan therefore stays on the plan.
+* Agents work longer this way. Give `--timeout` ten minutes or more, and leave
+  out `--replace` and `--quota-events`, which belong to text answers.
+
 ## Check one worker without sending a task
 
 Append `--probe` to the same worker arguments you plan to use, including
@@ -389,7 +419,7 @@ reservation held.
   MCP servers and provider policies can change actual behavior. Check these
   before enrolling a machine. Temporary working directories and tool flags
   provide no OS isolation. CLIs and providers may retain prompts.
-* The worker deadline defaults to 90 seconds. Set `--timeout` to 1–900 seconds
+* The worker deadline defaults to 90 seconds. Set `--timeout` to 1–3600 seconds
   and give the controller enough time for startup and transport. The worker
   makes one provider invocation. A failure or timeout can leave the remote
   outcome unknown. Inspect provider activity before repeating a request.

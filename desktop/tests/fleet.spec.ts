@@ -1,6 +1,7 @@
 import { expect, type Page } from '@playwright/test'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { soon } from './app'
 import { createFleet, test } from './native'
 
 function button(page:Page,name:string){
@@ -29,9 +30,9 @@ test('first launch to an independently replayed, exportable patch without an acc
   await expect(dialog.getByRole('region',{name:'Verified Git patch'})).toContainText('diff --git')
   await capture(page,'patch')
   await button(page,'Trace').click()
-  await expect(dialog.locator('summary').first()).toBeVisible()
-  await dialog.locator('summary').first().click()
-  await expect(dialog.locator('details[open] pre')).toBeVisible()
+  await dialog.locator('.record>summary').click()
+  await dialog.locator('.events summary').first().click()
+  await expect(dialog.locator('.events details[open] pre')).toBeVisible()
   await button(page,'Mission').click()
   await expect(dialog.getByText('community-pace')).toBeVisible()
   await button(page,'Public case').click()
@@ -45,6 +46,7 @@ test('first launch to an independently replayed, exportable patch without an acc
 
 test('trust, two checks, queue and verified leader suggestion through the production IPC',async({page,native})=>{
   createFleet(native.root)
+  await page.clock.install()
   await native.load(page)
   await expect(page.getByText(/Viewing cached receipts/)).toBeVisible()
   await button(page,'Refresh usage and probes').click()
@@ -56,7 +58,7 @@ test('trust, two checks, queue and verified leader suggestion through the produc
   await button(page,'Save access').click()
   await expect(page.getByRole('heading',{name:'Fleet'})).toBeVisible()
   await button(page,'Refresh usage and probes').click()
-  await expect(page.getByText('92.5%',{exact:true}).first()).toBeVisible()
+  await expect(page.getByRole('list',{name:'Allowance left by provider'})).toContainText('7.5% left')
   await page.getByRole('banner').getByRole('button',{name:'New job'}).click()
   await dialog.getByText('Preview starter job').click()
   await expect(dialog.getByText('Guard 1')).toBeVisible()
@@ -88,7 +90,7 @@ test('trust, two checks, queue and verified leader suggestion through the produc
   await nav(page,'Overview').click()
   await button(page,'Refresh usage and probes').click()
   await expect(button(page,'Refresh usage and probes')).toBeEnabled()
-  await expect(page.locator('.toast')).toHaveCount(0)
+  await soon(page,expect=>expect(page.locator('.toast')).toHaveCount(0))
   await capture(page,'overview')
   await nav(page,'Switch theme').click()
   await expect(page.locator('html')).toHaveAttribute('data-theme','dark')
@@ -129,7 +131,7 @@ test('compact app keeps navigation, dialogs and leader keyboard access',async({p
   await page.setViewportSize({width:790,height:580})
   await native.load(page)
   await expect(page.getByRole('heading',{name:'Fleet'})).toBeVisible()
-  for(const name of ['Overview','Work queue','Usage','Agents','Contribute','Changes']){
+  for(const name of ['Overview','Work queue','Usage','Agents','Contribute','Changes','Improve']){
     await nav(page,name).click()
     expect(await page.locator('main').evaluate(e=>e.scrollWidth-e.clientWidth),name).toBeLessThan(3)
   }

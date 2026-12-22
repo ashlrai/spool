@@ -150,7 +150,7 @@ def command(argv, cwd, env, deadline, prompt=None, rpc=None):
                 if rpc:
                     with child.stdin:
                         value = rpc(child)
-                    child.wait(timeout=1)
+                    require(child.wait(timeout=1) == 0, "cli_failed")
                     result.set_result(value)
                     return
                 if prompt:

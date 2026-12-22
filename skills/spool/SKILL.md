@@ -79,7 +79,8 @@ is in scope. `already_passing` produces no repair.
 ## Recover and report
 
 Check each job even after a successful queue command. Inspect status after
-interruptions. Use `trace RUN` for metadata. A queue
+interruptions. Use `trace RUN` for metadata and each call's steps, and
+`trace --summary` for where recent time went. A queue
 job's run is `q-JOB`. Resume a confirmed paused direct run with
 `resume MISSION --id RUN` and its original permissions. Resume queued work
 through its consumer. Preserve pending or uncertain reservations. Avoid

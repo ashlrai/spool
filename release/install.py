@@ -3,6 +3,7 @@
 import argparse
 import contextlib
 import ctypes
+import errno
 import hashlib
 import json
 import os
@@ -11,14 +12,16 @@ import platform
 import plistlib
 import re
 import shutil
+import ssl
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
 import uuid
 import zipfile
 
@@ -39,9 +42,16 @@ REPO_ID = 1505198232
 WORKFLOW = REPO + "/.github/workflows/release.yml"
 PREDICATE = "https://slsa.dev/provenance/v1"
 MAC = "aarch64-apple-darwin"
+MAC_INTEL = "x86_64-apple-darwin"
 LINUX = "x86_64-unknown-linux-gnu"
+LINUX_ARM = "aarch64-unknown-linux-gnu"
 WIN = "x86_64-pc-windows-msvc"
-DESKTOP = {MAC: ".app.zip", LINUX: ".deb", WIN: "-setup.exe"}
+WIN_ARM = "aarch64-pc-windows-msvc"
+MAC_CPU = {MAC: 0x0100000C, MAC_INTEL: 0x01000007}
+WIN_CPU = {WIN: 0x8664, WIN_ARM: 0xAA64}
+DEB_ARCH = {LINUX: "amd64", LINUX_ARM: "arm64"}
+DESKTOP = {**dict.fromkeys(MAC_CPU, ".app.zip"), **dict.fromkeys(DEB_ARCH, ".deb"),
+           **dict.fromkeys(WIN_CPU, "-setup.exe")}
 MIB = 1024 * 1024
 SLOTS = ("installed", "previous", "staged")
 
@@ -67,22 +77,50 @@ def tag_version(tag):
     return version(tag[1:])
 
 
+def mac_x64_host():
+    # An x86 Python process under Rosetta can drive a native Apple silicon CLI.
+    translated = ctypes.c_int()
+    size = ctypes.c_size_t(ctypes.sizeof(translated))
+    query = ctypes.CDLL(None, use_errno=True).sysctlbyname
+    if query(b"sysctl.proc_translated", ctypes.byref(translated), ctypes.byref(size), None,
+             ctypes.c_size_t(0)) != 0:
+        return MAC_INTEL if ctypes.get_errno() == errno.ENOENT else None
+    if size.value == ctypes.sizeof(translated):
+        return {0: MAC_INTEL, 1: MAC}.get(translated.value)
+    return None
+
+
+def windows_host():
+    # Python can be emulated or started with a minimal environment that omits
+    # PROCESSOR_ARCHITECTURE. Ask Windows for the host machine directly.
+    process, native = ctypes.c_ushort(), ctypes.c_ushort()
+    query = ctypes.WinDLL("kernel32").IsWow64Process2
+    if query(ctypes.c_void_p(-1), ctypes.byref(process), ctypes.byref(native)):
+        return next((t for t, cpu in WIN_CPU.items() if cpu == native.value), None)
+    return None
+
+
 def host():
     system = platform.system()
+    if system == "Windows":
+        try:
+            return windows_host()
+        except (AttributeError, OSError):
+            return None
     arch = platform.machine().lower()
-    if system == "Darwin" and arch == "arm64":
-        return MAC
-    if arch in ("x86_64", "amd64"):
-        if system == "Linux" and platform.libc_ver()[0] == "glibc":
-            return LINUX
-        if system == "Windows":
-            return WIN
+    arm = arch in ("arm64", "aarch64")
+    if not arm and arch not in ("x86_64", "amd64"):
+        return None
+    if system == "Darwin":
+        return MAC if arm else mac_x64_host()
+    if system == "Linux" and platform.libc_ver()[0] == "glibc":
+        return LINUX_ARM if arm else LINUX
     return None
 
 
 def names(kind, target, tag, source=False):
     tag_version(tag)
-    cli = f"spool-{tag}-{target}" + (".exe" if target == WIN else "")
+    cli = f"spool-{tag}-{target}" + (".exe" if target in WIN_CPU else "")
     app = f"Spool-{tag}-{target}{DESKTOP[target]}"
     asset = f"Spool-{tag}-source.tar.gz" if source else cli if kind == "cli" else app
     return asset, f"spool-{tag}.intoto.jsonl"
@@ -110,13 +148,28 @@ class Redirects(HTTPRedirectHandler):
         return super().redirect_request(request, fp, code, msg, headers, url)
 
 
+def trust():
+    """Verify every certificate, without SSLKEYLOGFILE."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.load_default_certs()
+    # Python from python.org comes to a Mac with no root certificates. Use the
+    # set that macOS itself maintains, so a fresh computer can connect.
+    if (
+        sys.platform == "darwin"
+        and not context.cert_store_stats()["x509_ca"]
+        and not ssl.get_default_verify_paths().capath
+    ):
+        context.load_verify_locations("/etc/ssl/cert.pem")
+    return context
+
+
 def fetch(url, limit, file=None):
     deadline = time.monotonic() + 90
     request = Request(url, headers={"User-Agent": "Spool-public-release-check/1"})
     body = bytearray()
     total = 0
     try:
-        with build_opener(ProxyHandler({}), Redirects()).open(request, timeout=20) as response:
+        with build_opener(ProxyHandler({}), HTTPSHandler(context=trust()), Redirects()).open(request, timeout=20) as response:
             require(response.status == 200, "network_error")
             while True:
                 chunk = response.read(128 * 1024)
@@ -277,20 +330,99 @@ def windows_signature(path, app, expected):
         "if ($env:SPOOL_VERIFY_APP -eq '1') {"
         "[Console]::WriteLine((Get-Item -LiteralPath $env:SPOOL_VERIFY_FILE).VersionInfo.ProductVersion)}"
     )
-    _, body = execute([powershell, "-NoProfile", "-NonInteractive", "-Command", script],
-                      "signature_check_failed", extra={"SPOOL_VERIFY_FILE": str(path),
-                                                       "SPOOL_VERIFY_APP": "1" if app else "0"})
+    # A cold Authenticode check exceeded the generic 20s subprocess budget
+    # on Windows 11 ARM. Limit module discovery to the built-in cmdlets.
+    _, body = execute(
+        [powershell, "-NoProfile", "-NonInteractive", "-Command", script],
+        "signature_check_failed", timeout=90,
+        extra={"PSModulePath": str(powershell.parent / "Modules"),
+               "SPOOL_VERIFY_FILE": str(path), "SPOOL_VERIFY_APP": "1" if app else "0"},
+    )
     lines = body.decode("ascii").splitlines()
     require(lines and lines[0] in ("Valid", "NotSigned"), "invalid_os_signature")
     if app:
         require(len(lines) == 2 and lines[1] in (expected, expected + ".0"), "version_mismatch")
 
 
+def mach_matches(stream, header, size, cpu):
+    def thin(data, length):
+        # mach_header_64: little-endian magic, CPU type, subtype, MH_EXECUTE.
+        return (length >= 32 and len(data) >= 32
+                and struct.unpack_from("<II4xI", data) == (0xFEEDFACF, cpu, 2))
+
+    magic, count = struct.unpack_from(">II", header)
+    if magic not in (0xCAFEBABE, 0xCAFEBABF):
+        return thin(header, size)
+    # A universal executable must contain the requested slice. Check its
+    # thin header too, rather than trusting a CPU label in the fat table.
+    row = struct.Struct(">IIIII" if magic == 0xCAFEBABE else ">IIQQII")
+    start = 8 + count * row.size
+    if not 1 <= count <= 32 or start > size:
+        return False
+    stream.seek(8)
+    table = stream.read(count * row.size)
+    if len(table) != count * row.size:
+        return False
+    found = False
+    for arch, _, offset, length, *_ in row.iter_unpack(table):
+        if offset < start or not length or offset + length > size:
+            return False
+        if arch == cpu:
+            stream.seek(offset)
+            if found or not thin(stream.read(32), length):
+                return False
+            found = True
+    return found
+
+
+def pe_matches(stream, header, size, cpu, *, nsis):
+    offset, = struct.unpack_from("<I", header, 60)
+    if header[:2] != b"MZ" or not 64 <= offset <= size - 26:
+        return False
+    stream.seek(offset)
+    data = stream.read(26)
+    if len(data) != 26:
+        return False
+    magic, machine, optional_size, flags, width = struct.unpack("<4sH14xHHH", data)
+    if (magic != b"PE\0\0" or not flags & 2 or flags & 0x2000
+            or optional_size < 2 or offset + 24 + optional_size > size):
+        return False
+    # NSIS may use an x86 launcher even for 64-bit payloads. Its own
+    # machine field cannot establish the architecture of the installed app.
+    if nsis and machine == 0x014C:
+        return width == 0x10B
+    return machine == cpu and width == 0x20B
+
+
+def check_header(stream, target, size, *, nsis=False):
+    # Shared with tests/desktop_bundle.py. A successful --version alone
+    # could be an emulated executable with the wrong target label.
+    require(target in DESKTOP and (not nsis or target in WIN_CPU), "unsupported_platform")
+    header = stream.read(64)
+    require(size >= 64 and len(header) == 64, "invalid_executable")
+    if target in MAC_CPU:
+        valid = mach_matches(stream, header, size, MAC_CPU[target])
+    elif target in DEB_ARCH:
+        # ELF64 little endian, ET_EXEC or PIE (ET_DYN).
+        kind, machine = struct.unpack_from("<HH", header, 16)
+        valid = (header[:7] == b"\x7fELF\x02\x01\x01" and kind in (2, 3)
+                 and machine == (62 if target == LINUX else 183))
+    else:
+        valid = pe_matches(stream, header, size, WIN_CPU[target], nsis=nsis)
+    require(valid, "invalid_executable")
+
+
+def check_binary(path, target, *, nsis=False):
+    regular(path)
+    with path.open("rb") as stream:
+        check_header(stream, target, os.fstat(stream.fileno()).st_size, nsis=nsis)
+
+
 def check_cli(path, target, expected):
-    require(regular(path).st_size > 0, "invalid_executable")
-    if target == MAC:
+    check_binary(path, target)
+    if target in MAC_CPU:
         execute(["/usr/bin/codesign", "--verify", "--strict", path], "invalid_os_signature")
-    elif target == WIN:
+    elif target in WIN_CPU:
         windows_signature(path, False, expected)
     _, body = execute([path, "--version"], "executable_check_failed", timeout=10)
     require(body.strip() == ("spool " + expected).encode("ascii"), "version_mismatch")
@@ -305,13 +437,15 @@ def check_info(data, expected):
 
 
 def inspect_package(path, target, expected):
-    if target == WIN:
+    require(target in DESKTOP, "unsupported_platform")
+    if target in WIN_CPU:
+        check_binary(path, target, nsis=True)
         windows_signature(path, True, expected)
-    elif target == LINUX:
+    elif target in DEB_ARCH:
         for key, values in (("Package", ("spool", "spool-desktop")), ("Version", (expected,)),
-                            ("Architecture", ("amd64",))):
+                            ("Architecture", (DEB_ARCH[target],))):
             _, value = execute(["/usr/bin/dpkg-deb", "--field", path, key], "invalid_deb")
-            require(value.decode("ascii").strip() in values, "invalid_deb")
+            require(value.removesuffix(b"\n") in (v.encode("ascii") for v in values), "invalid_deb")
     else:
         with zipfile.ZipFile(path) as package:
             entries = package.infolist()
@@ -326,9 +460,15 @@ def inspect_package(path, target, expected):
                         and not {"..", ".", ""}.intersection(pieces) and name.casefold() not in seen
                         and kind in (0, stat.S_IFREG, stat.S_IFDIR), "invalid_app")
                 seen.add(name.casefold())
-            metadata = package.getinfo("Spool.app/Contents/Info.plist")
+            required = ["Spool.app/Contents/Info.plist", "Spool.app/Contents/MacOS/spool",
+                        "Spool.app/Contents/MacOS/spool-desktop"]
+            require(set(required) <= set(package.namelist()), "invalid_app")
+            metadata = package.getinfo(required[0])
             require(metadata.file_size < MIB, "invalid_app")
             check_info(package.read(metadata), expected)
+            for name in required[1:]:
+                with package.open(name) as stream:
+                    check_header(stream, target, package.getinfo(name).file_size)
 
 
 def desktop_running():
@@ -431,7 +571,7 @@ def probe(path, kind, target, tag, *, development=False):
     if kind == "desktop":
         directory(path)
         check_info((path / "Contents/Info.plist").read_bytes(), tag[1:])
-        regular(path / "Contents/MacOS/spool-desktop")
+        check_binary(path / "Contents/MacOS/spool-desktop", target)
         execute(["/usr/bin/codesign", "--verify", "--deep", "--strict", path],
                 "invalid_os_signature")
         # Distribution approval is mandatory for downloaded apps. Local
@@ -453,8 +593,8 @@ class Installer:
         self.record = self.base / "state.json"
         self.destination = None
         if kind == "cli":
-            self.destination = local / "bin" / ("spool.exe" if target == WIN else "spool")
-        elif target == MAC:
+            self.destination = local / "bin" / ("spool.exe" if target in WIN_CPU else "spool")
+        elif target in MAC_CPU:
             self.destination = home / "Applications/Spool.app"
         self.state = {"version": 1, "target": target, "kind": kind, "pending": None,
                       "installed": None, "previous": None, "staged": None}
@@ -503,7 +643,7 @@ class Installer:
         require(regular(self.record).st_size <= 16384, "invalid_state")
         data = parse(self.record.read_bytes())
         require(data.keys() == self.state.keys() and data["version"] == 1
-                and data["kind"] == self.kind and data["target"] == self.target, "invalid_state")
+                and data["kind"] == self.kind, "invalid_state")
         for key in SLOTS:
             row = data[key]
             if row is None:
@@ -538,6 +678,7 @@ class Installer:
                 require(data["installed"] and data["installed"].get("adopted")
                         and re.fullmatch("[0-9a-f]{32}", pending["local_slot"])
                         and re.fullmatch("[0-9a-f]{64}", pending["local_asset"]), "invalid_state")
+        require(data["target"] == self.target, "other_computer")
         self.state = data
         active = data["installed"]
         self.managed = bool(active and self.destination and self.tree(self.destination.parent)
@@ -921,8 +1062,8 @@ class Installer:
             return self.result("unsupported", reason="unsupported_platform")
         if tag is not None:
             tag_version(tag)
-        if not self.target or (self.target == LINUX and self.kind == "desktop"
-                               and not Path("/usr/bin/dpkg-deb").is_file()):
+        if self.target not in DESKTOP or (self.target in DEB_ARCH and self.kind == "desktop"
+                                          and not Path("/usr/bin/dpkg-deb").is_file()):
             return self.result("unsupported", reason="unsupported_platform")
         self.load()
         if action == "status":

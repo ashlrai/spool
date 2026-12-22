@@ -1,4 +1,7 @@
 //! Only a trusted, stopped, opt-in writer can attest that no prompt was sent.
+#[path = "support/worker.rs"]
+mod worker;
+
 use serde_json::{Value, json};
 use std::{fs, process::Command};
 
@@ -36,8 +39,7 @@ impl Fixture {
     fn new(status: i32, body: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
-        let python = if cfg!(windows) { "python" } else { "python3" };
-        let cmd = |id: &str| json!([python, "-I", "-S", home.join("double.py"), id]);
+        let cmd = |id: &str| worker::command(&home.join("double.py"), &[id]);
         fs::write(home.join("double.py"), ADAPTER).unwrap();
         fs::write(home.join("receipt"), json!([status, body]).to_string()).unwrap();
         fs::write(home.join("code"), "broken").unwrap();

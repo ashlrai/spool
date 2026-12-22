@@ -333,6 +333,13 @@ print(json.dumps(packet))
         receipt = m.project(dict(brief, enabled=True, share_all=True), "send", "alice", SCOPE, 0)
         self.assertEqual(receipt, {"ok": True, "revision": 7})
 
+    def test_inbox_projection_rejects_repeated_handoff_ids(self):
+        handoff = {"id": "h", "from": "bob", "to": "alice", "at": 1, "text": "work"}
+        row = dict(version=1, pool_sha256=SCOPE, revision=1, agent="alice", total=2,
+                   messages=[handoff, dict(handoff)], next_offset=None)
+        with self.assertRaises(ValueError):
+            m.project(row, "inbox", "alice", SCOPE, 0)
+
     def test_relay_keeps_local_provenance_and_requires_the_untrusted_label(self):
         relay = dict(transport="slack", source="inbound-" + "a" * 48, root="question", untrusted=True)
         row = {"id": "relay-" + "f" * 48, "from": "operator", "to": "alice", "at": 4, "text": "Reported."}

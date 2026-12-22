@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
-import { expect, test, type Page } from '@playwright/test'
+import { type Page } from '@playwright/test'
+import { expect, test } from './app'
 import type { Operation, Snapshot } from '../src/types'
 import type { TeamReport } from '../src/Team'
 import type { Packet, Review, Row } from '../src/ProposalReview'
@@ -148,6 +149,12 @@ test('offer only reviewed files to a registered agent and import exactly one res
   await expect(dialog).toContainText(requestSha256)
   await expect(dialog.getByText('<b data-private>Literal markup</b>')).toBeVisible()
   await expect(dialog.locator('[data-private]')).toHaveCount(0)
+  // The exact file stays in the review. Its reading view is only for comfort.
+  await dialog.getByRole('button',{name:'Open reading view'}).click()
+  const readme=page.getByRole('dialog',{name:'README.md'})
+  await expect(readme.locator('p')).toHaveText('<b data-private>Literal markup</b>')
+  await page.keyboard.press('Escape')
+  await expect(readme).toHaveCount(0)
   await expect(button('Share locally')).toBeDisabled()
   await expect(button('Copy packet JSON')).toHaveCount(0)
   await expect(button('Save packet')).toHaveCount(0)

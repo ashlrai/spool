@@ -5,7 +5,7 @@ export type TopologyNode = {
 export type TopologyEdge = {from:string; to:string; relation:string}
 export type TopologyReport = {version:1; as_of:number; pool_sha256:string; nodes:TopologyNode[]; edges:TopologyEdge[]}
 
-export type Page = 'overview'|'queue'|'agents'|'usage'|'changes'|'analytics'|'compute'|'models'|'integrations'|'updates'|'community'
+export type Page = 'overview'|'live'|'queue'|'agents'|'usage'|'changes'|'improve'|'analytics'|'compute'|'models'|'integrations'|'updates'|'community'
 export type Access = {trusted:boolean; allIn:boolean; autoRefresh:boolean; monitorCompute?:boolean; monitorOffers?:boolean; redeemFree?:boolean; rolling:string[]}
 export type GrantSource = 'anthropic'|'openai'
 export type Workspace = {name:string; file:string; token:string; access: Access; maintenance?:string|null;
@@ -16,7 +16,7 @@ export type NativeUsage<S extends 'grok'|GrantSource> = {
   interval_seconds:number; as_of:number; next_at:number; observed_at:number|null
   available:boolean; remaining_bps:number|null; reset_at:number|null
 }
-export type Maintenance = {fleet:boolean; tools:string[]; models:boolean; qualify:boolean; integrations:boolean; cleanup?:boolean; spoolCli:boolean; spoolDesktop:boolean; source:boolean; intervalHours:number}
+export type Maintenance = {fleet:boolean; tools:string[]; models:boolean; qualify:boolean; integrations:boolean; cleanup?:boolean; news?:boolean; newsReaders?:string[]; keepImprove?:boolean; spoolCli:boolean; spoolDesktop:boolean; source:boolean; intervalHours:number}
 export type Grant = {free_slots:number; funded:number; paused:boolean; spend_by:number|null; next_hour:number|null;limiting_windows:string[]; limiting_groups:string[]}
 export type GrantCheck = {binding_sha256:string; checked_at:number; status:'observed'|'inactive'|'unavailable'; interval_seconds:number}
 export type Reading = {kind:string; limit:number; used:number|null; remaining:number; observed_at:number|null; observed_remaining_bps:number|null; reset_at:number|null; expires_at:number|null; expired:boolean; error:string|null; valid_until:number|null;
@@ -25,12 +25,14 @@ export type WorkerInfo = {billing:string; group:string; remote:boolean; windows:
 export type ExecutionTarget = {kind:'hosted_session'|'vm'|'serverless'|'computer'; provider:string; accelerator?:string}
 export type Worker = WorkerInfo & {
   target?:ExecutionTarget|null
-  state: 'eligible'|'ready'|'blocked'; peer: string|null; blocked:string|null; probe:boolean; model:string|null; channel:string|null; capabilities:string[]; context_bytes:number; slot_limit:number; units:number;
+  state: 'eligible'|'ready'|'blocked'; peer: string|null; blocked:string|null; probe:boolean; tool?:string|null; model:string|null; channel:string|null; capabilities:string[]; context_bytes:number; slot_limit:number; units:number;
   observation: null | {state:string; evidence:string; checked_at:number}; funding:Grant
 }
 export type Job = {
   id:string; run:string; priority:number; status:string; action:string|null; writer:string|null; handoffs:number; units:number; submitted_ns:number; updated_at:number; pending:boolean;
-  binding:string|null; candidate_sha256:string|null; evidence_recorded:boolean; learned:boolean; recovery_recorded?:boolean; reason:string|null; pool_sha256:string
+  binding:string|null; candidate_sha256:string|null; evidence_recorded:boolean; learned:boolean; recovery_recorded?:boolean; reason:string|null; pool_sha256:string; notes?:number
+  // Agents on a call this moment. Only a live consumer reports it.
+  calling?:{workers:string[];role:string;step:number;at:number}
 }
 export type Counts = Record<string,number|undefined>
 export type Snapshot = {
@@ -39,9 +41,40 @@ export type Snapshot = {
   workers:Record<string,Worker>; disabled_workers:Record<string,WorkerInfo>;
   actions:Record<string,{readers:string[];writer:string}>; eligible_actions:Record<string,Grant>;
   mix:{calls:Record<string,number>};
-  queue:{counts:Counts; all_counts:Counts; units:number; consumer_active:boolean; stopping:boolean; paused:boolean; other_pool_pending:number; unreadable:number; ready_plans:number; last_verified_at:number|null; jobs:Job[]}
+  queue:{counts:Counts; all_counts:Counts; units:number; consumer_active:boolean; stopping:boolean; paused:boolean; other_pool_pending:number; unreadable:number; ready_plans:number; last_verified_at:number|null; jobs:Job[]; awake?:Awake}
 }
-export type Trace = {event:string; at:number; seq:number; run:string; detail:Record<string,unknown>}
+export type PhonePolicy = {start:boolean;leaders:string[]}
+export type PhoneStatus = {policy:PhonePolicy|null;running:boolean;error:string|null;address:string|null;pairing_expires_at:number|null
+  devices:{id:string;name:string;login:string|null;chat:boolean;paired_at:number;seen_at:number}[]}
+export type PhonePairing = {link:string;address:string;code:string;expires_at:number;qr:string[];reachable:boolean|null;connect:string|null}
+export type PhoneLink = {address:string;connected:boolean;approve:string|null}
+export type Finding = {id:string;source:string;name:string|null;title:string;at:number|null;url:string
+  kind:'breaking'|'security'|'limits'|'model'|'feature'|'fix';summary:string;advice:string;spool:boolean;by:string;found_at:number;job?:string}
+export type News = {status?:string;checked_at:number;unread:number;findings:Finding[]
+  read?:{entries:number;found:number;by:string;units:number}
+  sources:{id:string;name:string;used:boolean;url:string|null;read_at:number|null;failing:boolean;unread:number;latest:{title:string;at:number|null;url:string}|null}[]}
+export type ChatService = 'telegram'|'discord'|'slack'|'email'
+export type ChatApps = {serving:boolean;services:{service:ChatService;name:string;link:string;state:string;problem:string|null
+  linked:{id:string;paired_at:number;seen_at:number;muted:boolean}[]}[]}
+export type ChatLink = {service:ChatService;name:string;link:string;code:string;expires_at:number;qr:string[];invite?:string|null}
+export type Awake = {here:string;hosts:Record<string,string>}
+export type ActivityCall = {worker:string;role:string;step:number;start:number;end:number|null;elapsed_ms:number|null;notes:number
+  outcome:'working'|'replied'|'quota'|'declined'|'rejected'|'stopped'|'lost'}
+export type ActivityMark = {at:number;kind:'passed'|'failed'|'handoff'|'paused';step:number;worker?:string;from?:string}
+export type ActivityRun = {run:string;job:string|null;status:string;units:number;calls:ActivityCall[];marks:ActivityMark[]}
+export type Activity = {as_of:number;since:number;runs:ActivityRun[];unreadable:number;truncated:boolean}
+export type Note = {id:number;at:number;text:string;state:'waiting'|'sent'|'too_large'|'unread';
+  recipients:{worker:string;role:string;step:number;at:number;replied:boolean}[]}
+export type Notes = {job:string;open:boolean;notes:Note[];remaining:number;max_bytes:number;duplicate?:boolean}
+export type StepKind = 'thinking'|'replying'|'reading'|'searching'|'editing'|'command'|'testing'|'waiting'
+// Times are milliseconds from the start of the call.
+export type Step = {n:number;kind:StepKind;at:number;end:number|null;target?:string;failed?:boolean;undone?:boolean;tokens?:number}
+export type TraceCall = ActivityCall & {tokens:number|null;steps:Step[]|null;truncated:boolean}
+export type Trace = {event:string; at:number; seq:number; run:string; detail:Record<string,unknown>; calls?:TraceCall[]}
+export type TimeSplit = Partial<Record<StepKind,number>>
+export type TraceSummary = {pool_sha256:string;as_of:number;since:number;runs:number;unreadable:number;truncated:boolean
+  workers:Record<string,{calls:number;traced:number;ms:number;time:TimeSplit;untold_ms:number}>
+  waste:{kind:'reread'|'retry'|'idle'|'undone'|'no_answer'|'bad_answer'|'failed_check';worker:string;target:string|null;count:number;ms:number;runs:string[]}[]}
 export type Details = {goal:string;family:string; files:string[]; writable:string[]; guards:number; resources:string[]|null; attempts:number;budget:number}
 export type Draft = Details & {id:string;token:string;file:string;poolHash:string;verify:string[];root:string;verifyFiles:string[];guardCommands:string[][];inputHash:string
   handoff?:{id:string;agent:string;worker:string;revision:number}}
@@ -57,10 +90,11 @@ export type StarterProvider = 'codex'|'claude'|'devin'|'agy'
 export type Setup = {workspace:Workspace;enabled:string[];tracking:boolean;steps:{id:string;command:string;contacts:string[]}[]}
 export type Factory = {name:string;model:string;port:number|null;peers:string[];track:string[];connect:string[];glmModel:string;devinModel?:string;openaiModel?:string;anthropicModel?:string;allIn:boolean;followModels?:boolean}
 export type Sheet =
-  | {type:'access'|'work'|'add'|'command'|'route'}
+  | {type:'access'|'work'|'add'|'command'|'route'|'phone'}
   | {type:'factory';starter?:StarterProvider}
   | {type:'agent'; id:string}
-  | {type:'job'; id:string; diff?:boolean}
+  | {type:'job'; id:string; diff?:boolean; call?:string}
+  | {type:'trace'; run:string; call?:string}
   | {type:'draft'; draft:Draft}
   | {type:'challenge'; challenge:Challenge}
   | {type:'case'; item:Case; job?:string}
@@ -76,6 +110,19 @@ export type Operation =
   | {op:'bootstrap'|'catalog'|'choose'|'history'|'chooseMission'|'firstMission'|'checkCase'}
   | {op:'snapshot';refresh:boolean}
   | {op:'analytics';days:number}
+  | {op:'activity';minutes:number}
+  | {op:'traceSummary';days:number}
+  | {op:'phone'|'phonePair'}
+  | {op:'phoneAccess';policy:PhonePolicy|null}
+  | {op:'phoneRevoke';id:string}
+  | {op:'phoneConnect';on:boolean}
+  | {op:'news'}
+  | {op:'newsCheck';all:boolean}
+  | {op:'newsRead';resources:string[]}
+  | {op:'newsDismiss';id:string}
+  | {op:'chatApps'}
+  | {op:'chatAdd';service:ChatService;secret:string;person:string|null;servers:[string,string]|null}
+  | {op:'chatLink'|'chatRemove';service:ChatService}
   | {op:'compute'|'integrations'|'upkeep'|'topology'|'accessReport';refresh:boolean}
   | {op:'peerSetup';poolSha256:string;host:string;expect?:string}
   | {op:'team'|'teamSync'|'bus'}
@@ -119,9 +166,13 @@ export type Operation =
   | {op:'submit';draft:string;id:string;priority:number}
   | {op:'chooseTeamMission';poolSha256:string;messageId:string;revision:number}
   | {op:'control';action:Control;id?:string}
+  | {op:'improve'}
+  | {op:'improveIdea';area:string;text:string}
+  | {op:'improveHold';paused:boolean}
   | {op:'work';jobs:number;seconds:number}
+  | {op:'note';id:string;text:string}
   | {op:'trace';run:string}
-  | {op:'describe'|'export'|'patch'|'resumeLead';id:string}
+  | {op:'describe'|'notes'|'export'|'patch'|'resumeLead';id:string}
   | {op:'save';kind:'patch'|'contribution'|'contributionPatch';id:string}
   | {op:'saveCheckedCase';caseSha256:string;format:'json'|'patch'}
   | {op:'lead';id:string;focus?:LeadFocus;message:string;resources:string[];history:{role:string;text:string}[]}

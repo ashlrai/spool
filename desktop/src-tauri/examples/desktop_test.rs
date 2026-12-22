@@ -3,6 +3,8 @@
 //! This example is never linked into a shipped binary.
 #[path = "../src/bridge.rs"]
 mod bridge;
+#[path = "../src/dialog.rs"]
+mod dialog;
 #[path = "../src/engine.rs"]
 mod engine;
 #[path = "../src/factory.rs"]

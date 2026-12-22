@@ -2,27 +2,33 @@
 """One Spool v1 request in, one proposed change out. Uses Python 3.9+."""
 
 import argparse
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 import errno
-import http.client
+import hashlib
 import json
 import math
 import os
 import re
 from pathlib import Path
+import shlex
 import shutil
 import signal
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+
+# HTTP is loaded where it is used. Most calls and probes only start a CLI, and
+# it is a third of their start.
 
 LIMIT = 2 * 1024 * 1024
 MAX_REPLACEMENTS = 32
 LOCAL = {"local": 8000, "ollama": 11434}
 API = {"openai": "api.openai.com", "anthropic": "api.anthropic.com", "xai": "api.grok.com"}
 CLI = ("agy", "codex", "claude", "glm", "grok", "devin")
+STOPS = ("agy", "codex", "grok", "devin")
 WINDOWS = os.name == "nt"
 
 
@@ -75,6 +81,10 @@ class ProposalRejected(Exception):
     """A confirmed single turn completed without a usable writer proposal."""
 
 
+class WorkerStopped(Exception):
+    """This CLI process and its children are gone and left no usable answer."""
+
+
 class DispatchDeclined(Refusal):
     """The included Devin writer stopped before invoking --print."""
 
@@ -112,6 +122,249 @@ def string_map(data):
 
 def strings(data):
     return isinstance(data, list) and all(isinstance(v, str) for v in data)
+
+
+# What a tool does, by its name. The first match wins, so "search_replace" edits.
+TOOLS = (
+    ("command", "todo|task|plan"), ("editing", "edit|write|replace|patch|create|delete|change"),
+    ("searching", "grep|glob|search|list|find|^ls"), ("reading", "read|fetch|open|view"),
+)
+READS = "cat head tail nl less wc stat sed awk jq".split()
+SEARCHES = "rg grep find ls fd tree".split()
+# Only these say more with their next words, as in "cargo test".
+RUNNERS = "bun cargo docker gh git go make node npm npx pnpm python python3 spool swift uv yarn".split()
+CHECKS = re.compile(r"test|check\b|clippy|lint|jest|playwright|\btsc\b|mypy|ruff")
+
+
+def short_path(path, room):
+    """A name inside the project, or only the last part of any other path."""
+    path = os.path.normpath(os.path.join(room, path))
+    name = os.path.relpath(path, room) if path.startswith(room + os.sep) else os.path.basename(path)
+    return name[-120:] if name.isprintable() else "a file"
+
+
+def command_step(text, room, nested=False):
+    """What a shell line is for: its kind, and the program with plain words at
+    most. Arguments can hold secrets, so nothing else of the line is kept."""
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=";&|()<>\n")
+    lexer.whitespace, lexer.whitespace_split = " \t\r", True
+    lines, last = [([], [])], ""  # The words of each command, and the files it writes.
+    try:
+        for word in lexer:
+            if set(word) <= set(";&|()\n"):
+                lines.append(([], []))
+            elif last[:2] == "<<":
+                break  # A document in the line, not more commands.
+            elif last in (">", ">>") and not word.startswith("/dev/"):
+                lines[-1][1].append(word)
+            elif not set(last) & set("<>") and not set(word) <= set("<>&|"):
+                lines[-1][0].append(word)
+            last = word if set(word) <= set("<>&|") else ""
+    except ValueError:
+        pass  # An open quote. What came before it still counts.
+    found = []
+    for words, written in lines:
+        while words and (re.match(r"\w+=", words[0]) or words[0] in ("env", "time", "exec", "sudo")):
+            words = words[1:]
+        if words and written and words[0] in (*READS, "echo", "printf"):
+            found.append(("editing", short_path(written[-1], room), False))
+            continue
+        if not words or words[0] in ("cd", "export", "set", "echo", "true", "source", "."):
+            continue
+        name, rest = os.path.basename(words[0]), words[1:]
+        if name in ("bash", "sh", "zsh") and len(rest) > 1 and re.fullmatch("-[a-z]*c", rest[0]) and not nested:
+            return command_step(rest[1], room, True)
+        kind, target = "command", name if re.fullmatch(r"[\w.+-]{1,40}", name) else "a program"
+        undone = False
+        if name in RUNNERS:
+            if rest[:1] == ["-m"]:
+                rest = rest[1:]
+            if rest and re.fullmatch(r"[\w./-]+\.(py|js|mjs|ts|sh)", rest[0]):
+                target += " " + os.path.basename(rest[0])[:40]
+            else:
+                for word in rest[:2]:
+                    if not re.fullmatch(r"[a-z][a-z:_-]{0,23}", word):
+                        break
+                    target += " " + word
+        if name == "git" and rest:
+            undone = rest[0] in ("restore", "revert") or rest[0] == "checkout" and ("--" in rest or "." in rest) \
+                or rest[0] == "reset" and "--hard" in rest or rest[0] == "stash" and rest[1:2] in ([], ["push"])
+        if undone or name in ("apply_patch", "patch") or name == "sed" and any(re.match("-i|--in-place", w) for w in rest):
+            kind = "editing"
+        elif name in SEARCHES or target.startswith(("git grep", "git ls-files")):
+            kind = "searching"
+        elif name in READS:
+            kind = "reading"
+            if rest and re.search(r"[./]", rest[-1]) and not rest[-1].startswith("-"):
+                target = short_path(rest[-1], room)
+        elif CHECKS.search(target):
+            kind = "testing"
+        found.append((kind, target, undone))
+    order = ("testing", "editing", "command", "searching", "reading")
+    return min(found, key=lambda step: order.index(step[0]), default=("command", "shell", False))
+
+
+class Steps:
+    """Tells the engine what the agent does while it works, as short JSON lines
+    on stderr. Only when asked, and never what was read, written or said: a step
+    is a kind, its times, and the name of a file or program. The last line for a
+    number is the one that counts. See docs/protocol.md."""
+
+    def __init__(self):
+        self.on = os.environ.pop("LC_SPOOL_TRACE", None) == "1"
+        self.start, self.room = time.monotonic(), os.sep
+        self.count, self.open, self.changed, self.edits = 0, {}, [], set()
+        self.begin("model", "waiting")
+        self.flush()
+
+    def begin(self, key, kind, target=None, **more):
+        self.finish(key)
+        now = int((time.monotonic() - self.start) * 1000)
+        self.open[key] = step = {"kind": kind, "at": now, "end": None, "target": target, **more}
+        self.changed.append(step)
+
+    def finish(self, key, **more):
+        step = self.open.pop(key, None)
+        if step:
+            step.update(more, end=int((time.monotonic() - self.start) * 1000))
+            self.changed.append(step)
+
+    def flush(self):
+        changed, self.changed = self.changed, []
+        for step in {id(step): step for step in changed}.values() if self.on else ():
+            # A tool can answer in no time. The model cannot, so that is no step.
+            if "n" not in step and step["target"] is None and step["end"] is not None and step["end"] - step["at"] < 50:
+                continue
+            if "n" not in step:
+                self.count += 1
+                step["n"] = self.count
+            line = json.dumps({k: v for k, v in step.items() if v is not None and v is not False}, separators=(",", ":"))
+            with suppress(OSError):
+                os.write(2, line.encode() + b"\n")
+
+    def close(self):
+        for key in list(self.open):
+            self.finish(key)
+        self.flush()
+
+    def doing(self, kind):
+        """The provider says that the model does this from now on."""
+        if self.open.get("model", {}).get("kind") != kind:
+            self.begin("model", kind)
+
+    def did(self, kind, tokens=None):
+        """A whole message arrived. The time since the last event went into it."""
+        self.think(kind, tokens)
+        self.begin("model", "waiting")
+
+    def think(self, kind="thinking", tokens=None):
+        step = self.open.get("model")
+        if step:
+            self.finish("model", kind=kind if step["kind"] == "waiting" else step["kind"], tokens=tokens)
+
+    def tool(self, key, name, given):
+        self.think()
+        command = given.get("command", given.get("cmd"))
+        if isinstance(command, list):
+            command = shlex.join(map(str, command))
+        if isinstance(command, str):
+            kind, target, undone = command_step(command, self.room)
+            digest = hashlib.sha256(" ".join(command.split()).encode()).hexdigest()[:8]
+            return self.begin(key, kind, target, undone=undone, digest=digest)
+        kind = next((kind for kind, names in TOOLS if re.search(names, name.lower())), "command")
+        path = next((v for k, v in given.items() if re.search("path|file|dir", k) and isinstance(v, str)), None)
+        target = short_path(path, self.room) if path else name[:40]
+        old, new = (next((v for k, v in given.items() if k.startswith(side)), None) for side in ("old", "new"))
+        undone = old is not None and hash((target, new, old)) in self.edits
+        self.edits.add(hash((target, old, new)))
+        self.begin(key, kind, target, undone=undone)
+
+    def back(self, key, failed):
+        # A search that finds nothing also exits with an error.
+        self.finish(key, failed=failed and self.open.get(key, {}).get("kind") != "searching")
+        if not self.open:
+            self.begin("model", "waiting")
+
+    def feed(self, event):
+        """One event from Claude Code, Codex, Grok or Antigravity."""
+        kind, part = event.get("type"), event.get("subtype")
+        if event.get("event") == "step_update":
+            step = event["step_update"]
+            if step["step_type"] == "agent_response":
+                (self.doing if step["state"] == "ACTIVE" else self.did)("replying")
+        elif kind in ("result", "turn.completed") or "result" in event:
+            self.finish("model")
+        elif event.get("parent_tool_use_id"):
+            pass  # A helper's own steps. The call that started it is one step.
+        elif part == "thinking_tokens" or (kind, part) == ("thinking", "delta"):
+            self.doing("thinking")
+        elif kind == "thinking":
+            self.did("thinking")
+        elif kind == "retry" or part == "api_retry":
+            self.finish("model", kind="waiting", failed=True)
+            self.begin("model", "waiting")
+        elif kind in ("assistant", "user") and isinstance(event["message"].get("content"), list):
+            message = event["message"]
+            tokens = message.get("usage", {}).get("output_tokens") if message.get("stop_reason") else None
+            for block in message["content"]:
+                if block["type"] == "tool_use":
+                    self.tool(block["id"], block["name"], block["input"])
+                elif block["type"] == "tool_result":
+                    self.back(block["tool_use_id"], block.get("is_error") is True)
+                elif kind == "assistant":
+                    self.did("replying" if block["type"] == "text" else "thinking", tokens)
+        elif kind == "tool_call":
+            name, call = next(iter(event["tool_call"].items()))
+            if part == "started":
+                given = call["args"] if "args" in call else json.loads(call["arguments"])
+                self.tool(event["call_id"], call.get("name", name), given)
+            else:
+                self.back(event["call_id"], "success" not in call["result"])
+        elif kind in ("item.started", "item.completed"):
+            item, done = event["item"], kind == "item.completed"
+            name = item["type"]
+            if name in ("reasoning", "agent_message"):
+                if done:
+                    self.did("thinking" if name == "reasoning" else "replying")
+                return
+            if item["id"] not in self.open:
+                given = {"command": item["command"]} if "command" in item else {}
+                if item.get("changes"):
+                    given = {"path": item["changes"][0]["path"]}
+                self.tool(item["id"], item.get("tool", name), given)
+            if done:
+                self.back(item["id"], item.get("status") in ("failed", "declined") or item.get("exit_code") not in (0, None))
+
+    @contextmanager
+    def follow(self, output, room):
+        """Read a CLI's event stream while it is written, beside the call. The
+        reply never depends on this. Text without events stays one wait."""
+        if not self.on or WINDOWS:
+            yield
+            return
+        self.room, done = os.path.realpath(room), threading.Event()
+
+        def look():
+            at, rest = 0, b""
+            while True:
+                last = done.wait(0.1)
+                while data := os.pread(output.fileno(), 1 << 20, at):
+                    at += len(data)
+                    *lines, rest = (rest + data).split(b"\n")
+                    for line in lines:
+                        with suppress(Exception):
+                            self.feed(json.loads(line))
+                self.flush()
+                if last:
+                    return
+
+        thread = threading.Thread(target=look, daemon=True)
+        thread.start()
+        try:
+            yield
+        finally:
+            done.set()
+            thread.join()
 
 
 def model_feedback(request):
@@ -337,8 +590,27 @@ def require_scope(args):
         require(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{1,127}", key(name)), "invalid account scope")
 
 
+def trust():
+    """Verify every certificate, without SSLKEYLOGFILE."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.load_default_certs()
+    # Python from python.org comes to a Mac with no root certificates. Use the
+    # set that macOS itself maintains, so a fresh computer can connect.
+    if (
+        sys.platform == "darwin"
+        and not context.cert_store_stats()["x509_ca"]
+        and not ssl.get_default_verify_paths().capath
+    ):
+        context.load_verify_locations("/etc/ssl/cert.pem")
+    return context
+
+
 def api_request(args, task, role):
     """Use fixed origins and direct connections. Never follow a redirect."""
+    global ssl  # For trust(), whose text is the same in every adapter.
+    import http.client
+    import ssl
+
     provider = args.provider
     require_scope(args)
     headers = {"Content-Type": "application/json"}
@@ -384,7 +656,7 @@ def api_request(args, task, role):
             "127.0.0.1", args.port or LOCAL[provider], timeout=args.timeout
         )
     else:
-        conn = http.client.HTTPSConnection(API[provider], timeout=args.timeout)
+        conn = http.client.HTTPSConnection(API[provider], timeout=args.timeout, context=trust())
     try:
         conn.request("POST", path, json.dumps(payload).encode(), headers)
         response = conn.getresponse()
@@ -450,6 +722,11 @@ def empty_workspace(path):
     return path.is_absolute() and not path.is_symlink() and path.is_dir() and not any(path.iterdir())
 
 
+def devin_companion():
+    script = Path(__file__).resolve().with_name("devin_inventory.py")
+    return script if script.is_file() and not script.is_symlink() else None
+
+
 def devin_options(args):
     # The included route deliberately checks again on the worker just
     # before launch. A past catalog cannot promise today's CLI cost tier.
@@ -457,8 +734,8 @@ def devin_options(args):
         return []
     import importlib.util
 
-    script = Path(__file__).resolve().with_name("devin_inventory.py")
-    require(script.is_file() and not script.is_symlink(), "missing Devin inventory adapter")
+    script = devin_companion()
+    require(script, "missing Devin inventory adapter")
     spec = importlib.util.spec_from_file_location("spool_devin_inventory", script)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -779,7 +1056,7 @@ def agy_session(start, model, tmp):
     return session
 
 
-def agy_result(stream, session, *, strict=False):
+def agy_result(stream, session, *, strict=False, steps=None):
     # A rate-limit string can be generated by the model. Only accept a
     # clean, single-turn response. Everything else remains unconfirmed.
     remaining = 3 * LIMIT
@@ -793,6 +1070,10 @@ def agy_result(stream, session, *, strict=False):
         require(remaining >= 0 and result is None)
         item = decode(line.decode())
         require(isinstance(item, dict) and "error" not in item)
+        if steps:
+            with suppress(Exception):
+                steps.feed(item)
+            steps.flush()
         if item.get("event") == "result":
             result = item.get("result")
             require(complete and isinstance(result, dict))
@@ -827,13 +1108,11 @@ def agy_request(args, tmp, env, prompt, *, strict=False):
         stderr=subprocess.DEVNULL, cwd=tmp, env=env,
     ) as cli:
         if WINDOWS:
-            from threading import Timer
-
             def expire():
                 with suppress(OSError):
                     cli.kill()
 
-            timer = Timer(args.timeout, expire)
+            timer = threading.Timer(args.timeout, expire)
             timer.start()
         try:
             line = cli.stdout.readline(LIMIT + 1)
@@ -842,7 +1121,7 @@ def agy_request(args, tmp, env, prompt, *, strict=False):
             message = {"event": "user", "message": {"content": prompt.decode()}}
             cli.stdin.write((json.dumps(message, ensure_ascii=False) + "\n").encode())
             cli.stdin.close()
-            reply = agy_result(cli.stdout, session, strict=strict)
+            reply = agy_result(cli.stdout, session, strict=strict, steps=args.steps)
             require(cli.wait(timeout=args.timeout) == 0)
             return reply
         finally:
@@ -890,7 +1169,7 @@ def cli_request(args, task, role, tmp, *, terminal=None):
             "multi_agent_v2",
         ):
             argv.extend(["--disable", feature])
-        argv.extend([*model, "-"])
+        argv.extend(["--json", *model, "-"])
     elif provider in ("claude", "glm"):
         argv = [
             "claude",
@@ -944,10 +1223,15 @@ def cli_request(args, task, role, tmp, *, terminal=None):
                 "--no-memory",
                 "--disable-web-search",
                 "--no-subagents",
+                # Send the request exactly. Otherwise the CLI adds its own
+                # framing and Grok may ask to open files it was already given.
+                "--verbatim",
                 "--max-turns",
                 "1",
                 "--permission-mode",
                 "default",
+                "--output-format",
+                "stream-json",
                 "--prompt-file",
                 str(path),
                 *model,
@@ -993,6 +1277,47 @@ def cli_request(args, task, role, tmp, *, terminal=None):
                 *model,
             ]
 
+    text, code, tokens = run_cli(args, argv, prompt, cwd, env, tmp, terminal=terminal)
+    if args.quota_events:
+        return claude_result(
+            text, code, strict=strict, terminal=terminal,
+            expected_model=args.model if provider == "claude" else None,
+        )
+    return text, tokens
+
+
+def stream_reply(provider, output):
+    """The last thing the agent said and the tokens it used, from an event
+    stream. None when the CLI printed only text."""
+    said = tokens = first = None
+    finished = False
+    for line in output:
+        if first is None:
+            with suppress(ValueError):
+                first = json.loads(line)
+            if not isinstance(first, dict) or "type" not in first:
+                return None
+        event = decode(line.decode())
+        kind, usage = event["type"], event.get("usage") or {}
+        if kind == "assistant" and event.get("parent_tool_use_id") is None:
+            said = "".join(b["text"] for b in event["message"]["content"] if b["type"] == "text") or said
+        elif kind == "item.completed" and event["item"]["type"] == "agent_message":
+            said = event["item"]["text"]
+        elif kind in ("result", "turn.completed"):
+            finished = kind == "turn.completed" or event["subtype"] == "success" and event["is_error"] is False
+            # Grok repeats everything it said on the way here.
+            said = event["result"] if provider == "claude" else said or event.get("result")
+            spent = [usage.get(a, usage.get(b, 0)) for a, b in (("input_tokens", "inputTokens"), ("output_tokens", "outputTokens"))]
+            tokens = sum(spent) if all(type(n) is int and n >= 0 for n in spent) and any(spent) else None
+        elif kind == "turn.failed":
+            finished = False
+    if first is None:
+        return None
+    require(finished and isinstance(said, str) and len(said.encode()) <= LIMIT, "the agent did not finish")
+    return said, tokens
+
+
+def run_cli(args, argv, prompt, cwd, env, tmp, *, terminal=None):
     # Stay in Spool's process group so the supervisor can terminate descendants.
     with tempfile.TemporaryFile(dir=tmp) as output:
         # Transfer the remaining deadline to communicate(). A SIGALRM
@@ -1000,16 +1325,17 @@ def cli_request(args, task, role, tmp, *, terminal=None):
         # and leave the caller waiting for the original child to exit.
         started = time.monotonic()
         remaining = 0 if WINDOWS else signal.setitimer(signal.ITIMER_REAL, 0)[0]
-        completed = subprocess.run(
-            cli_argv(argv),
-            input=prompt,
-            stdout=output,
-            stderr=subprocess.DEVNULL,
-            cwd=cwd,
-            env=env,
-            timeout=remaining or args.timeout,
-            check=not args.quota_events,
-        )
+        with args.steps.follow(output, cwd):
+            completed = subprocess.run(
+                cli_argv(argv),
+                input=prompt,
+                stdout=output,
+                stderr=subprocess.DEVNULL,
+                cwd=cwd,
+                env=env,
+                timeout=remaining or args.timeout,
+                check=not args.quota_events,
+            )
         if remaining:
             left = remaining - (time.monotonic() - started)
             if left <= 0:
@@ -1018,6 +1344,10 @@ def cli_request(args, task, role, tmp, *, terminal=None):
         # A stream repeats the assistant reply in the final result.
         limit = 3 * LIMIT if args.quota_events else LIMIT
         output.seek(0)
+        reply = None if args.quota_events else stream_reply(args.provider, output)
+        if reply:
+            return reply[0], completed.returncode, reply[1]
+        output.seek(0)
         raw = output.read(limit + 1)
         if terminal is not None:
             terminal.stage = "reply_size"
@@ -1025,12 +1355,113 @@ def cli_request(args, task, role, tmp, *, terminal=None):
         if terminal is not None:
             terminal.stage = "stream_decode"
         text = raw.decode()
-        if args.quota_events:
-            return claude_result(
-                text, completed.returncode, strict=strict, terminal=terminal,
-                expected_model=args.model if provider == "claude" else None,
-            )
-        return text, None
+        return text, completed.returncode, None
+
+
+def project_copy(args, request, room):
+    """The project at one commit, with the request's own files on top. It reads
+    the original's history but cannot change it, and has nowhere to push."""
+    env = {"PATH": key("PATH"), "HOME": key("HOME"), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+
+    def git(where, *words):
+        done = subprocess.run(
+            ["git", "-C", str(where), "-c", "core.hooksPath=" + os.devnull, *words],
+            env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True)
+        return done.stdout.decode()
+
+    commit = git(args.project, "rev-parse", "--verify", "--end-of-options", args.at + "^{commit}").strip()
+    git(args.project, "clone", "--quiet", "--shared", "--no-checkout", ".", str(room))
+    git(room, "remote", "remove", "origin")
+    git(room, "checkout", "--quiet", "--detach", commit)
+    for name, text in request["files"].items():
+        path = room / name
+        require(not Path(name).is_absolute() and ".." not in Path(name).parts, "invalid file name")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(text.encode())
+    git(room, "add", "--all")
+    # The agent sees only its own work in `git diff`.
+    git(room, "-c", "user.name=Spool", "-c", "user.email=spool@localhost", "commit", "--quiet", "--allow-empty", "-m", "Start here")
+    return git
+
+
+HANDS = """You are in a private copy of the project. Work the way you normally would: read what you need, run the project's own tools and tests, and edit files in place. Nothing you do here reaches the original, and nothing outside this folder can be changed. Do not commit.
+"""
+
+
+def hands_prompt(request):
+    parts = [request["goal"].strip(), HANDS]
+    if request["role"] == "writer":
+        names = "\n".join(f"- {name}" for name in request["writable"])
+        parts.append(f"Only changes to these files are kept:\n{names}")
+        end = "Finish with a few plain sentences: what you changed, why, and how you know it works."
+    else:
+        end = "Change nothing. Finish with what you found, naming files and lines."
+    if request["briefs"]:
+        parts.append("Notes from others:\n" + "\n\n".join(request["briefs"]))
+    if request["feedback"]:
+        parts.append(f"The last attempt was not accepted. What the checks said:\n{model_feedback(request)}")
+    return "\n\n".join([*parts, end]).encode()
+
+
+def hands_command(args, room, prompt):
+    """Each agent's own sandbox keeps its writes inside the copy. Connectors
+    act on the outside world, so they stay off."""
+    model = ["--model", args.model] if args.model else []
+    if args.provider == "grok":
+        return [
+            "grok", "--no-auto-update", "--prompt-file", str(prompt), "--cwd", str(room), "--sandbox", "workspace",
+            "--always-approve", "--deny", "MCPTool(*)", "--no-memory", "--max-turns", "200",
+            "--output-format", "stream-json", *model,
+        ], b""
+    if args.provider == "claude":
+        sandbox = {"enabled": True, "autoAllowBashIfSandboxed": True, "allowUnsandboxedCommands": False}
+        return [
+            "claude", "--print", "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits",
+            "--settings", json.dumps({"sandbox": sandbox}), "--strict-mcp-config", "--no-session-persistence",
+            "--no-chrome", *model,
+        ], prompt.read_bytes()
+    return [
+        "codex", "-a", "never", "exec", "--sandbox", "workspace-write", "--ephemeral", "--cd", str(room),
+        "-c", 'forced_login_method="chatgpt"', "-c", "mcp_servers={}", "--json", *model, "-",
+    ], prompt.read_bytes()
+
+
+def hands_request(args, request, tmp):
+    """Let the agent work in a copy of the project with its own tools, and turn
+    what it left in the writable files into an ordinary proposal."""
+    room, scratch, prompt = tmp / "project", tmp / "scratch", tmp / "input.md"
+    git = project_copy(args, request, room)
+    scratch.mkdir()
+    prompt.write_bytes(hands_prompt(request))
+    # What the operator's pool passed on, except keys. One of those could turn
+    # a call on the plan into a paid one.
+    env = {k: v for k, v in os.environ.items() if not re.search(r"(KEY|TOKEN|SECRET|PASSWORD)$", k)}
+    env.update(LC_ALL="en_US.UTF-8", TMPDIR=str(scratch))
+    if args.provider == "claude" and sys.platform == "darwin":
+        import pwd
+
+        env["USER"] = pwd.getpwuid(os.geteuid()).pw_name
+    argv, given = hands_command(args, room, prompt)
+    text, _, tokens = run_cli(args, argv, given, room, env, tmp)
+    require(text.strip(), "the agent said nothing")
+    edits, writable = {}, request["writable"] if request["role"] == "writer" else ()
+    for name in writable:
+        path = room / name
+        if not path.exists():
+            continue
+        require(path.resolve() == room.resolve() / name and path.is_file(), "the agent left a link")
+        require(path.stat().st_size <= LIMIT, "changed file too large")
+        after = path.read_bytes().decode()
+        if after != request["files"][name]:
+            edits[name] = after
+    if request["role"] == "writer" and not edits:
+        raise EditRejected("nothing changed")
+    # A reviewer should know when a change leans on a file that is not kept.
+    others = [n for n in git(room, "status", "--porcelain", "-z", "--no-renames").split("\0") if n and n[3:] not in edits]
+    brief = text.strip()
+    if others and edits:
+        brief += "\n\nAlso changed, but not kept: " + ", ".join(sorted(n[3:] for n in others)[:20])
+    return json.dumps({"brief": brief, "edits": edits}, ensure_ascii=False), tokens
 
 
 class WorkerParser(argparse.ArgumentParser):
@@ -1060,6 +1491,10 @@ def options():
         help="report completed unusable writer proposals and failure stages with --quota-events",
     )
     parser.add_argument(
+        "--stop-events", action="store_true",
+        help="report a Codex, Grok, Devin or Antigravity call that ended without a usable answer",
+    )
+    parser.add_argument(
         "--probe", action="store_true", help="check prerequisites without inference"
     )
     parser.add_argument("--devin-workspace", type=Path, help="empty, pre-trusted directory")
@@ -1076,7 +1511,12 @@ def options():
     parser.add_argument(
         "--allow-remote", action="store_true", help="allow off-host inference and possible charges"
     )
-    parser.add_argument("--timeout", type=int, default=90, help="seconds, 1 to 900")
+    parser.add_argument(
+        "--project", type=Path, metavar="REPOSITORY",
+        help="let Claude Code, Codex or Grok use its own tools in a private, sandboxed copy of this Git repository",
+    )
+    parser.add_argument("--at", default="HEAD", metavar="COMMIT", help="with --project, the commit or branch to copy")
+    parser.add_argument("--timeout", type=int, default=90, help="seconds, 1 to 3600")
     parser.add_argument("--max-tokens", type=int, help="HTTP output token cap, default 4096")
     args = parser.parse_args()
     if args.devin_home_workspace:
@@ -1103,9 +1543,10 @@ def options():
     require(not args.require_account or args.provider in ("openai", "anthropic"), "invalid grant scope")
     require(not args.quota_events or args.provider in ("claude", "glm"), "invalid quota mode")
     require(not args.terminal_events or args.quota_events, "--terminal-events needs --quota-events")
+    require(not args.stop_events or args.provider in STOPS or args.project, "--stop-events needs a one-shot CLI")
     require(not args.decline_events or args.devin_included, "--decline-events needs --devin-included")
     require(args.provider in LOCAL or args.allow_remote, "remote inference needs --allow-remote")
-    require(1 <= args.timeout <= 900, "invalid timeout")
+    require(1 <= args.timeout <= 3600, "invalid timeout")
     require(
         args.port is None or (args.provider in LOCAL and 1 <= args.port <= 65535),
         "invalid loopback port",
@@ -1115,6 +1556,10 @@ def options():
         "only devin requires --devin-workspace",
     )
     require(args.model or args.provider in CLI, "HTTP workers need --model")
+    if args.project:
+        require(args.provider in ("claude", "codex", "grok") and not WINDOWS, "--project needs Claude Code, Codex or Grok on macOS or Linux")
+        require(not (args.replace or args.quota_events), "--project returns whole files")
+        require(args.project.is_absolute() and not args.at.startswith("-"), "--project needs an absolute path")
     if args.devin_preview is not None:
         require(
             args.devin_included and args.provider == "devin" and args.model == args.devin_preview
@@ -1152,11 +1597,14 @@ def options():
         )
     else:
         args.max_tokens = 4096
+    args.steps = Steps()
     return args
 
 
 def local_inventory(args):
     """Check only an exact ID, using one unauthenticated loopback GET."""
+    import http.client
+
     ollama = args.provider == "ollama"
     # Let the probe's wall-clock timer fire first. Identical socket and
     # SIGALRM deadlines can raise a second timeout while unwinding the first.
@@ -1200,6 +1648,21 @@ def local_inventory(args):
     return "unavailable", "model_missing"
 
 
+def grok_signed_out():
+    """Grok's desktop apps keep their own sign-in, so an installed CLI often has
+    none. A call would then stop without an answer and hold its job. Listing
+    models is free and says so. Only that exact sentence counts."""
+    result = subprocess.run(
+        cli_argv(["grok", "models"]),
+        env={"HOME": key("HOME"), "PATH": key("PATH"), "LC_ALL": "en_US.UTF-8"},
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+    return result.stdout[:200].decode("utf-8", "replace").startswith("You are not authenticated.")
+
+
 def prerequisites(args):
     if args.model in {
         "MODEL_ID",
@@ -1212,6 +1675,8 @@ def prerequisites(args):
     } or (args.devin_workspace and str(args.devin_workspace).startswith("/REPLACE/")):
         return "unavailable", "placeholder"
     if args.provider in LOCAL:
+        import http.client
+
         try:
             return local_inventory(args)
         except (ConnectionRefusedError, TimeoutError, socket.timeout):
@@ -1219,7 +1684,7 @@ def prerequisites(args):
         except (Refusal, KeyError, ValueError, RecursionError, OSError, http.client.HTTPException):
             return "unknown", "inventory_unknown"
 
-    # No sign-in status checks, CLI startup, or off-host API requests.
+    # No off-host API requests, and no CLI startup except Grok's own free check.
     try:
         if args.provider in API:
             key(args.provider.upper() + "_API_KEY")
@@ -1238,6 +1703,10 @@ def prerequisites(args):
             return "unavailable", "workspace_invalid"
     if not cli_binary("claude" if args.provider == "glm" else args.provider):
         return "unavailable", "cli_missing"
+    if args.provider == "devin" and args.devin_included and not devin_companion():
+        return "unavailable", "settings_missing"
+    if args.provider == "grok" and grok_signed_out():
+        return "unavailable", "signed_out"
     return "available", "cli_present"
 
 
@@ -1271,6 +1740,16 @@ def deadline(*_):
     raise TimeoutError(errno.ETIMEDOUT, "worker deadline exceeded")
 
 
+def end_children():
+    """A CLI can leave helpers behind when it is killed at the deadline. They
+    share this process group, so end them before saying that nothing runs."""
+    if WINDOWS or os.getpgrp() != os.getpid():
+        return  # The supervisor's job object or process group covers these.
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    os.killpg(0, signal.SIGTERM)
+    time.sleep(0.5)
+
+
 def dispatch(args, terminal):
     started = time.monotonic()
     alarm(args.timeout)
@@ -1283,13 +1762,34 @@ def dispatch(args, terminal):
         if args.timeout <= 0:
             deadline()
     if args.provider in CLI:
-        with tempfile.TemporaryDirectory(prefix="spool-") as tmp:
-            result = cli_request(args, task, request["role"], Path(tmp), terminal=terminal)
+        # Agents' sandboxes let them write below /tmp on every system.
+        with tempfile.TemporaryDirectory(prefix="spool-", dir="/tmp" if args.project else None) as tmp:
+            try:
+                if args.project:
+                    result = hands_request(args, request, Path(tmp).resolve())
+                else:
+                    result = cli_request(args, task, request["role"], Path(tmp), terminal=terminal)
+            except EditRejected:
+                raise
+            except DispatchDeclined:
+                raise
+            except Exception:
+                if not args.stop_events:
+                    raise
+                end_children()
+                raise WorkerStopped from None
     elif WINDOWS:
         result = windows_request(args.timeout, api_request, args, task, request["role"])
     else:
         result = api_request(args, task, request["role"])
-    reply = proposal(request, *result, replace=args.replace, terminal=terminal)
+    try:
+        reply = proposal(request, *result, replace=args.replace, terminal=terminal)
+    except EditRejected:
+        raise
+    except Exception:
+        if not args.stop_events:
+            raise
+        raise ProposalRejected from None
     terminal.stage = "reply_size"
     wire = json.dumps(reply, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
     require(len(wire) <= LIMIT, "reply too large")
@@ -1306,7 +1806,7 @@ def main():
     terminal = TerminalEvents(args.terminal_events)
     try:
         dispatch(args, terminal)
-    except (QuotaPaused, EditRejected, ProposalRejected, DispatchDeclined):
+    except (QuotaPaused, EditRejected, ProposalRejected, DispatchDeclined, WorkerStopped):
         raise
     except Exception as error:
         if not terminal.enabled:
@@ -1317,6 +1817,8 @@ def main():
         diagnostic = dict(version=1, status="uncertain", stage=terminal.stage)
         sys.stdout.buffer.write(json.dumps(diagnostic, separators=(",", ":")).encode())
         sys.exit(70)
+    finally:
+        args.steps.close()
 
 
 if __name__ == "__main__":
@@ -1334,6 +1836,10 @@ if __name__ == "__main__":
         alarm(0)
         sys.stdout.buffer.write(b'{"version":1,"status":"proposal_rejected"}')
         sys.exit(66)
+    except WorkerStopped:
+        alarm(0)
+        sys.stdout.buffer.write(b'{"version":1,"status":"worker_stopped"}')
+        sys.exit(68)
     except DispatchDeclined:
         alarm(0)
         sys.stdout.buffer.write(b'{"version":1,"status":"dispatch_declined"}')

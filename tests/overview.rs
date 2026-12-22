@@ -24,6 +24,9 @@ elif name in ("verify","guard"):
         sys.exit(1)
 elif "--probe" in sys.argv:
     (root / (name + ".probe")).touch()
+    if name == "main" and (root / "probe-cost").exists():
+        left = int((root / "remaining").read_text()) - 100
+        (root / "remaining").write_text(str(left))
     evidence = "PRIVATE_DIAGNOSTIC" if (root / (name + ".invalid")).exists() else "worker_ready"
     print(json.dumps(dict(version=1,state="available",evidence=evidence)))
 else:
@@ -253,6 +256,15 @@ fn live_status_counts_shared_capacity_once_and_checks_whole_teams() {
         assert!(!f.root().join("dispatch").exists());
         assert!(!f.root().join("checked").exists());
     }
+}
+
+#[test]
+fn live_probe_costs_are_visible_to_the_same_capacity_snapshot() {
+    let f = Fleet::new();
+    f.write("probe-cost", "");
+    let view = f.cli(&["status", "--live", "--refresh", "--all-in"]);
+    assert_eq!(view["windows"]["week"]["observed_remaining_bps"], 0);
+    assert_eq!(view["workers"]["main"]["funding"]["funded"], 0);
 }
 
 #[test]
@@ -682,4 +694,18 @@ fn recovery_windows_match_the_subscription_policy_for_group_and_model_scopes() {
     assert_eq!(refreshed["recovery_windows"], view["recovery_windows"]);
     assert_eq!(refreshed["collectors"], json!({"meter":true}));
     assert!(!f.root().join("dispatch").exists());
+}
+
+#[test]
+fn a_worker_is_described_by_its_tool_and_model() {
+    let mut f = Fleet::new();
+    let command = |tail: &[&str]| json!([&["python3", "-I", "kit/worker.py"], tail].concat());
+    f.pool["resources"]["main"]["command"] = command(&["agy", "--model", "gemini-4-neon-low"]);
+    f.pool["resources"]["alias"]["command"] = command(&["grok", "--replace"]);
+    f.write("pool.json", &f.pool.to_string());
+    let workers = &f.cli(&["status"])["workers"];
+    let said = |id: &str| (workers[id]["tool"].clone(), workers[id]["model"].clone());
+    assert_eq!(said("main"), (json!("agy"), json!("gemini-4-neon-low")));
+    assert_eq!(said("alias"), (json!("grok"), json!(null)));
+    assert_eq!(said("api"), (json!(null), json!(null)));
 }

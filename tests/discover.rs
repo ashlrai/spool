@@ -220,6 +220,29 @@ fn changing_source_during_a_check_cannot_publish_a_stale_finding() {
 }
 
 #[test]
+fn source_changed_before_later_check_is_unstable_not_a_check_error() {
+    let d = Example::new();
+    d.edit("mission.json", |m| {
+        m["files"] = json!([FIRST, SECOND]);
+        m["writable"] = json!([FIRST, SECOND]);
+    });
+    d.prepend(
+        "check.py",
+        "if Path(sys.argv[1]).stem == 'quota':\n    (root / 'checking').touch()\n    while not (root / 'release').exists(): time.sleep(.02)",
+    );
+    let report = thread::scope(|scope| {
+        let scan = scope.spawn(|| d.run(SCAN));
+        wait_until(|| d.root().join("checking").exists());
+        d.write(SECOND, &format!("{}# PRIVATE_NEWER\n", d.read(SECOND)));
+        d.write("release", "");
+        scan.join().unwrap()
+    });
+    assert_eq!(report["status"], "idle");
+    assert_eq!(report["counts"], json!({"queued":1, "unstable":1}));
+    assert_eq!(d.run(SCAN)["counts"], json!({"duplicate":1, "queued":1}));
+}
+
+#[test]
 fn clean_campaigns_pin_authority_even_before_the_first_grant() {
     let d = Example::new();
     d.single("src/clean.py");

@@ -7,10 +7,7 @@ const CHANGED: &str = "This case is no longer current. Check it again before sav
 const PATCH_HELP: &str = "Could not create the patch. Check that Git is installed and the challenge is open, or choose Save JSON.";
 
 pub(super) fn destination(name: &str) -> Option<PathBuf> {
-    FileDialog::new()
-        .set_title("Save verified result to a new file")
-        .set_file_name(name)
-        .save_file()
+    dialog::save("Save verified result to a new file", name)
 }
 
 pub(super) fn persist(path: &Path, bytes: &[u8]) -> Result<Value> {

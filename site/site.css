@@ -1,0 +1,191 @@
+@font-face {font-family: Spool; src: url(/spool.woff2) format("woff2"); font-display: block}
+@font-palette-values --night {font-family: Spool; base-palette: 1}
+@font-palette-values --dye {font-family: Spool; base-palette: 2}
+
+:root {
+  --paper: #fff; --ink: #171a3d; --soft: #575c7c; --line: #dfe2f2; --wash: #f1f3fe; --bead: #fff;
+  --dye: #3f4bd1; --behind: #a2afff; --on-dye: #fff;
+  --edge: clamp(20px, 5vw, 80px);
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #17191e; --ink: #f2f4fa; --soft: #a6acc4; --line: #30343f; --wash: #1f222a; --bead: #262a34;
+    --dye: #a2afff; --behind: #5a68dd; --on-dye: #17191e;
+  }
+  h1, h2, .name {font-palette: --night}
+}
+
+* {box-sizing: border-box}
+html {scroll-behavior: smooth; -webkit-text-size-adjust: 100%}
+body {margin: 0; background: var(--paper); color: var(--ink); font: 400 18px/1.6 system-ui, sans-serif; -webkit-font-smoothing: antialiased}
+h1, h2, .name {font-family: Spool, system-ui, sans-serif; font-weight: 400}
+h1, h2 {margin: 0; line-height: .99; text-wrap: balance}
+h1 {font-size: clamp(56px, 8.7vw, 136px)}
+h2 {font-size: clamp(42px, 5.3vw, 84px)}
+p {margin: 0; max-width: 34em}
+a {color: inherit; text-underline-offset: .2em; text-decoration-thickness: 1px; text-decoration-color: var(--behind)}
+a:hover {text-decoration-color: currentcolor}
+:focus-visible {outline: 3px solid var(--behind); outline-offset: 3px; border-radius: 6px}
+img {display: block; max-width: 100%; height: auto}
+.skip {position: absolute; left: -99em}
+.skip:focus {left: 12px; top: 12px; z-index: 9; padding: 8px 14px; background: var(--paper)}
+.lede {font-size: 21px; line-height: 1.5}
+.small {color: var(--soft); font-size: 15px}
+
+.button {
+  display: inline-block; padding: .62em 1.15em; border: 0; border-radius: 12px; background: var(--dye); color: var(--on-dye);
+  font: 600 17px/1.2 system-ui, sans-serif; text-decoration: none; cursor: pointer;
+}
+.button:hover {filter: brightness(1.1)}
+.button:active {transform: translateY(1px)}
+
+.top {position: absolute; z-index: 3; inset: 0 0 auto; display: flex; align-items: center; justify-content: space-between; padding: 22px var(--edge)}
+.name {display: flex; align-items: center; gap: 12px; font-size: 35px; line-height: 1; text-decoration: none}
+.name img {margin-top: 2px}
+.top nav {display: flex; align-items: center; gap: 28px; font-size: 16px; font-weight: 500}
+.top nav a:not(.button) {text-decoration: none}
+.top nav a:not(.button):hover {color: var(--dye)}
+.top .button {padding: .55em 1em; font-size: 16px}
+
+/* The picture stays while the four texts pass beside it. */
+.story {position: relative}
+.track {position: absolute; inset: 0}
+.stage {position: sticky; top: 0; height: 100vh; height: 100svh; overflow: hidden}
+.stage canvas {display: block; width: 100%; height: 100%}
+.step {
+  position: relative; z-index: 1; display: flex; flex-direction: column; justify-content: center; gap: 24px;
+  width: min(43vw, 660px); min-height: 100vh; min-height: 100svh; margin: 0 0 45vh var(--edge); padding: 90px 0 40px; pointer-events: none;
+}
+.step > * {pointer-events: auto}
+.step:not(:first-of-type) > * {max-width: 480px}
+.step:last-of-type {margin-bottom: 0}
+.actions {display: flex; align-items: center; gap: 26px}
+.quiet {font-weight: 600; font-size: 17px}
+.key {display: flex; flex-wrap: wrap; gap: 8px 22px; margin: 0; padding: 0; color: var(--soft); font-size: 15px; list-style: none}
+.key li {display: flex; align-items: center; gap: 9px}
+.key i {width: 26px; height: 12px; border: 1.5px solid var(--dye); border-radius: 6px; background: var(--dye)}
+.key .judged {border-color: var(--behind); background: var(--behind)}
+.key .none {border-color: var(--behind); background: none}
+.key .froze {border-color: var(--ink); background: none}
+details {font-size: 15px}
+summary {color: var(--soft); cursor: pointer; font-weight: 500}
+.tools {display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 18px 28px; padding-top: 14px; background: var(--paper)}
+.tools h3 {margin: 0; font-size: 15px}
+.tools ul {margin: 0; padding: 0; color: var(--soft); list-style: none}
+.tools li {display: inline}
+.tools li:not(:last-child)::after {content: ", "}
+.wide {max-height: 60vh; margin-top: 12px; overflow: auto; border: 1px solid var(--line); border-radius: 12px; background: var(--paper)}
+table {border-collapse: collapse; font-size: 14px; line-height: 1.4}
+th, td {padding: 9px 14px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top}
+td:nth-child(1) {min-width: 220px}
+td:nth-child(n + 2) {min-width: 130px; color: var(--soft)}
+
+@media (max-width: 900px) {
+  body {font-size: 17px}
+  .lede {font-size: 19px}
+  .top {padding-top: 16px}
+  .top nav {gap: 18px}
+  .top nav a:nth-child(-n + 3) {display: none}
+  .story {display: flex; flex-direction: column}
+  .track {display: contents}
+  .stage {z-index: 2; order: 1; height: 56vh; height: 56svh; background: var(--paper)}
+  .step {order: 2; justify-content: flex-start; gap: 18px; width: auto; min-height: 70vh; margin: 0 var(--edge) 12vh; padding: 28px 0 0}
+  .step:first-of-type {order: 0; min-height: 0; margin-bottom: 0; padding: 112px 0 8px}
+}
+
+/* A change on its way round the makers, on the longer thread of the same mark. */
+.beside {display: grid; grid-template-columns: 1.15fr 1fr; gap: 32px 72px; align-items: end; padding: 0 var(--edge)}
+.change {display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: 0 72px; padding: 150px var(--edge); background: #3f4bd1; color: #fff}
+.change .beside {position: sticky; top: 110px; display: flex; flex-direction: column; align-items: start; gap: 28px; align-self: start; padding: 0}
+.change h2 {font-palette: --dye}
+.turns {position: relative; display: grid; gap: 92px; margin: 0; padding: 26px 0; list-style: none}
+.turns li {position: relative; min-height: 116px; padding-left: 196px}
+.turns img {position: absolute; z-index: 1; left: 26px; top: 26px; padding: 12px; border-radius: 50%; background: #fff}
+.turns h3 {margin: 0 0 8px; font-size: 23px; line-height: 1.25}
+.turns p {max-width: 29em}
+.turns time {display: block; margin-top: 8px; color: #c9d0ff; font-size: 15px}
+.turns a {text-decoration-color: currentcolor}
+.turns q {quotes: "“" "”"}
+.turns svg {position: absolute; inset: 0; width: 160px; height: 100%; overflow: visible; fill: none; stroke-width: 22}
+.turns .behind {stroke: #8f9bff}
+.turns .gap {stroke: #3f4bd1; stroke-width: 36}
+.turns .front {stroke: #fff}
+@supports (animation-timeline: view()) {
+  @media (prefers-reduced-motion: no-preference) {
+    .turns {view-timeline: --turns}
+    .turns .gap, .turns .front {stroke-dasharray: 1 1; animation: draw linear both; animation-timeline: --turns; animation-range: entry 45% exit 30%}
+    @keyframes draw {from {stroke-dashoffset: 1}}
+  }
+}
+
+.app, .pool, .pair, .install {padding: 170px 0 0}
+.views {display: flex; flex-wrap: wrap; gap: 8px; margin: 56px var(--edge) 0}
+.views input {position: absolute; opacity: 0}
+.views label {padding: .5em 1em; border-radius: 10px; font-size: 17px; font-weight: 600; cursor: pointer}
+.views label:hover {background: var(--wash)}
+.views input:checked + label {background: var(--dye); color: var(--on-dye)}
+.views input:focus-visible + label {outline: 3px solid var(--behind); outline-offset: 3px}
+.views figure {display: none; width: 100%; margin: 14px 0 0}
+#live:checked ~ .live, #changes:checked ~ .changes, #agents:checked ~ .agents, #usage:checked ~ .usage {display: block}
+.views img {width: 100%; border: 1px solid var(--line); border-radius: 16px}
+figcaption {margin-top: 14px; color: var(--soft); font-size: 16px}
+
+/* The thread on a reel is as long as what is left of the plan. */
+.defs {position: absolute; width: 0; height: 0}
+.reels {display: grid; grid-template-columns: repeat(6, 1fr); gap: 24px; margin: 64px var(--edge) 30px; padding: 0; font-size: 16px; line-height: 1.4; text-align: center; list-style: none}
+.reels span {position: relative; display: grid; place-items: center; width: 172px; height: 172px; margin: 0 auto 18px}
+.reels svg {position: absolute; inset: 0; width: 100%; height: 100%}
+.reels img {position: relative}
+.reels b {display: block; font-size: 18px}
+.rim, .hub {fill: none; stroke: var(--line); stroke-width: 1.5; stroke-dasharray: none}
+.hub {fill: var(--bead)}
+.thread {fill: none; stroke: var(--dye); stroke-width: 4.2}
+.left-0 {stroke-dasharray: 0 100}
+.left-22 {stroke-dasharray: 22 100}
+.left-48 {stroke-dasharray: 48 100}
+.left-74 {stroke-dasharray: 74 100}
+.left-86 {stroke-dasharray: 86 100}
+.pool .small {margin: 0 var(--edge)}
+
+.pair {display: grid; grid-template-columns: 1fr 1fr; gap: 72px; padding-inline: var(--edge)}
+.pair > div {display: grid; align-content: start; gap: 22px}
+.phone img {width: 292px; margin-top: 26px; border: 9px solid #171a3d; border-radius: 44px}
+.keys ol {position: relative; display: grid; gap: 44px; margin: 30px 0 0; padding: 0; list-style: none}
+.keys ol::before {content: ""; position: absolute; left: 49px; top: 50px; bottom: 50px; width: 14px; background: linear-gradient(var(--behind) 50%, var(--dye) 50%)}
+.keys li {position: relative; display: flex; align-items: center; gap: 28px; font-size: 18px; font-weight: 500}
+.keys li img {width: 112px; height: 112px; padding: 24px; border: 1.5px solid var(--line); border-radius: 50%; background: var(--bead)}
+.keys figure {margin: 0}
+
+.install {padding-inline: var(--edge)}
+.install h2 {font-size: clamp(56px, 8.7vw, 136px)}
+.ways {display: grid; grid-template-columns: 1fr 1.15fr .8fr; gap: 56px; margin-top: 64px}
+.ways h3 {margin: 0 0 8px; font-size: 23px}
+.copy {margin-top: 20px; padding-bottom: 20px; border-radius: 14px; background: var(--wash)}
+pre {margin: 0; padding: 20px 22px; overflow: auto; font-size: 15px; line-height: 1.65; white-space: pre-wrap}
+code {font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace}
+
+footer {margin-top: 170px; padding: 0 var(--edge); overflow: hidden}
+footer nav {display: flex; flex-wrap: wrap; gap: 12px 30px; font-weight: 600; font-size: 17px}
+footer nav a {text-decoration: none}
+footer nav a:hover {text-decoration: underline}
+footer .small {max-width: 52em; margin: 24px 0 40px}
+.huge {max-width: none; margin: 0 -1vw -.12em; font: 400 35.5vw/.9 Spool; text-align: center; white-space: nowrap}
+@media (prefers-color-scheme: dark) {.huge {font-palette: --night}}
+
+@media (max-width: 900px) {
+  .beside, .change, .pair, .ways {grid-template-columns: minmax(0, 1fr)}
+  .change {gap: 72px; padding-block: 96px}
+  .change .beside {position: static}
+  .turns {gap: 56px}
+  .turns li {padding-left: 128px}
+  .turns svg {width: 104px; stroke-width: 15}
+  .turns .gap {stroke-width: 25}
+  .turns img {left: 14px; top: 14px; width: 48px; height: 48px; padding: 9px}
+  .app, .pool, .pair, .install {padding-top: 110px}
+  .views {margin-top: 36px}
+  .views label {padding: .45em .7em; font-size: 16px}
+  .reels {grid-template-columns: 1fr 1fr; gap: 40px 16px}
+  footer {margin-top: 110px}
+}
+.copy .button {display: block; margin: 0 22px; padding: .5em .9em; font-size: 15px}

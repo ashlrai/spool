@@ -115,6 +115,7 @@ class DevinCatalogTests(unittest.TestCase):
             "Logged in\nPlan:\nMax",
             "Signed in\nPlan: Max\nPlan: Pro+",
             "Logged in\nPlan: Max\nSession expired",
+            "Logged in\nPlan: Max\nSession has expired",
             "Signed in\nPlan: Pro\nNot authenticated",
             "Logged in\nPlan: Pro\nLogged out",
             "Signed in\nPlan: Pro\nNot currently logged in",

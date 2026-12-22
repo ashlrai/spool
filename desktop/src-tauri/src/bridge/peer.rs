@@ -1,7 +1,6 @@
 //! Only a fresh, matching check can lead to a native installation prompt.
 //! The CLI owns pool membership, SSH, the fixed path and atomic replacement.
 use super::*;
-use rfd::{MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -101,17 +100,11 @@ impl Report {
 }
 
 fn prompt(detail: &str) -> bool {
-    const INSTALL: &str = "Install worker";
-    let choice = MessageDialog::new()
-        .set_title("Install the Spool worker on this peer?")
-        .set_description(detail)
-        .set_level(MessageLevel::Warning)
-        .set_buttons(MessageButtons::OkCancelCustom(
-            INSTALL.into(),
-            "Cancel".into(),
-        ))
-        .show();
-    choice == MessageDialogResult::Custom(INSTALL.into())
+    dialog::confirm(
+        "Install the Spool worker on this peer?",
+        detail,
+        "Install worker",
+    )
 }
 
 pub(super) fn setup(

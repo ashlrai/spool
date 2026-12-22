@@ -1,0 +1,297 @@
+//! What every agent is doing and just did, one row per call. This is the feed
+//! behind the live view. It carries IDs, times and outcomes only, never a goal,
+//! a reply, a source file or the text of a note.
+use crate::{
+    queue,
+    store::{Record, now},
+};
+use anyhow::{Context, Result, ensure};
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::{
+    cmp::Reverse,
+    fs,
+    io::Read,
+    path::Path,
+    time::{Duration, SystemTime},
+};
+
+pub(crate) const MAX_RUNS: usize = 500;
+const MAX_BODY: u64 = 8 * 1024 * 1024;
+const MAX_SCAN: u64 = 64 * 1024 * 1024;
+
+#[derive(clap::Args)]
+pub struct Options {
+    /// How far back to look.
+    #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u32).range(1..=10080))]
+    pub(crate) minutes: u32,
+}
+
+#[derive(Serialize)]
+pub(crate) struct Call {
+    /// Which event of the record sent it. Its steps are kept by this number.
+    #[serde(skip)]
+    pub(crate) event: usize,
+    pub(crate) worker: String,
+    pub(crate) role: String,
+    pub(crate) step: u64,
+    start: u64,
+    /// Absent while the agent is still working.
+    pub(crate) end: Option<u64>,
+    pub(crate) elapsed_ms: Option<u64>,
+    pub(crate) outcome: &'static str,
+    /// How many of the operator's notes this call carried.
+    notes: usize,
+    #[serde(skip)]
+    pub(crate) tokens: Option<u64>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct Mark {
+    at: u64,
+    pub(crate) kind: &'static str,
+    pub(crate) step: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    worker: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    from: Option<String>,
+}
+
+#[derive(Serialize)]
+struct Run {
+    run: String,
+    job: Option<String>,
+    status: String,
+    units: u64,
+    calls: Vec<Call>,
+    marks: Vec<Mark>,
+}
+
+/// Only the process running a job holds its lock. An old open call without one
+/// belongs to a Spool that stopped, and nobody is working on it.
+pub(crate) fn alive(dir: &Path) -> bool {
+    fs::File::open(dir.join("lock"))
+        .is_ok_and(|f| matches!(f.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
+}
+
+fn outcome(kind: &str) -> Option<&'static str> {
+    Some(match kind {
+        "reply" => "replied",
+        "quota_paused" => "quota",
+        "dispatch_declined" => "declined",
+        "edit_rejected" | "proposal_rejected" => "rejected",
+        "worker_stopped" => "stopped",
+        "unknown" => "lost",
+        _ => return None,
+    })
+}
+
+pub(crate) fn trace(record: &Record, alive: bool) -> (Vec<Call>, Vec<Mark>) {
+    let mut calls: Vec<Call> = Vec::new();
+    let mut marks = Vec::new();
+    let mut open = 0;
+    for (index, event) in record.events.iter().enumerate() {
+        let detail = &event["detail"];
+        let at = event["at"].as_u64().unwrap_or(0);
+        let step = detail["step"].as_u64().unwrap_or(0);
+        let text = |key: &str| detail[key].as_str().map(str::to_owned);
+        let mut mark = |kind, worker, from| {
+            marks.push(Mark {
+                at,
+                kind,
+                step,
+                worker,
+                from,
+            });
+        };
+        let kind = event["event"].as_str().unwrap_or("");
+        if let Some(outcome) = outcome(kind) {
+            // Results follow their own dispatch, one for each of its workers.
+            if let Some(call) = calls[open..]
+                .iter_mut()
+                .find(|c| c.end.is_none() && detail["worker"] == c.worker)
+            {
+                call.outcome = outcome;
+                call.tokens = detail["tokens"].as_u64();
+                call.elapsed_ms = detail["elapsed_ms"].as_u64();
+                call.end = Some(match call.elapsed_ms {
+                    // Parallel results are recorded together, after the last.
+                    Some(ms) => (call.start + ms.div_ceil(1000)).min(at.max(call.start)),
+                    None => at,
+                });
+            }
+            continue;
+        }
+        match kind {
+            "dispatch" => {
+                open = calls.len();
+                for worker in detail["workers"].as_array().into_iter().flatten() {
+                    calls.push(Call {
+                        event: index,
+                        tokens: None,
+                        worker: worker.as_str().unwrap_or("").into(),
+                        role: text("role").unwrap_or_default(),
+                        step,
+                        start: at,
+                        end: None,
+                        elapsed_ms: None,
+                        outcome: "working",
+                        notes: detail["notes"].as_array().map_or(0, Vec::len),
+                    });
+                }
+            }
+            // A call without a reply has no time of its own. Alone, it took as
+            // long as the wait for it.
+            "joined" => {
+                if let [call] = &mut calls[open..] {
+                    call.elapsed_ms = call.elapsed_ms.or(detail["elapsed_ms"].as_u64());
+                }
+            }
+            "check" => mark(
+                if detail["passed"] == true {
+                    "passed"
+                } else {
+                    "failed"
+                },
+                None,
+                None,
+            ),
+            "handoff" => mark("handoff", text("writer"), text("original_writer")),
+            "paused" => mark("paused", None, None),
+            _ => {}
+        }
+    }
+    if !alive {
+        for call in calls.iter_mut().filter(|c| c.end.is_none()) {
+            call.outcome = "lost";
+            call.end = Some(call.start);
+        }
+    }
+    (calls, marks)
+}
+
+/// Read the runs that changed since then, newest first and within fixed
+/// limits. Returns what was made of them, how many could not be read, and
+/// whether a limit left some out.
+pub(crate) fn scan<T>(
+    state: &Path,
+    since: u64,
+    most: usize,
+    mut read: impl FnMut(&Path, Record, bool) -> T,
+) -> Result<(Vec<T>, usize, bool)> {
+    let floor = SystemTime::UNIX_EPOCH + Duration::from_secs(since);
+    let runs = state.join("runs");
+    let mut found = Vec::new();
+    let mut unreadable = 0;
+    if runs.try_exists()? {
+        for entry in fs::read_dir(&runs)? {
+            let path = entry?.path().join("record.json");
+            // Leftover files and half-made runs are not worth an error here.
+            if let Ok(meta) = path.symlink_metadata()
+                && meta.is_file()
+                && let Ok(modified) = meta.modified()
+                && modified >= floor
+            {
+                found.push((Reverse(modified), path, meta.len()));
+            }
+        }
+    }
+    found.sort_unstable();
+    let mut truncated = found.len() > most;
+    let mut left = MAX_SCAN;
+    let mut rows = Vec::new();
+    for (_, path, size) in found.into_iter().take(most) {
+        if size > left {
+            truncated = true;
+            break;
+        }
+        left -= size;
+        let row = (|| -> Result<T> {
+            let mut raw = Vec::new();
+            queue::open_receipt(&path)?
+                .take(MAX_BODY + 1)
+                .read_to_end(&mut raw)?;
+            ensure!(raw.len() as u64 <= MAX_BODY, "run is too large");
+            let record: Record = serde_json::from_slice(&raw)?;
+            let dir = path.parent().context("run folder")?;
+            Ok(read(dir, record, alive(dir)))
+        })();
+        match row {
+            Ok(row) => rows.push(row),
+            Err(_) => unreadable += 1,
+        }
+    }
+    Ok((rows, unreadable, truncated))
+}
+
+pub fn run(state: &Path, options: &Options) -> Result<Value> {
+    let as_of = now();
+    let since = as_of.saturating_sub(u64::from(options.minutes) * 60);
+    let (rows, unreadable, truncated) = scan(state, since, MAX_RUNS, |_, record, live| {
+        let (mut calls, mut marks) = trace(&record, live);
+        calls.retain(|c| c.end.is_none_or(|end| end >= since));
+        marks.retain(|m| m.at >= since);
+        let status = match record.status.as_str() {
+            "running" if !live => "interrupted",
+            status => status,
+        };
+        Run {
+            job: record.id.strip_prefix("q-").map(str::to_owned),
+            status: status.into(),
+            units: record.units,
+            calls,
+            marks,
+            run: record.id,
+        }
+    })?;
+    Ok(json!({
+        "version":1, "as_of":as_of, "since":since, "runs":rows,
+        "unreadable":unreadable, "truncated":truncated
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(events: Value) -> Record {
+        serde_json::from_value(json!({
+            "id":"q-job","input_sha256":"","pool_sha256":"","policy_sha256":"","action":"",
+            "status":"running","units":1,"events":events,"candidate_sha256":null,"replies":{}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_trace_becomes_calls_that_name_who_worked_and_how_it_ended() {
+        let events = json!([
+            {"event":"dispatch","at":10,"detail":{"step":1,"role":"reader","workers":["a","b"]}},
+            {"event":"reply","at":19,"detail":{"step":1,"worker":"a","elapsed_ms":2100}},
+            {"event":"reply","at":19,"detail":{"step":1,"worker":"b","elapsed_ms":8800}},
+            {"event":"joined","at":19,"detail":{"step":1}},
+            {"event":"dispatch","at":20,"detail":{"step":1,"role":"writer","workers":["a"],"notes":[1,2]}},
+            {"event":"quota_paused","at":21,"detail":{"step":1,"worker":"a"}},
+            {"event":"handoff","at":22,"detail":{"step":1,"writer":"b","original_writer":"a"}},
+            {"event":"dispatch","at":22,"detail":{"step":1,"role":"writer","workers":["b"]}},
+        ]);
+        let (calls, marks) = trace(&record(events.clone()), true);
+        let seen: Vec<_> = calls
+            .iter()
+            .map(|c| (c.worker.as_str(), c.outcome, c.start, c.end, c.notes))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("a", "replied", 10, Some(13), 0),
+                ("b", "replied", 10, Some(19), 0),
+                ("a", "quota", 20, Some(21), 2),
+                ("b", "working", 22, None, 0),
+            ]
+        );
+        assert_eq!(marks[0].kind, "handoff");
+        assert_eq!(marks[0].from.as_deref(), Some("a"));
+        // Without a live process, nobody is working on that last call.
+        let (calls, _) = trace(&record(events), false);
+        assert_eq!((calls[3].outcome, calls[3].end), ("lost", Some(22)));
+    }
+}

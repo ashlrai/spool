@@ -1,0 +1,128 @@
+# A project that improves itself
+
+`spool improve` keeps a project getting better without being asked. Each round
+takes one part of it and one question, such as "find an input this handles
+wrong". A worker proposes a single change with a test that fails before it and
+passes after it. A worker **on another account** reads the change and says land
+or refuse, and why. What is accepted runs through every check of the project,
+together with everything accepted so far, and becomes one commit.
+
+One question is different: say the same in less code. It needs no new test and
+may not touch the ones there are. The change has to leave fewer lines and fewer
+characters of code, not counting comments, and the second worker looks for any
+input that would now end differently. `lines` in `spool improve status` is what
+all landed changes added or removed.
+
+Refusals and their reasons shape the next request, so the same idea does not
+come back. A part rests once no question finds anything new, and wakes up when
+its files change.
+
+Each request also says what was measured. Spool records [what agents do in a
+call](live.md#follow-a-call-step-by-step), so a request lists how long recent
+work on those files took and what was done again or for nothing. For a part that
+runs agents itself, set `"all_runs": true` to list all recent work. Every other
+job gets a short note when an earlier one worked on the same files: what took
+long and what failed. Both are marked as recorded data and never as instructions.
+
+## Start
+
+Your project needs [checks](#checks) and a [pool](../README.md#connect-your-own-compute)
+with workers on at least two accounts. Describe what to improve in `improve.json`:
+
+```json
+{
+  "version": 1,
+  "repo": "../my-project",
+  "aim": "A small library for exact sums. Correct first, then fast.",
+  "areas": [
+    {
+      "id": "mean",
+      "files": ["src/mean.py"],
+      "tests": ["tests/test_mean.py"],
+      "test": ["python3", "-m", "unittest", "tests/test_mean.py"]
+    }
+  ],
+  "budget": 200
+}
+```
+
+```sh
+spool improve run improve.json --plan
+spool queue work --all-in --live --for-seconds 21600 &
+spool improve run improve.json --for-seconds 21600
+```
+
+`--plan` shows the first requests and starts nothing. Changes land on the branch
+`spool/improve`. Your own checkout is never touched. Read them with
+`git log main..spool/improve`, or see what was refused and why with
+`spool improve status`.
+
+Have an idea of your own? It goes first:
+
+```sh
+spool improve idea mean "Skip rows that are empty instead of failing."
+```
+
+Pause new requests. Work already out still finishes, including a commit that
+is waiting on its checks:
+
+```sh
+spool improve pause
+spool improve continue
+```
+
+`continue` lets the next run ask again. It does not start the loop.
+
+## Give it full authority
+
+Add `ship`, and accepted changes go all the way out with nobody in between:
+
+```json
+"ship": { "into": "main", "every_minutes": 60, "then": ["./release.sh"] }
+```
+
+1. Accepted changes are pushed and opened as one pull request on GitHub, with
+   what changed and what the judge said about it.
+2. Once its checks pass there, that exact commit is merged.
+3. `then` runs in a clean copy of what was merged. Use it to publish a release.
+   `SPOOL_COMMIT` holds the commit. It can run twice after a crash, so it must
+   be safe to repeat.
+4. If a check fails on GitHub, what it said becomes the next request. The fix
+   goes on top of the same pull request, and it is tried again.
+
+Nobody is asked for approval. What stays is proof: the change's own test, a
+second opinion and the project's checks. Those are what keep a fast loop from
+building on something broken. To step in, close the pull request, push to its
+branch, or run `spool queue stop`.
+
+It uses `git` and [`gh`](https://cli.github.com) as you, or as the
+[account](vault.md#the-right-account-for-each-organization) you added for that
+owner. The workers themselves never hold your sign-in.
+
+## Checks
+
+`checks.json` at the top of the project lists its checks and the files each one
+reads. `spool check` runs those a change needs, side by side, and remembers what
+already passed on the same files. Use the same command by hand and in CI.
+
+```json
+{
+  "version": 1,
+  "groups": [
+    { "id": "lint", "run": ["ruff", "check", "."], "needs": ["**/*.py"] },
+    { "id": "tests", "each": "tests/test_{name}.py",
+      "run": ["python3", "-m", "unittest", "tests/test_{name}.py"],
+      "needs": ["src/**", "tests/**"] }
+  ]
+}
+```
+
+Tests that share a build name it once: `first` builds, `keep` lists the folders
+to hold on to, and `on` limits a group to some systems. Each check is named as
+it ends. One that takes ten times as long as it used to is stuck, and is stopped
+and reported like any other failure. In CI, `--part 1/3`
+gives each runner its share of the list. Cache the memory folder
+(`--memory DIR`) and only what changed runs again.
+See [this project's own workflow](../.github/workflows/ci.yml).
+
+`spool schema checks` and `spool schema improvement` describe every field.

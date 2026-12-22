@@ -4,6 +4,7 @@ import react from '@vitejs/plugin-react'
 export default defineConfig({
   plugins: [react()],
   clearScreen: false,
-  build: { target: ['es2022', 'safari15.4', 'chrome105'] },
+  // Views come from local disk in one file. React shows a split one 300 ms late.
+  build: { target: ['es2022', 'safari15.4', 'chrome105'], chunkSizeWarningLimit: 800 },
   server: { watch: { ignored: ['**/src-tauri/**'] } },
 })

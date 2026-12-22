@@ -7,7 +7,6 @@ import { Brand, brandKey } from './brands'
 import { absolute, elapsed, formatNum, percent, pretty, readingNote, until, usedPercent } from './model'
 import type { Reading, Snapshot } from './types'
 import { Dot, Empty, IconButton, MetricBar, WorkerLabel } from './ui'
-import './providers.css'
 
 const prices = {free:'Free',low:'Low',medium:'Medium',high:'High',unknown:'Unknown'} as const
 type Tier = keyof typeof prices
@@ -201,7 +200,7 @@ function DevinCatalog({devin,scope,onCopy,now}:{devin:Devin;scope:Scope;onCopy:P
   const hasPrice=(t:Tier)=>rows.some(r=>r.tier===t)
   return <section className="pvDevin">
     <div className="pvHead">
-      <h2><Brand id="devin" size={21}/>Devin CLI <span>{devin.plan==='unknown'?'Plan unknown':pretty(devin.plan)}</span></h2>
+      <h2><Brand id="devin" size={25}/>Devin CLI <span>{devin.plan==='unknown'?'Plan unknown':pretty(devin.plan)}</span></h2>
       <div className="pvByline">{formatNum(rows.length)} models · {formatNum(devin.families.length)} families
         <Seen at={devin.observed_at} now={now}/>
       </div>
@@ -235,7 +234,7 @@ function DevinCatalog({devin,scope,onCopy,now}:{devin:Devin;scope:Scope;onCopy:P
           <div ref={list} className="pvRows" role="group" aria-label="Devin model variants">
             {visible.map(row=><button type="button" key={row.uid} title={row.uid} aria-pressed={pick.uid===row.uid}
               onClick={()=>setChosen(row.uid)}>
-              <Brand id={brandKey(row.uid)??brandKey(row.family)??'devin'} size={17}/>
+              <Brand id={brandKey(row.uid)??brandKey(row.family)??'devin'} size={21}/>
               <span>{row.uid}</span>
               {delta.has(row.uid)&&<Dot tone="blue"/>}
               <span className={'pvPrice '+row.tier}>{prices[row.tier]}</span>
@@ -272,7 +271,7 @@ function GrokAccess({scope,grok,cloud,now,allIn,busy,onRefresh,onSettings,onGrok
   const key=scope.report.settings.grok_build.configured
   const cli=grok?.cli==='ok'?'Installed':grok?pretty(grok.cli):'Unknown'
   return <section>
-    <div className="pvHead"><h2><Brand id="grok" size={20}/>Grok Build</h2>
+    <div className="pvHead"><h2><Brand id="grok" size={24}/>Grok Build</h2>
       <Workers scope={scope} groups={['grok']}/>
     </div>
     <div className="pvLines">
@@ -319,7 +318,7 @@ function Coordinator({scope,now}:{scope:Scope;now:number}) {
       const config=report.settings[item.id]
       const label=item.id==='openai'?'Organization':'Workspace'
       return <div className="pvLine pvAccount" key={item.id}>
-        <div className="pvTitle"><Brand id={item.id} size={19}/><div><strong>{item.title}</strong><small>{item.detail}</small></div></div>
+        <div className="pvTitle"><Brand id={item.id} size={23}/><div><strong>{item.title}</strong><small>{item.detail}</small></div></div>
         <div className="pvFlags">
           <span><Dot tone={config.configured?'good':'dim'}/>{config.configured?'Key present':'No key'}</span>
           {'scoped' in config&&<span><Dot tone={config.scoped?'good':'dim'}/>{label}{config.scoped?' set':' unset'}</span>}
@@ -365,7 +364,7 @@ export function Providers({data,snapshot,busy,onRefresh,onWorker,onCopy,allIn,on
       {machine?.devin?<DevinCatalog key={[scope.report.pool_sha256,host,machine.devin.plan].join(':')}
         devin={machine.devin} scope={scope} onCopy={onCopy} now={now}/>:
         <div className="pvMissing" role="status">
-          {failed?<CircleAlert size={17}/>:<Brand id="devin" size={19}/>}
+          {failed?<CircleAlert size={17}/>:<Brand id="devin" size={23}/>}
           <div><strong>{failed?'Machine check failed':!machine?'No catalog for this machine':'Devin catalog unavailable'}</strong>
             <p>{failed?'Check the connection and try refreshing.':!machine?'Refresh catalogs to read model tiers and CLI capabilities.':
               'Check the Devin CLI installation and sign-in on this machine, then refresh.'}</p>

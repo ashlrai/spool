@@ -1,0 +1,136 @@
+import { expect, type Page } from '@playwright/test'
+import { existsSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { createFleet, test } from './native'
+import type { Trace } from '../src/types'
+
+const shot=(page:Page,name:string)=>process.env.SPOOL_TEST_SHOTS?
+  page.screenshot({path:join(process.env.SPOOL_TEST_SHOTS,name+'.png')}):Promise.resolve()
+const go=(page:Page,name:string)=>page.getByRole('navigation',{name:'Factory'}).getByRole('button',{name,exact:true}).click()
+const flag=(root:string,...names:string[])=>names.forEach(name=>writeFileSync(join(root,name),''))
+const fits=(page:Page,selector:string)=>page.locator(selector).evaluate(el=>el.scrollWidth<=el.clientWidth)
+
+test('a call opens from Live step by step, and grows while it runs',async({page,native})=>{
+  createFleet(native.root)
+  flag(native.root,'story','hold','hold-again','wrong-first')
+  native.cli('queue','add','mission.json','--id','held-job')
+  const {token}=await native.trust()
+  await native.load(page)
+  await go(page,'Live')
+  const work=native.invoke({token,request:{op:'work',jobs:1,seconds:0}})
+  await expect.poll(()=>existsSync(join(native.root,'holding'))).toBe(true)
+  await page.locator('.lanePlot .call.working').click()
+
+  const dialog=page.getByRole('dialog'), steps=dialog.getByRole('listbox',{name:'Steps'})
+  const row=(name:string|RegExp)=>steps.getByRole('option',{name})
+  await expect(row(/^Testing python3 unittest/)).toBeVisible()
+  await expect(steps.getByRole('option')).toHaveCount(6)
+  await expect(row(/^Testing/)).toContainText('python3 unittest')
+  await expect(row(/^Testing/)).not.toContainText('Failed')
+  // The open step reaches the end of the track, and its time goes on.
+  const before=await row(/^Testing/).locator('time').textContent()
+  await expect(row(/^Testing/).locator('time')).not.toHaveText(before!)
+  const [track,bar]=await Promise.all(['.stepTrack','.stepTrack>i'].map(s=>row(/^Testing/).locator(s).boundingBox()))
+  expect(Math.abs(track!.x+track!.width-bar!.x-bar!.width)).toBeLessThan(4)
+  await shot(page,'trace-working')
+
+  // The attempt that was open stays open. The next one opens beside it at once.
+  rmSync(join(native.root,'hold'))
+  await expect(dialog.getByRole('heading',{name:/Attempt 1\s*Failed/})).toBeVisible({timeout:15_000})
+  await expect(steps).toHaveCount(2)
+  await expect(steps.last().getByRole('option')).toHaveCount(6)
+  rmSync(join(native.root,'hold-again'))
+  await work
+  await expect(dialog.getByRole('heading',{name:/Attempt 2\s*Passed/})).toBeVisible()
+  const first=steps.first(), trace=await native.invoke<Trace[]>({token,request:{op:'trace',run:'q-held-job'}})
+  const calls=trace.flatMap(e=>e.calls??[])
+  expect(calls.map(c=>[c.step,c.outcome,c.steps?.length])).toEqual([[1,'replied',9],[2,'replied',9]])
+  const kept=calls[0].steps!, total=calls[0].elapsed_ms!
+  await expect(first.getByRole('option')).toHaveCount(9)
+  await expect(first.locator('time')).toHaveText(kept.map(s=>s.end!-s.at<1000?s.end!-s.at+' ms':Number(((s.end!-s.at)/1000).toFixed(1))+' s'))
+  // Every bar sits where its step was in the call.
+  const boxes=await first.locator('.stepTrack').evaluateAll(all=>all.map(t=>{
+    const a=t.getBoundingClientRect(), b=t.firstElementChild!.getBoundingClientRect();return [(b.x-a.x)/a.width,b.width/a.width,a.width]}))
+  kept.forEach((s,i)=>{
+    const [left,width,px]=boxes[i]
+    expect(Math.abs(left-s.at/total)*px,'step '+s.n).toBeLessThan(4)
+    expect(Math.abs(width-(s.end!-s.at)/total)*px,'step '+s.n).toBeLessThan(4)
+  })
+  await expect(first.getByRole('option',{name:/^Testing/}).first()).toContainText('Failed')
+  await expect(first.locator('.failed')).toHaveCount(2)
+
+  // The same details for the keyboard as for the mouse.
+  await first.getByRole('option').nth(5).hover()
+  await expect(page.getByRole('tooltip')).toContainText('Testing python3 unittest')
+  await expect(page.getByRole('tooltip')).toContainText(/From .+ to .+ of the call/)
+  await dialog.getByRole('button',{name:'Close'}).first().hover()
+  await expect(page.getByRole('tooltip')).toHaveCount(0)
+  await first.locator('..').locator('..').locator('summary').focus()
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('End')
+  await expect(page.getByRole('tooltip')).toContainText('Replying')
+  await expect(page.getByRole('tooltip')).toContainText('1,204 tokens')
+  await page.keyboard.press('ArrowUp')
+  await expect(page.getByRole('tooltip')).toContainText('Testing')
+  await expect(page.getByRole('tooltip')).toContainText('Failed')
+  await expect(first).toHaveAttribute('aria-activedescendant',(await first.locator('[aria-selected=true]').getAttribute('id'))!)
+  await expect(dialog.locator('.traceTotal')).toContainText('2 calls')
+  await expect(dialog.locator('.traceTotal').getByRole('img')).toHaveAttribute('aria-label',/Thinking \d+ ms, \d+%.*Testing/)
+  await shot(page,'trace-done')
+
+  await page.evaluate(()=>document.documentElement.dataset.theme='dark')
+  await page.setViewportSize({width:700,height:760})
+  expect(await fits(page,'dialog .body')).toBe(true)
+  await shot(page,'trace-dark-700')
+})
+
+test('a worker that tells nothing is timed as a whole, and says so',async({page,native})=>{
+  createFleet(native.root)
+  native.cli('queue','add','mission.json','--id','quiet-job')
+  const {token}=await native.trust()
+  await native.invoke({token,request:{op:'work',jobs:1,seconds:0}})
+  await native.load(page)
+  await go(page,'Work queue')
+  await page.locator('table.jobs button',{hasText:'quiet-job'}).click()
+  const dialog=page.getByRole('dialog')
+  await dialog.getByRole('button',{name:'Trace'}).click()
+  await expect(dialog).toContainText('This worker did not tell its steps')
+  await expect(dialog.locator('.traceTotal')).toContainText('Not recorded')
+  await expect(dialog.getByRole('listbox')).toHaveCount(0)
+})
+
+test('Analytics shows where the time went and what was done again, down to the run',async({page,native})=>{
+  createFleet(native.root)
+  flag(native.root,'story','wrong-first')
+  native.cli('queue','add','mission.json','--id','costly-job')
+  const {token}=await native.trust()
+  await native.invoke({token,request:{op:'work',jobs:1,seconds:0}})
+  await native.load(page)
+  await go(page,'Analytics')
+  const spent=page.locator('.timeSpent')
+  await expect(spent.getByRole('heading',{name:'Where time goes'})).toBeVisible()
+  await expect(spent.locator('.spentPanel>.splitList')).toContainText(/Thinking\d+ ms/)
+  const worker=spent.locator('details',{hasText:'Local model'})
+  await expect(worker.getByRole('img')).toHaveAttribute('aria-label',/Thinking .*Testing .*Waiting/)
+  // Each color is as wide as its share of the time.
+  const bar=worker.getByRole('img'), shares=[...(await bar.getAttribute('aria-label'))!.matchAll(/(\d+)%/g)].map(m=>Number(m[1]))
+  const wide=await bar.locator('i').evaluateAll(all=>all.map(i=>i.getBoundingClientRect().width)), whole=wide.reduce((a,b)=>a+b)
+  expect(shares.length).toBe(wide.length)
+  shares.forEach((s,i)=>expect(Math.abs(wide[i]/whole*100-s)).toBeLessThan(1.5))
+  await worker.locator('summary').click()
+  await expect(worker.locator('.splitList')).toContainText('Editing')
+  const waste=page.getByRole('table',{name:'Done again or for nothing'})
+  const again=waste.getByRole('row',{name:/Failed again/})
+  await expect(again).toContainText('python3 unittest')
+  await expect(waste.getByRole('row',{name:/Read again/})).toContainText('value.txt')
+  await expect(waste.getByRole('row',{name:/Proposal failed the checks/})).toBeVisible()
+  await shot(page,'trace-analytics')
+  await page.evaluate(()=>document.documentElement.dataset.theme='dark')
+  await page.getByRole('button',{name:'Close leader'}).click()
+  await page.setViewportSize({width:700,height:900})
+  await spent.scrollIntoViewIfNeeded()
+  expect(await fits(page,'.workbench main')).toBe(true)
+  await shot(page,'trace-analytics-dark-700')
+  await again.getByRole('button',{name:'costly-job'}).click()
+  await expect(page.getByRole('dialog',{name:'costly-job'}).getByRole('heading',{name:/Attempt 1/})).toBeVisible()
+})

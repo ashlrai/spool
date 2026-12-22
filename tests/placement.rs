@@ -1,4 +1,7 @@
 //! Competing initial queue claims. Every worker is an offline test double.
+#[path = "support/worker.rs"]
+mod worker;
+
 use serde_json::{Value, json};
 use std::{fs, process::Command};
 
@@ -6,11 +9,6 @@ const WORKER: &str = r#"
 import json, sys
 from pathlib import Path
 root, name = Path(__file__).parent, sys.argv[1]
-if '--probe' in sys.argv:
-    ready = not (root/(name+'.offline')).exists()
-    print(json.dumps(dict(version=1, state='available' if ready else 'unavailable',
-                          evidence='worker_ready' if ready else 'worker_unavailable')))
-    sys.exit()
 job = json.load(sys.stdin)['goal']
 with (root/'calls').open('a') as log:
     log.write(job + '=' + name + '\n')
@@ -30,7 +28,7 @@ impl Fleet {
         fs::write(&script, WORKER).unwrap();
         fs::write(dir.path().join("code"), "broken").unwrap();
         let resource = |name| {
-            json!({"command":["python3","-I","-S",script,name],"group":name,
+            json!({"command":worker::command(&script, &[name]),"group":name,
             "probe":true,"units":1,"context_bytes":8192})
         };
         let group = json!({"billing":"subscription","limit":1,"slots":1});

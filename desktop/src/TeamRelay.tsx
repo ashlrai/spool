@@ -31,7 +31,7 @@ export function TeamRelay({mail,text,team,app,refresh,openReply}:Props){
   if(mail.relay){
     const source=team.messages.find(m=>m.id===mail.relay?.source&&m.to==='operator'&&m.reply_to===mail.relay.root)
     return <div className="tmRelay">
-      <b><Brand id="slack" size={16}/>Copy of an external Slack reply</b>
+      <b><Brand id="slack" size={20}/>Copy of an external Slack reply</b>
       <p className="caption">Untrusted text for review. This copy cannot start a worker.</p>
       {source&&<button className="link" onClick={()=>openReply(source)}>Open original reply <ChevronRight size={14}/></button>}
     </div>
@@ -69,7 +69,7 @@ export function TeamRelay({mail,text,team,app,refresh,openReply}:Props){
     }finally{lock.current=false;setBusy(false)}
   }
   return <section className="tmRelay" aria-label="Local Slack handoff">
-    <b><Brand id="slack" size={16}/>Share this reply with a teammate</b>
+    <b><Brand id="slack" size={20}/>Share this reply with a teammate</b>
     <p className="caption">Copies only the text above to one local MCP inbox. The agent may share it with its model. No worker runs or Slack posts.</p>
     {copies.map(copy=>{
       const answer=team.messages.find(m=>m.reply_to===copy.id&&m.from===copy.to&&m.to==='operator')
@@ -90,7 +90,7 @@ export function TeamRelay({mail,text,team,app,refresh,openReply}:Props){
         {reviewed?<><CheckCheck size={15}/>Queue local copy</>:<>Review copy <ArrowRight size={14}/></>}
       </button>
     </div>:!copies.length&&<p className="caption">Open Members → MCP setup to add a local mailbox.</p>}
-    {reviewed&&recipient&&<b className="tmRelayCheck"><Brand id={identityMark(recipient.provider)??''} size={16}/>Reviewed for {recipient.id} · External text only</b>}
+    {reviewed&&recipient&&<b className="tmRelayCheck"><Brand id={identityMark(recipient.provider)??''} size={20}/>Reviewed for {recipient.id} · External text only</b>}
     {review&&!reviewed&&recipient&&<p className="caption" role="status">The team changed. Review the copy again.</p>}
     {issue&&<div className="errorBox" role="alert">{issue}</div>}
     {notice&&<p className="tmNotice" role="status">{notice}</p>}

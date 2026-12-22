@@ -10,7 +10,6 @@ import type { Snapshot } from './types'
 import { Detail, Dot, Empty, Host, IconButton, State, WorkerLabel } from './ui'
 import type { App } from './useSpool'
 import { AccessMatrix } from './AccessMatrix'
-import './connections.css'
 
 type SourceId = 'codex_apps' | 'codex_mcp' | 'codex_plugins' | 'claude_plugins' | 'node_sdks' | 'python_sdks'
 type Item = {
@@ -335,7 +334,7 @@ function Listings({data,snapshot,onWorker,onSettings,onUpdates}:Props & {data:Co
             {row.note&&<small title={row.note}>{row.note}</small>}
           </span></span>
           <span className="cnOrigin">
-            {row.item&&row.provider&&<Brand id={row.provider} size={15}/>}
+            {row.item&&row.provider&&<Brand id={row.provider} size={19}/>}
             <span>{row.origin}</span>
           </span>
           <span className="cnLocation" title={hostName(row.host)}>{hostName(row.host)}</span>

@@ -1,0 +1,95 @@
+"""A release states one version everywhere, and never the same one twice."""
+
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import publish  # noqa: E402
+
+OLD, NEW = "a" * 40, "b" * 40
+
+
+class PublishTests(unittest.TestCase):
+    def setUp(self):
+        room = tempfile.TemporaryDirectory()
+        self.addCleanup(room.cleanup)
+        self.root = Path(room.name)
+        for name in publish.VERSIONED:
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(publish.ROOT / name, self.root / name)
+        self.now = publish.version(self.root)
+        self.did, self.tags, self.head = [], {}, NEW
+        self.rows = []
+
+    def test_one_version_is_written_everywhere(self):
+        kept = {n: (self.root / n).read_text().splitlines() for n in publish.VERSIONED}
+        publish.bump(self.root, "9.8.7")
+        self.assertEqual(publish.version(self.root), "9.8.7")
+        for name, lines in kept.items():
+            after = (self.root / name).read_text().splitlines()
+            changed = [new for old, new in zip(lines, after, strict=True) if old != new]
+            self.assertTrue(1 <= len(changed) <= 3 and all("9.8.7" in line for line in changed), (name, changed))
+
+    def draft(self, tag, draft=True):
+        return dict(tag_name=tag, draft=draft, prerelease=False, body="Built.", assets=[{}] * publish.ASSETS)
+
+    def run_all(self, checks="success"):
+        def run(*argv, timeout=60):
+            self.did.append(" ".join(argv))
+            if argv[1] == "rev-parse":
+                return self.head
+            if argv[1] == "commit":
+                self.head = "c" * 40
+            if argv[1] == "ls-remote":
+                tag = argv[3].rsplit("/", 1)[1]
+                return f"{self.tags[tag]}\trefs/tags/{tag}" if tag in self.tags else ""
+            if argv[:3] == ("gh", "workflow", "run"):
+                self.rows.insert(0, self.draft(argv[-1].split("=")[1]))
+            return ""
+
+        def api(route):
+            if route.startswith("/releases"):
+                return self.rows
+            made = "ci.yml" in route or any("workflow run" in d for d in self.did)
+            return dict(workflow_runs=[dict(id=1 + made, status="completed", conclusion=checks, html_url="u")] if made else [])
+
+        with patch.multiple(publish, ROOT=self.root, run=run, api=api, say=lambda _: None), \
+                patch.object(publish.subprocess, "run") as edit:
+            publish.publish(None)
+        return edit.call_args[0][0] if edit.called else None
+
+    def test_a_new_version_is_checked_tagged_built_and_published(self):
+        done = self.run_all()
+        self.assertEqual(done[3], f"v{self.now}")
+        self.assertIn("--draft=false", done)
+        order = [next(i for i, d in enumerate(self.did) if part in d)
+                 for part in ("git tag", "git push", "gh workflow run")]
+        self.assertEqual(order, sorted(order))
+
+    def test_a_version_that_is_taken_moves_on(self):
+        self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
+        done = self.run_all()
+        self.assertEqual(done[3], f"v{publish.successor(self.now)}")
+        self.assertTrue(any(d.startswith("git push --quiet origin HEAD:main") for d in self.did))
+
+    def test_nothing_new_does_nothing_and_failed_checks_stop_it(self):
+        self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": NEW}
+        self.assertIsNone(self.run_all())
+        self.assertFalse([d for d in self.did if "push" in d or "workflow" in d])
+        self.rows, self.tags = [], {}
+        with self.assertRaisesRegex(publish.ReleaseError, "the checks on main ended with failure"):
+            self.run_all("failure")
+        self.assertFalse([d for d in self.did if "git tag" in d])
+
+    def test_a_finished_draft_is_only_published(self):
+        self.rows, self.tags = [self.draft(f"v{self.now}")], {f"v{self.now}": NEW}
+        self.assertEqual(self.run_all()[3], f"v{self.now}")
+        self.assertFalse([d for d in self.did if "workflow" in d or "push" in d])
+
+
+if __name__ == "__main__":
+    unittest.main()

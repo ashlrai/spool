@@ -1,7 +1,11 @@
 mod access;
+mod accounts;
+mod activity;
 mod analytics;
+mod awake;
 mod batch;
 mod browser;
+mod checks;
 mod community;
 mod compute;
 mod engine;
@@ -15,23 +19,29 @@ mod lead;
 mod mcp;
 mod meter;
 mod models;
+mod news;
 mod offers;
 mod outcomes;
 mod overview;
 mod pace;
 mod patch;
 mod peer;
+mod prove;
 mod providers;
 mod queue;
 mod quota;
+mod remote;
 mod report;
 mod spec;
 mod storage;
 mod store;
 mod team;
 mod topology;
+mod trace;
 mod transport;
 mod upkeep;
+mod vault;
+mod words;
 
 use anyhow::{Result, ensure};
 use clap::{Args, Parser, Subcommand};
@@ -53,6 +63,9 @@ struct Cli {
     /// Operator-owned pool. State lives in .spool beside this file.
     #[arg(long, global = true, default_value = "pool.json")]
     pool: PathBuf,
+    /// Let computers sleep while agents work. Spool keeps them awake by default.
+    #[arg(long, global = true)]
+    allow_sleep: bool,
 }
 
 #[derive(Args)]
@@ -68,7 +81,7 @@ struct Route {
     planner: bool,
 }
 
-#[derive(Args, Default)]
+#[derive(Clone, Args, Default)]
 struct Permissions {
     /// Use enabled subscriptions, credit grants and SSH peers, with automatic quota handoffs.
     #[arg(long)]
@@ -110,8 +123,41 @@ enum Command {
         #[command(subcommand)]
         command: upkeep::Action,
     },
+    /// Follow the changelogs of the tools you use and act on what matters.
+    News {
+        #[command(subcommand)]
+        action: news::Action,
+    },
+    /// Run only the checks a change needs, side by side, and never one twice.
+    Check(checks::Options),
+    /// Keep improving a project: propose, judge, test and commit to a branch of its own.
+    Improve {
+        #[command(subcommand)]
+        action: queue::improve::Action,
+    },
+    /// Check that a change brings a test that fails without it.
+    Prove(prove::Options),
     /// Summarize verified outcomes, usage and latency by worker and model.
     Analytics(analytics::Options),
+    /// Watch and steer this factory from a paired phone.
+    Remote {
+        #[command(subcommand)]
+        action: remote::Action,
+    },
+    /// Keep keys that agents can use but never see.
+    Vault {
+        #[command(subcommand)]
+        action: vault::Action,
+    },
+    /// Give each organization its own sign-ins.
+    Account {
+        #[command(subcommand)]
+        action: accounts::Action,
+    },
+    /// Run a program as the right account for this repository, and no other.
+    As(accounts::As),
+    /// Show what every agent is doing and how its recent calls ended.
+    Activity(activity::Options),
     /// Inspect provider catalogs and qualify new models with an isolated repair.
     Models(models::Options),
     /// Solve a public regression challenge or replay a contribution offline.
@@ -121,7 +167,7 @@ enum Command {
     },
     /// Emit a JSON Schema for agents and editors.
     Schema {
-        #[arg(value_parser=["pool","mission","plan","discovery","request","reply","experiment","cycle","policy","batch","observation","browser"])]
+        #[arg(value_parser=["pool","mission","plan","discovery","request","reply","experiment","cycle","policy","batch","observation","browser","improvement","checks"])]
         kind: String,
     },
     /// Prepare or connect an optional Chrome dashboard reader.
@@ -237,10 +283,19 @@ enum Command {
     Status(overview::Options),
     /// Ask a preferred worker about this fleet using a private JSON request on stdin.
     Lead(lead::Options),
+    /// Names that come out right when you dictate, and what is heard instead.
+    Words {
+        #[command(subcommand)]
+        action: Option<words::Action>,
+    },
     #[command(hide = true)]
     CheckLead,
-    /// Print metadata-only JSONL for one run.
-    Trace { id: String },
+    #[command(hide = true)]
+    CheckReading,
+    #[command(hide = true)]
+    CheckVerdict,
+    /// Print metadata-only JSONL for one run, or sum up where recent work spent its time.
+    Trace(trace::Options),
     /// Abandon an uncertain run after independently confirming all workers stopped.
     Settle {
         id: String,
@@ -270,12 +325,29 @@ enum Command {
 }
 
 fn app(cli: Cli) -> Result<Value> {
+    awake::allow_sleep(cli.allow_sleep);
     let cmd = cli.command;
     if let Command::Community { command } = cmd {
         return community::run(command, &cli.pool);
     }
     if matches!(cmd, Command::CheckLead) {
         return lead::check();
+    }
+    if matches!(cmd, Command::CheckReading) {
+        return news::check_reading();
+    }
+    let cmd = match cmd {
+        Command::Check(options) => return checks::run(options),
+        Command::Vault { action } => return vault::run(action),
+        Command::Account { action } => return accounts::run(action),
+        Command::As(options) => return accounts::act(options),
+        other => other,
+    };
+    if matches!(cmd, Command::CheckVerdict) {
+        return queue::improve::check_verdict();
+    }
+    if let Command::Prove(options) = &cmd {
+        return prove::run(options);
     }
     if let Command::Schema { kind } = cmd {
         use schemars::schema_for;
@@ -292,6 +364,8 @@ fn app(cli: Cli) -> Result<Value> {
             "experiment" => schema_for!(lab::Experiment),
             "cycle" => schema_for!(lab::Cycle),
             "policy" => schema_for!(Policy),
+            "checks" => schema_for!(checks::Plan),
+            "improvement" => schema_for!(queue::improve::Program),
             _ => unreachable!(),
         };
         return Ok(serde_json::to_value(schema)?);
@@ -328,15 +402,13 @@ fn app(cli: Cli) -> Result<Value> {
             patch::emit(state, mission, id)?;
             return Ok(Value::Null);
         }
-        Command::Status(overview::Options { id: Some(id), .. }) | Command::Trace { id } => {
+        Command::Trace(trace::Options { id: Some(id), .. }) => {
+            trace::print(state, id)?;
+            return Ok(Value::Null);
+        }
+        Command::Status(overview::Options { id: Some(id), .. }) => {
             let dir = run_dir(state, id)?;
             let rec: Record = read(&dir.join("record.json"))?;
-            if matches!(cmd, Command::Trace { .. }) {
-                for event in rec.events {
-                    println!("{event}");
-                }
-                return Ok(Value::Null);
-            }
             let mut summary = rec.summary(&dir)?;
             let ledger = Ledger::load(state)?;
             let pending = ledger.pending.get(id);
@@ -394,8 +466,36 @@ fn app(cli: Cli) -> Result<Value> {
     } else {
         None
     };
+    // A shift also looks after its SSH peers, so it takes its own locks.
+    let _awake = matches!(
+        &cmd,
+        Command::Queue {
+            command: queue::Command::Advance(_)
+                | queue::Command::Discover(_)
+                | queue::Command::Repair(_)
+        } | Command::Lead(_)
+            | Command::Run { .. }
+            | Command::Batch(_)
+            | Command::Experiment { .. }
+            | Command::Cycle { .. }
+            | Command::Resume { .. }
+            // A sleeping computer would drop off the phone's network.
+            | Command::Remote {
+                action: remote::Action::Serve(_)
+            }
+    )
+    .then(awake::Awake::here);
     if let Command::Queue { command } = cmd {
         return queue::run(command, state, &path);
+    }
+    if let Command::Remote { action } = cmd {
+        return remote::run(action, state, &path);
+    }
+    if let Command::Activity(options) = cmd {
+        return activity::run(state, &options);
+    }
+    if let Command::Words { action } = cmd {
+        return words::run(action, state);
     }
     let mut pool: Pool = read(&path)?;
     pool.validate()?;
@@ -407,6 +507,9 @@ fn app(cli: Cli) -> Result<Value> {
     }
     if let Command::Analytics(options) = cmd {
         return analytics::run(&pool, state, options);
+    }
+    if let Command::Trace(options) = cmd {
+        return trace::summary(&pool, state, &options);
     }
     if let Command::Compute(options) = cmd {
         return compute::run(&pool, state, options);
@@ -421,6 +524,12 @@ fn app(cli: Cli) -> Result<Value> {
         return models::run(&pool, state, options);
     }
     models::attach(&mut pool, state)?;
+    if let Command::News { action } = cmd {
+        return news::run(&pool, state, action);
+    }
+    if let Command::Improve { action } = cmd {
+        return queue::improve::run(&pool, state, action);
+    }
     let forecast = matches!(cmd, Command::Plan { forecast: true, .. });
     let refresh = matches!(cmd, Command::Run { refresh: true, .. });
     let (path, route, permissions, id) = match cmd {
@@ -634,16 +743,35 @@ fn app(cli: Cli) -> Result<Value> {
     }
 }
 
+/// What a person's own programs should create files with, unlike Spool.
+#[cfg(unix)]
+static UMASK: std::sync::OnceLock<libc::mode_t> = std::sync::OnceLock::new();
+
+#[cfg(unix)]
+fn umask() -> libc::mode_t {
+    UMASK.get().copied().unwrap_or(0o022)
+}
+
 fn main() -> std::process::ExitCode {
     // State includes private inputs and handoffs. New files belong to this user.
     // SAFETY: called once at startup before any worker threads.
     #[cfg(unix)]
-    unsafe {
-        libc::umask(0o077);
-    }
+    let _ = UMASK.set(unsafe { libc::umask(0o077) });
+    // Windows gives a main thread 1 MB, less than describing every command
+    // takes. A thread of our own has the same room on every system.
+    std::thread::Builder::new()
+        .stack_size(8 << 20)
+        .spawn(serve)
+        .map(|work| work.join().unwrap_or(101.into()))
+        .unwrap_or(1.into())
+}
+
+fn serve() -> std::process::ExitCode {
     let cli = Cli::parse();
     let bus = matches!(cli.command, Command::Bus(_));
     let queue = matches!(cli.command, Command::Queue { .. });
+    // A paused improvement pass finished on purpose. It is not a failed job.
+    let improve = matches!(cli.command, Command::Improve { .. });
     let table = matches!(cli.command, Command::Usage { table: true, .. });
     let overview = matches!(
         cli.command,
@@ -661,7 +789,7 @@ fn main() -> std::process::ExitCode {
             if result["status"] == "error" {
                 2.into()
             } else if (bus && result["check_local_receipt"] == true)
-                || !queue
+                || !(queue || improve)
                     && matches!(
                         result["status"].as_str(),
                         Some("blocked" | "paused" | "failed" | "abandoned" | "uncertain")

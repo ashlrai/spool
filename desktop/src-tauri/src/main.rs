@@ -2,6 +2,7 @@
 
 mod activation;
 mod bridge;
+mod dialog;
 mod engine;
 mod factory;
 mod requests;

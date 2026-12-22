@@ -6,6 +6,18 @@
   user-select: none;
 }
 
+/* The maker of the model sits on the corner of the tool that runs it. */
+.workerMark {position: relative; display: inline-flex; flex: none}
+.workerMark > span {
+  position: absolute;
+  right: -20%;
+  bottom: -14%;
+  display: flex;
+  padding: 1.5px;
+  border-radius: 50%;
+  background: var(--paper);
+}
+
 /* Single-color marks switch to white. Preserve full-color icons and gradients. */
 :root[data-theme="dark"] .spoolBrand[data-tone="mono"] {
   filter: brightness(0) invert(1);

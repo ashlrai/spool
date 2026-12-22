@@ -4,7 +4,9 @@ mod advance;
 mod attribution;
 mod discover;
 mod forecast;
+pub(crate) mod improve;
 pub(crate) use forecast::forecast;
+pub(crate) mod notes;
 mod work;
 pub use advance::Plan;
 pub(crate) use attribution::open_receipt;
@@ -63,6 +65,12 @@ pub enum Command {
     CancelPlan { id: String },
     /// Reconsider a held job after resolving the infrastructure problem.
     Retry { id: String },
+    /// Send a note to an unfinished job. Its next agent call and every later one receive it.
+    ///
+    /// Without TEXT, read {"text":"…"} from stdin to keep it out of the process list.
+    Note { id: String, text: Option<String> },
+    /// Read a job's private notes and which agents received them.
+    Notes { id: String },
     /// Export a verified diff against the frozen source snapshot.
     Patch {
         id: String,
@@ -227,7 +235,10 @@ impl Snapshot {
     pub(crate) fn capture(path: &Path, pool: &Pool) -> Result<Self> {
         let path = path.canonicalize()?;
         let parent = path.parent().context("missing parent")?;
-        let mut mission: Mission = read(&path)?;
+        Self::frozen(read(&path)?, parent, pool)
+    }
+
+    fn frozen(mut mission: Mission, parent: &Path, pool: &Pool) -> Result<Self> {
         let root = parent.join(&mission.root).canonicalize()?;
         mission.root = root;
         let files = mission.snapshot(parent)?;
@@ -254,6 +265,12 @@ impl Snapshot {
 }
 
 impl Queue<'_> {
+    /// Which computers this shift keeps awake. The consumer lock, not a file
+    /// left by an earlier process, says whether that is still true.
+    fn awake(&self, active: bool) -> Option<Value> {
+        active.then(|| read(&self.dir.join("awake.json")).ok())?
+    }
+
     fn reconcile(
         &self,
         pool: &Pool,
@@ -486,6 +503,12 @@ impl Queue<'_> {
 
     fn view(&self, e: &Entry, ledger: &Ledger, active: bool) -> Result<Value> {
         let mut view = serde_json::to_value(e)?;
+        // Only a count. A damaged notes file must not hide the whole queue.
+        if let Ok(notes) = self.notes(&e.id)
+            && !notes.is_empty()
+        {
+            view["notes"] = json!(notes.len());
+        }
         let pending = ledger.pending.get(&e.run);
         view["pending"] = json!(pending.is_some());
         if e.status == Status::Running || pending.is_some() {
@@ -507,6 +530,8 @@ impl Queue<'_> {
                     if !active {
                         view["status"] = json!("uncertain");
                         view["reason"] = json!("unconfirmed_dispatch");
+                    } else if let Some(call) = record.as_ref().and_then(Record::open_call) {
+                        view["calling"] = call;
                     }
                 }
             } else if let Some(rec) = record {
@@ -538,6 +563,9 @@ impl Queue<'_> {
             "units":units,"unreadable":unreadable});
         report["jobs"] = Value::Array(jobs);
         advance::inbox::summarize(self, &mut report)?;
+        if let Some(awake) = self.awake(active) {
+            report["awake"] = awake;
+        }
         // The lock, not a leftover report from a previous process, establishes liveness.
         if active
             && let Ok(progress) = read::<discover::Active>(&self.dir.join("discovery-active.json"))
@@ -595,6 +623,77 @@ impl Queue<'_> {
             );
         }
         self.publish(id, priority, snapshot)
+    }
+
+    /// An open-ended job from the operator's own mission. Its test command
+    /// must pass with the change and fail on the new tests without it. With no
+    /// tests to extend, it must pass and leave less code than before.
+    pub(crate) fn improve(
+        &self,
+        id: &str,
+        pool: &Pool,
+        mission: &Path,
+        tests: &[String],
+        note: &str,
+        project: Option<[&Path; 3]>,
+    ) -> Result<Value> {
+        let path = mission.canonicalize()?;
+        let mut mission: Mission = read(&path)?;
+        ensure!(
+            (project.is_some() || !tests.is_empty())
+                && tests.iter().all(|t| mission.writable.contains(t)),
+            "choose test files the mission may write"
+        );
+        fs::create_dir_all(&self.dir)?;
+        let original = self.path(id).join("source");
+        let original = self
+            .dir
+            .canonicalize()?
+            .join(original.strip_prefix(&self.dir)?);
+        let text = |p: &Path| {
+            Ok::<_, anyhow::Error>(p.to_str().context("expected a UTF-8 path")?.to_owned())
+        };
+        let mut verify = vec![
+            text(&std::env::current_exe()?)?,
+            "prove".into(),
+            "--original".into(),
+            text(&original)?,
+        ];
+        for (flag, value) in ["--project", "--at", "--memory"]
+            .iter()
+            .zip(project.iter().flatten())
+        {
+            verify.extend([(*flag).into(), text(value)?]);
+        }
+        for test in tests {
+            verify.extend(["--test-file".into(), test.clone()]);
+        }
+        if tests.is_empty() {
+            verify.push("--shorter".into());
+        }
+        verify.push("--".into());
+        verify.append(&mut mission.verify);
+        mission.verify = verify;
+        mission.verify_hints = crate::prove::hints();
+        mission.verify_failure_line = None;
+        // The command now runs twice.
+        mission.timeout_ms = mission.timeout_ms.saturating_mul(2).min(3_600_000);
+        mission.goal.push_str(note);
+        let parent = path.parent().context("missing parent")?;
+        self.publish(id.into(), 0, Snapshot::frozen(mission, parent, pool)?)
+    }
+
+    pub(crate) fn unfinished(&self, id: &str) -> bool {
+        read::<Entry>(&self.receipt(id)).is_ok_and(|e| {
+            !matches!(
+                e.status,
+                Status::Cancelled
+                    | Status::Verified
+                    | Status::AlreadyPassing
+                    | Status::Failed
+                    | Status::Abandoned
+            )
+        })
     }
 
     fn publish(&self, id: String, priority: u8, snapshot: Snapshot) -> Result<Value> {
@@ -699,16 +798,24 @@ impl Queue<'_> {
         let stage = tempfile::tempdir_in(&self.dir)?;
         materialize(&stage.path().join("source"), &snapshot.files)?;
         let root = stage.path().join("source");
-        // Flush the frozen inputs before publishing the receipt.
+        // Flush the frozen inputs before publishing the receipt, each folder
+        // once and the drive itself once.
+        let mut folders = std::collections::BTreeSet::new();
         for file in snapshot.files.keys() {
             let path = root.join(file);
-            File::options().write(true).open(&path)?.sync_all()?;
-            let mut parent = path.parent();
-            while let Some(dir) = parent.filter(|p| p.starts_with(&root)) {
-                sync_directory(dir)?;
-                parent = dir.parent();
-            }
+            sync_file(&File::options().write(true).open(&path)?)?;
+            folders.extend(
+                path.ancestors()
+                    .skip(1)
+                    .take_while(|p| p.starts_with(&root))
+                    .map(Path::to_owned),
+            );
         }
+        #[cfg(unix)]
+        for dir in &folders {
+            sync_file(&File::open(dir)?)?;
+        }
+        sync_directory(&root)?;
         save(&stage.path().join("mission.json"), &snapshot.mission)?;
         // A concurrent producer can win publication while we stage.
         let _lock = self.edit()?;
@@ -752,7 +859,7 @@ impl Queue<'_> {
             recovery_recorded: None,
         };
         save(&stage.path().join("receipt.json"), &e)?;
-        fs::rename(stage.path(), self.path(&id))?;
+        rename(stage.path(), &self.path(&id))?;
         sync_directory(&self.dir.join("jobs"))?;
         let mut result = serde_json::to_value(e)?;
         result["duplicate"] = json!(false);
@@ -844,6 +951,9 @@ pub(crate) fn activity(
         "stopping":active && q.stopping()?, "ready_plans":plans.len(), "last_verified_at":last_verified,
         "other_pool_pending":other_pending + skipped.len(), "unreadable":unreadable.len()
     });
+    if let Some(awake) = q.awake(active) {
+        report["awake"] = awake;
+    }
     if include_jobs {
         report["jobs"] = Value::Array(jobs);
     }
@@ -896,6 +1006,8 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
         Command::Cancel { id } => queue.control(&id, false),
         Command::CancelPlan { id } => advance::inbox::cancel(&queue, &id),
         Command::Retry { id } => queue.control(&id, true),
+        Command::Note { id, text } => queue.add_note(&id, &text.map_or_else(notes::stdin, Ok)?),
+        Command::Notes { id } => queue.note_report(&id),
         Command::Describe { id } => {
             let entry = queue.get(&id)?;
             let m = queue.frozen(&entry)?.mission;

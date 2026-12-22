@@ -1,0 +1,144 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Check, Copy, Link2, MessageCircle, RefreshCw, Smartphone, Trash2 } from 'lucide-react'
+import { absolute, duration, time, workerName } from './model'
+import { Chats } from './Chats'
+import { QrCode } from './QrCode'
+import { CheckRow, IconButton, Modal, Spin } from './ui'
+import type { App } from './useSpool'
+import type { PhoneLink, PhonePairing, PhonePolicy, PhoneStatus } from './types'
+import './phone.css'
+
+const ago=(at:number)=>{
+  const past=Date.now()/1000-at
+  return past<90?'just now':duration(past)+' ago'
+}
+
+function Permissions({app,policy,set}:{app:App;policy:PhonePolicy;set:(p:PhonePolicy)=>void}){
+  const all=!!app.session?.access.allIn
+  return <div className="phoneChoices">
+    <CheckRow title="Start work" checked={policy.start} onChange={start=>set({...policy,start})}
+      detail={`Up to 8 hours at a time, using ${all?'your subscriptions and computers':'local workers only'}, as set on this computer.`}/>
+    <CheckRow title="Message the leader" checked={!!policy.leaders.length} disabled={!app.leaders.length&&!policy.leaders.length}
+      onChange={on=>set({...policy,leaders:on?app.leaders:[]})}
+      detail={app.leaders.length||policy.leaders.length?`Answered by ${workerName((policy.leaders.length?policy.leaders:app.leaders)[0]!)}. Each message uses one call.`:'Choose a leader on this computer first.'}/>
+  </div>
+}
+
+export function PhoneAccess({app}:{app:App}){
+  const {call}=app
+  const [status,setStatus]=useState<PhoneStatus>()
+  // The leader may only be known after this has opened.
+  const [chosen,setDraft]=useState<PhonePolicy>()
+  const draft=chosen??{start:true,leaders:app.leaders}
+  const [pair,setPair]=useState<PhonePairing>()
+  const [approve,setApprove]=useState<string|null>(null)
+  const [busy,setBusy]=useState('')
+  const [tab,setTab]=useState<'page'|'chats'>('page')
+  const [error,setError]=useState('')
+  const alive=useRef(true)
+  // One request at a time, so a late reply can never undo a newer choice.
+  const queue=useRef<Promise<unknown>>(Promise.resolve())
+  const run=useCallback(<T,>(what:string,work:()=>Promise<T>,done:(value:T)=>void)=>{
+    if(what){setBusy(what);setError('')}
+    queue.current=queue.current.then(work).then(v=>{if(alive.current)done(v as T)},
+      e=>{if(alive.current&&what)setError(e instanceof Error?e.message:String(e))})
+      .finally(()=>{if(alive.current&&what)setBusy('')})
+  },[])
+  const fresh=useCallback(()=>run('Making a code',()=>call<PhonePairing>({op:'phonePair'}),setPair),[call,run])
+  useEffect(()=>{
+    alive.current=true
+    run('Checking',()=>call<PhoneStatus>({op:'phone'}),s=>{setStatus(s);if(s.running)fresh()})
+    return()=>{alive.current=false}
+  },[call,run,fresh])
+
+  const on=!!status?.running
+  const phones=(status?.devices??[]).filter(d=>!d.chat)
+  // Watch for the phone that scans the code while this is open.
+  useEffect(()=>{
+    if(!on)return
+    const timer=setInterval(()=>run('',()=>call<PhoneStatus>({op:'phone'}),setStatus),2500)
+    return()=>clearInterval(timer)
+  },[on,call,run])
+  const joined=!!pair&&status?.pairing_expires_at==null&&phones.some(d=>d.paired_at>=pair.expires_at-600)
+  const newest=joined?phones.reduce((a,b)=>b.paired_at>a.paired_at?b:a):undefined
+  const lapsed=!!pair&&!joined&&status?.pairing_expires_at!==pair.expires_at&&Date.now()/1000>=pair.expires_at
+
+  const save=(policy:PhonePolicy|null)=>run(policy?on?'Saving':'Turning on':'Turning off',()=>call<PhoneStatus>({op:'phoneAccess',policy}),s=>{
+    setStatus(s);if(!policy){setPair(undefined);setApprove(null)}else if(s.running&&!pair)fresh()
+  })
+  const connect=()=>run('Connecting',()=>call<PhoneLink>({op:'phoneConnect',on:true}),link=>{
+    setApprove(link.approve);if(link.connected)setPair(p=>p&&{...p,reachable:true,connect:null})
+  })
+  const remove=(id:string)=>run('Removing',()=>call<PhoneStatus>({op:'phoneRevoke',id}),setStatus)
+  const problem=error||status?.error
+  const missing=/private address|Start Tailscale/.test(problem??'')
+
+  return <Modal app={app} title="Phone access" wide>
+    <div className="body phone">
+      <div className="phoneTabs"><div className="segmented" role="group" aria-label="Ways to reach Spool">
+        <button aria-pressed={tab==='page'} onClick={()=>setTab('page')}><Smartphone size={14}/>Phone page</button>
+        <button aria-pressed={tab==='chats'} onClick={()=>setTab('chats')}><MessageCircle size={14}/>Chat apps</button>
+      </div></div>
+      {tab==='chats'?<>
+        <Chats app={app} on={on} leader={!!(status?.policy??draft).leaders.length}/>
+        {status&&<section><h3>What a linked chat or phone may do</h3><p>Every one can watch, send notes, pause and stop. You can also let it:</p>
+          <Permissions app={app} policy={status.policy??draft} set={on?save:setDraft}/></section>}
+      </>:<>
+      {!status&&!problem&&<p className="caption" role="status"><Spin text="Checking phone access"/></p>}
+      {problem&&!missing&&<div className="errorBox" role="alert">{problem}</div>}
+      {status&&!on&&<>
+        <p className="phoneLead">Watch every agent, send notes and stop work from your phone, wherever you are.</p>
+        <p>The page is served by this computer and travels only over your own private network. It is never public, and there is no Spool account or server in between. Spool keeps this computer awake while phone access is on.</p>
+        <h3>What a paired phone may also do</h3>
+        <Permissions app={app} policy={draft} set={setDraft}/>
+      </>}
+      {on&&missing&&<div className="phoneStep"><Link2 size={19}/><div>
+        <h3>Get Tailscale running</h3>
+        <p>Your phone reaches this computer over Tailscale, a private network between your own devices. Install it on both from <b>tailscale.com/download</b>, sign in to the same account, then check again.</p>
+        <button className="btn" disabled={!!busy} onClick={fresh}><RefreshCw size={14}/>Check again</button>
+      </div></div>}
+      {on&&pair&&!joined&&<div className="phonePair">
+        <div className="phoneFrame">{pair.reachable===false||lapsed
+          ?<div className="phoneCode waiting"><Smartphone size={34}/></div>:<QrCode rows={pair.qr} label="QR code that opens the pairing page"/>}</div>
+        <div>
+          {pair.reachable===false?<>
+            <h3>Connect to your private network</h3>
+            <p>Spool will ask Tailscale to offer the phone page to your own signed-in devices at <b className="phoneAddress">{pair.address.replace('https://','')}</b>. Nothing else on this computer is shared, and nothing becomes public.</p>
+            {approve?<>
+              <p>Tailscale wants you to turn on HTTPS for your network first. Open this page once, then connect again.</p>
+              <div className="phoneLink"><code>{approve}</code><IconButton icon={Copy} text="Copy approval link" run={()=>app.copy(approve)}/></div>
+            </>:null}
+            <button className="btn primary" disabled={!!busy} onClick={connect}>{busy==='Connecting'?<Spin text="Connecting"/>:<><Link2 size={14}/>{approve?'Connect again':'Connect'}</>}</button>
+          </>:lapsed?<>
+            <h3>That code has expired</h3>
+            <p>Each code works once, for ten minutes.</p>
+            <button className="btn primary" disabled={!!busy} onClick={fresh}>Make a new code</button>
+          </>:<>
+            <h3>Scan with your phone’s camera</h3>
+            <p>Use a phone signed in to the same Tailscale network. The code works once and expires at {time(pair.expires_at)}.</p>
+            <p>Or open <b className="phoneAddress">{pair.address.replace('https://','')}</b> and type</p>
+            <div className="phoneTyped" aria-label="Pairing code">{pair.code}</div>
+            <button className="btn" onClick={()=>app.copy(pair.link)}><Copy size={14}/>Copy link</button>
+          </>}
+        </div>
+      </div>}
+      {on&&newest&&<div className="phoneStep good" role="status"><Check size={19}/><div>
+        <h3>{newest.name} is paired</h3><p>Add Spool to its home screen to open it like an app.</p>
+        <button className="btn" disabled={!!busy} onClick={fresh}>Pair another phone</button>
+      </div></div>}
+      {on&&!!phones.length&&<section aria-label="Paired phones"><h3>Paired phones</h3><ul className="phoneList">{phones.map(d=><li key={d.id}>
+        <Smartphone size={17}/><span><b>{d.name}</b><small title={absolute(d.seen_at)}>{d.login?d.login+', used ':'Used '}{ago(d.seen_at)}</small></span>
+        <IconButton icon={Trash2} text={'Remove '+d.name} disabled={!!busy} run={()=>remove(d.id)}/></li>)}</ul></section>}
+      {on&&status.policy&&<section><h3>What a paired phone may do</h3>
+        <p>Every paired phone can watch, send notes, pause and stop. You can also let it:</p>
+        <Permissions app={app} policy={status.policy} set={save}/></section>}
+      </>}
+    </div>
+    <div className="modalActions">
+      {busy&&busy!=='Connecting'&&<span className="caption push" role="status"><Spin text={busy}/></span>}
+      {on?<><button className="btn" disabled={!!busy} onClick={()=>save(null)}>Turn off</button><button className="btn primary" onClick={app.close}>Done</button></>
+        :<><button className="btn" onClick={app.close}>Cancel</button>
+          <button className="btn primary" data-focus disabled={!status||!!busy} onClick={()=>save(draft)}>Turn on</button></>}
+    </div>
+  </Modal>
+}
