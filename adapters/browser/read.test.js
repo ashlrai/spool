@@ -145,6 +145,15 @@ test("reject ambiguous, incomplete, paginated or non-rendered grant tables", () 
   }
 });
 
+test("the style of a grant table is read once however many rows it has", () => {
+  const rows = Array.from({ length: 32 }, (_, i) => [String(i), ...promo.slice(1)]);
+  const t = table(rows, true);
+  let looks = 0;
+  Object.defineProperty(t, "css", { get() { looks++; return {}; } });
+  assert.deepEqual(run("anthropic", [button(), t], { labels: [] }), rows);
+  assert.equal(looks, 1);
+});
+
 test("reject duplicate grants, invalid balances and unbounded output", () => {
   const other = ["Jan 2, 2031", ...credit.slice(1)];
   for (const rows of [[], [credit, credit], [credit, other], [credit.slice(0, 3)],

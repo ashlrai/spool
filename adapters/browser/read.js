@@ -9,14 +9,21 @@ function readDashboard(source, account, labels, offers) {
   const valid = text => !!text && text.length <= 256 && !/\p{C}/u.test(text);
   const text = el => clean(el.innerText);
 
+  // The page cannot change during one synchronous read. Look at each style once.
+  const visible = new Set();
+
   // A dedicated tab can be inactive or scrolled. Still require rendered elements.
   function rendered(el) {
     if (el.closest('[hidden],[inert],[aria-hidden="true"],[contenteditable]')) return false;
-    for (let p = el; p; p = p.parentElement) {
+    const path = [];
+    for (let p = el; p && !visible.has(p); p = p.parentElement) {
       const css = getComputedStyle(p);
       if (css.visibility !== "visible" || css.display === "none" ||
           css.contentVisibility === "hidden" || Number(css.opacity) === 0) return false;
+      path.push(p);
     }
+    // Only now is every ancestor known to be visible too.
+    for (const p of path) visible.add(p);
     const r = el.getBoundingClientRect();
     return r.width > 0 && r.height > 0;
   }
