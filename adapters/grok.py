@@ -536,47 +536,42 @@ def launch(approved, root, expected):
 
 
 def artifact(spec, raw):
-    require(isinstance(raw, str) and len(raw.encode()) <= 4096, "invalid_artifact")
+    # Status reports any failure here as an invalid artifact, without a reason.
+    require(isinstance(raw, str) and len(raw.encode()) <= 4096)
     value = decode(raw.encode())
     if spec["challenge"]:
         require(
             set(value) == {"version", "challenge", "values"}
             and type(value["version"]) is int
             and value["version"] == 1
-            and value["challenge"] == spec["challenge"],
-            "invalid_artifact",
+            and value["challenge"] == spec["challenge"]
         )
         numbers = value["values"]
         require(
-            isinstance(numbers, list)
-            and len(numbers) == 4
-            and all(type(n) is int for n in numbers),
-            "invalid_artifact",
+            isinstance(numbers, list) and len(numbers) == 4 and all(type(n) is int for n in numbers)
         )
         a, b, c, s = numbers
         if RULES[spec["challenge"].split("-")[0]][2].startswith(COSTS):
             ranges = 1 <= a <= 8 and 1 <= b <= 8 and a <= c <= 32 and c < s <= 64 and b <= s
         else:
             ranges = all(1 <= n <= 250 for n in numbers)
-        require(ranges, "invalid_artifact")
+        require(ranges)
         # Only the independent community verifier can accept a contribution.
         return value
     if set(value) == {"unavailable"} and value["unavailable"] is True:
         return None
-    require(set(value) == {"file", "line", "input", "expected"}, "invalid_artifact")
+    require(set(value) == {"file", "line", "input", "expected"})
     path = value["file"]
     require(
         isinstance(path, str)
         and len(path) <= 200
-        and all(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", part) for part in path.split("/")),
-        "invalid_artifact",
+        and all(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", part) for part in path.split("/"))
     )
-    require(type(value["line"]) is int and 1 <= value["line"] <= 10000000, "invalid_artifact")
+    require(type(value["line"]) is int and 1 <= value["line"] <= 10000000)
     for field in ["input", "expected"]:
         text = value[field]
         require(
-            isinstance(text, str) and text.isprintable() and 1 <= len(text) <= 320 and text.strip(),
-            "invalid_artifact",
+            isinstance(text, str) and text.isprintable() and 1 <= len(text) <= 320 and text.strip()
         )
     return dict(version=1, untrusted=True, repo=spec["repo"], commit=spec["commit"], proposal=value)
 
