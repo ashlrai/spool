@@ -84,9 +84,10 @@ map, with what it can do, what it costs and [what is left of it](docs/usage.md).
 plan runs dry or an agent gives up, [the next one takes
 over](docs/all-in.md#what-a-handoff-preserves) with what was found so far.
 
-**It checks before it keeps.** Agents work on copies, and your own checks have the
-last word. When Spool improves a project by itself, a fix also needs a test that
-fails without it, and an agent on another account judges every change.
+**It checks before it keeps.** Agents work on copies, and
+[your own checks](docs/checks.md) have the last word. When Spool improves a project
+by itself, a fix also needs a test that fails without it, and an agent on another
+account judges every change.
 
 **It gets better.** Every job leaves a trace. With
 [`--learn`](docs/queue.md#learn-from-results), whoever delivers sooner goes first.

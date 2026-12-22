@@ -1,0 +1,165 @@
+# Run only the checks a change needs
+
+`spool check` runs the checks that a change can affect, side by side, and never
+the same one twice. Use the same command by hand, in CI and for
+[what lands by itself](improve.md#checks). It needs Git and one file, and no
+account, agent or network of its own.
+
+## Get a first list
+
+```sh
+spool check --write
+```
+
+It looks for what the project runs as a check already: in the workflows in
+`.github`, in the `Makefile` and in the scripts of `package.json`. Where none of
+these runs the tests of a Cargo project, a Go module or pytest, it adds the usual
+command. Then it tries each one:
+
+1. It runs with every file, in a folder of its own. The disk notes which files it
+   reads and which folders it lists.
+2. It runs again without the folders it never looked into, and without pictures
+   and prose if it read none. If it fails now, it gets every file.
+3. What passes goes into `checks.json`. The result says what was left out and why.
+
+This takes a while, once. Each check runs at least twice, the first time one after
+the other, and installs its own packages, with `npm ci` for one. A `checks.json`
+that is there stays as it is.
+
+**What it runs.** It knows tools such as `cargo test` and `ruff check`. A script or a
+target counts by its name, such as `test`, `lint` or `format:check`. Before Spool
+starts one, it reads the scripts, targets and shell files that this one starts in
+turn, also before and after it. If a word there says that it does more, such as
+`publish`, `docker` or `--write`, it stays out. No other command of a workflow is
+run. But words are no proof. What does run has your rights, as when you start it
+yourself. For a project that you do not know, `spool check --write --list` shows
+the commands first and runs none of them.
+
+Read the result before you commit it. What was left out may only need your help:
+
+| It says | What helps |
+| --- | --- |
+| It needs a shell or values of the workflow | Put the command into a script and run that |
+| It runs in a folder of its own | Name the folder, as in `npm --prefix web test` |
+| It asks for Git | Start with `git init`, as in `["sh", "-c", "git init -q && git add -A && npm test"]` |
+| It fails here, or `npm ci` does | The last lines tell why. It gets no file that Git ignores, and only the variables that `env` names |
+| It passes without opening any of the code here | It may do nothing yet, or use an installed copy |
+| Spool cannot tell that it only checks | If you can, add it yourself |
+
+Then:
+
+```sh
+spool check          # what this change needs
+spool check --list   # what that would be
+spool check --fix    # repair what can be repaired, such as the format
+```
+
+## What the file says
+
+One check for each of four languages:
+
+```json
+{
+  "version": 1,
+  "tools": [["rustc", "--version"], ["ruff", "--version"], ["go", "version"], ["node", "--version"]],
+  "groups": [
+    { "id": "rust", "run": ["cargo", "test"], "keep": ["target"], "cores": 4,
+      "needs": ["**", "!docs/**", "!**/*.md", "!checks.json"] },
+    { "id": "python", "run": ["ruff", "format", "--check"], "fix": ["ruff", "format"],
+      "needs": ["**/*.py", "pyproject.toml"] },
+    { "id": "go", "run": ["go", "test", "./..."], "first": ["go", "mod", "download"],
+      "env": ["HOME"], "cores": 4, "needs": ["**", "!docs/**", "!checks.json"] },
+    { "id": "node", "run": ["npm", "run", "lint"], "first": ["npm", "ci"],
+      "keep": ["node_modules"], "needs": ["**", "!docs/**", "!checks.json"] }
+  ]
+}
+```
+
+| Field | What it says |
+| --- | --- |
+| `run` | The command. It starts at the top of the project, without a shell. |
+| `needs` | The files it can use. `*` stays inside a folder, `**` goes through folders, and a leading `!` leaves files out again. |
+| `each` | One check for every file like this one. `{name}` is the part that varies. |
+| `fix` | How to repair what it finds. |
+| `first` | A build that the whole group shares. It runs once, before the checks. |
+| `keep` | Folders to hold on to between runs, such as `target`. |
+| `from` | Another group whose build these checks use, such as the program in it. `needs` then lists only what they read themselves. |
+| `env` | Variables to pass on. Only `PATH` and a temp folder are there by themselves. |
+| `on` | The systems it is for: `linux`, `macos` or `windows`. |
+| `cores`, `seconds` | How many cores one of them keeps busy, and how long it may take. |
+| `tools` | Commands that tell which version is installed. A new one means that every pass is earned again. |
+
+`spool schema checks` describes every field. Before anything runs, `spool check`
+names every program that is missing and, for common ones, how to install it.
+
+**`needs` decides what it is worth.** With too many files, everything runs every
+time. With too few, it can be wrong: a command that looks for its own files, like
+most test runners, does not miss what it cannot see, and passes. So the first list
+starts from every file, `**`, and only takes away. What is new counts by itself.
+Take away more where you are sure.
+
+No disk notes that a check only asked whether a file is there. Most checks that do
+so fail without it, and then get every file. Look out for one that does not mind,
+such as a test that skips itself. Some disks note nothing at all, because they are
+told to with `noatime`. Then every check gets every file, and the result says so.
+
+## How a pass is remembered
+
+A pass belongs to the command, the versions in `tools` and the content of the
+files the check could use. As long as these stay the same, it counts: in every
+branch and worktree, and after you go back to an older version. It is kept for 30
+days. A failure is never remembered. A check that failed first and passed alone
+is reported as unsteady and has to pass again.
+
+## Split a slow check
+
+The first list has one check for each command. Only you know what your tests look
+for by themselves, so splitting them is up to you.
+
+- **One file at a time.** With `each`, a check first gets only the files that its own
+  file leads to: those it names or imports, and what they name in turn. If it fails
+  with these, it gets all of `needs`. So a change to one module does not run every
+  test. It goes by the names of files, so all that are called `types.ts` count as
+  one. Keep tests that look for files by themselves, as with `glob("cases/*.json")`,
+  in a group without `each`. They would find none, and pass.
+
+  ```json
+  { "id": "tests", "each": "tests/test_{name}.py", "needs": ["**/*.py", "pyproject.toml"],
+    "run": ["python3", "-m", "pytest", "tests/test_{name}.py"] }
+  ```
+
+- **One build for all.** For tests that need a build, name it in `first` and the
+  folder it fills in `keep`. A change to one test then runs that one, and a change
+  to anything else in `needs` runs them all. Groups with the same `first`, `keep`
+  and `needs` share one build. A group that only uses what another one built names
+  that one in `from`, and lists in `needs` what it reads itself.
+
+  ```json
+  { "id": "tests", "each": "tests/{name}.rs", "needs": ["Cargo.*", "src/**", "tests/**"],
+    "first": ["cargo", "test", "--no-run"], "keep": ["target"],
+    "run": ["cargo", "test", "--test", "{name}"] }
+  ```
+
+- **By what it reads.** Two commands with their own `needs` are better than one
+  that needs both.
+- **`cores`** says how many of them a check keeps busy, so that heavy ones wait for
+  each other.
+
+A build over 3 GB that has grown to three times its first size starts again from
+nothing, and one that nobody used for two days is removed. A check that takes a
+minute more than ten times its usual time is stopped and counts as failed. So is
+any after five minutes, unless `seconds` allows more.
+
+## In CI
+
+Run `spool check` there too, and keep the folder that you name with `--memory`
+from one run to the next. Then only what changed runs again. `--part 1/3` gives
+each computer its share. See
+[this project's own workflow](../.github/workflows/ci.yml).
+
+CI is the place for what your computer cannot do: other systems, and everything
+again now and then with `--all`. What needs a secret, publishes or releases is no
+check and stays in a workflow of its own.
+
+These checks run with all your rights. A sandbox in the pool covers those of each
+job, but [not `spool check`](sandbox.md#what-stays-outside).

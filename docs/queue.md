@@ -126,7 +126,7 @@ the answer is the command that shows them. Your checkout and your own branch sta
 are.
 
 The branch starts at your newest commit, so first commit what the jobs started from. Before
-the branch takes a change, Spool runs the [checks](improve.md#checks) it can affect, on that
+the branch takes a change, Spool runs the [checks](checks.md) it can affect, on that
 change with all that landed before. These checks have [all your
 rights](sandbox.md#what-stays-outside). Without a `checks.json`, the job's own check has to
 pass there.

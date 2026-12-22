@@ -20,6 +20,8 @@ use std::{
     time::Instant,
 };
 
+mod draft;
+
 pub(crate) const FILE: &str = "checks.json";
 const DAY: u64 = 86_400;
 const NAME: &str = "{name}";
@@ -41,6 +43,11 @@ pub struct Options {
     /// First repair what can be repaired, in your files. A group's `fix` says how.
     #[arg(long, conflicts_with_all = ["commit", "list"])]
     fix: bool,
+    /// Write a first `checks.json` from what the project runs as a check. Each
+    /// one is run a few times to see which files it needs. With `--list`, say
+    /// what that would run and run nothing.
+    #[arg(long, conflicts_with_all = ["commit", "all", "fix", "only", "except", "part"])]
+    write: bool,
     /// Only these groups, or checks such as `engine/vault`.
     #[arg(
         long,
@@ -97,7 +104,7 @@ pub struct Plan {
     groups: Vec<Group>,
 }
 
-#[derive(schemars::JsonSchema, Deserialize, Serialize)]
+#[derive(Clone, schemars::JsonSchema, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Group {
     id: String,
@@ -396,6 +403,11 @@ pub(crate) fn links<'a>(among: &'a Files, text: &BTreeMap<String, Vec<u8>>) -> L
         names.entry(base).or_default().insert(path);
         let stem = base.split('.').next().unwrap_or(base);
         stems.entry(stem).or_default().insert(path);
+        // A Python package goes by the name of its folder.
+        if let Some(folder) = path.strip_suffix("/__init__.py") {
+            let name = folder.rsplit('/').next().unwrap_or(folder);
+            stems.entry(name).or_default().insert(path);
+        }
     }
     let part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.');
     let mut out = Links::new();
@@ -409,6 +421,17 @@ pub(crate) fn links<'a>(among: &'a Files, text: &BTreeMap<String, Vec<u8>>) -> L
             continue;
         };
         let near = out.entry(path).or_default();
+        if path.ends_with(".py") {
+            // Python and pytest read these on the way to it, and nobody names them.
+            let above = path.match_indices('/').map(|(n, _)| &path[..=n]);
+            for folder in std::iter::once("").chain(above) {
+                let own = ["__init__.py", "conftest.py"].map(|name| format!("{folder}{name}"));
+                near.extend(
+                    own.iter()
+                        .filter_map(|p| Some(among.get_key_value(p)?.0.as_str())),
+                );
+            }
+        }
         for line in String::from_utf8_lossy(body).lines() {
             let start = line.trim_start();
             let import = ["import ", "from ", "mod ", "use ", "export ", "require"]
@@ -511,48 +534,6 @@ fn link(there: &Path, here: &Path) -> Result<()> {
     Ok(())
 }
 
-fn log(memory: &Path, id: &str) -> PathBuf {
-    let name: String = id
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '.'
-            }
-        })
-        .collect();
-    memory.join("logs").join(name + ".log")
-}
-
-fn command(
-    memory: &Path,
-    id: &str,
-    argv: &[String],
-    env: &[String],
-    limit: u64,
-    dir: &Path,
-) -> Result<bool> {
-    let (log, began) = (&log(memory, id), Instant::now());
-    let file = File::create(log)?;
-    let command = transport::command(argv, dir, env)?;
-    // Too slow counts as a failure of the check, not of Spool.
-    let out = transport::run_logged(command, limit * 1000, file);
-    // For whoever watches. The report follows on stdout.
-    let mark = if matches!(out, Ok(true)) {
-        "✓"
-    } else {
-        "✗"
-    };
-    eprintln!("{mark} {id} {:.1} s", began.elapsed().as_secs_f64());
-    if let Err(error) = &out {
-        use std::io::Write;
-        let mut file = File::options().append(true).open(log)?;
-        writeln!(file, "\nspool: {error}")?;
-    }
-    Ok(out.unwrap_or(false))
-}
-
 impl Room<'_> {
     fn key(&self, check: &Check, files: &Files) -> Result<String> {
         let place = (std::env::consts::OS, std::env::consts::ARCH);
@@ -569,17 +550,47 @@ impl Room<'_> {
         self.memory.join("passed").join(key)
     }
 
+    fn command(
+        &self,
+        id: &str,
+        argv: &[String],
+        env: &[String],
+        limit: u64,
+        dir: &Path,
+    ) -> Result<bool> {
+        let (log, began) = (&self.log(id), Instant::now());
+        let file = File::create(log)?;
+        let command = transport::command(argv, dir, env)?;
+        #[cfg(unix)]
+        let command = crate::own_umask(command);
+        // Too slow counts as a failure of the check, not of Spool.
+        let out = transport::run_logged(command, limit * 1000, file);
+        // For whoever watches. The report follows on stdout.
+        let mark = if matches!(out, Ok(true)) {
+            "✓"
+        } else {
+            "✗"
+        };
+        eprintln!("{mark} {id} {:.1} s", began.elapsed().as_secs_f64());
+        if let Err(error) = &out {
+            use std::io::Write;
+            let mut file = File::options().append(true).open(log)?;
+            writeln!(file, "\nspool: {error}")?;
+        }
+        Ok(out.unwrap_or(false))
+    }
+
     /// What the group builds before its checks run.
     fn first(&self, group: &Group, dir: &Path) -> Result<bool> {
         let (argv, env) = (&group.first, &group.env);
-        Ok(argv.is_empty() || command(self.memory, &first(group), argv, env, 3600, dir)?)
+        Ok(argv.is_empty() || self.command(&first(group), argv, env, 3600, dir)?)
     }
 
     /// Where its group was built, or in a fresh folder with a few files and what
     /// another group built.
     fn check(&self, check: &Check, files: &Files, kept: Option<&Kept>) -> Result<bool> {
         let (id, env) = (&check.id, &check.group.env);
-        let run = |dir: &Path| command(self.memory, id, &check.run, env, check.limit, dir);
+        let run = |dir: &Path| self.command(id, &check.run, env, check.limit, dir);
         if let Some(kept) = kept.filter(|_| check.group.built()) {
             return run(&kept.dir);
         }
@@ -594,6 +605,20 @@ impl Room<'_> {
             }
         }
         run(&path)
+    }
+
+    fn log(&self, id: &str) -> PathBuf {
+        let name: String = id
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '.'
+                }
+            })
+            .collect();
+        self.memory.join("logs").join(name + ".log")
     }
 }
 
@@ -768,19 +793,20 @@ fn plan_checks<'a>(
             .filter_map(|p| Some((p, varying(each, p)?)))
             .collect();
         ensure!(!names.is_empty(), "no file matches `each` in {}", group.id);
-        let text = if !group.built() {
-            let ids = shared.values().chain(names.iter().map(|(p, _)| &files[*p]));
-            room.source
-                .contents(ids.map(|id| id.0.as_str()).collect())?
-        } else {
-            BTreeMap::new()
-        };
+        // With a build, each of them gets all that is shared anyway.
+        let ids = shared.values().filter(|_| !group.built());
+        let ids = ids.chain(names.iter().map(|(p, _)| &files[*p]));
+        let ids = ids.map(|id| id.0.as_str()).collect();
+        let text = room.source.contents(ids)?;
         let mut every = shared.clone();
         every.extend(names.iter().map(|(p, _)| ((*p).clone(), files[*p].clone())));
         let links = links(&every, &text);
         for (path, name) in names {
-            let few: Files = follow(path, &links)
-                .into_iter()
+            // Also what the command itself names, such as its settings.
+            let named = group.run.iter().filter_map(|a| every.get_key_value(a));
+            let few = named.flat_map(|(p, _)| follow(p, &links));
+            let few: Files = few
+                .chain(follow(path, &links))
                 .map(|p| (p.to_owned(), every[p].clone()))
                 .collect();
             let mut all = shared.clone();
@@ -1045,7 +1071,7 @@ pub(crate) fn run_all(
             seconds,
             passed,
             first: None,
-            log: log(memory, &check.id),
+            log: room.log(&check.id),
         })
     };
     std::thread::scope(|scope| {
@@ -1110,7 +1136,7 @@ pub(crate) fn run_all(
                             let id = first(group);
                             Ok((
                                 vec![Outcome {
-                                    log: log(memory, &id),
+                                    log: room.log(&id),
                                     id,
                                     seconds,
                                     passed: false,
@@ -1210,10 +1236,15 @@ pub(crate) fn run_all(
 fn repair(repo: &Path, memory: &Path, wanted: impl Fn(&Group) -> bool) -> Result<()> {
     let plan = Plan::parse(&fs::read(repo.join(FILE)).context("this project has no checks.json")?)?;
     fs::create_dir_all(memory.join("logs"))?;
+    let room = Room {
+        source: source(repo, memory)?,
+        memory,
+        tools: vec![],
+    };
     let can = plan.groups.iter().filter(|g| !g.fix.is_empty() && g.here());
     for g in can.filter(|g| wanted(g)) {
         let id = format!("{}: fix", g.id);
-        command(memory, &id, &g.fix, &g.env, g.seconds, repo)?;
+        room.command(&id, &g.fix, &g.env, g.seconds, repo)?;
     }
     Ok(())
 }
@@ -1302,6 +1333,9 @@ pub fn run(opts: Options) -> Result<Value> {
         None => home(&repo)?,
     };
     let jobs = opts.jobs.map_or_else(jobs, usize::from);
+    if opts.write {
+        return draft::write(&repo, &memory, jobs, opts.list);
+    }
     let choice = Choice {
         again: opts.all,
         list: opts.list,
@@ -1405,6 +1439,11 @@ mod tests {
             ("models.py", ""),
             ("tool.sh", "python3 deep.py"),
             ("deep.py", ""),
+            ("conftest.py", ""),
+            ("test_d.py", "from kit import part\n"),
+            ("kit/__init__.py", ""),
+            ("kit/part.py", ""),
+            ("kit/other.py", ""),
         ];
         let files: Files = body
             .map(|(p, _)| (p.into(), (p.into(), String::new())))
@@ -1412,9 +1451,19 @@ mod tests {
         let text = body
             .map(|(p, t)| (p.to_owned(), t.as_bytes().to_vec()))
             .into();
-        let found: Vec<_> = follow("test_a.py", &links(&files, &text))
-            .into_iter()
-            .collect();
-        assert_eq!(found, ["a.py", "b.py", "deep.py", "test_a.py", "tool.sh"]);
+        let links = links(&files, &text);
+        let found = |from| Vec::from_iter(follow(from, &links));
+        let own = [
+            "a.py",
+            "b.py",
+            "conftest.py",
+            "deep.py",
+            "test_a.py",
+            "tool.sh",
+        ];
+        assert_eq!(found("test_a.py"), own);
+        // A package goes by its folder.
+        let own = ["conftest.py", "kit/__init__.py", "kit/part.py", "test_d.py"];
+        assert_eq!(found("test_d.py"), own);
     }
 }

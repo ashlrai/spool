@@ -1,0 +1,1159 @@
+//! Write a first `checks.json` for a project that has none.
+//!
+//! What a project runs as a check stands in its manifests and workflows. What
+//! each check reads is found by trying: it runs once with every file, and the
+//! disk says which ones were opened. Then it has to pass without the rest.
+//! To start from few files and add what is missing would be shorter, but a test
+//! whose file is not there is not missed by anybody.
+use super::*;
+use std::time::{Duration, SystemTime};
+
+/// Every file but the plan itself, so that writing it makes no check run again.
+const ALL: &str = "** !checks.json";
+/// Where tools look for a proxy, for certificates and for their own files.
+const NET: &str = "HTTPS_PROXY https_proxy NO_PROXY no_proxy SSL_CERT_FILE NODE_EXTRA_CA_CERTS \
+    CARGO_HTTP_CAINFO CARGO_HOME RUSTUP_HOME";
+
+/// How a check starts.
+const TOOLS: &str = "cargo test|cargo nextest run|cargo clippy|cargo check|cargo fmt|go test|\
+    go vet|staticcheck|golangci-lint run|pytest|unittest|ruff check|ruff format|black|isort|\
+    flake8|pylint|mypy|pyright|node --test|bun test|eslint|tsc|prettier|vitest run|jest|mocha";
+/// What can stand before it.
+const THROUGH: &str = "python3 -m |npx --no-install |pnpm exec |bunx |yarn ";
+/// Tools that change files, unless one of `LOOK` tells them not to.
+const FORMAT: &str = "fmt gofmt gofumpt goimports shfmt rustfmt clang-format prettier black isort \
+    format";
+const LOOK: &str = "--check --check-only --list-different --diff --dry-run -c -d";
+
+/// A script that checks says so first in its name, or last after what it checks.
+const VERB: &str =
+    "test tests unittest pytest check checks lint eslint clippy typecheck tsc mypy vet";
+const NOUN: &str = "run unit integration type types format fmt style prettier docs code \
+    web app api client server frontend backend js ts css py python go rust";
+/// Words in the name of what is more than one check, or does not end by itself.
+const OTHER: &str = "fix write watch update ui e2e dev debug open bench browser browsers cov \
+    coverage ci tap report deps all clean build start stop serve up down generate gen setup init \
+    prepare create new add record prod production staging live remote and then";
+/// Words of a command that reaches beyond its own folder.
+const MORE: &str = "publish deploy release push upload ship commit send notify reset migrate seed \
+    drop dropdb createdb wipe purge destroy install docker podman kubectl helm terraform pulumi \
+    ansible ssh scp rsync sudo aws gcloud gsutil az firebase vercel netlify wrangler flyctl \
+    heroku supabase railway psql mysql twine gh curl wget brew apt kill pkill killall";
+/// Prose and pictures. Anything else that a check does not open can be code that
+/// is not tested yet, or data that it only looks for by name.
+const ASIDE: &str = "md mdx rst adoc png jpg jpeg gif svg webp ico pdf";
+
+const UNKNOWN: &str = "Spool cannot tell that it only checks";
+const CHANGES: &str = "It can change files";
+const APART: &str = "It runs in a folder of its own, and a check starts at the top";
+const SHELL: &str = "It needs a shell or values of the workflow. A script of yours can hold it";
+const WIDE: &str = "It gets every file, because it fails without one that it does not open";
+const BLIND: &str = "It gets every file, because this disk does not note what is read";
+
+/// A check in the making.
+struct Draft {
+    group: Group,
+    /// Where it stands.
+    from: String,
+    seconds: f64,
+    note: &'static str,
+}
+
+/// A script of a `package.json`, a target of a Makefile or a file of commands.
+struct Script {
+    /// A variable of a Makefile has a `=` at its end, and a file has none.
+    name: String,
+    /// Its commands, and what a target needs first.
+    runs: Vec<String>,
+    from: String,
+}
+
+struct Project<'a> {
+    files: &'a Files,
+    text: BTreeMap<&'a str, String>,
+    package: Value,
+    /// Also those in other folders, because one at the top can start them.
+    scripts: Vec<Script>,
+    found: Vec<Draft>,
+    /// What did not become a check, and why.
+    left: Vec<Value>,
+    /// How the project's own workflow gets its packages.
+    install: Vec<String>,
+}
+
+fn argv(line: &str) -> Vec<String> {
+    line.split_whitespace().map(str::to_owned).collect()
+}
+
+fn one_of(word: &str, list: &str) -> bool {
+    list.split_whitespace().any(|w| w == word)
+}
+
+/// The last lines of what a command said, where the reason is.
+fn end(log: &str) -> String {
+    let news = |l: &&str| !l.trim().is_empty() && !l.starts_with("npm notice");
+    let lines: Vec<_> = log.lines().filter(news).collect();
+    lines[lines.len().saturating_sub(8)..].join("\n")
+}
+
+fn starts(line: &str, with: &str) -> bool {
+    let rest = line.strip_prefix(with);
+    rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+}
+
+/// The words of a command, or nothing when it takes a shell to read it.
+fn words(line: &str) -> Option<Vec<String>> {
+    let (mut out, mut word, mut quote) = (vec![], None::<String>, None);
+    for c in line.chars() {
+        match (quote, c) {
+            (Some(q), _) if c == q => quote = None,
+            (Some('"') | None, '$' | '`' | '\\') => return None,
+            (Some(_), _) => word.get_or_insert_default().push(c),
+            (None, '"' | '\'') => {
+                word.get_or_insert_default();
+                quote = Some(c);
+            }
+            (None, '|' | '&' | ';' | '<' | '>' | '(' | ')' | '*' | '?' | '#') => return None,
+            (None, _) if c.is_whitespace() => out.extend(word.take()),
+            (None, _) => word.get_or_insert_default().push(c),
+        }
+    }
+    out.extend(word);
+    (quote.is_none() && !out.is_empty()).then_some(out)
+}
+
+/// What the steps of a workflow run, and whether in a folder of their own.
+fn steps(text: &str) -> Vec<(String, bool)> {
+    let bare = |line: &str| line.trim_start_matches([' ', '-']).to_owned();
+    let folder = |line: &&str| {
+        let line = bare(line);
+        let at = line.strip_prefix("working-directory:").map(str::trim);
+        at.is_some_and(|at| !matches!(at, "." | "./"))
+    };
+    let mut steps: Vec<Vec<&str>> = vec![vec![]];
+    for line in text.lines() {
+        if line.trim_start().starts_with("- ") {
+            steps.push(vec![]);
+        }
+        steps.last_mut().expect("one").push(line);
+    }
+    let usual = |step: &Vec<&str>| step.iter().any(|l| l.trim() == "defaults:");
+    let everywhere = steps.iter().any(|s| usual(s) && s.iter().any(folder));
+    let mut out = vec![];
+    for step in steps {
+        let Some(at) = step.iter().position(|l| bare(l).starts_with("run:")) else {
+            continue;
+        };
+        let (key, said) = step[at].split_once("run:").expect("found above");
+        let inside = |l: &&&str| l.trim().is_empty() || l.len() - l.trim_start().len() > key.len();
+        let body: Vec<_> = step[at + 1..].iter().take_while(inside).copied().collect();
+        let body = match said.trim().chars().next() {
+            Some('|') => body.join("\n"),
+            Some('>') => body.join(" "),
+            _ => said.trim().trim_matches(['"', '\'']).to_owned(),
+        };
+        out.push((body, everywhere || step.iter().any(folder)));
+    }
+    out
+}
+
+/// The commands of a script, one at a time and without what it only says.
+fn parts(script: &str) -> Vec<String> {
+    let script = script.replace("\\\n", " ").replace("2>&1", "");
+    let lines = script
+        .lines()
+        .map(|l| l.trim_start_matches(['\t', ' ', '@', '-', '+']));
+    let parts = lines
+        .filter(|l| !l.starts_with('#'))
+        .flat_map(|l| l.split(['&', '|', ';']));
+    let parts = parts.map(|p| argv(p).join(" "));
+    let says = |p: &String| starts(p, "echo") && !p.contains(['$', '`']);
+    parts.filter(|p| !p.is_empty() && !says(p)).collect()
+}
+
+/// Is it a Makefile, or a part of one?
+fn makes(path: &str) -> bool {
+    let part = path.ends_with(".mk") || path.ends_with(".inc");
+    part || path.to_lowercase().contains("makefile")
+}
+
+/// The targets of a Makefile, each with what it needs and runs, and what its
+/// variables hold.
+fn targets(text: &str) -> Vec<(String, String)> {
+    let (mut out, mut last, mut inside) = (Vec::<(String, String)>::new(), 0, false);
+    for line in text.replace("\\\n", " ").lines() {
+        inside &= !line.starts_with("endef");
+        // A project can choose another start than a tab, and most take this.
+        if inside || line.starts_with(['\t', '>']) {
+            for (_, runs) in &mut out[last..] {
+                *runs += &format!("\n{line}");
+            }
+            continue;
+        }
+        // Behind a `;` it is no comment.
+        let plain = line.split('#').next().filter(|_| !line.contains(';'));
+        let line = plain.unwrap_or(line);
+        inside = line.starts_with("define ");
+        // `test: A = b` is a target.
+        let (name, value) = line.split_once('=').unwrap_or((line, ""));
+        let name = name.trim_end_matches([':', '?', '+', '!', ' ']);
+        let new = if inside || line.contains('=') && !name.contains(':') {
+            vec![(argv(name).pop().unwrap_or_default() + "=", value.to_owned())]
+        } else if let Some((names, needs)) = line.split_once(':') {
+            let names = argv(&names.replace('%', "**")).into_iter();
+            names.map(|name| (name, needs.to_owned())).collect()
+        } else {
+            continue;
+        };
+        last = out.len();
+        out.extend(new);
+    }
+    out
+}
+
+/// Does it sound like a check? Then it is worth a word when it is left out.
+fn sounds(line: &str) -> bool {
+    let first = line.split(' ').next().unwrap_or_default();
+    let mut words = line.split(|c: char| !c.is_alphanumeric());
+    !one_of(first, "test echo printf if elif for while [")
+        && !words.clone().any(|w| w == "install")
+        && (words.any(|w| one_of(w, VERB)) || TOOLS.split('|').any(|tool| line.contains(tool)))
+}
+
+/// A script or target whose name says that it checks, and does nothing else.
+fn is_named_a_check(name: &str) -> bool {
+    let words: Vec<_> = name.split(|c: char| !c.is_alphanumeric()).collect();
+    let (first, last) = (words[0], words[words.len() - 1]);
+    (one_of(first, VERB) || one_of(first, NOUN) && one_of(last, VERB))
+        && !words.iter().any(|w| one_of(w, OTHER) || one_of(w, MORE))
+        && !name.contains([' ', '*', '=', '$'])
+}
+
+/// A word that says that a command does more than check.
+fn more(run: &str) -> Option<&str> {
+    let test = |w: &str| [".test.", ".spec.", "_test."].iter().any(|t| w.contains(t));
+    let words = run.split(' ').filter(|w| !w.starts_with('-') && !test(w));
+    let mut words = words.flat_map(|w| w.split(|c: char| !c.is_alphanumeric()));
+    words.find(|w| one_of(&w.to_lowercase(), MORE))
+}
+
+/// Why a command is no check, whatever it is called.
+fn unfit(run: &str) -> Option<&'static str> {
+    let has = |list: &str| run.split(' ').any(|w| one_of(w, list));
+    let formats = run.split(' ').take(3).any(|w| one_of(w, FORMAT));
+    if has("--fix --write --apply --in-place --update --updateSnapshot --install-types")
+        || formats && (has("-w -i") || !has(LOOK))
+    {
+        return Some(CHANGES);
+    }
+    has("watch --watch --watchAll").then_some("It never ends")
+}
+
+/// It gets every file and half an hour, until more is known.
+fn group(name: &str, run: Vec<String>, fix: Vec<String>) -> Group {
+    let words = name.split(|c: char| !c.is_ascii_alphanumeric());
+    let words: Vec<_> = words.filter(|w| !w.is_empty()).collect();
+    let id: String = words.join("-").chars().take(80).collect();
+    let group = json!({"id":id,"run":run,"fix":fix,"needs":argv(ALL),"seconds":1800});
+    serde_json::from_value(group).expect("a group")
+}
+
+/// What to make of a command that starts a tool by itself.
+fn tool(run: Vec<String>) -> Result<Group, String> {
+    let line = run.join(" ");
+    let bare = THROUGH.split('|').find_map(|t| line.strip_prefix(t));
+    let bare = bare.unwrap_or(&line);
+    let Some(name) = TOOLS.split('|').find(|tool| starts(bare, tool)) else {
+        return Err(UNKNOWN.into());
+    };
+    if let Some(why) = unfit(&line) {
+        return Err(why.into());
+    }
+    let mut fix = vec![];
+    if run.iter().take(3).any(|w| one_of(w, FORMAT)) {
+        fix = run.iter().filter(|w| !one_of(w, LOOK)).cloned().collect();
+        fix.pop_if(|last| last == "--");
+        if name == "prettier" {
+            fix.push("--write".into());
+        }
+    }
+    Ok(group(name, run, fix))
+}
+
+/// The manifest of what a program works on.
+fn manifest(program: &str) -> &'static str {
+    match program {
+        "cargo" => "Cargo.toml",
+        "go" | "staticcheck" | "golangci-lint" => "go.mod",
+        "npm" | "npx" | "pnpm" | "yarn" | "bun" | "bunx" | "node" => "package.json",
+        "make" => "Makefile",
+        _ => "pyproject.toml",
+    }
+}
+
+/// Code of a Python project itself, as far as a name can tell.
+fn code(path: &str) -> bool {
+    let other = "test doc example setup.py noxfile __init__.py";
+    path.ends_with(".py") && !other.split(' ').any(|w| path.contains(w))
+}
+
+impl Script {
+    /// Every word that can be the name of another, as in `$(MAKE) b` or `npm:b`.
+    fn words(&self) -> impl Iterator<Item = &str> {
+        let cut = |c: char| c.is_whitespace() || "\"'(){}$=,".contains(c);
+        let words = self.runs.iter().flat_map(move |run| run.split(cut));
+        let words = words.map(|w| w.trim_start_matches("npm:").trim_start_matches("./"));
+        // A row of stars is no pattern, and would take forever as one.
+        words.filter(|w| w.contains(char::is_alphanumeric) && !w.contains("***"))
+    }
+    /// Does this word start it? npm runs `prea` and `posta` around `a`.
+    fn answers(&self, word: &str) -> bool {
+        let fits = |one: &str, two: &str| matches(one.as_bytes(), two.as_bytes());
+        if self.name.is_empty() {
+            // Its last name is enough, because the folder may be a variable.
+            let last = |path: &str| path.rsplit('/').next().map(str::to_owned);
+            return word.contains(['/', '.'])
+                && (last(word) == last(&self.from) || fits(word, &self.from));
+        }
+        let mut around = ["", "pre", "post"].iter();
+        around.any(|a| {
+            let name = self.name.trim_end_matches('=').strip_prefix(a);
+            name.is_some_and(|name| fits(word, name) || fits(name, word))
+        })
+    }
+}
+
+impl<'a> Project<'a> {
+    fn new(files: &'a Files, text: BTreeMap<&'a str, String>) -> Self {
+        let json = |text: &String| serde_json::from_str::<Value>(text).unwrap_or_default();
+        let mut scripts = vec![];
+        for (path, body) in &text {
+            let all = if path.ends_with("package.json") {
+                let all = serde_json::from_value(json(body)["scripts"].take());
+                Vec::from_iter(all.unwrap_or(BTreeMap::new()))
+            } else if makes(path) {
+                targets(body)
+            } else if path.ends_with("sh") || body.starts_with("#!") {
+                vec![(String::new(), body.clone())]
+            } else {
+                continue;
+            };
+            scripts.extend(all.into_iter().map(|(name, runs)| Script {
+                name,
+                runs: parts(&runs),
+                from: (*path).to_owned(),
+            }));
+        }
+        Self {
+            files,
+            package: text.get("package.json").map(json).unwrap_or_default(),
+            text,
+            scripts,
+            found: vec![],
+            left: vec![],
+            install: vec![],
+        }
+    }
+
+    fn has(&self, path: &str) -> bool {
+        self.files.contains_key(path)
+    }
+    fn says(&self, path: &str, what: &str) -> bool {
+        self.text.get(path).is_some_and(|t| t.contains(what))
+    }
+    fn manager(&self) -> &'static str {
+        match () {
+            () if self.has("pnpm-lock.yaml") => "pnpm",
+            () if self.has("yarn.lock") => "yarn",
+            () if self.has("bun.lock") || self.has("bun.lockb") => "bun",
+            () => "npm",
+        }
+    }
+
+    fn leave(&mut self, runs: &str, from: &str, why: &str, end: &str) {
+        let same = |row: &Value| row["runs"] == runs && row["why"] == why;
+        if !self.left.iter().any(same) {
+            let mut row = json!({"runs":runs,"from":from,"why":why});
+            if !end.is_empty() {
+                row["end"] = json!(end);
+            }
+            self.left.push(row);
+        }
+    }
+
+    fn take(&mut self, found: Result<Group, String>, line: &str, from: &str) {
+        let mut group = match found {
+            Ok(new) if self.found.iter().any(|d| d.group.run == new.run) => return,
+            Ok(new) if self.found.len() < 64 => new,
+            Ok(_) => return self.leave(line, from, "A list has room for 64 checks", ""),
+            Err(why) => return self.leave(line, from, &why, ""),
+        };
+        let name = group.id.clone();
+        let mut names = (2..).map(|n| format!("{name}-{n}"));
+        while self.found.iter().any(|d| d.group.id == group.id) {
+            group.id = names.next().expect("endless");
+        }
+        self.found.push(Draft {
+            group,
+            from: from.to_owned(),
+            seconds: 0.0,
+            note: "",
+        });
+    }
+
+    /// One command of a workflow.
+    fn command(&self, line: &str) -> Result<Group, String> {
+        // As it is called here, and npx downloads nothing.
+        let names = [
+            ("npx --no-install ", "npx "),
+            ("npx ", "npx --no-install "),
+            ("python ", "python3 "),
+            ("pytest", "python3 -m pytest"),
+        ];
+        let line = names.iter().fold(line.to_owned(), |line, (was, now)| {
+            let rest = line.strip_prefix(was);
+            rest.map(|rest| format!("{now}{rest}")).unwrap_or(line)
+        });
+        let run = words(&line).ok_or(SHELL)?;
+        let script = |name| {
+            let mut own = self.scripts.iter().filter(|s| s.from == "package.json");
+            own.any(|s| s.name == name)
+        };
+        match run.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+            ["make", name] => self.named("make", name),
+            ["npm" | "pnpm" | "yarn" | "bun", "run", name] => self.named(self.manager(), name),
+            ["npm" | "pnpm" | "yarn", name] if script(name) => self.named(self.manager(), name),
+            _ => tool(run),
+        }
+    }
+
+    /// A script or target, judged by its name and by all that it starts.
+    fn named(&self, program: &str, name: &str) -> Result<Group, String> {
+        let make = program == "make";
+        let top = |s: &&Script| !s.from.contains('/') && make != (s.from == "package.json");
+        let own = || self.scripts.iter().filter(top);
+        if !own().any(|s| s.name == name) {
+            return Err("There is none of this name at the top of the project".into());
+        } else if !is_named_a_check(name) {
+            return Err(UNKNOWN.into());
+        }
+        let mut all: Vec<_> = own().filter(|s| s.answers(name)).collect();
+        let mut at = 0;
+        while let Some(script) = all.get(at).copied() {
+            for next in &self.scripts {
+                let new = !all.iter().any(|s| std::ptr::eq(*s, next));
+                if new && script.words().any(|w| next.answers(w)) {
+                    all.push(next);
+                }
+            }
+            at += 1;
+        }
+        for run in all.iter().flat_map(|s| &s.runs) {
+            if let Some(word) = more(run) {
+                return Err(format!("It may do more than check: {word}"));
+            } else if let Some(why) = unfit(run) {
+                return Err(why.into());
+            }
+        }
+        let starter = "npm pnpm yarn bun run run-s run-p npm-run-all make MAKE";
+        let check = |s: &&Script| s.name != name && is_named_a_check(&s.name);
+        let other = |w: &str| {
+            w.starts_with('-') || one_of(w, starter) || own().filter(check).any(|s| s.answers(w))
+        };
+        if own()
+            .filter(|s| s.name == name)
+            .all(|s| s.words().all(other))
+        {
+            return Err("It only starts other checks".into());
+        }
+        let run = if make {
+            vec![program, name]
+        } else {
+            vec![program, "run", name]
+        };
+        let title = format!("{program} {name}");
+        Ok(group(
+            &title,
+            run.into_iter().map(str::to_owned).collect(),
+            vec![],
+        ))
+    }
+
+    /// Everything that the project says it runs.
+    fn look(&mut self) {
+        let flows = self.text.iter().filter(|(p, _)| p.starts_with(".github/"));
+        let flows: Vec<_> = flows.map(|(p, t)| (*p, steps(t))).collect();
+        for (from, steps) in flows {
+            for (script, mut apart) in steps {
+                for line in parts(&script) {
+                    apart |= starts(&line, "cd");
+                    if sounds(&line) {
+                        let found = if apart {
+                            Err(APART.into())
+                        } else {
+                            self.command(&line)
+                        };
+                        self.take(found, &line, from);
+                    }
+                    let run = words(&line).filter(|run| !apart && run[0] == self.manager());
+                    if let Some([_, verb, flags @ ..]) = run.as_deref()
+                        && self.install.is_empty()
+                        && one_of(verb, "ci install")
+                        && flags.iter().all(|f| f.starts_with("--") && f != "--global")
+                    {
+                        self.install = argv(&line);
+                    }
+                }
+            }
+        }
+        let own = self.scripts.iter().filter(|s| !s.from.contains('/'));
+        let own = own.filter(|s| is_named_a_check(&s.name));
+        let own: Vec<_> = own.map(|s| (s.name.clone(), s.from.clone())).collect();
+        for (name, from) in own {
+            let node = from == "package.json";
+            let program = if node { self.manager() } else { "make" };
+            let line = format!("{program} {}{name}", if node { "run " } else { "" });
+            self.take(self.named(program, &name), &line, &from);
+        }
+        // What is usual, where nothing of its own runs the tests.
+        let all = if self.says("Cargo.toml", "[workspace") {
+            " --workspace"
+        } else {
+            ""
+        };
+        let settings = ["pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg"];
+        let pytest = settings.into_iter().find(|p| self.says(p, "pytest"));
+        let usual = [
+            (format!("cargo test{all}"), Some("Cargo.toml")),
+            ("go test ./...".into(), Some("go.mod")),
+            ("python3 -m pytest".into(), pytest),
+        ];
+        for (line, from) in usual {
+            let run = argv(&line);
+            let tests = |d: &Draft| {
+                let of = manifest(&d.group.run[0]);
+                d.group.id.contains("test") && (of == manifest(&run[0]) || of == "Makefile")
+            };
+            if let Some(from) = from.filter(|p| self.has(p) && !self.found.iter().any(tests)) {
+                self.take(tool(run), &line, from);
+            }
+        }
+    }
+
+    /// What it takes to run at all.
+    fn prepare(&self, group: &mut Group) {
+        // Nobody can tell what a target of a Makefile calls.
+        let (line, kind) = (group.run.join(" "), manifest(&group.run[0]));
+        let uses = |of| (kind == of || kind == "Makefile") && self.has(of);
+        if uses("Cargo.toml") && !starts(&line, "cargo fmt") {
+            group.keep = argv("target");
+            // One that is not in Git is made once and stays.
+            if !self.has("Cargo.lock") {
+                group.keep.push("Cargo.lock".into());
+            }
+            group.cores = 4;
+        }
+        if uses("go.mod") {
+            group.first = argv("go mod download");
+            // Go remembers what it built there.
+            group.env = argv("HOME");
+            group.cores = 4;
+        }
+        let packages = ["dependencies", "devDependencies", "workspaces"];
+        if uses("package.json") && packages.iter().any(|k| !self.package[k].is_null()) {
+            group.keep.push("node_modules".into());
+            group.first = match self.manager() {
+                _ if !self.install.is_empty() => self.install.clone(),
+                "npm" if self.has("package-lock.json") => argv("npm ci"),
+                "npm" => argv("npm install --no-package-lock"),
+                "yarn" if self.has(".yarnrc.yml") => argv("yarn install --immutable"),
+                other => argv(&format!("{other} install --frozen-lockfile")),
+            };
+        }
+        let set = argv(NET)
+            .into_iter()
+            .filter(|n| std::env::var_os(n).is_some());
+        group.env.extend(set);
+        let package = |p: &String| p.starts_with("src/") && p.ends_with("/__init__.py");
+        if starts(&line, "python3 -m pytest")
+            && self.files.keys().any(package)
+            && !self.text.values().any(|t| t.contains("pythonpath"))
+        {
+            // Or it would test an installed copy of the project.
+            group.run.extend(argv("-o pythonpath=src"));
+        }
+    }
+
+    /// Run it once with every file, and see what it opens. Or tell why it is no
+    /// check here, and what it said last.
+    fn attempt(
+        &self,
+        room: &Room,
+        others: &[Draft],
+        draft: &mut Draft,
+    ) -> Result<Option<(String, String)>> {
+        let (files, group) = (self.files, &mut draft.group);
+        self.prepare(group);
+        let programs = [&group.first, &group.run].map(|run| run.first());
+        if let Some(none) = programs.into_iter().flatten().find(|p| !found(p)) {
+            return Ok(Some((lacks(std::slice::from_ref(none)), String::new())));
+        }
+        let line = group.run.join(" ");
+        eprintln!("Trying {line}");
+        let mut kept = Kept::take(room.memory, &group.id, &[])?;
+        // From nothing, or what an earlier try built would not be opened again.
+        Kept::clear(&kept.dir, Path::new(""), &Files::new(), &[])?;
+        kept.was = Files::new();
+        kept.lay(&room.source, files, &BTreeMap::new())?;
+        let [reads, lists] = notes(&kept.dir)?;
+        let folders = folders(files).into_iter().map(str::to_owned);
+        let all: Vec<_> = files.keys().cloned().chain(folders).collect();
+        let watch = || {
+            // What cannot be marked counts as opened.
+            let all = all.iter().filter(|p| reads && (lists || !p.ends_with('/')));
+            all.for_each(|p| _ = mark(&kept.dir.join(p)));
+        };
+        let seen = || {
+            let used = |p: &&String| p.ends_with('/') && !lists || opened(&kept.dir.join(p));
+            all.iter().filter(used).cloned().collect::<BTreeSet<_>>()
+        };
+
+        let name = format!("{}: with every file", group.id);
+        watch();
+        let built = room.first(group, &kept.dir)?;
+        let first_seen = seen();
+        watch();
+        let mut passed = false;
+        // A busy computer can fail a good check, so there is a second try. One that
+        // took this long may never end.
+        for _ in 0..2 {
+            if built && !passed && draft.seconds < 600.0 {
+                let began = Instant::now();
+                passed = room.command(&name, &group.run, &group.env, group.seconds, &kept.dir)?;
+                draft.seconds = began.elapsed().as_secs_f64();
+            }
+        }
+        let seen = seen();
+        if reads {
+            group.needs = needs(files, &(&first_seen | &seen));
+        } else {
+            draft.note = BLIND;
+        }
+        // Only a build is used again, and only one of the same.
+        if !passed || !group.built() || others.iter().any(|d| d.group.shares(group)) {
+            let _ = Kept::remove(&kept.dir);
+        }
+        if !passed {
+            let log = fs::read(room.log(&if built { name } else { first(group) }))?;
+            let said = String::from_utf8_lossy(&log);
+            let git = said.to_lowercase().contains("not a git repository");
+            let why = match git {
+                true => "It asks for Git, and a check runs in a plain folder".into(),
+                false if built => "It fails here, even with every file".into(),
+                false => format!("{} fails here", group.first.join(" ")),
+            };
+            return Ok(Some((why, end(&said))));
+        }
+        // As an empty target does, or a test of an installed copy.
+        let python = starts(&line, "python3 -m pytest") || starts(&line, "python3 -m unittest");
+        let start = |p: &String| makes(p) || p == manifest(&group.run[0]);
+        let own = |p: &String| match python {
+            true => code(p),
+            false => !p.starts_with('.') && !start(p),
+        };
+        if reads && files.keys().any(own) && !seen.iter().any(own) {
+            let why = "It passes without opening any of the code here";
+            return Ok(Some((why.into(), String::new())));
+        }
+        // With room for a slower computer.
+        group.seconds = ((draft.seconds * 5.0) as u64).clamp(seconds(), 7200);
+        Ok(None)
+    }
+}
+
+/// Every folder, with a slash at its end.
+fn folders(files: &Files) -> BTreeSet<&str> {
+    let mut out = BTreeSet::new();
+    for path in files.keys() {
+        out.extend(path.match_indices('/').map(|(n, _)| &path[..=n]));
+    }
+    out
+}
+
+/// Everything but what a check never looked at, so that what is new counts.
+fn needs(files: &Files, seen: &BTreeSet<String>) -> Vec<String> {
+    let (folders, mut out, mut last) = (folders(files), argv("**"), "/");
+    for folder in &folders {
+        let mut inside = seen.range((*folder).to_owned()..);
+        if !folder.starts_with(last) && !inside.next().is_some_and(|p| p.starts_with(folder)) {
+            out.push(format!("!{folder}**"));
+            last = folder;
+        }
+    }
+    // A tool that lists every folder tells nothing by it.
+    let mut top = folders
+        .iter()
+        .filter(|f| f.matches('/').count() == 1 && !f.starts_with('.'));
+    let every = top.all(|f| seen.contains(*f));
+    for end in ASIDE.split(' ') {
+        let own = || files.keys().filter(|p| p.ends_with(&format!(".{end}")));
+        let used = |p: &String| {
+            let folder = p.rfind('/').map_or("", |n| &p[..=n]);
+            seen.contains(p) || !every && seen.contains(folder)
+        };
+        if own().next().is_some() && !own().any(used) {
+            out.push(format!("!**/*.{end}"));
+        }
+    }
+    out.push("!checks.json".into());
+    out
+}
+
+/// The disk notes when a file is read or a folder listed, if that was last done
+/// before a day ago.
+fn long_ago() -> SystemTime {
+    SystemTime::UNIX_EPOCH + Duration::from_secs(DAY)
+}
+fn mark(path: &Path) -> Result<()> {
+    if path.is_symlink() {
+        return Ok(());
+    }
+    let file = File::options().read(true).write(cfg!(windows)).open(path)?;
+    Ok(file.set_times(fs::FileTimes::new().set_accessed(long_ago()))?)
+}
+fn opened(path: &Path) -> bool {
+    // A file that is gone was used. So may a link have been.
+    fs::symlink_metadata(path).map_or(true, |m| {
+        m.is_symlink() || m.accessed().map_or(true, |at| at != long_ago())
+    })
+}
+/// Does this disk do so, for files and for folders?
+fn notes(dir: &Path) -> Result<[bool; 2]> {
+    let at = dir.join(".spool-probe");
+    fs::create_dir(&at)?;
+    fs::write(at.join("x"), "x")?;
+    let open = |at: &Path| fs::read(at).is_ok() || fs::read_dir(at).is_ok_and(|d| d.count() > 0);
+    let works = |at: &Path| mark(at).is_ok() && !opened(at) && open(at) && opened(at);
+    let both = [works(&at.join("x")), works(&at)];
+    fs::remove_dir_all(&at)?;
+    Ok(both)
+}
+
+/// The versions that decide whether an old pass still counts.
+fn tools(repo: &Path, files: &Files, drafts: &[Draft]) -> Vec<Vec<String>> {
+    let languages = [
+        ("Cargo.toml", "rustc --version"),
+        ("go.mod", "go version"),
+        ("package.json", "node --version"),
+        (".py", "python3 --version"),
+    ];
+    let has = |end: &str| files.keys().any(|p| p.ends_with(end));
+    let languages = languages.into_iter().filter(|(end, _)| has(end));
+    let own = drafts.iter().map(|draft| {
+        let words = match draft.group.run[0].as_str() {
+            "python3" => 3,
+            "cargo" => 2,
+            _ => 1,
+        };
+        [&draft.group.run[..words], &argv("--version")].concat()
+    });
+    let mut out: Vec<Vec<String>> = vec![];
+    for tool in languages.map(|(_, tool)| argv(tool)).chain(own) {
+        let answer = || transport::invoke(&tool, repo, &[], 30_000, 1 << 16, &[]);
+        if !out.contains(&tool) && answer().is_ok_and(|o| o.success) {
+            out.push(tool);
+        }
+    }
+    out
+}
+
+/// As a person would write it, with the words of a command on one line.
+fn page(plan: &Plan) -> Result<String> {
+    let word = |row: &str| row.starts_with('"') && !row.contains("\": ");
+    let (mut out, mut last) = (String::new(), "");
+    let text = serde_json::to_string_pretty(plan)?;
+    for line in text.lines() {
+        let row = line.trim_start();
+        out += match (word(last), word(row)) {
+            (false, false) => "\n",
+            (true, true) => " ",
+            _ => "",
+        };
+        out += if word(last) || word(row) { row } else { line };
+        last = row;
+    }
+    Ok(out.trim_start().to_owned() + "\n")
+}
+
+pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Result<Value> {
+    let began = Instant::now();
+    let at = repo.join(FILE);
+    let free = fs::symlink_metadata(&at).is_err();
+    ensure!(free, "{FILE} is already here, and stays as it is");
+    for dir in ["passed", "logs", "objects"] {
+        fs::create_dir_all(memory.join(dir))?;
+    }
+    let memory = &memory.canonicalize()?;
+    let room = Room {
+        source: source(repo, memory)?,
+        memory,
+        tools: vec![],
+    };
+    let files = room.source.files(&room.source.tree(None)?)?;
+    let known = |p: &str, mode: &str| {
+        let any = |ends: &str| ends.split(' ').any(|end| p.ends_with(end));
+        let program = mode == "100755" && !p.rsplit('/').next().is_some_and(|n| n.contains('.'));
+        program
+            || makes(p)
+            || any("package.json sh")
+            || one_of(p, "Cargo.toml pyproject.toml pytest.ini tox.ini setup.cfg")
+            || p.starts_with(".github/workflows/") && any(".yml .yaml")
+    };
+    let said: Vec<_> = files.iter().filter(|(p, id)| known(p, &id.1)).collect();
+    let bodies = said.iter().map(|(_, id)| id.0.as_str()).collect();
+    let bodies = room.source.contents(bodies)?;
+    let text = |id: &String| String::from_utf8_lossy(&bodies[id]).into_owned();
+    let text = said.iter().map(|(p, id)| (p.as_str(), text(&id.0)));
+    let mut project = Project::new(&files, text.collect());
+    project.look();
+
+    let mut found = std::mem::take(&mut project.found);
+    if list {
+        let rows = found.iter_mut().map(|d| {
+            let mut row = json!({"id":d.group.id,"runs":d.group.run.join(" "),"from":d.from});
+            // What it installs can run something too.
+            project.prepare(&mut d.group);
+            if !d.group.first.is_empty() {
+                row["first"] = json!(d.group.first.join(" "));
+            }
+            row
+        });
+        let rows: Vec<_> = rows.collect();
+        let left = &project.left;
+        return Ok(
+            json!({"version":1,"file":FILE,"status":"listed","checks":rows,"left_out":left}),
+        );
+    }
+
+    let mut drafts = vec![];
+    for mut draft in found {
+        match project.attempt(&room, &drafts, &mut draft)? {
+            None => drafts.push(draft),
+            Some((why, end)) => {
+                project.leave(&draft.group.run.join(" "), &draft.from, &why, &end);
+            }
+        }
+    }
+
+    // Now without the rest. A pass counts from here on.
+    let mut out = json!({"version":1,"file":FILE});
+    let mut plan = Plan {
+        version: 1,
+        tools: tools(repo, &files, &drafts),
+        groups: vec![],
+    };
+    while !drafts.is_empty() {
+        plan.groups = drafts.iter().map(|d| d.group.clone()).collect();
+        let raw = serde_json::to_vec(&plan)?;
+        let said = run_all(repo, None, Some(&raw), memory, jobs, Choice::default())?;
+        out["unsteady"] = said["unsteady"].clone();
+        let failed = said["failed"].as_array().context("missing list")?.iter();
+        let id = |f: &Value| Some(f["id"].as_str()?.split(':').next()?.to_owned());
+        let failed = failed.filter_map(|f| Some((id(f)?, end(f["end"].as_str()?))));
+        let failed: BTreeMap<_, _> = failed.collect();
+        if failed.is_empty() {
+            break;
+        }
+        drafts.retain_mut(|draft| {
+            let Some(end) = failed.get(&draft.group.id) else {
+                return true;
+            };
+            let again = draft.note.is_empty();
+            if again {
+                draft.note = WIDE;
+                draft.group.needs = argv(ALL);
+            } else {
+                let why = "It passed at first and failed later";
+                project.leave(&draft.group.run.join(" "), &draft.from, why, end);
+            }
+            again
+        });
+    }
+    out["left_out"] = json!(project.left);
+    out["seconds"] = json!(began.elapsed().as_secs());
+    if drafts.is_empty() {
+        out["status"] = json!("nothing found");
+        return Ok(out);
+    }
+    // All of it at once, and never over a file that came up meanwhile.
+    let mut file = tempfile::NamedTempFile::new_in(repo)?;
+    std::io::Write::write_all(&mut file, page(&plan)?.as_bytes())?;
+    file.persist_noclobber(&at)?;
+    out["status"] = json!("written");
+    out["files"] = json!(files.len());
+    let row = |d: &Draft| {
+        let mut row = json!({"id":d.group.id,"runs":d.group.run.join(" "),"from":d.from,
+            "seconds":(d.seconds * 10.0).round() / 10.0,"files":select(&files, &d.group.needs).len()});
+        if !d.note.is_empty() {
+            row["note"] = json!(d.note);
+        }
+        row
+    };
+    out["checks"] = drafts.iter().map(row).collect();
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What is found in a project with these files, and why the rest is not.
+    fn look(text: &[(&str, &str)]) -> (Vec<String>, String) {
+        let files = text.iter().map(|(p, _)| ((*p).into(), Default::default()));
+        let files: Files = files.collect();
+        let text = text.iter().map(|(p, t)| (*p, (*t).into())).collect();
+        let mut project = Project::new(&files, text);
+        project.look();
+        let found = project.found.iter().map(|d| {
+            let ([id, run], fix) = ([&d.group.id, &d.group.run.join(" ")], &d.group.fix);
+            format!("{id}: {run}, {}", fix.join(" "))
+        });
+        (found.collect(), json!(project.left).to_string())
+    }
+
+    #[test]
+    fn a_command_is_read_only_when_it_needs_no_shell() {
+        let read = |line: &str| words(line).map(|w| w.join("|"));
+        let plain = read(r#"a "b c"  'd"e' f=g"#);
+        assert_eq!(plain.as_deref(), Some("a|b c|d\"e|f=g"));
+        for line in [
+            "", "a | b", "a > b", "a $B", "a \"$B\"", "a `b`", "a *.py", "a 'b", "a; b",
+        ] {
+            assert_eq!(read(line), None, "{line}");
+        }
+        let script = "a \\\n  b && c 2>&1\n# d\n\n@echo e\n\techo $F";
+        assert_eq!(parts(script), ["a b", "c", "echo $F"]);
+        assert_eq!(end("a\nnpm notice b\n\nc\n"), "a\nc");
+    }
+
+    #[test]
+    fn the_steps_of_a_workflow_keep_their_folder() {
+        let text = "jobs:\n  a:\n    steps:\n    - run: one\n    - name: x\n      run: |\n        two\n\n        \
+            three\n      shell: bash\n    - working-directory: web\n      run: \"four\"\n    - run: >-\n        five\n        \
+            six\n      env:\n        A: b\n      working-directory: ./\n    - run: seven\n      working-directory: web\n";
+        let read = steps(text).into_iter();
+        let read: Vec<_> = read
+            .map(|(s, apart)| (parts(&s).join("+"), apart))
+            .collect();
+        let want = [
+            ("one", false),
+            ("two+three", false),
+            ("four", true),
+            ("five six", false),
+            ("seven", true),
+        ];
+        assert_eq!(read, want.map(|(s, apart)| (s.to_owned(), apart)));
+        let all = format!("defaults:\n  run:\n    working-directory: web\n{text}");
+        assert!(steps(&all).iter().all(|(_, apart)| *apart));
+    }
+
+    #[test]
+    fn a_workflow_gives_its_checks_and_nothing_else() {
+        let lines = [
+            "cargo fmt --all -- --check",
+            "cargo publish",
+            "cargo test",
+            "cargo test --locked",
+            "cargo test $X",
+            "npx prettier --check .",
+            "pytest -q",
+            "ruff check --fix",
+            "cargo fmt",
+            "python tests/run.py",
+            "pip install pytest",
+            "make test",
+            "cd web && cargo test --doc",
+        ];
+        let flow = format!("steps:\n  - run: |\n      {}\n", lines.join("\n      "));
+        let at = ".github/workflows/ci.yml";
+        let again = ".github/workflows/release.yml";
+        let web = ("web/Makefile", "test:\n\ta\n");
+        let (found, left) = look(&[(at, &flow), (again, &flow), ("Cargo.toml", ""), web]);
+        let want = [
+            "cargo-fmt: cargo fmt --all -- --check, cargo fmt --all",
+            "cargo-test: cargo test, ",
+            "cargo-test-2: cargo test --locked, ",
+            "prettier: npx --no-install prettier --check ., npx --no-install prettier . --write",
+            "pytest: python3 -m pytest -q, ",
+        ];
+        assert_eq!(found, want);
+        let none = "There is none of this name at the top of the project";
+        for (run, why) in [
+            ("cargo test $X", SHELL),
+            ("ruff check --fix", CHANGES),
+            ("cargo fmt", CHANGES),
+            ("python tests/run.py", UNKNOWN),
+            ("make test", none),
+            ("cargo test --doc", APART),
+        ] {
+            let row = json!({"runs":run,"from":at,"why":why}).to_string();
+            assert!(left.contains(&row), "{row}: {left}");
+        }
+        assert_eq!(left.matches("cargo test $X").count(), 1);
+        assert!(
+            !left.contains("publish") && !left.contains("install"),
+            "{left}"
+        );
+    }
+
+    #[test]
+    fn a_script_is_judged_by_its_name_and_by_all_that_it_starts() {
+        let node = |scripts: Value| json!({"scripts":scripts}).to_string();
+        // Nothing in the script itself tells what it starts in the end.
+        for (scripts, why) in [
+            (json!({"test":"a","posttest":"vercel --prod"}), "vercel"),
+            (
+                json!({"test":"a","pretest":"npm run x","x":"node reset.js"}),
+                "reset",
+            ),
+            (
+                json!({"test":"run-p 'jobs:*'","jobs:web":"gh release create"}),
+                "gh",
+            ),
+            (
+                json!({"test":"concurrently npm:web a","web":"docker compose up"}),
+                "docker",
+            ),
+            (
+                json!({"test":"npm run tidy","tidy":"prettier --write ."}),
+                "change files",
+            ),
+            (json!({"test":"tsc --watch"}), "never ends"),
+            (
+                json!({"test":"npm run lint && npm run vet","lint":"a","vet":"b"}),
+                "other checks",
+            ),
+        ] {
+            let (found, left) = look(&[("package.json", &node(scripts))]);
+            assert!(!found.join(" ").contains("npm-test"), "{found:?}");
+            assert!(left.contains(why), "{why}: {left}");
+        }
+        for text in [
+            "include b.mk\ntest: b\n\ta\n",
+            "test:\n\t$(MAKE) -C web c\n",
+            "lint test: \\\n  b\ntest:\n\ta\n",
+            "test:\n\t@echo $$(psql -l)\n",
+            "test: A = psql\n",
+            "include build/d.inc\ntest: d\n",
+            "export A ?= psql\ntest:\n\t${A}\n",
+            "define A\npsql\nendef\ntest:\n\t$(call A,x)\n",
+            "test: up-b\nup-%:\n\tpsql\n",
+            ".venv:\n\tpsql\ntest: .venv\n",
+            ".RECIPEPREFIX = >\ntest:\n> psql\n",
+            "test: ; a '#' && psql\n",
+            "test:\n\tcd ci && ./one.sh\n",
+            "test:\n\tfor t in ci/*; do sh $$t; done\n",
+        ] {
+            let more = [
+                ("b.mk", "b:\n\tpsql -l\n"),
+                ("web/Makefile", "c:\n\tpsql\n"),
+                ("build/d.inc", "d:\n\tpsql\n"),
+                ("ci/one.sh", "sh \"$DIR/two\"\n"),
+                ("ci/two", "#!/bin/sh\npsql\n"),
+            ];
+            let (found, left) = look(&[&[("Makefile", text)], &more[..]].concat());
+            assert!(found.is_empty(), "{found:?}");
+            assert!(left.contains("more than check: psql"), "{text}: {left}");
+        }
+        for name in [
+            "build",
+            "lint:fix",
+            "test-watch",
+            "test:prod",
+            "check-and-push",
+            "db:reset:test",
+            "seed-test",
+            "generate:types",
+            "latest",
+        ] {
+            let (found, _) = look(&[("package.json", &node(json!({name:"a"})))]);
+            assert_eq!(found, [""; 0], "{name}");
+        }
+        let good = json!({"test":"node --test test/deploy.test.js","test:unit:everything-in-src":"a",
+            "check-types":"tsc","format:check":"b"});
+        let make = "A := b\nlint = push\ntest: a ## Before a release\n\t# deploy\n\t@echo \"No push\"\n\t$(A) src/*\n\
+            \t@echo '************************************************A' $(A)\na: ; b\n# B = c\ncheck-%: a\n";
+        let good = node(good);
+        let (found, left) = look(&[
+            ("package.json", &good),
+            ("yarn.lock", ""),
+            ("Makefile", make),
+            ("deploy.sh", "psql\n"),
+            ("bin/tsc", "#!/bin/sh\npsql\n"),
+        ]);
+        let want = [
+            "make-test: make test, ",
+            "yarn-check-types: yarn run check-types, ",
+            "yarn-format-check: yarn run format:check, ",
+            "yarn-test: yarn run test, ",
+            "yarn-test-unit-everything-in-src: yarn run test:unit:everything-in-src, ",
+        ];
+        assert_eq!(found, want);
+        assert_eq!(left, "[]");
+    }
+
+    #[test]
+    fn a_list_holds_64_checks_and_what_is_usual_only_fills_a_gap() {
+        let scripts: Map<_> = (0..70).map(|n| (format!("test:{n}"), "a")).collect();
+        let scripts = json!({"scripts":scripts}).to_string();
+        let (found, left) = look(&[("package.json", &scripts)]);
+        assert_eq!((found.len(), left.matches("room for 64").count()), (64, 6));
+        let own = [
+            ("Cargo.toml", "[workspace]\n"),
+            ("go.mod", ""),
+            ("tox.ini", "[pytest]\n"),
+        ];
+        let want = [
+            "cargo-test: cargo test --workspace, ",
+            "go-test: go test ./..., ",
+            "pytest: python3 -m pytest, ",
+        ];
+        assert_eq!(look(&own).0, want);
+        let own = [&own[..], &[("Makefile", "test:\n\ta\n")]].concat();
+        assert_eq!(look(&own).0, ["make-test: make test, "]);
+    }
+
+    #[test]
+    fn a_check_needs_all_but_what_it_never_looked_at() {
+        let all = [
+            "Cargo.toml",
+            "README.md",
+            "a.png",
+            "docs/a.md",
+            "docs/deep/b.md",
+            "src/lib.rs",
+            "src/new.rs",
+            "tests/data/a.txt",
+            "tests/data/notes.md",
+            "web/a.ts",
+            "web/b/c.ts",
+        ];
+        let files: Files = all.map(|p| (p.to_owned(), Default::default())).into();
+        let needs = |seen: &str| needs(&files, &argv(seen).into_iter().collect()).join(" ");
+        assert_eq!(
+            needs("Cargo.toml src/ src/lib.rs"),
+            "** !docs/** !tests/** !web/** !**/*.md !**/*.png !checks.json"
+        );
+        // One that lists a folder may look for names only.
+        assert_eq!(
+            needs("src/lib.rs tests/data/"),
+            "** !docs/** !web/** !**/*.png !checks.json"
+        );
+        // One that lists every folder is after something else.
+        assert_eq!(
+            needs("docs/ docs/deep/ src/ src/lib.rs tests/ tests/data/ web/ web/b/"),
+            "** !**/*.md !**/*.png !checks.json"
+        );
+        assert_eq!(needs(&all.join(" ")), ALL);
+    }
+}

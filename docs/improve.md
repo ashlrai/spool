@@ -149,46 +149,9 @@ In a worker's own words `#12` becomes `# 12`, so that it closes no issue.
 
 ## Checks
 
-`checks.json` at the top of the project lists its checks and the files each one
-reads. `spool check` runs those a change needs, side by side, and remembers what
-already passed on the same files. Each runs in a folder with only those files, and
-with no variables but `PATH`, a temp folder and what `env` names.
-
-```json
-{
-  "version": 1,
-  "groups": [
-    { "id": "style", "run": ["ruff", "format", "--check"], "needs": ["**/*.py"],
-      "fix": ["ruff", "format"] },
-    { "id": "tests", "each": "tests/test_{name}.py",
-      "run": ["python3", "-m", "unittest", "tests/test_{name}.py"],
-      "needs": ["src/**", "tests/**"] }
-  ]
-}
-```
-
-Before anything runs, `spool check` names every program that is missing and, for
-common ones, how to install it. List commands such as `["ruff", "--version"]` under
-`tools` to have them tried too. When one of them answers something new, every check
-runs again.
-
-`fix` says how to repair what a check finds. Spool runs it on each change before
-it lands, so that no good change is lost to its format. It keeps only what `fix`
-did to the files of that change. `spool check --fix` does the same in your own
-folder, for the checks that did not pass yet.
-
-Tests that share a build name it once: `first` builds and `keep` lists the folders
-to hold on to. Another group can use that build too, such as the program in it, when
-it names the group in `from`. Its own `needs` then lists only what it reads itself.
-`on` limits a group to some systems. A build over 3 GB that has
-grown to three times its first size starts again from nothing, and one that nobody
-used for two days is removed. Each check is named as it ends. One that takes a minute
-more than ten times its usual time is stopped and counts as failed. So is any after
-five minutes, unless `seconds` allows more. In CI, `--part 1/3` gives each runner its
-share of the list. Cache the memory folder (`--memory DIR`) and only what changed runs
-again. See [this project's own workflow](../.github/workflows/ci.yml).
-
-These checks run with all your rights. A sandbox in the pool covers those of each
-job, but [not `spool check`](sandbox.md#what-stays-outside).
+What a change has to pass stands in `checks.json`. [`spool check --write`](checks.md)
+makes a first one from what the project runs already. Before a change lands,
+Spool runs what `fix` says for the checks that read its files, and keeps only
+what that did to them. So no good change is lost to its format.
 
 `spool schema checks` and `spool schema improvement` describe every field.
