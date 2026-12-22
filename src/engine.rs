@@ -251,6 +251,16 @@ pub struct Choice {
     pub observations: Map<health::Observation>,
 }
 
+/// Everyone an action asks, the writer last.
+fn workers(action: &Action) -> impl Iterator<Item = &String> {
+    action.readers.iter().chain([&action.writer])
+}
+
+/// How the account of this worker is paid.
+fn billing<'a>(pool: &'a Pool, key: &str) -> &'a str {
+    &pool.groups[&pool.resources[key].group].billing
+}
+
 // Called inside change(). Project the handoff at the reader reservation's
 // instant, so a rollover cannot split this check. Only the current stage pays.
 fn stage_dispatch(
@@ -355,8 +365,7 @@ impl Engine<'_> {
     // Keep the first clock change distinct from the all-in routing deadline.
     // The forecast and meter wakeups still care about every reset.
     pub(crate) fn deadline(&self, action: &Action, ledger: &Ledger, at: u64) -> Option<u64> {
-        let uses = || action.readers.iter().chain([&action.writer]);
-        uses()
+        workers(action)
             .filter_map(|key| ledger.usage.priority(self.pool, key, at))
             .min()
     }
@@ -378,20 +387,13 @@ impl Engine<'_> {
     }
 
     fn priority(&self, action: &Action, ledger: &Ledger, at: u64) -> (bool, u64, bool) {
-        let uses = || action.readers.iter().chain([&action.writer]);
         let deadline = if self.permissions.all_in {
             pace::action(self.pool, ledger, at, action).spend_by
         } else {
             self.deadline(action, ledger, at)
         };
-        let included = uses().any(|key| {
-            matches!(
-                self.pool.groups[&self.pool.resources[key].group]
-                    .billing
-                    .as_str(),
-                "subscription" | "credit"
-            )
-        });
+        let plan = |key: &String| matches!(billing(self.pool, key), "subscription" | "credit");
+        let included = workers(action).any(plan);
         (
             deadline.is_none(),
             deadline.unwrap_or(u64::MAX),
@@ -400,11 +402,7 @@ impl Engine<'_> {
     }
 
     fn paid(&self, action: &Action) -> bool {
-        action
-            .readers
-            .iter()
-            .chain([&action.writer])
-            .any(|key| self.pool.groups[&self.pool.resources[key].group].billing == "api")
+        workers(action).any(|key| billing(self.pool, key) == "api")
     }
 
     // Among otherwise eligible routes, draw down the earliest expiring
@@ -572,10 +570,9 @@ impl Engine<'_> {
         else {
             return default;
         };
-        let billing = |a: &Action| &pool.groups[&pool.resources[&a.writer].group].billing;
         if !self.permissions.all_in
             || !first.readers.is_empty()
-            || !matches!(billing(first).as_str(), "subscription" | "credit")
+            || !matches!(billing(pool, &first.writer), "subscription" | "credit")
         {
             return default;
         }
@@ -589,7 +586,7 @@ impl Engine<'_> {
             if id == default
                 || excluded.contains_key(id)
                 || !a.readers.is_empty()
-                || billing(a) != billing(first)
+                || billing(pool, &a.writer) != billing(pool, &first.writer)
                 || a.units(pool) != first.units(pool)
                 || a.attempts(self.mission) != first.attempts(self.mission)
             {
@@ -684,10 +681,8 @@ impl Engine<'_> {
                 !excluded.contains_key(*id) && pinned.as_ref().is_none_or(|(name, _)| name == *id)
             })
             .collect();
-        let keys: std::collections::BTreeSet<_> = candidates
-            .iter()
-            .flat_map(|(_, a)| a.readers.iter().chain([&a.writer]))
-            .collect();
+        let keys: std::collections::BTreeSet<_> =
+            candidates.iter().flat_map(|(_, a)| workers(a)).collect();
         let fresh = health::inspect(
             pool,
             self.permissions,
@@ -699,11 +694,7 @@ impl Engine<'_> {
             .filter_map(|id| cache.get(id).map(|value| (id.clone(), value.clone())))
             .collect();
         for (id, a) in candidates {
-            if let Err(err) = health::require(
-                &observations,
-                self.permissions,
-                a.readers.iter().chain([&a.writer]),
-            ) {
+            if let Err(err) = health::require(&observations, self.permissions, workers(a)) {
                 excluded.insert(id.clone(), err.to_string());
             }
         }
@@ -722,10 +713,7 @@ impl Engine<'_> {
             // solo local routes. Explicit pins, expiring plans, learned
             // preferences, job scope and peer scarcity all take precedence.
             let selected = &pool.actions[id];
-            let local = |a: &Action| {
-                a.readers.is_empty()
-                    && pool.groups[&pool.resources[&a.writer].group].billing == "local"
-            };
+            let local = |a: &Action| a.readers.is_empty() && billing(pool, &a.writer) == "local";
             if !excluded.contains_key(id)
                 && local(selected)
                 && let Some(h) = crate::compute::History::for_route(self.state, pool)
