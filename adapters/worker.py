@@ -1819,7 +1819,7 @@ def options():
         "--carry", action="append", default=[], metavar="NAME",
         help="with --project, a file or folder outside Git to copy from the original, once for each name",
     )
-    parser.add_argument("--timeout", type=int, default=90, help="seconds, 1 to 3600")
+    parser.add_argument("--timeout", type=int, default=3600, help="seconds, 1 to 3600, never longer than the job allows")
     parser.add_argument("--max-tokens", type=int, help="HTTP output token cap, default 4096")
     parser.add_argument(
         "--keep", action="append", default=[], metavar="FOLDER",
@@ -2100,6 +2100,9 @@ def dispatch(args, terminal):
     require(len(raw) <= LIMIT, "request too large")
     request = decode(raw.decode())
     task = task_text(request)
+    # Stop before the job's own limit, or Spool has to and nobody knows how the call went.
+    args.timeout = min(args.timeout, max(1, request.get("timeout_ms", 4_000_000) * 9 // 10_000))
+    alarm(args.timeout)
     if WINDOWS:
         args.timeout -= time.monotonic() - started
         if args.timeout <= 0:

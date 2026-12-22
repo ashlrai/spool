@@ -5,7 +5,7 @@
   python3 -I -S grok.py cloud
   python3 -I -S grok.py plan --challenge alias-3 --model grok-4.7
 
-See docs/grok.md for approval, status, recovery and independent verification.
+See docs/hosted.md for approval, status, recovery and independent verification.
 """
 
 import argparse

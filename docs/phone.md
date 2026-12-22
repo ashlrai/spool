@@ -1,95 +1,86 @@
 # Watch and steer from your phone
 
-Phone access puts a small Spool page on your phone. See who is working and on
-what, read each allowance and its reset, send a note to a running job, pause
-or stop. If you allow it, you can also start work and talk to the leader.
+Your computer serves a small page, and your phone opens it. See who works on what
+and how much of each plan is left, write to a job, pause or stop. If you allow it,
+you can start work and ask the [leader](lead.md) too.
 
-Your computer serves the page. It reaches your phone over
-[Tailscale](https://tailscale.com/download), a private network between your
-own devices. There is no Spool account, no relay and no public address.
+It reaches the phone over [Tailscale](https://tailscale.com/download), a private
+network between your own devices. There is no Spool account and no public address.
 
 ## Set it up
 
-1. Install Tailscale on the computer and on the phone, and sign in to the
-   same account on both.
-2. In the desktop app, select **Phone**, choose what a phone may do, then
-   select **Turn on**.
-3. Select **Connect**. The first time, Tailscale may ask you to turn on HTTPS
-   for your network on its own page.
-4. Scan the code with the phone's camera and confirm. Add the page to your
-   home screen to open it like an app.
+1. Install Tailscale on the computer and on the phone, with the same account.
+2. In the app, open **Phone** at the foot of the sidebar and untick what a phone may not
+   do. Select **Turn on**, then **Connect**. The first time, Tailscale may ask you to
+   allow HTTPS.
+3. Scan the code with the camera and confirm. Add the page to your home screen.
 
-Phone access runs while the desktop app is open, and keeps the computer awake.
-
-From a terminal, use the same steps on any system:
+This works while the app is open. From a terminal, start the server in your pool's
+folder and leave it running:
 
 ```sh
 spool remote serve --start --leader codex,claude --live --all-in
 ```
 
-Leave that running. In another terminal, beside the same `pool.json`:
+After `--leader`, name workers of your pool. Then, in a second terminal in the same
+folder:
 
 ```sh
 spool remote connect
-```
-
-```sh
 spool remote pair
 ```
 
-`pair` prints a QR code, a link and a typed code. Leave out `--start` and
-`--leader` for a phone that may only watch, send notes, pause and stop.
+`pair` prints a QR code, a link and a code to type.
 
-## What a phone can do
+## What it may do
 
-| Action | Needs |
+| | Needs |
 | --- | --- |
-| See work, results, jobs, allowances and computers | Pairing |
-| Send a note, pause, resume, stop, cancel or retry a job | Pairing |
-| See what the [improvement loop](improve.md) released and what waits, and pause it | Pairing |
-| Start work for a limited time | `--start` on the computer |
-| Message the leader | `--leader` with the workers that may answer |
+| See work, results, jobs, what is left and how your computers do | A paired phone |
+| Write to a job, pause, go on, stop, cancel or retry | A paired phone |
+| See what the [improvement loop](improve.md) released and what waits, and pause it | A paired phone |
+| Start work, for some hours or until the queue is empty | `--start` |
+| Ask the leader, and read the last 20 questions and answers | `--leader` with the workers that may answer |
 
-The computer decides which workers and accounts a shift may use, and for how
-long. A phone can't change that, add jobs, see code or patches, open files or
-read a command. Paths, commands and credentials are never sent to it.
+The computer decides which workers and accounts count, how many jobs run at once
+(`--jobs`, 3) and after how many hours at the latest no new one begins (`--max-hours`,
+8). A phone cannot add jobs or see code, patches, commands or the names of files. When
+you open a job, it gets the goal and your notes.
 
 ## How it stays private
 
-* The server listens only on the computer itself. Tailscale carries it to
-  your signed-in devices over HTTPS.
-* A pairing code works once, for ten minutes, and stops working after five
-  wrong tries. The computer stores only fingerprints of codes and phone keys.
-* Each phone is tied to the Tailscale person who paired it. A copied key does
-  not work for anyone else.
-* Requests from Tailscale Funnel, which is public, are refused. `connect`
-  won't run while Funnel is on for the address, and won't replace something
-  else that you already serve there.
-* The page loads nothing from other sites. Notes are shown as plain text.
-  Answers of the leader are laid out from Markdown. HTML in them stays text,
-  and a link names the site it opens.
-* `.spool/remote.log` records each action, the phone and the time. It does not
-  record what you wrote.
+- The server listens on the computer itself only. Tailscale brings it to your
+  devices, encrypted.
+- A code works once, for ten minutes and five tries. The computer keeps only
+  fingerprints of codes and keys.
+- A phone belongs to the Tailscale person who paired it. A copied key is of no use to
+  anyone else.
+- Requests from the public internet through Tailscale Funnel are refused. `connect`
+  stops if Funnel is on for that address or if you already serve something else there.
+- The page loads nothing from other sites. HTML in a note or an answer stays text, and a
+  link in an answer names the site it opens.
+- `.spool/remote.log` says which phone did what and when, but not what you wrote.
 
-Anyone holding an unlocked, paired phone can use the page. If you lose one,
-remove it in **Phone access**, or run `spool remote devices` and then
-`spool remote revoke ID`. It loses access at once. Use `--all` to remove every
-phone.
+Anyone who holds your unlocked phone can use the page. If you lose it, take its access
+away at once:
 
-To take the page off your network, run `spool remote connect --off`.
+```sh
+spool remote devices
+spool remote revoke ID
+```
 
-## Use a chat app instead
+`--all` removes every phone and every [chat](chat.md). `spool remote connect --off`
+takes the page off your network.
 
-[Chat apps](chat.md) use the same server and permissions, and need no Tailscale.
+## Without Tailscale
 
-## Use another private network
-
-Any reverse proxy that gives you a private HTTPS address works. Forward it to
-`http://127.0.0.1:8470` and pass the address when pairing:
+A [chat app](chat.md) needs no private network. Or use your own reverse proxy. It has
+to give you a private HTTPS address, pass on the `Host` header and forward to
+`http://127.0.0.1:8470`:
 
 ```sh
 spool remote pair --url https://spool.internal.example
 ```
 
-Spool can't tell who is calling through a proxy like this, so the paired key
-is the only check. Don't put it on the open internet.
+Spool cannot tell then who is calling, and the phone's key is the only check. Never
+put it on the open internet.

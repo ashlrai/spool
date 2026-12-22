@@ -35,8 +35,15 @@
     {
       "id": "journeys",
       "run": ["python3", "-B", "tests/journeys.py", "target/debug/spool"],
-      "needs": ["README.md", "Cargo.*", "src/**", "tests/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "desktop/public/**", "desktop/src/markdown.mjs"],
-      "first": ["python3", "-B", "tests/rust.py", "build"],
+      "needs": ["**/*.md", "*.json", "LICENSE", ".github/workflows/*", "docs/images/*", "site/llms.txt", "site/install.*", "desktop/src-tauri/*.plist", "Cargo.*", "src/**", "tests/*.py", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "desktop/public/**", "desktop/src/markdown.mjs"],
+      "first": ["cargo", "build", "--locked"],
+      "keep": ["target"]
+    },
+    {
+      "id": "docs",
+      "run": ["python3", "-B", "tests/docs.py", "target/debug/spool"],
+      "needs": ["**/*.md", "*.json", "LICENSE", ".github/workflows/*", "docs/images/*", "site/llms.txt", "site/install.*", "desktop/src-tauri/*.plist", "Cargo.*", "src/**", "tests/*.py", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "desktop/public/**", "desktop/src/markdown.mjs"],
+      "first": ["cargo", "build", "--locked"],
       "keep": ["target"]
     },
     {
@@ -72,7 +79,7 @@
       "id": "adapters",
       "each": "adapters/test_{name}.py",
       "run": ["python3", "-B", "-m", "unittest", "discover", "-s", "adapters", "-p", "test_{name}.py"],
-      "needs": ["adapters/**", "docs/**", "examples/**", "brand/**", "release/**", "!release/test_*"]
+      "needs": ["adapters/**", "examples/**", "brand/**", "release/**", "!release/test_*"]
     },
     {
       "id": "installer",

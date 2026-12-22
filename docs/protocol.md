@@ -1,501 +1,289 @@
-# Driving Spool from an agent
+# Build on it
 
-Every run uses a trusted pool and a mission. Call `spool schema KIND` for
-the machine-readable shapes of `pool`, `mission`, [`plan`](advance.md),
-[`discovery`](discovery.md), `request`, `reply`, `policy`,
-`batch`, `browser`, `observation`, `experiment` and `cycle`. Runtime checks also enforce cross-field constraints,
-file boundaries, eligibility and capacity.
-
-## First request
-
-Run `spool up spool-demo` in a new location, then use its generated files.
+This page is for programs and agents that give Spool work, and for workers you
+write yourself. Files go in as JSON, and a pipe gets one JSON object back:
 
 ```sh
+spool up spool-demo
 cd spool-demo
-spool pool
 spool plan next/mission.json --policy trial/active.json
 spool run next/mission.json --id another --policy trial/active.json
 spool status another
-spool trace another
+spool patch next/mission.json --id another
 ```
 
-The default pool is `pool.json`. Pass `--pool PATH` to select another.
-`spool pool --off WORKER` gives a worker no new calls and `--on WORKER` gives
-it calls again. A call that already runs finishes. The choice is kept in the
-state folder, so the pool file does not change. A worker that the pool file
-disables can only be enabled there.
-In a pipe, a command prints one JSON object. In a terminal it prints text for
-people, and `--json` prints the JSON there too. Pass it if you are an agent
-whose shell is a terminal. Trace emits one JSON object per event, and
-each `dispatch` has its [calls and their steps](live.md#follow-a-call-step-by-step).
-`usage --watch` emits one object per poll. Add `--table` for text in a pipe.
-`usage --pace` adds [worker and action estimates](usage.md#plan-the-next-hour)
-and a [joint hourly allocation](usage.md#combine-shared-allowances) in `pace.mix`.
-An all-in `plan` and its saved plan event include `pace` for the selected
-action. `next_reset` remains the earliest clock change across all its
-windows. Use `pace.spend_by` for the effective routing deadline.
-Patch prints a Git diff and may contain private source.
-Exit 0 indicates command success. Check a run's `status` before using it.
-Exit 1 indicates a failed, blocked, paused, uncertain or abandoned result. Exit 2 indicates
-a usage, admission, transport or infrastructure error. Inspect status after
-an error. A worker may have started. In a pipe every error is a JSON object
-on stderr. After a wrong command or option it also names the `closest` right
-one, an `example` and the `help` to read. Help itself is always text.
-An option that can be repeated also takes a list, as in `check --only unit,lint`.
-Options for files and `--hint` do not, because a comma can be part of those.
+The plan starts nothing. The run works on copies, so your files stay as they are.
+The patch is an ordinary Git diff. Spool refuses it once those
+files change. All of this needs no account.
 
-See [all-in routing](all-in.md) for expiring allowances and automatic
-handoff of paused work. Its worker protocol also defines a confirmed
-quota stop, distinct from an uncertain dispatch.
+`spool schema KIND` prints the exact form of a `pool`, `mission`, `batch`, `plan`,
+`discovery`, `improvement`, `checks`, `experiment`, `cycle`, `policy`,
+`observation`, `browser`, `request` or `reply`.
 
-Planner decisions, worker replies, readiness probes and verifier
-diagnostics must be JSON objects with named fields. A positional array
-is invalid even if its values have the expected types. Invalid diagnostics
-supply no hints. Invalid replies cannot confirm a dispatch.
+## How commands answer
 
-## Confirm a Devin writer stopped before launch
+- Every command takes `--pool PATH`. Without it, it uses `pool.json` in this
+  folder. What Spool remembers about a pool is in `.spool` beside that file. Use
+  one folder for an account: a copy of it would count the same plan again.
+- In a pipe a command prints one JSON object, and in a terminal text for people.
+  `--json` prints the JSON there too. Pass it if you are an agent whose shell is a
+  terminal. `spool trace RUN` and `usage --watch` print one object per line. Where a
+  command has `--table`, it prints the text in a pipe.
+- An error in a pipe is one JSON object on standard error. After a wrong command or
+  option, `closest`, `example` and `help` say what to type instead. Help is always
+  text.
+- An option you can repeat also takes a list, as in `check --only unit,lint`. Only
+  options for files and `--hint` do not, because a comma can be part of those.
+- 0 means the command did its work. Read `status` for the result, because the
+  queue answers 0 even when a job failed. 1 means failed, blocked, paused, given
+  up or uncertain. 2 means an error. `run` and `resume` also end with 2 when a
+  call broke off and its end is unknown.
 
-The bundled `adapters/worker.py` adapter in `devin` mode accepts
-`--allow-remote --devin-included --decline-events`. These flags allow a
-trusted subscription writer to report that its plan, model or workspace
-check stopped it before it launched the prompt. The adapter must exit
-**67** and write this object to stdout within 256 bytes, with no extra fields.
+## The mission
 
-```json
-{"version":1,"status":"dispatch_declined"}
-```
-
-Spool records `dispatch_declined`, retains the local attempt charge and
-leaves the account unpaused. All-in runs may transfer the same step to an
-eligible writer within the mission budget, reusing compatible completed
-reviews. A pinned action stays pinned. Analytics counts a rejected attempt.
-
-Reader responses, other commands, mismatched codes, malformed objects,
-timeouts and provider output after launch cannot certify this stop.
-Inspect an uncertain reservation before continuing. See the
-[Devin setup guide](devin.md) for the included and preview checks.
-
-## Submit jobs incrementally
-
-Use the [queue](queue.md) for independent producers and one coordinator.
-Pass `--pool PATH` on each invocation. The default is `pool.json`.
-
-1. `queue inspect MISSION` returns `version`, `input_sha256`, `pool_sha256`
-   and `definition_sha256` without executing the mission or writing state.
-2. `queue add MISSION --id ID --priority 10 --expect-input HASH --expect-pool HASH --expect-definition HASH`
-   checks the corresponding pins before publication. All three pins are
-   optional. Use lowercase IDs up to 94 characters and priority 0–255
-   (default 0). An unchanged repeat returns `accepted=true` and
-   `duplicate=true`. Conflicting submissions fail. The run ID is `q-ID`.
-3. `queue work` drains or listens. Its JSON report includes `finished` for
-   this invocation, `skipped` reasons and the queue summary. Successful
-   queue commands exit zero even if some jobs failed. Check each job.
-4. `queue status [ID]` returns all receipts or one job. Look for
-   `queued`, `blocked`, `running`, `paused`, `interrupted`, `held`,
-   `uncertain`, `abandoned`, `failed`, `cancelled`, `already_passing`
-   or `verified`. Inspect `reason`, `pending` and `units`. A held reservation
-   may also carry a [diagnostic stage](all-in.md#diagnose-an-uncertain-response).
-   Use
-   `queue patch ID` only after `verified`. Reserve IDs prefixed with
-   `q-` for the queue. Resume bound jobs through `queue work`.
-   An all-in queue plan can include [placement evidence](queue.md#how-jobs-share-the-fleet)
-   under `detail.placement` when the scheduler evaluates competing jobs.
-
-[`queue discover PROFILE --id ID`](discovery.md) checks individual targets
-or complete missions and submits reproduced findings. To combine discovery
-and execution, pass `--discover PROFILE --campaign ID` to `queue work`.
-The consumer also accepts other compatible jobs. Reserve job names matching `find-` plus
-64 hex digits for this command. Inspect `counts`, per-target `items` and
-`added` in its JSON result. `jobs` and `granted_units` are lifetime totals
-for the campaign. `--plan` runs trusted checks without queue writes.
-
-## Batch independent repairs
-
-From the offline demo directory, reuse the learned policy for three jobs.
-
-```sh
-cat > jobs.json <<'JSON'
-{"version":1,"jobs":[
-  {"id":"slots","mission":"slot-packs/mission.json"},
-  {"id":"limit","mission":"fair-limit/mission.json"},
-  {"id":"finish","mission":"finish-time/mission.json"}
-]}
-JSON
-spool batch jobs.json --id review --policy trial/active.json --plan
-spool batch jobs.json --id review --policy trial/active.json --jobs 3
-spool status review-finish
-spool patch finish-time/mission.json --id review-finish
-```
-
-Each job gets its own snapshot and candidate. Mission paths resolve from
-the batch file. The 1–128 jobs must have distinct IDs, including on a
-case-insensitive filesystem. Joined IDs are at most 96 characters. The
-combined source limit is 64 MiB. There are no implicit dependencies or merges.
-
-Omit `--policy` to use automatic routing. An individual job may pin
-`"action":"peer-1"` when there is no policy. For a configured fleet, use
-`--live --allow ssh` to check workers and authorize transport. Only grant
-additional billing classes for work you are willing to send and fund.
-
-* `--plan` reports projected waves without reserving capacity or creating
-  files. It accounts for affordable retries. Baseline passes, early success,
-  other coordinators and moving limits can change the actual schedule.
-* `--jobs` bounds concurrent missions from 1 to 16, default 3. Each wave
-  packs eligible jobs in manifest order. Busy jobs do not hold up later
-  work. Readers finish before their writer. A wave reserves only the peak
-  projected slots for those two stages. Actual dispatches recheck capacity.
-* `--refresh` runs [usage collectors](usage.md) before placement and again
-  between waves after 60 seconds. `--wait-seconds N` permits up to N seconds
-  of cumulative waiting for unstarted or confirmed paused work, up to seven days. During
-  capacity waits, Spool checks the local ledger when it changes and every second, and
-  retries placement when a previously blocked action fits. Other retries
-  occur at minute intervals and at the end of the wait. This keeps provider
-  polling separate from rapid local checks. Both options require execution
-  mode. A waiting batch never replays an uncertain dispatch.
-* Results stay in manifest order. Inspect `.spool/batches/ID/report.json`
-  and the individual run records. A batch can contain verified patches
-  even when another job failed. Each child uses `ID-JOB` for `status`,
-  `trace`, `settle` and `patch`.
-* Repeat the batch command with `--resume` and fresh grants to continue.
-  Pool, policy, live mode, manifest, mission snapshots and verifier
-  dependencies must match. Completed jobs are checked without another call.
-  Unresolved dispatches stay held. Missing child receipts after recorded
-  intent require investigation. Never delete the ledger to clear a block.
-
-## Export a verified patch
-
-Use the same mission and pool directory as the run. The command needs Git
-on PATH. From the demo directory, export the repair for the second run.
-
-```sh
-spool patch next/mission.json --id another > .spool/another.patch
-git apply --stat .spool/another.patch
-```
-
-The paths in the patch are relative to the mission's source root. Review the
-diff before applying it to any checkout. Store it privately, outside the
-source files being checked. Shell redirection creates or truncates the output
-even on failure. Always check the exit status.
-
-Spool checks the input, verifier and candidate digests, unresolved work,
-the failed baseline, the final passing check and the writer's file scope.
-It applies the diff in a temporary directory and compares the result with
-the verified candidate. Changed inputs or an incomplete record stop export.
-The command never calls a worker, reruns the verifier or edits your checkout.
-
-## The inputs
-
-A mission contains a goal and a file allowlist. For example, this repair
-expects a trusted, standalone verifier at the path shown.
+One job, with everything needed to do it and to judge it:
 
 ```json
 {
   "version": 1,
-  "family": "capacity",
-  "goal": "Subtract occupied slots and clamp at zero.",
+  "family": "math",
   "root": ".",
-  "files": ["slots.py"],
-  "writable": ["slots.py"],
-  "verify": ["python3", "-I", "-S", "/opt/fixtures/check_slots.py"],
-  "verify_files": ["/opt/fixtures/check_slots.py"],
-  "timeout_ms": 120000,
-  "budget": 3,
-  "attempts": 1
+  "goal": "mean([]) should return 0. Keep every other result.",
+  "files": ["mean.py"],
+  "writable": ["mean.py"],
+  "verify": ["python3", "-c", "from mean import mean; assert mean([]) == 0 and mean([1, 3]) == 2"],
+  "timeout_ms": 600000,
+  "budget": 4,
+  "attempts": 2
 }
 ```
 
-* The root is relative to the mission file. Select up to 512 regular UTF-8
-  files totaling at most 2 MiB. Paths are relative to that root. No symlinks,
-  parent traversal or Git metadata. Only existing writable files may change.
-  Workers receive all selected files. The request envelope also takes space.
-* A verification command runs in a fresh copy of the selected files. It
-  must be repeatable. Return 0 for success, 1 for an incorrect answer, and
-  another code for an infrastructure error. Declare external scripts and
-  fixture data in `verify_files` so their bytes are checked before and after
-  verification and on resume. The operator controls executable versions,
-  other dependencies and the [sandbox](sandbox.md). Pin them outside writable
-  paths.
-* A repair requires a failing baseline, a changed snapshot and a passing
-  verifier. A passing baseline returns `already_passing` without dispatch.
-  Attempts range from 1 to 8. Each retry starts from the same input with
-  feedback from the previous rejection. The timeout applies per process.
-* Optional `requires` lists capabilities every selected resource must have.
-  Optional `allow_resources` restricts the mission to specific resource IDs.
-  An empty list permits any otherwise eligible resource.
+| Field | What it says |
+| --- | --- |
+| `family` | A name for this kind of job. Spool learns per family who is good at it |
+| `root` | Where the files are, from the mission file |
+| `files` | What the agent gets: up to 512 text files of 2 MiB together. No links, no `.git`. They have to exist, so make an empty one for a new file |
+| `writable` | Which of them it may change |
+| `verify` | The command that decides. It runs in a fresh copy of the files. 0 is a pass, 1 a wrong answer, anything else an error that stops the job |
+| `verify_files` | Absolute paths of other files the check reads. If one changes, the job stops |
+| `timeout_ms` | The most one agent call or one check may take, up to an hour. A bundled worker stops its agent a little earlier, to say how it went |
+| `budget` | Units this job may spend in all. A call costs one unless the pool says more |
+| `attempts` | How often to try, 1 to 8. One without it |
+| `allow_resources` | Only these workers may do it |
+| `requires` | Only workers with these `capabilities` may do it |
+| `guards` | Up to 32 more checks. All have to pass, and no agent sees their output |
 
-A minimal pool for a trusted local worker looks like this.
+The check has to fail before anyone starts. If it already passes, the job ends as
+`already_passing` and costs nothing.
+
+A check is a program with your rights. It gets `PATH`, a temp folder and fresh files
+it must not change, no other variables, and no sandbox unless
+[your pool names one](sandbox.md).
+
+## The pool
+
+Who can do the work, and whose account pays. `spool init`
+[writes one](providers.md). The smallest:
 
 ```json
 {
   "version": 1,
   "groups": {"laptop": {"billing": "local", "slots": 1, "limit": 20}},
   "resources": {
-    "cpu": {
-      "command": ["/opt/tools/my-worker"],
-      "group": "laptop",
-      "units": 1,
-      "context_bytes": 32768
-    }
+    "small": {"group": "laptop", "command": ["/opt/tools/my-worker"], "units": 1, "context_bytes": 32768}
   },
-  "actions": {"solo": {"writer": "cpu"}},
+  "actions": {"solo": {"writer": "small"}},
   "default": "solo"
 }
 ```
 
-An action can also include `"readers": ["reviewer-a", "reviewer-b"]`. Up to
-16 distinct readers run concurrently. Their briefs reach a single writer
-in the declared order. The cost of each dispatch counts against the mission
-budget and the shared group's cumulative limit. Use one coordinator, local
-filesystem and pool directory per shared account ledger. Spool does not
-coordinate independent state directories.
+- A **group** is one account. `billing` is `local`, `subscription`, `credit` or
+  `api`. `slots` says how many calls may run at once and `limit` how many units
+  it may spend in all. The limit does not start over with a new week. `windows`
+  names the [limits that do](usage.md#limits-of-your-own). `expires_at` ends it.
+- A **resource** is one worker. It gets `PATH`, [a temp folder of its
+  own](storage.md#what-no-longer-piles-up) and the variables that `env` lists by name. All
+  others are withheld. `host` runs it on [another computer](three-macs.md).
+  `disabled` switches it off. `spool pool --off WORKER` only gives it no new calls,
+  until `spool pool --on WORKER`. A call that already runs finishes, and the file
+  stays as it is.
+- An **action** is a way to do a job: one writer, and up to 16 `readers` that look
+  first, at the same time, and tell the writer what they found. `max_attempts`
+  lowers the attempts of the mission.
+- `check_inside` puts every check in [a sandbox](sandbox.md). `storage` names the folders in
+  which Spool [may delete caches](storage.md#let-more-go).
 
-* `check_inside` names a [sandbox](sandbox.md) as a command, and Spool puts it in
-  front of every check and guard. `{dir}` in it is the fresh folder of that check
-  and `{seconds}` its time limit. Without it, checks run with all your rights. A
-  mission cannot set, change or turn it off.
-* A group can set `expires_at` in Unix seconds. A resource can set `disabled`,
-  `capabilities`, `env` (environment variable names) or `host` (SSH alias).
-  A worker gets PATH, [a temp folder of its own](storage.md#what-no-longer-piles-up)
-  and explicitly passed names. SSH workers keep local sign-ins on their own
-  host. [See the three-machine setup](three-macs.md).
-* `storage` names the folders on each computer in which
-  [cleaning may take every cache](storage.md#let-more-go). No job depends on
-  it, so `pool_sha256` leaves it out.
-* Billing classes are `local`, `subscription`, `credit` and `api`. Nonlocal
-  classes need an explicit grant such as `--allow subscription,ssh` for a
-  remote subscription. A local API server can itself forward requests.
-  Group limits count units until the operator deliberately changes the
-  allowance. They do not reset when provider windows roll over.
-* [Named windows](usage.md) add group and resource caps. Use `spool usage`
-  to inspect them. `run --refresh` polls configured collectors first.
-* Automatic placement uses the earliest expiring eligible allowance, then
-  the eligible default, then the cheapest eligible action. Pin `--action ID` to prohibit fallback. A `--policy FILE`
-  maps families to actions for its exact pool revision. A `--planner`
-  invokes the pool's trusted local planner argv with JSON fields `family`
-  and `goal` on stdin. It must emit only `{"action":"ID"}`. Explicit choices
-  that cannot run fail closed. Planning reserves nothing and cannot guarantee
-  dispatch. A handoff that would exceed the configured byte limit needs
-  an eligible alternative with enough space.
+Everything but `local` needs your permission on each command: `--allow
+subscription`, `credit`, `api` or `ssh`. [`--all-in`](all-in.md) stands for all of
+these except `api`.
 
-An optional `guards` list in a mission holds up to 32 additional
-`{"verify":["..."],"timeout_ms":5000}` checks. Each runs on fresh files after
-the main verifier passes. All guards must pass. Their output stays private,
-even when the main verifier supports feedback. Include their dependencies in
-`verify_files`. [Dependent repairs](advance.md) populate these automatically.
+Who gets a job? `--action ID` names it. `--policy FILE` picks by family,
+until `pool.json` changes. `--planner` asks the program under `planner` in the pool,
+which reads `family` and `goal` and answers `{"action": "ID"}`. None of these goes
+with `--all-in`. Otherwise Spool takes the plan whose limit starts over first,
+then the default, then the cheapest. A choice you made is never replaced.
 
-## Give workers feedback
+## Settle an uncertain call
 
-A trusted verifier can tell the next attempt which checks failed without
-forwarding its output. Declare short explanations in the mission. Anyone
-allowed to receive the task, including remote readers, can see the selected
-text. Keep hidden data and credentials out of these explanations.
+When a connection breaks or an agent runs out of time, nobody knows whether it is
+still working. Spool then keeps the call reserved and repeats nothing. It takes up
+one of the account's `slots`, and most accounts have only one.
 
-```json
-{
-  "attempts": 2,
-  "verify_hints": {
-    "empty": "An empty queue must return zero.",
-    "full": "An exact fit is valid."
-  }
-}
+1. Look at the computer and at the provider. End the agent if it still runs.
+2. Tell Spool that nothing runs any more:
+
+```sh
+spool settle RUN --workers-stopped
 ```
 
-On exit 1 the verifier may print one JSON object to stdout.
+For a job in the queue, `RUN` is `q-` and its ID. The run is given up, its units
+stay spent and the account is free again. Never delete `.spool` to get there.
 
-```json
-{"version":1,"failed":["full"]}
-```
-
-* Choose up to four distinct IDs from at most 32 mission entries. Use
-  identifiers of 1–96 ASCII letters, digits, underscores or hyphens. Each
-  explanation is a nonblank string of at most 448 UTF-8 bytes without
-  control characters.
-* The message limit is 4,096 bytes. Unknown IDs, duplicates, extra fields,
-  unsupported versions or malformed data discard the entire hint selection.
-  The result stays rejected. Verifier stdout exceeding the process limit
-  of 2 MiB is an infrastructure failure. Exit 0 ignores diagnostics. Other
-  exit codes stop the run for investigation.
-* The baseline can select hints before the first dispatch. Each rejection
-  replaces the selection for the next attempt. A proposal identical to the
-  original reuses the baseline result. The private checkpoint saves selected
-  IDs alongside the check. The trace exposes only the count. Resume binds the
-  mission, including the hint text, to the original run.
-* With hints configured, the request's `feedback` is an empty string for
-  a baseline with no selection. Otherwise it contains JSON text like
-  `{"version":1,"stage":"retry","hints":["An exact fit is valid."]}`.
-  The other stage is `baseline`. On retry, the writer can also receive
-  `previous_edits`, a map of filenames to rejected text. Spool drops this
-  optional field if it would exceed 4,096 bytes of feedback or the worker's
-  context limit. Readers receive no previous edits. Without `verify_hints`,
-  writers retain the original plain-text feedback protocol.
-
-### Compare retry limits
-
-Two actions can share one writer and differ only in `max_attempts`.
-
-```json
-{
-  "single": {"writer":"local","max_attempts":1},
-  "retry": {"writer":"local","max_attempts":2}
-}
-```
-
-Put these entries under `actions` in the pool. Set the mission's `attempts`
-to 2 and budget for two full attempts. Each retry repeats the reader and
-writer stages. The action can lower the mission ceiling, never raise it.
-`spool plan` reports the maximum funded attempts and units for the selected
-route before shared capacity, health or early success. No units are reserved
-by a plan. An experiment checks the worst permitted costs of training and
-paired comparisons against the ledger before starting. A concurrent run
-can still consume available capacity later.
-
-## Check worker availability
-
-`spool doctor` inspects the pool configuration and capacity ledger offline.
-`spool doctor --live` also checks opted-in workers. Supply the same grants
-as for dispatch, such as `spool doctor --live --allow ssh,subscription`.
-Both start the pool's `check_inside` once and report under `checks` whether it
-works, or that checks run with all your rights.
-New `spool init` resources include `"probe": true`. In existing pools, upgrade
-each worker first, then add that field to its resource in `pool.json`.
-
-Add `--live` to `up`, `plan`, `run`, `resume`, `experiment` or `cycle` to require
-fresh `available` evidence for each worker needed. A missing, malformed,
-stale or inconclusive result excludes the worker. Only automatic routing
-can fall back from the default to another eligible action. A pinned action,
-policy or planner choice cannot silently switch. A successful diagnostic
-grants no capacity or permissions. Inspect `observations` in a live plan
-and `probe` events in the run trace.
-
-Spool appends `--probe` to the trusted worker command and sends empty stdin.
-It runs up to four probes concurrently, with a five-second deadline per
-probe. Results stay fresh for 30 seconds measured with a monotonic clock.
-Exit zero and print one JSON object of at most 4,096 bytes on stdout.
-
-```json
-{"version":1,"state":"available","evidence":"model_listed","billing_class":"local"}
-```
-
-| `state` | Accepted `evidence` |
-| --- | --- |
-| `available` | `model_listed`, `worker_ready`, `cli_present`, `settings_present` |
-| `unavailable` | `worker_unavailable`, `model_missing`, `server_unreachable`, `cli_missing`, `signed_out`, `settings_missing`, `workspace_invalid`, `placeholder` |
-| `unknown` | `inventory_unknown` |
-
-Optional `billing_class` must match the resource group's billing class.
-A `credit` group also accepts `api`. The [bundled probes](providers.md#check-one-worker-without-sending-a-task)
-check local prerequisites without calling an external model. Sign-in, quota
-and inference success remain unverified. Review custom probe commands before use.
+A run that is paused or was cut off goes on with `spool resume MISSION --id RUN`
+and the same permissions, a job in the queue with the next `spool queue work`. Both
+use the answers they already have.
 
 ## Write a worker
 
-The controller runs a fixed command in a temporary directory. Read one
-UTF-8 JSON request to EOF, then print one JSON reply. All file contents
-are strings. A writer might receive this request.
+A worker is any program. It reads one request from standard input:
 
 ```json
 {
-  "version": 1, "role": "writer", "goal": "Fix double",
+  "version": 1, "role": "writer", "goal": "Fix double.",
   "files": {"double.py": "def double(x): return x + 2\n"},
   "writable": ["double.py"],
   "briefs": ["Multiplication works for zero and negative inputs."],
-  "feedback": ""
+  "feedback": "", "timeout_ms": 600000
 }
 ```
 
+It prints one reply and exits with 0:
+
 ```json
-{"brief":"Use multiplication","edits":{"double.py":"def double(x): return x * 2\n"}}
+{"brief": "Use multiplication.", "edits": {"double.py": "def double(x): return x * 2\n"}}
 ```
 
-A reader receives an empty writable list and returns a nonempty brief with
-empty edits. A writer returns full replacements for one or more allowed files.
-Briefs are clipped at 4,096 UTF-8 bytes. Requests and replies are each
-limited to 2 MiB on the wire. The request must also fit the resource's
-`context_bytes` after JSON escaping and before reservation. An
-optional integer `tokens` is reported usage. Omit unknown usage.
-Trusted workers can report a [terminal quota stop or rejected edit](all-in.md#implement-a-quota-aware-worker)
-using a specific exit code and receipt. Spool rejects malformed replies and reads
-nothing but steps from stderr. Commands are trusted programs with the operating
-system permissions of their user.
+A writer returns whole files. A reader returns a brief and `"edits": {}`. Spool
+cuts a brief at 4,096 bytes and refuses fields it does not know. `tokens` is
+optional. The request has to fit in the worker's `context_bytes`, and both sides
+in 2 MiB. After `timeout_ms` Spool ends the call, and nobody knows how it went. Stop
+before that and say so.
+
+### When there is no answer
+
+With `--all-in`, another worker takes over after these exit codes, except 70. A
+reader can only use 75 and 70. Each needs the matching object on standard output,
+with nothing else in it:
+
+| Code | Output | Say it only when |
+| --- | --- | --- |
+| 75 | `{"version":1,"status":"quota_paused"}` | The provider refused the call because the plan is used up. The account rests |
+| 65 | `{"version":1,"status":"edit_rejected"}` | The answer is complete, but its edits do not fit the files |
+| 66 | `{"version":1,"status":"proposal_rejected"}` | The answer is complete, but it is not a proposal |
+| 68 | `{"version":1,"status":"worker_stopped"}` | The worker ended its agent and every helper, and there is no answer |
+| 67 | `{"version":1,"status":"dispatch_declined"}` | Only for the bundled Devin worker: it stopped before it asked |
+| 70 | `{"version":1,"status":"uncertain","stage":"deadline"}` | Something may still run. The call stays reserved, with this note |
+
+Without `--all-in`, 75 pauses the job and 65, 66 and 68 fail it. The units of the call
+stay spent. Any other end is uncertain, even a writer's reply with no edits or edits
+outside `writable`. An error text of a model is no proof, so never turn one into 75.
 
 ### Tell what a call is doing
 
-Spool sets `LC_SPOOL_TRACE=1` when it sends a worker a request. A worker can then
-print its steps on stderr while it works, one JSON object per line. Other lines
-are ignored.
+Spool sets `LC_SPOOL_TRACE=1` for a request. A worker can then print each step on
+standard error, one JSON object per line, for [others to
+follow](live.md#follow-a-call-step-by-step). Other lines are ignored.
 
 ```json
 {"n":4,"kind":"testing","at":31200,"target":"cargo test"}
 {"n":4,"kind":"testing","at":31200,"end":96400,"target":"cargo test","failed":true}
 ```
 
-* `n` starts at 1. A later line with the same number replaces the earlier one,
-  so print a step when it starts and again when it ends.
-* `kind` is `thinking`, `replying`, `reading`, `searching`, `editing`, `command`,
+- `n` counts from 1. A later line with the same number replaces the first one, so
+  print a step when it starts and again when it ends.
+- `kind` is `thinking`, `replying`, `reading`, `searching`, `editing`, `command`,
   `testing` or `waiting`.
-* `at` and `end` are milliseconds since the worker started, up to a day. Print
-  the first line right away. Spool sets its clock by it.
-* `target` is the name of a file or program in up to 160 characters. Leave out
-  arguments, text and code. Spool replaces the keys it gave this worker.
-* `failed`, `undone`, `tokens` and `digest` are optional. `undone` marks an edit
-  that put back what was there. `digest` is up to 16 hex digits that tell apart
-  commands with the same target.
+- `at` and `end` are milliseconds from the start of the worker. Print the first line
+  at once, because Spool sets its clock by it.
+- `target` names a file or program in up to 160 characters. Leave out arguments, text
+  and code. Spool takes out the keys that it gave this worker.
+- `failed`, `tokens`, `undone` and `digest` are optional. `undone` marks an edit that
+  put back what was there. `digest` is up to 16 hex digits and tells apart commands
+  with the same `target`.
 
-A line can have 1,023 bytes. After 2,000 steps or 1 MiB a call is marked
-`truncated` and the rest is dropped. SSH servers on macOS, Debian and Ubuntu
-accept `LC_*` variables. Where one does not, the call is timed as a whole.
+A line holds up to 1,023 bytes. After 2,000 steps or 1 MiB the call is marked
+`truncated` and the rest is dropped. SSH servers on macOS, Debian and Ubuntu accept
+this variable. Where one does not, only the whole call is timed.
 
-## Recover a run
+### Say whether it is ready
 
-State lives beside the pool under `.spool/`. The run ID is unique within
-that directory. Use letters, digits, underscores and hyphens. Keep run files
-private. Checkpoints include worker replies and proposed source. The trace
-contains IDs, hashes, resource decisions, usage and check outcomes. In a
-`baseline` or `check` event, `sandboxed` says whether that check ran inside the
-pool's `check_inside`. It is missing where no check ran and in older runs.
+With `"probe": true` in the pool, `--live` runs the same command with `--probe` at
+the end and an empty input. It has five seconds and must start no work. A worker
+without it gets nothing to do under `--live`.
 
-* `spool resume MISSION --id ID` checks the pool, mission, source and
-  declared verifier inputs. It reuses committed replies and can retry a
-  failed verifier invocation. Include any grants needed for remaining work.
-  A run started with `--live` also requires `--live` on resume.
-* An uncertain dispatch holds capacity. Check the workers and provider
-  records independently. Only after confirming all work has stopped, use
-  `spool settle ID --workers-stopped` to abandon that run. Units remain
-  charged. A connection closing does not prove the remote job stopped.
-* For a verified run, status checks the current contents of the candidate
-  directory against the recorded digest. Review that directory separately.
-  No command here modifies a source checkout or pushes the candidate.
+```json
+{"version": 1, "state": "available", "evidence": "worker_ready"}
+```
 
-## Improve over multiple rounds
+| `state` | `evidence` |
+| --- | --- |
+| `available` | `worker_ready`, `model_listed`, `cli_present`, `settings_present` |
+| `unavailable` | `worker_unavailable`, `model_missing`, `server_unreachable`, `cli_missing`, `signed_out`, `settings_missing`, `workspace_invalid`, `placeholder` |
+| `unknown` | `inventory_unknown` |
 
-An experiment names train and test mission paths relative to the experiment
-file plus a positive `minimum_per_family` for each split. Every configured
-action competes in training, so use a dedicated pool of eligible actions.
-A trial may consume real units on **every** action. The export
-`train.jsonl` includes goals for [local training](../training/README.md).
+Only the first gets work. `spool doctor --all-in --live` asks every worker that is
+switched on.
+
+## Tell the next attempt what failed
+
+Agents never see the output of a check, because it can hold secrets or answers.
+Say what they may know in the mission:
+
+```json
+{"verify_hints": {"empty": "An empty list must give 0.", "full": "An exact fit is valid."}}
+```
+
+On exit 1 the check prints which of them apply, up to four:
+
+```json
+{"version": 1, "failed": ["empty"]}
+```
+
+The next attempt gets that text, and its own last edits if they fit. For a check
+you cannot change, `verify_failure_line` names one exact line of its standard
+output that stands for a single hint. Exit 1 without that line is an error. Python's
+`unittest` writes to standard error.
+
+## Give work from a program
+
+`spool queue add` takes jobs while others run. [The queue](queue.md) explains the
+rest. To submit only what you looked at, check first and pass on what you saw:
+
+```sh
+spool queue inspect mission.json
+spool queue add mission.json --id fix-42 --expect-input HASH --expect-pool HASH --expect-definition HASH
+```
+
+Adding the same job again answers `"duplicate": true` and does nothing. A different
+job under the same ID is refused.
+
+`spool queue patch ID --json` gives the new text of each changed file instead of a
+diff. Treat it as untrusted input.
+
+## Compare ways of working
+
+Is a team worth its price? An experiment gives the jobs under `train` to every
+action, picks the best one per family and then compares it with the old choice on the
+jobs under `test`:
 
 ```sh
 spool experiment experiment.json --out trial-2 --incumbent trial/active.json
 ```
 
-This command repeats the public demo as a regression check. For a new
-decision, use fresh disjoint inputs. The candidate maximizes verified
-repairs by family and breaks ties on unit cost. The controller freezes it
-before paired confirmation. Promotion needs a strict improvement with no
-previously solved case lost. An incomplete comparison cannot activate a
-candidate. Keep `incumbent.json` to roll back with `--policy`.
+The new choice wins only if it solves more, or as much for fewer units, and loses
+nothing that was solved before. The result for `--policy` is `active.json` in
+the new folder. `spool cycle` runs several such rounds and then uses the winner on real
+work. Both spend units on every action, and neither takes `--all-in`. Use jobs that
+nobody has seen, and keep variants of one job on the same side.
 
-To carry the winner into later rounds, write a cycle file such as this.
-
-```json
-{"version":1,"rounds":["batch-1.json","batch-2.json"],"work":["fresh-repair.json"]}
-```
-
-Run `spool cycle cycle.json --out results` in a fresh output directory.
-Every round consumes the last active policy. The final policy drives the
-ordered work list. Spool stops at a failure and retains per-round reports,
-policy history and completed work receipts. Repeated file contents across
-the curriculum are rejected, including simple renames. Keep related variants
-together yourself. The curriculum is finite and supplied by the operator.
-Use unique run and output directories for deliberately new work. Repeating
-a campaign can issue new calls.
+[How Spool is judged](design.md) tells what such results prove.

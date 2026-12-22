@@ -6,7 +6,7 @@
     python3 -I -S upkeep.py --apply --tool codex --expect-current 0.172.0 --expect-available 0.179.0
 
 No model calls, login, app launches, or restarts. See
-docs/provider-updates.md for the supported managers and update boundaries.
+docs/integrations.md for the supported managers and update boundaries.
 """
 
 from __future__ import annotations

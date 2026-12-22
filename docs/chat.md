@@ -1,71 +1,62 @@
-# Talk to the leader from a chat app
+# Work with Spool from a chat app
 
-Leave your computers working and keep in touch from Telegram, Slack, Discord
-or email. Ask the leader anything in your own words, check on work, steer a
-job, and hear when a shift ends or something needs you.
-
-You connect your own bot or mailbox. Spool runs no service in between, and
-your computer makes only outgoing connections. Nothing is opened to the
+Write to Spool in Telegram, Slack, Discord or email. Ask how it goes, give a job a
+hint, start or stop work, and hear when something is done or needs you. You connect
+your own bot or mailbox. Your computer only calls out, so nothing is opened to the
 internet.
 
 ## Set it up
 
-In the desktop app, select **Phone**, then **Chat apps**. Turn access on,
-choose a service and follow its steps. Scan the code to link your own chat.
-
-From a terminal, start the server once and leave it running:
+In the app, open **Phone**, then **Chat apps**, and follow the steps. From a
+terminal, start the server in your pool's folder and leave it running. It is the same
+one as for a [phone](phone.md), with the same permissions:
 
 ```sh
 spool remote serve --start --leader codex,claude --live --all-in
 ```
 
-Then connect a service. The command asks for the token without showing it,
-checks it, and prints a link with a one-time code.
+After `--leader`, name workers of your pool. Then, in a second terminal in the same
+folder, add a service:
 
 ```sh
 spool remote chat add telegram
 ```
 
+It asks for the token without showing it, checks it and prints a link and a code that
+works once, for ten minutes. Open the link and send the code. In Telegram and email it
+is already filled in. `spool remote chat link telegram` makes a new code.
+
 | Service | What you need |
 | --- | --- |
 | Telegram | A bot token from [@BotFather](https://t.me/BotFather). Send it `/newbot` |
-| Slack | Your own app with `chat:write`, `im:history` and `im:write`, its Bot User OAuth Token, and your member ID as `--person` |
-| Discord | Your own application's bot token, a server you share with the bot, and your user ID as `--person` |
-| Email | An app password, and your address as `--person`. Gmail, iCloud and Fastmail are known. Others need `--imap` and `--smtp` |
+| Slack | Your own app with `chat:write`, `im:history` and `im:write`, its bot token, and your member ID as `--person`. Spool's app has a link that makes it |
+| Discord | A bot token of your own application, a server that you share with the bot, and your user ID as `--person` |
+| Email | An app password, and your address as `--person`. The mailbox has to accept `name+anything@`. Gmail, iCloud and Fastmail are known, others need `--imap` and `--smtp` |
 
-The desktop app has a link that creates the Slack app with exactly those
-permissions.
+iMessage has no bots. Use the [phone page](phone.md), or let Spool [send a message
+that you have read](bus.md#send-through-imessage).
 
-## What you can send
+## What to write
 
-| Message | Result |
+| Message | What happens |
 | --- | --- |
-| `status`, `jobs`, `usage` | Who is working on what, recent jobs, and what is left |
-| `news` | What changed in the [tools you use](news.md) |
-| `run`, `run 4h` | Work until the queue is empty, or for a number of hours |
-| `pause`, `resume`, `stop` | Hold new work, continue, or stop after the current step |
-| `note JOB your message` | Steer a job. Its next agent call sees the note |
-| `retry JOB`, `cancel JOB` | Queue a job again, or drop it |
-| `mute`, `unmute` | Turn updates about finished work off or on |
-| `unlink` | Disconnect this chat |
-| Anything else | A question for the leader |
+| `status`, `jobs`, `usage`, `news` | Who works on what, the latest jobs, what is left, what is new in your [tools](news.md) |
+| `run`, `run 4h` | Work until the queue is empty, or for some hours. Needs `--start` |
+| `pause`, `resume`, `stop` | Start nothing new, go on, or stop after the current step |
+| `note JOB your text` | The next agent on that job reads it |
+| `retry JOB`, `cancel JOB` | Queue a held job again, or drop one that has not begun |
+| `mute`, `unmute` | Get answers only, and no word when a job needs you, or get all news again |
+| `unlink`, `help` | Leave this chat, or list the commands |
+| Anything else | A question to the leader. Needs `--leader` |
 
-Only a message that is exactly a command acts as one. "Should I cancel
-fix-auth?" is a question. The leader can suggest a next step, but nothing
-happens until you send the word yourself. Each question uses one call from
-the workers you allowed.
+A command stands alone in the first line. "Should I cancel fix-auth?" is a question,
+and "Stop." is a command. The leader can suggest something, but only your own
+message does it. A question uses a call of one of the workers in `--leader`.
 
 ## Names you dictate
 
-A phone writes what it hears, so "GitHub" can arrive as "git hub" and the job
-`fix-auth` as "fix auth". Spool puts names right in everything you tell the
-leader or an agent, from a chat, your phone, the app or the command line. It
-only replaces up to four words that, written as one, are exactly a name it
-knows. Anything else stays as you said it, and so do code, paths and links.
-
-It knows your jobs, the project's folder and repository, the terms in your
-[Lexicon](https://github.com/ashlrai/lexicon) if you use it, and the names you
-add:
+A phone writes what it hears, so "Ashlr.AI" arrives as "ashley ai". Spool puts names
+right in questions to the leader and in notes to a job, wherever you write them:
 
 ```sh
 spool words add Ashlr.AI --heard "ashler a i" --heard "ashley ai"
@@ -73,34 +64,26 @@ spool words fix "ask ashley ai about it"
 spool words
 ```
 
+It knows the names you add, the folder of your pool and its repository, and those in
+[Lexicon](https://github.com/ashlrai/lexicon) if you use it. In a chat it knows your
+jobs too. It only replaces up to four words that, written as one, are a name it knows
+or something you said is heard for one. Code, paths and links stay as they are.
+
 ## How it stays yours
 
-* A chat is linked with the same one-time code as a phone: ten minutes, five
-  tries. After that, only the account that sent the code is heard. Anyone else
-  gets one short reply and no information.
-* Permissions are fixed when the server starts. A chat can't raise them, add
-  jobs, or see code, patches or paths.
-* A message older than ten minutes does nothing. "run 8h" sent while your
-  computer was off won't surprise you in the morning.
-* A message is recorded as read before Spool acts on it. A crash can lose one,
-  but never repeats it.
-* The token is in a private file under `.spool/chat`. It is never an argument,
-  an environment variable, a log line or part of a reply.
-* Group chats are ignored. Email also needs a secret address that Spool makes
-  for you, because a sender's name is easy to fake.
+- Only the account that sent the code is heard. Group chats are ignored. For email,
+  Spool also makes a secret address, because a sender is easy to fake.
+- What a chat may do is fixed when the server starts. It never sees code, patches or
+  paths.
+- A message older than ten minutes does nothing.
+- A message is marked as read before Spool acts on it. A crash can lose one, but
+  never does it twice.
+- The token lies in a private file under `.spool/chat` and is never shown.
 
-Your messages and the answers pass through the chat service and are kept there
-by its own rules. Don't use one for anything your organization wouldn't allow
-in that chat.
-
-To disconnect a service, forget its token and unlink its chats:
+The chat service sees and keeps what you and Spool write there.
 
 ```sh
 spool remote chat remove telegram
 ```
 
-## iMessage
-
-iMessage has no bots, so it can't hold a conversation with Spool. Use the
-[phone page](phone.md), which works like an app on an iPhone. Spool can still
-[send a reviewed message](messages.md) through a Mac Shortcut.
+This forgets the token and unlinks the chats.

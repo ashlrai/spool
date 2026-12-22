@@ -1,323 +1,131 @@
-# Read usage in background tabs
+# Read usage from a web page
 
-Use this optional Chrome or Chromium extension when a plan shows limits on a
-dashboard. It opens an inactive tab for each selected site, reads the rendered
-meters or grant rows, and passes a small report to a local Spool process.
-Workers stay disabled until you configure and authorize them separately.
+Some limits appear only on a page: Grok's week, Claude Duet, and the credits of OpenAI
+and Anthropic. Spool can read those pages in the Chrome where you are signed in. It
+takes the numbers on the page and leaves passwords, cookies, messages and network
+traffic alone.
 
-## Start with one site
-
-Use an installed Spool binary, Chrome 120 or later and Python 3.9 or later
-with a time zone database on Linux or macOS. Keep the binary, pool and reader
-in stable, private directories accessible to the browser's native host.
-On macOS a directory under your home outside Desktop and Documents avoids
-relying on browser access to those protected folders.
+Say what to read in `browser.json`, next to `pool.json`:
 
 ```sh
-spool init my-pool --track grok
+spool init my-pool --track grok,openai,anthropic
 cd my-pool
-umask 077
 cat > browser.json <<'JSON'
 {
   "version": 1,
   "timezone": "America/New_York",
   "interval": 2,
   "sources": {
-    "grok": {"account": "Example Ultra", "windows": {"weekly": "grok-week"}}
+    "grok": {"account": "Example Ultra", "windows": {"weekly": "grok-week"}},
+    "openai": {"account": "Example Org", "windows": {"credit": "openai-grant"}},
+    "anthropic": {"account": "Example Team", "grant": "API credit (Ultra)",
+                  "windows": {"credit": "anthropic-grant"}}
   }
 }
 JSON
 chmod 600 browser.json
 ```
 
-1. Sign in manually. On the [Grok usage page](https://grok.com/dashboard/usage)
-   check the account button and weekly meter. Replace `Example Ultra` with the
-   exact visible button text. Keep the profile and generated files private.
-2. Run `spool browser prepare browser.json --out reader`. This creates a
-   private directory. Inspect `reader/extension/manifest.json` and its scripts.
-3. In the intended profile, open `chrome://extensions`, enable developer mode,
-   choose **Load unpacked** and select `reader/extension`. Verify the sites.
-   Copy the ID for **Spool Usage**. The extension starts switched off.
-4. Run `spool browser register reader --extension-id YOUR_EXTENSION_ID` with
-   that ID. Add `--browser chromium` for Chromium. This installs the
-   [native messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging)
-   registration for the current OS user and that one extension ID. An existing
-   registration blocks installation. Spool checks the generated files, pool
-   digest and executable paths. You must ensure the ID belongs to the exact
-   extension you loaded.
-5. Click the Spool Usage extension once to start. Read the badge tooltip for
-   each source. Run `spool usage --table` for a single report, or
-   `spool usage --table --refresh --watch 120` to include CLI collectors.
-   Check the results against the dashboards before using them to route work.
+- `account` is the text of the account button on that page, letter by letter, and `grant`
+  the name of the credit. `timezone` is the one the page uses for its dates.
+- `interval` is in minutes. It has to be shorter than a reading counts, which is five.
+- Leave out what you do not have. A limit that a program already reads cannot be here too.
 
-The interval is in minutes, from 1 to 60. It must be shorter than each
-observed window's lifetime, which defaults to five minutes. Each poll can
-create visible tabs and browser history entries. Chrome can defer alarms
-while asleep. Old readings expire independently of the browser.
+There are two readers. Use one of them for each limit.
 
-Click again to stop. For removal, stop polling, run
-`spool browser unregister reader --extension-id YOUR_EXTENSION_ID` with the
-same browser option, then remove the extension in Chrome. Unregister before
-moving the directory. If already deleted, pass its original absolute path.
-After changing a pool or updating the software, unregister and prepare a new
-reader, reload it in Chrome and register the current ID.
+## On a Mac, without an extension
 
-## Check the native registration
-
-Run `spool browser status` from the pool directory. Add
-`--browser chromium` for Chromium. The command inspects the current
-user's [native host manifest](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging#native-messaging-host-location),
-the private Spool reader files and the selected pool's local accounting.
-It never launches a browser or reader, changes settings or opens any
-browser profile files.
-
-| State | Meaning |
-| --- | --- |
-| `registered` | The manifest, launcher, generated files, Spool executable path and pool match. |
-| `not_registered` | No user-level Spool host manifest exists at this browser's registration path. |
-| `invalid_registration` | The manifest cannot be read or differs from the exact registration generated by Spool. |
-| `invalid_reader` | A manifest exists but the private reader or its launcher is missing, changed or inaccessible. |
-| `pool_mismatch` | The pool path or configuration no longer matches the reader. |
-| `pool_unavailable` | The selected pool cannot be located or read. |
-| `unsupported` | Native registration checks require macOS or Linux. |
-
-`registered` describes only the manifest. Check the overall state before
-trusting the rest of the setup. `extension_installed` and `enabled` remain
-`null` because the host registration survives removal or disabling in the
-browser. Use the browser's Extensions page and the badge to check those.
-When the setup matches, `activity` counts fresh and mapped meters per
-source and reports the last observation and withdrawal times in Unix
-seconds. A different authorized collector can update the same meters.
-Unreadable accounting leaves activity unknown. A fresh meter can be empty.
-
-## Add other sources
-
-For a fresh pool use `--track grok,claude-web,duet,openai,anthropic`.
-The following profile shows all four sites. Remove any site, meter or grant
-you cannot confirm. Use the time zone displayed by the dashboards. Use a
-dedicated browser profile for a single Claude account because its Usage
-dialog does not establish account identity.
-
-```json
-{
-  "version": 1,
-  "timezone": "America/New_York",
-  "interval": 2,
-  "sources": {
-    "grok": {"account": "Example Ultra", "windows": {"weekly": "grok-week"}},
-    "claude": {"windows": {
-      "This week": "claude-week",
-      "Claude Duet credit": "duet-week",
-      "24-hour limit": "duet-day"
-    }},
-    "openai": {"account": "Example Org", "windows": {"credit": "openai-grant"}},
-    "anthropic": {
-      "account": "Example Team",
-      "grant": "API credit (Ultra)",
-      "windows": {"credit": "anthropic-grant"}
-    }
-  }
-}
-```
-
-* [Grok](https://grok.com/help/models-and-usage/usage-limits) uses the weekly
-  included meter. A 1% used reading means 99% left. A UTC reset date ends
-  eligibility at the start of that date. Additional usage and API credit
-  balances never fill the weekly window.
-* [Claude](https://claude.ai/settings/usage) must display the Usage dialog.
-  A redirect to the site's `/new` page is accepted only for that dialog.
-  With `--track fable`, add `"Claude Fable":"fable"` or `"Fable":"fable"`
-  only if that exact label, meter and reset are present. A missing required
-  meter invalidates the whole site's sample. The weekly-only profile
-  covers just that window. Attach additional applicable limits before use.
-  To record the timing of visible promotional offers, add `"offers":true`
-  alongside `windows` in the Claude source. Use `"windows":{}` when a
-  Claude Code collector already owns `claude-week` and no other web
-  meter is needed. The extension cannot redeem an offer.
-* [OpenAI](https://platform.openai.com/settings/organization/billing/credit-grants)
-  requires a positive active grant. [Anthropic](https://platform.claude.com/spending/billing)
-  requires a positive matching grant with API scope. Both require a
-  readable issue date that has arrived and a future expiry. With
-  [overlapping grants](promotions.md), the reader selects the unique
-  eligible positive row that expires first. Grant percentages cannot
-  establish a provider-enforced spend cap.
-
-## What happens on a failed reading
-
-The extension requests [script access](https://developer.chrome.com/docs/extensions/reference/api/scripting)
-on selected origins. Its bundled reader accepts only the listed dashboard
-paths and checks two consecutive samples in the same top-level document.
-It reads no cookies, saved tokens, network traffic or chat messages. The
-native process receives labeled rows, normalizes them locally and writes
-only usage accounting into Spool. It cannot start jobs. An authorized batch
-already waiting on the same pool can wake up when a window becomes usable.
-
-If you take over a tab, the reader relinquishes it and pauses that source.
-Check the page and sign-in, then toggle off and on. An exclamation mark
-means at least one source failed. Check the tooltip for details. A rejected
-reading can immediately block those windows. When the host cannot be reached
-the last reading lasts at most until its freshness deadline or reset. Stopping
-the extension also leaves prior readings subject to that deadline.
-
-## Check Mac access for native readers
-
-In a trusted factory, open **Usage → Offers** or **Usage → Grok** and choose
-**Check Mac access**. The check runs through the same bundled engine and
-Swift process as the native readers. It does not inspect a tab, reload a
-page, request permission or use a reset. If a permission is missing,
-choose **Request Accessibility** or **Request Chrome automation** and
-review the system prompt. Only macOS can grant access. Check again after
-responding. If Chrome is closed, start it first.
-
-Check each launcher separately. A terminal and a packaged desktop app can
-have different permissions. A local rebuild may need a fresh review.
-For the CLI, inspect the report first and copy its `pool_sha256` into
-`POOL_SHA`. Run only the request you need.
+Open each page alone in a normal Chrome window of its own, and leave it open and not
+minimized:
+[Grok usage](https://grok.com/dashboard/usage),
+[OpenAI credit grants](https://platform.openai.com/settings/organization/billing/credit-grants),
+[Anthropic billing](https://platform.claude.com/spending/billing). Then:
 
 ```sh
 spool browser access
-spool browser access --expect-pool "$POOL_SHA" --request accessibility
-spool browser access --expect-pool "$POOL_SHA" --request automation
+spool browser grok --refresh
+spool browser grants openai --refresh
+spool usage
 ```
 
-Monitoring never requests permissions. The Chrome extension remains an
-alternative when you prefer a browser-managed connection.
+`access` shows whether this program may control Chrome and use Accessibility, which macOS
+asks for each program, so the app and your terminal need it separately. To have macOS ask
+you, add `--request automation` or `--request accessibility`, with `--expect-pool` and the
+**Pool sha256** that `spool pool` prints. Swift has to be installed.
 
-## Refresh Grok usage on macOS
+`--refresh` reloads the page where it is and reads it twice. With it, `--open-usage` may
+open the page or bring it forward. Without `--refresh`, the command only shows what it
+would read, and its **Binding sha256**. A timer adds `--refresh --if-due --expect BINDING_SHA256`, which
+does nothing if the last reading is younger than `interval`. The app can read again by
+itself while it is open, once you allow it in **Resources → Usage**, under **Grok** and
+**Grants**.
 
-With Chrome already signed in, you can use the same private `browser.json`
-beside the pool without installing the extension. This reader uses Swift,
-Python 3.9 or later and existing macOS Accessibility and Apple Events access.
-Choose one reader for the weekly meter. Leave the Grok dashboard in a single
-tab in its own normal, unminimized window.
+### Refresh organization grants on macOS
 
-```sh
-spool browser grok
-spool browser grok --refresh --open-usage
-spool usage --table
-```
+A credit counts if the page shows that it was issued, is active, has something left and
+ends in the future. For Anthropic it also needs the name in `grant` and the scope `API`.
+`spool browser grants anthropic --refresh` answers with one of these:
 
-The first command inspects the mapping offline. The optional
-`--profile PATH` selects another private profile. Add `--refresh` to
-reload the dedicated tab in place. Only `--open-usage` can open or raise a
-window. Spool checks the exact account menu, new document, weekly meter
-and UTC reset twice. The reader leaves additional usage and billing alone.
-
-For repeated checks, save `binding_sha256` from your review. The pin
-covers the selected pool, Grok account, mapped window and sampling interval.
-
-```sh
-spool browser grok --refresh --expect "$BINDING" --if-due
-```
-
-This returns `not_due` during the configured interval. An ambiguous or
-failed read marks only that source unavailable. If another reader updated
-the ledger during capture, its result takes precedence. A changed mapping
-requires another review. An observed zero means the allowance is exhausted.
-A null `remaining_bps` means there is no current reading. The weekly
-balance alone cannot start a worker or authorize a cloud session.
-
-In a trusted Mac workspace, open **Usage → Grok**. **Check now** leaves
-the window in place. **Open and check** can bring it forward. Choose
-**Review monitoring** to inspect the mapping and interval before enabling
-background checks while the app is open. Stop monitoring there even if
-the profile has moved. Removing trust also clears the saved approval.
-
-## Refresh organization grants on macOS
-
-Use the [private profile](#add-other-sources) beside your pool. Set the
-displayed time zone and exact organization label for each site. Anthropic
-also needs the grant name. Use one reader per window. The native reader
-uses the same Mac permissions and tools as the Grok reader.
-
-Sign in to [OpenAI Credit grants](https://platform.openai.com/settings/organization/billing/credit-grants)
-or [Anthropic Billing](https://platform.claude.com/spending/billing). Keep
-each dashboard in its own normal, unminimized Chrome window with one tab.
-In a trusted factory, open **Usage → Grants**, inspect the mapping for that
-provider and choose **Check tab**. **Open and check** may open or raise a
-dedicated window. **Review monitoring** lets you enable periodic checks
-for just that provider while the app is open. Stop monitoring there or
-remove trust from the factory to revoke approval.
-
-You can also check from the CLI. Run from the pool directory or insert
-`--pool PATH` before `browser`. Inspect the mapping offline first.
-
-```sh
-spool browser grants anthropic
-spool browser grants openai
-```
-
-For one provider, copy its reviewed `binding_sha256` into `BINDING`.
-The digest binds the pool, provider, organization, grant label, window,
-time zone and interval. These example commands use the OpenAI binding.
-
-```sh
-spool browser grants openai --refresh --expect "$BINDING"
-spool browser grants openai --refresh --expect "$BINDING" --if-due
-spool usage --table
-```
-
-Only an explicit refresh can use `--open-usage`. A due check only reloads
-an existing dashboard. The reader requires two matching views of the
-organization and grant table after a reload. It rejects ambiguous tables,
-detected pagination, over 32 rows or over 8 KiB of projected data.
-
-| Refresh status | Meaning |
+| Status | Meaning |
 | --- | --- |
-| `observed` | Spool accepted the fraction and expiry of [one eligible grant](promotions.md). |
-| `inactive` | The matching table supplies no current positive grant. |
-| `unavailable` | The reader could not verify the account, table, scope or change in grant. |
-| `not_due` | A recent check or attempt already covers this interval. |
+| `observed` | The credit that ends first was read. |
+| `inactive` | The page is right, and there is no credit to use now. |
+| `unavailable` | The account, the table or the change of a credit could not be verified. |
+| `not_due` | The last look is recent enough. |
 
-Both `inactive` and `unavailable` withdraw just this window. Neither
-invents a zero balance or future award. A newer concurrent reading wins.
-The ledger keeps a mapping digest, check time, interval and outcome for
-display after restart. A different reader writing this window clears that
-display record. Existing budgets, reservations and billing controls still
-apply. A fresh reading can let previously authorized work proceed.
+Only `observed` gives work to do. [Credits that expire](usage.md#credits-that-expire) says
+what happens when one is used up.
 
-## Refresh Claude Usage on macOS
+## With a Chrome extension
 
-Start Google Chrome first. The native reader uses existing macOS Accessibility
-and Apple Events permissions. Keep a single signed-in account and
-a dedicated, normal, unminimized window on the Claude Usage dialog. The
-active tab must show exactly <https://claude.ai/settings/usage> or
-<https://claude.ai/new#settings/usage>. The reader leaves browser JavaScript
-settings and system permissions alone.
+This works on macOS and Linux with Chrome or Chromium 120, and also reads Claude's page.
+It opens the pages in background tabs, so you will find them in the history.
 
-For a pool tracking the Claude weekly subscription, run `spool offers` to
-read the local report. A refresh also checks the Claude Code meter.
+1. Run `spool browser prepare browser.json --out reader`. On a Mac, keep the folder
+   outside Desktop and Documents, because Chrome may not be allowed to read there.
+2. Open `chrome://extensions`, switch on developer mode, choose **Load unpacked** and
+   select `reader/extension`. Copy the ID of **Spool Usage**.
+3. Run `spool browser register reader --extension-id ID`. For Chromium, add
+   `--browser chromium` here and to `status` and `unregister`.
+4. Click the extension once. A second click stops it.
+5. Compare `spool usage` with the pages.
 
-* Run `spool offers --refresh` to refresh in place. This leaves focus
-  unchanged and never creates a tab. If Chrome hides the document from
-  Accessibility, the refresh fails.
-* Run `spool offers --refresh --open-usage` to allow the
-  reader to bring that single-tab window forward if needed. It returns to
-  the previous app unless you switch away. A confirmed empty search may
-  open a new normal Usage window. Ambiguous matches, a hidden or minimized
-  matching window, and access errors block creation.
+`spool browser status` shows whether the registration, the reader and the pool still fit
+together. After a change to the pool or an update of Spool they do not. It does not
+notice a change of `browser.json`. In each case run
+`spool browser unregister reader --extension-id ID` and start again with a new folder. To
+remove it, do the same and delete the extension in Chrome.
 
-To inspect the underlying adapter, run `swift adapters/claude_panel.swift`
-with `--reload` or `--open --reload` respectively. The separate `--open`
-option opens the Usage page when no readable panel is present. With no
-options the adapter only inspects the current panel.
+Claude's page does not say whose it is, so use a browser profile that is signed in to one
+account only. Make the pool with `--track claude-web,duet` and add this source. If Claude
+Code already [reports the week](providers.md), leave out `claude-web` and the first line:
 
-Both refresh modes recheck the window, tab and URL around the read. An
-existing tab must render a new document and a new Usage dialog. Pending
-dialogs, changed tabs and stale readings fail closed. Neither command
-shown above claims an offer. The result contains private usage details.
-Keep the JSON out of public logs.
+```json
+{
+  "claude": {"windows": {
+    "This week": "claude-week",
+    "Claude Duet credit": "duet-week",
+    "24-hour limit": "duet-day"
+  }}
+}
+```
 
-See [free resets](offers.md) for the independent meter checks, separate
-redemption permission and recovery after an uncertain action.
+`"offers": true` beside `windows` also notes when a
+[free reset](usage.md#use-a-free-claude-reset) ends. The extension never presses
+anything.
 
-## Verify without a provider
+## When a reading fails
 
-Run `node --test adapters/browser/*.test.js` and `cargo test --test browser`.
-On macOS, `python3 -m unittest discover -s adapters -p test_claude_panel.py`
-checks tab races and stale panels using synthetic identities without Chrome.
-For the complete integration test, set `CHROME_FOR_TESTING` to a Chrome for
-Testing executable, run `cargo build`, then `python3 tests/chromium_bridge.py`.
-This uses an isolated profile and a local fixture. An exhausted period ends,
-a new reading wakes a waiting batch, and one fake worker repairs a file.
-Resuming the batch must leave the dispatch count at one.
+- A page that looks different from what Spool expects gives no reading, and its limits
+  give no work until the next good one. Check the account text, the time zone, and that
+  the page is in English with US dollars.
+- An exclamation mark on the extension means that a source failed. Its tooltip says which.
+  If you use one of its tabs yourself, it lets go of that page until you switch it off and
+  on.
+- With the browser closed, the last reading counts until it is five minutes old.
+- More rows than the page shows at once, or two credits that end at the same time, cannot
+  be read.
+
+In Safari, `dashboard.py` in the pool's folder can read the page of Claude, OpenAI or
+Anthropic that is in front, once. `python3 -I dashboard.py --help` shows how. Pass what it
+prints to `spool observe`.

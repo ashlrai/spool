@@ -62,6 +62,9 @@ export type ChatService = 'telegram'|'discord'|'slack'|'email'
 export type ChatApps = {serving:boolean;services:{service:ChatService;name:string;link:string;state:string;problem:string|null
   linked:{id:string;paired_at:number;seen_at:number;muted:boolean}[]}[]}
 export type ChatLink = {service:ChatService;name:string;link:string;code:string;expires_at:number;qr:string[];invite?:string|null}
+export type VaultKey = {name:string;hosts:string[];kept:'keychain'|'file';since:number;used_at:number|null;given:'itself'|'stand_in'}
+export type VaultAccount = {account:string;owners:string[];email:string|null;ssh_key:string|null;signed_in:string[];problem:string|null}
+export type Vault = {keys:VaultKey[];accounts:VaultAccount[]}
 export type Awake = {here:string;hosts:Record<string,string>}
 export type ActivityCall = {worker:string;role:string;step:number;start:number;end:number|null;elapsed_ms:number|null;notes:number
   outcome:'working'|'replied'|'quota'|'declined'|'rejected'|'stopped'|'lost'}
@@ -105,6 +108,7 @@ export type Sheet =
   | {type:'challenge'; challenge:Challenge}
   | {type:'case'; item:Case; job?:string}
   | {type:'setup'; setup:Setup}
+  | {type:'keys'; vault:Vault; item?:VaultKey|VaultAccount; forget?:boolean}
 export type DeviceLink =
   | {kind:'connected';host:string;agents:string[]}
   | {kind:'hosted';owner:string;platform:'linux'|'macos'|'windows'|'unknown'}
@@ -130,6 +134,11 @@ export type Operation =
   | {op:'chatApps'}
   | {op:'chatAdd';service:ChatService;secret:string;person:string|null;servers:[string,string]|null}
   | {op:'chatLink'|'chatRemove';service:ChatService}
+  | {op:'keys'}
+  | {op:'keyAdd';name:string;hosts:string[];open:boolean;secret:string}
+  | {op:'keyImport';clean:boolean}
+  | {op:'accountAdd';name:string;owners:string[];email:string;sshKey:boolean|null}
+  | {op:'keyForget'|'accountForget';name:string}
   | {op:'compute'|'integrations'|'upkeep'|'topology'|'accessReport';refresh:boolean}
   | {op:'peerSetup';poolSha256:string;host:string;expect?:string}
   | {op:'team'|'teamSync'|'bus'}

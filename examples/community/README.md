@@ -6,14 +6,13 @@ gets the next job, when a paused account can go on, and which checks a
 change has to run. Pick a challenge, find four integers that expose its
 boundary, then let another machine reproduce the result.
 
-You can work offline with just the `spool` executable. To build it from
-a checkout, run `cargo install --locked --path .` at the repository root.
-Building may download Rust dependencies.
+You can work offline with just the `spool` executable. [Install
+it](../../README.md#install) first.
 
 ## See a real case
 
 ```sh
-spool community list --table
+spool community list
 spool community demo --out case.json
 spool community check case.json
 ```
@@ -44,8 +43,8 @@ Where the two numbers are not calls of A and B, the evidence says under
 
 ## Pick a way to contribute
 
-Use `spool community list --table` to find an open ID. Omit `--table` for
-JSON with the full worker goal and a standalone prompt for each entry.
+Use `spool community list` to find an open ID. With `--json` it has the
+full worker goal and a standalone prompt for each entry.
 The list reflects the cases compiled into your copy.
 Check the current [case file](cases.json) and
 [open pull requests](https://github.com/ashlrai/spool/pulls) before
@@ -69,10 +68,10 @@ ends where no numbers in its range fit the next size. `grant` has ended.
 
 ### Solve by hand or with any assistant
 
-Print a self-contained prompt. Replace `turn-1` with an open ID.
+Print a self-contained prompt, with an open ID in place of `CHALLENGE`.
 
 ```sh
-spool community prompt turn-1
+spool community prompt CHALLENGE
 ```
 
 Copy it to an assistant of your choice or solve the task yourself.
@@ -85,11 +84,11 @@ the two results. Use the [patch steps](#send-a-one-line-change) below.
 ### Run one job with your own workers
 
 Start with a [trusted pool](../../docs/providers.md). The example assumes
-`my-pool/pool.json` has an enabled worker named `local`. Replace `weekly-2`
+`my-pool/pool.json` has an enabled worker named `local`. Replace `CHALLENGE`
 with an open ID. Pick a fresh directory and a unique run ID.
 
 ```sh
-spool --pool my-pool/pool.json community prepare weekly-2 my-task --resource local --budget 3
+spool --pool my-pool/pool.json community prepare CHALLENGE my-task --resource local --budget 3
 spool --pool my-pool/pool.json plan my-task/mission.json --live
 spool --pool my-pool/pool.json run my-task/mission.json --id my-case --live
 spool --pool my-pool/pool.json community export my-case --mission my-task/mission.json --out case.json
@@ -102,7 +101,7 @@ machine. Keep your trusted Spool executable in place for verification.
 
 To use two signed-in subscriptions, choose their resource names with
 `--resource codex,claude`. Review the [account setup](../../docs/all-in.md)
-and run `spool --pool my-pool/pool.json usage --refresh --table` first.
+and run `spool --pool my-pool/pool.json usage --refresh` first.
 Use `--allow subscription` on plan and run for subscription access, or
 `--all-in` on both to enable [quota handoffs](../../docs/all-in.md#what-a-handoff-preserves)
 with eligible workers. A handoff spends from the original budget.
@@ -112,8 +111,9 @@ permissions. Inspect an uncertain dispatch before retrying anything.
 ### Try a queue offline
 
 Omit `--resource` to generate an isolated pool containing only the local
-search worker. Use an open ID for a contribution. Add `--practice` to
-rehearse with an already covered ID. Practice requires the bundled worker and preserves duplicate protection
+search worker. Use an open ID for a contribution. With `--practice` you
+rehearse, also with an already covered ID. Practice requires the bundled
+worker and preserves duplicate protection
 on patch export. These commands also work without Python or an account.
 
 ```sh
@@ -149,7 +149,8 @@ and include the test result. Keep `case.json`, `case.patch`, the work
 directory, private pool, provider output and `.spool` out of the commit.
 If Git reports a conflict in `cases.json`, someone else added a line in the
 same place. Build the current `main` and make the patch again. If your
-challenge is covered by then, pick another open one. Spool never pushes, creates a pull request or asks contributors for credentials.
+challenge is covered by then, pick another open one. These commands never
+push, create a pull request or ask for credentials.
 
 If you receive someone else's case, run your own trusted build of
 `spool community check` on the data file. It accepts a bounded JSON
@@ -192,9 +193,9 @@ spool --pool my-pool/pool.json status --live
 spool --pool my-pool/pool.json plan my-pool/mission.json --live
 ```
 
-Start with [one failing check](../../docs/repair.md). Define the allowed
+Start with [one failing check](../../docs/discovery.md#one-failing-check). Define the allowed
 files and resources, review the budget, then submit the previewed job.
 For several independent jobs use a [queue](../../docs/queue.md).
-For your own shared test suite, try the
-[numerical corpus workflow](../../docs/corpus.md). Each contributor can
+For your own shared test suite, [grow a set of
+examples](../../docs/discovery.md#grow-a-set-of-examples). Each contributor can
 operate a separate pool and bring back verified data for review.
