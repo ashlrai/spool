@@ -26,6 +26,7 @@ class PublishTests(unittest.TestCase):
         self.now = publish.version(self.root)
         self.did, self.tags, self.head = [], {}, NEW
         self.rows, self.merges, self.out, self.building = [], [], [], None
+        self.stop = None
 
     def test_one_version_is_written_everywhere(self):
         kept = {n: (self.root / n).read_text().splitlines() for n in publish.VERSIONED}
@@ -49,6 +50,8 @@ class PublishTests(unittest.TestCase):
                 return self.head
             if argv[1] == "fetch" and self.merges:
                 self.head = self.merges.pop(0)
+            if argv[1] == "commit" and self.stop:
+                raise self.stop
             if argv[1] == "commit":
                 self.head = "c" * 40
             if argv[1] == "ls-remote":
@@ -143,6 +146,20 @@ class PublishTests(unittest.TestCase):
         self.rows, self.tags = [self.draft(f"v{self.now}")], {f"v{self.now}": NEW}
         self.assertEqual(self.run_all()[3], f"v{self.now}")
         self.assertFalse([d for d in self.did if "workflow" in d or "push" in d])
+
+    def test_a_stop_before_the_commit_puts_every_version_back(self):
+        original = {name: (self.root / name).read_bytes() for name in publish.VERSIONED}
+        self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
+        for self.stop in (publish.ReleaseError("git commit failed"), KeyboardInterrupt()):
+            with self.assertRaises(type(self.stop)):
+                self.run_all()
+            self.assertEqual({name: (self.root / name).read_bytes() for name in original}, original)
+        self.stop = None
+        with patch.object(publish, "check_versions", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_all()
+        self.assertEqual({name: (self.root / name).read_bytes() for name in original}, original)
+        self.assertFalse([d for d in self.did if "git add" in d or "git push" in d])
 
     def test_a_write_that_stops_puts_every_version_back(self):
         original = {name: (self.root / name).read_text(encoding="utf-8") for name in publish.VERSIONED}
