@@ -151,6 +151,7 @@ pub fn table(report: &Value) -> String {
     });
     let empty = rows.is_empty();
     let mut unread = false;
+    let mut unobserved = false;
     let width = rows.iter().map(|(id, _)| id.len()).fold(12, usize::max);
     let mut text = format!(
         "{:width$}  {:>8}  {:>8}  {:>10}  {:>10}  {}",
@@ -205,6 +206,7 @@ pub fn table(report: &Value) -> String {
         } else {
             "local budget".to_owned()
         };
+        unobserved |= !expired && error.is_some_and(|e| e.contains("observation"));
         unread |= !expired
             && error.is_some_and(|e| e == "collector unavailable" || e.contains("observation"));
         write!(
@@ -226,6 +228,11 @@ pub fn table(report: &Value) -> String {
         text.push_str(
             "\nWindows without a current reading offer no units. Run spool usage --refresh,\n\
              or spool observe for windows no collector reads.",
+        );
+    } else if unobserved {
+        text.push_str(
+            "\nWindows without a current reading offer no units. Use spool observe\n\
+             for those no collector reads.",
         );
     }
     if let Some(groups) = report["groups"].as_object() {

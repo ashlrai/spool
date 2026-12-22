@@ -607,6 +607,32 @@ fn usage_table_says_how_to_restore_readings_a_good_refresh_left_out() {
 }
 
 #[test]
+fn usage_table_says_how_to_restore_uncollected_readings_after_a_failed_refresh() {
+    let f = Fixture::new();
+    let mut sample = f.sample.clone();
+    sample["windows"] = json!({"other":f.sample["windows"]["day"]});
+    f.cli(&["observe"], &sample.to_string(), 0);
+    f.mode("offline");
+    let path = f.dir.path().join(".spool/capacity.json");
+    for age in [0, 600] {
+        let mut ledger: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let at = &mut ledger["usage"]["other"]["observation"]["observed_at"];
+        *at = json!(at.as_u64().unwrap() - age);
+        fs::write(&path, ledger.to_string()).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(f.dir.path())
+            .args(["usage", "--refresh", "--table"])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stdout} {stderr}");
+        assert!(stdout.contains("Collector provider failed."), "{stdout}");
+        assert_eq!(stdout.contains("Use spool observe"), age > 0, "{stdout}");
+    }
+}
+
+#[test]
 fn usage_table_explains_several_failed_collectors_once() {
     let mut f = Fixture::new();
     f.pool["collectors"]["second"] = json!({
