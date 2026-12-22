@@ -17,7 +17,7 @@ shift 2
 case "$*" in
   *caffeinate*)
     [ -e "$SPOOL_FAKE/down" ] && exit 255
-    echo "Welcome to the peer"
+    printf 'Welcome to the \377 peer\n'
     [ -e "$SPOOL_FAKE/plain" ] && exit 1
     PATH="$SPOOL_FAKE/linux:$PATH" sh -c "$*"
     touch "$SPOOL_FAKE/released";;

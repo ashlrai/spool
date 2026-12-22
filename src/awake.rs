@@ -272,13 +272,13 @@ fn start(host: Option<&str>, stop: &AtomicBool, slot: &Slot) -> Option<Receiver<
     thread::spawn(move || {
         // A login banner can come first. Read a bounded amount of it.
         let mut held = false;
-        for line in BufReader::new(stdout.take(64 * 1024)).lines() {
-            let word = match line.as_deref().map(str::trim) {
-                Ok("held") if !held => "held",
-                Ok("unsupported") if !held => "unsupported",
-                Ok("refused") if !held => "refused",
-                Ok(_) => continue,
-                Err(_) => break,
+        for line in BufReader::new(stdout.take(64 * 1024)).split(b'\n') {
+            let Ok(line) = line else { break };
+            let word = match line.trim_ascii() {
+                b"held" if !held => "held",
+                b"refused" if !held => "refused",
+                b"unsupported" if !held => "unsupported",
+                _ => continue,
             };
             held = true;
             if send.send(word).is_err() {
