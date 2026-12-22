@@ -2,7 +2,7 @@
 
 Start on [GitHub Releases](https://github.com/ashlrai/spool/releases).
 Choose a stable release and match its tag to the version in the filenames.
-If your platform has no package, build the [CLI](../README.md#try-it-offline)
+If your platform has no package, build the [CLI](../README.md#install)
 or [desktop app](../desktop/README.md#run-from-source) from a trusted checkout.
 Normal CI packages expire and have no release attestations.
 
