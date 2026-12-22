@@ -390,6 +390,30 @@ class Fixture(unittest.TestCase):
                 receipt.unlink()
             self.assertEqual(build.call_count, 1)
 
+    def test_missing_git_is_found_before_the_plan_is_spent(self):
+        _, _, meter_key = hosted.meter(self.args, self.config)
+        preview = dict(meter_sha256=meter_key, prompt="public", codex_sha256=self.key, spool_sha256=self.key,
+                       expires_at=int(hosted.time.time()) + 3600)
+        planned = (preview, self.key, dict(id="alias-3"), None, None)
+        root = hosted.location(self.args.pool)
+        root.mkdir(mode=0o700)
+        usage = hosted.canonical(dict(pool_sha256=self.key))
+        for probe in (True, False):
+            args = SimpleNamespace(**dict(vars(self.args), probe=probe, live=True, isolated_environment=True))
+            cwd = self.root / ("probe" if probe else "live")
+            cwd.mkdir()
+            with self.subTest(probe=probe), \
+                    patch.object(sys, "argv", self.cmd[3:] + ["--probe"] * probe), \
+                    patch.object(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(b"{}"))), \
+                    patch.object(hosted, "plan", return_value=planned), patch.object(hosted, "authorize"), \
+                    patch.object(hosted, "request", return_value="case-alias-3.json"), \
+                    patch.object(hosted, "reservation"), patch.object(hosted, "command", return_value=usage), \
+                    patch.object(hosted, "fingerprint", return_value=self.key), \
+                    patch.object(hosted, "executable", side_effect=hosted.Stop("cli_unavailable")):
+                with self.assertRaisesRegex(hosted.Stop, "cli_unavailable"):
+                    hosted.worker(args, cwd)
+                self.assertFalse((root / (self.key + ".intent.json")).exists())
+
     def test_dedicated_pool_copies_all_shared_windows_and_no_unrelated_routes(self):
         cfg = pool(["PRIVATE"])
         cfg["windows"]["weekly"] = dict(cfg["windows"][WINDOW], limit=800)

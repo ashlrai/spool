@@ -593,13 +593,17 @@ def completed(raw, output, args):
     return numbers(output, args.challenge)
 
 
-def answer(binary, cwd, args, prompt, deadline):
+def repository(cwd, deadline):
     repo = cwd / "empty"
     repo.mkdir(mode=0o700)
     # No working tree, remote, branch contents, hooks or inherited Git
     # configuration from the caller. --env is always explicit.
     command([executable("git"), "init", "--quiet", "--initial-branch=spool-public", "--template="],
             repo, environment(cwd), deadline)
+    return repo
+
+
+def answer(binary, cwd, repo, args, prompt, deadline):
     output = cwd / "answer.json"
     argv = [binary, *ROUTE, "--env", args.environment, "--model", args.model,
             "--json", "--output-last-message", output, "-"]
@@ -639,6 +643,9 @@ def worker(args, cwd):
         pool_key = usage["pool_sha256"]
         require(SHA.fullmatch(pool_key), "pool")
         reservation(args, data, preview["meter_sha256"], pool_key)
+    # Without a working Git no turn can start. Find out before a probe says
+    # ready or an intent spends the plan.
+    repo = repository(cwd, deadline)
     authorize(args, key, binary, cwd, deadline)
     if args.probe:
         return dict(version=1, state="available", evidence="worker_ready",
@@ -648,7 +655,7 @@ def worker(args, cwd):
             and fingerprint(spool) == preview["spool_sha256"], "changed")
     claim = dict(version=1, plan_sha256=key, challenge=case["id"], at=int(time.time()))
     once(intent, claim)
-    packet = answer(binary, cwd, args, preview["prompt"], deadline - 5)
+    packet = answer(binary, cwd, repo, args, preview["prompt"], deadline - 5)
     digest = verify(spool, cwd, packet, deadline)
     once(done, dict(**claim, packet=packet, case_sha256=digest))
     return dict(brief="Public example checked by Spool.", edits={name: canonical(packet["values"]).decode() + "\n"})
