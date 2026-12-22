@@ -296,6 +296,38 @@ impl Producer<'_> {
         Ok(())
     }
 
+    fn recorded(&self) -> Result<Option<History>> {
+        if !self.checkpoint.try_exists()? {
+            return Ok(None);
+        }
+        match read(&self.checkpoint) {
+            Ok(history) => Ok(Some(history)),
+            Err(err) => {
+                let torn = fs::read(&self.checkpoint)
+                    .ok()
+                    .is_some_and(|data| serde_json::from_slice::<Value>(&data).is_err());
+                if torn {
+                    Err(err).context(format!(
+                        "interrupted plan checkpoint {}",
+                        self.checkpoint.display()
+                    ))
+                } else {
+                    Err(err)
+                }
+            }
+        }
+    }
+
+    // A crash may leave the temp file. The previous checkpoint stays in place.
+    fn persist(&self, history: &History) -> Result<()> {
+        let tmp = self.checkpoint.with_extension("part");
+        save(&tmp, history)?;
+        fs::rename(&tmp, &self.checkpoint).with_context(|| {
+            format!("interrupted plan checkpoint {}", self.checkpoint.display())
+        })?;
+        Ok(())
+    }
+
     fn advance(&self, deadline: Option<Instant>) -> Result<Value> {
         let _lock = lock(&self.checkpoint.with_extension("lock"))?;
         ensure!(
@@ -315,8 +347,8 @@ impl Producer<'_> {
         };
         let deferred = || json!({"status":"ready"});
         let mut checked = false;
-        let mut history: History = if self.checkpoint.try_exists()? {
-            read(&self.checkpoint)?
+        let mut history: History = if let Some(history) = self.recorded()? {
+            history
         } else {
             ensure!(!opts.patch, "no completed plan");
             let Some(baseline) = classify(&suite.files)? else {
@@ -330,7 +362,7 @@ impl Producer<'_> {
                 pending: None,
             };
             self.unchanged()?;
-            save(&self.checkpoint, &history)?;
+            self.persist(&history)?;
             history
         };
         ensure!(
@@ -375,7 +407,7 @@ impl Producer<'_> {
                     passing,
                 });
                 history.pending = None;
-                save(&self.checkpoint, &history)?;
+                self.persist(&history)?;
                 spent += e.units;
                 files = after;
                 checked = true;
@@ -474,7 +506,7 @@ impl Producer<'_> {
                 return Ok(result);
             }
             history.pending = Some(id.clone());
-            save(&self.checkpoint, &history)?;
+            self.persist(&history)?;
         }
         let e = queue.get(&id)?;
         let view = queue.view(&e, &Ledger::load(queue.state)?, queue.consumer_active()?)?;

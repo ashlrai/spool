@@ -395,3 +395,27 @@ fn missing_mission_root_names_the_missing_path() {
     assert!(stderr.contains("missing mission root"), "{stderr}");
     assert!(stderr.contains("missing-root"), "{stderr}");
 }
+
+#[test]
+fn an_interrupted_checkpoint_names_the_torn_write() {
+    let d = Example::new();
+    let first = d.advance();
+    assert_eq!(first["job"], "seq-fix-1");
+    let before = d.run(&["status"]);
+    let path = d.root().join(".spool/queue/plans/fix.json");
+    let saved = fs::read(&path).unwrap();
+    fs::write(&path, "{").unwrap();
+    let out = d
+        .cmd(&["advance", "plan.json", "--id", "fix"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("interrupted plan checkpoint"), "{stderr}");
+    assert!(stderr.contains("fix.json"), "{stderr}");
+    let after = d.run(&["status"]);
+    assert_eq!(after["jobs"], before["jobs"]);
+    fs::write(&path, saved).unwrap();
+    assert_eq!(d.advance()["job"], first["job"]);
+}
