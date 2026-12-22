@@ -601,6 +601,44 @@ fn a_pool_edit_ends_an_idle_shift() {
 }
 
 #[test]
+fn a_half_saved_pool_does_not_end_the_queue() {
+    let f = Fleet::new();
+    let root = f.dir.path();
+    // The first job leaves the pool as an editor does in the middle of a save.
+    let script = WORKER.replace(
+        "bad = ",
+        "if job == 'first':\n    (root/'pool.json').rename(root/'saved')\n    (root/'pool.json').write_text('{')\nbad = ",
+    );
+    fs::write(root.join("worker.py"), script).unwrap();
+    f.add("first", &["a"]);
+    f.add("second", &["b"]);
+    let mut work = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .args(["queue", "work", "--jobs", "1", "--all-in", "--live"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let record = root.join(".spool/runs/q-first/record.json");
+    let verified = || {
+        let raw = fs::read(&record).unwrap_or_default();
+        serde_json::from_slice::<Value>(&raw).is_ok_and(|data| data["status"] == "verified")
+    };
+    while !verified() {
+        assert!(work.try_wait().unwrap().is_none(), "queue ended early");
+        thread::sleep(Duration::from_millis(20));
+    }
+    // The queue now looks for the second job and finds the damaged file.
+    thread::sleep(Duration::from_millis(500));
+    fs::rename(root.join("saved"), root.join("pool.json")).unwrap();
+    let out = work.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["counts"], json!({"verified":2}));
+    assert_eq!(f.cli(&["usage"])["spent"], json!({"a":1,"b":1}));
+}
+
+#[test]
 fn a_damaged_job_does_not_hide_the_peer_behind_it() {
     let mut f = Fleet::new();
     f.pool["groups"]["a"]["expires_at"] = json!(4_102_444_800_u64);
