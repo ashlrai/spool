@@ -347,6 +347,16 @@ print(json.dumps(packet))
         self.assertIn("never this call's own id", send["inputSchema"]["properties"]["reply_to"]["description"])
         self.native.call.assert_not_called()
 
+    def test_brief_publishes_how_to_continue_a_ranked_page(self):
+        [listing] = self.exchange(request(1, "tools/list"))
+        [brief] = [t for t in listing["result"]["tools"] if t["name"] == "spool_team_brief"]
+        self.assertIn("next_offset and the same query", brief["description"])
+        # The bridge keeps no query between calls, so a later page must repeat it.
+        cmd, _ = m.arguments("spool_team_brief", dict(offset=12, query="offline plan"), "alice")
+        self.assertEqual(cmd, ["brief", "--agent", "alice", "--offset", "12", "--query", "offline plan"])
+        cmd, _ = m.arguments("spool_team_brief", dict(offset=12), "alice")
+        self.assertNotIn("--query", cmd)
+
     def test_errors_do_not_echo_exceptions_or_input(self):
         self.native.call.side_effect = RuntimeError("PRIVATE_FAILURE")
         [failure] = self.exchange(call(1, "brief", query="PRIVATE"), structured=True)
