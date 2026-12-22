@@ -553,7 +553,7 @@ mod signals {
 
 /// Copy, with each key replaced by its name. Only an ending that could be the
 /// start of a key waits for more.
-fn scrub(mut from: impl Read, mut to: impl Write, keys: &[(String, String)]) {
+pub(crate) fn scrub(mut from: impl Read, mut to: impl Write, keys: &[(String, String)]) {
     let mut held: Vec<u8> = Vec::new();
     let mut chunk = [0; 16 * 1024];
     loop {

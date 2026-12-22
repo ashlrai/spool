@@ -20,7 +20,8 @@ spool trace another
 ```
 
 The default pool is `pool.json`. Pass `--pool PATH` to select another.
-Normal output is one JSON object. Trace emits one JSON object per event.
+Normal output is one JSON object. Trace emits one JSON object per event, and
+each `dispatch` has its [calls and their steps](live.md#follow-a-call-step-by-step).
 `usage --watch` emits one object per poll. Add `--table` for text output.
 `usage --pace` adds [worker and action estimates](usage.md#plan-the-next-hour)
 and a [joint hourly allocation](usage.md#combine-shared-allowances) in `pace.mix`.
@@ -393,8 +394,36 @@ limited to 2 MiB on the wire. The request must also fit the resource's
 `context_bytes` after JSON escaping and before reservation. An
 optional integer `tokens` is reported usage. Omit unknown usage.
 Trusted workers can report a [terminal quota stop or rejected edit](all-in.md#implement-a-quota-aware-worker)
-using a specific exit code and receipt. Spool ignores stderr and rejects malformed replies. Commands are trusted
-programs with the operating system permissions of their user.
+using a specific exit code and receipt. Spool rejects malformed replies and reads
+nothing but steps from stderr. Commands are trusted programs with the operating
+system permissions of their user.
+
+### Tell what a call is doing
+
+Spool sets `LC_SPOOL_TRACE=1` when it sends a worker a request. A worker can then
+print its steps on stderr while it works, one JSON object per line. Other lines
+are ignored.
+
+```json
+{"n":4,"kind":"testing","at":31200,"target":"cargo test"}
+{"n":4,"kind":"testing","at":31200,"end":96400,"target":"cargo test","failed":true}
+```
+
+* `n` starts at 1. A later line with the same number replaces the earlier one,
+  so print a step when it starts and again when it ends.
+* `kind` is `thinking`, `replying`, `reading`, `searching`, `editing`, `command`,
+  `testing` or `waiting`.
+* `at` and `end` are milliseconds since the worker started. Print the first line
+  right away. Spool sets its clock by it.
+* `target` is the name of a file or program in up to 160 characters. Leave out
+  arguments, text and code. Spool replaces the keys it gave this worker.
+* `failed`, `undone`, `tokens` and `digest` are optional. `undone` marks an edit
+  that put back what was there. `digest` is up to 16 hex digits that tell apart
+  commands with the same target.
+
+A line can have 1,023 bytes. After 2,000 steps or 1 MiB a call is marked
+`truncated` and the rest is dropped. SSH servers on macOS, Debian and Ubuntu
+accept `LC_*` variables. Where one does not, the call is timed as a whole.
 
 ## Recover a run
 

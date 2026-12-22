@@ -62,21 +62,6 @@ fn nonblocking(pipe: &impl AsRawFd) -> io::Result<()> {
     Ok(())
 }
 
-fn spawn(command: &mut Command) -> io::Result<Child> {
-    // Darwin creates pipes and sets close-on-exec in separate steps. A
-    // simultaneous spawn can inherit the other reader's stdin writer. Both
-    // readers then wait forever for EOF or for their peer to finish. Only
-    // serialize pipe setup and spawning. All I/O and child work stay parallel.
-    #[cfg(target_os = "macos")]
-    let _guard = {
-        static SPAWN: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        SPAWN
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    };
-    command.spawn()
-}
-
 pub(super) fn run(
     mut command: Command,
     mut input: &[u8],
@@ -87,7 +72,7 @@ pub(super) fn run(
     let start = Instant::now();
     let timeout = Duration::from_millis(timeout_ms);
     let mut group = Group {
-        child: spawn(&mut command).context("could not start command")?,
+        child: super::spawn(&mut command).context("could not start command")?,
         stopped: false,
     };
     let mut stdin = group.child.stdin.take();

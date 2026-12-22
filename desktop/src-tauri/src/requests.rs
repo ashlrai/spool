@@ -145,6 +145,9 @@ pub enum Request {
     Activity {
         minutes: u32,
     },
+    TraceSummary {
+        days: u16,
+    },
     Phone {},
     PhoneAccess {
         policy: Option<PhonePolicy>,

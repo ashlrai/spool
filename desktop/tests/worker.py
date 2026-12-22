@@ -1,5 +1,6 @@
 """Synthetic fleet for the native bridge tests. Never calls a provider."""
 import json
+import os
 from pathlib import Path
 import sys
 import time
@@ -34,6 +35,32 @@ else:
     request = json.load(sys.stdin)
     with (root / "goals").open("a", encoding="utf-8") as log:
         print(json.dumps([mode, request["role"], request["goal"]]), file=log)
+    if (root / "story").exists() and os.environ.get("LC_SPOOL_TRACE") == "1":
+        started = time.monotonic()
+        number = 0
+        hold = root / ("hold-again" if request["feedback"] else "hold")
+
+        def step(kind, seconds, **more):
+            """One step for the trace, told when it starts and when it ends."""
+            global number
+            number += 1
+            row = dict(n=number, kind=kind, at=int((time.monotonic() - started) * 1000))
+            print(json.dumps(row | more | {"failed": False}), file=sys.stderr, flush=True)
+            time.sleep(seconds)
+            while kind == "testing" and hold.exists():
+                (root / "holding").touch()
+                time.sleep(0.02)
+            row["end"] = int((time.monotonic() - started) * 1000)
+            print(json.dumps(row | more), file=sys.stderr, flush=True)
+
+        step("waiting", 0.08)
+        step("thinking", 0.12)
+        for _ in range(3):
+            step("reading", 0.02, target="value.txt")
+        step("testing", 0.1, target="python3 unittest", failed=True)
+        step("editing", 0.03, target="value.txt")
+        step("testing", 0.1, target="python3 unittest", failed=not request["feedback"])
+        step("replying", 0.06, tokens=1204)
     if (root / "hold").exists():
         # Keep one call open while a test acts on the running job.
         (root / "holding").touch()

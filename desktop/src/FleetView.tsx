@@ -4,13 +4,14 @@ import type { AnalyticsReport } from './Analytics'
 import type { ComputeReport } from './Compute'
 import type { ConnectionReport } from './Connections'
 import type { ProviderReport } from './Providers'
+import { TimeSpent } from './TimeSpent'
 import { Usage } from './Overview'
 import { GrokUsage } from './GrokUsage'
 import { GrantUsage } from './GrantUsage'
 import { MacAccess } from './MacAccess'
 import { absolute, duration, elapsed, views } from './model'
 import { ResourceName, Spin } from './ui'
-import type { Operation } from './types'
+import type { Operation, TraceSummary } from './types'
 import { useReport, type Report } from './useReport'
 import type { App } from './useSpool'
 import './fleet-view.css'
@@ -39,12 +40,14 @@ export function FleetView({app}:Props){
   const op:Operation|null=page==='analytics'?{op:'analytics',days}:page==='compute'||page==='integrations'?{op:page,refresh:false}:null
   const report=useReport<AnalyticsReport|ComputeReport|ConnectionReport>(app,op,
     page==='compute'&&monitoring?10000:page==='analytics'&&app.snapshot?.queue.consumer_active?12000:0)
+  const spent=useReport<TraceSummary>(app,page==='analytics'?{op:'traceSummary',days}:null,app.snapshot?.queue.consumer_active?60000:0)
   if(!app.session?.access.trusted)return <div className="view"><h1>{views[page]}</h1><NeedAccess app={app}/></div>
   const shared={snapshot:app.snapshot!,busy:report.busy,onWorker:(id:string)=>app.open({type:'agent',id}),onSettings:()=>app.open({type:'access'})}
   return <Suspense fallback={<Spin text={'Opening '+views[page]+'…'}/>}>
-    <Failure error={report.error}/>
+    <Failure error={report.error||spent.error}/>
     {page==='analytics'&&<Analytics {...shared} data={report.data as AnalyticsReport|null}
-      days={days} onDays={setDays} onRefresh={()=>void report.load({op:'analytics',days})}/>}
+      days={days} onDays={setDays} onRefresh={()=>{void report.load({op:'analytics',days});void spent.load({op:'traceSummary',days})}}>
+      <TimeSpent app={app} data={spent.data}/></Analytics>}
     {page==='compute'&&<Compute {...shared} app={app} data={report.data as ComputeReport|null}
       monitoring={monitoring} onRefresh={()=>void report.load({op:'compute',refresh:true})}/>}
     {page==='integrations'&&<Connections app={app} {...shared} data={report.data as ConnectionReport|null}

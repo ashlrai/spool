@@ -22,6 +22,7 @@ export function meterName(id:string){return Object.hasOwn(labels,id)?labels[id]:
 export function displayName(ws:Workspace){return ws.name==='pool'?'My factory': /-\d{16,}$/.test(ws.name)?'Practice factory':ws.name}
 export function shortId(id:string){return id.replace(/([a-f0-9]{8})[a-f0-9]{25,}/g,'$1…')}
 export function jobName(id:string){return id.startsWith('find-')?'Repair '+id.slice(5,13):id.startsWith('community-')?'Community · '+id.slice(10):shortId(id)}
+export function runName(run:string){return run.startsWith('q-')?jobName(run.slice(2)):run.startsWith('lead')?'Leader chat':run}
 export function formatNum(n:number){return n.toLocaleString('en-US')}
 export function duration(seconds:number):string{
   const n=Math.max(0,Math.floor(seconds))
@@ -29,6 +30,14 @@ export function duration(seconds:number):string{
   if(n>=3600)return Math.floor(n/3600)+'h '+Math.floor(n%3600/60)+'m'
   if(n>=60)return Math.floor(n/60)+'m'
   return n+'s'
+}
+export function ms(n:number|null){
+  if(n==null)return '—'
+  if(n<1000)return formatNum(n)+' ms'
+  if(n<60_000)return Number((n/1000).toFixed(1))+' s'
+  if(n>=3_600_000)return duration(n/1000)
+  const seconds=Math.round(n/1000)
+  return Math.floor(seconds/60)+'m'+(seconds%60?' '+seconds%60+'s':'')
 }
 export function elapsed(at:number,now:number){return now-at<5?'Just now':duration(now-at)+' ago'}
 export function absolute(at:number|null){return at ? new Date(at*1000).toLocaleString():'Unknown'}

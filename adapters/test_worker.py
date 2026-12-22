@@ -279,7 +279,7 @@ class AdapterTests(unittest.TestCase):
             ANTHROPIC_BASE_URL="https://example.invalid",
             ZAI_CODING_PLAN_KEY="glm-stub",
         )
-        args = SimpleNamespace(provider="claude", model=None, timeout=2, quota_events=False, replace=False)
+        args = SimpleNamespace(provider="claude", model=None, timeout=2, quota_events=False, replace=False, steps=worker.Steps())
         with (
             patch.dict(os.environ, self.env, clear=True),
             patch.object(sys, "platform", "darwin"),
@@ -1040,7 +1040,7 @@ sys.exit({code})
         self.expect_failure(self.invoke("claude", "--allow-remote", "--quota-events"))
 
     def test_cli_transfers_the_remaining_deadline_without_resetting_the_clock(self):
-        args = SimpleNamespace(provider="codex", model=None, timeout=90, quota_events=False, replace=False)
+        args = SimpleNamespace(provider="codex", model=None, timeout=90, quota_events=False, replace=False, steps=worker.Steps())
         with (
             patch.dict(os.environ, self.env, clear=True),
             patch.object(worker.signal, "setitimer", return_value=(8.5, 0)) as alarm,

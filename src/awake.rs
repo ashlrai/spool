@@ -36,10 +36,6 @@ const HOLD: &str = r#"k="echo held; exec cat >/dev/null"; if [ -x /usr/bin/caffe
 // How long a holder gets to see its input close before Spool kills it.
 const GRACE: Duration = Duration::from_secs(1);
 
-// macOS cannot create a pipe that is private from birth, so two holders started
-// at once could each inherit the other's input. After a crash, both would then
-// wait for the other to exit. Starting them in turn rules that out.
-static STARTING: Mutex<()> = Mutex::new(());
 static ALLOW_SLEEP: AtomicBool = AtomicBool::new(false);
 
 /// The operator's `--allow-sleep`, for the whole process.
@@ -258,8 +254,7 @@ fn start(host: Option<&str>, stop: &AtomicBool, slot: &Slot) -> Option<Receiver<
         if stop.load(Ordering::Acquire) {
             return None;
         }
-        let _turn = STARTING.lock().expect("awake start");
-        let mut child = command.spawn().ok()?;
+        let mut child = transport::spawn(&mut command).ok()?;
         let stdout = child.stdout.take()?;
         *slot = Some(child);
         stdout
@@ -296,5 +291,32 @@ fn windows(report: &Report, asleep: &Receiver<()>) {
         report.set(None, if held { "held" } else { "refused" });
         let _ = asleep.recv();
         SetThreadExecutionState(ES_CONTINUOUS);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// A holder outlives every command. One that starts while a command starts
+    /// must not get that command's pipes, or Spool waits for it forever.
+    #[test]
+    fn a_command_never_waits_for_the_holder_that_starts_beside_it() {
+        let (done, all) = mpsc::channel();
+        for _ in 0..8 {
+            let done = done.clone();
+            thread::spawn(move || {
+                let echo = ["sh".into(), "-c".into(), "cat".into()];
+                for _ in 0..40 {
+                    let _awake = Awake::here();
+                    let out = transport::invoke(&echo, "/".as_ref(), b"heard", 5000, 16, &[]);
+                    assert_eq!(out.unwrap().stdout, b"heard");
+                }
+                done.send(()).unwrap();
+            });
+        }
+        for _ in 0..8 {
+            assert_eq!(all.recv_timeout(Duration::from_secs(20)), Ok(()));
+        }
     }
 }

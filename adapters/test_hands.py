@@ -23,7 +23,11 @@ seen = dict(argv=argv, said=said, cwd=os.getcwd(), env=dict(os.environ), remotes
 pathlib.Path(os.environ["HOME"], "seen.json").write_text(json.dumps(seen))
 exec(said.split("DO:", 1)[1].split("END", 1)[0])
 text = "Fixed the sum. Ran the tests."
-print(text if name == "codex" else json.dumps(dict(type="result", is_error="FAIL" in said, result=text, usage=dict(input_tokens=5, output_tokens=2))))
+usage = dict(input_tokens=5, output_tokens=2)
+for event in [
+    dict(type="item.completed", item=dict(type="agent_message", text=text)), dict(type="turn.failed" if "FAIL" in said else "turn.completed", usage=usage),
+] if name == "codex" else [dict(type="result", subtype="success", is_error="FAIL" in said, result=text, usage=usage)]:
+    print(json.dumps(event))
 """
 
 
@@ -69,7 +73,7 @@ class HandsTests(unittest.TestCase):
                 code, reply = self.work(do, agent)
                 self.assertEqual((code, reply["edits"]), (0, {"sum.py": "a + b\n"}))
                 self.assertEqual(reply["brief"], "Fixed the sum. Ran the tests.\n\nAlso changed, but not kept: tool.py")
-                self.assertEqual(reply.get("tokens"), None if agent == "codex" else 7)
+                self.assertEqual(reply["tokens"], 7)
                 # The committed project with the request on top, and nowhere to push.
                 self.assertEqual((self.seen["tool"], self.seen["changed"], self.seen["remotes"]), ("helper\n", "", ""))
                 self.assertEqual(self.seen["log"], "Start here")

@@ -1,5 +1,5 @@
 .nowCards{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:9px}
-.nowCards article{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:2px 11px;padding:10px 12px;border-radius:11px;background:var(--paper);border:1px solid var(--edge)}
+.nowCards article{display:grid;grid-template-columns:auto 1fr auto auto;align-items:center;gap:2px 11px;padding:10px 12px;border-radius:11px;background:var(--paper);border:1px solid var(--edge)}
 .nowCards article>div{min-width:0}.nowCards article>div b{display:flex;justify-content:space-between;gap:8px}
 .nowCards b{color:var(--ink);font-size:13.5px;font-weight:600}
 .nowCards p{font-size:12.5px;color:var(--soft);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

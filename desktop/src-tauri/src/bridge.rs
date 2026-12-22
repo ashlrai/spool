@@ -734,6 +734,10 @@ impl Bridge {
                 ensure!((1..=365).contains(&days), "Choose 1–365 days");
                 call(&["analytics", "--days", &days.to_string()])
             }
+            Request::TraceSummary { days } => {
+                ensure!((1..=365).contains(&days), "Choose 1–365 days");
+                call(&["trace", "--summary", "--days", &days.to_string()])
+            }
             Request::Activity { minutes } => {
                 ensure!(
                     (1..=10_080).contains(&minutes),

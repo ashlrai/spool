@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowRight, Check, CircleSlash, Coffee, Hand, MessageSquareText, Pause, Radio, Unplug, X } from 'lucide-react'
-import { absolute, duration, jobName, time, workerName } from './model'
-import { Empty, Spin, WorkerLabel, WorkerMark } from './ui'
+import { ArrowRight, ChartGantt, Check, CircleSlash, Coffee, Hand, MessageSquareText, Pause, Radio, Unplug, X } from 'lucide-react'
+import { absolute, duration, runName, time, workerName } from './model'
+import { openTrace } from './Trace'
+import { Empty, IconButton, Spin, WorkerLabel, WorkerMark } from './ui'
 import './live.css'
 import type { App } from './useSpool'
 import type { Activity, ActivityCall, ActivityRun, Awake } from './types'
@@ -69,7 +70,7 @@ function arrange(data:Activity,now:number,span:number):{lanes:Lane[];height:numb
   return {lanes,height}
 }
 
-const nameOf=(run:ActivityRun)=>run.job?jobName(run.job):run.run.startsWith('lead')?'Leader chat':run.run
+const nameOf=(run:ActivityRun)=>runName(run.run)
 function openJob(app:App,run:ActivityRun){
   if(run.job&&app.snapshot?.queue.jobs.some(j=>j.id===run.job)&&app.requireTrust())app.open({type:'job',id:run.job})
 }
@@ -82,6 +83,7 @@ function NowCards({app,data}:{app:App;data:Activity}){
   return <div className="nowCards" aria-label="Working now">{open.map(({run,c})=><article key={run.run+c.step+c.worker}>
     <WorkerMark id={c.worker} size={30}/>
     <div><b>{workerName(c.worker)}<time>{clock(app.now-c.start)}</time></b><p>{c.role==='reader'&&'Reviewing '}{nameOf(run)}{c.step>1&&', attempt '+c.step}</p></div>
+    <IconButton text="Show its steps" icon={ChartGantt} run={()=>openTrace(app,run.run,c)}/>
     {run.job&&<button className="btn" onClick={()=>openJob(app,run)}><Hand size={14}/>Steer</button>}
   </article>)}</div>
 }
@@ -125,11 +127,11 @@ function Lanes({app,data,minutes}:{app:App;data:Activity;minutes:number}){
         <path key={m.key} d={m.path} vectorEffect="non-scaling-stroke"/>)}</svg>
       {lanes.flatMap(l=>l.items.map(item=>{
         const from=x(item.start), to=item.end==null?100:x(item.end)
-        return <button key={item.run.run+item.step+item.role} className={'call '+item.kind} disabled={!item.run.job}
+        return <button key={item.run.run+item.step+item.role} className={'call '+item.kind}
           style={{...(item.end==null?{right:0}:{left:'min('+from+'%, 100% - 6px)'}),width:'max(6px, calc('+(to-from)+'% - 2px))',top:l.top+PAD+item.row*ROW}}
           aria-label={workerName(item.worker)+', '+nameOf(item.run)+', '+kinds[item.kind].label}
           onPointerEnter={e=>hover(item,e.currentTarget)} onFocus={e=>hover(item,e.currentTarget)} onBlur={()=>setTip(undefined)}
-          onClick={()=>openJob(app,item.run)}><span>{item.notes>0&&<MessageSquareText size={11}/>}</span></button>
+          onClick={()=>openTrace(app,item.run.run,item)}><span>{item.notes>0&&<MessageSquareText size={11}/>}</span></button>
       }))}
       {tip&&<div className="callTip" role="tooltip" style={{left:tip.x,top:tip.y}}>
         <b>{tip.item.end==null?clock(now-tip.item.start):took(tip.item)}</b> {kinds[tip.item.kind].label}
@@ -147,7 +149,7 @@ function Legend({data}:{data:Activity}){
     const Icon=kinds[k].icon;return <span key={k}><i className={'call '+k}/><Icon size={12}/>{kinds[k].label}</span>})}</div>
 }
 
-type Line={key:string;at:number;step:number;icon:typeof Check;tone:string;run:ActivityRun;text:React.ReactNode}
+type Line={key:string;at:number;step:number;icon:typeof Check;tone:string;run:ActivityRun;call?:ActivityCall;text:React.ReactNode}
 function story(data:Activity):Line[]{
   const lines:Line[]=[]
   for(const run of data.runs){
@@ -155,12 +157,12 @@ function story(data:Activity):Line[]{
     for(const c of run.calls){
       const who=<WorkerLabel id={c.worker}/>, k=kind(run,c)
       const note=c.notes>0&&<em>with {c.notes===1?'your note':c.notes+' notes'}</em>
-      lines.push({key:run.run+c.step+c.role+c.worker,at:c.end??c.start,step:c.step,run,icon:k==='passed'||k==='failed'?MessageSquareText:kinds[k].icon,
+      lines.push({key:run.run+c.step+c.role+c.worker,at:c.end??c.start,step:c.step,run,call:c,icon:k==='passed'||k==='failed'?MessageSquareText:kinds[k].icon,
         tone:k==='working'?'blue':k==='lost'?'bad':'dim',
         text:c.outcome==='working'?<>{who} is {c.role==='reader'?'reviewing':'working on'} {job} {note}</>:
           c.outcome==='replied'?<>{who} {c.role==='reader'?'reviewed':'proposed a change to'} {job} in {took(c)} {note}</>:
           c.outcome==='quota'?<>{who} ran out of quota on {job}</>:c.outcome==='declined'?<>{who} declined {job}</>:
-          c.outcome==='rejected'?<>{who} sent an edit for {job} that could not be used</>:<>Lost contact with {who} on {job}</>})
+          c.outcome==='rejected'?<>{who} sent an edit for {job} that could not be used</>:c.outcome==='stopped'?<>{who} ended without an answer on {job}</>:<>Lost contact with {who} on {job}</>})
     }
     for(const m of run.marks)lines.push({key:run.run+m.kind+m.at+m.step,at:m.at,step:m.step,run,
       icon:m.kind==='passed'?Check:m.kind==='failed'?X:m.kind==='paused'?Pause:ArrowRight,tone:m.kind==='passed'?'good':m.kind==='failed'?'warn':'dim',
@@ -206,7 +208,7 @@ export function Live({app}:{app:App}){
       {lines.length>0&&<section><div className="sectionHead"><h2>What happened</h2></div>
         <ol className="story">{lines.slice(0,more?200:14).map(l=>{const Icon=l.icon
           const row=<><i className={'storyIcon '+l.tone}><Icon size={13}/></i><span>{l.text}</span><time title={absolute(l.at)}>{time(l.at)}</time></>
-          return <li key={l.key}>{l.run.job?<button onClick={()=>openJob(app,l.run)}>{row}</button>:<div>{row}</div>}</li>})}</ol>
+          return <li key={l.key}>{l.call||l.run.job?<button onClick={()=>l.call?openTrace(app,l.run.run,l.call):openJob(app,l.run)}>{row}</button>:<div>{row}</div>}</li>})}</ol>
         {lines.length>14&&!more&&<button className="btn" onClick={()=>setMore(true)}>Show {Math.min(200,lines.length)-14} more</button>}</section>}
     </>}
   </div>

@@ -59,14 +59,22 @@ export type ChatApps = {serving:boolean;services:{service:ChatService;name:strin
 export type ChatLink = {service:ChatService;name:string;link:string;code:string;expires_at:number;qr:string[];invite?:string|null}
 export type Awake = {here:string;hosts:Record<string,string>}
 export type ActivityCall = {worker:string;role:string;step:number;start:number;end:number|null;elapsed_ms:number|null;notes:number
-  outcome:'working'|'replied'|'quota'|'declined'|'rejected'|'lost'}
+  outcome:'working'|'replied'|'quota'|'declined'|'rejected'|'stopped'|'lost'}
 export type ActivityMark = {at:number;kind:'passed'|'failed'|'handoff'|'paused';step:number;worker?:string;from?:string}
 export type ActivityRun = {run:string;job:string|null;status:string;units:number;calls:ActivityCall[];marks:ActivityMark[]}
 export type Activity = {as_of:number;since:number;runs:ActivityRun[];unreadable:number;truncated:boolean}
 export type Note = {id:number;at:number;text:string;state:'waiting'|'sent'|'too_large'|'unread';
   recipients:{worker:string;role:string;step:number;at:number;replied:boolean}[]}
 export type Notes = {job:string;open:boolean;notes:Note[];remaining:number;max_bytes:number;duplicate?:boolean}
-export type Trace = {event:string; at:number; seq:number; run:string; detail:Record<string,unknown>}
+export type StepKind = 'thinking'|'replying'|'reading'|'searching'|'editing'|'command'|'testing'|'waiting'
+// Times are milliseconds from the start of the call.
+export type Step = {n:number;kind:StepKind;at:number;end:number|null;target?:string;failed?:boolean;undone?:boolean;tokens?:number}
+export type TraceCall = ActivityCall & {tokens:number|null;steps:Step[]|null;truncated:boolean}
+export type Trace = {event:string; at:number; seq:number; run:string; detail:Record<string,unknown>; calls?:TraceCall[]}
+export type TimeSplit = Partial<Record<StepKind,number>>
+export type TraceSummary = {pool_sha256:string;as_of:number;since:number;runs:number;unreadable:number;truncated:boolean
+  workers:Record<string,{calls:number;traced:number;ms:number;time:TimeSplit;untold_ms:number}>
+  waste:{kind:'reread'|'retry'|'idle'|'undone'|'no_answer'|'bad_answer'|'failed_check';worker:string;target:string|null;count:number;ms:number;runs:string[]}[]}
 export type Details = {goal:string;family:string; files:string[]; writable:string[]; guards:number; resources:string[]|null; attempts:number;budget:number}
 export type Draft = Details & {id:string;token:string;file:string;poolHash:string;verify:string[];root:string;verifyFiles:string[];guardCommands:string[][];inputHash:string
   handoff?:{id:string;agent:string;worker:string;revision:number}}
@@ -85,7 +93,8 @@ export type Sheet =
   | {type:'access'|'work'|'add'|'command'|'route'|'phone'}
   | {type:'factory';starter?:StarterProvider}
   | {type:'agent'; id:string}
-  | {type:'job'; id:string; diff?:boolean}
+  | {type:'job'; id:string; diff?:boolean; call?:string}
+  | {type:'trace'; run:string; call?:string}
   | {type:'draft'; draft:Draft}
   | {type:'challenge'; challenge:Challenge}
   | {type:'case'; item:Case; job?:string}
@@ -102,6 +111,7 @@ export type Operation =
   | {op:'snapshot';refresh:boolean}
   | {op:'analytics';days:number}
   | {op:'activity';minutes:number}
+  | {op:'traceSummary';days:number}
   | {op:'phone'|'phonePair'}
   | {op:'phoneAccess';policy:PhonePolicy|null}
   | {op:'phoneRevoke';id:string}

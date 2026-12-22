@@ -119,15 +119,17 @@ fn with_notes<T>(notes: &[Note], build: impl Fn(&[Note]) -> Result<T>) -> Result
 /// Notes extend the goal because both are the operator's own words. Adapters
 /// show models the goal as the task but label feedback and briefs as data, and
 /// a starter kit's older adapter would drop a field it does not know.
-fn goal<'a>(mission: &'a Mission, notes: &[Note]) -> Cow<'a, str> {
-    if notes.is_empty() {
+fn goal<'a>(mission: &'a Mission, last_time: &str, notes: &[Note]) -> Cow<'a, str> {
+    if notes.is_empty() && last_time.is_empty() {
         return Cow::Borrowed(&mission.goal);
     }
-    let mut goal = format!(
-        "{}\n\nNotes the operator added after this job was queued, oldest first. \
-         Follow them within the goal, writable files and reply format:",
-        mission.goal
-    );
+    let mut goal = format!("{}{last_time}", mission.goal);
+    if !notes.is_empty() {
+        goal.push_str(
+            "\n\nNotes the operator added after this job was queued, oldest first. \
+             Follow them within the goal, writable files and reply format:",
+        );
+    }
     for note in notes {
         goal.push_str("\n- ");
         goal.push_str(&note.text.replace('\n', "\n  "));
@@ -242,10 +244,24 @@ impl Engine<'_> {
         feedback: &str,
         notes: &[Note],
     ) -> Result<Vec<u8>> {
-        let goal = goal(self.mission, notes);
-        let mut request = Request::new(self.mission, &self.files, role, briefs, feedback);
-        request.goal = &goal;
-        Ok(serde_json::to_vec(&request)?)
+        let request = |last_time: &str| {
+            let goal = goal(self.mission, last_time, notes);
+            let mut request = Request::new(self.mission, &self.files, role, briefs, feedback);
+            request.goal = &goal;
+            serde_json::to_vec(&request)
+        };
+        let plain = request("")?;
+        if self.mission.last_time.is_empty() {
+            return Ok(plain);
+        }
+        let told = request(&self.mission.last_time)?;
+        // Good to know, but never worth an agent that has no room for it.
+        let fits = |r: &Resource| r.input_limit() < plain.len() || told.len() <= r.input_limit();
+        Ok(if self.pool.resources.values().all(fits) {
+            told
+        } else {
+            plain
+        })
     }
 
     fn writer_request(
@@ -608,9 +624,9 @@ impl Engine<'_> {
         })
     }
 
-    fn call(&self, id: &str, input: &[u8], role: &str) -> Result<Outcome> {
+    fn call(&self, id: &str, input: &[u8], role: &str, steps: crate::PathBuf) -> Result<Outcome> {
         let r = &self.pool.resources[id];
-        let out = worker(r, Some((input, self.mission.timeout_ms)))?;
+        let out = worker(r, Some((input, self.mission.timeout_ms)), Some(steps))?;
         // Only an explicit protocol receipt from a stopped adapter may
         // trigger a handoff. A model string, exit code or timeout alone
         // cannot prove that the previous worker stopped.
@@ -802,6 +818,7 @@ impl Engine<'_> {
         }
         crate::models::annotate(self.pool, keys.iter(), &mut detail);
         rec.event(dir, "dispatch", detail)?;
+        let event = rec.events.len() - 1;
         let start = Instant::now();
         let results = thread::scope(|scope| {
             let jobs: Vec<_> = keys
@@ -810,7 +827,8 @@ impl Engine<'_> {
                     scope.spawn(|| {
                         // Time each call separately, including parallel readers.
                         let started = Instant::now();
-                        let result = self.call(key, input, role);
+                        let steps = crate::trace::path(dir, event, key);
+                        let result = self.call(key, input, role, steps);
                         (result, started.elapsed().as_millis())
                     })
                 })

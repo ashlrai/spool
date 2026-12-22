@@ -116,6 +116,7 @@ impl Options {
             attempts: self.attempts,
             requires: vec![],
             allow_resources: self.resource,
+            last_time: String::new(),
         })
     }
 }

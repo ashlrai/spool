@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react'
-import { ArrowRight, Check, ChevronRight, Clipboard, Copy, Download, FileDiff, GitFork, ListTodo, Play, Search, Settings2 } from 'lucide-react'
-import { absolute, currentJobs, duration, elapsed, formatNum, jobName, meterName, otherCapabilities, pretty, recent, shortId, targetLabel, targetReady, time, views, workerName } from './model'
+import { ArrowRight, Check, Clipboard, Copy, Download, FileDiff, GitFork, ListTodo, Play, Search, Settings2 } from 'lucide-react'
+import { absolute, currentJobs, duration, elapsed, formatNum, jobName, meterName, otherCapabilities, pretty, recent, runName, shortId, targetLabel, targetReady, views, workerName } from './model'
 import { AddJob, LeaderOrder, NewFactory, Review, Settings, SetupGuide, WorkControls } from './Factory'
 import { CheckRow, Detail, Empty, Host, Kbd, Modal, Spin, State, Status, WorkerLabel, WorkerMark, WorkerNames, ResourceName } from './ui'
 import { PhoneAccess } from './Phone'
 import { NoteBar, NoteList, takesNotes, useNotes } from './Notes'
+import { TraceView } from './Trace'
 import { Markdown } from './Reading'
 import type { App } from './useSpool'
-import type { Case, Challenge, Details, Job, Page, Sheet, Trace } from './types'
+import type { Case, Challenge, Details, Job, Page, Sheet } from './types'
 
 function AgentDetail({app,id}:{app:App;id:string}){
   const s=app.snapshot!, w=s.workers[id]
@@ -52,47 +53,30 @@ function Diff({patch}:{patch:string}){
     {lines.length>4000&&<p className="caption">Showing 4,000 lines. Save the patch for the complete diff.</p>}
   </div>
 }
-function TraceRows({events}:{events:Trace[]}){
-  return <div className="events">{[...events].reverse().map(e=><details key={e.seq}>
-    <summary><ChevronRight size={13}/><time title={absolute(e.at)}>{time(e.at)}</time><b>{pretty(e.event)}</b>
-      {Array.isArray(e.detail.workers)&&<WorkerNames ids={e.detail.workers}/>}
-      {Array.isArray(e.detail.notes)&&<span className="brandText">With {e.detail.notes.length===1?'your note':e.detail.notes.length+' notes'}</span>}
-      {typeof e.detail.passed==='boolean'&&<span className={e.detail.passed?'good':'bad'}>{e.detail.passed?'Passed':'Failed'}</span>}
-      {typeof e.detail.elapsed_ms==='number'&&<span>{(e.detail.elapsed_ms/1000).toFixed(1)}s</span>}
-    </summary>
-    <pre>{JSON.stringify(e.detail,null,2)}</pre>
-  </details>)}</div>
-}
-
-function JobSheet({app,job:j,diff}:{app:App;job:Job;diff:boolean}){
-  const [tab,setTab]=useState(diff&&j.status==='verified'?'diff':'details')
+function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:string}){
+  const [tab,setTab]=useState(diff&&j.status==='verified'?'diff':focus!==undefined?'trace':'details')
   const [details,setDetails]=useState<Details>()
-  const [trace,setTrace]=useState<Trace[]>()
   const [patch,setPatch]=useState<string>()
   const [failure,setFailure]=useState('')
   const {notes,failure:noteFailure,setNotes}=useNotes(app,j)
-  const loaded=tab==='notes'||(tab==='details'?!!details:tab==='trace'?!!trace:!!patch)
+  const loaded=tab==='notes'||tab==='trace'||(tab==='details'?!!details:!!patch)
   const call=app.call
   useEffect(()=>{
     let alive=true
-    let timer: ReturnType<typeof setTimeout>
     async function get(){
       setFailure('')
-      if(tab==='notes')return
+      if(tab==='notes'||tab==='trace')return
       try{
         if(tab==='details'){
           const d=await call<Details>({op:'describe',id:j.id});if(alive)setDetails(d)
-        }else if(tab==='trace'){
-          const rows=await call<Trace[]>({op:'trace',run:j.run})
-          if(alive){setTrace(rows);if(j.status==='running')timer=setTimeout(get,1800)}
         }else{
           const data=await call<{patch:string}>({op:'patch',id:j.id});if(alive)setPatch(data.patch)
         }
       }catch(e){if(alive)setFailure(String(e))}
     }
     void get()
-    return()=>{alive=false;clearTimeout(timer)}
-  },[call,tab,j.id,j.run,j.status])
+    return()=>{alive=false}
+  },[call,tab,j.id,j.status])
   const save=()=>app.perform(async()=>{
     const out=await call<{file:string}|null>({op:'save',kind:'patch',id:j.id})
     if(out){app.close();app.tell('Saved '+out.file)}
@@ -113,7 +97,7 @@ function JobSheet({app,job:j,diff}:{app:App;job:Job;diff:boolean}){
       {j.pending&&j.status!=='running'&&<div className="hint">This job has an outstanding reservation. Confirm that the worker stopped before manual settlement.</div>}
       {j.reason&&<p className="hint">{pretty(j.reason)}</p>}
       {failure?<div className="errorBox">{failure}</div>:!loaded?<Spin text="Reading receipt…"/>:
-      tab==='notes'?<NoteList app={app} job={j} notes={notes} failure={noteFailure}/>:tab==='diff'?<Diff patch={patch!}/>:tab==='trace'?<TraceRows events={trace!}/>:details&&<>
+      tab==='notes'?<NoteList app={app} job={j} notes={notes} failure={noteFailure}/>:tab==='diff'?<Diff patch={patch!}/>:tab==='trace'?<TraceView app={app} run={j.run} live={j.status==='running'} focus={focus}/>:details&&<>
         <div className="statement"><Markdown app={app} text={details.goal} title="Goal"/></div>
         <Detail label="Job ID"><code>{j.id}</code></Detail>
         <Detail label="Family">{details.family}</Detail>
@@ -247,9 +231,10 @@ export function Sheets({app,sheet}:{app:App;sheet:Sheet}){
     case 'case':return <CaseDetail app={app} item={sheet.item} job={sheet.job}/>
     case 'challenge':return <ChallengeDetail app={app} challenge={sheet.challenge}/>
     case 'command':return <CommandMenu app={app}/>
+    case 'trace':return <Modal app={app} title={runName(sheet.run)} wide><div className="body"><TraceView app={app} run={sheet.run} focus={sheet.call}/></div></Modal>
     case 'job':{
       const job=app.snapshot?.queue.jobs.find(j=>j.id===sheet.id)
-      return job?<JobSheet app={app} job={job} diff={!!sheet.diff}/>:<Modal app={app} title="Missing job"><p className="body">This job is missing from the latest queue receipt.</p></Modal>
+      return job?<JobSheet app={app} job={job} diff={!!sheet.diff} focus={sheet.call}/>:<Modal app={app} title="Missing job"><p className="body">This job is missing from the latest queue receipt.</p></Modal>
     }
   }
 }

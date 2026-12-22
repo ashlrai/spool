@@ -83,18 +83,39 @@ pub(crate) fn ssh(alias: &str) -> Vec<String> {
     ]
 }
 
+/// Darwin creates pipes and sets close-on-exec in separate steps. A program
+/// started in between inherits them, and whoever reads the other end then waits
+/// for that program too, or forever. Only creating pipes and starting programs
+/// takes turns. All I/O and child work stay parallel.
+fn turn() -> std::sync::MutexGuard<'static, ()> {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    TURN.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+pub(crate) fn spawn(command: &mut Command) -> std::io::Result<std::process::Child> {
+    let _turn = turn();
+    command.spawn()
+}
+
 /// A process that lives until Spool closes its input. The caller supervises it.
 pub(crate) fn holder(argv: &[String], pass_env: &[String]) -> Result<Command> {
     command(argv, &std::env::temp_dir(), pass_env)
 }
 
 /// A probe shares the exact route with dispatch. No mission bytes are
-/// accessible through this variant and its output limit is independent.
-pub fn worker(r: &crate::spec::Resource, request: Option<(&[u8], u64)>) -> Result<Output> {
+/// accessible through this variant and its output limit is independent. A call
+/// can keep the worker's steps in a file.
+pub fn worker(
+    r: &crate::spec::Resource,
+    request: Option<(&[u8], u64)>,
+    steps: Option<std::path::PathBuf>,
+) -> Result<Output> {
     let mut argv = vec![];
     let mut env = r.env.clone();
     if let Some(alias) = &r.host {
         argv = ssh(alias);
+        argv.insert(1, format!("-oSendEnv={}", crate::trace::ASK));
         env = SSH_ENV.map(String::from).to_vec();
     }
     argv.extend(crate::models::command(r)?);
@@ -107,7 +128,21 @@ pub fn worker(r: &crate::spec::Resource, request: Option<(&[u8], u64)>) -> Resul
         }
     };
     let work = tempfile::tempdir()?;
-    invoke(&argv, work.path(), input, timeout_ms, limit, &env)
+    let mut command = command(&argv, work.path(), &env)?;
+    let Some(steps) = steps else {
+        return run(command, input, timeout_ms, limit);
+    };
+    let (told, tells) = {
+        let _turn = turn();
+        std::io::pipe()?
+    };
+    command.env(crate::trace::ASK, "1").stderr(tells);
+    let all_read = crate::trace::record(told, steps, crate::trace::secrets(r));
+    let out = supervise(command, input, timeout_ms, limit);
+    // Its last steps may still be in the pipe. A program it left behind can
+    // hold the pipe open, so do not wait for long.
+    let _ = all_read.recv_timeout(std::time::Duration::from_secs(1));
+    out
 }
 
 pub fn invoke(

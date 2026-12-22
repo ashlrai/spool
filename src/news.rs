@@ -558,6 +558,7 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
         attempts: 1,
         requires: vec![],
         allow_resources: by.to_vec(),
+        last_time: String::new(),
     };
     let engine = Engine {
         pool,

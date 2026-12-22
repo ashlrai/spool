@@ -216,12 +216,17 @@ impl Task {
 
     fn execute(self, queue: &Queue, pool: &Pool, options: &Options) -> Entry {
         let Self {
-            mission,
+            mut mission,
             files,
             verifier,
             mut entry,
             staged: _,
         } = self;
+        // The improvement loop puts what was measured in its own goals, and a
+        // reviewer judges only the change.
+        if !matches!(mission.family.as_str(), "improve" | "review") {
+            mission.last_time = crate::trace::last_time(queue.state, &entry.run, &mission, &files);
+        }
         let engine = Engine {
             state: queue.state,
             pool,

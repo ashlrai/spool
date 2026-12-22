@@ -2,14 +2,16 @@
 """One Spool v1 request in, one proposed change out. Uses Python 3.9+."""
 
 import argparse
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 import errno
+import hashlib
 import http.client
 import json
 import math
 import os
 import re
 from pathlib import Path
+import shlex
 import shutil
 import signal
 import socket
@@ -17,6 +19,7 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 LIMIT = 2 * 1024 * 1024
@@ -118,6 +121,249 @@ def string_map(data):
 
 def strings(data):
     return isinstance(data, list) and all(isinstance(v, str) for v in data)
+
+
+# What a tool does, by its name. The first match wins, so "search_replace" edits.
+TOOLS = (
+    ("command", "todo|task|plan"), ("editing", "edit|write|replace|patch|create|delete|change"),
+    ("searching", "grep|glob|search|list|find|^ls"), ("reading", "read|fetch|open|view"),
+)
+READS = "cat head tail nl less wc stat sed awk jq".split()
+SEARCHES = "rg grep find ls fd tree".split()
+# Only these say more with their next words, as in "cargo test".
+RUNNERS = "bun cargo docker gh git go make node npm npx pnpm python python3 spool swift uv yarn".split()
+CHECKS = re.compile(r"test|check\b|clippy|lint|jest|playwright|\btsc\b|mypy|ruff")
+
+
+def short_path(path, room):
+    """A name inside the project, or only the last part of any other path."""
+    path = os.path.normpath(os.path.join(room, path))
+    name = os.path.relpath(path, room) if path.startswith(room + os.sep) else os.path.basename(path)
+    return name[-120:] if name.isprintable() else "a file"
+
+
+def command_step(text, room, nested=False):
+    """What a shell line is for: its kind, and the program with plain words at
+    most. Arguments can hold secrets, so nothing else of the line is kept."""
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=";&|()<>\n")
+    lexer.whitespace, lexer.whitespace_split = " \t\r", True
+    lines, last = [([], [])], ""  # The words of each command, and the files it writes.
+    try:
+        for word in lexer:
+            if set(word) <= set(";&|()\n"):
+                lines.append(([], []))
+            elif last[:2] == "<<":
+                break  # A document in the line, not more commands.
+            elif last in (">", ">>") and not word.startswith("/dev/"):
+                lines[-1][1].append(word)
+            elif not set(last) & set("<>") and not set(word) <= set("<>&|"):
+                lines[-1][0].append(word)
+            last = word if set(word) <= set("<>&|") else ""
+    except ValueError:
+        pass  # An open quote. What came before it still counts.
+    found = []
+    for words, written in lines:
+        while words and (re.match(r"\w+=", words[0]) or words[0] in ("env", "time", "exec", "sudo")):
+            words = words[1:]
+        if words and written and words[0] in (*READS, "echo", "printf"):
+            found.append(("editing", short_path(written[-1], room), False))
+            continue
+        if not words or words[0] in ("cd", "export", "set", "echo", "true", "source", "."):
+            continue
+        name, rest = os.path.basename(words[0]), words[1:]
+        if name in ("bash", "sh", "zsh") and len(rest) > 1 and re.fullmatch("-[a-z]*c", rest[0]) and not nested:
+            return command_step(rest[1], room, True)
+        kind, target = "command", name if re.fullmatch(r"[\w.+-]{1,40}", name) else "a program"
+        undone = False
+        if name in RUNNERS:
+            if rest[:1] == ["-m"]:
+                rest = rest[1:]
+            if rest and re.fullmatch(r"[\w./-]+\.(py|js|mjs|ts|sh)", rest[0]):
+                target += " " + os.path.basename(rest[0])[:40]
+            else:
+                for word in rest[:2]:
+                    if not re.fullmatch(r"[a-z][a-z:_-]{0,23}", word):
+                        break
+                    target += " " + word
+        if name == "git" and rest:
+            undone = rest[0] in ("restore", "revert") or rest[0] == "checkout" and ("--" in rest or "." in rest) \
+                or rest[0] == "reset" and "--hard" in rest or rest[0] == "stash" and rest[1:2] in ([], ["push"])
+        if undone or name in ("apply_patch", "patch") or name == "sed" and any(re.match("-i|--in-place", w) for w in rest):
+            kind = "editing"
+        elif name in SEARCHES or target.startswith(("git grep", "git ls-files")):
+            kind = "searching"
+        elif name in READS:
+            kind = "reading"
+            if rest and re.search(r"[./]", rest[-1]) and not rest[-1].startswith("-"):
+                target = short_path(rest[-1], room)
+        elif CHECKS.search(target):
+            kind = "testing"
+        found.append((kind, target, undone))
+    order = ("testing", "editing", "command", "searching", "reading")
+    return min(found, key=lambda step: order.index(step[0]), default=("command", "shell", False))
+
+
+class Steps:
+    """Tells the engine what the agent does while it works, as short JSON lines
+    on stderr. Only when asked, and never what was read, written or said: a step
+    is a kind, its times, and the name of a file or program. The last line for a
+    number is the one that counts. See docs/protocol.md."""
+
+    def __init__(self):
+        self.on = os.environ.pop("LC_SPOOL_TRACE", None) == "1"
+        self.start, self.room = time.monotonic(), os.sep
+        self.count, self.open, self.changed, self.edits = 0, {}, [], set()
+        self.begin("model", "waiting")
+        self.flush()
+
+    def begin(self, key, kind, target=None, **more):
+        self.finish(key)
+        now = int((time.monotonic() - self.start) * 1000)
+        self.open[key] = step = {"kind": kind, "at": now, "end": None, "target": target, **more}
+        self.changed.append(step)
+
+    def finish(self, key, **more):
+        step = self.open.pop(key, None)
+        if step:
+            step.update(more, end=int((time.monotonic() - self.start) * 1000))
+            self.changed.append(step)
+
+    def flush(self):
+        changed, self.changed = self.changed, []
+        for step in {id(step): step for step in changed}.values() if self.on else ():
+            # A tool can answer in no time. The model cannot, so that is no step.
+            if "n" not in step and step["target"] is None and step["end"] is not None and step["end"] - step["at"] < 50:
+                continue
+            if "n" not in step:
+                self.count += 1
+                step["n"] = self.count
+            line = json.dumps({k: v for k, v in step.items() if v is not None and v is not False}, separators=(",", ":"))
+            with suppress(OSError):
+                os.write(2, line.encode() + b"\n")
+
+    def close(self):
+        for key in list(self.open):
+            self.finish(key)
+        self.flush()
+
+    def doing(self, kind):
+        """The provider says that the model does this from now on."""
+        if self.open.get("model", {}).get("kind") != kind:
+            self.begin("model", kind)
+
+    def did(self, kind, tokens=None):
+        """A whole message arrived. The time since the last event went into it."""
+        self.think(kind, tokens)
+        self.begin("model", "waiting")
+
+    def think(self, kind="thinking", tokens=None):
+        step = self.open.get("model")
+        if step:
+            self.finish("model", kind=kind if step["kind"] == "waiting" else step["kind"], tokens=tokens)
+
+    def tool(self, key, name, given):
+        self.think()
+        command = given.get("command", given.get("cmd"))
+        if isinstance(command, list):
+            command = shlex.join(map(str, command))
+        if isinstance(command, str):
+            kind, target, undone = command_step(command, self.room)
+            digest = hashlib.sha256(" ".join(command.split()).encode()).hexdigest()[:8]
+            return self.begin(key, kind, target, undone=undone, digest=digest)
+        kind = next((kind for kind, names in TOOLS if re.search(names, name.lower())), "command")
+        path = next((v for k, v in given.items() if re.search("path|file|dir", k) and isinstance(v, str)), None)
+        target = short_path(path, self.room) if path else name[:40]
+        old, new = (next((v for k, v in given.items() if k.startswith(side)), None) for side in ("old", "new"))
+        undone = old is not None and hash((target, new, old)) in self.edits
+        self.edits.add(hash((target, old, new)))
+        self.begin(key, kind, target, undone=undone)
+
+    def back(self, key, failed):
+        # A search that finds nothing also exits with an error.
+        self.finish(key, failed=failed and self.open.get(key, {}).get("kind") != "searching")
+        if not self.open:
+            self.begin("model", "waiting")
+
+    def feed(self, event):
+        """One event from Claude Code, Codex, Grok or Antigravity."""
+        kind, part = event.get("type"), event.get("subtype")
+        if event.get("event") == "step_update":
+            step = event["step_update"]
+            if step["step_type"] == "agent_response":
+                (self.doing if step["state"] == "ACTIVE" else self.did)("replying")
+        elif kind in ("result", "turn.completed") or "result" in event:
+            self.finish("model")
+        elif event.get("parent_tool_use_id"):
+            pass  # A helper's own steps. The call that started it is one step.
+        elif part == "thinking_tokens" or (kind, part) == ("thinking", "delta"):
+            self.doing("thinking")
+        elif kind == "thinking":
+            self.did("thinking")
+        elif kind == "retry" or part == "api_retry":
+            self.finish("model", kind="waiting", failed=True)
+            self.begin("model", "waiting")
+        elif kind in ("assistant", "user") and isinstance(event["message"].get("content"), list):
+            message = event["message"]
+            tokens = message.get("usage", {}).get("output_tokens") if message.get("stop_reason") else None
+            for block in message["content"]:
+                if block["type"] == "tool_use":
+                    self.tool(block["id"], block["name"], block["input"])
+                elif block["type"] == "tool_result":
+                    self.back(block["tool_use_id"], block.get("is_error") is True)
+                elif kind == "assistant":
+                    self.did("replying" if block["type"] == "text" else "thinking", tokens)
+        elif kind == "tool_call":
+            name, call = next(iter(event["tool_call"].items()))
+            if part == "started":
+                given = call["args"] if "args" in call else json.loads(call["arguments"])
+                self.tool(event["call_id"], call.get("name", name), given)
+            else:
+                self.back(event["call_id"], "success" not in call["result"])
+        elif kind in ("item.started", "item.completed"):
+            item, done = event["item"], kind == "item.completed"
+            name = item["type"]
+            if name in ("reasoning", "agent_message"):
+                if done:
+                    self.did("thinking" if name == "reasoning" else "replying")
+                return
+            if item["id"] not in self.open:
+                given = {"command": item["command"]} if "command" in item else {}
+                if item.get("changes"):
+                    given = {"path": item["changes"][0]["path"]}
+                self.tool(item["id"], item.get("tool", name), given)
+            if done:
+                self.back(item["id"], item.get("status") in ("failed", "declined") or item.get("exit_code") not in (0, None))
+
+    @contextmanager
+    def follow(self, output, room):
+        """Read a CLI's event stream while it is written, beside the call. The
+        reply never depends on this. Text without events stays one wait."""
+        if not self.on or WINDOWS:
+            yield
+            return
+        self.room, done = os.path.realpath(room), threading.Event()
+
+        def look():
+            at, rest = 0, b""
+            while True:
+                last = done.wait(0.1)
+                while data := os.pread(output.fileno(), 1 << 20, at):
+                    at += len(data)
+                    *lines, rest = (rest + data).split(b"\n")
+                    for line in lines:
+                        with suppress(Exception):
+                            self.feed(json.loads(line))
+                self.flush()
+                if last:
+                    return
+
+        thread = threading.Thread(target=look, daemon=True)
+        thread.start()
+        try:
+            yield
+        finally:
+            done.set()
+            thread.join()
 
 
 def model_feedback(request):
@@ -805,7 +1051,7 @@ def agy_session(start, model, tmp):
     return session
 
 
-def agy_result(stream, session, *, strict=False):
+def agy_result(stream, session, *, strict=False, steps=None):
     # A rate-limit string can be generated by the model. Only accept a
     # clean, single-turn response. Everything else remains unconfirmed.
     remaining = 3 * LIMIT
@@ -819,6 +1065,10 @@ def agy_result(stream, session, *, strict=False):
         require(remaining >= 0 and result is None)
         item = decode(line.decode())
         require(isinstance(item, dict) and "error" not in item)
+        if steps:
+            with suppress(Exception):
+                steps.feed(item)
+            steps.flush()
         if item.get("event") == "result":
             result = item.get("result")
             require(complete and isinstance(result, dict))
@@ -853,13 +1103,11 @@ def agy_request(args, tmp, env, prompt, *, strict=False):
         stderr=subprocess.DEVNULL, cwd=tmp, env=env,
     ) as cli:
         if WINDOWS:
-            from threading import Timer
-
             def expire():
                 with suppress(OSError):
                     cli.kill()
 
-            timer = Timer(args.timeout, expire)
+            timer = threading.Timer(args.timeout, expire)
             timer.start()
         try:
             line = cli.stdout.readline(LIMIT + 1)
@@ -868,7 +1116,7 @@ def agy_request(args, tmp, env, prompt, *, strict=False):
             message = {"event": "user", "message": {"content": prompt.decode()}}
             cli.stdin.write((json.dumps(message, ensure_ascii=False) + "\n").encode())
             cli.stdin.close()
-            reply = agy_result(cli.stdout, session, strict=strict)
+            reply = agy_result(cli.stdout, session, strict=strict, steps=args.steps)
             require(cli.wait(timeout=args.timeout) == 0)
             return reply
         finally:
@@ -916,7 +1164,7 @@ def cli_request(args, task, role, tmp, *, terminal=None):
             "multi_agent_v2",
         ):
             argv.extend(["--disable", feature])
-        argv.extend([*model, "-"])
+        argv.extend(["--json", *model, "-"])
     elif provider in ("claude", "glm"):
         argv = [
             "claude",
@@ -977,6 +1225,8 @@ def cli_request(args, task, role, tmp, *, terminal=None):
                 "1",
                 "--permission-mode",
                 "default",
+                "--output-format",
+                "stream-json",
                 "--prompt-file",
                 str(path),
                 *model,
@@ -1022,13 +1272,44 @@ def cli_request(args, task, role, tmp, *, terminal=None):
                 *model,
             ]
 
-    text, code = run_cli(args, argv, prompt, cwd, env, tmp, terminal=terminal)
+    text, code, tokens = run_cli(args, argv, prompt, cwd, env, tmp, terminal=terminal)
     if args.quota_events:
         return claude_result(
             text, code, strict=strict, terminal=terminal,
             expected_model=args.model if provider == "claude" else None,
         )
-    return text, None
+    return text, tokens
+
+
+def stream_reply(provider, output):
+    """The last thing the agent said and the tokens it used, from an event
+    stream. None when the CLI printed only text."""
+    said = tokens = first = None
+    finished = False
+    for line in output:
+        if first is None:
+            with suppress(ValueError):
+                first = json.loads(line)
+            if not isinstance(first, dict) or "type" not in first:
+                return None
+        event = decode(line.decode())
+        kind, usage = event["type"], event.get("usage") or {}
+        if kind == "assistant" and event.get("parent_tool_use_id") is None:
+            said = "".join(b["text"] for b in event["message"]["content"] if b["type"] == "text") or said
+        elif kind == "item.completed" and event["item"]["type"] == "agent_message":
+            said = event["item"]["text"]
+        elif kind in ("result", "turn.completed"):
+            finished = kind == "turn.completed" or event["subtype"] == "success" and event["is_error"] is False
+            # Grok repeats everything it said on the way here.
+            said = event["result"] if provider == "claude" else said or event.get("result")
+            spent = [usage.get(a, usage.get(b, 0)) for a, b in (("input_tokens", "inputTokens"), ("output_tokens", "outputTokens"))]
+            tokens = sum(spent) if all(type(n) is int and n >= 0 for n in spent) and any(spent) else None
+        elif kind == "turn.failed":
+            finished = False
+    if first is None:
+        return None
+    require(finished and isinstance(said, str) and len(said.encode()) <= LIMIT, "the agent did not finish")
+    return said, tokens
 
 
 def run_cli(args, argv, prompt, cwd, env, tmp, *, terminal=None):
@@ -1039,16 +1320,17 @@ def run_cli(args, argv, prompt, cwd, env, tmp, *, terminal=None):
         # and leave the caller waiting for the original child to exit.
         started = time.monotonic()
         remaining = 0 if WINDOWS else signal.setitimer(signal.ITIMER_REAL, 0)[0]
-        completed = subprocess.run(
-            cli_argv(argv),
-            input=prompt,
-            stdout=output,
-            stderr=subprocess.DEVNULL,
-            cwd=cwd,
-            env=env,
-            timeout=remaining or args.timeout,
-            check=not args.quota_events,
-        )
+        with args.steps.follow(output, cwd):
+            completed = subprocess.run(
+                cli_argv(argv),
+                input=prompt,
+                stdout=output,
+                stderr=subprocess.DEVNULL,
+                cwd=cwd,
+                env=env,
+                timeout=remaining or args.timeout,
+                check=not args.quota_events,
+            )
         if remaining:
             left = remaining - (time.monotonic() - started)
             if left <= 0:
@@ -1057,6 +1339,10 @@ def run_cli(args, argv, prompt, cwd, env, tmp, *, terminal=None):
         # A stream repeats the assistant reply in the final result.
         limit = 3 * LIMIT if args.quota_events else LIMIT
         output.seek(0)
+        reply = None if args.quota_events else stream_reply(args.provider, output)
+        if reply:
+            return reply[0], completed.returncode, reply[1]
+        output.seek(0)
         raw = output.read(limit + 1)
         if terminal is not None:
             terminal.stage = "reply_size"
@@ -1064,7 +1350,7 @@ def run_cli(args, argv, prompt, cwd, env, tmp, *, terminal=None):
         if terminal is not None:
             terminal.stage = "stream_decode"
         text = raw.decode()
-        return text, completed.returncode
+        return text, completed.returncode, None
 
 
 def project_copy(args, request, room):
@@ -1120,18 +1406,18 @@ def hands_command(args, room, prompt):
         return [
             "grok", "--no-auto-update", "--prompt-file", str(prompt), "--cwd", str(room), "--sandbox", "workspace",
             "--always-approve", "--deny", "MCPTool(*)", "--no-memory", "--max-turns", "200",
-            "--output-format", "json", *model,
+            "--output-format", "stream-json", *model,
         ], b""
     if args.provider == "claude":
         sandbox = {"enabled": True, "autoAllowBashIfSandboxed": True, "allowUnsandboxedCommands": False}
         return [
-            "claude", "--print", "--output-format", "json", "--permission-mode", "acceptEdits",
+            "claude", "--print", "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits",
             "--settings", json.dumps({"sandbox": sandbox}), "--strict-mcp-config", "--no-session-persistence",
             "--no-chrome", *model,
         ], prompt.read_bytes()
     return [
         "codex", "-a", "never", "exec", "--sandbox", "workspace-write", "--ephemeral", "--cd", str(room),
-        "-c", 'forced_login_method="chatgpt"', "-c", "mcp_servers={}", *model, "-",
+        "-c", 'forced_login_method="chatgpt"', "-c", "mcp_servers={}", "--json", *model, "-",
     ], prompt.read_bytes()
 
 
@@ -1151,15 +1437,8 @@ def hands_request(args, request, tmp):
 
         env["USER"] = pwd.getpwuid(os.geteuid()).pw_name
     argv, given = hands_command(args, room, prompt)
-    text, _ = run_cli(args, argv, given, room, env, tmp)
-    tokens = None
-    if args.provider != "codex":
-        result = decode(text)
-        require(isinstance(result, dict) and result.get("type") == "result" and result.get("is_error") is False)
-        text, usage = result["result"], result.get("usage") or {}
-        spent = [usage.get(k, 0) for k in ("input_tokens", "output_tokens")]
-        tokens = sum(spent) if all(type(n) is int and n >= 0 for n in spent) else None
-    require(isinstance(text, str) and text.strip(), "the agent said nothing")
+    text, _, tokens = run_cli(args, argv, given, room, env, tmp)
+    require(text.strip(), "the agent said nothing")
     edits, writable = {}, request["writable"] if request["role"] == "writer" else ()
     for name in writable:
         path = room / name
@@ -1313,6 +1592,7 @@ def options():
         )
     else:
         args.max_tokens = 4096
+    args.steps = Steps()
     return args
 
 
@@ -1528,6 +1808,8 @@ def main():
         diagnostic = dict(version=1, status="uncertain", stage=terminal.stage)
         sys.stdout.buffer.write(json.dumps(diagnostic, separators=(",", ":")).encode())
         sys.exit(70)
+    finally:
+        args.steps.close()
 
 
 if __name__ == "__main__":

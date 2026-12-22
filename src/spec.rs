@@ -280,6 +280,10 @@ pub struct Mission {
     pub requires: Vec<String>,
     #[serde(default)]
     pub allow_resources: Vec<String>,
+    /// What an earlier job on the same files cost, for agents to read. Never
+    /// part of the mission, its hash or its evidence.
+    #[serde(skip)]
+    pub last_time: String,
 }
 fn once() -> u8 {
     1

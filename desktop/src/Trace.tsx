@@ -1,0 +1,195 @@
+import { memo, useCallback, useEffect, useId, useState, type KeyboardEvent } from 'react'
+import { Brain, ChevronRight, FileText, FlaskConical, Hourglass, MessageSquareText, Pencil, Search, SquareTerminal, Undo2, X, type LucideIcon } from 'lucide-react'
+import { absolute, duration, formatNum, ms, pretty, time as clock } from './model'
+import { Spin, Validator, WorkerLabel, WorkerNames } from './ui'
+import './trace.css'
+import type { App } from './useSpool'
+import type { ActivityCall, Step, StepKind, TimeSplit, Trace, TraceCall } from './types'
+
+// In the order of every bar. Kinds that belong together share a hue.
+const kinds:Record<StepKind,{label:string;icon:LucideIcon}>={
+  thinking:{label:'Thinking',icon:Brain},replying:{label:'Replying',icon:MessageSquareText},
+  reading:{label:'Reading',icon:FileText},searching:{label:'Searching',icon:Search},editing:{label:'Editing',icon:Pencil},
+  command:{label:'Running',icon:SquareTerminal},testing:{label:'Testing',icon:FlaskConical},waiting:{label:'Waiting',icon:Hourglass},
+}
+const order=Object.keys(kinds) as StepKind[]
+const color=(kind:StepKind)=>'var(--step-'+kind+')'
+const share=(part:number,total:number)=>part*100<total?'<1%':Math.round(part*100/total)+'%'
+
+function parts(time:TimeSplit,total:number){
+  const rows=order.flatMap(kind=>time[kind]?[{kind:kind as StepKind|null,label:kinds[kind].label,took:time[kind]}]:[])
+  const rest=total-rows.reduce((n,r)=>n+r.took,0)
+  return rest*100>=total?[...rows,{kind:null,label:'Not recorded',took:rest}]:rows
+}
+/** How a time splits, as one bar. */
+export function Split({time,total}:{time:TimeSplit;total:number}){
+  const rows=parts(time,total).map(r=>({...r,says:r.label+' '+ms(r.took)+', '+share(r.took,total)}))
+  return <span className="split" role="img" aria-label={rows.map(r=>r.says).join('. ')}>{rows.map(r=>
+    <i key={r.label} title={r.says} style={{flexGrow:r.took,background:r.kind?color(r.kind):undefined}}/>)}</span>
+}
+/** The same in words. */
+export function SplitList({time,total}:{time:TimeSplit;total:number}){
+  return <ul className="splitList">{parts(time,total).map(r=>{
+    const Icon=r.kind&&kinds[r.kind].icon
+    return <li key={r.label}><i style={{background:r.kind?color(r.kind):undefined}}/>{Icon&&<Icon size={13}/>}{r.label}<b>{ms(r.took)}</b>{share(r.took,total)}</li>})}</ul>
+}
+
+/** Where space is short, folders give way before the file name does. */
+export function Target({text}:{text:string}){
+  const cut=text.lastIndexOf('/')+1||text.length
+  return <code className="target"><span>{text.slice(0,cut)}</span>{text.slice(cut)}</code>
+}
+
+const callKey=(c:ActivityCall)=>c.worker+'-'+c.step+'-'+c.start
+/** A run opens as its job while the queue still knows it. */
+export function openTrace(app:App,run:string,c?:ActivityCall){
+  const id=run.replace(/^q-/,''), call=c?callKey(c):''
+  if(app.requireTrust())app.open(app.snapshot?.queue.jobs.some(j=>j.run===run)?{type:'job',id,call}:{type:'trace',run,call})
+}
+
+// A call at work lasts until now. Its first step can come before the next tick.
+const length=(c:TraceCall,now:number)=>c.elapsed_ms??Math.max(1,((c.end??now)-c.start)*1000,...(c.steps??[]).map(s=>s.end??s.at))
+/** Tools can run side by side. Each moment counts once. */
+function split(steps:Step[],total:number){
+  const time:TimeSplit={}
+  let until=0
+  for(const s of steps){
+    const end=s.end??total
+    if(end>until){time[s.kind]=(time[s.kind]??0)+end-Math.max(s.at,until);until=end}
+  }
+  return time
+}
+
+const says=(s:Step,total:number)=>[
+  ms((s.end??total)-s.at),kinds[s.kind].label+(s.target?' '+s.target:''),
+  (s.end==null?'Since ':'From ')+ms(s.at)+(s.end==null?', still going':' to '+ms(s.end))+', '+share((s.end??total)-s.at,total)+' of the call',
+  ...(s.failed?['Failed']:[]),...(s.undone?['Put back what was there before']:[]),...(s.tokens?[formatNum(s.tokens)+' tokens']:[]),
+]
+const Row=memo(function Row({id,s,total,tip,show}:{id:string;s:Step;total:number;tip:''|'above'|'below';show:(n:number)=>void}){
+  const {label,icon:Icon}=kinds[s.kind], end=s.end??total, middle=Math.min(100,(s.at+end)/2/total*100)
+  const [took,what,...rest]=says(s,total)
+  return <li id={id+s.n} role="option" aria-selected={!!tip} aria-label={[what,took,...rest].join('. ')} onPointerEnter={()=>show(s.n)}>
+    <span className="stepName"><Icon size={13} style={{color:color(s.kind)}}/>{label}{s.target&&<Target text={s.target}/>}
+      {s.failed&&<em className="bad"><X size={12}/>Failed</em>}{s.undone&&<em className="warn"><Undo2 size={12}/>Taken back</em>}</span>
+    <span className="stepTrack"><i className={s.failed?'failed':s.end==null?'open':undefined}
+      style={{left:'min('+s.at/total*100+'%, 100% - 3px)',width:'max(3px, '+Math.min(end,total)/total*100+'% - '+s.at/total*100+'%)',background:color(s.kind)}}/>
+      {tip&&<span className={'callTip '+tip} role="tooltip" style={{left:middle+'%',['--at' as string]:-middle+'%'}}>
+        <b>{took}</b>{what}{rest.map(line=><span key={line}>{line}</span>)}</span>}</span>
+    <time>{took}</time>
+  </li>
+})
+
+const ticks=[100,200,500,1000,2000,5000,10_000,15_000,30_000,60_000,120_000,300_000,600_000,1_200_000,3_600_000]
+const FIRST=200
+function Steps({steps,total}:{steps:Step[];total:number}){
+  const [tip,setTip]=useState<{n:number;side:'above'|'below'}>()
+  const [all,setAll]=useState(false)
+  const id=useId()
+  const rows=all?steps:steps.slice(0,FIRST)
+  const every=ticks.find(t=>total/t<=5)??total
+  const show=useCallback((n:number,move=false)=>{
+    const row=document.getElementById(id+n)!
+    if(move)row.scrollIntoView({block:'nearest'})
+    // The dialog scrolls, and would cut off a tip above its first visible row.
+    const room=row.getBoundingClientRect().top-row.closest('.body')!.getBoundingClientRect().top
+    setTip({n,side:room<100?'below':'above'})
+  },[id])
+  function key(e:KeyboardEvent){
+    const at=rows.findIndex(s=>s.n===tip?.n), last=rows.length-1
+    const next={ArrowDown:at+1,ArrowUp:at-1,PageDown:at+10,PageUp:at-10,Home:0,End:last}[e.key]
+    if(next===undefined)return
+    e.preventDefault()
+    show(rows[Math.min(last,Math.max(0,next))].n,true)
+  }
+  return <div className="steps">
+    <div className="stepAxis" aria-hidden><span/><span>{Array.from({length:Math.ceil(total/every)},(_,i)=>i*every).filter(t=>t<total*.94).map(t=>
+      <time key={t} style={{left:t/total*100+'%'}}>{t?ms(t):'0'}</time>)}</span></div>
+    <ul role="listbox" tabIndex={0} aria-label="Steps" aria-activedescendant={tip&&id+tip.n} style={{['--every' as string]:every/total*100+'%'}}
+      onKeyDown={key} onFocus={e=>{if(e.currentTarget.matches(':focus-visible'))show(tip?.n??rows[0].n)}} onBlur={()=>setTip(undefined)} onPointerLeave={()=>setTip(undefined)}>
+      {rows.map(s=><Row key={s.n} id={id} s={s} total={total} tip={tip?.n===s.n?tip.side:''} show={show}/>)}</ul>
+    {rows.length<steps.length&&<button className="btn" onClick={()=>setAll(true)}>Show all {formatNum(steps.length)} steps</button>}
+  </div>
+}
+
+const outcomes:Record<ActivityCall['outcome'],string>={working:'Working now',replied:'',quota:'Out of quota',declined:'Declined',
+  rejected:'The answer could not be used',stopped:'Ended without an answer',lost:'Lost contact'}
+function Call({c,total,first,alone}:{c:TraceCall;total:number;first:boolean;alone:boolean}){
+  const [open,setOpen]=useState(first)
+  const steps=c.steps??[]
+  return <details className="traceCall" id={callKey(c)} open={open} onToggle={e=>setOpen(e.currentTarget.open)}>
+    <summary><ChevronRight size={13}/><WorkerLabel id={c.worker}/><span>{c.role==='reader'?'Reviewing':'Writing'}{c.notes>0&&(c.notes===1?' with your note':' with '+c.notes+' notes')}</span>
+      {outcomes[c.outcome]&&<span className={c.outcome==='working'?'blue':'warn'}>{outcomes[c.outcome]}</span>}
+      <span className="push"/>{!alone&&<Split time={split(steps,total)} total={total}/>}<time>{ms(total)}</time></summary>
+    {open&&(steps.length?<Steps steps={steps} total={total}/>:<p className="caption">{c.outcome==='working'?'No steps yet.':'This worker did not tell its steps, so only the whole call was timed.'}</p>)}
+    {open&&c.truncated&&<p className="caption">This call had more steps than Spool keeps.</p>}
+  </details>
+}
+
+function Record({events}:{events:Trace[]}){
+  return <details className="record"><summary><ChevronRight size={13}/>Record<span>{events.length} events</span></summary>
+    <div className="events">{[...events].reverse().map(e=><details key={e.seq}>
+      <summary><ChevronRight size={13}/><time title={absolute(e.at)}>{clock(e.at)}</time><b>{pretty(e.event)}</b>
+        {Array.isArray(e.detail.workers)&&<WorkerNames ids={e.detail.workers}/>}
+        {Array.isArray(e.detail.notes)&&<span className="brandText">With {e.detail.notes.length===1?'your note':e.detail.notes.length+' notes'}</span>}
+        {typeof e.detail.passed==='boolean'&&<span className={e.detail.passed?'good':'bad'}>{e.detail.passed?'Passed':'Failed'}</span>}
+        {typeof e.detail.elapsed_ms==='number'&&<span>{ms(e.detail.elapsed_ms)}</span>}
+      </summary>
+      <pre>{JSON.stringify(e.detail,null,2)}</pre>
+    </details>)}</div></details>
+}
+
+type Attempt={step:number;calls:{c:TraceCall;total:number}[];check?:{passed:boolean;took:number}}
+function attempts(events:Trace[],now:number){
+  const rows:Attempt[]=[]
+  events.forEach((e,i)=>{
+    const step=Number(e.detail.step??1)
+    let row=rows.at(-1)
+    if(e.calls?.length){
+      if(row?.step!==step)rows.push(row={step,calls:[]})
+      row.calls.push(...e.calls.map(c=>({c,total:length(c,now)})))
+    }
+    if(e.event==='check'&&row?.step===step)row.check={passed:e.detail.passed===true,took:e.at-events[i-1].at}
+  })
+  return rows
+}
+
+/** Every call of a run, step by step. Follows a run while an agent works. */
+export function TraceView({app,run,live=false,focus}:{app:App;run:string;live?:boolean;focus?:string}){
+  const [events,setEvents]=useState<Trace[]>()
+  const [failure,setFailure]=useState('')
+  const {call,now}=app
+  useEffect(()=>{
+    let alive=true
+    let timer:ReturnType<typeof setTimeout>
+    async function get(){
+      let more=live
+      try{
+        const rows=await call<Trace[]>({op:'trace',run})
+        if(!alive)return
+        more||=rows.some(e=>e.calls?.some(c=>c.outcome==='working'))
+        setEvents(rows);setFailure('')
+      }catch(e){if(alive)setFailure(String(e))}
+      if(alive&&more)timer=setTimeout(get,1500)
+    }
+    void get()
+    return()=>{alive=false;clearTimeout(timer)}
+  },[call,run,live])
+  const ready=!!events
+  useEffect(()=>{if(ready&&focus)document.getElementById(focus)?.scrollIntoView({block:'nearest'})},[ready,focus])
+  if(!events)return failure?<div className="errorBox">{failure}</div>:<Spin text="Reading receipt…"/>
+  const rows=attempts(events,now), calls=rows.flatMap(r=>r.calls)
+  const total=calls.reduce((n,r)=>n+r.total,0), tokens=calls.reduce((n,r)=>n+(r.c.tokens??0),0)
+  const time:TimeSplit={}
+  for(const r of calls)for(const [kind,took] of Object.entries(split(r.c.steps??[],r.total)) as [StepKind,number][])time[kind]=(time[kind]??0)+took
+  const chosen=calls.some(r=>callKey(r.c)===focus)?focus:calls.length?callKey(calls.at(-1)!.c):''
+  return <div className="trace">
+    {failure&&<div className="errorBox">{failure}</div>}
+    {calls.length>0&&<div className="traceTotal"><p><b>{ms(total)}</b> of agent time in {calls.length===1?'1 call':calls.length+' calls'}{tokens>0&&', '+formatNum(tokens)+' tokens'}</p>
+      <Split time={time} total={total}/><SplitList time={time} total={total}/></div>}
+    {rows.map((r,i)=><section key={i}>
+      <h3>Attempt {r.step}{r.check&&<><Validator passed={r.check.passed}/>{r.check.took>0&&<span>checks took {duration(r.check.took)}</span>}</>}</h3>
+      {r.calls.map(({c,total})=><Call key={callKey(c)} c={c} total={total} first={callKey(c)===chosen||c.outcome==='working'} alone={calls.length===1}/>)}
+    </section>)}
+    <Record events={events}/>
+  </div>
+}

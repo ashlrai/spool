@@ -9,11 +9,40 @@ You can watch a fully autonomous shift here without touching it, or press
 * **The timeline** has one row for each agent. A solid bar is a call that
   passed, a hatched bar is one that did not. Idle time stays empty.
 * **What happened** lists results, newest first. Select one to open its job.
+* Select a bar, a finished call or the steps button on a card to [follow that
+  call](#follow-a-call-step-by-step).
 * The cup icon counts the computers that Spool is [keeping
   awake](queue.md#keep-computers-awake).
 
 The Overview shows the same cards while agents work. Change the time range to
 look back as far as a week.
+
+## Follow a call step by step
+
+A trace shows what an agent did in the order it happened: thinking, reading,
+searching, editing, running a command, running its own tests, waiting for the
+provider and replying. Each row has the file or program and its exact time. The
+bar on top shows how all of it splits. A trace grows while the agent works. You
+also find it in every job, under **Trace**.
+
+```sh
+spool trace q-JOB | jq -c 'select(.event == "dispatch") | .calls[]'
+```
+
+Each call has its `worker`, `role`, `outcome`, `elapsed_ms`, reported `tokens`
+and `steps`. The `at` and `end` of a step are milliseconds from the start of the
+call. `steps` is null for calls from before Spool recorded them and for a worker
+that does not tell.
+
+Claude Code, Codex, Grok and Antigravity tell their steps as they go. On Windows
+only Antigravity does. Devin, model servers and command line tools that print
+only text say nothing until they answer, so their time is one step called
+waiting. Spool keeps a kind, times and
+the name of a file or program. It never keeps what was said, the arguments of a
+command or the content of a file. A [worker of your
+own](protocol.md#tell-what-a-call-is-doing) can tell its steps too.
+
+[Where the time goes](analytics.md#see-where-the-time-goes) adds this up.
 
 ## Read it from an agent
 

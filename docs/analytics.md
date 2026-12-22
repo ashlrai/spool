@@ -34,6 +34,30 @@ Each row counts `runs` once per run that dispatched work to that row. A retry in
 - `tokens` sums worker-reported values where present. `token_samples` counts those reports. `latency_samples` counts successful replies with per-call timing. For older single-worker batches the joined duration is used. Shared parallel timings are never assigned to individual readers. `p50_ms` and `p95_ms` use nearest rank and are null without samples.
 - `previous_calls` shows how many calls in that row came from other revisions. A reused worker ID can represent different configurations over time.
 
+### See where the time goes
+
+`spool trace --summary` adds up what agents did [step by
+step](live.md#follow-a-call-step-by-step). Analytics in the app shows it as
+**Where time goes** and **Done again or for nothing**.
+
+```sh
+spool trace --summary --days 30 | jq '.workers, .waste[:5]'
+```
+
+- `workers` has the `calls` of each worker, how many of them told their steps in `traced`, their total `ms`, `time` by kind of step and `untold_ms` for the rest. Steps that ran side by side count once.
+- `waste` lists what cost time and led to nothing, most time first. Each row has a `count`, the time in `ms` and up to 20 `runs` as evidence.
+
+| `kind` | Meaning |
+| --- | --- |
+| `reread` | Reading a file again in the same call with no edit to it in between. Listed from the third read on, since a second is often another part of the file. |
+| `retry` | The same command failing again after it failed. |
+| `idle` | A wait of 30 seconds or longer. Not counted when waiting is all a worker told. |
+| `undone` | An edit that put back what was there before. |
+| `no_answer`, `bad_answer` | A call that ended without an answer, or with one that could not be used. |
+| `failed_check` | A proposal that failed the job's checks. |
+
+The [improvement loop](improve.md) works from the same numbers. This report names runs and files, so look at it before you share it.
+
 ### Coverage and limits
 
 `coverage.records` counts readable records scanned, including records outside the requested window. `unreadable` counts entries that could not be read consistently, including malformed, linked, oversized or changing receipts. The report suppresses private path and parser errors. Retry after a running job settles if coverage looks incomplete.

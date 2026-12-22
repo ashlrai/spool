@@ -76,7 +76,7 @@ impl Observation {
             return Self::unknown("probe_unsupported");
         }
         let mut result = Self::unknown("probe_failed");
-        let Ok(out) = transport::worker(r, None) else {
+        let Ok(out) = transport::worker(r, None, None) else {
             return result;
         };
         if !out.success {

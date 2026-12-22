@@ -37,6 +37,7 @@ mod storage;
 mod store;
 mod team;
 mod topology;
+mod trace;
 mod transport;
 mod upkeep;
 mod vault;
@@ -293,8 +294,8 @@ enum Command {
     CheckReading,
     #[command(hide = true)]
     CheckVerdict,
-    /// Print metadata-only JSONL for one run.
-    Trace { id: String },
+    /// Print metadata-only JSONL for one run, or sum up where recent work spent its time.
+    Trace(trace::Options),
     /// Abandon an uncertain run after independently confirming all workers stopped.
     Settle {
         id: String,
@@ -401,15 +402,13 @@ fn app(cli: Cli) -> Result<Value> {
             patch::emit(state, mission, id)?;
             return Ok(Value::Null);
         }
-        Command::Status(overview::Options { id: Some(id), .. }) | Command::Trace { id } => {
+        Command::Trace(trace::Options { id: Some(id), .. }) => {
+            trace::print(state, id)?;
+            return Ok(Value::Null);
+        }
+        Command::Status(overview::Options { id: Some(id), .. }) => {
             let dir = run_dir(state, id)?;
             let rec: Record = read(&dir.join("record.json"))?;
-            if matches!(cmd, Command::Trace { .. }) {
-                for event in rec.events {
-                    println!("{event}");
-                }
-                return Ok(Value::Null);
-            }
             let mut summary = rec.summary(&dir)?;
             let ledger = Ledger::load(state)?;
             let pending = ledger.pending.get(id);
@@ -508,6 +507,9 @@ fn app(cli: Cli) -> Result<Value> {
     }
     if let Command::Analytics(options) = cmd {
         return analytics::run(&pool, state, options);
+    }
+    if let Command::Trace(options) = cmd {
+        return trace::summary(&pool, state, &options);
     }
     if let Command::Compute(options) = cmd {
         return compute::run(&pool, state, options);

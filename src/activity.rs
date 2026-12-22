@@ -16,7 +16,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-const MAX_RUNS: usize = 500;
+pub(crate) const MAX_RUNS: usize = 500;
 const MAX_BODY: u64 = 8 * 1024 * 1024;
 const MAX_SCAN: u64 = 64 * 1024 * 1024;
 
@@ -28,24 +28,29 @@ pub struct Options {
 }
 
 #[derive(Serialize)]
-struct Call {
-    worker: String,
-    role: String,
-    step: u64,
+pub(crate) struct Call {
+    /// Which event of the record sent it. Its steps are kept by this number.
+    #[serde(skip)]
+    pub(crate) event: usize,
+    pub(crate) worker: String,
+    pub(crate) role: String,
+    pub(crate) step: u64,
     start: u64,
     /// Absent while the agent is still working.
-    end: Option<u64>,
-    elapsed_ms: Option<u64>,
-    outcome: &'static str,
+    pub(crate) end: Option<u64>,
+    pub(crate) elapsed_ms: Option<u64>,
+    pub(crate) outcome: &'static str,
     /// How many of the operator's notes this call carried.
     notes: usize,
+    #[serde(skip)]
+    pub(crate) tokens: Option<u64>,
 }
 
 #[derive(Serialize)]
-struct Mark {
+pub(crate) struct Mark {
     at: u64,
-    kind: &'static str,
-    step: u64,
+    pub(crate) kind: &'static str,
+    pub(crate) step: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     worker: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -64,7 +69,7 @@ struct Run {
 
 /// Only the process running a job holds its lock. An old open call without one
 /// belongs to a Spool that stopped, and nobody is working on it.
-fn alive(dir: &Path) -> bool {
+pub(crate) fn alive(dir: &Path) -> bool {
     fs::File::open(dir.join("lock"))
         .is_ok_and(|f| matches!(f.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
 }
@@ -81,11 +86,11 @@ fn outcome(kind: &str) -> Option<&'static str> {
     })
 }
 
-fn trace(record: &Record, alive: bool) -> (Vec<Call>, Vec<Mark>) {
+pub(crate) fn trace(record: &Record, alive: bool) -> (Vec<Call>, Vec<Mark>) {
     let mut calls: Vec<Call> = Vec::new();
     let mut marks = Vec::new();
     let mut open = 0;
-    for event in &record.events {
+    for (index, event) in record.events.iter().enumerate() {
         let detail = &event["detail"];
         let at = event["at"].as_u64().unwrap_or(0);
         let step = detail["step"].as_u64().unwrap_or(0);
@@ -107,6 +112,7 @@ fn trace(record: &Record, alive: bool) -> (Vec<Call>, Vec<Mark>) {
                 .find(|c| c.end.is_none() && detail["worker"] == c.worker)
             {
                 call.outcome = outcome;
+                call.tokens = detail["tokens"].as_u64();
                 call.elapsed_ms = detail["elapsed_ms"].as_u64();
                 call.end = Some(match call.elapsed_ms {
                     // Parallel results are recorded together, after the last.
@@ -121,6 +127,8 @@ fn trace(record: &Record, alive: bool) -> (Vec<Call>, Vec<Mark>) {
                 open = calls.len();
                 for worker in detail["workers"].as_array().into_iter().flatten() {
                     calls.push(Call {
+                        event: index,
+                        tokens: None,
                         worker: worker.as_str().unwrap_or("").into(),
                         role: text("role").unwrap_or_default(),
                         step,
@@ -130,6 +138,13 @@ fn trace(record: &Record, alive: bool) -> (Vec<Call>, Vec<Mark>) {
                         outcome: "working",
                         notes: detail["notes"].as_array().map_or(0, Vec::len),
                     });
+                }
+            }
+            // A call without a reply has no time of its own. Alone, it took as
+            // long as the wait for it.
+            "joined" => {
+                if let [call] = &mut calls[open..] {
+                    call.elapsed_ms = call.elapsed_ms.or(detail["elapsed_ms"].as_u64());
                 }
             }
             "check" => mark(
@@ -155,9 +170,15 @@ fn trace(record: &Record, alive: bool) -> (Vec<Call>, Vec<Mark>) {
     (calls, marks)
 }
 
-pub fn run(state: &Path, options: &Options) -> Result<Value> {
-    let as_of = now();
-    let since = as_of.saturating_sub(u64::from(options.minutes) * 60);
+/// Read the runs that changed since then, newest first and within fixed
+/// limits. Returns what was made of them, how many could not be read, and
+/// whether a limit left some out.
+pub(crate) fn scan<T>(
+    state: &Path,
+    since: u64,
+    most: usize,
+    mut read: impl FnMut(&Path, Record, bool) -> T,
+) -> Result<(Vec<T>, usize, bool)> {
     let floor = SystemTime::UNIX_EPOCH + Duration::from_secs(since);
     let runs = state.join("runs");
     let mut found = Vec::new();
@@ -176,16 +197,16 @@ pub fn run(state: &Path, options: &Options) -> Result<Value> {
         }
     }
     found.sort_unstable();
-    let mut truncated = found.len() > MAX_RUNS;
+    let mut truncated = found.len() > most;
     let mut left = MAX_SCAN;
     let mut rows = Vec::new();
-    for (_, path, size) in found.into_iter().take(MAX_RUNS) {
+    for (_, path, size) in found.into_iter().take(most) {
         if size > left {
             truncated = true;
             break;
         }
         left -= size;
-        let row = (|| -> Result<Run> {
+        let row = (|| -> Result<T> {
             let mut raw = Vec::new();
             queue::open_receipt(&path)?
                 .take(MAX_BODY + 1)
@@ -193,28 +214,36 @@ pub fn run(state: &Path, options: &Options) -> Result<Value> {
             ensure!(raw.len() as u64 <= MAX_BODY, "run is too large");
             let record: Record = serde_json::from_slice(&raw)?;
             let dir = path.parent().context("run folder")?;
-            let live = alive(dir);
-            let (mut calls, mut marks) = trace(&record, live);
-            calls.retain(|c| c.end.is_none_or(|end| end >= since));
-            marks.retain(|m| m.at >= since);
-            let status = match record.status.as_str() {
-                "running" if !live => "interrupted",
-                status => status,
-            };
-            Ok(Run {
-                job: record.id.strip_prefix("q-").map(str::to_owned),
-                status: status.into(),
-                units: record.units,
-                calls,
-                marks,
-                run: record.id,
-            })
+            Ok(read(dir, record, alive(dir)))
         })();
         match row {
             Ok(row) => rows.push(row),
             Err(_) => unreadable += 1,
         }
     }
+    Ok((rows, unreadable, truncated))
+}
+
+pub fn run(state: &Path, options: &Options) -> Result<Value> {
+    let as_of = now();
+    let since = as_of.saturating_sub(u64::from(options.minutes) * 60);
+    let (rows, unreadable, truncated) = scan(state, since, MAX_RUNS, |_, record, live| {
+        let (mut calls, mut marks) = trace(&record, live);
+        calls.retain(|c| c.end.is_none_or(|end| end >= since));
+        marks.retain(|m| m.at >= since);
+        let status = match record.status.as_str() {
+            "running" if !live => "interrupted",
+            status => status,
+        };
+        Run {
+            job: record.id.strip_prefix("q-").map(str::to_owned),
+            status: status.into(),
+            units: record.units,
+            calls,
+            marks,
+            run: record.id,
+        }
+    })?;
     Ok(json!({
         "version":1, "as_of":as_of, "since":since, "runs":rows,
         "unreadable":unreadable, "truncated":truncated

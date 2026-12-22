@@ -410,6 +410,7 @@ impl Snapshot {
             attempts: 1,
             requires: vec![],
             allow_resources: self.resources.clone(),
+            last_time: String::new(),
         })
     }
 

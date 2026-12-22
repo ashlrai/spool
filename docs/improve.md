@@ -17,6 +17,13 @@ Refusals and their reasons shape the next request, so the same idea does not
 come back. A part rests once no question finds anything new, and wakes up when
 its files change.
 
+Each request also says what was measured. Spool records [what agents do in a
+call](live.md#follow-a-call-step-by-step), so a request lists how long recent
+work on those files took and what was done again or for nothing. For a part that
+runs agents itself, set `"all_runs": true` to list all recent work. Every other
+job gets a short note when an earlier one worked on the same files: what took
+long and what failed. Both are marked as recorded data and never as instructions.
+
 ## Start
 
 Your project needs [checks](#checks) and a [pool](../README.md#connect-your-own-compute)
