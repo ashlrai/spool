@@ -642,9 +642,11 @@ pub fn tree_hash(dir: &Path) -> Result<String> {
 }
 
 pub fn settle(state: &Path, id: &str) -> Result<()> {
-    // Somebody deleted the folder, so no record is left to mark. The units stay
-    // spent, but the reservation must not hold its slot forever.
-    if !run_dir(state, id)?.try_exists()? && Ledger::load(state)?.pending.contains_key(id) {
+    // Somebody deleted the folder or part of it, so no record is left to mark.
+    // The units stay spent, but the reservation must not hold its slot forever.
+    let dir = run_dir(state, id)?;
+    if !dir.join("record.json").try_exists()? && Ledger::load(state)?.pending.contains_key(id) {
+        let _guard = dir.is_dir().then(|| lock(&dir.join("lock"))).transpose()?;
         return change(state, |ledger| {
             ledger.pending.remove(id);
             Ok(())
