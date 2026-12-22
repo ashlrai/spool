@@ -297,6 +297,30 @@ fn lost_evidence_is_replaced_by_one_new_qualification() {
 }
 
 #[test]
+fn lost_evidence_for_a_newer_model_keeps_its_proven_predecessor() {
+    let f = Setup::new();
+    f.run("models --refresh --qualify --live");
+    f.inventory("example-2", true);
+    let newer = f.run("models --refresh --qualify --live");
+    assert_eq!(newer["tracks"]["worker"]["model"], "example-2", "{newer}");
+    let run = newer["checks"]["worker"]["run"].as_str().unwrap();
+    fs::remove_file(f.path().join(".spool/runs").join(run).join("record.json")).unwrap();
+    let report = f.run("models");
+    assert_eq!(report["tracks"]["worker"]["model"], "example-1", "{report}");
+    assert_eq!(report["tracks"]["worker"]["pending"], true);
+    assert_eq!(
+        f.run("plan mission.json --live")["models"]["worker"],
+        "example-1"
+    );
+    // The predecessor must not hide that the newer model needs a new check.
+    let again = f.run("models --qualify --live");
+    assert_eq!(again["checks"]["worker"]["status"], "verified", "{again}");
+    assert_eq!(again["tracks"]["worker"]["model"], "example-2");
+    assert_eq!(f.events().matches("call example-1").count(), 1);
+    assert_eq!(f.events().matches("call example-2").count(), 2);
+}
+
+#[test]
 fn tracked_worker_rejects_model_flag_as_program() {
     let mut f = Setup::new();
     f.1["resources"]["worker"]["command"] = json!(["--model", "legacy"]);
