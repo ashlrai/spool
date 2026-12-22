@@ -9,7 +9,7 @@ pub struct Options {
     #[arg(long, value_parser = ["accessibility", "automation"], requires = "expect_pool")]
     request: Option<String>,
     /// Require this exact pool_sha256 before opening a system prompt.
-    #[arg(long)]
+    #[arg(long, requires = "request")]
     expect_pool: Option<String>,
 }
 
