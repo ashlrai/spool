@@ -163,6 +163,16 @@ enum Receipt {
     },
 }
 
+fn delivered(pool: &Pool, state: &Path, scope: &str, id: &str) -> bool {
+    load(pool, state).ok().flatten().is_some_and(|t| {
+        t.pool_sha256 == scope
+            && t.bus
+                .deliveries
+                .get(id)
+                .is_some_and(|d| d.delivered.is_some())
+    })
+}
+
 // Never pass through interpreter output, service errors or local message text.
 fn accepted(
     pool: &Pool,
@@ -256,17 +266,7 @@ fn accepted(
                 pool_sha256,
                 id,
             },
-        ) => {
-            pool_sha256 == scope
-                && *id == opts.id
-                && load(pool, state).ok().flatten().is_some_and(|t| {
-                    t.pool_sha256 == scope
-                        && t.bus
-                            .deliveries
-                            .get(id)
-                            .is_some_and(|d| d.delivered.is_some())
-                })
-        }
+        ) => pool_sha256 == scope && *id == opts.id && delivered(pool, state, scope, id),
         (
             Action::Replies {
                 after: prior,
@@ -359,7 +359,19 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
     {
         return Ok(hold("local_hold"));
     }
-    Ok(invoke(path, scope, &opts.id, &args, &token)
-        .and_then(|out| accepted(pool, &state, &opts, scope, out))
-        .unwrap_or_else(|| hold("unavailable")))
+    let result = invoke(path, scope, &opts.id, &args, &token)
+        .and_then(|out| accepted(pool, &state, &opts, scope, out));
+    // The adapter can stop after recording the receipt but before printing
+    // it. The ledger, not the lost output, proves this delivery.
+    if result.is_none()
+        && matches!(opts.action, Action::Post(_))
+        && delivered(pool, &state, scope, &opts.id)
+    {
+        return Ok(json!(Receipt::Delivered {
+            version: 1,
+            pool_sha256: scope.to_owned(),
+            id: opts.id,
+        }));
+    }
+    Ok(result.unwrap_or_else(|| hold("unavailable")))
 }
