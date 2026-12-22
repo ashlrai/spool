@@ -35,20 +35,28 @@ def version(root):
 def bump(root, new):
     """Write one version everywhere it is stated, and nowhere else."""
     old = version(root)
-    for name in VERSIONED:
-        path = root / name
-        text = path.read_text(encoding="utf-8")
-        if name.endswith("lock"):
-            text = re.sub(rf'(name = "(?:ashlr-spool|spool-desktop)"\nversion = ")[0-9.]+"', rf'\g<1>{new}"', text)
-        elif name.endswith("Cargo.toml"):
-            text = text.replace(f'\nversion = "{old}"', f'\nversion = "{new}"', 1)
-        elif name.endswith(".md"):
-            text = text.replace(f"v{old}", f"v{new}")
-        else:
-            # Its own version comes first, and in the lock file twice.
-            text = text.replace(f'"version": "{old}"', f'"version": "{new}"', 2 if "lock" in name else 1)
-        path.write_text(text, encoding="utf-8")
-    check_versions("v" + new, root)
+    saved = []
+    try:
+        for name in VERSIONED:
+            path = root / name
+            text = path.read_text(encoding="utf-8")
+            saved.append((path, text))
+            if name.endswith("lock"):
+                text = re.sub(rf'(name = "(?:ashlr-spool|spool-desktop)"\nversion = ")[0-9.]+"', rf'\g<1>{new}"', text)
+            elif name.endswith("Cargo.toml"):
+                text = text.replace(f'\nversion = "{old}"', f'\nversion = "{new}"', 1)
+            elif name.endswith(".md"):
+                text = text.replace(f"v{old}", f"v{new}")
+            else:
+                # Its own version comes first, and in the lock file twice.
+                text = text.replace(f'"version": "{old}"', f'"version": "{new}"', 2 if "lock" in name else 1)
+            path.write_text(text, encoding="utf-8")
+        check_versions("v" + new, root)
+    except (OSError, ReleaseError):
+        # write_text clears the file on open. Put back what was there.
+        for path, text in saved:
+            path.write_text(text, encoding="utf-8")
+        raise
 
 
 def successor(old):
