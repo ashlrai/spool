@@ -261,6 +261,28 @@ fn preflight(
     Ok(peak)
 }
 
+// A cycle checks every round with this before its first round spends.
+fn check_samples(pool: &Pool, floor: usize, train: &[Task], test: &[Task]) -> Result<()> {
+    ensure!(
+        floor > 0 && !train.is_empty() && pool.actions.len() >= 2,
+        "supply a sample floor and at least two actions"
+    );
+    let families: BTreeSet<_> = train
+        .iter()
+        .chain(test)
+        .map(|t| t.mission.family.clone())
+        .collect();
+    for family in families {
+        for split in [train, test] {
+            ensure!(
+                split.iter().filter(|t| t.mission.family == family).count() >= floor,
+                "insufficient samples for {family}"
+            );
+        }
+    }
+    Ok(())
+}
+
 pub fn experiment(
     pool: &Pool,
     state: &Path,
@@ -286,23 +308,7 @@ pub fn experiment(
     let train = load(parent, &spec.train, &mut seen)?;
     let test = load(parent, &spec.test, &mut seen)?;
     let floor = spec.minimum_per_family;
-    ensure!(
-        floor > 0 && !train.is_empty() && pool.actions.len() >= 2,
-        "supply a sample floor and at least two actions"
-    );
-    let families: BTreeSet<_> = train
-        .iter()
-        .chain(&test)
-        .map(|t| t.mission.family.clone())
-        .collect();
-    for family in families {
-        for split in [&train, &test] {
-            ensure!(
-                split.iter().filter(|t| t.mission.family == family).count() >= floor,
-                "insufficient samples for {family}"
-            );
-        }
-    }
+    check_samples(pool, floor, &train, &test)?;
     let peak = preflight(pool, state, permissions, &base, &train, &test)?;
     fs::create_dir(out).context("use a fresh experiment output directory")?;
     let prefix = hash(&out.canonicalize()?)?[..12].to_string();
@@ -644,8 +650,9 @@ pub fn cycle(
         let path = parent.join(name);
         let experiment: Experiment = read(&path)?;
         let dir = path.parent().unwrap();
-        load(dir, &experiment.train, &mut seen)?;
-        load(dir, &experiment.test, &mut seen)?;
+        let train = load(dir, &experiment.train, &mut seen)?;
+        let test = load(dir, &experiment.test, &mut seen)?;
+        check_samples(pool, experiment.minimum_per_family, &train, &test)?;
         paths.push(path);
     }
     let work = load(parent, &spec.work, &mut seen)?;

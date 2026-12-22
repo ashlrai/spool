@@ -153,6 +153,42 @@ fn a_winning_policy_becomes_the_next_control_and_ties_do_not_replace_it() {
 }
 
 #[test]
+fn a_cycle_with_too_few_samples_in_a_later_round_is_rejected_before_spending() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    assert!(run(root, false, 20, false).status.success());
+    let ledger = root.join(".spool/capacity.json");
+    let before = fs::read(&ledger).unwrap();
+    let save = |name: &str, v: Value| fs::write(root.join(name), v.to_string()).unwrap();
+    for name in ["second-train", "second-test", "work"] {
+        fs::create_dir(root.join(name)).unwrap();
+        fs::write(root.join(name).join("answer"), name).unwrap();
+        let mut mission: Value =
+            serde_json::from_slice(&fs::read(root.join("train.json")).unwrap()).unwrap();
+        mission["root"] = json!(name);
+        save(&format!("{name}.json"), mission);
+    }
+    save(
+        "second.json",
+        json!({"train":["second-train.json"],"test":["second-test.json"],"minimum_per_family":2}),
+    );
+    save(
+        "cycle.json",
+        json!({"version":1,"rounds":["spec.json","second.json"],"work":["work.json"]}),
+    );
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .args(["cycle", "cycle.json", "--out", "rounds"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("insufficient samples for words"), "{err}");
+    assert_eq!(fs::read(&ledger).unwrap(), before);
+    assert!(!root.join("rounds").exists());
+}
+
+#[test]
 fn a_cycle_does_not_claim_credit_for_work_that_already_passed() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
