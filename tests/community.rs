@@ -7,13 +7,10 @@ mod support;
 
 const CASES: &str = "examples/community/cases.json";
 const SEEDS: &str = include_str!("../examples/community/cases.json");
-/// Open in every test here, whether or not somebody has solved it.
-const OPEN: &str = "alias-3";
 
 fn run(root: &Path, args: &[&str], expected: i32) -> std::process::Output {
     let out = Command::new(env!("CARGO_BIN_EXE_spool"))
         .current_dir(root)
-        .env("SPOOL_REOPEN_CASE", OPEN)
         .args(args)
         .output()
         .unwrap();
@@ -35,18 +32,18 @@ fn refusal(root: &Path, args: &[&str]) -> String {
     reply["error"].as_str().unwrap().to_owned()
 }
 
-/// The published cases, with the one in it that is open here.
-fn cases() -> String {
-    let start = format!("  \"{OPEN}\": ");
-    let line = |l: &str| match l.starts_with(&start) {
-        true => format!("{start}null,\n"),
-        false => format!("{l}\n"),
-    };
-    SEEDS.lines().map(line).collect()
-}
-
 fn cli(root: &Path, args: &[&str]) -> Value {
     serde_json::from_slice(&invoke(root, args, 0)).unwrap()
+}
+
+/// A challenge that nobody has solved. There is one until every kind has ended.
+fn open(root: &Path) -> String {
+    let list = cli(root, &["community", "list"]);
+    let mut rows = list["challenges"].as_array().unwrap().iter();
+    let row = rows
+        .find(|c| c["status"] == "open")
+        .expect("no open challenge");
+    row["id"].as_str().unwrap().to_owned()
 }
 
 #[test]
@@ -126,11 +123,11 @@ fn first_run_empty_project_lists_supported_files_without_changing_the_team() {
 fn every_challenge_runs_offline_and_published_cases_replay() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let seeds: Value = serde_json::from_str(&cases()).unwrap();
+    let seeds: Value = serde_json::from_str(SEEDS).unwrap();
     let list = cli(root, &["community", "list"]);
     let items = list["challenges"].as_array().unwrap();
-    assert_eq!(items.len(), seeds.as_object().unwrap().len());
-    assert!(items.len() >= 15);
+    // Every kind has at least its three first sizes.
+    assert!(items.len() >= 8 * 3);
     let mut covered = 0;
     for item in items {
         let id = item["id"].as_str().unwrap();
@@ -160,9 +157,10 @@ fn every_challenge_runs_offline_and_published_cases_replay() {
         assert_ne!(record["evidence"]["before"], record["evidence"]["after"]);
         assert_eq!(record.as_object().unwrap().len(), 5);
     }
-    assert!(covered >= 2);
+    assert_eq!(covered, seeds.as_object().unwrap().len());
     assert_eq!(list["covered"], covered);
     assert_eq!(list["open"], items.len() - covered);
+    assert!(items.len() > covered, "nothing is left to solve");
     assert!(!root.join(".spool").exists());
 }
 
@@ -214,10 +212,11 @@ fn only_small_typed_data_can_be_replayed_and_claimed_evidence_is_recomputed() {
 fn offline_queue_to_replayable_one_line_git_patch() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
+    let id = &open(root);
     let start = [
         "community",
         "prepare",
-        OPEN,
+        id,
         "private workspace",
         "--budget",
         "1",
@@ -255,7 +254,7 @@ fn offline_queue_to_replayable_one_line_git_patch() {
     assert_eq!(cli(root, &work)["units"], 1);
     assert_eq!(cli(root, &work)["finished"], 0);
     let record = cli(root, &export);
-    assert_eq!(record, cli(root, &["community", "demo", OPEN]));
+    assert_eq!(record, cli(root, &["community", "demo", id]));
     assert!(!record.to_string().contains("private"));
     fs::write(root.join("case.json"), record.to_string()).unwrap();
     let diff = invoke(
@@ -269,7 +268,12 @@ fn offline_queue_to_replayable_one_line_git_patch() {
     );
     assert!(!String::from_utf8_lossy(&diff).contains("private"));
     fs::create_dir_all(root.join("examples/community")).unwrap();
-    fs::write(root.join(CASES), cases()).unwrap();
+    fs::write(root.join(CASES), SEEDS.replace("\r\n", "\n")).unwrap();
+    let text = String::from_utf8(diff.clone()).unwrap();
+    let changed = text.lines().skip_while(|l| !l.starts_with("@@"));
+    let changed: Vec<_> = changed.filter(|l| l.starts_with(['+', '-'])).collect();
+    assert_eq!(changed.len(), 1, "{text}");
+    assert!(changed[0].starts_with(&format!("+  \"{id}\": [")), "{text}");
     fs::write(root.join("case.patch"), diff).unwrap();
     let applied = Command::new("git")
         .args([
@@ -283,15 +287,15 @@ fn offline_queue_to_replayable_one_line_git_patch() {
         .output()
         .unwrap();
     assert!(applied.status.success(), "{applied:?}");
-    let mut expected: Value = serde_json::from_str(&cases()).unwrap();
-    expected[OPEN] = record["values"].clone();
+    let mut expected: Value = serde_json::from_str(SEEDS).unwrap();
+    expected[id] = record["values"].clone();
     assert_eq!(
         serde_json::from_slice::<Value>(&fs::read(root.join(CASES)).unwrap()).unwrap(),
         expected
     );
     // A valid-looking replacement outside the original receipt is not exportable.
     let file = root.join(format!(
-        "private workspace/.spool/runs/q-{job}/candidate/case-{OPEN}.json"
+        "private workspace/.spool/runs/q-{job}/candidate/case-{id}.json"
     ));
     fs::write(file, "[]").unwrap();
     invoke(root, &export, 2);
@@ -301,6 +305,7 @@ fn offline_queue_to_replayable_one_line_git_patch() {
 fn user_selected_workers_can_hand_off_and_leave_no_account_data_in_a_case() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
+    let id = &open(root);
     // A local test double for a clean quota stop. The backup is the same
     // real compiled search worker used by demo. No provider is contacted.
     let python = if cfg!(windows) { "python" } else { "python3" };
@@ -321,7 +326,7 @@ sys.exit(75)"#;
         },
         "resources":{
             "priv-first":{"group":"priv-a","command":[python,"-I","-S","-c",stop],"probe":true,"units":1,"context_bytes":8192},
-            "priv-other":{"group":"priv-b","command":[env!("CARGO_BIN_EXE_spool"),"community","search",OPEN],"probe":true,"units":1,"context_bytes":8192}
+            "priv-other":{"group":"priv-b","command":[env!("CARGO_BIN_EXE_spool"),"community","search",id],"probe":true,"units":1,"context_bytes":8192}
         },
         "actions":{"primary":{"writer":"priv-first"},"alternate":{"writer":"priv-other"}}
     });
@@ -329,7 +334,7 @@ sys.exit(75)"#;
     for bad in ["priv-first,priv-first", "missing", ""] {
         invoke(
             root,
-            &["community", "prepare", OPEN, "work", "--resource", bad],
+            &["community", "prepare", id, "work", "--resource", bad],
             2,
         );
         assert!(!root.join("work").exists());
@@ -339,7 +344,7 @@ sys.exit(75)"#;
         &[
             "community",
             "prepare",
-            OPEN,
+            id,
             "work",
             "--resource",
             "priv-first,priv-other",
@@ -361,16 +366,17 @@ sys.exit(75)"#;
     assert_eq!(cli(root, &["usage"])["pending"], json!({}));
     let case = cli(root, &["community", "export", job]);
     assert!(!case.to_string().contains("priv-"));
-    assert_eq!(case, cli(root, &["community", "demo", OPEN]));
+    assert_eq!(case, cli(root, &["community", "demo", id]));
 }
 
 #[test]
 fn one_direct_mission_leaves_an_unrelated_queue_job_alone_and_never_overwrites_an_export() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
+    let id = &open(root);
     let prepared = cli(
         root,
-        &["community", "prepare", OPEN, "private", "--budget", "1"],
+        &["community", "prepare", id, "private", "--budget", "1"],
     );
     let pool = prepared["pool"].as_str().unwrap();
     let mission = prepared["mission"].as_str().unwrap();
@@ -401,7 +407,7 @@ fn one_direct_mission_leaves_an_unrelated_queue_job_alone_and_never_overwrites_a
     let result = cli(root, &export);
     assert_eq!(cli(root, &["community", "check", "mine.json"]), result);
     assert_eq!(
-        cli(root, &["community", "demo", OPEN, "--out", "again.json"]),
+        cli(root, &["community", "demo", id, "--out", "again.json"]),
         result
     );
     assert_eq!(
@@ -428,11 +434,7 @@ fn one_direct_mission_leaves_an_unrelated_queue_job_alone_and_never_overwrites_a
         "reviewed\n"
     );
     invoke(root, &export, 2);
-    fs::write(
-        root.join(format!("private/case-{OPEN}.json")),
-        "[1,2,3,4]\n",
-    )
-    .unwrap();
+    fs::write(root.join(format!("private/case-{id}.json")), "[1,2,3,4]\n").unwrap();
     invoke(
         root,
         &[
@@ -544,6 +546,30 @@ fn covered_challenges_allow_offline_practice_but_never_generate_a_duplicate_patc
         &["--pool", pool, "community", "export", job, "--patch"],
         2,
     );
+}
+
+#[test]
+fn a_size_that_is_not_open_yet_can_be_checked_but_not_published() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let offered = cli(root, &["community", "list"])["challenges"].to_string();
+    // Every size opens one day. These are the last of their kinds.
+    let last = [("alias-32", [1, 2, 32, 35]), ("pause-150", [5, 2, 75, 6])];
+    let locked = last.iter().find(|(id, _)| !offered.contains(id));
+    let Some((id, values)) = locked else { return };
+    let case = json!({"version":1,"challenge":id,"values":values});
+    fs::write(root.join("case.json"), case.to_string()).unwrap();
+    let check = ["community", "check", "case.json", "--patch"];
+    assert!(cli(root, &check[..3])["evidence"]["after"].is_array());
+    for args in [&check, &["community", "prepare", id, "work"]] {
+        assert_eq!(
+            refusal(root, args),
+            "challenge opens when the smaller sizes are covered"
+        );
+    }
+    assert!(!root.join("work").exists());
+    // And one beyond the last size is no challenge at all.
+    invoke(root, &["community", "prompt", "alias-33"], 2);
 }
 
 #[test]

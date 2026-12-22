@@ -301,22 +301,25 @@ mod tests {
     /// A holder outlives every command. One that starts while a command starts
     /// must not get that command's pipes, or Spool waits for it forever.
     #[test]
-    fn a_command_never_waits_for_the_holder_that_starts_beside_it() {
+    fn a_command_and_a_holder_never_start_at_the_same_moment() {
+        let turn = transport::turn();
+        let awake = Awake::here();
         let (done, all) = mpsc::channel();
-        for _ in 0..8 {
-            let done = done.clone();
-            thread::spawn(move || {
-                let echo = ["sh".into(), "-c".into(), "cat".into()];
-                for _ in 0..40 {
-                    let _awake = Awake::here();
-                    let out = transport::invoke(&echo, "/".as_ref(), b"heard", 5000, 16, &[]);
-                    assert_eq!(out.unwrap().stdout, b"heard");
-                }
-                done.send(()).unwrap();
-            });
-        }
-        for _ in 0..8 {
-            assert_eq!(all.recv_timeout(Duration::from_secs(20)), Ok(()));
-        }
+        thread::spawn(move || {
+            let cat = ["cat".into()];
+            done.send(transport::invoke(
+                &cat,
+                "/".as_ref(),
+                b"heard",
+                20_000,
+                16,
+                &[],
+            ))
+        });
+        assert!(all.recv_timeout(Duration::from_millis(100)).is_err());
+        let holder = awake.keepers[0].slot.try_lock();
+        assert!(!holder.is_ok_and(|child| child.is_some()));
+        drop(turn);
+        assert_eq!(all.recv().unwrap().unwrap().stdout, b"heard");
     }
 }

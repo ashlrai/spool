@@ -361,7 +361,7 @@ impl Source<'_> {
 /// folder and gets the whole set instead.
 type Links<'a> = HashMap<&'a str, BTreeSet<&'a str>>;
 
-fn links<'a>(among: &'a Files, text: &BTreeMap<String, Vec<u8>>) -> Links<'a> {
+pub(crate) fn links<'a>(among: &'a Files, text: &BTreeMap<String, Vec<u8>>) -> Links<'a> {
     let (mut names, mut stems) = (Links::new(), Links::new());
     for path in among.keys() {
         let base = path.rsplit('/').next().unwrap_or(path);
@@ -401,7 +401,7 @@ fn links<'a>(among: &'a Files, text: &BTreeMap<String, Vec<u8>>) -> Links<'a> {
 }
 
 /// A file, the files it names, and the files those name in turn.
-fn follow<'a>(start: &'a str, links: &Links<'a>) -> BTreeSet<&'a str> {
+pub(crate) fn follow<'a>(start: &'a str, links: &Links<'a>) -> BTreeSet<&'a str> {
     let mut found = BTreeSet::from([start]);
     let mut open = vec![start];
     while let Some(path) = open.pop() {
