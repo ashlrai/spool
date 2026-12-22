@@ -586,6 +586,39 @@ fn a_read_only_member_can_finish_a_busy_inbox_without_acknowledging_messages() {
 }
 
 #[test]
+fn paging_through_project_notes_sends_each_team_member_only_once() {
+    let mut f = Fixture::new();
+    f.init(true);
+    let mut s = f.server(&["--contribute", "--structured"]);
+    for n in 0..13 {
+        let note = json!({"id":format!("note-{n:02}"),"text":format!("Project note {n}.")});
+        let saved = s.call(n, "remember", note);
+        assert_eq!(saved["result"]["isError"], false, "{saved}");
+    }
+    let first = s.call(13, "brief", json!({}))["result"]["structuredContent"].clone();
+    assert_eq!(first["memories"].as_array().unwrap().len(), 12);
+    assert_eq!(first["next_offset"], 12);
+    let params = json!({"offset":first["next_offset"]});
+    let second = s.call(14, "brief", params)["result"]["structuredContent"].clone();
+    assert_eq!(second["memories"].as_array().unwrap().len(), 1);
+    assert_eq!(second["next_offset"], Value::Null);
+    // Count the member entries an agent receives while reading every note.
+    let sent = [&first, &second]
+        .into_iter()
+        .filter_map(|p| p["agents"].as_array())
+        .flatten()
+        .map(|a| a["id"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    let members = sent
+        .iter()
+        .copied()
+        .collect::<std::collections::BTreeSet<_>>();
+    assert!(members.contains("alice") && members.contains("bob"));
+    assert_eq!(sent.len(), members.len(), "{sent:?}");
+    s.finish();
+}
+
+#[test]
 fn serving_requires_a_live_sharing_decision_a_real_member_and_an_exact_pool_pin() {
     let mut f = Fixture::new();
     f.refused(&["mcp", "--agent", "alice", "--config"]);
