@@ -73,13 +73,15 @@ def reset_seconds(text):
     # Absolute RFC 3339 timestamps only. A countdown in an old snapshot
     # would incorrectly extend the window if added to the current time.
     match = re.fullmatch(
-        r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})"
-        r"(?:\.[0-9]{1,9})?(Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])",
+        r"([0-9]{4}-[0-9]{2}-[0-9]{2})[Tt]([0-9]{2}:[0-9]{2}:[0-9]{2})"
+        r"(?:\.[0-9]{1,9})?([Zz]|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])",
         text,
     )
     require(match)
-    stamp, offset = match.groups()
-    return int(datetime.fromisoformat(stamp + offset.replace("Z", "+00:00")).timestamp())
+    date, clock, offset = match.groups()
+    if offset[0] in "Zz":
+        offset = "+00:00"
+    return int(datetime.fromisoformat(date + "T" + clock + offset).timestamp())
 
 
 def require_codex_access(record):

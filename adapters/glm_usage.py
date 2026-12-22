@@ -169,12 +169,16 @@ def readings(rows, now, *, summary=False):
         unit = row["unit"]
         require(type(unit) is int)
         if unit == 3:
-            require(type(row["number"]) is int and row["number"] == 5)
-            period = "5h"
+            count = row["number"]
+            require(type(count) is int)
+            period = "5h" if count == 5 else None
         elif unit == 6:
-            require(type(row.get("number", 1)) is int and row.get("number", 1) == 1)
-            period = "weekly"
+            count = row.get("number", 1)
+            require(type(count) is int)
+            period = "weekly" if count == 1 else None
         else:
+            period = None
+        if period is None:
             raise QuotaError(
                 "An unrecognized model quota is present. Check the plan in Z.ai before retrying."
             )

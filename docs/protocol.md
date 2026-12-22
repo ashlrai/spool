@@ -419,8 +419,8 @@ are ignored.
   so print a step when it starts and again when it ends.
 * `kind` is `thinking`, `replying`, `reading`, `searching`, `editing`, `command`,
   `testing` or `waiting`.
-* `at` and `end` are milliseconds since the worker started. Print the first line
-  right away. Spool sets its clock by it.
+* `at` and `end` are milliseconds since the worker started, up to a day. Print
+  the first line right away. Spool sets its clock by it.
 * `target` is the name of a file or program in up to 160 characters. Leave out
   arguments, text and code. Spool replaces the keys it gave this worker.
 * `failed`, `undone`, `tokens` and `digest` are optional. `undone` marks an edit

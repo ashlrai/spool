@@ -271,19 +271,18 @@ fn start(host: Option<&str>, stop: &AtomicBool, slot: &Slot) -> Option<Receiver<
     let (send, lines) = mpsc::channel();
     thread::spawn(move || {
         // A login banner can come first. Read a bounded amount of it.
-        let mut held = false;
-        for line in BufReader::new(stdout.take(64 * 1024)).split(b'\n') {
-            let Ok(line) = line else { break };
-            let word = match line.trim_ascii() {
-                b"held" if !held => "held",
-                b"refused" if !held => "refused",
-                b"unsupported" if !held => "unsupported",
-                _ => continue,
-            };
-            held = true;
-            if send.send(word).is_err() {
-                break;
-            }
+        let mut said = BufReader::new(stdout.take(64 * 1024));
+        let mut lines = said.by_ref().split(b'\n').map_while(Result::ok);
+        let word = lines.find_map(|line| match line.trim_ascii() {
+            b"held" => Some("held"),
+            b"refused" => Some("refused"),
+            b"unsupported" => Some("unsupported"),
+            _ => None,
+        });
+        if word.is_some_and(|word| send.send(word).is_ok()) {
+            // From here on only its end matters, and that has no limit.
+            let mut rest = said.into_inner().into_inner();
+            let _ = std::io::copy(&mut rest, &mut std::io::sink());
         }
     });
     Some(lines)

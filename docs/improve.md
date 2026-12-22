@@ -83,12 +83,15 @@ Add `ship`, and accepted changes go all the way out with nobody in between:
 
 1. Accepted changes are pushed and opened as one pull request on GitHub, with
    what changed and what the judge said about it.
-2. Once its checks pass there, that exact commit is merged.
+2. Once its checks pass there, that exact commit is merged. A check that has
+   not ended after six hours is not waited for any longer.
 3. `then` runs in a clean copy of what was merged. Use it to publish a release.
    `SPOOL_COMMIT` holds the commit. It can run twice after a crash, so it must
    be safe to repeat.
 4. If a check fails on GitHub, what it said becomes the next request. The fix
    goes on top of the same pull request, and it is tried again.
+5. What others merged in the meantime is taken in. A waiting change that no
+   longer fits, or breaks a check there, is left out and counts as overtaken.
 
 Nobody is asked for approval. What stays is proof: the change's own test, a
 second opinion and the project's checks. Those are what keep a fast loop from

@@ -496,7 +496,11 @@ elif verb == "create":
 elif verb == "view":
     now["headRefOid"] = git("rev-parse", "spool/improve")
     now["statusCheckRollup"] = json.loads((root / "ci").read_text())
+    fits = subprocess.run(["git", "-C", str(hub), "merge-tree", "--write-tree", "main", "spool/improve"], capture_output=True)
+    now["mergeable"] = "CONFLICTING" if fits.returncode else "MERGEABLE"
     print(json.dumps(now))
+elif verb == "edit":
+    now.update(title=argv[argv.index("--title") + 1], body=sys.stdin.read())
 elif verb == "merge":
     head = argv[argv.index("--match-head-commit") + 1]
     assert head == git("rev-parse", "spool/improve")
@@ -508,19 +512,103 @@ if now:
 "#;
 
 #[cfg(unix)]
-#[test]
-fn a_shipped_change_is_merged_and_released_without_anyone() {
+fn on_github() -> Factory {
     use std::os::unix::fs::PermissionsExt;
     let f = Factory::new();
-    let root = f.root().to_owned();
+    let root = f.root();
     fs::create_dir(root.join("bin")).unwrap();
     fs::write(root.join("bin/gh"), GH).unwrap();
     fs::set_permissions(root.join("bin/gh"), fs::Permissions::from_mode(0o755)).unwrap();
-    f.git(&["clone", "-q", "--bare", ".", "../hub.git"]);
-    f.git(&["remote", "add", "origin", "../hub.git"]);
-    // A remote path is relative to the folder Git runs in.
     let hub = root.join("hub.git");
-    f.git(&["remote", "set-url", "origin", hub.to_str().unwrap()]);
+    f.git(&["clone", "-q", "--bare", ".", hub.to_str().unwrap()]);
+    f.git(&["remote", "add", "origin", hub.to_str().unwrap()]);
+    f
+}
+
+#[cfg(unix)]
+#[test]
+fn a_merge_in_between_is_taken_in_and_what_it_breaks_is_left_out() {
+    let f = on_github();
+    let root = f.root().to_owned();
+    fs::write(root.join("app/far.py"), "FAR = 1\n").unwrap();
+    fs::write(root.join("app/far_check.py"), "import far\n").unwrap();
+    f.commit("More");
+    f.git(&["push", "-q", "origin", "main"]);
+    let ci = |state: &str| {
+        let check = json!([{"name":"Linux","status":"COMPLETED","conclusion":state}]);
+        fs::write(root.join("ci"), check.to_string()).unwrap();
+    };
+    let request =
+        || -> Value { serde_json::from_slice(&fs::read(root.join("request")).unwrap()).unwrap() };
+    // Somebody else gets a change into the project first.
+    f.git(&["worktree", "add", "-q", "-b", "other", "../other"]);
+    let other = |files: &[(&str, &str)]| {
+        for (name, text) in files {
+            fs::write(root.join("other").join(name), text).unwrap();
+        }
+        f.git(&["-C", "../other", "add", "-A"]);
+        f.git(&["-C", "../other", "commit", "-qm", "By somebody else"]);
+        f.git(&["push", "-q", "origin", "other:main"]);
+    };
+    let on_branch = |name: &str| f.git(&["show", &format!("spool/improve:{name}")]);
+
+    // One change is out for its checks, a second one lands behind it.
+    let ship = json!({"every_minutes":0});
+    f.program(json!({"ship":ship}));
+    ci("");
+    assert_eq!(f.round()["delivery"]["stage"], "checking");
+    let far = json!({"brief":"Count both of the far things. One was forgotten.",
+        "edits":{"far.py":"FAR = 2\n","far_check.py":"import far\nassert far.FAR == 2\n"}});
+    fs::write(root.join("change"), far.to_string()).unwrap();
+    let said = json!({"verdict":"land","reason":REASON,"quote":"assert far.FAR == 2"});
+    let said = json!({"brief":"Judged.","edits":{"verdict.json":said.to_string()}});
+    fs::write(root.join("verdict"), said.to_string()).unwrap();
+    f.program(
+        json!({"ship":ship,"areas":[{"id":"far","files":["far.py"],"tests":["far_check.py"],
+        "test":[PYTHON,"-B","far_check.py"]}]}),
+    );
+    assert_eq!(f.round()["landed"], 2);
+
+    // The first no longer fits. The second does, and goes out alone.
+    let theirs = "def mean(rows):\n    return sum(rows) / max(1, len(rows))\n";
+    other(&[("code_.py", theirs)]);
+    let done = f.pass();
+    assert_eq!(
+        (&done["landed"], &done["overtaken"]),
+        (&json!(1), &json!(1)),
+        "{done}"
+    );
+    assert_eq!(on_branch("code_.py"), theirs.trim());
+    assert_eq!(on_branch("far.py"), "FAR = 2");
+    assert_eq!(request()["title"], "Count both of the far things");
+    assert!(!request()["body"].to_string().contains("Return zero"));
+
+    // This one still fits, but breaks a check that came with the next merge.
+    let checks = CHECKS.replace(
+        "[{",
+        r#"[{"id":"strict","run":["python3","-B","strict.py"],"needs":["*.py"]},{"#,
+    );
+    other(&[
+        ("checks.json", &checks),
+        ("strict.py", "import far\nassert far.FAR == 1\n"),
+    ]);
+    ci("FAILURE");
+    f.pass();
+    let done = f.pass();
+    assert_eq!(
+        (&done["landed"], &done["overtaken"]),
+        (&json!(0), &json!(2)),
+        "{done}"
+    );
+    assert_eq!(on_branch("far.py"), "FAR = 1");
+    assert_eq!(done["delivery"]["stage"], "checking");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_shipped_change_is_merged_and_released_without_anyone() {
+    let f = on_github();
+    let root = f.root().to_owned();
     let release = "echo \"$SPOOL_COMMIT $(git rev-parse HEAD)\" >> ../../../../released";
     f.program(json!({"ship":{"every_minutes":0,"then":["sh","-c",release]}}));
     let ci = |state: &str| {
@@ -577,7 +665,18 @@ fn a_shipped_change_is_merged_and_released_without_anyone() {
     // The fix goes on top of the same request. Once it passes, everything
     // else happens by itself.
     assert_eq!(calls("\"create\""), 1);
-    ci("SUCCESS");
+    let passed = json!({"name":"Windows","status":"COMPLETED","conclusion":"SUCCESS"});
+    let silent = json!({"name":"A reviewer","status":"IN_PROGRESS","conclusion":""});
+    fs::write(root.join("ci"), json!([passed, silent]).to_string()).unwrap();
+    f.pass();
+    f.pass();
+    assert_eq!(calls("\"merge\""), 0);
+    // One that never answers holds nothing up after six hours.
+    let progress = root.join(".spool/improve/main/progress.json");
+    let mut old: Value = serde_json::from_slice(&fs::read(&progress).unwrap()).unwrap();
+    let sent = old["delivery"]["at"].as_u64().unwrap();
+    old["delivery"]["at"] = json!(sent - 6 * 3600);
+    fs::write(&progress, old.to_string()).unwrap();
     let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
     let done = loop {
         let done = f.pass();
@@ -595,7 +694,7 @@ fn a_shipped_change_is_merged_and_released_without_anyone() {
         "{released}"
     );
     assert_eq!(f.git(&["status", "--porcelain"]), "");
-    assert_eq!(calls("\"merge\""), 1);
+    assert_eq!((calls("\"merge\""), calls("\"create\"")), (1, 1));
 }
 
 #[test]

@@ -212,6 +212,34 @@ fn a_worker_that_tells_too_much_is_cut_off_and_still_answers() {
 }
 
 #[test]
+fn the_end_of_a_line_that_is_too_long_is_not_a_step() {
+    let f = Factory::new();
+    let long = "x".repeat(1024) + &step(2, "command", 0, 1, json!({})).to_string();
+    f.steps(&[
+        json!({"n":1,"kind":"waiting","at":0}),
+        json!(long),
+        json!({"n":3,"kind":"replying","at":1}),
+    ]);
+    f.work("app", "one");
+    let kept = f.call("one")["steps"].clone();
+    let kept: Vec<_> = kept.as_array().unwrap().iter().map(|s| &s["n"]).collect();
+    assert_eq!(kept, [1, 3]);
+}
+
+#[test]
+fn a_step_that_lasts_longer_than_any_call_is_not_kept() {
+    let f = Factory::new();
+    f.steps(&[
+        step(1, "waiting", 0, u64::MAX, json!({})),
+        step(2, "waiting", 0, u64::MAX, json!({})),
+        json!({"n":3,"kind":"waiting","at":u64::MAX}),
+    ]);
+    f.work("app", "one");
+    assert_eq!(f.summary()["waste"], json!([]));
+    assert_eq!(f.call("one")["steps"], Value::Null);
+}
+
+#[test]
 fn the_summary_says_where_time_went_and_what_was_done_again() {
     let f = Factory::new();
     let read = |n, at| step(n, "reading", at, at + 100, json!({"target":"src/a.rs"}));
