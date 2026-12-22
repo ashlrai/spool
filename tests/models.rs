@@ -333,6 +333,8 @@ fn local_only_refresh_allows_selected_local_worker_with_remote_source() {
     f.1["model_sources"]["remote"] = json!({"host":"peer","command":["echo","unused"]});
     let mut remote = f.1["resources"]["worker"].clone();
     remote["host"] = json!("peer");
+    // A path of Windows is not a word that ssh passes on as it is.
+    remote["command"] = json!(["echo", "--model", "unused"]);
     remote["follow"]["source"] = json!("remote");
     f.1["resources"]["remote"] = remote;
     f.1["actions"]["remote"] = json!({"writer":"remote"});
