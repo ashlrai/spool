@@ -552,7 +552,11 @@ def request(data, case):
     )).decode()
     expected = dict(version=1, role="writer", goal=case["goal"], files={name: "[]\n"},
                     writable=[name], briefs=[], feedback=feedback)
-    require(len(data) <= 8192 and canonical(decode(data)) == canonical(expected), "public_fixture_required")
+    require(len(data) <= 8192, "public_fixture_required")
+    asked = decode(data)
+    # How long the call may take says nothing about the task.
+    require(type(asked.pop("timeout_ms", 0)) is int and canonical(asked) == canonical(expected),
+            "public_fixture_required")
     return name
 
 

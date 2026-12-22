@@ -27,7 +27,7 @@ OUT = hosted.canonical(PACKET)
 HINT = ('{"hints":["Use exactly four integers. Recalculate both sides of the change."],'
         '"stage":"baseline","version":1}')
 CONTRACT = dict(version=1, role="writer", goal="public-goal", files={"case-alias-3.json": "[]\n"},
-                writable=["case-alias-3.json"], briefs=[], feedback=HINT)
+                writable=["case-alias-3.json"], briefs=[], feedback=HINT, timeout_ms=1000)
 NOW = 1797889604
 ENGINE = os.environ.get("SPOOL_BIN")
 FAKE = r'''
@@ -137,7 +137,7 @@ class Fixture(unittest.TestCase):
         self.assertEqual(hosted.request(hosted.canonical(CONTRACT), case), "case-alias-3.json")
         for diff in (dict(goal="PRIVATE"), dict(files={"case-alias-3.json": "[0]\n"}), dict(role="reader"),
                      dict(writable=[]), dict(feedback="PRIVATE"), dict(briefs=["secret"]), dict(version=True),
-                     dict(extra="private")):
+                     dict(extra="private"), dict(timeout_ms="PRIVATE")):
             with self.subTest(diff=diff), self.assertRaises(hosted.Stop):
                 hosted.request(hosted.canonical(dict(CONTRACT, **diff)), case)
         with patch.object(hosted, "command", return_value=hosted.canonical(dict(version=1, challenges=[
