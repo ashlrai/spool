@@ -768,7 +768,7 @@ def main():
     except Exception as exc:
         if args and args.operation == "worker":
             if args.probe:
-                if isinstance(exc, Stop) and str(exc) in ("already_attempted", "model_missing"):
+                if isinstance(exc, Stop) and str(exc) in ("already_attempted", "expired_review", "model_missing"):
                     evidence = "model_missing" if str(exc) == "model_missing" else "worker_unavailable"
                     result = dict(version=1, state="unavailable", evidence=evidence)
                 else:
