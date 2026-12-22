@@ -377,6 +377,32 @@ fn long_previous_edits_are_named_beside_the_hints() {
 }
 
 #[test]
+fn a_third_attempt_does_not_repeat_the_first_failed_edit() {
+    let mut p = Project::new();
+    p.mission["attempts"] = json!(3);
+    p.mission["budget"] = json!(6);
+    p.pool["groups"]["machine"]["limit"] = json!(6);
+    // This worker proposes the first edit that it was not told has failed.
+    let worker = WORKER.replace(
+        r#""intermediate""#,
+        r#"next(x for x in ["first", "second", "fixed"] if x not in req["feedback"])"#,
+    );
+    p.write("worker.py", &worker);
+    assert_eq!(p.call(RUN, 0)["status"], "verified");
+    // Every edit is checked once.
+    assert_eq!(p.read("checks"), "original\nfirst\nsecond\nfixed\n");
+    p.charges(6);
+    let requests = p.requests();
+    let second = parse(requests[3]["feedback"].as_str().unwrap());
+    assert!(second.get("earlier_edits").is_none());
+    let reader = parse(requests[4]["feedback"].as_str().unwrap());
+    assert!(reader.get("earlier_edits").is_none());
+    let third = parse(requests[5]["feedback"].as_str().unwrap());
+    assert_eq!(third["previous_edits"], json!({"code":"second"}));
+    assert_eq!(third["earlier_edits"], json!([{"code":"first"}]));
+}
+
+#[test]
 fn infrastructure_failure_rechecks_only_the_saved_candidate() {
     let p = Project::new();
     p.write("fault", "");

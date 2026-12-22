@@ -122,6 +122,27 @@ impl Feedback {
                     writer = told;
                 }
             }
+            // An older edit that failed would only fail again. Name each one
+            // once, newest first, while they fit beside the last.
+            let mut told: serde_json::Value = serde_json::from_str(&writer)?;
+            let mut earlier: Vec<&Map<String>> = vec![];
+            for older in (1..prior).rev() {
+                let start = format!("{older}-writer-");
+                let found = rec.replies.iter().find(|(id, _)| id.starts_with(&start));
+                let Some((_, reply)) = found else {
+                    continue;
+                };
+                if reply.edits == *edits || earlier.contains(&&reply.edits) {
+                    continue;
+                }
+                earlier.push(&reply.edits);
+                told["earlier_edits"] = json!(earlier);
+                let text = serde_json::to_string(&told)?;
+                if text.len() > LIMIT {
+                    break;
+                }
+                writer = text;
+            }
         }
         Ok(Self { reader, writer })
     }
