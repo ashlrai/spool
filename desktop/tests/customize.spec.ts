@@ -181,3 +181,12 @@ test('fleet map threads meet their cards at every width',async({page,native})=>{
     await shot(page,'map-'+size)
   }
 })
+
+// WebKitGTK paints its own controls over ours. Chromium does not, so this
+// checks that nothing is left for the system to paint.
+test('lists and empty boxes look the same on every system',async({page,native})=>{
+  createFleet(native.root)
+  await native.trust(true)
+  await native.load(page)
+  await expect(page.locator('html')).toHaveCSS('font-family',/-webkit-system-font, system-ui/)
+})

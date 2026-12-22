@@ -3,8 +3,10 @@
 @import './dialogs.css';
 @import './accents.css';
 
+/* WebKitGTK hands system-ui to fontconfig, which often picks a wide fallback.
+   The -webkit name gives the font chosen for the desktop. */
 :root{
-  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,system-ui,sans-serif;
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,-webkit-system-font,system-ui,sans-serif;
   font-size:13px;line-height:1.5;font-weight:430;color-scheme:light;
   --paper:#fff;--bg:#f6f7fa;--float:#fbfcfe;--hover:#edf0f5;--rule:#e4e7ee;--edge:#d7dce7;
   --ink:#192233;--text:#354055;--soft:#616d82;--quiet:#697389;--faint:#99a5bb;
