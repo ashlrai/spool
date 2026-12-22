@@ -899,6 +899,19 @@ fn a_first_plan_for_node_starts_only_scripts_that_check() {
 }
 
 #[test]
+fn a_first_plan_names_a_broken_package_and_still_finds_the_rest() {
+    let repo = Repo::plain(&[
+        ("package.json", "{\"scripts\":{\"test\""),
+        ("web/package.json", "[]\n"),
+        ("Makefile", "test:\n\tcat a\n"),
+        ("a", "\n"),
+    ]);
+    let (ok, said) = repo.check(&["--write", "--list"]);
+    assert!(ok && ids(&said) == ["make-test"], "{said}");
+    assert!(left(&said, "package.json").contains("not a JSON object"));
+}
+
+#[test]
 fn a_first_plan_keeps_no_build_of_a_check_that_opens_no_code() {
     // Each target may use Cargo, so each has a build.
     let repo = Repo::plain(&[
