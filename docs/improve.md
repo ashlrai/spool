@@ -90,6 +90,8 @@ Add `ship`, and accepted changes go all the way out with nobody in between:
    be safe to repeat.
 4. If a check fails on GitHub, what it said becomes the next request. The fix
    goes on top of the same pull request, and it is tried again.
+5. What others merged in the meantime is taken in. A waiting change that no
+   longer fits, or breaks a check there, is left out and counts as overtaken.
 
 Nobody is asked for approval. What stays is proof: the change's own test, a
 second opinion and the project's checks. Those are what keep a fast loop from
