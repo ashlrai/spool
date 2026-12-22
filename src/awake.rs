@@ -202,11 +202,12 @@ fn watch(
         if stop.load(Ordering::Acquire) {
             return;
         }
-        // SSH reserves 255 for its own failures. Those can clear, and so can
-        // a lock that was held and then lost. Any other end is an answer.
+        // SSH reserves 255 for its own failures and has no code when killed.
+        // Those can clear, and so can a lock that was held and then lost. Any
+        // other end is an answer.
         let state = match first {
             Ok("held") | Err(RecvTimeoutError::Timeout) => "unreachable",
-            Err(_) if host.is_some() && code == Some(255) => "unreachable",
+            Err(_) if host.is_some() && matches!(code, None | Some(255)) => "unreachable",
             Err(_) if host.is_none() => "refused",
             Err(_) => "unsupported",
             Ok(word) => word,
