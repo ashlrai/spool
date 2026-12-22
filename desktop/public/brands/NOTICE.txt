@@ -128,6 +128,50 @@ License         CC0 1.0 Universal
                 https://creativecommons.org/publicdomain/zero/1.0/
                 https://github.com/gilbarbara/logos/blob/main/LICENSE.txt
 
+Simple Icons
+
+Source package  simple-icons 13.21.0
+Project         https://github.com/simple-icons/simple-icons
+License         CC0 1.0 Universal
+                https://creativecommons.org/publicdomain/zero/1.0/
+
+Each shape is unmodified and filled with the brand color that the
+package lists. Black ones follow the application theme.
+
+  Spool file              Source file
+  1password.svg           icons/1password.svg
+  algolia.svg             icons/algolia.svg
+  apple.svg               icons/apple.svg
+  auth0.svg               icons/auth0.svg
+  clerk.svg               icons/clerk.svg
+  datadog.svg             icons/datadog.svg
+  discord.svg             icons/discord.svg
+  elevenlabs.svg          icons/elevenlabs.svg
+  firebase.svg            icons/firebase.svg
+  flyio.svg               icons/flydotio.svg
+  framer.svg              icons/framer.svg
+  grafana.svg             icons/grafana.svg
+  hubspot.svg             icons/hubspot.svg
+  intercom.svg            icons/intercom.svg
+  linux.svg               icons/linux.svg
+  npm.svg                 icons/npm.svg
+  pagerduty.svg           icons/pagerduty.svg
+  planetscale.svg         icons/planetscale.svg
+  railway.svg             icons/railway.svg
+  raycast.svg             icons/raycast.svg
+  render.svg              icons/render.svg
+  replicate.svg           icons/replicate.svg
+  resend.svg              icons/resend.svg
+  salesforce.svg          icons/salesforce.svg
+  sendgrid.svg            icons/sendgrid.svg
+  stripe.svg              icons/stripe.svg
+  tailscale.svg           icons/tailscale.svg
+  telegram.svg            icons/telegram.svg
+  turso.svg               icons/turso.svg
+  upstash.svg             icons/upstash.svg
+  webflow.svg             icons/webflow.svg
+  whatsapp.svg            icons/whatsapp.svg
+
 Drawn from the owner's own icon
 
   devin.svg               Traced from the application icon of Devin Desktop 3.17.27
