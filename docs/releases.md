@@ -351,7 +351,7 @@ It takes the next version, waits for the checks on `main`, tags the commit,
 builds every package and publishes the page. Run it again at any time: it
 carries on where it stopped, and does nothing when nothing changed. Give it a
 page of your own with `--notes FILE`. A Spool [improvement loop](improve.md)
-can run it after every merge. The steps below do the same by hand.
+can run it after every merge. `--every 24` keeps it to one release a day. The steps below do the same by hand.
 
 ## Prepare a draft
 

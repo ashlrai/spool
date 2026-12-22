@@ -1,5 +1,6 @@
 """A release states one version everywhere, and never the same one twice."""
 
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import shutil
 import sys
@@ -37,7 +38,7 @@ class PublishTests(unittest.TestCase):
     def draft(self, tag, draft=True):
         return dict(tag_name=tag, draft=draft, prerelease=False, body="Built.", assets=[{}] * publish.ASSETS)
 
-    def run_all(self, checks="success"):
+    def run_all(self, checks="success", every=0):
         def run(*argv, timeout=60):
             self.did.append(" ".join(argv))
             if argv[1] == "rev-parse":
@@ -59,7 +60,7 @@ class PublishTests(unittest.TestCase):
 
         with patch.multiple(publish, ROOT=self.root, run=run, api=api, say=lambda _: None), \
                 patch.object(publish.subprocess, "run") as edit:
-            publish.publish(None)
+            publish.publish(None, every)
         return edit.call_args[0][0] if edit.called else None
 
     def test_a_new_version_is_checked_tagged_built_and_published(self):
@@ -84,6 +85,13 @@ class PublishTests(unittest.TestCase):
         with self.assertRaisesRegex(publish.ReleaseError, "the checks on main ended with failure"):
             self.run_all("failure")
         self.assertFalse([d for d in self.did if "git tag" in d])
+
+    def test_a_young_release_is_not_followed_by_another_at_once(self):
+        self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
+        for hours, published in ((23, False), (25, True)):
+            out = datetime.now(timezone.utc) - timedelta(hours=hours)
+            self.rows[0]["published_at"] = out.strftime("%Y-%m-%dT%H:%M:%SZ")
+            self.assertEqual(self.run_all(every=24) is not None, published)
 
     def test_a_finished_draft_is_only_published(self):
         self.rows, self.tags = [self.draft(f"v{self.now}")], {f"v{self.now}": NEW}
