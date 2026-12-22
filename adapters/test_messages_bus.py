@@ -62,6 +62,25 @@ class PacketTests(unittest.TestCase):
                 self.assertEqual(runner.call_count, 1)
                 self.assertIn("preview", runner.call_args[0][0])
 
+    def test_engine_refusal_says_nothing_was_sent_and_how_to_see_why(self):
+        with tempfile.TemporaryDirectory() as root:
+            engine = Path(root) / "spool"
+            engine.touch(mode=0o700)
+            prefix = ["--spool", str(engine), "--pool", str(engine), "--expect-pool", "a" * 64,
+                      "--id", "task", "--target", "instinct"]
+            for action in [["preview"], ["submit", "--expect", "b" * 64, "--confirm", "instinct"]]:
+                stdout = io.StringIO()
+                with patch.object(bus, "available", return_value=True), \
+                        patch.object(bus.subprocess, "run", return_value=SimpleNamespace(
+                            returncode=1, stdout=b"PRIVATE")) as runner, redirect_stdout(stdout):
+                    self.assertEqual(bus.main(prefix + action), 2)
+                result = json.loads(stdout.getvalue())
+                self.assertEqual(result["reason"], "local_hold")
+                self.assertIn("sent nothing", result["next"])
+                self.assertIn("bus --expect-pool POOL_SHA256 preview --id ID", result["next"])
+                self.assertNotIn("PRIVATE", stdout.getvalue())
+                self.assertEqual(runner.call_count, 1)
+
     def test_no_contact_or_shell_targets(self):
         for alias in ["-arg", "user@example.invalid", "+15550000", "1234", "A", "  name",
                       "", "../name", "name;", "a\n", "a/b", "x" * 65]:
