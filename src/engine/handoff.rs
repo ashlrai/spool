@@ -214,6 +214,8 @@ impl Engine<'_> {
         // A fresh review can serve any authorized writer requiring this
         // exact team. A solo successor cannot justify a reader charge.
         let mut teams = Vec::new();
+        let before = rec.units;
+        let mut checked = Map::new();
         if review && !missing.is_empty() && !unread(rec) {
             let limit = missing
                 .iter()
@@ -271,8 +273,6 @@ impl Engine<'_> {
                 let mut projected = Ledger::load(self.state)?;
                 let at = now();
                 let readers_fit = !flexible || projected.stage_at(pool, &missing, at).is_ok();
-                let before = rec.units;
-                let mut checked = Map::new();
                 for &writer in &teams {
                     if !readers_fit {
                         break;
@@ -457,6 +457,15 @@ impl Engine<'_> {
             // when its team action could not. Dispatch each writer at most once.
             seen.insert(key);
             let keys = std::slice::from_ref(key);
+            // It was away a moment ago, when its team asked for a review. Only
+            // a call since then takes long enough to probe it again.
+            if rec.units == before
+                && checked.contains_key(key)
+                && health::require(&checked, self.permissions, keys.iter()).is_err()
+            {
+                pending.push(vec![key]);
+                continue;
+            }
             if flexible
                 && Ledger::load(self.state)?
                     .stage_at(pool, keys, now())

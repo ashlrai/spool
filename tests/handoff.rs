@@ -1628,6 +1628,29 @@ fn an_offline_shared_reader_is_probed_just_once_for_multiple_successors() {
 }
 
 #[test]
+fn an_offline_writer_of_a_team_and_a_solo_action_is_probed_just_once() {
+    let mut f = Fixture::fresh_retry();
+    f.pool["resources"]["cash"]["group"] = json!("second");
+    f.pool["actions"]["next"]["writer"] = json!("cash");
+    f.pool["actions"]["solo"] = json!({"writer":"cash"});
+    let root = f.dir.path();
+    fs::write(root.join("cash"), "fixed").unwrap();
+    // It is there for the plan and gone when the second attempt needs it.
+    fs::write(root.join("drop-cash"), "").unwrap();
+    assert_eq!(f.run(1)["status"], "paused");
+    fs::write(root.join("probes"), "").unwrap();
+    assert_eq!(f.resume(1)["status"], "paused");
+    let log = fs::read_to_string(root.join("probes")).unwrap();
+    assert_eq!(log.lines().filter(|v| *v == "cash").count(), 1);
+    assert_eq!(f.calls(), "review\nprimary\n");
+    fs::remove_file(root.join("cash.offline")).unwrap();
+    let done = f.resume(0);
+    assert_eq!(done["status"], "verified");
+    assert_eq!(done["units"], 4);
+    assert_eq!(f.calls(), "review\nprimary\nreview\ncash\n");
+}
+
+#[test]
 fn fresh_review_waits_for_a_live_backup_that_can_cover_the_remaining_budget() {
     let mut f = Fixture::fresh_retry();
     f.pool["resources"]["primary"]["units"] = json!(2);
