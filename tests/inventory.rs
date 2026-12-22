@@ -661,6 +661,31 @@ fn new_connector_readings_are_reported_when_they_cannot_be_saved() {
     assert!(path.is_file());
 }
 
+#[cfg(unix)]
+#[test]
+fn a_failed_connector_scan_says_how_to_recover() {
+    let p = Pool::new();
+    let offline = ["integrations", "--host", PEER];
+    let refresh = [&offline[..], &["--refresh"]].concat();
+    let next = format!("run integrations --host {PEER} --refresh");
+    // An interrupted write leaves only the start of the file.
+    write(&p.cache("integrations", PEER), r#"{"version":1,"#);
+    let report = p.ok(&offline);
+    let error = report["machines"][PEER]["scan_error"].as_str().unwrap();
+    assert!(error.contains("could not be read"), "{error}");
+    assert!(error.contains(&next), "{error}");
+    p.stub("ssh", &integrations(p.now));
+    let report = p.ok(&refresh);
+    let peer = &report["machines"][PEER];
+    assert_eq!(peer["connectors"], integrations(p.now));
+    assert!(peer.get("scan_error").is_none());
+    p.stub("ssh", &json!({"unexpected":"output"}));
+    let report = p.ok(&refresh);
+    let error = report["machines"][PEER]["scan_error"].as_str().unwrap();
+    assert!(error.contains("scan failed"), "{error}");
+    assert!(error.contains(&next), "{error}");
+}
+
 #[test]
 fn an_unreadable_connector_inventory_is_read_once_for_each_machine() {
     let hosts = ["local", PEER].map(String::from);
