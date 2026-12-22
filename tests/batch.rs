@@ -570,6 +570,25 @@ fn resume_recovers_a_batch_interrupted_before_its_first_manifest() {
 }
 
 #[test]
+fn resume_with_other_settings_says_what_must_match() {
+    let batch = Batch::new(&[("one", "")]);
+    batch.run(&[], 0);
+    // Every file is unchanged. Only the added flag differs.
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(batch.root())
+        .args(["batch", "queue/jobs.json", "--id", "tasks"])
+        .args(["--resume", "--all-in"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    for part in ["batch inputs changed", "--all-in", "another --id"] {
+        assert!(stderr.contains(part), "{stderr}");
+    }
+    assert_eq!(batch.calls(), "a writer\n");
+}
+
+#[test]
 fn resume_never_rewrites_an_unchanged_manifest() {
     let batch = Batch::new(&[("one", "a")]);
     batch.run(&[], 0);
