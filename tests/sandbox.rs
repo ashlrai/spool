@@ -233,6 +233,24 @@ fn runs_jobs_plans_and_proposals_check_everything_inside() {
 }
 
 #[test]
+fn jobs_that_follow_each_other_try_the_sandbox_once() {
+    let lab = Lab::new();
+    let mut second = lab.mission.clone();
+    second["goal"] = json!("Fix it again.");
+    fs::write(lab.root().join("second.json"), second.to_string()).unwrap();
+    lab.spool(&["queue", "add", "m.json", "--id", "job"]);
+    lab.spool(&["queue", "add", "second.json", "--id", "next"]);
+    assert_eq!(lab.job()["status"], "verified");
+    assert_eq!(
+        lab.spool(&["queue", "status", "next"])["status"],
+        "verified"
+    );
+    let names = lab.names();
+    let count = |name: &str| names.iter().filter(|n| *n == name).count();
+    assert_eq!((count("probe"), count("main"), count("guard")), (1, 4, 2));
+}
+
+#[test]
 fn a_mission_cannot_leave_or_replace_the_sandbox() {
     let mut lab = Lab::new();
     for value in [json!(null), json!([]), json!(["env"])] {
