@@ -1291,13 +1291,13 @@ def inspect(tool, args):
                 return install, report("current", "matches_release", install, target)
             if args.expect_current and install.current != args.expect_current:
                 raise Refusal("plan_changed")
+            if not supported(install):
+                return install, report("manual", "use_vendor_updater", install, target)
             ensure_stopped(install, cwd)
             if native_package(install):
                 mac_policy(install, cwd)
                 if install.app:
                     verify(install, cwd)
-            if not supported(install):
-                return install, report("manual", "use_vendor_updater", install, target)
             return install, report("available", "newer_release", install, target)
     except Refusal as exc:
         if str(exc) in {"unsupported_package", "managed_installation", "unsupported_platform"}:
