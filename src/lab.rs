@@ -348,6 +348,16 @@ fn load_round(pool: &Pool, path: &Path, seen: &mut BTreeSet<String>) -> Result<R
     Ok(Round { train, test, floor })
 }
 
+// Checks and probes can be slow, so refuse a used directory before them.
+fn check_fresh(out: &Path) -> Result<()> {
+    ensure!(
+        !out.exists(),
+        "{} is already there. Name another output directory.",
+        out.display()
+    );
+    Ok(())
+}
+
 pub fn experiment(
     pool: &Pool,
     state: &Path,
@@ -356,6 +366,7 @@ pub fn experiment(
     out: &Path,
     incumbent: Option<Policy>,
 ) -> Result<Value> {
+    check_fresh(out)?;
     let round = load_round(pool, path, &mut BTreeSet::new())?;
     trial(pool, state, permissions, round, out, incumbent, false)
 }
@@ -715,6 +726,7 @@ pub fn cycle(
     out: &Path,
     incumbent: Option<Policy>,
 ) -> Result<Value> {
+    check_fresh(out)?;
     let spec: Cycle = read(path)?;
     ensure!(
         spec.version == 1 && !spec.rounds.is_empty() && !spec.work.is_empty(),

@@ -89,6 +89,37 @@ fn a_task_that_already_passes_is_rejected_before_training_is_charged() {
 }
 
 #[test]
+fn a_used_output_directory_is_refused_before_any_check_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    assert!(run(root, false, 20, false).status.success());
+    let ledger = root.join(".spool/capacity.json");
+    let before = fs::read(&ledger).unwrap();
+    let log = root.join("checks");
+    let script = format!("echo x >> '{}'; grep -qx pass answer", log.display());
+    for name in ["train.json", "test.json"] {
+        let mut mission: Value =
+            serde_json::from_slice(&fs::read(root.join(name)).unwrap()).unwrap();
+        mission["verify"] = json!(["sh", "-c", script]);
+        fs::write(root.join(name), mission.to_string()).unwrap();
+    }
+    let cycle = json!({"version":1,"rounds":["spec.json"],"work":["train.json"]});
+    fs::write(root.join("cycle.json"), cycle.to_string()).unwrap();
+    for (command, spec) in [("experiment", "spec.json"), ("cycle", "cycle.json")] {
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(root)
+            .args([command, spec, "--out", "result"])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("result is already there"), "{err}");
+        assert!(!log.exists(), "{command} ran a check first");
+        assert_eq!(fs::read(&ledger).unwrap(), before);
+    }
+}
+
+#[test]
 fn paired_report_accounts_for_training_and_confirmation() {
     let root = tempfile::tempdir().unwrap();
     let out = run(root.path(), false, 4, false);
