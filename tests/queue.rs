@@ -2827,6 +2827,23 @@ fn only_a_verified_job_can_be_sent_back_and_only_under_a_free_id() {
     );
 }
 
+#[test]
+fn a_job_that_cannot_be_sent_back_says_its_status_and_what_to_do() {
+    let q = Queue::new();
+    q.add("bad", &["a"], 0);
+    let refused = |parts: [&str; 2]| {
+        let sent = q.revise("bad", "bad-b", "PRIVATE_COMMENT", 2);
+        let said = sent["error"].as_str().unwrap();
+        for part in parts {
+            assert!(said.contains(part), "{said}");
+        }
+    };
+    refused(["bad is queued", "`spool queue note bad`"]);
+    q.json(&["work"]);
+    q.status("bad", "failed", 1);
+    refused(["bad is failed", "again under a new ID"]);
+}
+
 /// Stands in for an agent program with its own tools. It can apply the change
 /// it is shown as it is, and does with it what the comment says.
 #[cfg(unix)]

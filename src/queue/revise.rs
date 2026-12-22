@@ -48,6 +48,20 @@ pub(super) fn reason(rec: &Record) -> Option<&'static str> {
     (!fits).then_some("earlier_patch_did_not_fit")
 }
 
+/// Why a job cannot be sent back yet, and where its comment can go instead.
+fn unready(job: &str, status: &Status) -> String {
+    let status = serde_json::json!(status);
+    let status = status.as_str().unwrap_or_default();
+    let next = match status {
+        "queued" | "blocked" | "paused" | "running" => {
+            format!("To tell its next agent, use `spool queue note {job}`.")
+        }
+        "failed" => "Add its mission again under a new ID, with the comment in the goal.".into(),
+        _ => format!("`spool queue status {job}` says more."),
+    };
+    format!("only a verified job can be sent back, and {job} is {status}. {next}")
+}
+
 impl Queue<'_> {
     pub(super) fn revise(&self, job: &str, id: String, text: &str, pool: &Pool) -> Result<Value> {
         validate_id(&id)?;
@@ -62,7 +76,8 @@ impl Queue<'_> {
         let entry = self.get(job)?;
         ensure!(
             entry.status == Status::Verified,
-            "only a verified job can be sent back"
+            "{}",
+            unready(job, &entry.status)
         );
         self.check_verified(&entry)?;
         let mut snapshot = self.frozen(&entry)?;
