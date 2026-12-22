@@ -225,6 +225,17 @@ class Readiness(unittest.TestCase):
             self.assertEqual(access.executable("codex"), native)
             self.assertEqual(access.environment(self.root, True)["USERPROFILE"], str(self.root))
 
+    def test_windows_help_can_name_the_native_executable(self):
+        with patch.object(access, "WINDOWS", True):
+            self.stub("devin")
+            for name, expected in (("devin.exe", IN), ("other.exe", UNSUPPORTED)):
+                steps = [(0, VERSIONS["devin"]),
+                         (0, f"Usage: {name} [OPTIONS]\nCommands:\n  auth  Sign in"),
+                         (0, f"Usage: {name} auth <COMMAND>\nCommands:\n  status  Show status"),
+                         (0, "Logged in (via Devin).")]
+                with patch.object(access, "run", side_effect=steps):
+                    self.assertEqual(access.inspect("devin", 100), expected)
+
     def test_bounded_output_and_deadline_before_launch(self):
         fake = Mock(returncode=0, stdout=io.BytesIO(b"PRIVATE" * 10000))
         with patch.object(access.subprocess, "Popen", return_value=fake) as start:
