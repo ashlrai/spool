@@ -35,6 +35,7 @@ mod queue;
 mod quota;
 mod remote;
 mod report;
+mod sandbox;
 mod show;
 mod spec;
 mod storage;
@@ -105,7 +106,7 @@ struct Permissions {
 enum Command {
     /// See how busy each computer is.
     Compute(compute::Options),
-    /// See and clean up old caches of Spool on each computer.
+    /// See what fills the disk of each computer, and free space.
     Storage(storage::Options),
     /// See on which computers your agents are signed in.
     Access(access::Options),
@@ -771,7 +772,7 @@ fn app(cli: Cli) -> Result<Value> {
         } else {
             attempts * action.units(&pool)
         };
-        let mut report = json!({"action":c.action,"all_in":permissions.all_in,"next_reset":c.next_reset,"policy_sha256":c.policy,"pool_sha256":hash(&pool)?,
+        let mut report = json!({"action":c.action,"why":c.why,"all_in":permissions.all_in,"next_reset":c.next_reset,"policy_sha256":c.policy,"pool_sha256":hash(&pool)?,
             "resources":action,"max_attempts":attempts,"max_units":ceiling,"excluded":c.excluded,"observations":c.observations,"live":permissions.live,"dispatched":false});
         models::annotate(
             &pool,

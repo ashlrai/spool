@@ -122,6 +122,13 @@ jobs:
           rustup toolchain install "stable-$TARGET" --profile minimal
           rustup default "stable-$TARGET"
           rustc -vV | tr -d '\r' | grep -Fx "host: $TARGET"
+          # Rust can do without a few functions that only new systems have. Its
+          # own linker says so in the file, so that it starts on older ones.
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            linker="$(rustc --print sysroot)/lib/rustlib/$TARGET/bin/gcc-ld"
+            test -x "$linker/ld.lld"
+            echo "RUSTFLAGS=-C link-arg=-B$linker -C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+          fi
       - run: npm ci --ignore-scripts --no-audit --no-fund
         working-directory: target/release-checkout/desktop
       - name: Package the desktop and release engine
@@ -129,6 +136,12 @@ jobs:
           # Local signatures only. No Developer ID or notarization.
           APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && '-' || '' }}
         run: npm run package -- --ci --bundles ${{ matrix.bundle }} -- --locked
+        working-directory: target/release-checkout/desktop
+      - name: Start the command line on the oldest Linux it is for
+        if: runner.os == 'Linux'
+        env:
+          CLI: ${{ matrix.standalone }}
+        run: docker run --rm --network none -v "$(realpath "$CLI"):/spool:ro" almalinux:9-minimal /spool --version
         working-directory: target/release-checkout/desktop
       - name: Verify local signatures on the new Mac build
         if: runner.os == 'macOS'

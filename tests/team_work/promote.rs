@@ -143,8 +143,13 @@ fn trusted_snapshot_survives_a_quota_stop_and_exports_only_the_verified_patch() 
     );
     let patch = ["patch", job, "--json"];
     assert_eq!(invoke(&f, &patch)["edits"], json!({"code":"fixed\n"}));
+    // The team reviewed the mission, not what the operator says of the change.
+    let again = invoke(&f, &["revise", job, "--id", "again", "Say more."]);
+    assert!(again["revises"] == job && again["team_revision"].is_null());
     f.write(&format!(".spool/runs/q-{job}/candidate/code"), "wrong");
-    Fixture::result(queue(&f, &patch).output().unwrap(), false);
+    for args in [&patch[..], &["revise", job, "--id", "next", "Say more."]] {
+        Fixture::result(queue(&f, args).output().unwrap(), false);
+    }
 }
 
 #[test]

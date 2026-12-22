@@ -20,7 +20,7 @@ FIELDS = {
     "ram_total_bytes", "ram_available_bytes", "swap_total_bytes", "swap_used_bytes",
     "swap_in_bytes_per_sec", "swap_out_bytes_per_sec", "load_1m", "compressed_bytes",
     "commit_limit_bytes", "commit_used_bytes", "memory_pressure", "pressure",
-    "disk_total_bytes", "disk_free_bytes", "disk_pressure",
+    "disk_total_bytes", "disk_free_bytes", "disk_available_bytes", "disk_pressure",
 }
 
 
@@ -49,13 +49,29 @@ def sample(machine, seconds=0.25):
 
 
 class ComputeTests(unittest.TestCase):
+    def setUp(self):
+        # The disk of this computer may be full.
+        self.usage = m.shutil.disk_usage
+        half = self.usage("/")._replace(total=1000 * m.GIB, used=500 * m.GIB, free=500 * m.GIB)
+        disk = patch.object(m.shutil, "disk_usage", return_value=half)
+        disk.start()
+        self.addCleanup(disk.stop)
+
     def test_home_volume_readings_are_bounded_and_never_expose_paths(self):
-        self.assertEqual(m.disk_signal(100 * m.GIB, -1), "unknown")
-        self.assertEqual(m.disk_signal(0, 0), "unknown")
-        self.assertEqual(m.disk_signal(1024 * m.GIB, 22 * m.GIB), "normal")
-        self.assertEqual(m.disk_signal(1024 * m.GIB, 9 * m.GIB), "elevated")
-        self.assertEqual(m.disk_signal(1024 * m.GIB, 4 * m.GIB), "critical")
-        self.assertEqual(m.disk_signal(32 * m.GIB, 4 * m.GIB), "normal")
+        def signal(total, free, available=None):
+            return m.disk_signal(total * m.GIB, free * m.GIB, (free if available is None else available) * m.GIB)
+        self.assertEqual(signal(100, -1), "unknown")
+        self.assertEqual(signal(0, 0), "unknown")
+        self.assertEqual(signal(1024, 22), "normal")
+        self.assertEqual(signal(1024, 9), "elevated")
+        self.assertEqual(signal(1024, 4), "critical")
+        self.assertEqual(signal(32, 4), "normal")
+        # macOS can give room back. It counts, unless next to nothing is free
+        # at this moment. What it says is never taken for more than the disk.
+        self.assertEqual(signal(1024, 4, 300), "normal")
+        self.assertEqual(signal(1024, 4, 9), "elevated")
+        self.assertEqual(signal(1024, 0.5, 300), "critical")
+        self.assertEqual(signal(1024, 4, 2000), "unknown")
         with patch.object(m.shutil, "disk_usage", side_effect=OSError("private folder")):
             row = sample(Fixture())
         self.assertEqual(row["disk_pressure"], "unknown")
@@ -69,6 +85,28 @@ class ComputeTests(unittest.TestCase):
         self.assertIsNone(row["disk_total_bytes"])
         self.assertIsNone(row["disk_free_bytes"])
         self.assertEqual(row["pressure"], "normal")
+
+    def test_a_mac_reports_the_room_it_would_give_back(self):
+        usage = m.shutil.disk_usage("/")._replace(total=1000 * m.GIB, free=40 * m.GIB)
+
+        def read(platform, **reading):
+            host = Fixture()
+            host.platform = platform
+            with patch.object(m.shutil, "disk_usage", return_value=usage), \
+                    patch.object(m, "mac_available", **reading):
+                return sample(host)["disk_available_bytes"] / m.GIB
+        self.assertEqual(read("macos", return_value=300 * m.GIB), 300)
+        self.assertEqual(read("macos", return_value=0), 40)
+        self.assertEqual(read("macos", side_effect=OSError), 40)
+        self.assertEqual(read("macos", return_value=9000 * m.GIB), 1000)
+        self.assertEqual(read("linux", return_value=300 * m.GIB), 40)
+
+    @unittest.skipUnless(sys.platform == "darwin", "CoreFoundation")
+    def test_the_real_reading_of_a_mac_is_at_least_what_is_free(self):
+        usage = self.usage(Path.home())
+        room = m.mac_available(Path.home())
+        self.assertTrue(usage.free - m.GIB <= room <= usage.total, (usage, room))
+        self.assertEqual(m.mac_available("/no/such/folder"), 0)
 
     def test_native_read_only_sample_matches_closed_public_shape(self):
         raw = Path(m.__file__).read_bytes()

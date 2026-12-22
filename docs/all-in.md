@@ -47,12 +47,15 @@ the limits they have.
    not hurry because its five hours are nearly over. Spool compares what a wait
    would really lose, and shows it with `spool usage --refresh --pace`.
 2. At the same moment, a plan or credit before a model of your own.
-3. With `--learn`, whoever [did better on such jobs](queue.md#learn-from-results).
-4. Then the default of the pool, then the cheaper way. Someone who costs the same and
+3. Then the default of the pool, then the cheaper way. Someone who costs the same and
    has more to use up in the next hour goes before them.
 
-A queue looks ahead as well. If the next jobs can only go to A or B, a job that
-could go anywhere goes to C.
+With `--learn`, an agent that lately [needed more than twice as
+long](queue.md#learn-from-results) as the best goes after the others, even if its plan
+starts over sooner. A queue looks ahead as well. If the next jobs can only go to A or B,
+a job that could go anywhere goes to C.
+
+**Why** in `spool plan` and on every job in the queue says in one sentence what decided.
 
 You cannot combine `--all-in` with a fixed `--action`, a `--policy` or an
 experiment. Those are for when you decide.

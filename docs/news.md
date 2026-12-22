@@ -12,14 +12,24 @@ spool news status
 ```
 
 This reads public pages and nothing else: no account, no agent, nothing about your
-computer. It follows the tools of the workers in your pool. `--all` follows every
-page below, and `--source` picks single ones. The first check goes back two weeks.
-Later ones show only what is new.
+computer. It follows the tools of the workers in your pool. `--all` follows everything
+it knows:
 
-It knows the pages of Claude Code, Codex, Gemini CLI, Grok Build, Devin, Cursor,
-Ollama, the APIs of Anthropic, OpenAI, Google, xAI and Z.ai, and of MCP, Tailscale,
-Slack, Discord and Tauri. `spool news status` has the link of each page and of its
-newest entry.
+| | |
+| --- | --- |
+| Agents | Claude Code, Codex, Gemini CLI, Antigravity, Grok Build, Devin, Cursor, OpenCode, Qwen Code, Kimi Code, GitHub Copilot CLI, Goose, Aider |
+| APIs | Claude, OpenAI, Gemini, Grok, GLM |
+| Models of your own | Ollama, LM Studio, vLLM, MLX, MLX LM |
+| What Spool itself is built on | Agent Client Protocol, MCP, Tailscale, Slack, Discord, Tauri |
+
+`spool news status` lists their IDs and, after a check, links to each page and its newest
+entry. `--source lm-studio,codex` follows exactly those. Name the program behind a
+`local` worker that way, because the pool does not say which one it is.
+
+The first check goes back two weeks. Later ones show only what is new. Betas, nightly
+builds and release candidates are left out, and so is llama.cpp, which has no changelog,
+only more than ten builds a day. An entry that names only a month counts as the end of it,
+or as today while it lasts.
 
 ## Have it read for you
 

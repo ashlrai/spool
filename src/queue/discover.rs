@@ -175,6 +175,8 @@ impl Template {
             pool_sha256: pool_sha256.to_owned(),
             team_sha256: None,
             team_revision: None,
+            revises: None,
+            revision_sha256: None,
         };
         Ok(Snapshot {
             mission,
@@ -526,6 +528,7 @@ impl Scanner<'_> {
         if hash(&(&s.mission, &s.files, &engine.verifier))? != s.identity.input_sha256 {
             return Ok(Detection::Interrupted("unstable"));
         }
+        crate::sandbox::prove(self.pool)?;
         let (clean, ids) = engine.assess(&s.files)?;
         if clean {
             return Ok(Detection::Clean);

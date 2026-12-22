@@ -3,15 +3,22 @@
 Install Spool, see it work without an account, connect the agents you already
 use, and let them make one change that a test and a second agent have checked.
 
-You need Git, Python 3.9 or newer and Rust 1.89 or newer. No Rust? Put a
-[ready-made package](releases.md) on your path as `spool` and skip the first
-command. From step 3 on you need two agents you are signed in to, or one and a
-model on your own computer, and Node.js 22 with npm if one of them is Claude.
-An agent can do all of this for you: give it
+You need Git and Python 3.9 or newer. From step 3 on you need two agents you are
+signed in to, or one and a model on your own computer, and Node.js 22 with npm if
+one of them is Claude. An agent can do all of this for you: give it
 [these instructions](../site/llms.txt). The commands are for macOS and Linux.
 [On Windows](providers.md#on-windows) a few things differ.
 
 ## 1. Install it
+
+```sh
+curl -fsSL https://spool.ashlr.ai/install.sh | sh
+```
+
+On Windows, use `irm https://spool.ashlr.ai/install.ps1 | iex`. The script says where it
+put `spool`, and what to do if that folder is not on your path.
+[Download it by hand](releases.md) if you want to check who built it, or build it
+yourself with Rust 1.89 or newer:
 
 ```sh
 cargo install --locked --git https://github.com/ashlrai/spool.git ashlr-spool
@@ -175,8 +182,8 @@ The agents in this example were stand-ins with fixed answers. Yours will find an
 word something else, or refuse a change that is not good enough.
 `spool improve status` says what landed, what was refused and why.
 
-On a fast Mac all commands on this page took 75 seconds, 40 of them to build
-Spool. Downloads and the work of real agents come on top.
+On a fast Mac, all commands after the first took 35 seconds. Downloads and the
+work of real agents come on top.
 
 ## 6. Keep going
 
@@ -191,6 +198,6 @@ Spool. Downloads and the work of real agents come on top.
 - **Know the limits.** Read [what all-in may spend](all-in.md) before you connect
   an account that costs money.
 
-To undo everything, delete the three folders, run `cargo uninstall ashlr-spool` and
-delete `~/Library/Caches/spool`, or `~/.cache/spool` on Linux. There `spool check`
-keeps what it remembers.
+To undo everything, delete the three folders, `~/.local/bin/spool` and
+`~/Library/Caches/spool`, or `~/.cache/spool` on Linux. There `spool check` keeps
+what it remembers.

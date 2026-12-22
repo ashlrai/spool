@@ -543,6 +543,17 @@ impl Tree {
         self.text(&["log", "--merges", trailer, range])
     }
 
+    /// What the changes in this range say about themselves, without those
+    /// that were left out.
+    fn made(&self, range: &str) -> Result<Vec<String>> {
+        let left = self.left_out(range)?;
+        let form = "--format=%H%n%s%n%n%b";
+        let all = self.text(&["log", "--no-merges", "--reverse", "-z", form, range])?;
+        let made = all.split('\0').filter_map(|c| c.split_once('\n'));
+        let made = made.filter(|(commit, _)| !left.contains(commit));
+        Ok(made.map(|(_, text)| text.trim().to_owned()).collect())
+    }
+
     fn apply(&self, patch: &[u8]) -> Result<bool> {
         let args = ["apply", "--3way", "--index", "--whitespace=nowarn", "-"];
         Ok(self.git(&args, patch)?.success)
@@ -820,6 +831,7 @@ impl Round<'_> {
             requires: vec![],
             allow_resources: vec![],
             last_time: String::new(),
+            revision: None,
         };
         (mission, tests)
     }
@@ -877,7 +889,9 @@ impl Round<'_> {
             | Status::Cancelled
             | Status::AlreadyPassing
             | Status::Uncertain => Some(None),
-            _ => None,
+            Status::Running => None,
+            // The queue never goes on with a job from before the pool changed.
+            _ => (entry.identity.pool_sha256 != hash(self.pool)?).then_some(None),
         })
     }
 
@@ -982,6 +996,7 @@ impl Round<'_> {
             requires: vec![],
             allow_resources: judges,
             last_time: String::new(),
+            revision: None,
         };
         self.progress.granted += 2;
         self.progress.log[index].judge = Some(job.clone());
@@ -1158,6 +1173,11 @@ fn view(
         .rev()
         .filter(|c| !c.state.open())
         .take(20);
+    // Only its history is read, whatever its branch is called.
+    let tree = Tree {
+        dir: dir.join("tree"),
+        branch: String::new(),
+    };
     // The operator's own, not those a reviewer had.
     let taken = progress.areas.values().flat_map(|t| &t.ideas);
     let mut workers: Map<(usize, usize)> = Map::new();
@@ -1193,7 +1213,7 @@ fn view(
             "closed":progress.log.iter().filter(|c| c.area == *id && !c.state.open()).count(),
             "resting":t.ideas.is_empty() && t.tried >= ANGLES.len(),
         })).collect::<Vec<_>>(),
-        "branch":program.map(|p| &p.branch), "delivery":progress.delivery,
+        "branch":program.map(|p| &p.branch), "delivery":progress.delivery.view(&tree),
     }))
 }
 

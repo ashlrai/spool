@@ -117,6 +117,7 @@ impl Options {
             requires: vec![],
             allow_resources: self.resource,
             last_time: String::new(),
+            revision: None,
         })
     }
 }

@@ -45,7 +45,8 @@ spool queue work --all-in --live --learn --jobs 3 --for-seconds 28800
 
 This takes new jobs for eight hours and up to three at a time. When all plans are
 used up, it waits for the next one to start over. It asks for usage only while
-there is work. After the time is up, it finishes what it began.
+there is work. Meanwhile it [keeps computers awake](#keep-computers-awake) and
+[frees disk space](storage.md). After the time is up, it finishes what it began.
 
 Whoever can write to the queue decides which programs run as checks and which files
 leave this computer. Keep the pool to yourself. Read [what all-in may
@@ -55,6 +56,7 @@ spend](all-in.md) first.
 | --- | --- |
 | See everything | `spool queue status` |
 | Read what a job is | `spool queue describe ID` |
+| See who got a job and why, or what it waits for | `spool queue status ID` |
 | Follow a job | `spool trace q-ID` |
 | Put one first | `--priority 10` with `spool queue add`, up to 255 |
 | Take no new jobs for now | `spool queue pause`, then `spool queue resume` |
@@ -62,6 +64,7 @@ spend](all-in.md) first.
 | End sooner and go on later | `spool queue stop --checkpoint` |
 | Drop a job that has not begun | `spool queue cancel ID` |
 | Try a held job again | `spool queue retry ID` |
+| Ask for a finished change to be made differently | [`spool queue revise`](#send-a-patch-back) |
 
 After `stop --checkpoint`, calls that run are finished and nothing new is asked.
 Start `spool queue work` with the same options and each job goes on where it was.
@@ -83,12 +86,35 @@ newest go first. `spool queue notes ID` shows who has read them.
 To keep a note out of the list of running programs, leave out the text and give
 `{"text": "..."}` on standard input.
 
+## Send a patch back
+
+If a finished change is almost right, say what to do differently:
+
+```sh
+spool queue revise empty-mean --id empty-mean-2 "Return 0.0 instead of 0."
+```
+
+A new job makes the whole change again. It has the same goal, files, check, budget and
+allowed workers and starts from the original files, so its patch replaces the first one.
+Each agent also gets the earlier change and your comment. The first job and its patch stay
+as they are, and **Revises** on the new job names it. In the app, [write below the
+patch](../desktop/README.md#send-a-patch-back).
+
+A comment takes 2,000 bytes. It is private, and you can give it on standard input like a
+note. When the new job has ended, it can have one of these reasons:
+
+| Reason | What it means |
+| --- | --- |
+| `earlier_patch_did_not_fit` | The last agent had no room for the earlier change and got only your comment |
+| `no_new_change` | The last answer was the earlier change again, or none |
+
 ## When a job does not get done
 
 | Status | What it means | What to do |
 | --- | --- | --- |
 | `already_passing` | The check passed before anyone started | Write a check that fails without the change |
-| `blocked` | Nobody may or can take it. `no_eligible_route` is the reason | Ask for each worker's: `spool plan .spool/queue/jobs/ID/mission.json --all-in --live` |
+| `blocked` with `no_eligible_route` | Nobody may or can take it | Ask for each worker's reason: `spool plan .spool/queue/jobs/ID/mission.json --all-in --live` |
+| `blocked` with `disk_full` | The computers that could take it have no space left | [See what takes the space](storage.md). It goes on by itself once there is room |
 | `paused` | It waits for capacity | With `--for-seconds` it goes on by itself. Otherwise start `queue work` again later |
 | `failed` | No attempt passed the check, or the budget is used up | Read `spool trace q-ID`, then write a better goal or a larger budget |
 | `held` | The check itself broke, or a file changed | Repair that, then `spool queue retry ID` |
@@ -120,16 +146,26 @@ all of this alone.
 
 With `--learn`, Spool looks at what happened before:
 
-- If several workers are equally good for a job, it takes the one whose changes
-  passed more often on this `family`. It needs two different jobs from each, and
-  asks nobody extra to find out.
-- If A failed twice in the same way and B then fixed it, on two different jobs, B
-  gets the next such job right after A's first failure. To see that failures are the
-  same, Spool needs [hints](protocol.md#tell-the-next-attempt-what-failed) in the
-  missions.
+- **Who delivers sooner goes first.** Spool adds up the time of each agent's last 20
+  calls within a day on this `family` and divides it by the results that passed. A failed
+  call costs extra, because somebody has to do the job again. Whoever needs more than
+  twice as long as the best goes after the others. An agent without such a call counts
+  like the best, so that it gets a chance.
+- **A job can wait for a busy agent** that should still deliver before the free one. If
+  that agent takes much longer than usual, the free one gets the job after all.
+- **Who fixed such a failure before comes next.** If A failed twice in the same way and B
+  then fixed it, on two different jobs, B gets the next such job right after A's first
+  failure. To see that failures are the same, Spool needs
+  [hints](protocol.md#tell-the-next-attempt-what-failed) in the missions.
 
-**Learned** on a job says that the first rule decided it. Only results that a check
-has judged count, and never a job with a note. The history stays on this computer.
+None of this moves a job to a paid API or past a limit. For the first two, Spool leaves out
+what says nothing about an agent: a used-up plan, a refusal, an unknown end, a job with a
+note or one you sent back, and all that follows a job's first check. They begin anew when
+you change the pool, and work without `--live` counts apart. An agent that got the longer
+jobs of a `family` still looks slower than it is.
+
+**Why** on a job says in one sentence what decided. **Learned** means that somebody went
+after the others for being slow. The history stays on this computer.
 
 With or without `--learn`, an agent is told about the last job on the same files, if
 that was within a month: how it ended, what took long and what was done again or for
@@ -143,8 +179,8 @@ spool plan ../my-project/mission.json --all-in --live --forecast
 
 **Actions** under **Forecast** has the time that nine of ten earlier jobs of this kind
 took, and whether that fits before the limit starts over. Both are missing until
-`queue work --learn` had three successes. The time a job waits in the queue is not in
-it.
+`queue work --learn` had three successes. It counts the jobs with **Evidence recorded**.
+The time a job waits in the queue is not in it.
 
 ## A fixed list of jobs
 

@@ -75,7 +75,8 @@ One job, with everything needed to do it and to judge it:
 The check has to fail before anyone starts. If it already passes, the job ends as
 `already_passing` and costs nothing.
 
-A check is a program with your rights. Spool gives it fresh files, but no sandbox.
+A check is a program with your rights. Spool gives it fresh files, but no sandbox unless
+[your pool names one](sandbox.md).
 
 ## The pool
 
@@ -98,7 +99,8 @@ Who can do the work, and whose account pays. `spool init`
   `api`. `slots` says how many calls may run at once and `limit` how many units
   it may spend in all. The limit does not start over with a new week. `windows`
   names the [limits that do](usage.md#limits-of-your-own). `expires_at` ends it.
-- A **resource** is one worker. `env` lists the variables it gets, by name. All
+- A **resource** is one worker. It gets `PATH`, [a temp folder of its
+  own](storage.md#what-no-longer-piles-up) and the variables that `env` lists by name. All
   others are withheld. `host` runs it on [another computer](three-macs.md).
   `disabled` switches it off. `spool pool --off WORKER` only gives it no new calls,
   until `spool pool --on WORKER`. A call that already runs finishes, and the file
@@ -106,6 +108,8 @@ Who can do the work, and whose account pays. `spool init`
 - An **action** is a way to do a job: one writer, and up to 16 `readers` that look
   first, at the same time, and tell the writer what they found. `max_attempts`
   lowers the attempts of the mission.
+- `check_inside` puts every check in [a sandbox](sandbox.md). `storage` names the folders in
+  which Spool [may delete caches](storage.md#let-more-go).
 
 Everything but `local` needs your permission on each command: `--allow
 subscription`, `credit`, `api` or `ssh`. [`--all-in`](all-in.md) stands for all of

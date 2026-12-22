@@ -36,7 +36,7 @@ known](all-in.md#what-a-handoff-preserves).
 ## What it cannot do for you
 
 - A temporary folder is **no sandbox**. Checks and agents run with your rights. For
-  code you do not trust, use a sandbox or another computer.
+  code you do not trust, use [a sandbox](sandbox.md) or another computer.
 - It counts calls. It cannot see your bill or stop a provider from charging.
 - A check proves what it checks, and nothing else.
 - Whoever may add jobs can run programs on this computer and send files to your

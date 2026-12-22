@@ -2,6 +2,7 @@
 
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import re
 import shutil
 import sys
 import tempfile
@@ -24,7 +25,7 @@ class PublishTests(unittest.TestCase):
             shutil.copy(publish.ROOT / name, self.root / name)
         self.now = publish.version(self.root)
         self.did, self.tags, self.head = [], {}, NEW
-        self.rows, self.merges = [], []
+        self.rows, self.merges, self.out, self.building = [], [], [], None
 
     def test_one_version_is_written_everywhere(self):
         kept = {n: (self.root / n).read_text().splitlines() for n in publish.VERSIONED}
@@ -34,6 +35,9 @@ class PublishTests(unittest.TestCase):
             after = (self.root / name).read_text().splitlines()
             changed = [new for old, new in zip(lines, after, strict=True) if old != new]
             self.assertTrue(1 <= len(changed) <= 3 and all("9.8.7" in line for line in changed), (name, changed))
+        # The page shows the same version in every shell.
+        page = (self.root / "docs/releases.md").read_text(encoding="utf-8")
+        self.assertEqual(set(re.findall(r"\bv\d+\.\d+\.\d+", page)), {"v9.8.7"})
 
     def draft(self, tag, draft=True):
         return dict(tag_name=tag, draft=draft, prerelease=False, body="Built.", assets=[{}] * publish.ASSETS)
@@ -57,13 +61,20 @@ class PublishTests(unittest.TestCase):
         def api(route):
             if route.startswith("/releases"):
                 return self.rows
+            if self.building and OLD in route:
+                return dict(workflow_runs=[dict(id=1, html_url="u", **self.building)])
             made = "ci.yml" in route or any("workflow run" in d for d in self.did)
             return dict(workflow_runs=[dict(id=1 + made, status="completed", conclusion=checks, html_url="u")] if made else [])
 
+        def edit(argv, **_):
+            self.out.append(argv[3])
+            row = next(r for r in self.rows if r["tag_name"] == argv[3])
+            row.update(draft=False, published_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+
         with patch.multiple(publish, ROOT=self.root, run=run, api=api, say=lambda _: None), \
-                patch.object(publish.subprocess, "run") as edit:
+                patch.object(publish.subprocess, "run", side_effect=edit) as edited:
             publish.publish(None, every)
-        return edit.call_args[0][0] if edit.called else None
+        return edited.call_args[0][0] if edited.called else None
 
     def test_a_new_version_is_checked_tagged_built_and_published(self):
         done = self.run_all()
@@ -99,6 +110,26 @@ class PublishTests(unittest.TestCase):
             out = datetime.now(timezone.utc) - timedelta(hours=hours)
             self.rows[0]["published_at"] = out.strftime("%Y-%m-%dT%H:%M:%SZ")
             self.assertEqual(self.run_all(every=24) is not None, published)
+
+    def test_a_release_that_is_being_built_is_finished_before_the_next(self):
+        tag, after = f"v{self.now}", f"v{publish.successor(self.now)}"
+        self.tags, self.building = {tag: OLD}, dict(status="in_progress", conclusion=None)
+        self.assertIsNone(self.run_all(every=24))
+        self.assertFalse([d for d in self.did if "push" in d or "workflow" in d])
+        # Whoever began it is gone. It goes out, and only then what came since.
+        self.building = dict(status="completed", conclusion="success")
+        self.rows = [self.draft(tag)]
+        self.run_all(every=24)
+        self.assertEqual(self.out, [tag])
+        self.rows[0].update(draft=True)
+        self.run_all()
+        self.assertEqual(self.out, [tag, tag, after])
+
+    def test_a_release_that_could_not_be_built_is_skipped(self):
+        self.tags = {f"v{self.now}": OLD}
+        self.building = dict(status="completed", conclusion="failure")
+        self.run_all(every=24)
+        self.assertEqual(self.out, [f"v{publish.successor(self.now)}"])
 
     def test_a_finished_draft_is_only_published(self):
         self.rows, self.tags = [self.draft(f"v{self.now}")], {f"v{self.now}": NEW}

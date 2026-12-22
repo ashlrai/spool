@@ -38,7 +38,7 @@ function doing(row:Loop){
   return 'The loop is not running. Start it with spool improve run.'
 }
 function checks(d:Delivery){
-  if(d.stage==='checking')return 'Running'
+  if(d.stage==='checking')return d.why||'Running'
   if(d.stage==='failing')return d.why||'Failed'
   if(d.stage==='closed')return 'Closed'
   if((d.merged??0)>0&&(d.stage??'idle')==='idle')return 'Passed'

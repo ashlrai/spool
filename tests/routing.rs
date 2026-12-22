@@ -1,0 +1,404 @@
+//! Who gets a job, from what each agent lately needed. The earlier runs are
+//! made up and every worker is an offline test double.
+#[path = "support/worker.rs"]
+mod worker;
+
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+const WORKER: &str = r#"
+import json, sys, time
+from pathlib import Path
+root, name = Path(__file__).parent, sys.argv[1]
+job = json.load(sys.stdin)['goal'].splitlines()[0]
+with (root/'calls').open('a') as log:
+    log.write(job + ' ' + name + '\n')
+end = time.monotonic() + 15
+while (root/'hold').exists() and time.monotonic() < end:
+    time.sleep(0.02)
+if name == 'flaky':
+    print('{"version":1,"status":"worker_stopped"}')
+    sys.exit(68)
+print(json.dumps(dict(brief='edit', edits={'code':'fixed'})))
+"#;
+
+fn now() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.unwrap().as_secs()
+}
+
+struct Fleet(tempfile::TempDir);
+
+impl Fleet {
+    /// One account with one slot for each name. The first is the default.
+    fn new(names: &[&str]) -> Self {
+        let fleet = Self(tempfile::tempdir().unwrap());
+        let script = fleet.root().join("worker.py");
+        fs::write(&script, WORKER).unwrap();
+        fs::write(fleet.root().join("code"), "broken").unwrap();
+        let (mut groups, mut resources, mut actions) = (json!({}), json!({}), json!({}));
+        for name in names {
+            groups[name] = json!({"billing":"subscription","limit":30,"slots":1});
+            resources[name] = json!({"command":worker::command(&script, &[name]),"group":name,
+                "units":1,"context_bytes":8192});
+            actions[name] = json!({"writer":name});
+        }
+        let pool = json!({"version":1,"default":names[0],"groups":groups,
+            "resources":resources,"actions":actions});
+        fs::write(fleet.root().join("pool.json"), pool.to_string()).unwrap();
+        fleet
+    }
+
+    fn root(&self) -> &Path {
+        self.0.path()
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
+        command.current_dir(self.root()).args(args);
+        command
+    }
+
+    fn json(&self, args: &[&str]) -> Value {
+        let out = self.command(args).output().unwrap();
+        assert!(out.status.success(), "{args:?} {out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+
+    fn mission(&self, id: &str) {
+        let mission = json!({"version":1,"family":"fix","goal":id,"root":".",
+            "files":["code"],"writable":["code"],"timeout_ms":20000,"budget":2,
+            "verify":["sh","-c","grep -qx fixed code"]});
+        fs::write(self.root().join("m.json"), mission.to_string()).unwrap();
+    }
+
+    fn add(&self, id: &str) {
+        self.mission(id);
+        self.json(&["queue", "add", "m.json", "--id", id]);
+    }
+
+    /// Runs that ended just now: which action, how many seconds, and whether
+    /// it delivered a checked result or stopped.
+    fn remember(&self, tries: &[(&str, u64, bool)]) {
+        self.mission("plan");
+        let pool = self.json(&["plan", "m.json", "--allow", "subscription"])["pool_sha256"].clone();
+        let at = now();
+        for (n, (action, seconds, passed)) in tries.iter().enumerate() {
+            let event = |kind: &str, detail| json!({"event":kind,"at":at,"detail":detail});
+            let mut events = vec![
+                event("plan", json!({"action":action})),
+                event(
+                    "dispatch",
+                    json!({"family":"fix","step":1,"role":"writer","workers":[action]}),
+                ),
+            ];
+            events.push(if *passed {
+                event("reply", json!({"step":1,"worker":action}))
+            } else {
+                event("worker_stopped", json!({"step":1,"worker":action}))
+            });
+            events.push(event(
+                "joined",
+                json!({"step":1,"elapsed_ms":seconds * 1000}),
+            ));
+            if *passed {
+                events.push(event("check", json!({"step":1,"passed":true})));
+            }
+            let id = format!("q-earlier-{n}");
+            let record = json!({"id":id,"batch_sha256":"queue","pool_sha256":pool,"action":action,
+                "input_sha256":"","policy_sha256":"","live":false,"units":1,"events":events,
+                "status":if *passed {"verified"} else {"failed"},"candidate_sha256":null,"replies":{}});
+            let dir = self.root().join(".spool/runs").join(id);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("record.json"), record.to_string()).unwrap();
+        }
+    }
+
+    fn calls(&self) -> String {
+        fs::read_to_string(self.root().join("calls")).unwrap_or_default()
+    }
+
+    /// Ask until the answer is what the test needs, or fail with the last one.
+    fn until(&self, args: &[&str], ready: impl Fn(&Value) -> bool) -> Value {
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            let seen = self.json(args);
+            if ready(&seen) {
+                return seen;
+            }
+            assert!(Instant::now() < end, "{seen}");
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+const WORK: [&str; 7] = [
+    "queue",
+    "work",
+    "--learn",
+    "--jobs",
+    "3",
+    "--allow",
+    "subscription",
+];
+
+#[test]
+fn jobs_wait_for_a_busy_agent_that_would_still_be_first() {
+    let f = Fleet::new(&["slow", "quick"]);
+    f.remember(&[
+        ("quick", 10, true),
+        ("quick", 10, true),
+        ("slow", 600, true),
+        ("slow", 600, true),
+    ]);
+    for id in ["one", "two", "three"] {
+        f.add(id);
+    }
+    fs::write(f.root().join("hold"), "").unwrap();
+    let mut work = f.command(&WORK).stdout(Stdio::null()).spawn().unwrap();
+    f.until(&["queue", "status", "one"], |j| {
+        j["calling"]["workers"][0] == "quick"
+    });
+    // The others leave the free but slow agent alone and say why. Each counts
+    // the work of those before it, also when it comes later.
+    let waits = |id, time: &str| {
+        let job = f.until(&["queue", "status", id], |j| j["why"].is_string());
+        assert_eq!(job["status"], "queued", "{job}");
+        let why = job["why"].as_str().unwrap();
+        let until = why.strip_prefix("Waits for quick, which is busy but should deliver in about ");
+        let free =
+            ", sooner than slow, which is free (2 of 2 recent calls passed, about 10 min each).";
+        let until = until.and_then(|rest| rest.strip_suffix(free));
+        assert!(until.is_some_and(|t| t.ends_with(time)), "{why}");
+    };
+    waits("two", " s");
+    waits("three", "3 min");
+    f.add("four");
+    waits("four", "5 min");
+    fs::remove_file(f.root().join("hold")).unwrap();
+    assert!(work.wait().unwrap().success());
+    // Whoever waited goes in the order they came, and the drain leaves nobody.
+    assert_eq!(f.calls(), "one quick\ntwo quick\nthree quick\nfour quick\n");
+    let one = f.json(&["queue", "status", "one"]);
+    assert_eq!(
+        (&one["status"], &one["learned"]),
+        (&json!("verified"), &json!(true))
+    );
+    let why = "quick usually delivers this kind of job sooner (2 of 2 recent calls passed, \
+        about 10 s each) than slow (2 of 2 recent calls passed, about 10 min each).";
+    assert_eq!(one["why"], why);
+    let run = fs::read(f.root().join(".spool/runs/q-one/record.json")).unwrap();
+    let run: Value = serde_json::from_slice(&run).unwrap();
+    assert_eq!(run["events"][0]["detail"]["why"], why);
+}
+
+#[test]
+fn a_job_stops_waiting_for_a_call_that_hangs() {
+    let f = Fleet::new(&["slow", "quick"]);
+    f.remember(&[("quick", 1, true), ("slow", 5, true)].repeat(2));
+    for id in ["one", "two"] {
+        f.add(id);
+    }
+    fs::write(f.root().join("hold"), "").unwrap();
+    let mut work = f.command(&WORK).stdout(Stdio::null()).spawn().unwrap();
+    let two = ["queue", "status", "two"];
+    let job = f.until(&two, |job| job["why"].is_string());
+    assert!(job["why"].as_str().unwrap().starts_with("Waits for quick"));
+    f.until(&two, |job| job["calling"]["workers"][0] == "slow");
+    fs::remove_file(f.root().join("hold")).unwrap();
+    assert!(work.wait().unwrap().success());
+    assert_eq!(f.calls(), "one quick\ntwo slow\n");
+}
+
+#[test]
+fn an_agent_that_keeps_stopping_goes_after_the_others() {
+    let f = Fleet::new(&["flaky", "steady"]);
+    // The default gives up at once, so counting only its time would favor it.
+    let both = [("flaky", 1, false), ("steady", 60, true)];
+    f.remember(&both.repeat(3));
+    f.add("fix");
+    f.json(&WORK);
+    let job = f.json(&["queue", "status", "fix"]);
+    assert_eq!(
+        (&job["status"], &job["units"]),
+        (&json!("verified"), &json!(1))
+    );
+    assert_eq!(f.calls(), "fix steady\n");
+    let why = "steady usually delivers this kind of job sooner (3 of 3 recent calls passed, \
+        about 60 s each) than flaky (0 of 3 recent calls passed, about 1 s each).";
+    assert_eq!(job["why"], why);
+}
+
+#[test]
+fn a_replay_lets_stand_ins_do_what_the_agents_did() {
+    let f = Fleet::new(&["flaky", "steady"]);
+    f.add("fix");
+    f.json(&["queue", "work", "--all-in", "--allow", "subscription"]);
+    let calls = "fix flaky\nfix steady\n";
+    assert_eq!(f.calls(), calls);
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("bench/replay.py");
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    let out = Command::new(python)
+        .args(["-I", "-S", "-B"])
+        .arg(script)
+        .arg(f.root())
+        .args([env!("CARGO_BIN_EXE_spool"), "--speed", "1000"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let seen: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        (&seen["fix"]["jobs"], &seen["fix"]["checked"]),
+        (&json!(1), &json!(1))
+    );
+    assert_eq!(seen["fix"]["calls"], json!({"flaky":1,"steady":1}));
+    assert_eq!(f.calls(), calls, "no agent is asked again");
+}
+
+#[test]
+fn a_job_that_cannot_start_any_more_says_no_longer_what_it_waited_for() {
+    let f = Fleet::new(&["slow", "quick"]);
+    f.remember(&[("quick", 10, true), ("slow", 600, true)].repeat(2));
+    for id in ["one", "two"] {
+        f.add(id);
+    }
+    fs::write(f.root().join("hold"), "").unwrap();
+    let mut work = f.command(&WORK).stdout(Stdio::null()).spawn().unwrap();
+    let two = ["queue", "status", "two"];
+    f.until(&two, |job| job["why"].is_string());
+    f.json(&["pool", "--off", "slow", "--off", "quick"]);
+    let job = f.until(&two, |job| job["status"] == "blocked");
+    assert_eq!(
+        (&job["reason"], &job["why"]),
+        (&json!("no_eligible_route"), &json!(null))
+    );
+    fs::remove_file(f.root().join("hold")).unwrap();
+    assert!(work.wait().unwrap().success());
+}
+
+/// What a case changes in the pool and in the mission.
+type Change = fn(&mut Value, &mut Value);
+
+#[test]
+fn every_choice_is_told_in_one_sentence() {
+    let f = Fleet::new(&["b", "a", "c"]);
+    let read = |name| -> Value {
+        serde_json::from_slice(&fs::read(f.root().join(name)).unwrap()).unwrap()
+    };
+    f.mission("job");
+    let (pool, mission) = (read("pool.json"), read("m.json"));
+    let plan = |args: &[&str], change: Change| {
+        let (mut pool, mut mission) = (pool.clone(), mission.clone());
+        change(&mut pool, &mut mission);
+        fs::write(f.root().join("pool.json"), pool.to_string()).unwrap();
+        fs::write(f.root().join("m.json"), mission.to_string()).unwrap();
+        f.json(&[&["plan", "m.json", "--allow", "subscription"], args].concat())
+    };
+    let cases: [(&str, &[&str], Change); 9] = [
+        ("b is the usual first choice.", &[], |_, _| {}),
+        (
+            "c goes first because its allowance resets soonest.",
+            &[],
+            |pool, _| {
+                pool["groups"]["c"]["expires_at"] = json!(4_102_444_800_u64);
+            },
+        ),
+        ("Only a can start this job now.", &[], |_, mission| {
+            mission["allow_resources"] = json!(["a"]);
+        }),
+        (
+            "a and c suit this job equally, and a comes first by name.",
+            &[],
+            |_, mission| {
+                mission["allow_resources"] = json!(["a", "c"]);
+            },
+        ),
+        ("c costs 1 unit, a costs 2.", &[], |pool, mission| {
+            pool["resources"]["a"]["units"] = json!(2);
+            mission["allow_resources"] = json!(["a", "c"]);
+        }),
+        (
+            "a draws on a plan that is already paid for, b does not.",
+            &["--all-in", "--allow", "api"],
+            |pool, mission| {
+                pool["groups"]["b"]["billing"] = json!("api");
+                mission["allow_resources"] = json!(["a", "b"]);
+            },
+        ),
+        (
+            "c has more allowance to use up soon than a.",
+            &["--all-in"],
+            |pool, mission| {
+                for (name, limit) in [("a", 30), ("c", 60)] {
+                    pool["groups"][name]["expires_at"] = json!(4_102_444_800_u64);
+                    pool["groups"][name]["limit"] = json!(limit * 1_000_000);
+                }
+                mission["allow_resources"] = json!(["a", "c"]);
+            },
+        ),
+        ("c was asked for by name.", &["--action", "c"], |_, _| {}),
+        ("c is what the planner chose.", &["--planner"], |pool, _| {
+            pool["planner"] = json!(["sh", "-c", r#"cat >/dev/null; echo '{"action":"c"}'"#]);
+        }),
+    ];
+    for (why, args, change) in cases {
+        let plan = plan(args, change);
+        assert_eq!(plan["why"], why);
+        assert!(why.contains(plan["action"].as_str().unwrap()), "{plan}");
+    }
+    // What a policy and the load of a computer say belongs to one exact pool.
+    let sha = plan(&[], |_, _| {})["pool_sha256"].clone();
+    let policy = json!({"version":1,"pool_sha256":sha,"routes":{"fix":"c"}});
+    fs::write(f.root().join("policy.json"), policy.to_string()).unwrap();
+    let sent = plan(&["--policy", "policy.json"], |_, _| {});
+    assert_eq!(sent["why"], "c is where the policy sends this kind of job.");
+
+    let two_computers: Change = |pool, mission| {
+        for name in ["a", "b"] {
+            pool["groups"][name]["billing"] = json!("local");
+        }
+        pool["resources"]["a"]["host"] = json!("box");
+        pool["resources"]["a"]["command"] = json!(["worker"]);
+        mission["allow_resources"] = json!(["a", "b"]);
+    };
+    let sha = plan(&["--allow", "ssh"], two_computers)["pool_sha256"].clone();
+    let computer = |busy| {
+        json!({"scan_failed":false,"trend":[{"version":1,"platform":"linux","observed_at":now(),
+            "sample_ms":200,"cpu_threads":8,"cpu_busy_bps":busy,"ram_total_bytes":2,
+            "ram_available_bytes":1,"memory_pressure":"normal","pressure":"normal"}]})
+    };
+    let seen = json!({"machines":{"local":computer(9000),"box":computer(0)}});
+    let dir = f.root().join(".spool/inventory");
+    fs::create_dir_all(&dir).unwrap();
+    let file = format!("compute-{}.json", sha.as_str().unwrap());
+    fs::write(dir.join(file), seen.to_string()).unwrap();
+    let moved = plan(&["--allow", "ssh"], two_computers);
+    assert_eq!(moved["why"], "a runs on the least busy computer.");
+}
+
+#[test]
+fn without_learning_the_usual_order_decides_and_says_so() {
+    let f = Fleet::new(&["slow", "quick"]);
+    f.remember(&[
+        ("quick", 10, true),
+        ("slow", 600, true),
+        ("slow", 600, true),
+    ]);
+    f.add("one");
+    f.json(&["queue", "work", "--allow", "subscription"]);
+    assert_eq!(f.calls(), "one slow\n");
+    let job = f.json(&["queue", "status", "one"]);
+    assert_eq!(job["why"], "slow is the usual first choice.");
+    f.mission("two");
+    let plan = f.json(&["plan", "m.json", "--allow", "subscription"]);
+    assert_eq!(
+        (&plan["action"], &plan["why"]),
+        (&json!("slow"), &job["why"])
+    );
+}

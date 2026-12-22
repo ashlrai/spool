@@ -103,7 +103,8 @@ send `APPLE_CERTIFICATE` and `APPLE_CERTIFICATE_PASSWORD` again as in step 6 and
 delete the folder. Apps that are already released keep opening.
 
 To stop signing, delete all five secrets. The next release has a local signature
-again.
+again. Spool [does not put it](releases.md#keep-spool-up-to-date) in the place of an
+app that Apple has notarized.
 
 If the API key leaks, revoke it in App Store Connect. If the certificate leaks,
 [ask Apple to revoke it](https://developer.apple.com/help/account/certificates/certificates-overview).

@@ -16,16 +16,19 @@ or [talk to us on Discord](https://discord.gg/rtBcPuDJxG).
 
 ## Install
 
-You need Rust 1.89, Python 3.9 and Git.
-
 ```sh
-git clone https://github.com/ashlrai/spool.git
-cd spool
-cargo install --locked --path .
+curl -fsSL https://spool.ashlr.ai/install.sh | sh
 spool up spool-demo
 ```
 
-The last command takes a few seconds, needs no account and stays on your
+The first line puts [one program](site/install.sh) on your computer, and updates
+it when you run it again. On Windows, use
+`irm https://spool.ashlr.ai/install.ps1 | iex`. Spool also needs Git and
+Python 3.9. There is an [app for every system](https://github.com/ashlrai/spool/releases/latest),
+too. To build it yourself with Rust 1.89:
+`cargo install --locked --git https://github.com/ashlrai/spool.git ashlr-spool`
+
+The second line takes a few seconds, needs no account and stays on your
 computer. This is what it prints:
 
 ```diff
@@ -120,8 +123,8 @@ times there was nothing worth changing. They are in this repository, by the auth
   It cannot see a provider's bill, so set hard limits there too.
 - **Your files.** An agent gets the files picked for its job. With
   [its own tools](docs/providers.md#let-an-agent-use-its-own-tools) it can read
-  what your account can. A temporary folder is no sandbox, so run only checks
-  and agents you trust.
+  what your account can. A temporary folder is no sandbox. Run only checks and
+  agents you trust, or put the checks [inside a sandbox](docs/sandbox.md).
 
 ## Build it with us
 

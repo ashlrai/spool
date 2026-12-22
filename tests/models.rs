@@ -158,6 +158,17 @@ fn updates_require_verification_and_use_the_same_ledger_and_pool_fingerprint() {
 }
 
 #[test]
+fn a_model_is_not_tried_when_checks_have_no_working_sandbox() {
+    let mut f = Setup::new();
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    f.1["check_inside"] = json!([python, "-c", "raise SystemExit(1)"]);
+    let result = f.command("models --refresh --qualify --live", 2);
+    assert!(result.to_string().contains("check_inside"), "{result}");
+    assert_eq!(f.events().matches("call ").count(), 0);
+    assert_eq!(f.run("status")["groups"]["shared"]["used"], 0);
+}
+
+#[test]
 fn uncertain_qualifications_never_automatically_replay() {
     let f = Setup::new();
     f.write("lost", "");

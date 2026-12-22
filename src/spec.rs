@@ -136,6 +136,17 @@ pub struct Pool {
     pub default: String,
     #[serde(default)]
     pub planner: Vec<String>,
+    /// Put in front of every check and guard. {dir} is the fresh folder of that
+    /// check, {seconds} its time limit. Only the pool can name it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1))]
+    pub check_inside: Option<Vec<String>>,
+    /// What cleaning may also take on a computer. The key is local or an SSH alias.
+    // No job depends on it. So the fingerprint of a pool leaves it out, and the
+    // jobs that wait stay valid when it changes.
+    #[serde(default, skip_serializing, deserialize_with = "unique_map")]
+    #[schemars(extend("propertyNames" = {"pattern":"^[A-Za-z0-9._][A-Za-z0-9._-]*$"}))]
+    pub storage: Map<crate::storage::Cleaning>,
 }
 
 #[derive(schemars::JsonSchema, Clone, Deserialize, Serialize, Debug)]
@@ -197,6 +208,12 @@ impl Resource {
     // A local adapter rejection after reservation would be ambiguous.
     pub fn input_limit(&self) -> usize {
         self.context_bytes.min(MAX)
+    }
+
+    /// The computer it works on. None when that is a service in the cloud.
+    pub fn computer(&self) -> Option<&str> {
+        let host = self.host.as_deref().unwrap_or(crate::fleet::LOCAL);
+        self.target.is_none().then_some(host)
     }
 }
 
@@ -290,7 +307,22 @@ pub struct Mission {
     /// part of the mission, its hash or its evidence.
     #[serde(skip)]
     pub last_time: String,
+    /// What the operator sent an earlier change back with. Kept out for the same
+    /// reason, and because it is private.
+    #[serde(skip)]
+    pub(crate) revision: Option<crate::queue::revise::Revision>,
 }
+
+impl Mission {
+    /// The goal, and what the operator says of an earlier change to it.
+    pub(crate) fn asked(&self, patch: bool) -> std::borrow::Cow<'_, str> {
+        match &self.revision {
+            Some(revision) => (self.goal.clone() + &revision.told(patch)).into(),
+            None => (&self.goal).into(),
+        }
+    }
+}
+
 fn once() -> u8 {
     1
 }
@@ -336,6 +368,24 @@ impl Pool {
             self.planner.is_empty() || command_ok(&self.planner),
             "invalid planner command"
         );
+        ensure!(
+            self.check_inside.as_deref().is_none_or(command_ok),
+            "invalid check_inside command"
+        );
+        for (host, cleaning) in &self.storage {
+            ensure!(
+                host == crate::fleet::LOCAL
+                    || self
+                        .resources
+                        .values()
+                        .any(|r| r.host.as_ref() == Some(host)),
+                "storage names {host}, but no worker is there"
+            );
+            ensure!(
+                cleaning.valid(),
+                "a cache folder for {host} has to start with / or ~/ and name a folder below it"
+            );
+        }
         for (name, g) in &self.groups {
             identifier(name)?;
             ensure!(
@@ -534,6 +584,7 @@ pub struct Request<'a> {
 impl<'a> Request<'a> {
     pub fn new(
         m: &'a Mission,
+        goal: &'a str,
         files: &'a Map<String>,
         role: &'a str,
         briefs: &'a [String],
@@ -542,7 +593,7 @@ impl<'a> Request<'a> {
         Self {
             version: 1,
             role,
-            goal: &m.goal,
+            goal,
             files,
             writable: if role == "writer" { &m.writable } else { &[] },
             briefs,
@@ -562,8 +613,10 @@ pub(crate) struct InputSizes {
 
 impl InputSizes {
     pub fn minimum(m: &Mission, files: &Map<String>) -> Result<Self> {
+        let goal = m.asked(false);
         let size = |role| {
-            serde_json::to_vec(&Request::new(m, files, role, &[], "")).map(|encoded| encoded.len())
+            serde_json::to_vec(&Request::new(m, &goal, files, role, &[], ""))
+                .map(|encoded| encoded.len())
         };
         Ok(Self {
             reader: size("reader")?,
@@ -645,7 +698,7 @@ mod path_tests {
     #[test]
     fn odd_pools_are_refused_or_can_be_used() {
         let pool = json!({
-            "version":1,"default":"solo","planner":["plan"],
+            "version":1,"default":"solo","planner":["plan"],"check_inside":["box","{dir}"],
             "windows":{
                 "week":{"kind":"periodic","limit":9,"seconds":604_800,"anchor":3},
                 "month":{"kind":"monthly","limit":9},

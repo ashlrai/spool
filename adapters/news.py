@@ -23,35 +23,62 @@ import time
 import unicodedata
 from urllib.parse import urljoin, urlsplit
 
-LIMIT = 1024 * 1024
+# Codex once wrote more than a megabyte of notes in two weeks.
+LIMIT = 2 * 1024 * 1024
 TIMEOUT = 25
 ENTRIES, TEXT, TITLE = 8, 6000, 160
 SOURCES = {
-    "claude-code": ("https://raw.githubusercontent.com/anthropics/claude-code/main/CHANGELOG.md", "version"),
-    "claude-api": ("https://platform.claude.com/docs/en/release-notes/overview.md", "date"),
-    "codex": ("https://learn.chatgpt.com/docs/changelog/rss.xml", "feed"),
-    "openai-api": ("https://developers.openai.com/api/docs/changelog.md", "day"),
-    "gemini-cli": ("https://github.com/google-gemini/gemini-cli/releases.atom", "feed"),
-    "gemini-api": ("https://aistudio.google.com/docs/changelog.md", "date"),
-    "grok-build": ("https://docs.grok.com/build/whats-new.md", "heading"),
-    "grok-api": ("https://docs.grok.com/developers/release-notes.md", "heading"),
-    "devin-cli": ("https://docs.devin.ai/cli/changelog/stable.md", "bold"),
-    "glm": ("https://docs.z.ai/release-notes/new-released.md", "bold"),
-    "cursor": ("https://cursor.com/changelog/rss.xml", "feed"),
-    "ollama": ("https://github.com/ollama/ollama/releases.atom", "feed"),
-    "mcp": ("https://github.com/modelcontextprotocol/modelcontextprotocol/releases.atom", "feed"),
-    "tailscale": ("https://tailscale.com/changelog/index.xml", "feed"),
-    "slack": ("https://docs.slack.dev/changelog/rss.xml", "feed"),
-    "discord": ("https://docs.discord.com/developers/change-log.md", "heading"),
-    "tauri": ("https://github.com/tauri-apps/tauri/releases.atom", "feed"),
+    "claude-code": "https://code.claude.com/docs/en/changelog.md",
+    "claude-api": "https://platform.claude.com/docs/en/release-notes/overview.md",
+    "codex": "https://learn.chatgpt.com/docs/changelog/rss.xml",
+    "openai-api": "https://developers.openai.com/api/docs/changelog.md",
+    "gemini-cli": "https://api.github.com/repos/google-gemini/gemini-cli/releases",
+    # Five products share this page. `tab` opens one, and names its section in the Markdown.
+    "antigravity": "https://antigravity.google/docs/changelog.md?tab=cli",
+    "gemini-api": "https://aistudio.google.com/docs/changelog.md",
+    "grok-build": "https://grok.com/product/build/changelog/rss.xml",
+    "grok-api": "https://docs.grok.com/developers/release-notes.md",
+    "devin-cli": "https://docs.devin.ai/cli/changelog/stable.md",
+    "glm": "https://docs.z.ai/release-notes/new-released.md",
+    "cursor": "https://cursor.com/changelog/rss.xml",
+    "opencode": "https://opencode.ai/changelog.xml",
+    "qwen-code": "https://raw.githubusercontent.com/QwenLM/qwen-code/main/CHANGELOG.md",
+    "kimi-code": "https://raw.githubusercontent.com/MoonshotAI/kimi-code/main/docs/en/release-notes/changelog.md",
+    "copilot-cli": "https://raw.githubusercontent.com/github/copilot-cli/main/changelog.md",
+    "goose": "https://github.com/aaif-goose/goose/releases.atom",
+    "aider": "https://github.com/Aider-AI/aider/releases.atom",
+    "ollama": "https://api.github.com/repos/ollama/ollama/releases",
+    "lm-studio": "https://lmstudio.ai/changelog/lmstudio",
+    "vllm": "https://github.com/vllm-project/vllm/releases.atom",
+    "mlx": "https://github.com/ml-explore/mlx/releases.atom",
+    "mlx-lm": "https://github.com/ml-explore/mlx-lm/releases.atom",
+    "acp": "https://agentclientprotocol.com/updates.md",
+    "mcp": "https://github.com/modelcontextprotocol/modelcontextprotocol/releases.atom",
+    "tailscale": "https://tailscale.com/changelog/index.xml",
+    "slack": "https://docs.slack.dev/changelog/rss.xml",
+    "discord": "https://docs.discord.com/developers/change-log.md",
+    "tauri": "https://raw.githubusercontent.com/tauri-apps/tauri/dev/crates/tauri/CHANGELOG.md",
 }
 # Where each site's own feed may link, besides the site itself.
 ALSO = {"codex": "developers.openai.com"}
 MONTHS = "January February March April May June July August September October November December".split()
-DATE = re.compile(r"\b(" + "|".join(m[:3] for m in MONTHS) + r")[a-z]*\.? (\d{1,2})(?:st|nd|rd|th)?,? (20\d\d)\b")
-# A pre-release marker counts only inside a version, such as v1.2.0-rc.1.
+# "Dec 21, 2026", "December 21st, 2026" or "2026-12-21", which can carry a time.
+DATE = (
+    rf"(?:\b({'|'.join(m[:3] for m in MONTHS)})[a-z]*\.? (\d{{1,2}})(?:st|nd|rd|th)?,? (20\d\d)\b"
+    r"|\b(20\d\d-\d\d-\d\d)(?!\d)(T[\d:.]+(?:Z|[+-]\d\d:\d\d))?)"
+)
+# A date with little else, such as "Released Dec 3, 2026" or "Latest" on the line above.
+DAY = rf"(?:[A-Z][\w ]{{0,20}}\W)?{DATE}"
+# A date in bold with its title below. Or a heading or a line in bold, which can
+# have a date just above or below it.
+HEAD = re.compile(
+    rf"(?m)^(?:\*\*{DATE}\*\*\n(?:#+ )?(?P<under>(?![-*] ).{{1,160}})"
+    rf"|(?:{DAY}\n)?(?:(?P<level>#+) (?P<title>.+)|\*\*(?P<bold>[^*\n]{{1,120}})\*\*)(?:\n{DAY})?)$"
+)
+START = rf"\\?\[?(?:v?\d+\.\d|{DATE})"
+# A pre-release marker counts only inside a version, such as v1.2.0-rc.1 or 1.2rc1.
 EARLY = re.compile(
-    r"(?i)(?:^|[^a-z0-9])v?\d+(?:\.\d+){1,3}[-.](?:alpha|beta|nightly|preview|canary|rc)(?:[^a-z0-9]|$)"
+    r"(?i)(?:^|[^a-z0-9])v?\d+(?:[.-]\d+){1,3}[-.]?(?:alpha|beta|nightly|preview|canary|dev|rc)(?![a-z])"
 )
 
 
@@ -103,14 +130,13 @@ def plain(text, limit):
 
 
 def when(text):
-    text = text.strip()
-    found = DATE.search(text)
+    found = re.search(DATE, text)
     try:
-        if found:
+        if found and found[1]:
             month = [m[:3] for m in MONTHS].index(found[1]) + 1
-            day = datetime(int(found[3]), month, int(found[2]), tzinfo=timezone.utc)
-        elif re.match(r"20\d\d-\d\d-\d\d", text):
-            day = datetime.fromisoformat(text.replace("Z", "+00:00"))
+            day = datetime(int(found[3]), month, int(found[2]))
+        elif found:
+            day = datetime.fromisoformat(found[0].replace("Z", "+00:00"))
         else:
             day = parsedate_to_datetime(text)
         return int((day if day.tzinfo else day.replace(tzinfo=timezone.utc)).timestamp())
@@ -138,7 +164,7 @@ def on_site(source, home, link):
 
 
 def entry(source, url, title, at, body, link=None):
-    page = SOURCES[source][0]
+    page = SOURCES[source]
     # A page may link anywhere. Only its own site is worth offering to a reader.
     try:
         link = urljoin(page, link) if link else url
@@ -146,7 +172,7 @@ def entry(source, url, title, at, body, link=None):
             link = url
     except ValueError:
         link = url
-    title = re.sub(r"\s*\{#[^}]*\}\s*$", "", plain(title, TITLE).replace("\n", " "))
+    title = re.sub(r"^\\?\[(.*)\]$|\s*\{#[^}]*\}$", r"\1", plain(title, TITLE).replace("\n", " "))
     body = plain(body, TEXT)
     if not title:
         return None
@@ -155,7 +181,7 @@ def entry(source, url, title, at, body, link=None):
     return {"id": known, "title": title, "at": at, "url": link, "text": body}
 
 
-def feed(source, text):
+def feed(url, text):
     # No XML parser. Entities in a hostile feed cannot expand, and a feed cut
     # short still yields its complete entries.
     def tag(row, *names):
@@ -167,75 +193,80 @@ def feed(source, text):
                 return quoted[1] if quoted else html.unescape(value)
         return ""
 
+    # LM Studio has no feed. Its page has an <article> for each release, with the date last.
+    kind = "entry|item" if url.endswith((".atom", ".xml")) else "article"
     # Stop at the next entry when a close tag is missing, so one gap cannot swallow it.
-    for row in re.findall(
-        r"(?is)<(?:entry|item)\b[^>]*>.*?(?=</(?:entry|item)\s*>|<(?:entry|item)\b)", text
-    ):
-        title = tag(row, "title")
-        if "/releases.atom" in SOURCES[source][0] and EARLY.search(title + " " + tag(row, "id")):
+    for row in re.findall(rf"(?is)<(?:{kind})\b[^>]*>.*?(?=</(?:{kind})\s*>|<(?:{kind})\b)", text):
+        if kind == "article":
+            yield tag(row, "h2"), when(row[-60:]), row.split("</h2>")[-1], None
             continue
         link = re.search(r'(?is)<link\b[^>]*\bhref="([^"]+)"', row)
-        yield (title, when(tag(row, "published", "pubDate", "updated")),
+        yield (tag(row, "title"), when(tag(row, "published", "pubDate", "updated")),
                tag(row, "content:encoded", "content", "description", "summary"),
                html.unescape(link[1]) if link else tag(row, "link"))
 
 
-HEADS = {
-    "version": r"^##\s+v?(\d[^\n]*)$",
-    "date": rf"^#{{2,3}}\s+({DATE.pattern[2:-2]}[^\n]*)$",
-    "heading": r"^#{2,3}\s+([^\n]+)$",
-    "day": rf"^#{{3,4}}\s+((?:{DATE.pattern[3:].split(")", 1)[0]})[a-z]*\.? \d{{1,2}}|(?:{"|".join(MONTHS)}),? 20\d\d)\s*$",
-    "bold": r"^\*\*([^*\n]{1,120})\*\*\s*$",
-}
+def releases(url, text):
+    """GitHub's feed names ten versions, early ones included. That was six days of
+    Ollama and eight of Gemini CLI. Its API names thirty."""
+    for row in json.loads(text):
+        # Its site shows a pull request as #123. A reader's answer may not hold a link.
+        body = re.sub(r"https://github\.com/\S+/", "#", row["body"] or "")
+        yield row["name"] or row["tag_name"], when(row["published_at"]), body, row["html_url"]
 
 
-def sections(kind, text):
-    text = re.sub(r"(?s)\A---\n.*?\n---\n", "", text)
-    heads = list(re.finditer(HEADS[kind], text, re.M))
-    date, month = None, ""
-    for n, head in enumerate(heads):
-        body = text[head.end() : heads[n + 1].start() if n + 1 < len(heads) else len(text)]
-        title = head[1]
-        if kind == "day":
-            # "December, 2026" opens a month. "Dec 21" is one entry in it.
-            if year := re.search(r"20\d\d", title):
-                month = year[0]
-                continue
-            title = f"{title}, {month}"
-        start = next((line for line in body.splitlines() if line.strip()), "").strip()
-        # Some pages date a group once, others date each entry just below it.
-        # The line is a date only when it contains nothing else.
-        only = DATE.fullmatch(start) or re.fullmatch(r"20\d\d-\d\d-\d\d(?:[T ].*)?", start)
-        dated = when(title) or (when(start) if only else None)
-        date = dated or (date if kind == "heading" else None)
-        if kind == "bold" and when(title) and start and len(start) < 80:
-            title = start
-        if body.strip():
-            yield title, date, body, None
+def sections(url, text):
+    """A heading or a line in bold opens an entry when it starts with a version
+    or a date, or has a date beside it. Below the name of a month, each one does."""
+    if tab := urlsplit(url).query.partition("=")[2]:
+        text = "".join(re.findall(rf"(?ims)^## [\w ]*\b{tab}$(.*?)(?=^## |\Z)", text))
+    text = "\n".join(line.strip() for line in text.splitlines() if line.strip())
+    heads, month, dated = [], None, False
+    for head in HEAD.finditer(text):
+        title, at = head["under"] or head["title"] or head["bold"], when(head[0])
+        if name := re.fullmatch(rf"({'|'.join(MONTHS)}),?(?: (20\d\d))?", title):
+            # The current year goes without saying, because no month lies ahead.
+            today, number = time.gmtime(time.time()), MONTHS.index(name[1]) + 1
+            year = int(name[2] or today.tm_year - (number > today.tm_mon))
+            end = datetime(year + number // 12, number % 12 + 1, 1, tzinfo=timezone.utc).timestamp()
+            month = (head["level"] or "##") + "#", year, int(min(end, time.time())) - 1
+            title = ""
+        elif month and head["level"] == month[0]:
+            # "Dec 21" is a day of that year. Anything else came by the end of the month.
+            day = f"{title}, {month[1]}"
+            at = when(day) if re.fullmatch(r"\w+\.? \d{1,2}", title) else None
+            title, at = (day, at) if at else (title, month[2])
+        elif not ("\n" in head[0] or re.match(START, title)) or dated and not at:
+            # Part of the notes. That goes for a bare version too where entries have dates.
+            continue
+        dated = dated or bool(at)
+        heads.append((head.start(), head.end(), title, at))
+    for (_, start, title, at), end in zip(heads, [h[0] for h in heads[1:]] + [len(text)]):
+        if title:
+            yield title, at, text[start:end], None
 
 
 def read(source):
-    url, kind = SOURCES[source]
-    text = fetch(url)
-    page = url if not re.search(r"\.(?:atom|xml|txt)$|raw\.github", url) else {
-        "claude-code": "https://code.claude.com/docs/en/changelog",
-    }.get(source, re.sub(r"(?:/index|/rss)?\.(?:atom|xml)$", "", url))
-    page = re.sub(r"\.md$", "", page)
-    rows, seen, found = [], set(), kind == "feed" and re.search(r"(?i)<(?:entry|item)\b", text)
-    for title, at, body, link in (feed(source, text) if kind == "feed" else sections(kind, text)):
-        row = entry(source, page, title, at, body, link)
-        # Eight is enough once a dated note is older than two weeks. Never keep more than 64.
-        if len(rows) >= 64 or (
-            len(rows) >= ENTRIES and at is not None and time.time() - at > 14 * 86400
-        ):
-            break
-        if row and row["id"] not in seen:
-            seen.add(row["id"])
-            rows.append(row)
-    # A feed can hold only early versions. A page with no entries has moved.
-    if not rows and not found:
+    url = SOURCES[source]
+    parser = sections if ".md" in url else releases if "/repos/" in url else feed
+    # The page for a person to read.
+    page = url.replace("api.github.com/repos/", "github.com/")
+    page = re.sub(r"raw\.githubusercontent\.com/([^/]+/[^/]+)/", r"github.com/\1/blob/", page)
+    if "/blob/" not in page:
+        page = re.sub(r"(?:(?:/index|/rss)?\.(?:atom|xml)|\.md)(?=\?|$)", "", page)
+    rows, found = {}, False
+    for title, at, body, link in parser(url, fetch(url)):
+        found = True
+        # Eight is enough of what is older than two weeks. Never keep more than 64.
+        enough = len(rows) >= 64 or len(rows) >= ENTRIES and at is not None and time.time() - at > 14 * 86400
+        if enough or EARLY.search(title + " " + (link or "").partition("/releases/tag/")[2]):
+            continue
+        if row := entry(source, page, title, at, body, link):
+            rows.setdefault(row["id"], row)
+    # A list can hold only early versions. A page with no entries has moved.
+    if not found:
         raise ValueError()
-    return {"ok": True, "url": page, "entries": rows}
+    return {"ok": True, "url": page, "entries": list(rows.values())}
 
 
 def start(source):

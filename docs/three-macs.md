@@ -80,9 +80,14 @@ Each sample has the use of processors, memory, swap and disk. **Memory pressure*
 | --- | --- |
 | `elevated` memory | The system says so. Outside macOS also with less than 15 percent and less than 8 GiB free |
 | `critical` memory | The system says so. Outside macOS also with less than 5 percent and less than 2 GiB free |
-| `elevated` disk | Less than 10 percent and less than 20 GiB is free |
-| `critical` disk | Less than 5 percent and less than 5 GiB is free |
+| `elevated` disk | Less than 10 percent and less than 20 GiB is available |
+| `critical` disk | Less than 5 percent and less than 5 GiB is available, or less than 1 percent and less than 2 GiB is free |
 | `elevated` overall | One of these, processors 95 percent busy, or 90 percent with more waiting |
+
+On a Mac, **Disk available** can be much more than **Disk free**, because of its
+[snapshots](storage.md#when-a-disk-stays-full). Once two samples are at least four minutes
+apart, **Disk forecast** says how fast the disk fills up, and when it is full if that is
+within a week.
 
 When two local models suit a job equally well, Spool takes the computer with
 less pressure, or with processors 15 points less busy. It uses samples of the last

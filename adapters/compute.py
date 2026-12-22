@@ -56,16 +56,40 @@ def memory_signal(total, available):
     return "normal"
 
 
-def disk_signal(total, free):
+def disk_signal(total, free, available):
     # User-writable bytes on the home volume. A percentage alone marks
-    # large healthy SSDs as full, so cap both thresholds in absolute bytes.
-    if not total or free is None or not 0 <= free <= total:
+    # large healthy SSDs as full, so cap the thresholds in absolute bytes.
+    # macOS gives deleted files back only when it needs the room, and that
+    # takes a moment. Nearly nothing free is critical whatever it could give.
+    if not total or free is None or not 0 <= free <= available <= total:
         return "unknown"
-    if free < min(total / 20, 5 * GIB):
+    if available < min(total / 20, 5 * GIB) or free < min(total / 100, 2 * GIB):
         return "critical"
-    if free < min(total / 10, 20 * GIB):
+    if available < min(total / 10, 20 * GIB):
         return "elevated"
     return "normal"
+
+
+def mac_available(path):
+    # What macOS would free for something important, such as the deleted files
+    # that local Time Machine snapshots still hold. statvfs counts those as used.
+    lib, ref = c.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"), c.c_void_p
+    lib.CFURLCreateFromFileSystemRepresentation.restype = ref
+    lib.CFURLCreateFromFileSystemRepresentation.argtypes = [ref, c.c_char_p, c.c_long, c.c_bool]
+    lib.CFURLCopyResourcePropertyForKey.restype = c.c_bool
+    lib.CFURLCopyResourcePropertyForKey.argtypes = [ref, ref, ref, ref]
+    lib.CFNumberGetValue.restype = c.c_bool
+    lib.CFNumberGetValue.argtypes = [ref, c.c_long, ref]
+    lib.CFRelease.argtypes, lib.CFRelease.restype = [ref], None
+    raw = os.fsencode(path)
+    url = lib.CFURLCreateFromFileSystemRepresentation(None, raw, len(raw), True)
+    key = ref.in_dll(lib, "kCFURLVolumeAvailableCapacityForImportantUsageKey")
+    number, value = ref(), c.c_int64()
+    if lib.CFURLCopyResourcePropertyForKey(url, key, c.byref(number), None) and number:
+        lib.CFNumberGetValue(number, 4, c.byref(value))  # kCFNumberSInt64Type
+        lib.CFRelease(number)
+    lib.CFRelease(url)
+    return value.value
 
 
 def strongest(*levels):
@@ -347,9 +371,11 @@ def sample(machine):
     cpu = busy(before[0], after[0]) if timely else None
     disk = optional(lambda: shutil.disk_usage(Path.home()))
     size, free = (disk.total, disk.free) if disk else (None, None)
-    storage = disk_signal(size, free)
+    room = optional(mac_available, Path.home()) if disk and machine.platform == "macos" else None
+    room = min(size, max(free, room or 0)) if disk else None
+    storage = disk_signal(size, free, room)
     if storage == "unknown":
-        size = free = None
+        size = free = room = None
     host = pressure(memory["memory_pressure"], cpu, load, machine.threads)
     return {
         "version": 1, "platform": machine.platform, "observed_at": int(time.time()),
@@ -358,7 +384,7 @@ def sample(machine):
         "compressed_bytes": None, "commit_limit_bytes": None, "commit_used_bytes": None,
         "swap_in_bytes_per_sec": rate(before[1], after[1], elapsed) if timely else None,
         "swap_out_bytes_per_sec": rate(before[2], after[2], elapsed) if timely else None,
-        "disk_total_bytes": size, "disk_free_bytes": free, "disk_pressure": storage,
+        "disk_total_bytes": size, "disk_free_bytes": free, "disk_available_bytes": room, "disk_pressure": storage,
         "pressure": strongest(host, storage) if storage in ("critical", "elevated") else host, **memory,
     }
 

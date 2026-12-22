@@ -93,7 +93,7 @@ A finding counts only if two runs in fresh folders say the same. Anything else i
 hint](protocol.md#tell-the-next-attempt-what-failed) and never the output.
 
 A check runs with your rights, in the preview too. If it runs code that an agent
-wrote, give it a sandbox.
+wrote, give it [a sandbox](sandbox.md).
 
 ## Whenever a file changes
 

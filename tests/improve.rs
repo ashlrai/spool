@@ -402,6 +402,24 @@ fn a_paused_loop_asks_for_nothing_until_it_is_continued() {
 }
 
 #[test]
+fn a_job_from_before_the_pool_changed_is_not_waited_for() {
+    let f = Factory::new();
+    f.pass();
+    let jobs = || {
+        let jobs = fs::read_dir(f.root().join(".spool/queue/jobs")).unwrap();
+        jobs.count()
+    };
+    f.pass();
+    assert_eq!(jobs(), 1, "one change to an area at a time");
+    let pool = f.root().join("pool.json");
+    let mut changed: Value = serde_json::from_slice(&fs::read(&pool).unwrap()).unwrap();
+    changed["groups"]["ann"]["limit"] = json!(80);
+    fs::write(&pool, changed.to_string()).unwrap();
+    assert_eq!(f.round()["landed"], 1);
+    assert_eq!(jobs(), 3, "the old job, a new one and its review");
+}
+
+#[test]
 fn status_sees_a_loop_that_is_already_running() {
     let f = Factory::new();
     f.json(&["improve", "pause"]);
@@ -582,6 +600,8 @@ fn a_merge_in_between_is_taken_in_and_what_it_breaks_is_left_out() {
     assert_eq!(on_branch("far.py"), "FAR = 2");
     assert_eq!(request()["title"], "Count both of the far things");
     assert!(!request()["body"].to_string().contains("Return zero"));
+    let waits = &done["delivery"]["waits"];
+    assert_eq!(waits, &json!(["Count both of the far things"]));
 
     // This one still fits, but breaks a check that came with the next merge.
     let checks = CHECKS.replace(
@@ -629,6 +649,10 @@ fn a_shipped_change_is_merged_and_released_without_anyone() {
         done["delivery"]["url"],
         "https://github.com/acme/app/pull/7"
     );
+    // The record says in words what waits. Nothing went out before.
+    let titles = json!(["Return zero for an empty list"]);
+    assert_eq!(done["delivery"]["waits"], titles);
+    assert_eq!(done["delivery"]["last"], Value::Null);
     let request: Value = serde_json::from_slice(&fs::read(root.join("request")).unwrap()).unwrap();
     assert_eq!(request["title"], "Return zero for an empty list");
     assert!(request["body"].as_str().unwrap().contains(REASON));
@@ -671,12 +695,18 @@ fn a_shipped_change_is_merged_and_released_without_anyone() {
     f.pass();
     f.pass();
     assert_eq!(calls("\"merge\""), 0);
-    // One that never answers holds nothing up after six hours.
+    // After six hours it says which one never answered. It still waits,
+    // until somebody says that nothing depends on it.
     let progress = root.join(".spool/improve/main/progress.json");
     let mut old: Value = serde_json::from_slice(&fs::read(&progress).unwrap()).unwrap();
     let sent = old["delivery"]["at"].as_u64().unwrap();
     old["delivery"]["at"] = json!(sent - 6 * 3600);
     fs::write(&progress, old.to_string()).unwrap();
+    let why = f.pass()["delivery"]["why"].to_string();
+    assert!(why.contains("A reviewer has not answered"), "{why}");
+    assert_eq!(calls("\"merge\""), 0);
+    let ship = json!({"every_minutes":0,"then":["sh","-c",release],"ignore":["A reviewer"]});
+    f.program(json!({"ship":ship}));
     let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
     let done = loop {
         let done = f.pass();
@@ -688,6 +718,13 @@ fn a_shipped_change_is_merged_and_released_without_anyone() {
     let merged = merged.split_whitespace().next().unwrap().to_owned();
     assert_eq!(done["delivery"]["released"], json!(merged), "{done}");
     assert_eq!(done["delivery"]["merged"], 1);
+    let last = &f.json(&["improve", "status"])["delivery"];
+    let fix = "Work on every system. One of them failed";
+    let titles = json!(["Return zero for an empty list", fix]);
+    assert_eq!(
+        (&last["last"]["titles"], &last["waits"]),
+        (&titles, &json!([]))
+    );
     let released = fs::read_to_string(root.join("released")).unwrap();
     assert!(
         released.lines().all(|l| l == format!("{merged} {merged}")),
@@ -695,6 +732,11 @@ fn a_shipped_change_is_merged_and_released_without_anyone() {
     );
     assert_eq!(f.git(&["status", "--porcelain"]), "");
     assert_eq!((calls("\"merge\""), calls("\"create\"")), (1, 1));
+    // Without `ship` the loop keeps to itself again, and its record says so.
+    f.program(json!({}));
+    f.pass();
+    let status = f.json(&["improve", "status"]);
+    assert_eq!(status["delivery"]["waits"], Value::Null);
 }
 
 #[cfg(unix)]

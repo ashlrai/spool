@@ -1,5 +1,7 @@
 // The phone's view of one factory. Everything shown comes from the engine and
 // is placed as text, never as HTML.
+import { parse, plain, webLink } from './markdown.mjs'
+
 const KEY = 'spool.device'
 const app = document.getElementById('app')
 const SVG = 'http://www.w3.org/2000/svg'
@@ -11,11 +13,15 @@ function fill(node, props, kids) {
     else if (key === 'style') for (const [k, v] of Object.entries(value)) node.style.setProperty(k, v)
     else node.setAttribute(key, value === true ? '' : value)
   }
-  node.append(...kids.flat(3).filter(k => k != null && k !== false))
+  node.append(...kids.flat(3).filter(k => k || k === 0))
   return node
 }
 const h = (tag, props, ...kids) => fill(document.createElement(tag), props, kids)
 const s = (tag, props, ...kids) => fill(document.createElementNS(SVG, tag), props, kids)
+function put(node, ...kids) {
+  node.replaceChildren()
+  fill(node, null, kids)
+}
 
 const paths = {
   now: ['M22 12h-4l-3 9L9 3l-3 9H2'],
@@ -31,30 +37,31 @@ const paths = {
   cross: ['M18 6L6 18', 'M6 6l12 12'],
   move: ['M5 12h14', 'M13 6l6 6-6 6'],
   note: ['M21 12a8 8 0 0 1-11.5 7.2L4 21l1.8-5.5A8 8 0 1 1 21 12z'],
-  cup: ['M4 9h13v6a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5z', 'M17 11h1.5a2.5 2.5 0 0 1 0 5H17', 'M8 3v2.5', 'M12.500 3v2.5'],
-  chip: ['M7 5h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z', 'M9.500 9.500h5v5h-5z', 'M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3'],
+  cup: ['M4 9h13v6a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5z', 'M17 11h1.5a2.5 2.5 0 0 1 0 5H17', 'M8 3v2.5', 'M12.5 3v2.5'],
+  laptop: ['M6 5h12a1 1 0 0 1 1 1v10H5V6a1 1 0 0 1 1-1z', 'M2.5 19.5h19'],
+  chip: ['M7 5h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z', 'M9.5 9.5h5v5h-5z', 'M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3'],
 }
 const icon = (name, size = 20) => s('svg', { viewBox: '0 0 24 24', width: size, height: size, class: 'icon', 'aria-hidden': 'true' }, paths[name].map(d => s('path', { d })))
 
 const names = {
   codex: 'Codex', claude: 'Claude', opus: 'Claude Opus', fable: 'Claude Fable', agy: 'Antigravity', grok: 'Grok', glm: 'GLM',
-  openai: 'OpenAI', anthropic: 'Anthropic', devin: 'Devin', local: 'Local model', ollama: 'Ollama', search: 'Search worker',
+  openai: 'OpenAI', anthropic: 'Anthropic', xai: 'xAI', devin: 'Devin', local: 'Local model', ollama: 'Ollama', search: 'Search worker',
 }
-const windows = { session: 'Session', short: 'Short window', week: 'Weekly', day: 'Daily', primary: 'Primary', secondary: 'Secondary', grant: 'Credits' }
+const windows = { short: 'short window', week: 'weekly', day: 'daily', grant: 'credits' }
 const pretty = id => id.replace(/[_-]/g, ' ').replace(/^./, c => c.toUpperCase())
 const workerName = id => names[id] ?? (id.endsWith('-qwen') ? 'Qwen, ' + pretty(id.slice(0, -5)) : id.startsWith('devin-') ? 'Devin, ' + pretty(id.slice(6)) : pretty(id))
 const jobName = id => id.startsWith('find-') ? 'Repair ' + id.slice(5, 13) : id.replace(/([a-f0-9]{8})[a-f0-9]{25,}/g, '$1…')
 function brand(id) {
   const base = id.split('-')[0]
   if (id.includes('qwen')) return 'qwen'
-  return { opus: 'claude', fable: 'claude', duet: 'claude', claude: 'claude', codex: 'codex', agy: 'antigravity', google: 'gemini', gemini: 'gemini',
-    grok: 'grok', devin: 'devin', ollama: 'ollama', openai: 'openai', anthropic: 'anthropic', glm: 'zai' }[base]
+  return { opus: 'claude', fable: 'claude', duet: 'claude', claude: 'claude', codex: 'codex', agy: 'antigravity', antigravity: 'antigravity', google: 'gemini', gemini: 'gemini',
+    grok: 'grok', xai: 'xai', devin: 'devin', ollama: 'ollama', openai: 'openai', anthropic: 'anthropic', glm: 'zai', zai: 'zai' }[base]
 }
 const mark = (id, size = 22) => brand(id) ? h('img', { src: '/brands/' + brand(id) + '.svg', width: size, height: size, alt: '', class: 'mark ' + brand(id) }) : icon('chip', size)
 function meter(id) {
   const parts = id.split('-'), last = parts.at(-1)
-  const owner = { google: 'Google', duet: 'Claude Duet' }[parts[0]] ?? names[parts[0]] ?? pretty(parts[0])
-  return { owner: parts.length > 2 ? owner + ' ' + pretty(parts.slice(1, -1).join(' ')) : owner, window: parts.length > 1 ? windows[last] ?? pretty(last) : 'Allowance' }
+  const owner = { google: 'Google', duet: 'Claude Duet', local: 'Local models' }[parts[0]] ?? names[parts[0]] ?? pretty(parts[0])
+  return { name: parts.length > 2 ? owner + ' ' + pretty(parts.slice(1, -1).join(' ')) : owner, window: parts.length > 1 ? windows[last] ?? pretty(last).toLowerCase() : '' }
 }
 
 const seconds = () => Date.now() / 1000
@@ -62,7 +69,8 @@ function duration(total) {
   const n = Math.max(0, Math.floor(total))
   return n >= 86400 ? Math.floor(n / 86400) + 'd ' + Math.floor(n % 86400 / 3600) + 'h' : n >= 3600 ? Math.floor(n / 3600) + 'h ' + Math.floor(n % 3600 / 60) + 'm' : n >= 60 ? Math.floor(n / 60) + 'm' : n + 's'
 }
-const ago = at => seconds() - at < 5 ? 'Just now' : duration(seconds() - at) + ' ago'
+// Drawn once a minute, so it never counts seconds.
+const ago = at => now() - at < 60 ? 'just now' : duration(now() - at) + ' ago'
 const clock = n => Math.floor(n / 60) + ':' + String(Math.floor(n % 60)).padStart(2, '0')
 const count = (n, one, many = one + 's') => n + ' ' + (n === 1 ? one : many)
 const time = at => new Date(at * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
@@ -71,6 +79,7 @@ let device = localStorage.getItem(KEY)
 let data = null, tab = 'now', offline = false, skew = 0
 
 class Refused extends Error {}
+const trouble = err => err instanceof Refused ? err.message : 'Can’t reach your computer'
 async function api(path, body) {
   const response = await fetch('/api/' + path, {
     method: body ? 'POST' : 'GET', cache: 'no-store',
@@ -107,7 +116,7 @@ async function act(button, path, body, done) {
     await poll()
     return result
   } catch (err) {
-    toast(err instanceof Refused ? err.message : 'Can’t reach your computer', true)
+    toast(trouble(err), true)
     return false
   } finally { button.disabled = false }
 }
@@ -132,7 +141,7 @@ function pairing(code = '', message = '') {
           localStorage.setItem(KEY, device)
           start()
         } catch (err) {
-          error.textContent = err instanceof Refused ? err.message : 'Can’t reach your computer'
+          error.textContent = trouble(err)
           button.disabled = false
         }
       },
@@ -150,7 +159,7 @@ function start() {
   void poll()
 }
 function show(next) {
-  tab = next
+  tab = next === 'leader' && !data?.can.leader ? 'now' : next
   bar.replaceChildren(...tabs.filter(([id]) => id !== 'leader' || data?.can.leader).map(([id, label]) =>
     h('button', { 'aria-current': id === tab ? 'page' : null, onclick() { if (tab !== id) { show(id); scrollTo(0, 0) } } }, icon(id, 22), label)))
   shown = {}
@@ -191,11 +200,12 @@ async function look() {
     else draw()
   } catch (err) {
     if (err instanceof Refused && !device) return
-    offline = err instanceof Refused ? err.message : 'Can’t reach your computer. Trying again.'
+    offline = trouble(err)
     draw()
   }
 }
-const now = () => seconds() + skew
+// While the computer is away, time stands still at what it said last.
+const now = () => offline && data ? data.as_of : seconds() + skew
 setInterval(() => {
   for (const el of document.querySelectorAll('[data-since]')) el.textContent = clock(Math.max(0, now() - el.dataset.since))
 }, 1000)
@@ -210,11 +220,12 @@ function state() {
 function draw() {
   if (!head) return
   const [label, tone] = data ? state() : ['Connecting', '']
-  head.replaceChildren(h('img', { src: '/spool.svg', width: 28, height: 28, alt: 'Spool' }), h('strong', null, data?.name ?? 'Spool'),
-    h('span', { class: 'state ' + (offline ? 'bad' : tone) }, h('i'), offline ? 'Offline' : label))
-  if (!data) { view.replaceChildren(h('p', { class: 'empty' }, offline || 'Reading your fleet…')); shown = {}; return }
+  put(head, h('img', { src: '/spool.svg', width: 28, height: 28, alt: 'Spool' }), h('strong', null, data?.name ?? 'Spool'),
+    h('span', { class: 'state ' + (offline ? 'bad' : tone) }, h('i'), offline ? 'Offline' : label),
+    data && offline && h('p', { class: 'notice' }, offline + '. What you see is ' + duration(seconds() + skew - data.as_of) + ' old.'))
+  app.classList.toggle('offline', !!offline)
+  if (!data) { put(view, h('p', { class: 'empty' }, offline ? offline + '. Trying again.' : 'Reading your fleet…')); shown = {}; return }
   if (view.firstChild?.className === 'empty' && !Object.keys(shown).length) view.replaceChildren()
-  if (tab !== 'leader') section('offline', offline, () => offline && h('p', { class: 'notice' }, offline))
   ;({ now: drawNow, jobs: drawJobs, usage: drawUsage, leader: () => {} })[tab]()
 }
 
@@ -225,14 +236,17 @@ function drawNow() {
   section('hero', [live.length, q, data.can.start], () => {
     const title = live.length ? count(live.length, 'agent') + ' working' : q.consumer_active ? 'Listening for work' : q.paused ? 'Paused' : 'Nothing running'
     const done = q.counts.verified ?? 0
-    const facts = [done && count(done, 'verified change'), waiting && waiting + ' waiting'].filter(Boolean).join(', ') || (data.jobs.length ? 'No verified changes yet' : 'Add a job from your computer to begin')
+    const facts = [done && count(done, 'verified change'), waiting && waiting + ' waiting'].filter(Boolean).join(', ') || (live.length || data.jobs.length ? 'No verified changes yet' : 'Add a job from your computer to begin')
     return h('section', { class: 'hero' }, h('h1', null, title), h('p', null, facts), controls())
   })
+  const disks = Object.values(q.storage ?? {}).map(hold => hold.words)
+  section('storage', disks, () => disks.length > 0 && h('p', { class: 'notice' }, disks.join(' ')))
   section('live', live.map(({ run, call }) => [run.run, call.worker, call.step, call.role]), () => live.length > 0 && h('section', { class: 'cards', 'aria-label': 'Working now' }, live.map(({ run, call }) =>
     h('article', null, mark(call.worker, 32),
       h('div', null, h('b', null, workerName(call.worker)), h('p', null, call.role === 'reader' ? 'Reviewing ' : 'Writing ', run.job ? jobName(run.job) : 'a leader reply')),
       h('time', { 'data-since': call.start }, clock(Math.max(0, now() - call.start))),
-      run.job && h('button', { class: 'quiet', onclick: () => job(run.job) }, icon('note', 16), 'Steer')))))
+      run.job && h('button', { onclick: () => job(run.job) }, icon('note', 16), 'Steer')))))
+  section('improve', [data.improve, Math.floor(now() / 60)], shipping)
   section('hour', [data.runs, Math.floor(now() / 15)], lanes)
   section('awake', q.awake, () => {
     if (!q.awake) return null
@@ -263,6 +277,27 @@ function shift() {
     }, label)))])
 }
 
+/** What the improvement loop released last and what waits, once it ships by itself. */
+function shipping() {
+  const loop = data.improve
+  if (!loop) return null
+  const { last, waits, paused } = loop, url = webLink(loop.url ?? '')
+  const news = (title, note, all) => h('div', null, h('h3', null, title, h('span', null, note)),
+    h('ul', null, all.slice(0, 3).map(text => h('li', null, text))), all.length > 3 && h('p', null, 'And ' + (all.length - 3) + ' more'))
+  const problem = loop.stage === 'failing' ? 'A check failed on GitHub. ' + (paused ? 'The fix waits until you continue.' : 'The next change has to fix it.') :
+    loop.stage === 'closed' ? 'The pull request was closed. The next change opens a new one.' :
+    loop.trouble && (loop.releasing ? 'The release' : 'The last step') + ' failed. Run spool improve status on your computer to see why.'
+  const doing = !loop.running ? 'The loop is not running. Start it on your computer.' : paused ? 'Paused. What was accepted still goes out.' :
+    loop.releasing ? 'The release is running.' : loop.stage === 'checking' ? 'Checks are running on GitHub.' : !waits.length && 'Nothing waits to go out.'
+  return h('section', null, h('h2', null, 'Improving'), h('div', { class: 'panel ship' },
+    last && news(last.released ? 'Released last' : 'Merged last', ago(last.at), last.titles),
+    waits.length > 0 && news('Waiting', waits.length, waits),
+    h('div', null, problem && h('p', { class: 'warn' }, problem), doing && h('p', null, doing),
+      url && ['checking', 'failing'].includes(loop.stage) && h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, 'Pull request ' + loop.number),
+      h('button', { class: 'wide', onclick: e => act(e.currentTarget, 'improve', { paused: !paused }, paused ? 'Improving again' : 'Improving is paused') },
+        icon(paused ? 'play' : 'pause', 18), paused ? 'Continue improving' : 'Pause improving'))))
+}
+
 function outcome(run, call) {
   if (['working', 'lost'].includes(call.outcome)) return call.outcome
   if (call.outcome !== 'replied') return 'stopped'
@@ -276,8 +311,8 @@ function lanes() {
   for (const item of all) by.set(item.call.worker, [...by.get(item.call.worker) ?? [], item])
   const used = new Set(all.map(({ run, call }) => outcome(run, call)))
   return h('section', null, h('h2', null, 'Last hour'), h('div', { class: 'panel lanes' },
-    [...by].map(([worker, items]) => h('div', { class: 'lane' }, mark(worker, 20),
-      h('div', { role: 'img', 'aria-label': workerName(worker) + ', ' + count(items.length, 'call') }, items.map(({ run, call }) => {
+    [...by].map(([worker, items]) => h('div', { class: 'lane' }, mark(worker, 20), h('small', null, workerName(worker)),
+      h('div', { role: 'img', 'aria-label': count(items.length, 'call') }, items.map(({ run, call }) => {
         const from = Math.max(0, (call.start - (end - span)) / span * 100), to = call.end == null ? 100 : Math.min(100, (call.end - (end - span)) / span * 100)
         return h('i', { class: outcome(run, call), style: { left: Math.min(from, 98.5) + '%', width: Math.max(1.5, to - from) + '%' } })
       })))),
@@ -308,7 +343,7 @@ function drawJobs() {
       return rows.length > 0 && h('section', null, h('h2', null, title, h('span', null, rows.length)), h('ol', { class: 'panel jobs' }, rows.map(j => {
         const who = j.calling?.workers[0] ?? j.writer
         return h('li', null, h('button', { onclick: () => job(j.id) }, who ? mark(who, 24) : h('span', { class: 'nobody' }),
-          h('span', null, h('b', null, jobName(j.id)), h('small', { class: tones[j.status] ?? '' }, pretty(j.status) + (j.notes ? ', ' + count(j.notes, 'note') : ''))), h('time', null, ago(j.updated_at - skew))))
+          h('span', null, h('b', null, jobName(j.id)), h('small', { class: tones[j.status] ?? '' }, pretty(j.status) + (j.notes ? ', ' + count(j.notes, 'note') : ''))), h('time', null, pretty(ago(j.updated_at)))))
       })))
     }))
   })
@@ -321,45 +356,62 @@ function sheet(title, build) {
   dialog.showModal()
   return close
 }
+/** A box that grows with what is typed into it, and the button that sends it. */
+function composer(name, label, hint) {
+  const button = h('button', { class: 'round send', 'aria-label': name }, icon('send'))
+  const box = h('textarea', { rows: 1, placeholder: hint, 'aria-label': label, oninput: () => write(box.value) })
+  function write(text) {
+    if (box.value !== text) box.value = text
+    button.disabled = !text.trim()
+    // Safari only learned `field-sizing` in version 26.
+    box.style.height = 'auto'
+    box.style.height = box.scrollHeight ? box.scrollHeight + 'px' : ''
+  }
+  write('')
+  return { box, button, write, node: h('div', { class: 'compose' }, box, button) }
+}
 const noteState = { waiting: 'Waiting for the next agent call', sent: 'Sent', too_large: 'Too large for this agent', unread: 'The job ended before any agent read it' }
 function job(id) {
-  const body = h('div', { class: 'job' }, h('p', { class: 'soft' }, 'Reading this job…'))
-  const close = sheet(jobName(id), () => body)
+  const about = h('div', { class: 'job' }, h('p', { class: 'soft' }, 'Reading this job…')), more = h('div', { class: 'job' })
+  const note = composer('Send note', 'Note to this job’s agents', 'Tell the agents something…')
+  note.node.hidden = true
+  const close = sheet(jobName(id), () => h('div', { class: 'job' }, about, note.node, more))
   let last
   async function refresh() {
-    let about
-    try { about = await api('jobs/' + encodeURIComponent(id)) } catch (err) {
-      if (!last) body.replaceChildren(h('p', { class: 'soft' }, err instanceof Refused ? err.message : 'Can’t reach your computer'))
+    let found
+    try { found = await api('jobs/' + encodeURIComponent(id)) } catch (err) {
+      if (!last) put(about, h('p', { class: 'soft' }, trouble(err)))
       return
     }
     const row = data?.jobs.find(j => j.id === id)
-    const key = JSON.stringify([about, row])
+    const key = JSON.stringify([found, row])
     if (key === last) return
-    const draft = body.querySelector('textarea')?.value ?? '', focused = document.activeElement?.tagName === 'TEXTAREA'
     last = key
-    const { notes } = about
-    const button = h('button', { class: 'round send', 'aria-label': 'Send note', disabled: !draft.trim() }, icon('send'))
-    const box = h('textarea', { rows: 2, placeholder: 'Tell the agents something…', 'aria-label': 'Note to this job’s agents', oninput: () => { button.disabled = !box.value.trim() } })
-    box.value = draft
-    button.onclick = async () => { if (await act(button, 'note', { id, text: box.value }, 'Note saved for the next agent call')) { box.value = ''; await refresh() } button.disabled = !box.value.trim() }
-    body.replaceChildren(
-      ...[row && h('p', { class: 'status ' + (tones[row.status] ?? '') }, h('i'), pretty(row.status), row.calling && ', ' + workerName(row.calling.workers[0]) + ' is on it'),
-        h('p', { class: 'goal' }, about.goal),
-        h('p', { class: 'soft' }, count(about.files, 'file') + ' in scope'),
-        notes.notes.length > 0 && h('ul', { class: 'notes' }, notes.notes.map(n => h('li', null, h('p', null, n.text),
-          h('small', null, n.state === 'sent' ? 'Read by ' + [...new Set(n.recipients.map(r => workerName(r.worker)))].join(', ') : noteState[n.state])))),
-        notes.open && notes.remaining > 0 && h('div', { class: 'compose' }, box, button),
-        notes.open && h('p', { class: 'soft small' }, 'Agents see a note at their next call, not in the middle of one.'),
-        row?.status === 'held' && h('button', { class: 'wide', onclick: e => act(e.currentTarget, 'queue', { action: 'retry', id }, 'Back in the queue').then(ok => ok && close()) }, 'Try again'),
-        row?.status === 'queued' && h('button', { class: 'wide danger', onclick(e) {
-          const b = e.currentTarget
-          if (b.dataset.sure) return act(b, 'queue', { action: 'cancel', id }, 'Job canceled').then(ok => ok && close())
-          b.dataset.sure = 'yes'; b.textContent = 'Tap again to cancel this job'
-        } }, 'Cancel job')].filter(Boolean))
-    if (focused) body.querySelector('textarea')?.focus()
+    const { notes } = found
+    // The box stays where it is, so a refresh never interrupts typing.
+    note.node.hidden = !notes.open || !notes.remaining
+    put(about,
+      row && h('p', { class: 'status ' + (tones[row.status] ?? '') }, h('i'), pretty(row.status), row.calling && ', ' + workerName(row.calling.workers[0]) + ' is on it'),
+      h('p', { class: 'goal' }, found.goal),
+      h('p', { class: 'soft' }, count(found.files, 'file') + ' in scope'),
+      notes.notes.length > 0 && h('ul', { class: 'notes' }, notes.notes.map(n => h('li', null, h('p', null, n.text),
+        h('small', null, n.state === 'sent' ? 'Read by ' + [...new Set(n.recipients.map(r => workerName(r.worker)))].join(', ') : noteState[n.state])))))
+    put(more,
+      notes.open && h('p', { class: 'soft' }, 'Agents see a note at their next call, not in the middle of one.'),
+      row?.status === 'held' && h('button', { class: 'wide', onclick: e => act(e.currentTarget, 'queue', { action: 'retry', id }, 'Back in the queue').then(ok => ok && close()) }, 'Try again'),
+      row?.status === 'queued' && h('button', { class: 'wide danger', onclick(e) {
+        const b = e.currentTarget
+        if (b.dataset.sure) return act(b, 'queue', { action: 'cancel', id }, 'Job canceled').then(ok => ok && close())
+        b.dataset.sure = 'yes'; b.textContent = 'Tap again to cancel this job'
+      } }, 'Cancel job'))
+  }
+  note.button.onclick = async () => {
+    const saved = await act(note.button, 'note', { id, text: note.box.value }, 'Note saved for the next agent call')
+    note.write(saved ? '' : note.box.value)
+    void refresh()
   }
   void refresh()
-  const every = setInterval(() => body.isConnected ? refresh() : clearInterval(every), 3000)
+  const every = setInterval(() => about.isConnected ? refresh() : clearInterval(every), 3000)
 }
 
 // ---- Usage ----
@@ -369,59 +421,144 @@ function left(w) {
   if (w.observed_remaining_bps != null) return w.observed_remaining_bps / 100
   return w.kind !== 'observed' && w.used != null && w.limit > 0 ? Math.max(0, 100 - w.used * 100 / w.limit) : null
 }
-// Thread thickness is the reading, as on the desktop. A missing reading shows
-// a bare, dashed core instead of an empty spool.
-function gauge(share) {
+// Thread thickness is the reading, as in the app. An older one is pale, and a
+// missing one shows a bare, dashed core instead of an empty spool.
+function gauge(share, old) {
   const half = share ? 7.5 + share / 100 * 15.5 : 0
-  return s('svg', { viewBox: '0 0 60 66', class: 'gauge' + (share == null ? ' unread' : ''), 'aria-hidden': 'true' },
+  return s('svg', { viewBox: '0 0 60 66', class: 'gauge' + (share == null ? ' unread' : old ? ' old' : ''), 'aria-hidden': 'true' },
     s('rect', { class: 'core', x: 24, y: 9, width: 12, height: 48 }),
-    half > 0 && Array.from({ length: 7 }, (_, i) => s('rect', { class: 'thread', x: 30 - half, width: half * 2, y: 12.4 + i * 6.1, height: 5, rx: 2.5, transform: `rotate(-5 30 ${14.9 + i * 6.1})` })),
+    half > 0 && s('g', { class: 'thread' }, Array.from({ length: 7 }, (_, i) => s('rect', { x: 30 - half, width: half * 2, y: 12.4 + i * 6.1, height: 5, rx: 2.5, transform: `rotate(-5 30 ${14.9 + i * 6.1})` }))),
     s('rect', { class: 'flange', x: 3, y: 2, width: 54, height: 7.5, rx: 3.75 }), s('rect', { class: 'flange', x: 3, y: 56.5, width: 54, height: 7.5, rx: 3.75 }))
 }
+// The app's order, each maker with the marks that belong to it.
+const makers = [['Anthropic', 'anthropic', 'claude'], ['OpenAI', 'openai', 'codex'], ['Google', 'gemini', 'antigravity'], ['xAI', 'xai', 'grok'], ['Cognition', 'devin'], ['Z.ai', 'zai'], ['Other providers'], ['Local models']]
+const number = n => n.toLocaleString([], { maximumFractionDigits: 1 })
+const size = n => n >= 2 ** 40 ? number(n / 2 ** 40) + ' TiB' : number(n / 2 ** 30) + ' GiB'
+const percent = n => (n < 10 ? number(n) : Math.round(n)) + '%'
+
+/** One limit of a plan: the last reading, how old it is and why there is no newer one. */
+function reading(id, w) {
+  const at = now(), fresh = left(w), end = w.reset_at ?? w.expires_at, known = w.observed_remaining_bps
+  const over = w.expires_at != null && w.expires_at <= at
+  const share = fresh ?? (known == null || over ? null : known / 100)
+  return {
+    ...meter(id), share, old: fresh == null,
+    value: over ? 'Ended' : share == null ? 'No reading yet' : percent(share), rest: share != null && ' left',
+    when: over ? ago(w.expires_at) : fresh == null ? w.observed_at && 'Read ' + ago(w.observed_at) : end == null ? 'No reset date' : (w.reset_at ? 'Resets in ' : 'Ends in ') + duration(end - at),
+    why: fresh != null || over ? '' : w.error === 'disabled by provider' ? 'Another limit of this plan is used up. This one waits for its reset.' :
+      w.error === 'collector unavailable' ? 'The last check failed.' :
+      w.error && !/^(missing|stale) /.test(w.error) ? pretty(w.error) + '.' :
+      share != null ? end <= at && 'It has reset since.' :
+      w.reads ? 'Spool reads it when agents work, or when you check usage on your computer.' : 'It needs a usage reader on your computer. None has reported yet.',
+  }
+}
+/** A plan that nothing reads is only held by the limit it was given here. */
+function own(id, g, users) {
+  // The largest number the engine can hold stands for no limit.
+  const none = g.limit <= 0 || g.limit >= 2 ** 32 - 1
+  return {
+    name: users.length > 1 ? meter(id).name : workerName(users[0].id), share: none ? undefined : g.remaining * 100 / g.limit,
+    value: none ? 'No limit set' : number(g.remaining), rest: !none && ' of ' + number(g.limit) + ' left',
+    when: !none && 'Spool’s own limit' + (g.expires_at ? ', ends in ' + duration(g.expires_at - now()) : ''),
+    why: users[0].billing !== 'local' && 'Nothing reads the plan itself yet.',
+  }
+}
+function computer([id, c]) {
+  const agents = Object.values(data.workers).filter(w => (w.peer ?? 'local') === id).length
+  return {
+    picture: icon('laptop', 34), name: id === 'local' ? 'Main computer' : id, value: count(agents, 'agent'),
+    when: [c.cpu_busy_bps != null && 'CPU ' + percent(c.cpu_busy_bps / 100), c.ram_available_bytes != null && size(c.ram_available_bytes) + ' memory free',
+      c.disk_free_bytes != null && size(c.disk_free_bytes) + ' disk free'].filter(Boolean).join(', '),
+    why: [c.failed && 'The last check failed.', c.observed_at ? 'Read ' + ago(c.observed_at) + '.' : !c.failed && 'Not checked yet. Open Compute on your computer to look.'].filter(Boolean).join(' '),
+  }
+}
 function drawUsage() {
-  section('usage', [data.allowances, Math.floor(now() / 60)], () => {
-    const rows = Object.entries(data.allowances).map(([id, w]) => ({ id, w, share: left(w) }))
-      .sort((a, b) => (a.share == null) - (b.share == null) || (a.w.reset_at ?? a.w.expires_at ?? 9e12) - (b.w.reset_at ?? b.w.expires_at ?? 9e12))
-    if (!rows.length) return h('p', { class: 'empty' }, 'No allowances are tracked in this factory.')
-    return h('section', null, h('h1', null, 'What’s left'), h('ul', { class: 'spools' }, rows.map(({ id, w, share }) => {
-      const { owner, window } = meter(id), end = w.reset_at ?? w.expires_at
-      return h('li', { class: 'panel', 'data-thread': brand(id) ?? '' }, gauge(share), h('div', null,
-        h('span', { class: 'owner' }, mark(id, 18), owner), h('strong', { class: share != null && share <= 10 ? 'warn' : '' }, share == null ? 'No reading' : (share < 10 && share % 1 ? share.toFixed(1) : Math.round(share)) + '%'),
-        h('small', null, window), h('small', null, share == null ? 'Refresh on your computer' : end == null ? 'No reset date' : (w.reset_at ? 'Resets in ' : 'Ends in ') + duration(end - now()))))
-    })))
+  section('usage', [data.allowances, data.groups, data.workers, data.computers, Math.floor(now() / 60)], () => {
+    const agents = Object.entries(data.workers).map(([id, w]) => ({ id, ...w })), found = new Map(makers.map(m => [m, []]))
+    // Every limit an agent here draws from, and every other one that was read.
+    const add = (id, users, row) => {
+      const [user] = users, key = brand(user?.provider ?? '') ?? brand(user?.id ?? id), hold = data.groups[user?.group]?.paused_until
+      const maker = user?.billing === 'local' || user?.kind === 'local_api' ? makers.at(-1) : makers.find(m => key && m.includes(key)) ?? makers.at(-2)
+      if (users.length && users.every(u => u.signed_out)) row.why = 'Signed out. Sign in again on your computer.'
+      else if (hold > now()) row.why = 'Paused for another ' + duration(hold - now()) + '.'
+      found.get(maker).push({ ...row, thread: brand(id) ?? key, picture: row.share === undefined && mark(user.id, 34) })
+    }
+    for (const [id, w] of Object.entries(data.allowances)) {
+      const users = agents.filter(a => a.windows.includes(id))
+      if (users.length || w.observed_at) add(id, users, reading(id, w))
+    }
+    for (const [id, g] of Object.entries(data.groups)) {
+      const users = agents.filter(a => a.group === id && !a.windows.length)
+      if (users.length) add(id, users, own(id, g, users))
+    }
+    const list = (title, picture, rows) => rows.length > 0 && h('section', null, h('h2', null, picture, title), h('ul', { class: 'panel spools' }, rows.map(r =>
+      h('li', { 'data-thread': r.thread ?? '' }, r.picture || gauge(r.share, r.old), h('p', null, h('b', null, r.name), r.window && ' ' + r.window),
+        h('strong', { class: r.share == null ? 'words' : r.old ? 'soft' : r.share <= 10 ? 'warn' : null }, r.value, h('small', null, r.rest)), r.when && h('small', null, r.when), r.why && h('small', null, r.why)))))
+    return h('div', null, h('h1', null, 'What’s left'),
+      [...found].map(([maker, rows]) => list(maker[0], maker[1] ? mark(maker[1], 20) : icon('chip', 20), rows.sort((a, b) => (a.share == null) - (b.share == null) || !!a.old - !!b.old))),
+      list('Your computers', icon('laptop', 20), Object.entries(data.computers).sort(([a], [b]) => (b === 'local') - (a === 'local')).map(computer)))
   })
 }
 
 // ---- Leader ----
+// The same rules as in the app. Whatever the text says, it only becomes text.
+const words = nodes => nodes.map(n => typeof n === 'string' ? n : n.type === 'break' ? h('br') : n.type === 'code' ? h('code', null, n.text) :
+  n.type === 'link' ? link(n) : h(n.type, null, words(n.children)))
+function link({ to, children }) {
+  const url = webLink(to)
+  if (!url) return h('span', null, words(children))
+  // The text can name another address, so the real one stands beside it.
+  return h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, words(children), plain(children) !== to && h('small', null, ' ' + new URL(url).host))
+}
+function block(b) {
+  switch (b.type) {
+    case 'rule': return h('hr')
+    case 'paragraph': return h('p', null, words(b.text))
+    case 'heading': return h('h' + Math.min(6, b.level + 2), null, words(b.text))
+    case 'code': return h('pre', { tabindex: 0 }, h('code', null, b.text))
+    case 'quote': return h('blockquote', null, b.blocks.map(block))
+    case 'list': return h(b.start === null ? 'ul' : 'ol', { start: b.start }, b.items.map(({ done, blocks }) => h('li', { class: done === null ? null : 'task' },
+      done !== null && h('i', { role: 'img', 'aria-label': done ? 'Done' : 'To do' }, done && icon('check', 14)), blocks.map(block))))
+    case 'table': {
+      const row = (cells, tag) => h('tr', null, cells.map((c, n) => h(tag, { style: { 'text-align': b.align[n] ?? 'left' } }, words(c))))
+      return h('div', { class: 'scroll', role: 'region', 'aria-label': 'Table', tabindex: 0 }, h('table', null, h('thead', null, row(b.rows[0], 'th')), h('tbody', null, b.rows.slice(1).map(r => row(r, 'td')))))
+    }
+  }
+}
 function leaderView() {
   const log = h('div', { class: 'chat', 'aria-live': 'polite' }, h('p', { class: 'empty' }, 'Reading the conversation…'))
-  const button = h('button', { class: 'round send', 'aria-label': 'Send', disabled: true }, icon('send'))
-  const box = h('textarea', { rows: 1, placeholder: 'Message the leader…', 'aria-label': 'Message the leader', oninput: () => { button.disabled = !box.value.trim() } })
+  const ask = composer('Send', 'Message the leader', 'Message the leader…')
   let sending = '', last
   async function refresh() {
-    let report
-    try { report = await api('leader') } catch { return }
+    let report = { turns: [] }, problem = ''
+    try { report = await api('leader') } catch (err) {
+      // What was read before stays. The header says that the computer is away.
+      if (log.querySelector('.mine')) return
+      problem = trouble(err) + '.'
+    }
     const asking = report.asking?.message ?? sending
-    const key = JSON.stringify([report.turns, asking])
+    const key = JSON.stringify([report.turns, asking, problem])
     if (key === last) return
     last = key
     const turns = [...report.turns].reverse().filter(t => t.message && t.id !== report.asking?.id)
-    log.replaceChildren(...turns.flatMap(t => [h('p', { class: 'mine' }, t.message), h('div', { class: 'reply' }, t.writer && h('span', { class: 'owner' }, mark(t.writer, 16), workerName(t.writer)), t.answer ?? 'No answer. The turn ended as ' + t.status + '.')]),
-      ...(asking ? [h('p', { class: 'mine' }, asking), h('div', { class: 'reply thinking', role: 'status' }, 'Thinking…')] : []))
-    if (!log.childNodes.length) log.append(h('p', { class: 'empty' }, 'Ask what to run next, what is blocked, or how the fleet is doing.'))
-    scrollTo(0, document.body.scrollHeight)
+    put(log, turns.map(t => [h('p', { class: 'mine' }, t.message), h('div', { class: 'reply' }, h('p', { class: 'owner' }, t.writer && mark(t.writer, 20), h('b', null, t.writer ? workerName(t.writer) : 'Leader'), time(t.at)),
+      t.answer ? h('div', { class: 'prose' }, parse(t.answer).map(block)) : h('p', { class: 'notice' }, 'No answer. The turn ended as ' + t.status + '.'))]),
+      asking && [h('p', { class: 'mine' }, asking), h('p', { class: 'soft thinking', role: 'status' }, 'Thinking…')])
+    if (!log.childNodes.length) put(log, h('p', { class: 'empty' }, problem || 'Ask what to run next, what is blocked, or how the fleet is doing.'))
+    // A long answer is read from its start.
+    ;[...log.querySelectorAll('.mine')].at(-1)?.scrollIntoView()
   }
-  button.onclick = async () => {
-    sending = box.value; box.value = ''
-    // `act` disables the button itself, and ignores one already disabled.
-    const reply = act(button, 'leader', { message: sending })
+  ask.button.onclick = async () => {
+    sending = ask.box.value
+    const reply = act(ask.button, 'leader', { message: sending })
+    ask.write('')
     void refresh()
     const ok = await reply
-    if (!ok && !box.value) box.value = sending
-    sending = ''; button.disabled = !box.value.trim()
+    ask.write(ok ? ask.box.value : ask.box.value || sending)
+    sending = ''
     void refresh()
   }
-  view.replaceChildren(log, h('div', { class: 'compose dock' }, box, button))
+  put(view, log, h('div', { class: 'dock' }, ask.node))
   void refresh()
   const every = setInterval(() => log.isConnected ? document.hidden || refresh() : clearInterval(every), 2500)
 }

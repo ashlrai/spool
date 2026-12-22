@@ -420,13 +420,7 @@ fn offline_challenge_and_relaunch_use_the_same_checked_evidence() -> Result<()> 
     let root = tempfile::tempdir()?;
     let app = setup(root.path())?;
     assert!(app.handle("", Request::Bootstrap {})?.is_null());
-    let challenges = app.handle("", Request::Catalog {})?;
-    let entries = challenges["challenges"].as_array().unwrap();
-    let selected = entries
-        .iter()
-        .find(|row| row["status"] == "open")
-        .unwrap_or(&entries[0]);
-    let challenge = selected["id"].as_str().unwrap();
+    let challenge = &open_case(&app.handle("", Request::Catalog {})?)?;
     let ws = app.handle(
         "",
         Request::Practice {
@@ -452,22 +446,18 @@ fn offline_challenge_and_relaunch_use_the_same_checked_evidence() -> Result<()> 
             .any(|row| row["event"] == "check")
     );
     let entry = app.handle(token, Request::Export { id: id.clone() })?;
-    assert_eq!(entry["challenge"], challenge);
+    assert_eq!(entry["challenge"], *challenge);
     let workspace = app.selected()?.unwrap();
     let dest = root.path().join("queued.json");
     app.artifact(&workspace, &id, Artifact::Contribution, |_| {
         Some(dest.clone())
     })?;
     assert_eq!(serde_json::from_slice::<Value>(&fs::read(dest)?)?, entry);
-    if selected["status"] == "open" {
-        let patch = root.path().join("contribution.patch");
-        app.artifact(&workspace, &id, Artifact::ContributionPatch, |_| {
-            Some(patch.clone())
-        })?;
-        assert!(
-            fs::read_to_string(patch)?.starts_with("diff --git a/examples/community/cases.json ")
-        );
-    }
+    let patch = root.path().join("contribution.patch");
+    app.artifact(&workspace, &id, Artifact::ContributionPatch, |_| {
+        Some(patch.clone())
+    })?;
+    assert!(fs::read_to_string(patch)?.starts_with("diff --git a/examples/community/cases.json "));
     // Queue receipts must still be exported from the trusted workspace.
     assert!(
         app.save_case(
@@ -647,27 +637,24 @@ fn a_team_mission_uses_the_selected_file_and_pinned_queue_path_only() -> Result<
     Ok(())
 }
 
-fn open_demo(app: &Bridge) -> Result<Option<Value>> {
-    let catalog = app.handle("", Request::Catalog {})?;
-    let Some(row) = catalog["challenges"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["status"] == "open")
-    else {
-        return Ok(None);
-    };
-    app.handle("", request(json!({"op":"demo","challenge":row["id"]})))
-        .map(Some)
+fn open_demo(app: &Bridge) -> Result<Value> {
+    let id = open_case(&app.handle("", Request::Catalog {})?)?;
+    app.handle("", request(json!({"op":"demo","challenge":id})))
+}
+
+/// The engine opens one again for these tests, in a debug build.
+fn open_case(catalog: &Value) -> Result<String> {
+    let mut rows = catalog["challenges"].as_array().unwrap().iter();
+    let row = rows.find(|r| r["status"] == "open");
+    let row = row.context("Run npm run prepare:engine -- --debug")?;
+    Ok(row["id"].as_str().unwrap().to_owned())
 }
 
 #[test]
 fn public_demo_exports_a_checked_patch_without_a_workspace() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut app = setup(root.path())?;
-    let Some(record) = open_demo(&app)? else {
-        return Ok(());
-    };
+    let record = open_demo(&app)?;
     let id = record["challenge"].as_str().unwrap();
     let hash = record["case_sha256"].as_str().unwrap();
     let folder = root.path().join("test cases");
@@ -688,7 +675,12 @@ fn public_demo_exports_a_checked_patch_without_a_workspace() -> Result<()> {
             env!("CARGO_MANIFEST_DIR"),
             "/../../examples/community/cases.json"
         ))
-        .replace("\r\n", "\n"),
+        .lines()
+        .map(|line| match line.starts_with(&format!("  \"{id}\": ")) {
+            true => format!("  \"{id}\": null,\n"),
+            false => format!("{line}\n"),
+        })
+        .collect::<String>(),
     )?;
     let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
     assert!(
@@ -820,9 +812,7 @@ exec "${0%/*}/spool" "$@"
 "#,
     )?;
     fs::set_permissions(&app.engine.0, fs::Permissions::from_mode(0o700))?;
-    let Some(record) = open_demo(&app)? else {
-        return Ok(());
-    };
+    let record = open_demo(&app)?;
     let hash = record["case_sha256"].as_str().unwrap();
     let hint = app
         .save_case(hash, CaseFormat::Patch, |_| unreachable!())

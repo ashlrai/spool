@@ -94,5 +94,5 @@ in one command:
 - `--models` reads which models your accounts offer. `--qualify` also gives each new one a
   small job with a known answer, which [uses your plan](providers.md#follow-new-models).
 - `--news` follows the [change logs](news.md).
-- `--cleanup` removes old [caches of Spool](storage.md).
+- `--cleanup` [frees disk space](storage.md), as a shift does.
 - `--spool-cli` and `--spool-desktop` [update Spool](releases.md).

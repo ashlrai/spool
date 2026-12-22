@@ -499,7 +499,7 @@ impl Room<'_> {
 
     /// In a fresh folder with a few files.
     fn alone(&self, check: &Check, files: &Files) -> Result<bool> {
-        let dir = tempfile::tempdir()?;
+        let dir = crate::storage::Folder::new()?;
         // Without links on the way, as a real checkout would be.
         let path = dir.path().canonicalize()?;
         self.source
@@ -1094,7 +1094,8 @@ pub(crate) fn kept(source: &Source, files: &Files) -> Result<Vec<String>> {
 
 /// One memory per repository, shared by all of its worktrees.
 pub(crate) fn home(repo: &Path) -> Result<PathBuf> {
-    let name = hash(&objects(&repo.canonicalize()?)?.to_string_lossy())?;
+    let objects = objects(&repo.canonicalize()?)?;
+    let name = hash(&objects.to_string_lossy())?;
     let base = if let Some(dir) = std::env::var_os("XDG_CACHE_HOME") {
         PathBuf::from(dir)
     } else if cfg!(windows) {
@@ -1107,7 +1108,9 @@ pub(crate) fn home(repo: &Path) -> Result<PathBuf> {
             ".cache"
         })
     };
-    Ok(base.join("spool").join("checks").join(&name[..16]))
+    let cache = base.join("spool").join("checks").join(&name[..16]);
+    crate::storage::belongs(&cache, &objects)?;
+    Ok(cache)
 }
 
 pub fn run(opts: Options) -> Result<Value> {

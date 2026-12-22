@@ -1,27 +1,40 @@
 # Download, update and publish Spool
 
-Get a package for your computer, check who built it, and keep it up to date. If there is
-none for your computer, or it does not open, build Spool yourself: the
+One line gets the newest command line:
+
+```sh
+curl -fsSL https://spool.ashlr.ai/install.sh | sh
+```
+
+On Windows it is `irm https://spool.ashlr.ai/install.ps1 | iex`. The script for
+[macOS and Linux](../site/install.sh) or for [Windows](../site/install.ps1) takes the file
+for your system, compares it with the checksum of its release and sees that it starts. Then
+it puts it in `~/.local/bin`, on Windows in `%LOCALAPPDATA%\Programs\Spool`, or in the
+folder you name in `SPOOL_INSTALL_DIR`. It changes nothing else.
+
+If there is no file for your computer, or it does not open, build Spool yourself. The
 [command line](start.md#1-install-it) takes one command, the
 [app](../desktop/README.md#run-from-source) three.
 
 ## Choose a download
 
-Take the newest version on the
+To get the app, or to [check who built a file](#check-a-download-before-you-run-it), take
+the newest version from the
 [releases page](https://github.com/ashlrai/spool/releases), here `vX.Y.Z`.
 
 | Computer | Command line | App |
 | --- | --- | --- |
 | Mac with an Apple chip | `spool-vX.Y.Z-aarch64-apple-darwin` | `Spool-vX.Y.Z-aarch64-apple-darwin.app.zip` |
 | Mac with an Intel chip | `spool-vX.Y.Z-x86_64-apple-darwin` | `Spool-vX.Y.Z-x86_64-apple-darwin.app.zip` |
-| Ubuntu 24.04, x64 | `spool-vX.Y.Z-x86_64-unknown-linux-gnu` | `Spool-vX.Y.Z-x86_64-unknown-linux-gnu.deb` |
-| Ubuntu 24.04, Arm | `spool-vX.Y.Z-aarch64-unknown-linux-gnu` | `Spool-vX.Y.Z-aarch64-unknown-linux-gnu.deb` |
+| Linux, x64 | `spool-vX.Y.Z-x86_64-unknown-linux-gnu` | `Spool-vX.Y.Z-x86_64-unknown-linux-gnu.deb` |
+| Linux, Arm | `spool-vX.Y.Z-aarch64-unknown-linux-gnu` | `Spool-vX.Y.Z-aarch64-unknown-linux-gnu.deb` |
 | Windows, x64 | `spool-vX.Y.Z-x86_64-pc-windows-msvc.exe` | `Spool-vX.Y.Z-x86_64-pc-windows-msvc-setup.exe` |
 | Windows, Arm | `spool-vX.Y.Z-aarch64-pc-windows-msvc.exe` | `Spool-vX.Y.Z-aarch64-pc-windows-msvc-setup.exe` |
 
 **About This Mac** names the chip. On Windows, look under **Settings → System → About**, on
-Linux run `uname -m`. The app has the command line inside. On a Mac it needs macOS 12.3.
-Other versions of Linux are not tested.
+Linux run `uname -m`. The app has the command line inside. On a Mac it needs macOS 12.3. On
+Linux it is built on Ubuntu 24.04 and needs WebKitGTK 4.1 and GTK 3. The command line needs
+glibc 2.34, which came with Ubuntu 22.04, Debian 12 and Fedora 35.
 
 The release page says whether Apple has notarized the Mac app. If not, macOS may refuse to
 open it. The Windows packages have no signature, so Windows may warn or refuse. Leave that
@@ -48,7 +61,7 @@ chmod +x "$file"
 COMMIT is the full commit of the tag. Take it from a clone of Spool with
 `git rev-parse "$tag^{commit}"`, not from the page you are checking. Stop if the check
 fails or a file is missing. The last command needs no account and stays on your computer.
-In PowerShell, write `$tag = 'vX.Y.Z'`, put each command on one line and leave out `chmod`.
+In PowerShell, write `$tag = 'v0.1.8'`, put each command on one line and leave out `chmod`.
 
 Then rename the file to `spool`, or `spool.exe` on Windows, and move it to a folder on your
 path. [Start](start.md#2-see-it-work) goes on from there.
@@ -58,8 +71,9 @@ program. Then choose **Try offline**.
 
 ## Keep Spool up to date
 
-Run this next to a `pool.json`, because Spool first looks there whether agents work. It
-needs Python 3.9 and GitHub's command line, and no sign-in.
+Run the first line of this page again. Or let Spool do it, which also checks who built the
+file and can [go back](#go-back). Run this next to a `pool.json`, because Spool first looks
+there whether agents work. It needs Python 3.9 and GitHub's command line, and no sign-in.
 
 ```sh
 tag=v0.1.8
@@ -70,15 +84,19 @@ spool upkeep self install --tag "$tag"
 
 `check` names the newest version. `stage` downloads it and checks where it comes from, as
 above. `install` checks it again and puts it at `~/.local/share/spool/bin/spool`, or
-`%USERPROFILE%\.local\share\spool\bin\spool.exe`. Add that folder to your path once. A
-program that was installed in another way stays as it is. On Windows, run these commands
-with the copy you downloaded first, because a running program cannot be replaced.
+`%USERPROFILE%\.local\share\spool\bin\spool.exe`. A `spool` that you installed in another
+way stays as it is, so put this folder before it on your path. On Windows, run these
+commands with that other copy, because a running program cannot be replaced.
 
 With `--kind desktop` they are about the app. On Windows and Linux you get the path of the
-checked package and open it yourself. On a Mac, Spool replaces
-`~/Applications/Spool.app`, but only with an app that Apple has [notarized](signing.md).
-After `stage`, **Signature** is `developer_id` for a signed app and `local` for any
-other. For a release without it, build the app from its source:
+checked package and open it yourself. On a Mac, quit Spool, and it replaces
+`~/Applications/Spool.app`. An app that you put there yourself has to be
+[registered](#use-a-build-of-your-own) first. A release that Apple has not
+[notarized](signing.md) only replaces an app that macOS did not approve either. It never
+replaces an approved one and is never the first one.
+
+After `install`, **Signature** says `developer_id` for an app that its maker signed and
+`local` for any other. You can also build the app from its source:
 
 ```sh
 spool upkeep self build --kind desktop --tag "$tag"
@@ -88,10 +106,11 @@ spool upkeep self install --kind desktop --tag "$tag" --source
 This is for Macs with an Apple chip. It needs Xcode, Python 3.11, Rust 1.92 and Node 22.13
 in their usual places. It builds without a network, so build the app from a
 [checkout](../desktop/README.md#run-from-source) once before, which fills the caches. On an
-Intel Mac, always build from a checkout.
+Intel Mac, build from a checkout and register that.
 
 With `--spool-cli` among [what a pass may do](integrations.md#let-it-happen-by-itself), Spool
-does this by itself. With `--spool-desktop --source` too, it also builds and installs the app.
+updates itself. With `--spool-desktop` too, it brings the Mac app and the command line to the
+same version, once you quit the app. `--source` builds that app instead of downloading it.
 
 ### Go back
 
@@ -107,7 +126,7 @@ Both take `--kind desktop`.
 ### Use a build of your own
 
 `spool upkeep self adopt` puts the very program you run at the managed place, if that is
-empty. For the app, run the one inside it:
+empty. For an app in `~/Applications`, run the one inside it, which registers the app:
 `~/Applications/Spool.app/Contents/MacOS/spool --pool POOL upkeep self adopt --kind desktop`.
 To replace such a build with a newer one of your own, run the new program with
 `upkeep self replace-local --kind cli --expect-installed HASH`. HASH is the **Installed
@@ -116,9 +135,9 @@ That is up to you.
 
 ### Remove it
 
-Delete `~/.local/share/spool` and, on a Mac, `~/Applications/Spool.app`. On Linux,
-`~/.local/share/Spool` with a capital letter is another folder. It holds the pools you
-made in the app.
+Delete the program, `~/.local/share/spool` and, on a Mac, `~/Applications/Spool.app`. On
+Linux, `~/.local/share/Spool` with a capital letter is another folder. It holds the pools
+you made in the app.
 
 ## Publish what is on main
 
@@ -131,9 +150,10 @@ python3 -B release/publish.py
 It fetches the newest `main` and takes the version in the files, or the next one if that is
 taken. It waits for the checks of that commit, tags it, starts the
 [release workflow](../.github/workflows/release.yml), waits for the packages and makes
-the release public. Nobody confirms a step. If it stops, run it again and it goes on from
-there. An [improvement loop](improve.md) can run it after each merge. It needs Python 3.11
-and a `gh` sign-in that may push, start workflows and publish.
+the release public. Nobody confirms a step. If it stops, run it again. It finishes the
+release it had begun, unless its build failed, and then takes up what came since. An
+[improvement loop](improve.md) can run it after each merge. It needs Python 3.11 and a `gh`
+sign-in that may push, start workflows and publish.
 
 - `--every 24` does nothing if the last release is younger than 24 hours. What came since
   waits for the next one.

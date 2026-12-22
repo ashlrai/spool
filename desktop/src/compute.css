@@ -77,22 +77,18 @@
 .computeWorkers .inlineName span {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .computeWorkers button:not(.link):hover {background:var(--float);border-color:var(--edge)}
 .computeWorkers .link {margin-left:4px}
-.storagePanel .sectionHead {flex-wrap:wrap;margin-bottom:6px}
+.storagePanel .sectionHead {margin-bottom:6px}
 .storagePanel .computeWarning {margin-top:10px}
 .storageMachines {border:1px solid var(--rule);border-radius:12px;margin-top:12px;overflow:hidden;font-size:12.5px}
+.storageMachine {padding:12px 15px;overflow-wrap:anywhere}
 .storageMachine+.storageMachine {border-top:1px solid var(--rule)}
-.storageRow {display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr) 83px;align-items:center;gap:10px;padding:12px 15px;overflow-wrap:anywhere}
-.storageRow small {display:block;margin-top:3px}
-.storageRow .inlineName {font-weight:550;color:var(--ink)}
-.storageReview {background:var(--float);padding:13px 15px;border-top:1px solid var(--rule);overflow-wrap:anywhere}
-.storageBreakdown,.storageAction {display:flex;align-items:center;flex-wrap:wrap;gap:5px 16px}
-.storageBreakdown {font-size:12px;color:var(--soft);margin:9px 0}
-.storageBreakdown b {margin-left:4px}
-.storageAction {justify-content:space-between;gap:12px}
-.storageAction p {flex:1 1 260px}
-.storageAction .computeActions {gap:8px;flex-direction:row}
-.storageDelete.btn {color:var(--bad);border-color:color-mix(in srgb,var(--bad) 32%,var(--edge))}
-.storageDelete.btn:hover:not(:disabled) {background:var(--bad-bg);border-color:var(--bad)}
+.storageMachine small {display:block;margin-top:3px}
+.storageMachine .inlineName {font-weight:550;color:var(--ink)}
+.storageMachine table {margin-top:9px;white-space:normal}
+.storageMachine th,.storageMachine td {height:auto;padding:6px 12px 6px 0;background:none}
+.storageMachine :is(th,td):not(:first-child) {text-align:right;white-space:nowrap}
+.storageMachine :is(th,td):last-child {padding-right:0}
+.storageMachine .caption {margin-top:8px}
 
 @container(max-width:870px) {
   .computeView {--compute-cols:minmax(138px,1.45fr) repeat(4,minmax(73px,1fr)) 94px;--compute-gap:14px;
@@ -108,8 +104,6 @@
   .computePlot {grid-template-columns:var(--compute-label) minmax(0,1fr);padding-right:5px}
   .computeAxis {margin-right:5px}
   .computeNarrow {display:inline}
-  .storageRow {grid-template-columns:minmax(0,1fr) auto;gap:7px}
-  .storageRow>div:first-child {grid-column:1/-1}
   .computeFleet {max-height:308px}
   .computeHeading {display:none}
   .computeMachine {min-height:81px;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;padding:10px 13px}

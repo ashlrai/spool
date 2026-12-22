@@ -27,7 +27,7 @@ if mode == "meter":
         },
     }))
 elif mode in ("verify", "guard"):
-    if Path("value.txt").read_text(encoding="utf-8") != "after\n":
+    if Path("value.txt").read_text(encoding="utf-8").split("\n")[0] != "after":
         sys.exit(1)
 elif "--probe" in sys.argv:
     print(json.dumps(dict(version=1, state="available", evidence="worker_ready")))
@@ -77,6 +77,8 @@ else:
         changes = {"answer.json": json.dumps(reply)}
     elif (root / "wrong-first").exists() and not request["feedback"]:
         changes = {"value.txt": "wrong\n"}
+    elif "second line" in request["goal"]:
+        changes = {"value.txt": "after\nsecond\n"}
     else:
         changes = {"value.txt": "after\n"}
     print(json.dumps({"brief": "Prepared a test change.", "edits": changes}))

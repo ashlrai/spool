@@ -77,6 +77,7 @@ the files that decide whether a change is right.
 | Discovery and admission | `src/queue/discover.rs`, `tests/discover.rs` |
 | Shared allowances and scheduling | `src/pace.rs`, `tests/pace.rs` |
 | Hourly allocation and concurrent placement | `src/pace/mix.rs`, `src/queue/work/placement.rs`, `tests/placement.rs` |
+| Who gets a job, from recent calls | `src/outcomes.rs`, `src/engine.rs`, `tests/routing.rs`, `bench/replay.py` |
 | Handoffs and meter refresh | `src/engine/handoff.rs`, `src/engine/refresh.rs`, `tests/handoff.rs`, `tests/agy.rs` |
 | Dependent repairs | `src/queue/advance.rs`, `tests/advance.rs` |
 | Verified Git patches | `src/patch.rs`, `tests/patch.rs` |
@@ -87,6 +88,10 @@ the files that decide whether a change is right.
 
 `python3 bench/history.py target/release/spool FOLDER` fills a new factory with
 10,000 finished jobs and times the commands that report on them.
+`python3 bench/replay.py FACTORY old/spool target/debug/spool --speed 20` gives the
+jobs of a factory to two versions of Spool and says how soon each had checked
+results. Stand-ins take as long and end as the agents did, so nobody is asked, and
+the factory stays as it is.
 
 Report the exact command, task count and budget for a performance claim.
 Distinguish offline fixtures, loopback tests and live provider results.

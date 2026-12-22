@@ -9,7 +9,7 @@ that does it.
 | **Connect what you have** | [Accounts and models](providers.md) · [Usage and limits](usage.md) · [Usage from web pages](browser.md) · [Several computers](three-macs.md) · [Tools and their updates](integrations.md) |
 | **Run it** | [Jobs](queue.md) · [Jobs from failing checks](discovery.md) · [Changes that build on each other](advance.md) · [A project that improves itself](improve.md) · [News about your tools](news.md) |
 | **Watch and steer it** | [Live view](live.md) · [Results](analytics.md) · [Phone](phone.md) · [Chat apps](chat.md) · [Leader](lead.md) |
-| **Keep it safe** | [Keys and accounts](vault.md) · [What all-in may spend](all-in.md) · [Disk space](storage.md) |
+| **Keep it safe** | [Keys and accounts](vault.md) · [What all-in may spend](all-in.md) · [Checks in a sandbox](sandbox.md) · [Disk space](storage.md) |
 | **Build on it** | [Commands and files](protocol.md) · [Coding assistants](assistants.md) · [Notes and requests for a team](team.md) · [Changes proposed by others](proposals.md) · [Channels](bus.md) · [Public challenges in the cloud](hosted.md) · [Signing the Mac app](signing.md) · [How Spool works, and why](design.md) |
 
 An agent can set Spool up for you with [these instructions](../site/llms.txt).

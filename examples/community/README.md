@@ -5,9 +5,8 @@ one balance. Help test how many calls they can make in the next hour.
 Pick a challenge, find four integers that expose its boundary, then let
 another machine reproduce the result.
 
-You can work offline with just the `spool` executable. To build it from
-a checkout, run `cargo install --locked --path .` at the repository root.
-Building may download Rust dependencies.
+You can work offline with just the `spool` executable. [Install
+it](../../README.md#install) first.
 
 ## See a real case
 

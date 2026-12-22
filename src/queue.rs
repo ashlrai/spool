@@ -7,6 +7,7 @@ mod forecast;
 pub(crate) mod improve;
 pub(crate) use forecast::forecast;
 pub(crate) mod notes;
+pub(crate) mod revise;
 mod work;
 pub use advance::Plan;
 pub(crate) use attribution::open_receipt;
@@ -72,6 +73,16 @@ pub enum Command {
     Note { id: String, text: Option<String> },
     /// Show the notes of a job and which agents received them.
     Notes { id: String },
+    /// Send a verified change back. A new job makes it again as you ask.
+    ///
+    /// Without TEXT, read {"text":"…"} from stdin to keep it out of the process list.
+    Revise {
+        job: String,
+        /// ID of the new job.
+        #[arg(long)]
+        id: String,
+        text: Option<String>,
+    },
     /// Print the verified change of a job as a Git diff.
     Patch {
         id: String,
@@ -130,6 +141,11 @@ pub(crate) struct Identity {
     team_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     team_revision: Option<u64>,
+    // The job whose change was sent back, and what the new one starts from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    revises: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    revision_sha256: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -159,6 +175,9 @@ struct Entry {
     evidence_recorded: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     recovery_recorded: Option<bool>,
+    /// Why its first agent got the job, or what the job waits for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    why: Option<String>,
 }
 
 impl Entry {
@@ -266,6 +285,8 @@ impl Snapshot {
             pool_sha256: hash(pool)?,
             team_sha256: None,
             team_revision: None,
+            revises: None,
+            revision_sha256: None,
         };
         Ok(Self {
             mission,
@@ -276,10 +297,15 @@ impl Snapshot {
 }
 
 impl Queue<'_> {
-    /// Which computers this shift keeps awake. The consumer lock, not a file
-    /// left by an earlier process, says whether that is still true.
-    fn awake(&self, active: bool) -> Option<Value> {
-        active.then(|| read(&self.dir.join("awake.json")).ok())?
+    /// What this shift says about its computers: which it keeps awake, and which
+    /// have a full disk. The consumer lock, not a file left by an earlier
+    /// process, says whether that is still true.
+    fn computers(&self, active: bool, report: &mut Value) {
+        for key in ["awake", "storage"] {
+            if active && let Ok(row) = read::<Value>(&self.dir.join(format!("{key}.json"))) {
+                report[key] = row;
+            }
+        }
     }
 
     fn reconcile(
@@ -576,9 +602,7 @@ impl Queue<'_> {
             "units":units,"unreadable":unreadable});
         report["jobs"] = Value::Array(jobs);
         advance::inbox::summarize(self, &mut report)?;
-        if let Some(awake) = self.awake(active) {
-            report["awake"] = awake;
-        }
+        self.computers(active, &mut report);
         // The lock, not a leftover report from a previous process, establishes liveness.
         if active
             && let Ok(progress) = read::<discover::Active>(&self.dir.join("discovery-active.json"))
@@ -830,6 +854,9 @@ impl Queue<'_> {
         }
         sync_directory(&root)?;
         save(&stage.path().join("mission.json"), &snapshot.mission)?;
+        if let Some(revision) = &snapshot.mission.revision {
+            save(&stage.path().join("revision.json"), revision)?;
+        }
         // A concurrent producer can win publication while we stage.
         let _lock = self.edit()?;
         if self.path(&id).try_exists()? {
@@ -870,6 +897,7 @@ impl Queue<'_> {
             learned: false,
             evidence_recorded: false,
             recovery_recorded: None,
+            why: None,
         };
         save(&stage.path().join("receipt.json"), &e)?;
         rename(stage.path(), &self.path(&id))?;
@@ -968,9 +996,7 @@ pub(crate) fn activity(
         "stopping":active && q.stopping()?, "ready_plans":plans.len(), "last_verified_at":last_verified,
         "other_pool_pending":other_pending + skipped.len(), "unreadable":unreadable.len()
     });
-    if let Some(awake) = q.awake(active) {
-        report["awake"] = awake;
-    }
+    q.computers(active, &mut report);
     if include_jobs {
         report["jobs"] = Value::Array(jobs);
     }
@@ -1067,6 +1093,9 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
                 }
                 Command::Advance(options) => advance::run(&queue, &pool, pool_path, options),
                 Command::Add(s) => queue.add(s, &pool),
+                Command::Revise { job, id, text } => {
+                    queue.revise(&job, id, &text.map_or_else(notes::stdin, Ok)?, &pool)
+                }
                 Command::Reconcile {
                     window,
                     apply_shared_history,

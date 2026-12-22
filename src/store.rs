@@ -185,6 +185,9 @@ pub struct Ledger {
     /// Workers the operator turned off. A call that already runs finishes.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub off: std::collections::BTreeSet<String>,
+    /// Computers without room on their disk. Only a running shift knows them.
+    #[serde(skip)]
+    pub full: std::collections::BTreeSet<String>,
     pub spent: Map<u64>,
     pub pending: Map<Reservation>,
 }
@@ -387,6 +390,10 @@ impl Ledger {
             let r = &pool.resources[key];
             let g = &pool.groups[&r.group];
             ensure!(!self.off.contains(key), "{key} is turned off");
+            ensure!(
+                r.computer().is_none_or(|host| !self.full.contains(host)),
+                "the disk is full where {key} works"
+            );
             ensure!(
                 g.expires_at.is_none_or(|expiry| expiry > at),
                 "expired group {}",
@@ -651,26 +658,27 @@ pub fn settle(state: &Path, id: &str) -> Result<()> {
 mod tests {
     use super::*;
     use crate::quota::Window;
+    use std::cell::Cell;
 
     #[test]
     fn a_lock_given_back_a_moment_later_is_not_busy() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("lock");
-        for take in [
-            |f: &File| share(f).is_ok(),
-            |f: &File| patiently(|| f.try_lock()).is_ok(),
-        ] {
-            let writer = lock(&path).unwrap();
-            let file = File::open(&path).unwrap();
-            assert!(!take(&file));
-            std::thread::scope(|scope| {
-                scope.spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                    drop(writer);
-                });
-                assert!(take(&file));
-            });
-        }
+        let (writer, file) = (lock(&path).unwrap(), File::open(&path).unwrap());
+        // Both ways to take it look again for a while before they give up.
+        let began = std::time::Instant::now();
+        assert!(share(&file).is_err() && lock(&path).is_err());
+        assert!(began.elapsed() >= Duration::from_millis(80));
+        // It is given back between two looks, however busy the computer is.
+        let (looks, writer) = (Cell::new(0), Cell::new(Some(writer)));
+        let look = || {
+            if looks.replace(looks.get() + 1) == 2 {
+                drop(writer.take());
+            }
+            file.try_lock()
+        };
+        patiently(look).unwrap();
+        assert!(looks.get() > 2);
     }
 
     #[test]

@@ -35,8 +35,9 @@ spool remote pair
 
 | | Needs |
 | --- | --- |
-| See work, results, jobs and what is left | A paired phone |
+| See work, results, jobs, what is left and how your computers do | A paired phone |
 | Write to a job, pause, go on, stop, cancel or retry | A paired phone |
+| See what the [improvement loop](improve.md) released and what waits, and pause it | A paired phone |
 | Start work, for some hours or until the queue is empty | `--start` |
 | Ask the leader, and read the last 20 questions and answers | `--leader` with the workers that may answer |
 
@@ -55,6 +56,8 @@ you open a job, it gets the goal and your notes.
   anyone else.
 - Requests from the public internet through Tailscale Funnel are refused. `connect`
   stops if Funnel is on for that address or if you already serve something else there.
+- The page loads nothing from other sites. HTML in a note or an answer stays text, and a
+  link in an answer names the site it opens.
 - `.spool/remote.log` says which phone did what and when, but not what you wrote.
 
 Anyone who holds your unlocked phone can use the page. If you lose it, take its access

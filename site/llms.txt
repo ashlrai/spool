@@ -3,38 +3,38 @@
 Spool gives each job to a coding agent that has allowance left, checks the result
 with the project's own tests and lets an agent on another account judge it.
 Someone asked you to set it up for their project. Start in the folder that holds
-the project. Commands are indented. None before step 7 starts an agent. Spool
+the project. Commands are indented. None before step 6 starts an agent. Spool
 answers in JSON. If you get text, your shell is a terminal: add --json.
 
-1. See what is installed. Spool needs at least Git, Python 3.9, Rust 1.89 and, for
-   a Claude plan, Node.js 22 with npm. Ask before you install any of them. There is
-   a package without Rust: https://github.com/ashlrai/spool/blob/main/docs/releases.md
+1. Install Spool. It needs Git, Python 3.9 and, for a Claude plan, Node.js 22 with
+   npm. Ask before you install any of these. The second command needs no account
+   and no network, and says "status":"verified".
 
-   git --version && python3 --version && cargo --version
-
-2. Install Spool. The second command needs no account and no network, and says
-   "status":"verified". Is `spool` not found? Add ~/.cargo/bin to the path.
-
-   cargo install --locked --git https://github.com/ashlrai/spool.git ashlr-spool
+   curl -fsSL https://spool.ashlr.ai/install.sh | sh
    spool up spool-demo
 
-3. See who is signed in on this computer. "unknown" means that Spool cannot tell.
+   The first one says where it put `spool`. If that is not on the path, add it.
+   On Windows it is: irm https://spool.ashlr.ai/install.ps1 | iex
+   If no download fits, build it with Rust 1.89 or newer:
+   cargo install --locked --git https://github.com/ashlrai/spool.git ashlr-spool
+
+2. See who is signed in on this computer. "unknown" means that Spool cannot tell.
    People sign in with that tool's own command. Never ask for a password or key.
 
    spool access --refresh --pool spool-demo/pool.json
 
-4. Ask which of these accounts Spool may use, and name only those. This example
+3. Ask which of these accounts Spool may use, and name only those. This example
    takes Claude Code and Codex. `spool init --help` lists the others.
 
    spool init spool-home --all-in --track claude-cli,codex --connect claude,codex
 
    Run the commands under "steps", in that order. The last table shows what is left
    of each plan. "unavailable" means signed out, or a plan with a limit for a few
-   hours too: start over in a new folder with claude-cli-dual or codex-dual. Step 7
+   hours too: start over in a new folder with claude-cli-dual or codex-dual. Step 6
    needs two accounts, or one and a model in Ollama: add --model NAME. A request
    holds up to 32 KB. For larger files, raise each `context_bytes` in pool.json.
 
-5. Write `checks.json` at the top of the project, with the test command it has.
+4. Write `checks.json` at the top of the project, with the test command it has.
 
    {"version": 1, "groups": [
      {"id": "tests", "run": ["python3", "-m", "unittest"], "needs": ["**/*.py"]}]}
@@ -45,14 +45,14 @@ answers in JSON. If you get text, your shell is a terminal: add --json.
 
    spool check
 
-6. Write `spool-home/improve.json` for one small part of the project. A budget of
+5. Write `spool-home/improve.json` for one small part of the project. A budget of
    4 pays for one change. If tests need packages, `test` has to install them.
 
    {"version": 1, "repo": "../my-project", "aim": "What matters in this project.",
     "areas": [{"id": "mean", "files": ["mean.py"], "tests": ["test_mean.py"],
       "test": ["python3", "-m", "unittest", "test_mean"]}], "budget": 4}
 
-7. Make that one change, from inside `spool-home`. The first command only shows
+6. Make that one change, from inside `spool-home`. The first command only shows
    the request. Keep the second running in the background. The third ends by
    itself with "status":"resting" and "landed":1. The last one ends the second.
 
@@ -68,12 +68,12 @@ answers in JSON. If you get text, your shell is a terminal: add --json.
    spool plan .spool/queue/jobs/JOB/mission.json --all-in --live
    spool settle q-JOB --workers-stopped
 
-8. Show the person the result. Their checkout was not touched. Only they decide which
+7. Show the person the result. Their checkout was not touched. Only they decide which
    accounts and computers Spool may use, whether it spends beyond a plan and whether
-   it merges without them (`ship`). To go on, add areas and budget and repeat step 7.
+   it merges without them (`ship`). To go on, add areas and budget and repeat step 6.
 
    git -C ../my-project log -p main..spool/improve
 
-Steps 5, 6 and `ship`: https://github.com/ashlrai/spool/blob/main/docs/improve.md
+Steps 4, 5 and `ship`: https://github.com/ashlrai/spool/blob/main/docs/improve.md
 All pages: https://github.com/ashlrai/spool/blob/main/docs/README.md
 Work on Spool itself: https://github.com/ashlrai/spool/blob/main/AGENTS.md

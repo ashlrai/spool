@@ -131,6 +131,12 @@ finishes first. Every later call gets your note if it fits, and **Notes** shows
 which agents received it and whether they replied. The box stays in place while you
 watch **Trace**. See [note limits](../docs/queue.md#steer-a-job-with-a-note).
 
+## Send a patch back
+
+Open a verified job, choose **Patch** and write what should change in the box
+below it. A new job makes the whole change again. The first job and its patch
+stay as they are. See [what the new job gets](../docs/queue.md#send-a-patch-back).
+
 ## Arrange the window
 
 Open **Customize** at the foot of the sidebar. Pick Light, Dim or Dark, an

@@ -178,6 +178,42 @@ other files too, its summary names them.
 - Give its jobs at least ten minutes in [`timeout_ms`](protocol.md#the-mission).
 - `--replace` and `--quota-events` do not go with it.
 
+### Prepare its copy
+
+The copy holds only what is in Git. Installed packages and ignored files such as `.env`
+are missing, so an agent often cannot run the tests. `--setup` runs a command in the copy
+before the agent starts, and `--carry` copies a file or folder from your project. For
+Node, add this to the command of the worker:
+
+```json
+"--setup", "npm ci --prefer-offline --no-audit --no-fund", "--carry", ".env"
+```
+
+For Python, let it make a new environment:
+
+```json
+"--setup", "python3 -m venv .venv && .venv/bin/pip install -r requirements.txt", "--setup-timeout", "600"
+```
+
+**The agent and its provider can read what you carry.** Take an `.env` with test values, not
+one with real keys.
+
+- `--carry` takes a path inside the project that is not in Git. Repeat it for each one. No
+  link in it may lead out of the project.
+- `--setup` is run by `/bin/sh` once the files of the job are in place. It may take 300
+  seconds, or what `--setup-timeout` says, up to an hour. This is part of the time of the
+  call. What it leaves running is ended.
+- It is outside the agent's sandbox and has all your rights, and so have the install
+  scripts of packages. With `--ignore-scripts`, npm leaves those out. It gets the agent's
+  variables, and in `SPOOL_PROJECT` the path of your project.
+- If one of the two fails, takes too long or changes a file of the job, the agent does not
+  start. With `--stop-events` [another writer takes over](all-in.md#what-a-handoff-preserves).
+  The [trace](live.md#follow-a-call-step-by-step) then has a failed step `setup`, without
+  its output, which can hold keys. To see that, run the command in a fresh clone.
+- Nothing that the two add becomes part of the answer.
+- For a worker with a `host`, the command has to be one word without spaces or quotes. Give
+  it the path of a script on that computer.
+
 ## Give a worker more room
 
 A new worker takes 32 KB of input. For larger files, raise its `context_bytes` in

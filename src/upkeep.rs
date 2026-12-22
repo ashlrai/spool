@@ -89,7 +89,7 @@ pub struct Configure {
     /// Refresh installed connector, plugin, MCP and SDK metadata.
     #[arg(long)]
     integrations: bool,
-    /// Reclaim expired, rebuildable Spool caches after an idle preview.
+    /// Remove what nobody needs, and what can be made again when space is short.
     #[arg(long)]
     cleanup: bool,
     /// Follow the official changelogs of the tools your workers use.
@@ -361,7 +361,6 @@ fn maintain(
     let reading = permissions.clone();
     let storage = if policy.cleanup {
         crate::storage::maintain(pool, state, &policy.hosts)
-            .unwrap_or_else(|_| json!({"status":"busy"}))
     } else {
         Value::Null
     };
