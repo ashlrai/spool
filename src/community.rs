@@ -98,7 +98,7 @@ pub struct Output {
 fn challenge(id: &str) -> Result<Challenge> {
     challenges()
         .find(|item| item.id() == id)
-        .context("unknown community challenge")
+        .context("unknown community challenge. Run `spool community list` to see the IDs.")
 }
 
 /// The solved challenges with their numbers, and the open ones without.
