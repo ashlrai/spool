@@ -140,11 +140,12 @@ impl Options {
 pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let p = &opts.permissions;
     // A worker turned off, or in a group that spent its limit, stays blocked
-    // whatever its probe would say.
-    let (off, groups) = if p.live {
+    // whatever its probe would say. So does one with an exhausted window,
+    // unless the collectors are about to read it again.
+    let (off, usage) = if p.live {
         let ledger = Ledger::load(state)?;
         let usage = meter::snapshot(pool, &ledger, now(), Default::default())?;
-        (ledger.off, usage["groups"].clone())
+        (ledger.off, usage)
     } else {
         Default::default()
     };
@@ -152,7 +153,12 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         pool,
         p,
         pool.resources.keys().filter(|key| {
-            !off.contains(*key) && groups[&pool.resources[*key].group]["remaining"] != 0
+            let r = &pool.resources[*key];
+            let mut windows = pool.groups[&r.group].windows.iter().chain(&r.windows);
+            !off.contains(*key)
+                && usage["groups"][&r.group]["remaining"] != 0
+                && (opts.refresh
+                    || windows.all(|id| usage["windows"][id]["observed_remaining_bps"] != 0))
         }),
     );
     let collectors = meter::collect_usage(
