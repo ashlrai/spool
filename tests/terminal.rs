@@ -241,6 +241,20 @@ fn a_mistake_in_an_option_shows_an_example_of_that_option() {
 }
 
 #[test]
+fn without_an_agent_the_first_step_is_a_local_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut spool = Command::new(env!("CARGO_BIN_EXE_spool"));
+    let out = spool.env("PATH", dir.path()).current_dir(dir.path());
+    let hello: Value = serde_json::from_slice(&out.output().unwrap().stdout).unwrap();
+    let summary = hello["summary"].as_str().unwrap();
+    let init = "\n  spool init factory --model qwen3:4b\n";
+    assert!(summary.contains(init), "{hello}");
+    assert!(summary.contains("Install one"), "{hello}");
+    // Nothing that is not installed can be connected.
+    assert!(!summary.contains("--connect"), "{hello}");
+}
+
+#[test]
 fn fixed_routes_do_not_offer_all_in() {
     let dir = tempfile::tempdir().unwrap();
     for name in ["experiment", "cycle"] {
