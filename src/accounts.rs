@@ -310,19 +310,10 @@ pub fn act(options: As) -> Result<Value> {
         }
     }
     for (variable, path) in TOOLS {
-        let path = base.join(path);
-        // A path with a file name needs its folder first.
-        let dir = if path
-            .file_name()
-            .is_some_and(|n| n != "config" && n != "credentials" && n != "npmrc")
-            && path.extension().is_none()
-        {
-            &path
-        } else {
-            path.parent().unwrap()
-        };
-        fs::create_dir_all(dir)?;
-        command.env(variable, path);
+        // The first part is the tool's folder, which has to be there.
+        let folder = path.split('/').next().unwrap();
+        fs::create_dir_all(base.join(folder))?;
+        command.env(variable, base.join(path));
     }
     // While its configuration names no sign-in, docker uses the one of the whole
     // computer. This entry keeps it here. Docker Desktop puts compose in HOME.
