@@ -202,6 +202,8 @@ def decide(failing, issues, link):
         told = STATE.findall("\n".join(said))
         if told:
             ours.append((number, told[-1]))
+            if failing:
+                break
     if not failing:
         done = (f"<!-- newcomer {state(failing)} -->\nEverything works again. "
                 f"[This run]({link}) tried all {len(SYSTEMS)} systems.")
@@ -240,8 +242,8 @@ def received(folder):
 
 def report(folder):
     failing = trouble(received(folder))
-    issues = [(row["number"], [row["body"], *(c["body"] for c in written(f"issues/{row['number']}/comments?"))])
-              for row in written("issues?state=open&direction=asc&")]
+    issues = ((row["number"], [row["body"], *(c["body"] for c in written(f"issues/{row['number']}/comments?"))])
+              for row in written("issues?state=open&direction=asc&"))
     link = f"https://github.com/{REPO}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
     for method, route, fields in decide(failing, issues, link):
         print(method, route)
