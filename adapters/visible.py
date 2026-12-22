@@ -136,12 +136,12 @@ _DASHBOARD = r"""
 """
 
 _TABLE = r"""
-    const expected = HEADERS;
+    const expected = HEADERS, plain = c => visible(c) && c.colSpan === 1 && c.rowSpan === 1;
     const tables = Array.from(document.querySelectorAll('table')).filter(table => {
         if (!visible(table) || !table.tHead || table.tHead.rows.length !== 1) return false;
         const headers = Array.from(table.tHead.rows[0].cells);
         return headers.length === expected.length && headers.every((cell, i) =>
-            visible(cell) && cell.colSpan === 1 && cell.rowSpan === 1 &&
+            plain(cell) &&
             (expected[i] === null ? /^Applies to(?:$|\s|…|\.\.\.)/.test(text(cell))
                                   : text(cell) === expected[i]));
     });
@@ -156,8 +156,7 @@ _TABLE = r"""
             const index = tr.getAttribute('aria-rowindex');
             if (!visible(tr) || (index !== null && index !== String(rows.length + 2))) return '';
             const cells = Array.from(tr.cells);
-            if (cells.length !== expected.length ||
-                !cells.every(cell => visible(cell) && cell.colSpan === 1 && cell.rowSpan === 1)) return '';
+            if (cells.length !== expected.length || !cells.every(plain)) return '';
             rows.push(cells.map(text));
             if (rows.length > 32) return '';
         }
