@@ -4,6 +4,25 @@
 use serde_json::{Value, json};
 use std::{fs, path::Path, process::Command};
 
+// What an agent reads can be tested without an app. These two stand in for what
+// the view takes from the rest of Spool.
+#[allow(dead_code)]
+#[path = "../src/hands/view.rs"]
+mod view;
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Read {
+    Short,
+}
+
+mod team {
+    pub mod proposal {
+        pub fn visible(_: &str) -> bool {
+            true
+        }
+    }
+}
+
 // Stands in for an agent. It talks to the server it was given and keeps the
 // answers for the test.
 const WORKER: &str = r#"
@@ -153,6 +172,35 @@ fn a_refusal_on_the_command_line_is_plain_text() {
             .starts_with("This worker may not use any app.")
     );
     assert!(see("nobody").2.starts_with("unknown worker nobody"));
+}
+
+#[test]
+fn text_is_found_as_it_is_on_screen_and_not_as_it_is_printed() {
+    let part = |role: &str, value: &str| view::Part {
+        role: role.into(),
+        value: Some(value.into()),
+        ..Default::default()
+    };
+    let long = "x".repeat(300) + " the end";
+    let window = view::Part {
+        role: "Window".into(),
+        name: "Shop".into(),
+        kids: vec![
+            part("StaticText", "Say \"hi\""),
+            part("PopUpButton", "27\" wide"),
+            part("TextArea", &long),
+        ],
+        ..Default::default()
+    };
+    let look = view::Look {
+        windows: vec![window],
+        ..Default::default()
+    };
+    let view = view::View::new(look, 200);
+    for text in ["say \"hi\"", "27\" wide", "the end"] {
+        assert!(!view.matching(text).is_empty(), "{text}");
+    }
+    assert!(view.matching("Absent").is_empty());
 }
 
 /// A window with a field, a password, a popup, a button, a text, a page and a list

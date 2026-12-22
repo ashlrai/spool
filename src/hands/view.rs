@@ -617,7 +617,14 @@ impl View {
     /// are. Beside means in the same small part of the window, or close by.
     pub fn matching(&self, text: &str) -> Vec<&str> {
         let text = text.to_lowercase();
-        let has = |l: &Line| l.text.to_lowercase().contains(&text);
+        // A line escapes quotes and cuts long text, so what it shows counts in full.
+        let has = |l: &Line| {
+            let value = l.part.value.as_ref();
+            let value = value.filter(|v| l.text.contains(&quote(v, self.longest)));
+            let texts = [Some(&l.text), Some(&l.part.name), value];
+            let mut texts = texts.into_iter().flatten();
+            texts.any(|t| t.to_lowercase().contains(&text))
+        };
         let mut keep = vec![false; self.lines.len()];
         for (i, line) in self.lines.iter().enumerate().filter(|(_, l)| has(l)) {
             let inside = self.lines[i + 1..]
