@@ -2106,6 +2106,28 @@ fn focus_waits_for_another_process_to_finish_a_brief_team_edit() {
 }
 
 #[test]
+fn focus_names_a_missing_team_lock_before_any_call() {
+    let f = Fixture::new();
+    f.cli(&["team", "init", "--share-all"], "", 0);
+    f.send("review", "operator", "leader", None, "Operator request");
+    let request = f.focus("review");
+    let lock = f.dir.path().join(format!(
+        ".spool/team/{}/team.lock",
+        request["focus"]["pool_sha256"].as_str().unwrap()
+    ));
+    let aside = f.dir.path().join("aside.lock");
+    fs::rename(&lock, &aside).unwrap();
+    let err = f.cli(LEAD, &request.to_string(), 2);
+    let message = err["error"].as_str().unwrap();
+    assert!(message.contains("cannot read team.lock"), "{message}");
+    assert!(f.calls().is_empty());
+    assert!(!f.dir.path().join(".spool/runs/turn").exists());
+    fs::rename(&aside, &lock).unwrap();
+    assert_eq!(f.cli(LEAD, &request.to_string(), 0)["status"], "verified");
+    assert_eq!(f.calls().lines().filter(|k| *k == "primary").count(), 1);
+}
+
+#[test]
 fn an_unknown_leader_resource_is_named_before_any_call() {
     let f = Fixture::new();
     let args = ["lead", "--id", "turn", "--resource", "absent"];
