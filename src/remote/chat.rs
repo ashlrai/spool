@@ -860,6 +860,10 @@ impl Server {
             );
             return;
         }
+        if let Some(text) = self.relink(&message, &device) {
+            line.send(&message.chat, &text, &message.id);
+            return;
+        }
         let what = order(&self.spoken(&message.text));
         if what != Order::Ask {
             // A person asking "status" means now, not up to a second ago.
@@ -886,6 +890,24 @@ impl Server {
             done.store(true, Ordering::Release);
             line.send(&message.chat, &text, &message.id);
         });
+    }
+
+    /// A linked chat can be sent a new code. It uses the code up and stays linked.
+    fn relink(&self, message: &Message, device: &Device) -> Option<String> {
+        let code = digest(&offered(&message.text)?);
+        let used = edit(&self.state, |book| {
+            let open = |p: &mut Pairing| p.code_sha256 == code && p.expires_at > now();
+            let used = book.pairing.take_if(open).is_some();
+            let found = book.devices.iter_mut().find(|d| d.id == device.id);
+            if let Some(d) = found.filter(|_| used) {
+                d.chat = Some(message.chat.clone());
+            }
+            Ok(used)
+        });
+        if !used.ok()? {
+            return None;
+        }
+        Some(format!("This chat is already linked to {}", self.name()))
     }
 
     fn introduce(

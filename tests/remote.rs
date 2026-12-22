@@ -896,6 +896,16 @@ fn a_linked_chat_steers_asks_and_hears_back_and_strangers_do_nothing() {
     factory.until("refusal", || chat.replies().len() == 3);
     assert!(chat.replies()[2].1.contains("no longer valid"));
 
+    // A linked chat that opens a new link uses the code up and asks no agent.
+    let again = factory.json(&["remote", "chat", "link", "telegram"]);
+    let again = again["code"].as_str().unwrap();
+    let said = chat.ask(&format!("/start {again}"));
+    assert!(said.contains("already linked"), "{said}");
+    let devices = factory.json(&["remote", "devices"]);
+    assert_eq!(devices["pairing_expires_at"], Value::Null);
+    assert_eq!(devices["devices"].as_array().unwrap().len(), 1);
+    assert!(!factory.root().join("goals").exists());
+
     factory.json(&["queue", "add", "m.json", "--id", "fix-auth"]);
     assert!(chat.ask("status").contains("1 waiting"));
     // A phone's dictation splits names. The job is still found, and the agent
