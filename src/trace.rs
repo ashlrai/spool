@@ -103,12 +103,12 @@ impl Step {
             vault::scrub(t.as_bytes(), &mut out, secrets);
             String::from_utf8(out)
                 .ok()
-                .filter(|t| t.chars().count() <= 160)
+                .filter(|t| !t.trim().is_empty() && t.chars().count() <= 160)
                 .filter(|t| !t.contains(|c: char| c.is_control() || hides(c)))
         });
         self.digest = self
             .digest
-            .filter(|d| d.len() <= 16 && d.bytes().all(|b| b.is_ascii_hexdigit()));
+            .filter(|d| !d.is_empty() && d.len() <= 16 && d.bytes().all(|b| b.is_ascii_hexdigit()));
         Some(self)
     }
 }
