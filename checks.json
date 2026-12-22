@@ -5,8 +5,7 @@
     {
       "id": "style",
       "run": ["cargo", "fmt", "--all", "--", "--check"],
-      "needs": ["Cargo.*", "src/**/*.rs", "tests/**/*.rs"],
-      "seconds": 120
+      "needs": ["Cargo.*", "src/**/*.rs", "tests/**/*.rs"]
     },
     {
       "id": "lint",

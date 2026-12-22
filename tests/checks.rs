@@ -49,7 +49,9 @@ impl Repo {
             .output()
             .unwrap();
         let err = String::from_utf8_lossy(&out.stderr);
-        let said = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{err}"));
+        let mut said: Value =
+            serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{err}"));
+        said["told"] = json!(err);
         (out.status.success(), said)
     }
     fn check(&self, args: &[&str]) -> (bool, Value) {
@@ -161,6 +163,25 @@ fn a_flaky_pass_is_reported_and_has_to_be_earned_again() {
     assert_eq!(said["unsteady"], json!([{"id":"flaky","end":"too soon"}]));
     let (_, again) = repo.check(&[]);
     assert_eq!((&again["known"], &again["ran"]), (&json!(0), &json!(1)));
+}
+
+#[test]
+fn whoever_watches_sees_what_ended_and_nothing_stays_stuck() {
+    let repo = Repo::new(
+        json!([{"id":"quick","run":["true"],"needs":["*.sh"]},
+            {"id":"stuck","run":["sh","-c","echo here; sleep 60"],"needs":["*.sh"],"seconds":1}]),
+        FILES,
+    );
+    let began = std::time::Instant::now();
+    let (ok, said) = repo.check(&[]);
+    assert!(!ok && began.elapsed().as_secs() < 30);
+    let told = said["told"].as_str().unwrap();
+    assert!(
+        told.contains("✓ quick 0.") && told.contains("✗ stuck 1."),
+        "{told}"
+    );
+    let end = said["failed"][0]["end"].as_str().unwrap();
+    assert!(end.contains("here") && end.contains("spool: "), "{end}");
 }
 
 #[test]

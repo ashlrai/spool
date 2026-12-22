@@ -248,15 +248,13 @@ pub(crate) fn run(
 pub(crate) fn run_logged(
     mut command: Command,
     timeout_ms: u64,
-    mut log: std::fs::File,
+    log: std::fs::File,
 ) -> Result<bool> {
     command
         .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(log.try_clone()?);
-    let out = supervise(command, &[], timeout_ms, 256 << 20)?;
-    std::io::Write::write_all(&mut log, &out.stdout)?;
-    Ok(out.success)
+        .stdout(log.try_clone()?)
+        .stderr(log);
+    Ok(supervise(command, &[], timeout_ms, 0)?.success)
 }
 
 fn supervise(command: Command, input: &[u8], timeout_ms: u64, limit: usize) -> Result<Output> {

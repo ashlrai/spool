@@ -116,6 +116,8 @@ struct Group {
     #[serde(default = "one")]
     #[schemars(range(min = 1, max = 64))]
     cores: usize,
+    /// How long one of these checks may take. One that takes ten times as long
+    /// as it used to is stopped sooner. A shared build has an hour.
     #[serde(default = "seconds")]
     #[schemars(range(min = 1, max = 7200))]
     seconds: u64,
@@ -124,7 +126,7 @@ fn one() -> usize {
     1
 }
 fn seconds() -> u64 {
-    900
+    300
 }
 
 /// Git's name for a file's content, and its mode.
@@ -404,13 +406,14 @@ struct Check<'a> {
     all: Option<Files>,
     key: String,
     known: bool,
+    /// Seconds it may take.
+    limit: u64,
 }
 
 struct Outcome {
     id: String,
     seconds: f64,
     passed: bool,
-    /// What it said when it failed, if it then passed by itself.
     /// What the first try said, when there was a second.
     first: Option<String>,
     log: PathBuf,
@@ -448,11 +451,26 @@ impl Room<'_> {
         self.memory.join("passed").join(key)
     }
 
-    fn command(&self, group: &Group, argv: &[String], dir: &Path, log: &Path) -> Result<bool> {
+    fn command(
+        &self,
+        id: &str,
+        argv: &[String],
+        env: &[String],
+        limit: u64,
+        dir: &Path,
+    ) -> Result<bool> {
+        let (log, began) = (&self.log(id), Instant::now());
         let file = File::create(log)?;
-        let command = transport::command(argv, dir, &group.env)?;
+        let command = transport::command(argv, dir, env)?;
         // Too slow counts as a failure of the check, not of Spool.
-        let out = transport::run_logged(command, group.seconds * 1000, file);
+        let out = transport::run_logged(command, limit * 1000, file);
+        // For whoever watches. The report follows on stdout.
+        let mark = if matches!(out, Ok(true)) {
+            "✓"
+        } else {
+            "✗"
+        };
+        eprintln!("{mark} {id} {:.1} s", began.elapsed().as_secs_f64());
         if let Err(error) = &out {
             use std::io::Write;
             let mut file = File::options().append(true).open(log)?;
@@ -461,14 +479,18 @@ impl Room<'_> {
         Ok(out.unwrap_or(false))
     }
 
+    fn check(&self, check: &Check, dir: &Path) -> Result<bool> {
+        self.command(&check.id, &check.run, &check.group.env, check.limit, dir)
+    }
+
     /// In a fresh folder with a few files.
-    fn alone(&self, check: &Check, files: &Files, log: &Path) -> Result<bool> {
+    fn alone(&self, check: &Check, files: &Files) -> Result<bool> {
         let dir = tempfile::tempdir()?;
         // Without links on the way, as a real checkout would be.
         let path = dir.path().canonicalize()?;
         self.source
             .lay(&path, &Files::new(), files, &BTreeMap::new())?;
-        self.command(check.group, &check.run, &path, log)
+        self.check(check, &path)
     }
 
     fn log(&self, id: &str) -> PathBuf {
@@ -600,7 +622,10 @@ fn plan_checks<'a>(
         let mut add = |id: String, run: Vec<String>, files: Files, all: Option<Files>| {
             let key = room.key(group, &run, &files)?;
             let known = room.pass(&key).exists();
+            let usual = habits.get(&id).map_or(f64::MAX, |h| h.seconds);
+            let limit = ((usual * 10.0) as u64).saturating_add(60);
             checks.push(Check {
+                limit: limit.min(group.seconds),
                 id,
                 group,
                 run,
@@ -795,15 +820,14 @@ pub(crate) fn run_all(
     let builds = Mutex::new(vec![]);
     let one = |check: &Check, kept: Option<&Kept>| -> Result<Outcome> {
         let began = Instant::now();
-        let log = room.log(&check.id);
         let mut key = check.key.clone();
         let mut passed = match kept {
-            Some(kept) => room.command(check.group, &check.run, &kept.dir, &log)?,
-            None => room.alone(check, &check.files, &log)?,
+            Some(kept) => room.check(check, &kept.dir)?,
+            None => room.alone(check, &check.files)?,
         };
         let mut wide = check.all.is_none();
         if let (false, Some(all)) = (passed, &check.all) {
-            passed = room.alone(check, all, &log)?;
+            passed = room.alone(check, all)?;
             key = room.key(check.group, &check.run, all)?;
             wide = passed;
         }
@@ -824,7 +848,7 @@ pub(crate) fn run_all(
             seconds,
             passed,
             first: None,
-            log,
+            log: room.log(&check.id),
         })
     };
     std::thread::scope(|scope| {
@@ -859,10 +883,8 @@ pub(crate) fn run_all(
                             let mut kept = Kept::take(memory, &group.id, &group.keep)?;
                             kept.lay(&room.source, &files, &BTreeMap::new())?;
                             let id = format!("{}: first", group.id);
-                            let log = room.log(&id);
-                            if group.first.is_empty()
-                                || room.command(group, &group.first, &kept.dir, &log)?
-                            {
+                            let (first, env) = (&group.first, &group.env);
+                            if first.is_empty() || room.command(&id, first, env, 3600, &kept.dir)? {
                                 let seconds = began.elapsed().as_secs();
                                 let row = json!({"id":group.id,"seconds":seconds});
                                 builds.lock().expect("builds").push(row);
@@ -873,11 +895,11 @@ pub(crate) fn run_all(
                             let seconds = began.elapsed().as_secs_f64();
                             Ok((
                                 vec![Outcome {
+                                    log: room.log(&id),
                                     id,
                                     seconds,
                                     passed: false,
                                     first: None,
-                                    log,
                                 }],
                                 vec![],
                             ))
@@ -914,14 +936,14 @@ pub(crate) fn run_all(
                 let said = tail(&outcome.log);
                 // A group's build is found in its kept folder, not repeated.
                 outcome.passed = if !check.group.built() {
-                    room.alone(check, all, &outcome.log)?
+                    room.alone(check, all)?
                 } else {
                     // It has the name of the first group that uses it.
                     let same = plan.groups.iter().find(|g| g.shares(check.group));
                     let first = same.expect("the group itself");
                     let mut kept = Kept::take(memory, &first.id, &first.keep)?;
                     kept.lay(&room.source, all, &BTreeMap::new())?;
-                    room.command(check.group, &check.run, &kept.dir, &outcome.log)?
+                    room.check(check, &kept.dir)?
                 };
                 outcome.first = Some(said);
             }

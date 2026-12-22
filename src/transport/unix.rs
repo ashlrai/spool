@@ -91,14 +91,16 @@ pub(super) fn run(
         stopped: false,
     };
     let mut stdin = group.child.stdin.take();
-    let mut stdout = group.child.stdout.take().context("missing stdout pipe")?;
-    nonblocking(&stdout).context("configure stdout")?;
+    // None when it goes to a file.
+    let mut stdout = group.child.stdout.take();
+    if let Some(reader) = &stdout {
+        nonblocking(reader).context("configure stdout")?;
+    }
     if let Some(writer) = &stdin {
         nonblocking(writer).context("configure stdin")?;
     }
     let mut output = Vec::new();
     let mut buffer = [0; 16384];
-    let mut eof = false;
     let mut idle = 1;
     loop {
         ensure!(start.elapsed() < timeout, "command timed out");
@@ -128,10 +130,10 @@ pub(super) fn run(
                 Err(e) => return Err(e).context("write command input"),
             }
         }
-        if !eof {
-            match stdout.read(&mut buffer) {
+        if let Some(reader) = &mut stdout {
+            match reader.read(&mut buffer) {
                 // It closes this as it leaves, so look again right away.
-                Ok(0) => (eof, idle) = (true, 1),
+                Ok(0) => (stdout, idle) = (None, 1),
                 Ok(n) => {
                     ensure!(n <= limit - output.len(), "command output exceeds limit");
                     output.extend_from_slice(&buffer[..n]);
@@ -160,7 +162,7 @@ pub(super) fn run(
                     revents: 0,
                 },
                 libc::pollfd {
-                    fd: if eof { -1 } else { stdout.as_raw_fd() },
+                    fd: stdout.as_ref().map_or(-1, AsRawFd::as_raw_fd),
                     events: libc::POLLIN,
                     revents: 0,
                 },
