@@ -581,3 +581,23 @@ fn mix_does_not_treat_a_reset_or_an_alias_grant_as_a_shared_expiry() {
         assert!(!f.root.path().join("calls").exists());
     }
 }
+
+#[test]
+fn a_nonbinding_short_reset_cannot_shorten_a_binding_expiring_grant() {
+    let mut f = Fleet::new();
+    f.pool["windows"] = json!({
+        "short":{"kind":"rolling","seconds":300,"limit":40},
+        "grant":{"kind":"expires","expires_at":f.at+604800,"limit":1},
+        "hour":{"kind":"rolling","seconds":3500,"limit":80}
+    });
+    f.pool["groups"]["a"]["windows"] = json!(["short", "grant"]);
+    let report = f.cli(&["usage", "--pace"]);
+    let a = &report["pace"]["workers"]["a"];
+    assert_eq!(a["funded"], 1);
+    assert_eq!(a["limiting_windows"], json!(["grant"]));
+    assert_eq!(a["spend_by"], f.at + 604800);
+    assert_eq!(a["next_hour"], 1);
+    let plan = f.cli(&["plan", "job.json", "--all-in"]);
+    assert_eq!(plan["action"], "b");
+    assert!(!f.root.path().join("calls").exists());
+}
