@@ -43,7 +43,7 @@ fn pool_trust_is_scoped_to_path_and_contents() -> Result<()> {
         auto_refresh: true,
         ..Access::default()
     })?;
-    ws.save(root.path())?;
+    keep(root.path(), "workspace.json", &ws)?;
     ws.validate(&ws.token)?;
     assert!(
         ws.configure(Access {
@@ -98,6 +98,28 @@ fn local_workspace(root: &Path, app: &Bridge) -> Result<Workspace> {
     ws.access.trusted = true;
     app.select(ws.clone())?;
     Ok(ws)
+}
+
+/// Run a script before every command of the real engine, in the folder of the pool.
+#[cfg(unix)]
+fn wrap(root: &Path, app: &mut Bridge, script: &str) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let engine = std::mem::replace(&mut app.engine.0, root.join("wrapped"));
+    let (root, engine) = (root.display(), engine.display());
+    fs::write(
+        &app.engine.0,
+        format!("#!/bin/sh\ncd '{root}'\n{script}\nexec '{engine}' \"$@\"\n"),
+    )?;
+    fs::set_permissions(&app.engine.0, fs::Permissions::from_mode(0o700))?;
+    Ok(())
+}
+#[cfg(unix)]
+fn until(done: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(30));
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 
 #[test]
@@ -255,9 +277,9 @@ fn dispatch_and_access_changes_are_mutually_exclusive() -> Result<()> {
             },
         )
     };
-    // Hold the same read guard as a running worker. The selection must
+    // Hold the same guards as a running worker. The selection must
     // fail before creating or running a practice factory.
-    let active = app.session.read().unwrap();
+    let active = (app.session.read().unwrap(), app.worker.lock().unwrap());
     assert!(revoke().is_err());
     assert!(
         app.handle(
@@ -293,14 +315,14 @@ fn dispatch_and_access_changes_are_mutually_exclusive() -> Result<()> {
         false
     );
     drop(switching);
-    // A read that is about to end does not refuse a person's change.
+    // Without work, a slow read of a computer that is off only delays a change.
     let session = &app.session;
     std::thread::scope(|scope| {
         let (started, reading) = std::sync::mpsc::channel();
         scope.spawn(move || {
             let _read = session.read().unwrap();
             started.send(()).unwrap();
-            thread::sleep(Duration::from_millis(80));
+            thread::sleep(Duration::from_secs(2));
         });
         reading.recv()?;
         assert_eq!(revoke()?["access"]["trusted"], false);
@@ -317,6 +339,19 @@ fn dispatch_and_access_changes_are_mutually_exclusive() -> Result<()> {
         .is_err()
     );
     assert!(app.handle(&ws.token, Request::History {}).is_err());
+    Ok(())
+}
+
+#[test]
+fn a_pool_that_moved_while_it_was_open_asks_for_its_file_again() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    fs::rename(&ws.file, root.path().join("moved.json"))?;
+    for op in [Request::Snapshot { refresh: false }, Request::Bootstrap {}] {
+        let why = app.handle(&ws.token, op).unwrap_err().to_string();
+        assert_eq!(why, "Could not open this pool. Choose its pool.json again.");
+    }
     Ok(())
 }
 
@@ -650,6 +685,83 @@ fn a_changed_preview_cannot_publish_and_an_untrusted_pool_cannot_execute() -> Re
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn phone_access_serves_only_the_pool_that_was_reviewed() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    // Any free port, and once a change just before the server reads the pool.
+    wrap(
+        root.path(),
+        &mut app,
+        r#"case "$*" in *"remote serve"*)
+    set -- "$@" --port 0
+    [ ! -e change ] || echo >> pool.json;;
+esac"#,
+    )?;
+    let policy = json!({"start":true,"leaders":[]});
+    let turn_on = || {
+        app.handle(
+            &ws.token,
+            request(json!({"op":"phoneAccess","policy":policy})),
+        )
+    };
+    let on = turn_on()?;
+    assert_eq!((&on["running"], &on["error"]), (&json!(true), &Value::Null));
+    app.handle(
+        &ws.token,
+        request(json!({"op":"phoneAccess","policy":null})),
+    )?;
+    fs::write(root.path().join("change"), "")?;
+    let changed = turn_on()?;
+    assert_eq!(changed["running"], false);
+    assert!(
+        changed["error"]
+            .as_str()
+            .unwrap()
+            .contains("The pool changed")
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn the_window_and_the_menu_bar_answer_while_a_job_is_added() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    let mission = json!({
+        "version":1,"family":"demo","goal":"small change","root":".","files":["code"],
+        "writable":["code"],"verify":["true"],"budget":1,"timeout_ms":1000
+    });
+    fs::write(root.path().join("code"), "original")?;
+    fs::write(root.path().join("mission.json"), mission.to_string())?;
+    let draft = app.handle(&ws.token, Request::FirstMission {})?;
+    let draft = draft["token"].as_str().unwrap();
+    wrap(
+        root.path(),
+        &mut app,
+        r#"case "$*" in *"queue add"*) touch adding; until [ -e go ]; do sleep 0.02; done;; esac"#,
+    )?;
+    let app = &app;
+    let add = || app.submit(&ws, draft, "job", 0);
+    thread::scope(|scope| {
+        let adding = scope.spawn(add);
+        until(|| root.path().join("adding").exists());
+        let (done, answer) = std::sync::mpsc::channel();
+        scope.spawn(move || done.send(app.selected().is_ok()));
+        let answer = answer.recv_timeout(Duration::from_secs(5));
+        // What is being added cannot be added again.
+        let again = answer.is_ok().then(add);
+        fs::write(root.path().join("go"), "")?;
+        assert_eq!(adding.join().unwrap()?["status"], "queued");
+        assert_eq!(answer, Ok(true));
+        assert!(again.is_some_and(|again| again.is_err()));
+        anyhow::Ok(())
+    })
+}
+
 #[test]
 fn a_team_mission_uses_the_selected_file_and_pinned_queue_path_only() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -886,20 +998,10 @@ fn a_non_utf8_destination_leaves_the_checked_case_available_for_retry() -> Resul
 #[cfg(unix)]
 #[test]
 fn missing_git_leaves_the_public_json_export_available() -> Result<()> {
-    use std::os::unix::fs::{PermissionsExt, symlink};
     let root = tempfile::tempdir()?;
     let mut app = setup(root.path())?;
     // Isolate PATH for the bundled CLI without changing other test processes.
-    symlink(&app.engine.0, root.path().join("spool"))?;
-    app.engine.0 = root.path().join("without-git");
-    fs::write(
-        &app.engine.0,
-        r#"#!/bin/sh
-export PATH=/no-such-spool-tools
-exec "${0%/*}/spool" "$@"
-"#,
-    )?;
-    fs::set_permissions(&app.engine.0, fs::Permissions::from_mode(0o700))?;
+    wrap(root.path(), &mut app, "export PATH=/no-such-spool-tools")?;
     let record = open_demo(&app)?;
     let hash = record["case_sha256"].as_str().unwrap();
     let hint = app

@@ -134,7 +134,6 @@ test('spending mode switches in place and drops options that need all-in',async(
   await expect(mode).toHaveAccessibleName('Spending mode: All-in')
   await mode.click()
   await shot(page,'mode')
-  await native.idle()
   await page.getByRole('group',{name:'Spending mode'}).getByRole('button',{name:/Local only/}).click()
   await expect(mode).toHaveAccessibleName('Spending mode: Local only')
   await page.reload()

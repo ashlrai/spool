@@ -5,20 +5,19 @@ use super::{Bridge, path_str};
 use crate::{
     engine::read_limited,
     requests::PhonePolicy,
-    session::{Workspace, identifier, names},
+    session::{Workspace, identifier, keep, names},
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader, Read},
     process::Child,
     sync::{Mutex, mpsc},
     thread,
     time::{Duration, Instant},
 };
-use tempfile::NamedTempFile;
 
 const START: Duration = Duration::from_secs(10);
 
@@ -128,12 +127,16 @@ impl Bridge {
         phone.server = None;
         phone.error = None;
         let Some(args) = wanted else { return };
-        let started = self.engine.attach(&ws.file, &args).and_then(|mut child| {
-            listen(&mut child)?;
-            Ok(child)
+        let started = self.engine.attach(&ws.file, &args).and_then(|child| {
+            let mut server = Running { args, child };
+            listen(&mut server.child)?;
+            // It starts work only from the pool it has just read, so that has
+            // to be the reviewed one.
+            ws.validate(&ws.token)?;
+            Ok(server)
         });
         match started {
-            Ok(child) => phone.server = Some(Running { args, child }),
+            Ok(server) => phone.server = Some(server),
             Err(err) => phone.error = Some(err.to_string()),
         }
     }
@@ -162,15 +165,11 @@ impl Bridge {
         match policy {
             Some(policy) => {
                 arguments(ws, &policy)?;
-                fs::create_dir_all(&self.data)?;
                 let saved = Consent {
                     token: ws.token.clone(),
                     policy,
                 };
-                let mut tmp = NamedTempFile::new_in(&self.data)?;
-                tmp.write_all(&serde_json::to_vec(&saved)?)?;
-                tmp.as_file().sync_all()?;
-                tmp.persist(path)?;
+                keep(&self.data, "phone.json", &saved)?;
             }
             None if path.try_exists()? => fs::remove_file(path)?,
             None => {}

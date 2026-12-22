@@ -3,6 +3,15 @@
 
 use std::path::Path;
 
+/// Whether an update waits for the app to end. The app quits on the thread that
+/// draws its window, and the engine can take seconds to say more.
+pub fn waiting() -> bool {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    return std::env::home_dir().is_some_and(|home| native::waiting(&home).unwrap_or(false));
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    false
+}
+
 pub fn schedule(trusted_pool: &Path, pool_hash: &str) {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     {
@@ -23,6 +32,7 @@ pub fn schedule(trusted_pool: &Path, pool_hash: &str) {
 
 #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), all(unix, test)))]
 mod native {
+    use crate::engine::{digest, hex};
     use anyhow::{Context, Result, ensure};
     use serde::Deserialize;
     use sha2::{Digest, Sha256};
@@ -88,20 +98,8 @@ mod native {
                     self.installed.source,
                 )
             };
-            (source == mode
-                && sha.len() == 40
-                && sha
-                    .bytes()
-                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
-            .then_some((tag, sha))
+            (source == mode && hex(sha, 40)).then_some((tag, sha))
         }
-    }
-
-    fn sha(value: &str) -> bool {
-        value.len() == 64
-            && value
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
     }
 
     fn owned(path: &Path, uid: u32, directory: bool) -> Result<Metadata> {
@@ -139,11 +137,18 @@ mod native {
                 && record.kind == kind
                 && record.target == "aarch64-apple-darwin"
                 && record.pending.is_null()
-                && sha(&record.installed.payload)
-                && sha(&record.installed.asset),
+                && digest(&record.installed.payload)
+                && digest(&record.installed.asset),
             "Incomplete or invalid update receipt"
         );
         Ok(record)
+    }
+
+    pub(super) fn waiting(home: &Path) -> Result<bool> {
+        let uid = fs::symlink_metadata(home)?.uid();
+        let store = home.join(".local/share/spool");
+        let staged = |kind| receipt(&store, kind, uid).map(|record| record.staged.is_some());
+        Ok(staged("desktop")? || staged("cli")?)
     }
 
     fn executable(path: &Path, uid: u32) -> Result<String> {
@@ -165,7 +170,7 @@ mod native {
         pool: &Path,
         pool_hash: &str,
     ) -> Result<(Command, Option<TempDir>)> {
-        ensure!(sha(pool_hash), "Invalid pool hash");
+        ensure!(digest(pool_hash), "Invalid pool hash");
         let uid = fs::symlink_metadata(running)?.uid();
         owned(home, uid, true)?;
         owned(pool, uid, false)?;
@@ -431,6 +436,22 @@ mod native {
                 )
                 .is_err()
             );
+            Ok(())
+        }
+
+        #[test]
+        fn quitting_asks_the_engine_only_while_an_update_waits() -> Result<()> {
+            let fixture = Fixture::new()?;
+            for kind in ["desktop", "cli"] {
+                assert!(waiting(&fixture.home)?);
+                let path = fixture.receipt(kind);
+                let mut record: Value = serde_json::from_slice(&fs::read(&path)?)?;
+                record["staged"] = Value::Null;
+                fs::write(path, record.to_string())?;
+            }
+            assert!(!waiting(&fixture.home)?);
+            fs::remove_file(fixture.receipt("cli"))?;
+            assert!(waiting(&fixture.home).is_err());
             Ok(())
         }
 

@@ -4,7 +4,7 @@ use crate::{
     dialog,
     engine::{Engine, digest, read_limited},
     requests::{Artifact, Control, Factory, Request},
-    session::{Access, Draft, Workspace, identifier, names},
+    session::{Access, Draft, Workspace, alias, identifier, keep, names},
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
@@ -151,7 +151,7 @@ impl Bridge {
             .slack
             .try_lock()
             .map_err(|_| anyhow::anyhow!("Finish the current Slack operation first"))? = None;
-        ws.save(&self.data)?;
+        keep(&self.data, "workspace.json", &ws)?;
         state.draft = None;
         state.checked_case = None;
         state.pool = Some(ws.clone());
@@ -187,9 +187,7 @@ impl Bridge {
                     if cfg!(target_os = "macos") {
                         fresh.grant_bindings = prior.grant_bindings;
                     }
-                    fresh.maintenance = prior
-                        .maintenance
-                        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()));
+                    fresh.maintenance = prior.maintenance.filter(|pin| digest(pin));
                 }
             }
             fresh
@@ -239,45 +237,51 @@ impl Bridge {
             "Use a lowercase job ID up to 94 characters"
         );
         let mut state = self.current()?;
-        let d = state.draft.as_ref().context("Choose the mission again")?;
+        ensure!(state.draft.is_some(), "Choose the mission again");
+        let valid = state.pool.as_ref().is_some_and(|p| p.token == ws.token);
+        let d = state.draft.take_if(|d| valid && d.token == draft);
+        let d = d.context("Preview expired. Reopen the mission.")?;
+        // Everything else the window asks for needs this lock too.
+        drop(state);
+        let out = self.publish(ws, &d, id, priority);
+        if out.is_err() {
+            self.current()?.draft.get_or_insert(d);
+        }
+        out
+    }
+
+    fn publish(&self, ws: &Workspace, d: &Draft, id: &str, priority: u8) -> Result<Value> {
         let hash = |key: &str| {
             d.identity[key]
                 .as_str()
                 .context("Missing mission fingerprint")
         };
-        ensure!(
-            draft == d.token && state.pool.as_ref().is_some_and(|p| p.token == ws.token),
-            "Preview expired. Reopen the mission."
-        );
-        let out = if let Some(handoff) = &d.handoff {
+        if let Some(handoff) = &d.handoff {
             ensure!(
                 id == handoff.job && priority == 0,
                 "The reviewed queue job changed"
             );
-            mission::submit(&self.engine, ws, hash("pool_sha256")?, &d.path, handoff)?
-        } else {
-            self.engine.json(
-                Some(&ws.file),
-                &[
-                    "queue",
-                    "add",
-                    path_str(&d.path)?,
-                    "--id",
-                    id,
-                    "--priority",
-                    &priority.to_string(),
-                    "--expect-input",
-                    hash("input_sha256")?,
-                    "--expect-definition",
-                    hash("definition_sha256")?,
-                    "--expect-pool",
-                    hash("pool_sha256")?,
-                ],
-                None,
-            )?
-        };
-        state.draft = None;
-        Ok(out)
+            return mission::submit(&self.engine, ws, hash("pool_sha256")?, &d.path, handoff);
+        }
+        self.engine.json(
+            Some(&ws.file),
+            &[
+                "queue",
+                "add",
+                path_str(&d.path)?,
+                "--id",
+                id,
+                "--priority",
+                &priority.to_string(),
+                "--expect-input",
+                hash("input_sha256")?,
+                "--expect-definition",
+                hash("definition_sha256")?,
+                "--expect-pool",
+                hash("pool_sha256")?,
+            ],
+            None,
+        )
     }
 
     fn create_factory(
@@ -375,19 +379,21 @@ impl Bridge {
             | Request::GrokMonitor { .. }
             | Request::GrantMonitor { .. }
             | Request::Settings { .. } => {
-                // The window's own reads end within moments. A person's change
-                // waits for those, and is refused only while work is running.
+                // Nobody sees the reads in the background, and one of a computer
+                // that is off takes many seconds. A person's change waits for
+                // those, and is refused only while work is running.
                 let asked = Instant::now();
                 let _change = loop {
-                    match self.session.try_write() {
-                        Ok(guard) => break guard,
-                        Err(_) if asked.elapsed() < Duration::from_millis(1500) => {
-                            thread::sleep(Duration::from_millis(20));
-                        }
-                        Err(_) => {
-                            bail!("Finish the active operation before changing factories or access")
-                        }
+                    if let Ok(guard) = self.session.try_write() {
+                        break guard;
                     }
+                    let work = [&self.worker, &self.leader, &self.maintenance];
+                    let work = work.iter().any(|busy| busy.try_lock().is_err());
+                    ensure!(
+                        asked.elapsed() < Duration::from_millis(if work { 1_500 } else { 40_000 }),
+                        "Finish the active operation before changing factories or access"
+                    );
+                    thread::sleep(Duration::from_millis(20));
                 };
                 self.dispatch(token, request)
             }
@@ -631,21 +637,15 @@ impl Bridge {
                     "--audience",
                     if share_all { "all" } else { "local" },
                 ];
-                if let Some(digest) = &expect {
-                    ensure!(
-                        digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()),
-                        "Invalid memory revision"
-                    );
-                    args.extend(["--expect", digest]);
+                if let Some(expect) = &expect {
+                    ensure!(digest(expect), "Invalid memory revision");
+                    args.extend(["--expect", expect]);
                 }
                 self.engine.json(pool, &args, Some(json!({"text":text})))
             }
             Request::TeamForget { id, expect } => {
                 ws.trusted()?;
-                ensure!(
-                    expect.len() == 64 && expect.bytes().all(|b| b.is_ascii_hexdigit()),
-                    "Invalid memory revision"
-                );
+                ensure!(digest(&expect), "Invalid memory revision");
                 call(&[
                     "team",
                     "forget",
@@ -713,10 +713,7 @@ impl Bridge {
                 messages,
             } => {
                 ws.trusted()?;
-                ensure!(
-                    pool_sha256.len() == 64 && pool_sha256.bytes().all(|b| b.is_ascii_hexdigit()),
-                    "Invalid team pool"
-                );
+                ensure!(digest(&pool_sha256), "Invalid team pool");
                 ensure!(
                     revision > 0 && agents.len() <= messages.len(),
                     "Select messages from this team revision"
@@ -872,15 +869,7 @@ impl Bridge {
                         ws.access.all_in || h == "local",
                         "Remote cleanup needs all-in access"
                     );
-                    // The engine checks membership in the current enabled SSH aliases.
-                    ensure!(
-                        !h.is_empty()
-                            && h.len() <= 255
-                            && !h.starts_with('-')
-                            && h.bytes()
-                                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)),
-                        "Invalid host"
-                    );
+                    ensure!(alias(h), "Invalid host");
                     args.extend(["--host", h]);
                 } else if ws.access.all_in {
                     args.push("--fleet");
@@ -1230,9 +1219,7 @@ impl Bridge {
                     writers.as_str(),
                     "--live",
                 ];
-                if ws.access.all_in {
-                    args.push("--all-in");
-                }
+                ws.flags(&mut args);
                 let history: Vec<_> = history
                     .into_iter()
                     .map(|h| json!({"role":h.role,"text":h.text}))
@@ -1264,9 +1251,7 @@ impl Bridge {
                 // The CLI checks the original pool, input, leader binding
                 // and grants, including turns created outside the desktop.
                 let mut args = vec!["lead", "--id", identifier(&id)?, "--resume", "--live"];
-                if ws.access.all_in {
-                    args.push("--all-in");
-                }
+                ws.flags(&mut args);
                 ws.rolling(&mut args);
                 call(&args)
             }
@@ -1292,9 +1277,7 @@ impl Bridge {
                     "--live",
                     "--learn",
                 ];
-                if ws.access.all_in {
-                    args.push("--all-in");
-                }
+                ws.flags(&mut args);
                 ws.rolling(&mut args);
                 let report = call(&args)?;
                 Ok(json!({"counts":report["counts"],"finished":report["finished"]}))

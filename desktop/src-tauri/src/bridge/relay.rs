@@ -1,12 +1,7 @@
 //! Route one received Slack reply to a local inbox. The webview selects
 //! a source and recipient, never the body or a service destination.
 use super::*;
-
-fn hex(s: &str, length: usize) -> bool {
-    s.len() == length
-        && s.bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-}
+use crate::engine::hex;
 
 pub(super) fn local_copy(
     pool: &str,
