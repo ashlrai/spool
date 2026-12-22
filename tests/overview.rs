@@ -324,6 +324,25 @@ fn stale_or_withdrawn_usage_never_displays_a_percentage_or_funds_aliases() {
 }
 
 #[test]
+fn a_full_capacity_check_never_suggests_running_itself_again() {
+    let f = Fleet::new();
+    f.write("cpu.invalid", "");
+    f.write("remaining", "0");
+    let command = "spool status --all-in --refresh";
+    let partial = f.cli(&["status", "--live"]);
+    assert_eq!(partial["next"], "check_capacity");
+    assert!(partial["message"].as_str().unwrap().contains(command));
+    let full = f.cli(&["status", "--live", "--all-in", "--refresh"]);
+    assert_eq!(full["next"], "check_capacity");
+    let message = full["message"].as_str().unwrap();
+    assert!(!message.contains(command), "{message}");
+    assert!(message.contains("blocked workers"), "{message}");
+    // The reasons it points to are in the same view.
+    assert!(full["workers"]["cpu"]["blocked"].is_string());
+    assert!(full["workers"]["main"]["blocked"].is_string());
+}
+
+#[test]
 fn bad_probes_remain_metadata_only_and_never_authorize_a_worker() {
     let f = Fleet::new();
     f.write("cpu.invalid", "");
