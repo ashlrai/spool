@@ -338,6 +338,21 @@ fn printed_cd_enters_a_kit_whose_name_starts_with_a_dash() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_missing_folder_is_reported_as_already_there() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::os::unix::fs::symlink(root.join("unplugged"), root.join("kit")).unwrap();
+    for name in ["kit", "kit/"] {
+        let err = invoke(root, &["init", name], 2);
+        let text = err.as_str().unwrap();
+        assert!(text.contains("is already there. Delete it"), "{text}");
+        assert!(root.join("kit").is_symlink());
+        assert!(!root.join("unplugged").exists());
+    }
+}
+
 #[test]
 fn a_port_does_not_make_a_cloud_model_local() {
     let tmp = tempfile::tempdir().unwrap();
