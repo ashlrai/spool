@@ -1560,6 +1560,25 @@ fn what_an_issue_says_is_only_ever_a_request() {
 
 #[cfg(unix)]
 #[test]
+fn a_worker_closes_no_issue_wherever_its_words_name_one() {
+    let mut other = issue(97, "Not ready", &[]);
+    other["labels"]["nodes"] = json!([]);
+    let f = with_issues(&[issue(12, "An empty list fails", &["mean"]), other]);
+    // No space stands before either of them.
+    f.change(
+        FIXED,
+        "GH-97 is gone. An empty list gives zero now, which fixes\nGH-97.",
+    );
+    f.round();
+    f.pass();
+    assert_eq!(f.pass()["delivery"]["merged"], 1);
+    let title = f.request()["title"].as_str().unwrap().to_owned();
+    assert!(title.starts_with("GH- 97"), "{title}");
+    assert_eq!(f.still_open(), [97]);
+}
+
+#[cfg(unix)]
+#[test]
 fn a_text_that_is_too_long_waits_and_the_longest_fits_in_a_request() {
     let f = with_issues(&[]);
     let ends_at = |longest: usize| {
