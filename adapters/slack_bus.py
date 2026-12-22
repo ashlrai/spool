@@ -275,7 +275,10 @@ def reconcile(local, token, msg, digest, stamp, sender):
     check(packet["expect"] == digest, "preview_changed")
     user = pending_sender(packet, token)
     check(user == sender, "different_sender")
-    check(int(stamp.split(".")[0]) >= packet.get("service_time", packet["submitted"]), "different_sender_or_time")
+    floor = packet.get("service_time")
+    if floor is None:
+        floor = packet["submitted"]
+    check(type(floor) is int and int(stamp.split(".")[0]) >= floor, "different_sender_or_time")
     fields = {"channel": packet["target"], "latest": stamp,
               "oldest": stamp, "inclusive": "true", "limit": 1}
     root = packet.get("thread")

@@ -193,6 +193,19 @@ class SlackTests(unittest.TestCase):
             with self.assertRaises(bus.Hold):
                 bus.proof(dict(ROUTE, text=BODY), dict(dict(ts="1700000000.000001", text=BODY), **extra))
 
+    def test_reconcile_falls_back_to_submitted_when_service_time_is_null(self):
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64,
+                      submitted=1700000000, service_time=None, thread=None)
+        sent = dict(ts="1700000001.000000", user=USER, text=BODY)
+        local = SimpleNamespace(call=lambda action, msg, digest=None, data=None:
+                                data if action == "deliver" else packet)
+        with patch.object(bus, "pending_sender", return_value=USER), \
+                patch.object(bus, "api", return_value={"messages": [sent]}):
+            receipt = bus.reconcile(local, TOKEN, "issue", packet["expect"], sent["ts"], USER)
+            self.assertEqual(receipt["external_id"], sent["ts"])
+            with self.assertRaisesRegex(bus.Hold, "different_sender_or_time"):
+                bus.reconcile(local, TOKEN, "issue", packet["expect"], "1699999999.999999", USER)
+
 
 @unittest.skipUnless(BIN.is_file(), "build the engine before the Slack receipt tests")
 class BridgeTests(unittest.TestCase):
