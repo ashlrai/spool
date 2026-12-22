@@ -888,3 +888,41 @@ fn project_import_skips_blank_chunks_between_sections() {
         preview["preview_sha256"].as_str().unwrap(),
     ]);
 }
+
+#[test]
+fn a_missing_mailbox_keeps_inflight_results_and_names_the_rest() {
+    let f = Fixture::new();
+    f.init();
+    f.send("a", "operator", "a", None);
+    f.send("b", "operator", "b", None);
+    f.send("c", "operator", "c", None);
+    let state = f.state();
+    f.write("barrier", "");
+    let pass = f.child(
+        &[
+            "work", "--agent", "a,b,c", "--jobs", "2", "--limit", "3", "--live",
+        ],
+        None,
+    );
+    f.wait_for("a.started");
+    f.wait_for("b.started");
+    assert!(!f.path("c.started").exists());
+    fs::remove_file(&state).unwrap();
+    fs::create_dir(&state).unwrap();
+    f.write("release", "");
+    let out = Fixture::result(pass.wait_with_output().unwrap(), true);
+    assert_eq!(out["attempted"], 2, "{out}");
+    assert_eq!(out["deferred"], 0);
+    assert_eq!(out["eligible"], 3);
+    let rows = out["results"].as_array().unwrap();
+    assert_eq!(rows.len(), 3, "{out}");
+    assert!(rows.iter().any(|row| row["message_id"] == "a"), "{out}");
+    assert!(rows.iter().any(|row| row["message_id"] == "b"), "{out}");
+    assert!(
+        rows.iter()
+            .any(|row| row["message_id"] == "c" && row["reason"] == "mailbox_unreadable"),
+        "{out}"
+    );
+    assert!(!f.path("c.started").exists(), "{out}");
+    assert_eq!(f.events("calls"), ["a", "b"]);
+}

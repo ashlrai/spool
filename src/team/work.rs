@@ -187,7 +187,16 @@ fn drain(
     thread::scope(|scope| -> Result<()> {
         loop {
             if !queue.is_empty() && report.attempted + active.len() < limit {
-                let current = get(pool, state)?;
+                let current = match get(pool, state) {
+                    Ok(current) => current,
+                    Err(_) => {
+                        // Keep in-flight results when the mailbox cannot be read.
+                        while let Some(request) = queue.pop_front() {
+                            report.record(request.hold("mailbox_unreadable"), false);
+                        }
+                        continue;
+                    }
+                };
                 if current.share_all {
                     let cap = usize::from(opts.jobs)
                         .min(limit - report.attempted)
