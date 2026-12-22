@@ -1011,7 +1011,7 @@ elif verb == "list":
     print(json.dumps([now] if now and now["state"] == "OPEN" else []))
 elif verb == "create":
     now = dict(number=7, url="https://github.com/acme/app/pull/7", state="OPEN", body=sys.stdin.read(),
-               title=argv[argv.index("--title") + 1], mergeCommit=None)
+               title=argv[argv.index("--title") + 1], mergeCommit=None, isCrossRepository=False)
     print(now["url"])
 elif verb == "view":
     now["headRefOid"] = git("rev-parse", "spool/improve")
@@ -1330,6 +1330,23 @@ fn a_shipped_change_is_merged_and_released_without_anyone() {
     assert_eq!(status["delivery"]["waits"], Value::Null);
     // Nobody asked for issues, so GitHub was not asked for them either.
     assert_eq!(calls("graphql"), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pull_request_from_a_fork_is_never_taken_for_its_own() {
+    let f = on_github();
+    f.program(json!({"ship":{"every_minutes":0}}));
+    f.ci("");
+    // A stranger's branch has the same name, and its request was there first.
+    let theirs = json!({"number":3,"url":"https://github.com/acme/app/pull/3","state":"OPEN",
+        "title":"Mine","body":"","mergeCommit":null,"isCrossRepository":true});
+    fs::write(f.root().join("request"), theirs.to_string()).unwrap();
+    let done = f.round();
+    assert_eq!(done["delivery"]["stage"], "checking", "{done}");
+    assert_eq!(done["delivery"]["number"], 7);
+    let calls = fs::read_to_string(f.root().join("calls")).unwrap();
+    assert!(!calls.contains("\"edit\""), "{calls}");
 }
 
 #[cfg(unix)]
