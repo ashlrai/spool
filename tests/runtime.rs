@@ -918,6 +918,18 @@ fn a_worker_that_runs_out_of_time_or_is_killed_ends_its_call() {
 }
 
 #[test]
+fn a_program_that_is_there_but_cannot_start_is_not_called_missing() {
+    let mut p = Project::new();
+    // It exists, but nobody may execute it.
+    p.pool["resources"]["a"]["command"] = json!(["/dev/null"]);
+    assert_eq!(p.run(1)["status"], "failed");
+    let trace = String::from_utf8(p.out(&["trace", "test"], 0).stdout).unwrap();
+    let why = r#""why":"could not start command /dev/null"#;
+    assert!(trace.contains(why), "{trace}");
+    assert!(!trace.contains("Check that it is installed"), "{trace}");
+}
+
+#[test]
 fn managed_environments_require_exact_fresh_probe_and_explicit_billing() {
     for kind in ["hosted_session", "vm", "serverless", "computer"] {
         let mut p = Project::new();
