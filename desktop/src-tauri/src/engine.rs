@@ -145,6 +145,11 @@ impl Engine {
 
     fn prepare(&self, pool: Option<&Path>, args: &[&str], bare: bool) -> Result<Command> {
         let mut cmd = command(&self.0, args, pool.is_some_and(Path::is_absolute) && bare);
+        // Nor may a test find the keys of the person who runs it.
+        #[cfg(test)]
+        if let Some(dir) = pool.and_then(Path::parent) {
+            cmd.env("XDG_CONFIG_HOME", dir.join("config"));
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;

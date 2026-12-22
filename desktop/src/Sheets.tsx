@@ -5,6 +5,7 @@ import { inventory, kinds, linksOf, nodeStates, ties, why } from './inventory'
 import { numbered, placeOf, places } from './layout'
 import { absolute, currentJobs, duration, elapsed, formatNum, jobName, meterName, named, otherCapabilities, percent, plain, pretty, recent, runName, shortId, targetLabel, targetReady, tones, until, usedPercent, views, workerName, workerState } from './model'
 import { hostIn, hostName, services } from './names'
+import { KeySheet } from './Keys'
 import { RowMark } from './Resources'
 import { AddJob, LeaderOrder, NewFactory, Review, Settings, SetupGuide, WorkControls } from './Factory'
 import { CheckRow, Detail, Dot, Empty, Host, Kbd, Modal, Spin, State, Status, Switch, WorkerLabel, WorkerMark, WorkerNames, ResourceName } from './ui'
@@ -279,6 +280,7 @@ export function Sheets({app,sheet}:{app:App;sheet:Sheet}){
     case 'phone':return <PhoneAccess app={app}/>
     case 'add':return <AddJob app={app}/>
     case 'setup':return <SetupGuide app={app} setup={sheet.setup}/>
+    case 'keys':return <KeySheet app={app} {...sheet}/>
     case 'work':return <WorkControls app={app}/>
     case 'draft':return <Review app={app} draft={sheet.draft}/>
     case 'agent':return <AgentDetail app={app} id={sheet.id} report={sheet.report}/>

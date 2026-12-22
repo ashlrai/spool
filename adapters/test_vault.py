@@ -3,10 +3,12 @@ import base64
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import unittest
 from unittest.mock import patch
@@ -86,8 +88,12 @@ class VaultTests(unittest.TestCase):
         self.service = Busy(("127.0.0.1", 0), Service)
         self.service.heard = threading.Event()
         self.host = f"127.0.0.1:{self.service.server_port}"
-        other = {"name": "OTHER", "secret": "other-secret", "ticket": "spool-other", "hosts": ["api.other.dev"]}
-        key = {"name": "KEY", "secret": SECRET, "ticket": TICKET, "hosts": [self.host]}
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.mark = Path(self.folder.name, "KEY-used")
+        other = {"name": "OTHER", "secret": "other-secret", "ticket": "spool-other", "hosts": ["api.other.dev"],
+                 "mark": str(self.mark.with_name("OTHER-used"))}
+        key = {"name": "KEY", "secret": SECRET, "ticket": TICKET, "hosts": [self.host], "mark": str(self.mark)}
         self.door = vault.serve([key, other])
         for server in (self.service, self.door):
             threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
@@ -113,6 +119,20 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(json.loads(text)["path"], "/v1/x?q=1")
         # In a compressed answer a key could not be seen.
         self.assertEqual(self.service.seen["accept-encoding"], "identity")
+
+    def test_the_time_of_a_use_is_noted_and_nothing_else(self):
+        marks = lambda: [(p.name, p.read_bytes()) for p in Path(self.folder.name).iterdir()]
+        self.assertEqual(self.ask().status, 401)
+        self.assertEqual(self.ask("/api.other.dev/", Authorization=TICKET).status, 403)
+        self.assertEqual(marks(), [])
+        self.ask(Authorization=TICKET).read()
+        self.assertEqual(marks(), [("KEY-used", b"")])
+        os.utime(self.mark, (1, 1))
+        self.ask(Authorization=TICKET).read()
+        self.assertGreater(self.mark.stat().st_mtime, 1)
+        # A note that cannot be made is no reason to keep a key back.
+        self.folder.cleanup()
+        self.assertEqual(self.ask(Authorization=TICKET).status, 200)
 
     def test_an_answer_that_quotes_a_key_in_another_way_is_clean_too(self):
         # Some services store the keys of others and show them.
