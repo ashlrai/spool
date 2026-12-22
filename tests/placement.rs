@@ -345,6 +345,26 @@ fn earlier_peers_take_precedence_when_the_whole_wave_cannot_fit() {
 }
 
 #[test]
+fn a_damaged_job_does_not_hide_the_peer_behind_it() {
+    let mut f = Fleet::new();
+    f.pool["groups"]["a"]["expires_at"] = json!(4_102_444_800_u64);
+    f.pool["groups"]["b"]["expires_at"] = json!(4_102_445_100_u64);
+    f.add("flex", &[]);
+    f.add("broken", &["a"]);
+    f.add("narrow", &["a"]);
+    let frozen = f.dir.path().join(".spool/queue/jobs/broken/mission.json");
+    fs::remove_file(frozen).unwrap();
+    let report = f.drain();
+    assert_eq!(report["units"], 2);
+    assert_eq!(f.cli(&["queue", "status", "broken"])["status"], "held");
+    for (id, writer) in [("flex", "b"), ("narrow", "a")] {
+        let job = f.cli(&["queue", "status", id]);
+        assert_eq!(job["status"], "verified", "{id}");
+        assert_eq!(job["writer"], writer, "{id}");
+    }
+}
+
+#[test]
 fn an_immediate_peer_can_cover_an_earlier_deadline() {
     for case in [
         "equal",
