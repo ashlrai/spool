@@ -175,7 +175,8 @@ def fetch(url, limit, file=None):
         with build_opener(ProxyHandler({}), HTTPSHandler(context=trust()), Redirects()).open(request, timeout=20) as response:
             require(response.status == 200, "network_error")
             while True:
-                chunk = response.read(128 * 1024)
+                # read() waits for the whole chunk, so a trickle would outlast the deadline.
+                chunk = response.read1(128 * 1024)
                 if not chunk:
                     break
                 total += len(chunk)
