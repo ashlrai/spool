@@ -413,4 +413,43 @@ fn a_shipped_change_is_merged_and_released_without_anyone() {
     );
     assert_eq!(f.git(&["status", "--porcelain"]), "");
     assert_eq!(calls("\"merge\""), 1);
+
+#[test]
+fn prove_stops_a_test_run_and_its_processes_at_the_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let original = dir.path().join("original");
+    let work = dir.path().join("work");
+    fs::create_dir(&original).unwrap();
+    fs::create_dir(&work).unwrap();
+    fs::write(original.join("check.py"), "pass\n").unwrap();
+    fs::write(
+        work.join("check.py"),
+        r#"import subprocess, sys, time
+subprocess.Popen([sys.executable, "-c", "import time, pathlib; time.sleep(1.5); pathlib.Path('escaped').write_text('yes')"])
+time.sleep(10)
+"#,
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(&work)
+        .args([
+            "prove",
+            "--original",
+            original.to_str().unwrap(),
+            "--test-file",
+            "check.py",
+            "--seconds",
+            "1",
+            "--",
+            PYTHON,
+            "-B",
+            "check.py",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("tests-fail"), "{stdout}");
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert!(!work.join("escaped").exists());
 }

@@ -7,7 +7,8 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Component, Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant},
 };
 
 #[derive(clap::Args)]
@@ -27,6 +28,9 @@ pub struct Options {
     /// Where build output is kept between proofs.
     #[arg(long, requires = "project")]
     memory: Option<PathBuf>,
+    /// Stop each test run after this many seconds.
+    #[arg(long, value_parser = clap::value_parser!(u64).range(1..=3600))]
+    seconds: Option<u64>,
     /// The test command, run first on the change and then without it.
     #[arg(last = true, required = true)]
     command: Vec<String>,
@@ -75,17 +79,70 @@ fn copy(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-fn passes(command: &[String], dir: &Path) -> Result<bool> {
-    // The caller limits the time. Output could carry text from the change.
-    Ok(Command::new(&command[0])
-        .args(&command[1..])
-        .current_dir(dir)
+#[cfg(unix)]
+fn stop_tree(child: &mut Child) {
+    let process_group = format!("-{}", child.id());
+    let _ = Command::new("kill")
+        .args(["-s", "KILL", "--", process_group.as_str()])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
-        .with_context(|| format!("cannot run {}", command[0]))?
-        .success())
+        .status();
+}
+
+#[cfg(windows)]
+fn stop_tree(child: &mut Child) {
+    let pid = child.id().to_string();
+    let _ = Command::new("taskkill")
+        .args(["/T", "/F", "/PID", pid.as_str()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+#[cfg(not(any(unix, windows)))]
+fn stop_tree(_: &mut Child) {}
+
+fn stop(child: &mut Child) {
+    stop_tree(child);
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn passes(command: &[String], dir: &Path, seconds: Option<u64>) -> Result<bool> {
+    // Output could carry text from the change.
+    let mut run = Command::new(&command[0]);
+    run.args(&command[1..])
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    if seconds.is_some() {
+        use std::os::unix::process::CommandExt;
+        run.process_group(0);
+    }
+    let mut child = run
+        .spawn()
+        .with_context(|| format!("cannot run {}", command[0]))?;
+    let Some(seconds) = seconds else {
+        return Ok(child
+            .wait()
+            .with_context(|| format!("cannot run {}", command[0]))?
+            .success());
+    };
+    let end = Instant::now() + Duration::from_secs(seconds);
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status.success());
+        }
+        if Instant::now() >= end {
+            stop(&mut child);
+            return Ok(false);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// Every file below a folder, by its path from there.
@@ -118,7 +175,7 @@ fn within(opts: &Options, here: &Path) -> Result<Option<&'static str>> {
     let mut own = BTreeMap::new();
     gather(here, Path::new(""), &mut own)?;
     kept.lay(&source, &files, &own)?;
-    if !passes(&opts.command, &kept.dir)? {
+    if !passes(&opts.command, &kept.dir, opts.seconds)? {
         return Ok(Some("tests-fail"));
     }
     let mut without = BTreeMap::new();
@@ -127,7 +184,7 @@ fn within(opts: &Options, here: &Path) -> Result<Option<&'static str>> {
         without.insert(name.clone(), own[name].clone());
     }
     kept.lay(&source, &files, &without)?;
-    Ok(passes(&opts.command, &kept.dir)?.then_some("test-proves-nothing"))
+    Ok(passes(&opts.command, &kept.dir, opts.seconds)?.then_some("test-proves-nothing"))
 }
 
 fn refusal(opts: &Options) -> Result<Option<&'static str>> {
@@ -148,7 +205,7 @@ fn refusal(opts: &Options) -> Result<Option<&'static str>> {
     if opts.project.is_some() {
         return within(opts, &here);
     }
-    if !passes(&opts.command, &here)? {
+    if !passes(&opts.command, &here, opts.seconds)? {
         return Ok(Some("tests-fail"));
     }
     // Everything as it was, except the tests.
@@ -159,7 +216,7 @@ fn refusal(opts: &Options) -> Result<Option<&'static str>> {
         fs::create_dir_all(to.parent().context("missing test directory")?)?;
         place(&here.join(name), &to)?;
     }
-    Ok(passes(&opts.command, without.path())?.then_some("test-proves-nothing"))
+    Ok(passes(&opts.command, without.path(), opts.seconds)?.then_some("test-proves-nothing"))
 }
 
 pub fn run(opts: &Options) -> Result<Value> {
