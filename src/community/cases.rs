@@ -549,6 +549,10 @@ fn starts([a, b, c, s]: Numbers, changed: bool) -> Result<[u64; 2]> {
     }
     let stop = calls * every;
     ledger.pause_group(&pool, "b", stop);
+    ensure!(
+        ledger.paused_until("both", stop).is_some(),
+        "the account is not paused"
+    );
     // Units come back only with these calls. A second earlier is too early.
     let back = (0..calls).map(|k| k * every + WINDOW);
     let times: Vec<_> = [stop]
@@ -822,7 +826,7 @@ mod tests {
     }
 
     #[test]
-    fn two_solutions_of_one_challenge_conflict_in_git_and_two_challenges_do_not() {
+    fn two_solutions_of_one_challenge_conflict_in_git_and_distant_lines_do_not() {
         let base = INCLUDED.replace("\r\n", "\n");
         let data = catalog().unwrap();
         let open: Vec<_> = data

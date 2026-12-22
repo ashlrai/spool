@@ -359,7 +359,7 @@ impl Source<'_> {
 /// The files each file names. A name counts where it is written in full, or on
 /// a line that imports it. Missing one is safe: the check fails in its small
 /// folder and gets the whole set instead.
-pub(crate) type Links<'a> = HashMap<&'a str, BTreeSet<&'a str>>;
+type Links<'a> = HashMap<&'a str, BTreeSet<&'a str>>;
 
 pub(crate) fn links<'a>(among: &'a Files, text: &BTreeMap<String, Vec<u8>>) -> Links<'a> {
     let (mut names, mut stems) = (Links::new(), Links::new());

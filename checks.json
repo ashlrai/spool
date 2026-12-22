@@ -61,6 +61,14 @@
       "keep": ["target"]
     },
     {
+      "id": "adapters-with-engine",
+      "run": ["sh", "-c", "cd adapters && grep -l SPOOL_BIN test_*.py | SPOOL_BIN=$PWD/../target/debug/spool xargs -n 1 -P 4 python3 -B -m unittest"],
+      "needs": ["Cargo.*", "src/**", "tests/**", "adapters/**", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "desktop/public/**", "desktop/src/markdown.mjs"],
+      "first": ["python3", "-B", "tests/rust.py", "build"],
+      "keep": ["target"],
+      "cores": 3
+    },
+    {
       "id": "adapters",
       "each": "adapters/test_{name}.py",
       "run": ["python3", "-B", "-m", "unittest", "discover", "-s", "adapters", "-p", "test_{name}.py"],

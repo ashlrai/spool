@@ -107,3 +107,13 @@ test('a queued contribution continues to use the workspace and job receipt',asyn
   await expect(dialog).toContainText('Saved contribution patch.')
   expect(saves()[1]).toEqual({token:exported.token,request:{op:'save',kind:'contributionPatch',id}})
 })
+
+test('a case names what its numbers count where they are not calls',async({native,page})=>{
+  const {button,dialog,picker}=await contribution(page,native)
+  await page.getByRole('button',{name:/Join the project/}).click()
+  picker.input=join(native.root,'input.json')
+  writeFileSync(picker.input,JSON.stringify({version:1,challenge:'checks-2',values:[6,3,4,5]}))
+  await button('Check a case').click()
+  await expect(dialog.locator('th')).toHaveText(['Result','Checks that run','Checks that do not'])
+  await expect(dialog.locator('tbody td')).toHaveText(['Before','2','4','After','4','2'])
+})

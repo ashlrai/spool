@@ -36,8 +36,7 @@ fn cli(root: &Path, args: &[&str]) -> Value {
     serde_json::from_slice(&invoke(root, args, 0)).unwrap()
 }
 
-/// A challenge that nobody has solved. There is always one: the next size
-/// opens when all before it are solved.
+/// A challenge that nobody has solved. There is one until every kind has ended.
 fn open(root: &Path) -> String {
     let list = cli(root, &["community", "list"]);
     let mut rows = list["challenges"].as_array().unwrap().iter();

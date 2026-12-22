@@ -245,13 +245,11 @@ class Fixture(unittest.TestCase):
                         dict(values=[1, 2, "3", 4]), dict(note="PRIVATE"), dict(values=[1.0, 2, 3, 4])):
             with self.assertRaises(hosted.Stop):
                 hosted.numbers(hosted.canonical(dict(PACKET, **changes)), "alias-3")
-        for value, valid in ((250, True), (251, False)):
-            case = dict(version=1, challenge="turn-1", values=[value, 1, 1, 1])
-            with self.subTest(value=value):
-                if valid:
-                    self.assertEqual(hosted.numbers(hosted.canonical(case), "turn-1"), case)
-                else:
-                    self.assertRaises(hosted.Stop, hosted.numbers, hosted.canonical(case), "turn-1")
+        for id, most in (("checks-2", 150), ("pause-1", 149), ("turn-1", 250)):
+            case = dict(version=1, challenge=id, values=[most, 1, 1, 1])
+            self.assertEqual(hosted.numbers(hosted.canonical(case), id), case)
+            case["values"][0] += 1
+            self.assertRaises(hosted.Stop, hosted.numbers, hosted.canonical(case), id)
         with self.assertRaises(hosted.Stop):
             hosted.numbers(b'{"version":1,' + OUT[1:], "alias-3")
 
