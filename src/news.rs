@@ -275,6 +275,12 @@ impl News {
                 continue;
             }
             feed.url = page.url;
+            // Many pages name only the day, so the last reading's own day counts too.
+            let since = match feed.read_at {
+                0 => at,
+                last => last.saturating_sub(DAY),
+            }
+            .min(at.saturating_sub(14 * DAY));
             feed.read_at = at;
             let standing: BTreeSet<_> = page.entries.iter().map(|row| row.id.clone()).collect();
             // Without dates, only what stands above a known entry is new. When none
@@ -295,8 +301,9 @@ impl News {
                     continue;
                 }
                 // A first look starts from the last two weeks, not from years
-                // of history. Later, an old entry only means a page was edited.
-                let recent = row.at.map(|t| at.saturating_sub(t) <= 14 * DAY);
+                // of history. Later, an entry from before the last reading only
+                // means a page was edited.
+                let recent = row.at.map(|t| t >= since);
                 let wanted = recent.unwrap_or(n < fresh);
                 // The content id is the identity. The same title can be two notes.
                 self.entries.insert(

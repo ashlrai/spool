@@ -921,6 +921,31 @@ fn an_edit_further_down_an_undated_page_is_not_its_newest_entry() {
     assert_eq!(latest(&[("c", "2.3"), ("d", "2.2"), ("a", "2.1")]), "2.3");
 }
 
+#[cfg(unix)]
+#[test]
+fn an_entry_published_during_a_long_gap_between_checks_is_still_new() {
+    let f = Factory::new();
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    let ago = |days: u64| json!(now - days * 86_400);
+    let check = |rows: &[(&str, &str)], days: &[u64]| {
+        let mut page: Value = serde_json::from_str(&changelog(rows)).unwrap();
+        for (n, d) in days.iter().enumerate() {
+            page["sources"]["ollama"]["entries"][n]["at"] = ago(*d);
+        }
+        serve_changelog(f.root(), &page.to_string());
+        check_news(&f)["unread"].clone()
+    };
+    // The first check goes back two weeks only.
+    assert_eq!(check(&[("a", "v1")], &[60]), 0);
+    let mut news = saved_news(&f);
+    news["sources"]["ollama"]["read_at"] = ago(40);
+    fs::write(f.root().join(".spool/news.json"), news.to_string()).unwrap();
+    // One entry came out since then. The other is an edit of the old one.
+    assert_eq!(check(&[("b", "v2"), ("c", "v1")], &[20, 60]), 1);
+    let news = saved_news(&f);
+    assert!(news["entries"]["b"]["text"].is_string(), "{news}");
+}
+
 #[test]
 fn an_unknown_finding_is_named_before_the_first_check() {
     let improve = [
