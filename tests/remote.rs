@@ -364,6 +364,12 @@ fn the_page_loads_nothing_from_elsewhere_and_odd_requests_do_no_harm() {
         "a".repeat(16 * 1024)
     );
     assert_eq!(factory.raw(&oversized).0, 431);
+    let repeated = format!(
+        "POST /api/pair HTTP/1.1\r\n{host}Origin: http://127.0.0.1:{}\r\n\
+         Content-Type: text/plain\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}",
+        factory.port
+    );
+    assert_eq!(factory.raw(&repeated).0, 400);
     // A client that connects and says nothing must not hold anyone else up.
     let _silent: Vec<_> = (0..8)
         .map(|_| TcpStream::connect(("127.0.0.1", factory.port)).unwrap())
