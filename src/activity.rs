@@ -220,7 +220,7 @@ pub(crate) fn scan<T>(
     for (_, path, size) in found.into_iter().take(most) {
         if size > left {
             truncated = true;
-            break;
+            continue;
         }
         left -= size;
         let row = (|| -> Result<T> {

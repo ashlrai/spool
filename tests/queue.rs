@@ -2206,6 +2206,7 @@ fn notes_are_refused_when_no_agent_could_use_them() {
     m["family"] = json!("community-pace");
     fs::write(path, m.to_string()).unwrap();
     q.invoke(&["add", "community/m.json", "--id", "community"], 0);
+    assert_eq!(q.notes("community")["open"], false);
     let refused = q.note("community", "PRIVATE_NOTE", 2);
     assert!(
         refused["error"]
@@ -2376,6 +2377,23 @@ fn a_repeated_change_is_the_reason_even_when_the_earlier_one_did_not_fit() {
     let events = q.events("next");
     assert!(events.iter().any(|e| e["detail"]["earlier_patch"] == false));
     assert_eq!(q.json(&["status", "next"])["reason"], "no_new_change");
+}
+
+#[test]
+#[cfg(unix)]
+fn a_taken_id_is_refused_before_the_change_is_read() {
+    let q = Queue::new();
+    q.add("good", &["a"], 0);
+    q.json(&["work"]);
+    q.status("good", "verified", 1);
+    q.add("other", &["a"], 0);
+    let path = q.root().join(".spool/runs/q-good/candidate/code");
+    let args = ["revise", "good", "--id", "other", "PRIVATE_COMMENT"];
+    let (out, count) = count_reads(&path, &mut q.command(&args));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{err}");
+    assert!(err.contains("different submission"), "{err}");
+    assert_eq!(count, 0);
 }
 
 #[test]

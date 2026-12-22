@@ -198,6 +198,17 @@ class WatchTests(unittest.TestCase):
                 path.write_bytes(original)
         self.assertNotIn("add ", self.calls.read_text())
 
+    def test_drift_refusal_names_the_component_and_next_step(self):
+        self.mock_spool(
+            after="if action == 'inspect': (root / 'pool.json').write_text('changed')"
+        )
+        (refusal,) = self.once(code=2)
+        self.assertEqual(refusal["reason"], "trusted_input_changed")
+        self.assertEqual(refusal["component"], "pool")
+        self.assertEqual(
+            refusal["action"], "review or revert the change, then restart watch"
+        )
+
     def test_expect_input_race_and_private_errors(self):
         self.mock_spool(before="if action == 'add': source.write_text('after inspection')")
         self.assertEqual(self.once(code=17)[0]["event"], "add_failed")

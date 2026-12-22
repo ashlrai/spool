@@ -1359,6 +1359,13 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     }
     let mut out = p.view()?;
     out["status"] = json!(status);
+    let need = u64::from(p.program.attempts) + 2;
+    if status == "resting" && !p.affords(need) {
+        eprintln!(
+            "the budget is too small for another change: {} of {} units are granted, and one more needs {need}. Raise `budget` in the program to go on",
+            p.progress.granted, p.program.budget
+        );
+    }
     // Jobs wait in the queue until a consumer runs them.
     out["workers_running"] = json!(queue.consumer_active()?);
     Ok(out)

@@ -286,6 +286,21 @@ fn a_lock_that_an_interrupted_git_left_behind_does_not_stop_the_loop() {
 }
 
 #[test]
+fn new_files_that_an_interrupted_round_left_behind_are_removed() {
+    let f = Factory::new();
+    assert_eq!(f.round()["landed"], 1);
+    let landed = f.git(&["rev-parse", "spool/improve"]);
+    let tree = f.root().join(".spool/improve/main/tree");
+    fs::write(tree.join("left.py"), "LEFT = 1\n").unwrap();
+    fs::create_dir(tree.join("more")).unwrap();
+    fs::write(tree.join("more/left.py"), "LEFT = 2\n").unwrap();
+    assert_eq!(f.pass()["landed"], 1);
+    assert!(!tree.join("left.py").exists() && !tree.join("more").exists());
+    assert_eq!(fs::read_to_string(tree.join("code_.py")).unwrap(), FIXED);
+    assert_eq!(f.git(&["rev-parse", "spool/improve"]), landed);
+}
+
+#[test]
 fn a_refused_change_is_never_committed_and_its_reason_is_remembered() {
     let f = Factory::new();
     let reason = "Callers rely on the error for an empty list, so returning zero would hide it.";
@@ -1560,6 +1575,25 @@ fn what_an_issue_says_is_only_ever_a_request() {
 
 #[cfg(unix)]
 #[test]
+fn a_worker_closes_no_issue_wherever_its_words_name_one() {
+    let mut other = issue(97, "Not ready", &[]);
+    other["labels"]["nodes"] = json!([]);
+    let f = with_issues(&[issue(12, "An empty list fails", &["mean"]), other]);
+    // No space stands before either of them.
+    f.change(
+        FIXED,
+        "GH-97 is gone. An empty list gives zero now, which fixes\nGH-97.",
+    );
+    f.round();
+    f.pass();
+    assert_eq!(f.pass()["delivery"]["merged"], 1);
+    let title = f.request()["title"].as_str().unwrap().to_owned();
+    assert!(title.starts_with("GH- 97"), "{title}");
+    assert_eq!(f.still_open(), [97]);
+}
+
+#[cfg(unix)]
+#[test]
 fn a_text_that_is_too_long_waits_and_the_longest_fits_in_a_request() {
     let f = with_issues(&[]);
     let ends_at = |longest: usize| {
@@ -1766,6 +1800,29 @@ time.sleep(10)
     assert!(stdout.contains("tests-fail"), "{stdout}");
     std::thread::sleep(std::time::Duration::from_secs(1));
     assert!(!work.join("escaped").exists());
+}
+
+#[test]
+fn a_loop_that_rests_for_lack_of_budget_says_so() {
+    let f = Factory::new();
+    let run = |budget: u64| {
+        f.program(json!({"budget":budget}));
+        let out = f.run(&["improve", "run", "improve.json"]);
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(out.status.success(), "{err}");
+        let done: Value = serde_json::from_slice(&out.stdout).unwrap();
+        (done, err)
+    };
+    // Two attempts and a review need four.
+    let (done, err) = run(3);
+    assert_eq!(done["status"], "resting");
+    assert!(
+        err.contains("0 of 3 units") && err.contains("needs 4. Raise `budget`"),
+        "{err}"
+    );
+    let (done, err) = run(4);
+    assert_eq!(done["open"].as_array().unwrap().len(), 1);
+    assert!(!err.contains("budget"), "{err}");
 }
 
 #[test]

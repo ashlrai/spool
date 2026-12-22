@@ -1084,10 +1084,10 @@ def replacement(install, target, archive, stage, cwd):
 def transaction(install, target, swaps, payload, identity, cwd):
     # Every previous entry stays in the private staging directory until
     # identity, version and ownership of the replacement are confirmed.
-    original = [(src, dst, fingerprint(src), fingerprint(dst)) for src, dst in swaps]
     moved = []
     published = None
     try:
+        original = [(src, dst, fingerprint(src), fingerprint(dst)) for src, dst in swaps]
         require([old for _, _, _, old in original] == identity, "plan_changed")
         if payload:
             staged, location = payload
@@ -1110,9 +1110,11 @@ def transaction(install, target, swaps, payload, identity, cwd):
             all(fingerprint(dst) == fresh and fingerprint(src) == old for src, dst, fresh, old in moved)
         )
         return report("updated", "verified", observed, target), True
-    except Exception:
+    except Exception as exc:
         if not moved and not published:
-            raise
+            # The installation is untouched, so the stage holds nothing to recover.
+            reason = str(exc) if isinstance(exc, Refusal) else "preflight_failed"
+            return report("blocked", reason, install, target), True
         try:
             ensure_stopped(install, cwd)
             for src, dst, fresh, old in reversed(moved):

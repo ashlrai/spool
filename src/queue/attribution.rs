@@ -104,6 +104,21 @@ fn scan(queue: &Queue<'_>, pool: &Pool, ledger: &Ledger) -> Result<Evidence> {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 meta => ensure!(meta?.is_dir(), "aliased run"),
             }
+            // The binding includes --learn. Entry.learned only indicates
+            // whether a past result influenced the original placement.
+            let permissions = |live| Permissions {
+                all_in: true,
+                live,
+                allow: vec![],
+            };
+            let bound = |live| -> Result<bool> {
+                Ok(e.binding.as_ref() == Some(&work::job_binding(&e, &permissions(live), true)?))
+            };
+            // No record can credit this job, so do not read a whole run.
+            if !ledger.pending.contains_key(&e.run) && !bound(false)? && !bound(true)? {
+                skipped += 1;
+                continue;
+            }
             // A deleted run proves nothing. Its units stay in the bound, and
             // the other jobs can still be credited.
             let found = dir.join("record.json").symlink_metadata();
@@ -118,14 +133,8 @@ fn scan(queue: &Queue<'_>, pool: &Pool, ledger: &Ledger) -> Result<Evidence> {
                 e.matches_record(&rec) && !ledger.pending.contains_key(&e.run),
                 "unbound or pending"
             );
-            // The binding includes --learn. Entry.learned only indicates
-            // whether a past result influenced the original placement.
-            let p = Permissions {
-                all_in: true,
-                live: rec.live,
-                allow: vec![],
-            };
-            if e.binding.as_ref() != Some(&work::job_binding(&e, &p, true)?) {
+            let p = permissions(rec.live);
+            if !bound(rec.live)? {
                 skipped += 1;
                 continue;
             }

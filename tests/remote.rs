@@ -927,6 +927,12 @@ fn a_linked_chat_steers_asks_and_hears_back_and_strangers_do_nothing() {
     let again = again["code"].as_str().unwrap();
     let said = chat.ask(&format!("/start {again}"));
     assert!(said.contains("already linked"), "{said}");
+    // Opening the same link once more, with its code spent, asks none either.
+    let said = chat.ask(&format!("/start {again}"));
+    assert!(
+        said.contains("already linked") && said.contains("Send “help”"),
+        "{said}"
+    );
     let devices = factory.json(&["remote", "devices"]);
     assert_eq!(devices["pairing_expires_at"], Value::Null);
     assert_eq!(devices["devices"].as_array().unwrap().len(), 1);

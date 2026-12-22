@@ -5,10 +5,21 @@ use crate::{
     transport::{Output, invoke},
 };
 use anyhow::{Context, Result, bail};
-use std::path::Path;
+use std::{
+    path::Path,
+    sync::{Mutex, PoisonError},
+    time::{Duration, Instant},
+};
 
 /// Starting a container can take a few seconds.
 const START_MS: u64 = 30_000;
+
+/// Jobs that follow each other share one trial. A worker that goes on for longer
+/// tries again, because the sandbox can break in the meantime.
+const PROVED_FOR: Duration = Duration::from_secs(60);
+
+/// The last sandbox that worked, and when.
+static PROVED: Mutex<Option<(Vec<String>, Instant)>> = Mutex::new(None);
 
 /// Each ends with code 7, which no check may end with, if it can see the file
 /// that `prove` puts in its folder. Unix and nearly every
@@ -48,7 +59,15 @@ pub(crate) fn run(pool: &Pool, check: &[String], dir: &Path, timeout_ms: u64) ->
 /// the folder. Only our own file is in it, so a sandbox that would come out of a
 /// check's own files fails here too.
 pub(crate) fn prove(pool: &Pool) -> Result<()> {
-    if pool.check_inside.is_none() {
+    let Some(inside) = &pool.check_inside else {
+        return Ok(());
+    };
+    // Held during the trial, so that jobs which start together share it.
+    let mut proved = PROVED.lock().unwrap_or_else(PoisonError::into_inner);
+    if proved
+        .as_ref()
+        .is_some_and(|(last, at)| last == inside && at.elapsed() < PROVED_FOR)
+    {
         return Ok(());
     }
     let mut ended = String::new();
@@ -57,7 +76,10 @@ pub(crate) fn prove(pool: &Pool) -> Result<()> {
         let dir = tempfile::tempdir()?;
         std::fs::write(dir.path().join("probe"), "")?;
         ended = match run(pool, &program, dir.path(), START_MS) {
-            Ok(out) if out.code == Some(7) => return Ok(()),
+            Ok(out) if out.code == Some(7) => {
+                *proved = Some((inside.clone(), Instant::now()));
+                return Ok(());
+            }
             Ok(out) => out.code.map_or("a signal".into(), |n| format!("code {n}")),
             Err(err) => format!("{err:#}"),
         };

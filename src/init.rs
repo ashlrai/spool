@@ -606,7 +606,8 @@ fn setup_steps<'a>(root: &'a Path, pool: &'a Pool, connected: bool) -> Vec<Step<
             vec![],
         );
     }
-    if local {
+    // A team plan also checks the local writer. Do not ask it twice.
+    if local && !pool.actions.contains_key("team") {
         add(
             "local-plan",
             "See whether your local model is ready",
@@ -823,17 +824,23 @@ pub fn init(options: Options) -> Result<Value> {
         }
     }
     for id in &connect {
+        let need = match id.as_str() {
+            "opus" => "claude-cli or claude-cli-dual",
+            "fable" => "claude-cli or claude-cli-dual with fable",
+            "devin" => "devin-pro or devin-max",
+            _ => id.as_str(),
+        };
         let r = pool
             .resources
             .get_mut(id)
-            .context("--connect requires a tracked CLI account")?;
+            .with_context(|| format!("--connect {id} requires --track {need}"))?;
         ensure!(
             all_in
                 && CONNECTABLE.contains(&id.as_str())
                 && !pool.groups[&r.group].windows.is_empty(),
-            "--connect requires a tracked CLI account"
+            "--connect {id} requires --track {need}"
         );
-        ensure!(r.disabled, "duplicate connected account");
+        ensure!(r.disabled, "duplicate connected account: {id}");
         r.disabled = false;
     }
     for (id, model) in grants {
@@ -1300,12 +1307,11 @@ mod tests {
                 ["install-claude", ["npm"]],
                 ["refresh", ["claude", "codex"]],
                 ["forecast", []],
-                ["local-plan", ["loopback"]],
                 ["team-plan", ["loopback", "ssh"]]
             ])
         );
         assert_eq!(kit["next"], steps[0]["command"]);
-        assert_eq!(kit["team_plan"], steps[5]["command"]);
+        assert_eq!(kit["team_plan"], steps[4]["command"]);
         for step in steps {
             assert_eq!(step["cwd"], json!(dir));
             let output = Command::new("/bin/sh")
@@ -1911,7 +1917,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            summary["steps"][1]["argv"],
+            summary["steps"][0]["argv"],
             json!([
                 "spool",
                 "plan",
@@ -1923,7 +1929,7 @@ mod tests {
                 "ssh"
             ])
         );
-        assert_eq!(summary["team_plan"], summary["steps"][1]["command"]);
+        assert_eq!(summary["team_plan"], summary["steps"][0]["command"]);
         let pool: Pool = read(&dir.join("pool.json"))?;
         assert_eq!(pool.default, "local");
         assert_eq!(pool.actions["team"].writer, "local");

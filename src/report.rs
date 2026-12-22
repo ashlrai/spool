@@ -205,10 +205,20 @@ pub fn table(report: &Value) -> String {
         }
     }
     if let Some(collectors) = report["collectors"].as_object() {
-        for (id, ok) in collectors {
-            if *ok == false {
-                write!(text, "\nCollector {id} failed. No new readings from it.").unwrap();
-            }
+        let failed: Vec<_> = collectors
+            .iter()
+            .filter(|(_, ok)| **ok == false)
+            .map(|(id, _)| id.as_str())
+            .collect();
+        match failed.as_slice() {
+            [] => {}
+            [id] => write!(text, "\nCollector {id} failed. No new readings from it.").unwrap(),
+            ids => write!(
+                text,
+                "\nCollectors {} failed. No new readings from them.",
+                ids.join(", ")
+            )
+            .unwrap(),
         }
     }
     if let Some(pace) = report.get("pace").filter(|p| p.is_object()) {

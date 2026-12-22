@@ -233,6 +233,60 @@ fn invalid_flags_and_unusable_workspaces_leave_no_kit() {
     assert!(fs::read_dir(&empty).unwrap().next().is_none());
 }
 
+#[test]
+fn connect_without_matching_track_names_the_account_and_profile() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let empty = root.join("trusted");
+    fs::create_dir(&empty).unwrap();
+    let workspace = empty.to_str().unwrap();
+    for (args, expected) in [
+        (
+            vec![
+                "init",
+                "kit",
+                "--track",
+                "codex",
+                "--all-in",
+                "--connect",
+                "devin",
+                "--devin-workspace",
+                workspace,
+            ],
+            "--connect devin requires --track devin-pro or devin-max",
+        ),
+        (
+            vec![
+                "init",
+                "kit",
+                "--track",
+                "claude",
+                "--all-in",
+                "--connect",
+                "opus",
+            ],
+            "--connect opus requires --track claude-cli or claude-cli-dual",
+        ),
+        (
+            vec![
+                "init",
+                "kit",
+                "--track",
+                "claude,fable",
+                "--all-in",
+                "--connect",
+                "fable",
+            ],
+            "--connect fable requires --track claude-cli or claude-cli-dual with fable",
+        ),
+    ] {
+        let err = invoke(root, &args, 2);
+        let text = err.as_str().unwrap();
+        assert!(text.contains(expected), "{args:?}: {text}");
+        assert!(!root.join("kit").exists());
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_write_that_cannot_finish_leaves_no_partial_kit() {
@@ -284,6 +338,34 @@ fn printed_cd_enters_a_kit_whose_name_starts_with_a_dash() {
         String::from_utf8(out.stdout).unwrap().trim(),
         home.join("-kit").to_str().unwrap()
     );
+}
+
+#[test]
+fn setup_contacts_the_local_model_once_with_or_without_a_team() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (dir, peers, action) in [
+        ("solo", None, "ollama"),
+        ("pair", Some("cedar=reader"), "team"),
+        ("trio", Some("cedar=reader,birch=reader"), "team"),
+    ] {
+        let mut args = vec!["init", dir, "--model", "writer"];
+        if let Some(peers) = peers {
+            args.extend(["--peer", peers]);
+        }
+        let kit = invoke(tmp.path(), &args, 0);
+        let calls: Vec<_> = kit["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|step| {
+                let contacts = step["contacts"].as_array().unwrap();
+                contacts.contains(&json!("loopback"))
+            })
+            .collect();
+        assert_eq!(calls.len(), 1, "{dir}: {calls:?}");
+        let argv = calls[0]["argv"].as_array().unwrap();
+        assert!(argv.windows(2).any(|p| p == ["--action", action]));
+    }
 }
 
 #[cfg(unix)]

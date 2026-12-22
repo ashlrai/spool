@@ -63,6 +63,8 @@ _CAPTURE = r"""
         const range = document.createRange();
         range.selectNodeContents(node);
         const rects = range.getClientRects();
+        // Wrapped text may be the real label of the next amount.
+        if (rects.length > 1) previous = null;
         if (rects.length !== 1) continue;
         const r = rects[0];
         if (r.width <= 0 || r.height <= 0 || r.left < 0 || r.top < 0 ||

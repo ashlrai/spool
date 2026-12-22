@@ -179,23 +179,31 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
     return active[first], first
 
 
-def normalize(source, rows, zone, now, mappings, grant=None, account=None):
-    windows = {}
-    names = set()
-    require(rows and mappings)
+def destinations(source, mappings):
+    """Check everything about the mappings that does not need a page."""
+    found = {}
+    require(mappings)
     for mapping in mappings:
-        evidence = None
         key, dest = mapping.split("=")
         require(re.fullmatch("[a-zA-Z0-9_-]{1,96}", dest))
-        require(key not in names and dest not in windows)
-        names.add(key)
+        require(key not in found and dest not in found.values())
+        require(source == "claude" or key == ("weekly" if source == "grok" else "credit"))
+        found[key] = dest
+    return found
+
+
+def normalize(source, rows, zone, now, mappings, grant=None, account=None):
+    windows = {}
+    require(rows)
+    for key, dest in destinations(source, mappings).items():
+        evidence = None
         if source == "claude":
             ((_, value, reset),) = [row for row in rows if row[0] == key]
             bps, end = claude_meter(value), next_reset(reset, zone, now)
             if key == "24-hour limit":
                 require(end <= now + 86400)
         elif source == "grok":
-            require(key == "weekly" and len(rows) == 1)
+            require(len(rows) == 1)
             label, value, reset = rows[0]
             require(label == "weekly" and value.endswith("% used"))
             match = re.fullmatch(
@@ -206,7 +214,7 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None):
             require(now < end <= now + 7 * 86400)
             bps = claude_meter(value)
         else:
-            require(key == "credit" and source in ("openai", "anthropic"))
+            require(source in ("openai", "anthropic"))
             if account is not None:
                 require(isinstance(account, str) and 0 < len(account) <= 128 and account.isprintable()
                         and account == " ".join(account.split()))
@@ -235,6 +243,8 @@ def main():
     require(bool(args.account) == (args.source != "claude"))
     require(bool(args.grant) == (args.source == "anthropic"))
     zone = ZoneInfo(args.timezone)
+    # A mapping that can never be accepted must not cost a capture on every run.
+    destinations(args.source, args.map)
     capture = runpy.run_path(str(Path(__file__).with_name("visible.py")))[
         "capture_dashboard"
     ]

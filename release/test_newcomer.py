@@ -139,6 +139,30 @@ class IssueTests(unittest.TestCase):
                 self.assertEqual(issue["body"].count("### "), 1)
                 self.assertIn(f"Cannot read {Path(room) / FEDORA / 'result.json'}", log.getvalue())
 
+    def test_threads_after_the_issue_in_use_are_not_read(self):
+        rows = ((2, "<!-- newcomer {} -->"), (3, "A release failed."))
+        calls = []
+
+        def github(route, *options, **more):
+            if "input" in more:
+                return ""
+            calls.append(route)
+            if route.startswith("issues?"):
+                return "\n".join(json.dumps({"number": number, "body": body}) for number, body in rows)
+            if route.endswith("/comments?per_page=100"):
+                return ""
+            self.fail(route)
+
+        with tempfile.TemporaryDirectory() as room, patch.object(newcomer, "github", github), \
+                patch.dict(os.environ, GITHUB_RUN_ID="7"), contextlib.redirect_stdout(io.StringIO()):
+            for row in results(Fedora={"demo": "no Python"}):
+                folder = Path(room) / row["system"]
+                folder.mkdir()
+                (folder / "result.json").write_text(json.dumps(row), encoding="utf-8")
+            newcomer.main(["report", room])
+        self.assertEqual(calls.count("issues/2/comments?per_page=100"), 1)
+        self.assertEqual(calls.count("issues/3/comments?per_page=100"), 0)
+
 
 @unittest.skipIf(os.name == "nt", "stands in for the tools of a Unix shell")
 class PersonTests(unittest.TestCase):

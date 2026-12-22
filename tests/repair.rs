@@ -399,3 +399,38 @@ fn low_repair_budget_names_the_minimum_required_budget() {
     assert!(!r.root().join("count").exists());
     assert!(!r.root().join(".spool").exists());
 }
+
+#[test]
+fn conflicting_repair_pin_is_named_before_checking() {
+    let r = Repo::new();
+    // One is already a worker file, the other is already pinned.
+    for pin in ["private.txt", "expected.txt"] {
+        let refused = r.repair(&["--pin", pin], 2);
+        let error = refused["error"].as_str().unwrap();
+        assert!(error.contains(pin), "{error}");
+    }
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
+fn bad_repair_resource_is_named_before_checking() {
+    let r = Repo::new();
+    let unknown = r.repair(&["--resource", "ghost"], 2);
+    let error = unknown["error"].as_str().unwrap();
+    assert!(error.contains("ghost"), "{error}");
+    let duplicate = r.repair(&["--resource", "rule"], 2);
+    let error = duplicate["error"].as_str().unwrap();
+    assert!(error.contains("rule"), "{error}");
+    let mut pool: Value = serde_json::from_str(&r.read("pool.json")).unwrap();
+    pool["resources"]["rule"]["disabled"] = json!(true);
+    r.write("pool.json", &pool.to_string());
+    let disabled = r.repair(&[], 2);
+    let error = disabled["error"].as_str().unwrap();
+    assert!(
+        error.contains("disabled") && error.contains("rule"),
+        "{error}"
+    );
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}

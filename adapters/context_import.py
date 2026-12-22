@@ -205,7 +205,9 @@ def section(lines, title):
         if marker:
             mark = marker[1]
             if fence is None:
-                fence = mark
+                # Backticks closed on the same line are inline code, not a fence.
+                if mark[0] == "~" or "\x60" not in marker[2]:
+                    fence = mark
             elif mark.startswith(fence) and not marker[2].strip():
                 fence = None
             continue

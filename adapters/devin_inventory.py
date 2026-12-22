@@ -20,7 +20,7 @@ import tempfile
 import time
 
 LIMIT = 8 * 1024 * 1024
-NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,126}")
+NAME = re.compile(r"(?!.*\.\.)[a-z0-9][a-z0-9._-]{0,126}")
 PRICE = {"Free": "free", "Low cost": "low", "Med cost": "medium", "High cost": "high"}
 PLANS = {"max", "pro", "free", "teams", "team", "enterprise", "trial"}
 INCLUDED_PLANS = {"max", "pro", "team", "teams"}
@@ -73,14 +73,14 @@ def project(raw, plan):
         name, models = f["slug"], f["variants"]
         require(isinstance(models, list) and len(models) <= 8192)
         require(isinstance(name, str))
-        visible = NAME.fullmatch(name) and ".." not in name
+        visible = NAME.fullmatch(name)
         require(name not in seen)
         seen.add(name)
         tiers = {}
         for item in models:
             uid = item["model_uid"]
             require(isinstance(uid, str))
-            if not NAME.fullmatch(uid) or ".." in uid:
+            if not NAME.fullmatch(uid):
                 hidden += 1
                 continue
             # Even a hidden family must not mask a conflicting paid variant.
@@ -102,7 +102,6 @@ def preview_uid(uid):
     # Moving aliases and special SWE variants do not belong in this opt-in.
     return bool(
         NAME.fullmatch(uid)
-        and ".." not in uid
         and not re.match(r"swe(?:$|[._-])", uid)
         and not re.search(r"(?:^|[._-])(?:default|auto|latest)$", uid)
     )

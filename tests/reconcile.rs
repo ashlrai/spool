@@ -240,6 +240,36 @@ fn an_aliased_job_input_is_refused_even_when_the_other_input_is_gone() {
 }
 
 #[test]
+fn only_records_that_can_be_credited_are_read() {
+    let tmp = fixture();
+    let root = tmp.path();
+    let job = root.join(".spool/queue/jobs/good/receipt.json");
+    let mut receipt = read(&job);
+    assert!(receipt["binding"].is_string());
+    receipt["binding"] = json!("other permissions");
+    write(&job, &receipt);
+    let report = cli(root, INSPECT, 0);
+    assert_eq!(report["accepted_jobs"], 1);
+    assert_eq!(report["audit"]["proposed_bound"], 9);
+    // A damaged record is refused exactly when somebody reads it.
+    let mut reads = 0;
+    for id in ["good", "bad"] {
+        let record = root.join(format!(".spool/runs/q-{id}/record.json"));
+        let before = fs::read(&record).unwrap();
+        fs::write(&record, "damaged").unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .args(INSPECT)
+            .current_dir(root)
+            .output()
+            .unwrap();
+        reads += usize::from(!out.status.success());
+        fs::write(&record, before).unwrap();
+    }
+    assert_eq!(reads, 1);
+    assert_eq!(cli(root, INSPECT, 0), report);
+}
+
+#[test]
 fn stale_previews_changed_pools_and_ambiguous_histories_never_reduce_reserve() {
     let tmp = fixture();
     let root = tmp.path();

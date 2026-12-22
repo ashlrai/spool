@@ -899,6 +899,7 @@ impl Server {
     }
 
     /// A linked chat can be sent a new code. It uses the code up and stays linked.
+    /// A link opened again carries a spent code, which is no question for an agent.
     fn relink(&self, message: &Message, device: &Device) -> Option<String> {
         let code = digest(&offered(&message.text)?);
         let used = edit(&self.state, |book| {
@@ -910,10 +911,13 @@ impl Server {
             }
             Ok(used)
         });
-        if !used.ok()? {
+        if !used.ok()? && !message.text.trim().starts_with("/start") {
             return None;
         }
-        Some(format!("This chat is already linked to {}", self.name()))
+        Some(format!(
+            "This chat is already linked to {}. Send “help” to see what it can do",
+            self.name()
+        ))
     }
 
     fn introduce(

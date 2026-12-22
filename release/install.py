@@ -733,26 +733,38 @@ class Installer:
         asset = self.paths(row)[0]
         return asset.with_name("Spool.app.zip") if row.get("source") else asset
 
+    def cached(self, row):
+        asset, bundle = self.paths(row)
+        files = [(asset, "asset"), (bundle, "bundle")]
+        if row.get("source"):
+            files.append((self.package(row), "local"))
+        return files
+
     def discard(self, row):
         if not row or any(self.state[k] and self.state[k]["slot"] == row["slot"] for k in SLOTS):
             return
-        asset, bundle = self.paths(row)
+        asset = self.paths(row)[0]
         with contextlib.suppress(OSError, Stop):
             directory(asset.parent)
-            cached = [(asset, "asset"), (bundle, "bundle")]
-            if row.get("source"):
-                cached.append((self.package(row), "local"))
-            for path, key in cached:
+            for path, key in self.cached(row):
                 if path and digest(path) == row[key]:
                     path.unlink()
             asset.parent.rmdir()
 
     def stage(self, row):
-        row = {**row, "slot": uuid.uuid4().hex}
+        old = self.state["staged"]
+        fresh = True
+        if old and all(old.get(key) == value for key, value in row.items()):
+            # Intact files of this exact release need no second download or build.
+            with contextlib.suppress(OSError, Stop):
+                directory(self.paths(old)[0].parent)
+                fresh = any(digest(path) != old[key] for path, key in self.cached(old))
+        row = {**row, "slot": uuid.uuid4().hex} if fresh else old
         asset, bundle = self.paths(row)
-        asset.parent.mkdir(mode=0o700)
+        if fresh:
+            asset.parent.mkdir(mode=0o700)
         try:
-            for file, key in ((asset, "asset"), (bundle, "bundle")):
+            for file, key in ((asset, "asset"), (bundle, "bundle")) if fresh else ():
                 url = f"https://github.com/{REPO}/releases/download/{row['tag']}/{file.name}"
                 with file.open("xb") as out:
                     size = row[key + "_size"]
@@ -762,7 +774,8 @@ class Installer:
             verify(asset, bundle, row)
             package = self.package(row)
             if row.get("source"):
-                row["local"] = SourceBuild.build(self.home, asset, row, package)
+                if fresh:
+                    row["local"] = SourceBuild.build(self.home, asset, row, package)
                 require(digest(package) == row["local"], "digest_mismatch")
                 sync_file(package)
                 self.check_local_package(package, row["tag"])
@@ -773,7 +786,6 @@ class Installer:
                 inspect_package(asset, self.target, row["tag"][1:])
             require(digest(asset) == row["asset"], "digest_mismatch")
             sync_dir(asset.parent)
-            old = self.state["staged"]
             self.save(staged=row)
             self.discard(old)
         finally:

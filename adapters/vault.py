@@ -11,6 +11,7 @@ Reads one line of JSON, prints its port, and ends when its input closes.
 
 import base64
 import binascii
+import functools
 import http.client
 from http.server import BaseHTTPRequestHandler
 import json
@@ -39,6 +40,7 @@ class Refused(Exception):
         self.status = status
 
 
+@functools.cache  # Reading every root certificate again for each request is slow.
 def trust():
     """Verify every certificate, without SSLKEYLOGFILE."""
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)

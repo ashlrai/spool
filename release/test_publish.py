@@ -112,6 +112,12 @@ class PublishTests(unittest.TestCase):
             self.run_all("failure")
         self.assertFalse([d for d in self.did if "git tag" in d])
 
+    def test_the_list_of_releases_is_read_once_when_nothing_is_new(self):
+        self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": NEW}
+        with patch.object(publish, "releases", wraps=publish.releases) as read:
+            self.assertIsNone(self.run_all())
+        self.assertEqual(read.call_count, 1)
+
     def test_a_young_release_is_not_followed_by_another_at_once(self):
         self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
         for hours, published in ((23, False), (25, True)):

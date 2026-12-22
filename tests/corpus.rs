@@ -89,6 +89,27 @@ fn odd_text_has_up_to_three_changes() {
 }
 
 #[test]
+fn odd_text_that_comes_up_again_is_not_read_again() {
+    use std::{
+        collections::HashSet,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
+    let repeats = Arc::new(AtomicUsize::new(0));
+    let again = repeats.clone();
+    let mut seen = HashSet::new();
+    odd::each(vec!["[1]".to_string()], move |text| {
+        if !seen.insert(text.to_vec()) {
+            again.fetch_add(1, Ordering::Relaxed);
+        }
+        true
+    });
+    assert_eq!(repeats.load(Ordering::Relaxed), 0);
+}
+
+#[test]
 fn second_team_gets_only_missing_cases_and_cannot_replace_the_corpus() {
     let dir = fixture();
     let root = dir.path();

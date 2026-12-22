@@ -162,6 +162,31 @@ fn uncertain_work_stays_charged_without_replay() {
 }
 
 #[test]
+fn uncertain_dispatch_says_how_to_settle() {
+    let mut p = Project::new();
+    p.pool["resources"]["a"]["command"] =
+        json!(["printf", "%s", r#"{"brief":"x","edits":{"other":"new"}}"#]);
+    let failed = p.run(2);
+    let error = failed["error"].as_str().unwrap();
+    assert!(error.contains("dispatch outcome uncertain"), "{error}");
+    assert!(
+        error.contains("spool settle test --workers-stopped"),
+        "{error}"
+    );
+    let resume = parse(&p.out(&["resume", "m.json", "--id", "test"], 2).stderr);
+    let resume_error = resume["error"].as_str().unwrap();
+    assert!(
+        resume_error.contains("unresolved dispatch"),
+        "{resume_error}"
+    );
+    assert!(
+        resume_error.contains("spool settle test --workers-stopped"),
+        "{resume_error}"
+    );
+    assert_eq!(p.read(".spool/capacity.json")["spent"]["shared"], 1);
+}
+
+#[test]
 fn retry_uses_feedback_and_cannot_overdraw() {
     let mut p = Project::new();
     p.mission["attempts"] = json!(2);
@@ -832,6 +857,33 @@ fn a_disappearing_allocation_can_resume_without_billing_the_lost_slot() {
     );
     assert_eq!(receipt["status"], "verified");
     assert_eq!(receipt["units"], 1);
+}
+
+#[test]
+fn each_worker_call_and_probe_makes_only_one_folder() {
+    let mut p = Project::new();
+    // The worker counts the separate folders that Spool made for it.
+    let script = r#"
+        set -eu
+        cwd=$(pwd -P)
+        temp=$(cd "$TMPDIR" && pwd -P)
+        case "$temp/" in
+            "$cwd"/*) echo 1 >> "$1/folders" ;;
+            *) echo 2 >> "$1/folders" ;;
+        esac
+        if [ "${3-}" = --probe ]; then
+            printf '%s' "$2"
+        else
+            printf '%s' '{"brief":"fixed","edits":{"code":"new"}}'
+        fi"#;
+    p.pool["resources"]["a"]["probe"] = json!(true);
+    p.pool["resources"]["a"]["command"] = json!(["sh", "-c", script, "worker", p.root(), READY]);
+    p.out(&["run", "m.json", "--id", "test", "--live"], 0);
+    // Two probes and one dispatch.
+    assert_eq!(
+        fs::read_to_string(p.root().join("folders")).unwrap(),
+        "1\n1\n1\n"
+    );
 }
 
 /// Windows starts a program with 1 MB of stack.

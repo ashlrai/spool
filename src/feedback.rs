@@ -99,10 +99,17 @@ impl Feedback {
                     .context("invalid verifier checkpoint")
             })
             .collect::<Result<Vec<_>>>()?;
-        let message = json!({
+        let mut message = json!({
             "version":1, "stage":if prior == 0 {"baseline"} else {"retry"},
             "hints": hints,
         });
+        // An empty list alone does not say that anything failed.
+        if ids.is_empty() {
+            message["message"] = json!(
+                "The checks rejected the previous proposal without naming a cause. \
+                 Try a different approach."
+            );
+        }
         let reader = serde_json::to_string(&message)?;
         ensure!(reader.len() <= LIMIT, "verifier feedback exceeds limit");
         let mut writer = reader.clone();

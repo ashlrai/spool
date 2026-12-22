@@ -266,7 +266,7 @@ class DesktopTests(unittest.TestCase):
 
 
 class IncludedTests(unittest.TestCase):
-    def read(self, payload, plan="pro", valid=False):
+    def read(self, payload, plan="pro", valid=False, error=None):
         raw = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
         out, err = io.StringIO(), io.StringIO()
         with (
@@ -284,7 +284,16 @@ class IncludedTests(unittest.TestCase):
             self.assertEqual(err.getvalue(), "")
             return json.loads(out.getvalue())
         self.assertEqual(out.getvalue(), "")
-        self.assertTrue(err.getvalue().startswith("No reading."))
+        if error is None:
+            self.assertTrue(err.getvalue().startswith("No reading."))
+        else:
+            self.assertEqual(err.getvalue(), error + "\n")
+
+    def test_unparseable_stdin_is_named(self):
+        message = "No reading. The input is not one UTF-8 JSON document. Compare it with --demo."
+        for payload in (b"", b"\xff", b"{", b"[]\n{}"):
+            self.read(payload, error=message)
+        self.read([], error="No reading. Check the plan and fresh included limits against --demo.")
 
     def test_exact_window_shape_and_freshness(self):
         day = dict(remaining_bps=0, reset_at=NOW + 3600)

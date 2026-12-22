@@ -893,3 +893,15 @@ fn an_ssh_key_that_is_gone_is_not_replaced_by_another() {
     assert_eq!(change(&["--email", ""]), (Value::Null, true));
     assert_eq!(account()["problem"], Value::Null);
 }
+
+#[test]
+fn a_pasted_http_address_keeps_only_its_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let added = keep(
+        home,
+        &["LOCAL_KEY", "--for", "http://localhost:8124/v1"],
+        KEY,
+    );
+    assert_eq!(added["hosts"], json!(["localhost:8124"]));
+}

@@ -209,16 +209,19 @@ def run_cli(command, cwd, env, deadline, *, rpc=False, help_only=False):
     try:
         return job.result(timeout=deadline - time.monotonic())
     finally:
-        if child.poll() is None:
-            try:
-                child.wait(timeout=0.5)
-            except subprocess.TimeoutExpired:
-                with suppress(OSError):
-                    if WINDOWS:
-                        child.kill()
-                    else:
-                        os.killpg(child.pid, signal.SIGKILL)
-                child.wait(timeout=1)
+        try:
+            child.wait(timeout=0.5)
+            # A helper can hold the pipe open after its launcher exits.
+            stalled = not job.done()
+        except subprocess.TimeoutExpired:
+            stalled = True
+        if stalled:
+            with suppress(OSError):
+                if WINDOWS:
+                    child.kill()
+                else:
+                    os.killpg(child.pid, signal.SIGKILL)
+            child.wait(timeout=1)
         wait([job], timeout=0.25)
 
 

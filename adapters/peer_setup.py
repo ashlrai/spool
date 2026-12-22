@@ -152,9 +152,10 @@ def setup(worker_sha256, expected, payload_hex):
         payload = bytes.fromhex(payload_hex)
         require(payload.hex() == payload_hex and digest(payload) == worker_sha256)
 
-    home = os.environ.get("HOME", "")
+    # A login record may end HOME with a slash. It names the same folder.
+    home = os.environ.get("HOME", "").rstrip("/")
     require(home.startswith("/") and not home.startswith("//")
-            and home != "/" and os.path.normpath(home) == home)
+            and os.path.normpath(home) == home)
     with ExitStack() as handles:
         def directory(name, parent=None):
             fd = os.open(name, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW, dir_fd=parent)

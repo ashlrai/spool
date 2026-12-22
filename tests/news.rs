@@ -501,6 +501,48 @@ fn an_unknown_reader_is_offered_no_choice_when_no_worker_can_read() {
     assert!(!err.contains("choose from"), "{err}");
 }
 
+#[cfg(unix)]
+#[test]
+fn an_unreadable_maintenance_receipt_is_replaced_by_the_next_pass() {
+    let f = Factory::new();
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    let page = json!({"version":1,"observed_at":now,"platform":"linux","tools":{"claude":{
+        "current":"1.9.0","available":"1.9.0","manager":"npm","state":"current","detail":"checked"}}});
+    serve_changelog(f.root(), &page.to_string());
+    let maintain = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(f.root())
+            .env("PATH", f.root())
+            .args(["upkeep", "maintain", "--if-due"])
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        let v: Value = serde_json::from_slice(&out.stdout).expect(&err);
+        v["status"].clone()
+    };
+    f.json(&["upkeep", "configure", "--tool", "claude"]);
+    assert_eq!(maintain(), "complete");
+    assert_eq!(maintain(), "not_due");
+    let receipt = fs::read_dir(f.root().join(".spool"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            let name = path.file_name().unwrap().to_string_lossy();
+            name.starts_with("upkeep-receipt-")
+        })
+        .unwrap();
+    let mut newer: Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
+    newer["added_later"] = json!(true);
+    // One cut short, and one from a newer Spool that was rolled back.
+    for damaged in ["{\"at\":".to_owned(), newer.to_string()] {
+        fs::write(&receipt, &damaged).unwrap();
+        let status = f.json(&["upkeep", "status"]);
+        assert_eq!(status["last"], Value::Null, "{damaged}");
+        assert_eq!(maintain(), "complete", "{damaged}");
+        assert_eq!(maintain(), "not_due", "{damaged}");
+    }
+}
+
 #[test]
 fn maintenance_pins_the_approved_mission_and_readers() {
     let f = Factory::new();

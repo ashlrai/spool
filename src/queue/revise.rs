@@ -53,6 +53,12 @@ impl Queue<'_> {
         validate_id(&id)?;
         ensure!(!discover::reserved(&id), "reserved discovery ID");
         let text = notes::clean(&crate::words::heard(text, self.state))?;
+        // A job without a comment never matches, so do not read the change for it.
+        let taken = self.path(&id);
+        ensure!(
+            !taken.join("receipt.json").exists() || taken.join("revision.json").exists(),
+            "that ID already belongs to a different submission"
+        );
         let entry = self.get(job)?;
         ensure!(
             entry.status == Status::Verified,

@@ -346,6 +346,25 @@ fn activity_says_when_a_run_cannot_be_read_or_is_left_out() {
         file.set_len(64 * 1024 * 1024 + 1).unwrap();
         let older = std::time::SystemTime::now() - std::time::Duration::from_secs(1800);
         file.set_modified(older).unwrap();
+        let oldest = std::time::SystemTime::now() - std::time::Duration::from_secs(1860);
+        let at = oldest
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let events = json!([
+            {"event":"dispatch","at":at,"detail":{"step":1,"role":"writer","workers":["a"]}},
+            {"event":"reply","at":at,"detail":{"step":1,"worker":"a","elapsed_ms":0}},
+        ]);
+        let record = json!({
+            "id":"q-old","input_sha256":"","pool_sha256":"","policy_sha256":"","action":"",
+            "status":"running","units":1,"events":events,"candidate_sha256":null,"replies":{}
+        });
+        let old = folder.join("old");
+        fs::create_dir_all(&old).unwrap();
+        let path = old.join("record.json");
+        fs::write(&path, record.to_string()).unwrap();
+        let file = fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(oldest).unwrap();
     }
     let pool = dir.path().join("demo").join("pool.json");
     let pool = ["--pool", pool.to_str().unwrap()];
@@ -354,6 +373,16 @@ fn activity_says_when_a_run_cannot_be_read_or_is_left_out() {
     assert_eq!(code, 0, "{shown}");
     assert!(shown.contains("Unreadable runs"), "{shown}");
     assert!(shown.contains("Older runs"), "{shown}");
+    let (code, piped) = run(dir.path(), false, &with(&["activity"]));
+    assert_eq!(code, 0, "{piped}");
+    let report: Value = serde_json::from_str(&piped).unwrap();
+    let old = report["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["run"] == "q-old")
+        .unwrap_or_else(|| panic!("{piped}"));
+    assert_eq!(old["calls"][0]["outcome"], "replied");
 }
 
 #[test]

@@ -197,6 +197,24 @@ fn command_and_review_must_be_exact_even_before_a_token_is_present() {
 }
 
 #[test]
+fn a_message_link_timestamp_explains_the_form_reconcile_needs() {
+    let f = Fixture::setup();
+    let output = f
+        .slack(&format!(
+            "reconcile --sender {SENDER} --expect {} --timestamp p1800000000000100",
+            f.digest
+        ))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("dot before the last six digits"), "{error}");
+    assert!(error.contains("1800000000.000100"), "{error}");
+    f.unclaimed();
+}
+
+#[test]
 fn no_dedicated_authorization_never_starts_python_or_claims_a_message() {
     let f = Fixture::setup();
     for action in [

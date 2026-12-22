@@ -53,9 +53,12 @@ impl Options {
         let root = self.root.canonicalize().context("invalid repair root")?;
         let mut resources = BTreeSet::new();
         for key in &self.resource {
-            ensure!(resources.insert(key), "duplicate repair resource");
-            let r = pool.resources.get(key).context("unknown repair resource")?;
-            ensure!(!r.disabled, "disabled repair resource");
+            ensure!(resources.insert(key), "duplicate repair resource {key:?}");
+            let r = pool
+                .resources
+                .get(key)
+                .with_context(|| format!("unknown repair resource {key:?}"))?;
+            ensure!(!r.disabled, "disabled repair resource {key:?}");
         }
         let least = pool
             .actions
@@ -102,13 +105,13 @@ impl Options {
                 .with_context(|| format!("invalid repair pin {name:?}"))?;
             ensure!(
                 !files.iter().any(|p| root.join(p) == file),
-                "keep checker pins separate from worker files"
+                "keep checker pins separate from worker files: {name:?}"
             );
             let path = file.to_str().context("expected a UTF-8 checker path")?;
             for arg in self.verify.iter_mut().filter(|arg| *arg == name) {
                 *arg = path.into();
             }
-            ensure!(pins.insert(file), "duplicate repair pin");
+            ensure!(pins.insert(file), "duplicate repair pin {name:?}");
         }
         Ok(Mission {
             version: 1,

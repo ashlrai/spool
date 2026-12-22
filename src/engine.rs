@@ -1088,7 +1088,10 @@ impl Engine<'_> {
         if let Some(err) = failed {
             rec.status = "uncertain".into();
             rec.event(dir, "held", json!({"step":step}))?;
-            return Err(err.context("dispatch outcome uncertain, inspect remote before settling"));
+            return Err(err.context(format!(
+                "dispatch outcome uncertain, inspect remote before settling: spool settle {} --workers-stopped",
+                rec.id
+            )));
         }
         rec.event(
             dir,
@@ -1364,7 +1367,7 @@ impl Engine<'_> {
             if let Some(reservation) = Ledger::load(self.state)?.pending.get(id) {
                 ensure!(
                     reservation.confirmed(&previous),
-                    "unresolved dispatch, inspect before settling"
+                    "unresolved dispatch, inspect before settling: spool settle {id} --workers-stopped"
                 );
                 change(self.state, |l| {
                     l.pending.remove(id);

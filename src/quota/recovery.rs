@@ -343,11 +343,12 @@ impl Policy {
             return;
         };
         let rolling = self.rolling.contains(id);
+        let lifetime = ledger.spent.values().copied().fold(0, u64::saturating_add);
         if rolling && o.local_units.is_none() && o.last_charge_at.is_some() {
-            let record = o.rolling.get_or_insert_default();
-            record
+            o.rolling
+                .get_or_insert_default()
                 .legacy_bound
-                .get_or_insert_with(|| ledger.spent.values().copied().fold(0, u64::saturating_add));
+                .get_or_insert(lifetime);
         }
         if counter.used != limit && !claimed {
             return;
@@ -368,13 +369,11 @@ impl Policy {
         // lifetime ledger is an upper bound, even if aliases have changed.
         let withheld = o
             .local_units
-            .or_else(|| o.rolling.filter(|_| rolling).and_then(|r| r.legacy_bound))
-            .unwrap_or_else(|| {
-                if o.last_charge_at.is_none() {
-                    0
-                } else {
-                    ledger.spent.values().copied().fold(0, u64::saturating_add)
-                }
+            .or(o.rolling.filter(|_| rolling).and_then(|r| r.legacy_bound))
+            .unwrap_or(if o.last_charge_at.is_some() {
+                lifetime
+            } else {
+                0
             });
         if units <= withheld {
             if rolling && units > 0 {

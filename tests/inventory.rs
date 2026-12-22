@@ -854,6 +854,40 @@ fn a_failed_account_reader_keeps_its_last_answer() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_cloud_list_outside_the_reading_window_keeps_the_saved_models() {
+    let p = Pool::new();
+    let mut known = providers(p.now);
+    let saved = json!({"version":1,"observed_at":p.now,"cloud_key":true,"state":"ok",
+        "models":["grok-1"],"billing":"unknown"});
+    known["cloud"] = saved.clone();
+    write(&p.cache("providers", "local"), known.to_string());
+    let refresh = ["providers", "--refresh", "--cloud"];
+    for (when, models) in [
+        (p.now - 1000, json!(["grok-2"])),
+        (p.now + 1000, json!(["grok-3"])),
+    ] {
+        let mut stale = saved.clone();
+        stale["observed_at"] = json!(when);
+        stale["models"] = models;
+        p.stub("python3", &stale);
+        p.stub("ssh", &stale);
+        assert_eq!(p.ok(&refresh)["machines"]["local"]["scan_failed"], true);
+        assert_eq!(p.ok(&["providers"])["machines"]["local"]["cloud"], saved);
+    }
+    let mut current = saved;
+    current["models"] = json!(["grok-2"]);
+    p.stub("python3", &current);
+    p.stub("ssh", &current);
+    let fresh = p.ok(&refresh);
+    assert_eq!(
+        fresh["machines"]["local"]["cloud"]["models"],
+        json!(["grok-2"])
+    );
+    assert_eq!(fresh["machines"]["local"]["devin"], known["devin"]);
+}
+
 fn client_caps(time: u64) -> Value {
     let absent = json!({"state":"missing","cli_version":null,"local":false,"cloud":false,"evidence":[],"active_local":null});
     json!({"version":1,"observed_at":time,"computer_use":{"freefall":true,"noca":false,"chatgpt_desktop":true},
@@ -1166,6 +1200,21 @@ fn a_windows_program_suffix_does_not_hide_the_provider() {
         let route = &p.ok(&["integrations"])["routes"]["local"];
         assert_eq!(route["kind"], "cli", "{program}");
         assert_eq!(route["provider"], provider, "{program}");
+    }
+}
+
+#[test]
+fn a_launcher_separator_does_not_hide_the_provider() {
+    let mut p = Pool::new();
+    for program in [&["goose"][..], &["goose", "--", "other"]] {
+        let launcher = ["uv", "run", "--", "python3"];
+        let adapter = ["PRIVATE_path/worker.py", "acp", "--"];
+        p.config["resources"]["local"]["command"] =
+            json!([&launcher[..], &adapter, program].concat());
+        p.save();
+        let route = &p.ok(&["integrations"])["routes"]["local"];
+        assert_eq!(route["kind"], "cli", "{program:?}");
+        assert_eq!(route["provider"], "goose", "{program:?}");
     }
 }
 

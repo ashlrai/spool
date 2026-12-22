@@ -394,6 +394,9 @@ print(commands[tuple(sys.argv[2:])])
             with patch("grok.prompt", return_value="Updated public template"):
                 self.assertEqual(self.invoke(launch, 1)["state"], "plan_mismatch")
                 self.assertEqual(self.invoke(check)["status"], "FINISHED")
+            rule = grok.RULES["alias"]
+            with patch.dict(grok.RULES, {"alias": (4, rule[1], rule[2])}):
+                self.assertEqual(self.invoke(check)["status"], "FINISHED")
             self.assertEqual(sum(body is not None for _, _, body in self.calls), 1)
 
     def test_receipt_storage_failure_blocks_network_write(self):

@@ -120,6 +120,16 @@ class OfferReaderTests(unittest.TestCase):
             self.assertEqual(bad.stdout, b"")
             self.assertNotIn(b"PRIVATE", bad.stderr)
 
+    def test_unknown_time_zone_says_what_to_send(self):
+        payload = json.dumps(dict(labels(), timezone="PRIVATE Time")).encode()
+        bad = subprocess.run([sys.executable, "-I", "-S", "-O", SCRIPT],
+                             input=payload, capture_output=True, timeout=10)
+        self.assertEqual(bad.returncode, 1)
+        self.assertEqual(bad.stdout, b"")
+        self.assertIn(b"time zone was not found", bad.stderr)
+        self.assertIn(b"America/New_York", bad.stderr)
+        self.assertNotIn(b"PRIVATE", bad.stderr)
+
     def test_interrupted_input_is_distinct_from_unconfirmed_labels(self):
         whole = json.dumps(dict(labels(), extra="PRIVATE")).encode()
         for payload, message in (

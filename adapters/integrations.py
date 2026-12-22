@@ -396,7 +396,8 @@ def run_cli(command, cwd, env, deadline, found=None):
         if child.poll() is None:
             with suppress(subprocess.TimeoutExpired):
                 child.wait(timeout=0.5)
-        if not WINDOWS and (child.poll() is None or not job.done()):
+        if not WINDOWS:
+            # Helpers can outlive a CLI that has answered and exited cleanly.
             with suppress(OSError):
                 os.killpg(child.pid, signal.SIGKILL)
         elif child.poll() is None:

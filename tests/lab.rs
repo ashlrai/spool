@@ -153,6 +153,51 @@ fn a_winning_policy_becomes_the_next_control_and_ties_do_not_replace_it() {
 }
 
 #[test]
+fn a_cycle_checks_each_source_no_more_often_than_its_experiment_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    assert!(run(root, false, 20, false).status.success());
+    let save = |name: &str, v: Value| fs::write(root.join(name), v.to_string()).unwrap();
+    let load = |name: &str| -> Value {
+        serde_json::from_slice(&fs::read(root.join(name)).unwrap()).unwrap()
+    };
+    // Only the round's tasks log their checks, so follow-up work is not counted.
+    fs::create_dir(root.join("work")).unwrap();
+    fs::write(root.join("work/answer"), "work").unwrap();
+    let mut work = load("train.json");
+    work["root"] = json!("work");
+    save("work.json", work);
+    let log = root.join("checks");
+    let script = format!("echo x >> '{}'; grep -qx pass answer", log.display());
+    for name in ["train.json", "test.json"] {
+        let mut mission = load(name);
+        mission["verify"] = json!(["sh", "-c", script]);
+        save(name, mission);
+    }
+    save(
+        "cycle.json",
+        json!({"version":1,"rounds":["spec.json"],"work":["work.json"]}),
+    );
+    let checks = |args: &[&str]| {
+        fs::write(&log, "").unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        fs::read_to_string(&log).unwrap().lines().count()
+    };
+    let alone = checks(&["experiment", "spec.json", "--out", "alone"]);
+    assert!(alone > 0);
+    assert_eq!(checks(&["cycle", "cycle.json", "--out", "rounds"]), alone);
+}
+
+#[test]
 fn a_cycle_with_too_few_samples_in_a_later_round_is_rejected_before_spending() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

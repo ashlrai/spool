@@ -212,8 +212,11 @@ pub fn unlinked(text: &str) -> String {
     for c in text.chars() {
         let links = || {
             let before = out.to_ascii_lowercase();
-            let marks = ["#", " gh-", "/issues/", "/pull/"];
-            marks.iter().any(|mark| before.ends_with(mark))
+            let marks = ["#", "/issues/", "/pull/"];
+            // The end of a longer word, as in "high-12", is no link.
+            let word = before.strip_suffix("gh-");
+            word.is_some_and(|w| !w.ends_with(char::is_alphanumeric))
+                || marks.iter().any(|mark| before.ends_with(mark))
         };
         if c.is_ascii_digit() && links() {
             out.push(' ');
@@ -564,6 +567,7 @@ mod tests {
                 "Fixes # 12 and closes a/b# 3.",
             ),
             ("Resolves GH-12, a high-12.", "Resolves GH- 12, a high-12."),
+            ("GH-12, (gh-3)\nGH-4", "GH- 12, (gh- 3)\nGH- 4"),
             (
                 "Fix https://github.com/a/b/issues/12 and /pull/3",
                 "Fix https://github.com/a/b/issues/ 12 and /pull/ 3",

@@ -185,8 +185,12 @@ pub(super) fn register(pool: &Pool, state: &Path, opts: Options) -> Result<Value
         );
         let s: Sample = input()?;
         ensure!(
-            s.valid() && s.fresh(now()),
-            "stale or invalid computer receipt"
+            s.valid(),
+            "invalid computer receipt, pass on what adapters/compute.py prints"
+        );
+        ensure!(
+            s.fresh(now()),
+            "stale computer receipt, run adapters/compute.py there again and check its clock"
         );
         Some(s)
     } else {

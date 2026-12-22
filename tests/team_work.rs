@@ -1027,6 +1027,32 @@ fn project_import_names_the_file_it_cannot_read() {
 }
 
 #[test]
+fn an_offline_worker_is_checked_once_however_many_requests_are_queued() {
+    let mut checks = Vec::new();
+    for count in [1, 3] {
+        let f = Fixture::new();
+        f.init();
+        for n in 0..count {
+            f.send(&format!("a{n}"), "operator", "a", None);
+        }
+        f.send("b", "operator", "b", None);
+        f.write("a.offline", "");
+        let out = f.ok(&[
+            "work", "--agent", "a,b", "--live", "--jobs", "1", "--limit", "8",
+        ]);
+        assert_eq!(out["attempted"], 2, "{out}");
+        assert_eq!(out["verified"], 1, "{out}");
+        assert_eq!(out["held"], count, "{out}");
+        assert_eq!(out["deferred"], 0, "{out}");
+        assert_eq!(f.events("calls"), ["b"]);
+        let probes = f.events("probes");
+        checks.push(probes.iter().filter(|name| *name == "a").count());
+    }
+    assert!(checks[0] > 0);
+    assert_eq!(checks[0], checks[1]);
+}
+
+#[test]
 fn an_unreadable_ledger_keeps_inflight_results_and_names_the_rest() {
     let f = Fixture::new();
     f.init();

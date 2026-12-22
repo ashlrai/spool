@@ -495,6 +495,54 @@ fn caps_resource_rows_without_losing_overall_counts() {
 }
 
 #[test]
+fn repeated_handoffs_keep_the_original_writers_model_and_group() {
+    let p = Fleet::new();
+    let id = "repeated_handoff";
+    let to_b = |step| {
+        json!({"step":step,"role":"writer","workers":["b"],"units":4,
+            "groups":{"b":"team_b"},"models":{"b":"new"}})
+    };
+    let events = vec![
+        (
+            "dispatch",
+            json!({"step":1,"role":"writer","workers":["a"],"units":1,
+            "groups":{"a":"team_a"},"models":{"a":"old"}}),
+        ),
+        (
+            "quota_paused",
+            json!({"step":1,"role":"writer","worker":"a"}),
+        ),
+        ("joined", json!({"step":1,"role":"writer"})),
+        (
+            "handoff",
+            json!({"step":1,"original_writer":"a","writer":"b"}),
+        ),
+        ("dispatch", to_b(1)),
+        ("reply", json!({"step":1,"role":"writer","worker":"b"})),
+        ("joined", json!({"step":1,"role":"writer"})),
+        ("check", json!({"step":1,"changed":false,"passed":false})),
+        // The original writer is still out of quota, so it is not dispatched.
+        (
+            "handoff",
+            json!({"step":2,"original_writer":"a","writer":"b"}),
+        ),
+        ("dispatch", to_b(2)),
+        (
+            "quota_paused",
+            json!({"step":2,"role":"writer","worker":"b"}),
+        ),
+        ("joined", json!({"step":2,"role":"writer"})),
+    ];
+    p.save(id, &record(id, &"b".repeat(64), p.now, events));
+    let r = p.analytics(&[]);
+    assert_eq!(r["coverage"]["unreadable"], 0);
+    assert_eq!(r["workload"]["handoffs_out"], 2);
+    assert_eq!(r["workers"]["a"]["handoffs_out"], 2);
+    assert_eq!(r["models"]["old"]["handoffs_out"], 2);
+    assert_eq!(r["groups"]["team_a"]["handoffs_out"], 2);
+}
+
+#[test]
 fn handoff_credits_named_original_writer_over_prior_writer() {
     let p = Fleet::new();
     let id = "named_handoff";

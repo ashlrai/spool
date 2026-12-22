@@ -174,8 +174,11 @@ pub(in crate::queue) fn cancel(q: &Queue, id: &str) -> Result<Value> {
         ),
         "plan is already terminal"
     );
-    t.progress.status = State::Cancelled;
-    save(&path(q, id)?, &t)?;
+    if t.progress.status != State::Cancelled {
+        t.progress.status = State::Cancelled;
+        save(&path(q, id)?, &t)?;
+    }
+    // A crash after that save can leave children, so always finish them.
     cancel_children(q, &t)?;
     Ok(t.report())
 }

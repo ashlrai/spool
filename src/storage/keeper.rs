@@ -123,9 +123,12 @@ impl Watch {
                 let look = tidy(&self.pool, &self.state, &self.host, disk.as_ref());
                 // Reading millions of files must not become the work itself.
                 next = Instant::now() + SWEEP.max(began.elapsed() * 10);
-                let takes = look.map(|look| look.takes());
-                let still = self.judge(read().as_ref(), Some(&takes));
-                found = still.then_some(takes);
+                // With plenty of room there is nothing to settle before the next look.
+                if full || disk.as_ref().is_none_or(|disk| disk.need() > 0) {
+                    let takes = look.map(|look| look.takes());
+                    let still = self.judge(read().as_ref(), Some(&takes));
+                    found = still.then_some(takes);
+                }
             }
             if stopped.recv_timeout(LOOK) != Err(RecvTimeoutError::Timeout) {
                 return;

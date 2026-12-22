@@ -309,17 +309,20 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     let dir = state.join("batches").join(&options.id);
     let path = dir.join("manifest.json");
     let _guard = if options.resume {
+        ensure!(dir.try_exists()?, "batch does not exist");
         Some(lock(&dir.join("lock"))?)
     } else {
         None
     };
-    let mut manifest = if options.resume {
+    // A crash before the first save leaves a directory without a manifest.
+    // Nothing was dispatched yet, and any existing run is refused below.
+    let mut manifest = if options.resume && path.try_exists()? {
         let prior: Manifest = read(&path)?;
         ensure!(prior.binding == binding, "batch inputs changed");
         prior
     } else {
         ensure!(
-            !dir.try_exists()?,
+            options.resume || !dir.try_exists()?,
             "batch exists, inspect runs or use --resume"
         );
         Manifest {
@@ -359,6 +362,9 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
         let guard = lock(&dir.join("lock"))?;
         save(&path, &manifest)?;
         Some(guard)
+    } else if options.resume {
+        save(&path, &manifest)?;
+        None
     } else {
         None
     };

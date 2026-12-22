@@ -398,8 +398,19 @@ fn link(opts: Link, register: bool) -> Result<Value> {
             return Err(e);
         }
     } else {
+        let meta = match path.symlink_metadata() {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                anyhow::bail!(
+                    "no {} host is registered; run `spool browser status --browser {}` to inspect",
+                    opts.browser,
+                    opts.browser
+                );
+            }
+            Err(e) => return Err(e.into()),
+        };
         ensure!(
-            path.symlink_metadata()?.is_file() && read::<Value>(&path)? == expected,
+            meta.is_file() && read::<Value>(&path)? == expected,
             "registration does not match this directory and extension"
         );
         fs::remove_file(&path)?;

@@ -77,6 +77,21 @@ class CommandTests(unittest.TestCase):
         argv = execv.call_args[0][1]
         self.assertEqual([argv[at + 1] for at, word in enumerate(argv) if word == "--bind"], [outer, inner])
 
+    def test_a_folder_named_again_is_opened_once(self):
+        with tempfile.TemporaryDirectory() as place:
+            folder = os.path.realpath(place)
+            link = os.path.join(folder, "link")
+            os.symlink(folder, link)
+            with patch("sys.platform", "linux"), patch("shutil.which", return_value="/usr/bin/bwrap"), \
+                    patch("sys.argv", ["fence.py", "--write", folder, "--write", link, "--write", folder, "--", "true"]), \
+                    patch("fence.aside") as aside, patch("os.execv") as execv:
+                fence.main()
+        _, status, ours = aside.call_args[0]
+        os.close(status)
+        os.close(ours)
+        argv = execv.call_args[0][1]
+        self.assertEqual([argv[at + 1] for at, word in enumerate(argv) if word == "--bind"], [folder])
+
     def test_what_is_left_ends_even_when_ps_fails_at_first(self):
         listings = [BlockingIOError(), Mock(stdout=b""), Mock(stdout=b" 1\n 7\n"), Mock(stdout=b" 1\n")]
         with patch("fence.select"), patch("ctypes.CDLL") as library, patch("time.sleep"), \

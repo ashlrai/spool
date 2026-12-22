@@ -290,6 +290,26 @@ fn cancelling_a_plan_retracts_its_published_unclaimed_child() {
 }
 
 #[test]
+fn repeated_cancellation_finishes_retraction_without_rewriting_the_plan() {
+    use std::os::unix::fs::MetadataExt;
+    let d = Shift::blocked();
+    // Reproduce a crash after the plan was cancelled, before its child was.
+    let file = ".spool/queue/registered/fix.json";
+    d.edit(file, |t| t["progress"]["status"] = json!("cancelled"));
+    // Each save replaces the file, so a new inode counts one write.
+    let inode = || fs::metadata(d.root().join(file)).unwrap().ino();
+    let mut writes = 0;
+    for _ in 0..3 {
+        let before = inode();
+        assert_eq!(d.run(&["cancel-plan", "fix"])["status"], "cancelled");
+        writes += usize::from(inode() != before);
+        assert_eq!(d.run(&["status", "seq-fix-1"])["status"], "cancelled");
+    }
+    assert_eq!(writes, 0);
+    d.remains_cancelled("cancelled");
+}
+
+#[test]
 fn granting_permission_after_source_drift_cannot_start_the_frozen_child() {
     let d = Shift::blocked();
     let path = d.root().join("fix/solution.py");

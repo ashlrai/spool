@@ -139,11 +139,15 @@ pub(crate) fn adapter<'a>(r: &'a Resource, billing: &str) -> (&'static str, Opti
     if let Some(t) = &r.target {
         return ("external", Some(&t.provider));
     }
-    let provider = r.command.windows(2).find_map(|pair| {
-        let file = pair[0].rsplit(['/', '\\']).next()?;
-        matches!(file, "worker.py" | "worker-models.py").then(|| pair[1].as_str())
+    let script = r.command.windows(2).position(|pair| {
+        matches!(
+            pair[0].rsplit(['/', '\\']).next(),
+            Some("worker.py" | "worker-models.py")
+        )
     });
-    match provider {
+    // What precedes the adapter belongs to its launcher.
+    let args = script.map_or(&[][..], |at| &r.command[at + 1..]);
+    match args.first().map(String::as_str) {
         Some("openai") => ("api", Some("openai")),
         Some("anthropic") => ("api", Some("anthropic")),
         Some("xai") => ("api", Some("xai")),
@@ -153,7 +157,7 @@ pub(crate) fn adapter<'a>(r: &'a Resource, billing: &str) -> (&'static str, Opti
         Some("agy") => ("cli", Some("agy")),
         Some("claude") => ("cli", Some("claude")),
         Some("devin") => ("cli", Some("devin")),
-        Some("acp" | "command") => ("cli", program(&r.command)),
+        Some("acp" | "command") => ("cli", program(args)),
         Some("ollama") => ("local_api", Some("ollama")),
         Some("local") => ("local_api", None),
         _ if matches!(billing, "api" | "credit") => ("api", None),
@@ -161,9 +165,9 @@ pub(crate) fn adapter<'a>(r: &'a Resource, billing: &str) -> (&'static str, Opti
     }
 }
 
-/// The program after `--`, if it is one that Spool knows by name.
-fn program(command: &[String]) -> Option<&'static str> {
-    let mut words = command.iter().skip_while(|word| *word != "--");
+/// The program after the adapter's `--`, if it is one that Spool knows by name.
+fn program(args: &[String]) -> Option<&'static str> {
+    let mut words = args.iter().skip_while(|word| *word != "--");
     let file = words.nth(1)?.rsplit(['/', '\\']).next()?;
     // Windows names the same program with a suffix.
     let stem = [".exe", ".cmd"]

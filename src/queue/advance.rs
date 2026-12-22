@@ -382,6 +382,10 @@ impl Producer<'_> {
             }
         }
         let target = suite.next(history.passing());
+        ensure!(
+            !opts.patch || (target.is_none() && !history.promotions.is_empty()),
+            "no completed changes"
+        );
         let minimum = target.and_then(|t| {
             let m = &suite.missions[t];
             self.pool
@@ -411,10 +415,6 @@ impl Producer<'_> {
         }
         self.unchanged()?;
         if opts.patch {
-            ensure!(
-                target.is_none() && !history.promotions.is_empty(),
-                "no completed changes"
-            );
             let diff = patch::diff(&suite.files, &files)?;
             self.unchanged()?;
             patch::print(diff)?;

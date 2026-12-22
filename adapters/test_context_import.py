@@ -157,6 +157,12 @@ class Import(unittest.TestCase):
         self.assertEqual(note, dict(id="ctx-claude-memory-weekly-plan", source="claude-memory",
                                     author="operator", text="# Summary\n" + ANS))
 
+    def test_inline_code_line_does_not_extend_selected_section(self):
+        chosen = "# Summary\n```sh\n# Other\n```\n```spool status``` shows it.\n" + ANS
+        self.note.write_text(chosen + "\n# Other\nPRIVATE_OTHER\n", encoding="utf-8")
+        note = self.write(self.args("markdown", self.note, "--heading", "Summary"))
+        self.assertEqual(note["text"], chosen)
+
     def test_rejects_ambiguous_members_and_special_archive_files(self):
         bundle = self.root / "export.zip"
         link = zipfile.ZipInfo("link.md")

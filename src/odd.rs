@@ -1,6 +1,7 @@
 //! Odd text for the tests of everything that reads what others wrote. A seed
 //! always gives the same text, so what went wrong once goes wrong again.
 use std::{
+    collections::HashMap,
     ops::Range,
     sync::{Arc, Mutex, mpsc},
     time::Duration,
@@ -107,21 +108,28 @@ fn word(text: &[u8], at: usize) -> Range<usize> {
 }
 
 /// Give a reader a lot of odd text. It says whether it took each one. The one
-/// that makes it panic, or never come back, is named.
+/// that makes it panic, or never come back, is named. A text that comes up again
+/// keeps its first answer and is not read again.
 pub(crate) fn each(valid: Vec<String>, mut read: impl FnMut(&[u8]) -> bool + Send + 'static) {
     let given = Arc::new(Mutex::new(Vec::new()));
     let (done, end) = mpsc::channel();
     let now = given.clone();
     std::thread::spawn(move || {
-        let mut give = |text: &[u8]| {
-            text.clone_into(&mut now.lock().unwrap());
-            read(text)
+        let mut known = HashMap::new();
+        let mut give = |text: Vec<u8>| {
+            *known.entry(text).or_insert_with_key(|text| {
+                text.clone_into(&mut now.lock().unwrap());
+                read(text)
+            })
         };
         for example in &valid {
-            assert!(give(example.as_bytes()), "an example is no longer valid");
+            assert!(
+                give(example.clone().into_bytes()),
+                "an example is no longer valid"
+            );
         }
         let mut odd = Odd::new(5);
-        let took = (0..MANY).filter(|_| give(&odd.text(&valid))).count();
+        let took = (0..MANY).filter(|_| give(odd.text(&valid))).count();
         done.send(took)
     });
     let took = end.recv_timeout(PATIENCE).unwrap_or_else(|_| {

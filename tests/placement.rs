@@ -480,7 +480,16 @@ fn a_pool_edit_ends_an_idle_shift() {
         format!("{out:?}").contains("pool changed, restart the queue"),
         "{out:?}"
     );
+    assert!(
+        format!("{out:?}").contains("undo the edit or use new IDs"),
+        "{out:?}"
+    );
     assert!(!root.join("calls").exists());
+    // A restart alone skips a job from before an edit. Undoing the edit runs it.
+    f.pool["groups"]["a"]["limit"] = json!(3);
+    assert_eq!(f.drain()["skipped"]["late"], "pool_changed");
+    f.pool["groups"]["a"]["limit"] = json!(2);
+    assert_eq!(f.drain()["counts"], json!({"verified":1}));
 }
 
 #[test]

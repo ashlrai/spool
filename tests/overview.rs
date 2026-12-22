@@ -819,6 +819,56 @@ fn doctor_reports_a_damaged_ledger_before_probing_any_worker() {
 }
 
 #[test]
+fn doctor_never_probes_workers_whose_group_has_spent_its_limit() {
+    let mut f = Fleet::new();
+    f.pool["groups"]["shared"]["billing"] = json!("local");
+    fs::create_dir(f.root().join(".spool")).unwrap();
+    let spend = |units: u64| {
+        let ledger = json!({"spent":{"shared":units},"pending":{}});
+        f.write(".spool/capacity.json", &ledger.to_string());
+    };
+    let probes = || {
+        ["alias", "api", "cpu", "main"]
+            .iter()
+            .filter(|id| f.root().join(format!("{id}.probe")).exists())
+            .count()
+    };
+    spend(20);
+    let report = f.cli(&["doctor", "--live"]);
+    assert_eq!(probes(), 1);
+    assert!(f.root().join("cpu.probe").exists());
+    for id in ["main", "alias"] {
+        let worker = &report["resources"][id];
+        assert_eq!(worker["remaining_units"], 0);
+        assert!(worker["blocked"].is_string());
+        assert!(worker["observation"].is_null());
+    }
+    // One unit left is enough to make the answer useful again.
+    spend(19);
+    f.cli(&["doctor", "--live"]);
+    assert_eq!(probes(), 3);
+}
+
+#[test]
+fn a_paused_queue_does_not_hide_an_outstanding_reservation() {
+    let mut f = Fleet::new();
+    f.write("lost", "");
+    f.add("missing", 1);
+    f.cli(&["queue", "work"]);
+    f.pool["groups"]["desktop"]["limit"] = json!(32);
+    f.cli(&["queue", "pause"]);
+    let view = f.cli(&["status"]);
+    assert_eq!(view["queue"]["paused"], true);
+    assert_eq!(view["pending_reservations"], 1);
+    assert_eq!(view["next"], "reservations");
+    // Once nothing is reserved, the pause is what remains to report.
+    f.cli(&["settle", "q-missing", "--workers-stopped"]);
+    let settled = f.cli(&["status"]);
+    assert_eq!(settled["pending_reservations"], 0);
+    assert_eq!(settled["next"], "paused");
+}
+
+#[test]
 fn uncertain_runs_point_the_operator_to_settle() {
     let f = Fleet::new();
     f.write("lost", "");

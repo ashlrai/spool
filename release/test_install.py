@@ -836,6 +836,24 @@ class UpdateTests(unittest.TestCase):
                 self.app().run("stage", None)
         self.assertIsNone(self.app().run("status",None)["staged"])
 
+    def test_staging_the_same_release_again_reuses_its_download_and_build(self):
+        first = self.app().run("stage", self.tag)
+        self.assertEqual(updater.fetch.call_count, 2)
+        self.calls.clear()
+        self.assertEqual(self.app().run("stage", self.tag), first)
+        self.assertEqual(updater.fetch.call_count, 2)
+        self.assertTrue(any(c[1:3] == ("attestation", "verify") for c in self.calls))
+        Path(first["path"]).write_bytes(b"changed")
+        repaired = self.app().run("stage", self.tag)
+        self.assertEqual(updater.fetch.call_count, 4)
+        self.assertEqual(updater.digest(Path(repaired["path"])), sha(self.files[self.asset]))
+        built = self.local_build("v1.0.0")
+        self.assertEqual(updater.fetch.call_count, 6)
+        with patch.object(updater.SourceBuild, "build") as builder:
+            self.assertEqual(self.app().run("build", self.tag), built)
+            builder.assert_not_called()
+        self.assertEqual(updater.fetch.call_count, 6)
+
     def test_cached_bytes_are_reverified_before_install(self):
         stage = self.app().run("stage", None)
         self.assertFalse(self.app().destination.exists())

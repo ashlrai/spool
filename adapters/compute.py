@@ -347,9 +347,12 @@ class Windows:
 
 
 def sample(machine):
-    start = time.monotonic()
     before = machine.snapshot()
-    time.sleep(max(0, SAMPLE_SECONDS - (time.monotonic() - start)))
+    # Time only the gap between the readings. A slow first reading must not
+    # shorten it, or one tick of work would look like a saturated machine.
+    # Nor may it count as part of the gap, or the rates would be too low.
+    start = time.monotonic()
+    time.sleep(SAMPLE_SECONDS)
     after = machine.snapshot()
     elapsed = time.monotonic() - start
     memory = machine.memory()

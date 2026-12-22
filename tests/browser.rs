@@ -476,6 +476,33 @@ fn deleted_reader_unregisters_through_a_linked_parent() {
 }
 
 #[test]
+fn unregister_reports_when_no_host_is_registered() {
+    let f = Reader::new();
+    let out = f
+        .command(Path::new(env!("CARGO_BIN_EXE_spool")))
+        .args([
+            "browser",
+            "unregister",
+            READER,
+            "--extension-id",
+            ID,
+            "--browser",
+            "chromium",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty());
+    let body: Value = serde_json::from_slice(&out.stderr).unwrap();
+    let error = body["error"].as_str().unwrap();
+    assert!(error.contains("no chromium host is registered"), "{error}");
+    assert!(
+        error.contains("spool browser status --browser chromium"),
+        "{error}"
+    );
+}
+
+#[test]
 fn rejected_reset_withdraws_the_previous_positive_balance() {
     let f = Reader::registered();
     let at = now() - 5;

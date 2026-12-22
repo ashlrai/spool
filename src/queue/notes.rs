@@ -200,7 +200,9 @@ impl Queue<'_> {
         let record = read::<Record>(&run_dir(self.state, &entry.run)?.join("record.json"))
             .ok()
             .filter(|rec| entry.matches_record(rec));
-        let open = self.accepts_notes(&entry)?;
+        let open = self.accepts_notes(&entry)?
+            && read::<Mission>(&self.path(id).join("mission.json"))
+                .is_ok_and(|mission| mission.family != "community-pace");
         let notes: Vec<_> = self
             .notes(id)?
             .into_iter()

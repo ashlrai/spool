@@ -865,6 +865,34 @@ class UpkeepTests(unittest.TestCase):
                 )
 
     @unittest.skipIf(os.name == "nt", "macOS symlink layouts")
+    def test_refused_first_rename_removes_the_stage(self):
+        install, target, fetch = self.cursor_fixture()
+        with (
+            self.package_fixture(fetch),
+            patch.object(u, "rename_macos", side_effect=u.Refusal("rename_failed")) as rename,
+        ):
+            result = u.apply(install, target)
+        self.assertEqual((result["state"], result["detail"]), ("blocked", "rename_failed"), result)
+        rename.assert_called_once()
+        self.assertEqual(u.discover("cursor-cli", self.root), install)
+        self.assertFalse((self.bin / ".spool-recovery-cursor-cli").exists())
+
+    @unittest.skipIf(os.name == "nt", "macOS symlink layouts")
+    def test_interrupt_after_a_swap_keeps_the_stage(self):
+        install, target, fetch = self.cursor_fixture()
+        old = install.path.resolve()
+        with (
+            self.package_fixture(fetch),
+            patch.object(u, "probed", side_effect=KeyboardInterrupt),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            u.apply(install, target)
+        self.assertEqual(install.path.resolve().parent.name, target)
+        marker = self.bin / ".spool-recovery-cursor-cli"
+        self.assertEqual((marker / "cursor-agent").resolve(), old)
+        self.assertEqual((marker / "agent").resolve(), old)
+
+    @unittest.skipIf(os.name == "nt", "macOS symlink layouts")
     def test_uncertain_replacement_keeps_old_links_and_blocks_replay(self):
         install, target, fetch = self.cursor_fixture()
         old = install.path.resolve()

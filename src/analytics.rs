@@ -246,7 +246,10 @@ impl Receipt {
                             if let Some(original) = &h.original_writer {
                                 identifier(original)?;
                                 if *original != route.worker {
-                                    source = last.filter(|r| r.worker == *original);
+                                    source = calls
+                                        .iter()
+                                        .rfind(|c| c.writer && c.route.worker == *original)
+                                        .map(|c| c.route.clone());
                                     if source.is_none() {
                                         source = Some(Route {
                                             worker: original.clone(),
