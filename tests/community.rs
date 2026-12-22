@@ -178,6 +178,17 @@ fn only_small_typed_data_can_be_replayed_and_claimed_evidence_is_recomputed() {
             "evidence",
             json!({"before":[5,2],"after":[5,3],"change":"test","shared_units":[0,0]}),
         ),
+        // The right claims, but as a list without their names.
+        (
+            "evidence",
+            json!([
+                record["evidence"]["change"],
+                null,
+                record["evidence"]["before"],
+                record["evidence"]["after"],
+                record["evidence"]["shared_units"]
+            ]),
+        ),
         ("challenge", json!("../alias-1")),
         ("verify", json!(["untrusted-program"])),
         ("version", json!(2)),
