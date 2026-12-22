@@ -1040,6 +1040,19 @@ fn consumer_crash_after_dispatch_keeps_the_reservation_and_never_replays() {
     q.wait("interrupted.finished");
     assert_eq!(during["consumer_active"], true);
     assert_eq!(q.json(&["status"])["consumer_active"], false);
+    // Repeating the submission must not report the lost call as running.
+    let again = q.json(&[
+        "add",
+        "interrupted/m.json",
+        "--id",
+        "interrupted",
+        "--priority",
+        "1",
+    ]);
+    assert_eq!(again["duplicate"], true);
+    assert_eq!(again["status"], "uncertain", "{again}");
+    assert_eq!(again["pending"], true);
+    assert_eq!(again["units"], 1);
     q.add("recovery", &["b"], 0);
     q.json(&["work"]);
     q.status("interrupted", "uncertain", 1);
