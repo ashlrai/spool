@@ -83,7 +83,18 @@ fn scan(queue: &Queue<'_>, pool: &Pool, ledger: &Ledger) -> Result<Evidence> {
             let id = item.file_name().into_string().ok().context("invalid job")?;
             validate_id(&id)?;
             ensure!(item.file_type()?.is_dir(), "aliased job");
-            let e: Entry = stored(&queue.receipt(&id))?;
+            // A deleted receipt proves nothing. Its units stay in the bound, and
+            // the other jobs can still be credited.
+            let receipt = queue.receipt(&id);
+            if receipt
+                .symlink_metadata()
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                && !ledger.pending.contains_key(&format!("q-{id}"))
+            {
+                skipped += 1;
+                continue;
+            }
+            let e: Entry = stored(&receipt)?;
             ensure!(
                 e.id == id
                     && e.identity.version == 1
