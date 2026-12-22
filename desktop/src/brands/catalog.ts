@@ -134,7 +134,7 @@ const aliases: Record<string, Key> = {
   'anthropic-claude': 'claude', 'anthropic-claude-code': 'claude-code',
   'claude-cli': 'claude-code', claudecode: 'claude-code',
   duet: 'claude', claudeduet: 'claude', 'anthropic-duet': 'claude',
-  fable: 'anthropic', opus: 'anthropic', sonnet: 'anthropic', haiku: 'anthropic',
+  fable: 'claude', opus: 'claude', sonnet: 'claude', haiku: 'claude',
   agy: 'antigravity', 'google-antigravity': 'antigravity',
   'google-ai-ultra-antigravity': 'antigravity', 'google-ultra-antigravity': 'antigravity',
   'google-gemini': 'gemini', 'google-gemini-cli': 'gemini-cli',
@@ -198,8 +198,6 @@ export function brandKey(id: string): Key | null {
   if (/^mini-max(?:-|$)/.test(label)) return 'minimax'
   const value = label.replace(/^(?:mini|studio|here|peer-\d+|mlx-community)-/, '')
   if (/^swe-[0-9]/.test(value)) return 'devin'
-  // A tool has its own mark. A model shows who makes it.
-  if (/^claude-(?:fable|opus|sonnet|haiku|\d)/.test(value)) return 'anthropic'
   if (/^qwen\d/.test(value) || value.endsWith('-qwen')) return 'qwen'
   if (/^llama\d/.test(value)) return 'meta'
   if (/^gemma\d/.test(value)) return 'gemma'

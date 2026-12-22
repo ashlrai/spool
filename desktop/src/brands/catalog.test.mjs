@@ -19,9 +19,9 @@ test('identity icons prefer the declared provider and only fall back to exact wo
   }
 })
 
-test('a worker shows the tool it drives and the maker of its model', () => {
+test('a worker shows the tool it drives and the model inside it', () => {
   const marks = (...args) => Object.values(workerMarks(...args))
-  assert.deepEqual(marks('claude', 'claude', 'claude-opus-5-6'), ['claude-code', 'anthropic'])
+  assert.deepEqual(marks('claude', 'claude', 'claude-opus-5-6'), ['claude-code', 'claude'])
   assert.deepEqual(marks('codex', 'codex', 'gpt-6.2'), ['codex', 'openai'])
   assert.deepEqual(marks('agy', 'antigravity', 'gemini-4-neon-high'), ['antigravity', 'gemini'])
   assert.deepEqual(marks('devin-air', 'devin', 'swe-2-1-high'), ['devin', null])
@@ -42,8 +42,9 @@ test('names, workers, models and usage windows share an explicit brand catalog',
     openai: ['GPT-6.2-sol', 'OpenAI credits', 'openai-grant', 'o4-mini', 'ChatGPT Desktop',
       'Skydive', 'ChatGPT · Skydive', 'OpenAI Dot', 'Dot', 'dots'],
     codex: ['codex-primary', 'codex-secondary', 'mini-codex', 'Codex Dual', 'OpenAI · Codex'],
-    anthropic: ['Anthropic credits', 'anthropic-grant', 'Claude Opus 5.6', 'claude-sonnet-5-6', 'fable', 'haiku'],
+    anthropic: ['Anthropic', 'Anthropic credits', 'anthropic-grant'],
     claude: ['claude-week', 'studio-claude', 'duet-day',
+      'Claude Opus 5.6', 'claude-sonnet-5-6', 'claude-fable-5-2', 'fable', 'haiku',
       'Claude Duet', 'ClaudeDuet', 'Anthropic Duet'],
     'claude-code': ['Claude Code', 'claude-cli-dual', 'Anthropic Claude Code'],
     gemini: ['gemini-4-neon-low', 'neon-low', 'google-short', 'Google · weekly', 'Google AI Ultra', 'Google Ultra'],
