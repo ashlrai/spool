@@ -188,6 +188,53 @@ fn drive_restarts_between_passes_and_pays_only_for_missing_cases() {
 }
 
 #[test]
+fn an_impossible_time_in_a_saved_run_does_not_stop_the_queue() {
+    let dir = fixture();
+    let root = dir.path();
+    let prepare = ["jobs", "--resource", "first", "--units", "1"];
+    corpus(root, "prepare", &prepare, 0);
+    let drive = [
+        "jobs", "--id", "one", "--backup", "next", "--submit", "--budget", "4",
+    ];
+    let work = || {
+        let mut cmd = Command::new(BIN);
+        cmd.args(["queue", "work", "--all-in", "--learn"]);
+        read(cmd, root, 0)
+    };
+    corpus(root, "drive", &drive, 1);
+    assert_eq!(work()["counts"], json!({"verified":1,"failed":1}));
+    let next = corpus(root, "drive", &drive, 1);
+    assert_eq!(next["receipts"], json!({"odd":"queued"}));
+    // Put a damaged copy beside the real runs.
+    let mut dirs = vec![root.to_path_buf()];
+    let run = loop {
+        let dir = dirs.pop().expect("no saved run");
+        if dir.join("record.json").is_file() {
+            break dir;
+        }
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            }
+        }
+    };
+    let copy = run.with_file_name("q-one");
+    fs::create_dir(&copy).unwrap();
+    let path = copy.join("record.json");
+    fs::copy(run.join("record.json"), &path).unwrap();
+    let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    record["id"] = json!("q-one");
+    for event in record["events"].as_array_mut().unwrap() {
+        if matches!(event["event"].as_str(), Some("joined" | "check")) {
+            event["detail"]["elapsed_ms"] = json!(u64::MAX);
+        }
+    }
+    fs::write(&path, record.to_string()).unwrap();
+    assert_eq!(work()["finished"], 1);
+}
+
+#[test]
 fn a_lost_reply_stays_reserved_while_a_sibling_gets_a_backup() {
     let dir = fixture();
     let root = dir.path();
