@@ -464,6 +464,28 @@ fn new_machine_readings_are_reported_when_history_cannot_be_saved() {
     assert!(path.is_file());
 }
 
+#[cfg(unix)]
+#[test]
+fn new_connector_readings_are_reported_when_they_cannot_be_saved() {
+    let p = Pool::new();
+    p.stub("ssh", &integrations(p.now));
+    let refresh = ["integrations", "--host", PEER, "--refresh"];
+    // A directory in its place keeps the reading from being written.
+    let path = p.cache("integrations", PEER);
+    fs::create_dir_all(&path).unwrap();
+    let report = p.ok(&refresh);
+    let peer = &report["machines"][PEER];
+    assert_eq!(peer["scan_failed"], false);
+    assert_eq!(peer["connectors"], integrations(p.now));
+    assert!(peer["cache_error"].is_string());
+    fs::remove_dir(&path).unwrap();
+    let report = p.ok(&refresh);
+    let peer = &report["machines"][PEER];
+    assert_eq!(peer["connectors"], integrations(p.now));
+    assert!(peer.get("cache_error").is_none());
+    assert!(path.is_file());
+}
+
 #[test]
 fn disk_forecast_never_compares_free_with_available_bytes() {
     let p = Pool::new();
