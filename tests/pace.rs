@@ -424,6 +424,39 @@ fn mix_uses_every_call_before_the_only_consumers_hard_expiry() {
 }
 
 #[test]
+fn mix_does_not_save_a_shared_balance_for_a_spent_consumer() {
+    for grant in [false, true] {
+        let mut f = Fleet::new();
+        f.pool["windows"] = json!({"week":{"kind":"rolling","seconds":604800,"limit":100}});
+        for id in ["a", "b"] {
+            f.pool["groups"][id]["windows"] = json!(["week"]);
+        }
+        f.pool["groups"]["a"]["expires_at"] = json!(f.at + 1800);
+        if grant {
+            f.pool["windows"]["grant"] =
+                json!({"kind":"expires","limit":1,"expires_at":f.at+604800});
+            f.pool["resources"]["b"]["windows"] = json!(["grant"]);
+        } else {
+            f.pool["groups"]["b"]["limit"] = json!(1);
+        }
+        let before = f.cli(&["usage", "--pace"]);
+        assert_eq!(before["pace"]["mix"]["windows"]["week"]["budget"], 1);
+
+        // B spends its only call. Nothing can use the week after A expires.
+        let job = f.root.path().join("job.json");
+        let mut mission: Value = serde_json::from_slice(&fs::read(&job).unwrap()).unwrap();
+        mission["allow_resources"] = json!(["b"]);
+        fs::write(job, mission.to_string()).unwrap();
+        f.cli(&["run", "job.json", "--id", "last", "--all-in"]);
+        let after = f.cli(&["usage", "--pace"]);
+        assert_eq!(after["spent"], json!({"b":1}));
+        let mix = &after["pace"]["mix"];
+        assert_eq!(mix["calls"], json!({"a":99}));
+        assert_eq!(mix["windows"]["week"], json!({"budget":99,"planned":99}));
+    }
+}
+
+#[test]
 fn mix_shares_one_target_through_the_last_consumers_expiry() {
     for (first, last) in [("a", "b"), ("b", "a")] {
         let mut f = Fleet::new();

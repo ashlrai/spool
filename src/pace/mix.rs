@@ -51,13 +51,24 @@ struct LastUse<'a> {
 // A balance with a distant reset can be spent sooner if every consumer
 // loses access before that reset. Include teams and temporarily unavailable
 // workers here: a busy slot or an empty renewable window can recover.
-fn last_use<'a>(pool: &'a Pool, workers: &Map<Pace>) -> LastUse<'a> {
+// A spent account cap or expiring grant cannot.
+fn last_use<'a>(pool: &'a Pool, source: Source<'_>, workers: &Map<Pace>, at: u64) -> LastUse<'a> {
     let consumers: BTreeSet<_> = pool
         .actions
         .values()
-        .map(|a| a.readers.iter().chain([&a.writer]))
-        .filter(|keys| keys.clone().all(|id| workers.contains_key(id)))
-        .flatten()
+        .filter(|a| {
+            let (groups, windows) = demand(pool, &a.readers, &a.writer);
+            let mut keys = a.readers.iter().chain([&a.writer]);
+            keys.all(|id| workers.contains_key(id))
+                && groups
+                    .iter()
+                    .all(|(id, d)| source.group(pool, id, at).0 >= d.units)
+                && windows.iter().all(|(id, units)| {
+                    !matches!(pool.windows[id], Window::Expires { .. })
+                        || source.window(pool, id, at).0 >= *units
+                })
+        })
+        .flat_map(|a| a.readers.iter().chain([&a.writer]))
         .collect();
     let mut last = LastUse::default();
     for id in consumers {
@@ -141,13 +152,15 @@ pub(super) fn project(pool: &Pool, data: &Value, workers: &Map<Pace>, at: u64) -
             include(&mut window_costs, key, units);
         }
     }
-    let last = last_use(pool, workers);
+    let last = last_use(pool, source, workers, at);
     let mut groups: BTreeMap<_, _> = group_costs
         .into_iter()
         .map(|(id, cost)| {
             let (left, _, _) = source.group(pool, id, at);
             // Undated account limits remain full cumulative caps.
-            let end = pool.groups[id].expires_at.map(|t| t.min(last.groups[id]));
+            let end = pool.groups[id]
+                .expires_at
+                .map(|t| t.min(*last.groups.get(id).unwrap_or(&0)));
             (id, Budget::new(left, end, at, cost))
         })
         .collect();
@@ -155,7 +168,7 @@ pub(super) fn project(pool: &Pool, data: &Value, workers: &Map<Pace>, at: u64) -
         .into_iter()
         .map(|(id, cost)| {
             let (left, end) = source.window(pool, id, at);
-            let end = end.map(|t| t.min(last.windows[id]));
+            let end = end.map(|t| t.min(*last.windows.get(id).unwrap_or(&0)));
             (id, Budget::new(left, end, at, cost))
         })
         .collect();
