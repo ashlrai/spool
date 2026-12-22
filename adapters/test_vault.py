@@ -157,6 +157,10 @@ class VaultTests(unittest.TestCase):
         reply = self.ask(method="HEAD", Authorization=TICKET)
         self.assertEqual((reply.status, reply.read()), (200, b""))
 
+    def test_a_body_length_that_is_not_a_number_is_refused(self):
+        reply = self.ask(content_length="many", Authorization=TICKET)
+        self.assertEqual((reply.status, b"Content-Length" in reply.read()), (400, True))
+
     def test_answers_arrive_as_they_are_written_without_the_key(self):
         reply = self.ask(f"/{self.host}/slow", Authorization=TICKET)
         self.assertEqual(reply.read1(), b"data: one\n\n")
