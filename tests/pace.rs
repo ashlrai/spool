@@ -258,6 +258,31 @@ fn a_reading_after_the_reset_accepts_a_changed_observed_limit() {
 }
 
 #[test]
+fn a_reset_in_milliseconds_cannot_block_later_readings() {
+    let f = Fleet::new();
+    let root = f.root.path();
+    let sample = json!({"version":1,"observed_at":f.at,"windows":{
+        "short":{"remaining_bps":4000,"reset_at":(f.at+300)*1000},
+        "week":{"remaining_bps":100,"reset_at":f.at+604800},
+        "hour":{"remaining_bps":8000,"reset_at":f.at+3500}
+    }});
+    fs::write(root.join("pool.json"), f.pool.to_string()).unwrap();
+    fs::write(root.join("sample.json"), sample.to_string()).unwrap();
+    Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .arg("observe")
+        .stdin(fs::File::open(root.join("sample.json")).unwrap())
+        .output()
+        .unwrap();
+    f.cli(&["observe"]);
+    let usage = f.cli(&["usage"]);
+    let short = &usage["windows"]["short"];
+    assert_eq!(short["error"], Value::Null);
+    assert_eq!(short["remaining"], 40);
+    assert_eq!(short["reset_at"], f.at + 300);
+}
+
+#[test]
 fn a_changed_schedule_reports_the_recorded_window_to_restore() {
     let mut f = Fleet::new();
     f.cli(&["observe"]);
