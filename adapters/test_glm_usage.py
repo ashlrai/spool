@@ -349,6 +349,22 @@ class GlmTests(unittest.TestCase):
             },
         )
 
+    def test_unrecognized_model_unit_is_not_spent_or_called_missing(self):
+        extra = {
+            "type": "TOKENS_LIMIT",
+            "unit": 8,
+            "number": 1,
+            "percentage": 100,
+            "nextResetTime": (NOW + 3600) * 1000,
+        }
+        self.invoke(envelope(SHORT, extra), reason="unrecognized")
+        self.invoke(envelope(SHORT, extra), "--summary", reason="unrecognized")
+        self.invoke(
+            envelope(dict(extra, type="CREDIT_LIMIT")),
+            "--summary",
+            reason="unrecognized",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

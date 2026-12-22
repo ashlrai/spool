@@ -175,7 +175,9 @@ def readings(rows, now, *, summary=False):
             require(type(row.get("number", 1)) is int and row.get("number", 1) == 1)
             period = "weekly"
         else:
-            continue
+            raise QuotaError(
+                "An unrecognized model quota is present. Check the plan in Z.ai before retrying."
+            )
         if period in windows:
             raise QuotaError("Duplicate quota periods. Check the plan in Z.ai before retrying.")
         if row.get("disabled") is True:
