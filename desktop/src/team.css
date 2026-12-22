@@ -6,7 +6,7 @@
 .tmSetup fieldset{border:0;display:grid;gap:8px;min-width:0;padding:0;margin:6px 0}
 .tmSetup legend{color:var(--soft);font-size:12px;margin-bottom:8px}
 .tmSetup label{display:flex;align-items:start;cursor:pointer;gap:11px;border:1px solid var(--rule);border-radius:10px;padding:13px}
-.tmSetup input[type=radio]{margin:2px 0;accent-color:var(--brand);flex-shrink:0;width:14px;height:14px}
+.tmSetup input[type=radio]{margin:2px 0}
 .tmSetup label:has(:checked){background:var(--haze);border-color:var(--tint-edge)}
 .tmSetup label:focus-within{outline:2px solid var(--brand);outline-offset:2px}
 .tmSetup small{display:block;margin-top:4px;font-size:12px;line-height:1.5}
@@ -48,6 +48,8 @@ button.tmRow:not(:disabled):hover>svg:last-child{color:var(--brand)}
 .tmTitle{display:grid;gap:4px;min-width:0}
 .tmTitle b,.tmTitle small,.tmIdentity span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tmIdentity{gap:6px;min-width:0;font-weight:520;color:var(--ink)}
+/* As wide as a brand mark, so names in a column start at one line. */
+.tmIdentity>.lucide{width:20px}
 .tmRoute{min-width:0;color:var(--soft);gap:8px}
 .tmDate,.tmFooter{font-size:11.5px;color:var(--soft);font-variant-numeric:tabular-nums}
 .tmDate{text-align:right}
@@ -100,7 +102,7 @@ dialog.tmWork{width:min(610px,94vw)}
 .tmWorkLine{display:flex;align-items:center;gap:10px;font-size:12.5px;min-width:0}
 .tmWorkLine>label{flex:1;display:flex;gap:12px;align-items:center;min-width:0}
 .tmWorkLine>label:has(input:enabled){cursor:pointer}
-.tmWorkLine input{accent-color:var(--brand);width:15px;height:15px;flex-shrink:0;margin:0}
+.tmWorkLine input{width:15px;height:15px}
 .tmWorkLine label>span{min-width:0;display:grid;gap:5px}
 .tmWorkLine .tmRoute{font-size:12px;flex-wrap:wrap;gap:4px 7px}
 .tmWorkLine .tmRoute small{font-size:11.5px}

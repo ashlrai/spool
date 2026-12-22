@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Cloud, Monitor, Search, UserRound, X } from 'lucide-react'
 import { Brand, identityMark } from './brands'
-import { IconButton } from './ui'
+import { IconButton, openDialog } from './ui'
 import type { BusReport } from './Bus'
 import type { DeviceLink } from './types'
 import type { App } from './useSpool'
@@ -54,11 +54,7 @@ export function DeviceEditor({app,initial,owner,stale,label,close,refresh}:Props
     hosted?agent?{kind:'hosted',owner:agent,platform}:null:ids.length?{kind:'connected',host,agents:ids}:null
   const hostLabel=host==='local'?'This computer':host
   const dismissed=()=>{if(!lock.current)close()}
-  useEffect(()=>{
-    const dialog=modal.current!
-    dialog.showModal()
-    return ()=>dialog.close()
-  },[])
+  useEffect(()=>openDialog(modal.current!),[])
   async function submit(){
     if(!review||lock.current||invalid||failed)return
     lock.current=true;setSaving(true)

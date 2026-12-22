@@ -32,7 +32,8 @@ export function Mode({app}:{app:App}){
       </>:<p>Review this pool before it can use any account.</p>}
       <button className="link" onClick={()=>{setOpen(false);app.open({type:'access'})}}>{access.trusted?'Early resets and monitoring':'Review access'}</button>
     </div>}
-    <button className="modeButton" aria-expanded={open} aria-label={'Spending mode: '+label} title={'Spending mode: '+label} onClick={()=>setOpen(!open)}>
+    {/* Safari leaves a clicked button without focus. Escape has to reach this menu. */}
+    <button className="modeButton" aria-expanded={open} aria-label={'Spending mode: '+label} title={'Spending mode: '+label} onClick={e=>{e.currentTarget.focus();setOpen(!open)}}>
       <Dot tone={app.readError?'bad':access.allIn?'blue':'teal'}/><span>{label}</span><ChevronsUpDown size={13}/></button>
   </div>
 }

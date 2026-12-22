@@ -17,6 +17,7 @@
 .rsGroup>header .iconButton{height:26px;opacity:0;transition:opacity .14s}
 .rsGroup>header .rsGrip{position:absolute;left:0;width:15px;color:var(--quiet);cursor:grab}
 .rsGrid .rsGroup>header .rsGrip{left:-17px}
+.rsGrip:focus-visible{outline-offset:-2px}
 .rsGroup:hover>header .iconButton,.rsGroup>header .iconButton:focus-visible{opacity:1}
 .rsGroup[data-drop]::after{content:"";position:absolute;left:0;right:0;top:-1px;height:2px;background:var(--brand)}
 .rsGroup[data-drop=after]::after{top:auto;bottom:-1px}

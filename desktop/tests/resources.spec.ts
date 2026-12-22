@@ -115,7 +115,14 @@ test('groups are moved by keyboard or mouse, hidden and kept, as a list or a gri
   await expect.poll(()=>groups(page)).toEqual(['Anthropic','OpenAI','Google','Local models','Your computers'])
   await page.getByRole('button',{name:'Move Google, 3 of 5'}).focus()
   await page.keyboard.press('ArrowUp')
-  await expect(page.getByRole('button',{name:'Move Google, 2 of 5'})).toBeFocused()
+  const grip=page.getByRole('button',{name:'Move Google, 2 of 5'})
+  await expect(grip).toBeFocused()
+  // The card cuts off what stands over its edge, so the ring stays inside.
+  await expect(grip).toHaveCSS('outline-style','solid')
+  expect(await grip.evaluate(e=>{
+    const {outlineWidth,outlineOffset}=getComputedStyle(e)
+    return e.getBoundingClientRect().left-parseFloat(outlineWidth)-parseFloat(outlineOffset)-e.closest('.rsList')!.getBoundingClientRect().left
+  })).toBeGreaterThanOrEqual(0)
   await page.keyboard.press('ArrowUp')
   await expect.poll(()=>groups(page)).toEqual(['Google','Anthropic','OpenAI','Local models','Your computers'])
   const head=(name:string)=>page.getByRole('region',{name,exact:true}).locator('header')

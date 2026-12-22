@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Archive, Bot, CheckCheck, Copy, Download, FileDiff, FileUp, FolderOpen, Plus, RefreshCw, ShieldCheck, X } from 'lucide-react'
 import { Brand, identityMark } from './brands'
 import { absolute, elapsed, formatNum, pretty } from './model'
-import { CheckRow, Dot, Empty, IconButton, Spin } from './ui'
+import { CheckRow, Dot, Empty, IconButton, Spin, openDialog } from './ui'
 import { useReport } from './useReport'
 import type { App } from './useSpool'
 import type { TeamReport } from './Team'
@@ -53,12 +53,7 @@ export function ProposalView({app,team}:{app:App;team:TeamReport}){
     mounted.current=true
     return ()=>{mounted.current=false}
   },[])
-  useEffect(()=>{
-    const d=box.current
-    if(!d)return
-    d.showModal()
-    return ()=>d.close()
-  },[panel?.kind])
+  useEffect(()=>box.current?openDialog(box.current):undefined,[panel?.kind])
   useEffect(()=>{
     if(manual){selection.current?.focus();selection.current?.select()}
   },[manual])

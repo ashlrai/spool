@@ -1,12 +1,15 @@
 import { expect } from '@playwright/test'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { Page } from '@playwright/test'
+import type { BrowserContext, Page } from '@playwright/test'
 import { visit } from './app'
 import { createFleet, test } from './native'
 
 const shot=(page:Page,name:string)=>process.env.SPOOL_TEST_SHOTS?
   page.screenshot({path:join(process.env.SPOOL_TEST_SHOTS,name+'.png')}):Promise.resolve()
+// In WebKit a click may always copy, so it has no permission to write.
+const clipboard=(context:BrowserContext)=>context.grantPermissions(
+  context.browser()!.browserType().name()==='webkit'?['clipboard-read']:['clipboard-read','clipboard-write'])
 const copied=(page:Page)=>page.evaluate(()=>navigator.clipboard.readText())
 
 const review=`# Retry review
@@ -54,7 +57,7 @@ graph LR
 `
 
 test('a reply reads as a document, and nothing in it can run',async({page,native,context})=>{
-  await context.grantPermissions(['clipboard-read','clipboard-write'])
+  await clipboard(context)
   createFleet(native.root)
   writeFileSync(join(native.root,'answer.md'),review)
   await native.trust()
@@ -88,7 +91,7 @@ test('a reply reads as a document, and nothing in it can run',async({page,native
 })
 
 test('a long reply opens in a reading view with an outline',async({page,native,context})=>{
-  await context.grantPermissions(['clipboard-read','clipboard-write'])
+  await clipboard(context)
   createFleet(native.root)
   writeFileSync(join(native.root,'answer.md'),review)
   await native.trust()

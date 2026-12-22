@@ -138,11 +138,25 @@ with `upkeep self replace-local --kind cli --expect-installed HASH`. HASH is the
 **Installed sha256** that `upkeep self status` prints. Spool cannot check where these builds
 come from. That is up to you.
 
-### Remove it
+## Remove Spool
 
-Delete the program, `~/.local/share/spool` and, on a Mac, `~/Applications/Spool.app`. On
-Linux, `~/.local/share/Spool` with a capital letter is another folder. It holds the pools
-you made in the app.
+First, stop what is running with `spool queue stop` next to its `pool.json`. If agents may
+use your keys, let Spool forget them while it is still there: `spool vault list` names
+them, `spool vault remove NAME` forgets one. If Spool reads usage in Chrome,
+[remove that](browser.md) too. Then delete these:
+
+| What | Mac | Linux | Windows |
+| --- | --- | --- | --- |
+| The command line | `~/.local/bin/spool` | `~/.local/bin/spool` | `%LOCALAPPDATA%\Programs\Spool` |
+| What it updated itself | `~/.local/share/spool` | `~/.local/share/spool` | `%USERPROFILE%\.local\share\spool` |
+| The app | `Spool.app` | `sudo apt remove spool` | **Settings → Apps** |
+| Its pool and settings | `Spool` and `ai.ashlr.spool` in `~/Library/Application Support` | The same two in `~/.local/share` | The same two in `%APPDATA%` |
+| Accounts, key names, words | `~/.config/spool` | `~/.config/spool` | `%APPDATA%\spool` |
+| Checks that passed | `~/Library/Caches/spool` | `~/.cache/spool` | `%LOCALAPPDATA%\spool` |
+
+The jobs and results of a pool of your own are in `.spool`, beside its `pool.json`. Nothing
+of Spool starts by itself. Your other computers keep the
+[worker you put there](three-macs.md#put-the-worker-on-each).
 
 ## Publish what is on main
 
