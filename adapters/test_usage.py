@@ -187,6 +187,26 @@ print(json.dumps(%r))
         self.fake_cli("agy", f"print(json.dumps({agy()!r}))\nraise SystemExit(1)")
         self.reject({}, *AGY, "--fetch")
 
+    def test_fetch_orphaned_pipe_holders_are_killed(self):
+        home = self.fake_cli(
+            "agy",
+            """
+import subprocess
+assert sys.argv[1:] == ["usage", "--json"]
+assert sys.stdin.read() == ""
+subprocess.Popen([
+    sys.executable,
+    "-I",
+    "-c",
+    "import os,time;from pathlib import Path;time.sleep(1.5);"
+    "Path(os.environ['HOME'],'survived').write_text('yes')",
+])
+""",
+        )
+        self.reject({}, *AGY, "--fetch", "--timeout", "1")
+        time.sleep(2)
+        self.assertFalse((home / "survived").exists())
+
     def test_fetch_limits_total_output_and_elapsed_time(self):
         self.fake_cli("agy", f"print(' ' * (2 * 1024 * 1024) + json.dumps({agy()!r}))")
         self.reject({}, *AGY, "--fetch")

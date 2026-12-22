@@ -354,13 +354,28 @@ def stop(child):
             child.kill()
             child.wait(timeout=1)
         return
+    def group_exists():
+        child.poll()
+        try:
+            os.killpg(child.pid, 0)
+        except ProcessLookupError:
+            return False
+        return True
+
     for sig in (signal.SIGTERM, signal.SIGKILL):
         try:
             child.wait(timeout=0.5)
-            return
         except subprocess.TimeoutExpired:
-            with suppress(ProcessLookupError):
-                os.killpg(child.pid, sig)
+            pass
+        if not group_exists():
+            return
+        with suppress(ProcessLookupError):
+            os.killpg(child.pid, sig)
+        until = time.monotonic() + 0.5
+        while time.monotonic() < until:
+            if not group_exists():
+                return
+            time.sleep(0.01)
     child.wait()
 
 
