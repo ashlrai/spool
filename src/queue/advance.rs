@@ -69,7 +69,10 @@ impl Suite {
             let path = base.join(name).canonicalize()?;
             let parent = path.parent().context("missing mission directory")?;
             let mut m: Mission = read(&path)?;
-            m.root = parent.join(&m.root).canonicalize()?;
+            m.root = parent
+                .join(&m.root)
+                .canonicalize()
+                .with_context(|| format!("missing mission root {}", m.root.display()))?;
             ensure!(m.guards.is_empty(), "list guards as separate plan missions");
             let selected = m.snapshot(parent)?;
             if let Some(first) = missions.first() {
