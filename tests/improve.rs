@@ -259,6 +259,18 @@ fn the_next_request_carries_what_was_measured_on_the_same_files() {
 }
 
 #[test]
+fn a_worktree_whose_folder_was_deleted_comes_back_with_all_that_landed() {
+    let f = Factory::new();
+    assert_eq!(f.round()["landed"], 1);
+    let landed = f.git(&["rev-parse", "spool/improve"]);
+    let tree = f.root().join(".spool/improve/main/tree");
+    fs::remove_dir_all(&tree).unwrap();
+    assert_eq!(f.pass()["landed"], 1);
+    assert_eq!(fs::read_to_string(tree.join("code_.py")).unwrap(), FIXED);
+    assert_eq!(f.git(&["rev-parse", "spool/improve"]), landed);
+}
+
+#[test]
 fn a_refused_change_is_never_committed_and_its_reason_is_remembered() {
     let f = Factory::new();
     let reason = "Callers rely on the error for an empty list, so returning zero would hide it.";

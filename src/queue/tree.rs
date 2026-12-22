@@ -55,6 +55,10 @@ impl Tree {
                 None,
             )?;
             let dir = tree.dir.to_str().context("expected a UTF-8 path")?;
+            // Git still knows a worktree whose folder is gone, and would refuse
+            // to add it again. One that is there without its `.git` stays.
+            let gone = ["worktree", "remove", "--force", dir];
+            transport::project_git(repo, &gone, &[], None)?;
             let args = if known.success {
                 vec!["worktree", "add", dir, branch]
             } else {
