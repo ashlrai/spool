@@ -100,18 +100,24 @@ Add `ship`, and accepted changes go all the way out with nobody in between:
 
 1. Accepted changes are pushed and opened as one pull request on GitHub, with
    what changed and what the judge said about it.
-2. Once its checks pass there, that exact commit is merged. **Without any checks on
-   GitHub, it is merged after two minutes.** The branch has to allow merge commits
-   and ask for no review. Name a service that only comments under `ignore`, and
-   nothing waits for it. `spool improve status` says so when a check has not ended
-   after six hours.
+2. Once all its checks there have passed, also those that wait for others, that exact
+   commit is merged. **Without any checks on GitHub, it is merged after two
+   minutes.** The branch has to allow merge commits and ask for no review. Name a
+   service that only comments under `ignore`, and nothing waits for it. `spool improve
+   status` says so when a check has not ended after six hours.
 3. `then` runs in a clean copy of what was merged, for example to release it.
    `SPOOL_COMMIT` holds the commit. It may take three hours and runs again after a
    failure or a crash, so it must be safe to repeat. It has your environment,
    keys included, and so has any merged code that it builds or runs.
-4. If a check fails on GitHub, the end of its log goes into the next request. The
-   fix goes on top of the same pull request.
-5. What others merged in the meantime is taken in. A waiting change that no
+4. What fails on GitHub runs once more. If it fails again, Spool looks for the change
+   it fails with, by putting only some of them on the branch of the pull request.
+   Among a hundred changes that takes about seven runs, or two when the log names
+   its files. That change is left out, the next request for its area says why, and
+   the rest ships.
+5. If no change is to blame, because the check fails without them too or the branch
+   may not be overwritten, the end of the log goes into the next request. The fix
+   goes on top of the same pull request.
+6. What others merged in the meantime is taken in. A waiting change that no
    longer fits, or breaks a check there, is left out and counts as overtaken.
 
 Nobody is asked for approval. What stays is proof: the change's own test, a
