@@ -92,14 +92,25 @@ pub(in crate::queue) fn prepare<'a>(
     let mut new = vec![];
     for feed in &mut feeds {
         let path = dir.join(format!("{}.json", feed.scanner.opts.id));
-        if path.try_exists()? {
-            ensure!(
-                read::<String>(&path)? == feed.template.pin,
-                "discovery profile, pool or verifier changed for campaign {}; restore them to resume it, or use a new ID to start a new budget",
-                feed.scanner.opts.id
-            );
-        } else if !preview {
-            new.push((path, &feed.template.pin));
+        match path.symlink_metadata() {
+            Ok(meta) => {
+                ensure!(
+                    meta.is_file(),
+                    "invalid discovery pin for campaign {}",
+                    feed.scanner.opts.id
+                );
+                ensure!(
+                    read::<String>(&path)? == feed.template.pin,
+                    "discovery profile, pool or verifier changed for campaign {}; restore them to resume it, or use a new ID to start a new budget",
+                    feed.scanner.opts.id
+                );
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if !preview {
+                    new.push((path, &feed.template.pin));
+                }
+            }
+            Err(error) => return Err(error.into()),
         }
         feed.cap = Capacity::load(q, &feed.template, &feed.scanner.opts.id)?;
     }
