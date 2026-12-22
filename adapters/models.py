@@ -328,7 +328,7 @@ def candidates(source, text):
                 r"^- \[[^\]]{1,120}\]\(/api/docs/models/((?:gpt-|o)[0-9][a-z0-9.-]*)\.md\)", line
             )
         elif source == "grok":
-            if line.startswith("### "):
+            if re.match(r"#{1,3} ", line):
                 in_models = line.strip() == "### Text API Pricing"
             if not in_models:
                 continue
