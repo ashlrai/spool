@@ -114,9 +114,9 @@ Who can do the work, and whose account pays. `spool init`
   own](storage.md#what-no-longer-piles-up) and the variables that `env` lists by name. All
   others are withheld. `host` runs it on [another computer](three-macs.md). `apps`
   lists the [Mac apps](hands.md) it may use.
-  `disabled` switches it off. `spool pool --off WORKER` only gives it no new calls,
-  until `spool pool --on WORKER`. A call that already runs finishes, and the file
-  stays as it is.
+  `disabled` switches it off. `spool pool --off WORKER` only gives it no new jobs,
+  until `spool pool --on WORKER`. A call that already runs finishes, the leader may
+  still ask it, and the file stays as it is.
 - An **action** is a way to do a job: one writer, and up to 16 `readers` that look
   first, at the same time, and tell the writer what they found. `max_attempts`
   lowers the attempts of the mission.

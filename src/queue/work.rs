@@ -391,10 +391,7 @@ impl Queue<'_> {
             || admission.is_some()
             || current.units != new.units
         {
-            save(&self.receipt(&old.id), new)?;
-            if new.status.finished() {
-                self.forget_active(&old.id)?;
-            }
+            self.save_receipt(&current, new)?;
         }
         Ok(true)
     }
@@ -508,6 +505,7 @@ fn reserve_projection(queue: &Queue, ledger: &mut Ledger, pool: &Pool, e: &Entry
             role: "projection".into(),
             total_units: 0,
             until: None,
+            first: false,
         },
     );
 }
