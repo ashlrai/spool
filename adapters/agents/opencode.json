@@ -1,7 +1,5 @@
 {
   "agent": "opencode",
-  "kind": "command",
-  "program": "opencode",
   "version": "1.19.6",
   "argv": [
     "opencode",
@@ -12,12 +10,10 @@
     "local/qwen2.5-coder-1.5b-instruct",
     "Reply with exactly OK"
   ],
-  "exit_code": 0,
   "stdout": "{\"type\":\"step_start\",\"timestamp\":1797996261295,\"sessionID\":\"ses_d5f12d6bfffe3ijJfNmah9sa2q\",\"part\":{\"id\":\"prt_2a0edafa20016Phcmca5qdv531\",\"messageID\":\"msg_2a0ed2b73001IMUGNN4tiziB8k\",\"sessionID\":\"ses_d5f12d6bfffe3ijJfNmah9sa2q\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1797996261377,\"sessionID\":\"ses_d5f12d6bfffe3ijJfNmah9sa2q\",\"part\":{\"id\":\"prt_2a0edafa8001hJjsxacXLV0cqV\",\"messageID\":\"msg_2a0ed2b73001IMUGNN4tiziB8k\",\"sessionID\":\"ses_d5f12d6bfffe3ijJfNmah9sa2q\",\"type\":\"text\",\"text\":\"OK\",\"time\":{\"start\":1797996261288,\"end\":1797996261356}}}\n{\"type\":\"step_finish\",\"timestamp\":1797996261377,\"sessionID\":\"ses_d5f12d6bfffe3ijJfNmah9sa2q\",\"part\":{\"id\":\"prt_2a0edaff1001itNJJKlsrpxQbm\",\"reason\":\"stop\",\"messageID\":\"msg_2a0ed2b73001IMUGNN4tiziB8k\",\"sessionID\":\"ses_d5f12d6bfffe3ijJfNmah9sa2q\",\"type\":\"step-finish\",\"tokens\":{\"total\":7226,\"input\":7224,\"output\":2,\"reasoning\":0,\"cache\":{\"write\":0,\"read\":0}},\"cost\":0}}\n",
-  "stderr": "",
-  "env": {},
   "expect": {
     "model": "local/qwen2.5-coder-1.5b-instruct",
-    "mark": "opencode"
+    "said": "OK",
+    "tokens": 7226
   }
 }

@@ -11,7 +11,7 @@ use crate::{
 use serde_json::{Value, json};
 use std::{
     cmp::Reverse,
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::Path,
 };
 
@@ -233,7 +233,7 @@ impl Spend {
     /// What it took to land a change where a project improves itself, with the
     /// reviews and with all that did not land.
     fn landed(&self, state: &Path) -> Option<Sums> {
-        let mut sums = Sums::new();
+        let (mut sums, mut paid) = (Sums::new(), BTreeSet::new());
         for (landed, jobs) in closed(state) {
             let runs = jobs
                 .iter()
@@ -244,6 +244,12 @@ impl Spend {
             // No other lines came into the project.
             for run in &mut runs[usize::from(landed)..] {
                 run.retain(|name, _| !name.ends_with("_lines"));
+            }
+            // One review can be about many changes, and still costs once.
+            for (job, run) in jobs.into_iter().zip(&mut runs) {
+                if !paid.insert(job) {
+                    run.clear();
+                }
             }
             runs.push(Sums::from([("landed", landed.into())]));
             runs.iter().for_each(|run| add(&mut sums, run));

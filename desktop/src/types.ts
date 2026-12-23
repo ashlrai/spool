@@ -175,7 +175,8 @@ export type Operation =
   | {op:'keyImport';clean:boolean}
   | {op:'accountAdd';name:string;owners:string[];email:string;sshKey:boolean|null}
   | {op:'keyForget'|'accountForget';name:string}
-  | {op:'compute'|'integrations'|'upkeep'|'topology'|'accessReport';refresh:boolean}
+  | {op:'compute';refresh:boolean;cores?:number}
+  | {op:'integrations'|'upkeep'|'topology'|'accessReport';refresh:boolean}
   | {op:'peerSetup';poolSha256:string;host:string;expect?:string}
   | {op:'team'|'teamSync'|'bus'}
   | {op:'busDevice';poolSha256:string;head:number;link:DeviceLink}

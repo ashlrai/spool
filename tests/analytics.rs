@@ -1024,6 +1024,8 @@ fn a_landed_change_costs_its_reviews_and_what_did_not_land_too() {
         }
         log.push(change);
     }
+    // The review of the first was about this one too, and cost once.
+    log[1]["judge"] = json!("judge-1");
     assert!(p.analytics(&[])["spend"]["per_landed_change"].is_null());
     let dir = p.root.path().join(".spool/improve/main");
     fs::create_dir_all(&dir).unwrap();

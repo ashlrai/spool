@@ -98,7 +98,9 @@ FIX = 'pathlib.Path("sum.py").write_text("a + b\\n")\n'
 
 
 @unittest.skipIf(os.name == "nt" or MAC and not FENCE, "needs macOS or Linux, and no fence starts inside another")
-class AnyAgentTests(unittest.TestCase):
+class Desk(unittest.TestCase):
+    """A home, a project and two agents, for the tests here and in test_agents.py."""
+
     def setUp(self):
         room = tempfile.TemporaryDirectory(dir="/var/tmp")  # Bubblewrap gives a program a /tmp of its own.
         self.addCleanup(room.cleanup)
@@ -135,6 +137,8 @@ class AnyAgentTests(unittest.TestCase):
         self.seen = json.loads(seen.read_text()) if seen.exists() else None
         return done.returncode, json.loads(done.stdout)
 
+
+class AnyAgentTests(Desk):
     def test_from_the_request_to_a_proposal(self):
         code, reply = self.work(FIX + """
 pathlib.Path("tool.py").write_text("x")
@@ -259,7 +263,7 @@ update("token_usage", model="model-3", usage="much")
                 # An agent that has ended must not be waited for until the time is up.
                 done = copy.worker("--timeout", "4" if name == "no answer" else "120", do="leave()\n" + do, program=("agent", name))
                 said = "".join(line for line in done.stderr.splitlines() if not line.startswith("{"))
-                stage = "deadline" if name == "no answer" else "transport"
+                stage = {"no answer": "deadline", "signed out": "signed_out"}.get(name, "transport")
                 copy.assertEqual((done.returncode, json.loads(done.stdout), said),
                                  (68, {"version": 1, "status": "worker_stopped", "stage": stage}, reason))
                 if FENCE and name != "newer":
