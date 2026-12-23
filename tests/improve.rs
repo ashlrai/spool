@@ -1736,6 +1736,18 @@ fn a_shipped_change_is_merged_and_released_without_anyone() {
         let row = &f.json(args)["delivery"];
         assert_eq!((&row["last"]["titles"], &row["waits"]), (&last, &waits));
     }
+    // Git takes longer to start than to answer, so it starts once for each.
+    let git = Command::new("sh").args(["-c", "command -v git"]).output();
+    let git = String::from_utf8(git.unwrap().stdout).unwrap();
+    let (own, starts) = (root.join("bin/git"), root.join("starts"));
+    let log = starts.display();
+    let text = format!("#!/bin/sh\necho >> '{log}'\nexec {} \"$@\"\n", git.trim());
+    fs::write(&own, text).unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    fs::set_permissions(&own, mode).unwrap();
+    f.json(&["improve", "status"]);
+    fs::remove_file(own).unwrap();
+    assert_eq!(fs::read_to_string(starts).unwrap().lines().count(), 2);
     let released = fs::read_to_string(root.join("released")).unwrap();
     assert!(
         released.lines().all(|l| l == format!("{merged} {merged}")),

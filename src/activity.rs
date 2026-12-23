@@ -232,8 +232,11 @@ pub(crate) fn scan<T: Send>(
         let meta = path.symlink_metadata().ok().filter(|m| m.is_file())?;
         let modified = meta.modified().ok()?;
         // Nothing is written while an agent works, so ask who still does.
-        (modified >= floor || modified + hour >= floor && alive(dir))
-            .then_some((Reverse(modified), path, meta.len()))
+        (modified >= floor || modified + hour >= floor && alive(dir)).then_some((
+            Reverse(modified),
+            path,
+            meta.len(),
+        ))
     });
     let mut found: Vec<_> = found.into_iter().flatten().collect();
     found.sort_unstable();
