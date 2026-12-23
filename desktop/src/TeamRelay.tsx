@@ -89,7 +89,7 @@ export function TeamRelay({mail,text,team,app,refresh,openReply}:Props){
       <button className={reviewed?'btn primary':'btn'} disabled={busy||!recipient} onClick={()=>void handoff()}>
         {reviewed?<><CheckCheck size={15}/>Queue local copy</>:<>Review copy <ArrowRight size={14}/></>}
       </button>
-    </div>:!copies.length&&<p className="caption">Open Members → MCP setup to add a local mailbox.</p>}
+    </div>:!copies.length&&<p className="caption">MCP setup under Members adds a local mailbox.</p>}
     {reviewed&&recipient&&<b className="tmRelayCheck"><Brand id={identityMark(recipient.provider)??''} size={20}/>Reviewed for {recipient.id} · External text only</b>}
     {review&&!reviewed&&recipient&&<p className="caption" role="status">The team changed. Review the copy again.</p>}
     {issue&&<div className="errorBox" role="alert">{issue}</div>}
