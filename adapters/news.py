@@ -362,7 +362,8 @@ def pipenv_versions(raw):
             raise ValueError("invalid source in the Pipenv lockfile")
         indexes.add(name)
         if source.get("verify_ssl") is True and source.get("url") in (
-                "https://pypi.org/simple", "https://pypi.org/simple/"):
+                "https://pypi.org/simple", "https://pypi.org/simple/",
+                "https://pypi.python.org/simple", "https://pypi.python.org/simple/"):
             public.add(name)
     default = sources[0]["name"] if len(sources) == 1 else None
     versions, skipped = set(), 0
