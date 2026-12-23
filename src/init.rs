@@ -204,6 +204,7 @@ fn starter_pool(
                     limit: if billing == "local" { 100 } else { 5 },
                     billing: billing.into(),
                     expires_at: None,
+                    spare: None,
                 },
             );
         }
@@ -1553,6 +1554,9 @@ mod tests {
                 assert_eq!(fs::read_to_string(dir.join(name))?, content);
             }
             assert!(!reader.join("node_modules").exists());
+            // Without its package, the reader names this same step.
+            let says = fs::read_to_string(reader.join("read.mjs"))?;
+            assert!(says.contains(&CLAUDE_INSTALL.join(" ")));
             assert!(
                 fs::read_to_string(dir.join(".gitignore"))?.contains("claude-usage/node_modules/")
             );

@@ -8,9 +8,10 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import compute as m
 
@@ -20,7 +21,8 @@ FIELDS = {
     "ram_total_bytes", "ram_available_bytes", "swap_total_bytes", "swap_used_bytes",
     "swap_in_bytes_per_sec", "swap_out_bytes_per_sec", "load_1m", "compressed_bytes",
     "commit_limit_bytes", "commit_used_bytes", "memory_pressure", "pressure",
-    "disk_total_bytes", "disk_free_bytes", "disk_available_bytes", "disk_pressure",
+    "disk_total_bytes", "disk_free_bytes", "disk_available_bytes", "disk_pressure", "model_servers",
+    "on_battery",
 }
 
 
@@ -39,9 +41,11 @@ class Fixture:
                     swap_used_bytes=50, memory_pressure="normal")
 
 
-def sample(machine, seconds=0.25):
+def sample(machine, seconds=0.25, programs=()):
+    # This computer may run a model server itself.
     with patch.object(m.time, "monotonic", side_effect=[0, seconds]), \
             patch.object(m.time, "sleep") as sleep, \
+            patch.object(m, "running", side_effect=[programs]), \
             patch.object(m.os, "getloadavg", return_value=(1.2346, 4, 5), create=True):
         result = m.sample(machine)
     sleep.assert_called_once_with(0.25)
@@ -160,6 +164,69 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(row["swap_in_bytes_per_sec"], 4096)
         self.assertEqual(row["swap_out_bytes_per_sec"], 8192)
         self.assertEqual(row["pressure"], "normal")
+
+    def test_model_servers_are_told_by_name_with_what_all_their_programs_hold(self):
+        def names(*commands):
+            return [row["name"] for row in m.model_servers((m.GIB, 1, command) for command in commands)]
+        for command, name in {
+            "ollama serve": "Ollama",
+            "/Applications/Ollama.app/Contents/Resources/ollama runner --model /private/a": "Ollama",
+            "ollama.exe": "Ollama",
+            "omlx-server": "oMLX",
+            "omlx-server: idle": "oMLX",
+            "/opt/bin/llama-server -m a.gguf": "llama-server",
+            "/usr/bin/python3.12 -m mlx_lm.server --port 1": "MLX LM",
+            "python3 -I /opt/bin/vllm serve a": "vLLM",
+            "/Applications/LM Studio.app/Contents/MacOS/LM Studio --run": "LM Studio",
+            "LM Studio.exe": "LM Studio",
+            "/home/a/.lmstudio/bin/node server.js": "LM Studio",
+        }.items():
+            self.assertEqual(names(command), [name], command)
+        # Files and folders that are only called so are none.
+        self.assertEqual(names("vim ollama", "/src/ollama/build --all", "python3 ollama_client.py",
+                               "python3 -c import vllm", "grep omlx", "myollama serve", ""), [])
+        row = sample(Fixture(), programs=[
+            (m.GIB, 1.5, "ollama serve --key private"), (3 * m.GIB, 2, "ollama runner"),
+            (m.GIB - 1, 9, "vllm serve"), (9 * m.GIB, 9, "cc")])
+        self.assertEqual(row["model_servers"], [dict(name="Ollama", memory_bytes=4 * m.GIB, cpu_ms=3500)])
+        row = sample(Fixture(), programs=subprocess.TimeoutExpired("ps", 5))
+        self.assertEqual(row["model_servers"], [])
+
+    def test_programs_are_read_as_macos_and_linux_print_them(self):
+        text = (b"  1024     0:01.50 /sbin/launchd\n1048576   90:12.42 omlx-server  -a b\n"
+                b"  2048 1-02:03:04 ollama serve\n     0 00:00:00 \n")
+        with patch.object(m.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, text)):
+            rows = list(m.running())
+        self.assertEqual(rows, [(1024**2, 1.5, "/sbin/launchd"), (m.GIB, 5412.42, "omlx-server  -a b"),
+                                (2 * 1024**2, 93784, "ollama serve"), (0, 0, "")])
+
+    def test_each_system_says_whether_it_runs_on_its_battery(self):
+        def new(kind):
+            return kind.__new__(kind)
+        for left, battery in ((-2.0, False), (-1.0, True), (3600.0, True)):
+            lib = Mock(IOPSGetTimeRemainingEstimate=Mock(return_value=left))
+            with patch.object(m.c, "CDLL", return_value=lib):
+                self.assertIs(new(m.Mac).on_battery(), battery)
+        for line, battery in ((0, True), (1, False), (255, None)):
+            host = new(m.Windows)
+            host.kernel = Mock(GetSystemPowerStatus=lambda status: status.__setitem__(0, line) or 1)
+            self.assertIs(host.on_battery(), battery)
+        with tempfile.TemporaryDirectory() as root:
+            host = new(m.Linux)
+            host.supplies = Path(root)
+            self.assertFalse(host.on_battery())
+            for name, said, battery in (
+                ("AC", dict(type="Mains", online="0"), False),
+                ("mouse", dict(type="Battery", status="Discharging", scope="Device"), False),
+                ("BAT0", dict(type="Battery", status="Charging"), False),
+                ("BAT0", dict(type="Battery", status="Discharging"), True),
+            ):
+                (Path(root) / name).mkdir(exist_ok=True)
+                for file, text in said.items():
+                    (Path(root) / name / file).write_text(text + "\n")
+                self.assertIs(host.on_battery(), battery, name)
+        if sys.platform == "darwin":
+            self.assertIn(m.Mac().on_battery(), (True, False))
 
     def test_gaps_regressions_and_suspend_never_invent_an_idle_sample(self):
         for last in (None, (99, 150), (150, 50), (100, 100)):
@@ -390,6 +457,56 @@ class ComputeTests(unittest.TestCase):
                 missing = host.memory()
             self.assertIsNone(missing["swap_used_bytes"])
             self.assertEqual(missing["commit_used_bytes"], row["commit_used_bytes"])
+
+    def test_windows_names_the_programs_it_may_look_at_and_closes_them_again(self):
+        paths = {1: None, 2: "C:\\Program Files\\Ollama\\ollama.exe",
+                 3: "C:\\Users\\a\\.LMStudio\\bin\\node.exe", 4: "C:\\Windows\\explorer.exe"}
+        still_open = []
+
+        def open_process(rights, inherit, pid):
+            if rights.value != 0x1000 or paths[pid.value] is None:
+                return None
+            still_open.append(pid.value)
+            return pid.value
+
+        class Kernel:
+            OpenProcess = staticmethod(open_process)
+
+            @staticmethod
+            def K32EnumProcesses(ids, size, used):
+                ids[:len(paths)] = list(paths)
+                used._obj.value = 4 * len(paths)
+                return 1
+
+            @staticmethod
+            def QueryFullProcessImageNameW(program, flags, path, length):
+                path.value = paths[program.value]
+                return 1
+
+            @staticmethod
+            def K32GetProcessMemoryInfo(program, memory, size):
+                if size != c.sizeof(m.ProcessMemory):
+                    raise AssertionError("wrong memory structure size")
+                memory._obj.used = program.value * m.GIB
+                return 1
+
+            @staticmethod
+            def GetProcessTimes(program, made, ended, kernel, user):
+                kernel._obj.value, user._obj.value = 10_000_000, 5_000_000
+                return 1
+
+            @staticmethod
+            def CloseHandle(program):
+                still_open.remove(program.value)
+
+        host = m.Windows.__new__(m.Windows)
+        host.kernel = Kernel()
+        self.assertEqual(m.model_servers(host.running()), [
+            dict(name="LM Studio", memory_bytes=3 * m.GIB, cpu_ms=1500),
+            dict(name="Ollama", memory_bytes=2 * m.GIB, cpu_ms=1500)])
+        self.assertEqual(still_open, [])
+        # A handle is as wide as a pointer. By default ctypes would cut it off.
+        self.assertIs(open_process.restype, c.c_void_p)
 
     def test_windows_physical_fallback_never_substitutes_commit_for_swap(self):
         class Limited:
