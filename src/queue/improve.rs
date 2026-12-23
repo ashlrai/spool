@@ -1862,7 +1862,8 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         if rests && Instant::now() < end && newest::aim(state, false).is_some() {
             break "changes";
         }
-        let busy = p.progress.delivery.open()
+        let busy = build.busy()
+            || p.progress.delivery.open()
             || p.progress.tracker.sorting()
             || p.progress.log.iter().any(|c| c.state.open())
             || look::waits(&p);

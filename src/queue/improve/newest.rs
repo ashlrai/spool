@@ -410,6 +410,12 @@ pub(crate) fn text(report: &Value) -> String {
 #[derive(Default)]
 pub(super) struct Watch(Option<(String, JoinHandle<Result<Option<PathBuf>>>)>);
 
+impl Watch {
+    pub(super) fn busy(&self) -> bool {
+        self.0.is_some()
+    }
+}
+
 pub(super) fn step(p: &Round, watch: &mut Watch) -> Result<()> {
     let (Some(switch), Some(ship)) = (&p.program.newest, &p.program.ship) else {
         return Ok(());
@@ -418,7 +424,10 @@ pub(super) fn step(p: &Round, watch: &mut Watch) -> Result<()> {
     if let Some((commit, run)) = watch.0.take_if(|(_, run)| run.is_finished()) {
         let built = run.join().unwrap_or_else(|_| Err(anyhow!("it broke off")));
         let (own, before) = (own()?, Hour::now(p.pool, state)?);
-        return change(state, |record| record.built(built, commit, own, before));
+        return change(state, |record| {
+            record.looked = now();
+            record.built(built, commit, own, before);
+        });
     }
     let record = load(state);
     let open = matches!(record.stage, Stage::Rest | Stage::Kept | Stage::Back);
@@ -466,6 +475,7 @@ pub(super) fn step(p: &Round, watch: &mut Watch) -> Result<()> {
             .to_string_lossy()
             .into(),
     };
+    change(state, |current| current.looked = record.looked)?;
     watch.0 = Some((commit, thread::spawn(move || work.run())));
     Ok(())
 }

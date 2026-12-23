@@ -501,6 +501,18 @@ fn turning_updates_off_prevents_a_staged_switch() {
 }
 
 #[test]
+fn a_loop_with_nothing_left_to_improve_finishes_its_build() {
+    let f = Factory::new();
+    f.config(true);
+    let mut config = f.read("improve.json");
+    config["budget"] = json!(0);
+    f.save("improve.json", config);
+    f.json(&["improve", "continue"]);
+    success(f.run("20"));
+    assert_eq!(f.newest()["stage"], "ready");
+}
+
+#[test]
 fn status_says_what_runs_and_when_and_what_both_hours_gave() {
     let f = Factory::new();
     f.ready();
