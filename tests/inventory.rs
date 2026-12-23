@@ -1675,6 +1675,11 @@ fn a_capability_reading_from_the_future_keeps_the_saved_one() {
     let map = p.ok(&refresh);
     assert!(!failed(&map));
     assert_eq!(node(&map, &host)["observed_at"], p.now + 10);
+    assert_eq!(node(&map, &host)["state"], "observed");
+    assert_eq!(
+        node(&map, &format!("tool:{PEER}:codex"))["state"],
+        "detected"
+    );
 }
 
 fn sign_ins(at: u64) -> Value {
