@@ -316,6 +316,21 @@ pub(super) fn shorten(text: &mut String, max: usize) {
     text.truncate(end);
 }
 
+/// What these lines of a log say, from the first that tells what failed.
+fn reason(lines: &[impl AsRef<str>]) -> String {
+    let lines = lines.iter().map(|l| l.as_ref().trim());
+    let from = lines.clone().position(checks::fails);
+    let text = lines
+        .skip(from.unwrap_or(0))
+        .filter(|l| l.contains(char::is_alphanumeric));
+    let mut text = text.collect::<Vec<_>>().join(" | ");
+    if from.is_none() {
+        return end(&text, 800);
+    }
+    shorten(&mut text, 1400);
+    text
+}
+
 /// The last letters of a text. A log says at its end what went wrong.
 fn end(text: &str, most: usize) -> String {
     let skip = text.chars().count().saturating_sub(most);
@@ -785,16 +800,15 @@ impl Hub<'_> {
         made.retain(|(_, text)| text.contains("\nSpool-Job: "));
         let mut out = vec![];
         for check in bad {
-            let said = self.said(check);
-            if let Some(change) =
-                self.tree
-                    .pointed(&said, &d.commit, made.iter().map(|(c, _)| c))?
-            {
-                out.push(Out {
-                    change: change.clone(),
-                    why: why(named(check), &said),
-                    guess: true,
-                });
+            for said in self.faults(check) {
+                let made = made.iter().map(|(c, _)| c);
+                if let Some(change) = self.tree.pointed(&said, &d.commit, made)? {
+                    out.push(Out {
+                        change: change.clone(),
+                        why: why(named(check), &said),
+                        guess: true,
+                    });
+                }
             }
         }
         Ok(out)
@@ -963,6 +977,14 @@ impl Hub<'_> {
 
     /// What the log of a failed check says about it, as one line of text.
     fn said(&self, check: &Value) -> String {
+        let mut text = self.faults(check).join(" | ");
+        shorten(&mut text, 1400);
+        text
+    }
+
+    /// The same, one for each of ours that failed in it. A job runs many of them,
+    /// and each can be the fault of another change.
+    fn faults(&self, check: &Value) -> Vec<String> {
         // Each line begins with its job, its step and the time.
         let plain = |l: &'_ str| {
             let text = l.splitn(3, '\t').last().unwrap_or(l);
@@ -981,25 +1003,15 @@ impl Hub<'_> {
             let mut report = serde_json::Deserializer::from_str(&report).into_iter::<Value>();
             let report = report.next().and_then(Result::ok).unwrap_or_default();
             let failed = report["failed"].as_array().into_iter().flatten();
-            let ends: Vec<_> = failed.filter_map(|f| f["end"].as_str()).collect();
+            let ends = failed.filter_map(|f| f["end"].as_str());
+            let ends: Vec<_> = ends
+                .map(|end| reason(&Vec::from_iter(end.lines())))
+                .collect();
             if !ends.is_empty() {
-                lines = ends.join("\n").lines().map(str::to_owned).collect();
+                return ends;
             }
         }
-        let from = lines.iter().position(|line| checks::fails(line));
-        let text: Vec<_> = lines[from.unwrap_or(0)..]
-            .iter()
-            .map(|l| l.trim())
-            .collect();
-        let text = text
-            .into_iter()
-            .filter(|l| l.contains(char::is_alphanumeric));
-        let mut text = text.collect::<Vec<_>>().join(" | ");
-        if from.is_none() {
-            return end(&text, 800);
-        }
-        shorten(&mut text, 1400);
-        text
+        vec![reason(&lines)]
     }
 
     /// Write down how long the changes in this merge were under way.
