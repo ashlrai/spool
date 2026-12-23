@@ -55,6 +55,7 @@ class Shop:
         self.items.get_accessible().set_name("Items")
         for number in range(1, 61):
             self.items.add(gtk.Label(label=f"Item {number}", margin=4))
+        self.items.connect("row-selected", self.show_item)
         self.items.connect("row-activated", self.show_item)
         scroll.add(self.items)
         content.pack_start(scroll, True, True, 0)
@@ -146,7 +147,8 @@ class Shop:
         self.dialog = None
 
     def show_item(self, _list, row):
-        self.set_status(f"Selected {row.get_child().get_text()}")
+        if row is not None:
+            self.set_status(f"Selected {row.get_child().get_text()}")
 
     def load_preview(self, _button):
         if self.preview_timer is not None:
