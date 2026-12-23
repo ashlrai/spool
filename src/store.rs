@@ -78,6 +78,24 @@ pub(crate) fn home() -> Result<PathBuf> {
     Ok(base.join("spool"))
 }
 
+/// Where Spool keeps what it can make again, for every project of this person.
+pub(crate) fn cache() -> Result<PathBuf> {
+    use std::env::var_os;
+    let base = if let Some(dir) = var_os("XDG_CACHE_HOME") {
+        PathBuf::from(dir)
+    } else if cfg!(windows) {
+        PathBuf::from(var_os("LOCALAPPDATA").context("LOCALAPPDATA is not set")?)
+    } else {
+        let home = PathBuf::from(var_os("HOME").context("HOME is not set")?);
+        home.join(if cfg!(target_os = "macos") {
+            "Library/Caches"
+        } else {
+            ".cache"
+        })
+    };
+    Ok(base.join("spool"))
+}
+
 pub fn save<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     let dir = path.parent().unwrap();
     // One write. Straight to the file would be a system call per JSON token,
@@ -154,7 +172,8 @@ pub(crate) fn sync_directory(_dir: &Path) -> Result<()> {
 /// Part of what every command says that finds another one at its work.
 pub(crate) const BUSY: &str = "busy, another coordinator holds the lock";
 
-fn lock_file(path: &Path) -> std::io::Result<File> {
+/// A file that is there to be locked. A lock ends with its program.
+pub(crate) fn lock_file(path: &Path) -> std::io::Result<File> {
     let mut file = File::options();
     file.read(true).write(true).create(true).truncate(false);
     file.open(path)
