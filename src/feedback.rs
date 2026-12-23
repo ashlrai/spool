@@ -39,17 +39,15 @@ pub fn select(approved: &Map<String>, stdout: &[u8]) -> Vec<String> {
 }
 
 /// An older edit that failed would only fail again. Name each one once,
-/// newest first, while they fit beside the last. When one does not fit,
-/// name its files so the next attempt does not make that edit again.
+/// newest first, while they fit beside the last.
 fn with_earlier(
     rec: &Record,
     prior: u8,
     edits: &Map<String>,
     mut writer: String,
-    mut tell: impl FnMut(&[&Map<String>], &[Vec<&String>]) -> String,
+    mut tell: impl FnMut(&[&Map<String>]) -> String,
 ) -> String {
     let mut earlier: Vec<&Map<String>> = vec![];
-    let mut omitted: Vec<Vec<&String>> = vec![];
     for older in (1..prior).rev() {
         let start = format!("{older}-writer-");
         let found = rec.replies.iter().find(|(id, _)| id.starts_with(&start));
@@ -60,19 +58,9 @@ fn with_earlier(
             continue;
         }
         earlier.push(&reply.edits);
-        let text = tell(&earlier, &omitted);
+        let text = tell(&earlier);
         if text.len() > LIMIT {
             earlier.pop();
-            let names: Vec<&String> = reply.edits.keys().collect();
-            if !omitted.iter().any(|old| old == &names) {
-                omitted.push(names);
-                let named = tell(&earlier, &omitted);
-                if named.len() <= LIMIT {
-                    writer = named;
-                } else {
-                    omitted.pop();
-                }
-            }
             continue;
         }
         writer = text;
@@ -132,21 +120,11 @@ impl Feedback {
                     .or_else(|| fits(format!(" as a diff:\n{}", changed(files, edits)?)))
                     .or_else(|| fits(format!("{long} Files edited: {names}")))
                     .unwrap_or_else(|| say(long));
-                let writer = with_earlier(rec, prior, edits, writer.clone(), |earlier, omitted| {
-                    let mut text = writer.clone();
-                    if !earlier.is_empty() {
-                        text.push_str(&format!(
-                            " Earlier edits that also failed: {}",
-                            json!(earlier)
-                        ));
-                    }
-                    if !omitted.is_empty() {
-                        text.push_str(&format!(
-                            " Earlier edits were too long to include. Files edited: {}",
-                            json!(omitted)
-                        ));
-                    }
-                    text
+                let writer = with_earlier(rec, prior, edits, writer.clone(), |earlier| {
+                    format!(
+                        "{writer} Earlier edits that also failed: {}",
+                        json!(earlier)
+                    )
                 });
                 Self {
                     reader: "Previous proposal failed. Try a different approach.".into(),
@@ -217,23 +195,13 @@ impl Feedback {
             let plan = rec.events.first();
             let as_before = plan.is_some_and(|plan| plan["detail"]["as_before"] == true);
             let diff = || changed(files, edits).filter(|_| !as_before);
-            let told = fits("previous_edits", json!(edits))
+            let mut told = fits("previous_edits", json!(edits))
                 .or_else(|| fits("previous_diff", json!(diff()?)))
                 .or_else(|| fits("previous_edits_omitted", json!(names)))
                 .unwrap_or_else(|| message.clone());
-            writer = with_earlier(rec, prior, edits, told.to_string(), |earlier, omitted| {
-                let mut fuller = told.clone();
-                if !earlier.is_empty() {
-                    fuller["earlier_edits"] = json!(earlier);
-                }
-                if !omitted.is_empty() {
-                    fuller["earlier_edits_omitted"] = json!(omitted);
-                    if fuller.get("message").is_none() {
-                        fuller["message"] =
-                            json!("Earlier edits were too long to include. Try a different edit.");
-                    }
-                }
-                fuller.to_string()
+            writer = with_earlier(rec, prior, edits, told.to_string(), |earlier| {
+                told["earlier_edits"] = json!(earlier);
+                told.to_string()
             });
         }
         Ok(Self { reader, writer })
