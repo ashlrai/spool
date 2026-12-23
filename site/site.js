@@ -9,11 +9,11 @@ const mix = (a, b, p) => a + (b - a) * p
 /* One picture, four shapes: a tangle, a map, a night and a loop. Every tool
    keeps its bead and its piece of thread from one shape to the next. */
 function story(canvas) {
-  const ctx = canvas.getContext('2d'), steps = all('.step'), marks = all('[data-mark]')
-  const still = matchMedia('(prefers-reduced-motion: reduce)'), dark = matchMedia('(prefers-color-scheme: dark)')
+  const root = one('.story'), words = one('.words'), steps = all('.step'), marks = all('[data-mark]'), pictures = [canvas]
+  const still = matchMedia('(prefers-reduced-motion: reduce)'), dark = matchMedia('(prefers-color-scheme: dark)'), small = matchMedia('(max-width: 900px)')
   const POINTS = 24, CELL = 128, ROW = 8, TURN = 110 // TURN: seconds to go round the loop
   const sprite = new Image(), logo = new Image(), beads = document.createElement('canvas')
-  let W, H, wide, color, tools, groups, shapes, hub, time, ring, spots = [], hot = -1, seen = true, asked = 0, seed
+  let ctx = canvas.getContext('2d'), W, H, wide, whole, pinned, stride, part, color, tools, groups, shapes, hub, time, ring, spots = [], hot = -1, seen = true, asked = 0, seed
 
   const random = () => (seed = seed * 16807 % 2147483647) / 2147483647
   const thread = at => Float64Array.from({length: POINTS * 2}, (_, j) => at((j >> 1) / (POINTS - 1))[j & 1])
@@ -50,34 +50,50 @@ function story(canvas) {
 
   function measure() {
     const dpr = min(2, devicePixelRatio || 1)
+    wide = !small.matches
+    // On a phone the words stay with the picture, below it or beside it. Where
+    // they leave it no room, each part has a picture of its own.
+    root.classList.toggle('pinned', pinned = !wide && !still.matches)
+    const text = steps[1].getBoundingClientRect(), above = text.top - words.getBoundingClientRect().top, beside = text.right < innerWidth * .7
+    const room = words.clientHeight
+    if (pinned && (beside ? room < text.height + 24 : above < 240)) root.classList.toggle('pinned', pinned = false)
+    root.classList.toggle('plain', !wide && !pinned)
+    if (!wide && !pinned) for (const el of steps.slice(pictures.length)) {
+      el.prepend(pictures[pictures.length] = document.createElement('canvas'))
+    }
     W = canvas.clientWidth
     H = canvas.clientHeight
-    wide = W > 900
     seed = 11
-    canvas.width = W * dpr
-    canvas.height = H * dpr
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    for (const el of pictures) {
+      el.width = W * dpr
+      el.height = H * dpr
+      el.getContext('2d').setTransform(dpr, 0, 0, dpr, 0, 0)
+    }
+    ctx = canvas.getContext('2d')
+    // How far to scroll from one part to the next. The first is there as soon as the picture stands.
+    stride = (root.offsetHeight - steps[0].offsetHeight - H) / 2.8
+    const left = wide ? max(...steps.slice(1).map(s => s.getBoundingClientRect().left + 480)) + 46 : pinned && beside ? text.right + 20 : 16
+    const box = {x: left, y: wide ? 96 : 14, w: W - left - (wide ? 48 : 16), h: wide ? H - 140 : (!pinned ? H : beside ? room : above) - 28}
+    whole = wide || min(box.w, box.h) > 600
     groups = all('.tools section').map(el => {
       const mine = all('[data-mark]', el)
-      return {name: one('h3', el).textContent, mine: wide ? mine : mine.slice(0, mine.length / 2)}
+      return {name: one('h3', el).textContent.split(wide ? '\n' : ' and ')[0], mine: whole ? mine : mine.slice(0, mine.length / 2)}
     })
     tools = groups.flatMap((g, group) => g.mine.map(el => (
       {name: el.textContent, mark: el.dataset.mark, thread: el.dataset.thread, cell: marks.indexOf(el), group})))
-    const left = wide ? max(...steps.slice(1).map(s => s.getBoundingClientRect().left + 480)) + 46 : 16
-    const box = {x: left, y: wide ? 96 : 14, w: W - left - (wide ? 48 : 16), h: H - (wide ? 140 : 28)}
     shapes = [tangle(), map(box), night(box), loop(box)]
   }
 
   function tangle() {
-    const top = steps[0].getBoundingClientRect().top, size = wide ? 50 : 36, at = []
-    const words = wide ? all('.step:first-of-type > *').map(el => el.getBoundingClientRect()) : []
-    const taken = ([x, y]) => words.some(r => x > r.left - 46 && x < r.right + 40 && y > r.top - top - 40 && y < r.bottom - top + 40)
+    const top = steps[0].getBoundingClientRect().top, size = whole ? 50 : 38, deep = pinned ? H * .8 : H, at = []
+    const text = wide ? [...steps[0].children].map(el => el.getBoundingClientRect()) : []
+    const taken = ([x, y]) => text.some(r => x > r.left - 46 && x < r.right + 40 && y > r.top - top - 40 && y < r.bottom - top + 40)
     while (at.length < tools.length) {
       let best, far = -1
       for (let t = 0; t < 6; t++) {
         const a = random() * 2 * PI, r = random() ** .6
-        const p = wide ? [W * .73 + cos(a) * r * W * .36, H * .53 + sin(a) * r * H * .52] : [W / 2 + cos(a) * r * W * .5, H / 2 + sin(a) * r * H * .48]
-        if (taken(p) || p[1] < (wide ? 84 : 20) || p[1] > H - 24 || p[0] > W - 20 || p[0] < 20) continue
+        const p = wide ? [W * .73 + cos(a) * r * W * .36, H * .53 + sin(a) * r * H * .52] : [random() * W, random() * deep]
+        if (taken(p) || p[1] < (wide ? 84 : 24) || p[1] > H - 24 || p[0] > W - 20 || p[0] < 20) continue
         const near = min(1e4, ...at.map(q => hypot(p[0] - q[0], p[1] - q[1])))
         if (near > far) [best, far] = [p, near]
       }
@@ -111,30 +127,34 @@ function story(canvas) {
     }
   }
 
-  /* Who works on the left, what they work with on the right, Spool between. */
+  /* Who works on the left, what they work with on the right, Spool between. On
+     a phone the ones are above it and the others below. */
   function map(box) {
-    const columns = wide ? 4 : 3, label = wide ? 34 : 20, gap = 12, at = [], line = []
-    const rows = g => Math.ceil(g.mine.length / columns), tall = side => side.reduce((n, g) => n + rows(g), 0)
-    const sides = [groups.slice(0, 3), groups.slice(3)]
-    const cell = min(58, box.w * (wide ? .32 : .36) / columns, (box.h - 4 * label - 3 * gap) / max(...sides.map(tall)))
-    hub = {x: box.x + box.w / 2, y: box.y + box.h / 2, size: cell * (wide ? 2 : 1.5), labels: []}
+    const deep = whole ? 4 : 2, label = wide ? 34 : 18, gap = 12, at = [], line = []
+    const rows = g => Math.ceil(g.mine.length / deep), long = side => side.reduce((n, g) => n + rows(g), 0)
+    const sides = [groups.slice(0, 3), groups.slice(3)], most = max(...sides.map(long))
+    const cell = wide ? min(58, box.w * .32 / deep, (box.h - 4 * label - 3 * gap) / most) : min(64, (box.w - 3 * gap) / most, (box.h - 2 * label) / (2 * deep + 2))
+    const turn = (u, v) => wide ? [u, v] : [v, u] // u leads to Spool, v along the groups.
+    hub = {x: box.x + box.w / 2, y: box.y + box.h / 2, size: cell * (wide ? 2 : 1.6), labels: []}
+    const [u0, v0] = turn(hub.x, hub.y), reach = wide ? box.w / 2 : min(box.h / 2 - label, cell * (deep + 3)), near = reach - deep * cell
+    type(12, 600)
     sides.forEach((side, right) => {
-      const x0 = right ? box.x + box.w - columns * cell : box.x, edge = right ? x0 : x0 + columns * cell
-      let y = hub.y - (tall(side) * cell + side.length * label + (side.length - 1) * gap) / 2, row = 0
-      for (const g of side) {
-        hub.labels.push([g.name, x0 + 6, y + label - 13])
-        y += label
-        g.mine.forEach((_, i) => {
-          const c = i % columns, r = floor(i / columns), u = x0 + (c + .5) * cell, v = y + (r + .5) * cell
-          const end = hub.y + (row + r - (tall(side) - 1) / 2) * hub.size * .09 + (c - 1.5) * 1.6
-          at.push([u, v, cell * .8, 0, 1])
+      const start = right ? u0 + near : u0 - reach, edge = right ? start : u0 - near
+      let v = v0 - (long(side) * cell + (wide ? side.length * label : 0) + (side.length - 1) * gap) / 2, row = 0
+      for (const {name, mine} of side) {
+        if (wide) hub.labels.push([name, start + 6, (v += label) - 13])
+        else hub.labels.push([name, min(v + 5, box.x + box.w - ctx.measureText(name).width), right ? u0 + reach + 14 : u0 - reach - 6])
+        mine.forEach((_, i) => {
+          const c = i % deep, r = floor(i / deep), u = start + (c + .5) * cell, w = v + (r + .5) * cell
+          const end = v0 + (row + r - (long(side) - 1) / 2) * hub.size * .09 + (c - (deep - 1) / 2) * 1.6
+          at.push([...turn(u, w), cell * .8, 0, 1])
           line.push(thread(t => {
-            const x = mix(u, hub.x, t)
-            return [x, mix(v, end, ease(clamp((x - edge) / (hub.x - edge))))]
+            const q = mix(u, u0, t)
+            return turn(q, mix(w, end, ease(clamp((q - edge) / (u0 - edge)))))
           }))
         })
-        row += rows(g)
-        y += rows(g) * cell + gap
+        row += Math.ceil(mine.length / deep)
+        v += Math.ceil(mine.length / deep) * cell + gap
       }
     })
     return {at, line, width: 2, alpha: .8, own: 1}
@@ -142,17 +162,17 @@ function story(canvas) {
 
   /* Every bar is a run from the table on the page. */
   function night(box) {
-    const lanes = [], runs = [], kept = []
+    const lanes = [], runs = [], kept = [], when = el => Date.parse(el.dateTime.slice(0, 19) + 'Z') // As the clock there said it.
     for (const tr of all('#night tbody tr')) {
       const landed = tr.dataset.state === 'landed'
       const mine = all('[data-lane]', tr).map(el => {
-        const [from, to] = all('time', el).map(t => Date.parse(t.dateTime)), id = el.dataset.lane
+        const [from, to] = all('time', el).map(when), id = el.dataset.lane
         let lane = lanes.find(l => l.id === id)
         if (!lane) lanes.push(lane = {id, name: el.firstChild.textContent.trim(), rows: [], tool: tools.findIndex(t => t.mark === el.dataset.tool)})
         return {from, to, lane, landed, froze: el.dataset.end === 'stopped', judged: el.parentElement.cellIndex === 2}
       })
       runs.push(...mine)
-      if (landed) kept.push({at: Date.parse(one('td:last-child time', tr).dateTime), runs: mine.filter(r => !r.froze)})
+      if (landed) kept.push({at: when(one('td:last-child time', tr)), runs: mine.filter(r => !r.froze)})
     }
     lanes.sort((a, b) => a.name.localeCompare(b.name))
     runs.sort((a, b) => a.from - b.from)
@@ -161,17 +181,23 @@ function story(canvas) {
       if (r.row < 0) r.row = r.lane.rows.length
       r.lane.rows[r.row] = r.to
     }
+    // On a phone the key stands above the picture, and everything is closer together.
+    const key = one('.key'), top = pinned ? key.offsetTop + key.offsetHeight + 4 : box.y, room = box.y + box.h - top, foot = wide ? 40 : 26
     const start = min(...runs.map(r => r.from)) - 3e5, stop = max(...runs.map(r => r.to)) + 1e5
     const count = lanes.reduce((n, l) => n + l.rows.length, 0), x0 = box.x + (wide ? 58 : 40), x1 = box.x + box.w
-    const step = min(27, (box.h - 70 - lanes.length * 26) / (count + 1.5))
-    let y = box.y + (box.h - count * step - lanes.length * 26 - step * 1.5 - 30) / 2
+    const steps = head => min(27, (room - 30 - foot - lanes.length * (head + 4)) / (count + 1.5)), head = wide ? 22 : steps(16) > 9 ? 16 : 3, step = steps(head)
+    let y = top + (room - count * step - lanes.length * (head + 4) - step * 1.5 - 30) / 2
     for (const l of lanes) {
-      l.y = y + 22
+      l.y = y + head
       l.middle = l.y + l.rows.length * step / 2
       y = l.y + l.rows.length * step + 4
     }
+    const x = t => mix(x0, x1, (t - start) / (stop - start)), hours = [], every = wide ? 18e5 : 36e5
+    for (let h = Math.ceil(start / every) * every; h < stop; h += every) {
+      hours.push([`${floor(h / 36e5) % 12 || 12}:${h % 36e5 ? 30 : '00'} ${h / 36e5 % 24 < 12 ? 'AM' : 'PM'}`, x(h)])
+    }
     const base = y + step * 1.1, rails = [...lanes.flatMap(l => l.rows.map((_, r) => l.y + (r + .5) * step)), base]
-    time = {lanes, runs, kept, step, x0, base, start, stop, x: t => mix(x0, x1, (t - start) / (stop - start)), y: r => r.lane.y + (r.row + .5) * step}
+    time = {named: head > 9, lanes, runs, kept, hours, step, x0, base, start, stop, x, y: r => r.lane.y + (r.row + .5) * step}
     return {
       at: tools.map((_, i) => {
         const lane = lanes.find(l => l.tool === i)
@@ -184,7 +210,7 @@ function story(canvas) {
 
   /* The thread round two reels, as in the name, starting with the part behind. */
   function loop(box) {
-    const upright = !wide && box.h > box.w * 1.2, long = upright ? min(box.h, box.w * 1.9) : min(box.w, box.h * 1.9)
+    const upright = !wide && box.h > box.w, long = upright ? min(box.h, box.w * 1.9) : min(box.w, box.h * 1.9)
     const r = long / 205 * 39, half = r * 47 / 39, lean = Math.acos(r / half), reach = Math.sqrt(half * half - r * r)
     const turn = (x, a, b) => ({long: Math.abs(b - a) * r, at: t => [x + r * cos(mix(a, b, t)), r * sin(mix(a, b, t))]})
     const across = way => ({long: 2 * reach, at: t => [way * mix(-1, 1, t) * (half - r * cos(lean)), mix(-1, 1, t) * r * sin(lean)]})
@@ -219,10 +245,10 @@ function story(canvas) {
 
   /* Where the page is: the number of a shape, and how far on to the next. */
   function where() {
-    const eye = wide ? innerHeight / 2 : innerHeight * .74
-    const away = steps.map((el, i) => {
+    if (pinned) return min(3, max(0, .5 - steps[0].getBoundingClientRect().bottom / stride))
+    const away = steps.map(el => {
       const r = el.getBoundingClientRect()
-      return (i || wide ? r.top + min(r.height, innerHeight) / 2 : r.bottom - innerHeight * .1) - eye
+      return r.top + min(r.height, innerHeight) / 2 - innerHeight / 2
     })
     let k = 0
     while (k < away.length - 2 && away[k + 1] < 0) k++
@@ -258,8 +284,17 @@ function story(canvas) {
 
   function draw(now) {
     asked = 0
-    const s = still.matches ? Math.round(where()) : where(), t = still.matches ? 0 : now / 1000, n = tools.length
-    const k = min(2, floor(s)), winding = k === 2, p = clamp((s - k - .2) / (winding ? .7 : .6)), a = shapes[k], b = shapes[k + 1]
+    if (!wide && !pinned) return pictures.forEach((el, k) => { ctx = el.getContext('2d'); show(k, 0) })
+    const s = still.matches ? Math.round(where()) : where()
+    if (pinned && part !== (part = Math.round(s))) {
+      words.classList.toggle('now', part > 0)
+      steps.forEach((el, k) => el.classList.toggle('now', k === part))
+    }
+    show(s, still.matches ? 0 : now / 1000)
+  }
+
+  function show(s, t) {
+    const n = tools.length, k = min(2, floor(s)), winding = k === 2, p = clamp((s - k - .2) / (winding ? .7 : .6)), a = shapes[k], b = shapes[k + 1]
     const shown = i => i === k ? 1 - p : i === k + 1 ? p : 0
     // The thread winds up one piece after another. Before that they go in no order.
     const gone = i => ease(clamp(winding ? p * 2.6 - 1.6 * i / n : p * 1.5 - .5 * (i * 7 % n) / n))
@@ -293,11 +328,11 @@ function story(canvas) {
       pieces.forEach(pull)
       if (shown(1) > .98) jobs(t, pieces)
       if (shown(1)) center(shown(1) ** 3)
-      if (shown(2)) hours(shown(2) ** 3, clamp((s - 1.55) / .42))
+      if (shown(2)) hours(shown(2) ** 3, clamp((s - 1.55) / (pinned ? .6 : .42)))
     }
     spots.forEach(place)
     name(spots[hot])
-    if (seen && !still.matches && shown(2) < .98) ask()
+    if (seen && (wide || pinned) && !still.matches && shown(2) < .98) ask()
   }
 
   function center(alpha) {
@@ -321,7 +356,7 @@ function story(canvas) {
   }
 
   function hours(alpha, play) {
-    const {lanes, runs, kept, step, x0, base, start, stop, x, y} = time
+    const {named, lanes, runs, kept, step, x0, base, start, stop, x, y} = time
     const until = mix(start, stop, still.matches ? 1 : play), thick = min(13, step * .56), done = kept.filter(c => c.at < until)
     for (const l of lanes) if (spots[l.tool].tool && lanes.find(o => o.tool === l.tool) !== l) bead(tools[l.tool].cell, x0 - (wide ? 38 : 20), l.middle, wide ? 40 : 30, 0, alpha)
     ctx.globalAlpha = alpha
@@ -354,14 +389,12 @@ function story(canvas) {
     ctx.fillStyle = color.soft
     ctx.strokeStyle = color.paper
     ctx.lineWidth = 5
-    for (const [text, v] of [...lanes.map(l => [l.name, l.y - 5]), [done.length ? `${done.length} merged` : 'Merged', base - 12]]) {
+    for (const [text, v] of [...named ? lanes.map(l => [l.name, l.y - 5]) : [], [done.length ? `${done.length} merged` : 'Merged', base - 12]]) {
       ctx.strokeText(text, x0, v)
       ctx.fillText(text, x0, v)
     }
     ctx.textAlign = 'center'
-    for (let h = Math.ceil(start / 18e5) * 18e5; h < stop; h += 18e5) {
-      if (wide || h % 36e5 === 0) ctx.fillText(new Date(h).toLocaleTimeString('en-US', {hour: 'numeric', minute: '2-digit', timeZone: 'America/New_York'}), x(h), base + 30)
-    }
+    for (const [words, at] of time.hours) ctx.fillText(words, at, base + 30)
     ctx.textAlign = 'left'
     ctx.globalAlpha = 1
   }
@@ -381,7 +414,7 @@ function story(canvas) {
   function point(e) {
     const r = canvas.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top
     const i = e.pointerType === 'mouse' ? spots.findIndex(o => o.alpha > .5 && hypot(o.x - x, o.y - y) < o.size / 2 + 4) : -1
-    if (i !== hot) {
+    if (i !== hot && (wide || pinned)) {
       hot = i
       ask()
     }
@@ -391,12 +424,18 @@ function story(canvas) {
   sprite.onload = async () => {
     await document.fonts.ready
     paint()
-    new ResizeObserver(() => { measure(); ask() }).observe(canvas)
+    const size = new ResizeObserver(() => { measure(); ask() })
+    for (const el of [canvas, ...all('.step > :not(details)')]) size.observe(el)
     new IntersectionObserver(([e]) => { if (seen = e.isIntersecting) ask() }).observe(canvas)
-    addEventListener('scroll', ask, {passive: true})
-    one('.story').addEventListener('pointermove', point)
+    addEventListener('scroll', () => { if (wide || pinned) ask() }, {passive: true})
+    root.addEventListener('pointermove', point)
+    // Words that are not on the screen come there with the keyboard, too.
+    root.addEventListener('focusin', e => {
+      const k = steps.findIndex(el => el.contains(e.target))
+      if (pinned && k > 0 && k !== part) scrollBy({top: steps[0].getBoundingClientRect().bottom - (.5 - k) * stride, behavior: 'instant'})
+    })
     dark.addEventListener('change', () => { paint(); ask() })
-    still.addEventListener('change', ask)
+    still.addEventListener('change', () => { measure(); ask() })
   }
   logo.src = '/mark.svg'
   sprite.src = '/logos.svg'
