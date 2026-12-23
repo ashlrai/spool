@@ -26,7 +26,7 @@
 .poolList h3 button{position:relative;display:flex;align-items:center;gap:4px;justify-self:start;font:inherit;color:inherit}
 /* It is higher than its text, without moving the rows. That of the first group reaches into the line above. */
 .poolList h3 button::after{content:"";position:absolute;inset:-6px -8px -6px -4px;border-radius:6px}
-.poolList h3 svg{transition:transform .14s;color:var(--quiet)}
+.poolList h3 svg{transition:transform var(--fast) var(--ease);color:var(--quiet)}
 .poolList h3 [aria-expanded=true] svg{transform:rotate(90deg);opacity:0}
 .poolList h3 button:is(:hover,:focus-visible) svg{opacity:1}
 .poolList h3 [aria-expanded=false]+span{grid-column:2/-1}

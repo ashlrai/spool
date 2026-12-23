@@ -100,17 +100,17 @@ function Row({app,a,mini,full,used,quiet,stop,onStop}:{app:App;a:Account;mini:bo
   const busy=a.groups.reduce((n,id)=>n+(s.groups[id]?.active??0),0),row=glance(a,now,used,busy),{known,word,number,time}=row,wait=lacks(a)
   // With room for them, each limit has a line of its own, and the first line says how long all of it lasts.
   const lines=full&&(!mate||threads.length>0)?a.limits:[],out=Math.min(...a.limits.map(l=>!l.only_for&&l.runs_out_at||Infinity)),sign=full&&mate?.seen_at?(mate.seen??'Seen')+', '+roughly(now-mate.seen_at)+' ago':''
-  const {on,tip}=useTip(()=><AccountTip s={s} a={a} now={now} used={used}/>,quiet)
+  const on=useTip(()=><AccountTip s={s} a={a} now={now} used={used}/>,quiet)
   const open=()=>help?help[2](app,a):mate?.url?app.copy(mate.url):/^(Organization|API credit)$/.test(a.kind)&&a.limits.length?app.requireTrust()&&app.open({type:'credit',account:a}):a.limits.length?app.navigate('usage'):a.workers.length===1?app.open({type:'agent',id:a.workers[0]}):app.navigate('agents')
-  return <><button className={'account'+(resting(a)?' resting':'')+(lines.length||sign?' full':threads.length?'':' plain')+(mate?' mate '+mate.state:'')} data-thread={a.mark??''} data-account={a.id} aria-label={spoken(a,now,used)+(help?'. '+help[1]:mate?.url?'. Copy the link to that':'')}
-    aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" tabIndex={stop?0:-1} onClick={open} {...on} onFocus={e=>{onStop();on.onFocus?.(e)}}>
+  return <button className={'account'+(resting(a)?' resting':'')+(lines.length||sign?' full':threads.length?'':' plain')+(mate?' mate '+mate.state:'')} data-thread={a.mark??''} data-account={a.id} aria-label={spoken(a,now,used)+(help?'. '+help[1]:mate?.url?'. Copy the link to that':'')}
+    aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" tabIndex={stop?0:-1} onClick={open} {...on} onFocus={onStop}>
     {mini?<Ring a={a}/>:<><Brand id={a.mark??'local'} size={17}/><b className={known?undefined:'wide'}>{short(a)}</b>
       {lines.length&&!mate?(wait||out<Infinity)&&<em className={wait?'help':'warn'}>{wait?.[0]??'out in '+roughly(out-now)}</em>:<>
         {known&&<small>{known}</small>}
         {word?<em className={wait?'help':undefined}>{word}</em>:<><span className={'share'+(l?.runs_out_at?' warn':'')}>{number}</span>{!mate&&<time>{time}</time>}</>}</>}
       {lines.length>0?lines.map(l=><Line key={l.id} l={l} now={now} used={used}/>):threads.length>0&&<span className="threads">{threads.map(l=><Strand key={l.id} l={l}/>)}</span>}
       {sign&&<span className="sign">{sign}</span>}</>}
-  </button>{tip}</>
+  </button>
 }
 
 /** One limit with its name. The one that Spool counts itself says so in the tooltip. */

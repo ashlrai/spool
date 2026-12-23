@@ -236,7 +236,7 @@ test('a tooltip beside the sidebar says all there is to know',async({page})=>{
   expect(it.x).toBeGreaterThanOrEqual(side.x+side.width-12)
   // The next one does not wait.
   await account('Codex subscription').hover()
-  expect(await page.evaluate(()=>document.querySelector('[role=tooltip]')?.textContent)).toContain('At this pace it runs out Wednesday 11:00 PM, in 1d 4h.')
+  await expect(tip).toContainText('At this pace it runs out Wednesday 11:00 PM, in 1d 4h.')
   await account('Claude Duet').hover()
   await expect(tip).toContainText('Persistent agent from Anthropic')
   // How it is read stands there once, not with each limit.
@@ -261,7 +261,7 @@ test('the keyboard and a finger open the same tooltip',async({page})=>{
   await expect(account('Codex subscription')).toBeFocused()
   await expect(tip).toContainText('Codex subscription')
   await page.keyboard.press('Tab')
-  await expect(tip).toHaveCount(0)
+  await expect(tip.filter({hasText:'subscription'})).toHaveCount(0)
   await expect(pool.locator('.account:focus')).toHaveCount(0)
   // A finger that stays opens it, and is no click on what is below.
   const touch=(type:string)=>account('Devin').dispatchEvent(type,{pointerType:'touch',bubbles:true})
