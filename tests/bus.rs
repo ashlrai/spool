@@ -1458,3 +1458,30 @@ fn routine_measurement_refreshes_do_not_flood_bus_events() {
     let recovered = s.input(args, sample, true);
     assert_eq!(recovered["head"].as_u64().unwrap(), head_after_first + 2);
 }
+
+#[test]
+fn submitted_delivery_keeps_its_submission_time_after_local_ack() {
+    let s = Workspace::new();
+    let args = s.message("work");
+    let submitted = s.ok("bus pending --id work")["submitted"].as_u64().unwrap();
+    s.ok("team ack --agent room --id work");
+    let status = s.ok("bus status");
+    let state =
+        s.0.path()
+            .join(".spool/team")
+            .join(status["pool_sha256"].as_str().unwrap())
+            .join("state.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    saved["messages"]["work"]["acknowledged_at"] = json!(submitted + 20);
+    fs::write(&state, saved.to_string()).unwrap();
+    let row = s.ok("bus status")["deliveries"][0].clone();
+    assert_eq!(row["state"], "submitted");
+    assert_eq!(row["at"], submitted);
+    let mut receipt = route();
+    receipt["external_id"] = json!(format!("{submitted}.123456"));
+    receipt["text"] = json!("PRIVATE_HANDOFF");
+    s.input(&format!("bus deliver {args}"), receipt, true);
+    let done = s.ok("bus status")["deliveries"][0].clone();
+    assert_eq!(done["state"], "acknowledged");
+    assert!(done["at"].as_u64().unwrap() >= submitted + 20);
+}

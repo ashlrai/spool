@@ -273,13 +273,13 @@ fn status(pool: &Pool, state: &Path) -> Result<Value> {
         .iter()
         .map(|(id, d)| -> Result<Value> {
             let ack = t.messages[id].acknowledged_at;
-            let state = match (d.delivered, ack) {
-                (None, _) => "submitted",
-                (Some(_), None) => "delivered",
-                (Some(_), Some(_)) => "acknowledged",
+            let (state, time) = match (d.delivered, ack) {
+                (None, _) => ("submitted", d.submitted),
+                (Some(delivered), None) => ("delivered", delivered),
+                (Some(delivered), Some(ack)) => ("acknowledged", ack.max(delivered)),
             };
             let mut row = json!({"id":id,"agent":d.agent,"transport":d.transport,"state":state,
-            "at":ack.max(d.delivered).unwrap_or(d.submitted),"replies":d.reply_count()});
+            "at":time,"replies":d.reply_count()});
             if let Some(parent) = delivery::thread_parent(&t, &t.messages[id])? {
                 row["thread_root"] = json!(parent.local);
             } else if d.transport == "slack" && d.delivered.is_some() {
