@@ -197,7 +197,6 @@ class Mission:
             return None, 0
 
         def queue(action, *args):
-            pins.check()
             try:
                 result = subprocess.run(
                     [app.spool, "queue", action, self.path, "--pool", app.pool, *args],

@@ -561,6 +561,25 @@ class WatchTests(unittest.TestCase):
             [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"]
         )
 
+    def test_submission_does_not_repeat_pin_checks_between_queue_calls(self):
+        real_check = watch.Pins.check
+        checks = 0
+
+        def count(pins):
+            nonlocal checks
+            checks += 1
+            return real_check(pins)
+
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command("--once")), contextlib.redirect_stdout(output):
+            with patch.object(watch.Pins, "check", count):
+                self.assertEqual(watch.main(), 0)
+        # 1 tick check + 1 after inspect + 1 after add.
+        self.assertEqual(checks, 3)
+        self.assertEqual(
+            [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"]
+        )
+
     def test_no_symlink_escape_or_undeclared_reads(self):
         self.source.unlink()
         self.source.symlink_to(self.guard)
