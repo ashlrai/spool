@@ -1,7 +1,7 @@
 use super::*;
 
 const PAGE: &str = "# Usage\n\nSee [the page](https://example.com/a).\n\n```sh\nspool usage\n```\n";
-const CODE: &str = "use std::fmt::Write as _;\n\nfn shorter(text: &str) -> String {\n    text.chars().take(9).collect()\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn it_is_short() {\n        assert_eq!(super::shorter(\"0123456789\"), \"012345678\");\n    }\n}\n";
+const CODE: &str = "use std::fmt::Write as _;\n\nfn shorter(text: &str) -> String {\n    text.chars().take(9).collect()\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn it_is_short() {\n        assert_eq!(shorter(\"0123456789\"), \"012345678\");\n    }\n}\n";
 
 fn open() -> Vec<String> {
     [
@@ -26,23 +26,37 @@ fn there() -> BTreeSet<String> {
     .into()
 }
 
-/// What Git would say about one file with other text in it.
+/// What Git would say about one file with other text in it: the lines that both have in
+/// this order stay, and between them some come and go.
 fn part(path: &str, was: &str, is: &str) -> Part {
     let (old, new): (Vec<_>, Vec<_>) = (was.lines().collect(), is.lines().collect());
-    let same = |a: &[&str], b: &[&str]| a.iter().zip(b).take_while(|(a, b)| a == b).count();
-    let front = same(&old, &new);
-    let mut ends = [old[front..].to_vec(), new[front..].to_vec()];
-    ends.iter_mut().for_each(|end| end.reverse());
-    let back = same(&ends[0], &ends[1]);
-    let lines = |all: &[&str]| {
-        let kept = all.iter().enumerate().take(all.len() - back).skip(front);
-        kept.map(|(at, line)| (at, (*line).to_owned())).collect()
-    };
+    // How many lines both have in common from here on.
+    let mut same = vec![vec![0; new.len() + 1]; old.len() + 1];
+    for a in (0..old.len()).rev() {
+        for b in (0..new.len()).rev() {
+            same[a][b] = match old[a] == new[b] {
+                true => same[a + 1][b + 1] + 1,
+                false => same[a + 1][b].max(same[a][b + 1]),
+            };
+        }
+    }
+    let (mut a, mut b, mut added, mut removed) = (0, 0, vec![], vec![]);
+    while a < old.len() || b < new.len() {
+        if a < old.len() && b < new.len() && old[a] == new[b] {
+            (a, b) = (a + 1, b + 1);
+        } else if b == new.len() || a < old.len() && same[a + 1][b] >= same[a][b + 1] {
+            removed.push((a, old[a].to_owned()));
+            a += 1;
+        } else {
+            added.push((b, new[b].to_owned()));
+            b += 1;
+        }
+    }
     Part {
         path: path.into(),
         modes: [if was.is_empty() { "000000" } else { "100644" }, "100644"].map(String::from),
-        added: lines(&new),
-        removed: lines(&old),
+        added,
+        removed,
         was: was.into(),
         is: is.into(),
         binary: false,
@@ -63,7 +77,7 @@ fn code(line: &str) -> Part {
         "\n#[cfg(test)]",
         &format!("\nfn longer(text: &str) -> usize {{\n{line}\n    text.len()\n}}\n\n#[cfg(test)]"),
     );
-    let is = is.replace("    #[test]\n", "    #[test]\n    fn it_is_long() {\n        assert_eq!(super::longer(\"ab\"), 2);\n    }\n\n    #[test]\n");
+    let is = is.replace("    #[test]\n", "    #[test]\n    fn it_is_long() {\n        assert_eq!(longer(\"ab\"), 2);\n    }\n\n    #[test]\n");
     part("src/map/short.rs", CODE, &is)
 }
 
@@ -203,6 +217,8 @@ fn code_reaches_nothing_that_its_file_did_not_reach() {
         "    let _ = \"/etc/passwd\";",
         "    let _ = \"\\u{200b}\";",
         "    use std::thread;",
+        // At the top of a file this is the module above, whatever is defined here.
+        "    super::longer(text);",
         "    todo!();",
         "    let _ = \"curl\";",
     ] {

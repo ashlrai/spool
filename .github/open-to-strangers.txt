@@ -15,4 +15,3 @@ desktop/src/*.css
 src/map.rs
 src/map/broken.rs
 src/storage/models.rs
-src/topology/machines.rs

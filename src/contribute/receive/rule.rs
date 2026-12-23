@@ -271,8 +271,9 @@ fn page(part: &Part) -> Option<String> {
             return Some("it shows a new command or a new example.".into());
         }
         // In a sentence they are words like others. In code, people run them.
-        let spans = line.split('`').skip(1).step_by(2);
-        let runs = spans.chain(steps.then_some(line.as_str()));
+        // The line that opens a block names a language, as in ```sh.
+        let spans = line.split('`').skip(1).step_by(2).filter(|_| !fence);
+        let runs = spans.chain((steps && !fence).then_some(line.as_str()));
         if let Some(name) = runs.flat_map(each).find(|word| PROGRAMS.contains(word)) {
             return Some(format!("it tells people to run {}.", code(name)));
         }
