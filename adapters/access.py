@@ -217,7 +217,8 @@ def classify(tool, code, text):
     if tool == "claude" and signed_in:
         # Work does not extend it. Its maker asks for a new one three days before the last moment.
         with suppress(KeyError, TypeError, ValueError):
-            last = datetime.strptime(data["loginExpiresAt"], "%Y-%m-%dT%H:%M:%S.%f%z")
+            raw = data["loginExpiresAt"]
+            last = datetime.strptime(raw, "%Y-%m-%dT%H:%M:%S.%f%z" if "." in raw else "%Y-%m-%dT%H:%M:%S%z")
             out["ends_at"] = max(0, int(last.timestamp()) - 3 * 86400)
     return out
 

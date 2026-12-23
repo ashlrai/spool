@@ -91,7 +91,8 @@ class Readiness(unittest.TestCase):
     def test_a_sign_in_tells_from_when_on_it_can_end(self):
         said = '{"loggedIn":true,"loginExpiresAt":%s}'
         # The maker asks for a new one three days before the last moment.
-        self.assertEqual(access.classify("claude", 0, said % '"2027-01-07T13:58:05.095Z"'), {**IN, "ends_at": 1799071085})
+        for stamp in ('"2027-01-07T13:58:05.095Z"', '"2027-01-07T13:58:05Z"'):
+            self.assertEqual(access.classify("claude", 0, said % stamp), {**IN, "ends_at": 1799071085})
         for unknown in ("null", '"soon"', "7", '"2027-01-07"'):
             self.assertEqual(access.classify("claude", 0, said % unknown), IN)
 
