@@ -2,20 +2,20 @@
  "version": 1,
  "repository": "ashlrai/spool",
  "branch": "main",
- "commit": "4893f5345797a39c3d876b51db53a12c16358e01",
- "read_at": "2026-12-23T08:10:24Z",
+ "commit": "55b75c36bebb5d06f567d45f1e4fdc16d94fadbe",
+ "read_at": "2026-12-23T08:26:42Z",
  "started_at": "2026-12-21T06:02:03Z",
  "days": 2,
- "changes": 1919,
- "verified": 1804,
+ "changes": 1925,
+ "verified": 1810,
  "verified_since": "2026-12-22T08:44:16Z",
  "written_by_loop": 1196,
  "last_7_days": {
-  "changes": 1919,
-  "verified": 1804
+  "changes": 1925,
+  "verified": 1810
  },
- "merges": 258,
- "verified_merges": 244,
+ "merges": 263,
+ "verified_merges": 249,
  "required_checks": [
   "Verified"
  ],
@@ -27,7 +27,7 @@
    "id": "claude",
    "name": "Claude Code",
    "mark": "claude-code",
-   "changes": 1359
+   "changes": 1363
   },
   {
    "id": "agy",
@@ -39,7 +39,7 @@
    "id": "devin",
    "name": "Devin",
    "mark": "devin",
-   "changes": 87
+   "changes": 89
   },
   {
    "id": "grok",
@@ -375,9 +375,9 @@
     1
    ],
    [
-    "2026-12-23T08:10:24Z",
-    1919,
-    1804,
+    "2026-12-23T08:26:42Z",
+    1925,
+    1810,
     1
    ]
   ]
