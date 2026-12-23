@@ -4,6 +4,7 @@ import { barsOf, range, ReportPage, type AnalyticsReport, type ReportProps } fro
 import { Bars } from './Bars'
 import { Brand } from './brands'
 import { count, formatNum, percent, pretty, usd } from './model'
+import type { ActivityCall } from './types'
 import { Empty, MetricBar, useMore } from './ui'
 import './spend.css'
 
@@ -19,12 +20,23 @@ export type Spending = {
 const paid = Object.keys(kinds) as (keyof typeof kinds)[]
 /** At API prices, whoever paid. A computer of your own costs nothing, and what has no price is unknown. */
 const cost = (r:Row)=>paid.some(k=>r[k])?paid.reduce((n,k)=>n+(r[k]??0),0):r.unpriced_calls?null:0
-const short = (n:number)=>n.toLocaleString('en-US',{notation:'compact',maximumFractionDigits:1})
+export const short = (n:number)=>n<100_000?formatNum(n):n.toLocaleString('en-US',{notation:'compact',maximumFractionDigits:1})
 const lines = (r:Row)=>r.per_finished_added_lines==null?null:'+'+formatNum(r.per_finished_added_lines)+' −'+formatNum(r.per_finished_removed_lines??0)
 
-/** An estimate and money that was paid are never one number. The largest of them is the answer. */
+/** An estimate and money that was paid are never one number. The largest comes first. */
+const phrases = (r:Row)=>paid.filter(k=>r[k]).sort((a,b)=>r[b]!-r[a]!).map(k=>kinds[k][0]+usd(r[k]!)+kinds[k][1])
+/** What some calls took, such as "22,300 tokens, about $0.42, included in your plans". It was more if one of them has no price. */
+export function spent(calls:Pick<ActivityCall,'end'|'tokens'|'micro_usd'|'billing'>[]){
+  const row:Row={}, tokens=calls.reduce((n,c)=>n+(c.tokens??0),0)
+  for(const {billing,micro_usd} of calls){
+    const kind=billing==='api'?'paid_micro_usd':billing==='credit'?'credit_micro_usd':'included_micro_usd'
+    row[kind]=(row[kind]??0)+(micro_usd??0)
+  }
+  const all=phrases(row).join(' and '), more=calls.some(c=>c.end&&c.micro_usd==null&&c.billing!=='local')
+  return [tokens&&short(tokens)+' tokens',all&&more?'at least '+all.replace(/about /g,''):all].filter(Boolean).join(', ')
+}
 function answer(s:Spending,when:string){
-  const {total}=s, [first,...rest]=paid.filter(k=>total[k]).sort((a,b)=>total[b]!-total[a]!).map(k=>kinds[k][0]+usd(total[k]!)+kinds[k][1])
+  const {total}=s, [first,...rest]=phrases(total)
   if(first)return [first[0].toUpperCase()+first.slice(1),'For the work of '+when+(total.included_micro_usd||total.credit_micro_usd?', at API prices.':'.')+(rest.length?' Also '+rest.join(' and ')+'.':'')]
   if(!total.unpriced_calls)return ['$0, all on your own computers','For the work of '+when+'.']
   return [total.tokens?short(total.tokens)+' tokens, without a price':'Nobody told what it cost','For the work of '+when+'.']
