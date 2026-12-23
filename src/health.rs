@@ -3,7 +3,7 @@
 use crate::{
     Permissions,
     models::name::{self, Listed, Offer},
-    sign_ins,
+    rests, sign_ins,
     spec::*,
     store::{Ledger, change, now},
     transport,
@@ -73,6 +73,8 @@ pub struct Observation {
     started: Instant,
     #[serde(skip)]
     models: Map<Offer>,
+    #[serde(skip)]
+    recovery: bool,
 }
 
 impl Observation {
@@ -83,6 +85,7 @@ impl Observation {
             checked_at: now(),
             started: Instant::now(),
             models: Map::new(),
+            recovery: false,
         }
     }
 
@@ -217,10 +220,89 @@ pub fn inspect<'a>(
     permissions: &Permissions,
     ids: impl Iterator<Item = &'a String>,
 ) -> Map<Observation> {
-    let mut reports = Map::new();
     if !permissions.live {
-        return reports;
+        return Map::new();
     }
+    inspect_with(pool, state, permissions, ids, |id| {
+        Observation::observe(pool, id)
+    })
+}
+
+pub(crate) fn inspect_dispatch<'a>(
+    pool: &Pool,
+    state: &Path,
+    permissions: &Permissions,
+    ids: impl Iterator<Item = &'a String>,
+    ledger: &Ledger,
+    checked: &Map<Observation>,
+) -> Map<Observation> {
+    let needs = |id: &str| rests::needs_probe(ledger, id);
+    inspect_with(
+        pool,
+        state,
+        permissions,
+        ids.filter(|id| {
+            let seen = checked.get(*id);
+            if needs(id) {
+                seen.is_none_or(|o| !o.recovery || o.started.elapsed() >= FRESH)
+            } else {
+                permissions.live && seen.is_none()
+            }
+        }),
+        |id| {
+            if needs(id) {
+                let mut result = recovery_probe(pool, state, id, ledger.first);
+                result.recovery = true;
+                result
+            } else {
+                Observation::observe(pool, id)
+            }
+        },
+    )
+}
+
+fn recovery_probe(pool: &Pool, state: &Path, id: &String, first: bool) -> Observation {
+    if !pool.resources[id].probe {
+        return Observation::unknown("probe_unsupported");
+    }
+    let mut lease = None;
+    let claimed = change(state, |ledger| {
+        let at = now();
+        let mut trial = ledger.clone();
+        trial.first = first;
+        if rests::needs_probe(ledger, id)
+            && trial.stage_at(pool, std::slice::from_ref(id), at).is_ok()
+        {
+            let end = at + 60;
+            if rests::claim_probe(ledger, id, at, end) {
+                lease = Some(end);
+            }
+        }
+        Ok(())
+    });
+    let (Ok(()), Some(end)) = (claimed, lease) else {
+        return Observation::unknown("recovery_pending");
+    };
+    let result = Observation::observe(pool, id);
+    if change(state, |ledger| {
+        rests::finish_probe(ledger, id, end, result.ready(), now());
+        Ok(())
+    })
+    .is_err()
+    {
+        return Observation::unknown("recovery_pending");
+    }
+    result
+}
+
+fn inspect_with<'a>(
+    pool: &Pool,
+    state: &Path,
+    permissions: &Permissions,
+    ids: impl Iterator<Item = &'a String>,
+    observe: impl Fn(&String) -> Observation + Sync,
+) -> Map<Observation> {
+    let mut reports = Map::new();
     let ids: Vec<_> = ids
         .filter(|key| authorize(pool, permissions, key).is_ok())
         .collect::<BTreeSet<_>>()
@@ -228,9 +310,10 @@ pub fn inspect<'a>(
         .collect();
     for batch in ids.chunks(4) {
         thread::scope(|scope| {
+            let observe = &observe;
             let jobs: Vec<_> = batch
                 .iter()
-                .map(|&id| (id, scope.spawn(move || Observation::observe(pool, id))))
+                .map(|&id| (id, scope.spawn(move || observe(id))))
                 .collect();
             for (id, job) in jobs {
                 reports.insert(
@@ -259,6 +342,20 @@ pub fn require<'a>(
         for id in ids {
             reports.get(id).context("missing live probe")?.require(id)?;
         }
+    }
+    Ok(())
+}
+
+pub(crate) fn require_recovery<'a>(
+    reports: &Map<Observation>,
+    ledger: &Ledger,
+    ids: impl Iterator<Item = &'a String>,
+) -> Result<()> {
+    for id in ids.filter(|id| rests::needs_probe(ledger, id)) {
+        reports
+            .get(id)
+            .context("missing recovery probe")?
+            .require(id)?;
     }
     Ok(())
 }

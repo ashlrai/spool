@@ -182,6 +182,34 @@ fn cargo_lockfiles_need_no_project_code_or_pool() {
 }
 
 #[test]
+fn pipenv_lockfiles_need_no_project_code_or_pool() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("Pipfile.lock"),
+        r#"{
+            "_meta":{"pipfile-spec":6,"sources":[{"name":"pypi","url":"https://pypi.org/simple","verify_ssl":true}]},
+            "default":{"local":{"path":"."}},"develop":{}
+        }"#,
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root.path())
+        .args(["news", "advisories", "Pipfile.lock", "--fixes"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+        json!({"version":1,"source":"osv","checked":0,"skipped":1,"findings":[]})
+    );
+    assert!(!root.path().join(".spool").exists());
+}
+
+#[test]
 #[cfg(unix)]
 fn npm_repair_needs_no_pool_and_rejects_invalid_versions_offline() {
     let root = tempfile::tempdir().unwrap();

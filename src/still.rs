@@ -583,7 +583,7 @@ fn resting(pool: &Pool, ledger: &Ledger) -> Vec<Event> {
             places: pool.groups[&worker.group].slots,
             ..Event::new(
                 &format!("its last {} calls broke off", rest.calls),
-                "Others get its jobs, and now and then one job tries it again.",
+                "Others get its jobs, and a short probe checks whether it can work again.",
             )
         })
     };
@@ -595,7 +595,7 @@ fn resting(pool: &Pool, ledger: &Ledger) -> Vec<Event> {
         let slots = |id: &String| pool.groups[&pool.resources[id].group].slots;
         let does = match group.changed {
             true => "Look at what the last change of the pool did to them.",
-            false => "Others get their jobs, and now and then one job tries each of them again.",
+            false => "Others get their jobs, and short probes check whether they can work again.",
         };
         Event {
             kind: WORKER.into(),

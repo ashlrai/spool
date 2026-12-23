@@ -1,7 +1,9 @@
 """Offline tests of the changelog reader against the shapes real pages use."""
 import io
 import json
+import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
@@ -154,6 +156,83 @@ class NpmRepairTests(unittest.TestCase):
         self.assertEqual((result["status"], result["tested_repairs"]), ("tests_failed", 0))
         self.assertNotIn("patch", result)
 
+    def test_patch_applies_when_git_marks_the_lockfile_binary(self):
+        (self.root / ".gitattributes").write_text("package-lock.json -diff\n", encoding="utf-8")
+        self.command(self.root, ["git", "add", "--", ".gitattributes"])
+        self.command(self.root, ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                                 "commit", "-qm", "Mark lockfile binary"])
+        result = self.repair()
+        applied = subprocess.run(["git", "apply", "--check"], cwd=self.root, input=result["patch"].encode(),
+                                 capture_output=True)
+        self.assertEqual(applied.returncode, 0, applied.stderr.decode())
+
+    @unittest.skipUnless(os.name == "posix", "needs Unix process groups")
+    def test_timeout_stops_test_descendants(self):
+        self.assert_repair_stops_test_descendants(times_out=True)
+
+    @unittest.skipUnless(os.name == "posix", "needs Unix process groups")
+    def test_success_stops_test_descendants(self):
+        self.assert_repair_stops_test_descendants(times_out=False)
+
+    def assert_repair_stops_test_descendants(self, *, times_out):
+        import fcntl
+
+        script = ("import os, subprocess, sys, time\n"
+                  "from pathlib import Path\n"
+                  "if sys.argv[1] != 'child':\n"
+                  "    child = subprocess.Popen([sys.executable, __file__, 'child'])\n"
+                  "    if sys.argv[1] == 'timeout':\n"
+                  "        child.wait()\n"
+                  "    while not Path('ready').exists():\n"
+                  "        time.sleep(0.01)\n"
+                  "else:\n"
+                  "    import fcntl\n"
+                  "    with open('held', 'w') as held:\n"
+                  "        fcntl.flock(held, fcntl.LOCK_EX)\n"
+                  "        Path('ready').write_text(str(os.getpid()))\n"
+                  "        time.sleep(10)\n")
+        (self.root / "parent.py").write_text(script, encoding="utf-8")
+        if times_out:
+            with self.assertRaisesRegex(ValueError, "could not finish"):
+                self.command(self.root, [sys.executable, "parent.py", "timeout"], timeout=1)
+        else:
+            result = self.command(self.root, [sys.executable, "parent.py", "success"], timeout=3)
+            self.assertEqual(result.returncode, 0)
+        pid = int((self.root / "ready").read_text())
+        with (self.root / "held").open() as held:
+            deadline = time.monotonic() + 1
+            while True:
+                try:
+                    fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    if time.monotonic() < deadline:
+                        time.sleep(0.01)
+                        continue
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    self.fail("the command left its child holding the lock")
+                break
+
+    def test_includes_dev_dependencies_when_the_project_omits_them(self):
+        (self.root / ".npmrc").write_text("omit=dev\n", encoding="utf-8")
+        self.command(self.root, ["git", "add", "--", ".npmrc"])
+        self.command(self.root, ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                                 "commit", "-qm", "Omit development dependencies by default"])
+
+        original_commands = self.commands
+
+        def commands(root, args, **options):
+            if args[:2] == ["npm", "ci"]:
+                self.assertEqual((root / ".npmrc").read_text(), "omit=dev\n")
+                if "--include=dev" not in args:
+                    (root / "fail-test").touch()
+            return original_commands(root, args, **options)
+
+        with patch.object(self, "commands", wraps=commands):
+            self.assertEqual(self.repair()["tested_repairs"], 1)
+
     def test_batch_repairs_pins_independently_and_reports_no_fix(self):
         manifest, lock = news.npm_repair_files(self.root)
         for name in ("other", "broken", "unfixed", "unknown"):
@@ -258,6 +337,73 @@ class NpmRepairTests(unittest.TestCase):
 
 
 class AdvisoryTests(unittest.TestCase):
+    def test_checks_exact_pypi_pins_and_uses_normalized_fix_evidence(self):
+        pypi = {"name": "public", "url": "https://pypi.org/simple", "verify_ssl": True}
+        pin = {"index": "public", "version": "==1!2.0rc1.post2.dev3"}
+        lock = {
+            "_meta": {"pipfile-spec": 6},
+            "default": {
+                "Example_Pkg": pin,
+                "implicit": {"version": "==2.3"},
+                "wildcard": {"index": "public", "version": "==1.*"},
+                "local": {**pin, "path": "."},
+                "git-package": {**pin, "git": "https://example.test/repo"},
+                "private-package": {**pin, "index": "private"},
+                "insecure-package": {**pin, "index": "insecure"},
+            },
+            "develop": {"example-pkg": pin},
+            "tools": {"tooling": {"index": "public", "version": "==3.0"}},
+        }
+        detail = {"id": "OSV-example", "affected": [
+            {"package": {"ecosystem": "PyPI", "name": "EXAMPLE.PKG"},
+             "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1!2.0.post1"}]}]},
+        ]}
+        for sources, pins, skipped in [
+            ([pypi], [("implicit", "2.3"), ("tooling", "3.0")], 5),
+            ([pypi, {"name": "private", "url": "https://private.example.test/simple", "verify_ssl": True},
+              {**pypi, "name": "insecure", "verify_ssl": False}], [("tooling", "3.0")], 6),
+        ]:
+            with self.subTest(sources=sources), tempfile.TemporaryDirectory() as folder, \
+                    patch.object(news, "osv_batch") as batch, \
+                    patch.object(news, "osv_json", return_value=detail) as details:
+                lock["_meta"]["sources"] = sources
+                path = Path(folder) / "Pipfile.lock"
+                path.write_text(json.dumps(lock), encoding="utf-8")
+                batch.return_value = {"results": [{"vulns": [{"id": "OSV-example"}]}, *({} for _ in pins)]}
+                report = news.advisories(path, fixes=True)
+                batch.assert_called_once_with([
+                    {"package": {"ecosystem": "PyPI", "name": name}, "version": version}
+                    for name, version in [("example-pkg", "1!2.0rc1.post2.dev3"), *pins]
+                ])
+                details.assert_called_once_with("GET", "/v1/vulns/OSV-example")
+                self.assertEqual((report["checked"], report["skipped"]), (len(pins) + 1, skipped))
+                self.assertEqual(report["findings"], [{
+                    "package": "example-pkg", "version": "1!2.0rc1.post2.dev3",
+                    "advisories": ["OSV-example"], "reachability": "unknown",
+                    "fixes": [{"advisory": "OSV-example", "status": "reported", "versions": ["1!2.0.post1"]}],
+                }])
+
+    def scan_pipenv_pin(self, url, pin):
+        lock = {"_meta": {"pipfile-spec": 6, "sources": [{"name": "pypi", "url": url, "verify_ssl": True}]},
+                "default": {"example": {"version": "==1.0", **pin}}, "develop": {}}
+        with tempfile.TemporaryDirectory() as folder, patch.object(news, "osv_batch") as batch:
+            path = Path(folder) / "Pipfile.lock"
+            path.write_text(json.dumps(lock), encoding="utf-8")
+            batch.return_value = {"results": [{}]}
+            report = news.advisories(path)
+            batch.assert_called_once_with([
+                {"package": {"ecosystem": "PyPI", "name": "example"}, "version": "1.0"},
+            ])
+        self.assertEqual((report["checked"], report["skipped"]), (1, 0))
+
+    def test_checks_pins_from_the_legacy_pypi_index(self):
+        for url in ("https://pypi.python.org/simple", "https://pypi.python.org/simple/"):
+            with self.subTest(url=url):
+                self.scan_pipenv_pin(url, {})
+
+    def test_checks_pypi_pins_that_disallow_binary_distributions(self):
+        self.scan_pipenv_pin("https://pypi.org/simple", {"no_binary": True})
+
     def test_go_mod_ignores_empty_blocks(self):
         lock = b"""module example.org/project
 require()

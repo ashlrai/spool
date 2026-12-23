@@ -1245,7 +1245,10 @@ mod tests {
             let history = results(rows);
             let picked = history.picked(&pool, &open, &ledger, FAMILY, AT);
             assert_eq!(ways(&picked, &ledger)["fast"], works, "{rows:?}");
-            assert_eq!(ways(&picked, &ledger)["slow"], "slow claude-opus-5-6");
+            assert_eq!(
+                ways(&picked, &ledger)["slow"],
+                "slow claude-opus-5-6 medium"
+            );
             let told = history.took_over((&pool, &picked), "fast", &ledger, FAMILY, AT);
             assert_eq!(told.as_deref(), why, "{rows:?}");
         }

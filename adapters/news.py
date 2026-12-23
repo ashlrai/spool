@@ -21,6 +21,7 @@ import http.client
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -50,6 +51,16 @@ CARGO_SOURCES = (
     'source = "registry+https://github.com/rust-lang/crates.io-index"',
     'source = "sparse+https://index.crates.io/"',
 )
+PYPI_NAME = re.compile(r"[a-zA-Z0-9](?:[a-zA-Z0-9_.-]*[a-zA-Z0-9])?")
+PYPI_VERSION = re.compile(
+    r"v?(?:[0-9]+!)?[0-9]+(?:\.[0-9]+)*"
+    r"(?:[-_.]?(?:a|b|c|rc|alpha|beta|pre|preview)[-_.]?[0-9]*)?"
+    r"(?:-[0-9]+|[-_.]?(?:post|rev|r)[-_.]?[0-9]*)?"
+    r"(?:[-_.]?dev[-_.]?[0-9]*)?"
+    r"(?:\+[a-z0-9]+(?:[-_.][a-z0-9]+)*)?",
+    re.IGNORECASE | re.ASCII,
+)
+PIPENV_PIN_FIELDS = {"version", "hashes", "index", "markers", "extras", "no_binary"}
 GO_MODULE = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:/[a-zA-Z0-9_.~-]+)*")
 GO_VERSION = re.compile(rf"v{SEMVER_VERSION.pattern}")
 GO_FIX_VERSION = re.compile(rf"v?{SEMVER_VERSION.pattern}")
@@ -57,7 +68,7 @@ GO_MOD_TOKEN = re.compile(
     r'\s*(?://.*|([()]|(?:"(?:[^"\\]|\\.)*"|`[^`]*`|(?:[^/\s()"`]|/(?!/))+)(?=\s|[()]|//|$)))'
 )
 VERSION_PATTERN = {"npm": SEMVER_VERSION, "RubyGems": GEM_FIX_VERSION, "crates.io": SEMVER_VERSION,
-                   "Go": GO_FIX_VERSION}
+                   "PyPI": PYPI_VERSION, "Go": GO_FIX_VERSION}
 ADVISORY_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}")
 SOURCES = {
     "claude-code": "https://code.claude.com/docs/en/changelog.md",
@@ -185,6 +196,12 @@ def osv_matches(versions, ecosystem):
     return matches
 
 
+def pypi_name(name):
+    if isinstance(name, str) and PYPI_NAME.fullmatch(name):
+        return re.sub(r"[-_.]+", "-", name).lower()
+    return None
+
+
 def fixed_versions(record, id_, name, ecosystem):
     if not isinstance(record, dict) or record.get("id") != id_ or record.get("withdrawn"):
         return None
@@ -195,7 +212,10 @@ def fixed_versions(record, id_, name, ecosystem):
     matched = False
     for entry in affected:
         package = entry.get("package") if isinstance(entry, dict) else None
-        if not isinstance(package, dict) or package.get("ecosystem") != ecosystem or package.get("name") != name:
+        if not isinstance(package, dict) or package.get("ecosystem") != ecosystem:
+            continue
+        package_name = package.get("name")
+        if (pypi_name(package_name) if ecosystem == "PyPI" else package_name) != name:
             continue
         matched = True
         ranges = entry.get("ranges", [])
@@ -347,6 +367,48 @@ def cargo_versions(raw):
     return versions, skipped
 
 
+def pipenv_versions(raw):
+    try:
+        lock = json.loads(raw)
+    except (ValueError, RecursionError):
+        raise ValueError("invalid Pipfile.lock JSON") from None
+    meta = lock.get("_meta") if isinstance(lock, dict) else None
+    if not isinstance(meta, dict) or meta.get("pipfile-spec") != 6:
+        raise ValueError("expected a Pipenv lockfile, spec 6")
+    sources = meta.get("sources")
+    if not isinstance(sources, list) or not sources:
+        raise ValueError("expected sources in the Pipenv lockfile")
+    indexes, public = set(), set()
+    for source in sources:
+        name = source.get("name") if isinstance(source, dict) else None
+        if not isinstance(name, str) or not name or name in indexes:
+            raise ValueError("invalid source in the Pipenv lockfile")
+        indexes.add(name)
+        if source.get("verify_ssl") is True and source.get("url") in (
+                "https://pypi.org/simple", "https://pypi.org/simple/",
+                "https://pypi.python.org/simple", "https://pypi.python.org/simple/"):
+            public.add(name)
+    default = sources[0]["name"] if len(sources) == 1 else None
+    versions, skipped = set(), 0
+    for category, entries in lock.items():
+        if category == "_meta":
+            continue
+        if not isinstance(entries, dict):
+            raise ValueError("invalid category in the Pipenv lockfile")
+        for name, entry in entries.items():
+            name = pypi_name(name)
+            index = entry.get("index", default) if isinstance(entry, dict) else None
+            version = entry.get("version") if isinstance(entry, dict) else None
+            if (not name or not isinstance(index, str) or index not in public
+                    or not PIPENV_PIN_FIELDS.issuperset(entry)
+                    or not isinstance(version, str) or not version.startswith("==")
+                    or not PYPI_VERSION.fullmatch(version[2:])):
+                skipped += 1
+                continue
+            versions.add((name, version[2:]))
+    return versions, skipped
+
+
 def go_pair(fields):
     if len(fields) == 2 and GO_MODULE.fullmatch(fields[0]) and GO_VERSION.fullmatch(fields[1]):
         return fields[0], fields[1][1:]
@@ -427,6 +489,8 @@ def advisories(path, fixes=False):
         kind, ecosystem, parse = "Bundler", "RubyGems", gem_versions
     elif filename == "Cargo.lock":
         kind, ecosystem, parse = "Cargo", "crates.io", cargo_versions
+    elif filename == "Pipfile.lock":
+        kind, ecosystem, parse = "Pipenv", "PyPI", pipenv_versions
     elif filename in ("go.sum", "go.mod"):
         kind, ecosystem, parse = "Go", "Go", go_sum_versions if filename == "go.sum" else go_mod_versions
     else:
@@ -448,10 +512,23 @@ def advisories(path, fixes=False):
             "findings": findings}
 
 
-def repair_command(root, args, *, capture=False, check=True):
+def repair_command(root, args, *, capture=False, check=True, timeout=240):
     try:
-        result = subprocess.run(args, cwd=root, stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL, timeout=240, check=False)
+        with subprocess.Popen(args, cwd=root, stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, start_new_session=os.name == "posix") as child:
+            try:
+                stdout, _ = child.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                if os.name != "posix":
+                    child.kill()
+                raise
+            finally:
+                if os.name == "posix":
+                    try:
+                        os.killpg(child.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+            result = subprocess.CompletedProcess(args, child.returncode, stdout)
     except (OSError, subprocess.TimeoutExpired):
         raise ValueError(f"could not finish {' '.join(args[:2])}") from None
     if check and result.returncode:
@@ -562,7 +639,7 @@ def npm_test_pin(clone, relative, before, name, fixed):
     if (npm_pin(after, name) != (group, fixed)
             or npm_without_pin(before, name, group) != npm_without_pin(after, name, group)):
         raise ValueError("npm changed more than the selected dependency pin")
-    diff = ["git", "diff", "--no-ext-diff", "HEAD", "--"]
+    diff = ["git", "diff", "--binary", "--no-ext-diff", "HEAD", "--"]
     changed = repair_command(clone, ["git", "diff", "--name-only", "-z", "HEAD", "--"], capture=True).stdout
     expected = {os.fsencode((relative / file).as_posix()) for file in ("package.json", "package-lock.json")}
     if set(changed.split(b"\0")) != expected | {b""}:
@@ -570,7 +647,7 @@ def npm_test_pin(clone, relative, before, name, fixed):
     patch = repair_command(clone, diff, capture=True).stdout
     if not patch or len(patch) > 1024 * 1024:
         raise ValueError("expected a small repair diff")
-    repair_command(root, ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"])
+    repair_command(root, ["npm", "ci", "--include=dev", "--ignore-scripts", "--no-audit", "--no-fund"])
     result = repair_command(root, ["npm", "test", "--if-present=false"], check=False)
     if result.returncode:
         return {"status": "tests_failed", "test_exit": result.returncode}

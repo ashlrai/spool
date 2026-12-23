@@ -16,9 +16,9 @@ mod unix;
 #[cfg(windows)]
 mod windows;
 #[cfg(unix)]
-pub(crate) use unix::ended;
+pub(crate) use unix::{end, ended};
 #[cfg(windows)]
-pub(crate) use windows::{ended, wait_stdio};
+pub(crate) use windows::{end, ended, wait_stdio};
 
 /// While `spool check` runs, Ctrl-C and SIGTERM end every command it started.
 pub(crate) struct Watch;
@@ -252,8 +252,9 @@ pub(crate) fn holder(argv: &[String], pass_env: &[String]) -> Result<Command> {
 
 /// A probe shares the exact route with dispatch. No mission bytes are
 /// accessible through this variant and its output limit is independent. A call
-/// can keep the worker's steps in a file, and beside it who works on it here,
-/// and hear which model it names. It can also give the worker hands.
+/// can keep the worker's steps in a file, and beside it the group that works
+/// on it here, or the `ssh` of a call elsewhere, and hear which model it names.
+/// It can also give the worker hands.
 pub fn worker(
     r: &crate::spec::Resource,
     request: Option<(&[u8], u64)>,
@@ -301,7 +302,8 @@ pub fn worker(
         .envs(ear.asks().map(|name| (name, "1")))
         .stderr(tells);
     let here = r.computer() == Some(crate::fleet::LOCAL);
-    let note = here.then(|| ear.path.with_extension("group"));
+    // Here the group is the agent. Elsewhere it is only this `ssh`.
+    let note = Some(ear.path.with_extension(if here { "group" } else { "link" }));
     if let Some(folder) = note.as_ref().and_then(|note| note.parent()) {
         std::fs::create_dir_all(folder)?;
     }

@@ -156,6 +156,11 @@ pub(crate) fn ended(note: &Path) -> bool {
     note.exists()
 }
 
+/// The job is already gone with the Spool that made it.
+pub(crate) fn end(note: &Path) {
+    let _ = note;
+}
+
 fn read_output(mut stdout: impl Read, limit: usize) -> Result<Vec<u8>> {
     let mut output = Vec::new();
     let mut buf = [0; 16384];
