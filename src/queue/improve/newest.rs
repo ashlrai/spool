@@ -728,6 +728,8 @@ mod tests {
         assert_eq!(worse(hour(5, 4, 4), hour(5, 10, 0)), "");
     }
 
+    // Windows never changes the program of what runs.
+    #[cfg(not(windows))]
     #[test]
     fn only_the_programs_whose_place_it_takes_change_and_the_shift_is_first() {
         let dir = tempfile::tempdir().unwrap();
