@@ -247,7 +247,7 @@ def published(kind, target, tag=None, source=False):
         items = [a for a in release["assets"] if a["name"] == name]
         require(len(items) == 1 and items[0]["state"] == "uploaded", "asset_missing")
         item = items[0]
-        maximum = (2 if key == "bundle" else 32 if source else 192 if kind == "desktop" else 64) * MIB
+        maximum = (2 if key == "bundle" else 32 if source else 192) * MIB
         require(type(item["size"]) is int and 0 < item["size"] <= maximum, "download_limit")
         require(re.fullmatch("sha256:[a-f0-9]{64}", item["digest"] or ""), "digest_missing")
         row[key] = item["digest"][7:]
