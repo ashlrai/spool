@@ -280,6 +280,21 @@ pub(crate) struct Source<'a> {
     memory: &'a Path,
 }
 
+#[cfg(unix)]
+fn link_inside(path: &str, target: &Path) -> bool {
+    use std::path::Component;
+    let mut depth = path.matches('/').count();
+    for part in target.components() {
+        match part {
+            Component::CurDir => {}
+            Component::Normal(_) => depth += 1,
+            Component::ParentDir if depth > 0 => depth -= 1,
+            _ => return false,
+        }
+    }
+    true
+}
+
 fn objects(repo: &Path) -> Result<PathBuf> {
     let cmd = transport::project_command(repo, &["rev-parse", "--git-common-dir"])?;
     let out = transport::run(cmd, &[], 10_000, 1 << 16)?;
@@ -386,6 +401,10 @@ impl Source<'_> {
             if mode == "120000" {
                 use std::os::unix::ffi::OsStrExt;
                 let target = std::ffi::OsStr::from_bytes(body);
+                ensure!(
+                    link_inside(path, Path::new(target)),
+                    "symlink leaves repository: {path}"
+                );
                 std::os::unix::fs::symlink(target, &to)?;
                 continue;
             }

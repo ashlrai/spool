@@ -1132,3 +1132,33 @@ fn a_first_plan_for_uv_and_poetry_runs_their_workflow_checks() {
         "{plan}"
     );
 }
+
+#[test]
+fn a_symlink_cannot_leave_a_check_folder() {
+    let repo = Repo::new(
+        json!([{"id":"a","run":["cat","sub/ok"],"needs":["**"]}]),
+        &[("one.sh", "echo 1\n")],
+    );
+    fs::create_dir_all(repo.root().join("sub")).unwrap();
+    std::os::unix::fs::symlink("../one.sh", repo.root().join("sub/ok")).unwrap();
+    assert!(repo.check(&[]).0);
+
+    let secret = repo.0.path().join("secret");
+    fs::write(&secret, "private\n").unwrap();
+    let link = repo.root().join("sub/escape");
+    for target in [Path::new("../../secret"), secret.as_path()] {
+        let _ = fs::remove_file(&link);
+        std::os::unix::fs::symlink(target, &link).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .arg("check")
+            .current_dir(repo.root())
+            .env("XDG_CACHE_HOME", repo.0.path().join("cache"))
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && said.contains("symlink leaves repository"),
+            "{target:?}: {said}"
+        );
+    }
+}
