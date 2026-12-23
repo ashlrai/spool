@@ -1414,8 +1414,14 @@ fn a_first_plan_downloads_go_modules_once() {
     repo.program("go", &text);
     let (ok, said) = repo.check(&["--write"]);
     assert!(ok && said["status"] == "nothing found", "{said}");
-    assert_eq!(left(&said, "go vet ./..."), "It fails here, even with every file");
-    assert_eq!(left(&said, "go test ./..."), "It fails here, even with every file");
+    assert_eq!(
+        left(&said, "go vet ./..."),
+        "It fails here, even with every file"
+    );
+    assert_eq!(
+        left(&said, "go test ./..."),
+        "It fails here, even with every file"
+    );
     // One download for both checks. It keeps nothing in the folder.
     assert_eq!(installs(&repo), 1);
 }
