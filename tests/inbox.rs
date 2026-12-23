@@ -575,6 +575,88 @@ fn a_kind_can_be_left_to_spool_and_taken_back() {
 }
 
 #[test]
+fn with_all_in_a_factory_asks_nobody_about_its_own_jobs() {
+    let f = Factory::new(&["a"]);
+    let work = || f.json(&["queue", "work", "--all-in"]);
+    let fail = |id: &str| {
+        f.add(id, json!({"budget":1}));
+        f.says(&[json!({"brief":"edit","edits":{"code":"wrong"}})]);
+        work();
+        assert_eq!(f.job(id)["status"], "failed");
+    };
+    // It is so from the first shift, and nobody has to find a switch.
+    fail("one");
+    assert_eq!(f.kinds(), [""; 0]);
+    let list = f.json(&["inbox", "always"]);
+    let list = list["always"].as_array().unwrap();
+    assert!(list.iter().all(|row| row["on"] == true), "{list:?}");
+
+    // The pool changed before anybody took these. What was asked for is not lost.
+    for id in ["two", "three"] {
+        f.add(id, json!({}));
+    }
+    f.change("pool.json", |pool| pool["groups"]["a"]["limit"] = json!(29));
+    assert_eq!(f.kinds(), ["start"], "only that nobody works");
+    f.says(&[]);
+    work();
+    for id in ["two", "three"] {
+        assert_eq!(f.job(id)["status"], "cancelled");
+        assert_eq!(f.job(&format!("{id}-r2"))["status"], "verified");
+    }
+    assert_eq!(f.kinds(), [""; 0]);
+
+    // An agent decides its own question. Once its job has ended, no choice starts another.
+    f.add("ask", json!({}));
+    f.says(&[json!({"brief":QUESTION,"edits":{}})]);
+    work();
+    work();
+    assert_eq!(f.job("ask")["status"], "verified");
+    f.add("late", json!({}));
+    f.says(&[json!({"brief":QUESTION,"edits":{"code":"fixed"}})]);
+    work();
+    work();
+    assert_eq!(f.job("late")["status"], "verified");
+    assert!(!f.root().join(".spool/queue/jobs/late-r2").exists());
+    assert_eq!(f.kinds(), [""; 0]);
+
+    // Who wants to be asked about one kind says so, and that stays.
+    f.json(&["inbox", "always", "failed", "--off"]);
+    fail("four");
+    assert_eq!(f.entry("failed")["job"], "four");
+    f.json(&["inbox", "always", "failed"]);
+    assert_eq!(f.kinds(), [""; 0]);
+
+    // A shift with less than all-in asks again.
+    f.add("five", json!({}));
+    f.became("five", "held", "execution_error");
+    assert_eq!(f.kinds(), [""; 0]);
+    f.add("six", json!({}));
+    f.work();
+    assert_eq!(f.entry("held")["job"], "five");
+}
+
+#[test]
+fn the_loop_never_asks_about_a_job_of_its_own() {
+    let f = Factory::new(&["a"]);
+    f.write(
+        ".spool/improve/main/progress.json",
+        &json!({"serial":1,"granted":1,"areas":{},"log":[]}),
+    );
+    for id in ["improve-main-names-1", "judge-main-landed-2", "own"] {
+        f.add(id, json!({}));
+    }
+    for (id, status) in [
+        ("improve-main-names-1", "failed"),
+        ("judge-main-landed-2", "held"),
+        ("own", "held"),
+    ] {
+        f.became(id, status, "execution_error");
+    }
+    assert_eq!(f.entry("held")["job"], "own");
+    assert_eq!(f.kinds(), ["held"]);
+}
+
+#[test]
 fn agents_decide_their_own_questions_once_a_person_says_so() {
     let f = Factory::new(&["a"]);
     f.json(&["inbox", "always", "question"]);

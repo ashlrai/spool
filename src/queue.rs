@@ -84,6 +84,8 @@ pub enum Command {
     /// Cancel a plan and its waiting job. A job that runs goes on.
     CancelPlan { id: String },
     /// Put a held job back in line after you fixed what held it.
+    ///
+    /// One from before the pool changed is added again under a new name.
     Retry { id: String },
     /// Send a note to an unfinished job. All its later calls get it.
     ///
@@ -1168,6 +1170,25 @@ impl Queue<'_> {
         Ok(serde_json::to_value(e)?)
     }
 
+    /// Try a job again. Nobody takes one from before the pool changed, so that is
+    /// added once more as it was, and the old one ends.
+    fn retry(&self, id: &str, pool: &Pool) -> Result<Value> {
+        let (e, pool_sha256) = (self.get(id)?, hash(pool)?);
+        if !e.open() || e.identity.pool_sha256 == pool_sha256 {
+            return self.control(id, true);
+        }
+        ensure!(
+            e.plan.is_none() && e.grant_sha256.is_none() && e.identity.team_sha256.is_none(),
+            "what added this job has to add it again"
+        );
+        ensure!(self.idle(&e)?, "its agent may still work");
+        let mut snapshot = self.frozen(&e)?;
+        snapshot.identity.pool_sha256 = pool_sha256;
+        let made = self.publish(next_name(self.state, id), e.priority, snapshot)?;
+        self.control(id, false)?;
+        Ok(made)
+    }
+
     /// Whether surely nobody works on a job. A shift that died has left it at
     /// running.
     fn idle(&self, e: &Entry) -> Result<bool> {
@@ -1440,7 +1461,6 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
         }
         Command::Cancel { id } => queue.control(&id, false),
         Command::CancelPlan { id } => advance::inbox::cancel(&queue, &id),
-        Command::Retry { id } => queue.control(&id, true),
         Command::Note { id, text } => queue.add_note(&id, &text.map_or_else(notes::stdin, Ok)?),
         Command::Notes { id } => queue.note_report(&id),
         Command::Describe { id } => {
@@ -1485,6 +1505,7 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
                 }
                 Command::Advance(options) => advance::run(&queue, &pool, pool_path, options),
                 Command::Add(s) => queue.add(s, &pool),
+                Command::Retry { id } => queue.retry(&id, &pool),
                 Command::Revise { job, id, text } => {
                     queue.revise(&job, id, &text.map_or_else(notes::stdin, Ok)?, &pool)
                 }

@@ -113,6 +113,10 @@ impl<'a> See<'a> {
         let mut out = vec![];
         for row in &self.jobs {
             let (id, status, reason) = (said(row, "id"), said(row, "status"), said(row, "reason"));
+            // The loop takes care of its own jobs and tries something else.
+            if improve::origin(&self.loops, id).is_some() {
+                continue;
+            }
             let entry = |kind, ask: &str, why: &str, answers: Vec<Answer>| Entry {
                 job: Some(id.into()),
                 waiting: (kind != FAILED && kind != REVIEW).into(),
@@ -124,6 +128,8 @@ impl<'a> See<'a> {
             let retry = |label| Answer::new("retry", label, &["queue", "retry", id]);
             let run = format!("q-{id}");
             out.push(match (status, reason) {
+                // It goes on by itself in any case.
+                ("uncertain", _) if self.book.all_in => continue,
                 ("uncertain", _) if row["until"].as_u64().is_some_and(|end| end > self.at) => {
                     let stopped = Answer::new(
                         "stopped",
@@ -142,10 +148,10 @@ impl<'a> See<'a> {
                     Entry {
                         waiting: 0,
                         ..entry(
-                            "stale",
-                            "Cancel this job?",
+                            STALE,
+                            "Add this job again?",
                             "The pool changed after it was added, so nobody takes it.",
-                            vec![cancel, Answer::go("Leave it")],
+                            vec![retry("Add it again"), cancel, Answer::go("Leave it")],
                         )
                     }
                 }
@@ -222,8 +228,6 @@ impl<'a> See<'a> {
             || row["updated_at"].as_u64().unwrap_or(0) + WEEK < self.at
             || self.asks(id)
             || self.jobs.iter().any(later)
-            // The loop tries something else.
-            || improve::origin(&self.loops, id).is_some()
     }
 
     /// Words that make a new job of one that ended.
@@ -345,7 +349,8 @@ impl<'a> See<'a> {
         let working = self.working();
         let ready = |row: &&Value| {
             let reason = said(row, "reason");
-            !self.old(row)
+            // The next shift adds an old one again.
+            (!self.old(row) || self.book.owns(STALE))
                 && match said(row, "status") {
                     "queued" | "interrupted" => true,
                     "blocked" => reason != "no_agent_allowed",

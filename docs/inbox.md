@@ -47,6 +47,7 @@ below the first of them. In a terminal, put commas between the IDs.
 | A question of an agent | One of its choices, **You decide**, or your own words |
 | A step of the [leader](lead.md#it-acts) that can cost money, or that nobody can take back | Do it, or no |
 | A job whose check broke, or that needs a file as it was | Try it again, or cancel it |
+| A job from before the pool changed, which nobody takes | Add it again as it was, or cancel it |
 | A job that failed | Let it go, see what happened, or say what should change. With your words an agent starts again |
 | A change that you [sent back](queue.md#send-a-patch-back) | It is good, or say what should still change |
 | A call that broke off | It stopped, so give the job up. Only somebody at the computer can know that. Without an answer the job goes on once the time of the call is up |
@@ -70,24 +71,31 @@ below the first of them. In a terminal, put commas between the IDs.
 What needs nobody is not in there. A change that passed its checks waits in **Changes**,
 and a plan that is used up starts over by itself. Only what ends for good is there, once.
 
-## Let Spool do it from now on
+## What Spool does by itself
+
+With [all-in](all-in.md) Spool does all of this from the first shift on, and nobody is
+asked. Without it, each kind asks you until you select **From now on** below its answers.
 
 ```sh
 spool inbox always held
 ```
 
-In the app and on the phone, select **From now on** below the answers. Each kind has
-its own switch. **Spool does 1 thing by itself** shows all of them, and there you take
-one back. In a terminal `spool inbox always` lists them, and `--off` takes one back.
+**Spool does 7 things by itself** below the list shows them, each with its switch. Turn
+one off there to be asked about it, with all-in too. In a terminal `spool inbox always`
+lists them, and `--off` turns one off.
 
 | Kind | What Spool does |
 | --- | --- |
 | `held` | It tries a job that broke off again |
+| `stale` | It adds a job again when the pool changed after it was added |
 | `question` | It tells agents to decide their questions themselves |
 | `failed` | It lets failed jobs go |
 | `review` | It lets a change go that came back as you asked |
 | `closed` | It lets a closed pull request go |
 | `script` | It keeps the scripts that you changed |
+
+The [improvement loop](improve.md) takes care of its own jobs, so they are never in the
+list. With all-in, a call that broke off is not there either: its job goes on by itself.
 
 This happens while the queue runs. The second try comes after ten minutes, the third
 after an hour. What still does not work comes to you. Nothing else has such a switch:

@@ -100,6 +100,7 @@ const PATIENCE: u64 = 900;
 const NEWS: u64 = 300;
 
 const HELD: &str = "held";
+const STALE: &str = "stale";
 const FAILED: &str = "failed";
 const REVIEW: &str = "review";
 const QUESTION: &str = "question";
@@ -108,10 +109,15 @@ const SCRIPT: &str = "script";
 const MESSAGE: &str = "message";
 const FAILING: &str = "failing";
 const STEP: &str = "step";
-/// The kinds that a person can leave to Spool, and what it does then. Nothing
-/// that signs in, spends, sends, cancels or permits something is in here.
-const SAFE: [(&str, &str); 6] = [
+/// The kinds that a person can leave to Spool, and what it does then. With all-in
+/// that is how it begins. Nothing that signs in, spends, sends, cancels or permits
+/// something is in here.
+const SAFE: [(&str, &str); 7] = [
     (HELD, "Try a job that broke off again, up to three times."),
+    (
+        STALE,
+        "Add jobs again when the pool changed after they were.",
+    ),
     (
         QUESTION,
         "Tell agents to decide their questions themselves.",
@@ -338,8 +344,12 @@ impl Entry {
 
     /// What Spool answers where it may.
     fn own(&self) -> Option<&Answer> {
-        let can = |a: &&Answer| a.open.is_none();
-        self.answer("yourself").or(self.answers.iter().find(can))
+        // No choice of an agent is taken for it. The last answer leaves it to the agent,
+        // or lets it go when its job has ended.
+        if self.kind == QUESTION {
+            return self.answers.last();
+        }
+        self.answers.iter().find(|a| a.open.is_none())
     }
 }
 
@@ -377,6 +387,12 @@ struct Book {
     questions: Map<Question>,
     /// The kinds that Spool answers by itself.
     always: BTreeSet<String>,
+    /// Whether the last shift was all-in. Then Spool answers all that it safely can.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    all_in: bool,
+    /// The kinds that a person wants to be asked about even so.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    never: BTreeSet<String>,
     /// What a person let go, and when.
     gone: Map<u64>,
     /// How often Spool gave an answer by itself, and when it last did.
@@ -430,13 +446,19 @@ impl Book {
         }
     }
 
+    /// Whether Spool answers this kind by itself.
+    fn owns(&self, kind: &str) -> bool {
+        let safe = || SAFE.iter().any(|(safe, _)| *safe == kind);
+        self.always.contains(kind) || self.all_in && !self.never.contains(kind) && safe()
+    }
+
     /// Whether Spool still takes care of it without a person.
     fn covers(&self, entry: &Entry) -> bool {
-        self.always.contains(entry.kind) && self.tried(&entry.id).0 < PAUSES.len()
+        self.owns(entry.kind) && self.tried(&entry.id).0 < PAUSES.len()
     }
 
     fn kinds(&self) -> Vec<Value> {
-        let row = |(kind, says)| json!({"kind":kind,"says":says,"on":self.always.contains(kind)});
+        let row = |(kind, says)| json!({"kind":kind,"says":says,"on":self.owns(kind)});
         SAFE.into_iter().map(row).collect()
     }
 }
@@ -448,7 +470,7 @@ pub(crate) fn list(pool: &Pool, state: &Path, data: &Value) -> Value {
     let mut entries = sources::all(pool, state, &book, data);
     entries.retain(|e| !book.covers(e) && !book.gone.contains_key(&e.id));
     for entry in &mut entries {
-        if book.always.contains(entry.kind) {
+        if book.owns(entry.kind) {
             entry.why += &format!(" Spool tried {} times by itself.", PAUSES.len());
         }
         let doing = book.doing(&entry.id);
@@ -623,7 +645,8 @@ pub(crate) fn spool(path: &Path, run: &[String], text: Option<String>) -> Result
 /// Give the answers that a person left to Spool. A shift does this again and
 /// again, so a factory goes on without anybody.
 pub(crate) fn by_itself(pool: &Pool, state: &Path, path: &Path) -> Result<()> {
-    if Book::load(state)?.always.is_empty() {
+    let book = Book::load(state)?;
+    if !book.all_in && book.always.is_empty() {
         return Ok(());
     }
     let (book, entries) = everything(pool, state)?;
@@ -643,6 +666,17 @@ pub(crate) fn by_itself(pool: &Pool, state: &Path, path: &Path) -> Result<()> {
         let _ = act(state, path, entry, &answer.run, answer.says.as_deref());
     }
     Ok(())
+}
+
+/// A shift begins, and whoever started it said how much Spool may do.
+pub(crate) fn begin(state: &Path, all_in: bool) -> Result<()> {
+    if Book::load(state)?.all_in == all_in {
+        return Ok(());
+    }
+    Book::edit(state, |book| {
+        book.all_in = all_in;
+        Ok(())
+    })
 }
 
 /// Do that for as long as a shift goes on.
@@ -756,7 +790,7 @@ impl Question {
                     book.questions.values().filter(|q| mine(q)).count() < MAX_OPEN,
                     "{MAX_OPEN} of your questions wait already. Go on without this one"
                 );
-                let own = book.always.contains(QUESTION);
+                let own = book.owns(QUESTION);
                 let own = own.then(|| {
                     Answer::yourself(&Field {
                         label: "",
@@ -999,9 +1033,11 @@ pub(crate) fn always(
     };
     let kinds = Book::edit(state, |book| {
         if on {
+            book.never.remove(kind);
             book.always.insert(kind.into());
         } else {
             book.always.remove(kind);
+            book.never.insert(kind.into());
             book.gone.extend(gone.into_iter().map(|id| (id, now())));
         }
         Ok(book.kinds())

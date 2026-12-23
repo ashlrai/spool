@@ -82,6 +82,7 @@ spend](all-in.md) first.
 | End sooner and go on later | `spool queue stop --checkpoint` |
 | Drop a job that waits | `spool queue cancel ID`. If it had not begun, `spool queue retry ID` puts it back |
 | Try a held job again | `spool queue retry ID` |
+| Add a job again that nobody takes since the pool changed | `spool queue retry ID` gives it a new name |
 | Ask for a finished change to be made differently | [`spool queue revise`](#send-a-patch-back) |
 | Put finished changes together on one branch | [`spool queue land`](#land-finished-changes-together) |
 
