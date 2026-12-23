@@ -180,9 +180,10 @@ pub(super) fn project(pool: &Pool, data: &Value, workers: &Map<Pace>, at: u64) -
     let mut calls = BTreeMap::new();
     for writer in &writers {
         let group = groups.get_mut(writer.group).unwrap();
-        let left = writer.windows.iter().fold(group.remaining(), |n, &id| {
-            n.min(windows[id].remaining())
-        });
+        let left = writer
+            .windows
+            .iter()
+            .fold(group.remaining(), |n, &id| n.min(windows[id].remaining()));
         // Divide before multiplying. The debit fits in every residual
         // balance even when an allowance contains u64::MAX units.
         let count = writer.target.min(left / writer.units);
