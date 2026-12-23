@@ -18,9 +18,9 @@ tool = sys.argv[1]
 if "--probe" in sys.argv:
     print('{"version":1,"state":"available","evidence":"cli_present"}')
     sys.exit()
-with (root/"calls").open("a") as out:
-    out.write(tool + "\n")
-json.load(sys.stdin)
+if json.load(sys.stdin)["goal"] == "fix it":  # And not only tried by Spool itself.
+    with (root/"calls").open("a") as out:
+        out.write(tool + "\n")
 code, said = (root/tool).read_text().split(" ", 1)
 print(said)
 sys.exit(int(code))

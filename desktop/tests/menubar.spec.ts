@@ -63,12 +63,13 @@ test('the item says what the window shows, and each row opens its place',async({
     .toEqual(['Google · weekly · 7.5% left','Claude · weekly · 28% left','Claude Fable · 38% left','Codex · 57% left'])
   expect(plans[1].text).toMatch(/ · resets in 1d [23]h$/)
 
-  // The window says the same in the same words.
+  // The window asks about the job, and about the one that somebody here can see. It names no sign-in, because
+  // the agents here are stand-ins and no tool that Spool knows. Its plans have the same words.
   await native.load(page)
   await page.getByRole('button',{name:'Refresh usage and probes'}).click()
   const main=page.getByRole('main')
-  await expect(main.getByRole('button',{name:'1 job needs your review.'})).toBeVisible()
-  await expect(main.getByRole('button',{name:needs[0].text+'.'})).toBeVisible()
+  await expect(main.getByRole('region',{name:'Needs you'}).getByRole('heading')).toHaveText('Has the agent of this job stopped?')
+  await expect(main.getByRole('region',{name:'Also waits'}).getByRole('row')).toHaveText([/^Try this job again\?broken-check/])
   const spools=main.getByRole('list',{name:'Allowance left by provider'})
   for(const {text} of plans)await expect(spools).toContainText(/[\d.]+% left/.exec(text)![0])
 
@@ -82,11 +83,6 @@ test('the item says what the window shows, and each row opens its place',async({
   await expect(main.getByRole('heading',{level:1})).toHaveText('Usage')
   await choose(idle.rows[0])
   await expect(main.getByRole('heading',{level:1})).toHaveText('Queue')
-
-  // From Home, only what needs a person is shown.
-  await page.getByRole('button',{name:'Home',exact:true}).click()
-  await main.getByRole('button',{name:'1 job needs your review.'}).click()
-  await expect(main.locator('tbody .rowButton')).toHaveText(['broken-check'])
 })
 
 test('the item never offers to pause a pool that nobody trusted',async({page,native})=>{

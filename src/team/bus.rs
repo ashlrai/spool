@@ -230,6 +230,12 @@ pub fn run(pool: &Pool, state: &Path, opts: Options, path: &Path) -> Result<Valu
         }
     }
 }
+/// What goes to another service once a person has read it again.
+pub(super) fn drafts(team: &Team) -> Vec<Value> {
+    let row = |(id, m, _): (&str, &Message, _)| json!({"id":id,"to":m.to,"at":m.at});
+    delivery::outbox(team).map(row).collect()
+}
+
 fn status(pool: &Pool, state: &Path) -> Result<Value> {
     let at = now();
     let Some(t) = load(pool, state)? else {
