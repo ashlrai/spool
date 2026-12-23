@@ -61,7 +61,7 @@ The window offers these until you open a pool.
   [sign-ins](../docs/providers.md#see-who-is-signed-in), billing and limits before live use.
 - **Open pool** attaches to an existing `pool.json`. Choose a private
   directory controlled by your OS user. Read the worker and verifier
-  commands before trusting a pool. Review any changed configuration again.
+  commands before trusting a pool.
 
 ## Find your way
 
@@ -94,6 +94,21 @@ app has no way to read it back. Signing in to an account takes a terminal.
 On the map, a thread runs from Spool to a computer, the tool on it and the
 model the tool calls. It moves only during a call. Select a card to see its
 accounts. In the list, drag a provider by its heading to move it, or hide it.
+
+## Switch factory
+
+The button at the top of the sidebar lists the factories of this computer, the one at
+work first. One press opens one. You can give each a name, which stays on this computer
+and out of its pool file. `spool factories` shows an agent the same list.
+
+Until you choose one, the app opens the factory at work. If the open one rests while
+another one works, a line on every page and in the menu bar says so. Once dismissed, it
+comes back only for another factory.
+
+You trust each factory by itself, and exactly the pool file that you saw. Any other one
+opens to look at. When the file changes, the app says what is different and has one
+button to allow the new version. Lower limits or another order let nobody do more than
+you allowed, so they need no answer.
 
 ## Keep it in the menu bar
 

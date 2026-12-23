@@ -182,7 +182,7 @@ in Chrome, [remove that](browser.md) too. Then delete these:
 | What it updated itself | `~/.local/share/spool` | `~/.local/share/spool` | `%USERPROFILE%\.local\share\spool` |
 | The app | `Spool.app` | `sudo apt remove spool` | **Settings → Apps** |
 | Its pool and settings | `Spool` and `ai.ashlr.spool` in `~/Library/Application Support` | The same two in `~/.local/share` | The same two in `%APPDATA%` |
-| Accounts, key names, words | `~/.config/spool` | `~/.config/spool` | `%APPDATA%\spool` |
+| Accounts, key names, words, list of factories | `~/.config/spool` | `~/.config/spool` | `%APPDATA%\spool` |
 | Checks that passed | `~/Library/Caches/spool` | `~/.cache/spool` | `%LOCALAPPDATA%\spool` |
 | What starts when you sign in | `ai.ashlr.spool.*` in `~/Library/LaunchAgents` | `spool-*` in `~/.config/systemd/user` | `Spool …` in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` |
 

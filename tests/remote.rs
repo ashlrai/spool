@@ -471,6 +471,36 @@ fn a_phone_sees_every_plan_and_computer_and_why_a_reading_is_missing() {
 }
 
 #[test]
+fn a_phone_hears_which_factory_this_is_and_of_another_one_at_work() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    let root = factory.root();
+    let sees = |name: &str, elsewhere: Value| {
+        let state = factory.get("/api/state", &token).1;
+        state["name"] == name && state["elsewhere"] == elsewhere
+    };
+    let folder = root.file_name().unwrap().to_str().unwrap();
+    factory.until("name", || sees(folder, Value::Null));
+    factory.json(&["factories", "--name", "Day shift"]);
+    factory.until("new name", || sees("Day shift", Value::Null));
+
+    fs::create_dir(root.join("night")).unwrap();
+    for file in ["pool.json", "m.json", "code"] {
+        fs::copy(root.join(file), root.join("night").join(file)).unwrap();
+    }
+    let night = |args: &[&str]| factory.command(&[&["--pool", "night/pool.json"], args].concat());
+    let added = night(&["queue", "add", "night/m.json", "--id", "job"]).output();
+    assert!(added.unwrap().status.success());
+    fs::write(root.join("hold"), "").unwrap();
+    let mut shift = night(&["queue", "work"]).stdout(Stdio::null()).spawn();
+    let says = json!("The factory in night is working: 1 job running.");
+    factory.until("other factory", || sees("Day shift", says.clone()));
+    fs::remove_file(root.join("hold")).unwrap();
+    assert!(shift.as_mut().unwrap().wait().unwrap().success());
+    factory.until("rest", || sees("Day shift", Value::Null));
+}
+
+#[test]
 fn a_phone_sees_what_the_loop_ships_and_can_pause_it() {
     let factory = Factory::new(&[]);
     let token = factory.join();

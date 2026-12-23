@@ -1,0 +1,17 @@
+/* What stands above every page, and the list to switch the factory. */
+.notices{display:grid;gap:8px;padding:10px var(--pad)}
+.notices+.tabs{margin-top:-4px}
+.notice{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:6px 8px 6px 14px;background:var(--haze);border-radius:12px;font-size:12.5px}
+.notice p{flex:1 1 150px;color:var(--text);overflow-wrap:anywhere}
+.notice.warn{background:var(--warn-bg);padding:9px 10px 9px 14px}
+.notice.warn p{flex-basis:260px}
+.notice b{color:var(--warn);font-weight:560}
+/* The name is the button, and it takes a press anywhere on its row. */
+.factoryRow{position:relative}
+.factoryRow>button{display:block;text-align:left;overflow-wrap:anywhere}
+.factoryRow>button::before{content:"";position:absolute;inset:0}
+.factoryRow>span{display:flex;align-items:center;gap:10px;color:var(--soft)}
+.factoryRow .iconButton{position:relative}
+.factoryRow .dot{margin-right:7px;vertical-align:1px}
+.factoryName{display:flex;align-items:flex-end;gap:8px}
+.factoryName .field{flex:1}
