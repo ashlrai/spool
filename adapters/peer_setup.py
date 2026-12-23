@@ -257,9 +257,8 @@ def setup(worker_sha256, expected, payload_hex):
             require(status == "current" or os.access(".", os.W_OK, dir_fd=folder))
             if status == "different":
                 saved = read(folder, f".worker-{old}.bak")
-                if saved is not None and saved[1] != previous[1]:
-                    # Never offer a write that would collide with another backup.
-                    return "unsafe", None, None
+                # Never offer a write that would collide with another backup.
+                require(saved is None or saved[1] == previous[1])
             return status, old, None
 
         unchanged(expected == (old or "absent") and (stale or old != worker_sha256))
