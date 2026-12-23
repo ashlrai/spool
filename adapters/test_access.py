@@ -1,5 +1,6 @@
 """Offline sign-in fixtures. No real provider, profile or credential access."""
 
+import concurrent.futures
 import importlib.util
 import io
 import json
@@ -9,6 +10,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import Mock, patch
@@ -473,6 +475,25 @@ class Readiness(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 access.run(self.root, "codex", ("login", "status"), self.root, time.monotonic()+2)
         self.assertTrue(fake.stdout.closed)
+
+    def test_run_leaves_a_pipe_open_while_its_reader_is_active(self):
+        release = threading.Event()
+
+        class Blocking(io.BytesIO):
+            def read(self, size=-1):
+                release.wait(2)
+                return b""
+
+        stream = Blocking()
+        fake = Mock(returncode=0, stdout=stream)
+        try:
+            with patch.object(access.subprocess, "Popen", return_value=fake):
+                with self.assertRaises(concurrent.futures.TimeoutError):
+                    access.run(self.root, "codex", ("login", "status"), self.root,
+                               time.monotonic()+0.05)
+            self.assertFalse(stream.closed)
+        finally:
+            release.set()
 
     def test_crlf_help_from_agy_is_still_advertised(self):
         fake = Mock(returncode=0, stdout=io.BytesIO(

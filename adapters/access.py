@@ -74,6 +74,7 @@ def background(fn, *args):
 
     try:
         Thread(target=work, daemon=True).start()
+        future.started = True
     except RuntimeError as exc:
         # A host at its thread limit loses this probe, not the whole report.
         future.set_exception(exc)
@@ -140,8 +141,10 @@ def run(exe, tool, args, folder, deadline):
         with child.stdout as stream:
             return stream.read(limit + 1)
 
+    reader = None
     try:
-        body = background(read).result(timeout=max(0, until - time.monotonic()))
+        reader = background(read)
+        body = reader.result(timeout=max(0, until - time.monotonic()))
         require(0 < len(body) <= limit)
         code = child.wait(timeout=max(0, until - time.monotonic()))
         require(status or code == 0)
@@ -152,8 +155,9 @@ def run(exe, tool, args, folder, deadline):
                 child.kill() if WINDOWS else os.killpg(child.pid, signal.SIGKILL)
             with suppress(OSError, subprocess.TimeoutExpired):
                 child.wait(timeout=0.25)
-        with suppress(OSError):
-            child.stdout.close()
+        if reader is None or not getattr(reader, "started", False):
+            with suppress(OSError):
+                child.stdout.close()
         raise
 
 
