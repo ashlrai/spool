@@ -192,8 +192,7 @@ impl Lookahead<'_> {
                     !costs.iter().any(|(_, left, cost)| left < cost)
                         && (!engine.permissions.live
                             || keys().all(|id| choice.observations.contains_key(id)))
-                        && health::require(&choice.observations, engine.permissions, keys())
-                            .is_ok()
+                        && health::require(&choice.observations, engine.permissions, keys()).is_ok()
                 }),
                 None => Task::load(queue, (*peer).clone()).is_err(),
             })
