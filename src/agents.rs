@@ -108,7 +108,6 @@ pub fn connect(
             billing: "subscription".into(),
             spare: None,
             expires_at: None,
-            spare: None,
         };
         let resource = Resource {
             target: None,
