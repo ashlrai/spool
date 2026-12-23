@@ -29,7 +29,9 @@ pub fn find(path: &Path) -> Result<PathBuf> {
 }
 
 pub fn read<T: DeserializeOwned>(path: &Path) -> Result<T> {
-    serde_json::from_slice(&fs::read(path).with_context(|| format!("read {}", path.display()))?)
+    let bytes = fs::read(path).with_context(|| format!("read {}", path.display()))?;
+    crate::io_counts::read(bytes.len());
+    serde_json::from_slice(&bytes)
         .map_err(foreign)
         .with_context(|| format!("parse {}", path.display()))
 }
@@ -167,6 +169,10 @@ pub struct Group {
     // the jobs that wait stay valid when it changes.
     #[serde(default, skip_serializing)]
     pub spare: Option<bool>,
+    /// Its maker keeps what goes there and may train on it. So it only gets jobs whose
+    /// mission says `public`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub shared: bool,
 }
 
 #[derive(schemars::JsonSchema, Clone, Deserialize, Serialize, Debug)]
@@ -340,6 +346,10 @@ pub struct Mission {
     pub requires: Vec<String>,
     #[serde(default)]
     pub allow_resources: Vec<String>,
+    /// Everybody can read this repository on GitHub, so an account that is `shared` may
+    /// see its files too.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub public: bool,
     /// What an earlier job on the same files cost, for agents to read. Never
     /// part of the mission, its hash or its evidence.
     #[serde(skip)]
@@ -354,6 +364,15 @@ pub struct Mission {
 }
 
 impl Mission {
+    /// Its word alone does not open files to an account that is shared.
+    pub(crate) fn check_public(&self, base: &Path) -> Result<()> {
+        ensure!(
+            !self.public || crate::contribute::public(&base.join(&self.root)),
+            "GitHub does not say that this repository is public. Leave `public` out of the mission"
+        );
+        Ok(())
+    }
+
     /// The goal, and what the operator says of an earlier change to it.
     pub(crate) fn asked(&self, patch: bool) -> std::borrow::Cow<'_, str> {
         match &self.revision {
@@ -653,6 +672,7 @@ impl Mission {
             ensure!(bytes <= MAX as u64, "mission exceeds 2 MiB");
             let body = fs::read_to_string(&path)
                 .with_context(|| format!("cannot read {name} as UTF-8 text"))?;
+            crate::io_counts::read(body.len());
             files.insert(name.clone(), body);
         }
         Ok(files)
@@ -686,6 +706,7 @@ pub fn materialize(dir: &Path, files: &Map<String>) -> Result<()> {
         // Never overwrite a local path, including a case-insensitive alias.
         use std::io::Write;
         fs::File::create_new(path)?.write_all(body.as_bytes())?;
+        crate::io_counts::written(body.len());
     }
     Ok(())
 }

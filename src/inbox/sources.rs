@@ -2,7 +2,8 @@
 //! contacts nobody.
 use super::*;
 use crate::{
-    fleet::LOCAL, hands, kit, queue, service, sign_ins, store::Ledger, team, topology, upkeep,
+    access, fleet::LOCAL, hands, kit, lead, offers, queue, report::countdown, service, sign_ins,
+    store::Ledger, team, topology, upkeep,
 };
 use std::{cell::OnceCell, collections::BTreeMap, time::UNIX_EPOCH};
 
@@ -33,9 +34,11 @@ pub(super) fn all(pool: &Pool, state: &Path, book: &Book, data: &Value) -> Vec<E
     [
         See::ended,
         See::questions,
+        See::steps,
         See::queue,
         See::computers,
         See::sign_ins,
+        See::endings,
         See::agents,
         See::team,
         See::deliveries,
@@ -46,6 +49,7 @@ pub(super) fn all(pool: &Pool, state: &Path, book: &Book, data: &Value) -> Vec<E
     .collect()
 }
 
+const DAY: u64 = 24 * HOUR;
 const ELSEWHERE: &str = "It goes on with something else until you answer.";
 
 pub(super) fn said<'a>(row: &'a Value, key: &str) -> &'a str {
@@ -58,6 +62,22 @@ fn on(host: &str) -> String {
         LOCAL => "this computer".into(),
         host => host.into(),
     }
+}
+
+/// A person signs in in a terminal, which Spool opens where it can.
+fn sign_in(tool: &str, host: &str, done: String) -> Answer {
+    if !sign_ins::opens(tool) {
+        return Answer::open(
+            "Sign in",
+            "signin",
+            &["access", "--refresh", "--host", host],
+        );
+    }
+    let run = ["access", "--sign-in", tool, "--host", host];
+    let doing = "Sign in in the window that opened. Spool goes on when you are done.";
+    Answer::new("signin", "Sign in", &run)
+        .here()
+        .slow(doing, done)
 }
 
 impl<'a> See<'a> {
@@ -281,6 +301,27 @@ impl<'a> See<'a> {
         })
     }
 
+    /// What the leader wants to do and may not decide.
+    fn steps(&self) -> Vec<Entry> {
+        let entry = |row: lead::acts::Row| {
+            let (turn, _) = row.id.rsplit_once('.')?;
+            let run = ["lead", "--id", turn, "--do", &row.n.to_string()];
+            Some(Entry {
+                from: Some(lead::LEADER.into()),
+                since: Some(row.at),
+                answers: vec![Answer::new("yes", "Do it", &run), Answer::go("No")],
+                ..Entry::new(
+                    STEP,
+                    &digest(row.id.as_bytes())[..12],
+                    format!("{}?", row.says),
+                    format!("{} {}", row.step.why, row.asks.unwrap_or_default()),
+                )
+            })
+        };
+        let rows = lead::acts::waiting(self.state).into_iter();
+        rows.filter_map(entry).collect()
+    }
+
     /// Jobs that nobody may take as things are, by those who could if they were on.
     fn barred(&self) -> BTreeMap<Option<Vec<&str>>, Vec<&'a Value>> {
         let mut out = BTreeMap::<_, Vec<_>>::new();
@@ -480,8 +521,8 @@ impl<'a> See<'a> {
                     "I signed in",
                 )
             };
-            let sign_in = Answer::open("Sign in", "signin", &check);
-            let mut answers = Vec::from_iter(key.is_none().then_some(sign_in));
+            let mut answers =
+                Vec::from_iter(key.is_none().then(|| sign_in(tool, host, done.clone())));
             answers.push(Answer::new("done", label, &check).slow("Checking…", done));
             let off = ["pool", "--off", &ids.join(",")];
             answers.push(Answer::new("off", "Do without it", &off));
@@ -494,7 +535,102 @@ impl<'a> See<'a> {
                 ..Entry::new("signin", &format!("{tool}-{host}"), ask, why)
             }
         };
-        out.into_iter().map(entry).collect()
+        let soon = self.sign_ins_that_end(&out);
+        out.into_iter().map(entry).chain(soon).collect()
+    }
+
+    /// Those that nobody has to renew yet, once, and early enough that no job waits.
+    fn sign_ins_that_end(&self, ended: &BTreeMap<(&str, &str), Vec<String>>) -> Vec<Entry> {
+        let ids = self.pool.resources.keys();
+        let used = ids.filter(|id| self.data["workers"][id]["off"] == false);
+        let places = used.filter_map(|id| sign_ins::place(self.pool, id));
+        let entry = |(host, tool)| {
+            let ends = access::ends_at(self.pool, self.state, host, tool)?;
+            if ended.contains_key(&(host, tool)) || ends > self.at + WEEK {
+                return None;
+            }
+            let (name, place) = (topology::title(tool), on(host));
+            let when = match ends.saturating_sub(self.at) {
+                0 => "at any moment".into(),
+                left => format!("in {}", countdown(left)),
+            };
+            let done = format!("The sign-in to {name} on {place} is new.");
+            Some(Entry {
+                due: Some(ends),
+                answers: vec![sign_in(tool, host, done), Answer::go("Later")],
+                provider: Some(tool.into()),
+                host: Some(host.into()),
+                ..Entry::new(
+                    "signin",
+                    &format!("{tool}-{host}-{ends}"),
+                    format!("Sign in to {name} on {place} again."),
+                    format!("The sign-in there can end {when}. Then its agents could not work."),
+                )
+            })
+        };
+        let places: BTreeSet<_> = places.collect();
+        places.into_iter().filter_map(entry).collect()
+    }
+
+    /// What ends for good soon and only a person can use. The end is in the ID, so
+    /// each is there once. A limit that starts over is not among them.
+    fn endings(&self) -> Vec<Entry> {
+        let mut out = vec![];
+        let accounts = self.data["accounts"].as_array();
+        for account in accounts.into_iter().flatten() {
+            let (id, name) = (said(account, "id"), said(account, "name"));
+            let entry = |what: &str, end: u64, ask: String, why: String, answers| Entry {
+                account: Some(id.into()),
+                provider: account["mark"].as_str().map(str::to_owned),
+                due: Some(end),
+                answers,
+                ..Entry::new("ends", &format!("{id}-{what}-{end}"), ask, why)
+            };
+            let (reset, empty) = (&account["free_reset"], account["state"] == "used_up");
+            // One that was seen long ago can be used by now.
+            if let Some(end) = reset["use_by"].as_u64()
+                && reset["read_at"].as_u64().unwrap_or(0) + DAY > self.at
+                && (empty || end < self.at + 2 * DAY)
+                && !offers::by_itself(self.state)
+            {
+                let page = "https://claude.ai/settings/usage";
+                let why = match empty {
+                    true => "The plan is used up, and the reset fills its week again.",
+                    false => "It fills the week again. After this time it is gone.",
+                };
+                out.push(entry(
+                    "reset",
+                    end,
+                    format!("Use the free reset of {name}?"),
+                    why.into(),
+                    vec![
+                        Answer::open("Open its usage page", page, &["offers"]),
+                        Answer::go("Used or not needed"),
+                    ],
+                ));
+            }
+            let credit = account["limits"].as_array().into_iter().flatten();
+            let left = |row: &Value| row["percent_left"].as_f64().filter(|left| *left > 0.0);
+            let credit = credit.filter_map(|row| Some((row["ends_at"].as_u64()?, left(row)?)));
+            let soon = credit.filter(|(end, _)| (self.at..self.at + WEEK).contains(end));
+            if let Some(key) = account["needs_key"].as_str()
+                && let Some((end, left)) = soon.min_by_key(|(end, _)| *end)
+            {
+                out.push(entry(
+                    "credit",
+                    end,
+                    format!("Use the credit of {name} before it ends?"),
+                    format!(
+                        "{left:.0}% of it is left, and no agent can use it before it is connected."
+                    ),
+                    vec![
+                        Answer::open("Connect it", "key", &["vault", "set", key]),
+                        Answer::go("Let it end"),
+                    ],
+                ));
+            }
+        }
+        out
     }
 
     /// One entry for all jobs that the same would help.
@@ -705,6 +841,34 @@ impl<'a> See<'a> {
                     &to,
                     format!("Install Spool {to} while you are at this computer."),
                     "macOS asks once more what Spool may read, and the new version waits for your answer.",
+                )
+            });
+        }
+        for app in upkeep::stuck(self.state, self.pool) {
+            let (name, to) = (crate::topology::title(&app.tool), &app.to);
+            let run = [
+                "upkeep",
+                "apply",
+                "--now",
+                "--tool",
+                &app.tool,
+                "--expect-current",
+                &app.from,
+                "--expect-available",
+                to,
+            ];
+            let restart = Answer::new("restart", "Restart it", &run);
+            out.push(Entry {
+                answers: vec![restart.here().slow("Restarting…", format!("{name} is {to} now."))],
+                ..Entry::new(
+                    "restart",
+                    &format!("{}-{to}", app.tool),
+                    format!("Restart {name}, so that its update to {to} goes in."),
+                    if app.tried {
+                        "Spool tried it without success. Something in it may not be saved, so look at it first."
+                    } else {
+                        "It waited a day for a moment in which nothing works in it. A restart ends what works in it."
+                    },
                 )
             });
         }

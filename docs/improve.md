@@ -31,6 +31,10 @@ the same idea does not come back. A part rests once no question finds anything n
 its files change. If one of them is gone or not there yet, that part waits and the
 others go on. `missing` in `spool improve status` names the file.
 
+With [`ship`](#give-it-full-authority), parts whose files somebody else changes on a pushed
+branch come last, until that branch is merged or had no commit for a day. Whoever lands
+second mostly has to begin again. What you, an issue or a fault asks for does not wait.
+
 Each request also says what was measured. Spool records [what agents do in a
 call](live.md#follow-a-call-step-by-step), so a request lists how long recent
 work on those files took and what was done again or for nothing. For a part that
@@ -89,6 +93,10 @@ Some parts need a worker that can try things out, such as a page in an app. Give
 the workers that [use their own tools](providers.md#let-an-agent-use-its-own-tools)
 `"capabilities": ["tools"]` in the pool and that area `"requires": ["tools"]`.
 An area can have its own `aim`.
+
+If the project has an `AGENTS.md` with a section `## What we want now`, every request and
+every judge gets that too, from the newest commit on the loop's branch. So agents that
+work there by themselves and those of the loop want the same, and one commit changes it.
 
 Have an idea of your own? It goes first:
 
@@ -231,10 +239,14 @@ for the next until its time is up.
 When the change ships, the pull request says `Closes #12`. A judge reads the change
 together with the issue. What it leaves out is repaired then, but the issue stays
 closed. If no change lands, the issue stays open and is left alone until its text
-changes. Nothing is written to an issue.
+changes. Nothing is written to it.
 In a worker's own words `#12` becomes `# 12`, so that it closes no issue.
 
 `spool improve status` shows each issue and what it waits for.
+
+With `"offer": 6` it goes the other way too: Spool opens issues of its own, for [agents
+elsewhere](hosted.md), and merges what they prove. They may take the other issues as well, so
+Spool then writes `Taking this. Spool` where it begins. Whoever wrote that first has a day.
 
 ## Find out what helps a second try
 

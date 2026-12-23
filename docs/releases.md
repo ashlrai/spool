@@ -73,7 +73,8 @@ with Ubuntu 22.04, Debian 12 and Fedora 35.
 
 ### Open the app for the first time
 
-Unzip the Mac app and move it to Applications. On Windows open the setup program, on Linux
+On a Mac, open the `.dmg` and drag Spool into Applications. Where a release has only the
+`.app.zip`, unzip it and move Spool there. On Windows open the setup program, on Linux
 the `.deb`. In the app, choose **Try offline** to see it work without an account.
 
 **On a Mac.** The release page says whether Apple has [notarized](signing.md) the app. If
@@ -100,7 +101,7 @@ GitHub notes for each file which workflow built it from which commit. Download o
 example is for a Mac with an Apple chip. The table above has the names of the other files:
 
 ```sh
-tag=v0.1.12
+tag=v0.1.13
 file="spool-$tag-aarch64-apple-darwin"
 curl -fLO "https://github.com/ashlrai/spool/releases/download/$tag/$file"
 ```
@@ -129,7 +130,7 @@ only exit code 0 tells. Stop if it fails or a file is missing. `commit` comes fr
 repository, not from the page you are checking. If it is empty, `:?` stops, because the
 check would pass without it.
 
-In PowerShell, write `curl.exe`, `$tag = 'v0.1.12'` and `$file = "..."`, put the first word
+In PowerShell, write `curl.exe`, `$tag = 'v0.1.13'` and `$file = "..."`, put the first word
 that `git ls-remote` prints in place of `"${commit:?}"`, and each command on one line.
 
 Then make a downloaded file executable with `chmod +x`, except on Windows. Rename it to
@@ -221,7 +222,7 @@ To choose the moment for each version, turn the rest `off` and run this. Next to
 `pool.json`, `install` is refused while agents work there.
 
 ```sh
-tag=v0.1.12
+tag=v0.1.13
 spool upkeep self check
 spool upkeep self stage --tag "$tag"
 spool upkeep self install --tag "$tag"

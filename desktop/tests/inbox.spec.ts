@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { expect, home, soon } from './app'
 import { answer, createFleet, nativeBridge, test } from './native'
 import { ask, hopeless, hour, kinds, minute, now, older, several } from './waiting'
-import type { Entry, Inbox, Job, Snapshot } from '../src/types'
+import type { Account, Entry, Inbox, Job, Snapshot } from '../src/types'
 
 type Native=ReturnType<typeof nativeBridge>
 async function shots(page:Page,name:string){
@@ -29,8 +29,8 @@ function busy(said:Snapshot,entries:Entry[],more:Partial<Inbox>={}){
 async function show(page:Page,native:Native,entries:Entry[],more?:Partial<Inbox>){
   createFleet(native.root)
   await native.trust(true)
-  const list={entries,more}
-  await native.load(page,async(request,said)=>request.op==='snapshot'?busy(said as Snapshot,list.entries,list.more):said)
+  const list:{entries:Entry[];more?:Partial<Inbox>;accounts?:Account[]}={entries,more}
+  await native.load(page,async(request,said)=>request.op==='snapshot'?{...busy(said as Snapshot,list.entries,list.more),...list.accounts&&{accounts:list.accounts}}:said)
   await expect(home(page)).toBeVisible()
   return list
 }
@@ -77,7 +77,8 @@ test('one key answers and one goes on, but not while somebody types and not twic
   await native.load(page)
   await expect(title(page)).toHaveText('Which name?')
   await page.clock.pauseAt(Date.now()+minute*1000)
-  const press=async(key:string)=>{await page.clock.runFor(500);await page.keyboard.press(key)}
+  // A key counts once the page has drawn that somebody could read the question.
+  const press=async(key:string)=>{await page.clock.runFor(500);await expect(page.locator('.inbox.fresh')).toHaveCount(0);await page.keyboard.press(key)}
   await press('n');await expect(title(page)).toHaveText('Which color?')
   await press('n');await expect(title(page)).toHaveText('Which size?')
   await press('n');await expect(title(page)).toHaveText('Which name?')
@@ -160,11 +161,26 @@ test('an answer that takes a while says so, and then whether it helped',async({p
 })
 
 test('what only a person can do is one press away and waits until it is done',async({page,native})=>{
-  await show(page,native,several)
+  const list=await show(page,native,several),opened='Sign in in the window that opened. Spool goes on when you are done.'
   const pick=async(ask:string)=>{await rows(page).filter({hasText:ask}).getByRole('button').click();await expect(title(page)).toHaveText(ask)}
   await expect(title(page)).toHaveText('Sign in to Codex on this computer.')
+  await answer(page,'answer',{version:1,answered:[]})
+  list.entries=[{...several[0],doing:{says:opened,since:now}},...several.slice(1)]
   await button(page,'Sign in').click()
-  await expect(page.getByRole('dialog',{name:'Codex'})).toBeVisible()
+  await expect(page.getByRole('status').getByText(opened)).toBeVisible()
+  // The agent itself has the same press, and says the same.
+  await page.keyboard.press('ControlOrMeta+k')
+  await page.getByRole('dialog').getByRole('textbox').or(page.getByRole('combobox')).first().fill('codex')
+  await page.keyboard.press('Enter')
+  const codex=page.getByRole('dialog',{name:'Codex'})
+  await expect(codex.getByRole('status')).toHaveText(opened)
+  await shots(page,'sign-in-opened')
+  list.entries=[{...several[0],failed:'the sign-in was not finished'},...several.slice(1)]
+  await soon(page,expect=>expect(codex.getByRole('alert')).toHaveText('That did not work: the sign-in was not finished'))
+  await shots(page,'sign-in')
+  await answer(page,'answer','somebody does this already',true)
+  await codex.getByRole('button',{name:'Sign in'}).click()
+  await expect(codex.getByRole('alert')).toHaveText('That did not work: somebody does this already')
   await page.keyboard.press('Escape')
   await pick('Let this failed job go?')
   await expect(button(page,'See what happened')).toBeVisible()
@@ -173,6 +189,18 @@ test('what only a person can do is one press away and waits until it is done',as
   await expect(title(page)).toHaveText('This is a build of your own')
   await place(page,'Home').click()
   await expect(title(page)).toHaveText('Sign in to Codex on this computer.')
+})
+
+test('a credit that ends unused leads to the key it lacks',async({page,native})=>{
+  const list=await show(page,native,[]),lacks:Account={id:'glm',name:'GLM Lite',kind:'Subscription',mark:'zai',state:'needs_key',needs_key:'ZAI_CODING_PLAN_KEY',fix:'key',groups:[],workers:[],limits:[]}
+  list.accounts=[lacks]
+  list.entries=[{id:'ends-glm-credit-1',kind:'ends',ask:'Use the credit of GLM Lite before it ends?',why:'80% of it is left, and no agent can use it before it is connected.',account:'glm',provider:'zai',waiting:0,due:now+50*hour,
+    answers:[{id:'open',label:'Connect it',open:'key',away:false},{id:'go',label:'Let it end',away:true}]}]
+  await page.getByRole('button',{name:'Refresh usage and probes'}).click()
+  await expect(title(page)).toHaveText('Use the credit of GLM Lite before it ends?')
+  await shots(page,'ends')
+  await button(page,'Connect it').click()
+  await expect(page.getByRole('dialog',{name:'Connect GLM Lite'}).getByLabel('Paste it here')).toBeFocused()
 })
 
 test('beside every other page it is one question, and whoever types goes on typing',async({page,native})=>{

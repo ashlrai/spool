@@ -19,7 +19,7 @@
 .rsWho{pointer-events:none}
 .rsWho button{pointer-events:auto}
 .rsList .rsRow{min-height:48px;padding:4px 0}
-.rsIcon{color:var(--soft);margin:0 1px}
+.rsIcon{color:var(--soft)}
 .rsWho>span,.rsWhat{display:flex;flex-direction:column;align-items:flex-start;min-width:0}
 .rsRow small,.rsName,.rsWhat>span,.rsWhat>span>span,.rsLeft>span,.rsLeft>button>span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;max-width:100%}
 .rsName{color:var(--ink);font-weight:550;display:block;text-align:left}

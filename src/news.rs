@@ -131,9 +131,9 @@ pub enum Action {
         #[arg(long, conflicts_with = "source")]
         all: bool,
     },
-    /// Look up exact npm dependency versions in OSV. No account or pool is needed.
+    /// Look up exact npm, RubyGems or crates.io versions in OSV. No account or pool is needed.
     Advisories {
-        /// The package-lock.json to scan. Sends npm registry names and versions to OSV.
+        /// An npm, Bundler or Cargo lockfile. Sends registry names and versions to OSV.
         lockfile: PathBuf,
         /// Also report fixed versions listed in each advisory.
         #[arg(long)]
@@ -662,6 +662,7 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
         attempts: 1,
         requires: vec![],
         allow_resources: by.to_vec(),
+        public: false,
         last_time: String::new(),
         limits: Map::new(),
         revision: None,

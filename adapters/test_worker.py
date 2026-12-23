@@ -71,7 +71,7 @@ with patch("http.client.HTTPSConnection") as remote, patch("http.client.HTTPConn
             assert '"replacements":' in prompt and '"edits":' not in prompt
         conn.getresponse.assert_called_once()
         conn.close.assert_called_once()
-        if status != 200:
+        if status != 200 and (status, sys.argv[1]) != (400, "anthropic"):
             response.read.assert_not_called()
 """
 FAKE_CLI = """
@@ -419,7 +419,7 @@ else:
             ANTHROPIC_BASE_URL="https://example.invalid",
             ZAI_CODING_PLAN_KEY="glm-stub",
         )
-        args = SimpleNamespace(provider="claude", model=None, effort=None, fast=False, timeout=2, quota_events=False, replace=False, steps=worker.Steps(), reading=worker.Reading())
+        args = SimpleNamespace(provider="claude", model=None, effort=None, fast=False, timeout=2, quota_events=False, replace=False, console=None, steps=worker.Steps(), reading=worker.Reading())
         with (
             patch.dict(os.environ, self.env, clear=True),
             patch.object(sys, "platform", "darwin"),
@@ -449,7 +449,7 @@ else:
             lookup.assert_not_called()
 
     def test_invalid_macos_username_is_private_and_stops_before_dispatch(self):
-        args = SimpleNamespace(provider="claude", model=None, effort=None, fast=False, timeout=2, quota_events=True, replace=False, steps=worker.Steps())
+        args = SimpleNamespace(provider="claude", model=None, effort=None, fast=False, timeout=2, quota_events=True, replace=False, console=None, steps=worker.Steps())
         with (
             patch.dict(os.environ, self.env, clear=True),
             patch.object(sys, "platform", "darwin"),
@@ -1989,6 +1989,82 @@ HTTPServer((host, int(port)), Handler).serve_forever()
             timeout=5,
         )
 
+    LIMITED = dict(type="error", error=dict(type="invalid_request_error", message="You have reached your specified "
+                   "API usage limits. You will regain access on 2030-01-01 at 00:00 UTC."))
+
+    def test_an_organization_that_reached_its_own_limit_says_until_when(self):
+        until = b',"resets_at":1893456000}'
+        self.expect_end(self.invoke_mock_http("anthropic", 400, self.LIMITED), 75, QUOTA_RECEIPT[:-1] + until)
+        # Nothing says when somebody pays.
+        low = dict(error=dict(message="Your credit balance is too low to access the Anthropic API."))
+        self.expect_end(self.invoke_mock_http("anthropic", 400, low), 75, QUOTA_RECEIPT)
+        for text in ("PRIVATE", self.LIMITED["error"]["message"].replace("2030-01-01", "2030-13-41")):
+            self.expect_failure(self.invoke_mock_http("anthropic", 400, dict(error=dict(message=text))))
+        # Nobody else says it, and their answer is not even read.
+        self.expect_failure(self.invoke_mock_http("openai", 400, self.LIMITED))
+
+    @unittest.skipIf(worker.WINDOWS, "fake CLIs are scripts")
+    def test_claude_code_works_for_the_organization_of_another_folder(self):
+        args = ("claude", "--console", "~/organization", "--allow-remote", "--timeout", "9")
+        model = ("--model", "claude-sonnet-5-6")
+        self.env["ANTHROPIC_API_KEY"] = "KEY_STUB"
+        self.fake_cli("claude", """
+import json, os, pathlib, sys
+env, home = os.environ, pathlib.Path(os.environ["HOME"])
+assert env["CLAUDE_CONFIG_DIR"] == env["ANTHROPIC_CONFIG_DIR"] == str(home / "organization")
+assert "ANTHROPIC_API_KEY" not in env
+if sys.argv[1:] != ["auth", "status"]:
+    sys.stdin.read()
+    (home / "most").write_text(env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"])
+print((home / "says").read_text())
+sys.exit(int((home / "code").read_text()))
+""")
+
+        def says(*lines, code=0, more=()):
+            (self.home / "says").write_text("\n".join(map(json.dumps, lines)))
+            (self.home / "code").write_text(str(code))
+            return self.invoke(*args, *model, *more)
+
+        for evidence, said in (
+            ("cli_present", dict(loggedIn=True, authMethod="api_key", orgName="PRIVATE")),
+            ("signed_out", dict(loggedIn=False, authMethod="none")),
+            # That is the plan of a person.
+            ("signed_out", dict(loggedIn=True, authMethod="claude.ai")),
+            ("inventory_unknown", ["PRIVATE"]),
+        ):
+            about = json.loads(says(said, more=["--probe"]).stdout)
+            self.assertEqual((about["evidence"], about["billing_class"]), (evidence, "api"), said)
+
+        session = lambda *events: [dict(event, session_id="one") for event in events]
+        init, assistant, result = claude_completed(json.dumps(ANSWER))
+        init["model"] = assistant["message"]["model"] = model[1]
+        result["modelUsage"] = {model[1]: dict(inputTokens=12, outputTokens=9)}
+        done = session(init, assistant, result)
+        self.expect_ok(says(*done), tokens=21)
+        self.assertEqual((self.home / "most").read_text(), "32768")
+        self.expect_ok(says(*done, more=["--max-tokens", "900"]), tokens=21)
+        self.assertEqual((self.home / "most").read_text(), "900")
+
+        # What Claude Code 2.1.355 makes of these refusals of the API.
+        init, _, assistant, result = claude_refusal()
+        for error, text, receipt in (
+            ("unknown", "API Error: 400 " + self.LIMITED["error"]["message"],
+             QUOTA_RECEIPT[:-1] + b',"resets_at":1893456000}'),
+            ("billing_error", "Credit balance is too low", QUOTA_RECEIPT),
+        ):
+            assistant.update(error=error)
+            assistant["message"]["content"][0]["text"] = text
+            result.update(result=text, api_error_status=400, stop_reason="stop_sequence")
+            self.expect_end(says(*session(init, assistant, result), code=1), 75, receipt)
+        result.update(result="PRIVATE")
+        assistant["message"]["content"][0]["text"] = "PRIVATE"
+        self.expect_stopped(says(*session(init, assistant, result), code=1), "terminal")
+
+        # Nothing says what these would cost at most.
+        for wrong in (args, (*args, "--model", "sonnet"), (*args, *model, "--project", str(self.home)),
+                      ("glm", *args[1:], *model), ("claude", "--console", "organization", *args[3:], *model)):
+            self.assertNotEqual(self.invoke(*wrong).returncode, 0, wrong)
+
     def test_replacement_http_transports(self):
         text = json.dumps(REPLACEMENT)
         fixtures = {
@@ -2101,7 +2177,8 @@ HTTPServer((host, int(port)), Handler).serve_forever()
                 result.status = 200
                 result.read.return_value = json.dumps({**response, "model": "exact"}).encode()
                 args = worker.argparse.Namespace(
-                    provider=name, model="test", timeout=3, max_tokens=123, replace=False, steps=Mock(spent={})
+                    provider=name, model="test", timeout=3, max_tokens=123, replace=False, steps=Mock(spent={}),
+                    key="OPENAI_API_KEY",
                 )
                 content, usage = worker.api_request(args, "data", "writer")
                 args.steps.tell.assert_called_once_with(model="exact")
@@ -2116,6 +2193,20 @@ HTTPServer((host, int(port)), Handler).serve_forever()
                 self.assertEqual(json.loads(raw)[token_key], 123)
                 self.assertNotIn("tools", json.loads(raw))
                 http.close.assert_called_once()
+
+    @patch.dict(os.environ, {"OPENAI_API_KEY": "k1", "OPENAI_SHARED_KEY": "k2"}, clear=True)
+    def test_a_second_project_of_openai_has_a_key_of_its_own(self):
+        for words, sent in [([], "k1"), (["--key", "OPENAI_SHARED_KEY"], "k2")]:
+            with patch("http.client.HTTPSConnection") as factory:
+                result = factory.return_value.getresponse.return_value
+                result.status = 200
+                result.read.return_value = json.dumps(CHAT).encode()
+                with patch.object(sys, "argv", ["worker.py", "openai", "--allow-remote", "--model", "test", *words]):
+                    args = worker.options()
+                args.steps = Mock(spent={})
+                worker.api_request(args, "data", "writer")
+                headers = factory.return_value.request.call_args.args[3]
+                self.assertEqual(headers["Authorization"], "Bearer " + sent)
 
     def test_an_api_tells_what_its_answer_used_even_when_that_is_useless(self):
         self.env["LC_SPOOL_TRACE"] = "1"

@@ -2,6 +2,7 @@
 """One Spool v1 request in, one proposed change out. Uses Python 3.9+."""
 
 import argparse
+import calendar
 from contextlib import contextmanager, suppress
 import errno
 import hashlib
@@ -768,6 +769,18 @@ def trust():
     return context
 
 
+def spending_limit(said):
+    """Until when an organization at Anthropic refuses every call, because it reached
+    the limit that it set itself. 0 if it has no money left, which has no such end, and
+    None if this says something else."""
+    if re.match(r"(?:Your c|C)redit balance is too low", said):
+        return 0
+    until = re.match(r"(?:API Error: 400 )?You have reached your specified API usage limits\. You will regain access "
+                     r"on (\d{4}-\d\d-\d\d) at (\d\d:\d\d) UTC", said)
+    with suppress(ValueError):
+        return until and calendar.timegm(time.strptime(" ".join(until.groups()), "%Y-%m-%d %H:%M"))
+
+
 def answers(port):
     with socket.socket() as attempt:
         attempt.settimeout(1)
@@ -882,7 +895,7 @@ def api_request(args, task, role):
         if args.response_schema:
             payload["format"] = response_schema(role, json.loads(task)["writable"], args.replace)
     elif provider == "openai":
-        headers["Authorization"] = "Bearer " + key("OPENAI_API_KEY")
+        headers["Authorization"] = "Bearer " + key(args.key)
         for name in ("Organization", "Project"):
             env = "OPENAI_" + name.upper() + "_ID"
             if os.environ.get(env):
@@ -911,6 +924,11 @@ def api_request(args, task, role):
             raise QuotaPaused(int(time.time()) + int(wait) + 1 if wait.isdecimal() else None)
         if provider in API and response.status == 401:
             raise SignedOut("the provider does not take this key")
+        if provider == "anthropic" and response.status == 400:
+            with suppress(ValueError, KeyError, TypeError, RecursionError):
+                until = spending_limit(json.loads(response.read(LIMIT))["error"]["message"])
+                if until is not None:
+                    raise QuotaPaused(until or None)
         require(response.status == 200, f"provider HTTP {response.status}")
         raw = response.read(LIMIT + 1)
         require(len(raw) <= LIMIT, "provider output too large")
@@ -1192,9 +1210,11 @@ def claude_result(text, code, *, reading=None, expected_model=None):
                 for error, http in retries
             )
         )
-        require(type(result["api_error_status"]) is int and result["api_error_status"] == 429)
+        # An organization can also have reached a limit of its own, or have no money left.
+        http, limit = result["api_error_status"], spending_limit(result["result"])
+        require(type(http) is int and (http == 429 or http == 400 and limit is not None))
         require(result.get("terminal_reason", "api_error") == "api_error")
-        require(len(assistants) == 1 and assistants[0].get("error") == "rate_limit")
+        require(len(assistants) == 1 and (limit is not None or assistants[0].get("error") == "rate_limit"))
         message = assistants[0]["message"]
         require(len(texts) == len(message["content"]) and strings(texts))
         require(result["result"] in ("", "".join(texts)))
@@ -1205,7 +1225,7 @@ def claude_result(text, code, *, reading=None, expected_model=None):
         require(result["modelUsage"] == {})
         require_zero_usage(result["usage"])
         require_zero_usage(message["usage"])
-        raise QuotaPaused(until)
+        raise QuotaPaused(limit or until)
 
     require(code == 0 and result["is_error"] is False)
     require(result["num_turns"] == 1 and result["stop_reason"] == "end_turn")
@@ -1391,6 +1411,30 @@ def model_options(args):
 THOUGHTS = {"showThinkingSummaries": True}
 
 
+def claude_env(args):
+    """What Claude Code needs to find the sign-in of this call."""
+    env = {}
+    if sys.platform == "darwin":
+        # Its macOS sign-in needs USER. Resolve the executing account locally,
+        # even when the worker runs over SSH.
+        import pwd
+
+        error = "macOS account name unavailable"
+        try:
+            user = pwd.getpwuid(os.geteuid()).pw_name
+        except (KeyError, OSError):
+            raise Refusal(error) from None
+        require(user and user.strip() and user.isprintable(), error)
+        env["USER"] = user
+    if args.console:
+        # With both it stays apart from the plan of the same person, however it signed in.
+        env.update(
+            CLAUDE_CONFIG_DIR=args.console, ANTHROPIC_CONFIG_DIR=args.console,
+            CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", CLAUDE_CODE_MAX_OUTPUT_TOKENS=str(args.max_tokens),
+        )
+    return env
+
+
 def cli_request(args, task, role, tmp):
     provider = args.provider
     # Dedicated local sign-ins only. Do not pass ambient API credentials or
@@ -1454,19 +1498,9 @@ def cli_request(args, task, role, tmp):
         ]
         if args.steps.talks:
             argv.extend(["--include-partial-messages", "--settings", json.dumps(THOUGHTS)])
-        if provider == "claude" and sys.platform == "darwin":
-            # Claude Code needs USER for its macOS sign-in. Resolve the
-            # executing account locally, even when the worker runs over SSH.
-            import pwd
-
-            error = "macOS account name unavailable"
-            try:
-                user = pwd.getpwuid(os.geteuid()).pw_name
-            except (KeyError, OSError):
-                raise Refusal(error) from None
-            require(user and user.strip() and user.isprintable(), error)
-            env["USER"] = user
-        elif provider == "glm":
+        if provider == "claude":
+            env.update(claude_env(args))
+        else:
             # GLM Coding Plan is for supported coding tools, not a general API.
             env.update(
                 ANTHROPIC_AUTH_TOKEN=key("ZAI_CODING_PLAN_KEY"),
@@ -2221,6 +2255,13 @@ def options():
     parser.add_argument("--effort", help="how hard the agent should think, in its own word, such as high")
     parser.add_argument("--fast", action="store_true", help="the fast mode of Codex, which uses more of the plan")
     parser.add_argument("--require-account", action="store_true", help="require a scoped API grant")
+    parser.add_argument(
+        "--key", default="OPENAI_API_KEY", metavar="NAME",
+        help="with openai, the variable with the key, for a second project beside the usual one",
+    )
+    parser.add_argument(
+        "--console", metavar="FOLDER", help="let Claude Code use the organization that is signed in to this settings folder"
+    )
     parser.add_argument("--port", type=int, help="loopback port only")
     parser.add_argument(
         "--models", dest="models_in", type=Path, metavar="FOLDER",
@@ -2279,7 +2320,7 @@ def options():
         "Spool's own fence holds it, so the agent's settings, such as folders it must not read, do not count in there",
     )
     parser.add_argument("--timeout", type=int, default=3600, help="seconds, 1 to 3600, never longer than the job allows")
-    parser.add_argument("--max-tokens", type=int, help="HTTP output token cap, default 4096")
+    parser.add_argument("--max-tokens", type=int, help="output token cap for HTTP, default 4096, and for --console, default 32768")
     parser.add_argument(
         "--keep", action="append", default=[], metavar="FOLDER",
         help="with acp or command, a settings folder the agent may change, such as ~/.gemini. The agent itself follows --",
@@ -2324,6 +2365,13 @@ def options():
     )
     require(not args.fast or args.provider == "codex", "--fast needs Codex")
     require(not args.require_account or args.provider in ("openai", "anthropic"), "invalid grant scope")
+    if args.console is not None:
+        args.console = re.sub("^~(?=/)", lambda _: key("HOME"), args.console)
+        # Each call has to have a price and an end, because it is paid.
+        require(args.provider == "claude" and not args.project, "--console needs Claude Code without --project")
+        require(os.path.isabs(args.console), "--console needs a whole path, or one that starts with ~/")
+        require((args.model or "").startswith("claude-"), "--console needs the whole name of a model")
+        args.quota_events = True
     require(not args.quota_events or args.provider in ("claude", "glm"), "invalid quota mode")
     require(not args.decline_events or args.devin_included, "--decline-events needs --devin-included")
     require(args.provider in LOCAL or args.allow_remote, "remote inference needs --allow-remote")
@@ -2391,10 +2439,11 @@ def options():
             )
     if args.max_tokens is not None:
         require(
-            args.provider not in CLI and 1 <= args.max_tokens <= 65536, "invalid HTTP token cap"
+            (args.provider not in CLI or args.console) and 1 <= args.max_tokens <= 65536, "invalid token cap"
         )
     else:
-        args.max_tokens = 4096
+        # An agent also thinks in it.
+        args.max_tokens = 32768 if args.console else 4096
     args.program = filled(program, args.model, args.effort)
     args.steps, args.reading, args.models = Steps(), Reading(), {}
     return args
@@ -2466,6 +2515,20 @@ def grok_signed_out(args):
     return said.startswith("You are not authenticated.")
 
 
+def console_signed_out(args):
+    """Without a paid call, Claude Code says who is signed in to a folder. A plan is no organization."""
+    result = subprocess.run(
+        cli_argv(["claude", "auth", "status"]),
+        env={"HOME": key("HOME"), "PATH": key("PATH"), "LC_ALL": "en_US.UTF-8", **claude_env(args)},
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+    said = json.loads(result.stdout[:LIMIT])
+    return not said["loggedIn"] or said["authMethod"] == "claude.ai"
+
+
 def prerequisites(args):
     if args.model in {
         "MODEL_ID",
@@ -2517,8 +2580,11 @@ def prerequisites(args):
         return "unavailable", "cli_missing"
     if args.provider == "devin" and args.devin_included and not devin_companion():
         return "unavailable", "settings_missing"
-    if args.provider == "grok" and grok_signed_out(args):
-        return "unavailable", "signed_out"
+    try:
+        if args.provider == "grok" and grok_signed_out(args) or args.console and console_signed_out(args):
+            return "unavailable", "signed_out"
+    except (KeyError, TypeError, ValueError):
+        return "unknown", "inventory_unknown"
     return "available", "cli_present"
 
 
@@ -2542,7 +2608,7 @@ def probe(args):
     except OSError:
         state, evidence = "unknown", "inventory_unknown"
     billing = (
-        "local" if args.provider in LOCAL else "api" if args.provider in API else "subscription"
+        "local" if args.provider in LOCAL else "api" if args.provider in API or args.console else "subscription"
     )
     about = dict(version=1, state=state, evidence=evidence, billing_class=billing)
     if args.provider in ANY:  # Only its own settings know who pays.
