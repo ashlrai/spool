@@ -86,6 +86,33 @@ class OfferReaderTests(unittest.TestCase):
         self.assertEqual(D["parse"](panel, START)["duet"], {})
         self.assertEqual(calls, 0)
 
+    def test_repeated_parses_reuse_resolved_offer_deadlines(self):
+        zone_calls = ts_calls = 0
+        orig_zones, orig_ts = D["METER"]["zone_names"], D["METER"]["timestamp"]
+
+        def count_zones(*args, **kwargs):
+            nonlocal zone_calls
+            zone_calls += 1
+            return orig_zones(*args, **kwargs)
+
+        def count_ts(*args, **kwargs):
+            nonlocal ts_calls
+            ts_calls += 1
+            return orig_ts(*args, **kwargs)
+
+        D["METER"]["zone_names"] = count_zones
+        D["METER"]["timestamp"] = count_ts
+        self.addCleanup(D["METER"].__setitem__, "zone_names", orig_zones)
+        self.addCleanup(D["METER"].__setitem__, "timestamp", orig_ts)
+        panel = dict(labels(), weekly_reset="Dec 26, 2:59 AM EST",
+                     claim_by="Dec 26, 2:59 AM EST", boost_until="Jan 4, 4 PM PT")
+        first = D["parse"](panel, START)
+        for step in range(1, 20):
+            self.assertEqual(D["parse"](panel, START + step * 60)["weekly_expires_at"],
+                             first["weekly_expires_at"])
+        self.assertEqual(zone_calls, 1)
+        self.assertEqual(ts_calls, 3)
+
     def test_blank_duet_label_does_not_hide_the_weekly_meter(self):
         for row in (1, 2):
             for cell in (1, 2):

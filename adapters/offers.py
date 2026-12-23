@@ -9,6 +9,7 @@ import runpy
 import sys
 import time
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -20,6 +21,19 @@ require = METER["require"]
 def plain_spaces(text):
     """Browsers may show a no-break space, such as before AM or PM."""
     return re.sub("[\u00a0\u202f]", " ", text)
+
+
+@lru_cache(maxsize=64)
+def _resolve_year(year, day, hour, minutes, am_pm, tz, zone, pacific):
+    try:
+        local = datetime.strptime(
+            f"{year} {day} {hour}{minutes or ':00'} {am_pm}", "%Y %b %d %I:%M %p"
+        )
+        if not pacific and tz not in METER["zone_names"](local, zone):
+            return None
+        return METER["timestamp"](local, zone)
+    except ValueError:
+        return None  # A clock change in one year must not reject the other.
 
 
 def end_time(label, zone, now, *, pacific=False):
@@ -38,16 +52,8 @@ def end_time(label, zone, now, *, pacific=False):
         require(minutes is not None)
     first = datetime.fromtimestamp(now, zone)
     for year in [first.year, first.year + 1]:
-        try:
-            local = datetime.strptime(
-                f"{year} {day} {hour}{minutes or ':00'} {am_pm}", "%Y %b %d %I:%M %p"
-            )
-            if not pacific and tz not in METER["zone_names"](local, zone):
-                continue
-            end = METER["timestamp"](local, zone)
-        except ValueError:
-            continue  # A clock change in one year must not reject the other.
-        if now < end <= now + 100 * 86400:
+        end = _resolve_year(year, day, hour, minutes, am_pm, tz, zone, pacific)
+        if end is not None and now < end <= now + 100 * 86400:
             return end
     raise ValueError
 
