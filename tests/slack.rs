@@ -984,6 +984,24 @@ sys.exit(code)
     }
 
     #[test]
+    fn an_interrupted_state_write_holds_all_slack_actions_without_starting_the_adapter() {
+        let f = Fixture::simulated();
+        fs::write(
+            f.root
+                .path()
+                .join(".spool/team")
+                .join(&f.pool)
+                .join("state.json"),
+            "{",
+        )
+        .unwrap();
+        for action in ["check", "check --pending", &f.post(), "replies"] {
+            assert_eq!(f.call(action, "ok", 1), hold("state_unreadable"));
+        }
+        assert!(!f.root.path().join("runtime/starts").exists());
+    }
+
+    #[test]
     fn arbitrary_output_and_nonadvancing_cursors_are_never_forwarded() {
         let f = Fixture::simulated();
         for m in ["unknown", "malformed", "large"] {

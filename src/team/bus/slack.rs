@@ -338,6 +338,12 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
         return Ok(hold("invalid_paths"));
     }
     let _lease = crate::upkeep::using_tools(&state)?;
+    let Some(team) = (match load(pool, &state) {
+        Ok(team) => team,
+        Err(_) => return Ok(hold("state_unreadable")),
+    }) else {
+        return Ok(hold("local_hold"));
+    };
     // A claimed message can never be posted again, nor checked for a first
     // post. A pending check requires an unresolved attempt, a reconcile
     // requires an attempt, and a reply scan requires a delivered thread. Do
@@ -363,11 +369,7 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
                 }
                 false
             }
-            Err(_) => match load(pool, &state) {
-                Ok(Some(t)) => !t.bus.outgoing(&opts.id),
-                Ok(None) => true,
-                Err(_) => return Ok(hold("state_unreadable")),
-            },
+            Err(_) => !team.bus.outgoing(&opts.id),
         },
         Action::Replies { .. } => {
             !delivered(pool, &state, scope, &opts.id)
