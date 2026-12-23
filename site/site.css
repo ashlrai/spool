@@ -158,11 +158,12 @@ td:nth-child(n + 2) {min-width: 130px; color: var(--soft)}
   h2 {font-size: clamp(28px, 4.5vw, 52px)}
   .step, .words .step, .words .step:last-child {position: relative; min-height: 88vh; padding-right: 50%}
   .step .hole, .step .hole:is(.map, .night) {position: absolute; inset: 0 calc(-1 * var(--edge)) auto 52%; height: 88vh; max-height: none; margin: 0}
-  .story > .step .hole {top: 60px; height: calc(88vh - 60px)}
+  .story > .step .hole {top: 60px; height: calc(88vh - 60px); max-height: none}
 }
 @media (min-width: 600px) and (max-width: 900px) and (orientation: portrait) {.words .step {font-size: 20px; line-height: 1.5}}
 /* No room beside the name. The end of the page has this link, too. */
 @media (max-width: 350px) {.top nav a:not(.button) {display: none}}
+@media (max-width: 300px) {.top .name {gap: 6px; font-size: 26px} .top .button {padding-inline: 12px}}
 
 /* A change on its way round the makers, on the longer thread of the same mark. */
 .beside {display: grid; grid-template-columns: 1.15fr 1fr; gap: 32px 72px; align-items: end; padding: 0 var(--edge)}

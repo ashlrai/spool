@@ -137,6 +137,15 @@ describe('site pages', { concurrency: 6 }, () => {
     }))
   }
 
+  test('With very large letters the name keeps clear of the button', () => withPage({ viewport: { width: 250, height: 440 } }, async page => {
+    const name = await page.locator('.top .name').evaluate(el => {
+      const words = document.createRange()
+      words.selectNodeContents(el)
+      return words.getBoundingClientRect().right
+    })
+    assert.ok(name < (await page.locator('.top .button').boundingBox()).x)
+  }))
+
   test('The thumb puts a picture in order, and where it rests that is finished', () => withPage(phone, async page => {
     await expect(page.locator('.hole.live')).toHaveCount(4)
     // The middle of the map is covered by Spool's mark once all threads lead there.

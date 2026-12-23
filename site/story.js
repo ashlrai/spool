@@ -266,8 +266,8 @@ function story(canvas) {
     }
     const ring = {spot, cut, behind, size, band: size * 1.7, cross}
     return {
-      kind: 'loop', ring, // A little longer than its share, and the part behind at both ends, so that no seam shows.
-      line: tools.map((_, i) => thread(t => at(mix(i ? cut(i) : -.001, min(.99999, cut(i + 1) + .001), t)))),
+      kind: 'loop', ring, // Two points longer than its share, and the part behind at both ends, so that no seam shows.
+      line: tools.map((_, i) => thread(t => at(mix(i ? cut(i) : -2 / total, min(.99999, cut(i + 1) + 2 / total), t)))),
       width: 3, alpha: 1, own: 0,
     }
   }
@@ -365,7 +365,7 @@ function story(canvas) {
     })
     const pull = ({i, q, u, line}) => {
       const mine = hot === i && near, own = tools[i].thread || color.ink
-      if (loose) stroke(line, 7 * (1 - p), color.paper)
+      if (loose && p < 1) stroke(line, 7 * (1 - p), color.paper) // A canvas takes no width of 0, and keeps the one before.
       ctx.globalAlpha = mix(a.alpha, b.alpha, q) * (hot < 0 || !near || mine ? 1 : .22)
       stroke(line, mix(mix(a.width, b.width, q), winding ? ring.band : 0, swell) * (mine ? 2 : 1), mix(a.own, b.own, q) > .5 ? own : winding && u < ring.behind ? color.behind : color.dye)
       ctx.globalAlpha = 1
