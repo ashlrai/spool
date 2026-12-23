@@ -357,10 +357,10 @@ fn a_broken_core_limit_uses_only_one_core() {
             if path.file_name() == Some(OsStr::new("cores.json")) {
                 return Some(path);
             }
-            if path.is_dir() {
-                if let Some(found) = cores_file(&path) {
-                    return Some(found);
-                }
+            if path.is_dir()
+                && let Some(found) = cores_file(&path)
+            {
+                return Some(found);
             }
         }
         None

@@ -439,14 +439,14 @@ fn check_fresh(out: &Path) -> Result<()> {
         out.display()
     );
     // The leaf stat is NotFound when a parent is missing or dangling.
-    if let Some(parent) = out.parent() {
-        if !parent.as_os_str().is_empty() {
-            ensure!(
-                parent.is_dir(),
-                "{} is not a directory. Name another output directory.",
-                parent.display()
-            );
-        }
+    if let Some(parent) = out.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        ensure!(
+            parent.is_dir(),
+            "{} is not a directory. Name another output directory.",
+            parent.display()
+        );
     }
     Ok(())
 }

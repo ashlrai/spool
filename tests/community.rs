@@ -934,7 +934,7 @@ fn prepare_does_not_read_the_pool_when_the_directory_exists() {
             .unwrap()
             .success()
     );
-    let mut child = Command::new(env!("CARGO_BIN_EXE_spool"))
+    let child = Command::new(env!("CARGO_BIN_EXE_spool"))
         .current_dir(root)
         .args([
             "--pool",
