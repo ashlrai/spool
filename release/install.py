@@ -81,6 +81,10 @@ def tag_version(tag):
     return version(tag[1:])
 
 
+def hex_digest(value, length=64):
+    return re.fullmatch(f"[0-9a-f]{{{length}}}", value)
+
+
 def mac_x64_host():
     # An x86 Python process under Rosetta can drive a native Apple silicon CLI.
     translated = ctypes.c_int()
@@ -218,12 +222,11 @@ def latest(kind, target, source=False):
     require(ref["ref"] == f"refs/tags/{tag}", "tag_mismatch")
     obj = ref["object"]
     if obj["type"] == "tag":
-        require(re.fullmatch("[0-9a-f]{40}", obj["sha"]), "invalid_metadata")
+        require(hex_digest(obj["sha"], 40), "invalid_metadata")
         annotated = api("/git/tags/" + obj["sha"])
         require(annotated["tag"] == tag, "tag_mismatch")
         obj = annotated["object"]
-    require(obj["type"] == "commit" and re.fullmatch("[0-9a-f]{40}", obj["sha"]),
-            "tag_mismatch")
+    require(obj["type"] == "commit" and hex_digest(obj["sha"], 40), "tag_mismatch")
     row = {"tag": tag, "sha": obj["sha"], "source": source}
     for key, name in zip(("asset", "bundle"), names(kind, target, tag, source)):
         items = [a for a in release["assets"] if a["name"] == name]
@@ -683,32 +686,30 @@ class Installer:
             adopted = row.get("adopted", False)
             source = row.get("source", False)
             require(type(adopted) is bool and type(source) is bool
-                    and re.fullmatch("[0-9a-f]{32}", row["slot"])
+                    and hex_digest(row["slot"], 32)
                     and type(row["asset_size"]) is int and 0 < row["asset_size"] <= 192 * MIB
-                    and re.fullmatch("[0-9a-f]{64}", row["asset"])
-                    and (key == "staged" or re.fullmatch("[0-9a-f]{64}", row["payload"])),
+                    and hex_digest(row["asset"])
+                    and (key == "staged" or hex_digest(row["payload"])),
                     "invalid_state")
             if self.kind == "desktop" and key != "staged":
-                require(all(re.fullmatch("[0-9a-f]{64}", row[f])
-                            for f in ("engine_sha256", "desktop_sha256")), "invalid_state")
+                require(all(hex_digest(row[f]) for f in ("engine_sha256", "desktop_sha256")), "invalid_state")
             if adopted:
                 require(not source and key != "staged" and self.destination and row["local"] == row["asset"]
                         and "sha" not in row and "bundle" not in row, "invalid_state")
                 continue
-            require(re.fullmatch("[0-9a-f]{40}", row["sha"])
+            require(hex_digest(row["sha"], 40)
                     and type(row["bundle_size"]) is int and 0 < row["bundle_size"] <= 2 * MIB
-                    and re.fullmatch("[0-9a-f]{64}", row["bundle"]), "invalid_state")
+                    and hex_digest(row["bundle"]), "invalid_state")
             if source:
-                require(self.kind == "desktop" and self.target == MAC
-                        and re.fullmatch("[0-9a-f]{64}", row["local"]), "invalid_state")
+                require(self.kind == "desktop" and self.target == MAC and hex_digest(row["local"]), "invalid_state")
         pending = data["pending"]
         if pending is not None:
-            require(self.destination and re.fullmatch("[0-9a-f]{32}", pending["slot"])
-                    and re.fullmatch("[0-9a-f]{64}", pending["payload"]), "invalid_state")
+            require(self.destination and hex_digest(pending["slot"], 32) and hex_digest(pending["payload"]),
+                    "invalid_state")
             if "local_slot" in pending:
                 require((not data["installed"] or data["installed"].get("adopted"))
-                        and re.fullmatch("[0-9a-f]{32}", pending["local_slot"])
-                        and re.fullmatch("[0-9a-f]{64}", pending["local_asset"]), "invalid_state")
+                        and hex_digest(pending["local_slot"], 32) and hex_digest(pending["local_asset"]),
+                        "invalid_state")
         require(data["target"] == self.target, "other_computer")
         self.state = data
         active = data["installed"]
@@ -857,8 +858,7 @@ class Installer:
                 require(not desktop_running(), "desktop_running")
             require(local_payload(path, app) == replace, "destination_changed")
         existing = self.tree(path.parent) and exists(path)
-        require(running and checksum and re.fullmatch("[0-9a-f]{64}", checksum),
-                "missing_executable_identity")
+        require(running and checksum and hex_digest(checksum), "missing_executable_identity")
         binary = Path(running)
         require(binary.is_absolute() and binary.resolve(strict=True) == binary
                 and digest(binary) == checksum, "identity_mismatch")
@@ -1101,15 +1101,14 @@ class Installer:
         require(tag is None or action in ("stage", "install", "build", "preflight"), "invalid_arguments")
         if expected_sha is not None:
             require(tag and action in ("stage", "install", "build", "preflight")
-                    and re.fullmatch("[a-f0-9]{40}", expected_sha), "invalid_arguments")
+                    and hex_digest(expected_sha, 40), "invalid_arguments")
         if action == "preflight":
             require(self.kind == "cli" and expected_sha, "invalid_arguments")
         require(not source or action == "install", "invalid_arguments")
         require(not (running or checksum or desktop_checksum) or action in ("adopt", "replace-local"),
                 "invalid_arguments")
         if action == "replace-local":
-            require(isinstance(expect_installed, str) and re.fullmatch("[0-9a-f]{64}", expect_installed),
-                    "invalid_arguments")
+            require(isinstance(expect_installed, str) and hex_digest(expect_installed), "invalid_arguments")
             require(self.destination and self.target in DESKTOP, "unsupported_platform")
         else:
             require(expect_installed is None, "invalid_arguments")
