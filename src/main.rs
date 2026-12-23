@@ -57,6 +57,7 @@ mod service;
 mod show;
 mod sign_ins;
 mod spec;
+mod still;
 mod storage;
 mod store;
 mod team;

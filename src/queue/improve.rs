@@ -12,6 +12,7 @@
 mod issues;
 mod look;
 mod ship;
+pub(crate) mod still;
 mod trial;
 use super::{
     tree::{Glance, Tree, Trial},
@@ -954,9 +955,12 @@ impl Round<'_> {
                 Some(None)
             }
             Status::Running => None,
-            // The queue never goes on with a job from before the pool changed, and
-            // this shift not with one that began with other options.
-            _ if entry.identity.pool_sha256 != hash(self.pool)?
+            // Something stopped it, and nobody may ever try it again. The queue never
+            // goes on with a job from before the pool changed, and this shift not with
+            // one that began with other options. One whose agent asked something waits
+            // for the answer.
+            _ if (entry.status == Status::Held && entry.reason.as_deref() != Some("asked"))
+                || entry.identity.pool_sha256 != hash(self.pool)?
                 || entry.reason.as_deref() == Some("requires_original_mode") =>
             {
                 self.q.control(job, false).is_ok().then_some(None)
@@ -1634,7 +1638,12 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let mut found = issues::Watch::default();
     let end = Instant::now() + Duration::from_secs(opts.for_seconds);
     let generation = queue.stop_generation()?;
+    let mut looker = crate::still::Looker::new(state);
     let status = loop {
+        // A shift looks at both.
+        if !queue.consumer_active()? {
+            looker.look(pool, state, |_| 0);
+        }
         for item in fs::read_dir(&p.dir)?.filter_map(|e| e.ok()) {
             if item.file_name() != "ideas" {
                 continue;
@@ -1677,6 +1686,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             };
             let idea = Idea {
                 text: line(text, 2000),
+                urgent: true,
                 ..Idea::default()
             };
             let track = p.progress.areas.entry(area.id.clone()).or_default();
