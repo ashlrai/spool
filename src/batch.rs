@@ -476,9 +476,12 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             .map(|key| (&[] as &[String], key))
             .collect()
     };
+    let refresh_due = |refreshed: Option<Instant>| {
+        refresh && refreshed.is_none_or(|last| last.elapsed() >= REFRESH_INTERVAL)
+    };
     while !remaining.is_empty()
         || !resuming.is_empty()
-        || (!paused.is_empty() && !waiting.is_zero())
+        || (!paused.is_empty() && (!waiting.is_zero() || refresh_due(refreshed)))
     {
         wave += 1;
         // A job whose agent may still work is uncertain and never enters this
@@ -496,7 +499,7 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             projection = Ledger::load(state)?;
         }
         let at = if options.plan { preview_time } else { now() };
-        let due = refresh && refreshed.is_none_or(|last| last.elapsed() >= REFRESH_INTERVAL);
+        let due = refresh_due(refreshed);
         let before = due.then(|| projection.clone());
         let mut cache = Map::<health::Observation>::new();
         let mut chosen = vec![];

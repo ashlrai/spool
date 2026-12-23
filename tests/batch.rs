@@ -1122,3 +1122,27 @@ fn preflight_names_the_duplicate_job_id() {
     assert!(!batch.root().join(".spool").exists());
     assert!(!batch.root().join("calls").exists());
 }
+
+#[test]
+fn paused_job_polls_collectors_once_without_waiting() {
+    let batch = Batch::handoff(&["pause"]);
+    let path = batch.root().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let source = &mut pool["collectors"]["source"];
+    source["windows"] = json!(["dashboard"]);
+    let script = source["command"][4]
+        .as_str()
+        .unwrap()
+        .replace("other", "dashboard");
+    source["command"][4] = json!(script);
+    fs::write(path, pool.to_string()).unwrap();
+
+    let done = batch.run(&["--all-in"], 0);
+    assert_eq!(done["status"], "verified");
+    assert_eq!(done["units"], 3);
+    assert_eq!(batch.calls(), "alias reader\na writer\ncredit writer\n");
+    assert_eq!(
+        fs::read_to_string(batch.root().join("polls")).unwrap(),
+        "polled\n"
+    );
+}
