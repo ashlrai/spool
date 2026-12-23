@@ -255,6 +255,15 @@ class CodexTests(unittest.TestCase):
             self.assertEqual(hosted.answer(args), dict(state="ended"))
         self.assertEqual(which.call_count, 0)
 
+    def test_codex_only_parses_log_lines_for_needed_events(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        noise = (json.dumps(dict(type="item.completed", text="x" * 100)) + "\n") * 200
+        path.write_text(noise + json.dumps(dict(type="turn.completed")) + "\n")
+        with patch.object(hosted.json, "loads", wraps=hosted.json.loads) as loads:
+            self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
+        self.assertEqual(loads.call_count, 1)
+
 
 class ServiceTests(unittest.TestCase):
     """All others are asked over HTTPS, here through a connection that only notes."""

@@ -53,8 +53,11 @@ def codex_log(job):
     return Path(job["folder"], identity(job["job"]) + ".jsonl")
 
 
-def codex_events(lines):
+def codex_events(lines, *kinds):
+    need = tuple(kind.encode() for kind in kinds)
     for line in lines:
+        if need and not any(part in line for part in need):
+            continue
         try:
             event = json.loads(line.decode("utf-8", "replace"))
         except ValueError:
@@ -74,7 +77,7 @@ def codex_start(args, job):
         log = path.open("xb")  # A second session for a job ends here.
     except FileExistsError:
         with path.open("rb") as old:
-            for event in codex_events(old):
+            for event in codex_events(old, "thread.started"):
                 if event.get("type") == "thread.started":
                     return started("codex", event["thread_id"])
         raise
@@ -110,7 +113,7 @@ def codex_start(args, job):
                     if line.strip():
                         last = line.decode("utf-8", "replace").strip()
                         break
-                for event in codex_events(lines):
+                for event in codex_events(lines, "thread.started"):
                     if event.get("type") == "thread.started":
                         return started("codex", event["thread_id"])
                 if not chunk:
@@ -130,7 +133,7 @@ def codex_look(args, job):
     # How a turn ended is said last, so a long log need not be read again at every look.
     with codex_log(job).open("rb") as log:
         log.seek(max(0, os.fstat(log.fileno()).st_size - (1 << 16)))
-        said = {event.get("type") for event in codex_events(log.read().splitlines())}
+        said = {event.get("type") for event in codex_events(log.read().splitlines(), "turn.completed", "turn.failed")}
     return dict(state="ended" if said & {"turn.completed", "turn.failed"} else "working")
 
 
