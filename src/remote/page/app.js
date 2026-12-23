@@ -287,7 +287,7 @@ function drawHead() {
 function draw() {
   drawHead()
   put(bar, Object.entries(tabs).filter(([id]) => id !== 'leader' || data?.can.leader).map(([id, label]) =>
-    h('button', { 'aria-current': id === tab && 'page', onclick() { if (tab !== id) show(id) } }, icon(id, 22), label,
+    h('button', { 'aria-current': id === tab && 'page', onclick() { if (tab !== id) show(id) } }, icon(id, 22), h('span', label),
       id === 'inbox' && data?.inbox.entries.length > 0 && h('b', data.inbox.entries.length))))
   if (!data) put(view, h('p.empty', problem ? problem + '. Trying again.' : 'Reading your fleet…'))
   else if (tab !== 'leader') put(view, { inbox: drawInbox, now: drawNow, jobs: drawJobs, usage: drawUsage }[tab]())

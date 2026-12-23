@@ -657,7 +657,7 @@ test('a job that needs the person can be put back, and what came of it outlives 
   await sheet.getByRole('button',{name:'Try again'}).click()
   await expect(sheet).toHaveCount(0)
   await expect(page.getByText('Back in the queue')).toBeInViewport()
-  expect(await said()).toEqual(['Tap again to cancel this job','Can’t reach your computer','Back in the queue'])
+  await expect.poll(said).toEqual(['Tap again to cancel this job','Can’t reach your computer','Back in the queue','Needs you: Start the agents?'])
   await expect(page.getByRole('heading',{name:/^Waiting/})).toBeVisible()
   await expect(page.getByRole('heading',{name:/^Needs you/})).toHaveCount(0)
   await close();await server.stop()
@@ -672,6 +672,7 @@ test('a bad line never stops the page, and what it shows then says its age',asyn
   await paired(page,server.address,native)
   await page.getByRole('button',{name:'Start them'}).click()
   await page.getByRole('button',{name:'Until the queue is empty'}).click()
+  await tab(page,'Now')
   const head=page.locator('header'),state='**/api/state',back=()=>soon(page,expect=>expect(head).toHaveText('AtlasWorking'))
   await back()
   // The page gives a request up after some seconds. From here on it does so after parts of one.

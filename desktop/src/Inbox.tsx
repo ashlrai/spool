@@ -64,7 +64,7 @@ function Ask({app,entry:e,same,tried,give,small,draft}:{app:App;entry:Entry;same
   const [question,rest]=parts(app,e),[mark,name]=about(app,e,19),H=small?'h3':'h1',s=app.snapshot
   const doing=tried?.says??e.doing?.says,failed=tried?.failed??e.failed,busy=!!tried&&tried.failed===undefined
   const first=e.answers.find(a=>!a.open),own=s?.inbox?.always.find(k=>k.kind===e.kind&&!k.on),label=(text:string)=>s&&e.kind!=='question'?named(text,s):text
-  const send=()=>{if(text.trim()&&!busy)give([e],{text:text.trim()})}
+  const best=small?'btn':'btn primary',send=()=>{if(text.trim()&&!busy)give([e],{text:text.trim()})}
   return <>
     <H className={rest===undefined?'':'theirs'} aria-live="polite">{question}</H>
     {rest&&<p className="ibRest">{rest}</p>}
@@ -79,8 +79,8 @@ function Ask({app,entry:e,same,tried,give,small,draft}:{app:App;entry:Entry;same
       {typing&&<textarea aria-label={e.text!.label} placeholder={e.text!.label} rows={small?2:3} value={text} autoFocus={typing==='now'} disabled={busy}
         onChange={x=>{setText(x.target.value);draft[e.id]=x.target.value}} onKeyDown={x=>{if(x.key==='Enter'&&!x.shiftKey&&!x.nativeEvent.isComposing){x.preventDefault();send()}}}/>}
       <div className="ibAnswers">
-        {typing&&<button className="btn primary" disabled={busy||!text.trim()} onClick={send}>Send</button>}
-        {e.answers.map((a,i)=><button key={a.id} className={'btn'+(!i&&!typing?' primary':a.id==='cancel'?' apart':'')} disabled={busy}
+        {typing&&<button className={best} disabled={busy||!text.trim()} onClick={send}>Send</button>}
+        {e.answers.map((a,i)=><button key={a.id} className={!i&&!typing?best:a.id==='cancel'?'btn apart':'btn'} disabled={busy}
           onClick={()=>a.open?go(app,e,a.open):give([e],{answer:a.id},a.doing)}>{a.open?.startsWith('https://')?'Copy its link':label(a.label)}{!i&&!typing&&!small&&<span aria-hidden><Kbd>Y</Kbd></span>}</button>)}
         {e.text&&!typing&&<button className="btn" disabled={busy} onClick={()=>setTyping('now')}>{e.text.label}</button>}
       </div>
@@ -112,7 +112,7 @@ function News({app}:{app:App}){
 }
 /** For a page on which nothing waits. */
 export function Calm({app}:{app:App}){
-  return <><News app={app}/><p><b>Nothing needs you.</b> <Own app={app}/></p></>
+  return <><News app={app}/><p className="ibCalm"><b>Nothing needs you.</b> <Own app={app}/></p></>
 }
 
 /** What waits for this person, one question at a time, and nothing at all while nothing waits.
@@ -166,7 +166,7 @@ export function Inbox({app,first=false,children}:{app:App;first?:boolean;childre
     {first&&left>0&&<button className="link ibLeft" onClick={()=>app.navigate('overview')}>{left} more</button>}</section>
   if(first)return ask
   return <><div className="intro hero asking">{ask}<div>{children}</div></div>
-    {left>0&&<section aria-label="Also waits"><div className="sectionHead"><h2>{left} more</h2><button className="link" onClick={next}>Next<span aria-hidden><Kbd>N</Kbd></span></button></div>
+    {left>0&&<section className="ibMore" aria-label="Also waits"><div className="sectionHead"><h2>{left} more</h2><button className="link" onClick={next}>Next<span aria-hidden><Kbd>N</Kbd></span></button></div>
       {rest.length>0&&<><div className="tableWrap"><table className="results asks"><tbody>{rest.slice(0,shown).map(([x,...others])=><tr key={x.id} onClick={()=>pick(x.id)}>
         <td>{about(app,x,19)[0]??<Mark size={19}/>}</td><td><button className="rowButton">{parts(app,x)[0]}</button></td>
         <td>{others.length?others.length+1+' of them':x.job?<JobName id={x.job}/>:about(app,x,19)[1]}</td><td>{x.waiting>1&&count(x.waiting,'job')}</td>

@@ -1,8 +1,8 @@
 .panelBackdrop{display:none}
 .leader{display:flex;flex-direction:column;min-height:0;overflow:hidden;background:var(--bg)}
-.leader .leaderTitle{padding:0 14px 0 20px;gap:3px}
+.leader .leaderTitle{padding:0 12px 0 16px;gap:4px}
 .leaderTitle .iconButton{width:28px;height:28px}
-.thread{display:flex;flex-direction:column;overflow-y:auto;overflow-x:hidden;gap:21px;min-height:80px;flex:1;padding:20px 19px 8px;overflow-wrap:anywhere}
+.thread{display:flex;flex-direction:column;overflow-y:auto;overflow-x:hidden;gap:21px;min-height:80px;flex:1;padding:16px 16px 8px;overflow-wrap:anywhere}
 /* What is asked of a person stands right above where they write. */
 .thread .empty{margin:auto 0 0;padding:0 1px 6px;gap:12px}
 .thread .empty strong{font-size:33px;line-height:1.02}
@@ -21,7 +21,7 @@
 .held{display:flex;gap:8px;padding:12px;background:var(--warn-bg);color:var(--warn);border-radius:10px}
 .held .link{margin-top:6px}
 .held p{font-size:12px}
-.composeArea{flex-shrink:0;padding:10px 15px 14px;display:flex;flex-direction:column;align-items:stretch;gap:10px}
+.composeArea{flex-shrink:0;padding:8px 16px 16px;display:flex;flex-direction:column;align-items:stretch;gap:10px}
 .composeArea .inlineCheck{font-size:11.5px;margin-left:2px}
 .suggestions{display:flex;flex-direction:column;margin:0 4px 4px}
 .suggestions button{justify-content:flex-start;text-align:left;min-height:35px;padding:7px 1px;border-radius:0;font-size:13px;font-weight:530;color:var(--brand)}

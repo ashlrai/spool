@@ -77,8 +77,8 @@ p{line-height:1.6;color:var(--soft)}
 code,pre,kbd{font-family:var(--mono);font-size:12px}
 code{overflow-wrap:anywhere}
 .wrap{white-space:pre-wrap;overflow-wrap:anywhere}
-kbd{height:20px;background:var(--float);border:1px solid var(--edge);border-radius:5px;padding:0 5px;display:inline-flex;
-  align-items:center;gap:2px;font-size:11px;color:var(--soft);font-family:inherit}
+kbd{height:20px;background:var(--float);border:1px solid var(--edge);border-radius:5px;padding:0 4px;display:inline-flex;
+  align-items:center;gap:2px;font-size:12px;color:var(--soft);font-family:inherit}
 .push{flex:1}
 .between,.inlineName,.miniHeader,.sectionHead,.filterRow,.inlineCheck,.jobMeta{display:flex;align-items:center;gap:9px}
 .between,.filterRow,.sectionHead{justify-content:space-between}

@@ -1,7 +1,7 @@
 // Measures every view against the rules in desktop/DESIGN.md, light and dark, in a narrow and a wide window.
 import type { Page } from '@playwright/test'
 import { expect, test, visit } from './app'
-import { demo } from './demo'
+import { calm, demo } from './demo'
 import { views } from '../src/model'
 
 const rules={
@@ -23,8 +23,9 @@ type Breaks=Record<string,{rule:Rule;where:string;say:string}>
 // How often a view breaks a rule today. A number may only go down: whoever repairs something writes the lower one here.
 // A new view begins with what the parts it uses still break.
 const today:Record<string,Partial<Record<Rule,number>>>={
-  Frame:{size:16, weight:9, distance:33, press:2},
-  Home:{size:13, weight:15, distance:30, press:2},
+  Frame:{size:15, weight:9, distance:29, press:2},
+  Home:{size:12, weight:15, distance:27, press:2},
+  'Nothing waits':{size:13, weight:14, distance:29, press:2},
   Live:{size:9, weight:7, distance:17, rows:1, box:1, press:3},
   Queue:{size:8, weight:5, contrast:1, distance:19, rows:1, press:1},
   Changes:{size:4, weight:2, distance:11, press:1},
@@ -49,7 +50,8 @@ const today:Record<string,Partial<Record<Rule,number>>>={
   'Switch factory':{weight:2, distance:12},
   'Leader order':{size:6, weight:1, distance:14, line:1},
   Agent:{size:12, weight:2, distance:16, press:2},
-  Search:{size:4, distance:15, cut:1},
+  Search:{size:2, distance:13, cut:1},
+  'By itself':{size:1, weight:1, distance:8, press:1},
   'Queue controls':{size:1, weight:1, distance:8},
   Job:{size:6, weight:2, distance:14},
   Notes:{size:4, weight:2, contrast:1, distance:15},
@@ -63,6 +65,8 @@ const today:Record<string,Partial<Record<Rule,number>>>={
   Welcome:{size:3, weight:1, distance:10},
 }
 
+/** What this factory answers in a view that needs another one. */
+const others:Record<string,Record<string,unknown>>={Welcome:{bootstrap:null},'Nothing waits':calm}
 /** A folder for a picture of every view, so before and after can be compared. */
 const pictures=process.env.SPOOL_PICTURES
 
@@ -73,12 +77,14 @@ const dialog='dialog[open]'
 const all:[name:string,part:string,open:(page:Page)=>Promise<void>][]=[
   ['Frame','.rail,.topbar,.tabs,.leader',page=>visit(page,'Everything')],
   ...Object.values(views).map(name=>[name,'main',(page:Page)=>visit(page,name)] as typeof all[number]),
+  ['Nothing waits','main',page=>visit(page,'Home')],
   ['Sign-ins','main',then('Connections','Sign-ins')],
   ['Mailbox','main',then('Shared memory',/^Local mailbox/)],
   ['Members','main',then('Shared memory',/^Members/)],
   ...['New job','Settings','Phone access','Switch factory','Leader order'].map(name=>[name,dialog,(page:Page)=>visit(page,name)] as typeof all[number]),
   ['Agent',dialog,page=>visit(page,'opus')],
   ['Search',dialog,page=>press(page,'Search and commands')],
+  ['By itself',dialog,then('Home',/by itself$/)],
   ['Queue controls',dialog,page=>press(page,'Stop')],
   ['Job',dialog,page=>visit(page,'fix-the-rounding')],
   ['Notes',dialog,then('fix-the-rounding',/^Notes/)],
@@ -97,7 +103,7 @@ for(const [name,part,open] of all)test(name,async({page})=>{
   for(const width of [1440,900]){
     // So tall that all of a view is in it.
     await page.setViewportSize({width,height:2600})
-    await (width===1440?demo(page,name==='Welcome'?{bootstrap:null}:{}):page.reload())
+    await (width===1440?demo(page,others[name]):page.reload())
     await open(page)
     await page.locator(part).first().waitFor()
     // A page that still loads changes between two looks.
