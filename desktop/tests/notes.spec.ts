@@ -93,7 +93,7 @@ test('a job whose call broke off says when it goes on, takes a note and can be c
   await native.load(page)
   await visit(page,'Queue')
   const row=(id:string)=>page.locator('table.jobs tr',{hasText:id})
-  await expect(row('broken-off')).toContainText('Uncertain')
+  await expect(page.getByRole('table',{name:'Waiting since a call broke off'})).toContainText('broken-off')
   await page.getByRole('button',{name:/^Review\s?\d/}).click()
   await expect(page.getByText('No jobs here')).toBeVisible()
   await page.getByRole('button',{name:/^Active\s?\d/}).click()
