@@ -263,6 +263,53 @@ impl Plan {
         let from = self.from(group).unwrap_or(group);
         self.groups.iter().find(|g| g.shares(from))
     }
+
+    pub(crate) fn proof_keep(&self) -> Vec<String> {
+        let keep: BTreeSet<_> = self
+            .groups
+            .iter()
+            .flat_map(|g| g.keep.iter().cloned())
+            .collect();
+        keep.into_iter().collect()
+    }
+
+    pub(crate) fn proof_packages(&self, command: &[String]) -> Option<ProofPackages> {
+        let [shell, flag, line] = command else {
+            return None;
+        };
+        if shell != "sh" || flag != "-c" {
+            return None;
+        }
+        let literal = |word: &String| {
+            !word.is_empty()
+                && word
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"./_:@=-".contains(&c))
+        };
+        let mut matching = self.groups.iter().filter_map(|check| {
+            let build = self.builder(check)?;
+            if !check.here()
+                || !build.here()
+                || check.each.is_some()
+                || build.first_needs.is_empty()
+                || !Shelf::packages(build)
+                || !build.first.iter().chain(&check.run).all(literal)
+                || *line != format!("{} && {}", build.first.join(" "), check.run.join(" "))
+            {
+                return None;
+            }
+            Some((build, &check.run))
+        });
+        let (build, test) = matching.next()?;
+        if matching.any(|(other, _)| !build.shares(other) || build.env != other.env) {
+            return None;
+        }
+        Some(ProofPackages {
+            build: build.clone(),
+            test: vec![shell.clone(), flag.clone(), test.join(" ")],
+            tools: self.tools.clone(),
+        })
+    }
     fn parse(raw: &[u8]) -> Result<Self> {
         let plan: Self = serde_json::from_slice(raw).context("invalid checks.json")?;
         let ids: BTreeSet<_> = plan.groups.iter().map(|g| &g.id).collect();
@@ -840,15 +887,7 @@ impl Room<'_> {
 
     /// A name for what `first` makes of these files. Nothing if it has to run each time.
     fn made(&self, group: &Group, files: &Files) -> Result<Option<String>> {
-        let from = select(files, &group.first_needs);
-        if from.is_empty() {
-            return Ok(None);
-        }
-        let place = (std::env::consts::OS, std::env::consts::ARCH);
-        let uses = |name: &String| name == "node" || *name == group.first[0];
-        let tools: Vec<_> = self.tools.iter().filter(|(name, _)| uses(name)).collect();
-        let how = (&group.first, &group.keep, &group.env);
-        hash(&("first-v1", place, tools, how, from)).map(Some)
+        made(group, files, &self.tools)
     }
 
     /// A check failed. That can come from what `first` made, so it is made anew.
@@ -921,6 +960,63 @@ impl Room<'_> {
     }
 }
 
+fn made(group: &Group, files: &Files, tools: &[(String, String)]) -> Result<Option<String>> {
+    let from = select(files, &group.first_needs);
+    if from.is_empty() {
+        return Ok(None);
+    }
+    let place = (std::env::consts::OS, std::env::consts::ARCH);
+    let uses = |name: &String| name == "node" || *name == group.first[0];
+    let tools: Vec<_> = tools.iter().filter(|(name, _)| uses(name)).collect();
+    let how = (&group.first, &group.keep, &group.env);
+    hash(&("first-v1", place, tools, how, from)).map(Some)
+}
+
+#[derive(Deserialize, Serialize)]
+pub(crate) struct ProofPackages {
+    build: Group,
+    pub(crate) test: Vec<String>,
+    tools: Vec<Vec<String>>,
+}
+
+impl ProofPackages {
+    /// Restore each copy before running either test, or use the original command.
+    pub(crate) fn stage<'a>(
+        &self,
+        source: &Source,
+        trees: impl IntoIterator<Item = &'a Files>,
+    ) -> Option<Vec<tempfile::TempDir>> {
+        if !cfg!(target_os = "macos") || !Shelf::packages(&self.build) {
+            return None;
+        }
+        let tools = self
+            .tools
+            .iter()
+            .map(|tool| Some((tool.first()?.clone(), version(tool, &source.repo)?)))
+            .collect::<Option<Vec<_>>>()?;
+        trees
+            .into_iter()
+            .map(|files| {
+                let key = made(&self.build, files, &tools).ok()??;
+                let memory = source.memory;
+                if !Shelf::at(memory, &key).with_extension("json").exists()
+                    || self
+                        .build
+                        .keep
+                        .iter()
+                        .any(|name| files.keys().any(|path| Path::new(path).starts_with(name)))
+                {
+                    return None;
+                }
+                let folder = tempfile::tempdir_in(memory).ok()?;
+                source.lay(folder.path(), &Files::new(), files).ok()?;
+                let shelf = Shelf::open(memory, &self.build, &key).ok()??;
+                shelf.fill(&self.build, folder.path()).then_some(folder)
+            })
+            .collect()
+    }
+}
+
 /// Installed packages that every folder of this project can have. To install them
 /// takes a minute on a busy computer, and a copy of all of them a second.
 struct Shelf {
@@ -935,10 +1031,17 @@ impl Shelf {
         memory.join("built").join(name).join("0")
     }
 
+    fn packages(group: &Group) -> bool {
+        !group.keep.is_empty()
+            && group
+                .keep
+                .iter()
+                .all(|k| source_path(k) && Path::new(k).ends_with(PACKAGES))
+    }
+
     fn open(memory: &Path, group: &Group, made: &str) -> Result<Option<Self>> {
-        let moves = |k: &String| Path::new(k).ends_with(PACKAGES);
         // Elsewhere a copy is no faster than to install them.
-        if !cfg!(target_os = "macos") || !group.keep.iter().all(moves) {
+        if !cfg!(target_os = "macos") || !Self::packages(group) {
             return Ok(None);
         }
         let at = Self::at(memory, made);
@@ -1845,15 +1948,12 @@ pub(crate) fn source<'a>(repo: &Path, memory: &'a Path) -> Result<Source<'a>> {
     })
 }
 
-/// Folders the project's own plan keeps between builds.
-pub(crate) fn kept(source: &Source, files: &Files) -> Result<Vec<String>> {
+pub(crate) fn committed_plan(source: &Source, files: &Files) -> Result<Option<Plan>> {
     let Some((id, _)) = files.get(FILE) else {
-        return Ok(vec![]);
+        return Ok(None);
     };
     let raw = source.contents(BTreeSet::from([id.as_str()]))?;
-    let plan = Plan::parse(&raw[id])?;
-    let keep: BTreeSet<_> = plan.groups.into_iter().flat_map(|g| g.keep).collect();
-    Ok(keep.into_iter().collect())
+    Plan::parse(&raw[id]).map(Some)
 }
 
 /// One memory per repository, shared by all of its worktrees.

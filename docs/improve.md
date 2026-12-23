@@ -114,6 +114,12 @@ spool improve continue
 
 `continue` does not start the loop.
 
+On a Mac, a proof can copy [packages already installed by a check](checks.md#install-packages-once).
+Set the area's `test` to the check's install and test commands joined by `&&`,
+for example `["sh", "-c", "npm ci && npm test"]`. Both runs get their own copy
+when the check has matching cached packages. Otherwise the original command
+runs as written.
+
 ## Propose tested npm repairs
 
 For a standalone npm project at the root of the repository, name the area
