@@ -241,6 +241,7 @@ fn drain(
                         let Some(index) = queue.iter().position(|r| {
                             let group = &pool.resources[r.worker].group;
                             slots.get(group).copied().unwrap_or(0) < pool.groups[group].slots
+                                && !pool.waits(r.worker, &slots)
                         }) else {
                             break;
                         };

@@ -272,23 +272,26 @@ pub struct Engine<'a> {
 /// after the others. Closer than that, the usual order decides.
 pub(crate) const SLOW: u64 = 2;
 
+/// A small job has at most this much to read, in bytes.
+const SMALL: usize = 48 << 10;
+
 /// A call of this consumer: the accounts it holds, how long it runs and how
-/// long such a call usually takes, in milliseconds.
+/// long such a call usually takes if that is known, in milliseconds.
 pub(crate) struct Running {
     pub(crate) groups: Vec<String>,
     pub(crate) past: u64,
-    pub(crate) usual: u64,
+    pub(crate) usual: Option<u64>,
 }
 
 impl Running {
     /// A call that already took longer than usual may well take as long
     /// again, so nothing waits forever for one that hangs.
-    fn left(&self) -> u64 {
-        if self.past < self.usual {
-            self.usual - self.past
-        } else {
-            self.past
-        }
+    fn left(&self) -> Option<u64> {
+        self.usual
+            .map(|usual| match usual.saturating_sub(self.past) {
+                0 => self.past,
+                left => left,
+            })
     }
 }
 
@@ -362,6 +365,38 @@ pub(crate) fn planned<'a>(
         }
     }
     planned
+}
+
+/// Those who cannot take a job, without the ones that the pool has switched
+/// off, unless the job asks for them by name.
+pub fn left_out(pool: &Pool, m: &Mission, mut excluded: Map<String>) -> Map<String> {
+    let counts = |key: &String| !pool.resources[key].disabled || m.allow_resources.contains(key);
+    excluded.retain(|id, _| workers(&pool.actions[id]).all(counts));
+    excluded
+}
+
+/// Why nobody can take a job, for the person who added it.
+fn nobody(pool: &Pool, m: &Mission, excluded: Map<String>) -> String {
+    let switch = "To switch one on, name it with spool init --connect in a new folder, or take \
+                  \"disabled\" from it in pool.json.";
+    if pool.resources.values().all(|r| r.disabled) {
+        return format!("Every worker in the pool is switched off. {switch}");
+    }
+    let mut on = left_out(pool, m, excluded.clone());
+    if on.is_empty() {
+        on = excluded;
+    }
+    let mut text = "Nobody can take this job now.".to_owned();
+    for (id, why) in &on {
+        text += &format!("\n  {id}: {why}");
+    }
+    if text.contains("resource disabled") {
+        text += &format!("\n{switch}");
+    }
+    if text.contains("observation for") || text.contains("collector unavailable") {
+        text += "\nspool usage --refresh says why a reading is missing.";
+    }
+    text
 }
 
 /// How the account of this worker is paid.
@@ -536,6 +571,45 @@ impl Engine<'_> {
         workers(action).any(|key| billing(self.pool, key) == "api")
     }
 
+    /// Whether only models of one's own would work on it, and they are there for
+    /// what the plans of this job cannot take.
+    fn spare(&self, action: &Action) -> bool {
+        let own = |key: &String| self.pool.spare(&self.pool.resources[key].group);
+        let plan = |key: &String| {
+            matches!(billing(self.pool, key), "subscription" | "credit")
+                && self.allowed(key).is_ok()
+        };
+        workers(action).all(own) && self.pool.resources.keys().any(plan)
+    }
+
+    /// Whether it goes before the models that are spare. A paid API does not.
+    pub(crate) fn plan(&self, action: &Action) -> bool {
+        !self.spare(action) && !self.paid(action)
+    }
+
+    /// Whether a plan can take it now.
+    fn planned(&self, excluded: &Map<String>) -> bool {
+        let mut free = self.pool.actions.iter();
+        free.any(|(id, a)| !excluded.contains_key(id) && self.plan(a))
+    }
+
+    /// Whether it is a small job that only has to leave less code. A model of
+    /// one's own does those on the side.
+    fn tidies(&self) -> bool {
+        let mut check = self.mission.verify.iter().take_while(|arg| *arg != "--");
+        check.nth(1).is_some_and(|name| name == "prove")
+            && check.any(|arg| arg == "--shorter")
+            && self.files.values().map(String::len).sum::<usize>() <= SMALL
+    }
+
+    /// Whether what was learned may move a job there. It never costs more for
+    /// that, and never leaves a plan for a model of one's own. The other way it
+    /// goes only when that model lately had no result at all.
+    fn open(&self, from: &str, action: &Action, costs: &Costs) -> bool {
+        let spare = self.spare(&self.pool.actions[from]);
+        !self.paid(action) && (spare == self.spare(action) || spare && costs.fails(from))
+    }
+
     // Among otherwise eligible routes, draw down the earliest expiring
     // allowance first. A pin always outranks this heuristic.
     fn order(&self, id: &String, ledger: &Ledger, at: u64) -> ((u8, u64, bool), bool, u64) {
@@ -545,9 +619,16 @@ impl Engine<'_> {
     }
 
     fn next(&self, excluded: &Map<String>, ledger: &Ledger, at: u64) -> Option<&String> {
-        let free = self.pool.actions.keys();
-        free.filter(|id| !excluded.contains_key(*id))
-            .min_by_key(|id| self.order(id, ledger, at))
+        let planned = self.planned(excluded);
+        let small = planned && self.tidies();
+        let mut free: Vec<_> = self.pool.actions.iter().collect();
+        free.retain(|(id, a)| {
+            let fits = || !planned || !self.spare(a) || small && !self.crowded(a, at);
+            !excluded.contains_key(*id) && fits()
+        });
+        let free = free.into_iter();
+        let free = free.min_by_key(|(id, a)| (small && !self.spare(a), self.order(id, ledger, at)));
+        free.map(|(id, _)| id)
     }
 
     fn first(&self, excluded: &Map<String>, ledger: &Ledger, at: u64) -> &String {
@@ -558,6 +639,12 @@ impl Engine<'_> {
     // What sets this action apart from the one that would be next.
     fn reason(&self, id: &String, excluded: &Map<String>, ledger: &Ledger, at: u64) -> String {
         let who = called(self.pool, id, ledger);
+        let spare = |id: &String| self.spare(&self.pool.actions[id]);
+        if spare(id) && self.planned(excluded) {
+            return format!("{who} takes this small job, which only has to leave less code.");
+        } else if spare(id) {
+            return format!("{who} steps in because no plan can take this job now.");
+        }
         if let Some(first) = self.next(excluded, ledger, at).filter(|first| *first != id) {
             let first = called(self.pool, first, ledger);
             return format!("{who} has more allowance to use up soon than {first}.");
@@ -569,14 +656,15 @@ impl Engine<'_> {
         };
         let ((rank, end, extra), other, units) = self.order(id, ledger, at);
         let ((next_rank, next_end, next_extra), _, next_units) = self.order(next, ledger, at);
+        let spare = spare(next);
         let (id, next) = (who, called(self.pool, next, ledger));
         if rank < 2 && next_rank == 2 {
             format!(
                 "{id} goes first because the plan of {next} is used up before its reset anyway."
             )
-        } else if end != next_end {
+        } else if end != next_end && !spare {
             format!("{id} goes first because its allowance resets soonest.")
-        } else if extra != next_extra {
+        } else if extra != next_extra || spare {
             format!("{id} draws on a plan that is already paid for, {next} does not.")
         } else if !other {
             format!("{id} is the usual first choice.")
@@ -590,12 +678,12 @@ impl Engine<'_> {
         }
     }
 
-    /// Who needs the least time for each good result of this kind of job, alone and
-    /// without a paid API.
+    /// Who needs the least time for each good result of this kind of job, alone. It
+    /// is no paid API and no model that is spare.
     pub(crate) fn best(&self, costs: &Costs) -> Option<String> {
         let solo = self.pool.actions.iter().filter(|(id, a)| {
             a.readers.is_empty()
-                && !self.paid(a)
+                && self.plan(a)
                 && costs.delivers(id)
                 && self.allowed(&a.writer).is_ok()
         });
@@ -606,7 +694,7 @@ impl Engine<'_> {
 
     /// An action that lately needed more than twice as long as the best for
     /// each good result of this kind of job goes after the others. Among the
-    /// rest the usual order decides. This never moves work to a paid API.
+    /// rest the usual order decides.
     pub(crate) fn rank_queue_choice(
         &self,
         choice: &mut Choice,
@@ -616,9 +704,9 @@ impl Engine<'_> {
     ) -> Result<()> {
         let pool = self.pool;
         let mut out = choice.excluded.clone();
-        let actions = pool.actions.iter();
-        let paid = actions.filter(|(id, a)| **id != choice.action && self.paid(a));
-        out.extend(paid.map(|(id, _)| (id.clone(), String::new())));
+        let others = pool.actions.iter().filter(|(id, _)| **id != choice.action);
+        let closed = others.filter(|(_, a)| !self.open(&choice.action, a, costs));
+        out.extend(closed.map(|(id, _)| (id.clone(), String::new())));
         let free = pool.actions.keys().filter(|id| !out.contains_key(*id));
         let free: Vec<_> = free.collect();
         let best = free.iter().map(|id| costs.ms[*id]).min().unwrap_or(0);
@@ -672,22 +760,18 @@ impl Engine<'_> {
             .actions
             .iter()
             .filter(|(id, a)| {
-                choice.excluded.contains_key(*id) && !self.paid(a) && costs.delivers(id)
+                choice.excluded.contains_key(*id) && self.open(free, a, costs) && costs.delivers(id)
             })
             .filter_map(|(id, a)| {
                 let group = &pool.resources[&a.writer].group;
                 let queued = desk.waiting.get(group).copied().unwrap_or(0);
                 let after = queued / u64::from(pool.groups[group].slots) + costs.ms[id];
                 let calls = desk.running.iter().filter(|r| r.groups.contains(group));
-                let call = calls.min_by_key(|r| r.left())?;
+                let known = calls.filter_map(|r| Some((r.left()?, r.usual?, r.past)));
+                let (left, usual, past) = known.min_by_key(|(left, ..)| *left)?;
                 // Until then nothing changes, unless a call ends.
-                let turn = now.saturating_sub(after).max(call.usual);
-                Some((
-                    call.left() + after,
-                    id,
-                    group,
-                    turn.saturating_sub(call.past),
-                ))
+                let turn = now.saturating_sub(after).max(usual);
+                Some((left + after, id, group, turn.saturating_sub(past)))
             })
             .filter(|(done, id, ..)| {
                 // Only a taken slot may stand in the way.
@@ -706,6 +790,67 @@ impl Engine<'_> {
                 called(pool, free, ledger)
             ),
         }))
+    }
+
+    /// What a model of one's own lets go first, if it was chosen: a plan that only
+    /// a call of this consumer keeps busy, and whatever else its computer does.
+    pub(crate) fn stands_back(
+        &self,
+        choice: &Choice,
+        costs: Option<&Costs>,
+        ledger: &Ledger,
+        at: u64,
+        desk: &Desk,
+    ) -> Result<Option<Waits>> {
+        let pool = self.pool;
+        let own = &pool.actions[&choice.action];
+        if !self.spare(own) {
+            return Ok(None);
+        }
+        let who = called(pool, &choice.action, ledger);
+        let group = |key: &String| &pool.resources[key].group;
+        let waits = |key: &String, work, why| {
+            Ok(Some(Waits {
+                group: group(key).clone(),
+                work,
+                until: at + 30,
+                why,
+            }))
+        };
+        let sizes = InputSizes::minimum(self.mission, &self.files)?;
+        let mut idle = ledger.clone();
+        idle.pending.clear();
+        let ours = |key| desk.running.iter().any(|r| r.groups.contains(group(key)));
+        let small = self.tidies();
+        let plans = pool.actions.iter().filter(|(id, a)| {
+            !small
+                && self.plan(a)
+                && workers(a).any(ours)
+                && self.eligible(id, idle.clone(), at, sizes).is_ok()
+        });
+        if let Some((plan, a)) = plans.min_by_key(|(id, _)| self.order(id, ledger, at)) {
+            let work = costs.map_or(0, |costs| costs.ms[plan]);
+            let why = format!(
+                "Waits for {}, which is only busy. {who} steps in when no plan can take the job.",
+                called(pool, plan, ledger)
+            );
+            return waits(&a.writer, work, why);
+        }
+        if self.crowded(own, at) {
+            let why = format!("Waits until the computer of {who} has room for it.");
+            return waits(&own.writer, 0, why);
+        }
+        Ok(None)
+    }
+
+    /// Whether a computer that would run its models has no room for them.
+    fn crowded(&self, action: &Action, at: u64) -> bool {
+        let history = crate::compute::History::for_route(self.state, self.pool);
+        workers(action).any(|key| {
+            let host = self.pool.resources[key].computer();
+            let seen = host.zip(history.as_ref());
+            seen.is_some_and(|(host, history)| history.crowded(host, at))
+        })
     }
 
     // Within the same billing class, effective deadline and cost, put
@@ -880,6 +1025,7 @@ impl Engine<'_> {
                     .filter(|(name, a)| {
                         !excluded.contains_key(*name)
                             && local(a)
+                            && self.spare(a) == self.spare(selected)
                             && a.units(pool) == selected.units(pool)
                             && a.attempts(self.mission) == selected.attempts(self.mission)
                             && self.priority(a, ledger, at) == deadline
@@ -901,10 +1047,8 @@ impl Engine<'_> {
         };
         ensure!(pool.actions.contains_key(&name), "unknown proposed action");
         if let Some(reason) = excluded.get(&name) {
-            bail!(
-                "ineligible action {name}: {reason}. Exclusions: {}",
-                serde_json::to_string(&excluded)?
-            );
+            ensure!(pin.is_none(), "{name} cannot take this job now: {reason}");
+            bail!(nobody(pool, self.mission, excluded));
         }
         Ok(Choice {
             why: match (pin, &compute) {

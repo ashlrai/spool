@@ -191,13 +191,23 @@ fn help_and_mistakes_lead_to_the_next_command() {
     assert_eq!(code, 0, "{shown}");
     assert!(shown.contains("\n  spool up\n"), "{shown}");
     assert_eq!(json(&next(false, "pool.json").1)["next"], "spool up");
-    // It names the agents that are installed.
+    // It names the agents that are installed, and so does the demo at its end.
     fs::write(dir.path().join("codex"), "").unwrap();
-    let mut spool = Command::new(env!("CARGO_BIN_EXE_spool"));
-    let out = spool.env("PATH", dir.path()).current_dir(dir.path());
-    let hello: Value = serde_json::from_slice(&out.output().unwrap().stdout).unwrap();
-    let init = "\n  spool init factory --all-in --track codex --connect codex\n";
-    assert!(hello["summary"].as_str().unwrap().contains(init), "{hello}");
+    let path = std::env::var_os("PATH").unwrap();
+    for tool in ["git", "python3"] {
+        let mut all = std::env::split_paths(&path).map(|dir| dir.join(tool));
+        let real = all.find(|p| p.is_file()).unwrap();
+        std::os::unix::fs::symlink(real, dir.path().join(tool)).unwrap();
+    }
+    for args in [&[][..], &["up", "first"]] {
+        let mut spool = Command::new(env!("CARGO_BIN_EXE_spool"));
+        let out = spool.args(args).env("PATH", dir.path());
+        let out = out.current_dir(dir.path());
+        let hello: Value = serde_json::from_slice(&out.output().unwrap().stdout).unwrap();
+        let init = "\n  spool init factory --all-in --track codex --connect codex\n";
+        let said = format!("{}\n", hello["summary"].as_str().unwrap());
+        assert!(said.contains(init), "{said}");
+    }
     assert_eq!(run(false, &["up", "demo"]).0, 0);
     let (code, shown) = next(true, "demo/pool.json");
     assert_eq!(code, 0, "{shown}");
@@ -292,6 +302,41 @@ fn fixed_routes_do_not_offer_all_in() {
         assert_eq!(code, 2, "{shown}");
         assert!(!shown.contains("cannot open pool.json"), "{shown}");
     }
+}
+
+#[test]
+fn a_queue_that_waits_says_so_and_how_to_end_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let queue = |terminal, args: &[&str]| {
+        let args = [&["--pool", "demo/pool.json", "queue"], args].concat();
+        run(dir.path(), terminal, &args)
+    };
+    let shift = ["work", "--for-seconds", "1"];
+    let (code, shown) = queue(true, &shift);
+    assert_eq!(code, 0, "{shown}");
+    let line = "Taking jobs for 1s. In another terminal, spool queue status shows them\n\
+                and spool queue stop ends this after those that run.\n";
+    assert!(shown.starts_with(line), "{shown}");
+    // A program gets its answer and nothing else.
+    let (_, shown) = queue(false, &shift);
+    assert!(serde_json::from_str::<Value>(&shown).is_ok(), "{shown}");
+    // A kept queue rests between two rounds, and this ends it all the same.
+    let nothing = "No queue is running now. If spool service or spool improve was going to start \
+                   one, it no longer does.\n";
+    assert_eq!(queue(true, &["stop"]), (0, nothing.into()));
+    // Nobody should learn only at the end of a long shift that a job is skipped.
+    let (code, shown) = queue(false, &["add", "demo/next/mission.json", "--id", "early"]);
+    assert_eq!(code, 0, "{shown}");
+    let pool = dir.path().join("demo/pool.json");
+    let mut edited: Value = serde_json::from_slice(&fs::read(&pool).unwrap()).unwrap();
+    edited["groups"]["cpu"]["limit"] = json!(99);
+    fs::write(&pool, edited.to_string()).unwrap();
+    let (_, shown) = queue(true, &shift);
+    let note = "Some jobs are skipped, because the pool changed after they were added. Add them \
+                again\nwith new IDs, or undo the edit.\n";
+    assert!(shown.starts_with(&format!("{line}{note}")), "{shown}");
 }
 
 #[test]
@@ -505,7 +550,8 @@ fn activity_says_why_the_last_failed_call_ended_and_where_to_look() {
         fs::create_dir_all(&slow).unwrap();
         fs::write(slow.join("record.json"), record.to_string()).unwrap();
     }
-    let args = ["--pool", "demo/pool.json", "activity"];
+    // The demo has more calls than a short list, and they can end in the same second.
+    let args = ["--pool", "demo/pool.json", "activity", "--all"];
     let (code, shown) = run(dir.path(), true, &args);
     assert_eq!(code, 0, "{shown}");
     let told = "a: it ran out of time (see spool status q-slow)";
@@ -560,31 +606,25 @@ fn the_docs_are_markdown_in_a_pipe_words_in_a_terminal_and_json_if_asked() {
     let (code, page) = run(false, &["docs", "queue#keep-it-running"]);
     assert_eq!(code, 0, "{page}");
     assert!(page.starts_with("## Keep it running\n\n"), "{page}");
-    assert!(page.contains("\n```sh\nspool service start"), "{page}");
+    assert!(page.contains("\n```sh\nspool "), "{page}");
     let (_, shown) = run(true, &["docs", "queue#keep-it-running"]);
     let words = shown.contains("Keep it running") && !shown.contains("## ");
     assert!(words, "{shown}");
-    assert!(shown.contains("\n  spool service start"), "{shown}");
+    assert!(shown.contains("\n  spool "), "{shown}");
     assert!(!shown.contains("```"), "{shown}");
     let (_, data) = run(true, &["docs", "queue#keep-it-running", "--json"]);
     assert_eq!(json(&data)["text"], page);
 
     // A person and an agent get the same list.
     let (_, list) = run(false, &["docs"]);
-    assert!(
-        list.starts_with("Start:\n  start         From nothing"),
-        "{list}"
-    );
+    assert!(list.starts_with("Start:\n  start         "), "{list}");
     let (_, data) = run(false, &["docs", "--json"]);
     assert_eq!(json(&data)["groups"][0]["pages"][0]["page"], "start");
 
-    let (_, found) = run(false, &["docs", "--find", "use", "two", "accounts"]);
-    let place = "\n\nFrom `spool docs vault#the-right-account-for-each-organization`:\n\n";
-    assert!(found.contains(place), "{found}");
-    assert!(
-        found.contains("\n## Commands\n\n- `spool account add`: "),
-        "{found}"
-    );
+    // What it finds is a matter of the pages. A test in `src/docs.rs` asks them.
+    let (_, found) = run(false, &["docs", "--find", "free", "claude", "reset"]);
+    assert!(found.contains("\n\nFrom `spool docs "), "{found}");
+    assert!(found.contains("\n## Commands\n\n- `spool "), "{found}");
 
     let (code, wrong) = run(false, &["docs", "nothing"]);
     assert_eq!(code, 2);
