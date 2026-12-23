@@ -117,7 +117,7 @@ class WaysTests(unittest.TestCase):
                 return SimpleNamespace(stdout=json.dumps(dict(jobs=[
                     dict(id=job["id"], status="verified") for job in jobs
                 ])))
-            self.assertEqual((command, *words), ("run", "mission.json", "--id", "way"))
+            self.assertEqual((command, *words), ("run", "mission.json", "--id", "way", "--action", "way"))
             self.assertEqual(ways.load(home / "edits.json"), {"a.txt": "1\r\n", "b.txt": "1\r\n"})
             record = ways.record(home)
             record.parent.mkdir(parents=True)
@@ -129,6 +129,16 @@ class WaysTests(unittest.TestCase):
             ways.multiwriter(self.args, self.home)
         self.assertEqual(fake.call_count, 2)
         self.assertEqual(ways.outcome(self.home), dict(passed=True, seconds=1.0, tokens=4))
+
+    @unittest.skipUnless(os.environ.get("SPOOL_BIN"), "set SPOOL_BIN for the real offline Spool run")
+    def test_assembly_uses_only_the_local_assembler_when_a_subscription_writer_fits(self):
+        self.pool["groups"]["local"]["billing"] = "subscription"
+        self.pool["resources"]["left"]["units"] = 1
+        ways.save(self.args.factory / "pool.json", self.pool)
+        ways.prepare(self.args, self.task, self.way, self.home)
+        done = ways.multiwriter(self.args, self.home)
+        self.assertEqual(ways.load(ways.record(self.home))["action"], "way", (done.stdout, done.stderr))
+        self.assertTrue(ways.outcome(self.home)["passed"])
 
     @unittest.skipUnless(os.environ.get("SPOOL_BIN"), "set SPOOL_BIN for the real offline Spool run")
     def test_batch_proves_only_the_assembled_change_and_counts_both_writers(self):

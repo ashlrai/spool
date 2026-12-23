@@ -242,7 +242,7 @@ def multiwriter(args, home):
                 if data != (home / "source" / file).read_bytes():
                     edits[file] = data.decode("utf-8")
         save(home / "edits.json", edits)
-        done = run(args, home, "run", "mission.json", "--id", "way")
+        done = run(args, home, "run", "mission.json", "--id", "way", "--action", "way")
         if result := proof_outcome(home):
             save(home / "result.json", dict(passed=result["passed"], **call_totals(events_of(paths))))
     return done
