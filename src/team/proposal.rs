@@ -275,7 +275,8 @@ impl Submission {
     }
     fn read(target: &Assignment, file: Option<PathBuf>, mcp: bool) -> Result<Self> {
         let mut bytes = if let Some(path) = file {
-            regular(&path, MAX_PACKET)?
+            regular(&path, MAX_PACKET)
+                .with_context(|| format!("cannot read the answer file {}", path.display()))?
         } else {
             let mut data = vec![];
             io::stdin()

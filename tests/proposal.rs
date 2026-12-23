@@ -275,6 +275,21 @@ fn an_answer_saved_with_a_byte_order_mark_is_accepted() {
 }
 
 #[test]
+fn a_missing_answer_file_is_named() {
+    let t = Lab::new();
+    let body = t.candidate("CASE_CORRECT\n").to_string();
+    let err = t.proposal(&[SUBMIT, &["--file", "absent.json"]].concat(), None, 2);
+    let text = err.as_str().unwrap();
+    assert!(
+        text.contains("cannot read the answer file absent.json"),
+        "{text}"
+    );
+    // The offer is still open.
+    assert_eq!(t.proposal(SUBMIT, Some(&body), 0)["status"], "submitted");
+    t.clean();
+}
+
+#[test]
 fn a_refused_answer_says_what_to_correct() {
     let t = Lab::new();
     let answer = t.candidate("CASE_CORRECT\n");
