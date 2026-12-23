@@ -92,10 +92,30 @@ def next_reset(line, zone, now):
         local = datetime.combine(date, clock)
         if offset == 0:
             # An earlier skipped or repeated clock time should not block
-            # tomorrow's reset. Both possible instants must be safely past.
-            latest = max(local.replace(tzinfo=zone, fold=f).timestamp() for f in (0, 1))
-            if latest // 60 < now // 60:
-                continue
+            # tomorrow's reset. Every real instant must be safely past.
+            # A skipped spring-forward label is past once the clock jumps.
+            real = []
+            bounds = []
+            for fold in (0, 1):
+                aware = local.replace(tzinfo=zone, fold=fold)
+                epoch = aware.timestamp()
+                bounds.append(int(epoch))
+                if datetime.fromtimestamp(epoch, zone).replace(tzinfo=None) == local:
+                    real.append(epoch)
+            if real:
+                if max(real) // 60 < now // 60:
+                    continue
+            else:
+                lo, hi = min(bounds), max(bounds)
+                while hi - lo > 1:
+                    mid = (lo + hi) // 2
+                    same = (
+                        datetime.fromtimestamp(mid, zone).utcoffset()
+                        == datetime.fromtimestamp(lo, zone).utcoffset()
+                    )
+                    lo, hi = (mid, hi) if same else (lo, mid)
+                if hi // 60 <= now // 60:
+                    continue
         reset = timestamp(local, zone)
         # A minute-only label cannot distinguish a pending reset from a stale one.
         require(reset // 60 != now // 60)
