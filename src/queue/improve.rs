@@ -23,6 +23,7 @@ use super::{
     *,
 };
 use crate::{checks, cores, engine::billing, flow, pace, transport};
+pub(crate) use issues::ready;
 pub(crate) use issues::{seen, unlinked};
 pub(crate) use ship::Hub;
 use std::{
@@ -1708,6 +1709,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let mut requests = None;
     let mut found = issues::Watch::default();
     let end = Instant::now() + Duration::from_secs(opts.for_seconds);
+    crate::store::patient(opts.for_seconds);
     let generation = queue.stop_generation()?;
     let mut looker = crate::still::Looker::new(state);
     let status = loop {

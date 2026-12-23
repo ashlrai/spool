@@ -6,6 +6,10 @@
 .notice.warn{background:var(--warn-bg);padding:8px 12px 8px 16px}
 .notice.warn p{flex-basis:260px}
 .notice b{color:var(--warn);font-weight:550}
+/* A line for each thing that stands still, with the way to its cause at the right edge. */
+.still{display:grid;gap:8px;padding-right:16px}
+.still>div{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 24px}
+.notice.still p{flex:0 1 auto}
 /* The name is the button, and it takes a press anywhere on its row. */
 .factoryRow>button{display:block;text-align:left;overflow-wrap:anywhere}
 .factoryRow>button::before{content:"";position:absolute;inset:0}

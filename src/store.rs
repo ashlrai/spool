@@ -8,6 +8,7 @@ use std::fs;
 use std::{
     fs::File,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -240,6 +241,8 @@ pub fn past_run(state: &Path, id: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 
+/// Another version of Spool can work with the same ledger. So none of its types may
+/// refuse a field that it does not know. `keep` saves those for the other one.
 #[derive(Default, Serialize, Deserialize, Clone)]
 pub struct Ledger {
     #[cfg(test)]
@@ -566,7 +569,16 @@ impl Ledger {
         rows
     }
     pub fn load(state: &Path) -> Result<Self> {
-        let path = state.join("capacity.json");
+        loop {
+            match Self::look(state) {
+                Err(err) if waits(state, &err) => {}
+                done => return done,
+            }
+        }
+    }
+
+    fn look(state: &Path) -> Result<Self> {
+        let path = state.join(LEDGER);
         if !path.try_exists()? {
             return Ok(Self::default());
         }
@@ -576,6 +588,31 @@ impl Ledger {
         ledger.pending.retain(|run, call| call.holds(state, run));
         ledger.sessions.retain(|_, (_, until)| *until > now());
         Ok(ledger)
+    }
+
+    /// Whether another version wrote something that this one does not know.
+    pub fn newer(state: &Path) -> bool {
+        let known = || {
+            let all: Value = read(&state.join(LEDGER)).ok()?;
+            let known = json!(Self::deserialize(&all).ok()?);
+            Some(keep(&all, &known, &mut known.clone()))
+        };
+        known().unwrap_or(false)
+    }
+
+    fn save(&self, state: &Path) -> Result<()> {
+        let path = state.join(LEDGER);
+        if path.try_exists()? {
+            let raw = fs::read(&path)?;
+            crate::io_counts::read(raw.len());
+            let before: Self = serde_json::from_slice(&raw)?;
+            if serde_json::to_vec_pretty(&before)? != raw {
+                let mut new = json!(self);
+                keep(&serde_json::from_slice(&raw)?, &json!(before), &mut new);
+                return save(&path, &new);
+            }
+        }
+        save(&path, self)
     }
 
     fn reservations(&self) -> impl Iterator<Item = &Reservation> {
@@ -791,6 +828,55 @@ impl Staging {
     }
 }
 
+const LEDGER: &str = "capacity.json";
+
+/// Put into `new` what stands in `all` and not in `known`, which is as much of it as
+/// this version understands. True if that is more than an empty field.
+fn keep(all: &Value, known: &Value, new: &mut Value) -> bool {
+    let (Some(all), Some(new)) = (all.as_object(), new.as_object_mut()) else {
+        return false;
+    };
+    let mut found = false;
+    for (key, value) in all {
+        if known.get(key).is_some() {
+            found |= new
+                .get_mut(key)
+                .is_some_and(|new| keep(value, &known[key], new));
+        } else {
+            // A known field without anything in it is not written, either.
+            found |= ![json!(null), json!(false), json!(0), json!([]), json!({})].contains(value);
+            new.entry(key).or_insert_with(|| value.clone());
+        }
+    }
+    found
+}
+
+/// Until when this process waits for a ledger that it cannot read.
+static PATIENT: AtomicU64 = AtomicU64::new(0);
+
+/// A shift goes on with what it has until then. One file that another version wrote
+/// would otherwise end it, with all the calls that it waits for.
+pub(crate) fn patient(seconds: u64) {
+    PATIENT.fetch_max(now().saturating_add(seconds), Ordering::AcqRel);
+}
+
+fn waits(state: &Path, err: &anyhow::Error) -> bool {
+    static SAID: AtomicU64 = AtomicU64::new(0);
+    let queue = state.join("queue");
+    if now() >= PATIENT.load(Ordering::Acquire)
+        || crate::queue::ENDED.load(Ordering::Acquire) > 0
+        || queue.join("stop").exists()
+    {
+        return false;
+    }
+    // Every thread comes here every few seconds.
+    if SAID.fetch_max(now() + 60, Ordering::AcqRel) < now() {
+        eprintln!("spool: {err:#}. Everything waits here until that works again");
+    }
+    std::thread::sleep(Duration::from_secs(2));
+    true
+}
+
 pub fn change(state: &Path, f: impl FnOnce(&mut Ledger) -> Result<()>) -> Result<()> {
     change_authorized(state, None, f)
 }
@@ -808,29 +894,50 @@ pub(crate) fn change_authorized(
         .create(true)
         .truncate(false)
         .open(state.join("capacity.lock"))?;
-    let _sharing = if let Some(check) = authorize {
-        // Team before capacity. Do not block an operator revoking sharing
-        // while the ledger is busy. Wait alone, then recheck in order.
-        loop {
-            let sharing = check()?;
-            match guard.try_lock() {
-                Ok(()) => break Some(sharing),
-                Err(fs::TryLockError::WouldBlock) => {
-                    drop(sharing);
-                    guard.lock()?;
-                    guard.unlock()?;
+    let (_sharing, mut ledger) = loop {
+        let sharing = if let Some(check) = authorize {
+            // Team before capacity. Do not block an operator revoking sharing
+            // while the ledger is busy. Wait alone, then recheck in order.
+            loop {
+                let sharing = check()?;
+                match guard.try_lock() {
+                    Ok(()) => break Some(sharing),
+                    Err(fs::TryLockError::WouldBlock) => {
+                        drop(sharing);
+                        guard.lock()?;
+                        guard.unlock()?;
+                    }
+                    Err(fs::TryLockError::Error(e)) => return Err(e.into()),
                 }
-                Err(fs::TryLockError::Error(e)) => return Err(e.into()),
+            }
+        } else {
+            guard.lock()?;
+            None
+        };
+        match Ledger::look(state) {
+            Ok(ledger) => break (sharing, ledger),
+            Err(err) => {
+                // Whoever can repair it needs the lock.
+                guard.unlock()?;
+                drop(sharing);
+                if !waits(state, &err) {
+                    return Err(err);
+                }
             }
         }
-    } else {
-        guard.lock()?;
-        None
     };
     crate::io_counts::locked();
-    let mut ledger = Ledger::load(state)?;
+    let known = ledger.usage.credited();
     f(&mut ledger)?;
-    save(&state.join("capacity.json"), &ledger)?;
+    // A shift of 0.1.12 or older refuses the whole file for one new field, and ends.
+    // It leaves no `worker.json`.
+    let queue = crate::queue::Queue::new(state);
+    ensure!(
+        known || !ledger.usage.credited() || queue.speaks() || !queue.consumer_active()?,
+        "the shift that runs here is from another version of Spool, and what this writes could \
+         end it. Stop it with `spool queue stop`, start it again with this version, then repeat this"
+    );
+    ledger.save(state)?;
     // Work can go on without knowing how it was before.
     let _ = crate::leftover::keep(state, &ledger);
     Ok(())
