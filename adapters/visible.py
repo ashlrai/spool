@@ -84,9 +84,9 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "style.color === 'rgba(0, 0, 0, 0)'
         const r = rects[0];
         if (r.width <= 0 || r.height <= 0 || r.left < 0 || r.top < 0 ||
             r.right > innerWidth || r.bottom > innerHeight) continue;
+        if (hidden(el)) continue;
         const hit = document.elementFromPoint(r.left + r.width/2, r.top + r.height/2);
         if (hit !== el) continue;
-        if (hidden(el)) continue;
         const match = /^(?:(.+?)(?:\s*:\s*|\s+))?(\$[0-9,.]+|[0-9.]+%(?: (?:used|remaining))?)$/.exec(line);
         if (!match) {
             previous = {text:line.replace(/:$/, ''), el:el, rect:r};
