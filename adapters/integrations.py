@@ -378,7 +378,7 @@ def run_cli(command, cwd, env, deadline, found=None):
                 os.killpg(child.pid, signal.SIGKILL)
         return job.result(timeout=max(0, deadline - time.monotonic()))
     finally:
-        if job.done() and not exited.done():
+        if job.done() and job.exception() is None and not exited.done():
             with suppress(FutureTimeout):
                 exited.result(timeout=0.5)
         if not WINDOWS:

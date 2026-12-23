@@ -629,6 +629,15 @@ class Integrations(unittest.TestCase):
                 scan.run_cli(command, cwd, {}, started + 0.05)
             self.assertLess(scan.time.monotonic() - started, 0.4)
 
+    def test_failed_cli_read_is_killed_without_grace_period(self):
+        program = "import time; print('z' * 1000, flush=True); time.sleep(30)"
+        with tempfile.TemporaryDirectory() as cwd, patch("integrations.LIMIT", 64):
+            command = [sys.executable, "-I", "-S", "-c", program]
+            started = scan.time.monotonic()
+            with self.assertRaises(ValueError):
+                scan.run_cli(command, cwd, {}, started + 5)
+            self.assertLess(scan.time.monotonic() - started, 0.4)
+
     @unittest.skipIf(os.name == "nt", "process groups are Unix only")
     def test_closed_output_does_not_wait_for_a_lingering_cli(self):
         program = (
