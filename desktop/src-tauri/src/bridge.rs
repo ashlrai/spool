@@ -1262,7 +1262,9 @@ impl Bridge {
             Request::MayUse { accounts, how } => {
                 ws.trusted()?;
                 identifier(&how)?;
-                let all = accounts.iter().map(|id| Ok(format!("{}={how}", identifier(id)?)));
+                let all = accounts
+                    .iter()
+                    .map(|id| Ok(format!("{}={how}", identifier(id)?)));
                 let all = all.collect::<Result<Vec<_>>>()?.join(",");
                 call(&["pool", "--use", if all.is_empty() { &how } else { &all }])
             }
