@@ -40,7 +40,10 @@ class Refused(Exception):
 
 
 def repository(remote):
-    found = re.search(r"github\.com[:/]+([\w.-]+/[\w.-]+?)(?:\.git)?/?$", remote)
+    found = re.fullmatch(
+        r"(?:(?:https?|ssh|git)://(?:[^/@]+@)?github\.com/|[^/@:]+@github\.com:)([\w.-]+/[\w.-]+?)(?:\.git)?/?",
+        remote,
+    )
     if not found:
         raise Refused("The project is not on github.com, where the session would look for it.")
     return found[1]

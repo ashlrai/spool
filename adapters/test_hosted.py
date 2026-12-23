@@ -376,6 +376,22 @@ class ServiceTests(unittest.TestCase):
                     self.assertEqual(self.say(*args, "--probe"),
                                      dict(version=1, state="unavailable", evidence="settings_missing"))
 
+    def test_only_github_remotes_are_accepted(self):
+        for remote in (
+            "https://github.com/ashlrai/spool.git",
+            "https://keeper:secret@github.com/ashlrai/spool.git",
+            "git@github.com:ashlrai/spool.git",
+            "ssh://git@github.com/ashlrai/spool",
+        ):
+            self.assertEqual(hosted.repository(remote), "ashlrai/spool")
+        for bad in (
+            "https://notgithub.com/ashlrai/spool.git",
+            "https://evil.example/github.com/ashlrai/spool.git",
+            "git@notgithub.com:ashlrai/spool.git",
+        ):
+            with self.subTest(bad), self.assertRaises(hosted.Refused):
+                hosted.repository(bad)
+
 
 if __name__ == "__main__":
     unittest.main()
