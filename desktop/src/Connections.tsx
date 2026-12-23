@@ -6,7 +6,7 @@ import {
 import { Brand, brandKey } from './brands'
 import { hostName, nameOf } from './names'
 import { readable } from './MacAccess'
-import { absolute, elapsed, pretty, ownName } from './model'
+import { absolute, count, elapsed, pretty, ownName } from './model'
 import { Providers, type ProviderReport } from './Providers'
 import type { Snapshot } from './types'
 import { Detail, Dot, Empty, Host, IconButton, State, WorkerLabel, openDialog } from './ui'
@@ -50,7 +50,6 @@ const origins:Record<SourceId, {title:string; kind:Kind; provider:string}> = {
   python_sdks: {title:'Python SDK',kind:'sdk',provider:'python'},
   node_sdks: {title:'Node.js SDK',kind:'sdk',provider:'nodejs'},
 }
-const count = (n:number, noun:string) => n+' '+noun+(n===1?'':'s')
 const sourceIds = Object.keys(origins) as SourceId[]
 const fallback = (value:boolean|null) => value==null ? 'Unknown' : value ? 'Yes' : 'No'
 

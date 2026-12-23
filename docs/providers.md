@@ -73,10 +73,8 @@ for your other computers.
 | Devin CLI | `devin auth login` | `signed_in` or `signed_out` |
 | Antigravity | `agy login` | `signed_in` or `signed_out` |
 | Grok Build | `grok login` | `signed_in` or `signed_out` |
-| Gemini CLI | `gemini`, then `/auth` | `unknown` once it is installed |
-| Cursor, OpenCode, GitHub Copilot, Goose, Qwen Code, Kimi, Kiro, Cline, Droid, Pi, Aider | its own way | `unknown` once it is installed |
+| [Any other agent](#use-any-other-agent) | its own way | `unknown` once it is installed |
 
-Gemini CLI and those in the last row need [a worker added by hand](#use-any-other-agent).
 
 `missing` means the tool is not on the path. `unknown` means it gave no clear
 answer. A sign-in says nothing about the plan, its limits or its models.
@@ -158,7 +156,7 @@ worker asks the signed-in CLI whether that exact model is still free, and declin
 job if not. Two other ways:
 
 - `--devin-model UID` uses a model that counts against your plan. Spool then needs
-  [readings of its limits](usage.md#devin). On-demand credits can still be charged
+  [readings of its limits](usage.md#devin-from-another-source). On-demand credits can still be charged
   when a plan runs out, so check that setting with Devin.
 - `--devin-preview UID` uses that model for as long as it is free.
 
@@ -184,7 +182,8 @@ spool init my-pool --connect muse --project /absolute/path/to/repository
 It is started as `muse exec --json` in a copy of your project, inside Spool's fence and without
 its own sandbox, because macOS starts none inside another. Spool reads its steps, its model and
 its tokens, and tells apart that it is not signed in and that its plan is used up. Contributor
-mode is off for these calls, so Meta does not train on them. To choose a model, add
+mode is off for these calls, so Meta does not train on them. That mode would make them cost
+less of your plan. To choose a model, add
 `"--model", "muse-spark-1.3"` and `"--reasoning-effort", "high"` before `{prompt}` in
 `pool.json`.
 

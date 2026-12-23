@@ -492,7 +492,7 @@ for(const options of [{trusted:false},{shared:false}]){
   test('code proposals stay unavailable with '+JSON.stringify(options),async({page})=>{
     const {calls,button,errors}=await factory(page,options)
     await expect(button('Code proposals')).toHaveCount(0)
-    if(options.shared===false)await expect(page.getByText(/Connect a teammate under Members/)).toBeVisible()
+    if(options.shared===false)await expect(page.getByText(/Connect a teammate with MCP setup/)).toBeVisible()
     expect(calls).toEqual([])
     expect(errors).toEqual([])
   })

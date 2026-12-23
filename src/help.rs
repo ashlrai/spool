@@ -24,7 +24,7 @@ const GROUPS: [(&str, &str); 9] = [
         "Watch",
         "status inbox activity factories trace analytics remote",
     ),
-    ("Talk", "lead team ask words"),
+    ("Talk", "lead team teammates ask words"),
     (
         "Resources",
         "usage pool providers models integrations offers topology browser hands",
@@ -475,6 +475,8 @@ spool team sharing local --revision 1
 spool team add-client --id desk --revision 1
 spool team sync --grok-bot
 spool team --expect-pool=DIGEST promote --id ask --mission mission.json --revision 1
+spool teammates
+spool teammates --refresh
 spool team proposal offer mission.json --agent desk --id slots
 spool team proposal list
 spool team proposal review --id slots

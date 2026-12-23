@@ -1154,7 +1154,7 @@ mod tests {
                     let mut choice =
                         engine.choose_on(None, None, false, &ledger, &mut Map::new(), AT)?;
                     assert_eq!(choice.why, format!("{usual} is the usual first choice."));
-                    engine.rank_queue_choice(&mut choice, costs, &ledger, AT)?;
+                    engine.rank_queue_choice(&mut choice, costs, false, &ledger, AT)?;
                     assert_eq!(choice.action, "fast");
                     assert_eq!(choice.why, *why);
                     assert_eq!(choice.learning.unwrap()["default_action"], usual);

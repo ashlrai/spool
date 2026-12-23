@@ -605,6 +605,11 @@ fn a_job_that_failed_is_let_go_or_done_again_with_new_words() {
         assert_eq!(f.job(id)["status"], "failed");
     }
     assert_eq!(f.kinds(), ["failed"; 2]);
+    // The app gets no job again that is over. It still hears what waits.
+    let few = f.json(&["status", "--jobs", "--since", &u64::MAX.to_string()]);
+    assert_eq!(few["queue"]["jobs"], json!([]));
+    assert_eq!(few["inbox"], f.json(&["status", "--jobs"])["inbox"]);
+    assert_eq!(few["inbox"]["entries"].as_array().unwrap().len(), 2);
     f.json(&["inbox", "answer", "failed-one", "go"]);
     let entry = f.entry("failed");
     assert_eq!(entry["job"], "two");
