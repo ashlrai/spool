@@ -1,7 +1,7 @@
 //! One operator view. Probe first, then take a single capacity snapshot for
 //! the queue, workers, coupled actions and next-hour estimates.
 use crate::{
-    Permissions, access, health, integrations, meter, pace, queue, report, show,
+    Permissions, access, health, integrations, leftover, meter, pace, queue, report, show,
     spec::{Map, Pool},
     store::{Ledger, now},
     upkeep,
@@ -178,7 +178,8 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     )?;
     let ledger = Ledger::load(state)?;
     let at = now();
-    let usage = meter::snapshot(pool, &ledger, at, collectors)?;
+    let mut usage = meter::snapshot(pool, &ledger, at, collectors)?;
+    leftover::add_report(pool, state, &mut usage);
     let doctor = health::diagnose(pool, p, &probes, &ledger, at)?;
     let queue = queue::activity(
         state,
@@ -271,6 +272,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         "collectors":usage["collectors"],"windows":usage["windows"],"groups":usage["groups"],
         "recovery_windows":crate::quota::recovery::Policy::supported_windows(pool),
         "model_sources":pool.model_sources.keys().collect::<Vec<_>>(),
+        "leftover":usage["leftover"],
         "pending_reservations":ledger.pending.len(),"workers":workers,"disabled_workers":disabled,
         "actions":pool.actions,"eligible_actions":actions,"mix":mix,"next":next,"message":message,
         "updates":upkeep::tools::waiting(state, pool),

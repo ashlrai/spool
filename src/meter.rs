@@ -1,6 +1,7 @@
 //! Read-only commands translate a provider's public usage signal to a small
 //! allowlisted envelope. They never receive the mission, ledger, or other meters.
 use crate::{
+    leftover::{self, Level},
     quota::{Reading, Window, recovery::Policy},
     spec::*,
     store::*,
@@ -158,6 +159,10 @@ impl Sample {
         at: u64,
         poll: Option<&Ledger>,
     ) -> Result<()> {
+        ledger.heard.extend(self.windows.iter().map(|(id, r)| {
+            let left = r.remaining_bps.into();
+            (id.clone(), Level::new(self.observed_at, left, r.reset_at))
+        }));
         let mut usage = ledger.usage.clone();
         // A reservation can span a poll, or complete between its start
         // and commit. Never open another grant across either case.
@@ -666,7 +671,9 @@ pub fn usage(
     selected: &[String],
 ) -> Result<Value> {
     let collectors = collect_usage(pool, state, collect, recovery, rolling, selected)?;
-    snapshot(pool, &Ledger::load(state)?, now(), collectors)
+    let mut usage = snapshot(pool, &Ledger::load(state)?, now(), collectors)?;
+    leftover::add_report(pool, state, &mut usage);
+    Ok(usage)
 }
 
 pub(crate) fn snapshot(

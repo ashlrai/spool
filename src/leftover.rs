@@ -1,0 +1,704 @@
+//! What each limit was like over time, and what will be left of it when it starts
+//! over. That part is lost, so people and agents should know of it in time. The
+//! ledger has only the last reading. This keeps the ones before it.
+use crate::{
+    quota::Window,
+    spec::{Map, Pool},
+    store::{Ledger, now, replace},
+};
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::Write,
+    path::Path,
+};
+
+const FILE: &str = "usage.jsonl";
+const MINUTE: u64 = 60;
+const HOUR: u64 = 60 * MINUTE;
+const DAY: u64 = 24 * HOUR;
+/// All of a limit, in hundredths of a percent.
+const FULL: u64 = 10_000;
+/// With less than this a limit counts as used up. One request can take more.
+const LITTLE: u64 = 100;
+/// Readings go up and down a little by themselves. This much was given back.
+const GIVEN: u64 = 500;
+/// How many ended periods are kept of each limit, and how many a report shows.
+const PERIODS: usize = 30;
+const SHOWN: usize = 5;
+
+/// What was left of a limit at some time.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Level {
+    at: u64,
+    left_bps: u64,
+    /// When the limit was to start over.
+    ends_at: u64,
+    /// When it did. Only the last reading of a period has this, and an early reset
+    /// makes it earlier than `ends_at`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ended_at: Option<u64>,
+}
+
+impl Level {
+    pub(crate) fn new(at: u64, left_bps: u64, ends_at: u64) -> Self {
+        Self {
+            at,
+            left_bps,
+            ends_at,
+            ended_at: None,
+        }
+    }
+
+    fn makes_sense(&self) -> bool {
+        self.left_bps <= FULL && self.at < self.ends_at
+    }
+
+    /// When the period of this reading ended, if `next` is from a later one. A free
+    /// reset gives back what was used. Others also start a new time.
+    fn over(&self, next: &Self) -> Option<u64> {
+        if next.at >= self.ends_at {
+            return Some(self.ends_at);
+        }
+        // The time of an untouched limit can begin with its first use. Until then
+        // its end moves along.
+        let moved = self.left_bps < FULL && next.ends_at > self.ends_at + 10 * MINUTE;
+        (moved || next.left_bps >= self.left_bps + GIVEN).then_some(next.at)
+    }
+
+    fn same(&self, next: &Self) -> bool {
+        self.ended_at.is_none()
+            && self.left_bps == next.left_bps
+            && (self.ends_at == next.ends_at || self.left_bps == FULL)
+    }
+}
+
+/// The readings of each window, oldest first.
+type History = Map<Vec<Level>>;
+
+#[derive(Serialize, Deserialize)]
+struct Line {
+    window: String,
+    #[serde(flatten)]
+    level: Level,
+}
+
+/// A line that cannot be read is left out, and the others still count.
+fn load(state: &Path) -> History {
+    let raw = fs::read(state.join(FILE)).unwrap_or_default();
+    let mut all = History::new();
+    for line in raw.split(|b| *b == b'\n') {
+        if let Ok(Line { window, level }) = serde_json::from_slice(line)
+            && level.makes_sense()
+        {
+            all.entry(window).or_default().push(level);
+        }
+    }
+    all
+}
+
+/// Adds what the ledger just heard. Its lock is held meanwhile.
+pub(crate) fn keep(state: &Path, ledger: &Ledger) -> Result<()> {
+    let heard = ledger.heard.iter().cloned().chain(ledger.usage.counted());
+    let heard: Vec<_> = heard.filter(|(_, level)| level.makes_sense()).collect();
+    if heard.is_empty() {
+        return Ok(());
+    }
+    let mut all = load(state);
+    let before = all.clone();
+    for (window, level) in heard {
+        note(all.entry(window).or_default(), level);
+    }
+    if all == before {
+        return Ok(());
+    }
+    let mut text = vec![];
+    for (window, mut levels) in all {
+        thin(&mut levels, now());
+        for level in levels {
+            let window = window.clone();
+            serde_json::to_writer(&mut text, &Line { window, level })?;
+            text.push(b'\n');
+        }
+    }
+    let mut file = tempfile::NamedTempFile::new_in(state)?;
+    file.write_all(&text)?;
+    replace(file, &state.join(FILE))
+}
+
+/// Whether the time of a limit has begun. That of an untouched one can begin with its
+/// first use. Until then its end moves along, or its reader names one that is near.
+fn begun(levels: &[Level]) -> bool {
+    match levels {
+        [.., a, b] if a.left_bps == FULL && a.same(b) => a.ends_at.abs_diff(b.ends_at) < MINUTE,
+        [.., b] => b.left_bps < FULL || b.ends_at > b.at + HOUR,
+        [] => false,
+    }
+}
+
+fn note(levels: &mut Vec<Level>, new: Level) {
+    if levels
+        .last()
+        .is_some_and(|last| new.at < last.at || *last == new)
+    {
+        return;
+    }
+    // One reading can be wrong. What the next one takes back never happened.
+    if let [.., before, doubtful] = &mut levels[..]
+        && (before.ended_at.is_some() || doubtful.over(&new).is_some())
+        && before.over(&new).is_none()
+    {
+        before.ended_at = None;
+        levels.pop();
+    }
+    let begun = begun(levels);
+    if let Some(last) = levels.last_mut() {
+        last.ended_at = last.over(&new).filter(|_| begun);
+    }
+    levels.push(new);
+}
+
+/// Keeps a day in steps of ten minutes, the week before it by the hour, and of what
+/// is older only how each period ended. What stayed the same needs two readings.
+fn thin(levels: &mut Vec<Level>, now: u64) {
+    let step = |l: &Level| match now - l.at {
+        ..DAY => l.at / (10 * MINUTE) * (10 * MINUTE),
+        _ => l.at / HOUR * HOUR,
+    };
+    let unchanged = |a: &Level, b: &Level, c: &Level| {
+        // An end that moves along is something else than one that stays.
+        a.same(b) && b.same(c) && (a.ends_at == b.ends_at) == (b.ends_at == c.ends_at)
+    };
+    let mut kept: Vec<Level> = vec![];
+    // A clock that was ahead for a while leaves readings from the future.
+    for level in levels.drain(..).filter(|l| l.at <= now) {
+        if let Some(last) = kept.last()
+            && last.ended_at.is_none()
+            && (now - last.at > 8 * DAY
+                || step(last) == step(&level)
+                || matches!(&kept[..], [.., first, last] if unchanged(first, last, &level)))
+        {
+            kept.pop();
+        }
+        kept.push(level);
+    }
+    let ended = kept.iter().filter(|l| l.ended_at.is_some()).count();
+    let mut older = ended.saturating_sub(PERIODS);
+    kept.retain(|l| {
+        let drop = older > 0 && l.ended_at.is_some();
+        older -= usize::from(drop);
+        !drop
+    });
+    *levels = kept;
+}
+
+/// From each reading to the next, the latest first: since when, for how many seconds
+/// and how much was used. While nothing was left, nobody could use anything. That
+/// time says nothing about how fast it goes, so it is left out.
+fn steps(levels: &[Level]) -> impl Iterator<Item = (u64, f64, f64)> {
+    levels.windows(2).rev().filter_map(|pair| {
+        let (a, b) = (&pair[0], &pair[1]);
+        let (from, had) = match a.ended_at {
+            None if a.left_bps < LITTLE => return None,
+            None => (a.at, a.left_bps),
+            // Nobody saw what was used between the last reading and the reset.
+            Some(end) if end < a.ends_at => (end, b.left_bps),
+            Some(end) => (end, FULL),
+        };
+        let seconds = b.at.saturating_sub(from) as f64;
+        Some((from, seconds, had as f64 - b.left_bps as f64))
+    })
+}
+
+/// What was used in the last `span` seconds, and how many of them were seen.
+fn used(levels: &[Level], span: f64) -> (f64, f64) {
+    let (mut much, mut time) = (0.0, 0.0);
+    for (_, seconds, used) in steps(levels) {
+        let part = ((span - time) / seconds).min(1.0);
+        much += used * part;
+        time += seconds * part;
+        if time >= span {
+            break;
+        }
+    }
+    (much.max(0.0), time)
+}
+
+struct Forecast<'a> {
+    /// What is left when the limit starts over, if it goes on as it did.
+    left: f64,
+    /// The same, if it goes on as in the last hours, and how many these are.
+    lately: f64,
+    hours: u64,
+    used_up_at: Option<u64>,
+    per_hour: f64,
+    /// The shorter limit that does not let all of it through in time.
+    through: Option<&'a str>,
+}
+
+impl Forecast<'_> {
+    /// Whether both ways to look at it come to the same.
+    fn sure(&self) -> bool {
+        (self.left - self.lately).abs() <= 1000.0
+    }
+}
+
+/// None after too short a time. What a shorter limit does not let through is left in
+/// any case.
+fn forecast<'a>(levels: &[Level], held: Option<(f64, &'a str)>) -> Option<Forecast<'a>> {
+    let now = levels.last()?;
+    let left = now.left_bps as f64;
+    let through = held.map(|(_, by)| by);
+    if now.left_bps < LITTLE {
+        return Some(Forecast {
+            left,
+            lately: left,
+            hours: 0,
+            used_up_at: Some(now.at),
+            per_hour: 0.0,
+            through,
+        });
+    }
+    const AN_HOUR: f64 = HOUR as f64;
+    let ahead = (now.ends_at - now.at) as f64;
+    // As far back as the end is ahead, but at most a day, which has its night too.
+    let span = ahead.clamp(AN_HOUR, DAY as f64);
+    let (much, time) = used(levels, span);
+    // What was seen in an hour does not carry for a week.
+    if time < (ahead / 20.0).max(AN_HOUR) {
+        return None;
+    }
+    let hours = (span / 8.0 / AN_HOUR).round().max(1.0);
+    let rest = held.map_or(0.0, |(rest, _)| rest);
+    let at_end = |(much, time): (f64, f64)| (left - much / time * ahead).max(rest);
+    let pace = much / time;
+    let end = at_end((much, time));
+    Some(Forecast {
+        left: end,
+        lately: at_end(used(levels, hours * AN_HOUR)),
+        hours: hours as u64,
+        used_up_at: (end <= 0.0).then(|| now.at + (left / pace) as u64),
+        per_hour: pace * AN_HOUR,
+        through,
+    })
+}
+
+/// How much of a limit can still be used before it starts over, if a shorter one
+/// inside it lets only so much through at a time. None if the readings of both do not
+/// yet tell what a full short one takes of the long one.
+fn most(long: &[Level], short: &[Level], length: u64) -> Option<f64> {
+    let since = long.first()?.at.max(short.first()?.at);
+    let used = |levels| -> f64 {
+        let seen = steps(levels).take_while(|(from, ..)| *from >= since);
+        seen.map(|(.., used)| used).sum()
+    };
+    let (of_long, of_short) = (used(long), used(short));
+    if of_long < 200.0 || of_short < 2000.0 {
+        return None;
+    }
+    let (long, short) = (long.last()?, short.last()?);
+    let more = long.ends_at.saturating_sub(short.ends_at).div_ceil(length);
+    Some(of_long / of_short * (short.left_bps + more * FULL) as f64)
+}
+
+/// The account and the period in the name of a window, as `meter::configure` gives it.
+fn parts(id: &str) -> (&str, &str) {
+    match id {
+        // One model of Claude, whose week is part of the week of the account.
+        "fable" => ("claude", "week"),
+        _ => id.rsplit_once('-').unwrap_or((id, "")),
+    }
+}
+
+/// How long a limit runs. Where its name does not tell, as long as its end was ever
+/// away.
+fn length(id: &str, levels: &[Level]) -> u64 {
+    match parts(id).1 {
+        "short" => 5 * HOUR,
+        "day" => DAY,
+        "week" | "secondary" => 7 * DAY,
+        _ => {
+            let ahead = levels.iter().map(|l| l.ends_at - l.at);
+            ahead.max().unwrap_or(0).max(1)
+        }
+    }
+}
+
+fn name(pool: &Pool, id: &str) -> String {
+    let (of, period) = parts(id);
+    let of = match of {
+        _ if id == "fable" => "Fable",
+        "claude" => "Claude",
+        "codex" => "Codex",
+        "google" => "Google",
+        "grok" => "Grok",
+        "glm" => "GLM",
+        "duet" => "Claude Duet",
+        "devin-pro" | "devin-max" => "Devin",
+        "openai" => "OpenAI",
+        "anthropic" => "Anthropic",
+        _ => return id.into(),
+    };
+    let period = match period {
+        "short" => "five-hour limit",
+        // Codex calls its week primary too, where a plan has no other limit.
+        "primary" if pool.windows.contains_key("codex-secondary") => "five-hour limit",
+        "primary" | "secondary" => "week",
+        "grant" => "credit",
+        other => other,
+    };
+    format!("{of}'s {period}")
+}
+
+/// A time the way people say it, such as `tomorrow at 9 AM`. Both are times on the
+/// clock on the wall. One that is only `about` right is told to the full hour.
+fn moment(then: u64, now: u64, about: bool) -> String {
+    // The first day of 1970 was a Thursday.
+    const WEEK: [&str; 7] = [
+        "Thursday",
+        "Friday",
+        "Saturday",
+        "Sunday",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+    ];
+    let (step, about) = if about {
+        (HOUR, "about ")
+    } else {
+        (MINUTE, "")
+    };
+    let then = (then + step / 2) / step * step;
+    let clock = match (then % DAY / HOUR, then % HOUR / MINUTE) {
+        (12, 0) => "noon".into(),
+        (hour, minute) => {
+            let (hour, half) = ((hour + 11) % 12 + 1, if hour < 12 { "AM" } else { "PM" });
+            match minute {
+                0 => format!("{hour} {half}"),
+                _ => format!("{hour}:{minute:02} {half}"),
+            }
+        }
+    };
+    let day = match (then / DAY) as i64 - (now / DAY) as i64 {
+        0 => "today".into(),
+        1 => "tomorrow".into(),
+        -1 => "yesterday".into(),
+        -6..=6 => format!("on {}", WEEK[(then / DAY % 7) as usize]),
+        days @ 7.. => return format!("in {days} days"),
+        days => return format!("{} days ago", -days),
+    };
+    format!("{day} at {about}{clock}")
+}
+
+/// The clock on the wall at that time, in seconds as if it stood in UTC.
+#[cfg(unix)]
+fn wall(at: u64) -> u64 {
+    // SAFETY: the system fills a struct that lives here.
+    let mut there: libc::tm = unsafe { std::mem::zeroed() };
+    let time = at as libc::time_t;
+    let known = unsafe { !libc::localtime_r(&time, &mut there).is_null() };
+    at.saturating_add_signed(if known { there.tm_gmtoff } else { 0 })
+}
+
+#[cfg(windows)]
+fn wall(at: u64) -> u64 {
+    use windows_sys::Win32::{Foundation::FILETIME, Storage::FileSystem::FileTimeToLocalFileTime};
+    // Windows counts tenths of a microsecond, from 1601 on.
+    const SECOND: u64 = 10_000_000;
+    const START: u64 = 11_644_473_600;
+    let ticks = (at + START) * SECOND;
+    let there = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    let mut here = there;
+    // SAFETY: both are structs that live here.
+    if unsafe { FileTimeToLocalFileTime(&there, &mut here) } == 0 {
+        return at;
+    }
+    let ticks = u64::from(here.dwHighDateTime) << 32 | u64::from(here.dwLowDateTime);
+    ticks / SECOND - START
+}
+
+fn span(seconds: u64) -> String {
+    match (seconds + HOUR / 2) / HOUR {
+        0 => "less than an hour".into(),
+        1 => "an hour".into(),
+        hours @ ..48 => format!("{hours} hours"),
+        hours => format!("{} days", (hours + 12) / 24),
+    }
+}
+
+fn percent(bps: f64) -> String {
+    format!("{:.0}%", bps / 100.0)
+}
+
+fn share(bps: f64) -> String {
+    match bps {
+        ..50.0 => "nothing".into(),
+        9_950.0.. => "all".into(),
+        _ => percent(bps),
+    }
+}
+
+/// The reading behind a row of the usage report, if it counts now.
+fn current(window: &Window, row: &Value, at: u64) -> Option<Level> {
+    // What a rolling limit gives back comes bit by bit. Nothing of it ends at once.
+    if !row["error"].is_null() || row["expired"] == true || matches!(window, Window::Rolling { .. })
+    {
+        return None;
+    }
+    let number = |key: &str| row[key].as_u64();
+    let ends_at = number("reset_at").or_else(|| number("expires_at"))?;
+    Some(match window {
+        Window::Observed { .. } => Level::new(
+            number("observed_at")?,
+            number("observed_remaining_bps")?,
+            ends_at,
+        ),
+        _ => {
+            let (left, all) = (u128::from(number("remaining")?), window.limit());
+            Level::new(at, (left * 10_000 / u128::from(all)) as u64, ends_at)
+        }
+    })
+}
+
+struct View<'a> {
+    pool: &'a Pool,
+    all: History,
+    /// The windows with a reading that counts now.
+    now: BTreeSet<&'a str>,
+    /// Which windows are needed together, and whether they are paid for in advance.
+    users: Vec<(BTreeSet<&'a str>, bool)>,
+}
+
+impl<'a> View<'a> {
+    fn new(pool: &'a Pool, mut all: History, data: &Value, at: u64) -> Self {
+        let mut now = BTreeSet::new();
+        for (id, window) in &pool.windows {
+            let levels = all.entry(id.clone()).or_default();
+            if let Some(level) = current(window, &data["windows"][id], at) {
+                note(levels, level);
+                now.insert(id.as_str());
+            } else if begun(levels)
+                && let Some(last) = levels.last_mut().filter(|last| last.ends_at <= at)
+            {
+                last.ended_at = Some(last.ends_at);
+            }
+        }
+        let mut users: Vec<(BTreeSet<_>, _)> = pool
+            .resources
+            .values()
+            .map(|r| {
+                let group = &pool.groups[&r.group];
+                let all = group.windows.iter().chain(&r.windows).map(String::as_str);
+                (
+                    all.collect(),
+                    !matches!(group.billing.as_str(), "api" | "local"),
+                )
+            })
+            .collect();
+        // What no worker needs is used elsewhere. Its name says with which others.
+        let alone = |id: &&String| !users.iter().any(|(all, _)| all.contains(id.as_str()));
+        let alone: Vec<_> = pool.windows.keys().filter(alone).collect();
+        users.extend(alone.into_iter().map(|id| {
+            let all = pool.windows.keys().map(String::as_str);
+            let same = |other: &&str| *other != "fable" && parts(other).0 == parts(id).0;
+            (
+                all.filter(|other| other == id || same(other)).collect(),
+                true,
+            )
+        }));
+        Self {
+            pool,
+            all,
+            now,
+            users,
+        }
+    }
+
+    /// The limits that all who need this one need too, and itself.
+    fn needs(&self, id: &str) -> BTreeSet<&'a str> {
+        let mine = self
+            .users
+            .iter()
+            .map(|(all, _)| all)
+            .filter(|all| all.contains(id));
+        mine.cloned().reduce(|a, b| &a & &b).unwrap_or_default()
+    }
+
+    /// The same with the longest first, which decides in the end how much work there
+    /// can be. Of two that are as long, that is the one with more users.
+    fn chain(&self, id: &str) -> Vec<&'a str> {
+        let mut chain: Vec<_> = self.needs(id).into_iter().collect();
+        chain.sort_by_key(|id| (Reverse(length(id, &self.all[*id])), self.needs(id).len()));
+        chain
+    }
+
+    /// Whether what is left of it is lost. A key costs only what it is used for, and a
+    /// computer has more tomorrow.
+    fn paid(&self, id: &str) -> bool {
+        let mut all = self.users.iter();
+        all.any(|(windows, paid)| *paid && windows.contains(id))
+    }
+
+    /// Its time begins with the first request, and there was none yet.
+    fn unstarted(&self, id: &str) -> bool {
+        matches!(self.pool.windows[id], Window::Observed { .. }) && !begun(&self.all[id])
+    }
+
+    fn forecast(&self, id: &'a str) -> Option<Forecast<'a>> {
+        if !self.now.contains(id) || self.unstarted(id) {
+            return None;
+        }
+        let levels = &self.all[id];
+        let left = levels.last()?.left_bps as f64;
+        let chain = self.chain(id);
+        let shorter = chain.iter().skip_while(|other| **other != id).skip(1);
+        let held = shorter
+            .filter(|other| self.now.contains(**other))
+            .filter_map(|other| {
+                let short = &self.all[*other];
+                Some((left - most(levels, short, length(other, short))?, *other))
+            })
+            .filter(|(rest, _)| *rest > 0.0)
+            .max_by(|a, b| a.0.total_cmp(&b.0));
+        forecast(levels, held)
+    }
+}
+
+/// Adds to a usage report what will be left of each window and how its last periods
+/// ended: as numbers for agents, and as sentences for people.
+pub(crate) fn add_report(pool: &Pool, state: &Path, data: &mut Value) {
+    report(pool, load(state), data, wall);
+}
+
+fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64) {
+    let at = data["as_of"].as_u64().expect("usage timestamp");
+    let view = View::new(pool, all, data, at);
+    let windows = pool.windows.keys().map(String::as_str);
+    let found: BTreeMap<_, _> = windows
+        .filter_map(|id| Some((id, view.forecast(id)?)))
+        .collect();
+    let say = |then, about| moment(wall(then), wall(at), about);
+    let (mut lost, mut silent) = (vec![], vec![]);
+    for (id, window) in &pool.windows {
+        let (levels, limit) = (&view.all[id], name(pool, id));
+        let end = levels.last().map_or(0, |l| l.ends_at);
+        let ends = say(end, false);
+        let paid = view.paid(id);
+        let mut text = vec![];
+        let row = &mut data["windows"][id];
+        row["forecast"] = Value::Null;
+        if let Some(f) = found.get(id.as_str()) {
+            let credit = matches!(window, Window::Expires { .. }) || parts(id).1 == "grant";
+            let over = if credit { "ends" } else { "starts over" };
+            text.push(match f.used_up_at {
+                Some(then) if then <= at => format!("{limit} is used up. It {over} {ends}."),
+                Some(then) => format!(
+                    "At this pace {limit} is used up {}, {} before it {over}.",
+                    say(then, true),
+                    span(end - then)
+                ),
+                None => format!("At this pace {} of {limit} is left {ends}.", share(f.left)),
+            });
+            if !f.sure() {
+                let (hours, left) = (span(f.hours * HOUR), share(f.lately));
+                let hours = hours.trim_start_matches("an ");
+                text.push(format!(
+                    "At the pace of the last {hours}, {left} of it is left."
+                ));
+            }
+            // Until the longest one starts over, this decides how much work there can be.
+            let chain = view.chain(id);
+            let used_up = |id: &&&str| found.get(*id).is_some_and(|f| f.used_up_at.is_some());
+            let first = chain.iter().find(used_up).copied();
+            let holds = first.or_else(|| found.get(chain.first()?)?.through);
+            if let Some(by) = holds.filter(|by| by != id) {
+                let by = name(pool, by);
+                text.push(format!("What holds the work back is {by}."));
+            }
+            let most = f.left.max(f.lately);
+            let (what, would, loss) = if f.sure() {
+                (share(f.left), "would", f.left)
+            } else {
+                (format!("up to {}", percent(most)), "could", most)
+            };
+            // Shorter limits lose nothing that the longest one does not have in the end.
+            if paid && chain.first() == Some(&id.as_str()) && loss >= LITTLE as f64 {
+                lost.push((end, id, format!("{what} of {limit} {would} expire {ends}")));
+            }
+            row["forecast"] = json!({"left_bps":f.left.round() as u64,"sure":f.sure(),
+                "low_bps":f.left.min(f.lately).round() as u64,"high_bps":most.round() as u64,
+                "used_up_at":f.used_up_at,"bps_per_hour":f.per_hour.round() as u64,
+                "held_by":holds});
+        } else if view.now.contains(id.as_str()) && view.unstarted(id) {
+            text.push(format!(
+                "{limit} has not started. Its time begins with the first request."
+            ));
+        } else if !matches!(window, Window::Rolling { .. }) {
+            if paid {
+                silent.push(id);
+            }
+            if view.now.contains(id.as_str()) {
+                text.push(format!(
+                    "It is too early to say how much of {limit} will be left {ends}."
+                ));
+            }
+        }
+        let ended = levels.iter().rev().filter(|l| l.ended_at.is_some());
+        let ended: Vec<_> = ended.take(SHOWN).collect();
+        let early = |l: &Level| l.ended_at < Some(l.ends_at);
+        let left: Vec<_> = ended.iter().map(|l| percent(l.left_bps as f64)).collect();
+        text.extend(match &ended[..] {
+            [] => None,
+            [last, ..] if early(last) => {
+                let when = say(last.ended_at.unwrap_or(0), false);
+                let mut told = format!("It started over early, {when}, with {} left.", left[0]);
+                // The ledger takes no other end while the one it knows is ahead.
+                if row["reset_at"] == last.ends_at && last.ends_at > at && last.ends_at != end {
+                    let until = say(last.ends_at, false);
+                    told += &format!(" Until its old end, {until}, it gives no work.");
+                }
+                Some(told)
+            }
+            [_] => Some(format!("Its last period ended with {} left.", left[0])),
+            _ => Some(format!(
+                "Its last periods ended with {} left, the latest first.",
+                left.join(", ")
+            )),
+        });
+        let past = |l: &&Level| json!({"ended_at":l.ended_at,"left_bps":l.left_bps,"read_at":l.at,"early":early(l)});
+        row["past"] = ended.iter().map(past).collect();
+        row["summary"] = json!((!text.is_empty()).then(|| text.join(" ")));
+    }
+    if view.now.is_empty() {
+        return;
+    }
+    lost.sort();
+    let all: Vec<_> = lost.iter().map(|(.., text)| text.as_str()).collect();
+    let known = found.keys().any(|id| view.paid(id));
+    let mut summary = match &all[..] {
+        [] if !known && !silent.is_empty() => {
+            "It is too early to say what will expire unused.".into()
+        }
+        [] => "Nothing expires unused this week.".into(),
+        all => format!("At this pace {}.", all.join(", and ")),
+    };
+    if known && !silent.is_empty() {
+        let all = pool.windows.keys().filter(|id| view.paid(id)).count();
+        summary += &format!(
+            " There is no forecast for {} of {all} limits.",
+            silent.len()
+        );
+    }
+    let lost: Vec<_> = lost.iter().map(|(_, id, _)| id).collect();
+    data["leftover"] = json!({"summary":summary,"would_expire":lost,"no_forecast":silent});
+}
+
+#[cfg(test)]
+mod tests;
