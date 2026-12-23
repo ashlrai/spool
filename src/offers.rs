@@ -430,8 +430,29 @@ fn reserve(
     } else {
         save(&path, &claim)?;
     }
+    prune(dir, at);
     e.claim = Some(claim);
     Ok((!old).then_some(end))
+}
+
+fn prune(dir: &Path, at: u64) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Some(end) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.strip_prefix("claude-week-"))
+            .and_then(|rest| rest.strip_suffix(".json"))
+            .and_then(|digits| digits.parse::<u64>().ok())
+        else {
+            continue;
+        };
+        if at.saturating_sub(end) >= 86_400 && entry.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 pub fn run(pool: &Pool, state: &Path, options: Options) -> Result<Value> {

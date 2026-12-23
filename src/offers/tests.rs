@@ -453,3 +453,43 @@ fn an_out_of_order_reading_explains_what_happened_and_what_to_do() {
         "Claude usage reading is older than the last saved one; take a new reading"
     );
 }
+
+#[test]
+fn reserve_prunes_expired_receipts_and_keeps_recent_ones() {
+    let (p, _, mut v) = fixture();
+    v.duet.clear();
+    let d = tempfile::tempdir().unwrap();
+    let mut claim = |at: u64| {
+        let mut l = Ledger::default();
+        v.observed_at = at;
+        v.reset_at = at + 12_000;
+        v.weekly_expires_at = Some(at + 1_100);
+        v.boost_until = Some(at + 30_000);
+        l.usage.observe(&p, WEEK, 2000, v.reset_at, at, at).unwrap();
+        l.claude_offer = Some(decide(&p, &mut l, &v, at, true).unwrap());
+        let at2 = at + 31;
+        v.observed_at = at2;
+        l.usage
+            .observe(&p, WEEK, 2000, v.reset_at, at2, at2)
+            .unwrap();
+        let mut e = decide(&p, &mut l, &v, at2, true).unwrap();
+        assert_eq!(e.state(at2), "ready");
+        assert_eq!(
+            reserve(&l, d.path(), &v, &mut e, at2).unwrap(),
+            v.weekly_expires_at
+        );
+    };
+    let mut at = 100u64;
+    for _ in 0..20 {
+        claim(at);
+        at += 100_000;
+    }
+    let last_end = at - 100_000 + 1_100;
+    let count = || fs::read_dir(d.path().join("offers")).unwrap().count();
+    assert_eq!(count(), 1);
+    assert!(receipt(d.path(), last_end).exists());
+    claim(at - 100_000 + 5_000);
+    assert_eq!(count(), 2);
+    assert!(receipt(d.path(), last_end).exists());
+    assert!(receipt(d.path(), at - 100_000 + 6_100).exists());
+}
