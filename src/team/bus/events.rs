@@ -29,7 +29,7 @@ pub(in crate::team) struct Before {
     roster: Option<u64>,
     routes: BTreeSet<String>,
     deliveries: Map<bool>,
-    devices: Map<String>,
+    devices: Map<(u64, bool, String)>,
     proposals: Map<&'static str>,
 }
 fn signatures<T: Serialize>(data: &Map<T>) -> Result<Map<String>> {
@@ -42,6 +42,7 @@ fn snapshot<T, U>(data: &Map<T>, f: impl Fn(&T) -> U) -> Map<U> {
 }
 impl Before {
     pub(in crate::team) fn new(team: &Team) -> Result<Self> {
+        let at = now();
         Ok(Self {
             share: (team.revision != 0).then_some(team.share_all),
             agents: if team.revision == 0 {
@@ -54,7 +55,12 @@ impl Before {
             roster: team.roster.as_ref().map(|r| r.observed_at),
             routes: team.bus.routes.keys().cloned().collect(),
             deliveries: snapshot(&team.bus.deliveries, |d| d.delivered.is_some()),
-            devices: signatures(&team.bus.devices)?,
+            devices: team
+                .bus
+                .devices
+                .iter()
+                .map(|(id, d)| Ok((id.clone(), d.event_state(at)?)))
+                .collect::<Result<_>>()?,
             proposals: snapshot(&team.proposals, |p| p.event()),
         })
     }
@@ -162,8 +168,17 @@ impl Before {
                 )?;
             }
         }
+        // A live telemetry refresh on an already-observed computer updates
+        // metrics without flooding the timeline with repeated observations.
         for (id, d) in &bus.devices {
-            if self.devices.get(id) != Some(&hash(d)?) {
+            let (observed_at, _, sig) = d.event_state(at)?;
+            let changed = match self.devices.get(id) {
+                None => true,
+                Some((old_at, old_fresh, old_sig)) => {
+                    *old_sig != sig || (observed_at != *old_at && !*old_fresh)
+                }
+            };
+            if changed {
                 emit(
                     if d.platform.is_some() {
                         "device_observed"

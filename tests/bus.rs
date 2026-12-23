@@ -1409,3 +1409,52 @@ fn preview_says_when_team_sharing_is_local_and_how_to_enable_it() {
     s.ok(&format!("team sharing all --revision {rev}"));
     assert_eq!(s.ok("bus preview --id work")["text"], "PRIVATE_HANDOFF");
 }
+
+#[test]
+fn routine_measurement_refreshes_do_not_flood_bus_events() {
+    let s = Workspace::new();
+    let at = now();
+    let args = "bus device --agent assistant --measurement";
+    let mut sample = json!({"version":1,"platform":"linux","observed_at":at - 20,"sample_ms":100,"cpu_threads":8,
+        "cpu_busy_bps":1,"ram_total_bytes":8192,"pressure":"normal","memory_pressure":"normal",
+        "disk_free_bytes":128,"disk_total_bytes":256,"spool":"0.2.0"});
+    let first = s.input(args, sample.clone(), true);
+    let head_after_first = first["head"].as_u64().unwrap();
+    for step in 1..20u64 {
+        sample["observed_at"] = json!(at - 20 + step);
+        sample["cpu_busy_bps"] = json!(step * 100);
+        let latest = s.input(args, sample.clone(), true);
+        assert_eq!(latest["devices"][0]["observed_at"], at - 20 + step);
+        assert_eq!(latest["devices"][0]["cpu_busy_bps"], step * 100);
+    }
+    let events = s.ok("bus events");
+    let observed = events["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["kind"] == "device_observed")
+        .count();
+    assert_eq!(observed, 1);
+    assert_eq!(events["head"], head_after_first);
+
+    // A Spool version change still records a new observation.
+    sample["observed_at"] = json!(at);
+    sample["spool"] = json!("0.2.1");
+    let upgraded = s.input(args, sample.clone(), true);
+    assert_eq!(upgraded["head"].as_u64().unwrap(), head_after_first + 1);
+    assert_eq!(upgraded["devices"][0]["spool"], "0.2.1");
+
+    // Recovering from a stale reading also records a new observation.
+    let state =
+        s.0.path()
+            .join(".spool/team")
+            .join(upgraded["pool_sha256"].as_str().unwrap())
+            .join("state.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    let device = &mut saved["bus"]["devices"]["assistant:hosted"];
+    device["observed_at"] = json!(at - 3600);
+    device["sample"]["observed_at"] = json!(at - 3600);
+    fs::write(&state, saved.to_string()).unwrap();
+    let recovered = s.input(args, sample, true);
+    assert_eq!(recovered["head"].as_u64().unwrap(), head_after_first + 2);
+}
