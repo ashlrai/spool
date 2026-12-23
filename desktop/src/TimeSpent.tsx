@@ -1,8 +1,8 @@
 import { useState } from 'react'
 import { ChevronRight, CircleSlash, FileText, Hourglass, RotateCcw, Undo2, X, type LucideIcon } from 'lucide-react'
-import { count, formatNum, ms, pretty, runName, workerName } from './model'
+import { count, formatNum, ms, pretty, runJob, workerName } from './model'
 import { Split, SplitList, Target, openTrace } from './Trace'
-import { useMore, WorkerLabel } from './ui'
+import { JobName, useMore, WorkerLabel } from './ui'
 import { useKept } from './useReport'
 import type { App } from './useSpool'
 import type { StepKind, TimeSplit, TraceSummary } from './types'
@@ -19,7 +19,7 @@ function Waste({app,row}:{app:App;row:TraceSummary['waste'][number]}){
   const {label,icon:Icon}=wastes[row.kind]
   return <tr><td title={row.target??undefined}><span className="wasteName"><Icon size={14}/><span>{label}{row.target&&<Target text={row.target}/>}</span></span></td>
     <td><WorkerLabel id={row.worker}/></td><td>{formatNum(row.count)}</td><td>{ms(row.ms)}</td>
-    <td><div className="wasteRuns">{row.runs.slice(0,all?undefined:2).map(run=><button key={run} className="link" title={run} onClick={()=>openTrace(app,run)}>{runName(run)}</button>)}
+    <td><div className="wasteRuns">{row.runs.slice(0,all?undefined:2).map(run=><button key={run} className="link" title={run} onClick={()=>openTrace(app,run)}><JobName id={runJob(run)}/></button>)}
       {!all&&row.runs.length>2&&<button className="link" onClick={()=>setAll(true)}>{row.runs.length-2} more</button>}</div></td></tr>
 }
 

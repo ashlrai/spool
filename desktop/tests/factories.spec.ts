@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { expect, soon, visit } from './app'
+import { expect, home, soon, visit } from './app'
 import { createFleet, neighbour, test } from './native'
 import type { Changed, FactoryRow, Workspace } from '../src/types'
 
@@ -42,7 +42,7 @@ test('every page says that another factory works, until it is dismissed or opene
   await expect(line).toHaveCount(0)
   expect((await menu()).text).toBe('')
   await page.reload()
-  await expect(page.getByText('No jobs here')).toBeVisible()
+  await expect(page.getByText('No results yet')).toBeVisible()
   await expect(rail(page)).toContainText('Atlas')
   await expect(line).toHaveCount(0)
 
@@ -143,7 +143,7 @@ test('a changed pool file stays open to look at and needs one answer',async({pag
   await shot(page,'changed')
   // It does nothing yet, and says the reason only once.
   await button(page,'Home').click()
-  await expect(page.getByRole('heading',{name:'Fleet',exact:true})).toBeAttached()
+  await expect(home(page)).toBeAttached()
   await expect(page.getByRole('row',{name:/^tidy-the-parser.*Verified/})).toBeVisible()
   await expect(page.getByText(look)).toHaveCount(0)
   await button(page,'Run queue').click()
