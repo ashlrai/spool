@@ -289,7 +289,7 @@ def downloaded(install):
     with suppress(Exception):
         said = decode(bounded(order))
         app, goal = (Path(unquote(urlsplit(said[key]).path)) for key in ("updateBundleURL", "targetBundleURL"))
-        if goal == install.path and app.is_relative_to(order.parent):
+        if goal == install.path and app.resolve(strict=True).is_relative_to(order.parent.resolve(strict=True)):
             apps.append((app, order))
     ready = []
     for app, mark in apps:
