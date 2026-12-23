@@ -168,6 +168,7 @@
     "tests/agents/goose.json",
     "tests/agents/opencode.json",
     "tests/agents/pi.json",
+    "tests/agents/record.py",
     "tests/agy.rs",
     "tests/analytics.rs",
     "tests/batch.rs",
