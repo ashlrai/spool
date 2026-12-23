@@ -209,7 +209,7 @@ pub(crate) struct Event {
     pub file: Option<String>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Said {
     pub by: String,
     pub text: String,

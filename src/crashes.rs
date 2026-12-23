@@ -1,7 +1,7 @@
 //! What the system wrote down when a program of Spool crashed, or one that Spool
 //! started. Nobody else reads that, because Spool goes on without it.
 use crate::{
-    still::{CRASH, Event, known, plain},
+    still::{CRASH, Event, known},
     store::now,
 };
 use serde_json::{Value, json};
@@ -72,7 +72,7 @@ impl Crashes {
         event.since = at;
         let mut times = 1;
         self.found.retain(|old| {
-            let same = old.key == event.key && old.evidence["frames"] == event.evidence["frames"];
+            let same = old.key == event.key && old.said == event.said;
             if same {
                 times += old.evidence["times"].as_u64().unwrap_or(1);
             }
@@ -150,29 +150,47 @@ fn event(program: &str, why: Vec<&str>, frames: Vec<&str>) -> Event {
         _ if program.to_lowercase().starts_with("python") => Some("adapters/worker.py".into()),
         _ => None,
     };
+    // Whoever leads takes evidence for Spool's own words. A program of somebody else
+    // can call its functions what it likes, and any can leave a note.
+    let known_by = known([
+        ("program", json!(name(program))),
+        (
+            "frames",
+            if own(program) {
+                json!(top)
+            } else {
+                Value::Null
+            },
+        ),
+    ]);
     let place = ours.or(frames.first()).map(|place| format!("at {place}"));
-    let said: Vec<_> = why
-        .first()
-        .copied()
-        .into_iter()
+    let notes = (why.len() > 1).then(|| format!("({})", why[1..].join(", ")));
+    let said = why.first().copied().into_iter();
+    let said: Vec<_> = said
         .chain(place.as_deref())
+        .chain(notes.as_deref())
         .collect();
-    let notes: Vec<_> = why.iter().map(|note| plain(note)).collect();
     Event {
         kind: CRASH.into(),
-        key: if own(program) { "spool" } else { program }.into(),
+        key: if own(program) {
+            "spool".into()
+        } else {
+            name(program)
+        },
         file,
-        evidence: known([
-            ("program", json!(program)),
-            ("notes", json!(notes)),
-            ("frames", json!(top)),
-        ]),
+        evidence: known_by,
         ..Event::new(
             "the system wrote a report about it",
             "Spool goes on without it.",
         )
         .said("the system", Some(&said.join(" ")))
     }
+}
+
+/// The name of a program without what does not belong into one.
+fn name(program: &str) -> String {
+    let fits = |c: &char| c.is_ascii_alphanumeric() || "._-+".contains(*c);
+    program.chars().filter(fits).take(40).collect()
 }
 
 /// `_RNvNtCs…_5spool9transport5spawn` and `_ZN5spool9transport5spawn17h…E` are
@@ -262,6 +280,7 @@ mod tests {
         let worker = report(&macos("Python", "spool", &["_PyEval_EvalFrame"])).unwrap();
         assert_eq!(worker.key, "Python");
         assert_eq!(worker.file.as_deref(), Some("adapters/worker.py"));
+        assert!(worker.evidence.get("frames").is_none());
         assert!(report(&macos("Python", "zsh", &[])).is_none());
         assert!(report(&macos("spooler", "launchd", &[])).is_none());
         assert!(report("{}\nnot JSON").is_none());
