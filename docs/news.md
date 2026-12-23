@@ -180,6 +180,26 @@ passing tests yields no patch. Use this only if you trust the project's
 tests. The report suggests removing or replacing the dependency if OSV
 lists no fix and says reachability is unknown.
 
+## Test RubyGems repairs
+
+```sh
+spool news repair path/to/project --ecosystem rubygems example-gem GHSA-xxxx-yyyy-zzzz 1.2.3
+spool news repair path/to/project --ecosystem rubygems --all
+```
+
+Use Git and Bundler on Linux or macOS, with committed `Gemfile` and
+`Gemfile.lock` files. Spool repairs exact direct requirements declared as
+literal strings on one line, such as `gem "example-gem", "1.2.2", require: false`,
+when the lock identifies RubyGems.org as the gem's only source. It skips
+multi-line declarations and Git, path, and private-source pins.
+
+Each candidate clones the scanned checkout and gets its own bundle path and
+gem home. Spool rejects changes to any other locked gem and runs
+`bundle exec rake test` after a frozen install. It returns no patch if the
+command fails or does not report at least one passing Minitest test. Run this
+only if you trust the project's Gemfile and tests. The report suggests removing
+or replacing the gem if OSV lists no fix and says reachability is unknown.
+
 ## Have it read for you
 
 ```sh
