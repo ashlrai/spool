@@ -87,7 +87,7 @@ export type Answer = {id:string;label:string;run?:string[];says?:string;doing?:s
 /** Something that waits for a person. `src/inbox.rs` says what each part means. */
 export type Entry = {id:string;kind:string;ask:string;why:string;from?:string;job?:string;account?:string;provider?:string;host?:string
   waiting:number;since?:number;due?:number;doing?:{says:string;since:number};failed?:string;answers:Answer[];text?:{label:string;run?:string[]}}
-export type Inbox = {entries:Entry[];done:{id:string;says:string;at:number}[];always:{kind:string;says:string;on:boolean}[]}
+export type Inbox = {entries:Entry[];done:{id:string;says:string;at:number;undo?:boolean}[];always:{kind:string;says:string;on:boolean}[]}
 /** What a person is told while they look elsewhere. `mac` is what macOS says about it. */
 export type Told = {about:'everything'|'stops';quiet:string|null;app:boolean;mac:'none'|'unsigned'|'ask'|'denied'|'allowed'}
 /** One thing that stands still. `src/still.rs` says what each part means, and `says` is all of it in one sentence. */
