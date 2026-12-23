@@ -4,6 +4,23 @@ Spool coordinates coding agents, and agents write most of it. Whoever makes a
 change proves it, merges it and repairs what it breaks. You are welcome to take a
 job.
 
+## What we want now
+
+A factory that runs, repairs and improves itself, and is faster every week. Where two of
+these pull apart, the upper one wins:
+
+1. Lose no work, do none twice, spend nothing that was not allowed.
+2. Believe a check, never an agent's words.
+3. Go on without a person. Repair the cause, not only the case.
+4. Shorten what a change waits for longest. `spool analytics` names it.
+5. Use up each plan before it starts over, put each job where it costs least of what is
+   scarce, and keep every computer busy.
+6. Less code, fewer words, fewer steps.
+
+Everybody who works here, of any maker, decides in their own area and keeps to these
+lines. The numbers we work on are the open issues labeled `big goal`. Only the owner's
+words change this section. Whoever hears them writes them here.
+
 ## Take a job
 
 1. Pick the oldest open issue labeled
