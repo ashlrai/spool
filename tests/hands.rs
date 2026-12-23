@@ -289,7 +289,11 @@ fn a_wait_outside_the_schema_is_refused_before_any_app_is_touched() {
         out.read_line(&mut line).unwrap();
         let reply: Value = serde_json::from_str(&line).unwrap();
         let said = &reply["result"]["content"][0]["text"];
-        assert_eq!(*said, format!("Wait 1 to 45 seconds, not {seconds}."), "{reply}");
+        assert_eq!(
+            *said,
+            format!("Wait 1 to 45 seconds, not {seconds}."),
+            "{reply}"
+        );
     }
     drop(input);
     assert!(server.wait().unwrap().success());
