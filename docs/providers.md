@@ -50,14 +50,14 @@ profiles `grok`, with [a reader for the usage page](browser.md), and `devin-max`
 read [what all-in may spend](all-in.md) first. Without both, workers for plans and
 keys stay off, and each account is limited to five calls until you edit the pool.
 
-To give one worker no new calls for a while, and to let it go on later:
+To give one worker no new jobs for a while, and to let it go on later:
 
 ```sh
 spool pool --off codex
 spool pool --on codex
 ```
 
-A call that already runs finishes.
+A call that already runs finishes. The [leader](lead.md#who-answers) may still ask it.
 
 ## See who is signed in
 
@@ -94,6 +94,10 @@ spool access --sign-in codex --host studio
 
 This needs macOS, or a Linux with `xdg-terminal-exec`. Elsewhere Spool says which command
 to run yourself.
+
+Codex and Grok can also sign in from [your phone](phone.md). There **Sign in** opens no
+window. The entry shows a code from the tool and opens the page of the provider, and you enter
+the code there yourself. With `--code` the command does the same.
 
 Claude Code also tells when its sign-in ends, however much you use it. `ends_at` is the
 moment from which that can happen. Seven days before, there is an entry for it too.
@@ -262,6 +266,41 @@ balance is too low, Spool pauses the account and tries it again later.
 
 A provider may go on charging after credits run out. Set a hard limit there.
 
+### An account that shares its traffic
+
+Some makers give more usage to an account if they may keep what it gets and train on it.
+**Mark such an account**, because Spool cannot see what you agreed to:
+
+```json
+"openai-shared": {"billing": "credit", "slots": 2, "limit": 100000, "shared": true}
+```
+
+It then gets a job only if both are true:
+
+- The [mission](protocol.md#the-mission) says `"public": true`. The [loop of
+  improvements](improve.md) says so by itself for a public repository.
+- GitHub answers that everybody can read the repository that `origin` names. Spool asks
+  with your `gh` when you add or start the job. No answer means no.
+
+Everything else goes to other accounts or waits: private repositories, folders without
+one, talks with your [leader](lead.md), and a change that you sent back with a remark.
+What you have not pushed yet goes along with a public job, and so do a
+[note](queue.md#steer-a-job-with-a-note) for its agent and what its checks print.
+
+OpenAI does this for single projects. Give that project a key of its own, and name it in the
+worker beside your usual one:
+
+```json
+"openai-shared": {"group": "openai-shared", "units": 1, "context_bytes": 262144,
+  "command": ["python3", "-I", "/absolute/path/to/worker.py", "openai", "--allow-remote",
+              "--model", "MODEL", "--key", "OPENAI_SHARED_KEY"],
+  "env": ["OPENAI_SHARED_KEY"]}
+```
+
+`spool vault set OPENAI_SHARED_KEY --for api.openai.com` keeps the key. An action has to name
+the worker too. What goes beyond the daily amount is charged, so set a budget for the project
+there. [A limit of yours](usage.md#limits-of-your-own) can say how many calls it gets in a day.
+
 ### Local models
 
 Spool asks the server on this computer only, without a password. That server can
@@ -410,6 +449,13 @@ spool pool --connect opencode --project /absolute/path/to/repository
 | [GitLab Duo](https://docs.gitlab.com/user/gitlab_duo_cli/) | `duo` |  |
 | [Continue](https://docs.continue.dev/cli/headless-mode) | `continue` |  |
 | [Warp](https://docs.warp.dev/reference/cli/) | `warp` |  |
+| [OpenClaw](https://docs.openclaw.ai/cli/agent) | `openclaw` |  |
+| [Crush](https://github.com/charmbracelet/crush) | `crush` |  |
+| [Qoder](https://docs.qoder.com/cli/acp) | `qoder` |  |
+| [CodeBuddy](https://www.workbuddy.ai/docs/cli/acp) | `codebuddy` |  |
+| [IBM Bob](https://bob.ibm.com/docs/shell/features/acp) | `ibm-bob` |  |
+| [Poolside](https://github.com/poolsideai/pool) | `poolside` |  |
+| [Stakpak](https://github.com/stakpak/agent) | `stakpak` |  |
 
 This contacts nobody. If the program or its settings are missing, it says what to do. Spool
 cannot see what is left of these plans, so each agent gets 20 calls. Then raise its `limit`
@@ -433,22 +479,22 @@ also take one from the pool. Put it before `--` in the worker's `command` in `po
 ### Connect one by hand
 
 An agent that is not in the table works too. For one that speaks the
-[Agent Client Protocol](https://agentclientprotocol.com), such as Crush, add these three parts
+[Agent Client Protocol](https://agentclientprotocol.com), add these three parts
 to `pool.json`:
 
 ```json
 {
-  "groups": {"crush": {"billing": "subscription", "slots": 1, "limit": 20}},
+  "groups": {"my-agent": {"billing": "subscription", "slots": 1, "limit": 20}},
   "resources": {
-    "crush": {
-      "group": "crush", "units": 1, "context_bytes": 65536, "probe": true, "env": ["HOME"],
+    "my-agent": {
+      "group": "my-agent", "units": 1, "context_bytes": 65536, "probe": true, "env": ["HOME"],
       "command": ["python3", "-I", "/absolute/path/to/worker.py", "acp", "--allow-remote",
                   "--project", "/absolute/path/to/repository",
-                  "--keep", "~/.config/crush", "--keep", "~/.local/share/crush",
-                  "--", "crush", "acp"]
+                  "--keep", "~/.config/my-agent",
+                  "--", "my-agent", "acp"]
     }
   },
-  "actions": {"crush": {"writer": "crush"}}
+  "actions": {"my-agent": {"writer": "my-agent"}}
 }
 ```
 
@@ -508,6 +554,21 @@ an account.
 An agent that is missing is one more line in `adapters/agents.json`: how it is started, the
 folders with its settings, its documentation and [its mark](../desktop/public/brands/NOTICE.txt).
 Do not go around a sign-in, a limit or anybody's terms for it.
+
+### Go on from another app
+
+These apps give every task a Git worktree of its own. For Spool that is a project like any
+other. Connect an agent with the folder of a workspace, and it starts from the commits there.
+
+| App | Where its workspaces are |
+| --- | --- |
+| [Conductor](https://www.conductor.build/docs/concepts/git-worktrees) | `~/conductor/workspaces` |
+| [Paradev](https://docs.paradev.com/migrate-from-conductor) | `~/.paradev/worktrees` |
+| [Emdash](https://github.com/generalaction/emdash) | `~/emdash/worktrees` |
+| [T3 Code](https://github.com/pingdotgg/t3code) | `~/.t3/worktrees` |
+
+Changes that are not committed stay where they are. A folder that you chose yourself in the
+app's settings works as well.
 
 ### Agents that cannot be used this way
 

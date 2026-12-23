@@ -35,7 +35,8 @@ may charge for the call that crosses the line. **Use accounts that stop by
 themselves**, or set a hard limit there before you connect them.
 
 A mission can narrow this down: `allow_resources` names the only workers that may
-see its files.
+see its files. An account that [shares its
+traffic](providers.md#an-account-that-shares-its-traffic) gets only what is public.
 
 In `spool init`, `--all-in` also sets the limits of the pool. A full week counts as
 10,000 units and a call as one, so that even the last hundredth of a percent gets
@@ -43,6 +44,11 @@ used. If your calls are large, raise `units` of that worker. Existing pools keep
 the limits they have.
 
 ## Who gets the next job
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/spools-dark.svg">
+  <img src="images/spools.svg" alt="Spools of thread, one for each limit of the plans and credits in the factory that builds Spool. A full spool has all of its limit left, a thin one little, and an empty one shows its bare core. Beside each stands what is left, when it starts over and whether it lasts until then.">
+</picture>
 
 1. A plan or credit before [a model of your own](#models-of-your-own).
 2. Whoever may have something left when its plan starts over. A plan that is [used up

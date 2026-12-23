@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
-import { ChevronDown, ChevronUp, Ellipsis } from 'lucide-react'
-import { arranged, drawn, glance, helpFor, lacks, resting, roughly, said, spoken, tightest, mood } from './accounts'
+import { flushSync } from 'react-dom'
+import { ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, ChevronUp, Ellipsis, type LucideIcon } from 'lucide-react'
+import { arranged, drawn, gist, glance, helpFor, lacks, reading, resting, roughly, said, spoken, tightest, mood } from './accounts'
 import { Brand } from './brands'
 import { PoolSettings, useSort } from './Customize'
 import type { LayoutState } from './layout'
@@ -22,14 +23,16 @@ export function Pool({app,state}:{app:App;state:LayoutState}){
   const [at,setAt]=useState(''),[open,setOpen]=useState(false)
   const root=useRef<HTMLElement>(null),menu=useRef<HTMLDivElement>(null),list=useRef<HTMLDivElement>(null),[more,setMore]=useState({below:0,above:0})
   const {drag,row,place}=useSort(ids,order=>set({order}),groupOf)
-  const shown=ids.filter(id=>!pool.hidden.includes(id)),stop=shown.includes(at)?at:shown[0]
+  // Folded, the sidebar has no words to open anything with, so nothing is closed there.
+  const shut=pool.shut&&!mini,full=pool.full&&!mini,closed=(name:string)=>!mini&&pool.closed.includes(name)
+  const listed=ids.filter(id=>!pool.hidden.includes(id)),shown=listed.filter(id=>!closed(groupOf(id)!.name)),stop=shown.includes(at)?at:shown[0]
   const find=(what:string)=>root.current!.querySelector<HTMLElement>(what)!
   useLayoutEffect(()=>{if(menu.current)beside(root.current!,menu.current)})
   useEffect(()=>{
     if(!open)return
     const outside=(e:PointerEvent)=>{if(!(e.target as Element).closest('.poolHead,.poolMenu'))setOpen(false)}
     // Safari leaves a clicked button without focus, so the menu itself would not hear this key.
-    const escape=(e:globalThis.KeyboardEvent)=>{if(e.key==='Escape'){e.stopPropagation();setOpen(false);find('.poolHead button').focus()}}
+    const escape=(e:globalThis.KeyboardEvent)=>{if(e.key==='Escape'){e.stopPropagation();setOpen(false);find('.poolHead [aria-expanded]').focus()}}
     window.addEventListener('pointerdown',outside);window.addEventListener('keydown',escape,true)
     return()=>{window.removeEventListener('pointerdown',outside);window.removeEventListener('keydown',escape,true)}
   },[open])
@@ -47,13 +50,16 @@ export function Pool({app,state}:{app:App;state:LayoutState}){
     const watch=new ResizeObserver(count)
     watch.observe(list.current)
     return()=>watch.disconnect()
-  },[rowIds,mini,!accounts])
+  },[rowIds,mini,shut,full,!accounts])
   // An older engine has no list.
   if(!accounts)return null
   const numbers=(rows:Account[])=>rows.map(tightest).filter(l=>l?.percent_left!=null)
-  const visible=groups.map(g=>({name:g.name,rows:g.accounts.filter(a=>shown.includes(a.id))})).filter(g=>g.rows.length)
+  const visible=groups.map(g=>({name:g.name,rows:g.accounts.filter(a=>listed.includes(a.id))})).filter(g=>g.rows.length)
   // All groups share the columns, so only the first one with numbers names them, and one where they mean something else.
-  const top=visible.find(g=>numbers(g.rows).length)
+  const top=visible.find(g=>!closed(g.name)&&numbers(g.rows).length),fact=shut?gist(visible.flatMap(g=>g.rows),app.now,pool.used):undefined
+  // The button that was pressed can be gone then, so the next one takes its place for the keyboard.
+  const resize=(to:Partial<LayoutState['layout']['pool']>)=>{flushSync(()=>{setOpen(false);set(to)});find('.poolStep,.poolFact').focus()}
+  const step=(says:string,to:Parameters<typeof resize>[0],Icon:LucideIcon)=><button className="iconButton poolStep" aria-label={says} title={says} onClick={()=>resize(to)}><Icon size={16}/></button>
   function keys(e:KeyboardEvent){
     const i=shown.indexOf(stop),to=({ArrowDown:i+1,ArrowUp:i-1,Home:0,End:shown.length-1} as Record<string,number>)[e.key]
     if(to===undefined||!(e.target as Element).matches('.account'))return
@@ -63,38 +69,54 @@ export function Pool({app,state}:{app:App;state:LayoutState}){
     if(e.altKey)place(stop,next)
     else find(`[data-account="${CSS.escape(next)}"]`).focus()
   }
-  return <section className="pool" aria-label="Resource pool" ref={root}>
-    <header className="poolHead">{!mini&&<h2>Resource pool</h2>}
+  return <section className={'pool'+(shut?' shut':'')} aria-label="Resource pool" ref={root}>
+    <header className="poolHead">{shut?
+      <h2><button className="poolFact" aria-label={'Open the resource pool'+(fact?'. '+fact.a.name+', '+fact.says:'')} title="Open the resource pool" onClick={()=>resize({shut:false})}>
+        {fact&&<Brand id={fact.a.mark??'local'} size={17}/>}<b>{fact?short(fact.a):'Resource pool'}</b>{fact&&<span className={fact.warn?'warn':undefined}>{fact.says}</span>}<ChevronsUpDown size={14}/></button></h2>:<>
+      {!mini&&<h2>Resource pool</h2>}
+      {!mini&&!full&&step('Show every limit',{full:true},ChevronsUpDown)}
+      {!mini&&step(full?'One line for each account':'Close the resource pool',full?{full:false}:{shut:true},ChevronsDownUp)}
       <button className={'iconButton'+(open?' active':'')} aria-label="Arrange the resource pool" title="Arrange the resource pool" aria-expanded={open}
-        onClick={()=>setOpen(!open)}><Ellipsis size={17}/></button></header>
+        onClick={()=>setOpen(!open)}><Ellipsis size={17}/></button></>}</header>
     {open&&<div className="poolMenu customizeBody" role="group" aria-label="Arrange the resource pool" ref={menu}><PoolSettings app={app} state={state}/></div>}
-    <div className="poolList" onKeyDown={keys} onScroll={count} ref={list}>{visible.map(g=>{
-      const {name,rows}=g,known=numbers(rows),ends=known.length>0&&known.every(l=>l!.ends_at),agents=rows.every(a=>a.teammate)
+    {!shut&&<div className="poolList" onKeyDown={keys} onScroll={count} ref={list}>{visible.map(g=>{
+      const {name,rows}=g,known=numbers(rows),ends=known.length>0&&known.every(l=>l!.ends_at),agents=rows.every(a=>a.teammate),away=closed(name),fact=away?gist(rows,app.now,pool.used):undefined
       return <section key={name} aria-label={name}>
-        {!mini&&<h3>{name}{agents?known.length>0&&<><span/><span>{pool.used?'used':'left'}</span></>:(g===top||ends)&&<><span>{pool.used?'used':'left'}</span><span>{ends?'ends':'resets'}</span></>}</h3>}
-        {rows.map(a=><div key={a.id} className={drag===a.id?'moving':undefined} {...row(a.id)}>
-          <Row app={app} a={a} mini={mini} used={pool.used} quiet={open||drag!==null} stop={a.id===stop} onStop={()=>setAt(a.id)}/></div>)}
+        {!mini&&<h3><button aria-expanded={!away} onClick={()=>set({closed:away?pool.closed.filter(n=>n!==name):[...pool.closed,name]})}>{name}<ChevronRight size={12}/></button>
+          {away?<span className={fact?.warn?'warn':undefined}>{fact?.warn?fact.says:rows.length}</span>:agents?known.length>0&&<><span/><span>{pool.used?'used':'left'}</span></>:(g===top||ends)&&<><span>{pool.used?'used':'left'}</span><span>{ends?'ends':'resets'}</span></>}</h3>}
+        {!away&&rows.map(a=><div key={a.id} className={drag===a.id?'moving':undefined} {...row(a.id)}>
+          <Row app={app} a={a} mini={mini} full={full} used={pool.used} quiet={open||drag!==null} stop={a.id===stop} onStop={()=>setAt(a.id)}/></div>)}
       </section>})}
-      {!shown.length&&!mini&&<p>{ids.length?'All accounts are hidden.':<>No account is connected yet. <button className="link" onClick={()=>app.navigate('integrations')}>Connect one</button></>}</p>}
-    </div>
+      {!listed.length&&!mini&&<p>{ids.length?'All accounts are hidden.':<>No account is connected yet. <button className="link" onClick={()=>app.navigate('integrations')}>Connect one</button></>}</p>}
+    </div>}
     {/* The arrow keys reach every row, so this is for a pointer. */}
-    {more.below+more.above>0&&<button className="poolMore" tabIndex={-1} onClick={()=>list.current!.scrollBy(0,(more.below?1:-1)*list.current!.clientHeight)}>
+    {!shut&&more.below+more.above>0&&<button className="poolMore" tabIndex={-1} onClick={()=>list.current!.scrollBy(0,(more.below?1:-1)*list.current!.clientHeight)}>
       {more.below?<ChevronDown size={14}/>:<ChevronUp size={14}/>}{mini?more.below||more.above:more.below?more.below+' more below':more.above+' more above'}</button>}
   </section>
 }
 
-function Row({app,a,mini,used,quiet,stop,onStop}:{app:App;a:Account;mini:boolean;used:boolean;quiet:boolean;stop:boolean;onStop:()=>void}){
+function Row({app,a,mini,full,used,quiet,stop,onStop}:{app:App;a:Account;mini:boolean;full:boolean;used:boolean;quiet:boolean;stop:boolean;onStop:()=>void}){
   const {now}=app,s=app.snapshot!,l=tightest(a),mate=a.teammate,help=helpFor(a),threads=drawn(a)
-  const busy=a.groups.reduce((n,id)=>n+(s.groups[id]?.active??0),0),{known,word,number,time}=glance(a,now,used,busy)
-  const {on,tip}=useTip(()=><AccountTip s={s} a={a} now={now} used={used}/>,quiet)
+  const busy=a.groups.reduce((n,id)=>n+(s.groups[id]?.active??0),0),row=glance(a,now,used,busy),{known,word,number,time}=row,wait=lacks(a)
+  // With room for them, each limit has a line of its own, and the first line says how long all of it lasts.
+  const lines=full&&(!mate||threads.length>0)?a.limits:[],out=Math.min(...a.limits.map(l=>!l.only_for&&l.runs_out_at||Infinity)),sign=full&&mate?.seen_at?(mate.seen??'Seen')+', '+roughly(now-mate.seen_at)+' ago':''
+  const on=useTip(()=><AccountTip s={s} a={a} now={now} used={used}/>,quiet)
   const open=()=>help?help[2](app,a):mate?.url?app.copy(mate.url):/^(Organization|API credit)$/.test(a.kind)&&a.limits.length?app.requireTrust()&&app.open({type:'credit',account:a}):a.limits.length?app.navigate('usage'):a.workers.length===1?app.open({type:'agent',id:a.workers[0]}):app.navigate('agents')
-  return <><button className={'account'+(resting(a)?' resting':'')+(threads.length?'':' plain')+(mate?' mate '+mate.state:'')} data-thread={a.mark??''} data-account={a.id} aria-label={spoken(a,now,used)+(help?'. '+help[1]:mate?.url?'. Copy the link to that':'')}
-    aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" tabIndex={stop?0:-1} onClick={open} {...on} onFocus={e=>{onStop();on.onFocus?.(e)}}>
-    {mini?<Ring a={a}/>:<><Brand id={a.mark??'local'} size={17}/><b>{short(a)}</b>
-      {known&&<small>{known}</small>}
-      {word?<em className={lacks(a)?'help':undefined}>{word}</em>:<><span className={l?.runs_out_at?'warn':undefined}>{number}</span>{!mate&&<time>{time&&roughly(time)}</time>}</>}
-      {threads.length>0&&<span className="threads">{threads.map(l=><Strand key={l.id} l={l}/>)}</span>}</>}
-  </button>{tip}</>
+  return <button className={'account'+(resting(a)?' resting':'')+(lines.length||sign?' full':threads.length?'':' plain')+(mate?' mate '+mate.state:'')} data-thread={a.mark??''} data-account={a.id} aria-label={spoken(a,now,used)+(help?'. '+help[1]:mate?.url?'. Copy the link to that':'')}
+    aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" tabIndex={stop?0:-1} onClick={open} {...on} onFocus={onStop}>
+    {mini?<Ring a={a}/>:<><Brand id={a.mark??'local'} size={17}/><b className={known?undefined:'wide'}>{short(a)}</b>
+      {lines.length&&!mate?(wait||out<Infinity)&&<em className={wait?'help':'warn'}>{wait?.[0]??'out in '+roughly(out-now)}</em>:<>
+        {known&&<small>{known}</small>}
+        {word?<em className={wait?'help':undefined}>{word}</em>:<><span className={'share'+(l?.runs_out_at?' warn':'')}>{number}</span>{!mate&&<time>{time}</time>}</>}</>}
+      {lines.length>0?lines.map(l=><Line key={l.id} l={l} now={now} used={used}/>):threads.length>0&&<span className="threads">{threads.map(l=><Strand key={l.id} l={l}/>)}</span>}
+      {sign&&<span className="sign">{sign}</span>}</>}
+  </button>
+}
+
+/** One limit with its name. The one that Spool counts itself says so in the tooltip. */
+function Line({l,now,used}:{l:Limit;now:number;used:boolean}){
+  const {word,number,time}=reading(l,now,used)
+  return <span className={'line '+l.state}><span>{l.id==='own'?'Own limit':l.name.replace(/ credit$/,'')}</span>{word?<em>{word}</em>:<><span className={l.runs_out_at?'warn':undefined}>{number}</span><time>{time}</time></>}<Strand l={l}/></span>
 }
 
 /** The thread of a limit is its meter. It has the color of whatever says `data-thread` around it. */

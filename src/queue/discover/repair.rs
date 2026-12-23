@@ -147,6 +147,7 @@ impl Options {
             attempts: self.attempts,
             requires: vec![],
             allow_resources: self.resource,
+            public: false,
             last_time: String::new(),
             limits: Map::new(),
             revision: None,

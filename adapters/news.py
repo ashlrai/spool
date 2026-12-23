@@ -35,11 +35,17 @@ LIMIT = 2 * 1024 * 1024
 TIMEOUT = 25
 ENTRIES, TEXT, TITLE = 8, 6000, 160
 NPM_NAME = re.compile(r"(?:@[a-zA-Z0-9_.-]+/)?[a-zA-Z0-9_.-]+")
-NPM_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?(?:\+[a-zA-Z0-9.-]+)?")
+SEMVER_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?(?:\+[a-zA-Z0-9.-]+)?")
 GEM_VERSION = re.compile(r"[0-9]+(?:\.[a-zA-Z0-9]+)*")
 GEM_SPEC = re.compile(rf"    ([a-zA-Z0-9_.-]+) \(({GEM_VERSION.pattern})(?:-[a-zA-Z0-9_.-]+)?\)")
 GEM_FIX_VERSION = re.compile(rf"{GEM_VERSION.pattern}(?:-[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)?")
-VERSION_PATTERN = {"npm": NPM_VERSION, "RubyGems": GEM_FIX_VERSION}
+CARGO_NAME = re.compile(r'name = "([a-zA-Z0-9_-]+)"')
+CARGO_VERSION = re.compile(rf'version = "({SEMVER_VERSION.pattern})"')
+CARGO_SOURCES = (
+    'source = "registry+https://github.com/rust-lang/crates.io-index"',
+    'source = "sparse+https://index.crates.io/"',
+)
+VERSION_PATTERN = {"npm": SEMVER_VERSION, "RubyGems": GEM_FIX_VERSION, "crates.io": SEMVER_VERSION}
 ADVISORY_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}")
 SOURCES = {
     "claude-code": "https://code.claude.com/docs/en/changelog.md",
@@ -257,7 +263,7 @@ def npm_versions(raw):
         resolved = entry.get("resolved")
         if (not separator
                 or entry.get("link") or not isinstance(name, str) or not NPM_NAME.fullmatch(name)
-                or not isinstance(version, str) or not NPM_VERSION.fullmatch(version)
+                or not isinstance(version, str) or not SEMVER_VERSION.fullmatch(version)
                 or not isinstance(resolved, str)
                 or not resolved.startswith(f"https://registry.npmjs.org/{name}/-/")):
             skipped += 1
@@ -293,9 +299,39 @@ def gem_versions(raw):
     return versions, skipped
 
 
+def cargo_versions(raw):
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeError:
+        raise ValueError("invalid Cargo lockfile text") from None
+    header, *sections = re.split(r"(?m)^(?=\[)", text)
+    fields = [line.strip() for line in header.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+    if fields not in (["version = 3"], ["version = 4"]):
+        raise ValueError("expected a Cargo lockfile, version 3 or 4")
+    versions, skipped = set(), 0
+    for section in sections:
+        lines = section.splitlines()
+        if lines[0] != "[[package]]":
+            continue
+        if len(lines) < 4 or lines[3] not in CARGO_SOURCES:
+            skipped += 1
+            continue
+        name = CARGO_NAME.fullmatch(lines[1])
+        version = CARGO_VERSION.fullmatch(lines[2])
+        if not name or not version:
+            raise ValueError("invalid package in the Cargo lockfile")
+        versions.add((name[1], version[1]))
+    return versions, skipped
+
+
 def advisories(path, fixes=False):
-    ruby = Path(path).name in ("Gemfile.lock", "gems.locked")
-    kind, ecosystem = ("Bundler", "RubyGems") if ruby else ("npm", "npm")
+    filename = Path(path).name
+    if filename in ("Gemfile.lock", "gems.locked"):
+        kind, ecosystem, parse = "Bundler", "RubyGems", gem_versions
+    elif filename == "Cargo.lock":
+        kind, ecosystem, parse = "Cargo", "crates.io", cargo_versions
+    else:
+        kind, ecosystem, parse = "npm", "npm", npm_versions
     limit = 32 * 1024 * 1024
     try:
         with open(path, "rb") as lockfile:
@@ -304,7 +340,7 @@ def advisories(path, fixes=False):
         raise ValueError(f"cannot read the {kind} lockfile") from None
     if len(raw) > limit:
         raise ValueError(f"{kind} lockfile is too large")
-    versions, skipped = (gem_versions if ruby else npm_versions)(raw)
+    versions, skipped = parse(raw)
     versions = sorted(versions)
     findings = []
     for offset in range(0, len(versions), 100):

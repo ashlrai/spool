@@ -169,6 +169,10 @@ pub struct Group {
     // the jobs that wait stay valid when it changes.
     #[serde(default, skip_serializing)]
     pub spare: Option<bool>,
+    /// Its maker keeps what goes there and may train on it. So it only gets jobs whose
+    /// mission says `public`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub shared: bool,
 }
 
 #[derive(schemars::JsonSchema, Clone, Deserialize, Serialize, Debug)]
@@ -342,6 +346,10 @@ pub struct Mission {
     pub requires: Vec<String>,
     #[serde(default)]
     pub allow_resources: Vec<String>,
+    /// Everybody can read this repository on GitHub, so an account that is `shared` may
+    /// see its files too.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub public: bool,
     /// What an earlier job on the same files cost, for agents to read. Never
     /// part of the mission, its hash or its evidence.
     #[serde(skip)]
@@ -356,6 +364,15 @@ pub struct Mission {
 }
 
 impl Mission {
+    /// Its word alone does not open files to an account that is shared.
+    pub(crate) fn check_public(&self, base: &Path) -> Result<()> {
+        ensure!(
+            !self.public || crate::contribute::public(&base.join(&self.root)),
+            "GitHub does not say that this repository is public. Leave `public` out of the mission"
+        );
+        Ok(())
+    }
+
     /// The goal, and what the operator says of an earlier change to it.
     pub(crate) fn asked(&self, patch: bool) -> std::borrow::Cow<'_, str> {
         match &self.revision {

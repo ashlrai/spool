@@ -564,7 +564,7 @@ fn a_kind_can_be_left_to_spool_and_taken_back() {
 
     // Money, sign-ins and what others may do stay with a person.
     for kind in [
-        "signin", "allow", "off", "policy", "outbox", "proposal", "start",
+        "signin", "credit", "allow", "off", "policy", "outbox", "proposal", "start",
     ] {
         let why = f.refused(&["inbox", "always", kind]);
         assert!(
@@ -831,6 +831,13 @@ fn a_key_that_was_refused_is_replaced_and_no_answer_claims_that_it_works() {
             &json!("The next call shows whether OpenAI works on this computer.")
         )
     );
+    // This plan works in Claude Code, and still with a key.
+    f.change("pool.json", |pool| {
+        pool["resources"]["b"]["command"] = json!(["python3", "worker.py", "glm"]);
+    });
+    signed_out(&f, "glm", false);
+    let ask = f.entry("signin")["ask"].take();
+    assert_eq!(ask, "Replace the key of Z.ai on this computer.");
 }
 
 /// A stand-in for the tool itself. It answers while no file `wait` is there.
@@ -1124,6 +1131,58 @@ fn what_a_person_approved_for_an_earlier_pool_is_approved_again() {
     // Turned off, it does not come back with the next change.
     f.json(&["upkeep", "disable"]);
     f.change("pool.json", |pool| pool["groups"]["a"]["limit"] = json!(28));
+    assert_eq!(f.kinds(), [""; 0]);
+}
+
+#[test]
+fn what_ends_for_good_soon_is_asked_once_where_only_a_person_can_use_it() {
+    const DAY: u64 = 86_400;
+    let f = Factory::new(&["claude", "meta"]);
+    let credit = |days: u64, key: &str| {
+        let end = now() + days * DAY;
+        f.change("pool.json", |pool| {
+            pool["windows"] = json!({"meta-credit":{"kind":"expires","limit":50,"expires_at":end}});
+            pool["groups"]["meta"]["windows"] = json!(["meta-credit"]);
+            pool["resources"]["meta"]["env"] = json!([key]);
+        });
+        end
+    };
+    // Far away, or with a key that is there, it needs nobody.
+    credit(9, "META_API_KEY");
+    assert_eq!(f.kinds(), [""; 0]);
+    credit(3, "PATH");
+    assert_eq!(f.kinds(), [""; 0]);
+    let end = credit(3, "META_API_KEY");
+
+    let entry = f.entry("ends");
+    assert_eq!(
+        (&entry["ask"], &entry["why"], &entry["due"]),
+        (
+            &json!("Use the credit of Meta Model API before it ends?"),
+            &json!("100% of it is left, and no agent can use it before it is connected."),
+            &json!(end)
+        )
+    );
+    assert_eq!(answers(&entry), ["open", "go"]);
+    f.answer(&entry, "go");
+    assert_eq!(f.kinds(), [""; 0]);
+
+    let reset = |hours: u64, left: u64| {
+        let (sha, at) = (f.json(&["status"])["pool_sha256"].clone(), now());
+        let mut ledger = json!({"spent":{},"pending":{}});
+        ledger["claude_offer"] = json!({"pool_sha256":sha,"observed_at":at - 60,
+            "remaining_bps":left,"reset_at":at + 5 * DAY,"weekly_expires_at":at + hours * 3600,
+            "boost_until":null,"holiday_weekly":false,"matched":true,"duet":false,"source":"test"});
+        f.write(".spool/capacity.json", &ledger);
+    };
+    reset(72, 9_000);
+    assert_eq!(f.kinds(), [""; 0], "there is time");
+    reset(30, 9_000);
+    let entry = f.entry("ends");
+    assert_eq!(entry["ask"], "Use the free reset of Claude subscription?");
+    assert_eq!(answers(&entry), ["open", "go"]);
+    // A check that may take it was here.
+    fs::write(f.root().join(".spool/resets-by-itself"), "").unwrap();
     assert_eq!(f.kinds(), [""; 0]);
 }
 

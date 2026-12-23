@@ -18,6 +18,7 @@ use std::{
     fs::File,
     io::{Read, Seek, SeekFrom, Write},
     path::Path,
+    time::SystemTime,
 };
 
 // Require a clean sequence of completed attempts. In particular, the initial
@@ -295,37 +296,41 @@ pub(crate) fn lost(state: &Path, job: &str) -> Result<()> {
     add(state, &[Line::Lost { lost: job.into() }])
 }
 
-/// How many milliseconds a call of each worker may take for such a job. One that did
-/// too few of them is known by its other jobs whose kind has the same first word. For
-/// a worker that is not known at all, only the mission has a limit.
-pub(crate) fn limits(state: &Path, pool: &Pool, family: &str) -> Map<u64> {
-    let mut history = History::default();
-    // Without readable results, the limit of the mission is enough.
-    let _ = history.refresh(state);
-    let first = |family: &str| family.split('-').next().map(str::to_owned);
-    let usual = |id: &str, same: &dyn Fn(&str) -> bool| {
-        let all = history.tries.iter().filter(|((kind, way), _)| {
-            // The time of a team is that of all its workers.
-            same(kind) && way.split(' ').next() == Some(id) && !way.contains(", ")
-        });
-        let good = all.flat_map(|(_, tries)| tries).filter(|t| t.passed);
-        let recent = good.filter(|t| t.at.saturating_add(WEEKS) > now());
-        let (jobs, ms) = recent.fold((0, 0), |(jobs, ms), t| (jobs + 1, ms + t.ms));
-        (jobs >= ENOUGH).then(|| ms / jobs)
-    };
-    let limit = |id: &String| {
-        let own = usual(id, &|kind| kind == family);
-        let ms = own.or_else(|| usual(id, &|kind| first(kind) == first(family)))?;
-        Some((id.clone(), (FAR * ms).max(SHORTEST)))
-    };
-    pool.resources.keys().filter_map(limit).collect()
-}
-
 /// The latest results of each kind of job and way. Only new lines are read again.
 #[derive(Default)]
 pub(crate) struct History {
     tries: BTreeMap<(String, String), Vec<Try>>,
     read: u64,
+    file: Option<HistoryFile>,
+}
+
+#[derive(PartialEq, Eq)]
+struct HistoryFile {
+    len: u64,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    identity: (u64, u64),
+}
+
+impl HistoryFile {
+    fn new(meta: &std::fs::Metadata) -> Self {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            #[cfg(unix)]
+            identity: (meta.dev(), meta.ino()),
+        }
+    }
+
+    fn replaced(&self, old: &Self) -> bool {
+        #[cfg(unix)]
+        if self.identity != old.identity {
+            return true;
+        }
+        self.len < old.len || self.len == old.len && self.modified != old.modified
+    }
 }
 
 /// What one way lately did of one kind: how many jobs, how many of them went well,
@@ -443,21 +448,27 @@ impl History {
     }
 
     pub(crate) fn refresh(&mut self, state: &Path) -> Result<()> {
-        let path = state.join(FILE);
-        if !path.try_exists()? {
+        let mut file = match File::open(state.join(FILE)) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                *self = Self::default();
+                return Ok(());
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let stamp = HistoryFile::new(&file.metadata()?);
+        if self.file.as_ref() == Some(&stamp) {
             return Ok(());
         }
-        let mut file = File::open(path)?;
-        let size = file.metadata()?.len();
-        if size < self.read {
-            // It is another file now.
+        if self.file.as_ref().is_some_and(|old| stamp.replaced(old)) {
             *self = Self::default();
         }
-        let from = self.read.max(size.saturating_sub(MOST));
+        let from = self.read.max(stamp.len.saturating_sub(MOST));
         file.seek(SeekFrom::Start(from))?;
         let mut raw = vec![];
-        file.take(MOST).read_to_end(&mut raw)?;
+        file.take(stamp.len - from).read_to_end(&mut raw)?;
         crate::io_counts::read(raw.len());
+        self.file = Some(stamp);
         let whole = raw.iter().rposition(|b| *b == b'\n').map_or(0, |n| n + 1);
         self.read = from + whole as u64;
         // A damaged line costs only what it said.
@@ -467,6 +478,28 @@ impl History {
             }
         }
         Ok(())
+    }
+
+    /// Timeout of a worker from its own recent jobs, or those in the same family.
+    pub(crate) fn limits(&self, pool: &Pool, family: &str) -> Map<u64> {
+        let at = now();
+        let first = |family: &str| family.split('-').next().map(str::to_owned);
+        let usual = |id: &str, same: &dyn Fn(&str) -> bool| {
+            let all = self.tries.iter().filter(|((kind, way), _)| {
+                // The time of a team is that of all its workers.
+                same(kind) && way.split(' ').next() == Some(id) && !way.contains(", ")
+            });
+            let good = all.flat_map(|(_, tries)| tries).filter(|t| t.passed);
+            let recent = good.filter(|t| t.at.saturating_add(WEEKS) > at);
+            let (jobs, ms) = recent.fold((0, 0), |(jobs, ms), t| (jobs + 1, ms + t.ms));
+            (jobs >= ENOUGH).then(|| ms / jobs)
+        };
+        let limit = |id: &String| {
+            let own = usual(id, &|kind| kind == family);
+            let ms = own.or_else(|| usual(id, &|kind| first(kind) == first(family)))?;
+            Some((id.clone(), (FAR * ms).max(SHORTEST)))
+        };
+        pool.resources.keys().filter_map(limit).collect()
     }
 
     fn recent(&self, family: &str, way: &str, at: u64) -> Sum {
@@ -790,6 +823,47 @@ mod tests {
 
     fn costing(pool: &Pool, tries: &[(&str, u64, u64, bool)], at: u64) -> Option<Costs> {
         history(pool, tries).costs(&ways(pool, &Ledger::default()), "fix", at)
+    }
+
+    #[test]
+    fn timeout_history_tracks_appends_and_drops_removed_results() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        fs::create_dir(temp.path().join("queue"))?;
+        let pool = accounts();
+        let mut history = History::default();
+        history.refresh(temp.path())?;
+        assert!(history.limits(&pool, "repair-lint").is_empty());
+
+        let at = now();
+        let line = |n| {
+            Line::Try(Try {
+                job: format!("job-{n}"),
+                family: "repair-check".into(),
+                way: "fast".into(),
+                at,
+                ms: 180_000,
+                passed: true,
+                micro_usd: None,
+            })
+        };
+        add(temp.path(), &(0..4).map(line).collect::<Vec<_>>())?;
+        history.refresh(temp.path())?;
+        assert!(history.limits(&pool, "repair-lint").is_empty());
+        add(temp.path(), &[line(4)])?;
+        history.refresh(temp.path())?;
+        assert_eq!(history.limits(&pool, "repair-lint")["fast"], 900_000);
+        assert!(history.limits(&pool, "review").is_empty());
+
+        lost(temp.path(), "job-4")?;
+        history.refresh(temp.path())?;
+        assert!(history.limits(&pool, "repair-lint").is_empty());
+        add(temp.path(), &[line(5)])?;
+        history.refresh(temp.path())?;
+        assert_eq!(history.limits(&pool, "repair-lint")["fast"], 900_000);
+        fs::remove_file(temp.path().join(FILE))?;
+        history.refresh(temp.path())?;
+        assert!(history.limits(&pool, "repair-lint").is_empty());
+        Ok(())
     }
 
     #[test]
@@ -1282,6 +1356,7 @@ mod tests {
                     role: "writer".into(),
                     total_units: 1,
                     until: None,
+                    first: false,
                 };
                 ledger.pending.insert(run.into(), call);
             };
