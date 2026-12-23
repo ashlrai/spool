@@ -343,9 +343,10 @@ async function main() {
         "and include it in env for this collector in pool.json.",
     );
   }
-  const binary = PATH && executable(PATH.split(delimiter), windows);
+  const directories = PATH ? PATH.split(delimiter).filter(isAbsolute) : [];
+  const binary = executable(directories, windows);
   if (!binary) throw told("Could not start claude. Check that it is installed and on PATH.");
-  const env = { HOME, PATH, USER: userInfo().username };
+  const env = { HOME, PATH: directories.join(delimiter), USER: userInfo().username };
   if (windows) {
     check(SYSTEMROOT && isAbsolute(SYSTEMROOT));
     Object.assign(env, { SYSTEMROOT, USERPROFILE: HOME });

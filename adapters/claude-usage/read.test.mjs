@@ -5,7 +5,7 @@ import {
   copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { collect, executable, observation } from "./read.mjs";
 
 const reset = "2099-04-13T09:00:00+00:00";
@@ -217,6 +217,43 @@ test("pass the resolved temporary folder to Claude Code in its environment", (t)
     assert.equal(end.status, 0, end.stdout + end.stderr);
     assert.equal(JSON.parse(end.stdout).windows["claude-week"].remaining_bps, 3998);
   }
+});
+
+test("drop relative and empty PATH entries before passing PATH to Claude Code", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "spool-path-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const extra = join(root, "extra");
+  const sdk = join(root, "node_modules", "@anthropic-ai", "claude-agent-sdk");
+  mkdirSync(extra);
+  mkdirSync(sdk, { recursive: true });
+  copyFileSync(new URL("./read.mjs", import.meta.url), join(root, "read.mjs"));
+  writeFileSync(join(sdk, "package.json"), JSON.stringify({ type: "module", main: "read.mjs" }));
+  const want = [root, extra].join(delimiter);
+  writeFileSync(join(sdk, "read.mjs"), `
+    export function query({prompt, options}) {
+      if (options.env.PATH !== ${JSON.stringify(want)}) throw new Error("unsafe path");
+      return {
+        async supportedCommands() { return ${JSON.stringify([builtin])} },
+        async *[Symbol.asyncIterator]() { await prompt.next(); yield* ${JSON.stringify(events())} },
+        close() {},
+      };
+    }
+  `);
+  const win = process.platform === "win32";
+  writeFileSync(join(root, win ? "claude.exe" : "claude"), "", { mode: 0o700 });
+  const env = {
+    PATH: ["", ".", "..", "relative", root, "", extra, "."].join(delimiter),
+    HOME: root,
+    TMPDIR: root,
+    TEMP: root,
+    TMP: root,
+  };
+  if (win) Object.assign(env, { USERPROFILE: root, SYSTEMROOT: process.env.SYSTEMROOT });
+  const end = spawnSync(process.execPath, [join(root, "read.mjs")], {
+    cwd: root, env, timeout: 5000, encoding: "utf8",
+  });
+  assert.equal(end.status, 0, end.stdout + end.stderr);
+  assert.equal(JSON.parse(end.stdout).windows["claude-week"].remaining_bps, 3998);
 });
 
 test("Windows lookup skips cmd, bat, directories and links to non-exe files", (t) => {
