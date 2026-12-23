@@ -239,10 +239,7 @@ mod tests {
         // An agent makes many requests, and any of them may have been short.
         assert_eq!(used(json!({})), 6.4);
         assert_eq!(used(json!({"fast":true})), 12.8);
-        assert_eq!(
-            used(json!({"model":"gpt-6.3-astra-xhigh-fast","fast":true})),
-            12.8
-        );
+        assert_eq!(used(json!({"model":"gpt-6.3-astra-xhigh-fast"})), 12.8);
         assert_eq!(used(json!({"requests":1})), 10.8);
         assert_eq!(used(json!({"requests":1,"fast":true})), 21.6);
         // All input counts for the limit, and up to it nothing changes.

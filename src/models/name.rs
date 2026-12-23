@@ -306,22 +306,21 @@ fn read(id: &str) -> Name {
         }
     }
 
-    // The day an ID was made says nothing to people.
-    let digits = |part: &str, n| part.len() == n && part.bytes().all(|b| b.is_ascii_digit());
-    let day = |day: &[&str]| {
-        day[0].starts_with("20") && digits(day[0], 4) && digits(day[1], 2) && digits(day[2], 2)
-    };
-    if let Some(at) = parts.windows(3).position(day) {
-        parts.drain(at..at + 3);
+    // `5-6` is version 5.6. The day an ID was made says nothing to people.
+    if let [.., year, month, day] = parts[..]
+        && year.starts_with("20")
+        && [year, month, day].map(str::len) == [4, 2, 2]
+    {
+        parts.truncate(parts.len() - 3);
     }
-    parts.retain(|part| !(part.starts_with("20") && digits(part, 8)));
-
-    // `5-6` is version 5.6.
     let number = |part: &&str| part.starts_with(|c: char| c.is_ascii_digit());
     let small = |part: &&str| part.len() < 3 && part.bytes().all(|b| b.is_ascii_digit());
     let mut words: Vec<String> = Vec::new();
     let mut joins = false;
     for part in &parts {
+        if part.len() == 8 && part.starts_with("20") && part.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
         let version = small(part);
         match words.last_mut() {
             Some(last) if version && joins => *last += &format!(".{part}"),
@@ -402,6 +401,9 @@ mod tests {
             ("mlx-community/Qwen3.8-27B-4bit", "Qwen 3.8 27B 4bit"),
             ("/models/models--Qwen--Qwen3-8B/snapshots/0a1b", "Qwen 3 8B"),
             ("qwen3-max", "Qwen 3 Max"),
+            // These end in three words like the day above.
+            ("qwen3-20b-a3b-it", "Qwen 3 20B A3b It"),
+            ("qwen2.5-math-7b-it", "Qwen 2.5 Math 7B It"),
             // Nobody here knows these, so they stay as they are.
             ("o4-mini", "o4-mini"),
             ("deepseek-v3.2", "deepseek-v3.2"),

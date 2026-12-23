@@ -155,7 +155,7 @@ impl Spend {
                 add(&mut whole, &parts);
                 if let Some(model) = used.model {
                     // A helper has an effort of its own, which nobody tells.
-                    let same = |id: &String| key(id).0 == key(&model).0;
+                    let same = |id: &String| key(id) == key(&model);
                     let own = told.len() == 1 || end.model.as_ref().is_some_and(same);
                     let effort = end.effort.clone();
                     let effort = effort.filter(|e| own && identifier(e).is_ok());
