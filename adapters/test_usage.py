@@ -1165,6 +1165,13 @@ assert sys.stdin.read() == ""
         with self.assertRaises(ValueError):
             usage.mappings_for("antigravity", ["a=dup", "b=dup"])
 
+    def test_mappings_for_reuses_compiled_target_pattern(self):
+        mappings = [f"s{i}=t{i}" for i in range(64)]
+        with _DIRECT, patch.object(usage.re, "fullmatch", wraps=usage.re.fullmatch) as fullmatch:
+            parsed = usage.mappings_for("antigravity", mappings)
+        self.assertEqual(len(parsed), 64)
+        self.assertEqual(fullmatch.call_count, 0)
+
     def test_closed_stdout_is_an_error_without_shutdown_noise(self):
         data = {"rate_limits": {"five_hour": {"used_percentage": 0, "resets_at": RESET}}}
         process = subprocess.Popen(

@@ -293,6 +293,9 @@ def agy_inventory(data, now):
     return {"version": 1, "source": "agy", "observed_at": now, "groups": rows}
 
 
+_TARGET = re.compile(r"[A-Za-z0-9_-]{1,96}")
+
+
 def mappings_for(provider, mappings):
     allowed = {"claude": ("five_hour", "seven_day", "spend_limit"),
                "codex": ("primary", "secondary"),
@@ -302,7 +305,7 @@ def mappings_for(provider, mappings):
     for mapping in mappings:
         source, _, target = mapping.rpartition("=")
         require(source and source.isprintable() and source not in result)
-        require(re.fullmatch(r"[A-Za-z0-9_-]{1,96}", target) and target not in targets)
+        require(_TARGET.fullmatch(target) and target not in targets)
         require(allowed is None or source in allowed)
         result[source] = target
         targets.add(target)
