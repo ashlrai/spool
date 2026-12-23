@@ -558,9 +558,10 @@ class Storage:
                 # Hugging Face tags the folder that keeps its models. It holds models, so it stays.
                 if TAG in names and any(model == path or str(model).startswith(path + os.sep) for model in models.found):
                     continue
-                if marker not in listed and TAG in names and tagged(path):
-                    half = bool(ASIDE.fullmatch(os.path.basename(path)))
-                    row = self.look(Row("caches", path, tagged, 0 if half else 3 * HOUR, dead=half))
+                # What is on its way out is Spool's by its name alone. Its tag may be gone already.
+                half = bool(ASIDE.fullmatch(os.path.basename(path)))
+                if marker not in listed and (half or TAG in names and tagged(path)):
+                    row = self.look(Row("caches", path, None if half else tagged, 0 if half else 3 * HOUR, dead=half))
                     if row and (half or row.bytes >= 10 * MB):
                         found[path] = row
                     if row and (row.idle or row.bytes < 10 * MB):

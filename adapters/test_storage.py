@@ -852,6 +852,24 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.freed("--free", 0, hours=0), {"work"})
         self.assertEqual(list(self.temp.iterdir()), [])
 
+    def test_an_interrupted_cache_removal_is_finished_once_its_tag_is_gone(self):
+        # The tag goes last, so what remains when the last step is refused is Spool's by name only.
+        folder = self.target()
+        told, row = self.seen(folder)
+        rmdir = os.rmdir
+
+        def refused(path, **more):
+            if storage.ASIDE.fullmatch(os.path.basename(path)):
+                raise PermissionError(13, "in use")
+            return rmdir(path, **more)
+
+        with patch.object(storage.os, "rmdir", refused):
+            self.assertEqual(told.remove(row), 0)
+        aside, = (self.work / "app").iterdir()
+        self.assertTrue(storage.ASIDE.fullmatch(aside.name) and not list(aside.iterdir()))
+        self.assertEqual(self.sweep("--free", "all")["kinds"]["caches"]["items"], 1)
+        self.assertEqual(list((self.work / "app").iterdir()), [])
+
     def pulled(self, store, name, *layers, tree="manifests/registry.ollama.ai"): 
         """What Ollama leaves of a model whose layers have these names and sizes."""
         layers = [dict(digest=digest, size=size) for digest, size in layers]
