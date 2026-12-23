@@ -137,6 +137,38 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual(result["cli"], "ok")
         self.assertEqual(run.call_args.args[3]["PATH"], str(self.root))
 
+    def test_a_working_directory_match_never_shadows_absolute_path_entries(self):
+        name = "grok.exe" if grok.WINDOWS else "grok"
+        exe = self.root / name
+        exe.write_text("")
+        exe.chmod(0o700)
+        working = self.root / "working"
+        working.mkdir()
+        shadow = working / name
+        shadow.write_text("")
+        shadow.chmod(0o700)
+        os.environ["PATH"] = str(self.root)
+
+        def prepend_working_directory(command, path=None):
+            if os.path.dirname(command):
+                if os.path.isfile(command) and os.access(command, os.X_OK):
+                    return command
+                return None
+            for entry in [os.curdir] + path.split(os.pathsep):
+                candidate = os.path.join(entry, command)
+                if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                    return candidate
+            return None
+
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(working)
+        with (
+            patch("grok.shutil.which", side_effect=prepend_working_directory),
+            patch("grok.local_command", return_value=b"grok 1.0.0"),
+        ):
+            result = self.invoke(["inventory"])
+        self.assertEqual(result["cli"], "ok")
+
     def test_help_probes_never_keep_a_whole_transcript(self):
         class Pipe(io.BytesIO):
             def __init__(self, raw):

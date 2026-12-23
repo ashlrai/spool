@@ -260,12 +260,18 @@ def inventory(usage):
         reset_at=None,
     )
     try:
-        path = os.pathsep.join(
+        entries = [
             entry
             for entry in os.environ.get("PATH", "").split(os.pathsep)
             if os.path.isabs(entry)
-        )
-        binary = shutil.which("grok.exe" if WINDOWS else "grok", path=path)
+        ]
+        path = os.pathsep.join(entries)
+        name = "grok.exe" if WINDOWS else "grok"
+        binary = None
+        for entry in entries:
+            binary = shutil.which(os.path.join(entry, name))
+            if binary:
+                break
         if not binary:
             info["cli"] = "missing"
             if usage:
