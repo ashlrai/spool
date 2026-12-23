@@ -241,7 +241,7 @@ fn rotate(feeds: &mut [Prepared<'_>]) -> Result<()> {
                     {
                         break;
                     }
-                    Err(error) => return Err(error),
+                    Err(error) => return Err(feed_error(&feed.scanner.opts.id, error)),
                 };
                 item["target"] = json!(index + 1);
                 let queued = item["state"] == "queued";
@@ -286,11 +286,24 @@ fn rotate(feeds: &mut [Prepared<'_>]) -> Result<()> {
     }
 }
 
+fn authority_changed(error: &anyhow::Error) -> bool {
+    error
+        .chain()
+        .any(|cause| cause.to_string() == "discovery profile, mission, pool or verifier changed")
+}
+
+fn feed_error(id: &str, error: anyhow::Error) -> anyhow::Error {
+    if authority_changed(&error) {
+        anyhow::anyhow!(
+            "discovery profile, mission, pool or verifier changed for campaign {id}; restore them to resume it, or use a new ID to start a new budget"
+        )
+    } else {
+        error
+    }
+}
+
 fn deferrable_source_failure(t: &Campaign, error: &anyhow::Error) -> bool {
-    source_missing(t)
-        && !error.chain().any(|cause| {
-            cause.to_string() == "discovery profile, mission, pool or verifier changed"
-        })
+    source_missing(t) && !authority_changed(error)
 }
 
 fn source_missing(t: &Campaign) -> bool {
@@ -395,7 +408,7 @@ pub(in crate::queue) fn follow(
                     feed.ready = false;
                     continue;
                 }
-                Err(error) => return Err(error),
+                Err(error) => return Err(feed_error(&scanner.opts.id, error)),
             };
             feed.passes += 1;
             result["passes"] = json!(feed.passes);
@@ -474,7 +487,7 @@ pub(in crate::queue) fn follow(
                         feed.ready = false;
                         continue;
                     }
-                    Err(error) => return Err(error),
+                    Err(error) => return Err(feed_error(&feed.scanner.opts.id, error)),
                 };
                 feed.cap = Capacity::load(feed.scanner.q, &feed.template, &feed.scanner.opts.id)?;
                 apply_clean(feed, &clean)?;

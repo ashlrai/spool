@@ -837,3 +837,58 @@ fn changed_authority_ends_a_shift_even_when_the_old_source_is_missing() {
         "{stderr}"
     );
 }
+
+#[test]
+fn a_mid_shift_authority_change_names_its_campaign_and_the_way_forward() {
+    let d = Fixture::new();
+    d.profile("one", &["a"], 2);
+    d.profile("two", &["b"], 2);
+    d.write("a", "good");
+    d.write("b", "good");
+    let mut shift = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(d.0.path())
+        .args([
+            "queue",
+            "work",
+            "--for-seconds",
+            "30",
+            "--interval-seconds",
+            "3600",
+            "--feed",
+            "one=one",
+            "--feed",
+            "two=two",
+        ])
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    d.wait(|v| v["feeds"]["one"]["status"] == "idle" && v["feeds"]["two"]["status"] == "idle");
+    let mut mission: Value =
+        serde_json::from_slice(&fs::read(d.0.path().join("two.mission")).unwrap()).unwrap();
+    mission["goal"] = json!("A different goal.");
+    d.write("two.mission", &mission.to_string());
+    d.queue(&["pause"]);
+    let until = Instant::now() + Duration::from_secs(2);
+    while shift.try_wait().unwrap().is_none() && Instant::now() < until {
+        thread::sleep(Duration::from_millis(50));
+    }
+    if shift.try_wait().unwrap().is_none() {
+        d.queue(&["resume"]);
+        let until = Instant::now() + Duration::from_secs(2);
+        while shift.try_wait().unwrap().is_none() && Instant::now() < until {
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+    if shift.try_wait().unwrap().is_none() {
+        d.queue(&["stop"]);
+    }
+    let out = shift.wait_with_output().unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.contains(
+            "discovery profile, mission, pool or verifier changed for campaign two; restore them to resume it, or use a new ID to start a new budget"
+        ),
+        "{stderr}"
+    );
+}
