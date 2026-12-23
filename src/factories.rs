@@ -136,9 +136,12 @@ fn list(here: Option<&Path>, check: bool) -> Vec<Factory> {
                 }
                 return None;
             };
-            if one.name.as_deref().is_some_and(|name| !fits(name)) {
-                one.name = None;
-            }
+            one.name = one
+                .name
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| !name.is_empty() && fits(name))
+                .map(str::to_owned);
             // Only what is surely gone. A disk can say no for a while.
             if check && one.pool.try_exists().is_ok_and(|there| !there) {
                 let _ = fs::remove_file(file);

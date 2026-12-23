@@ -389,3 +389,21 @@ fn corrupt_factory_records_are_pruned_when_listing() {
     assert_eq!(here.list().len(), 1);
     assert_eq!(here.records(), 1);
 }
+
+#[test]
+fn a_blank_name_written_down_falls_back_to_the_folder() {
+    let here = Computer::new();
+    let dir = here.factory("steady");
+    here.run(&dir, &["factories"]);
+    let record = fs::read_dir(here.path("config/spool/factories"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let pool = dir.join("pool.json");
+    for blank in ["", "   "] {
+        fs::write(&record, json!({"pool":pool,"name":blank}).to_string()).unwrap();
+        assert_eq!(here.list()[0]["name"], "steady");
+    }
+}
