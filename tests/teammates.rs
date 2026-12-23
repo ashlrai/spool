@@ -11,6 +11,10 @@ import json, sys
 root = Path(__file__).parent.parent
 with (root/"asked").open("a") as out:
     out.write("\n".join(sys.argv[1:]) + "\n")
+if any(word.startswith("repos/") for word in sys.argv):
+    print((root/"state").read_text())
+    sys.exit()
+labeled = any(word.startswith("label=") for word in sys.argv)
 if not (root/"answer").exists():
     sys.exit(1)
 def dated(value):
@@ -20,7 +24,7 @@ def dated(value):
         return value
     at = lambda age: (datetime.now(timezone.utc) - timedelta(seconds=age)).strftime("%Y-%m-%dT%H:%M:%SZ")
     return {k: at(v) if k in ("createdAt", "committedDate") else dated(v) for k, v in value.items()}
-answer = dated(json.loads((root/"answer").read_text()))
+answer = dated(json.loads((root/("ready" if labeled else "answer")).read_text()))
 searches = {k: answer.pop(k) for k in list(answer) if k[0] == "p" and k[1:].isdigit()}
 print(json.dumps({"data": {"repository": answer, **searches}}))
 "#;
@@ -283,18 +287,199 @@ fn spool_sends_a_piece_of_work_once_and_keeps_what_was_said() {
         .collect();
     let line = |issue: u64, sent: Value| (json!(issue), sent);
     let want = [
-        line(12, json!(false)),
         line(12, json!(true)),
         line(15, json!(true)),
         line(16, Value::Null),
     ];
     assert_eq!(lines, want);
-    assert!(all[1]["text"].as_str().unwrap().contains("How it lands"));
+    assert!(all[0]["text"].as_str().unwrap().contains("How it lands"));
     // Its address is nobody else's business.
     let seen = place.run(&["teammates"]).unwrap().to_string();
     assert!(!seen.contains("+1555"), "{seen}");
     place.pool["teammates"]["dot"]["messages"] = json!("Mom\" & quit");
     assert!(send(&place, "17").unwrap_err().contains("+15550100000"));
+}
+
+/// An issue with the label, as the list of those that are ready has it.
+fn labeled(number: u64, comment: &str) -> Value {
+    let mut row = issue(number, comment, "OWNER", MINUTE);
+    row["bodyText"] = json!("More about it.");
+    row["lastEditedAt"] = Value::Null;
+    row["authorAssociation"] = json!("OWNER");
+    row["labels"] = json!({"nodes":[{"name":"agent ready"}]});
+    row["timelineItems"] =
+        json!({"nodes":[{"createdAt":DAY,"label":{"name":"agent ready"},"actor":null}]});
+    row
+}
+
+#[test]
+fn one_that_spool_keeps_supplied_gets_one_thing_after_the_other() {
+    let place = Place::new(json!({"dot":{"kind":"chatgpt-dot","project":"acme/app",
+        "messages":"+15550100000","work":"agent ready"}}));
+    let put = |name: &str, what: &str| fs::write(place.root().join(name), what).unwrap();
+    let signs = |pulls: Value| {
+        let none = json!({"nodes":[]});
+        put(
+            "answer",
+            &json!({"pullRequests":{"nodes":pulls},"issues":none,"b0":none}).to_string(),
+        );
+    };
+    let ready = |issues: Vec<Value>, branches: Value| {
+        put(
+            "ready",
+            &json!({"issues":{"nodes":issues},"refs":{"nodes":branches}}).to_string(),
+        );
+    };
+    let said = || place.run(&["teammates", "--talk", "dot"]).unwrap()["lines"].take();
+    let go_on = || {
+        place.run(&["teammates", "--go-on"]).unwrap();
+        let lines = said();
+        let last = lines
+            .as_array()
+            .unwrap()
+            .last()
+            .cloned()
+            .unwrap_or_default();
+        let text = last["text"].as_str().unwrap_or_default().to_owned();
+        (
+            lines.as_array().unwrap().len(),
+            last["step"].clone(),
+            last["issue"].clone(),
+            text,
+        )
+    };
+    // As if everything had been said so many hours earlier.
+    let later = |hours: u64| {
+        let mut lines = said();
+        for line in lines.as_array_mut().unwrap() {
+            line["at"] = json!(line["at"].as_u64().unwrap() - hours * 3600);
+        }
+        let path = place.root().join(".spool/talks.json");
+        fs::write(path, json!({"dot":lines}).to_string()).unwrap();
+    };
+    signs(json!([]));
+    put("state", "open");
+    let branch = json!({"name":"claude/spool-11","target":{"committedDate":DAY}});
+    let jobs = || {
+        vec![
+            labeled(10, "Taking this. codex"),
+            labeled(11, "Yes."),
+            labeled(12, "Yes."),
+            labeled(13, "Yes."),
+        ]
+    };
+    ready(jobs(), json!([branch]));
+
+    // One is taken by a word and one by a branch.
+    let (count, step, issue, _) = go_on();
+    assert_eq!((count, step, issue), (1, json!("hand"), json!(12)));
+    assert_eq!(go_on().0, 1, "one piece at a time");
+    later(3);
+    assert_eq!(go_on().0, 1, "it has some hours");
+    later(2);
+    let (count, step, issue, text) = go_on();
+    assert_eq!((count, step, issue), (2, json!("again"), json!(12)));
+    assert!(text.contains("for 5 hours"), "{text}");
+    later(5);
+    assert_eq!(go_on().0, 2, "it is asked again only after a day");
+
+    // A change whose checks passed waits for somebody else.
+    let mut change = pull(30, "dot/spool-12", "OPEN", 2 * DAY);
+    change["commits"]["nodes"][1]["commit"]["statusCheckRollup"] = json!({"state":"SUCCESS"});
+    signs(json!([change]));
+    later(48);
+    assert_eq!(go_on().0, 2);
+    // It is in, so there is thanks and the next one in the same message. But GitHub has
+    // to say so.
+    signs(json!([]));
+    put("state", "");
+    assert_eq!(go_on().1, json!("again"));
+    put("state", "closed");
+    let (count, step, issue, text) = go_on();
+    assert_eq!((count, step, issue), (4, json!("hand"), json!(13)));
+    assert!(
+        text.starts_with("This is Spool. Issue #12 is closed, thank you. The next one"),
+        "{text}"
+    );
+    let (count, step, _, text) = go_on();
+    assert_eq!((count, step), (5, json!("done")));
+    assert!(
+        text.contains("#13 is closed, thank you. Nothing else is ready"),
+        "{text}"
+    );
+    assert_eq!(go_on().0, 5, "nothing is said when there is nothing to say");
+}
+
+#[test]
+fn one_that_never_answers_loses_the_issue_and_gets_no_other() {
+    let mut place = Place::new(json!({"dot":{"kind":"chatgpt-dot","project":"acme/app",
+        "messages":"+15550100000","work":"agent ready"}}));
+    let none = json!({"nodes":[]});
+    let ready = json!({"issues":{"nodes":[labeled(12, "Yes."), labeled(13, "Yes.")]},"refs":none});
+    for (name, what) in [
+        (
+            "answer",
+            json!({"pullRequests":none,"issues":none,"b0":none}).to_string(),
+        ),
+        ("ready", ready.to_string()),
+        ("state", "open".into()),
+        ("says", "-1743".into()),
+    ] {
+        fs::write(place.root().join(name), what).unwrap();
+    }
+    let path = place.root().join(".spool/talks.json");
+    let go_on = |place: &Place, hours: u64| {
+        if let Ok(raw) = fs::read(&path) {
+            let mut all: Value = serde_json::from_slice(&raw).unwrap();
+            for line in all["dot"].as_array_mut().unwrap() {
+                line["at"] = json!(line["at"].as_u64().unwrap() - hours * 3600);
+            }
+            fs::write(&path, all.to_string()).unwrap();
+        }
+        place.run(&["teammates", "--go-on"]).unwrap();
+        let all: Value = serde_json::from_slice(&fs::read(&path).unwrap_or(b"{}".into())).unwrap();
+        let lines = all["dot"].as_array().cloned().unwrap_or_default();
+        lines
+            .iter()
+            .map(|l| l["step"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let scripts = |place: &Place| {
+        let all = fs::read_to_string(place.root().join("scripts")).unwrap_or_default();
+        all.matches("tell application").count()
+    };
+    // What macOS refuses is tried again after an hour, in the same place.
+    assert_eq!(go_on(&place, 0), ["hand"]);
+    assert_eq!(
+        (go_on(&place, 0), scripts(&place)),
+        (vec!["hand".to_owned()], 1)
+    );
+    fs::write(place.root().join("says"), "sent").unwrap();
+    assert_eq!(
+        (go_on(&place, 1), scripts(&place)),
+        (vec!["hand".to_owned()], 2)
+    );
+    assert_eq!(go_on(&place, 4), ["hand", "again"]);
+    assert_eq!(go_on(&place, 24), ["hand", "again", "again"]);
+    assert_eq!(go_on(&place, 24), ["hand", "again", "again", "back"]);
+    assert_eq!(
+        go_on(&place, 100).len(),
+        4,
+        "nothing new before it shows a sign"
+    );
+    assert_eq!(scripts(&place), 4, "giving up is no message");
+    // Without a label nothing goes out by itself.
+    place.pool["teammates"]["dot"]["work"] = Value::Null;
+    fs::remove_file(&path).unwrap();
+    assert_eq!(go_on(&place, 0), Vec::<String>::new());
+    place.pool["teammates"]["dot"] =
+        json!({"kind":"chatgpt-dot","project":"acme/app","work":"agent ready"});
+    assert!(
+        place
+            .run(&["teammates"])
+            .unwrap_err()
+            .contains("needs `project` and `messages`")
+    );
 }
 
 #[test]
