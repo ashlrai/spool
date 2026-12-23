@@ -479,27 +479,24 @@ class Storage:
                 if gone(cache.path, cache.name):
                     yield Row("checks", cache.path, lambda path, name=cache.name: gone(path, name), 600, dead=True)
                     continue
-                for group in folders(os.path.join(cache.path, "built")):
-                    for build in folders(group.path):
-                        if ASIDE.fullmatch(build.name):
-                            yield Row("checks", build.path, dead=True)
-                        elif build.name.isdigit():
-                            # Several were in use at once. The first is enough again.
-                            extra = build.name != "0" and laid(build.path) < time.time() - 2 * HOUR
-                            yield Row("checks", build.path, build=True, dead=extra)
+                yield from self.builds(cache.path)
                 yield Row("checks", cache.path, stays=True)
+
+    def builds(self, cache, quiet=0):
+        for group in folders(os.path.join(cache, "built")):
+            for build in folders(group.path):
+                if ASIDE.fullmatch(build.name):
+                    yield Row("checks", build.path, dead=True)
+                elif re.fullmatch("[0-9]+", build.name):
+                    # Several were in use at once. The first is enough again.
+                    dead = bool(quiet) or build.name != "0" and laid(build.path) < time.time() - 2 * HOUR
+                    yield Row("checks", build.path, quiet=quiet, build=True, dead=dead)
 
     def peer_builds(self):
         """Only builds, not the rest of what a peer keeps for checks."""
         for cache in folders(self.peer_base):
-            if not re.fullmatch("[0-9a-fA-F]{16}", cache.name):
-                continue
-            for group in folders(os.path.join(cache.path, "built")):
-                for build in folders(group.path):
-                    if ASIDE.fullmatch(build.name):
-                        yield Row("checks", build.path, dead=True)
-                    elif re.fullmatch("[0-9]+", build.name):
-                        yield Row("checks", build.path, quiet=PEER_BUILD_AGE, build=True, dead=True)
+            if re.fullmatch("[0-9a-fA-F]{16}", cache.name):
+                yield from self.builds(cache.path, PEER_BUILD_AGE)
 
     def caches(self, models):
         """The outermost tagged folders below the roots. In one that is in use, look on."""
