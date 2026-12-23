@@ -1,4 +1,4 @@
-import { memo, useMemo, useState, type KeyboardEvent } from 'react'
+import { memo, useMemo, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { Bot, Box, ChevronsDownUp, ChevronsUpDown, CircleAlert, Cpu, Laptop, Monitor, Server } from 'lucide-react'
 import { Brand, brandKey } from './brands'
 import { type ComputeReport, type ComputeSample } from './Compute'
@@ -112,7 +112,7 @@ function MapSpot({n,i,active,query,s,now,used,sample,fresh,failed,slim,at,faded,
   n:Spot;i:number;active:number;query:string;s:Snapshot;now:number;used:boolean
   sample:ComputeSample|null;fresh:boolean;failed:boolean
   slim:boolean;at:{x:number;width:number};faded:string
-  say:(n:Spot)=>{mode:Mode;state:string;brief:string;text:string;since?:string;bad?:Row[];own?:{words?:string;say?:string;agents:number}}
+  say:(n:Spot)=>{mode:Mode;state:string;brief:string;text:string;since?:string;bad?:Row[];own?:{words?:string;say?:string;agents:number;tip?:ReactNode}}
   onPick:(query:string)=>void;setOver:(n:Spot|null)=>void;setActive:(i:number)=>void
 }){
   const {mode,state,brief,text,since,bad=[],own:you}=say(n),on=new Set(n.rows.map(r=>r.host)),look=tally(bad)
@@ -128,7 +128,7 @@ function MapSpot({n,i,active,query,s,now,used,sample,fresh,failed,slim,at,faded,
     :n.column===0?[model??n.name,n.name,known?sample?.processor:unread,text].filter(Boolean).join('\n')
     :[n.name,tool,state,text,since,look,you?.words,you?.say].filter(Boolean).join(', ')
   const tip=useTip(()=>n.column===0?<ComputerTip name={n.name} sample={sample} fresh={fresh} failed={failed} runs={agents(n.rows.length)}/>
-    :<AccountTip s={s} a={account!} now={now} used={used}/>,!(n.column===0||account))
+    :<AccountTip s={s} a={account!} now={now} used={used} outside={you?.tip}/>,!(n.column===0||account))
   return <button data-spot={i} data-os={os??undefined} tabIndex={i===active?0:-1} className={'tpSpot tp-'+mode+(n.column===2?' tpModel':'')+faded}
     style={{left:at.x,top:n.y,width:at.width}} aria-pressed={!!query&&query===n.query}
     aria-label={[n.column===2?first.model:n.name,model,tool,n.column===1?'on '+(on.size>1?on.size+' computers':first.host):'',n.column===2?'used by '+agents(n.rows.length):text,state,since,look,n.column===0&&!known?'not read':'',you?.words,you?.say].filter(Boolean).join(', ')}

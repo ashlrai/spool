@@ -1,7 +1,7 @@
 // What the app says while a person still steers from another tool, and how the leader goes on with it.
 import type { Page } from '@playwright/test'
 import { expect, test, visit } from './app'
-import { beside, demo } from './demo'
+import { beside, calm, demo } from './demo'
 import { test as real } from './native'
 import type { Operation } from '../src/types'
 
@@ -93,6 +93,34 @@ test('one switch in the settings turns it off, for every factory',async({page})=
   expect((await asked('outside')).at(-1)).toEqual({op:'outside',on:false})
   await page.keyboard.press('Escape')
   await expect(line(page)).toHaveCount(0)
+})
+
+test('the pool shows outside sessions beside what Spool may use, even for an account that is off',async({page})=>{
+  const [first]=beside.sessions
+  const snapshot={...calm.snapshot,accounts:calm.snapshot.accounts!.filter(a=>a.kind!=='Organization').map(a=>a.id==='claude'
+    ?{...a,state:'off',fix:'turn_on',limits:[],note:'It is turned off in the pool file.'}:a)}
+  await page.setViewportSize({width:681,height:930})
+  await page.addInitScript(()=>localStorage.setItem('spool.layout',JSON.stringify({version:2,rail:'open',wide:180})))
+  await demo(page,{snapshot,outside:{...beside,sessions:[...beside.sessions,{...first,id:'chat-3',title:'Check the catalog',agents:0,steered:false}]}})
+  const pool=page.getByRole('region',{name:'Resource pool'}),row=pool.getByRole('button',{name:/^Claude subscription, off/})
+  await expect(row).toHaveAccessibleName(/off, Up to 80%\. You work here, 3 agents/)
+  await expect(row.getByText('Up to 80%',{exact:true})).toBeVisible()
+  await expect(row.getByText('You work here 3',{exact:true})).toBeVisible()
+  await expect(pool.getByRole('button',{name:/^Codex subscription/})).toContainText('You were here')
+  await expect(pool.getByRole('button',{name:/^Grok subscription/})).not.toHaveAccessibleName(/You (work|were) here/)
+  expect(await row.locator('.may > span').evaluateAll(parts=>parts.every(part=>{
+    const a=part.getBoundingClientRect(),b=part.parentElement!.getBoundingClientRect()
+    return a.left>=b.left&&a.right<=b.right+1
+  }))).toBe(true)
+  const tip=page.getByRole('tooltip')
+  await row.hover()
+  await expect(tip).toContainText('Up to 80%')
+  await expect(tip).toContainText(first.title??first.folder)
+  await expect(tip).toContainText('Check the catalog')
+  await page.getByRole('button',{name:'Collapse sidebar'}).click()
+  await expect(row).toHaveText('')
+  await row.hover()
+  await expect(tip).toContainText('Check the catalog')
 })
 
 test('the fleet map shows what the person does with an account beside what Spool may do with it',async({page})=>{
