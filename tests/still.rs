@@ -209,6 +209,9 @@ fn a_loop_that_hangs_is_noticed_from_outside_and_becomes_a_defect_once() {
     fs::remove_file(&defect).unwrap();
     factory.finds();
     assert!(!defect.exists());
+    // It goes on, so nothing stands still any more. The next step has its own time.
+    hangs(1);
+    assert_eq!(factory.finds(), [] as [Value; 0]);
 }
 
 #[test]

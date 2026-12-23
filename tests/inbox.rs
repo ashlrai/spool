@@ -121,6 +121,8 @@ impl Factory {
         // These tests can run inside of a worker themselves.
         command.current_dir(self.root()).args(args);
         command.env_remove("SPOOL_WORKER");
+        // A check runs without a home of its own.
+        command.env("HOME", self.root());
         command
     }
 
@@ -2069,6 +2071,33 @@ fn after_three_tries_the_agent_decides_itself() {
             .is_some_and(|goal| goal.contains(told))
     });
     assert!(heard, "{:?}", f.calls());
+}
+
+#[test]
+fn only_what_an_agent_asks_for_reaches_the_person_and_in_its_words() {
+    let three = |brief: &str| {
+        let f = Factory::new(&["a"]);
+        fs::write(f.root().join("fail-asks"), "").unwrap();
+        f.add("name", json!({}));
+        f.says(&[json!({"brief":brief,"edits":{}})]);
+        for _ in 0..3 {
+            f.json(&["queue", "work", "--all-in"]);
+            hurry(&f);
+        }
+        f
+    };
+    // It names a secret, but only tells of the code.
+    let f = three(
+        "Ask the operator: `keys.rs` has no boundary to logs, secrets or other jobs; \
+         if you want one in `account.rs` instead, I will put it there.",
+    );
+    assert_eq!(f.waiting(), [""; 0]);
+    let f = three("Ask the operator: May I buy a larger plan for this?");
+    let entry = f.entry("decision");
+    let ask = "An agent asks about money. What should it do?";
+    assert_eq!(entry["ask"], ask);
+    let why = "It wrote: “May I buy a larger plan for this?”";
+    assert_eq!(entry["why"], why);
 }
 
 #[test]
