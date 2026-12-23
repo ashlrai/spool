@@ -579,3 +579,14 @@ class PeerSetupTests(unittest.TestCase):
         self.call("missing")
         self.call("busy", "absent", PAYLOAD)
         self.assertFalse(self.folder.exists())
+
+    def test_a_stage_file_left_by_a_killed_install_is_removed(self):
+        self.folder.mkdir(mode=0o700)
+        stage = self.folder / f".worker-stage-{'0' * 32}"
+        stage.write_bytes(b"half a worker")
+        self.call("installed", "absent", PAYLOAD, current=AFTER)
+        self.assertEqual(list(self.folder.iterdir()), [self.worker])
+        self.worker.write_bytes(OLD)
+        stage.write_bytes(b"half a worker")
+        self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})
