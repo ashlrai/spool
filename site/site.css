@@ -65,8 +65,9 @@ img {display: block; max-width: 100%; height: auto}
   width: min(43vw, 660px); min-height: 100vh; min-height: 100svh; margin: 0 0 38vh var(--edge); padding: 90px 0 40px; pointer-events: none;
 }
 .step > * {pointer-events: auto}
-.step:not(:first-of-type) > * {max-width: 480px}
-.step:last-of-type {margin-bottom: 0}
+.words {display: contents}
+.words .step > * {max-width: 480px}
+.words .step:last-child {margin-bottom: 0}
 .actions {display: flex; flex-wrap: wrap; align-items: center; gap: 14px 26px}
 .actions a {white-space: nowrap}
 .quiet {font-weight: 600; font-size: 17px}
@@ -91,18 +92,78 @@ td:nth-child(n + 2) {min-width: 130px; color: var(--soft)}
 
 @media (max-width: 900px) {
   body {font-size: 17px}
+  h2 {font-size: clamp(30px, 9.6vw, 56px)}
   .lede {font-size: 19px}
-  .top {padding-top: 16px}
+  .top {padding-top: 12px}
   .top nav {gap: 18px}
   .top nav a:nth-child(-n + 3) {display: none}
-  .story {display: flex; flex-direction: column}
+  /* First the name, then the picture, then one part after the other. */
+  .story {display: grid; grid-template-columns: minmax(0, 1fr)}
   .track {display: contents}
-  .stage {z-index: 2; order: 1; height: 56vh; height: 56svh; overflow: visible; background: var(--paper)}
-  /* The words go under it. This way no line is cut in half. */
-  .stage::after {content: ''; position: absolute; inset: 100% 0 auto; height: 36px; background: linear-gradient(var(--paper), transparent); pointer-events: none}
-  .step {order: 2; justify-content: flex-start; gap: 18px; width: auto; min-height: 64vh; margin: 0 var(--edge) 8vh; padding: 28px 0 0}
-  .step:first-of-type {order: 0; min-height: 0; margin-bottom: 0; padding: 112px 0 8px}
+  .stage {position: static; height: 100vh; height: 100lvh}
+  .step {justify-content: start; gap: 18px; width: auto; min-height: 0; margin: 0 var(--edge); padding: 112px 0 8px}
+  .words {display: block}
+  .words .step, .words .step:last-child {gap: 12px; margin-bottom: 64px; padding: 0}
+  .words .step > * {max-width: 34em}
+  .words summary {margin: -12px 0; padding: 12px 0}
+  .story > .step {order: -1}
+
+  /* With a script the picture and its words stay, and only the story moves on.
+     The words change in place. The large height is without the bars of the
+     browser, the small one with them. */
+  .pinned {grid-template-rows: auto calc(2.8 * max(100svh, 600px) + 100lvh)}
+  .pinned .stage, .pinned .words {grid-area: 2 / 1; align-self: start; position: sticky; top: 0}
+  .pinned .words {
+    z-index: 1; display: grid; align-content: end; height: 100svh; margin-bottom: calc(100lvh - 100svh);
+    padding: 0 var(--edge) 32px; pointer-events: none;
+  }
+  .pinned .words > *, .pinned .words::before {position: static; grid-area: 1 / 1; margin: 0; opacity: 0; transition: opacity .15s}
+  .pinned .words::before {
+    content: ""; margin: -24px calc(-1 * var(--edge)) calc(100svh - 100lvh - 32px);
+    background: linear-gradient(transparent, var(--paper) 24px);
+  }
+  .pinned .words.now::before, .pinned .words .now {opacity: 1; transition: opacity .25s .12s}
+  .pinned .words .step:not(.now) > * {pointer-events: none}
+  .pinned .words .key {position: absolute; inset: 16px var(--edge) auto; max-width: none}
+  /* No room for that: large letters, or somebody who asked for less motion. */
+  .plain .stage, .plain .step canvas {height: 92vw; max-height: 94vh}
+  .step canvas {display: none}
+  .plain .step canvas {display: block; width: 100vw; max-width: none; margin: 0 calc(-1 * var(--edge))}
+
+  /* A long list opens over the page and leaves the words in peace. */
+  .words details[open] {
+    position: fixed; z-index: 9; inset: 20vh 0 0; overflow: auto; overscroll-behavior: contain; padding: 0 var(--edge) 32px;
+    border-radius: 24px 24px 0 0; background: var(--paper); box-shadow: 0 0 0 100vmax rgb(0 0 0 / .5);
+  }
+  .words details[open] summary {position: sticky; top: 0; display: flex; justify-content: space-between; margin: 0; padding: 16px 0 12px; background: var(--paper); font-size: 17px}
+  .words details[open] summary::after {content: "Close"; color: var(--dye); font-weight: 600}
+  .words details[open] summary::before {content: ""; position: fixed; inset: 0 0 80vh; touch-action: none}
+  html:has(.words details[open]) {overflow: hidden}
+  .wide {max-height: none; margin: 0; overflow: visible; border: 0; border-radius: 0}
+  #night, #night tbody, #night tr, #night td {display: block}
+  #night thead {display: none}
+  #night tr {padding: 12px 0; border-top: 1px solid var(--line)}
+  #night td {padding: 0; border: 0}
+  #night td:nth-child(2)::before {content: "Written by "}
+  #night td:nth-child(3):not(:empty)::before {content: "Judged by "}
+  #night span + span::before {content: "then "}
 }
+@media (max-width: 900px) and (scripting: none) {.track {display: none} .words {padding-top: 64px}}
+@media (max-width: 900px) and (max-height: 620px) {
+  .words .step {gap: 8px; font-size: 15px; line-height: 1.45}
+  .pinned .words {padding-bottom: 16px}
+  .key {gap: 4px 16px; font-size: 13px}
+}
+/* A phone on its side has the words beside the picture. */
+@media (max-width: 900px) and (orientation: landscape) {
+  h1 {font-size: 56px}
+  .story > .step {gap: 12px; padding-top: 80px}
+  .pinned .words {align-content: center; padding: 0 52% 0 var(--edge)}
+  .pinned .words::before {position: absolute; grid-area: auto; inset: 0 50% calc(100svh - 100lvh) 0; margin: 0; background: linear-gradient(270deg, transparent, var(--paper) 24px)}
+  .pinned .words .key {left: 50%}
+  h2 {font-size: clamp(28px, 4.5vw, 52px)}
+}
+@media (min-width: 600px) and (max-width: 900px) and (orientation: portrait) {.words .step {font-size: 20px; line-height: 1.5}}
 /* No room beside the name. The end of the page has this link, too. */
 @media (max-width: 350px) {.top nav a:not(.button) {display: none}}
 
@@ -190,6 +251,7 @@ figcaption {margin-top: 14px; color: var(--soft); font-size: 16px}
 .systems.known {grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1fr)}
 .systems .mine .bead {width: 148px; height: 148px}
 .get > .small {max-width: none; margin-top: 24px}
+.get > .button {margin-top: 24px}
 .terminal {display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.32fr); gap: 24px 56px; margin-top: 48px}
 .terminal h3 {margin: 0 0 8px; font-size: 23px}
 .line {display: flex; align-items: center; padding-left: 20px}
@@ -233,12 +295,14 @@ footer .small {max-width: 52em; margin: 24px 0 40px}
   .systems .bead, .systems .mine .bead {grid-row: 1 / 4; align-self: start; width: 88px; height: 88px}
   .systems section:not(:last-child)::before {left: 37px; right: auto; top: 44px; bottom: -74px; width: 14px; height: auto}
   .systems h3 {margin-top: 6px}
-  .views {margin-top: 36px}
-  .views label {padding: .45em .7em; font-size: 16px}
+  .views {gap: 0; margin-top: 32px}
+  .views label {padding: 10px 12px; font-size: 16px}
   .keys ol {gap: 22px}
   .keys ol::before {left: 32px}
   .keys li {gap: 20px}
   .keys li img {width: 78px; height: 78px; padding: 16px}
+  .files {gap: 0 22px}
+  .mine .files {gap: 4px 22px}
   .copy {padding: 0 0 16px}
   .copy .button {position: static; margin-left: 22px}
   .line {flex-wrap: wrap; justify-content: space-between; padding: 14px 16px 0 20px}
@@ -251,6 +315,15 @@ footer .small {max-width: 52em; margin: 24px 0 40px}
   .reels b {font-size: 15px}
   pre {font-size: 13.5px}
   footer {margin-top: 80px}
+  footer nav {gap: 0 30px}
+  /* Room for a finger. */
+  .top nav a, .quiet, .files a, footer nav a {padding-block: 10px}
+  .button, .top .button, .copy .button {padding-block: 13px}
+}
+/* A window onto the app, large enough to read. The rest is a swipe away. */
+@media (max-width: 600px) {
+  .views picture {display: block; height: 420px; margin-right: calc(-1 * var(--edge)); overflow: auto hidden; border: 1px solid var(--line); border-right: 0; border-radius: 16px 0 0 16px}
+  .views img {width: 1152px; max-width: none; margin: -50px 0 0 -162px; border: 0; border-radius: 0}
 }
 
 .lost main {display: grid; align-content: center; justify-items: start; gap: 28px; min-height: 100vh; padding: 100px var(--edge) 60px}

@@ -70,6 +70,90 @@ test('A phone and a browser without scripts get a link to every file', async () 
   }
 })
 
+/** The way through the story, step by step, each time after the words have changed: which are there, where, and
+    whether the picture keeps clear of them. */
+const walk = page => page.evaluate(async () => {
+  const [story, stage, canvas, first] = ['.story', '.stage', '.stage canvas', '.story > .step'].map(name => document.querySelector(name))
+  const parts = [...document.querySelectorAll('.words .step')], end = story.offsetHeight - stage.offsetHeight, places = []
+  for (let i = 1; i < 32; i++) {
+    scrollTo({ top: first.offsetHeight + (end - first.offsetHeight) * i / 32, behavior: 'instant' })
+    await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))
+    await Promise.all(story.getAnimations({ subtree: true }).map(change => change.finished.catch(() => {})))
+    const shown = parts.filter(part => getComputedStyle(part).opacity > 0), words = shown[0]?.getBoundingClientRect()
+    const scale = canvas.width / innerWidth, beside = words?.right < innerWidth * .7
+    const painted = (x, y, w, h) => canvas.getContext('2d').getImageData(x * scale, y * scale, w * scale, h * scale).data.some(Boolean)
+    places.push({
+      still: Math.abs(stage.getBoundingClientRect().top) < 1, part: shown.map(part => parts.indexOf(part)).join(), top: Math.round(words?.top),
+      whole: words?.top >= 0 && Math.max(...[...shown[0].children].map(el => el.getBoundingClientRect().bottom)) <= innerHeight,
+      clear: beside ? !painted(0, 0, words.right, innerHeight) : !painted(0, words?.top, innerWidth, innerHeight - words?.top),
+      drawn: beside ? painted(words.right, 0, innerWidth - words.right, innerHeight) : painted(0, 0, innerWidth, words?.top),
+    })
+  }
+  return places
+})
+
+for (const [width, height] of [[320, 568], [360, 640], [390, 780], [430, 932], [844, 390], [820, 1180]]) {
+  test(`On a screen of ${width} by ${height} the words stay with their picture`, async () => {
+    const page = await visit({ viewport: { width, height } })
+    await expect(page.locator('.pinned')).toBeAttached()
+    const places = await walk(page), [{ top }] = places
+    for (const place of places) assert.ok(place.still && place.whole && Math.abs(place.top - top) < 2, JSON.stringify(place))
+    // One text at a time, one after the other. Each has a moment when its picture is done and clear of it.
+    assert.deepEqual([...new Set(places.map(place => place.part))], ['0', '1', '2'])
+    for (const part of '012') assert.ok(places.some(place => place.part === part && place.clear && place.drawn), `the picture runs into part ${part}`)
+  })
+}
+
+test('Without room, motion or a script each part follows the last', async () => {
+  for (const [options, pictures] of [
+    [{ viewport: { width: 240, height: 420 } }, 4], // as with very large letters
+    [{ viewport: { width: 390, height: 780 }, reducedMotion: 'reduce' }, 4],
+    [{ viewport: { width: 390, height: 780 }, javaScriptEnabled: false }, 0],
+  ]) {
+    const page = await visit(options)
+    await expect(page.locator('.story canvas:visible')).toHaveCount(pictures)
+    const parts = await page.locator('.step').all(), boxes = []
+    for (const part of parts) {
+      await expect(part).toHaveCSS('opacity', '1')
+      boxes.push(await part.boundingBox())
+    }
+    boxes.slice(1).forEach((box, i) => assert.ok(box.y >= boxes[i].y + boxes[i].height, `part ${i + 1} lies on the one before`))
+    if (!pictures) assert.ok(boxes[1].y - boxes[0].y - boxes[0].height < 100, 'an empty place where the picture would be')
+    else assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('.story canvas')].map(el => (
+      el.getContext('2d').getImageData(0, 0, el.width, el.height).data.some(Boolean)))), Array(4).fill(true))
+  }
+})
+
+test('The night opens as a table over the page', async () => {
+  const page = await visit({ viewport: { width: 390, height: 780 } }), night = page.locator('details', { hasText: 'The night as a table' })
+  await expect(page.locator('.pinned')).toBeAttached()
+  await night.locator('summary').focus() // The keyboard brings the words along.
+  await expect(night.locator('xpath=..')).toHaveCSS('opacity', '1')
+  const before = await page.evaluate(() => scrollY)
+  for (const close of [() => night.getByText('The night as a table').click(), () => page.mouse.click(195, 60)]) {
+    await night.locator('summary').click()
+    const { y, height } = await night.boundingBox()
+    assert.ok(Math.abs(y - 156) < 2 && Math.abs(y + height - 780) < 2, `the table is at ${y} and ${height} high`)
+    await expect(night.locator('tbody tr').first()).toBeInViewport()
+    await page.mouse.move(195, 60)
+    await page.mouse.wheel(0, 600)
+    await page.waitForTimeout(200)
+    assert.equal(await page.evaluate(() => scrollY), before)
+    await close()
+    await expect(night).not.toHaveAttribute('open')
+  }
+})
+
+test('A phone sends the link to the computer that will run it, and has room for a finger', async () => {
+  const page = await visit({ viewport: { width: 390, height: 780 }, userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Safari/604.1' },
+    'Navigator.prototype.share = async what => { window.shared = what.url }')
+  await page.getByRole('button', { name: 'Send the link to my computer' }).click()
+  assert.equal(await page.evaluate(() => window.shared), 'https://spool.ashlr.ai/#get')
+  for (const thing of await page.locator('.button, .quiet, summary, .views label, .files a, nav a').all()) {
+    if (await thing.isVisible()) assert.ok((await thing.boundingBox()).height >= 44, `${await thing.textContent()} is too low`)
+  }
+})
+
 test('One click copies a line, and the button says so', async () => {
   const page = await visit({}, `Object.defineProperty(navigator, 'clipboard', {value: {writeText: async text => { window.copied = text }}})`)
   for (const path of ['/', '/docs/start']) {
