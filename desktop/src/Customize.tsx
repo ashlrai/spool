@@ -4,6 +4,7 @@ import { arranged } from './accounts'
 import { accents, groupings, owners, pagesOf, panelNames, places, promptLimit, sorted, textSizes, type Accent, type LayoutState, type Owner, type Panel, type Place, type Theme } from './layout'
 import { Sides } from './LeaderPlace'
 import { views } from './model'
+import { Slide } from './motion'
 import type { Page } from './types'
 import { IconButton } from './ui'
 import type { App } from './useSpool'
@@ -32,7 +33,7 @@ export function useSort<T extends string>(items:T[],order:(items:T[])=>void,grou
 function Arrange<T extends string>({title,items,hidden,names,fixed,group,onChange}:{title:string;items:T[];hidden:T[];names:Record<T,string>;fixed?:T;
   group?:(id:T)=>unknown;onChange:(value:{order:T[];hidden:T[]})=>void}){
   const {drag,row,place}=useSort(items,order=>onChange({order,hidden}),group)
-  return <section><h3>{title}</h3><ul className="arrange">{items.map((id,i)=>{
+  return <section><h3>{title}</h3><Slide as="ul" className="arrange">{items.map((id,i)=>{
     const off=hidden.includes(id)
     return <li key={id} className={(off?'off':'')+(drag===id?' dragging':'')} {...row(id)}>
       <GripVertical size={14} aria-hidden/><span>{names[id]}</span>
@@ -40,7 +41,7 @@ function Arrange<T extends string>({title,items,hidden,names,fixed,group,onChang
       <IconButton icon={ArrowDown} text={'Move '+names[id]+' down'} disabled={i===items.length-1} run={()=>place(id,items[i+1])}/>
       <IconButton icon={off?EyeOff:Eye} text={(off?'Show ':'Hide ')+names[id]} disabled={id===fixed}
         run={()=>onChange({order:items,hidden:off?hidden.filter(x=>x!==id):[...hidden,id]})}/>
-    </li>})}</ul></section>
+    </li>})}</Slide></section>
 }
 
 function Choice<T extends string>({name,options,value,run}:{name:string;options:Record<T,string>;value:T;run:(value:T)=>void}){

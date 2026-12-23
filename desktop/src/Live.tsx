@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { AppWindow, ArrowRight, Check, CircleSlash, Coffee, MessageSquarePlus, MessageSquareText, Pause, Radio, Unplug, X } from 'lucide-react'
 import { absolute, count, duration, jobName, runJob, runName, time, usd, workerName } from './model'
 import { useLasting } from './lasting'
+import { Slide } from './motion'
 import type { AtWork } from './inventory'
 import { short, spent } from './Spend'
 import { openTrace } from './Trace'
@@ -132,8 +133,8 @@ export function WorkingNow({app,all}:{app:App;all:AtWork}){
   const places=used.filter(at=>at>app.now-120).length
   return <section aria-label="Working now"><div className="sectionHead"><h2>Working now</h2>{all.length>FEW&&<span className="secondary">{FEW} of {all.length}</span>}<span className="push"/>
       <button className="link" aria-label="View all in Live" onClick={()=>app.navigate('live')}>View all</button></div>
-      <ul className="nowList">{open.map(({key,row,job,since})=><li key={key}><NowCall app={app} run={{run:job.run,job:job.id}} worker={row.worker!} call={job.calling} since={since} took={duration(app.now-since)}><AgentLabel id={row.worker!}/></NowCall></li>)}
-        {Array.from({length:Math.max(0,places-open.length)},(_,i)=><li key={i} aria-hidden/>)}</ul>
+      <Slide as="ul" className="nowList">{open.map(({key,row,job,since})=><li key={key}><NowCall app={app} run={{run:job.run,job:job.id}} worker={row.worker!} call={job.calling} since={since} took={duration(app.now-since)}><AgentLabel id={row.worker!}/></NowCall></li>)}
+        {Array.from({length:Math.max(0,places-open.length)},(_,i)=><li key={i} aria-hidden/>)}</Slide>
       {!places&&<p className="caption">No agent has a call right now.</p>}
       {data&&<Hands app={app} data={data}/>}</section>
 }
