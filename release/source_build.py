@@ -95,11 +95,7 @@ class SourceBuild:
 
     @classmethod
     def pack(cls, files, tag, sha):
-        payload = cls.tar(files, tag, sha)
-        result = io.BytesIO()
-        with gzip.GzipFile(fileobj=result, mode="wb", filename="", mtime=0) as archive:
-            archive.write(payload)
-        return result.getvalue()
+        return gzip.compress(cls.tar(files, tag, sha), mtime=0)
 
     @classmethod
     def unpack(cls, path, tag, sha, output=None):
