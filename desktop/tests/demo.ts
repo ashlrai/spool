@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test'
 import type { ComputeSample } from '../src/Compute'
-import type { Account, ActivityCall, Inbox, Job, Limit, Model, Operation, Reading, Snapshot, Trace, TraceCall, Uses, Worker } from '../src/types'
+import type { Account, ActivityCall, Inbox, Job, Limit, Model, Operation, Reading, Snapshot, Still, Trace, TraceCall, Uses, Worker } from '../src/types'
 import { kinds, now as today, several } from './waiting'
 
 // A made-up factory that has something to show on every page, always at the same moment. No engine, account or provider is contacted.
@@ -191,6 +191,12 @@ function answer(r:Operation):unknown{
 
 /** The same factory while nothing in it needs a person. */
 export const calm={snapshot:{...snapshot,inbox:{...inbox,entries:[]}}}
+/** Two things stand still in it, and one of them holds up most agents. */
+export const stuck:Still[]=[
+  {id:'landing-main-1',kind:'landing',key:'main',since:now-40*minute,places:6,what:'Nothing landed for 40 minutes',
+    says:'Nothing landed for 40 minutes: these checks failed with it: style. Spool set that change aside and goes on with the others.'},
+  {id:'worker-qwen-1',kind:'worker',key:'qwen',since:now-22*minute,places:1,what:'qwen gave no answer for 22 minutes',
+    says:'qwen gave no answer for 22 minutes: its last 4 calls broke off. Others get its jobs, and now and then one job tries it again.'}]
 /** Opens the app in this factory. Some answers can be others, and so can the time. */
 export async function demo(page:Page,others:Record<string,unknown>={},at=now){
   await page.clock.setFixedTime(at*1000)

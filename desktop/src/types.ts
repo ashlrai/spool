@@ -70,6 +70,8 @@ export type Job = {
   binding:string|null; candidate_sha256:string|null; evidence_recorded:boolean; learned:boolean; reason:string|null; why?:string|null; pool_sha256:string; notes?:number; revises?:string
   /** When the agent of a call that broke off has ended at the latest. */
   until?:number|null
+  /** Somebody cancelled it while its agent worked. */
+  cancels?:boolean
   // Agents on a call this moment. Only a live consumer reports it.
   calling?:{workers:string[];role:string;step:number;at:number}
 }
@@ -82,6 +84,8 @@ export type Entry = {id:string;kind:string;ask:string;why:string;from?:string;jo
 export type Inbox = {entries:Entry[];done:{id:string;says:string;at:number}[];always:{kind:string;says:string;on:boolean}[]}
 /** What a person is told while they look elsewhere. `mac` is what macOS says about it. */
 export type Told = {about:'everything'|'stops';quiet:string|null;app:boolean;mac:'none'|'unsigned'|'ask'|'denied'|'allowed'}
+/** One thing that stands still. `src/still.rs` says what each part means, and `says` is all of it in one sentence. */
+export type Still = {id:string;kind:string;key:string;since:number;places:number;what:string;says:string}
 export type Snapshot = {
   as_of:number; all_in:boolean; pool_sha256:string; live:boolean; status:string; message:string; next:string; pending_reservations:number; updates?:number;
   accounts?:Account[]; model_sources:string[]; recovery_windows:string[]; windows:Record<string,Reading>; collectors:Record<string,boolean>; groups:Record<string,{active:number;slots:number;used:number;limit:number;billing:string;windows:string[];expires_at:number|null;paused_until:number|null}>;
@@ -96,6 +100,8 @@ export type Snapshot = {
     // Starts again after each shift, until somebody stops it. The last one can have failed.
     kept?:{error:string|null}|null}
   inbox?:Inbox
+  /** What stands still, the most expensive first. Nothing while all goes on. */
+  still?:Still[]
   // Another factory that works while this one rests.
   elsewhere?:FactoryRow|null
   teammates?:Record<string,Teammate>
