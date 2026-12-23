@@ -62,10 +62,18 @@ with the maker's own updater, or, on a Mac, as an app whose signature it can che
 never installs a new program, asks for an administrator or closes an app. With
 `DISABLE_UPDATES=1` in its environment it updates none of them, and not itself.
 
+Every hour Spool looks by itself, on this computer and on those that your workers run on.
+The app does that for the others only with all-in access. The page **Updates** and `spool
+upkeep status` show what waits, and `since` says since when.
+
+On a Mac many apps fetch their update themselves and then ask you to restart them. Spool
+sees that such an update lies ready without looking at the screen. **Detail** is
+`restart_to_update` then, and the new version takes its place once you quit the app.
+
 | State | What to do |
 | --- | --- |
 | `current` | Nothing. |
-| `available` | Apply it. |
+| `available` | Apply it, or quit the app if it waits for that. |
 | `running` | Finish what you do in that program, then try again. |
 | `manual` | Update it the way you installed it. |
 | `blocked`, `unknown` | **Detail** says what stopped the check. |

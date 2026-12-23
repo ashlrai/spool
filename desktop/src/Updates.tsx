@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertCircle, ArrowRight, CalendarClock, ChevronDown, History, LoaderCircle, MonitorCog, Play, RefreshCw, ShieldCheck, SlidersHorizontal } from 'lucide-react'
-import { absolute, count, elapsed, pretty, until } from './model'
+import { absolute, count, duration, elapsed, pretty, until } from './model'
 import { hostName } from './names'
 import { useLasting } from './lasting'
 import { Itself, type Renewal } from './Renewal'
@@ -12,6 +12,7 @@ import type { App } from './useSpool'
 
 type Tool = {
   current:string|null; available:string|null; manager:string; state:string; detail:string; observed_at:number
+  since?:number
 }
 type Machine = {observed_at:number; platform:string; tools:Record<string,Tool>; scan_failed?:false}
 type Inventory = Machine|{scan_failed:true; previous?:Machine|null}|null
@@ -228,6 +229,13 @@ const advice:Record<string,string>={
   managed_installation:'Managed installation',recovery_required:'Review the previous update',unsupported_package:'Package unsupported',
   unsupported_platform:'Platform unsupported',release_unavailable:'Release check unavailable',inventory:'Check for updates',
 }
+/** What a person wants to know beside the state. */
+function hint(tool:Tool,now:number){
+  const waits=tool.since?now-tool.since:0,app=['app','homebrew-cask'].includes(tool.manager)
+  if(tool.detail==='restart_to_update')return 'For '+duration(waits)
+  if(app&&tool.state==='running'&&waits>=86400)return 'Not downloaded for '+duration(waits)
+  return advice[tool.detail]??(shows(tool,'Review')?pretty(tool.detail):null)
+}
 function ToolInventory({report,now}:Data){
   const hosts=hostsOf(report)
   const [selected,select]=useLasting('upkeep.host','local')
@@ -272,13 +280,13 @@ function ToolInventory({report,now}:Data){
               const tool=tools[id]
               const selected=selectedTools.includes(id)
               const state=tool?.state
-              const extra=tool&&(advice[tool.detail]??(shows(tool,'Review')?pretty(tool.detail):null))
+              const extra=tool&&hint(tool,now)
               const checked=tool?.observed_at
               return <tr key={id}>
                 <td><ToolName id={id}/><small>{tool&&(managers[tool.manager]??tool.manager)}</small></td>
                 <td className="upInstalled">{tool?.current??'—'}</td>
                 <td className="upTarget"><ArrowRight size={13} aria-hidden/><span className={state==='available'?'blue':''}>{tool?.available??'—'}</span></td>
-                <td className="upStatus">{tool?<State state={state}/>:<span className="secondary">Not checked</span>}
+                <td className="upStatus">{tool?<State state={state} text={tool.detail==='restart_to_update'?'Waits for a restart':undefined}/>:<span className="secondary">Not checked</span>}
                   {extra&&<small>{extra}</small>}</td>
                 <td className="upScope"><span className={selected&&report.authorized?'good':'secondary'}>
                   {selected?report.authorized?'Approved':'Selected':'Excluded'}</span>
