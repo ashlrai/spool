@@ -683,8 +683,10 @@ fn a_pool_edit_ends_an_idle_shift() {
         "{out:?}"
     );
     assert!(!root.join("calls").exists());
-    // A restart alone skips a job from before an edit. Undoing the edit runs it.
+    // Without Spool adding it again, a restart alone skips a job from before an edit.
+    // Undoing the edit runs it.
     f.pool["groups"]["a"]["limit"] = json!(3);
+    f.cli(&["inbox", "always", "stale", "--off"]);
     assert_eq!(f.drain()["skipped"]["late"], "pool_changed");
     f.pool["groups"]["a"]["limit"] = json!(2);
     assert_eq!(f.drain()["counts"], json!({"verified":1}));

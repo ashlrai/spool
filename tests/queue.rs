@@ -1240,6 +1240,14 @@ print(json.dumps(dict(version=1,observed_at=now,windows=dict(week=dict(remaining
     assert!(!marker.exists());
     pool["groups"]["a"]["limit"] = json!(31);
     fs::write(path, pool.to_string()).unwrap();
+    // Otherwise Spool adds the job again for the new pool.
+    let ask = ["--pool", "fleet.json", "inbox", "always", "stale", "--off"];
+    let mut ask = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .args(ask)
+        .current_dir(q.root())
+        .spawn()
+        .unwrap();
+    assert!(ask.wait().unwrap().success());
     let changed_pool = q.json(&["work", "--all-in"]);
     assert_eq!(changed_pool["skipped"]["quota"], "pool_changed");
     // Whoever has just repaired the pool hears how the job goes on.

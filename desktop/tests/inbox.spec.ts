@@ -102,12 +102,11 @@ test('one answer settles all of a kind, and what is left to Spool can be taken b
   test.slow()
   createFleet(native.root)
   hopeless(native.root)
-  const {token}=await native.trust(true),kinds=()=>native.cli('inbox').entries.map((e:Entry)=>e.kind)
-  const fail=async(...ids:string[])=>{
-    for(const id of ids)native.cli('queue','add','never.json','--id',id)
-    await native.invoke({token,request:{op:'work',jobs:ids.length,seconds:0}})
-  }
-  await fail('first','second')
+  await native.trust(true)
+  const kinds=()=>native.cli('inbox').entries.map((e:Entry)=>e.kind)
+  // The app works all-in, and then nobody is asked.
+  const fail=(...ids:string[])=>{for(const id of ids)native.cli('queue','add','never.json','--id',id);native.cli('queue','work','--live')}
+  fail('first','second')
   ask(native,'Which port is free?')
   await page.clock.install()
   await native.load(page)
@@ -117,7 +116,7 @@ test('one answer settles all of a kind, and what is left to Spool can be taken b
   expect(kinds()).toEqual(['question'])
 
   // What comes later does not take the place of the one that somebody reads.
-  await fail('third')
+  fail('third')
   await soon(page,expect=>expect(rows(page)).toHaveText([/^Let this failed job go\?third/]))
   await expect(title(page)).toHaveText('Which port is free?')
   await rows(page).getByRole('button').click()
@@ -132,7 +131,7 @@ test('one answer settles all of a kind, and what is left to Spool can be taken b
   await list.click()
   await expect(list).not.toBeChecked()
   await page.keyboard.press('Escape')
-  await fail('fourth')
+  fail('fourth')
   await soon(page,expect=>expect(rows(page)).toHaveText([/^Let this failed job go\?fourth/]))
 })
 

@@ -47,7 +47,8 @@ test('the item says what the window shows, and each row opens its place',async({
   const mission=JSON.parse(readFileSync(join(native.root,'mission.json'),'utf8'))
   writeFileSync(join(native.root,'broken.json'),JSON.stringify({...mission,verify:['no-such-program']}))
   native.cli('queue','add','broken.json','--id','broken-check')
-  await native.invoke({token,request:{op:'work',jobs:1,seconds:0}})
+  // The app works all-in, and then Spool sees to both by itself.
+  native.cli('queue','work','--live','--jobs','1')
   await read(true)
   const idle=await read()
   expect(idle).toMatchObject({running:0,waits:true,tip:'Spool: Nothing is running, 1 waiting. Needs you'})
