@@ -25,15 +25,17 @@ export const panelNames:Record<Panel,string>={work:'Recent work',allowances:'Res
 export const accents=['indigo','woad','verdigris','cochineal','walnut','graphite'] as const
 export type Accent=typeof accents[number]
 export type Theme='light'|'dim'|'dark'
+export const groupings={kind:'Kind',maker:'Maker',none:'Nothing'} as const
 type Order<T>={order:T[];hidden:T[]}
 export type Layout={version:2;night:'dim'|'dark';prompts:string[];rail:'open'|'mini'|null;side:'left'|'right';leader:number|null;accent:Accent;roomy:boolean;
+  pool:Order<string>&{by:keyof typeof groupings;brief:boolean;used:boolean}
   nav:Order<Place>;tabs:Order<Page>;overview:Order<Panel>;resources:Order<Owner>&{grid:boolean;map:boolean}}
 export const leaderRange=[280,620] as const
 export const starters=['What should run next?','Which limits could block work?','Summarize this factory.']
 export const promptLimit=6
 const key='spool.layout'
 
-function arrange<T extends string>(value:unknown,known:readonly T[],keep?:T):Order<T>{
+export function arrange<T extends string>(value:unknown,known:readonly T[],keep?:T):Order<T>{
   const v=(value??{}) as Partial<Order<T>>
   const valid=(list:unknown)=>Array.isArray(list)?[...new Set(list)].filter((x):x is T=>known.includes(x as T)):[]
   const order=valid(v.order)
@@ -56,6 +58,7 @@ function upgrade(v:Partial<Layout>):Partial<Layout>{
   return {...v,nav:{order:[...new Set(old.order.map(p=>placeOf(p)!))],hidden:gone},
     tabs:{order:tabs,hidden:[...quiet,...old.hidden.filter(p=>!gone.includes(placeOf(p)!))]}}
 }
+const texts=(list:unknown)=>Array.isArray(list)?[...new Set(list)].filter((x):x is string=>typeof x==='string').slice(0,200):[]
 export function clean(value:unknown):Layout{
   const v=upgrade((value&&typeof value==='object'?value:{}) as Partial<Layout>)
   const width=typeof v.leader==='number'&&Number.isFinite(v.leader)?v.leader:null
@@ -66,6 +69,8 @@ export function clean(value:unknown):Layout{
     version:2,night:v.night==='dark'?'dark':'dim',prompts,rail:v.rail==='open'||v.rail==='mini'?v.rail:null,side:v.side==='left'?'left':'right',
     leader:width===null?null:Math.round(Math.min(leaderRange[1],Math.max(leaderRange[0],width))),
     accent:accents.includes(v.accent as Accent)?v.accent as Accent:'indigo',roomy:v.roomy!==false,
+    // Another pool has other accounts, so what this one does not know stays.
+    pool:{order:texts(v.pool?.order),hidden:texts(v.pool?.hidden),by:Object.hasOwn(groupings,String(v.pool?.by))?v.pool!.by:'kind',brief:v.pool?.brief===true,used:v.pool?.used===true},
     nav:arrange(v.nav,placeIds,'home'),tabs:arrange(v.tabs??{hidden:quiet},placeIds.flatMap(id=>pagesOf[id])),overview:arrange(overview,panels),
     resources:{...arrange(v.resources,Object.keys(owners) as Owner[]),grid:v.resources?.grid===true,map:v.resources?.map===true},
   }
@@ -80,6 +85,13 @@ export function tabsOf({tabs}:Layout,place:Place,open?:Page){
 export function move<T>(list:T[],from:number,to:number){
   if(from===to||from<0||to<0||from>=list.length||to>=list.length)return list
   const next=[...list];next.splice(to,0,...next.splice(from,1));return next
+}
+/** The rows with this one in the place of another. Rows of one group stay together, so past its edge the whole group moves. */
+export function sorted<T>(rows:T[],id:T,over:T,group:(id:T)=>unknown){
+  const near=group(id),far=group(over)
+  if(near===far)return move(rows,rows.indexOf(id),rows.indexOf(over))
+  const groups=[...new Set(rows.map(group))]
+  return move(groups,groups.indexOf(near),groups.indexOf(far)).flatMap(g=>rows.filter(x=>group(x)===g))
 }
 function read(){try{return clean(JSON.parse(localStorage.getItem(key)??'null'))}catch{return standard}}
 

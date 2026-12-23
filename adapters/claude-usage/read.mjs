@@ -130,6 +130,18 @@ function inventory(rows, now) {
   return { version: 1, observed_at: now, models };
 }
 
+// What opus, sonnet and the others stand for today. The limits count without it.
+async function aliases(stream) {
+  try {
+    const { models } = inventory(await stream.supportedModels(), 0);
+    return Object.fromEntries(
+      models.flatMap(({ id, channels }) => channels.map((name) => [name, { model: id }])),
+    );
+  } catch {
+    return undefined;
+  }
+}
+
 export async function collect(query, options, config) {
   let approve;
   const gate = new Promise((done) => {
@@ -169,6 +181,7 @@ export async function collect(query, options, config) {
       (item) => item.name === "usage" || item.aliases?.includes("usage"),
     );
     check(matches.length === 1 && matches[0].name === "usage" && matches[0].builtin === true);
+    const names = options.names && (await aliases(stream));
     approve(true);
     const allowed = new Set([
       "cc-plugin-agents-md",
@@ -220,7 +233,8 @@ export async function collect(query, options, config) {
           empty(event.modelUsage) &&
           none(event.permission_denials),
       );
-      return observation(report, options, observed);
+      const sample = observation(report, options, observed);
+      return names ? { ...sample, models: { claude: names } } : sample;
     }
     throw new Error("Missing result");
   };
@@ -277,7 +291,13 @@ async function main() {
   try {
     const sample = await collect(
       query,
-      { dual: args.includes("--dual"), fable: args.includes("--fable"), models },
+      {
+        dual: args.includes("--dual"),
+        fable: args.includes("--fable"),
+        models,
+        // Set by Spool, which shows people what an agent works with.
+        names: Boolean(process.env.SPOOL_MODELS),
+      },
       {
         cwd,
         env,

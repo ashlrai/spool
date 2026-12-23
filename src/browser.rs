@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-mod access;
+pub(crate) mod access;
 mod native;
 
 #[cfg(unix)]

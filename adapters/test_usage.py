@@ -177,6 +177,34 @@ assert sys.stdin.read() == ""
         self.assertTrue((home / "finished").is_file())
         self.assertFalse(Path((home / "called").read_text()).exists())
 
+    def test_the_models_of_codex_come_along_only_when_asked_for(self):
+        report = {"rateLimitsByLimitId": {"codex": {"primary": {"usedPercent": 55, "resetsAt": RESET}}}}
+        row = lambda name, first: dict(id=name, model=name, displayName="PRIVATE", isDefault=first,
+                                       defaultReasoningEffort="medium", defaultServiceTier="priority" if first else None)
+        models = {"data": [row("another", False), row("gpt-6.3-astra", True)]}
+        answer = """
+json.loads(input())
+print(json.dumps({"id":1, "result":{}}), flush=True)
+input(); input()
+print(json.dumps({"id":2,"result":%r}), flush=True)
+asked = sys.stdin.readline()
+if asked:
+    assert json.loads(asked) == {"method":"model/list","id":3,"params":{}}
+    print(json.dumps(%r), flush=True)
+"""
+        self.fake_cli("codex", answer % (report, {"id": 3, "result": models}))
+        args = (PRIVATE, *CODEX, "--limit-id", "codex", "--fetch")
+        self.check(*args, short=4500)
+        self.env["SPOOL_MODELS"] = "1"
+        other = {"model": "another", "effort": "medium", "fast": False}
+        new = {"model": "gpt-6.3-astra", "effort": "medium", "fast": True}
+        said = json.loads(self.invoke(*args).stdout)
+        self.assertEqual(said["models"], {"codex": {"another": other, "gpt-6.3-astra": new, "default": new}})
+        # An older Codex has no such list. Its limits still count.
+        self.fake_cli("codex", answer % (report, {"id": 3, "error": {"message": PRIVATE}}))
+        self.env["SPOOL_MODELS"] = "1"
+        self.check(*args, short=4500)
+
     def test_fetch_agy_fixed_argv_and_empty_stdin(self):
         home = self.fake_cli(
             "agy",
