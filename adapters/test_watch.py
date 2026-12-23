@@ -792,6 +792,11 @@ class WatchTests(unittest.TestCase):
             [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"]
         )
 
+    def test_open_flags_include_o_binary_when_present(self):
+        fake_os = SimpleNamespace(O_RDONLY=0, O_BINARY=0x8000)
+        with patch.object(watch, "os", fake_os):
+            self.assertEqual(watch.open_flags(), 0x8000)
+
     def test_mission_swap_after_pinning_cannot_read_another_file(self):
         outside = self.root / "outside.json"
         outside.write_bytes(self.mission.read_bytes())
