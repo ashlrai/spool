@@ -165,6 +165,10 @@ def main(argv=None):
             result["next"] = ("The queued message no longer matches --expect, so this run wrote "
                               "no claim and sent nothing. Run preview again, review the current "
                               "message, and submit with the new expect digest.")
+        if str(reason) == "route_changed":
+            result["next"] = ("The engine packet no longer matches the reviewed route or target, "
+                              "so this run wrote no claim and sent nothing. Check the bus route "
+                              "and target alias, then run preview again.")
         if str(reason) == "shortcuts_unavailable":
             result["next"] = ("The Shortcut could not be verified before claiming, so no claim was "
                               "written and nothing was sent. This bridge requires macOS. Confirm "

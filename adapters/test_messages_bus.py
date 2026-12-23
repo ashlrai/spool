@@ -348,6 +348,28 @@ class PacketTests(unittest.TestCase):
             self.assertEqual(runner.call_count, 1)
             self.assertIn("preview", runner.call_args[0][0])
 
+    def test_changed_route_says_nothing_was_sent_and_how_to_retry(self):
+        with tempfile.TemporaryDirectory() as root:
+            engine = Path(root) / "spool"
+            engine.touch(mode=0o700)
+            prefix = ["--spool", str(engine), "--pool", str(engine), "--expect-pool", "a" * 64,
+                      "--id", "task", "--target", "instinct"]
+            changed = SimpleNamespace(returncode=0, stdout=json.dumps(
+                dict(self.row, target="other")).encode())
+            for action in [["preview"], ["submit", "--expect", "b" * 64, "--confirm", "instinct"]]:
+                stdout = io.StringIO()
+                with patch.object(bus, "available", return_value=True), \
+                        patch.object(bus.subprocess, "run", return_value=changed) as runner, \
+                        redirect_stdout(stdout):
+                    self.assertEqual(bus.main(prefix + action), 2)
+                result = json.loads(stdout.getvalue())
+                self.assertEqual(result["reason"], "route_changed")
+                self.assertIn("wrote no claim and sent nothing", result["next"])
+                self.assertIn("route", result["next"])
+                self.assertIn("preview", result["next"])
+                self.assertEqual(runner.call_count, 1)
+                self.assertIn("preview", runner.call_args[0][0])
+
     def test_closed_output_pipe_still_reports_the_outcome(self):
         cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
                "a" * 64, "--id", "task", "--target", "instinct", "preview"]
