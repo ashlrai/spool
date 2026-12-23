@@ -109,7 +109,7 @@ pub(crate) fn isolated_python(script: &str) -> Option<Command> {
     Some(cmd)
 }
 
-fn runs(file: &Path) -> bool {
+pub(crate) fn runs(file: &Path) -> bool {
     #[cfg(unix)]
     let fits = |meta: std::fs::Metadata| {
         std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111 != 0
@@ -202,6 +202,10 @@ pub(crate) fn stop() {
 
 fn stopped() -> bool {
     STOPPED.load(Ordering::Relaxed)
+}
+
+pub(crate) fn lent() -> impl Iterator<Item = (&'static str, &'static PathBuf)> {
+    LENT.get().into_iter().flatten().map(|(k, v)| (*k, v))
 }
 
 /// Give all programs from now on these variables, such as another home folder.
@@ -587,7 +591,7 @@ pub(crate) fn command(argv: &[String], cwd: &Path, pass_env: &[String]) -> Resul
             command.env(key, value);
         }
     }
-    command.envs(LENT.get().into_iter().flatten().map(|(k, v)| (k, v)));
+    command.envs(lent());
     Ok(command)
 }
 

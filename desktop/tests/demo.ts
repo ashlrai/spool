@@ -197,9 +197,9 @@ export const stuck:Still[]=[
     says:'Nothing landed for 40 minutes: these checks failed with it: style. Spool set that change aside and goes on with the others.'},
   {id:'worker-qwen-1',kind:'worker',key:'qwen',since:now-22*minute,places:1,what:'qwen gave no answer for 22 minutes',
     says:'qwen gave no answer for 22 minutes: its last 4 calls broke off. Others get its jobs, and now and then one job tries it again.'}]
-/** Opens the app in this factory. Some answers can be others. */
-export async function demo(page:Page,others:Record<string,unknown>={}){
-  await page.clock.setFixedTime(now*1000)
+/** Opens the app in this factory. Some answers can be others, and so can the time. */
+export async function demo(page:Page,others:Record<string,unknown>={},at=now){
+  await page.clock.setFixedTime(at*1000)
   await page.exposeFunction('demoFactory',({request:r}:{request:Operation})=>r.op in others?others[r.op]:answer(r))
   await page.addInitScript(()=>{
     const shell=window as unknown as {demoFactory:(frame:unknown)=>Promise<unknown>}

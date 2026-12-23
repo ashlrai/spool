@@ -37,6 +37,7 @@ mod mcp;
 mod meter;
 mod models;
 mod news;
+mod numbers;
 #[cfg(test)]
 mod odd;
 mod offers;
@@ -234,6 +235,8 @@ enum Command {
     },
     /// Lend your agents to an open project that has jobs for them.
     Contribute(contribute::Options),
+    /// Count what a project on GitHub has proven, and who wrote it.
+    Numbers(numbers::Options),
     /// Print the JSON Schema of a pool, a mission or another file.
     Schema {
         #[arg(value_parser=["pool","mission","plan","discovery","request","reply","experiment","cycle","policy","batch","observation","browser","improvement","checks","map"])]
@@ -454,6 +457,7 @@ fn app(cli: Cli) -> Result<Value> {
         Command::As(options) => return accounts::act(options),
         Command::Factories(options) => return factories::run(options, &cli.pool),
         Command::Docs(options) => return docs::run(&options, cli.json),
+        Command::Numbers(options) => return numbers::run(&options),
         Command::Changelog(options) => return docs::changes(&options, cli.json),
         Command::News {
             action: news::Action::Advisories { lockfile, fixes },
@@ -669,7 +673,17 @@ fn app(cli: Cli) -> Result<Value> {
         return inbox::ask(state, asked);
     }
     let mut pool: Pool = read(&path)?;
-    pool.validate()?;
+    if matches!(cmd, Command::Contribute(_))
+        && pool.check_inside.as_ref().is_some_and(Vec::is_empty)
+    {
+        Pool {
+            check_inside: None,
+            ..pool.clone()
+        }
+        .validate()?;
+    } else {
+        pool.validate()?;
+    }
     if let Command::Bus(options) = cmd {
         return team::bus::run(&pool, state, options, &path);
     }
@@ -708,6 +722,9 @@ fn app(cli: Cli) -> Result<Value> {
         return queue::improve::run(&pool, state, action);
     }
     if let Command::Contribute(options) = cmd {
+        if pool.check_inside.as_ref().is_none_or(Vec::is_empty) {
+            pool.check_inside = sandbox::default_fence();
+        }
         return contribute::run(&options, &pool, state);
     }
     let forecast = matches!(cmd, Command::Plan { forecast: true, .. });
@@ -873,6 +890,7 @@ fn app(cli: Cli) -> Result<Value> {
         _ => unreachable!(),
     };
     let m: Mission = read(&path)?;
+    m.check_public(path.parent().unwrap())?;
     let e = Engine {
         pool: &pool,
         state,
@@ -1069,6 +1087,7 @@ fn serve() -> std::process::ExitCode {
         Some(Command::Map(_)) if person => Some(map::text),
         Some(Command::Upkeep { command }) if person && command.tells() => Some(upkeep::text),
         Some(Command::Inbox(_)) if person => Some(inbox::text),
+        Some(Command::Numbers(_)) if person => Some(numbers::text),
         // These go into a file as they are.
         Some(Command::Schema { .. } | Command::Mcp(_)) if person => Some(|out| format!("{out:#}")),
         Some(Command::Community {

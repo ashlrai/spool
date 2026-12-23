@@ -5,7 +5,7 @@ use crate::{
     hands,
     models::name,
     prices::{Bill, Used},
-    show,
+    queue, show,
     spec::Map,
     store::{Record, now, record_head, spread},
     trace,
@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use std::{
     cmp::Reverse,
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
 
@@ -34,7 +34,7 @@ pub struct Options {
     pub(crate) all: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 pub(crate) struct Call {
     /// Which event of the record sent it. Its steps are kept by this number.
     #[serde(skip)]
@@ -278,9 +278,10 @@ pub(crate) fn scan<T: Send>(
     most: usize,
     read: impl Fn(&Path, Record, bool) -> T + Sync,
 ) -> Result<(Vec<T>, usize, bool)> {
-    let floor = SystemTime::UNIX_EPOCH + Duration::from_secs(since);
-    // The longest time that a job gives a call.
-    let hour = Duration::from_secs(3600);
+    Ok(scan_dirs(&run_dirs(state)?, since, most, read))
+}
+
+pub(crate) fn run_dirs(state: &Path) -> Result<Vec<PathBuf>> {
     let runs = state.join("runs");
     let mut dirs = Vec::new();
     if runs.try_exists()? {
@@ -289,20 +290,56 @@ pub(crate) fn scan<T: Send>(
             crate::io_counts::entry(false, true);
         }
     }
-    let found = spread(&dirs, |dir| {
-        let path = dir.join("record.json");
-        // Leftover files and half-made runs are not worth an error here.
-        let meta = path.symlink_metadata().ok().filter(|m| m.is_file())?;
-        let modified = meta.modified().ok()?;
-        // Nothing is written while an agent works, so ask who still does.
-        (modified >= floor || modified + hour >= floor && alive(dir)).then_some((
-            Reverse(modified),
-            path,
-            meta.len(),
-        ))
-    });
+    Ok(dirs)
+}
+
+fn record_paths(
+    dirs: &[PathBuf],
+    since: u64,
+    include_live: bool,
+) -> Vec<(Reverse<SystemTime>, PathBuf, u64)> {
+    let floor = SystemTime::UNIX_EPOCH + Duration::from_secs(since);
+    // The longest time that a job gives a call.
+    let hour = Duration::from_secs(3600);
+    let found =
+        spread(dirs, |dir| {
+            let path = dir.join("record.json");
+            // Leftover files and half-made runs are not worth an error here.
+            let meta = path.symlink_metadata().ok().filter(|m| m.is_file())?;
+            let modified = meta.modified().ok()?;
+            // Nothing is written while an agent works, so ask who still does.
+            (modified >= floor || include_live && modified + hour >= floor && alive(dir))
+                .then_some((Reverse(modified), path, meta.len()))
+        });
     let mut found: Vec<_> = found.into_iter().flatten().collect();
     found.sort_unstable();
+    found
+}
+
+pub(crate) fn select_recent<T>(
+    dirs: &[PathBuf],
+    since: u64,
+    most: usize,
+    mut select: impl FnMut(&Path, Record, SystemTime) -> Option<T>,
+) -> Vec<T> {
+    record_paths(dirs, since, false)
+        .into_iter()
+        .filter(|(_, _, size)| *size <= MAX_BODY)
+        .filter_map(|(Reverse(modified), path, _)| {
+            let record = record_head(&path, MAX_BODY).ok()?;
+            select(path.parent()?, record, modified)
+        })
+        .take(most)
+        .collect()
+}
+
+pub(crate) fn scan_dirs<T: Send>(
+    dirs: &[PathBuf],
+    since: u64,
+    most: usize,
+    read: impl Fn(&Path, Record, bool) -> T + Sync,
+) -> (Vec<T>, usize, bool) {
+    let found = record_paths(dirs, since, true);
     let mut truncated = found.len() > most;
     let mut unreadable = 0;
     let mut left = MAX_SCAN;
@@ -328,7 +365,7 @@ pub(crate) fn scan<T: Send>(
     });
     let rows: Vec<_> = rows.into_iter().flatten().collect();
     unreadable += paths.len() - rows.len();
-    Ok((rows, unreadable, truncated))
+    (rows, unreadable, truncated)
 }
 
 pub fn run(state: &Path, options: &Options) -> Result<Value> {
@@ -352,6 +389,39 @@ pub fn run(state: &Path, options: &Options) -> Result<Value> {
             run: record.id,
         }
     })?;
+    // A session on a maker's own computer has no run here. It is one call.
+    let away = queue::improve::away(state).into_iter();
+    rows.extend(
+        away.filter(|a| a.end.is_none() || a.at() >= since)
+            .map(|a| {
+                let mark = |at| Mark {
+                    at,
+                    kind: "passed",
+                    step: 1,
+                    worker: None,
+                    from: None,
+                };
+                Run {
+                    run: a.job,
+                    job: None,
+                    status: a.status.into(),
+                    units: a.units,
+                    marks: a.passed.into_iter().map(mark).collect(),
+                    calls: vec![Call {
+                        way: a.worker.clone(),
+                        worker: a.worker,
+                        role: "writer".into(),
+                        step: 1,
+                        start: a.start,
+                        end: a.end,
+                        elapsed_ms: a.end.map(|end| (end - a.start) * 1000).filter(|ms| *ms > 0),
+                        outcome: a.outcome,
+                        ..Call::default()
+                    }],
+                    hands: None,
+                }
+            }),
+    );
     let mut report = json!({
         "version":1, "as_of":as_of, "since":since,
         "unreadable":unreadable, "truncated":truncated

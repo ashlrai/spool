@@ -474,7 +474,7 @@ function drawNow() {
     data.elsewhere && h('p.soft', { key: 'elsewhere' }, data.elsewhere + ' Open it in Spool on your computer.'),
     disks && h('p.notice', { key: 'disks' }, disks),
     live.length > 0 && h('section.cards', { key: 'live', 'aria-label': 'Working now' }, live.map(({ run, call }) => h('article.panel', { key: run.run }, mark(call.worker, 32),
-      h('div.flow', h('div', h('b', workerName(call.worker)), h('p', call.role === 'reader' ? 'Reviewing ' : 'Writing ', run.job ? jobName(run.job) : 'a leader reply')),
+      h('div.flow', h('div', h('b', workerName(call.worker)), h('p', call.role === 'reader' ? 'Reviewing ' : 'Writing ', run.run.startsWith('lead-') ? 'a leader reply' : jobName(run.job ?? run.run))),
         h('time', { 'data-since': call.start }, since(call.start))),
       run.job && h('button', { key: run.job, 'aria-label': 'Steer ' + jobName(run.job), onclick: e => job(e, run.job) }, icon('note', 16), 'Steer')))),
     shipping(), lanes(), q.awake && awake(q.awake), story(),
