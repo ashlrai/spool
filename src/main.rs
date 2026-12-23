@@ -274,6 +274,13 @@ enum Command {
     },
     /// See workers and their limits, or switch one off and on.
     Pool {
+        /// Automatically trust safe edits in the desktop, after approving this pool there.
+        /// Use `--trust manual` to ask about them again.
+        #[arg(long, num_args = 0..=1, default_missing_value = "safe", value_parser = ["safe", "manual"],
+            conflicts_with_all = ["off", "on", "uses", "connect", "trust_policy"])]
+        trust: Option<String>,
+        #[arg(long, hide = true)]
+        trust_policy: bool,
         /// Give this worker no new jobs. The leader may still ask it. Repeat for more.
         #[arg(long, value_name = "WORKER", value_delimiter = ',')]
         off: Vec<String>,
@@ -863,6 +870,8 @@ fn app(cli: Cli) -> Result<Value> {
             };
         }
         Command::Pool {
+            trust,
+            trust_policy,
             off,
             on,
             uses,
@@ -873,6 +882,19 @@ fn app(cli: Cli) -> Result<Value> {
             track,
             anthropic_model,
         } => {
+            if trust.is_some() || trust_policy {
+                let file = spec::find(&path)?;
+                let dir = home()?.join("pool-trust");
+                let policy = dir.join(spec::digest(file.as_os_str().as_encoded_bytes()));
+                if let Some(trust) = trust {
+                    let safe = trust == "safe";
+                    std::fs::create_dir_all(dir)?;
+                    store::save(&policy, &safe)?;
+                    return Ok(json!({"version":1,"auto_trust_safe_updates":safe}));
+                }
+                let safe = policy.try_exists()? && read::<bool>(&policy)?;
+                return Ok(json!({"version":1,"auto_trust_safe_updates":safe}));
+            }
             if let Some(model) = anthropic_model {
                 ensure!(
                     connect == [init::CONSOLE],
