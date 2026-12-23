@@ -326,8 +326,7 @@ pub(in crate::queue) fn follow(
             let mut result = match scanner.finish(&feed.template, std::mem::take(&mut feed.items)) {
                 Ok(result) => result,
                 Err(error)
-                    if !scanner.opts.plan
-                        && deferrable_source_failure(&feed.template, &error) =>
+                    if !scanner.opts.plan && deferrable_source_failure(&feed.template, &error) =>
                 {
                     let status = scanner.controls()?.unwrap_or("check_error");
                     let id = &scanner.opts.id;
