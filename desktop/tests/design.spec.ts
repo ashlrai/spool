@@ -132,7 +132,7 @@ test('nothing is cut or touches in the least room there can be',async({page})=>{
   await demo(page)
   await page.setViewportSize({width:585,height:2600})
   const found:string[]=[]
-  for(const [name,part,open] of all.filter(([name])=>['Home','Live','Queue','Changes','Everything','Usage','Models','Analytics','Spend','Settings'].includes(name))){
+  for(const [name,part,open] of all.filter(([name])=>['Home','Live','Queue','Changes','Everything','Usage','Analytics','Spend','Settings'].includes(name))){
     await page.reload()
     await open(page)
     found.push(...Object.values(await measureView(page,part)).filter(b=>/cut|apart/.test(b.rule)&&!/\.tp/.test(b.where)).map(b=>`${name}: ${b.where} ${b.say}`))

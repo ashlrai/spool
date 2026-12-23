@@ -106,8 +106,18 @@ removing or replacing the dependency; unavailable fix evidence and failed
 attempts are reported separately. A patch that passes alone is not proof that
 it works in combination with the other patches.
 
+Each repair report says `reached: imported` with a file and line, `not imported`
+if the scan found no match, or `unknown` if it could not rule out an import.
+The method scans committed JS and TS source for literal imports, re-exports and
+`require` calls, including package subpaths. It counts possible TypeScript
+type references as imports and labels them because compilation may erase
+them. It does not scan dependency trees or run code to find imports.
+Computed module names, JSX markup, or files the scan
+cannot read or cover can leave a result unknown.
+This is evidence about a package import, not whether vulnerable functions run.
+
 Nothing is applied, committed, queued, opened as a pull request or merged.
-This does not yet feed repairs into an `improve.json` area.
+To propose the repairs, see [Improve](improve.md#propose-tested-npm-repairs).
 
 ## Have it read for you
 
