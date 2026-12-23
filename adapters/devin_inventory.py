@@ -176,7 +176,8 @@ def inventory(included_only=False):
                     stderr=subprocess.STDOUT if stderr else subprocess.DEVNULL,
                     timeout=remaining,
                 )
-                require(result.returncode == 0)
+                # An old version can end its help with an error. That is no reason to stop.
+                require(result.returncode == 0 or args == ("--help",))
                 f.seek(0)
                 raw = f.read(LIMIT + 1)
                 require(0 < len(raw) <= LIMIT)

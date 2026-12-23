@@ -534,6 +534,20 @@ class DevinCommandTests(unittest.TestCase):
                 ],
             )
 
+    def test_help_ending_in_an_error_still_shows_its_features(self):
+        real = self.command
+
+        def cli(argv, **options):
+            done = real(argv, **options)
+            return subprocess.CompletedProcess(argv, 2) if argv[1:] == ["--help"] else done
+
+        for self.modern in (True, False):
+            with patch("subprocess.run", side_effect=cli):
+                report, modern = devin.inventory()
+            self.assertIs(modern, self.modern)
+            self.assertEqual(report["plan"], "max")
+            self.assertEqual(report["families"], devin.project(CATALOG, "max")["families"])
+
     def test_ineligible_plan_never_fetches_the_model_catalog(self):
         status = [["--help"], ["auth", "status", "--process-model", "in-process"]]
         for self.account in (
