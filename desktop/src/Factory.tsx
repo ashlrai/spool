@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, Check, ChevronRight, Copy, FileCode, FolderOpen, Gauge, Layers3, Play, Plus, Server, ShieldCheck, Users, X } from 'lucide-react'
-import { commandLine, count, displayName, meterName, running, soloWriters, waitingJobs, workerName } from './model'
-import { CheckRow, Detail, IconButton, Modal, RadioItem, State, WorkerLabel, WorkerNames, ResourceName } from './ui'
+import { commandLine, count, displayName, running, soloWriters, waitingJobs, workerName } from './model'
+import { CheckRow, Detail, IconButton, MeterName, Modal, RadioItem, State, WorkerLabel, WorkerNames, ResourceName } from './ui'
 import { Tell } from './Inbox'
 import { mac } from './MacAccess'
 import { Markdown, Phrase } from './Reading'
@@ -60,7 +60,7 @@ export function Settings({app}:{app:App}){
         <div className="between"><h3>Early resets</h3><button className="link" disabled={kept} onClick={()=>setRolling(rolling.length===supported.length?[]:supported)}>
           {rolling.length===supported.length?'Clear':'Select all'}</button></div>
         <p>A plan can get room back before its reset. Once two fresh checks say so, Spool works with it again.</p>
-        <div className="choiceGrid">{supported.map(id=><CheckRow key={id} title={<ResourceName id={id}>{meterName(id).replace(' · ',' ')}</ResourceName>} checked={rolling.includes(id)} disabled={kept} onChange={()=>setRolling(toggle(rolling,id))}/>)}</div>
+        <div className="choiceGrid">{supported.map(id=><CheckRow key={id} title={<MeterName id={id} s={s}/>} checked={rolling.includes(id)} disabled={kept} onChange={()=>setRolling(toggle(rolling,id))}/>)}</div>
       </section>}
       <section className="formSection"><h3>This app</h3><MenuBar app={app}/><Tell app={app}/></section>
     </div>
@@ -77,7 +77,7 @@ const options=[
   ['agy','Google Antigravity','A Google plan'],
   ['grok','Grok','A Grok plan'],
   ['devin','Devin CLI','Pro or Max'],
-  ['glm','GLM Coding Plan','A Z.ai plan and its key'],
+  ['glm','GLM subscription','Your Z.ai plan, in Claude Code'],
   ['openai','OpenAI credits','A key. The credit is read from its page'],
   ['anthropic','Anthropic credits','A key. The credit is read from its page'],
 ]

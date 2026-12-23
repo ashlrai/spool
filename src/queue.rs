@@ -715,6 +715,9 @@ impl Queue<'_> {
         if !all {
             brief(&mut report);
         }
+        if let Some(still) = crate::still::told(self.state) {
+            report["still"] = still;
+        }
         // Only now is it clear which jobs are shown.
         for job in report["jobs"].as_array_mut().into_iter().flatten() {
             self.count_notes(job);
