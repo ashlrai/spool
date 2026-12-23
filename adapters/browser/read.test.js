@@ -257,6 +257,7 @@ test("reject missing, duplicate, obscured or malformed meters", () => {
   for (const labels of [[], null, ["Reading"], [week[0], week[0]], [week[0], daily[0]]]) {
     assert.equal(run("claude", [panel()], { labels }), null);
   }
+  assert.equal(run("claude", [panel()], { labels: [week[0], week[0]], offers: true }), null);
   for (const rows of [[week, week], [week.slice(0, 2), week], [[week[0], "101% used", week[2]]],
     [[week[0], "1% left", week[2]]], [[week[0], week[1], "Resets later"]],
     [[week[0], week[1], week[2] + "\n" + week[2]]]]) {
@@ -278,4 +279,19 @@ test("exact URL, top frame and completed document are mandatory throughout", () 
   assert.equal(run("claude", [panel()], { frame: true }), null);
   assert.equal(run("claude", [panel()], { ready: "loading" }), null);
   assert.equal(run("unknown", [panel()]), null);
+});
+
+test("reject credit and reset clocks that are not a 12-hour time", () => {
+  const bad = [promo[0], promo[1], promo[2], "Feb 1, 2031, 99:99 AM EST", promo[4]];
+  assert.equal(run("anthropic", [button(), table([bad], true)]), null);
+  const p = panel([week]);
+  const group = element("div", {role: "group", "aria-label": "Weekly reset"},
+    [button("Reset for free")], "Expires Dec 25, 99:99 AM EST");
+  const gift = element("div", {role: "group", "aria-label": "2x usage and a free reset"},
+    [], "As a holiday gift, you get up to 2x usage until Jan 3, 99 PM PT, plus a limit reset to use by Dec 25, 2:59 AM EST.");
+  for (const item of [group, gift]) { item.parentElement = p; p.children.push(item); }
+  const opts = {offers: true, labels: [week[0]], location: {href: "https://claude.ai/new#settings/usage"}};
+  const offer = run("claude", [p], opts).offer;
+  assert.equal(offer.weekly_reset, "");
+  assert.equal(offer.boost_until, "");
 });

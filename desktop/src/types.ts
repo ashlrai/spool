@@ -133,7 +133,9 @@ export type Notes = {job:string;open:boolean;notes:Note[];remaining:number;max_b
 export type StepKind = 'thinking'|'replying'|'reading'|'searching'|'editing'|'command'|'testing'|'waiting'
 // Times are milliseconds from the start of the call.
 export type Step = {n:number;kind:StepKind;at:number;end:number|null;target?:string;failed?:boolean;undone?:boolean;tokens?:number}
-export type TraceCall = ActivityCall & {steps:Step[]|null;truncated:boolean}
+export type TraceCall = ActivityCall & {steps:Step[]|null;truncated:boolean
+  /** What its model thinks, and its answer as far as it goes. Only for the leader. */
+  thought?:string;text?:string}
 export type Trace = {event:string; at:number; seq:number; run:string; detail:Record<string,unknown>; calls?:TraceCall[]}
 export type TimeSplit = Partial<Record<StepKind,number>>
 export type TraceSummary = {pool_sha256:string;as_of:number;since:number;runs:number;unreadable:number;truncated:boolean
@@ -148,7 +150,7 @@ export type Case = {challenge:string; values:number[]; case_sha256:string;eviden
 export type Control = 'pause'|'resume'|'drain'|'checkpoint'|'retry'|'cancel'|'handsStop'|'handsResume'
 export type Action = 'status'|'queue'|'agents'|'usage'|'changes'|'refresh'|'none'|'pause'|'resume'|'checkpoint'|'drain'
 export type LeadFocus = {id:string;revision:number;sha256:string;poolSha256:string}
-export type Turn = {id:string;uses?:Omit<Uses,'from'>;focus?:{id:string;from:string};message:string;answer:string|null;at:number;action:Action|null;writer:string|null;units:number;handoffs:number;status:string;resume:{allIn:boolean;live:boolean}|null}
+export type Turn = {id:string;uses?:Omit<Uses,'from'>;focus?:{id:string;from:string};message:string;answer:string|null;at:number;action:Action|null;writer:string|null;units:number;elapsed_ms?:number|null;bills?:Pick<ActivityCall,'tokens'|'micro_usd'|'billing'>[]|null;handoffs:number;status:string;resume:{allIn:boolean;live:boolean}|null}
 export type History = {turns:Turn[];unreadable:number}
 export type StarterProvider = 'codex'|'claude'|'devin'|'agy'
 export type Setup = {workspace:Workspace;enabled:string[];tracking:boolean;steps:{id:string;why:string;command:string;contacts:string[]}[]}

@@ -402,7 +402,8 @@ impl Hands {
     fn app(&mut self, asked: &str) -> Result<App> {
         let apps = self.apps()?;
         let names: Vec<_> = apps.iter().map(|a| app_name(a)).collect();
-        let at = names.iter().position(|n| n.eq_ignore_ascii_case(asked));
+        let lower = asked.to_lowercase();
+        let at = names.iter().position(|n| n.to_lowercase() == lower);
         let at = at.with_context(|| {
             format!(
                 "{} is not one of your apps: {}",

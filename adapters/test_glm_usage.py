@@ -383,6 +383,11 @@ class GlmTests(unittest.TestCase):
         self.assertEqual(self.connection.request.call_count, 2)
         self.assertEqual(self.connection.close.call_count, 2)
 
+    def test_chunked_response_cut_short_says_it_was_cut_short(self):
+        self.response.read.side_effect = glm_usage.http.client.IncompleteRead(PRIVATE.encode())
+        self.invoke(envelope(SHORT, WEEK), "--fetch", *MAPS, reason="cut short")
+        self.connection.close.assert_called_once_with()
+
     def test_numbers_are_not_scanned_again_after_json_parsing(self):
         details = [{"modelCode": "search", "usage": count} for count in range(100)]
         row = dict(MCP, usageDetails=details)
@@ -392,6 +397,23 @@ class GlmTests(unittest.TestCase):
             rows = glm_usage.limits(raw)
         self.assertEqual(rows[0], row)
         self.assertEqual(scan.call_count, 0)
+
+    def test_limits_rejects_non_utf8_bom_and_lone_surrogates(self):
+        text = json.dumps(envelope(SHORT))
+        for bad in (
+            text.encode("utf-8-sig"),
+            text.encode("utf-16"),
+            text.encode("utf-16-le"),
+            text.encode("utf-16-be"),
+            text.encode("utf-32"),
+            text.encode("utf-32-le"),
+            text.encode("utf-32-be"),
+            text.encode("utf-8").replace(PRIVATE.encode(), b"\xed\xa0\x80"),
+        ):
+            with self.subTest(prefix=bad[:8]):
+                with self.assertRaises((UnicodeDecodeError, json.JSONDecodeError)):
+                    glm_usage.limits(bad)
+                self.invoke(bad)
 
     def test_isolated_cli_stdin_display(self):
         snapshot = envelope(dict(SHORT, nextResetTime=None))

@@ -17,13 +17,21 @@ fn terminal(r: &Record) -> bool {
     matches!(r.status.as_str(), "verified" | "failed")
 }
 
+fn has_proof(path: &Path) -> Result<bool> {
+    match path.symlink_metadata() {
+        Ok(_) => Ok(true),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err.into()),
+    }
+}
+
 // Completions are immutable. Record a separate digest for the entire receipt,
 // including events and private replies. Mutable turns stay resumable through
 // the engine's original input binding and outstanding reservation checks.
 pub(super) fn save_completion(r: &Record, dir: &Path, s: &Snapshot) -> Result<()> {
     if s.pool_sha256.is_some() && terminal(r) {
         let path = dir.join("lead-completion.json");
-        if !path.try_exists()? {
+        if !has_proof(&path)? {
             save(&path, &json!({"version":1,"sha256":hash(r)?}))?;
         }
         verify_completion(r, dir, s)?;
@@ -33,7 +41,7 @@ pub(super) fn save_completion(r: &Record, dir: &Path, s: &Snapshot) -> Result<()
 
 pub(super) fn verify_completion(r: &Record, dir: &Path, s: &Snapshot) -> Result<()> {
     let path = dir.join("lead-completion.json");
-    if !path.try_exists()? {
+    if !has_proof(&path)? {
         return Ok(());
     }
     let proof: Value = checkpoint(&path)?;
@@ -128,9 +136,8 @@ fn project(
         "invalid leader plan"
     );
     // A coordinator can stop after the final record but before its proof.
-    let unsealed = terminal(&r)
-        && s.pool_sha256.is_some()
-        && !dir.join("lead-completion.json").try_exists()?;
+    let unsealed =
+        terminal(&r) && s.pool_sha256.is_some() && !has_proof(&dir.join("lead-completion.json"))?;
     verify_completion(&r, dir, &s)?;
     let (mut state, units) = status(dir, &r, ledger)?;
     let (writer, handoffs) = r.route();
@@ -177,7 +184,7 @@ fn project(
     // Resuming saves the proof without a new call. Until then, hide the result.
     let value = if unsealed { Value::Null } else { value };
     let mut row = json!({"id":id,"at":at,"status":state,"units":units,"writer":writer,
-        "uses":value["uses"],"handoffs":handoffs,"action":value["action"],"resume":resume});
+        "uses":value["uses"],"elapsed_ms":value["elapsed_ms"],"bills":value["bills"],"handoffs":handoffs,"action":value["action"],"resume":resume});
     s.add_focus_metadata(&mut row);
     if include_text {
         row["message"] = json!(s.request.message);
@@ -190,8 +197,15 @@ pub(super) fn list(pool: &Pool, state: &Path, limit: usize, include_text: bool) 
     let runs = state.join("runs");
     let mut unreadable = 0usize;
     let mut turns = std::collections::BTreeMap::new();
-    if runs.try_exists()? {
-        ensure!(runs.symlink_metadata()?.is_dir(), "invalid run directory");
+    let exists = match runs.symlink_metadata() {
+        Ok(meta) => {
+            ensure!(meta.is_dir(), "invalid run directory");
+            true
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+        Err(err) => return Err(err.into()),
+    };
+    if exists {
         let ledger = Ledger::load(state)?;
         let revision = hash(pool)?;
         // Newest first, so older turns can skip their receipts. The runs of jobs

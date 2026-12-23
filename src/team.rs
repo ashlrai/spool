@@ -335,7 +335,8 @@ pub fn run(pool: &Pool, state: &Path, opts: Options, path: &Path) -> Result<Valu
             let t = get(pool, state)?;
             ensure!(
                 revision.is_none_or(|n| n == t.revision),
-                "inbox changed, restart from the first page"
+                "inbox changed (now revision {}), restart from the first page",
+                t.revision
             );
             t.inbox(&agent, offset.into())
         }

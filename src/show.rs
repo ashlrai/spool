@@ -227,6 +227,7 @@ fn label(key: &str) -> (String, Option<Unit>) {
     let words = match key {
         "ms" => "took ms".into(),
         "tokens" => "tokens tokens".into(),
+        "micro_usd" => "cost micro usd".into(),
         "time" => "time ms".into(),
         // A rate has its unit in the middle, such as `bytes_per_hour`.
         _ if key.contains("bytes_per_") => key.replace("bytes_", "").replace('_', " ") + " bytes",
