@@ -366,41 +366,39 @@ fn measure(pool: &Pool, hosts: &[String]) -> Readings {
     })
 }
 // The lock is held only here. A shift, the app and a person sample side by side.
-fn keep(file: &Path, readings: Readings) -> Result<History> {
-    fs::create_dir_all(file.parent().unwrap())?;
-    let _guard = lock(&file.with_extension("lock"))?;
+fn keep(file: &Path, readings: Readings) -> (History, Option<String>) {
+    let locked = fs::create_dir_all(file.parent().unwrap())
+        .map_err(anyhow::Error::from)
+        .and_then(|()| lock(&file.with_extension("lock")));
     let mut h = History::load(file).unwrap_or_default();
-    let before = serde_json::to_vec(&h)?;
+    let before = serde_json::to_vec(&h).ok();
     h.receive(readings);
-    ensure!(h.machines.len() <= 65, "too many hosts for one report");
-    // A computer that stays away changes nothing after its first failure.
-    if serde_json::to_vec(&h)? != before {
-        save(file, &h)?;
-    }
-    Ok(h)
+    let saved = locked.and_then(|_guard| {
+        ensure!(h.machines.len() <= 65, "too many hosts for one report");
+        // A computer that stays away changes nothing after its first failure.
+        if serde_json::to_vec(&h).ok() != before {
+            save(file, &h)?;
+        }
+        Ok(())
+    });
+    (h, saved.err().map(|e| format!("{e:#}")))
 }
 /// One new sample. It counts also when a full disk has no room to keep it.
 pub(crate) fn reading(pool: &Pool, state: &Path, host: &str) -> Option<Sample> {
     let readings = measure(pool, &[host.to_owned()]);
     let (sample, at) = readings.get(host).cloned()?;
-    let _ = History::path(state, pool).and_then(|file| keep(&file, readings));
+    let _ = History::path(state, pool).map(|file| keep(&file, readings));
     sample.filter(|s| s.current(at))
 }
 pub fn report(pool: &Pool, state: &Path, hosts: Vec<String>, refresh: bool) -> Result<Value> {
     let file = History::path(state, pool)?;
-    let mut unsaved = None;
-    let mut history = if refresh {
-        let readings = measure(pool, &hosts);
+    let (mut history, unsaved) = if refresh {
         // A full disk has no room to keep them, but they are still true.
-        keep(&file, readings.clone()).unwrap_or_else(|error| {
-            unsaved = Some(format!("{error:#}"));
-            let mut h = History::load(&file).unwrap_or_default();
-            h.receive(readings);
-            h
-        })
+        keep(&file, measure(pool, &hosts))
     } else {
-        History::load(&file)
-            .map_err(|error| anyhow!("{error:#}; run compute --refresh to start a new history"))?
+        let h = History::load(&file)
+            .map_err(|error| anyhow!("{error:#}; run compute --refresh to start a new history"))?;
+        (h, None)
     };
     let at = now();
     let mut machines = Map::new();
