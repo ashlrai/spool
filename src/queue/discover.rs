@@ -414,7 +414,7 @@ struct Capacity {
 impl Capacity {
     fn load(q: &Queue, t: &Campaign, id: &str) -> Result<Self> {
         let mut cap = Self::default();
-        let (entries, unreadable) = q.entries(&BTreeSet::new())?;
+        let (entries, unreadable) = q.entries()?;
         ensure!(
             unreadable.is_empty(),
             "cannot account for unreadable queue entries"

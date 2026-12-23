@@ -29,21 +29,26 @@ behind a `local` worker that way, because the pool does not say which one it is.
 The first check goes back two weeks, or two entries where a page has no dates. Later ones
 show only what is new. Betas, nightly builds and release candidates are left out.
 
-## Check npm dependencies
+## Check locked dependencies
 
 ```sh
 spool news advisories path/to/package-lock.json
+spool news advisories path/to/Gemfile.lock
 ```
 
-This sends the names and exact locked versions of npm registry dependencies in a
-version 2 or 3 lockfile to [OSV](https://osv.dev/). It needs no account, pool or
-worker and does not install dependencies or run project code. Only scan projects
-whose dependency names and versions you are allowed to share.
+This sends registry dependency names and exact locked versions to [OSV](https://osv.dev/).
+It supports npm lockfiles (versions 2 and 3) and Bundler lockfiles (`Gemfile.lock`
+or `gems.locked`). It needs no account, pool or worker and does not install
+dependencies or run project code. Only scan projects whose dependency names and
+versions you are allowed to share.
 
 The report lists matching advisory IDs, the number of distinct versions checked
 and the number of lockfile entries skipped, such as local links or dependencies
-from other registries. A match means the version is affected, not that your code
-reaches the vulnerable behavior. The command does not change files or queue a repair.
+from other registries. Bundler sources that mix RubyGems.org and another registry
+are skipped because the lockfile does not say which registry supplied each gem.
+Platform builds of the same gem version are checked once.
+A match means the version is affected, not that your code reaches the vulnerable
+behavior. The command does not change files or queue a repair.
 
 Add `--fixes` to look up the matched advisories. Each finding then includes a
 `fixes` entry for each advisory:
@@ -51,7 +56,7 @@ Add `--fixes` to look up the matched advisories. Each finding then includes a
 - `reported`: OSV lists these fixed versions for the package. A version may be for
   a different release line. Check that a candidate is available, clears the other
   advisories and passes your project's tests before taking it.
-- `not_listed`: the advisory names no fixed npm version. This is not proof that
+- `not_listed`: the advisory names no fixed version. This is not proof that
   no fix exists. Until one is known, remove or replace the dependency and verify
   that it is absent from the lockfile.
 - `unavailable`: the advisory could not be read or did not describe that package.
