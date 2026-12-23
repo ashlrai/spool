@@ -152,6 +152,15 @@ class OfferReaderTests(unittest.TestCase):
             self.assertEqual(bad.stdout, b"")
             self.assertNotIn(b"PRIVATE", bad.stderr)
 
+    def test_oversized_input_says_to_send_only_usage_dialog_labels(self):
+        payload = json.dumps(dict(labels(), padding="x" * 8192)).encode()
+        bad = subprocess.run([sys.executable, "-I", "-S", "-O", SCRIPT],
+                             input=payload, capture_output=True, timeout=10)
+        self.assertEqual(bad.returncode, 1)
+        self.assertEqual(bad.stdout, b"")
+        self.assertIn(b"longer than 8192 bytes", bad.stderr)
+        self.assertIn(b"Usage dialog", bad.stderr)
+
     def test_unknown_time_zone_says_what_to_send(self):
         payload = json.dumps(dict(labels(), timezone="PRIVATE Time")).encode()
         bad = subprocess.run([sys.executable, "-I", "-S", "-O", SCRIPT],
