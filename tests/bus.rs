@@ -713,8 +713,7 @@ fn service_receipt_thread_and_local_ack_are_independent_idempotent_events() {
     assert_eq!(out.status.code(), Some(2));
     assert!(out.stdout.is_empty());
     let stderr = String::from_utf8_lossy(&out.stderr);
-    let message =
-        "delivery already confirmed, read its thread with bus thread --id work";
+    let message = "delivery already confirmed, read its thread with bus thread --id work";
     assert!(stderr.contains(message), "{stderr}");
     assert_eq!(state(), "delivered");
     assert_eq!(s.ok("bus thread --id work")["external_id"], stamp);
