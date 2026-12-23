@@ -68,6 +68,7 @@ somebody else's data, and messages in their name.
 | `tests/`, `adapters/test_*.py`, `desktop/tests/` | One file for each subject. |
 | `checks.json` | Every check, what it needs and how to run it. |
 | `docs/` | One page for each subject. |
+| `CHANGELOG.md` | What is new, for people. A release [writes its own entry](docs/releases.md#say-what-is-new). |
 
 ## How it is written
 
