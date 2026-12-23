@@ -44,7 +44,7 @@ while (root / "wait").exists():
 free += disk.get("free_frees", disk["frees"])
 file.write_text(json.dumps(dict(left=disk["left"] + disk["frees"], free=free, frees=0)))
 kind = lambda size, freed: dict(items=3, bytes=size, removable=freed, freed=freed)
-print(json.dumps(dict(version=1, observed_at=now, complete=True, busy=False, refused=disk.get("refused", {}), before=disk.get("before"), kinds=dict(
+print(json.dumps(dict(version=1, observed_at=now, complete=True, busy=disk.get("busy", False), refused=disk.get("refused", {}), before=disk.get("before"), kinds=dict(
     checks=kind(disk.get("checks", 62 << 30), disk["frees"]), caches=kind(0, 0), work=kind(0, 0), leftovers=dict(items=3, bytes=disk.get("leftovers", 210 << 30), removable=disk.get("old", 0), freed=0)))))
 "#;
 
@@ -548,6 +548,28 @@ fn a_full_disk_with_nothing_to_remove_asks_a_person_to_make_room() {
          wait there until it has 10.7 GB. Spool found nothing large to remove. Move or delete \
          files there yourself."
     );
+}
+
+#[test]
+fn a_full_disk_stays_cleaning_when_another_sweep_is_already_at_work() {
+    let place = Place::new();
+    place.stand_ins();
+    let disk = json!({"left":GIB,"frees":0,"busy":true,"checks":0,"leftovers":0});
+    place.write("disk-local.json", disk.to_string());
+    place.disk("studio", 500, 0);
+    place.add("mine", "here");
+    let mut shift = place.work(&["--for-seconds", "60"]);
+    let reads = || {
+        let text = fs::read_to_string(place.path("reads")).unwrap_or_default();
+        text.lines().filter(|line| *line == "local").count()
+    };
+    until("second reading", || reads() >= 2);
+    until("block", || place.job("mine").1 == "disk_full");
+    let told = fs::read_to_string(place.path("pool/.spool/queue/storage.json")).unwrap();
+    let told: Value = serde_json::from_str(&told).unwrap();
+    assert_eq!(told["local"]["status"], "cleaning", "{told}");
+    place.json("pool", &["queue", "stop"]);
+    assert!(shift.wait().unwrap().success());
 }
 
 #[test]

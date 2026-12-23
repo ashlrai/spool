@@ -125,9 +125,15 @@ impl Watch {
                 next = Instant::now() + SWEEP.max(began.elapsed() * 10);
                 // With plenty of room there is nothing to settle before the next look.
                 if full || disk.as_ref().is_none_or(|disk| disk.need() > 0) {
-                    let takes = look.map(|look| look.takes());
-                    let still = self.judge(read().as_ref(), Some(&takes));
-                    found = still.then_some(takes);
+                    if look.as_ref().is_ok_and(|look| look.busy) {
+                        if !self.judge(read().as_ref(), found.as_ref()) {
+                            found = None;
+                        }
+                    } else {
+                        let takes = look.map(|look| look.takes());
+                        let still = self.judge(read().as_ref(), Some(&takes));
+                        found = still.then_some(takes);
+                    }
                 }
             }
             if stopped.recv_timeout(LOOK) != Err(RecvTimeoutError::Timeout) {
