@@ -59,6 +59,23 @@ keeps what the model says and thinks.
 
 What it adds up to is under [Where the time goes](analytics.md#see-where-the-time-goes).
 
+## On your desktop
+
+The companion is a small spool that stays above your other windows. Turn it on in the
+app under Settings, This app, or in Spool's menu in the menu bar. It is off until then.
+
+- Each job at work is a thread in the color of its agent's maker. A bead runs along it.
+- A change that passed its checks ends in a knot, one that failed in a frayed end. Both
+  stay for ten minutes.
+- `(!)` says that something waits for you.
+- When no agent works, nothing moves. If your computer reduces motion, nothing ever does.
+
+Point at it to read the same in words. Drag it where you like, and pull its edge for
+another size. A click opens Spool, on what waits for you if there is something.
+
+How it looks is one function in a file of its own under `desktop/src/looks`. It gets the
+jobs and the time, and draws.
+
 ## From the command line
 
 ```sh
