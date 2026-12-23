@@ -296,6 +296,15 @@ class IssueTests(unittest.TestCase):
             self.assertEqual(newcomer.written("issues?state=open&direction=asc&"), [])
         self.assertIn(".pull_request == null", seen[0])
 
+    def test_report_explains_when_github_run_id_is_missing(self):
+        for env in ({}, {"GITHUB_RUN_ID": ""}):
+            with self.subTest(env=env), tempfile.TemporaryDirectory() as room, \
+                    patch.dict(os.environ, env, clear=True), \
+                    patch.object(newcomer, "github", side_effect=AssertionError("should not call GitHub")):
+                message = newcomer.main(["report", room])
+                self.assertIn("GITHUB_RUN_ID", message)
+                self.assertIn("GitHub Actions run ID", message)
+
 
 @unittest.skipIf(os.name == "nt", "stands in for the tools of a Unix shell")
 class PersonTests(unittest.TestCase):

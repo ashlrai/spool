@@ -302,10 +302,13 @@ def received(folder):
 
 
 def report(folder):
+    run_id = os.environ.get("GITHUB_RUN_ID")
+    if not run_id:
+        return "GITHUB_RUN_ID is not set. Set it to the GitHub Actions run ID before running report."
     failing = trouble(received(folder))
     issues = ((row["number"], thread(row) if failing else [row["body"]])
               for row in written("issues?state=open&direction=asc&") if STATE.search(row["body"]))
-    link = f"https://github.com/{REPO}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+    link = f"https://github.com/{REPO}/actions/runs/{run_id}"
     for method, route, fields in decide(failing, issues, link):
         print(method, route)
         github(route, "--method", method, "--input", "-", input=json.dumps(fields))
