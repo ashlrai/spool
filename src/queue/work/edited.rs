@@ -71,9 +71,8 @@ impl<'a> Source<'a> {
     fn load(&self, raw: &[u8]) -> Result<Pool> {
         self.allowed(raw)?;
         // Not from the file again: that may be another version by now.
-        let mut pool: Pool = crate::spec::parse(self.path, raw)?;
+        let pool: Pool = crate::spec::parse(self.path, raw)?;
         pool.validate()?;
-        crate::models::attach(&mut pool, self.state)?;
         meter::QueueMeters::new(&pool, &self.opts.recover_window, &self.opts.rolling_return)?;
         Ok(pool)
     }
