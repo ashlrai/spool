@@ -239,27 +239,46 @@ Linux ignores a closed lid where it lets Spool ask for that. Elsewhere a closed 
 empty battery or a rule of your company still wins. With `--allow-sleep` Spool leaves
 all of this alone.
 
+## Keep room for yourself
+
+A shift, the [loop](improve.md) and checks that nobody watches in a terminal have a low
+priority on this computer, so what you do yourself goes first. All checks and builds that
+they start here share three quarters of the cores. The others wait for their turn, and
+also while memory is short. What an agent starts by itself only has the low priority. With
+`--all-in`, a job that waits for its first check leaves its agent to others.
+
+```sh
+spool compute --cores 8
+```
+
+This lets them use eight cores from now on, and `auto` goes back to the usual share.
+**Spool** in the answer says how many are in use, how many always stay free and whether
+work waits. `spool check --jobs 4` uses its own four cores and waits for nobody.
+
 ## Learn from results
 
-With `--learn`, Spool looks at what happened before:
+Spool keeps how each job went, one line for each agent it asked. With `--learn`, this
+decides who gets the next one:
 
-- **Who delivers sooner goes first.** Spool adds up the time of each agent's last 20
-  calls within a day on this `family` and divides it by the results that passed. A failed
-  call costs extra, because somebody has to do the job again. Whoever needs more than
-  twice as long as the best goes after the others. An agent without such a call counts
-  like the best, to get a chance.
+- **Who delivers sooner goes first.** Spool adds up the time of each agent's last 200
+  jobs of this `family` within two weeks and divides it by those that went well. A
+  failure costs extra, because somebody has to do the job again. Whoever needs more than
+  twice as long as the best goes after the others. An agent without such a job counts
+  like the best, to get a chance. So does one with a failure among fewer than five jobs.
 - **A job can wait for a busy agent** that should still deliver before the free one. If
   that agent takes much longer than usual, the free one gets the job after all.
-- **Who fixed such a failure before comes next.** If A made the same wrong change twice
-  and B then got it right, on two different jobs, B gets the next such job right after A's
-  first failure. For this, the missions need three `attempts` and
-  [hints](protocol.md#tell-the-next-attempt-what-failed).
+- **What failed its check goes to the best.** In all-in mode, whoever does best at such
+  jobs alone gets the next attempt, if a call costs no more than one of the first agent.
 
-None of this moves a job past a limit or to a paid API you did not allow. For the first
-two, Spool leaves out what says nothing about an agent: a used-up plan, a refusal, an
-unknown end, a job with a note or one you sent back, and all that follows a job's first
-check. They begin anew when you change the pool, and work without `--live` counts apart.
-An agent that got the longer jobs of a `family` still looks slower than it is.
+A job went well when its check passed. In a [loop of improvements](improve.md) its change
+must not have broken the project either, and each language is a `family` of its own.
+
+None of this moves a job past a limit or to a paid API you did not allow. Spool leaves out
+what says nothing about an agent: a used-up plan, a refusal, an unknown end, a job with a
+note or one you sent back, and an attempt that already had help from a failed check. An
+agent counts by its name and model. A new model begins anew, another limit in the pool
+changes nothing. An agent that got the longer jobs of a `family` still looks slower than
+it is.
 
 **Why** in `spool queue status ID` says in one sentence what decided. **Learned** there
 means that somebody went after the others for being slow. The history stays on this

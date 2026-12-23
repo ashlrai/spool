@@ -14,7 +14,6 @@ mod work;
 pub use advance::Plan;
 pub(crate) use attribution::open_receipt;
 pub use discover::Discovery;
-pub(crate) use discover::retry_scope;
 
 use crate::{patch, show, spec::*, store::*};
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -201,8 +200,6 @@ struct Entry {
     learned: bool,
     #[serde(default)]
     evidence_recorded: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    recovery_recorded: Option<bool>,
     /// Why its first agent got the job, or what the job waits for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     why: Option<String>,
@@ -968,7 +965,6 @@ impl Queue<'_> {
             candidate_sha256: None,
             learned: false,
             evidence_recorded: false,
-            recovery_recorded: None,
             why: None,
         };
         save(&stage.path().join("receipt.json"), &e)?;
