@@ -197,6 +197,44 @@ fn a_reader_that_takes_only_empty_odd_text_is_refused() {
 }
 
 #[test]
+fn odd_text_is_hashed_once_when_first_seen() {
+    use std::{
+        collections::HashMap,
+        hash::{Hash, Hasher},
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
+    struct Counted {
+        byte: u8,
+        hashes: Arc<AtomicUsize>,
+    }
+    impl Hash for Counted {
+        fn hash<H: Hasher>(&self, state: &mut H) {
+            self.hashes.fetch_add(1, Ordering::Relaxed);
+            self.byte.hash(state);
+        }
+    }
+    impl PartialEq for Counted {
+        fn eq(&self, other: &Self) -> bool {
+            self.byte == other.byte
+        }
+    }
+    impl Eq for Counted {}
+    let hashes = Arc::new(AtomicUsize::new(0));
+    let key = |byte| Counted {
+        byte,
+        hashes: hashes.clone(),
+    };
+    let mut known = HashMap::new();
+    assert_eq!(odd::unseen(&mut known, key(1), |_| true), Some(true));
+    assert_eq!(hashes.load(Ordering::Relaxed), 1);
+    assert_eq!(odd::unseen(&mut known, key(1), |_| true), None);
+    assert_eq!(hashes.load(Ordering::Relaxed), 2);
+}
+
+#[test]
 fn odd_text_that_comes_up_again_is_not_read_again() {
     use std::{
         collections::HashSet,

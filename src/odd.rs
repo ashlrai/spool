@@ -1,7 +1,7 @@
 //! Odd text for the tests of everything that reads what others wrote. A seed
 //! always gives the same text, so what went wrong once goes wrong again.
 use std::{
-    collections::HashSet,
+    collections::{HashMap, hash_map::Entry},
     ops::Range,
     sync::{Arc, Mutex, mpsc},
     time::Duration,
@@ -129,6 +129,21 @@ pub(crate) fn word(text: &[u8], at: usize) -> Range<usize> {
     from..to.map_or(text.len(), |i| at + i)
 }
 
+pub(crate) fn unseen<T: Eq + std::hash::Hash>(
+    known: &mut HashMap<T, ()>,
+    text: T,
+    read: impl FnOnce(&T) -> bool,
+) -> Option<bool> {
+    match known.entry(text) {
+        Entry::Occupied(_) => None,
+        Entry::Vacant(entry) => {
+            let took = read(entry.key());
+            entry.insert(());
+            Some(took)
+        }
+    }
+}
+
 /// Give a reader a lot of odd text. It says whether it took each one. The one
 /// that makes it panic, or never come back, is named. A text that comes up again
 /// keeps its first answer and is not read again.
@@ -146,15 +161,12 @@ pub(crate) fn each_from<S: AsRef<[u8]> + Send + 'static>(
     let (done, end) = mpsc::channel();
     let now = given.clone();
     std::thread::spawn(move || {
-        let mut known = HashSet::new();
+        let mut known = HashMap::new();
         let mut give = |text: Vec<u8>| {
-            if known.contains(&text) {
-                return None;
-            }
-            text.clone_into(&mut now.lock().unwrap());
-            let took = read(&text);
-            known.insert(text);
-            Some(took)
+            unseen(&mut known, text, |text| {
+                text.clone_into(&mut now.lock().unwrap());
+                read(text)
+            })
         };
         if !valid.iter().all(|text| give(text.clone()).unwrap_or(true)) {
             return done.send(None);
