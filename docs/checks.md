@@ -187,11 +187,14 @@ Do you have [more than one](three-macs.md)? Name those that may help in `checks`
 "checks": ["spool-mini", "spool-studio"]
 ```
 
+A `spool check` in the project that this factory [improves](improve.md) uses them then, and so
+does [what lands by itself](improve.md#checks). For another project, name the pool:
+
 ```sh
 spool --pool ~/spool-home/pool.json check
 ```
 
-[What lands by itself](improve.md#checks) uses them too. Spool gives them a check when this
+Spool gives them a check when this
 computer is full, or has nothing free for it, and they are likely to be done sooner. It
 learns how long each check takes on each computer. `--away` leaves everything they can do to
 them, also when there is room here.
@@ -217,9 +220,13 @@ proven there is proven here before anything is said about it.
 A pass there counts here too, for the versions of `tools` on that computer. If yours are
 newer, only CI tells what they would say.
 
-The checks run with your rights on that computer, as they do here. So name no pool when you
-check a change that a stranger sent and you did not read. Without `--pool`, nothing leaves this
-computer, even if the project has a `pool.json`.
+The checks run with your rights on that computer, as they do here. So a change that somebody
+else sent stays here, as long as you name no pool. Spool knows it by its branch, which follows
+a request or another repository, as after `gh pr checkout`. Without a branch, and in a copy
+with another `origin`, nothing leaves this computer either. Did you fetch a change in another
+way and not read it yet? `spool check --jobs 4` keeps all of it here.
+
+A `pool.json` that only lies in the project counts for nothing.
 
 ## In CI
 
