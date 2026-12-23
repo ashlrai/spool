@@ -111,10 +111,6 @@ impl Options {
                 .canonicalize()
                 .with_context(|| format!("invalid repair pin {name:?}"))?;
             ensure!(
-                file.starts_with(&root),
-                "keep checker pins inside the repair root: {name:?}"
-            );
-            ensure!(
                 !files
                     .iter()
                     .any(|p| root.join(p).canonicalize().is_ok_and(|p| p == file)),

@@ -51,6 +51,20 @@ if mode == 'lost':
     sys.exit(70)
 said = root/'answer'
 body = dict(answer=said.read_text(encoding='utf-8') if said.exists() else 'The approved reply.', action='pause')
+if mode == 'talk':
+    said = json.dumps(dict(brief='', edits={'answer.json':json.dumps(body)}))
+    def tell(**line):
+        print(json.dumps(line), file=sys.stderr, flush=True)
+    tell(n=1, kind='thinking', at=0)
+    if os.environ.get('LC_SPOOL_TEXT') == '1':
+        tell(thought='Is it ')
+        tell(thought=os.environ.get('LEAD_TEST_KEY', '') + ' safe\u202e?')
+        tell(text=said[:said.index('approved')])
+        while not (root/'go').exists():
+            time.sleep(.02)
+        tell(text=said[said.index('approved'):])
+        rows = [dict(model='claude-opus-5-6', input=1000, output=2000), dict(model=(root/'go').read_text() or None, output=5)]
+        tell(used=[row for row in rows if row['model']])
 if mode == 'malformed':
     body.update(command='PRIVATE_COMMAND')
 print(json.dumps(dict(brief='PRIVATE_BRIEF', edits={'answer.json':json.dumps(body)})))
@@ -214,10 +228,11 @@ fn the_leader_asks_a_person_and_knows_the_answer_in_its_next_turn() {
 fn ordered_solo_writer_sees_frozen_fleet_and_private_conversation_only() {
     let f = Fixture::new();
     let result = f.cli(LEAD, TURN, 0);
+    assert!(result["elapsed_ms"].is_u64());
     assert_eq!(
         result,
         json!({"version":1,"status":"verified","id":"turn","writer":"primary",
-        "units":1,"handoffs":0,"answer":"The approved reply.","action":"pause"})
+        "elapsed_ms":result["elapsed_ms"],"units":1,"handoffs":0,"answer":"The approved reply.","action":"pause"})
     );
     let request = f.read("primary.input");
     let raw = request.to_string();
@@ -816,6 +831,27 @@ fn unauthorized_or_impossible_writers_cannot_trigger_polling() {
         assert_eq!(f.cli(&args, TURN, 0)["writer"], "local");
         assert!(!f.calls().contains("meter"), "unexpected poll for {reason}");
         assert!(!f.calls().contains("next"));
+    }
+}
+
+#[test]
+fn who_cannot_answer_is_passed_over_without_a_call() {
+    for reason in ["used up", "turned off", "signed out"] {
+        let mut f = Fixture::new();
+        match reason {
+            "used up" => {
+                f.pool["groups"]["paid"]["windows"] = json!(["week"]);
+                f.pool["groups"]["grant"]["windows"] = json!([]);
+                f.write("remaining", "0");
+            }
+            "turned off" => f.pool["resources"]["primary"]["disabled"] = json!(true),
+            "signed out" => f.write("primary.offline", ""),
+            _ => unreachable!(),
+        }
+        let result = f.cli(LEAD, TURN, 0);
+        assert_eq!(result["writer"], "next", "{reason}");
+        assert_eq!(json!([result["units"], result["handoffs"]]), json!([1, 0]));
+        assert!(!f.dir.path().join("primary.input").exists(), "{reason}");
     }
 }
 
@@ -2688,4 +2724,68 @@ fn one_turn_can_have_another_model_of_the_account_on_its_own_limit() {
         f.read("claude.args"),
         json!(["--model", "opus", "--effort", "low"])
     );
+}
+
+#[test]
+fn what_the_leader_thinks_and_says_can_be_followed_while_it_works() {
+    let mut f = Fixture::new();
+    f.pool["resources"]["primary"]["env"] = json!(["LEAD_TEST_KEY"]);
+    f.write("primary", "talk");
+    f.write("pool.json", &f.pool.to_string());
+    let spool = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
+        command.args(args).current_dir(f.dir.path());
+        command.env("LEAD_TEST_KEY", "hunter2-hunter2");
+        command.stdout(Stdio::piped()).stderr(Stdio::null());
+        command
+    };
+    let mut asked = spool(LEAD).stdin(Stdio::piped()).spawn().unwrap();
+    let mut input = asked.stdin.take().unwrap();
+    input.write_all(TURN.as_bytes()).unwrap();
+    drop(input);
+    let call = || {
+        let out = spool(&["trace", "turn"]).output().unwrap().stdout;
+        let events = String::from_utf8(out).unwrap();
+        let mut events = events
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap());
+        events.find_map(|e| Some(e["calls"][0].clone()).filter(|call| call["text"].is_string()))
+    };
+    let ends = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let seen = loop {
+        if let Some(seen) = call() {
+            break seen;
+        }
+        assert!(std::time::Instant::now() < ends, "no word of it");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    assert_eq!(seen["text"], "The ");
+    assert_eq!(seen["thought"], "Is it [LEAD_TEST_KEY] safe?");
+    assert_eq!(seen["steps"][0]["kind"], "thinking");
+    f.write("go", "");
+    let done = asked.wait_with_output().unwrap();
+    assert!(done.status.success());
+    assert_eq!(call().unwrap()["text"], "The approved reply.");
+    let costs = |receipt: &Value| {
+        assert!(receipt["elapsed_ms"].as_u64().unwrap() > 0);
+        receipt["bills"].clone()
+    };
+    let bill = json!([{"tokens":3000,"micro_usd":44_000,"billing":"subscription"}]);
+    let receipt: Value = serde_json::from_slice(&done.stdout).unwrap();
+    assert_eq!(costs(&receipt), bill);
+    // The app reads it from the history. A cost without a part of it is none.
+    f.write("go", "someone-elses-model");
+    let next: Vec<_> = LEAD.iter().map(|s| s.replace("turn", "later")).collect();
+    let mut next = spool(&next.iter().map(String::as_str).collect::<Vec<_>>());
+    let mut next = next.stdin(Stdio::piped()).spawn().unwrap();
+    let mut input = next.stdin.take().unwrap();
+    input.write_all(TURN.as_bytes()).unwrap();
+    drop(input);
+    assert!(next.wait().unwrap().success());
+    let history = f.cli(&["lead", "--history"], "", 0);
+    assert_eq!(
+        costs(&history["turns"][0]),
+        json!([{"tokens":3005,"billing":"subscription"}])
+    );
+    assert_eq!(costs(&history["turns"][1]), bill);
 }
