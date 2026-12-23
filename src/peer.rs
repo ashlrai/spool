@@ -20,6 +20,7 @@ const PATH: &str = "spool-home/worker.py";
 // a version that is missing here would count as a file that a person changed.
 // Locally modified, unrecognized and custom-path adapters remain untouched.
 const PREVIOUS: &[&str] = &[
+    "93c7e87a5b82f5a322c47ad7d51392c40c0ec5d47a1041e299f9574ccc18fdcc", // 525ec0a
     "c2c79246bb39bc136c34a01e2837407f868b6d97c0431b2572c1f2880b752731", // 1139665
     "3f211dca7201e8fe42bebc7152f72fa3d0873895d30f790c8ae6088af5538b57", // d5d97a9
     "7c62b899ad6ebd5528fd77713410e6a8241234bb06d0eda7d96b843cb894d0ba", // 32baf95
@@ -54,7 +55,6 @@ const PREVIOUS: &[&str] = &[
     "5775a538e8b69957ce78f99879f09a3ab77e69a938862cbf031c92c13979bfeb", // bfa4bcd
     "66447bfefb6cdf1b017e2b7fe1cd9c5d4a13ae456624b4f51ae8b0240dc985bf", // 0730387
     "2740a738b18a5dc0e7b0f988581e2274d9ce91ba39e08ab17982133974a78861", // 0b5f981
-    "c2c79246bb39bc136c34a01e2837407f868b6d97c0431b2572c1f2880b752731", // 1139665
 ];
 
 /// The same for adapters/fence.py, which goes with the worker.
