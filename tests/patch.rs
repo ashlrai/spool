@@ -206,6 +206,35 @@ fn git_sees_only_the_changed_files() {
 }
 
 #[test]
+fn a_repository_around_the_temporary_files_cannot_run_filters() {
+    let tmp = project();
+    let root = tmp.path();
+    let expected = spool(root, "patch");
+    assert!(expected.status.success());
+    let reached = root.join("reached");
+    let filter = format!(": > '{}'; cat", reached.display());
+    git(root, &["init", "-q"]);
+    git(root, &["config", "filter.outside.clean", &filter]);
+    git(root, &["config", "filter.outside.smudge", &filter]);
+    fs::write(root.join(".gitattributes"), "* filter=outside\n").unwrap();
+    let inside = root.join("tmp");
+    fs::create_dir(&inside).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .env("TMPDIR", &inside)
+        .args(["patch", "mission.json", "--id", "repair"])
+        .output()
+        .unwrap();
+    assert!(!reached.exists(), "a repository filter ran");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.stdout, expected.stdout);
+}
+
+#[test]
 fn changed_inputs_say_how_to_continue() {
     let tmp = project();
     let root = tmp.path();

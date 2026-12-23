@@ -19,7 +19,7 @@ const TOOLS: &str = "cargo test|cargo nextest run|cargo clippy|cargo check|cargo
     go vet|staticcheck|golangci-lint run|pytest|unittest|ruff check|ruff format|black|isort|\
     flake8|pylint|mypy|pyright|node --test|bun test|eslint|tsc|prettier|vitest run|jest|mocha";
 /// What can stand before it.
-const THROUGH: &str = "python3 -m |npx --no-install |pnpm exec |bunx |yarn ";
+const THROUGH: &str = "python3 -m |npx --no-install |pnpm exec |bunx |yarn |uv run |poetry run ";
 /// Tools that change files, unless one of `LOOK` tells them not to.
 const FORMAT: &str = "fmt gofmt gofumpt goimports shfmt rustfmt clang-format prettier black isort \
     format";
@@ -240,7 +240,12 @@ fn more(run: &str) -> Option<&str> {
 /// Why a command is no check, whatever it is called.
 fn unfit(run: &str) -> Option<&'static str> {
     let has = |list: &str| run.split(' ').any(|w| one_of(w, list));
-    let formats = run.split(' ').take(3).any(|w| one_of(w, FORMAT));
+    let bare = THROUGH.split('|').find_map(|t| run.strip_prefix(t));
+    let formats = bare
+        .unwrap_or(run)
+        .split(' ')
+        .take(3)
+        .any(|w| one_of(w, FORMAT));
     if has("--fix --write --apply --in-place --update --updateSnapshot --install-types")
         || formats && (has("-w -i") || !has(LOOK))
     {
@@ -272,7 +277,7 @@ fn tool(run: Vec<String>) -> Result<Group, String> {
         return Err(why.into());
     }
     let mut fix = vec![];
-    if run.iter().take(3).any(|w| one_of(w, FORMAT)) {
+    if bare.split(' ').take(2).any(|w| one_of(w, FORMAT)) {
         fix = run.iter().filter(|w| !one_of(w, LOOK)).cloned().collect();
         fix.pop_if(|last| last == "--");
         if name == "prettier" {
@@ -767,9 +772,10 @@ fn tools(repo: &Path, files: &Files, drafts: &[Draft]) -> Vec<Vec<String>> {
         [&draft.group.run[..words], &argv("--version")].concat()
     });
     let mut out: Vec<Vec<String>> = vec![];
+    let mut tried = BTreeSet::new();
     for tool in languages.map(|(_, tool)| argv(tool)).chain(own) {
         let answer = || transport::invoke(&tool, repo, &[], 30_000, 1 << 16, &[]);
-        if !out.contains(&tool) && answer().is_ok_and(|o| o.success) {
+        if tried.insert(tool.clone()) && answer().is_ok_and(|o| o.success) {
             out.push(tool);
         }
     }

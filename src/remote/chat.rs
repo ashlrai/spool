@@ -570,9 +570,12 @@ enum Order {
 }
 
 /// Only a message that is exactly a command acts as one. Anything longer or
-/// looser is a question for the leader, who can suggest but never act.
+/// looser is a question for the leader, who can suggest but never act. Only a
+/// mail signature may follow, after an empty line or its own "--".
 fn order(text: &str) -> Order {
-    let first = text.trim().lines().next().unwrap_or_default().trim();
+    let mut lines = text.trim().lines();
+    let first = lines.next().unwrap_or_default().trim();
+    let more = lines.next().is_some_and(|l| !matches!(l.trim(), "" | "--"));
     let bare = first
         .strip_prefix('/')
         .unwrap_or(first)
@@ -581,6 +584,10 @@ fn order(text: &str) -> Order {
     let words: Vec<_> = lower.split_whitespace().collect();
     // IDs keep the case they were written in.
     let written: Vec<_> = bare.split_whitespace().collect();
+    // Only a note goes on below its first line.
+    if more && words.first() != Some(&"note") {
+        return Order::Ask;
+    }
     match words[..] {
         ["help" | "commands"] => Order::Help,
         // Telegram sends this by itself when a chat opens.
@@ -1234,6 +1241,9 @@ mod tests {
             ("run 0", Order::Ask),
             ("run the tests on main", Order::Ask),
             ("stop the auth job", Order::Ask),
+            ("stop\nthe auth job", Order::Ask),
+            ("cancel fix-auth\nor should we keep it?", Order::Ask),
+            ("status\n-- \nSam", Order::Status),
             ("should I cancel fix-auth?", Order::Ask),
             ("cancel", Order::Ask),
             ("note", Order::Ask),

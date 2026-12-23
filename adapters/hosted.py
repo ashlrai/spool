@@ -747,7 +747,7 @@ def parse(argv):
 
 
 def main():
-    args = None
+    args = result = None
     code = 0
     try:
         args = parse(sys.argv[1:])
@@ -773,7 +773,11 @@ def main():
                         result = dict(version=1, status="reviewed", plan_sha256=key,
                                       expires_at=args.expires_at, environment_verified=False, billing="unknown")
     except Exception as exc:
-        if args and args.operation == "worker":
+        if result is not None:
+            # Only removing the temporary directory can fail after there is a
+            # result. That must not discard a finished, paid turn.
+            pass
+        elif args and args.operation == "worker":
             if args.probe:
                 if isinstance(exc, Stop) and str(exc) in ("already_attempted", "expired_review", "model_missing"):
                     evidence = "model_missing" if str(exc) == "model_missing" else "worker_unavailable"
