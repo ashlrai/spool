@@ -1321,3 +1321,20 @@ fn grant_review_never_opens_a_tab_and_separates_provider_consent() {
     }
     assert!(!r.root.join(".spool").exists());
 }
+
+#[test]
+fn unregister_refuses_a_modified_manifest_with_duplicate_keys() {
+    let f = Reader::registered();
+    let path = f.registry("chrome");
+    let good = fs::read_to_string(&path).unwrap();
+    let duplicate = good.replacen('{', "{\"path\":\"PRIVATE_SCRIPT\",", 1);
+    fs::write(&path, &duplicate).unwrap();
+    f.link("unregister", "chrome", ID, 2);
+    assert_eq!(fs::read_to_string(&path).unwrap(), duplicate);
+    assert!(
+        f.root
+            .join(READER)
+            .join(format!("host-chrome-{ID}"))
+            .exists()
+    );
+}

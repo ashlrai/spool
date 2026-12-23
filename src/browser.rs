@@ -436,8 +436,11 @@ fn link(opts: Link, register: bool) -> Result<Value> {
             }
             Err(e) => return Err(e.into()),
         };
+        let expected_bytes = serde_json::to_vec_pretty(&expected)?;
         ensure!(
-            meta.is_file() && read::<Value>(&path)? == expected,
+            meta.is_file()
+                && inspect_file(&path, Some(0o600), 16 * 1024)
+                    .is_ok_and(|raw| raw == expected_bytes),
             "registration does not match this directory and extension"
         );
         // Remove the manifest last so an interrupted cleanup can be retried.
