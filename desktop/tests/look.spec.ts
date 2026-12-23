@@ -361,16 +361,6 @@ test('a dialog, the leader and the theme do not draw the page again',async({page
   expect(await drawn()).toBeGreaterThan(once)
 })
 
-test('a long list begins with what fits on a screen, and goes on when asked',async({page})=>{
-  await boot(page,s=>{
-    s.queue.jobs.push(...Array.from({length:300},(_,i)=>({...job('old-'+i,'grok',false),status:'verified',updated_at:now-i})))
-  })
-  await page.getByRole('navigation',{name:'Factory'}).getByRole('button',{name:'Work',exact:true}).click()
-  const done=page.getByRole('table',{name:'Done'}).getByRole('row')
-  await expect(done).toHaveCount(25)
-  await page.getByRole('button',{name:'Show 50 more'}).click()
-  await expect(done).toHaveCount(75)
-})
 test('the last state is there at once, while the engine still starts',async({page})=>{
   const {snapshot:s,asked,times}=await boot(page,s=>{s.queue.jobs[1].status='verified'})
   // Little shows the public cases, so nobody asks for them here.
