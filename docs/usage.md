@@ -105,6 +105,32 @@ because A's one call stays good until the week is over.
 Never add the rows. Two workers can live from the same plan. The mix below them counts
 each limit once.
 
+## What a job takes
+
+No agent works for nothing, and each is paid in its own way. Every account says what one
+job takes of it, under its name in the app and at the end of `spool usage`:
+
+```text
+Antigravity          A job takes at most about 0.04% of Antigravity's week, from 46
+                     jobs.
+OpenAI organization  A job costs about $0.12, from 7 jobs.
+This computer        A job keeps the computer busy for about 15 min, from 13 jobs. Its
+                     model server held 18.0 GB of memory. The size on disk is not known.
+```
+
+- **A plan** gives a share of its longest limit. It comes from the readings before and
+  after the jobs. You may use the same plan meanwhile, so a job took at most that much.
+  Fewer than five jobs say too little.
+- **An API key or a credit** gives money, at the [prices of the maker](analytics.md).
+- **A model on your own computer** gives the time it kept the computer busy, and the
+  memory that its server held. Spool does not know how much power it took.
+
+These are averages of the last two weeks. What nobody measured is not known, and the
+account says that. In `spool usage` and `spool status` as JSON it is `cost` of each
+account: `says` is the sentence, and beside it stand `jobs`, `percent_per_job` with its
+`limit`, `micro_usd_per_job`, `seconds_per_job` and `memory_bytes`, as far as they are
+known. For a plan the money is what the job would have cost at API prices.
+
 ## Limits of your own
 
 Set a limit where the provider has none, or a lower one than it has. In `pool.json`:
@@ -208,9 +234,36 @@ within the hour. Until then Spool takes the week for used up.
 
 ## Credits that expire
 
-OpenAI and Anthropic give credits with an end date. Spool reads the grant that ends
-first and counts what is left of that one. It does not add grants up. When one is used
-up, the next one takes over only if a fresh reading shows the old one at zero.
+OpenAI and Anthropic give credits with an end date, and offer no way to ask for what is
+left. Look on [Anthropic's](https://platform.claude.com/spending/billing) or
+[OpenAI's page](https://platform.openai.com/settings/organization/billing/credit-grants) and
+tell Spool once:
+
+```sh
+spool credit anthropic --left 180 --of 200 --ends 2030-01-20 --monthly
+spool credit openai --left 0 --of 300 --ends 2030-02-01
+spool credit anthropic --left 180 --of 200 --ends 2030-01-20 --monthly \
+  --blocked-until 2030-01-01 --because "its own spending limit"
+```
+
+- `--ends` is the last day. Spool stops when that day begins in UTC. For a time, write it
+  in UNIX seconds. If there are several credits, name the one that ends first.
+- `--monthly` says that a new one comes when this one ends. Then its row in the pool says so,
+  until you enter it.
+- `--blocked-until` is for a page that says you reached a limit of the organization. Until
+  then no call goes there, also if there is credit.
+
+From then on Spool takes off what its own calls cost at the prices of the provider, and
+says "about". It cannot see what other programs use. Say it again whenever you look.
+
+A call goes out only if the credit covers the most that it can cost, which is all the text
+it may have and the longest answer. What it did not need comes back when it ends. Spool
+also needs [the key](providers.md#api-credits) and a worker of the group. The credit that
+ends first is used first, like any other limit.
+
+A reader in Chrome can [read the same page](browser.md) instead. It takes the grant that ends
+first and does not add grants up. When one is used up, the next one takes over only if a
+fresh reading shows the old one at zero.
 
 Check that your key belongs to the organization on the page, because Spool cannot see
 that. When the credits are gone, the provider may charge your card. Set a hard limit

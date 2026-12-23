@@ -273,6 +273,8 @@ export async function collect(query, options, config) {
           event.duration_api_ms === 0 &&
           event.usage?.input_tokens === 0 &&
           event.usage?.output_tokens === 0 &&
+          (event.usage?.cache_creation_input_tokens ?? 0) === 0 &&
+          (event.usage?.cache_read_input_tokens ?? 0) === 0 &&
           empty(event.modelUsage) &&
           none(event.permission_denials),
       );
@@ -290,7 +292,12 @@ export async function collect(query, options, config) {
   } finally {
     clearTimeout(timer);
     approve(false);
-    stream.close();
+    try {
+      stream.close();
+    } catch {
+      // A client can already be closed. That says nothing about the reading,
+      // and must not hide why there is none.
+    }
   }
 }
 

@@ -447,7 +447,7 @@ else:
             lookup.assert_not_called()
 
     def test_invalid_macos_username_is_private_and_stops_before_dispatch(self):
-        args = SimpleNamespace(provider="claude", model=None, effort=None, fast=False, timeout=2, quota_events=True, replace=False)
+        args = SimpleNamespace(provider="claude", model=None, effort=None, fast=False, timeout=2, quota_events=True, replace=False, steps=worker.Steps())
         with (
             patch.dict(os.environ, self.env, clear=True),
             patch.object(sys, "platform", "darwin"),

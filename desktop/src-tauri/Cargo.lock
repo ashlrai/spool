@@ -2672,6 +2672,9 @@ name = "spool-desktop"
 version = "0.1.11"
 dependencies = [
  "anyhow",
+ "block2",
+ "objc2",
+ "objc2-foundation",
  "rfd",
  "serde",
  "serde_json",

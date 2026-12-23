@@ -49,6 +49,7 @@
 //! contacts nobody, and returns nothing once a thing is settled, however that
 //! came about. Nobody has to take an entry away.
 mod sources;
+pub(crate) mod tell;
 use crate::{
     overview,
     queue::{improve, notes},
@@ -144,6 +145,8 @@ enum Action {
         #[arg(long, requires = "kind")]
         off: bool,
     },
+    /// See or choose when you are told that something waits.
+    Tell(tell::Choice),
 }
 
 #[derive(clap::Args)]
@@ -376,6 +379,7 @@ struct Book {
     tries: Map<(usize, u64)>,
     /// How the last answer goes or went, what to say about it, and since when.
     runs: Map<(State, String, u64)>,
+    tell: tell::Tell,
 }
 
 impl Book {
@@ -458,7 +462,9 @@ pub(crate) fn list(pool: &Pool, state: &Path, data: &Value) -> Value {
     let done = book.runs.iter().filter(|(_, run)| fresh(run));
     let done = done.map(|(id, (_, says, at))| json!({"id":id,"says":says,"at":at}));
     let done: Vec<_> = done.collect();
-    json!({"entries":entries,"done":done,"always":book.kinds()})
+    let entries: Vec<_> = entries.iter().map(|entry| json!(entry)).collect();
+    let tell = book.tell.report(&entries);
+    json!({"entries":entries,"done":done,"always":book.kinds(),"tell":tell})
 }
 
 fn everything(pool: &Pool, state: &Path) -> Result<(Book, Vec<Entry>)> {
@@ -926,14 +932,15 @@ pub fn run(pool: &Pool, state: &Path, path: &Path, options: Options) -> Result<V
         );
         Ok(())
     };
+    let look = || {
+        let mut data = overview::run(pool, state, overview::Options::offline())?;
+        let mut inbox = data["inbox"].take();
+        inbox["version"] = json!(1);
+        inbox["as_of"] = data["as_of"].take();
+        anyhow::Ok(inbox)
+    };
     match options.action {
-        None => {
-            let mut data = overview::run(pool, state, overview::Options::offline())?;
-            let mut inbox = data["inbox"].take();
-            inbox["version"] = json!(1);
-            inbox["as_of"] = data["as_of"].take();
-            Ok(inbox)
-        }
+        None => look(),
         Some(Action::Answer { id, answer: said }) => {
             by_a_person()?;
             let said = match said {
@@ -951,6 +958,12 @@ pub fn run(pool: &Pool, state: &Path, path: &Path, options: Options) -> Result<V
         }) => {
             by_a_person()?;
             always((pool, state, path), &kind, !off)
+        }
+        Some(Action::Tell(choice)) => {
+            if !choice.looks() {
+                by_a_person()?;
+            }
+            tell::choose(state, &look()?, choice)
         }
     }
 }
@@ -997,6 +1010,18 @@ pub fn text(data: &Value) -> String {
     let mut out = String::new();
     if let Some(done) = data["answered"].as_array() {
         let _ = writeln!(out, "Answered: {}.", done.len());
+    }
+    if let Some(about) = data["about"].as_str() {
+        let about = match about {
+            "stops" => "only what a job waits for",
+            _ => "everything that waits for you",
+        };
+        let quiet = data["quiet"].as_str().unwrap_or("none");
+        let app = if data["app"] == true { "yes" } else { "no" };
+        let _ = writeln!(
+            out,
+            "You are told {about}.\n  Quiet hours  {quiet}\n  In the app   {app}\n"
+        );
     }
     let entries = rows(data, "entries");
     for done in rows(data, "done") {

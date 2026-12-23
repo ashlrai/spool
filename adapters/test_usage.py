@@ -757,6 +757,20 @@ print(json.dumps({"id":2, "error":%r}), flush=True)
             self.assertEqual(usage.agy_groups(data), groups)
             self.assertEqual(folds, names)
 
+    def test_agy_selecting_a_group_scans_the_rows_once(self):
+        scans = []
+
+        class Rows(list):
+            def __iter__(self):
+                scans.append(1)
+                return super().__iter__()
+
+        data = agy()
+        rows = Rows(data["command"]["data"]["groups"])
+        data["command"]["data"]["groups"] = rows
+        self.assertIn("5h", usage.agy_limits(data, "Gemini Models"))
+        self.assertEqual(scans, [1])
+
     def inventory(self, data, *args):
         before = int(time.time())
         result = self.invoke(data, *INVENTORY, *args)

@@ -116,6 +116,27 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(read("macos", return_value=9000 * m.GIB), 1000)
         self.assertEqual(read("linux", return_value=300 * m.GIB), 40)
 
+    def test_mac_available_stops_if_corefoundation_returns_no_url(self):
+        class CoreFoundation:
+            @staticmethod
+            def CFURLCreateFromFileSystemRepresentation(*_args):
+                return None
+
+            @staticmethod
+            def CFURLCopyResourcePropertyForKey(*_args):
+                raise AssertionError("must not query a null url")
+
+            @staticmethod
+            def CFNumberGetValue(*_args):
+                raise AssertionError("must not read a null number")
+
+            @staticmethod
+            def CFRelease(*_args):
+                raise AssertionError("must not release a null url")
+
+        with patch.object(m.c, "CDLL", return_value=CoreFoundation()):
+            self.assertIsNone(m.mac_available("/Users/example"))
+
     @unittest.skipUnless(sys.platform == "darwin", "CoreFoundation")
     def test_the_real_reading_of_a_mac_is_at_least_what_is_free(self):
         together.outside(self, "The Mac's own answer")
@@ -509,6 +530,52 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(still_open, [])
         # A handle is as wide as a pointer. By default ctypes would cut it off.
         self.assertIs(open_process.restype, c.c_void_p)
+
+    def test_windows_running_skips_memory_and_time_calls_for_other_programs(self):
+        paths = {1: "C:\\Program Files\\Ollama\\ollama.exe"}
+        paths.update({pid: f"C:\\Windows\\worker{pid}.exe" for pid in range(2, 22)})
+        calls = {"memory": 0, "times": 0}
+        still_open = []
+
+        class Kernel:
+            @staticmethod
+            def K32EnumProcesses(ids, size, used):
+                ids[:len(paths)] = list(paths)
+                used._obj.value = 4 * len(paths)
+                return 1
+
+            @staticmethod
+            def OpenProcess(_rights, _inherit, pid):
+                still_open.append(pid.value)
+                return pid.value
+
+            @staticmethod
+            def QueryFullProcessImageNameW(program, _flags, path, _length):
+                path.value = paths[program.value]
+                return 1
+
+            @staticmethod
+            def K32GetProcessMemoryInfo(_program, memory, _size):
+                calls["memory"] += 1
+                memory._obj.used = 2 * m.GIB
+                return 1
+
+            @staticmethod
+            def GetProcessTimes(_program, _made, _ended, kernel, user):
+                calls["times"] += 1
+                kernel._obj.value, user._obj.value = 10_000_000, 5_000_000
+                return 1
+
+            @staticmethod
+            def CloseHandle(program):
+                still_open.remove(program.value)
+
+        host = m.Windows.__new__(m.Windows)
+        host.kernel = Kernel()
+        self.assertEqual(m.model_servers(host.running()), [
+            dict(name="Ollama", memory_bytes=2 * m.GIB, cpu_ms=1500)])
+        self.assertEqual(calls, {"memory": 1, "times": 1})
+        self.assertEqual(still_open, [])
 
     def test_windows_physical_fallback_never_substitutes_commit_for_swap(self):
         class Limited:

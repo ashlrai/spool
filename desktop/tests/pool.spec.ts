@@ -105,6 +105,28 @@ const cutOff=(all:Locator)=>all.evaluateAll(all=>all.filter(e=>{
 }).map(e=>e.textContent))
 const headings=(pool:Locator)=>pool.getByRole('heading',{level:3})
 
+test('a credit that somebody entered shows its dollars, what blocks it and its next step',async({page})=>{
+  const entered=(extra:Partial<Account>,limit:Partial<Limit>)=>({...credit,workers:[],groups:[],...extra,limits:[{...credit.limits[0],percent_left:75,dollars_left:150,dollars:200,...limit}]})
+  const accounts=[
+    entered({state:'needs_key',needs_key:'ANTHROPIC_API_KEY',fix:'key',note:'It needs the key ANTHROPIC_API_KEY, and Spool has none.'},{ends_at:now+28*day}),
+    entered({id:'openai',name:'OpenAI organization',maker:'OpenAI',mark:'openai'},{percent_left:.5,dollars_left:1.5,dollars:300,estimated:true}),
+    entered({id:'anthropic-2',name:'Second organization',state:'blocked'},{state:'blocked',resets_at:now+9*day,ends_at:now+28*day,note:'What blocks it: its own spending limit.'}),
+  ]
+  const {account,tip,errors}=await open(page,{accounts})
+  await expect(account('Anthropic organization')).toHaveText('Anthropic organizationAdd its keyCredit$15028d')
+  await expect(account('OpenAI organization')).toHaveText('OpenAI organizationends in 12dCredit$1.50')
+  await expect(account('Second organization')).toHaveText('Second organizationCreditblocked for 9d')
+  await account('OpenAI organization').hover()
+  await expect(tip).toContainText('about $1.50 left')
+  await expect(tip).toContainText('It was $300 at first.')
+  await account('Second organization').hover()
+  await expect(tip).toContainText('blocked')
+  await expect(tip).toContainText('Opens again December 24')
+  await expect(tip).toContainText('What blocks it: its own spending limit.')
+  await shot(page,'credit')
+  expect(errors).toEqual([])
+})
+
 for(const [width,height] of [[1280,1400],[1920,1400]])test('every account stands under the places with what is left and when it starts over, '+width+' pixels wide',async({page})=>{
   await page.setViewportSize({width,height})
   const {rail,pool,account,snapshot,look,errors}=await open(page,{busy:'claude'})
@@ -208,8 +230,9 @@ test('the keyboard and a finger open the same tooltip',async({page})=>{
 test('a dot has no limit to show, and says what counts against a limit and what does not',async({page})=>{
   await page.setViewportSize({width:1280,height:860})
   const dot:Account={id:'chatgpt-dot',name:'OpenAI Dot',kind:'Persistent agent',maker:'OpenAI',mark:'chatgpt-dot',state:'no_limit',groups:['dot'],workers:[],limits:[],
-    about:'Talking to it takes nothing from the limits of ChatGPT.'}
-  const {pool,account,tip}=await open(page,{accounts:[claude,duet,dot,...never]})
+    about:'Talking to it takes nothing from the limits of ChatGPT.',cost:{says:'How much a task takes is not known.'}}
+  const cost={says:'A job takes at most about 0.12% of Claude\'s week, from 40 jobs.',jobs:40}
+  const {pool,account,tip}=await open(page,{accounts:[{...claude,cost},duet,dot,...never]})
   await expect(headings(pool)).toHaveText(['Subscriptionsleftresets','Persistent agents','Not read yet'])
   await expect(account('OpenAI Dot')).toHaveText('OpenAI Dotno limit for conversations')
   // It stands alone below the name, so it begins like a sentence.
@@ -218,7 +241,11 @@ test('a dot has no limit to show, and says what counts against a limit and what 
   await account('OpenAI Dot').hover()
   await expect(tip).toContainText('Persistent agent from OpenAI')
   await expect(tip).toContainText('takes nothing from the limits of ChatGPT')
+  await expect(tip).not.toContainText('not known')
   await shot(page,'tooltip-dot')
+  await account('Claude subscription').hover()
+  await expect(tip).toContainText('A job takes at most about 0.12% of Claude’s week, from 40 jobs.')
+  await shot(page,'tooltip-cost')
   // One line has no room for it, and "no limit" alone would not be true.
   await pool.getByRole('button',{name:'Arrange the resource pool'}).click()
   await page.getByRole('button',{name:'One line'}).click()

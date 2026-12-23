@@ -412,7 +412,9 @@ class Email:
                                     timeout=20)
             box.login(self.me, self.secret)
             # Read only: a note to Spool must not change what is unread.
-            box.select("INBOX", readonly=True)
+            if box.select("INBOX", readonly=True)[0] != "OK":
+                self.leave(box)
+                raise Trouble("offline")
             return box
         except imaplib.IMAP4.error as e:
             if box:
@@ -467,7 +469,7 @@ class Email:
             # everything already in it is in the past.
             self.after = max(0, nxt - 1)
         self.validity = validity
-        return changed
+        return changed, nxt
 
     def fetch(self, box, uid):
         try:
@@ -483,11 +485,16 @@ class Email:
         try:
             # Store the generation even when nothing new arrived, or a later
             # rebuild looks like a cursor that never had one.
-            if self.sync(box):
+            changed, nxt = self.sync(box)
+            if changed:
                 yield dict(event="cursor", cursor=self.position())
-            _, found = box.uid(
+            if not changed and nxt <= self.after + 1:
+                return
+            status, found = box.uid(
                 "SEARCH", None, "UID", f"{self.after + 1}:*", "TO", f'"{self.tagged}"'
             )
+            if status != "OK":
+                raise Trouble("offline")
             for uid in sorted(int(n) for n in (found[0] or b"").split()):
                 if uid <= self.after:
                     continue
