@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { AppWindow, ArrowRight, Check, CircleSlash, Coffee, MessageSquarePlus, MessageSquareText, Pause, Radio, Unplug, X } from 'lucide-react'
 import { absolute, duration, jobName, runJob, runName, time, usd, workerName } from './model'
+import { useLasting } from './lasting'
 import type { AtWork } from './inventory'
 import { short, spent } from './Spend'
 import { openTrace } from './Trace'
@@ -251,8 +252,8 @@ function AwakeChip({awake}:{awake?:Awake}){
 }
 
 export function Live({app}:{app:App}){
-  const [minutes,setMinutes]=useState<number>(60)
-  const [more,setMore]=useState(false)
+  const [minutes,setMinutes]=useLasting<number>('live.minutes',60)
+  const [more,setMore]=useLasting('live.more',false)
   const {data,failure}=useActivity(app,minutes)
   const lines=useMemo(()=>data?story(data):[],[data])
   const working=data?data.runs.reduce((n,r)=>n+r.calls.filter(c=>c.outcome==='working').length,0):0

@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react'
 import { ArrowUpRight, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, Laptop, Server, Terminal } from 'lucide-react'
+import { useLasting } from './lasting'
 import { Brand } from './brands'
 import { PeerSetup } from './PeerSetup'
 import { absolute, elapsed, workerName, workerState } from './model'
@@ -135,7 +136,7 @@ export function AccessMatrix(props:Props){
 }
 
 function SignIns({app,report:{data,error,busy}}:Props){
-  const [picked,pick]=useState<{service:Service;host:string}|null>(null)
+  const [picked,pick]=useLasting<{service:Service;host:string}|null>('access.picked',null)
   const [frame,width]=useWidth<HTMLElement>(0)
   const fleet=app.session!.access.allIn
   const machines=hosts(app,data)
@@ -188,7 +189,7 @@ function SignIns({app,report:{data,error,busy}}:Props){
               {visible.map(([id,m])=>{
                 const value=result(m,s,app.now)
                 return <td key={id}>
-                  <button className={'amCell '+value.tone} aria-pressed={s===service&&current[0]===id}
+                  <button className={'amCell '+value.tone} aria-pressed={s.id===service.id&&current[0]===id}
                     aria-label={s.label+' · '+hostName(id)+' · '+value.name} title={value.detail}
                     onClick={()=>pick({service:s,host:id})}>
                     <Dot tone={value.tone}/>{value.name}
