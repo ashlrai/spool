@@ -153,6 +153,22 @@ for (flags,site) in [(["--reload"],"Claude"),(["--grok","--reload"],"Grok"),
     precondition(message.hasPrefix("No unique \(site) Usage panel. Run `spool browser access`, then "))
     precondition(message.hasSuffix("not minimized.\n"))
 }
+do {
+    _ = try PanelAction(["--bad"])
+    preconditionFailure("Expected invalid arguments error")
+} catch let error as PanelError {
+    precondition(error == .arguments)
+    let message = panelFailure(["--bad"], error)
+    precondition(message.contains("Invalid arguments") && message.contains("--reload"))
+} catch {
+    preconditionFailure("Unexpected error")
+}
+precondition(panelFailure(["--reload"], PanelError.accessibility).contains("--request accessibility"))
+precondition(panelFailure(["--reload"], PanelError.automation).contains("--request automation"))
+precondition(panelFailure(["--reload"], PanelError.chromeNotRunning).contains("Google Chrome is not running"))
+precondition(panelFailure(["--behind","--reload"], PanelError.chromeActive).contains("--behind"))
+precondition(panelFailure(["--grok","--reload"], PanelError.pageMissing).contains("https://grok.com/dashboard/usage"))
+precondition(panelFailure(["--grant","anthropic","--reload"], PanelError.accountMismatch).contains("https://platform.claude.com/spending/billing"))
 print("ok")
 """
 
@@ -178,6 +194,15 @@ for invalid in [
     String(repeating:" ",count:2048) + #"{"account":"Example Plan"}"#
 ] { precondition(account(invalid) == nil) }
 precondition((try? panelAccount(Data([0xff]))) == nil)
+do {
+    _ = try panelAccount(Data(#"{"account":"\x"}"#.utf8))
+    preconditionFailure("Expected account input error")
+} catch let error as PanelError {
+    precondition(error == .accountInput)
+    precondition(panelFailure(["--grok","--reload"], error).contains("browser.json"))
+} catch {
+    preconditionFailure("Unexpected error")
+}
 
 precondition((try? PanelAction(["--grok","--reload"])) == .grok(open:false))
 precondition((try? PanelAction(["--grok","--open","--reload"])) == .grok(open:true))
@@ -259,6 +284,16 @@ let captured = try result().unwrap()
 let expected = [["weekly","1% used",line]]
 precondition(captured == expected)
 precondition(result() == expected && result("Other") == nil)
+do {
+    _ = try grokRows(area,account:"Other",field:{ $0.field($1) },descend:{ $0.items })
+    preconditionFailure("Expected account mismatch")
+} catch let error as PanelError {
+    precondition(error == .accountMismatch)
+    let message = panelFailure(["--grok","--reload"], error)
+    precondition(message.contains("browser.json") && message.contains(url) && !message.contains("Other"))
+} catch {
+    preconditionFailure("Unexpected error")
+}
 button.fields["AXRole"] = "AXButton"
 nav.fields["AXRole"] = "AXLandmarkNavigation"
 panel.fields["AXRole"] = "AXLandmarkRegion"
@@ -405,6 +440,16 @@ func capture(_ name: String = label) -> [[String]]? {
 }
 let expected = [first,prior]
 precondition(capture() == expected && capture("Other") == nil)
+do {
+    _ = try grantRows(area,site:site,account:"Other",field:{ $0.field($1) },list:{ $0.nodes($1) })
+    preconditionFailure("Expected account mismatch")
+} catch let error as PanelError {
+    precondition(error == .accountMismatch)
+    let message = panelFailure(flags+["--reload"], error)
+    precondition(message.contains("browser.json") && message.contains(url) && !message.contains("Other"))
+} catch {
+    preconditionFailure("Unexpected error")
+}
 button.fields["AXDescription"] = nil
 precondition(capture() == expected)
 func invalid(_ node: Node, _ key: String, _ values: [String?]) {

@@ -6,9 +6,11 @@ import ApplicationServices
 import Carbon
 import Foundation
 
-enum PanelError: Error {case unavailable}
-func check(_ value: Bool) throws {
-    if !value { throw PanelError.unavailable }
+enum PanelError: Error, Equatable {
+    case unavailable, arguments, accessibility, automation, chromeNotRunning, chromeActive, pageMissing, accountInput, accountMismatch
+}
+func check(_ value: Bool, _ error: PanelError = .unavailable) throws {
+    if !value { throw error }
 }
 func attr(_ node: AXUIElement, _ key: String) -> CFTypeRef? {
     var value: CFTypeRef?
@@ -59,8 +61,10 @@ func permitted(_ n: AXUIElement, site: UsageSite = .claude) -> Bool {
     return site.urls.contains(url) || (site == .claude && url == "https://claude.ai/new")
 }
 func areas(_ site: UsageSite = .claude) throws -> [AXUIElement] {
-    try check(AXIsProcessTrusted())
-    let app = try only(NSRunningApplication.runningApplications(withBundleIdentifier:"com.google.Chrome"))
+    try check(AXIsProcessTrusted(), .accessibility)
+    let apps = NSRunningApplication.runningApplications(withBundleIdentifier:"com.google.Chrome")
+    try check(!apps.isEmpty, .chromeNotRunning)
+    let app = try only(apps)
     let root = AXUIElementCreateApplication(app.processIdentifier)
     AXUIElementSetMessagingTimeout(root, 0.45)
     var todo = attr(root, "AXWindows") as? [AXUIElement] ?? []
@@ -250,11 +254,12 @@ struct View {
 func panelAccount(_ data: Data) throws -> String {
     guard data.count <= 2048, let raw = String(data:data,encoding:.utf8),
           raw.range(of:#"\A\s*\{\s*"account"\s*:\s*"(?:[^"\\]|\\.)*"\s*\}\s*\z"#,options:.regularExpression) != nil,
-          let label = try JSONDecoder().decode([String:String].self, from:data)["account"],
+          let object = try? JSONDecoder().decode([String:String].self, from:data),
+          let label = object["account"],
           (1...128).contains(label.utf8.count),
           label.rangeOfCharacter(from:.controlCharacters) == nil,
           label.split(whereSeparator: { $0.isWhitespace }).joined(separator:" ") == label
-    else { throw PanelError.unavailable }
+    else { throw PanelError.accountInput }
     return label
 }
 
@@ -333,6 +338,7 @@ func grokRows<Element>(
         try check(items.count <= 512 && items.count + pending.count <= budget)
         pending.append(contentsOf:items.map { ($0,next) })
     }
+    try check(accounts > 0, .accountMismatch)
     try check(accounts == 1)
     let bar = try only(bars), panel = try only(panels), reset = try only(resets)
     // Chrome reports a zero numeric range on a text-valued meter. Require
@@ -412,6 +418,7 @@ func grantRows<Element: Equatable>(
             pending.append(contentsOf:try items(node))
         }
     }
+    try check(accounts > 0, .accountMismatch)
     try check(accounts == 1)
 
     func value(_ node: Element) throws -> String {
@@ -603,11 +610,13 @@ struct ChromeUsage {
     init(site: UsageSite, allowOpen: Bool) throws {
         self.site = site
         self.allowOpen = allowOpen
-        try check(AXIsProcessTrusted())
-        app = try only(NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.Chrome"))
+        try check(AXIsProcessTrusted(), .accessibility)
+        let apps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.Chrome")
+        try check(!apps.isEmpty, .chromeNotRunning)
+        app = try only(apps)
         let target = NSAppleEventDescriptor(processIdentifier: app.processIdentifier)
         // A refresh may run unattended. Never prompt for a new permission.
-        try check(AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, false) == noErr)
+        try check(AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, false) == noErr, .automation)
     }
 
     func execute(_ source: String) throws -> NSAppleEventDescriptor {
@@ -770,7 +779,7 @@ func reloadUsage(focusIfNeeded: Bool = false, behind: Bool = false, site: UsageS
     try check((site == .claude) == (account == nil))
     let chrome = try ChromeUsage(site:site,allowOpen:focusIfNeeded || behind)
     // Nobody asked for it just now, so a person who works in Chrome comes first.
-    try check(!(behind && chrome.app.isActive))
+    try check(!(behind && chrome.app.isActive), .chromeActive)
     var restore: NSRunningApplication?
     defer {
         // Respect a user switching apps while the refresh is in progress.
@@ -794,7 +803,7 @@ func reloadUsage(focusIfNeeded: Bool = false, behind: Bool = false, site: UsageS
         return Render(area:view.area,panel:view.panel,data:try panelData(view.payload()))
     }
     guard let target = try chrome.lookup() else {
-        try check(focusIfNeeded || behind)
+        try check(focusIfNeeded || behind, .pageMissing)
         try rememberApp()
         // The new tab navigated from a blank document. Claude may normalize
         // its URL. Both tab and window IDs must survive the first navigation.
@@ -914,13 +923,38 @@ enum PanelAction: Equatable {
         } else if arguments.count == 3, arguments[0] == "--redeem-free",
                 let deadline = Int(arguments[1]), let remaining = Int(arguments[2]) {
             self = .redeemFree(deadline:deadline, remaining:remaining)
-        } else { throw PanelError.unavailable }
+        } else { throw PanelError.arguments }
     }
 }
 
-func panelFailure(_ arguments: [String]) -> String {
+func panelFailure(_ arguments: [String], _ error: Error = PanelError.unavailable) -> String {
+    let target: UsageSite
+    if arguments.first == "--grok" { target = .grok }
+    else if arguments.count >= 2, arguments[0] == "--grant",
+            let found = UsageSite(rawValue:arguments[1]), found.grants { target = found }
+    else { target = .claude }
+    let page = target.urls[0]
     let site = ["--grok":"Grok", "--grant":"organization grant"][arguments.first ?? ""] ?? "Claude"
-    return "No unique \(site) Usage panel. Run `spool browser access`, then leave only one signed-in copy of that page, in English, alone in a normal Chrome window that is not minimized.\n"
+    switch error as? PanelError ?? .unavailable {
+    case .arguments:
+        return "Invalid arguments. Use --reload, --open --reload, --behind --reload, --grok [--open] --reload, --grant <openai|anthropic> [--open] --reload, or --redeem-free <deadline> <remaining>.\n"
+    case .accessibility:
+        return "macOS Accessibility permission is not granted for this program. Run `spool browser access`, then allow Accessibility with `--request accessibility --expect-pool POOL_SHA256`.\n"
+    case .automation:
+        return "macOS Automation permission for Google Chrome is not granted for this program. Run `spool browser access`, then allow Automation with `--request automation --expect-pool POOL_SHA256`.\n"
+    case .chromeNotRunning:
+        return "Google Chrome is not running. Open Chrome and leave one signed-in copy of \(page) alone in a normal window that is not minimized.\n"
+    case .chromeActive:
+        return "Skipped background refresh because Google Chrome is active. Switch away from Chrome or run without `--behind`.\n"
+    case .pageMissing:
+        return "No active Chrome tab at \(page). Open one signed-in copy of that page alone in a normal Chrome window that is not minimized, or pass `--open` (`--open-usage` in `spool browser`).\n"
+    case .accountInput:
+        return "Invalid account input on standard input. Pass a single JSON object like {\"account\":\"...\"} matching `account` in `browser.json`.\n"
+    case .accountMismatch:
+        return "No account button matched `account` in `browser.json` on \(page). Check that you are signed into that account and that `account` matches the page's account button letter by letter.\n"
+    case .unavailable:
+        return "No unique \(site) Usage panel. Run `spool browser access`, then leave only one signed-in copy of that page, in English, alone in a normal Chrome window that is not minimized.\n"
+    }
 }
 
 #if !SPOOL_RELOAD_TEST
@@ -938,7 +972,7 @@ do {
         FileHandle.standardOutput.write(try reloadUsage(focusIfNeeded:open,site:site,account:readPanelAccount()))
     }
 } catch {
-    FileHandle.standardError.write(Data(panelFailure(Array(CommandLine.arguments.dropFirst())).utf8))
+    FileHandle.standardError.write(Data(panelFailure(Array(CommandLine.arguments.dropFirst()), error).utf8))
     exit(1)
 }
 #endif
