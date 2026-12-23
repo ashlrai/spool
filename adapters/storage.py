@@ -1,15 +1,19 @@
 """Measure what can be made again on this computer, and take it away when asked.
 
 Runs on its own as `python3 -I -S -`, here and on peers. The engine can put WORK,
-TEMP and CACHES in front of it. It removes what is Spool's own and folders tagged
+TEMP, CACHES and OLLAMA in front of it. It removes what is Spool's own and folders tagged
 as a cache below a folder the operator listed, and only with --leftovers what
 others left in the temp folder. It follows no link. It leaves alone what a program
 has open, what somebody holds a lock on and what changed since it was measured.
+It also lists the local models of this computer, and never removes one.
 """
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import contextlib
+import glob
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -19,6 +23,7 @@ import stat
 import subprocess
 import sys
 import time
+from urllib.parse import quote
 
 MAC, WINDOWS = sys.platform == "darwin", os.name == "nt"
 if WINDOWS:
@@ -26,10 +31,12 @@ if WINDOWS:
 else:
     import fcntl
 
-GIVEN = {name: globals().get(name) for name in ("WORK", "TEMP", "CACHES")}
+GIVEN = {name: globals().get(name) for name in ("WORK", "TEMP", "CACHES", "OLLAMA")}
 # Where the system keeps what may be thrown away. TMPDIR can lead anywhere.
 # The number is _CS_DARWIN_USER_TEMP_DIR, the temp folder of one user of a Mac.
 TEMPS = [os.confstr(65537), "/tmp"] if MAC else ["/tmp", "/var/tmp"]
+# The home of Ollama where Linux runs it as a service.
+SERVICE = "/usr/share/ollama"
 USER = getattr(os, "getuid", int)()
 MB, HOUR = 1 << 20, 3600
 TAG, SIGNATURE = "CACHEDIR.TAG", b"Signature: 8a477f597d28d172789f06886806bc55"
@@ -210,6 +217,131 @@ def clear(top):
                     os.chmod(os.path.join(path, name), 0o600)
             patiently(shutil.rmtree, item.path)
     os.rmdir(top)
+
+
+def weigh(path):
+    """Bytes in a folder. What a link in it leads to counts where it lies."""
+    size = 0
+    for top, _, names in os.walk(path):
+        for name in names:
+            try:
+                info = os.lstat(os.path.join(top, name))
+                size += info.st_size if WINDOWS else info.st_blocks * 512
+            except OSError:
+                pass  # It went since it was listed.
+    return size
+
+
+def told(path):
+    """A file of settings. Empty when there is none."""
+    try:
+        with open(path, encoding="utf-8") as file:
+            return json.load(file)
+    except FileNotFoundError:
+        return {}
+
+
+def ask(port, what):
+    """What an Ollama on this computer tells of its models. Nothing when none answers."""
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        conn.request("GET", "/api/" + what)
+        return json.loads(conn.getresponse().read())["models"]
+    except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
+        return []
+    finally:
+        conn.close()
+
+
+class Models:
+    """The local models on this disk, whatever program keeps them. `ids` are the names
+    under which a server has one."""
+
+    def __init__(self, home):
+        self.home, self.found, self.refused = home, {}, {}
+        # oMLX comes last, because it links to what the others keep.
+        for keeper, folder in ((self.ollama, ".ollama"), (self.lm_studio, ".lmstudio"),
+                               (self.hugging_face, ".cache/huggingface"), (self.omlx, ".omlx")):
+            try:
+                keeper(os.path.join(home, *folder.split("/")))
+            except Exception:  # Each can change how it keeps them. That must not hide the rest.
+                self.refused["~/" + folder] = "keeps its models in a way that Spool does not know"
+
+    def full(self, path):
+        return os.path.join(self.home, path[2:]) if path.startswith("~/") else path
+
+    def add(self, path, name, keeper, size, server=None, **more):
+        """One row, unless it is as small as the note of a model that runs elsewhere."""
+        row = dict(name=name, keeper=keeper, bytes=size, memory_bytes=None, ids=[(server, name)], used_at=None,
+                   folder=None, prompts=False)
+        row.update(more)
+        if size >= 10 * MB:
+            self.found[path] = row
+        return row
+
+    def ollama(self, base):
+        given, usual = GIVEN["OLLAMA"] or [], os.path.realpath(os.path.join(base, "models"))
+        stores = [usual, SERVICE + "/.ollama/models", *(folder for _, folder in given), os.environ.get("OLLAMA_MODELS")]
+        if MAC and not stores[-1]:  # The app finds it only here.
+            asked = ["/bin/launchctl", "getenv", "OLLAMA_MODELS"]
+            stores.append(subprocess.run(asked, capture_output=True, text=True, timeout=10).stdout.strip())
+        named = {}
+        for store in sorted({os.path.realpath(self.full(at)) for at in stores if at}):
+            folder, counted = None if store == usual else store.replace(self.home, "~", 1), set()
+            for tree, host in (("manifests", "registry.ollama.ai/"), ("manifests-v2", "ollama.com/")):
+                top = os.path.join(store, tree)
+                for path in sorted(glob.glob(os.path.join(glob.escape(top), "*", "*", "*", "*"))):
+                    name = os.path.relpath(path, top).replace(os.sep, "/")
+                    for part in (host, "library/"):
+                        name = name[len(part):] if name.startswith(part) else name
+                    name = ":".join(name.rsplit("/", 1))
+                    # Two names often share most of what they need.
+                    layers = {layer["digest"]: layer["size"] for layer in told(path)["layers"]}
+                    size = sum(layers[digest] for digest in layers.keys() - counted)
+                    counted |= layers.keys()
+                    named[name] = self.add(path, name, "Ollama", size, "Ollama", folder=folder)
+        here = [11434] if os.path.isdir(base) or os.path.isdir(SERVICE) else []
+        for port in sorted({*here, *(port for port, _ in given)}):
+            for model in ask(port, "tags"):  # Its models may lie in a folder that nobody named.
+                if model["name"] not in named:
+                    named[model["name"]] = self.add(
+                        (port, model["name"]), model["name"], "Ollama", model["size"], "Ollama")
+            for model in ask(port, "ps"):
+                if model["name"] in named:
+                    named[model["name"]].update(memory_bytes=model["size"], used_at=int(time.time()))
+
+    def lm_studio(self, base):
+        root = told(os.path.join(base, "settings.json")).get("downloadsFolder") or os.path.join(base, "models")
+        for maker in folders(os.path.realpath(root)):
+            for model in folders(maker.path):
+                self.add(model.path, model.name, "LM Studio", weigh(model.path), "LM Studio")
+
+    def hugging_face(self, base):
+        cache = os.environ.get("XDG_CACHE_HOME")
+        base = os.environ.get("HF_HOME") or (os.path.join(cache, "huggingface") if cache else base)
+        for item in folders(os.path.realpath(os.environ.get("HF_HUB_CACHE") or os.path.join(base, "hub"))):
+            if item.name.startswith("models--"):
+                self.add(item.path, item.name[8:].replace("--", "/"), "Hugging Face", weigh(item.path))
+
+    def omlx(self, base):
+        import sqlite3  # Not every Python has it.
+
+        settings, last, usage = told(os.path.join(base, "settings.json")), {}, os.path.join(base, "usage.sqlite3")
+        if os.path.exists(usage):
+            with contextlib.closing(sqlite3.connect(f"file:{quote(usage)}?mode=ro", uri=True, timeout=5)) as db:
+                last = dict(db.execute("select model_id, max(timestamp_hour) from model_usage_hourly group by 1"))
+        for root in settings.get("model", {}).get("model_dirs") or [os.path.join(base, "models")]:
+            for name in sorted(os.listdir(root)) if os.path.isdir(root) else []:
+                path = os.path.realpath(os.path.join(root, name)) + os.sep
+                rows = [row for other, row in self.found.items() if path.startswith(f"{other}{os.sep}")]
+                if rows:  # A link to what another keeps.
+                    rows[0]["ids"].append(("oMLX", name))
+                elif os.path.isdir(path) and not any(str(other).startswith(path) for other in self.found):
+                    rows = [self.add(path[:-1], name, "oMLX", weigh(path), "oMLX")]
+                for row in rows[:1]:
+                    row["used_at"] = max(row["used_at"] or 0, last.get(name, 0)) or None
+        kept = settings.get("cache", {}).get("ssd_cache_dir") or os.path.join(base, "kvcache")
+        self.add(kept, "earlier prompts", "oMLX", weigh(kept), prompts=True, ids=[])
 
 
 class Storage:
@@ -454,8 +586,10 @@ def main():
     parser.add_argument("--seconds", type=int, default=240)
     args = parser.parse_args()
     if not WINDOWS:
-        # A shift already gives way, and that adds up.
-        os.nice(max(0, 10 - os.nice(0)))
+        # A shift already gives way, and that adds up. At the lowest priority a Mac
+        # refuses even to add nothing.
+        with contextlib.suppress(PermissionError):
+            os.nice(max(0, 10 - os.nice(0)))
     busy = args.free is not None and not alone()
     want = None if busy else args.free
     storage, freed = Storage(args.seconds), 0
@@ -493,8 +627,10 @@ def main():
         if want is None or freed < want:
             kinds["leftovers"] = dict(NONE)
             sweep(storage.leftovers, args.leftovers)
+    models = Models(storage.home)
     print(json.dumps(dict(version=1, observed_at=int(time.time()), complete=storage.complete and want != 0,
-                          busy=busy, kinds=kinds, refused=storage.refused)))
+                          busy=busy, kinds=kinds, refused=dict(storage.refused, **models.refused),
+                          models=[*models.found.values()])))
 
 
 if __name__ == "__main__":

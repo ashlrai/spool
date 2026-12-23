@@ -17,6 +17,7 @@ use std::{fmt::Write, fs, path::Path};
 
 mod folder;
 mod keeper;
+mod models;
 pub(crate) use folder::Folder;
 pub(crate) use keeper::{Keeper, trial};
 
@@ -139,6 +140,9 @@ struct Look {
     /// How much an earlier look found, to tell what grew.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     before: Option<(u64, Map<u64>)>,
+    /// They have a file of their own, which every look renews.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    models: Vec<models::Model>,
 }
 
 impl Snapshot for Look {
@@ -217,7 +221,12 @@ impl Look {
 fn pass(pool: &Pool, state: &Path, host: &str, free: Option<&str>, seconds: u64) -> Result<Look> {
     let allowed = pool.storage.get(host).cloned().unwrap_or_default();
     // Text and lists look the same in JSON and in Python.
-    let mut script = format!("CACHES = {}\n", json!(allowed.caches));
+    let ollama = models::places(pool, host);
+    let mut script = format!(
+        "CACHES = {}\nOLLAMA = {}\n",
+        json!(allowed.caches),
+        json!(ollama)
+    );
     if host == LOCAL {
         for (name, path) in [("WORK", folder::base()), ("TEMP", std::env::temp_dir())] {
             writeln!(script, "{name} = {}", json!(path.to_string_lossy()))?;
@@ -231,13 +240,15 @@ fn pass(pool: &Pool, state: &Path, host: &str, free: Option<&str>, seconds: u64)
             args.push("--leftovers".into());
         }
     }
-    // It has six parts at most, and each stops after `seconds`.
+    // It has six parts at most, and each stops after `seconds`. Local models take none.
     let limit = (6 * seconds + 60) * 1000;
     let mut look: Look = fleet::invoke_script(pool, host, script.as_bytes(), &args, limit)?;
     look.validate()?;
     look.roots = allowed.caches;
     // Only a look that was saved here tells what grew, never the computer itself.
     look.before = None;
+    let models = std::mem::take(&mut look.models);
+    let models = models::remember(pool, state, host, look.observed_at, models)?;
     if look.complete && !look.busy {
         // What lies in a folder that was not searched before did not grow.
         if let Ok(Some(old)) = Look::cached(state, pool, host)
@@ -247,6 +258,7 @@ fn pass(pool: &Pool, state: &Path, host: &str, free: Option<&str>, seconds: u64)
         }
         let _ = look.store(state, pool, host);
     }
+    look.models = models;
     Ok(look)
 }
 
@@ -313,12 +325,15 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
             "leftovers":pool.storage.get(&host).is_some_and(|c| c.leftovers),
             "look":look,
         });
+        let mut words = String::new();
         if let Some(look) = &look {
             out["grew"] = json!(look.grew());
             out["since"] = json!(look.before.as_ref().map(|(at, _)| at));
-            out["look"].as_object_mut().unwrap().remove("before");
+            let kept = out["look"].as_object_mut().unwrap();
+            kept.retain(|key, _| !matches!(key.as_str(), "before" | "models"));
+            (out["models"], words) = models::told(pool, &host, &look.models);
         }
-        pages.push(page(&host, &out, look.as_ref(), opts.free)?);
+        pages.push(page(&host, &out, look.as_ref(), opts.free)? + &words);
         machines.insert(host, out);
     }
     Ok(

@@ -58,6 +58,19 @@ every root that was not searched, and why.
 No job depends on this setting. It is not part of the pool's fingerprint, so jobs
 that wait stay valid. `spool storage` reads it at once, and a shift when it starts.
 
+## See what local models take
+
+`spool storage` also lists the models that Ollama, LM Studio, oMLX and Hugging Face keep
+on the computer. For each it tells how much it takes on the disk, how much memory it held
+when it last ran, when it last worked and which name a server gives it. Below you read
+how many of them the pool uses, how much the others take and how to remove one. Spool
+never removes a model itself.
+
+Only Ollama tells how much memory a model holds, and only Ollama and oMLX when one worked.
+A second folder of Ollama is found if `OLLAMA_MODELS` names it or a worker of the pool
+does, with `--port` or `--models`. To let a model take no memory between jobs, let the
+worker [start Ollama itself](providers.md#local-models).
+
 ## When a disk stays full
 
 A shift looks at each of its computers every minute. It cleans when it starts,
