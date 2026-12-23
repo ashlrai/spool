@@ -2099,6 +2099,7 @@ def load_tests(loader, tests, pattern):
         tests,
         alone=(
             "test_what_cannot_be_ended_holds_a_call_for_seconds_only",
+            "test_a_second_message_to_devin_gets_only_the_time_that_is_left",
             "test_only_macos_claude_uses_the_effective_os_username",
             "test_invalid_macos_username_is_private_and_stops_before_dispatch",
             "test_api_probe_reports_presence_only",
