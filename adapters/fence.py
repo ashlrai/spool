@@ -246,7 +246,7 @@ class Call:
 
 def serve(folders, room):
     """Give an agent the tool until its input ends. Commands start in the room."""
-    calls, rest = set(), b""
+    calls, rest, cancelled = set(), b"", object()
 
     def say(request, **more):
         print(json.dumps({"jsonrpc": "2.0", "id": request, **more}), flush=True)
@@ -258,7 +258,7 @@ def serve(folders, room):
             target = given.get("requestId")
             for call in calls:
                 if target is not None and type(call.request) is type(target) and call.request == target:
-                    call.request = None
+                    call.request = cancelled
                     call.stop()
         if "id" not in frame:
             return
@@ -299,7 +299,7 @@ def serve(folders, room):
                 if call != 0 and not call.read():
                     calls.remove(call)
                     result = call.result()
-                    if call.request is not None:
+                    if call.request is not cancelled:
                         say(call.request, result=result)
             if 0 in ready:
                 said = os.read(0, 1 << 16)
