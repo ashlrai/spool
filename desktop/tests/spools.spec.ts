@@ -132,7 +132,8 @@ test('limits of the pool file stand below, the tightest first',async({page})=>{
   await usage(page,'light',()=>({windows:{},workers:{'devin-air':agent('devin'),'devin-mini':agent('devin'),grok:agent('grok'),codex:agent('codex')},
     groups:{codex:group(9,4294967295),devin:group(220,400),grok:group(285,300),spare:group(0,5)}}))
   await expect(page.getByRole('button',{name:'Check usage'})).toHaveCount(0)
-  await expect(page.getByRole('group',{name:'Usage views'})).toHaveCount(0)
+  // No page has more to say about these limits, but their makers can have an offer.
+  await expect(page.getByRole('group',{name:'Usage views'}).getByRole('button')).toHaveText(['Allowances','Offers'])
   const limits=page.locator('section',{has:page.getByRole('heading',{name:'Spool’s own limits'})})
   await expect(limits.locator('.mixList>div')).toHaveText(['Grok15 of 300 left','Devin Air, Devin Mini180 of 400 left'])
   await limits.getByRole('button',{name:'Devin Air'}).click()
