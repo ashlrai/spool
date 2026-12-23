@@ -63,6 +63,7 @@ impl Options {
                 !state.is_some_and(|dir| path.starts_with(dir)),
                 "keep repair files outside the queue directory: {name:?}"
             );
+            ensure!(path.is_file(), "repair file {name:?} is not a file");
             let rel = path
                 .strip_prefix(root)
                 .ok()
@@ -75,6 +76,11 @@ impl Options {
             .root
             .canonicalize()
             .with_context(|| format!("invalid repair root {:?}", self.root))?;
+        ensure!(
+            root.is_dir(),
+            "repair root {:?} is not a directory",
+            self.root
+        );
         // Spellings that resolve to one source must share one repair.
         for names in [&mut self.write, &mut self.context] {
             for name in names {
@@ -164,6 +170,7 @@ impl Options {
                 !state.is_some_and(|dir| file.starts_with(dir)),
                 "keep checker pins outside the queue directory: {name:?}"
             );
+            ensure!(file.is_file(), "repair pin {name:?} is not a file");
             ensure!(
                 !files
                     .iter()

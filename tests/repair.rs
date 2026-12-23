@@ -858,3 +858,48 @@ fn repair_files_and_pins_inside_queue_directory_are_refused_before_checking() {
     }
     assert_eq!(r.read("count").lines().count(), checks);
 }
+
+#[test]
+fn non_directory_root_and_directory_repair_paths_are_refused_before_checking() {
+    let r = Repo::new();
+    let bad_root = r.call(
+        &[
+            "repair",
+            "--root",
+            "repo in space/private.txt",
+            "--write",
+            "src/quota.py",
+            "--pin",
+            "expected.txt",
+            "--failure-line",
+            "FAIL",
+            "--resource",
+            "rule",
+            "--budget",
+            "2",
+            "--goal",
+            "Fix quota",
+            "--",
+            PYTHON,
+            "-I",
+            "-S",
+            "check script.py",
+        ],
+        2,
+    );
+    let error = bad_root["error"].as_str().unwrap();
+    assert!(
+        error.contains("not a directory") && error.contains("private.txt"),
+        "{error}"
+    );
+    for flag in ["--write", "--context", "--pin"] {
+        let refused = r.repair(&[flag, "src"], 2);
+        let error = refused["error"].as_str().unwrap();
+        assert!(
+            error.contains("not a file") && error.contains("\"src\""),
+            "{flag}: {error}"
+        );
+    }
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
