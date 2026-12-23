@@ -727,6 +727,12 @@ impl<'a> Project<'a> {
             true => code(p),
             false => !p.starts_with('.') && !start(p),
         };
+        let unseen = reads && files.keys().any(own) && !seen.iter().any(own);
+        // Only a build of a kept check is used again, and only one of the same.
+        // It goes before the log is read, because that can fail.
+        if !passed || unseen || !group.built() || others.iter().any(|d| d.group.shares(group)) {
+            let _ = Kept::remove(&kept.dir);
+        }
         let drop = if !passed {
             let log = fs::read(room.log(&if built { name } else { first(group) }))?;
             let said = String::from_utf8_lossy(&log);
@@ -741,7 +747,7 @@ impl<'a> Project<'a> {
                 self.failed_first.insert(key, drop.clone());
             }
             Some(drop)
-        } else if reads && files.keys().any(own) && !seen.iter().any(own) {
+        } else if unseen {
             Some((
                 "It passes without opening any of the code here".into(),
                 String::new(),
@@ -749,10 +755,6 @@ impl<'a> Project<'a> {
         } else {
             None
         };
-        // Only a build of a kept check is used again, and only one of the same.
-        if drop.is_some() || !group.built() || others.iter().any(|d| d.group.shares(group)) {
-            let _ = Kept::remove(&kept.dir);
-        }
         // With room for a slower computer.
         group.seconds = ((draft.seconds * 5.0) as u64).clamp(seconds(), 7200);
         Ok(drop)

@@ -1411,6 +1411,21 @@ fn a_first_plan_knows_code_whose_name_only_contains_the_word_test() {
     assert_eq!(ids(&said), ["pytest"]);
 }
 
+#[test]
+fn a_first_plan_keeps_no_build_when_the_log_of_a_failure_is_gone() {
+    // The check runs in its build, three folders below the logs.
+    let repo = Repo::plain(&[("Makefile", "test:\n\trm ../../../logs/*\n\texit 1\n")]);
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .args(["check", "--write"])
+        .current_dir(repo.root())
+        .env("XDG_CACHE_HOME", repo.0.path().join("cache"))
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{said}");
+    assert!(!repo.keeps("make-test"), "{said}");
+}
+
 fn holding(repo: &Repo) {
     repo.write("hold.sh", &repo.hold());
 }
