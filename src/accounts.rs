@@ -229,7 +229,8 @@ fn at(dir: &Path) -> Result<Option<(String, String)>> {
         many => {
             ensure!(
                 many.contains(&"origin"),
-                "this repository has several Git remotes and none is called origin, so it is not clear whose it is"
+                "this repository has several Git remotes ({}) and none is called origin, so it is not clear whose it is. Rename one with: git remote rename NAME origin",
+                many.join(", ")
             );
             "origin"
         }

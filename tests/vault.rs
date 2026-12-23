@@ -1103,3 +1103,26 @@ fn the_last_of_two_lines_counts_when_the_vault_has_another_key() {
     );
     assert_eq!(fs::read_to_string(&file).unwrap(), before);
 }
+
+#[test]
+fn a_repository_without_origin_says_how_to_pick_a_remote() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let git = |args: &[&str]| {
+        let out = Command::new("git").args(args).current_dir(home).output();
+        assert!(out.unwrap().status.success());
+    };
+    good(
+        spool(home, &["account", "add", "home", "--owner", "me"])
+            .output()
+            .unwrap(),
+    );
+    git(&["init", "-q"]);
+    git(&["remote", "add", "upstream", "git@github.com:acme/site.git"]);
+    git(&["remote", "add", "fork", "git@github.com:me/site.git"]);
+    let out = spool(home, &["as", "home", "--", "true"]).output().unwrap();
+    assert!(!out.status.success());
+    let msg = text(out);
+    assert!(msg.contains("upstream") && msg.contains("fork"), "{msg}");
+    assert!(msg.contains("git remote rename NAME origin"), "{msg}");
+}
