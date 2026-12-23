@@ -1,6 +1,6 @@
 import { arrange, owners, type Layout, type LayoutState } from './layout'
 import { about, until } from './model'
-import type { Account, Limit, Vault } from './types'
+import type { Account, Limit } from './types'
 import type { App } from './useSpool'
 
 // The engine names the accounts and their limits. This is how the app puts
@@ -24,12 +24,13 @@ export function grouped(accounts:Account[],{order,by,soon}:Pick<Layout['pool'],'
 }
 /** What helps an account, in a word or two for its row and in full, and doing it. */
 const fixes:Record<NonNullable<Account['fix']>,[string,string,(app:App,a:Account)=>void]>={
-  key:['Connect','Add its key',(app,a)=>void app.perform(async()=>app.open({type:'keys',vault:await app.call<Vault>({op:'keys'}),start:a.needs_key}))],
+  key:['Connect','Connect it',(app,account)=>app.requireTrust()&&app.open({type:'connect',account})],
+  credit:['Connect','Enter what is left',(app,account)=>app.requireTrust()&&app.open({type:'credit',account})],
   sign_in:['Sign in','Sign in',(app,a)=>app.open({type:'agent',id:a.workers[0]})],
   turn_on:['Turn on','See how to turn it on',app=>app.navigate('agents')],
   refresh:['Read now','Read it now',app=>void app.pull(true)],
   offers:['Connect','Connect its usage page',app=>app.navigate('usage','Offers')],
-  page:['Connect','Connect its usage page',(app,a)=>app.navigate('usage',a.id==='grok'?'Grok':'Grants')],
+  page:['Connect','Connect its usage page',app=>app.navigate('usage','Grok')],
   program:['Connect','See what it needs',app=>app.navigate('usage')],
   agent:['Connect','Copy the link to what it needs',app=>app.copy('https://spool.ashlr.ai/docs/persistent-agents')],
 }
@@ -47,6 +48,11 @@ export function arranged(app:App,{layout:{pool},change}:LayoutState){
 }
 
 const words:Partial<Record<Limit['state'],string>>={used_up:'used up',blocked:'blocked',unread:'not read',started_over:'started over',ended:'ended'}
+/** "next $400 in Jan". It comes at midnight in UTC, which is still another month in America. */
+const next=(l:Limit,month:'short'|'long')=>l.state==='used_up'&&l.next_at?
+  `next ${dollars(l.next_dollars!)} in ${new Date(l.next_at*1000).toLocaleDateString('en-US',{month,timeZone:'UTC'})}`:''
+/** The word for a limit that has no number to show. */
+const inWords=(l:Limit)=>words[l.state]&&[words[l.state],next(l,'long')].filter(Boolean).join(', ')
 /** A time in one number of two digits. That is enough for a glance, and the tooltip has the exact one. */
 export function roughly(seconds:number){
   const minutes=Math.max(1,Math.round(seconds/60)),hours=Math.round(minutes/60)
@@ -57,7 +63,7 @@ export const share=(l:Limit,used:boolean)=>l.dollars_left!=null&&l.dollars!=null
   l.percent_left==null?'':about(used?100-l.percent_left:l.percent_left)
 /** Cents say nothing about hundreds of dollars. */
 const dollars=(n:number)=>'$'+n.toFixed(n>=100||!n?0:2)
-const states:Record<string,string>={signed_out:'signed out',too_new:'too new for this Spool',unread:'not read yet',unchecked:'not checked yet',needs_key:'needs a key',no_limit:'no limit for conversations'}
+const states:Record<string,string>={signed_out:'signed out',too_new:'too new for this Spool',unread:'not read yet',unchecked:'not checked yet',needs_key:'not connected',no_limit:'no limit for conversations'}
 const moods={working:'working',waits:'waits for you',idle:'connected',unseen:'not seen for a week'}
 /** How a persistent agent is, by the last thing it left. */
 export const mood=(a:Account)=>a.teammate&&(a.fix==='refresh'?'not looked for yet':moods[a.teammate.state])
@@ -94,6 +100,8 @@ export function glance(a:Account,now:number,used:boolean,busy:number):{known?:st
   if(a.state==='paused')return {word:'paused'+(a.paused_until?' '+roughly(a.paused_until-now):'')}
   // Its name says it all until somebody checks or uses it.
   if(!l)return {word:works||(['unchecked','no_limit','no_reading'].includes(a.state)?'':stateOf(a,now))}
+  // An empty credit says what comes next, not when nothing ends.
+  if(l.state==='used_up'&&!l.resets_at)return {word:next(l,'short').replace('next ','')||words.used_up}
   const end=l.resets_at??l.ends_at
   if(l.state==='started_over'&&end)return {word:'reset '+roughly(now-end)+' ago'}
   if(l.state==='blocked')return {word:'blocked'+(l.resets_at?' '+roughly(l.resets_at-now):'')}
@@ -105,14 +113,14 @@ export function glance(a:Account,now:number,used:boolean,busy:number):{known?:st
 /** Whether nothing can be had from it now. */
 export const resting=(a:Account)=>a.teammate?a.teammate.state==='unseen':['used_up','blocked','paused','ended','signed_out','too_new','offline'].includes(a.state)
 /** "54% left", or the word for why there is no number. */
-export const said=(l:Limit,used:boolean)=>words[l.state]??(l.estimated?'about ':'')+share(l,used)+(used?' used':' left')
+export const said=(l:Limit,used:boolean)=>inWords(l)??(l.estimated?'about ':'')+share(l,used)+(used?' used':' left')
 /** "used up, back in 3h", where anything says when. */
 export const usedUp=(until:number|null|undefined,now:number)=>'used up'+(until&&until>now?', back in '+roughly(until-now):'')
 /** What is left of an account and for how long: "54% left, resets in 3d". */
 export function standing(a:Account,now:number,used:boolean){
   const word=news(a,now),l=tightest(a)
   if(stateOf(a,now)||!l)return word
-  if(l.state==='used_up')return usedUp(l.resets_at,now)
+  if(l.state==='used_up')return l.next_at?said(l,used):usedUp(l.resets_at,now)
   if(l.state==='blocked')return 'blocked'+(l.resets_at?' for '+roughly(l.resets_at-now):'')
   const end=l.state==='current'?l.resets_at??l.ends_at:null
   return said(l,used)+(word?', '+word:end?(l.resets_at?', resets in ':', ends in ')+roughly(end-now):'')

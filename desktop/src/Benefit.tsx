@@ -1,4 +1,4 @@
-import { ArrowRight, ExternalLink, RefreshCw } from 'lucide-react'
+import { ExternalLink, RefreshCw } from 'lucide-react'
 import type { ReactNode } from 'react'
 
 /** How often a reviewed browser meter is read while Spool is open. */
@@ -34,5 +34,5 @@ export function MonitorAsk({text,blocked,onTurnOn,onCancel}:{text:string;blocked
 
 export function NeedAccess({app,children='Spool shows this once you trust the factory.'}:{app:{open:(sheet:{type:'access'})=>void};children?:ReactNode}){
   return <div className="reviewAccess"><p>{children}</p>
-    <button className="link" onClick={()=>app.open({type:'access'})}>Review access <ArrowRight size={15}/></button></div>
+    <button className="link" onClick={()=>app.open({type:'access'})}>Review access</button></div>
 }

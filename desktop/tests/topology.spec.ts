@@ -132,9 +132,9 @@ test('launch hosts, execution targets and shared slots stay distinct on the map 
   await expect(sheet).toContainText('Execution targetVM · Devin')
   await expect(sheet).toContainText('Shares limits withclireviewer')
   await expect(sheet).toContainText('Group slots1 of 2 free')
-  await expect(sheet).toContainText('T4 · Matched by probe')
+  await expect(sheet).toContainText('T4, matched by probe')
   await page.clock.fastForward(30_000)
-  await expect(sheet).toContainText('T4 · Unconfirmed')
+  await expect(sheet).toContainText('T4, unconfirmed')
   await expect(sheet).not.toContainText('CapabilitiesT4')
   await expect(sheet.getByText('Unverified',{exact:true})).toBeVisible()
   await close()
@@ -155,7 +155,7 @@ test('a detected CLI, mismatched target or cached observation cannot confirm har
   const details=async(state:string)=>{
     await expect(spot(new RegExp('^VM · Devin.*'+state))).toBeVisible()
     await visit(page,'Devin')
-    await expect(sheet).toContainText('T4 · Unconfirmed')
+    await expect(sheet).toContainText('T4, unconfirmed')
   }
   await details('Unverified')
   snapshot.workers.devin.observation={state:'unknown',evidence:'target_unconfirmed',checked_at:snapshot.as_of}

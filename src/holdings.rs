@@ -485,14 +485,17 @@ impl View<'_> {
             let mut all = members.iter();
             (!nobody || entered) && all.all(|(_, r)| r.env.iter().any(|name| name == key))
         };
+        let now = tightest.and_then(|n| limits[n]["state"].as_str());
+        // A key helps nothing while there is nothing to spend.
+        let empty = entered && matches!(now, Some("used_up" | "blocked" | "ended"));
         let key = row
             .and_then(|k| k.key)
-            .filter(|key| needs(key) && !(self.has)(key));
+            .filter(|key| !empty && needs(key) && !(self.has)(key));
         let paused = groups
             .iter()
             .filter_map(|id| self.ledger.paused_until(id, self.at))
             .max();
-        let state = match tightest.and_then(|n| limits[n]["state"].as_str()) {
+        let state = match now {
             _ if key.is_some() => "needs_key",
             _ if never && on.is_empty() && !nobody => "off",
             Some("used_up") => "used_up",
@@ -568,10 +571,7 @@ impl View<'_> {
             _ if mate.is_some() || state == "no_limit" => needs
                 .filter(|_| away)
                 .map_or(String::new(), |needs| format!("{needs}.")),
-            "needs_key" => format!(
-                "It needs the key {}, and Spool has none.",
-                key.unwrap_or_default()
-            ),
+            "needs_key" => "It is not connected yet.".into(),
             "off" => "It is turned off in the pool file.".into(),
             _ if entered && nobody => "No agent of this pool uses it.".into(),
             "no_reading" => "Nothing in this pool reads what is left. When a call is refused for that, Spool pauses the account.".into(),
@@ -585,6 +585,7 @@ impl View<'_> {
             "needs_key" => Some("key"),
             "off" => Some("turn_on"),
             "no_limit" => away.then_some("agent"),
+            "ended" | "used_up" if entered => Some("credit"),
             _ => windows.first().map(|id| self.source(id)).filter(|_| never),
         };
         let offer = self.ledger.claude_offer.as_ref().filter(|_| id == "claude");
@@ -626,8 +627,8 @@ impl View<'_> {
         let bps = row["observed_remaining_bps"].as_f64();
         let left = units.map(|units| units as f64 * 100.0 / window.limit().max(1) as f64);
         let left = left.or(bps.map(|bps| bps / 100.0));
-        // Until its first use, the day of Duet has no end. Its reading has one soon.
-        let waits = id == "duet-day"
+        // Until its first use it has no end. Its reading has one soon.
+        let waits = matches!(id, "duet-day" | "glm-short" | "glm-week")
             && left == Some(100.0)
             && end
                 .zip(read)
@@ -654,12 +655,15 @@ impl View<'_> {
         let note = match error.unwrap_or_default() {
             _ if state == "blocked" => why.as_deref().unwrap_or("Its provider refuses every call."),
             _ if state == "ended" && said["monthly"] == true => {
-                "The next one has come. Look on its page and enter it with spool credit."
+                "The next one has come. Look on its page and enter it."
+            }
+            _ if state == "used_up" && said["monthly"] == false => {
+                "When the next credit comes, look on its page and enter it."
             }
             _ if said["counted"] == true => {
                 "Spool took off what its own calls cost. It cannot see what else used it."
             }
-            _ if waits => "Its 24 hours start with the first use.",
+            _ if waits => "Its time starts with the first use.",
             _ if matches!(window, Window::Rolling { .. }) => "What is used comes back bit by bit.",
             "collector unavailable" => "The last try to read it failed.",
             "disabled by provider" => "It waits for another limit of this account.",
@@ -675,9 +679,12 @@ impl View<'_> {
         json!({
             "id":id,"name":title(groups, id, length(self.pool, id)),"state":state,"percent_left":left,
             "units_left":units,"units":counted.then(|| window.limit()),
-            "resets_at":blocked.or(end.filter(|_| !credit)),"ends_at":end.filter(|_| credit),
+            "resets_at":blocked.or(end.filter(|_| !credit)),"ends_at":end.filter(|_| credit && state != "used_up"),
             "dollars_left":dollars("left_micro_usd"),"dollars":dollars("of_micro_usd"),
             "estimated":(said["counted"] == true).then_some(true),
+            "monthly":(said["monthly"] == true).then_some(true),
+            "next_dollars":dollars("next_micro_usd"),
+            "next_at":end.filter(|_| said["monthly"] == true),
             "read_at":said["said_at"].as_u64().or(read),"tried_at":row["unavailable_at"],
             "lasts_until_reset":gone.map(|gone| gone.is_none()),"runs_out_at":gone.flatten(),
             "counted_by_spool":counted.then_some(true),"note":(!note.is_empty()).then_some(note),
@@ -690,7 +697,8 @@ impl View<'_> {
         match known(parts(id).0).map(|(n, _)| KNOWN[n].mark) {
             _ if meter::collected(self.pool, id) => "refresh",
             Some("claude-duet") => "offers",
-            Some("grok" | "openai" | "anthropic") => "page",
+            Some("grok") => "page",
+            Some("openai" | "anthropic") => "credit",
             _ => "program",
         }
     }
@@ -703,6 +711,7 @@ impl View<'_> {
                 "Spool reads it on Claude's usage page in Google Chrome when it checks for offers.",
                 |missed| &missed.why,
             ),
+            "credit" => "Its billing page shows it. Enter it once, and Spool counts on from there.",
             "page" => {
                 "Spool reads it on its usage page in Google Chrome, once you connect that page in Usage."
             }

@@ -371,6 +371,33 @@ fn a_credit_that_somebody_entered_shows_its_dollars() {
     assert_eq!(over["limits"][0]["state"], "ended");
     let note = over["limits"][0]["note"].as_str().unwrap();
     assert!(note.starts_with("The next one has come."), "{note}");
+    assert_eq!(
+        (&over["fix"], &over["limits"][0]["monthly"]),
+        (&json!("credit"), &json!(true))
+    );
+    // Of one with nothing left the page may not say when it ends.
+    let empty = json!({"left":0,"of":200_000_000,"said_at":NOW});
+    for at in [NOW + 600, NOW + 400 * DAY] {
+        // A key would not help now.
+        let gone = row(&p, empty.clone(), at, false);
+        let limit = &gone["limits"][0];
+        assert_eq!(
+            [&gone["state"], &gone["fix"], &limit["ends_at"]],
+            [&json!("used_up"), &json!("credit"), &Value::Null]
+        );
+        let note = limit["note"].as_str().unwrap();
+        assert!(note.starts_with("When the next credit comes"), "{note}");
+    }
+    let mut again = credit.clone();
+    (again["left"], again["next"]) = (json!(0), json!(400_000_000));
+    let gone = row(&p, again.clone(), NOW + 600, false);
+    let limit = &gone["limits"][0];
+    assert_eq!(
+        [&limit["next_dollars"], &limit["next_at"], &limit["ends_at"]],
+        [&json!(400.0), &json!(end), &Value::Null]
+    );
+    let come = row(&p, again, end, false);
+    assert_eq!([&come["state"], &come["fix"]], ["ended", "credit"]);
 
     let group = json!({"billing":"credit","slots":1,"limit":u32::MAX,"windows":[window]});
     p.groups
@@ -445,7 +472,7 @@ fn the_credit_of_duet_is_an_account_of_its_own() {
         (&day["percent_left"], &day["resets_at"]),
         (&json!(100.0), &Value::Null)
     );
-    assert_eq!(day["note"], "Its 24 hours start with the first use.");
+    assert_eq!(day["note"], "Its time starts with the first use.");
     assert!(day["lasts_until_reset"].is_null());
     assert_eq!(one(&list, "Claude Duet")["state"], "ready");
     // They have not started over when that reading gets old.
@@ -790,7 +817,7 @@ fn what_was_never_read_keeps_its_place_and_says_what_helps() {
             "GLM Lite | needs_key | key | ZAI_CODING_PLAN_KEY",
             "Kimi Code | unread | program | -",
             "Claude Duet | unread | offers | -",
-            "OpenAI organization | unread | page | -",
+            "OpenAI organization | unread | credit | -",
             "Anthropic organization | needs_key | key | ANTHROPIC_API_KEY",
             "This computer | unchecked | - | -",
         ]

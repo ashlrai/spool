@@ -13,7 +13,8 @@ use std::{
 };
 
 /// Says how it was started, and takes a moment.
-const NOTE: &str = r#"echo "$0 $SPOOL_CORES $(($(ps -o nice= -p $$)))" >> "$LOG"; "#;
+/// `ps` would tell its priority too, but not in a sandbox.
+const NOTE: &str = r#"echo "$0 $SPOOL_CORES $(perl -e 'print getpriority 0, 0')" >> "$LOG"; "#;
 
 struct Place(tempfile::TempDir);
 
@@ -131,9 +132,8 @@ fn until(what: &str, done: impl Fn() -> bool) {
 
 /// The priority of this very test, which everything it starts inherits.
 fn nice() -> i32 {
-    let pid = std::process::id().to_string();
-    let out = Command::new("ps")
-        .args(["-o", "nice=", "-p", &pid])
+    let out = Command::new("perl")
+        .args(["-e", "print getpriority 0, 0"])
         .output();
     let out = String::from_utf8(out.unwrap().stdout).unwrap();
     out.trim().parse().unwrap()

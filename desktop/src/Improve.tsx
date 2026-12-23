@@ -54,7 +54,7 @@ function lately({landings,landed}:Loop,now:number):[number,string,string]{
 /** How all tries ended so far. */
 function ends(row:Loop){
   const all=tries(row), list=([[row.refused,row.refused===1?'was refused':'were refused'],[row.nothing,row.nothing===1?'failed its own test':'failed their own test'],
-    [row.broke,'broke another check'],[row.overtaken,'no longer fit what landed before']] as [number,string][]).filter(([n])=>n>0).map(([n,text])=>formatNum(n)+' '+text)
+    [row.broke,'broke another check'],[row.overtaken,(row.overtaken===1?'was':'were')+' overtaken by another change or a new pool']] as [number,string][]).filter(([n])=>n>0).map(([n,text])=>formatNum(n)+' '+text)
   const last=list.pop(), {found,repaired}=row.faults??{found:0,repaired:0}
   return Math.round(row.landed*100/all)+'% of all tries landed: '+formatNum(row.landed)+' of '+formatNum(all)+'.'+(last?' '+(list.length?list.join(', ')+' and ':'')+last+'.':'')
     +(found?' Reviews found '+count(found,'fault')+' in what landed. Repaired or taken back so far: '+formatNum(repaired)+'.':'')
