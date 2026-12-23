@@ -204,11 +204,16 @@ impl<'a> See<'a> {
     /// and at one that a person sent back, for a week and until there is another.
     fn over(&self, row: &Value) -> bool {
         let (id, first) = (said(row, "id"), &row["revises"]);
+        // Somebody took that one back before an agent had it.
+        let undone = |other: &Value| {
+            other["status"] == "cancelled" && queue::can_return(self.state, said(other, "id"))
+        };
         let later = |other: &&Value| {
-            other["revises"] == *id
+            let after = other["revises"] == *id
                 || !first.is_null()
                     && other["revises"] == *first
-                    && other["submitted_ns"].as_u64() > row["submitted_ns"].as_u64()
+                    && other["submitted_ns"].as_u64() > row["submitted_ns"].as_u64();
+            after && !undone(other)
         };
         first.is_null() && said(row, "status") == "verified"
             || row["updated_at"].as_u64().unwrap_or(0) + WEEK < self.at

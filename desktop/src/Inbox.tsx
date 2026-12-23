@@ -156,7 +156,8 @@ export function Tell({app}:{app:App}){
 }
 /** What an answer brought about some minutes ago. */
 function News({app}:{app:App}){
-  return <>{app.snapshot?.inbox?.done.map(n=><p key={n.id} className="ibNews"><Check size={15}/>{n.says}</p>)}</>
+  const undo=(id:string)=>void app.call({op:'answer',ids:id,answer:'undo'}).catch(app.report).then(()=>app.pull())
+  return <>{app.snapshot?.inbox?.done.map(n=><p key={n.id} className="ibNews"><Check size={15}/>{n.says}{n.undo&&<button className="link" aria-label={'Undo: '+n.says} onClick={()=>undo(n.id)}>Undo</button>}</p>)}</>
 }
 /** For a page on which nothing waits. */
 export function Calm({app}:{app:App}){

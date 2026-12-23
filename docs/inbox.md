@@ -28,7 +28,7 @@ The check of “Parser errors” broke. Try again?
   The check itself did not run through, so nobody knows whether the change is good.
   job parser-errors, for 5h 2m, 1 job waits
     Try again  spool inbox answer held-parser-errors 1
-               The next free agent goes on with it.
+               The next agent with room goes on with it.
     Cancel it  spool inbox answer held-parser-errors 2
                Nobody does this work, and nothing of it is used.
   If you do nothing, the work waits.
@@ -36,7 +36,14 @@ The check of “Parser errors” broke. Try again?
 
 Each question says why it comes to you, what follows from each answer, and what happens
 if you do nothing. The recommended answer comes first, and for most kinds it says
-why. For five minutes after an answer the app and the phone say what was done.
+why. For five minutes after an answer the app, the phone and `spool inbox` say what was
+done.
+
+**Undo** stands beside that where it can bring everything back: after something you
+dropped or left as it is, a job you cancelled before it began, another try that no agent
+has yet, new jobs that you allowed, and agents that you turned on or off. It takes back
+all that one press answered. In a terminal that is `spool inbox answer ID undo`. An answer
+that an agent has heard, a sign-in and a message that was sent stay as they are.
 
 In the app, the same looks like this:
 

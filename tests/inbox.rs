@@ -677,6 +677,74 @@ fn agents_decide_their_own_questions_once_a_person_says_so() {
 }
 
 #[test]
+fn an_answer_can_be_taken_back_as_long_as_that_brings_all_of_it_back() {
+    let f = Factory::new(&["a"]);
+    let row = |id: &str| {
+        let done = f.json(&["inbox"])["done"].take();
+        let mut done = done.as_array().unwrap().iter();
+        done.find(|row| row["id"] == id).cloned()
+    };
+    let undo = |id: &str| f.json(&["inbox", "answer", id, "undo"]);
+    for id in ["one", "two"] {
+        f.add(id, json!({"budget":1}));
+        f.says(&[json!({"brief":"edit","edits":{"code":"wrong"}})]);
+        f.work();
+    }
+    // One press for both is one line, and one press brings both back.
+    let before = f.inbox();
+    f.json(&["inbox", "answer", "failed-one,failed-two", "go"]);
+    assert_eq!(f.kinds(), [""; 0]);
+    let done = row("failed-one").unwrap();
+    assert_eq!(
+        (&done["says"], &done["undo"]),
+        (&json!("You dropped 2 jobs."), &json!(true))
+    );
+    let worker = f
+        .command(&["inbox", "answer", done["id"].as_str().unwrap(), "undo"])
+        .env("SPOOL_WORKER", "1")
+        .output()
+        .unwrap();
+    assert!(!worker.status.success(), "{worker:?}");
+    assert_eq!(f.kinds(), [""; 0]);
+    undo(done["id"].as_str().unwrap());
+    assert_eq!(f.inbox(), before);
+    assert_eq!(row("failed-one"), None);
+    let again = f.refused(&["inbox", "answer", "gone-by", "undo"]);
+    assert!(again.contains("cannot be taken back any more"), "{again}");
+
+    // Another try goes away again, until an agent has it.
+    let failed = || f.kinds().iter().filter(|kind| *kind == "failed").count();
+    f.json(&["inbox", "answer", "failed-one", "again"]);
+    assert_eq!(failed(), 1);
+    undo("failed-one");
+    assert_eq!(f.job("one-r2")["status"], "cancelled");
+    assert_eq!(failed(), 2);
+    f.json(&["inbox", "answer", "failed-one", "again"]);
+    f.says(&[]);
+    f.work();
+    assert_eq!(f.job("one-r3")["status"], "verified");
+    assert_eq!(row("failed-one").unwrap()["undo"], json!(null));
+    let late = f.refused(&["inbox", "answer", "failed-one", "undo"]);
+    assert!(late.contains("an agent has this job already"), "{late}");
+
+    // So does what a command changed.
+    f.json(&["queue", "pause"]);
+    f.add("next", json!({}));
+    let paused = f.entry("paused");
+    f.answer(&paused, "resume");
+    assert!(!f.kinds().contains(&"paused".into()));
+    undo(paused["id"].as_str().unwrap());
+    assert_eq!(f.entry("paused")["id"], paused["id"]);
+
+    // An agent has heard its answer.
+    f.json(&["ask", "Which name?", "--choice", "quiet"]);
+    let question = f.entry("question");
+    f.answer(&question, "1");
+    let heard = row(question["id"].as_str().unwrap()).unwrap();
+    assert_eq!(heard["undo"], json!(null));
+}
+
+#[test]
 fn a_job_that_failed_is_let_go_or_done_again_with_new_words() {
     let f = Factory::new(&["a"]);
     let wrong = json!({"brief":"edit","edits":{"code":"wrong"}});

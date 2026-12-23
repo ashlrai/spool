@@ -57,13 +57,13 @@ pub(crate) mod tell;
 mod words;
 use crate::{
     activity, overview,
-    queue::{improve, notes},
+    queue::{self, improve, notes},
     report, show,
     spec::{Map, Mission, Pool, digest, read},
     store::{Record, now, run_dir, save},
     transport,
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sources::said;
@@ -329,6 +329,21 @@ impl Answer {
         self.run.is_empty() && self.says.is_none()
     }
 
+    /// The command that takes it back. It has no words where a person only let
+    /// something go. What reached somebody else cannot be taken back.
+    fn back(&self) -> Option<Vec<String>> {
+        let run: Vec<_> = self.run.iter().map(String::as_str).collect();
+        Some(match run[..] {
+            [] if self.goes() => vec![],
+            ["queue", "resume"] => words(&["queue", "pause"]),
+            ["pool", "--off", ids] => words(&["pool", "--on", ids]),
+            ["pool", "--on", ids] => words(&["pool", "--off", ids]),
+            ["queue", "cancel", id] => words(&["queue", "retry", id]),
+            ["queue", "revise", _, "--id", new] => words(&["queue", "cancel", new]),
+            _ => return None,
+        })
+    }
+
     /// What an agent hears when nobody wants to be asked.
     fn yourself(field: &Field) -> Self {
         Self {
@@ -517,6 +532,9 @@ struct Book {
     tries: Map<(usize, u64)>,
     /// How the last answer goes or went, what to say about it, and since when.
     runs: Map<(State, String, u64)>,
+    /// What takes such an answer back: each entry that it was for, and the command.
+    #[serde(skip_serializing_if = "Map::is_empty")]
+    back: Map<Vec<(String, Vec<String>)>>,
     tell: tell::Tell,
 }
 
@@ -548,6 +566,8 @@ impl Book {
         book.gone.retain(|_, went| at < *went + 52 * WEEK);
         book.tries.retain(|_, (_, last)| at < *last + WEEK);
         book.runs.retain(|_, (_, _, last)| at < *last + WEEK);
+        let runs = &book.runs;
+        book.back.retain(|id, _| runs.contains_key(id));
         save(&state.join("inbox.json"), &book)?;
         Ok(done)
     }
@@ -640,7 +660,15 @@ pub(crate) fn list(pool: &Pool, state: &Path, data: &Value) -> Value {
     let mut said = BTreeSet::new();
     done.retain(|(_, says, _)| said.insert(*says));
     let done = done.into_iter().take(3);
-    let done = done.map(|(at, says, id)| json!({"id":id,"says":says,"at":at}));
+    let done = done.map(|(at, says, id)| {
+        let mut row = json!({"id":id,"says":says,"at":at});
+        let waits = entries.iter().any(|e| e.id == *id);
+        let back = book.back.get(id).filter(|_| !waits);
+        if back.is_some_and(|back| back.iter().all(|(_, run)| returns(state, run))) {
+            row["undo"] = json!(true);
+        }
+        row
+    });
     let done: Vec<_> = done.collect();
     let entries: Vec<_> = entries.iter().map(|entry| json!(entry)).collect();
     let tell = book.tell.report(&entries);
@@ -680,6 +708,10 @@ pub(crate) fn answer(
     let (book, mut wanted) = everything(pool, state)?;
     let ids: Vec<_> = ids.split(',').map(str::trim).collect();
     wanted.retain(|e| ids.contains(&e.id.as_str()) && !book.gone.contains_key(&e.id));
+    if wanted.is_empty() && matches!(said, Said::Answer(name) if name == "undo") {
+        ids.iter().try_for_each(|id| undo(state, path, id))?;
+        return Ok(json!({"version":1,"undone":ids}));
+    }
     // One of several can be settled another way meanwhile.
     ensure!(!wanted.is_empty(), "this is settled already");
     let (mut done, mut failed) = (vec![], vec![]);
@@ -696,8 +728,14 @@ pub(crate) fn answer(
         && let Some(says) = entry.after(entry.answer(name), Some(done.len()))
     {
         Book::edit(state, |book| {
+            let mut back = vec![];
             for id in &done {
                 book.runs.remove(*id);
+                back.extend(book.back.remove(*id).unwrap_or_default());
+            }
+            // All of it comes back together, or none.
+            if back.len() == done.len() {
+                book.back.insert((*first).clone(), back);
             }
             book.runs
                 .insert((*first).clone(), (State::Done, says, now()));
@@ -710,6 +748,46 @@ pub(crate) fn answer(
         (1, Some(why)) if all == 1 => Err(why),
         (some, Some(why)) => bail!("{some} of {all} did not work: {why}"),
     }
+}
+
+/// Whether this still takes an answer back. A job can only until an agent has it.
+fn returns(state: &Path, run: &[String]) -> bool {
+    match run {
+        [queue, how, id] if queue == "queue" && (how == "cancel" || how == "retry") => {
+            queue::can_return(state, id)
+        }
+        _ => true,
+    }
+}
+
+/// Take back what one press answered.
+fn undo(state: &Path, path: &Path, id: &str) -> Result<()> {
+    let taken = Book::edit(state, |book| Ok(book.back.remove(id)))?;
+    let mut back = taken.context("this cannot be taken back any more")?;
+    let mut result = Ok(());
+    while let Some((entry, run)) = back.last() {
+        result = match returns(state, run) {
+            false => Err(anyhow!(
+                "an agent has this job already. Cancel it under Work"
+            )),
+            true if run.is_empty() => Ok(()),
+            true => spool(path, run, None),
+        };
+        if result.is_err() {
+            break;
+        }
+        Book::edit(state, |book| Ok(book.gone.remove(entry)))?;
+        back.pop();
+    }
+    Book::edit(state, |book| {
+        if back.is_empty() {
+            book.runs.remove(id);
+        } else {
+            book.back.insert(id.into(), back);
+        }
+        Ok(())
+    })?;
+    result
 }
 
 fn give(
@@ -762,9 +840,13 @@ fn give(
             Err(why) => Some((State::Failed, why.to_string(), now())),
         };
         book.runs.remove(id);
+        book.back.remove(id);
         book.runs.extend(said.map(|said| (id.clone(), said)));
         if result.is_ok() {
             book.tries.remove(id);
+            let back = picked.and_then(Answer::back);
+            book.back
+                .extend(back.map(|run| (id.clone(), vec![(id.clone(), run)])));
         }
         Ok(())
     })?;
@@ -1089,6 +1171,9 @@ pub(crate) fn away(state: &Path, inbox: &Value, reviewed: bool) -> Value {
     let mut done = rows(inbox, "done");
     for row in &mut done {
         row["says"] = json!(yours(said(row, "says")));
+        if !reviewed {
+            row["undo"] = json!(false);
+        }
     }
     json!({"entries":entries,"done":done,"always":inbox["always"]})
 }
@@ -1285,7 +1370,12 @@ pub fn text(data: &Value) -> String {
     }
     let entries = rows(data, "entries");
     for done in rows(data, "done") {
-        let _ = writeln!(out, "{}\n", said(&done, "says"));
+        let _ = writeln!(out, "{}", said(&done, "says"));
+        if done["undo"] == true {
+            let id = said(&done, "id");
+            let _ = writeln!(out, "    Undo  spool inbox answer {id} undo");
+        }
+        out.push('\n');
     }
     if data["entries"].is_array() && entries.is_empty() {
         out += "Nothing needs you.\n\n";

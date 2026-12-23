@@ -284,7 +284,7 @@ fn a_phone_sees_what_waits_and_answers_it() {
     assert_eq!(
         entry["answers"],
         json!([{"id":"retry","label":"I put it back","away":true,
-                "then":"The next free agent goes on with it."},
+                "then":"The next agent with room goes on with it."},
             {"id":"cancel","label":"Cancel it","away":true,
                 "then":"Nobody does this work, and nothing of it is used."}])
     );

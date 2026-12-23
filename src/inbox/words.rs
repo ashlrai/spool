@@ -75,7 +75,7 @@ pub(super) const WORDS: &[Words] = &[
         ask: "No agent could finish {work}. Try again?",
         why: "Every try failed its check or used up its budget. Only you know whether you still want it.",
         answers: &[
-            way("again", "Try {it} again", "An agent starts over as soon as one is free.{cost}", "An agent tries {work} again."),
+            way("again", "Try {it} again", "An agent starts over as soon as one has room.{cost}", "An agent tries {work} again."),
             way("go", "Drop {it}", "Nothing is lost, since no change was made. You find {it} under Work, Failed.", "You dropped {work}."),
             way("open", "See what happened", "Each try, and what its check said.", ""),
             way("text", "Say what should change", "An agent starts over with your words.", "An agent tries {work} again, with your words."),
@@ -96,7 +96,7 @@ pub(super) const WORDS: &[Words] = &[
         ask: "The check of {work} broke. Try again?",
         why: "The check itself did not run through, so nobody knows whether the change is good.",
         answers: &[
-            way("retry", "Try again", "The next free agent goes on with {it}.", "{work} {is} in line again."),
+            way("retry", "Try again", "The next agent with room goes on with {it}.", "{work} {is} in line again."),
             CANCEL,
         ],
         best: "It comes first because the change may be good already.",
@@ -123,7 +123,7 @@ pub(super) const WORDS: &[Words] = &[
         ask: "Put back a file that {work} needs.",
         why: "Its check needs the file as it was, and Spool does not touch your files.",
         answers: &[
-            way("retry", "I put it back", "The next free agent goes on with it.", "{work} {is} in line again."),
+            way("retry", "I put it back", "The next agent with room goes on with it.", "{work} {is} in line again."),
             CANCEL,
         ],
         best: "It comes first because the work can go on after it.",
@@ -205,7 +205,7 @@ pub(super) const WORDS: &[Words] = &[
     Words { of: "paused", several: "",
         ask: "", why: "",
         answers: &[
-            way("resume", "", "Free agents begin at once.", "New jobs start again."),
+            way("resume", "", "Agents with room begin at once.", "New jobs start again."),
             way("go", "", "The queue stays paused.", "The queue stays paused."),
         ],
         best: "It comes first because work waits.",
@@ -221,7 +221,7 @@ pub(super) const WORDS: &[Words] = &[
     Words { of: "off", several: "",
         ask: "", why: "",
         answers: &[
-            way("*", "", "It takes this work as soon as it is free.", "It takes this work next."),
+            way("*", "", "It takes this work as soon as it has room.", "It takes this work next."),
             NOT_NOW,
         ],
         best: "",

@@ -338,7 +338,8 @@ function drawInbox() {
   const e = [asked, ...order.slice(order.indexOf(asked) + 1)].map(find).find(Boolean) ?? all[0]
   if (e?.id !== asked) { asked = e?.id; turned = Date.now() }
   order = all.map(e => e.id)
-  const news = done.map(n => h('p.told.good', { key: n.id }, icon('check', 18), n.says))
+  const news = done.map(n => h('p.told.good', { key: n.id }, icon('check', 18), n.says,
+    n.undo && h('button.quiet', { 'aria-label': 'Undo: ' + n.says, onclick: tap => act(tap, 'inbox', { id: n.id, answer: 'undo' }, 'Taken back', null, 'heard') }, 'Undo')))
   const own = (all.length > 1 || on > 0) && h('button.quiet', { key: 'own', onclick: byItself }, on ? 'Spool does ' + count(on, 'thing') + ' by itself' : 'What Spool can do by itself')
   const here = localStorage.getItem('spool.told')
   const told = (here || e && (pushes || navigator.standalone === false)) && h('button.quiet', { key: 'tell', onclick: tellMe }, here ? 'You are told on this phone' : 'Tell me when something waits')
