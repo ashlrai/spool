@@ -38,6 +38,8 @@ const RULES: [&str; 4] = [
 const STEERS: [&str; 4] = ["AGENTS.md", "CLAUDE.md", "GEMINI.md", "CONTRIBUTING.md"];
 /// Why there is no change when the time ran out, and not the agent or the issue failed.
 const LIMIT: &str = "limit_reached_during_the_call";
+const OPEN_PR_LIMIT: &str = "open_pr_limit";
+const TOO_MANY_PRS: &str = "The project has enough open pull requests from you or from Spool. --max-open-prs says how many.";
 const GITHUB_MS: u64 = 300_000;
 const CALL_MS: u64 = 600_000;
 const CHECK_MS: u64 = 1_800_000;
@@ -84,6 +86,28 @@ fn repository(text: &str) -> Result<String, String> {
         .filter(|(owner, name)| part(owner) && part(name))
         .map(|_| text.into())
         .ok_or_else(|| "expected OWNER/REPO".into())
+}
+
+/// Whether GitHub says that everybody can read the repository this folder comes from. No
+/// answer means no.
+pub(crate) fn public(dir: &Path) -> bool {
+    let origin = transport::project_git(dir, &["remote", "get-url", "origin"], &[], None);
+    let origin = origin.ok().filter(|out| out.success);
+    let Some(origin) = origin.and_then(|out| String::from_utf8(out.stdout).ok()) else {
+        return false;
+    };
+    let argv = [
+        "gh",
+        "repo",
+        "view",
+        "--json",
+        "visibility",
+        "--jq",
+        ".visibility",
+        "--",
+    ];
+    let said = Hub::call(dir, &[&argv[..], &[origin.trim()]].concat(), &[]);
+    said.is_ok_and(|out| out.success && out.stdout.trim_ascii() == b"PUBLIC")
 }
 
 /// The project on GitHub, asked and told as the person with their own sign-in.
@@ -375,6 +399,7 @@ fn helpers(pool: &Pool) -> Vec<&String> {
     };
     let all = pool.resources.iter().filter(|(id, r)| {
         health::authorize(pool, &plans, id).is_ok()
+            && !pool.groups[&r.group].shared
             && r.computer() == Some(crate::fleet::LOCAL)
             && r.tool().is_some()
             // Its short forms count too.
@@ -720,6 +745,7 @@ fn consent(options: &Options, login: &str, pool: &Pool, helpers: &[&String]) -> 
 struct Job<'a> {
     options: &'a Options,
     gh: &'a GitHub<'a>,
+    login: &'a str,
     pool: &'a Pool,
     state: &'a Path,
     clone: PathBuf,
@@ -759,15 +785,6 @@ impl Job<'_> {
         if changed.is_empty() {
             return Ok(Err("no_valid_edits"));
         }
-        // That took a while. Somebody may have sent the same meanwhile.
-        if self
-            .gh
-            .pulls()?
-            .iter()
-            .any(|pull| pull.answers(self.gh.repo, issue))
-        {
-            return Ok(Err("somebody_else_was_faster"));
-        }
         let words_of = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
         let title: String = unlinked(&words_of(&seen(&issue.title)))
             .chars()
@@ -779,6 +796,13 @@ impl Job<'_> {
             &["commit", "-m", &title],
             "could not commit the change",
         )?;
+        let pulls = self.gh.pulls()?;
+        if full(&pulls, self.login, self.options.max_open_prs) {
+            return Ok(Err(OPEN_PR_LIMIT));
+        }
+        if pulls.iter().any(|pull| pull.answers(self.gh.repo, issue)) {
+            return Ok(Err("somebody_else_was_faster"));
+        }
         let head = self.gh.push(clone, &issue.branch())?;
 
         let label = self.check.label;
@@ -821,7 +845,7 @@ pub fn run(options: &Options, pool: &Pool, state: &Path) -> Result<Value> {
     ensure!(!options.label.trim().is_empty(), "the label is empty");
     ensure!(
         pool.check_inside.is_some(),
-        "this runs code that strangers wrote, so your pool needs a sandbox. Add `check_inside` as docs/sandbox.md says"
+        "this runs code that strangers wrote, so your pool needs a sandbox. Install bwrap on Linux, use sandbox-exec on macOS, or add `check_inside` as docs/sandbox.md says"
     );
     let helpers = helpers(pool);
     ensure!(
@@ -882,6 +906,7 @@ pub fn run(options: &Options, pool: &Pool, state: &Path) -> Result<Value> {
     let job = Job {
         options,
         gh,
+        login,
         pool,
         state,
         clone,
@@ -914,10 +939,7 @@ pub fn run(options: &Options, pool: &Pool, state: &Path) -> Result<Value> {
         }
         let pulls = gh.pulls()?;
         if full(&pulls, login, options.max_open_prs) {
-            return report.end(
-                "open_pr_limit",
-                "The project has enough open pull requests from you or from Spool. --max-open-prs says how many.",
-            );
+            return report.end(OPEN_PR_LIMIT, TOO_MANY_PRS);
         }
         if issue.comments.iter().any(|c| c.takes(now()))
             || pulls.iter().any(|pull| pull.answers(gh.repo, &issue))
@@ -958,12 +980,16 @@ pub fn run(options: &Options, pool: &Pool, state: &Path) -> Result<Value> {
             gh.release(claim);
         }
         // This says nothing about the issue, so it can have another try.
-        if matches!(done, Err(_) | Ok(Err(LIMIT))) {
+        if matches!(done, Err(_) | Ok(Err(LIMIT | OPEN_PR_LIMIT))) {
             tried.remove(&key);
             let _ = store::save(&kept, &tried);
         }
         match done {
             Ok(Ok(opened)) => report.opened.push(opened),
+            Ok(Err(OPEN_PR_LIMIT)) => {
+                report.skipped.push(skip(OPEN_PR_LIMIT));
+                return report.end(OPEN_PR_LIMIT, TOO_MANY_PRS);
+            }
             Ok(Err(reason)) => report.failed.push(skip(reason)),
             // Say what was opened before, whatever went wrong now.
             Err(error) if report.opened.is_empty() => return Err(error),
