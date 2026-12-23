@@ -99,7 +99,9 @@ export type Awake = {here:string;hosts:Record<string,string>}
 export type ActivityCall = {worker:string;role:string;step:number;start:number;end:number|null;elapsed_ms:number|null;notes:number
   outcome:'working'|'replied'|'quota'|'declined'|'rejected'|'stopped'|'lost';why?:string
   /** What it worked with, once it ended. */
-  uses?:string}
+  uses?:string
+  /** What its tool told until now, in millionths of a dollar at API prices, and who pays: a plan, a credit or a key. */
+  tokens?:number|null;micro_usd?:number;billing?:string}
 export type ActivityMark = {at:number;kind:'passed'|'failed'|'handoff'|'paused';step:number;worker?:string;from?:string}
 export type ActivityRun = {run:string;job:string|null;status:string;units:number;calls:ActivityCall[];marks:ActivityMark[]
   hands?:{app:string;at:number;actions:number}}
@@ -110,7 +112,7 @@ export type Notes = {job:string;open:boolean;notes:Note[];remaining:number;max_b
 export type StepKind = 'thinking'|'replying'|'reading'|'searching'|'editing'|'command'|'testing'|'waiting'
 // Times are milliseconds from the start of the call.
 export type Step = {n:number;kind:StepKind;at:number;end:number|null;target?:string;failed?:boolean;undone?:boolean;tokens?:number}
-export type TraceCall = ActivityCall & {tokens:number|null;steps:Step[]|null;truncated:boolean}
+export type TraceCall = ActivityCall & {steps:Step[]|null;truncated:boolean}
 export type Trace = {event:string; at:number; seq:number; run:string; detail:Record<string,unknown>; calls?:TraceCall[]}
 export type TimeSplit = Partial<Record<StepKind,number>>
 export type TraceSummary = {pool_sha256:string;as_of:number;since:number;runs:number;unreadable:number;truncated:boolean

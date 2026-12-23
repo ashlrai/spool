@@ -33,7 +33,7 @@ const today:Record<string,Partial<Record<Rule,number>>>={
   Updates:{size:12, weight:1, distance:29},
   Mailbox:{size:5, weight:4, distance:8},
   Members:{size:5, weight:4, distance:8, press:2},
-  Trace:{size:3, weight:3, distance:9},
+  Trace:{size:3, weight:3, distance:6},
 }
 /** What the factory says otherwise in a view. */
 const others:Record<string,Record<string,unknown>>={Welcome:{bootstrap:null},'Choose who answers':{snapshot:offered}}

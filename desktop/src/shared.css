@@ -47,7 +47,7 @@ dialog[open]:focus-visible,.leaderSize:focus-visible,.customize:focus-visible{ou
 .bsDelivery time,.modelEvidence>div time{font-size:11.5px;color:var(--soft)}
 .bsShared .bsLine,.limit>.strand,.rsState>span:not(.status){grid-column:1/-1}
 .bsDirectory .bsExplanation,.bsNone,.bsChoices label+label,.modelRoute+.modelRoute,.modelSources details+details,.modelEntry+.modelEntry,.proposalRow+.proposalRow,.proposalFiles details+details,.tmRow+.tmRow,.tmRequest+.tmRequest,.arrange li+li,.story li+li,.chatList li+li,.rsList .rsRow+.rsRow,.traceCall,.record,.spentPanel details+details{border-top:1px solid var(--rule)}
-.bsPicker,.bsSummary,.traceTotal{display:grid;gap:10px}
+.bsPicker,.bsSummary{display:grid;gap:10px}
 .factoryRow,.factoryRow .iconButton,.shell .leader,.rsGroup{position:relative}
 .modelChoice .status,.modelChoice .secondary,.stepName code{font-size:11.5px}
 .modelChoice .status,.routes td *{white-space:normal}
