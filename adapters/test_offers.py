@@ -279,6 +279,11 @@ class OfferReaderTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             D["parse"](dict(labels(), timezone="America\\New_York"), START)
 
+    def test_time_zone_rejects_control_characters(self):
+        for bad in ("America/New_York\n", "America/New_York\x1b"):
+            with self.subTest(timezone=bad), self.assertRaises(ValueError):
+                D["parse"](dict(labels(), timezone=bad), START)
+
     def test_unknown_time_zone_says_what_to_send(self):
         payload = json.dumps(dict(labels(), timezone="PRIVATE Time")).encode()
         bad = subprocess.run([sys.executable, "-I", "-S", "-O", SCRIPT],

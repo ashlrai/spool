@@ -66,6 +66,7 @@ def parse(panel, now):
     require(isinstance(panel, dict))
     require(set(panel) == {"timezone", "rows", "weekly_reset", "boost_until", "claim_by"})
     require(type(panel["timezone"]) is str and 1 <= len(panel["timezone"]) <= 96)
+    require(panel["timezone"].isprintable())
     # ZoneInfo's own path check lets "../_/name" leave the time zone folder.
     require(".." not in panel["timezone"] and "\\" not in panel["timezone"])
     zone = ZoneInfo(panel["timezone"])
