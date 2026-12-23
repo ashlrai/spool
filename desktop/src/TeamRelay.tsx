@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { ArrowRight, CheckCheck, ChevronRight, Inbox } from 'lucide-react'
+import { CheckCheck, ChevronRight, Inbox } from 'lucide-react'
 import { Brand, identityMark } from './brands'
 import type { TeamReport } from './Team'
 import type { App } from './useSpool'
@@ -87,7 +87,7 @@ export function TeamRelay({mail,text,team,app,refresh,openReply}:Props){
         {recipients.map(r=><option key={r.id} value={r.id}>{r.id}</option>)}
       </select></label>
       <button className={reviewed?'btn primary':'btn'} disabled={busy||!recipient} onClick={()=>void handoff()}>
-        {reviewed?<><CheckCheck size={15}/>Queue local copy</>:<>Review copy <ArrowRight size={14}/></>}
+        {reviewed?<><CheckCheck size={15}/>Queue local copy</>:<>Review copy</>}
       </button>
     </div>:!copies.length&&<p className="caption">MCP setup under Members adds a local mailbox.</p>}
     {reviewed&&recipient&&<b className="tmRelayCheck"><Brand id={identityMark(recipient.provider)??''} size={20}/>Reviewed for {recipient.id} · External text only</b>}

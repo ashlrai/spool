@@ -20,7 +20,6 @@ use crate::{
     activity::{self, Spent},
     patch, show,
     spec::*,
-    still,
     store::*,
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -712,7 +711,7 @@ impl Queue<'_> {
         if !all {
             brief(&mut report);
         }
-        if let Some(still) = still::told(self.state) {
+        if let Some(still) = crate::still::told(self.state) {
             report["still"] = still;
         }
         // Only now is it clear which jobs are shown.

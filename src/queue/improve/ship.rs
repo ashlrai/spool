@@ -3,12 +3,7 @@
 //! that fails there is looked for, and left out.
 use super::{Change, Idea, Program, State, Tree, line, look, unlinked};
 use crate::queue::tree::{Landing, ORDER, mentions};
-use crate::{
-    accounts, checks,
-    flow::Sent,
-    still::{Event, RELEASE, REQUEST, known},
-    store, transport,
-};
+use crate::{accounts, checks, flow::Sent, store, transport};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -263,7 +258,8 @@ impl Delivery {
 }
 
 /// What of a delivery can stand still.
-pub fn still(d: &Delivery) -> Option<(&'static str, Event)> {
+pub fn still(d: &Delivery) -> Option<(&'static str, crate::still::Event)> {
+    use crate::still::{Event, RELEASE, REQUEST, known};
     if d.then.is_some() {
         // The rest of it is where its log is.
         let failed = d.why.as_ref().is_some_and(|why| why.starts_with(FOLLOW_UP));
