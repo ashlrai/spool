@@ -67,7 +67,7 @@ class ShopTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt" and os.environ.get("SPOOL_TEST_UIA") == "1",
                          "requires an isolated interactive Windows desktop")
-    def test_external_uia_client_reads_the_fixture_and_its_details_window(self):
+    def test_external_uia_client_reads_preview_and_details_window(self):
         shop_script = FIXTURE.with_suffix(".ps1").resolve()
         probe_script = FIXTURE.with_name("test-hands-uia.ps1").resolve()
         with tempfile.TemporaryDirectory() as scratch, subprocess.Popen(

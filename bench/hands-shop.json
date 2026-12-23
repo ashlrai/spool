@@ -76,5 +76,12 @@
       {"args": ["see", "Item 8"], "contains": ["row \"Item 8\""]},
       {"args": ["press", "Item 8", "Drop"], "contains": ["text \"Dropped 8\""]}
     ]
+  },
+  {
+    "id": "load-the-delayed-preview",
+    "steps": [
+      {"args": ["press", "Load preview"], "contains": ["button \"Load preview\" disabled"]},
+      {"args": ["wait", "Preview ready"], "contains": ["button \"Preview ready\" @"]}
+    ]
   }
 ]

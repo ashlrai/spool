@@ -41,6 +41,25 @@ Assert-Control 'Items' ([Windows.Automation.ControlType]::List)
 Assert-Control 'Add order' ([Windows.Automation.ControlType]::Button)
 Assert-Control 'Show details' ([Windows.Automation.ControlType]::Button)
 
+$text = [Windows.Automation.ControlType]::Text
+$load = Find-Control 'Load preview' ([Windows.Automation.ControlType]::Button)
+if ($null -eq $load) { throw 'Shop does not expose the Load preview button.' }
+Assert-Control 'No order' $text
+if ($null -ne (Find-Control 'Preview ready' $text)) {
+    throw 'Shop preview was ready before it was requested.'
+}
+$invoke = $load.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
+$invoke.Invoke()
+
+$clock.Restart()
+do {
+    $preview = Find-Control 'Preview ready' $text
+    if ($null -ne $preview) { break }
+    Start-Sleep -Milliseconds 50
+} while ($clock.Elapsed.TotalSeconds -lt 5)
+if ($null -eq $preview) { throw 'Shop preview did not become ready after UI Automation invoked it.' }
+Assert-Control 'No order' $text
+
 $element = [Windows.Automation.AutomationElement]
 $byTitle = [Windows.Automation.PropertyCondition]::new($element::NameProperty, 'Order details')
 $byProcess = [Windows.Automation.PropertyCondition]::new($element::ProcessIdProperty, $ShopProcessId)
@@ -73,7 +92,6 @@ do {
 } while ($clock.Elapsed.TotalSeconds -lt 5)
 if ($null -eq $details) { throw 'Shop did not publish its Order details window.' }
 
-$text = [Windows.Automation.ControlType]::Text
 if ($null -eq (Find-Control 'No order' $text $details)) { throw 'Order details did not start empty.' }
 $byId = [Windows.Automation.PropertyCondition]::new($element::AutomationIdProperty, 'Status')
 $status = $shop.FindFirst([Windows.Automation.TreeScope]::Descendants, $byId)
@@ -87,4 +105,5 @@ do {
     Start-Sleep -Milliseconds 50
 } while ($clock.Elapsed.TotalSeconds -lt 5)
 if (-not $updated) { throw 'Shop and Order details did not both show the missing-name status.' }
+
 'Windows Shop UI Automation: OK'

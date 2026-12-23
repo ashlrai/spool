@@ -123,7 +123,9 @@ HOME="$scratch" XDG_CONFIG_HOME="$scratch" XDG_CACHE_HOME="$scratch" \
 ```
 
 To check what an AT-SPI client actually sees, also install `at-spi2-core`
-and `gir1.2-atspi-2.0`. With the same temporary home, run the bus test
+and `gir1.2-atspi-2.0`. The client activates **Load preview** and checks
+that **Preview ready** appears without changing the order status.
+With the same temporary home, run the bus test
 with a fresh display and D-Bus session:
 
 ```sh
@@ -148,7 +150,7 @@ of the Shop test app from `tests/hands.rs`:
 python3 -B bench/hands.py target/debug/spool /path/to/Demo.app
 ```
 
-The ten jobs in `hands-shop.json` are smoke cases, not the twenty-job target.
+The eleven jobs in `hands-shop.json` are smoke cases, not the twenty-job target.
 They check the empty order, the size popup, the embedded page, finding the
 last item beyond the short view, adding and replacing an order summary,
 updating the details window, cancelling and confirming in the sheet, and
@@ -156,8 +158,9 @@ choosing **Drop** from a row's menu.
 The opt-in native test also checks that the Shop's second window shows
 updates from the main window, that cancelling in the Shop's confirmation
 sheet leaves the summary unchanged, and that confirming updates it.
-It also checks that Hands can wait for delayed page content loaded from
-local HTML, without a server.
+The benchmark and native test both press **Load preview** and wait for
+**Preview ready** in the embedded page. The fixture loads local HTML after
+two seconds, without a server; the benchmark counts time spent waiting.
 In a visible Shop window, drag **Sample parcel** onto **Drop here** to update
 the status. The native test checks the controls and sample payload handling,
 but does not move the pointer.
@@ -205,9 +208,10 @@ python -B -m unittest discover -s bench -p test_hands_windows.py
 
 On an interactive Windows test desktop, opt into the separate UI Automation
 check. It displays Shop and uses only that process's windows. It invokes
-**Show details** and **Add order** through UI Automation and checks that
-both windows show **Enter a name** for an empty form. It sends no mouse or
-keyboard input and closes Shop when the test ends:
+**Load preview** through UI Automation and checks that **Preview ready**
+appears without changing the order status, then invokes **Show details** and
+**Add order** and checks that both windows show **Enter a name** for an empty
+form. It sends no mouse or keyboard input and closes Shop when the test ends:
 
 ```powershell
 $env:SPOOL_TEST_UIA = '1'

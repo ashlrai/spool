@@ -198,13 +198,14 @@ class AccessibilityBusTests(unittest.TestCase):
         ) as process:
             try:
                 shop = self.find_shop(desktop, process)
-                observed = set(self.tree(shop))
+                observed = {(node.get_name(), node.get_role()) for node in self.tree(shop)}
                 self.assertIn(("Name", Atspi.Role.TEXT), observed)
                 self.assertIn(("Size", Atspi.Role.COMBO_BOX), observed)
                 self.assertIn(("Add order", Atspi.Role.PUSH_BUTTON), observed)
                 self.assertIn(("Show details", Atspi.Role.PUSH_BUTTON), observed)
                 self.assertIn(("Items", Atspi.Role.LIST_BOX), observed)
                 self.assertIn(("Item 60", Atspi.Role.LABEL), observed)
+                self.check_preview(shop, Atspi)
             finally:
                 process.terminate()
                 try:
@@ -225,9 +226,32 @@ class AccessibilityBusTests(unittest.TestCase):
         self.fail("the Shop fixture did not register a window on the accessibility bus")
 
     def tree(self, node):
-        yield node.get_name(), node.get_role()
+        yield node
         for child in children(node):
             yield from self.tree(child)
+
+    def check_preview(self, shop, atspi):
+        load, = (node for node in self.tree(shop)
+                 if node.get_name() == "Load preview" and node.get_role() == atspi.Role.PUSH_BUTTON)
+        panel = load.get_parent()
+
+        def labels():
+            return {node.get_name() for node in children(panel)
+                    if node.get_role() == atspi.Role.LABEL}
+
+        self.assertNotIn("Preview ready", labels())
+        self.assertIn("No order", labels())
+        self.assertEqual(load.get_n_actions(), 1)
+        self.assertTrue(load.do_action(0))
+        deadline = time.monotonic() + 5
+        while True:
+            observed = labels()
+            if "Preview ready" in observed:
+                break
+            if time.monotonic() >= deadline:
+                self.fail("the preview did not become ready after the AT-SPI action")
+            time.sleep(0.05)
+        self.assertIn("No order", observed)
 
 
 if __name__ == "__main__":
