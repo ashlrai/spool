@@ -71,7 +71,7 @@ def codex_start(args, job):
     itself, and what it says is read from a file."""
     path = codex_log(job)
     path.parent.mkdir(parents=True, exist_ok=True)
-    argv = ["codex", "exec", "--cloud", "--env", args.environment, "--ignore-user-config",
+    argv = [getattr(args, "cli", "codex"), "exec", "--cloud", "--env", args.environment, "--ignore-user-config",
             "--skip-git-repo-check", "--json", *(["--model", args.model] if args.model else []), "-"]
     try:
         log = path.open("xb")  # A second session for a job ends here.
@@ -278,8 +278,11 @@ def missing_settings(args):
 def lacks(args):
     """What is missing for a start. A missing sign-in shows only there, because
     to ask for it can take longer than a probe may."""
-    if args.maker == "codex" and not shutil.which(args.maker):
-        return "cli_missing"
+    if args.maker == "codex":
+        found = shutil.which(args.maker)
+        if not found:
+            return "cli_missing"
+        args.cli = os.path.abspath(found)
     return "settings_missing" if missing_settings(args) else None
 
 

@@ -263,7 +263,10 @@ class CodexTests(unittest.TestCase):
             stdin = io.BytesIO()
             poll = staticmethod(lambda: None)
 
+        programs = []
+
         def start(argv, stdout, **options):
+            programs.append(argv[0])
             stdout.write(b'{"type": "thread.started", "thread_id": "0199-synthetic"}\n')
             return FakeRun()
 
@@ -272,6 +275,7 @@ class CodexTests(unittest.TestCase):
                 patch.object(sys, "stdin", io.StringIO(json.dumps(self.job))):
             said = hosted.answer(args)
         self.assertEqual(said, dict(state="started", id="0199-synthetic", url="https://chatgpt.com/codex"))
+        self.assertEqual(programs, [str(self.root / "codex")])
         self.assertEqual(which.call_count, 1)
 
     def test_codex_only_parses_log_lines_for_needed_events(self):
