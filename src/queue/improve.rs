@@ -304,7 +304,7 @@ struct Area {
 
 impl Program {
     fn project(path: &Path) -> Result<(Self, PathBuf)> {
-        let path = path.canonicalize().context("cannot find the program")?;
+        let path = find(path)?;
         let p: Self = read(&path)?;
         ensure!(p.version == 1, "unsupported program version");
         let repo = path.parent().context("missing parent")?.join(&p.repo);
