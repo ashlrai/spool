@@ -362,6 +362,18 @@ impl Hub<'_> {
 
     pub(super) fn verify(&self, id: &str, expected: &str) -> Result<Value> {
         ensure!(pin(expected), "review required or already attempted");
+        ensure!(key(id), "invalid proposal ID");
+        let team = get(self.pool, self.state)?;
+        let p = team.proposals.get(id).context("unknown proposal")?;
+        ensure!(p.status != Status::Closed, "proposal closed");
+        ensure!(
+            p.status != Status::Checking,
+            "a check is in progress; wait, or close this proposal if it stopped"
+        );
+        ensure!(
+            p.status == Status::Submitted,
+            "no submission ready for this step"
+        );
         let _tools = crate::upkeep::using_tools(self.state)?;
         let _lease = self.lease(id)?;
         let (before, review) = self.inspect(id, &[Status::Submitted], None)?;
