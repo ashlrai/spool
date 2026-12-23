@@ -1615,7 +1615,10 @@ impl Engine<'_> {
                 Outcome::Asked(question) => {
                     // Waiting makes no sense if nothing is left for the next call.
                     let left = rec.units + units <= u64::from(self.mission.budget);
-                    let put = job.as_deref().map(|job| question.of(self.state, job, left));
+                    let put = job
+                        .as_deref()
+                        .filter(|_| !self.mission.background_answer())
+                        .map(|job| question.of(self.state, job, left));
                     asked = matches!(put, Some(Ok(true)));
                     let mut detail = json!({"worker":key,"step":step,"role":role});
                     let kind = if asked {
@@ -1654,7 +1657,9 @@ impl Engine<'_> {
                 Outcome::Reply(mut reply, question) => {
                     if let (Some((question, before)), Some(job)) = (question, job.as_deref()) {
                         // The work goes on without the answer, and without the question.
-                        let _ = question.of(self.state, job, false);
+                        if !self.mission.background_answer() {
+                            let _ = question.of(self.state, job, false);
+                        }
                         if !before.is_empty() {
                             reply.brief = before;
                         }

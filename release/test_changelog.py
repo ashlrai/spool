@@ -34,9 +34,16 @@ ENTRY = """Your computer stays usable while agents work.
 """
 ENGINE = os.environ.get("SPOOL_BIN")
 WORKER = """import json, sys
+from pathlib import Path
 request = json.load(sys.stdin)
 files = request["files"]
 assert request["writable"] == ["entry.md"] and files["entry.md"] == "" and "## v" in files["before.md"], files
+calls = Path(__file__).with_name("calls")
+n = int(calls.read_text()) if calls.exists() else 0
+calls.write_text(str(n + 1))
+if n < 3:
+    print(json.dumps({"version": 1, "status": "proposal_rejected"}))
+    sys.exit(66)
 commit = json.loads(files["changes.json"])[0]["commit"]
 # The first answer names a change that is not there. Only what the check says about it helps.
 known = "is one of changes.json" in str(request.get("feedback"))
@@ -158,6 +165,12 @@ class EngineTests(unittest.TestCase):
                                 break
                             threading.Event().wait(0.2)
                         self.assertEqual(entry, "It starts sooner.\n\n### New\n\n- It starts sooner. [11111111]\n")
+                        home = json.loads(subprocess.check_output([engine, "--pool", str(pool), "status", "--jobs"]))
+                        jobs = {row["id"]: row["status"] for row in home["queue"]["jobs"] if row["id"].startswith("changelog-")}
+                        self.assertEqual(len(jobs), 2, jobs)
+                        first = next(job for job in jobs if not job.endswith("-retry"))
+                        self.assertEqual(jobs, {first: "unanswered", first + "-retry": "verified"})
+                        self.assertFalse(any(row["kind"] == "failed" for row in home["inbox"]["entries"]))
                     finally:
                         subprocess.run([engine, "--pool", str(pool), "queue", "stop"], stdout=subprocess.DEVNULL)
 

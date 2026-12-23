@@ -325,6 +325,15 @@ fn a_worker_reads_once_and_only_its_small_form_is_kept() {
     f.answer(json!([{"change":0,"kind":"fix","summary":"See https://evil.example","advice":"Go.","spool":false}]));
     let out = f.run(&["news", "read", "--resource", "solo", "--live"]);
     assert!(!out.status.success());
+    let home = f.json(&["status", "--jobs"]);
+    assert_eq!(home["queue"]["jobs"], json!([]));
+    assert!(
+        home["inbox"]["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["kind"] != "failed")
+    );
     let status = f.json(&["news", "status"]);
     assert_eq!(
         (&status["unread"], &status["findings"]),
