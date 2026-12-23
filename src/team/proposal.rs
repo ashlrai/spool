@@ -318,9 +318,9 @@ impl Submission {
         );
         let original = offer.expected_file_sha256();
         ensure!(
-            self.edits.iter().any(|(p, s)| {
-                original.get(p).cloned() != Some(digest(s.as_bytes()))
-            }),
+            self.edits
+                .iter()
+                .any(|(p, s)| { original.get(p).cloned() != Some(digest(s.as_bytes())) }),
             "the edits change nothing, send the whole new text of a writable file"
         );
         Ok(())
