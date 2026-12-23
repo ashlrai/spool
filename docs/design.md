@@ -1,8 +1,47 @@
-# How Spool works, and why
+# Why Spool is built this way
 
-Agents are quick and often wrong, and they run out of allowance at bad moments. Spool
-takes small jobs, gives each to whoever has capacity, and believes a check, never an
-agent.
+Agents are quick and often wrong, and they run out of allowance at bad moments. Each one
+is also a thread of its own: it wants a sign-in, an answer, a look at what it did. With
+five of them, keeping them going becomes your work. Spool turns that around. It gives small
+jobs to whoever has capacity, believes a check, never an agent, and comes to you with what
+only you can decide.
+
+## What was decided, and why
+
+- **Allowance is scarce, agents are not.** What is left of a plan when it starts over is
+  lost. So a job goes first to [the plan that would lose most](all-in.md#who-gets-the-next-job),
+  whoever sold it. Credits with an end date count like plans, your other computers join over
+  SSH, and a model of your own takes what no plan can. ([engine.rs](../src/engine.rs),
+  [pace.rs](../src/pace.rs))
+- **Results choose the model, not its name.** With `--learn`, Spool compares what each model
+  at each effort needed for a good result of one kind of job. [One job in
+  20](queue.md#learn-from-results) tries something new, so a model of today gets its chance.
+  ([outcomes.rs](../src/outcomes.rs))
+- **No maker goes first.** An agent is [a row in a table](../adapters/agents.json) or a program
+  that reads a job and answers. A new one joins [by its
+  name](providers.md#use-any-other-agent), and results decide what it gets.
+- **A check decides.** What an agent says about its own work does not count. When Spool
+  repairs something by itself, the new test has to fail without the repair.
+  ([checks.rs](../src/checks.rs), [prove.rs](../src/prove.rs))
+- **You are asked in one place.** What only you can decide lies in [one list](inbox.md), and an
+  answer does at once what has to be done. The [leader](lead.md) is one of your own agents.
+  It looks up [in the map](lead.md#it-looks-things-up) how everything stands, answers and
+  suggests, and never acts.
+  ([inbox.rs](../src/inbox.rs), [lead.rs](../src/lead.rs))
+- **You can see everything and have to watch nothing.** [One map](map.md) knows what there is
+  and how it goes. You can follow [each step of a call](live.md), see [what it
+  costs](analytics.md#see-what-it-costs), and [steer a job](queue.md#steer-a-job-with-a-note)
+  while it runs. ([map.rs](../src/map.rs), [trace.rs](../src/trace.rs))
+- **What is left should not be lost.** Every week, allowance that somebody paid for runs out
+  unused. It goes into your own projects and, if you say so, into [an open
+  one](contribute.md), Spool first of all. ([contribute.rs](../src/contribute.rs))
+- **It has to work on itself.** Agents [write, land, read and repair](improve.md) most of Spool,
+  and the traces of that work say what to improve next. A tool that cannot keep its own
+  project going would not keep yours. ([improve.rs](../src/queue/improve.rs))
+- **Everything is open.** You can read each line, [each
+  change](https://github.com/ashlrai/spool/commits/main) and who wrote it before you trust it.
+  Spool comes out of two years of daily work with agents and several
+  [earlier open tools](https://github.com/ashlrai?tab=repositories).
 
 ## What happens to a job
 
@@ -34,17 +73,26 @@ known](all-in.md#what-a-handoff-preserves).
 - **Only `ship` merges by itself**, and only what you
   [set up](improve.md#give-it-full-authority).
 
-## What it cannot do for you
+## What it is not
 
-- A temporary folder is **no sandbox**. Checks and agents run with your rights. For
-  code you do not trust, use [a sandbox](sandbox.md) or another computer.
-- It counts calls. It cannot see your bill or stop a provider from charging.
-- A check proves what it checks, and nothing else.
-- Whoever may add jobs can run programs on this computer and send files to your
-  providers. People who may not see the same things need separate user accounts and
-  separate pools.
-- `.spool` holds source code, questions and answers. Keep it private and out of
-  version control.
+- **No model and no agent.** It runs those you have, and buys nothing.
+- **No service.** It runs on your computers, has no account and [sends us
+  nothing](about.md#what-leaves-your-computer).
+- **No sandbox.** Checks and agents run with your rights. For code you do not trust, use
+  [a sandbox](sandbox.md) or another computer.
+- **No proof of more than the check proves.**
+- **No view of your bill.** It counts calls and cannot stop a provider from charging.
+- **No wall between people.** Whoever may add jobs can run programs on this computer and send
+  files to your providers. People who may not see the same things need separate user accounts
+  and pools. `.spool` holds source code and answers, so keep it out of version control.
+
+## What is being built
+
+- **Agents elsewhere.** Spool shows what [an agent with a computer of its
+  own](team.md#agents-with-a-computer-of-their-own) works on or waits for. It does not hand
+  it jobs yet, nor a session in a maker's cloud, and its questions are not in the inbox.
+- **Help that lands by itself.** `spool contribute` opens a pull request. Somebody of the
+  project still has to merge it.
 
 ## Is it getting better?
 

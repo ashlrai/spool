@@ -733,7 +733,8 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     report["spend"] = spend;
     // Always the last day, because they say what is slow now.
     let (way, places) = (flow::report(state), flow::places::report(state)?);
-    let says = [&way, &places]
+    let requests = flow::requests::report(state);
+    let says = [&way, &requests, &places]
         .into_iter()
         .filter_map(|part| part["says"].as_str());
     let says = says.collect::<Vec<_>>().join(" ");
@@ -741,6 +742,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         report["says"] = says.into();
     }
     (report["way"], report["places"]) = (way, places);
+    report["requests"] = requests;
     if !opts.all {
         report.as_object_mut().map(|row| row.remove("trend"));
         report["more"] = "trend with --all".into();

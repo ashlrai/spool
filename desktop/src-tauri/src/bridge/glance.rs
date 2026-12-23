@@ -56,9 +56,6 @@ pub struct Look {
     pub asked: Instant,
     /// Whether that was for the item, because no window asks.
     pub alone: bool,
-    /// The agents as the last live check found them. A plain report leaves
-    /// that out, and the window remembers it for a while too.
-    pub checked: Value,
     pub view: View,
     /// What waits for the person, whether the engine has something new to say
     /// about it, and what the notification stands for that is on the screen.
@@ -72,7 +69,6 @@ impl Default for Look {
         Self {
             asked: Instant::now(),
             alone: false,
-            checked: Value::Null,
             view: only("No factory is open"),
             waits: None,
             news: false,
@@ -195,9 +191,19 @@ fn only(line: &str) -> View {
     }
 }
 
-/// The menu for one report. `checked` holds the agents of the last live check,
-/// and `trusted` says whether the app may pause the queue.
-pub fn view(report: &Value, checked: &Value, trusted: bool) -> View {
+/// The start of a question. A menu gets as wide as its longest line.
+fn brief(ask: &str) -> String {
+    const MOST: usize = 60;
+    if ask.chars().count() <= MOST {
+        return ask.into();
+    }
+    let start: String = ask.chars().take(MOST).collect();
+    let words = start.rsplit_once(' ').map_or(&*start, |(words, _)| words);
+    format!("{words}…")
+}
+
+/// The menu for one report. `trusted` says whether the app may pause the queue.
+pub fn view(report: &Value, trusted: bool) -> View {
     let (queue, now) = (&report["queue"], number(&report["as_of"]));
     let other = &report["elsewhere"];
     let count = |state: &str| number(&queue["counts"][state]);
@@ -225,41 +231,16 @@ pub fn view(report: &Value, checked: &Value, trusted: bool) -> View {
         sheet("job", id, parts.join(", "))
     });
 
-    let mut waits = vec![];
-    let busy: Vec<_> = running.iter().flat_map(|job| agents(report, job)).collect();
-    for (id, worker) in entries(&report["workers"]) {
-        let blocked = text(&worker["blocked"]);
-        let probe = &checked[id]["observation"];
-        let signed_out = worker["signed_out"] == true
-            || blocked.contains("(signed_out)")
-            || probe["evidence"] == "signed_out" && number(&probe["checked_at"]) + 90 > now;
-        let used = worker["off"] != true && !blocked.contains("requires --allow");
-        if signed_out && used && !busy.contains(&id.as_str()) {
-            // Several agents of one account need only one sign-in.
-            let account = worker["account"].as_str().map(str::to_owned);
-            let who = account.unwrap_or_else(|| worker_name(id));
-            let row = sheet("agent", id, format!("{who} needs you to sign in again"));
-            if !waits.iter().any(|other: &Row| other.text == row.text) {
-                waits.push(row);
-            }
-        }
-    }
-    for (_, disk) in entries(&queue["storage"]) {
-        // The first sentence says what is wrong, and the window says the rest.
-        let words = text(&disk["words"]).split(". ").next();
-        waits.push(page("compute", words.unwrap_or_default()));
-    }
-    for job in jobs(&["held"]) {
-        let (id, status) = (text(&job["id"]), pretty(text(&job["status"])));
-        waits.push(sheet("job", id, format!("{}: {status}", job_name(id))));
-    }
-    let more = number(&queue["unreadable"]) + number(&queue["other_pool_pending"]);
-    if more > 0 {
-        waits.push(page(
-            "queue",
-            format!("{} to review", many(more, "more job")),
-        ));
-    }
+    // The engine's list, after what only the app knows. The window shows the
+    // question that is chosen here.
+    let inbox = report["inbox"]["entries"].as_array().into_iter().flatten();
+    let inbox = inbox.map(|entry| {
+        let job = entry["job"].as_str().map(|id| job_name(id) + ": ");
+        let words = job.unwrap_or_default() + &brief(text(&entry["ask"]));
+        row(json!({"page":"overview","ask":entry["id"]}), words)
+    });
+    let pool = (!trusted).then(|| page("overview", "Allow the pool file of this factory"));
+    let waits: Vec<_> = pool.into_iter().chain(inbox).collect();
 
     let mut plans: Vec<_> = entries(&report["windows"])
         .filter_map(|(id, reading)| {
@@ -376,10 +357,7 @@ impl Bridge {
         let mut look = self.look.lock().unwrap();
         match report {
             Ok(report) => {
-                if live {
-                    look.checked = report["workers"].clone();
-                }
-                look.view = view(report, &look.checked, trusted);
+                look.view = view(report, trusted);
                 let inbox = &report["inbox"];
                 let waits = inbox["entries"].as_array().into_iter().flatten();
                 let ids = waits.map(|entry| text(&entry["id"]).to_owned());
@@ -451,7 +429,7 @@ mod tests {
         routed["action"] = json!("team");
         let report = json!({
             "as_of":100_000, "pool_sha256":"now", "actions":{"team":{"writer":"agy"}},
-            "queue":{"counts":{"running":6,"queued":1,"blocked":2,"paused":3,"uncertain":1,"interrupted":1}, "unreadable":1, "jobs":[
+            "queue":{"counts":{"running":6,"queued":1,"blocked":2,"paused":3,"uncertain":1,"interrupted":1}, "jobs":[
                 called, job("sixth", 1, Value::Null), routed, old,
                 job(&format!("find-{digest}"), 90_000, json!("devin-swe-1")),
                 job(&format!("fix-{digest}"), 3_720, json!("studio-qwen")),
@@ -465,7 +443,7 @@ mod tests {
                 "codex-primary":{"kind":"observed","limit":3,"used":1},
             },
         });
-        let view = view(&report, &Value::Null, false);
+        let view = view(&report, true);
         let rows: Vec<_> = view.rows.iter().map(|row| row.text.as_str()).collect();
         assert_eq!(
             rows,
@@ -479,13 +457,12 @@ mod tests {
                 "unknown, 1m",
                 "Community pace, Local model, Claude Opus, 59s",
                 "",
-                "Needs you",
-                "1 more job to review",
-                "",
                 "Plans",
                 "mine, 0% left",
                 "Grok weekly, 66.67% left, ends in 1m",
                 "No current reading for 3 plans",
+                "",
+                "Pause new work",
                 "",
                 "Open Spool",
                 "Quit Spool",
@@ -499,7 +476,7 @@ mod tests {
         let report = json!({"as_of":1_000, "pool_sha256":"now", "queue":{"counts":{"running":1},
             "jobs":[{"id":"a_job","status":"running","updated_at":940,"writer":"codex","pool_sha256":"now"}],
             "away":[away("improve-main-mean-1", "running", 400), away("improve-main-mean-2", "verified", 500)]}});
-        let view = view(&report, &Value::Null, false);
+        let view = view(&report, true);
         assert_eq!((view.running, view.rows[0].text.as_str()), (2, "2 running"));
         let rows: Vec<_> = view.rows[2..5].iter().map(|row| row.text.as_str()).collect();
         assert_eq!(
@@ -513,42 +490,35 @@ mod tests {
     }
 
     #[test]
-    fn it_asks_the_person_only_for_what_the_window_would_ask() {
-        let asks = |worker: Value, checked_at: u64, more: Value| {
-            let mut report = json!({"as_of":1_000, "pool_sha256":"now", "workers":{"codex":worker},
-                "queue":{"counts":{"running":1}}});
-            for (key, value) in entries(&more) {
-                report["queue"][key] = value.clone();
-            }
-            let seen = json!({"evidence":"signed_out","checked_at":checked_at});
-            let view = view(&report, &json!({"codex":{"observation":seen}}), true);
-            let texts = view.rows.into_iter().map(|row| row.text);
-            let start = texts.skip_while(|text| text != "Needs you").skip(1);
-            let asked: Vec<_> = start.take_while(|text| !text.is_empty()).collect();
-            assert_eq!(view.waits, !asked.is_empty());
-            asked
+    fn it_asks_what_the_engine_asks_and_first_what_only_the_app_knows() {
+        let long = "May I delete the 14 old build folders of last year, or do you still need one of them for the audit?";
+        let entries = json!([
+            {"id":"signin-codex-local","ask":"Sign in to Codex on this computer."},
+            {"id":"held-fix","ask":"Try this job again?","job":format!("find-{}", "0123456789abcdef".repeat(4))},
+            {"id":"question-1","ask":long},
+        ]);
+        let report = json!({"as_of":1_000, "inbox":{"entries":entries}});
+        let asked = |trusted| {
+            let view = view(&report, trusted);
+            assert!(view.waits && view.tip.ends_with(". Needs you"));
+            let rows = view.rows.into_iter();
+            let rows = rows.skip_while(|row| row.text != "Needs you").skip(1);
+            rows.take_while(|row| !row.text.is_empty())
+                .collect::<Vec<_>>()
         };
-        let sign_in = ["Codex needs you to sign in again"];
-        let none = Vec::<String>::new();
-        assert_eq!(asks(json!({"signed_out":true}), 0, Value::Null), sign_in);
-        let plan = json!({"signed_out":true,"account":"Codex subscription"});
-        let of_plan = ["Codex subscription needs you to sign in again"];
-        assert_eq!(asks(plan, 0, Value::Null), of_plan);
-        // What a live check found holds as long as in the window.
-        assert_eq!(asks(json!({}), 911, Value::Null), sign_in);
-        assert_eq!(asks(json!({}), 910, Value::Null), none);
-        // Nobody waits for an agent that is off, not allowed or in a call.
-        assert_eq!(asks(json!({"off":true}), 1_000, Value::Null), none);
-        let barred = json!({"blocked":"requires --allow subscription"});
-        assert_eq!(asks(barred, 1_000, Value::Null), none);
-        let call = json!([{"id":"a","status":"running","pool_sha256":"now","writer":"codex"}]);
-        assert_eq!(asks(json!({}), 1_000, json!({"jobs":call})), none);
-
-        let words = "The disk of studio has 4.3 GB left. Spool is making room, and new jobs wait.";
-        let disk = json!({"storage":{"studio":{"status":"cleaning","words":words}}});
-        assert_eq!(
-            asks(json!({}), 0, disk),
-            ["The disk of studio has 4.3 GB left"]
-        );
+        let rows = asked(true);
+        let words: Vec<_> = rows.iter().map(|row| row.text.as_str()).collect();
+        let expected = [
+            "Sign in to Codex on this computer.",
+            "Repair 01234567: Try this job again?",
+            "May I delete the 14 old build folders of last year, or do…",
+        ];
+        assert_eq!(words, expected);
+        // The window opens that one, and not only its page.
+        assert_eq!(rows[1].id, r#"{"ask":"held-fix","page":"overview"}"#);
+        let all = asked(false);
+        assert_eq!(all[0].text, "Allow the pool file of this factory");
+        assert_eq!(all[1..], rows);
+        assert!(!view(&json!({"as_of":1_000}), true).waits);
     }
 }

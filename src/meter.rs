@@ -709,6 +709,7 @@ pub fn usage(
         &signed_out,
         &Value::Null,
         &crate::vault::has,
+        &crate::teammates::view(pool, state, now()),
     );
     crate::cost::add(pool, state, now(), &mut usage["accounts"]);
     Ok(usage)
