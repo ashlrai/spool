@@ -33,6 +33,8 @@ case "$*" in
   --help) printf 'Usage: grok\nCommands:\n  models  List\n';;
   "models --help") printf 'List\n\nUsage: grok models [OPTIONS]\n';;
   login) [ -e "$HOME/person" ] && touch "$HOME/signed-in";;
+  "login --device-auth") printf 'Open \033[4mhttps://grok.example/device\033[0m\nThen enter this code: \033[1mAB12-CD34\033[0m\n'
+    n=0; while [ ! -e "$HOME/person" ]; do sleep 0.1; n=$((n+1)); [ $n -lt 300 ] || exit 1; done; touch "$HOME/signed-in";;
   models) if [ -e "$HOME/signed-in" ]; then echo 'You are logged in with grok.com.'; else echo 'You are not authenticated.'; fi;;
   *) exit 5;;
 esac
@@ -318,6 +320,44 @@ fn one_press_opens_the_sign_in_and_the_entry_goes_when_it_works() {
         window.contains("Sign in to Grok Build on this computer."),
         "{window}"
     );
+}
+
+#[test]
+fn a_sign_in_with_a_code_shows_it_until_somebody_entered_it() {
+    let mut place = Place::new();
+    place.says("grok", STOPPED);
+    place.run("grok");
+    // As if a phone gave the answer. Its name can also carry the day on which it ends.
+    let book = place.root().join(".spool/inbox.json");
+    let runs = json!({"signin-grok-local":["doing","Asking for a code…",now()],
+        "signin-grok-local-2":["doing","other",now()],"signin-grok-localhost":["doing","other",now()]});
+    fs::write(&book, json!({"runs":runs}).to_string()).unwrap();
+    let says = |id: &str| {
+        let book: Value = serde_json::from_slice(&fs::read(&book).unwrap()).unwrap();
+        book["runs"][id][1].as_str().unwrap().to_owned()
+    };
+    let what =
+        "Enter AB12-CD34 on https://grok.example/device and Spool goes on when you are done.";
+    std::thread::scope(|scope| {
+        let press = scope.spawn(|| place.cli(&["access", "--sign-in", "grok", "--code"]));
+        for _ in 0..200 {
+            if says("signin-grok-local") == what {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        fs::write(place.root().join("person"), "").unwrap();
+        let said = press.join().unwrap();
+        assert_eq!(said["tool"], "grok", "{said}");
+    });
+    assert_eq!(says("signin-grok-local"), what);
+    assert_eq!(says("signin-grok-local-2"), what);
+    assert_eq!(says("signin-grok-localhost"), "other");
+    assert!(place.ledger().get("signed_out").is_none());
+
+    let said = place.cli(&["access", "--sign-in", "claude", "--code"]);
+    let why = said["error"].as_str().unwrap();
+    assert!(why.contains("sign in at your computer"), "{why}");
 }
 
 #[test]
