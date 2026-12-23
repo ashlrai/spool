@@ -455,6 +455,61 @@ printf '{"workspace_root":"%s","packages":[{"manifest_path":"%s/Cargo.toml","dep
 }
 
 #[test]
+#[cfg(unix)]
+fn pypi_repair_dispatches_both_modes_without_a_pool_or_network() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("Pipfile"), "[packages]\n").unwrap();
+    fs::write(
+        root.path().join("Pipfile.lock"),
+        r#"{"_meta":{"pipfile-spec":6,"sources":[{"name":"pypi","url":"https://pypi.org/simple","verify_ssl":true}]},"default":{},"develop":{}}"#,
+    )
+    .unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &["add", "Pipfile", "Pipfile.lock"],
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-qm",
+            "Fixture",
+        ],
+    ] {
+        assert!(
+            Command::new("git")
+                .current_dir(root.path())
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(root.path())
+            .args(["news", "repair", ".", "--ecosystem", "pypi"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let single = run(&["missing", "OSV-fixture", "1.1"]);
+    assert!(!single.status.success());
+    assert!(String::from_utf8_lossy(&single.stderr).contains("exact direct public PyPI pin"));
+    let batch = run(&["--all"]);
+    assert!(
+        batch.status.success(),
+        "{}",
+        String::from_utf8_lossy(&batch.stderr)
+    );
+    let report: Value = serde_json::from_slice(&batch.stdout).unwrap();
+    assert_eq!(report["checked"], 0);
+    assert_eq!(report["repairs"], json!([]));
+    assert!(!root.path().join(".spool").exists());
+}
+
+#[test]
 fn go_module_files_need_no_project_code_or_pool() {
     let root = tempfile::tempdir().unwrap();
     for (name, content) in [
