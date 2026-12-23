@@ -925,7 +925,8 @@ fn a_first_plan_retries_a_contended_probe_alone() {
 import sys
 import time
 
-signals = Path({signals:?})
+# macOS reports a temporary folder by its real path, so compare real paths.
+signals = Path({signals:?}).resolve()
 held = signals / "held"
 failed = signals / "failed"
 twice = signals / "twice"
