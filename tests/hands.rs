@@ -22,7 +22,14 @@ pub enum Read {
 
 mod team {
     pub mod proposal {
+        use std::cell::Cell;
+
+        thread_local! {
+            pub static CHECKS: Cell<usize> = const { Cell::new(0) };
+        }
+
         pub fn visible(_: &str) -> bool {
+            CHECKS.with(|n| n.set(n.get() + 1));
             true
         }
     }
@@ -246,6 +253,15 @@ fn a_refusal_on_the_command_line_is_plain_text() {
 }
 
 #[test]
+fn text_to_find_can_start_with_a_dash_on_the_command_line() {
+    let project = Project::new();
+    for text in ["-5 %", "--total"] {
+        let (_, _, why) = project.spool(&["hands", "--worker", "maker", "see", "Mail", text]);
+        assert_eq!(why, "\"Mail\" is not one of your apps: Demo, Notes\n");
+    }
+}
+
+#[test]
 fn text_is_found_as_it_is_on_screen_and_not_as_it_is_printed() {
     let part = |role: &str, value: &str| view::Part {
         role: role.into(),
@@ -272,6 +288,63 @@ fn text_is_found_as_it_is_on_screen_and_not_as_it_is_printed() {
         assert!(!view.matching(text).is_empty(), "{text}");
     }
     assert!(view.matching("Absent").is_empty());
+}
+
+#[test]
+fn matching_only_quotes_a_value_that_matches() {
+    let field = |name: &str, value: &str| view::Part {
+        role: "TextArea".into(),
+        name: name.into(),
+        value: Some(value.into()),
+        ..Default::default()
+    };
+    let window = view::Part {
+        role: "Window".into(),
+        name: "Shop".into(),
+        kids: (0..20)
+            .map(|i| field(&format!("Note {i}"), "nothing here"))
+            .collect(),
+        ..Default::default()
+    };
+    let look = view::Look {
+        windows: vec![window],
+        ..Default::default()
+    };
+    let view = view::View::new(look, 200);
+    team::proposal::CHECKS.with(|n| n.set(0));
+    assert!(view.matching("Absent").is_empty());
+    assert_eq!(team::proposal::CHECKS.with(|n| n.get()), 0);
+}
+
+#[test]
+fn a_list_that_can_be_pressed_keeps_each_of_its_texts() {
+    let text = |value: &str| view::Part {
+        role: "StaticText".into(),
+        value: Some(value.into()),
+        ..Default::default()
+    };
+    for role in ["Grid", "OpaqueProviderGroup"] {
+        let entries = view::Part {
+            role: role.into(),
+            does: vec!["Press".into()],
+            kids: vec![text("Small"), text("Large")],
+            ..Default::default()
+        };
+        let window = view::Part {
+            role: "Window".into(),
+            name: "Shop".into(),
+            kids: vec![entries],
+            ..Default::default()
+        };
+        let look = view::Look {
+            windows: vec![window],
+            ..Default::default()
+        };
+        let shown = view::View::new(look, 200).show(None);
+        for line in ["text \"Small\"\n", "text \"Large\"\n"] {
+            assert!(shown.contains(line), "{role}: {shown}");
+        }
+    }
 }
 
 /// A window with a field, a password, a popup, a button, a text, a page and a list

@@ -104,8 +104,9 @@ def unlock(keys, host, headers):
                 pair = base64.b64decode(rest.strip(), validate=True).decode()
             except (binascii.Error, UnicodeDecodeError):
                 raise Refused(400, "the Authorization header is not valid") from None
+            before = len(used)
             pair = base64.b64encode(swap(pair).encode()).decode()
-            if used:
+            if len(used) > before:
                 pairs.append({**used[-1], "secret": pair})
             value = f"{scheme} {pair}"
         else:
@@ -241,7 +242,7 @@ class Door(BaseHTTPRequestHandler):
                 continue
             if name.lower() in ("link", "location"):
                 # Stay on this path while the service moves or continues a page.
-                here = f"http://127.0.0.1:{self.server.server_address[1]}/{host}"
+                here = f"http://{self.headers['Host']}/{host}"
                 there = rf"(^|<)(?:(?:https?:)?//{re.escape(host)}(?::(?:80|443))?(?=[/?#>]|$)|(?=/(?!/)))"
                 value = re.sub(there, rf"\g<1>{here}", value, flags=re.I)
             self.send_header(name, clean(value))

@@ -83,6 +83,16 @@ class OfferReaderTests(unittest.TestCase):
             with self.subTest(weekly=cell), self.assertRaises(ValueError):
                 D["parse"](panel, START)
 
+    def test_no_break_spaces_read_like_ordinary_spaces(self):
+        expected = D["parse"](labels(), START)
+        for space in ("\u00a0", "\u202f"):
+            with self.subTest(space=ascii(space)):
+                panel = labels()
+                panel["rows"] = [[v.replace(" ", space) for v in row] for row in panel["rows"]]
+                for key in ("weekly_reset", "boost_until", "claim_by"):
+                    panel[key] = panel[key].replace(" ", space)
+                self.assertEqual(D["parse"](panel, START), expected)
+
     def test_blank_fable_label_does_not_hide_other_meters(self):
         expected = D["parse"](labels(), START)
         for name in ("Fable", "Claude Fable"):

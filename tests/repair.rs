@@ -485,3 +485,37 @@ fn bad_repair_resource_is_named_before_checking() {
     assert!(!r.root().join("count").exists());
     assert!(!r.root().join(".spool").exists());
 }
+
+#[test]
+fn missing_repair_root_is_named_before_checking() {
+    let r = Repo::new();
+    let refused = r.call(
+        &[
+            "repair",
+            "--root",
+            "missing root",
+            "--write",
+            "src/quota.py",
+            "--pin",
+            "expected.txt",
+            "--failure-line",
+            "FAIL",
+            "--resource",
+            "rule",
+            "--budget",
+            "2",
+            "--goal",
+            "Fix quota",
+            "--",
+            PYTHON,
+            "-I",
+            "-S",
+            "check script.py",
+        ],
+        2,
+    );
+    let error = refused["error"].as_str().unwrap();
+    assert!(error.contains("missing root"), "{error}");
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}

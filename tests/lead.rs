@@ -2312,6 +2312,24 @@ fn resume_reports_a_missing_leader_run_clearly() {
 }
 
 #[test]
+fn resume_explains_what_to_do_when_a_crash_left_no_saved_request() {
+    let f = Fixture::new();
+    // Crash between creating the run directory and saving its snapshot.
+    fs::create_dir_all(f.dir.path().join(".spool/runs/turn")).unwrap();
+    let err = f.cli(LEAD, TURN, 2);
+    let message = err["error"].as_str().unwrap();
+    assert!(message.contains("use lead --resume"), "{message}");
+    let err = f.cli(RESUME, "", 2);
+    let message = err["error"].as_str().unwrap();
+    assert!(
+        message.contains("leader run turn has no saved request"),
+        "{message}"
+    );
+    assert!(message.contains("under a new --id"), "{message}");
+    assert!(f.calls().is_empty());
+}
+
+#[test]
 fn resume_explains_what_to_do_when_a_leader_receipt_changed() {
     let f = Fixture::new();
     f.cli(LEAD, TURN, 0);

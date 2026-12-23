@@ -333,6 +333,37 @@ fn a_read_position_survives_a_clock_that_steps_back_after_delivery() {
 }
 
 #[test]
+fn a_read_position_survives_a_clock_that_steps_back_after_a_reply() {
+    let s = Workspace::new();
+    let args = s.message("work");
+    let sent = s.ok("bus pending --id work")["submitted"].as_u64().unwrap();
+    let mut packet = route();
+    packet["external_id"] = json!(format!("{sent}.123456"));
+    packet["text"] = json!("PRIVATE_HANDOFF");
+    s.input(&format!("bus deliver {args}"), packet.clone(), true);
+    let reply = format!("{}.000001", sent + 20);
+    packet["thread"] = packet["external_id"].clone();
+    packet["external_id"] = json!(reply);
+    packet["text"] = json!("PRIVATE_FROM_SLACK");
+    s.input(&format!("bus receive {args}"), packet, true);
+    let status = s.ok("bus status");
+    let state =
+        s.0.path()
+            .join(".spool/team")
+            .join(status["pool_sha256"].as_str().unwrap())
+            .join("state.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    saved["bus"]["deliveries"]["work"]["scan"] =
+        json!({"after":reply,"more":false,"checked_at":sent - 15});
+    fs::write(&state, saved.to_string()).unwrap();
+    s.ok("team status");
+    // A position without a saved reply is still damaged state.
+    saved["bus"]["deliveries"]["work"]["scan"]["after"] = json!(format!("{}.000002", sent + 20));
+    fs::write(&state, saved.to_string()).unwrap();
+    s.deny("team status");
+}
+
+#[test]
 fn a_receipt_survives_a_clock_that_steps_back_after_the_claim() {
     let s = Workspace::new();
     let args = s.message("work");
@@ -403,6 +434,27 @@ fn relay_names_a_member_that_cannot_take_it_and_says_what_to_pick() {
         );
         assert!(stderr.contains(&message), "{stderr}");
     }
+}
+
+#[test]
+fn relay_names_a_source_that_is_not_a_slack_reply_and_says_where_to_look() {
+    let s = Workspace::new();
+    let (scope, _) = s.relay_source();
+    for source in ["thread", "missing"] {
+        let args = format!("bus --expect-pool {scope} relay --source {source} --agent qa");
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(s.0.path())
+            .args(args.split_ascii_whitespace())
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let message =
+            format!("{source} is not a confirmed Slack reply, see team inbox --agent operator");
+        assert!(stderr.contains(&message), "{stderr}");
+    }
+    assert_eq!(s.ok("team inbox --agent qa")["total"], 0);
 }
 
 #[test]
@@ -706,6 +758,34 @@ fn a_fresh_measurement_taken_before_the_link_replaces_the_report() {
     sample["observed_at"] = json!(at - 6);
     s.input(args, sample, false);
     assert_eq!(s.ok("bus status")["devices"][0]["observed_at"], at - 5);
+}
+
+#[test]
+fn a_fresh_measurement_replaces_one_from_a_clock_that_ran_ahead() {
+    let s = Workspace::new();
+    let at = now();
+    let mut sample = json!({"version":1,"platform":"linux","observed_at":at - 5,"sample_ms":100,"cpu_threads":8,
+        "cpu_busy_bps":1,"ram_total_bytes":8192,"pressure":"normal","memory_pressure":"normal",
+        "disk_free_bytes":128,"disk_total_bytes":256});
+    let args = "bus device --agent assistant --measurement";
+    let status = s.input(args, sample.clone(), true);
+    let state =
+        s.0.path()
+            .join(".spool/team")
+            .join(status["pool_sha256"].as_str().unwrap())
+            .join("state.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    let device = &mut saved["bus"]["devices"]["assistant:hosted"];
+    device["observed_at"] = json!(at + 3600);
+    device["sample"]["observed_at"] = json!(at + 3600);
+    fs::write(&state, saved.to_string()).unwrap();
+    let measured = s.input(args, sample.clone(), true);
+    assert_eq!(measured["devices"].as_array().unwrap().len(), 1);
+    assert_eq!(measured["devices"][0]["state"], "observed");
+    assert_eq!(measured["devices"][0]["observed_at"], at - 5);
+    // An older sample still cannot replace a fresh one.
+    sample["observed_at"] = json!(at - 6);
+    s.input(args, sample, false);
 }
 
 #[test]

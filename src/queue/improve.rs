@@ -671,7 +671,9 @@ impl Round<'_> {
                 let title = c.title.as_deref().unwrap_or_default();
                 goal.push_str(&format!("\n- {}", json!(title)));
                 if let Some(why) = c.why.as_deref().filter(|_| state != State::Landed) {
-                    goal.push_str(&format!(" because {}", json!(line(why, 300))));
+                    // The end of a log, where it failed on GitHub.
+                    let most = if state == State::Broke { 900 } else { 300 };
+                    goal.push_str(&format!(" because {}", json!(line(why, most))));
                 }
             }
         }
@@ -794,10 +796,11 @@ impl Round<'_> {
         let (before, after, brief) = self.q.verified(entry)?;
         let change = self.progress.log[index].clone();
         let writer = entry.writer.clone().context("missing writer")?;
-        let group = &self.pool.resources[&writer].group;
+        // It can have left the pool since. Then nobody is known to be on another account.
+        let group = self.pool.resources.get(&writer).map(|r| &r.group);
         let judges: Vec<_> = solo(self.pool)
             .filter(|(id, r)| {
-                r.group != *group
+                group.is_some_and(|g| r.group != *g)
                     && (self.program.judges.is_empty() || self.program.judges.contains(id))
             })
             .map(|(id, _)| id.clone())
@@ -1166,6 +1169,7 @@ fn view(
         dir: dir.join("tree"),
         branch: String::new(),
         strict: true,
+        elsewhere: false,
     };
     let mut workers: Map<(usize, usize)> = Map::new();
     for change in &progress.log {
@@ -1285,13 +1289,15 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let dir = dir.canonicalize()?;
     let _guard = lock(&dir.join("lock")).context("this program is already running")?;
     let queue = Queue::new(state);
-    let tree = Tree::open(dir.join("tree"), &repo, &program.branch, "HEAD", true)?;
+    let progress = load(&dir)?;
+    let mut tree = Tree::open(dir.join("tree"), &repo, &program.branch, "HEAD", true)?;
+    tree.elsewhere = ship::checked(&program, &progress);
     tree.follow(&repo)?;
     let mut p = Round {
         q: &queue,
         pool,
         tree,
-        progress: load(&dir)?,
+        progress,
         dir,
         program,
         flight: None,
@@ -1360,10 +1366,12 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         // A delivery can move the branch, so it goes between two landings.
         if p.flight.is_none() {
             moved |= ship::step(&p.program, &p.tree, &p.dir, &mut p.progress, &mut watch);
+            p.tree.elsewhere = ship::checked(&p.program, &p.progress);
         }
         // What the latest merges left out has not landed after all.
         let left = p.tree.left_out("-9")?;
-        for change in &mut p.progress.log {
+        let landed = p.progress.log.iter_mut();
+        for change in landed.filter(|c| c.state == State::Landed) {
             if change.commit.as_ref().is_some_and(|c| left.contains(c)) {
                 change.state = State::Overtaken;
             }

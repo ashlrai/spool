@@ -209,7 +209,8 @@ fn seen(text: &str) -> String {
 }
 
 /// GitHub closes every issue that a merged text says it fixes. A worker does
-/// not decide that, so the numbers in its words lose their link.
+/// not decide that, so the numbers in its words lose their link. Nor does it
+/// call a person or a bot in the operator's name, so an `@` loses its own.
 pub fn unlinked(text: &str) -> String {
     let mut out = String::new();
     for c in text.chars() {
@@ -221,7 +222,12 @@ pub fn unlinked(text: &str) -> String {
             word.is_some_and(|w| !w.ends_with(char::is_alphanumeric))
                 || marks.iter().any(|mark| before.ends_with(mark))
         };
-        if c.is_ascii_digit() && links() {
+        // Within a word, as in a mail address, it calls nobody.
+        let names = || {
+            let before = out.strip_suffix('@');
+            before.is_some_and(|w| !w.ends_with(char::is_alphanumeric))
+        };
+        if c.is_ascii_digit() && links() || c.is_ascii_alphanumeric() && names() {
             out.push(' ');
         }
         out.push(c);
@@ -582,6 +588,7 @@ mod tests {
                 "Fix https://github.com/a/b/issues/12 and /pull/3",
                 "Fix https://github.com/a/b/issues/ 12 and /pull/ 3",
             ),
+            ("Ask @claude, not me@b.c.", "Ask @ claude, not me@b.c."),
             ("C# 8 and #tag stay, é #", "C# 8 and #tag stay, é #"),
         ] {
             assert_eq!(unlinked(said), plain);

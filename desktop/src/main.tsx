@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Activity, ArrowRight, Boxes, ChartNoAxesCombined, ChevronDown, ChevronsUpDown, CircleCheck, CircleHelp, FolderOpen, GitFork, House, Layers3, ListTodo, Moon, PanelLeft, PanelRight, Play, Plus, RefreshCw, Search, Settings2, SlidersHorizontal, Smartphone, Square, Sun, X, type LucideIcon } from 'lucide-react'
-import { currentJobs, displayName, elapsed, needsYou, nextStatus, views } from './model'
+import { currentJobs, displayName, elapsed, failing, needsYou, nextStatus, running, views } from './model'
 import type { Page, Sheet } from './types'
 import { useSpool, type App } from './useSpool'
 import { Wordmark } from './Spools'
@@ -45,11 +45,11 @@ function Navigation({app,state,customize}:{app:App;state:LayoutState;customize:(
     ['Settings'+(updates?', '+updates+(updates===1?' update':' updates')+' waiting':''),Settings2,()=>app.open({type:'access'})],
   ]
   return <nav className="rail" aria-label="Factory">
-    <div className="brand"><Mark size={28}/><strong><Wordmark working={!!q?.consumer_active&&!!q.counts.running}/></strong></div>
+    <div className="brand"><Mark size={28}/><strong><Wordmark/></strong></div>
     <button className="workspace" onClick={()=>app.open({type:'switch'})} aria-label="Switch factory" title={app.session?.file}>
       <Layers3 size={17}/><b>{app.session?displayName(app.session):'Open factory'}</b><ChevronsUpDown size={14}/></button>
     <button className="railLink command" aria-label="Search and commands" title="Search and commands" onClick={()=>app.open({type:'command'})}><Search size={17}/><span>Search</span><Kbd command>K</Kbd></button>
-    <div className="navList">
+    <div className="navList" style={{'--at':shown.indexOf(here!)} as CSSProperties}>
       {shown.map(id=>{const Icon=placeIcons[id],[n,what]=counts[id]??[0,''];return <button className="railLink" key={id} onClick={()=>app.navigate(tabsOf(state.layout,id)[0])}
         aria-label={places[id]} aria-current={here===id?'page':undefined} title={n?places[id]+', '+n+what:places[id]}>
         <Icon size={17}/><span>{places[id]}</span>{n>0&&<span className={'badge'+(id==='home'?' warn':'')}>{n}</span>}
@@ -69,12 +69,12 @@ function Tabs({app,state}:{app:App;state:LayoutState}){
 }
 function Topbar({app,state,leader}:{app:App;state:LayoutState;leader:()=>void}){
   const s=app.snapshot,place=placeOf(app.page)
-  const active=app.working||!!s?.queue.consumer_active
+  const active=app.working||!!s&&running(s)
   return <header className="topbar">
     <span className="railToggle"><IconButton icon={PanelLeft} text={state.mini?'Expand sidebar':'Collapse sidebar'} run={state.toggleRail}/></span>
     <h2>{place?places[place]:views[app.page]}</h2>
     {s&&<span className="systemState" title={'Ledger checked '+elapsed(s.as_of,app.now)}>
-      <Dot tone={active?'good':s.queue.paused?'warn':'dim'}/>{nextStatus(s)}</span>}
+      <Dot tone={failing(s)?'bad':active?'good':s.queue.paused?'warn':'dim'}/>{nextStatus(s)}</span>}
     <span className="push"/>
     <IconButton text="Refresh usage and probes" icon={RefreshCw} busy={app.refreshing} run={()=>app.pull(true)}/>
     <button className="btn" disabled={!s} onClick={()=>{if(app.requireTrust())app.open({type:'work'})}}>

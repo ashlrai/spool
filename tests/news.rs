@@ -316,6 +316,9 @@ mod transport {
         pub success: bool,
         pub code: Option<i32>,
     }
+    thread_local! {
+        pub static BROKEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
     /// A newer release is staged, and an install always succeeds.
     pub fn invoke(
         argv: &[String],
@@ -325,6 +328,7 @@ mod transport {
         _: usize,
         _: &[String],
     ) -> anyhow::Result<Output> {
+        anyhow::ensure!(!BROKEN.get(), "python3 did not start");
         let status = match argv[4].as_str() {
             "install" => "installed",
             _ => "ready",
@@ -409,6 +413,24 @@ fn nobody_stops_working_for_a_pair_that_cannot_match() {
         Ok(tempfile::tempfile()?)
     });
     assert_eq!(rests, 1);
+}
+
+#[test]
+fn an_updater_that_cannot_run_says_why_and_what_to_do_next() {
+    transport::BROKEN.set(true);
+    let status = self_update::inspect(false);
+    let pass = self_update::maintain(true, false, false, || anyhow::bail!("nothing to replace"));
+    transport::BROKEN.set(false);
+    for report in [status, pass] {
+        for kind in ["cli", "desktop"] {
+            let half = &report[kind];
+            assert_eq!(half["reason"], "installer_unavailable", "{report}");
+            assert_eq!(half["detail"], "python3 did not start", "{report}");
+            let next = half["next"].as_str().unwrap();
+            let command = format!("spool upkeep self status --kind {kind}");
+            assert!(next.contains(&command), "{report}");
+        }
+    }
 }
 
 #[test]
@@ -553,6 +575,34 @@ fn a_held_update_is_checked_once_in_each_maintenance_pass() {
     // The same single check is enough to see that somebody repaired it.
     let repaired = pass(&page("available", "1.10.0", "1.12.0"));
     assert_eq!(repaired, (json!("observed"), 4));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_held_update_says_what_releases_it() {
+    let f = Factory::new();
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    let page = json!({"version":1,"observed_at":now,"platform":"linux","tools":{"claude":{
+        "current":"1.9.0","available":"1.9.0","manager":"npm","state":"failed","detail":"checked"}}});
+    serve_changelog(f.root(), &page.to_string());
+    let apply = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(f.root())
+            .env("PATH", f.root())
+            .args(["upkeep", "apply", "--tool", "claude"])
+            .args(["--expect-current", "1.9.0", "--expect-available", "1.10.0"])
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        serde_json::from_slice::<Value>(&out.stdout).expect(&err)
+    };
+    assert_eq!(apply()["status"], "failed");
+    let held = apply();
+    assert_eq!(held["status"], "held", "{held}");
+    let next = held["next"].as_str().unwrap_or_default();
+    for part in ["claude to 1.10.0", "newer one on local by hand"] {
+        assert!(next.contains(part), "{held}");
+    }
 }
 
 #[test]
@@ -869,6 +919,31 @@ fn an_edit_further_down_an_undated_page_is_not_its_newest_entry() {
     fs::write(f.root().join(".spool/news.json"), news.to_string()).unwrap();
     // Somebody corrected the second entry, which gives it a new id.
     assert_eq!(latest(&[("c", "2.3"), ("d", "2.2"), ("a", "2.1")]), "2.3");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_entry_published_during_a_long_gap_between_checks_is_still_new() {
+    let f = Factory::new();
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    let ago = |days: u64| json!(now - days * 86_400);
+    let check = |rows: &[(&str, &str)], days: &[u64]| {
+        let mut page: Value = serde_json::from_str(&changelog(rows)).unwrap();
+        for (n, d) in days.iter().enumerate() {
+            page["sources"]["ollama"]["entries"][n]["at"] = ago(*d);
+        }
+        serve_changelog(f.root(), &page.to_string());
+        check_news(&f)["unread"].clone()
+    };
+    // The first check goes back two weeks only.
+    assert_eq!(check(&[("a", "v1")], &[60]), 0);
+    let mut news = saved_news(&f);
+    news["sources"]["ollama"]["read_at"] = ago(40);
+    fs::write(f.root().join(".spool/news.json"), news.to_string()).unwrap();
+    // One entry came out since then. The other is an edit of the old one.
+    assert_eq!(check(&[("b", "v2"), ("c", "v1")], &[20, 60]), 1);
+    let news = saved_news(&f);
+    assert!(news["entries"]["b"]["text"].is_string(), "{news}");
 }
 
 #[test]

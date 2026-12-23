@@ -5,7 +5,36 @@ was the waiting.
 """
 
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import subprocess
+import tempfile
 import unittest
+
+# For macOS a failed precondition is a crash, with a report and maybe a dialog.
+QUIET = """
+func precondition(_ holds: @autoclosure () -> Bool, _ why: String = "", line: Int = #line) {
+    if !holds() { fatalError("Line \\(line) does not hold. " + why) }
+}
+func fatalError(_ why: String) -> Never {
+    FileHandle.standardError.write(Data((why + "\\n").utf8))
+    exit(1)
+}
+"""
+
+
+def swift(test, define, source, *flags, data=b""):
+    """What the cases print that `source` runs on a helper written in Swift."""
+    options = dict(cwd="/", env={"PATH": "/usr/bin:/bin"}, capture_output=True)
+    if subprocess.run(["/usr/bin/xcode-select", "--print-path"], timeout=2, **options).returncode:
+        test.skipTest("No selected Apple developer tools")
+    with tempfile.TemporaryDirectory() as folder:
+        script = Path(folder) / "cases.swift"
+        script.write_text(source + QUIET, encoding="utf-8")
+        result = subprocess.run(["/usr/bin/swift", "-D", define, script, *flags],
+                                input=data, timeout=45, **options)
+    test.assertEqual(result.returncode, 0, result.stderr)
+    test.assertEqual(result.stderr, b"")
+    return result.stdout
 
 
 def cases(test, jobs):

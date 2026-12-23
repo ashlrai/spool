@@ -79,7 +79,7 @@ function ReadingView({app,text,title,close}:{app:App;text:string;title:string;cl
     setHere(Math.max(0,marks().filter(m=>m.getBoundingClientRect().top<=line).length-1))
   }
   // Drawn outside the panel or form that opened it.
-  return createPortal(<Modal app={app} title={title} close={close}>
+  return createPortal(<Modal app={app} own title={title} close={close}>
     <div className="body reading" ref={page} tabIndex={0} data-focus role="document" aria-label={title} onScroll={outline.length>3?follow:undefined}>
       {outline.length>3&&<nav aria-label="Outline">{outline.map((h,n)=><button type="button" key={n} style={{paddingLeft:10+12*(h.level-top)}}
         aria-current={n===here||undefined} onClick={()=>go(n)}>{plain(h.text)}</button>)}</nav>}

@@ -325,7 +325,11 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     // Nothing was dispatched yet, and any existing run is refused below.
     let mut manifest = if options.resume && path.try_exists()? {
         let prior: Manifest = read(&path)?;
-        ensure!(prior.binding == binding, "batch inputs changed");
+        ensure!(
+            prior.binding == binding,
+            "batch inputs changed, resume with the original jobs, missions, files, pool, \
+             policy, live setting and --all-in choice, or start over with another --id"
+        );
         prior
     } else {
         ensure!(

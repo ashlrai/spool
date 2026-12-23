@@ -44,7 +44,14 @@ pub fn run(action: Option<Action>, state: &Path) -> Result<Value> {
             Ok(())
         })?,
         Some(Action::Remove { name }) => edit(|book| {
-            book.remove(&name).context("you have not added this name")?;
+            book.remove(&name).with_context(|| {
+                let added = book.keys().cloned().collect::<Vec<_>>().join(", ");
+                let added = if added.is_empty() { "none" } else { &added };
+                format!(
+                    "you have not added {name}. Names you can remove: {added}. \
+                     Any other name comes from your Lexicon or this project; change it there"
+                )
+            })?;
             Ok(())
         })?,
         Some(Action::Fix { text }) => {

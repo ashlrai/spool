@@ -138,8 +138,11 @@ def linux_memory(raw):
     values = {}
     for line in raw.splitlines():
         parts = line.split()
-        if len(parts) == 3 and parts[-1] == "kB" and parts[1].isdigit():
+        if len(parts) == 3 and parts[0] in ("MemTotal:", "MemAvailable:", "SwapTotal:", "SwapFree:") \
+                and parts[-1] == "kB" and parts[1].isdigit():
             values[parts[0].rstrip(":")] = int(parts[1]) * 1024
+            if len(values) == 4:
+                break
     total = values.get("SwapTotal")
     free = values.get("SwapFree")
     used = total - free if total is not None and free is not None and free <= total else None
@@ -412,6 +415,9 @@ def collect():
     elif sys.platform.startswith("linux"):
         machine = Linux()
     else:
+        # The fixed reply looks like a failed reading, which invites a retry.
+        print("Compute sampling does not support this system. Retrying will not help. "
+              "Use a macOS, Linux or Windows computer.", file=sys.stderr)
         raise OSError
     try:
         return sample(machine)

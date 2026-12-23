@@ -115,10 +115,13 @@ def unique(pairs):
     return obj
 
 
+def integer(text):
+    require(len(text) <= 64)
+    return int(text)
+
+
 def number(text):
     require(len(text) <= 64)
-    if re.fullmatch(r"-?[0-9]+", text):
-        return int(text)
     value = Decimal(text)
     require(value.is_finite() and abs(value.as_tuple().exponent) <= 128)
     return value
@@ -129,7 +132,7 @@ def limits(raw):
     data = json.loads(
         raw.decode("utf-8"),
         object_pairs_hook=unique,
-        parse_int=number,
+        parse_int=integer,
         parse_float=number,
         parse_constant=number,
     )
@@ -247,6 +250,10 @@ def observe(argv):
             signal.signal(signal.SIGALRM, previous)
     else:
         raw = sys.stdin.buffer.read(MAX_BYTES + 1)
+        if not raw:
+            raise QuotaError(
+                "No quota response arrived on stdin. Pipe in a fresh response or add --fetch."
+            )
     now = int(time.time())
     windows = readings(limits(raw), now, summary=args.summary)
     sample = {"version": 1, "observed_at": now}

@@ -39,6 +39,7 @@ mod quota;
 mod remote;
 mod report;
 mod sandbox;
+mod service;
 mod show;
 mod spec;
 mod storage;
@@ -77,6 +78,9 @@ struct Cli {
     /// Print JSON in a terminal too. A pipe always gets it.
     #[arg(long, global = true)]
     json: bool,
+    /// For `spool service`. Finish what runs and end once stdin closes.
+    #[arg(long, global = true, hide = true)]
+    kept: bool,
 }
 
 #[derive(Args)]
@@ -257,6 +261,11 @@ enum Command {
     Queue {
         #[command(subcommand)]
         command: queue::Command,
+    },
+    /// Keep commands going until you stop them, also after a restart.
+    Service {
+        #[command(subcommand)]
+        action: service::Action,
     },
     /// See how much of each plan is left and when it resets.
     Usage {
@@ -449,6 +458,15 @@ fn app(cli: Cli) -> Result<Value> {
     {
         return upkeep::standalone(opts, &cli.pool);
     }
+    let wakes = matches!(
+        cmd,
+        Command::Service {
+            action: service::Action::Run { .. }
+        }
+    );
+    if wakes && !service::await_pool(&cli.pool) {
+        return Ok(Value::Null);
+    }
     let path = cli.pool.canonicalize().with_context(|| {
         let name = cli.pool.display();
         format!(
@@ -459,6 +477,9 @@ fn app(cli: Cli) -> Result<Value> {
     ensure!(path.is_file(), "expected a pool file");
     let state = &path.parent().unwrap().join(".spool");
     hands::ready(&path);
+    if cli.kept {
+        service::follow(&cmd);
+    }
     let cmd = match cmd {
         Command::Hands(options) => return hands::run(options, &path, state),
         other => other,
@@ -555,6 +576,9 @@ fn app(cli: Cli) -> Result<Value> {
     }
     if let Command::Remote { action } = cmd {
         return remote::run(action, state, &path);
+    }
+    if let Command::Service { action } = cmd {
+        return service::run(action, state, &path, cli.allow_sleep);
     }
     if let Command::Activity(options) = cmd {
         let mut report = activity::run(state, &options)?;
@@ -825,11 +849,18 @@ fn app(cli: Cli) -> Result<Value> {
 #[cfg(unix)]
 static UMASK: std::sync::OnceLock<libc::mode_t> = std::sync::OnceLock::new();
 
-/// A person's own program creates files as it would without Spool.
+/// How this person's own programs create files.
+#[cfg(unix)]
+fn umask() -> libc::mode_t {
+    UMASK.get().copied().unwrap_or(0o022)
+}
+
+/// A person's own program creates files as it would without Spool. This copies
+/// the whole process first, so only a process with nothing else to do may use it.
 #[cfg(unix)]
 fn own_umask(mut command: std::process::Command) -> std::process::Command {
     use std::os::unix::process::CommandExt;
-    let mask = UMASK.get().copied().unwrap_or(0o022);
+    let mask = umask();
     // SAFETY: umask is async-signal-safe and touches only the new process.
     unsafe {
         command.pre_exec(move || {
@@ -945,6 +976,12 @@ fn serve() -> std::process::ExitCode {
                 why.trim_end().into()
             } else {
                 json!({"error":why}).to_string()
+            };
+            // Only stdout may be a pipe. JSON leaves some hidden characters as they are.
+            let why = if std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+                show::plain(&why)
+            } else {
+                why
             };
             let _ = writeln!(std::io::stderr().lock(), "{why}");
             2.into()

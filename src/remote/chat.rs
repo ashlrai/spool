@@ -5,7 +5,7 @@
 use super::{
     Device, Pairing, Server, digest, edit, invite, load, now, picture, secret, short, spaced, tidy,
 };
-use crate::{spec, store::save, transport::PYTHON};
+use crate::{spec, store::save, transport};
 use anyhow::{Context, Result, bail, ensure};
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
@@ -15,7 +15,7 @@ use std::{
     fs,
     io::{BufRead, BufReader, IsTerminal, Read, Write},
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, Command, Stdio},
+    process::{Child, ChildStdin, Stdio},
     sync::{
         Arc, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
@@ -176,23 +176,20 @@ fn launch(adapter: Option<&Path>, setup: &Value) -> Result<Child> {
     };
     let boot =
         "import sys; exec(compile(sys.stdin.read(int(sys.stdin.readline())), 'chat', 'exec'))";
-    let mut command = Command::new(PYTHON);
+    let mut command =
+        transport::isolated_python(boot).context("Python 3 is needed for chat apps")?;
     command
-        .args(["-I", "-S", "-B", "-X", "utf8", "-c", boot])
-        .env_clear()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     // Python's own search path and nothing else, not even a token meant for
     // another part of Spool.
-    for key in ["PATH", "SystemRoot", "SSL_CERT_FILE", "SSL_CERT_DIR"] {
+    for key in ["PATH", "SSL_CERT_FILE", "SSL_CERT_DIR"] {
         if let Some(value) = std::env::var_os(key) {
             command.env(key, value);
         }
     }
-    let mut child = command
-        .spawn()
-        .context("Python 3 is needed for chat apps")?;
+    let mut child = command.spawn()?;
     let mut input = child.stdin.take().context("missing adapter input")?;
     input.write_all(format!("{}\n{code}{setup}\n", code.chars().count()).as_bytes())?;
     input.flush()?;
@@ -484,7 +481,8 @@ fn commit(server: &Server, line: &Line, cursor: &str) -> bool {
 }
 
 /// True the first time this id is handled. The record survives a restart.
-fn claim(state: &Path, service: Service, id: &str) -> bool {
+/// An error means it could not be recorded, so it must not act.
+fn claim(state: &Path, service: Service, id: &str) -> Result<bool> {
     static GATE: Mutex<()> = Mutex::new(());
     let _gate = GATE.lock().expect("chat seen");
     let path = service.file(state, "seen");
@@ -493,13 +491,14 @@ fn claim(state: &Path, service: Service, id: &str) -> bool {
         .and_then(|raw| serde_json::from_slice(&raw).ok())
         .unwrap_or_default();
     if ids.iter().any(|seen| seen == id) {
-        return false;
+        return Ok(false);
     }
     ids.push(id.to_owned());
     if ids.len() > SEEN {
         ids.drain(0..ids.len() - SEEN);
     }
-    save(&path, &ids).is_ok()
+    save(&path, &ids)?;
+    Ok(true)
 }
 
 fn connect(server: &Arc<Server>, settings: &Settings) -> Result<Arc<Line>> {
@@ -855,8 +854,20 @@ impl Server {
             return;
         }
         // Recorded before it can act. A crash can lose one, and cannot repeat it.
-        if !claim(&self.state, service, &message.id) {
-            return;
+        match claim(&self.state, service, &message.id) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(_) => {
+                // The cursor has moved on, so only its sender can repeat it.
+                if device.is_some() || offered(&message.text).is_some() {
+                    line.send(
+                        &message.chat,
+                        "Spool could not record this message, so nothing was done. Check your computer’s disk, then send it again.",
+                        &message.id,
+                    );
+                }
+                return;
+            }
         }
         let Some(device) = device else {
             if let Some(text) = self.introduce(service, &message, strangers) {
@@ -1277,7 +1288,7 @@ mod tests {
     }
 
     fn spawn_adapter(script: &str) -> Arc<Line> {
-        let mut child = Command::new(PYTHON)
+        let mut child = std::process::Command::new(transport::PYTHON)
             .args(["-c", script])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1321,6 +1332,7 @@ mod tests {
     fn a_message_id_is_handled_once_and_remembered_after_a_restart() {
         let dir = tempfile::tempdir().unwrap();
         let state = dir.path();
+        let claim = |state: &Path, service, id: &str| claim(state, service, id).unwrap();
         fs::create_dir_all(state.join("chat")).unwrap();
         assert!(claim(state, Service::Telegram, "early"));
         assert!(!claim(state, Service::Telegram, "early"));

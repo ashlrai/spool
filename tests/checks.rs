@@ -126,6 +126,34 @@ fn only_what_a_change_touches_runs_again() {
     assert_eq!((&there["ran"], &there["known"]), (&json!(0), &json!(2)));
 }
 
+#[test]
+fn files_that_groups_share_are_read_once() {
+    let mut groups = each();
+    let mut other = groups[0].clone();
+    other["id"] = json!("u");
+    groups.as_array_mut().unwrap().push(other);
+    let repo = Repo::new(groups, FILES);
+    let git = Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap();
+    let git = String::from_utf8(git.stdout).unwrap();
+    let calls = repo.0.path().join("calls");
+    let text = format!(
+        "#!/bin/sh\necho \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
+        calls.display(),
+        git.trim()
+    );
+    repo.program("git", &text);
+    let (ok, list) = repo.check(&["--list"]);
+    assert!(ok, "{list}");
+    assert_eq!(list["run"].as_array().unwrap().len(), 4);
+    // The plan, and then the scripts of both groups.
+    let calls = fs::read_to_string(&calls).unwrap();
+    let reads = calls.lines().filter(|l| l.contains("cat-file")).count();
+    assert_eq!(reads, 2, "{calls}");
+}
+
 /// Such as the same tests in another browser.
 #[test]
 fn a_pass_with_one_command_counts_for_no_other() {
@@ -213,6 +241,20 @@ fn a_flaky_pass_is_reported_and_has_to_be_earned_again() {
     assert_eq!(said["unsteady"], json!([{"id":"flaky","end":"too soon"}]));
     let (_, again) = repo.check(&[]);
     assert_eq!((&again["known"], &again["ran"]), (&json!(0), &json!(1)));
+}
+
+#[test]
+fn a_check_whose_time_was_up_gets_twice_as_long_alone() {
+    let check = |id: &str, takes: &str, seconds: u64| json!({"id":id,"run":["sleep",takes],"needs":["*"],"seconds":seconds});
+    let repo = Repo::new(
+        json!([check("busy", "2.5", 2), check("stuck", "60", 1)]),
+        &[],
+    );
+    let (ok, said) = repo.check(&[]);
+    assert!(!ok);
+    assert_eq!(said["unsteady"][0]["id"], "busy", "{said}");
+    assert_eq!(said["failed"][0]["id"], "stuck");
+    assert_eq!(said["failed"].as_array().unwrap().len(), 1);
 }
 
 #[test]
@@ -895,6 +937,37 @@ fn a_first_plan_for_node_starts_only_scripts_that_check() {
     for path in ["lib/a.js", "vendor/tool"] {
         assert!(repo.check(&[]).0);
         assert_eq!(repo.after(path, "more\n"), ["npm-lint", "npm-test"]);
+    }
+}
+
+#[test]
+fn a_first_plan_names_a_broken_package_and_still_finds_the_rest() {
+    let repo = Repo::plain(&[
+        ("package.json", "{\"scripts\":{\"test\""),
+        ("web/package.json", "[]\n"),
+        ("Makefile", "test:\n\tcat a\n"),
+        ("a", "\n"),
+    ]);
+    let (ok, said) = repo.check(&["--write", "--list"]);
+    assert!(ok && ids(&said) == ["make-test"], "{said}");
+    assert!(left(&said, "package.json").contains("not a JSON object"));
+}
+
+#[test]
+fn a_first_plan_leaves_out_what_watches_by_its_short_option() {
+    // For npm the same option names a workspace.
+    let package = json!({"scripts":{"test":"tsc -w","check":"npm run tsc -w web"}});
+    let repo = Repo::plain(&[
+        ("package.json", &package.to_string()),
+        (
+            ".github/workflows/ci.yml",
+            "steps:\n  - run: npx mocha -w\n",
+        ),
+    ]);
+    let (ok, said) = repo.check(&["--write", "--list"]);
+    assert!(ok && ids(&said) == ["npm-check"], "{said}");
+    for run in ["npm run test", "npx mocha -w"] {
+        assert_eq!(left(&said, run), "It never ends");
     }
 }
 

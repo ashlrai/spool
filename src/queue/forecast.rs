@@ -155,10 +155,7 @@ pub(crate) fn forecast(
             // Report a contradictory record instead of hiding the lost sample.
             // A failed run may also end before its check, which is not damage.
             let checked = e.status == Status::Verified
-                || record
-                    .events
-                    .last()
-                    .is_some_and(|l| l.event == "check" && l.detail.passed == Some(false));
+                || record.events.last().is_some_and(|l| l.event == "check");
             if checked && record.comparable(engine) {
                 damaged.push(e.id.as_str());
             }

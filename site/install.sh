@@ -3,9 +3,14 @@
 #
 #   curl -fsSL https://spool.ashlr.ai/install.sh | sh
 #
-# It downloads one file, compares it with the checksum of its release and puts it
-# in ~/.local/bin, or in SPOOL_INSTALL_DIR. It changes nothing else, and nothing at
-# all when the newest one is already there.
+# The same with the app:
+#
+#   curl -fsSL https://spool.ashlr.ai/install.sh | sh -s -- --app
+#
+# It compares each file with the checksum of its release. The command line goes to
+# ~/.local/bin, or to SPOOL_INSTALL_DIR, and the Mac app to ~/Applications. On Debian
+# and Ubuntu the app is a package, and the system asks for your password. It changes
+# nothing else, and nothing at all when the newest one is already there.
 # To check who built a file, see
 # https://github.com/ashlrai/spool/blob/main/docs/releases.md
 set -eu
@@ -15,12 +20,47 @@ stop() {
   exit 1
 }
 
+# Download a file of the release and compare it with the checksum named there.
+fetch() {
+  curl -fsSL --retry 3 -o "$1" "$from/download/$tag/$1" || stop "The download failed. Try again."
+  [ "$($sum <"$1")" = "$(sed -n "s/ [ *]$1\$//p" SHA256SUMS)  -" ] ||
+    stop "The download does not match its checksum. It was not installed."
+}
+
+# The new app is complete and has run before the old one goes, and the old one comes
+# back if the new one cannot take its place.
+mac_app() {
+  mkdir -p "${place%/*}"
+  new=$(mktemp -d "${place%/*}/.spool-XXXXXX")
+  trap '[ -e "$place" ] || ! [ -e "$new/old" ] || mv "$new/old" "$place"; rm -rf "$room" "$new"' EXIT
+  ditto -x -k "$name" "$new"
+  "$new/Spool.app/Contents/MacOS/spool" --version >/dev/null 2>&1 || stop "This system cannot run the app. $build"
+  if [ -e "$place" ]; then mv "$place" "$new/old"; fi
+  mv "$new/Spool.app" "$place"
+}
+
+# The system asks for the password in this terminal, or without one in a window.
+linux_app() {
+  if [ "$(id -u)" = 0 ]; then
+    as=
+  elif sudo -n true 2>/dev/null || { [ -t 2 ] && command -v sudo >/dev/null; }; then
+    as=sudo
+  else
+    as=pkexec
+  fi
+  chmod 755 "$room" # apt reads the package as another user.
+  $as apt-get install -y "$room/$name" ||
+    stop "The system did not install the app. If it could not ask for your password, use a terminal."
+}
+
 main() {
   from=${SPOOL_RELEASES:-https://github.com/ashlrai/spool/releases}
   build='Build it from source instead: https://github.com/ashlrai/spool#install'
-  to=${SPOOL_INSTALL_DIR:-$HOME/.local/bin}
-  mkdir -p "$to"
-  to=$(cd "$to" && pwd)
+  app=${1-}
+  case $app in
+    "" | --app) ;;
+    *) stop "The only option is --app, which also installs the app." ;;
+  esac
 
   case "$(uname -s) $(uname -m)" in
     "Darwin arm64") system=aarch64-apple-darwin ;;
@@ -34,24 +74,29 @@ main() {
     *) stop "There is no download for $(uname -s) on $(uname -m). $build" ;;
   esac
 
+  case "$app $system" in
+    --app*linux*) command -v apt-get >/dev/null ||
+      stop "On Linux the app is a package for Debian and Ubuntu. Without --app you get the command line." ;;
+  esac
+
+  to=${SPOOL_INSTALL_DIR:-$HOME/.local/bin}
+  mkdir -p "$to"
+  to=$(cd "$to" && pwd)
   room=$(mktemp -d)
   trap 'rm -rf "$room"' EXIT
   cd "$room"
-  curl -fsSL -o SHA256SUMS "$from/latest/download/SHA256SUMS" ||
+  curl -fsSL --retry 3 -o SHA256SUMS "$from/latest/download/SHA256SUMS" ||
     stop "Cannot read the newest release. Try again later, or see $from"
   name=$(sed -n "s/^[0-9a-f]* [ *]\(spool-v[0-9.]*-$system\)\$/\1/p" SHA256SUMS)
   [ -n "$name" ] || stop "The newest release has no file for $system. $build"
   tag=${name#spool-}
   tag=${tag%"-$system"}
   if command -v sha256sum >/dev/null; then sum=sha256sum; else sum="shasum -a 256"; fi
-  wanted=$(sed -n "s/ [ *]$name\$//p" SHA256SUMS)
-  if [ -x "$to/spool" ] && [ "$($sum <"$to/spool")" = "$wanted  -" ]; then
+  if [ -x "$to/spool" ] && [ "$($sum <"$to/spool")" = "$(sed -n "s/ [ *]$name\$//p" SHA256SUMS)  -" ]; then
     echo "Spool ${tag#v} is already here: $to/spool"
   else
     echo "Downloading Spool ${tag#v}"
-    curl -fsSL -o "$name" "$from/download/$tag/$name" || stop "The download failed. Try again."
-    [ "$($sum <"$name")" = "$wanted  -" ] ||
-      stop "The download does not match its checksum. Nothing was installed."
+    fetch "$name"
     chmod +x "$name"
     "./$name" --version >/dev/null 2>&1 || stop "This system cannot run the download. $build"
 
@@ -66,8 +111,41 @@ main() {
   elif ! [ "$first" -ef "$to/spool" ]; then
     echo "Another one comes first in your path: $first"
   fi
+
+  if [ -n "$app" ]; then
+    case $system in
+      *darwin)
+        name=Spool-$tag-$system.app.zip
+        place=$HOME/Applications/Spool.app
+        has=$("$place/Contents/MacOS/spool" --version 2>/dev/null || true)
+        ;;
+      *)
+        name=Spool-$tag-$system.deb
+        place='Spool, in the menu of your apps'
+        # shellcheck disable=SC2016 # dpkg fills this in.
+        has=$(dpkg-query -W -f '${Package} ${Version} ${db:Status-Status}' spool 2>/dev/null || true)
+        ;;
+    esac
+    if [ "${has% installed}" = "spool ${tag#v}" ]; then
+      echo "The app ${tag#v} is already here: $place"
+    elif pgrep -x spool-desktop >/dev/null 2>&1; then
+      stop "The app is running. Quit Spool, then run this line again."
+    elif [ -e "$place" ] && grep -qs '"installed":{' "$HOME/.local/share/spool/updates/desktop/state.json"; then
+      stop "Spool keeps this app up to date itself. See https://spool.ashlr.ai/docs/releases"
+    else
+      echo "Downloading the app ${tag#v}"
+      fetch "$name"
+      case $system in *darwin) mac_app ;; *) linux_app ;; esac
+      echo "The app is here: $place"
+    fi
+    # People drag what they download there, and would go on opening that one.
+    other=/Applications/Spool.app
+    if [ -e "$other" ] && ! [ "$other" -ef "$place" ]; then
+      echo "Another one is at $other. This line does not update it, so delete it."
+    fi
+  fi
   echo "See it work, without an account: spool up spool-demo"
 }
 
 # Last, so that half a download of this script does nothing.
-main
+main "$@"

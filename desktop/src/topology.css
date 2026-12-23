@@ -9,8 +9,6 @@
 .tp-look.tpWire{stroke-dasharray:.1 7}
 .tp-off.tpWire,.tp-idle.tpWire{opacity:.4}
 .tpLive{stroke:var(--thread,var(--brand));stroke-width:2.4}
-.tpRun{stroke:var(--float);stroke-width:2.4;stroke-dasharray:1.6 18.4;opacity:.85;animation:tpRun 2.6s linear infinite}
-@keyframes tpRun{to{stroke-dashoffset:-20}}
 .tpMap path.tpFade,.tpFade>*{opacity:.22}
 .tpSpot.tpFade{border-color:var(--rule)}
 .tpSpool{position:absolute;left:0;width:58px;transform:translateY(-19px);flex-direction:column;gap:4px;border-radius:10px}
@@ -36,4 +34,3 @@
 .tpSpot.tp-off b{color:var(--quiet)}
 .tpLegend{display:flex;align-items:center;flex-wrap:wrap;gap:6px 18px;min-height:38px;padding:6px 10px 6px 16px;border-top:1px solid var(--rule);font-size:12px;color:var(--soft)}
 .tpLegend>span{display:inline-flex;align-items:center;gap:7px}
-@media(prefers-reduced-motion:reduce){.tpRun{display:none}}

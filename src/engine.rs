@@ -14,7 +14,13 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::json;
-use std::{borrow::Cow, fs, path::Path, thread, time::Instant};
+use std::{
+    borrow::Cow,
+    fs,
+    path::Path,
+    thread,
+    time::{Duration, Instant},
+};
 
 /// What a worker says when it has no answer, and where it got stuck.
 #[derive(serde::Deserialize)]
@@ -66,6 +72,20 @@ impl Attempt<'_> {
 
     fn checkpoint_requested(&self) -> Result<bool> {
         self.queue.map_or(Ok(false), Queue::checkpoint_requested)
+    }
+
+    /// How long to wait for a writer that has no place just now. Another job
+    /// can take it while an answer of this one is checked. Its next place is
+    /// worth about as much time as that answer took.
+    fn patience(&self, rec: &Record, writer: &str) -> Duration {
+        let mut answers = rec
+            .events
+            .iter()
+            .rev()
+            .filter(|e| e["event"] == "reply" && e["detail"]["worker"] == writer);
+        let last = self.queue.and(answers.next());
+        let ms = last.and_then(|e| e["detail"]["elapsed_ms"].as_u64());
+        Duration::from_millis(ms.unwrap_or(0))
     }
 
     fn pause_if_requested(&self, rec: &mut Record, role: &str) -> Result<bool> {
@@ -184,6 +204,25 @@ fn receipt(raw: &[u8], status: &str) -> Option<Receipt> {
     let said: Receipt = crate::transport::object(raw).filter(|_| raw.len() <= 256)?;
     let known = said.stage.as_deref().is_none_or(valid_stage);
     (said.version == 1 && said.status == status && known).then_some(said)
+}
+
+/// What the check of a mission said about some files.
+pub(crate) struct Verdict {
+    pub passed: bool,
+    /// The hints that fit what it printed.
+    pub hints: Vec<String>,
+    /// How its program crashed, even if it passed when it ran again.
+    pub crash: Option<&'static str>,
+}
+
+impl Verdict {
+    fn new(passed: bool, crash: Option<&'static str>) -> Self {
+        Self {
+            passed,
+            hints: vec![],
+            crash,
+        }
+    }
 }
 
 pub struct Engine<'a> {
@@ -915,11 +954,13 @@ impl Engine<'_> {
             self.allowed(writer)?;
         }
         let required = || keys.iter().chain(projected_writer);
+        // In a queue, somebody else can take the place right before this.
+        let waits = self.permissions.all_in || queue.is_some();
         if self.permissions.live {
             attempt.recheck()?;
             // A probe starts a program, maybe on another computer. Do not ask
             // a worker whose account cannot take the call anyway.
-            if !self.permissions.all_in {
+            if !waits {
                 let mut ledger = Ledger::load(self.state)?;
                 stage_dispatch(&mut ledger, self.pool, keys, projected_writer, now())?;
             }
@@ -956,7 +997,7 @@ impl Engine<'_> {
                 .and_then(|_| stage_dispatch(&mut trial, self.pool, keys, projected_writer, now()));
             let groups = match admission {
                 Ok(groups) => groups,
-                Err(_) if self.permissions.all_in => {
+                Err(_) if waits => {
                     blocked = true;
                     return Ok(());
                 }
@@ -1126,10 +1167,10 @@ impl Engine<'_> {
     }
 
     pub fn check(&self, files: &Map<String>) -> Result<bool> {
-        Ok(self.assess(files)?.0)
+        Ok(self.assess(files)?.passed)
     }
 
-    pub(crate) fn assess(&self, files: &Map<String>) -> Result<(bool, Vec<String>)> {
+    pub(crate) fn assess(&self, files: &Map<String>) -> Result<Verdict> {
         self.assess_while(files, &|| Ok(()))
     }
 
@@ -1139,8 +1180,8 @@ impl Engine<'_> {
         &self,
         files: &Map<String>,
         admitted: &dyn Fn() -> Result<()>,
-    ) -> Result<(bool, Vec<String>)> {
-        let out = self.test_command(
+    ) -> Result<Verdict> {
+        let (out, crash) = self.test_command(
             files,
             &self.mission.verify,
             self.mission.timeout_ms,
@@ -1156,24 +1197,28 @@ impl Engine<'_> {
                     }),
                     "expected failure line missing"
                 );
-                return Ok((false, self.mission.verify_hints.keys().cloned().collect()));
+                return Ok(Verdict {
+                    hints: self.mission.verify_hints.keys().cloned().collect(),
+                    ..Verdict::new(false, crash)
+                });
             }
-            return Ok((
-                false,
-                feedback::select(&self.mission.verify_hints, &out.stdout),
-            ));
+            return Ok(Verdict {
+                hints: feedback::select(&self.mission.verify_hints, &out.stdout),
+                ..Verdict::new(false, crash)
+            });
         }
         // Run guards in independent directories. Never relay a regression
         // check's diagnostics or interpret them as the current goal's hints.
+        let mut verdict = Verdict::new(true, crash);
         for guard in &self.mission.guards {
-            if !self
-                .test_command(files, &guard.verify, guard.timeout_ms, admitted)?
-                .success
-            {
-                return Ok((false, vec![]));
+            let (out, crash) =
+                self.test_command(files, &guard.verify, guard.timeout_ms, admitted)?;
+            verdict = Verdict::new(out.success, crash.or(verdict.crash));
+            if !out.success {
+                break;
             }
         }
-        Ok((true, vec![]))
+        Ok(verdict)
     }
 
     fn test_command(
@@ -1182,14 +1227,24 @@ impl Engine<'_> {
         command: &[String],
         timeout_ms: u64,
         admitted: &dyn Fn() -> Result<()>,
-    ) -> Result<crate::transport::Output> {
+    ) -> Result<(crate::transport::Output, Option<&'static str>)> {
         self.verify_inputs()?;
-        let dir = crate::storage::Folder::new()?;
-        materialize(dir.path(), files)?;
-        admitted()?;
-        let out = sandbox::run(self.pool, command, dir.path(), timeout_ms)?;
+        let once = || {
+            let dir = crate::storage::Folder::new()?;
+            materialize(dir.path(), files)?;
+            admitted()?;
+            let out = sandbox::run(self.pool, command, dir.path(), timeout_ms)?;
+            Ok::<_, anyhow::Error>((dir, out))
+        };
+        let (mut dir, mut out) = once()?;
+        let crash = out.crash();
+        // The computer can be the reason that a program crashes. The second time
+        // in a row it is the change, and that is an answer.
+        if crash.is_some() {
+            (dir, out) = once()?;
+        }
         ensure!(
-            matches!(out.code, Some(0 | 1)),
+            matches!(out.code, Some(0 | 1)) || out.crash().is_some(),
             "verifier infrastructure failure: {:?}",
             out.code
         );
@@ -1228,7 +1283,7 @@ impl Engine<'_> {
                 "verifier modified its inputs: {name}"
             );
         }
-        Ok(out)
+        Ok((out, crash))
     }
 
     pub fn execute(&self, id: &str, choice: Option<Choice>) -> Result<Record> {
@@ -1344,11 +1399,22 @@ impl Engine<'_> {
     ) -> Result<Record> {
         let dir = run_dir(self.state, id)?;
         let _lease = crate::upkeep::using_tools(self.state)?;
+        // The plan is recorded before any call. A folder without a record was
+        // left by a crash and holds no work, so a fresh run can take it over.
+        let unused = || -> Result<()> {
+            let planned = dir.join("record.json").try_exists()?;
+            ensure!(!planned, "run directory exists, inspect status or resume");
+            Ok(())
+        };
         if fresh {
-            fs::create_dir_all(dir.parent().unwrap())?;
-            fs::create_dir(&dir).context("run directory exists, inspect status or resume")?;
+            unused()?;
+            fs::create_dir_all(&dir)?;
         }
         let _guard = lock(&dir.join("lock"))?;
+        if fresh {
+            // Another process may have planned this run before the lock.
+            unused()?;
+        }
         run(&dir)
     }
 
@@ -1409,20 +1475,23 @@ impl Engine<'_> {
         sandbox::prove(self.pool)?;
         let sandboxed = self.pool.check_inside.is_some();
         if !rec.events.iter().any(|e| e["event"] == "baseline") {
-            let (passed, ids) = self.assess(&self.files)?;
-            let hint_count = ids.len();
-            if hint_count > 0 {
-                rec.hint_ids.insert(0, ids);
+            let Verdict {
+                passed,
+                hints,
+                crash,
+            } = self.assess(&self.files)?;
+            let mut detail = json!({"passed":passed,"snapshot_sha256":hash(&self.files)?,
+                "hint_count":hints.len(),"sandboxed":sandboxed});
+            if let Some(how) = crash {
+                detail["crashed"] = json!(how);
+            }
+            if !hints.is_empty() {
+                rec.hint_ids.insert(0, hints);
             }
             if passed {
                 rec.status = "already_passing".into();
             }
-            rec.event(
-                dir,
-                "baseline",
-                json!({"passed":passed,"snapshot_sha256":hash(&self.files)?,"hint_count":hint_count,
-                    "sandboxed":sandboxed}),
-            )?;
+            rec.event(dir, "baseline", detail)?;
             if passed {
                 return Ok(rec);
             }
@@ -1463,16 +1532,24 @@ impl Engine<'_> {
             let revision = self.mission.revision.as_ref();
             let same = revision.is_some_and(|r| r.candidate_sha256 == sha);
             let changed = files != self.files && !same;
-            let (passed, ids) = if changed {
-                self.assess(&files)?
+            let check = || self.assess(&files);
+            let Verdict {
+                passed,
+                hints,
+                crash,
+            } = if changed {
+                queue.map_or_else(check, |queue| queue.between_calls(&rec.id, check))?
             } else {
                 // Exact original bytes already failed the frozen baseline.
                 let known = rec.hint_ids.get(&0).filter(|_| !same);
-                (false, known.cloned().unwrap_or_default())
+                Verdict {
+                    hints: known.cloned().unwrap_or_default(),
+                    ..Verdict::new(false, None)
+                }
             };
-            let hint_count = ids.len();
+            let hint_count = hints.len();
             if hint_count > 0 {
-                rec.hint_ids.insert(step, ids);
+                rec.hint_ids.insert(step, hints);
             }
             if passed {
                 let staged = tempfile::tempdir_in(dir)?;
@@ -1493,6 +1570,9 @@ impl Engine<'_> {
             // Unchanged files are not checked again.
             if changed {
                 detail["sandboxed"] = json!(sandboxed);
+            }
+            if let Some(how) = crash {
+                detail["crashed"] = json!(how);
             }
             // Freeze the recommendation with the rejection. A resume must
             // not recalculate it against another job's newer history.

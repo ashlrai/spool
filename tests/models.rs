@@ -444,6 +444,23 @@ fn a_reviewed_model_that_does_not_match_names_the_next_step() {
 }
 
 #[test]
+fn an_unusable_expected_model_is_refused_before_any_inventory() {
+    let mut f = Setup::new();
+    let spare = f.1["resources"]["worker"].clone();
+    f.1["resources"]["spare"] = spare;
+    f.1["actions"]["spare"] = json!({"writer":"spare"});
+    for words in [
+        "--resource worker,spare --expect-model example-1",
+        "--resource worker --expect-model example..1",
+    ] {
+        let words = format!("models --refresh --qualify --live {words}");
+        let error = f.command(&words, 2).to_string();
+        assert!(error.contains("review one model candidate"), "{error}");
+        assert!(f.events().is_empty(), "{words}");
+    }
+}
+
+#[test]
 fn a_paused_check_with_a_future_timestamp_is_due_again() {
     let f = Setup::new();
     let first = f.run("models --refresh --qualify --live");
@@ -463,6 +480,32 @@ fn a_paused_check_with_a_future_timestamp_is_due_again() {
     let again = f.run("models --refresh --if-due --qualify --live");
     assert_eq!(again["checks"]["worker"]["status"], "verified", "{again}");
     assert_eq!(f.events().matches("call ").count(), 2);
+}
+
+#[test]
+fn a_passed_check_survives_a_stop_before_its_status_is_saved() {
+    let f = Setup::new();
+    let first = f.run("models --refresh --qualify --live");
+    assert_eq!(first["checks"]["worker"]["status"], "verified", "{first}");
+    let key = first["pool_sha256"].as_str().unwrap();
+    let cache_path = f.path().join(".spool").join(format!("models-{key}.json"));
+    let mut cache: Value = serde_json::from_slice(&fs::read(&cache_path).unwrap()).unwrap();
+    cache["attempts"]["worker"][0]["status"] = json!("started");
+    fs::write(&cache_path, cache.to_string()).unwrap();
+    let report = f.run("models");
+    assert_eq!(report["tracks"]["worker"]["model"], "example-1", "{report}");
+    let again = f.run("models --qualify --live");
+    assert_eq!(
+        again["checks"]["worker"]["status"], "already_checked",
+        "{again}"
+    );
+    // Without its record, an interrupted check proves nothing and is held.
+    let run = first["checks"]["worker"]["run"].as_str().unwrap();
+    fs::remove_file(f.path().join(".spool/runs").join(run).join("record.json")).unwrap();
+    let held = f.run("models --qualify --live");
+    assert_eq!(held["checks"]["worker"]["status"], "held", "{held}");
+    assert!(held["tracks"]["worker"]["model"].is_null(), "{held}");
+    assert_eq!(f.events().matches("call ").count(), 1);
 }
 
 #[test]

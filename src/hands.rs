@@ -145,6 +145,7 @@ enum Verb {
         app: String,
         /// Show only what contains this text and what is beside it, in full. This also finds
         /// menu items.
+        #[arg(allow_hyphen_values = true)]
         find: Option<String>,
     },
     /// Press a button, link, tab, checkbox, row or menu item.

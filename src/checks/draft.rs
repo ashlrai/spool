@@ -246,7 +246,9 @@ fn unfit(run: &str) -> Option<&'static str> {
     {
         return Some(CHANGES);
     }
-    has("watch --watch --watchAll").then_some("It never ends")
+    // With `run` it is npm that gets the `-w`, and there it names a workspace.
+    let watches = has("watch --watch --watchAll") || has("tsc mocha") && has("-w") && !has("run");
+    watches.then_some("It never ends")
 }
 
 /// It gets every file and half an hour, until more is known.
@@ -329,7 +331,7 @@ impl<'a> Project<'a> {
         let mut scripts = vec![];
         for (path, body) in &text {
             let all = if path.ends_with("package.json") {
-                let all = serde_json::from_value(json(body)["scripts"].take());
+                let all = serde_json::from_value(json(body)["scripts"].clone());
                 Vec::from_iter(all.unwrap_or(BTreeMap::new()))
             } else if makes(path) {
                 targets(body)
@@ -481,6 +483,11 @@ impl<'a> Project<'a> {
 
     /// Everything that the project says it runs.
     fn look(&mut self) {
+        let node = "package.json";
+        if self.has(node) && !self.package.is_object() {
+            let why = "Its scripts are unknown, because it is not a JSON object";
+            self.leave(node, node, why, "");
+        }
         let flows = self.text.iter().filter(|(p, _)| p.starts_with(".github/"));
         let flows: Vec<_> = flows.map(|(p, t)| (*p, steps(t))).collect();
         for (from, steps) in flows {

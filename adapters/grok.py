@@ -637,10 +637,10 @@ def status(root, key, usage, out):
         )
         verify_run(rows[0], agent_id, latest)
         run_id = latest
+        # Save the proven run now, so a failed read below never repeats the lookup.
+        confirm(root, key, agent_id, run_id)
     reply = exchange(BUILD, base + "/runs/" + run_id)
     state = verify_run(reply, agent_id, run_id)
-    if known is None:
-        confirm(root, key, agent_id, run_id)
     info = dict(
         version=1,
         plan_sha256=key,

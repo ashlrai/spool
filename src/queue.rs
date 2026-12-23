@@ -22,10 +22,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     cmp::Reverse,
+    collections::BTreeSet,
     fs::{self, File},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
+
+/// Not zero once this process alone shall end, as if somebody had stopped the
+/// queue. `spool service` can end one of its commands and keep the others.
+pub(crate) static ENDED: AtomicU64 = AtomicU64::new(0);
 
 #[derive(clap::Subcommand)]
 pub enum Command {
@@ -252,6 +258,8 @@ pub(crate) struct Queue<'a> {
     // finishes, even between the reader join and the writer's live probe.
     // These hints never debit capacity or outlive the active consumer.
     reviewing: std::sync::Mutex<Map<String>>,
+    // Runs whose last answer is only checked here just now.
+    checking: std::sync::Mutex<BTreeSet<String>>,
 }
 
 impl<'a> Queue<'a> {
@@ -260,7 +268,18 @@ impl<'a> Queue<'a> {
             state,
             dir: state.join("queue"),
             reviewing: Default::default(),
+            checking: Default::default(),
         }
+    }
+
+    /// Check an answer. Its agent has nothing to do meanwhile, so its place is
+    /// free for another job.
+    pub(crate) fn between_calls<T>(&self, run: &str, check: impl FnOnce() -> T) -> T {
+        let runs = || self.checking.lock().expect("runs between calls");
+        runs().insert(run.into());
+        let done = check();
+        runs().remove(run);
+        done
     }
 
     pub(crate) fn project_writer(&self, run: &str, key: &str) {
@@ -416,14 +435,7 @@ impl Queue<'_> {
     }
     pub(crate) fn edit(&self) -> Result<File> {
         fs::create_dir_all(&self.dir)?;
-        let file = File::options()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(self.dir.join("edit.lock"))?;
-        file.lock()?;
-        Ok(file)
+        wait(&self.dir.join("edit.lock"))
     }
     fn paused(&self) -> Result<bool> {
         self.dir.join("paused").try_exists().map_err(Into::into)
@@ -436,9 +448,23 @@ impl Queue<'_> {
     pub(crate) fn checkpoint_requested(&self) -> Result<bool> {
         Ok(self.stopping()? && read::<Value>(&self.dir.join("stop"))?["checkpoint"] == true)
     }
+    /// Tells the running shift to finish what it began. Needs `edit`.
+    fn drain(&self, checkpoint: bool) -> Result<(bool, bool)> {
+        let active = self.consumer_active()?;
+        // A second stop can upgrade a drain but cannot revoke a checkpoint.
+        let requested = active && (checkpoint || self.checkpoint_requested()?);
+        if active {
+            save(&self.dir.join("stop"), &json!({"checkpoint":requested}))?;
+        }
+        Ok((active, requested))
+    }
     // A new consumer clears the worker stop flag. Keep an independent
     // generation so a slow discovery check cannot miss a stop/restart.
-    fn stop_generation(&self) -> Result<u64> {
+    pub(crate) fn stop_generation(&self) -> Result<u64> {
+        if ENDED.load(Ordering::Acquire) > 0 {
+            // A new one at each look, also for a loop that begins only now.
+            return Ok(u64::MAX - ENDED.fetch_add(1, Ordering::AcqRel));
+        }
         let path = self.dir.join("stop-generation.json");
         if path.try_exists()? {
             read(&path)
@@ -1101,6 +1127,7 @@ pub(crate) fn activity(
     let plans = advance::inbox::Inbox::default().ready(&q, pool_hash, &mut skipped)?;
     let mut report = json!({
         "counts":counts, "all_counts":all_counts, "units":units, "paused":q.paused()?, "consumer_active":active,
+        "kept":crate::service::kept_queue(state, q.stop_generation()?),
         "stopping":active && q.stopping()?, "ready_plans":plans.len(), "last_verified_at":last_verified,
         "last_finished_at":last_finished,
         "other_pool_pending":other_pending + skipped.len(), "unreadable":unreadable.len()
@@ -1117,17 +1144,12 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
     match command {
         Command::Stop { checkpoint } => {
             let _edit = queue.edit()?;
-            let active = queue.consumer_active()?;
             let generation = queue
                 .stop_generation()?
                 .checked_add(1)
                 .context("stop count overflow")?;
             save(&queue.dir.join("stop-generation.json"), &generation)?;
-            // A second stop can upgrade a drain but cannot revoke a checkpoint.
-            let requested = active && (checkpoint || queue.checkpoint_requested()?);
-            if active {
-                save(&queue.dir.join("stop"), &json!({"checkpoint":requested}))?;
-            }
+            let (active, requested) = queue.drain(checkpoint)?;
             let mut result =
                 json!({"version":1,"stop_requested":active,"discovery_generation":generation});
             if checkpoint || requested {

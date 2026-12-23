@@ -132,6 +132,9 @@ class SlackTests(unittest.TestCase):
     def test_unusable_tokens_hold_as_invalid_auth_and_unknown_errors_stay_generic(self):
         for code, state in [("token_expired", "invalid_auth"), ("account_inactive", "invalid_auth"),
                             ("not_authed", "invalid_auth"), ("ratelimited", "rate_limited"),
+                            ("internal_error", "service_unavailable"), ("fatal_error", "service_unavailable"),
+                            ("service_unavailable", "service_unavailable"),
+                            ("request_timeout", "service_unavailable"),
                             ("PRIVATE_ERROR", "service_declined")]:
             with self.subTest(code=code), patch.object(bus.http.client, "HTTPSConnection") as http:
                 response = http.return_value.getresponse.return_value

@@ -99,6 +99,16 @@ class UpkeepTests(unittest.TestCase):
             self.assertIn("Nothing was updated.", err.getvalue())
             self.assertIn(advice, err.getvalue())
 
+    def test_help_explains_apply_expectations_and_claude_channel(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as exc:
+            u.parse(["--help"])
+        self.assertEqual(exc.exception.code, 0)
+        text = " ".join(out.getvalue().split())
+        self.assertIn("Require this installed version from --check before --apply", text)
+        self.assertIn("Require this target version from --check before --apply", text)
+        self.assertIn("Native Claude Code release channel (default: latest)", text)
+
     def test_inventory_is_local_only_and_unexpected_errors_stay_private(self):
         def lookup(tool, _):
             if tool == "grok":

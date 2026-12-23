@@ -203,8 +203,10 @@ def agy_groups(data):
     names = set()
     for group in groups:
         name = group["name"]
-        require(isinstance(name, str) and name.casefold() not in names)
-        names.add(name.casefold())
+        require(isinstance(name, str))
+        folded = name.casefold()
+        require(folded not in names)
+        names.add(folded)
     return groups
 
 

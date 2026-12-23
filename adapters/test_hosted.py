@@ -419,6 +419,17 @@ class Fixture(unittest.TestCase):
                 hosted.worker(args, self.root)
             self.assertEqual(describe.call_count, 1)
 
+    def test_expired_plan_probe_reports_unavailable(self):
+        argv = ["hosted.py", "worker", "--pool", str(self.pool), "--spool", str(self.root / "spool"),
+                "--resource", RESOURCE, "--window", WINDOW, "--challenge", "alias-3",
+                "--model", MODEL, "--environment", ENV, "--expect-plan", self.key,
+                "--expires-at", "1", "--isolated-environment", "--live", "--probe"]
+        out = io.StringIO()
+        with patch.object(sys, "argv", argv), redirect_stdout(out):
+            self.assertEqual(hosted.main(), 0)
+        self.assertEqual(json.loads(out.getvalue()),
+                         dict(version=1, state="unavailable", evidence="worker_unavailable"))
+
     def test_missing_git_is_found_before_the_plan_is_spent(self):
         _, _, meter_key = hosted.meter(self.args, self.config)
         preview = dict(meter_sha256=meter_key, prompt="public", codex_sha256=self.key, spool_sha256=self.key,

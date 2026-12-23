@@ -426,6 +426,32 @@ fn forecast_reports_a_failed_check_with_contradictory_times() {
     assert_eq!(f.cli(&args[..4])["forecast"]["unreadable"], 0);
 }
 
+#[test]
+fn forecast_reports_a_failed_job_whose_saved_check_passed() {
+    let mut f = Fleet::new();
+    f.pool["groups"]["a"]["limit"] = json!(20);
+    fs::write(f.dir.path().join("bad"), "").unwrap();
+    f.add("two", &["a"]);
+    f.drain();
+    assert_eq!(f.cli(&["queue", "status", "two"])["status"], "failed");
+    let args = ["plan", "m.json", "--forecast", "--all-in", "--live"];
+    assert_eq!(f.cli(&args)["forecast"]["unreadable"], 0);
+    // The queue and the record now disagree about the same check.
+    let record = f.dir.path().join(".spool/runs/q-two/record.json");
+    let mut data: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    let last = data["events"].as_array_mut().unwrap().last_mut().unwrap();
+    assert_eq!(last["event"], "check");
+    last["detail"]["passed"] = json!(true);
+    fs::write(&record, data.to_string()).unwrap();
+    let plan = f.cli(&args);
+    assert_eq!(plan["forecast"]["actions"]["a"]["tasks"], 0);
+    assert_eq!(plan["forecast"]["unreadable"], 1);
+    let next = plan["forecast"]["next"].as_str().unwrap();
+    assert!(next.contains("saved jobs: two. Inspect"), "{next}");
+    // Other permissions still make the run incomparable, not damaged.
+    assert_eq!(f.cli(&args[..4])["forecast"]["unreadable"], 0);
+}
+
 fn wave() -> Fleet {
     let mut f = Fleet::new();
     for key in ["c", "d"] {
@@ -598,6 +624,44 @@ fn a_pool_edit_ends_an_idle_shift() {
     assert_eq!(f.drain()["skipped"]["late"], "pool_changed");
     f.pool["groups"]["a"]["limit"] = json!(2);
     assert_eq!(f.drain()["counts"], json!({"verified":1}));
+}
+
+#[test]
+fn a_half_saved_pool_does_not_end_the_queue() {
+    let f = Fleet::new();
+    let root = f.dir.path();
+    // The first job leaves the pool as an editor does in the middle of a save.
+    let script = WORKER.replace(
+        "bad = ",
+        "if job == 'first':\n    (root/'pool.json').rename(root/'saved')\n    (root/'pool.json').write_text('{')\nbad = ",
+    );
+    fs::write(root.join("worker.py"), script).unwrap();
+    f.add("first", &["a"]);
+    f.add("second", &["b"]);
+    let mut work = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .args(["queue", "work", "--jobs", "1", "--all-in", "--live"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let record = root.join(".spool/runs/q-first/record.json");
+    let verified = || {
+        let raw = fs::read(&record).unwrap_or_default();
+        serde_json::from_slice::<Value>(&raw).is_ok_and(|data| data["status"] == "verified")
+    };
+    while !verified() {
+        assert!(work.try_wait().unwrap().is_none(), "queue ended early");
+        thread::sleep(Duration::from_millis(20));
+    }
+    // The queue now looks for the second job and finds the damaged file.
+    thread::sleep(Duration::from_millis(500));
+    fs::rename(root.join("saved"), root.join("pool.json")).unwrap();
+    let out = work.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["counts"], json!({"verified":2}));
+    assert_eq!(f.cli(&["usage"])["spent"], json!({"a":1,"b":1}));
 }
 
 #[test]

@@ -201,6 +201,13 @@ class Import(unittest.TestCase):
         self.note.write_bytes(("é" * 2048).encode())
         self.assertEqual(self.convert(*self.args("markdown", self.note))["memories"][0]["bytes"], 4096)
 
+    def test_empty_selection_asks_for_a_nonempty_note(self):
+        self.note.write_text("# Summary\n\n" + ANS + "\n", encoding="utf-8")
+        args = self.args("markdown", self.note, "--lines", "2-2")
+        with self.assertRaisesRegex(converter.Refused, "select_nonempty_note"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_nonempty_note")
+
     def test_oversize_note_is_refused_without_scanning_characters(self):
         category = converter.unicodedata.category
         for size in (converter.NOTE_LIMIT + 1, converter.NOTE_LIMIT * 4):

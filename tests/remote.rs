@@ -925,6 +925,34 @@ fn a_stranger_who_keeps_writing_is_recorded_once() {
 }
 
 #[test]
+fn a_chat_hears_when_its_message_could_not_be_recorded() {
+    let mut factory = Factory::new(&[]);
+    let mut server = factory.server.take().unwrap();
+    drop(server.stdin.take());
+    server.wait().unwrap();
+    fs::write(factory.root().join("chat.py"), CHAT).unwrap();
+    let added = Chat(&factory).add("telegram");
+    assert!(added.status.success());
+    let added: Value = serde_json::from_slice(&added.stdout).unwrap();
+    let code = added["code"].as_str().unwrap();
+    factory.serve(&["--chat-adapter", "chat.py"]);
+    let chat = Chat(&factory);
+    assert!(chat.ask(code).contains("linked to"));
+
+    // A folder in its place makes every write of the record fail.
+    let seen = factory.root().join(".spool/chat/telegram.seen");
+    fs::remove_file(&seen).unwrap();
+    fs::create_dir(&seen).unwrap();
+    let said = chat.ask("pause");
+    assert!(said.contains("nothing was done"), "{said}");
+
+    // It did not act, and sending it again works once the disk does.
+    fs::remove_dir(&seen).unwrap();
+    assert!(!chat.ask("status").contains("is paused"));
+    assert!(chat.ask("pause").contains("Paused"));
+}
+
+#[test]
 fn a_chat_unlinked_while_the_leader_thinks_never_gets_the_answer() {
     let mut factory = Factory::new(&[]);
     let mut server = factory.server.take().unwrap();

@@ -183,6 +183,10 @@ def main(argv):
             file=sys.stderr,
         )
         return 1
+    except subprocess.TimeoutExpired:
+        # The tools check or Swift helper never finished, so the panel may be fine.
+        print("No display reading. The macOS reader timed out. Try again.", file=sys.stderr)
+        return 1
     except Exception:
         print(message, file=sys.stderr)
         return 1

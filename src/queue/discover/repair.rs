@@ -50,7 +50,10 @@ pub struct Options {
 
 impl Options {
     fn mission(mut self, pool: &Pool) -> Result<Mission> {
-        let root = self.root.canonicalize().context("invalid repair root")?;
+        let root = self
+            .root
+            .canonicalize()
+            .with_context(|| format!("invalid repair root {:?}", self.root))?;
         // Option order has no meaning and must not fund the same repair twice.
         for names in [&mut self.write, &mut self.context, &mut self.resource] {
             names.sort();

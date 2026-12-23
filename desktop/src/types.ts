@@ -51,6 +51,8 @@ export type Snapshot = {
   actions:Record<string,{readers:string[];writer:string}>; eligible_actions:Record<string,Grant>;
   mix:{calls:Record<string,number>};
   queue:{counts:Counts; all_counts:Counts; units:number; consumer_active:boolean; stopping:boolean; paused:boolean; other_pool_pending:number; unreadable:number; ready_plans:number; last_verified_at:number|null; jobs:Job[]; awake?:Awake
+    // Starts again after each shift, until somebody stops it. The last one can have failed.
+    kept?:{error:string|null}|null
     // Computers whose disk holds new jobs back.
     storage?:Record<string,{status:'cleaning'|'full';words:string}>}
   // Another factory that works while this one rests.
@@ -197,7 +199,7 @@ export type Operation =
   | {op:'improve'}
   | {op:'improveIdea';area:string;text:string}
   | {op:'improveHold';paused:boolean}
-  | {op:'work';jobs:number;seconds:number}
+  | {op:'work';jobs:number;seconds:number;keep?:boolean}
   | {op:'note';id:string;text:string}
   | {op:'revise';id:string;newId:string;text:string}
   | {op:'trace';run:string}

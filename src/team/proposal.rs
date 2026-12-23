@@ -267,7 +267,7 @@ impl Submission {
         Ok(())
     }
     fn read(target: &Assignment, file: Option<PathBuf>, mcp: bool) -> Result<Self> {
-        let bytes = if let Some(path) = file {
+        let mut bytes = if let Some(path) = file {
             regular(&path, MAX_PACKET)?
         } else {
             let mut data = vec![];
@@ -277,6 +277,10 @@ impl Submission {
             ensure!(data.len() <= MAX_PACKET, "submission exceeds 256 KiB");
             data
         };
+        // Some Windows editors put a byte order mark before the JSON.
+        if bytes.starts_with(b"\xef\xbb\xbf") {
+            bytes.drain(..3);
+        }
         let input: Input =
             crate::transport::object(&bytes).context("expected a versioned proposal object")?;
         ensure!(input.version == 1, "expected proposal v1");

@@ -20,6 +20,7 @@ import time
 WINDOWS = os.name == "nt"
 MAC = sys.platform == "darwin"
 DEADLINE = 18
+CLEANUP = 2  # Time kept for a late probe to stop its CLI and still report.
 MAX_HELP = 96 * 1024
 MAX_SESSIONS = 1024
 VERSION = r"([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})"
@@ -293,8 +294,14 @@ def probe(tool, deadline):
         exe = executable(tool)
         if exe is None:
             return empty("missing")
-        with tempfile.TemporaryDirectory(prefix="spool-cloud-") as tmp:
-            return inspect(tool, exe, Path(tmp).resolve(), deadline)
+        tmp = tempfile.TemporaryDirectory(prefix="spool-cloud-")
+        try:
+            return inspect(tool, exe, Path(tmp.name).resolve(), deadline)
+        finally:
+            try:
+                tmp.cleanup()
+            except OSError:
+                pass  # A CLI's leftover child must not lose the result.
     except (Invalid, UnicodeError):
         return empty("unrecognized")
     except (OSError, ValueError, RuntimeError, FutureTimeout, subprocess.SubprocessError):
@@ -303,7 +310,7 @@ def probe(tool, deadline):
 
 def report():
     deadline = time.monotonic() + DEADLINE
-    work = {tool: background(probe, tool, deadline) for tool in IDENTITIES}
+    work = {tool: background(probe, tool, deadline - CLEANUP) for tool in IDENTITIES}
     providers = {}
     for tool, task in work.items():
         try:

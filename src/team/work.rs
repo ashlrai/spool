@@ -172,6 +172,22 @@ impl Report {
         }
         self.results.push(row)
     }
+
+    /// Take the blocked requests out of the queue without using the allowance.
+    fn hold_if(
+        &mut self,
+        queue: &mut VecDeque<Request<'_>>,
+        reason: &str,
+        blocked: impl Fn(&Request<'_>) -> bool,
+    ) {
+        queue.retain(|request| {
+            let hold = blocked(request);
+            if hold {
+                self.record(request.hold(reason), false);
+            }
+            !hold
+        });
+    }
 }
 
 fn drain(
@@ -188,27 +204,18 @@ fn drain(
     thread::scope(|scope| -> Result<()> {
         loop {
             if !queue.is_empty() && report.attempted + active.len() < limit {
-                let current = match get(pool, state) {
-                    Ok(current) => current,
-                    Err(_) => {
-                        // Keep in-flight results when the mailbox cannot be read.
-                        while let Some(request) = queue.pop_front() {
-                            report.record(request.hold("mailbox_unreadable"), false);
-                        }
-                        continue;
-                    }
+                let Ok(current) = get(pool, state) else {
+                    // Keep in-flight results when the mailbox cannot be read.
+                    report.hold_if(queue, "mailbox_unreadable", |_| true);
+                    continue;
                 };
                 if current.share_all {
                     // A request acknowledged since selection must not use the allowance.
-                    queue.retain(|request| {
-                        let pending = current
+                    report.hold_if(queue, "no_longer_pending", |r| {
+                        current
                             .messages
-                            .get(request.key)
-                            .is_some_and(|m| m.acknowledged_at.is_none());
-                        if !pending {
-                            report.record(request.hold("no_longer_pending"), false);
-                        }
-                        pending
+                            .get(r.key)
+                            .is_none_or(|m| m.acknowledged_at.is_some())
                     });
                     let cap = usize::from(opts.jobs)
                         .min(limit - report.attempted)
@@ -216,15 +223,10 @@ fn drain(
                     // A worker in flight may already own a ledger reservation.
                     // Count it exactly once and leave open slots available for
                     // independent accounts without waiting for a slow peer.
-                    let snapshot = match Ledger::load(state) {
-                        Ok(snapshot) => snapshot,
-                        Err(_) => {
-                            // Start nothing without a ledger, but keep in-flight results.
-                            while let Some(request) = queue.pop_front() {
-                                report.record(request.hold("capacity_unreadable"), false);
-                            }
-                            continue;
-                        }
+                    let Ok(snapshot) = Ledger::load(state) else {
+                        // Start nothing without a ledger, but keep in-flight results.
+                        report.hold_if(queue, "capacity_unreadable", |_| true);
+                        continue;
                     };
                     let mut slots = Map::<u32>::new();
                     let others = snapshot
@@ -280,13 +282,7 @@ fn drain(
                 row["status"] != "verified" && row["units"].as_u64().unwrap_or_default() == 0;
             report.record(row, true);
             if refused {
-                queue.retain(|request| {
-                    let keep = request.worker != worker;
-                    if !keep {
-                        report.record(request.hold("worker_unavailable"), false);
-                    }
-                    keep
-                });
+                report.hold_if(queue, "worker_unavailable", |r| r.worker == worker);
             }
         }
         Ok(())

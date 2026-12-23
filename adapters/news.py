@@ -104,8 +104,10 @@ def fetch(url):
         # A generic name. Nothing about this computer or its owner is sent.
         connection.request("GET", parts.path, headers={"Accept-Encoding": "identity", "User-Agent": "spool"})
         response = connection.getresponse()
-        if response.status != 200 or response.getheader("Content-Encoding", "identity") != "identity":
-            raise ValueError()
+        if response.status != 200:
+            raise ValueError(f"the site answered HTTP {response.status}")
+        if response.getheader("Content-Encoding", "identity") != "identity":
+            raise ValueError("the site sent a compressed reply")
         # Newest entries come first, so a long history can be cut short.
         return response.read(LIMIT).decode("utf-8", "replace")
     finally:
@@ -273,7 +275,7 @@ def read(source):
             rows.setdefault(row["id"], row)
     # A list can hold only early versions. A page with no entries has moved.
     if not found:
-        raise ValueError()
+        raise ValueError("the page has no entries")
     return {"ok": True, "url": page, "entries": list(rows.values())}
 
 
@@ -300,6 +302,13 @@ def main(names):
         return 2
     jobs = {name: start(name) for name in names}
     done, _ = wait(jobs.values(), timeout=TIMEOUT)
+    for name, job in jobs.items():
+        error = job.exception() if job in done else ValueError(f"no reply within {TIMEOUT} s")
+        if error:
+            # Only our own words are shown. Any other error can hold private detail.
+            reason = error if type(error) is ValueError else type(error).__name__
+            print(f"Could not read {name}: {reason}. Open {SOURCES[name]} to check it. If the page moved, "
+                  "update SOURCES in adapters/news.py. Otherwise try again later.", file=sys.stderr)
     found = {name: job.result() if job in done and not job.exception() else {"ok": False, "entries": []}
              for name, job in jobs.items()}
     print(json.dumps({"version": 1, "observed_at": int(time.time()), "sources": found}, separators=(",", ":")))

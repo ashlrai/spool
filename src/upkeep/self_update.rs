@@ -170,15 +170,17 @@ fn call(
     Ok(v)
 }
 
-fn failed(kind: &str) -> Value {
-    json!({"version":1,"kind":kind,"status":"error","reason":"installer_unavailable"})
+fn failed(kind: &str, error: impl std::fmt::Display) -> Value {
+    let detail: String = format!("{error:#}").chars().take(300).collect();
+    json!({"version":1,"kind":kind,"status":"error","reason":"installer_unavailable","detail":detail,
+        "next":format!("Fix the cause in detail, then run: spool upkeep self status --kind {kind}")})
 }
 fn safe_call(action: &str, kind: &str, tag: Option<&str>, source: bool) -> Value {
-    call(action, kind, tag, source, None, None).unwrap_or_else(|_| failed(kind))
+    call(action, kind, tag, source, None, None).unwrap_or_else(|e| failed(kind, e))
 }
 
 fn pinned(action: &str, kind: &str, tag: &str, source: bool, sha: &str) -> Value {
-    call(action, kind, Some(tag), source, Some(sha), None).unwrap_or_else(|_| failed(kind))
+    call(action, kind, Some(tag), source, Some(sha), None).unwrap_or_else(|e| failed(kind, e))
 }
 
 pub fn inspect(check: bool) -> Value {
@@ -196,7 +198,7 @@ fn stage(kind: &str, source: bool) -> Value {
         return check;
     }
     let (Some(tag), Some(sha)) = (check["tag"].as_str(), check["sha"].as_str()) else {
-        return failed(kind);
+        return failed(kind, "the release check named no tag or commit");
     };
     if status["staged"] == check["latest"] && status["staged_sha"] != sha {
         return json!({"version":1,"kind":kind,"status":"error","reason":"revision_changed"});

@@ -339,7 +339,8 @@ fn dispatch_and_access_changes_are_mutually_exclusive() -> Result<()> {
             &ws.token,
             Request::Work {
                 jobs: 1,
-                seconds: 0
+                seconds: 0,
+                keep: false
             }
         )
         .is_err()
@@ -1056,7 +1057,8 @@ fn a_changed_preview_cannot_publish_and_an_untrusted_pool_cannot_execute() -> Re
             token,
             Request::Work {
                 jobs: 1,
-                seconds: 0
+                seconds: 0,
+                keep: false
             }
         )
         .is_err()
@@ -1094,7 +1096,8 @@ fn a_changed_preview_cannot_publish_and_an_untrusted_pool_cannot_execute() -> Re
             token,
             Request::Work {
                 jobs: 1,
-                seconds: 0
+                seconds: 0,
+                keep: false
             }
         )?["counts"]["verified"],
         1
@@ -1104,6 +1107,41 @@ fn a_changed_preview_cannot_publish_and_an_untrusted_pool_cannot_execute() -> Re
         app.handle(token, Request::Snapshot { refresh: false })
             .is_err()
     );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_queue_can_go_on_until_somebody_stops_it() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    // The real one would add something to the sign-in of this computer.
+    wrap(
+        root.path(),
+        &mut app,
+        r#"case "$*" in *"service start"*)
+    echo "$*" > asked
+    cat answer
+    exit 0;;
+esac"#,
+    )?;
+    let start = |answer: &str| {
+        fs::write(root.path().join("answer"), answer).unwrap();
+        app.handle(
+            &ws.token,
+            request(json!({"op":"work","jobs":2,"seconds":0,"keep":true})),
+        )
+    };
+    start(r#"{"status":"running","error":null}"#)?;
+    let asked = fs::read_to_string(root.path().join("asked"))?;
+    let (_, line) = asked.trim().split_once("pool.json ").unwrap();
+    assert_eq!(
+        line,
+        "service start queue work --jobs 2 --for-seconds 0 --live --learn"
+    );
+    let failed = start(r#"{"status":"failed","error":"no space left"}"#);
+    assert!(failed.unwrap_err().to_string().contains("no space left"));
     Ok(())
 }
 

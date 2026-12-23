@@ -27,6 +27,18 @@ class Drift(ValueError):
         self.kind = kind
 
 
+class Missing(ValueError):
+    def __init__(self, kind):
+        self.kind = kind
+
+
+def locate(path, kind):
+    try:
+        return path.resolve(strict=True)
+    except FileNotFoundError:
+        raise Missing(kind) from None
+
+
 def event(name, **fields):
     print(json.dumps(dict(version=1, event=name, **fields), separators=(",", ":")), flush=True)
 
@@ -76,7 +88,7 @@ class Pins:
     def pin(self, path, kind="input"):
         if path in self.files:
             return self.files[path][0]
-        target = path.resolve(strict=True)
+        target = locate(path, kind)
         self.files[path] = (target, *fingerprint(target), kind)
         return target
 
@@ -103,12 +115,12 @@ class Mission:
         require(self.path.stat().st_size <= MAX)
         spec = decode(self.path.read_bytes())
         root = self.path.parent / spec["root"]
-        self.root = pins.roots[root] = root.resolve(strict=True)
+        self.root = pins.roots[root] = locate(root, "source_root")
         require(self.root.is_relative_to(self.path.parent))
         checks = spec.get("verify_files", [])
         require(isinstance(checks, list))
         for check in checks:
-            target = (self.path.parent / check).resolve(strict=True)
+            target = locate(self.path.parent / check, "verify_file")
             require(target.is_relative_to(self.path.parent))
             pins.pin(self.path.parent / check, "verify_file")
         files = spec["files"]
@@ -251,6 +263,14 @@ if __name__ == "__main__":
             sys.exit(main())
         except BrokenPipeError:
             raise
+        except Missing as error:
+            event(
+                "refused",
+                reason="missing",
+                component=error.kind,
+                action="restore it or correct its path, then restart watch",
+            )
+            sys.exit(2)
         except Drift as error:
             event(
                 "refused",

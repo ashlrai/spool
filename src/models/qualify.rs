@@ -59,7 +59,8 @@ pub(super) fn run(
         if let Some(a) = prior {
             let skip = match a.status.as_str() {
                 // Lost evidence revokes the model, so only a new check restores it.
-                "verified"
+                // A check that passed before its status was saved is not repeated.
+                "verified" | "started"
                     if cache
                         .resolve(state, id, track)
                         .is_some_and(|active| active.model == model) =>
