@@ -179,7 +179,7 @@ def main(argv):
                 message = "No reading. The mode is not one listed in --help."
                 raise ValueError()
         else:
-            if sys.platform != "darwin" or not HELPER.is_file():
+            if sys.platform != "darwin" or HELPER.is_symlink() or not HELPER.is_file():
                 message = "No display reading. It needs macOS and desktop.swift beside this adapter. See --help."
                 raise ValueError()
             message = "No display reading. Check Devin's focused Usage & limits panel and --help."
