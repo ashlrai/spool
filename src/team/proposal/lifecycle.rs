@@ -150,7 +150,8 @@ pub(super) fn assigned<'a>(team: &'a Team, id: &str, agent: &str) -> Result<&'a 
     let p = team.proposals.get(id).context("unknown proposal")?;
     let offer = p.offer.as_ref().context("proposal closed")?;
     ensure!(
-        p.status != Status::Closed
+        team.share_all
+            && p.status != Status::Closed
             && offer.id == id
             && agent == p.agent
             && offer.agent == agent
@@ -205,6 +206,10 @@ impl Hub<'_> {
     ) -> Result<Value> {
         let before = get(self.pool, self.state)?;
         // Never ask for a review of a packet that validate() must refuse.
+        ensure!(
+            before.share_all,
+            "enable team sharing before sharing a proposal"
+        );
         ensure!(before.proposals.len() < 2048, "too many proposal receipts");
         ensure!(
             before
@@ -224,7 +229,8 @@ impl Hub<'_> {
         ensure!(pin == expected, "packet changed, review the current offer");
         self.update(|team| {
             ensure!(
-                before.revision.checked_add(1) == Some(team.revision)
+                team.share_all
+                    && before.revision.checked_add(1) == Some(team.revision)
                     && !team.proposals.contains_key(&offer.id),
                 "review the assignment again"
             );
