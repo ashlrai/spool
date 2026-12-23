@@ -146,23 +146,20 @@ def inventory(included_only=False):
         for entry in os.getenv("PATH", os.defpath).split(os.pathsep)
         if entry and Path(entry).is_absolute()
     ]
-    if os.name != "nt":
-        if os.pathsep not in home:
-            entries.append(str(Path(home) / ".local/bin"))
-        entries.extend(("/opt/homebrew/bin", "/usr/local/bin"))
-    path = os.pathsep.join(entries)
-    env = {"HOME": home, "PATH": path, "LC_ALL": "en_US.UTF-8", "NO_COLOR": "1"}
+    env = {"HOME": home, "LC_ALL": "en_US.UTF-8", "NO_COLOR": "1"}
     if os.name == "nt":
         systemroot = os.getenv("SYSTEMROOT")
         require(systemroot and Path(systemroot).is_absolute())
         env.update(USERPROFILE=home, SYSTEMROOT=systemroot)
-    name = "devin.exe" if os.name == "nt" else "devin"
-    binary = shutil.which(name, path=path)
+    else:
+        if os.pathsep not in home:
+            entries.append(str(Path(home) / ".local/bin"))
+        entries.extend(("/opt/homebrew/bin", "/usr/local/bin"))
+    env["PATH"] = path = os.pathsep.join(entries)
+    binary = shutil.which("devin.exe" if os.name == "nt" else "devin", path=path)
     if not binary:
         raise MissingCLI("Devin CLI not found; install it or add it to PATH and try again")
-    require(Path(binary).is_absolute())
-    if os.name == "nt":
-        require(binary.lower().endswith(".exe"))
+    require(Path(binary).is_absolute() and (os.name != "nt" or binary.lower().endswith(".exe")))
     deadline = time.monotonic() + 20
     with tempfile.TemporaryDirectory(prefix="spool-devin-") as tmp:
 
