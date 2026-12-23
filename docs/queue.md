@@ -239,6 +239,22 @@ Linux ignores a closed lid where it lets Spool ask for that. Elsewhere a closed 
 empty battery or a rule of your company still wins. With `--allow-sleep` Spool leaves
 all of this alone.
 
+## Keep room for yourself
+
+A shift, the [loop](improve.md) and checks that nobody watches in a terminal have a low
+priority on this computer, so what you do yourself goes first. All checks and builds that
+they start here share three quarters of the cores. The others wait for their turn, and
+also while memory is short. What an agent starts by itself only has the low priority. With
+`--all-in`, a job that waits for its first check leaves its agent to others.
+
+```sh
+spool compute --cores 8
+```
+
+This lets them use eight cores from now on, and `auto` goes back to the usual share.
+**Spool** in the answer says how many are in use, how many always stay free and whether
+work waits. `spool check --jobs 4` uses its own four cores and waits for nobody.
+
 ## Learn from results
 
 With `--learn`, Spool looks at what happened before:
