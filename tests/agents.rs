@@ -57,7 +57,7 @@ fn table() -> Vec<Value> {
 
 #[test]
 fn every_agent_of_the_table_is_connected_with_one_command() {
-    for agent in table().iter().filter(|agent| agent["kind"].is_string()) {
+    for agent in table().iter().filter(|agent| agent["args"].is_array()) {
         let id = agent["id"].as_str().unwrap();
         let folder = agent["keep"][0].as_str().unwrap();
         let desk = Desk::new(

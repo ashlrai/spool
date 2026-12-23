@@ -7,6 +7,7 @@ use std::path::PathBuf;
 mod native {
     use super::PathBuf;
     use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
+    use std::process::Command;
 
     /// A JSON file. `kind` names what it holds.
     pub fn file(title: &str, kind: &str) -> Option<PathBuf> {
@@ -46,9 +47,17 @@ mod native {
             .show()
             == MessageDialogResult::Custom(action.into())
     }
+
+    /// The page of System Settings with the folders that each app may read.
+    pub fn privacy() -> bool {
+        const PAGE: &str =
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders";
+        let shown = Command::new("/usr/bin/open").arg(PAGE).status();
+        shown.is_ok_and(|status| status.success())
+    }
 }
 #[cfg(feature = "window")]
-pub use native::{any_file, confirm, file, folder, save};
+pub use native::{any_file, confirm, file, folder, privacy, save};
 
 #[cfg(not(feature = "window"))]
 pub fn file(_: &str, _: &str) -> Option<PathBuf> {
@@ -69,5 +78,9 @@ pub fn save(_: &str, _: &str) -> Option<PathBuf> {
 }
 #[cfg(not(feature = "window"))]
 pub fn confirm(_: &str, _: &str, _: &str) -> bool {
+    false
+}
+#[cfg(not(feature = "window"))]
+pub fn privacy() -> bool {
     false
 }
