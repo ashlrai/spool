@@ -117,7 +117,7 @@ test('Mac permission setup stays separate from data reads, monitoring and openin
   await expect(button('Request Chrome automation')).toHaveCount(0)
   fixture.chrome='allowed'
   await button('Check permissions').click()
-  await expect(access).toContainText('Accessibility allowed · Chrome automation allowed')
+  await expect(access).toContainText('Accessibility allowed, Chrome automation allowed')
   await page.clock.fastForward(180_000)
   expect(calls).toEqual([inspect,check,{...check,request:'accessibility'},check,{...check,request:'automation'},check])
   expect(errors).toEqual([])

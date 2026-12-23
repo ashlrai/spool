@@ -1,7 +1,7 @@
 import { useId } from 'react'
 import { brandKey } from './brands'
 import { isCredit, readAt, unread } from './inventory'
-import { about, absolute, duration, lastUsed, meterName, percent, readingValid, until } from './model'
+import { about, absolute, duration, lastUsed, meterName, meterParts, percent, readingValid, until } from './model'
 import type { Reading, Snapshot } from './types'
 import { ResourceName } from './ui'
 import './spools.css'
@@ -42,8 +42,8 @@ export function Wordmark({height=27,working=false}:{height?:number;working?:bool
 }
 
 function label(id:string){
-  const [owner,...rest]=meterName(id).split(' · ')
-  return {owner,window:rest.join(' · ').replace(/^./,s=>s.toUpperCase())}
+  const [owner,...rest]=meterParts(id)
+  return {owner,window:rest.join(' ').replace(/^./,s=>s.toUpperCase())}
 }
 
 const hour=3600
@@ -92,7 +92,7 @@ export function SpoolRack({s,now}:{s:Snapshot;now:number}){
         })}</ul>
         <h3><ResourceName id={rows[0][0]}>{maker}</ResourceName></h3>
       </li>})}</ul>}
-    {[...blank].map(([why,rows])=><p key={why} className="unreadNote"><SpoolGauge left={null}/><span><b>{rows.map(([id])=>meterName(id).replace(' · ',' ')).join(', ')}</b>: {why[0].toLowerCase()+why.slice(1)}</span></p>)}
+    {[...blank].map(([why,rows])=><p key={why} className="unreadNote"><SpoolGauge left={null}/><span><b>{rows.map(([id])=>meterName(id)).join(', ')}</b>: {why[0].toLowerCase()+why.slice(1)}</span></p>)}
     {!shelves.size&&!blank.size&&<p className="caption">No agent here draws from a plan or a credit.</p>}
   </div>
 }

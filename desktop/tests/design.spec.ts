@@ -11,7 +11,7 @@ const rules={
   distance:'Padding, margins and gaps are 4, 8, 12, 16, 24, 32, 48 or 64 px. 1 or 2 may correct what the eye sees.',
   rows:'All rows of a list are equally high, and their text begins at one edge.',
   cut:'No text is cut or covered. If a name can be too long, it ends in … and its title says all of it. Nothing scrolls sideways.',
-  apart:'Two texts in one line never touch. There are 4 px between them, or a space.',
+  apart:'Two texts in one line never touch. There are 4 px between them, or a space. No dot stands between two facts: a comma, a column or room does.',
   line:'A line of text has at most 72 letters.',
   box:'No box stands in a box. Space or a line is enough.',
   filled:'One button in the window is filled: New job, or the main action of the dialog in front.',
@@ -206,6 +206,7 @@ async function look(part:string):Promise<Breaks>{
 
   const read=[...texts].sort((a,b)=>a.n.compareDocumentPosition(b.n)&4?-1:1)
   read.forEach(({e,says,lines},i)=>{
+    if(/\s·\s|^·|·$/.test(says))note('apart',e,'has a dot between two facts',says)
     const next=read[i+1], a=lines.at(-1), b=next?.lines[0]
     // A mark such as a comma or a bracket belongs to its word.
     if(a&&b&&e!==next.e&&/[\w%)]$/.test(says)&&/^[\w$(]/.test(next.says)&&Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>a.height/2&&b.left>=a.right-2&&b.left<a.right+2)

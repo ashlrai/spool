@@ -92,7 +92,7 @@ function GrantCard({app,source}:{app:App;source:GrantSource}){
       <h2><ResourceName id={source}>{label}</ResourceName></h2>
       <span className={'status spacer '+(fresh?'good':changed||failed||missing?'warn':'dim')} role="status">{state}</span>
     </div>
-    <p>{source==='anthropic'?'Claude Console · Billing':'OpenAI Platform · Credit grants'}</p>
+    <p>{source==='anthropic'?'Claude Console, billing':'OpenAI Platform, credit grants'}</p>
     {mapping||record?<>
       <div className="benefitStats">
         <BenefitStat icon={<Gauge size={14}/>} label="Left" value={fresh?percent(fresh.bps/100):'—'}
@@ -111,7 +111,7 @@ function GrantCard({app,source}:{app:App;source:GrantSource}){
       </div>}
       <div className="grantMonitor">
         {saved&&!changed&&<p className="benefitTop"><Timer size={14}/>
-          {'Checked '+interval}{record&&!overdue&&' · '+(due?'Check due':'next in '+duration(record.next-now))}
+          {'Checked '+interval}{record&&!overdue&&', '+(due?'check due':'next in '+duration(record.next-now))}
         </p>}
         <div className="benefitTop">
           {stop||mapping&&<button ref={toggle} className="link" disabled={blocked} aria-expanded={review===mapping.binding_sha256}
