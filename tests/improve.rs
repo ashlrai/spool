@@ -1654,6 +1654,8 @@ elif argv[0] == "api" and verb.startswith("repos/"):
     runs = root / "runs"
     started = json.loads((root / "ci").read_text()) != []
     print(runs.read_text() if runs.exists() else json.dumps([["1", "completed"]] if started else []))
+elif argv[0] == "api" and "isInMergeQueue" in argv[-3]:
+    print(json.dumps(dict(isInMergeQueue=now["queued"], autoMergeRequest=None)))
 elif argv[0] == "api":
     said = issues.read_text()
     if not said.startswith("["):
@@ -1690,6 +1692,8 @@ elif verb == "edit":
     now.update(title=argv[argv.index("--title") + 1], body=sys.stdin.read())
 elif verb == "close":
     now.update(state="CLOSED", said=argv[argv.index("--comment") + 1])
+elif verb == "merge" and (root / "queue").exists():
+    now.update(queued=True)
 elif verb == "merge":
     head = argv[argv.index("--match-head-commit") + 1]
     assert head == git("rev-parse", "spool/improve")
@@ -2731,6 +2735,36 @@ fn a_release_has_only_what_a_judge_has_read_and_what_is_repaired() {
     assert_eq!(done["delivery"]["waits"], json!([]));
     let released = fs::read_to_string(f.root().join("released")).unwrap();
     assert_eq!(released.trim(), merged);
+}
+
+#[cfg(unix)]
+#[test]
+fn what_a_merge_queue_gives_back_is_checked_with_what_landed_before_it() {
+    let f = on_github();
+    f.program(json!({"ship":{"every_minutes":0}}));
+    f.ci("SUCCESS");
+    fs::write(f.root().join("queue"), "").unwrap();
+    f.turns(2);
+    f.until("queued", json!(true));
+    // It waits there, and is put in only once.
+    let done = f.pass();
+    assert_eq!(done["delivery"]["why"], "In GitHub's merge queue");
+    assert_eq!((f.tried(), f.called("\"merge\"")), (1, 1));
+
+    // Something else landed first, and the two do not go together.
+    f.git(&["worktree", "add", "-q", "-b", "other", "../other"]);
+    fs::write(f.root().join("other/more.py"), "").unwrap();
+    f.git(&["-C", "../other", "add", "."]);
+    f.git(&["-C", "../other", "commit", "-qm", "By somebody else"]);
+    f.git(&["push", "-q", "origin", "other:main"]);
+    let mut back = f.request();
+    back["queued"] = json!(false);
+    fs::write(f.root().join("request"), back.to_string()).unwrap();
+    fs::remove_file(f.root().join("queue")).unwrap();
+    let done = f.until("merged", json!(1));
+    assert_eq!(done["delivery"]["queued"], Value::Null);
+    assert_eq!((f.tried(), f.called("\"merge\"")), (2, 2));
+    f.git(&["show", "spool/improve:more.py"]);
 }
 
 #[cfg(unix)]
