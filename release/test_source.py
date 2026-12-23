@@ -185,6 +185,21 @@ class SourceTests(unittest.TestCase):
                 Builder.unpack(self.source, TAG, SHA, self.output)
         self.assertFalse(self.output.exists())
 
+    def test_a_cache_file_removed_during_the_copy_is_skipped(self):
+        home = self.root / "operator"
+        home.mkdir()
+        cached = home / "cached.tar"
+        cached.write_bytes(b"cache")
+        copy = shutil.copyfile
+
+        def remove_first(source_file, dest_file):
+            cached.unlink()
+            return copy(source_file, dest_file)
+
+        with patch("shutil.copyfile", side_effect=remove_first):
+            Builder.copy_cache(cached, self.output / "cached.tar")
+        self.assertFalse((self.output / "cached.tar").exists())
+
     def test_only_pinned_integrity_matched_npm_content_moves_into_the_fresh_profile(self):
         home = self.root / "operator"
         data = b"pinned"

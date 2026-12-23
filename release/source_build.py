@@ -16,6 +16,7 @@ import re
 import secrets
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tarfile
@@ -147,10 +148,17 @@ class SourceBuild:
         # cargo metadata must resolve the actual host with networking disabled.
         if not source.exists():
             return
-        cls.check(source.resolve() == source and source.is_file()
-                  and source.stat().st_size <= 128 * 1024 * 1024, "unsafe_dependency_cache")
+        try:
+            info = source.stat()
+        except FileNotFoundError:
+            return
+        cls.check(source.resolve() == source and stat.S_ISREG(info.st_mode)
+                  and info.st_size <= 128 * 1024 * 1024, "unsafe_dependency_cache")
         dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, dest)
+        try:
+            shutil.copyfile(source, dest)
+        except FileNotFoundError:
+            return
         if checksum:
             digest = hashlib.new(algorithm)
             with dest.open("rb") as stream:
