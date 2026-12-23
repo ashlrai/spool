@@ -97,6 +97,7 @@ class NpmRepairTests(unittest.TestCase):
         self.npm = []
         self.pin_drift = False
         self.fail_test = False
+        self.artifact_metadata = False
 
     def commands(self, root, args, **options):
         if args[0] != "npm":
@@ -117,6 +118,8 @@ class NpmRepairTests(unittest.TestCase):
                 version="1.0.1", resolved="https://registry.npmjs.org/example/-/example-1.0.1.tgz",
                 integrity="sha512-fixed",
             )
+            if self.artifact_metadata:
+                lock["packages"]["node_modules/example"]["funding"] = {"url": "https://example.invalid/fund"}
             if self.pin_drift:
                 lock["packages"]["node_modules/other"] = {"version": "2.0.0"}
             for name, data in (("package.json", manifest), ("package-lock.json", lock)):
@@ -180,6 +183,12 @@ class NpmRepairTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "changed more than the selected dependency pin"):
             self.repair()
         self.assertEqual([args[1] for args in self.npm], ["install"])
+
+    def test_allows_metadata_for_the_repaired_package_to_change(self):
+        self.artifact_metadata = True
+        result = self.repair()
+        self.assertEqual(result["tested_repairs"], 1)
+        self.assertIn('"funding"', result["patch"])
 
 
 class AdvisoryTests(unittest.TestCase):

@@ -499,8 +499,8 @@ def npm_without_pin(files, name, group):
     del manifest[group][name]
     del lock["packages"][""][group][name]
     entry = lock["packages"][f"node_modules/{name}"]
-    for field in ("version", "resolved", "integrity"):
-        del entry[field]
+    for field in ("version", "resolved", "integrity", "funding", "license", "deprecated"):
+        entry.pop(field, None)
     return files
 
 
