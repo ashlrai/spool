@@ -1094,3 +1094,23 @@ fn a_silent_system_failure_reports_its_exit_status() {
     assert!(error.contains("ended with"), "{error}");
     assert!(place.entries().is_empty() && !place.at(".spool/service.json").exists());
 }
+
+#[test]
+fn for_seconds_stays_before_positional_arguments() {
+    let place = Place::new();
+    let out = place.run(&[
+        "service",
+        "start",
+        "improve",
+        "run",
+        "--for-seconds",
+        "1",
+        "--",
+        "--for-seconds=9",
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    let row: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(row["command"], "spool improve run -- --for-seconds=9");
+    assert!(says(&row, "error", "cannot find --for-seconds=9"), "{row}");
+    place.end();
+}

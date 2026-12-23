@@ -102,6 +102,11 @@ pub(crate) fn without_time(command: Vec<String>) -> Vec<String> {
     let mut args = vec![];
     let mut rest = command.into_iter();
     while let Some(arg) = rest.next() {
+        if arg == "--" {
+            args.push(arg);
+            args.extend(rest);
+            break;
+        }
         if arg == "--for-seconds" {
             rest.next();
         } else if !arg.starts_with("--for-seconds=") {
@@ -827,11 +832,19 @@ impl Keeper<'_> {
     fn begin(&self, name: &str, order: &Order, left: u64, program: &Path) -> Result<Option<Run>> {
         let mut command = apart(program);
         command.arg("--pool").arg(&order.pool).arg("--kept");
-        command.args(&order.args);
         let mut seconds = left;
         if order.seconds > 0 {
             seconds = left.min(order.seconds);
+            let at = order
+                .args
+                .iter()
+                .position(|arg| arg == "--")
+                .unwrap_or(order.args.len());
+            command.args(&order.args[..at]);
             command.args(["--for-seconds", &seconds.to_string()]);
+            command.args(&order.args[at..]);
+        } else {
+            command.args(&order.args);
         }
         let said = tempfile::tempfile()?;
         // To write down that it runs can take longer than a short run.
