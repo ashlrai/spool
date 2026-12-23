@@ -1,10 +1,16 @@
 //! Work from the issue tracker. A label is the approval, and only for the text
 //! as it was when the label was set. Anybody can have written that text, so it
 //! tells a worker what is wanted and decides nothing else.
-use super::{Idea, Progress, Round, State, line, ship::Hub, solo};
+use super::{
+    Area, Idea, Progress, Round, State, line,
+    offer::{self, DAY},
+    ship::Hub,
+    solo,
+};
 use crate::{
     show,
     spec::{Map, digest, read},
+    store::now,
     transport,
 };
 use anyhow::{Context, Result, anyhow, ensure};
@@ -35,6 +41,7 @@ const QUERY: &str = "query($owner: String!, $name: String!, $label: String!, $en
       nodes {
         number title bodyText lastEditedAt authorAssociation author { login }
         labels(first: 100) { nodes { name } }
+        comments(last: 20) { nodes { createdAt bodyText } }
         timelineItems(last: 100, itemTypes: [LABELED_EVENT, RENAMED_TITLE_EVENT]) {
           nodes {
             ... on LabeledEvent { createdAt label { name } actor { login } }
@@ -48,9 +55,12 @@ const QUERY: &str = "query($owner: String!, $name: String!, $label: String!, $en
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Tracker {
-    /// Why the issues cannot be read.
-    why: Option<String>,
+    /// Why the issues cannot be read or answered.
+    pub why: Option<String>,
     issues: BTreeMap<u64, Issue>,
+    /// Those that the loop itself opened for others.
+    #[serde(default)]
+    pub offers: offer::Offers,
 }
 
 /// What is remembered of an issue, also after it was closed.
@@ -68,6 +78,9 @@ struct Issue {
     /// The job of its change, and how far that got.
     change: Option<String>,
     state: Option<State>,
+    /// When somebody was first seen to take it, or zero for the loop itself.
+    #[serde(default)]
+    taken: Option<u64>,
     /// What to tell about it while it is open and has the label.
     status: Option<String>,
 }
@@ -88,25 +101,43 @@ impl Tracker {
             let status = i.status.as_ref()?;
             Some(json!({"id":id, "status":status, "title":line(&i.title, 80)}))
         };
-        let open: Vec<_> = self.issues.iter().filter_map(row).collect();
-        (self.why.is_some() || !open.is_empty()).then(|| json!({"why":self.why, "open":open}))
+        let mut open: Vec<_> = self.issues.iter().filter_map(row).collect();
+        open.extend(self.offers.view());
+        let why = self.why.clone().or_else(|| self.offers.trouble());
+        (why.is_some() || !open.is_empty()).then(|| json!({"why":why, "open":open}))
     }
 }
 
 /// What only this process knows. A label can go, so each run looks for itself.
 #[derive(Default)]
 pub struct Watch {
-    next: Option<Instant>,
-    found: BTreeMap<u64, Found>,
+    pub next: Option<Instant>,
+    pub found: BTreeMap<u64, Found>,
+    /// When GitHub gave all of them, or zero.
+    pub at: u64,
+    pub offers: offer::Watch,
+    /// When to look again at what was handed in to another Spool.
+    pub answers: Option<Instant>,
+}
+
+/// Tell what is wrong, and not each time it still is.
+pub fn note(why: &mut Option<String>, error: &anyhow::Error) {
+    let said = line(&error.to_string(), 400);
+    if why.as_ref() != Some(&said) {
+        eprintln!("{said}");
+        *why = Some(said);
+    }
 }
 
 /// An open issue with the label.
-struct Found {
+pub struct Found {
     title: String,
-    text: String,
+    pub text: String,
     labels: Vec<String>,
     /// What keeps the label from being an approval of this text.
-    doubt: Option<&'static str>,
+    pub doubt: Option<&'static str>,
+    /// When somebody last wrote that they take it, as `AGENTS.md` asks.
+    pub taking: Option<String>,
 }
 
 /// What GitHub answers.
@@ -126,7 +157,14 @@ struct Listed {
     author_association: String,
     author: Option<Actor>,
     labels: Nodes<Label>,
+    comments: Nodes<Comment>,
     timeline_items: Nodes<Event>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Comment {
+    created_at: String,
+    body_text: String,
 }
 /// A label was set, or else the title was changed.
 #[derive(Deserialize)]
@@ -183,11 +221,14 @@ fn listed(raw: &[u8], label: &str) -> Result<BTreeMap<u64, Found>> {
             let text = format!("{title}\n\n{}", seen(&issue.body_text));
             let doubt = issue.doubt(label);
             let labels = issue.labels.nodes.into_iter().map(|l| l.name).collect();
+            let takes = |c: &Comment| c.body_text.trim().to_lowercase().starts_with("taking this");
+            let taking = issue.comments.nodes.into_iter().filter(takes);
             let one = Found {
                 title,
                 text,
                 labels,
                 doubt,
+                taking: taking.map(|c| c.created_at).max(),
             };
             found.insert(issue.number, one);
         }
@@ -267,20 +308,18 @@ fn look(
         return;
     }
     watch.next = Some(Instant::now() + EVERY);
+    let at = now();
     match ask() {
         Ok(found) => {
             tracker.why = None;
             tracker.issues.values_mut().for_each(|i| i.status = None);
-            watch.found = found;
+            (watch.found, watch.at) = (found, at);
         }
         Err(error) => {
             // Nobody can say whether the labels are still there.
             watch.found.clear();
-            let why = Some(error.to_string());
-            if tracker.why != why {
-                eprintln!("{error}");
-                tracker.why = why;
-            }
+            watch.at = 0;
+            note(&mut tracker.why, &error);
         }
     }
 }
@@ -302,7 +341,11 @@ pub fn line_up(p: &mut Round, watch: &Watch) -> Option<u64> {
     let room = solo(p.pool).map(|(_, r)| r.input_limit()).min();
     let longest = LONGEST.min(room.unwrap_or(0) / 8);
     let mut unsorted = None;
+    tracker.offers.theirs.clear();
     for (number, found) in &watch.found {
+        if tracker.offers.has(*number, &found.text) {
+            continue;
+        }
         let issue = tracker.issues.entry(*number).or_default();
         let text = digest(found.text.as_bytes());
         if issue.text != text {
@@ -320,25 +363,53 @@ pub fn line_up(p: &mut Round, watch: &Watch) -> Option<u64> {
                 text,
                 area,
                 sorted,
+                taken: issue.taken,
                 ..Issue::default()
             };
         }
         issue.title.clone_from(&found.title);
-        if let Some(change) = log.iter().find(|c| Some(&c.job) == issue.change.as_ref()) {
-            issue.state = Some(change.state);
+        if issue.taken.is_none() && found.taking.is_some() {
+            issue.taken = Some(now());
         }
-        let label = |id: &&String| found.labels.iter().any(|l| l.eq_ignore_ascii_case(id));
-        let area = p.program.areas.iter().map(|a| &a.id).find(label);
-        let status = match (found.doubt, issue.state, area.or(issue.area.as_ref())) {
+        let change = log.iter().find(|c| Some(&c.job) == issue.change.as_ref());
+        issue.state = change.map(|c| c.state).or(issue.state);
+        let mut areas_here = p.program.areas.iter();
+        let label = |a: &&Area| found.labels.iter().any(|l| l.eq_ignore_ascii_case(&a.id));
+        let job = offer::theirs(&found.text);
+        let area = match &job {
+            // Whoever offers it merges no answer that changes another file.
+            Some((_, files)) => {
+                let named = |f: &String| files.contains(&f.as_str());
+                if found.doubt.is_none() {
+                    let files = files.iter().map(|f| (*f).to_owned());
+                    tracker.offers.theirs.extend(files);
+                }
+                let area = areas_here.find(|a| offer::files(a).all(named));
+                area.map(|a| &a.id)
+            }
+            None => areas_here.find(label).map(|a| &a.id).or(issue.area.as_ref()),
+        };
+        let status = match (found.doubt, issue.state, area) {
             (Some(doubt), ..) => doubt.into(),
             (_, Some(State::Landed), _) => "Landed on the branch.".into(),
-            (_, Some(state), _) if state.open() => "It is being worked on.".into(),
+            (_, Some(state), _) if state.open() => match change.and_then(|c| c.pull) {
+                Some(pull) => format!("It was handed in as #{pull}."),
+                None => "It is being worked on.".into(),
+            },
             // Others were faster. That says nothing against the issue.
             (_, Some(state), _) if state != State::Overtaken => {
                 "No change for it landed. Edit it, then set the label again.".into()
             }
+            // Only the first word counts, or anybody could keep it for good.
+            _ if issue.taken.is_some_and(|at| now() < at + DAY) => "Somebody took it.".into(),
             _ if found.text.len() > longest => {
                 format!("It is longer than {longest} bytes. Split it up.")
+            }
+            _ if job.is_some() && p.program.ship.is_none() => {
+                "Another Spool offers it, and an answer needs `ship`.".into()
+            }
+            (.., None) if job.is_some() => {
+                "Another Spool offers it, and no area here has only files of this job.".into()
             }
             (.., None) => {
                 unsorted.get_or_insert(*number);
@@ -351,8 +422,9 @@ pub fn line_up(p: &mut Round, watch: &Watch) -> Option<u64> {
                 let ideas = &mut areas.entry(area.clone()).or_default().ideas;
                 let suggested = ideas.iter().position(|i| i.judge && !i.urgent);
                 let idea = Idea {
-                    text: found.text.clone(),
+                    text: job.as_ref().map_or(&*found.text, |(job, _)| job).into(),
                     issue: Some(*number),
+                    theirs: job.is_some(),
                     ..Idea::default()
                 };
                 ideas.insert(suggested.unwrap_or(ideas.len()), idea);
@@ -362,6 +434,18 @@ pub fn line_up(p: &mut Round, watch: &Watch) -> Option<u64> {
         issue.status = Some(status);
     }
     unsorted
+}
+
+/// Whoever takes an issue says so there, as `AGENTS.md` asks. Others can look
+/// for work there too. It says it once, whatever GitHub makes of it.
+fn take(p: &mut Round) {
+    let mut issues = p.progress.tracker.issues.iter_mut();
+    let begun = |i: &Issue| i.state.is_some_and(State::open) && i.taken != Some(0);
+    if let Some((number, issue)) = issues.find(|(_, i)| begun(i)) {
+        issue.taken = Some(0);
+        let argv = ["gh", "issue", "comment", &number.to_string(), "--body"];
+        _ = Hub::call(&p.tree.dir, &[&argv[..], &[offer::TAKING]].concat(), &[]);
+    }
 }
 
 /// Ask one worker which area an issue belongs to.
@@ -427,8 +511,12 @@ pub fn step(p: &mut Round, watch: &mut Watch, held: bool) -> Result<bool> {
         Some(label) => ask(&p.tree.dir, label),
         None => Ok(BTreeMap::new()),
     });
+    let unsorted = line_up(p, watch);
+    if p.program.ship.is_some() {
+        take(p);
+    }
     // One at a time, and only with enough left for the change itself.
-    if let Some(number) = line_up(p, watch)
+    if let Some(number) = unsorted
         && !held
         && !p.progress.tracker.sorting()
         && p.affords(u64::from(p.program.attempts) + 4)
@@ -436,7 +524,7 @@ pub fn step(p: &mut Round, watch: &mut Watch, held: bool) -> Result<bool> {
         sort(p, number, &watch.found[&number].text)?;
         moved = true;
     }
-    Ok(moved)
+    Ok(offer::step(p, watch, held)? || moved)
 }
 
 #[cfg(test)]
@@ -451,6 +539,8 @@ mod tests {
         let issue = json!({"number":12,"title":"An empty list fails","bodyText":"More about it.",
             "lastEditedAt":null,"authorAssociation":"NONE","author":{"login":"stranger"},
             "labels":{"nodes":[{"name":"Agent ready"},{"name":"mean"}]},
+            "comments":{"nodes":[{"createdAt":"2026-01-02T08:00:00Z","bodyText":"Taking this."},
+                {"createdAt":"2026-01-02T09:00:00Z","bodyText":"A mistake?"}]},
             "timelineItems":{"nodes":[set, renamed]}});
         json!({"data":{"repository":{"issues":{"nodes":[issue]}}}})
     }
@@ -530,9 +620,15 @@ mod tests {
         let found = listed(two.as_bytes(), label).unwrap();
         assert_eq!(found.keys().collect::<Vec<_>>(), [&12, &13]);
         assert_eq!(found[&12].labels, ["Agent ready", "mean"]);
+        assert_eq!(found[&12].taking.as_deref(), Some("2026-01-02T08:00:00Z"));
         assert!(listed(format!("{two}{{").as_bytes(), label).is_err());
 
-        for field in ["lastEditedAt", "authorAssociation", "timelineItems"] {
+        for field in [
+            "lastEditedAt",
+            "authorAssociation",
+            "comments",
+            "timelineItems",
+        ] {
             let mut page = page();
             let issue = &mut page["data"]["repository"]["issues"]["nodes"][0];
             issue.as_object_mut().unwrap().remove(field).unwrap();

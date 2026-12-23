@@ -29,7 +29,7 @@ const THEN_MS: u64 = 3 * 3_600_000;
 const AGAIN: &str = "What failed on GitHub runs once more";
 
 /// Deliver accepted changes without asking anyone. Off unless you add it.
-#[derive(schemars::JsonSchema, Deserialize, Serialize)]
+#[derive(Clone, schemars::JsonSchema, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Ship {
     /// The Git remote to deliver to, on GitHub.
@@ -226,21 +226,21 @@ fn shorten(text: &mut String, max: usize) {
 }
 
 /// The last letters of a text. A log says at its end what went wrong.
-fn end(text: &str, most: usize) -> String {
+pub fn end(text: &str, most: usize) -> String {
     let skip = text.chars().count().saturating_sub(most);
     text.chars().skip(skip).collect()
 }
 
-fn named(check: &Value) -> &str {
+pub fn named(check: &Value) -> &str {
     let name = check["name"].as_str().or(check["context"].as_str());
     name.unwrap_or("a check")
 }
 /// Actions report a conclusion, older services only a state.
-fn result(check: &Value) -> &str {
+pub fn result(check: &Value) -> &str {
     let ended = check["conclusion"].as_str().filter(|s| !s.is_empty());
     ended.or(check["state"].as_str()).unwrap_or_default()
 }
-fn running(check: &Value) -> bool {
+pub fn running(check: &Value) -> bool {
     matches!(result(check), "" | "PENDING" | "EXPECTED")
 }
 fn failed(check: &Value) -> bool {
@@ -270,11 +270,25 @@ fn mentions(text: &str, file: &str) -> bool {
 }
 
 /// What GitHub says about a commit.
-struct Seen<'a> {
-    head: &'a str,
-    checks: Vec<&'a Value>,
+pub struct Seen<'a> {
+    pub head: &'a str,
+    pub checks: Vec<&'a Value>,
     /// Runs that need not end, because a check in them holds nothing up.
     excused: Vec<&'a str>,
+}
+
+impl<'a> Seen<'a> {
+    /// The checks that did not pass.
+    pub fn bad(&self) -> Vec<&'a Value> {
+        let mut bad = self.checks.clone();
+        bad.retain(|c| failed(c));
+        // One failure can end the others early, and those say nothing.
+        let real = |c: &&Value| result(c) != "CANCELLED";
+        if bad.iter().any(real) {
+            bad.retain(real);
+        }
+        bad
+    }
 }
 
 /// What a look at GitHub leads to.
@@ -292,7 +306,29 @@ pub struct Hub<'a> {
     log: &'a [Change],
 }
 
-impl Hub<'_> {
+impl<'a> Hub<'a> {
+    /// For what others hand in, which has nothing to do with our own log.
+    pub fn new(ship: &'a Ship, tree: &'a Tree) -> Self {
+        let log = &[];
+        Self { ship, tree, log }
+    }
+    pub fn remote(&self) -> &str {
+        &self.ship.remote
+    }
+    /// The branch there that changes are merged into.
+    pub fn target(&self) -> &str {
+        &self.ship.into
+    }
+    /// Something was merged there, so whatever comes after a merge is due.
+    pub fn landed(&self, d: &mut Delivery, commit: &str) {
+        d.merged += 1;
+        if self.ship.then.is_empty() {
+            d.last = Some((commit.into(), store::now()));
+        } else {
+            d.then = Some(commit.into());
+        }
+    }
+
     /// Git and gh act as the operator here, on the account the repository
     /// belongs to when one was added.
     pub fn call(dir: &Path, argv: &[&str], input: &[u8]) -> Result<transport::Output> {
@@ -327,19 +363,19 @@ impl Hub<'_> {
     fn run(&self, argv: &[&str], input: &[u8]) -> Result<transport::Output> {
         Self::call(&self.tree.dir, argv, input)
     }
-    fn text(&self, argv: &[&str], input: &[u8]) -> Result<String> {
+    pub fn text(&self, argv: &[&str], input: &[u8]) -> Result<String> {
         let out = self.run(argv, input)?;
         ensure!(out.success, "`{} {}` failed", argv[0], argv[1]);
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
     }
-    fn hub(&self, argv: &[&str], input: &[u8]) -> Result<Value> {
+    pub fn hub(&self, argv: &[&str], input: &[u8]) -> Result<Value> {
         Ok(serde_json::from_str(&self.text(argv, input)?)?)
     }
 
-    fn there(&self) -> String {
+    pub fn there(&self) -> String {
         format!("refs/remotes/{}/{}", self.ship.remote, self.ship.into)
     }
-    fn within(&self, a: &str, b: &str) -> Result<bool> {
+    pub fn within(&self, a: &str, b: &str) -> Result<bool> {
         Ok(self
             .tree
             .git(&["merge-base", "--is-ancestor", a, b], &[])?
@@ -400,7 +436,7 @@ impl Hub<'_> {
     }
 
     /// Take in the branch that changes are merged into.
-    fn fetch_target(&self) -> Result<()> {
+    pub fn fetch_target(&self) -> Result<()> {
         ensure!(
             self.fetch(&self.ship.into)?.is_some(),
             "{} has no branch {}. Set `into` in `ship` to the branch there that changes are merged into",
@@ -408,6 +444,40 @@ impl Hub<'_> {
             self.ship.into
         );
         Ok(())
+    }
+
+    /// The open pull request of our branch, if there is one.
+    fn known(&self) -> Result<Option<Value>> {
+        let what = "number,url,isCrossRepository";
+        let argv = ["gh", "pr", "list", "--state", "open", "--json", what];
+        let ours = ["--head", &self.tree.branch, "--base", self.target()];
+        let known = self.hub(&[&argv[..], &ours].concat(), &[])?;
+        // A fork can have a branch of the same name. That one is a stranger's.
+        let ours = |p: &&Value| p["isCrossRepository"] == false;
+        let known = known.as_array().and_then(|all| all.iter().find(ours));
+        Ok(known.cloned())
+    }
+
+    /// Open one for it. Returns its number and its address.
+    fn open(&self, title: &str, body: &str) -> Result<(u64, String)> {
+        let argv = ["gh", "pr", "create", "--title", title, "--body-file", "-"];
+        let ours = ["--head", &self.tree.branch, "--base", self.target()];
+        let made = self.text(&[&argv[..], &ours].concat(), body.as_bytes())?;
+        let url = made.lines().last().context("missing address")?.trim();
+        let number = url.rsplit('/').next().and_then(|n| n.parse().ok());
+        Ok((number.context("missing number")?, url.into()))
+    }
+
+    /// Send one commit and open a pull request for it, on a branch of its own.
+    /// None when that branch has one already.
+    pub fn alone(&self, commit: &str, title: &str, body: &str) -> Result<Option<u64>> {
+        if self.known()?.is_some() {
+            return Ok(None);
+        }
+        // An earlier try can have left something there.
+        let left = self.fetch(&self.tree.branch)?;
+        self.push(commit, left.as_deref())?;
+        self.open(title, body).map(|(number, _)| Some(number))
     }
 
     /// Send the branch and open its pull request, or bring the open one up to date.
@@ -451,27 +521,7 @@ impl Hub<'_> {
             body.push_str(&text);
         }
         shorten(&mut body, 60_000);
-        let (into, branch) = (self.ship.into.as_str(), branch.as_str());
-        let known = self.hub(
-            &[
-                "gh",
-                "pr",
-                "list",
-                "--head",
-                branch,
-                "--base",
-                into,
-                "--state",
-                "open",
-                "--json",
-                "number,url,isCrossRepository",
-            ],
-            &[],
-        )?;
-        // A fork can have a branch of the same name. That one is a stranger's.
-        let ours = |p: &&Value| p["isCrossRepository"] == false;
-        let known = known.as_array().and_then(|all| all.iter().find(ours));
-        if let Some(open) = known {
+        if let Some(open) = self.known()? {
             d.number = open["number"].as_u64();
             d.url = open["url"].as_str().map(str::to_owned);
             let number = d.number.context("missing number")?.to_string();
@@ -489,30 +539,8 @@ impl Hub<'_> {
                 body.as_bytes(),
             )?;
         } else {
-            let made = self.text(
-                &[
-                    "gh",
-                    "pr",
-                    "create",
-                    "--head",
-                    branch,
-                    "--base",
-                    into,
-                    "--title",
-                    &title,
-                    "--body-file",
-                    "-",
-                ],
-                body.as_bytes(),
-            )?;
-            let url = made.lines().last().context("missing address")?.trim();
-            d.number = Some(
-                url.rsplit('/')
-                    .next()
-                    .and_then(|n| n.parse().ok())
-                    .context("missing number")?,
-            );
-            d.url = Some(url.into());
+            let (number, url) = self.open(&title, &body)?;
+            (d.number, d.url) = (Some(number), Some(url));
         }
         d.stage = Stage::Checking;
         d.at = store::now();
@@ -525,9 +553,26 @@ impl Hub<'_> {
         Ok(())
     }
 
+    /// The checks in an answer about a pull request, without those to ignore.
+    pub fn seen<'v>(&self, now: &'v Value) -> Result<Seen<'v>> {
+        let head = now["headRefOid"].as_str().context("missing commit")?;
+        let all = now["statusCheckRollup"]
+            .as_array()
+            .context("missing checks")?;
+        let ignored = |c: &&Value| self.ship.ignore.iter().any(|name| name == named(c));
+        let (ignored, checks): (Vec<_>, Vec<_>) = all.iter().partition(ignored);
+        let excused = ignored.into_iter().filter(|c| running(c)).filter_map(run);
+        let excused = excused.collect();
+        Ok(Seen {
+            head,
+            checks,
+            excused,
+        })
+    }
+
     /// Whether nothing more will come. A job that waits for another one is not
     /// among the checks until it starts.
-    fn over(&self, since: u64, seen: &Seen) -> Result<bool> {
+    pub fn over(&self, since: u64, seen: &Seen) -> Result<bool> {
         let head = seen.head;
         let path = format!("repos/{{owner}}/{{repo}}/actions/runs?head_sha={head}&per_page=100");
         let states = "[.workflow_runs[] | [(.id | tostring), .status]]";
@@ -547,7 +592,7 @@ impl Hub<'_> {
     }
 
     /// Start what failed once more, where GitHub itself runs it.
-    fn repeat(&self, bad: &[&Value]) -> Result<bool> {
+    pub fn repeat(&self, bad: &[&Value]) -> Result<bool> {
         let runs: BTreeSet<_> = bad.iter().filter_map(|c| run(c)).collect();
         let mut any = false;
         for id in runs {
@@ -667,7 +712,7 @@ impl Hub<'_> {
     }
 
     /// The end of a failed check's log, as one line of text.
-    fn said(&self, check: &Value) -> String {
+    pub fn said(&self, check: &Value) -> String {
         let link = check["detailsUrl"].as_str().unwrap_or_default();
         let job = link
             .rsplit("/job/")
@@ -705,14 +750,9 @@ impl Hub<'_> {
         self.fetch(&self.ship.into)?;
         self.tree.take(&self.there())?;
         d.stage = Stage::Idle;
-        d.merged += 1;
         d.why = None;
         d.search = None;
-        if self.ship.then.is_empty() {
-            d.last = Some((commit.into(), store::now()));
-        } else {
-            d.then = Some(commit.into());
-        }
+        self.landed(d, commit);
         Ok(true)
     }
 
@@ -742,30 +782,12 @@ impl Hub<'_> {
             self.send(d)?;
             return Ok(Heard::Nothing);
         }
-        let head = now["headRefOid"].as_str().context("missing commit")?;
-        let all = now["statusCheckRollup"]
-            .as_array()
-            .context("missing checks")?;
-        let ignored = |c: &&Value| self.ship.ignore.iter().any(|name| name == named(c));
-        let (ignored, checks): (Vec<_>, Vec<_>) = all.iter().partition(ignored);
-        let excused = ignored.into_iter().filter(|c| running(c)).filter_map(run);
-        let excused = excused.collect();
-        let seen = Seen {
-            head,
-            checks,
-            excused,
-        };
+        let seen = self.seen(&now)?;
         if d.search.is_some() {
             return self.narrow(d, Some(&seen));
         }
-        let checks = &seen.checks;
+        let (head, checks, bad) = (seen.head, &seen.checks, seen.bad());
         d.unchecked &= checks.is_empty();
-        let mut bad: Vec<_> = checks.iter().copied().filter(|c| failed(c)).collect();
-        // One failure can end the others early, and those say nothing.
-        let real = |c: &&Value| result(c) != "CANCELLED";
-        if bad.iter().any(real) {
-            bad.retain(real);
-        }
         // What failed before may have been run again.
         let failing = std::mem::replace(&mut d.stage, Stage::Checking) == Stage::Failing;
         let first = bad.first();

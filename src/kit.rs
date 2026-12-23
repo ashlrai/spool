@@ -14,7 +14,7 @@ use std::{
     path::Path,
 };
 
-pub(crate) const SCRIPTS: [(&str, &str); 13] = [
+pub(crate) const SCRIPTS: [(&str, &str); 14] = [
     ("worker.py", include_str!("../adapters/worker.py")),
     ("fence.py", include_str!("../adapters/fence.py")),
     ("usage.py", include_str!("../adapters/usage.py")),
@@ -26,6 +26,7 @@ pub(crate) const SCRIPTS: [(&str, &str); 13] = [
     ),
     ("glm_usage.py", include_str!("../adapters/glm_usage.py")),
     ("grok.py", include_str!("../adapters/grok.py")),
+    ("hosted.py", include_str!("../adapters/hosted.py")),
     ("desktop.py", include_str!("../adapters/desktop.py")),
     ("watch.py", include_str!("../adapters/watch.py")),
     ("desktop.swift", include_str!("../adapters/desktop.swift")),
@@ -318,6 +319,17 @@ mod tests {
             ["Brought up to date beside your pool: models.py."]
         );
         assert_eq!(old.has(MODELS), ours(MODELS));
+    }
+
+    #[test]
+    fn a_pool_from_before_there_were_sessions_gets_the_script_for_them() {
+        let old = Old::new();
+        let mut notes = notes(&old);
+        notes.remove("hosted.py").unwrap();
+        save(&old.dir().join(NOTES), &notes).unwrap();
+        fs::remove_file(old.dir().join("hosted.py")).unwrap();
+        old.renew();
+        assert_eq!(old.has("hosted.py"), ours("hosted.py"));
     }
 
     #[test]

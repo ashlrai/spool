@@ -8,7 +8,11 @@
 //! Your checkout is never touched. Nothing leaves your computer unless the
 //! program says `ship`, and then nobody is asked again. With `issues` it also
 //! looks up on GitHub what people ask for.
+mod answer;
+mod cloud;
 mod issues;
+mod offer;
+mod pulls;
 mod ship;
 use super::{
     tree::{Tree, Trial},
@@ -57,7 +61,10 @@ const ANGLES: &[(&str, &str)] = &[
     ),
 ];
 const SIMPLIFY: &str = "simplify";
+/// What another Spool offered. It is answered there and lands there.
+const JOB: &str = "job";
 const VERDICT: &str = "verdict.json";
+const FORM: &str = "verdict.json needs exactly verdict (land or refuse), reason (40 to 600 characters), quote (one exact line from change.diff) and optionally next.";
 const DIFF: &str = "change.diff";
 const LOG: usize = 400;
 /// How long to wait when the checks fail without any new change.
@@ -150,6 +157,15 @@ pub struct Program {
     #[serde(default)]
     #[schemars(length(min = 1, max = 50))]
     issues: Option<String>,
+    /// Keep this many jobs open for others, each as an issue with that label.
+    /// What comes back is merged once it is proven. Needs `ship` too.
+    #[serde(default)]
+    #[schemars(range(max = 32))]
+    offer: usize,
+    /// Workers that do such a job in a session on their maker's own computers.
+    /// Naming one lets it have this repository and draw on its account.
+    #[serde(default)]
+    cloud: Vec<String>,
 }
 fn branch() -> String {
     "spool/improve".into()
@@ -164,7 +180,7 @@ fn timeout() -> u64 {
     1_200_000
 }
 
-#[derive(schemars::JsonSchema, Deserialize, Serialize)]
+#[derive(Clone, schemars::JsonSchema, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Area {
     id: String,
@@ -225,6 +241,7 @@ impl Program {
                 .is_none_or(|l| !l.trim().is_empty() && l.chars().count() <= 50),
             "`issues` must name a label of at most 50 characters"
         );
+        offer::check(&p, pool)?;
         let mut ids = BTreeSet::new();
         for a in &p.areas {
             validate_id(&a.id)?;
@@ -330,6 +347,9 @@ struct Idea {
     /// A pull request waits for it, so it goes before any issue.
     #[serde(default)]
     urgent: bool,
+    /// Its issue is a job that another Spool offers.
+    #[serde(default)]
+    theirs: bool,
 }
 
 /// One request about to be made: an idea, or an angle on an area.
@@ -374,7 +394,8 @@ struct Change {
     issue: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     judge: Option<String>,
-    /// The first review ended without a verdict, and this is the second.
+    /// It got a second try, because its review ended without a verdict or a
+    /// check of its own pull request failed.
     #[serde(default, skip_serializing_if = "crate::spec::is_false")]
     again: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -390,6 +411,9 @@ struct Change {
     /// Lines of code the project gained with it. Fewer than zero is good news.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lines: Option<i64>,
+    /// The pull request that has nothing but this in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pull: Option<u64>,
 }
 
 impl Change {
@@ -530,28 +554,31 @@ impl Round<'_> {
             <= self.program.budget
     }
 
-    /// The next area to ask about: ideas first, then whoever waited longest.
-    /// Areas being worked on are left alone, and so are any sharing a file.
     fn next(&mut self) -> Result<Option<Next>> {
-        let open: Vec<_> = self
-            .progress
-            .log
-            .iter()
-            .filter(|c| c.state.open())
-            .collect();
         // What only waits to land keeps nobody busy.
-        let out = open.iter().filter(|c| c.state != State::Landing);
-        if out.count() >= self.program.backlog {
+        let out = |c: &&Change| matches!(c.state, State::Writing | State::Judging);
+        if self.progress.log.iter().filter(out).count() >= self.program.backlog {
             return Ok(None);
         }
         if !self.affords(u64::from(self.program.attempts) + 2) {
             return Ok(None);
         }
-        let busy: BTreeSet<String> = open
-            .iter()
-            .filter_map(|c| self.program.area(&c.area))
-            .flat_map(|a| a.files.iter().chain(&a.tests).cloned())
-            .collect();
+        self.pick(None)
+    }
+
+    /// The next area to ask about: ideas first, then whoever waited longest.
+    /// Areas being worked on are left alone, and so are any sharing a file. For
+    /// somebody else, so are files that look different on GitHub.
+    fn pick(&mut self, away: Option<BTreeSet<String>>) -> Result<Option<Next>> {
+        let (others, offers) = (away.is_some(), &self.progress.tracker.offers);
+        let open = self.progress.log.iter().filter(|c| c.state.open());
+        let mut busy = away.unwrap_or_default();
+        busy.extend(
+            open.map(|c| &c.area)
+                .chain(offers.areas())
+                .filter_map(|id| self.program.area(id))
+                .flat_map(|a| a.files.iter().chain(&a.tests).cloned()),
+        );
         let mut best: Option<(bool, u64, usize)> = None;
         for (index, area) in self.program.areas.iter().enumerate() {
             if area
@@ -580,6 +607,11 @@ impl Round<'_> {
             if track.ideas.is_empty() && track.tried >= ANGLES.len() {
                 continue;
             }
+            if others && !self.progress.tracker.offers.fits(area, track)
+                || self.progress.tracker.offers.leaves(area, track)
+            {
+                continue;
+            }
             let key = (track.ideas.is_empty(), track.asked_at, index);
             if best.is_none_or(|b| key < b) {
                 best = Some(key);
@@ -594,10 +626,11 @@ impl Round<'_> {
             .get_mut(&self.program.areas[index].id)
             .context("missing area")?;
         if !track.ideas.is_empty() {
+            let idea = track.ideas.remove(0);
             return Ok(Some(Next {
                 index,
-                idea: Some(track.ideas.remove(0)),
-                angle: "idea",
+                angle: if idea.theirs { JOB } else { "idea" },
+                idea: Some(idea),
                 text: "",
             }));
         }
@@ -753,6 +786,7 @@ impl Round<'_> {
             judged_by: None,
             commit: None,
             lines: None,
+            pull: None,
         });
         self.save()?;
         let at = self.tree.head()?;
@@ -850,13 +884,9 @@ impl Round<'_> {
             },
             json!(line(&brief, 1200)),
         );
-        let form = (
-            VERDICT,
-            "verdict.json needs exactly verdict (land or refuse), reason (40 to 600 characters), quote (one exact line from change.diff) and optionally next.",
-        );
         self.progress.log[index].judge = Some(job.clone());
         self.progress.log[index].turn(State::Judging);
-        self.question(job, "review", goal, files, form, judges)
+        self.question(job, "review", goal, files, (VERDICT, FORM), judges)
     }
 
     /// One small job. The answer is a file filled in, and the job checks its
@@ -976,6 +1006,31 @@ impl Round<'_> {
         Ok(moved)
     }
 
+    /// An accepted change, what its commit says, and the lines that the project
+    /// gains with it.
+    fn accepted(&self, change: &Change) -> Result<(Vec<u8>, String, i64)> {
+        let entry = self.q.get(&change.job)?;
+        let (before, after, brief) = self.q.verified(&entry)?;
+        let message = format!(
+            "{}\n\n{}\n\nReviewed by {}: {}\n\nSpool-Job: {}\nWritten-By: {}\n",
+            unlinked(
+                change
+                    .title
+                    .as_deref()
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or("Improve this area")
+            ),
+            unlinked(&line(&brief, 1200)),
+            change.judged_by.as_deref().unwrap_or("another worker"),
+            unlinked(change.why.as_deref().unwrap_or_default()),
+            change.job,
+            change.by.as_deref().unwrap_or("unknown"),
+        );
+        let size = |files| crate::prove::size(files).0 as i64;
+        let lines = size(&after) - size(&before);
+        Ok((patch::diff(&before, &after)?, message, lines))
+    }
+
     /// Everything accepted so far takes off together, for one run of the checks.
     fn depart(&mut self) -> Result<()> {
         if self.grounded.is_some_and(|until| Instant::now() < until) {
@@ -983,32 +1038,16 @@ impl Round<'_> {
         }
         let (mut changes, mut patches) = (vec![], vec![]);
         let waiting = self.progress.log.iter();
-        for change in waiting.filter(|c| c.state == State::Landing) {
-            let entry = self.q.get(&change.job)?;
-            let (before, after, brief) = self.q.verified(&entry)?;
-            let message = format!(
-                "{}\n\n{}\n\nReviewed by {}: {}\n\nSpool-Job: {}\nWritten-By: {}\n",
-                unlinked(
-                    change
-                        .title
-                        .as_deref()
-                        .filter(|t| !t.is_empty())
-                        .unwrap_or("Improve this area")
-                ),
-                unlinked(&line(&brief, 1200)),
-                change.judged_by.as_deref().unwrap_or("another worker"),
-                unlinked(change.why.as_deref().unwrap_or_default()),
-                change.job,
-                change.by.as_deref().unwrap_or("unknown"),
-            );
-            patches.push((patch::diff(&before, &after)?, message));
-            let size = |files| crate::prove::size(files).0 as i64;
-            changes.push((change.job.clone(), size(&after) - size(&before)));
+        for change in waiting.filter(|c| c.state == State::Landing && c.angle != JOB) {
+            let (patch, message, lines) = self.accepted(change)?;
+            patches.push((patch, message));
+            changes.push((change.job.clone(), lines));
         }
         if changes.is_empty() {
             return Ok(());
         }
-        let (base, made) = (self.tree.head()?, self.tree.aside(&patches)?);
+        let base = self.tree.head()?;
+        let made = self.tree.aside(&base, &patches)?;
         let (open, over) = channel::<()>();
         let (tree, at, commits) = (self.tree.clone(), base.clone(), made.clone());
         let trial = spawn(move || {
@@ -1367,6 +1406,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         if p.flight.is_none() {
             moved |= ship::step(&p.program, &p.tree, &p.dir, &mut p.progress, &mut watch);
             p.tree.elsewhere = ship::checked(&p.program, &p.progress);
+            moved |= answer::step(&mut p, &mut found)?;
         }
         // What the latest merges left out has not landed after all.
         let left = p.tree.left_out("-9")?;
@@ -1408,6 +1448,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     }
     if status != "stopped" {
         ship::finish(&p.dir, &mut p.progress, &mut watch);
+        offer::finish(&mut p, &mut found.offers);
         // What landed last is not still being worked on.
         issues::line_up(&mut p, &found);
         p.save()?;

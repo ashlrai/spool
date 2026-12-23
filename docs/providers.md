@@ -128,8 +128,8 @@ job if not. Two other ways:
 - `--devin-preview UID` with `--follow-models` tries another model for as long as
   it is free.
 
-`spool providers --refresh` lists the models of your plan by price. Spool never
-starts Devin Cloud.
+`spool providers --refresh` lists the models of your plan by price. This worker never
+starts Devin Cloud. [Another one](hosted.md#devin) can.
 
 ### Grok Build
 

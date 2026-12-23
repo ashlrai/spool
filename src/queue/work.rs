@@ -561,6 +561,7 @@ fn prepare(
         let Ok(mut choice) = choose(ledger) else {
             let mut roomy = ledger.clone();
             roomy.pending.clear();
+            roomy.sessions.clear();
             if choose(&roomy).is_ok() {
                 // Nothing is wrong. It takes the next place that gets free.
                 let mut next = e.clone();

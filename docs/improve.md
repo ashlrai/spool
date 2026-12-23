@@ -162,10 +162,14 @@ is asked once which area fits. The loop asks GitHub every ten minutes and waits
 for the next until its time is up.
 
 When the change ships, the pull request says `Closes #12`. If no change lands, the issue
-stays open and is left alone until its text changes. Nothing is written to an issue.
+stays open and is left alone until its text changes. Nothing is written to it.
 In a worker's own words `#12` becomes `# 12`, so that it closes no issue.
 
 `spool improve status` shows each issue and what it waits for.
+
+With `"offer": 6` it goes the other way too: Spool opens issues of its own, for [agents
+elsewhere](hosted.md), and merges what they prove. They may take the other issues as well, so
+Spool then writes `Taking this.` where it begins. Whoever wrote that first has a day.
 
 ## Checks
 

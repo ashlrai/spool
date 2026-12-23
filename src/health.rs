@@ -237,12 +237,7 @@ pub(crate) fn diagnose(
     let mut resources = Map::new();
     for (id, r) in &pool.resources {
         let g = &pool.groups[&r.group];
-        let busy = ledger
-            .pending
-            .values()
-            .flat_map(|p| &p.groups)
-            .filter(|&k| k == &r.group)
-            .count();
+        let busy = ledger.taken().filter(|&k| k == &r.group).count();
         let remaining = g
             .limit
             .saturating_sub(*ledger.spent.get(&r.group).unwrap_or(&0));

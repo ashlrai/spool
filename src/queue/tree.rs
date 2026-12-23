@@ -390,10 +390,14 @@ impl Tree {
         Ok(made)
     }
 
-    /// Commit changes aside. The branch and its files stay as they are, so
-    /// other work goes on there while these commits are checked.
-    pub(super) fn aside(&self, changes: &[(Vec<u8>, String)]) -> Result<Vec<Option<String>>> {
-        let made = self.stack(&self.head()?, changes, true);
+    /// Commit changes aside, on top of `on`. The branch and its files stay as
+    /// they are, so other work goes on there while these commits are checked.
+    pub(super) fn aside(
+        &self,
+        on: &str,
+        changes: &[(Vec<u8>, String)],
+    ) -> Result<Vec<Option<String>>> {
+        let made = self.stack(on, changes, true);
         self.text(&["reset", "--hard", "HEAD"])?;
         made
     }
