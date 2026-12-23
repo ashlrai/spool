@@ -1,6 +1,6 @@
 import { type Page } from '@playwright/test'
 import { expect, home, test, visit } from './app'
-import { demo } from './demo'
+import { demo, stuck } from './demo'
 import { headline, jobName, jobNumber, jobSays, jobTitle, nextStatus, revisionId, toReview, waits } from '../src/model'
 import type { Job, Operation, Reading, Snapshot, Worker } from '../src/types'
 
@@ -133,6 +133,35 @@ test('the loop moves only while agents work and somebody can see it',async({page
   await expect.poll(()=>moves(page)).toBe(false)
 })
 
+test('Home begins with what stands still, and a press leads to where its cause is',async({page})=>{
+  await boot(page,s=>{s.still=[...stuck]})
+  const line=page.getByRole('main').getByRole('status').first()
+  // It is the first thing on the page, in the words of the engine, the most expensive one first.
+  await expect(page.locator('.view>*').first()).toHaveText(stuck[0].says+'See the loop'+stuck[1].says+'See the agent')
+  await expect(line.locator('b')).toHaveText('Nothing landed for 40 minutes')
+  await line.getByRole('button',{name:'See the loop'}).click()
+  await expect(page.getByRole('heading',{level:1,name:'Improve'})).toBeAttached()
+})
+
+test('an agent that gives no answer leads to it',async({page})=>{
+  await boot(page,s=>{s.still=[{...stuck[1],key:'grok'}]})
+  await page.getByRole('main').getByRole('button',{name:'See the agent'}).click()
+  await expect(page.getByRole('searchbox').first()).toHaveValue('grok')
+})
+
+test('a job can be cancelled while its agent works, and says so until that has ended',async({page})=>{
+  const {snapshot,asked}=await boot(page)
+  await visit(page,'Work')
+  const row=page.getByRole('row').filter({hasText:'first'}).getByRole('button').first(),sheet=page.getByRole('dialog')
+  await row.click()
+  snapshot.queue.jobs[0].cancels=true
+  await sheet.getByRole('button',{name:'Cancel job'}).click()
+  await expect(sheet).toHaveCount(0)
+  expect(asked.filter(r=>r.op==='control')).toEqual([{op:'control',action:'cancel',id:'first'}])
+  await row.click()
+  await expect(sheet.locator('.hint')).toHaveText('It is cancelled once its agent has ended.')
+  await expect(sheet.getByRole('button',{name:'Cancel job'})).toHaveCount(0)
+})
 test('the loop stands still once the queue has stopped',async({page})=>{
   await page.emulateMedia({reducedMotion:'no-preference'})
   await boot(page,s=>{s.queue.consumer_active=false})
@@ -180,6 +209,13 @@ test('jobs that can be told apart are a bead each, and more are one bead for eac
   await expect(beads(page)).toHaveText(['3','3','2'])
   await next(jobs(7))
   await expect(beads(page)).toHaveCount(7)
+  // A number of any length has room beside its mark.
+  await next(jobs(24,['claude']))
+  await expect(beads(page)).toHaveText(['24'])
+  expect(await beads(page).evaluate(b=>{
+    const words=document.createRange();words.selectNodeContents(b)
+    const {left,right}=words.getBoundingClientRect(),r=b.getBoundingClientRect();return Math.min(left-r.left,r.right-right)
+  })).toBeGreaterThanOrEqual(4)
   // Where even the marks are too many, the last bead counts the rest.
   const many=Array.from({length:14},(_,i)=>'server-'+i)
   for(const id of many)s.workers[id]=agent(id)
@@ -462,12 +498,12 @@ test('the app is drawn with the letters it brings, and figures stand in columns'
   expect(await face('Codex')).toBe('Hanken Grotesk')
 })
 
-test('the dye in the sidebar is where you are',async({page})=>{
+test('the place you are in opens into the page',async({page})=>{
   await boot(page)
   const off=()=>page.locator('.navList').evaluate(list=>{
-    const dye=getComputedStyle(list,'::after'),here=list.querySelector('[aria-current] svg')!.getBoundingClientRect(),box=list.getBoundingClientRect()
-    return Math.max(Math.abs(box.top+parseFloat(dye.top)+new DOMMatrix(dye.transform).m42+parseFloat(dye.height)/2-here.top-here.height/2),
-      Math.abs(box.left+parseFloat(dye.left)+parseFloat(dye.width)/2-here.left-here.width/2))
+    const plate=getComputedStyle(list,'::after'),here=list.querySelector('[aria-current] svg')!.getBoundingClientRect(),box=list.getBoundingClientRect(),page=document.querySelector('.workbench')!.getBoundingClientRect()
+    return Math.max(Math.abs(box.top+parseFloat(plate.top)+new DOMMatrix(plate.transform).m42+parseFloat(plate.height)/2-here.top-here.height/2),
+      Math.abs(box.right-page.left),plate.backgroundColor===getComputedStyle(document.body).backgroundColor?0:99)
   })
   for(const density of ['roomy','compact']){
     await page.locator('html').evaluate((el,density)=>{el.dataset.density=density},density)

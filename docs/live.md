@@ -5,7 +5,7 @@ each agent did in the last hour, and how it ended.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/live-dark.webp">
-  <img src="images/live.webp" alt="The Live page of the app. Three agents are working. A chart shows the last hour of every agent, with jobs handed from one Devin to another and from Grok to Antigravity.">
+  <img src="images/live.webp" alt="The Live page of the app with a made-up factory. Six agents are at work. Each has a row in a chart of the last hour, with a bar for each call, and at its right end the job it is on now, with a timer.">
 </picture>
 
 **Home** shows the same as a loop:
