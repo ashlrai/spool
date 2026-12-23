@@ -42,8 +42,13 @@ SEARCH = tuple(p for p in map(Path, os.environ.get("PATH", "").split(os.pathsep)
 
 
 @lru_cache(maxsize=1)
+def search_entries(entries):
+    return tuple(dict.fromkeys(entries))
+
+
+@lru_cache(maxsize=1)
 def search_path(entries):
-    return os.pathsep.join(map(str, entries))
+    return os.pathsep.join(map(str, search_entries(entries)))
 
 
 @lru_cache(maxsize=1)
@@ -62,7 +67,7 @@ def require(ok):
 
 def executable(name):
     suffixes = (".exe", ".cmd") if WINDOWS else ("",)
-    for parent in SEARCH:
+    for parent in search_entries(SEARCH):
         for suffix in suffixes:
             try:
                 candidate = parent / (name + suffix)

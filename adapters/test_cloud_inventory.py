@@ -562,6 +562,19 @@ class InventoryTests(unittest.TestCase):
                 self.assertFalse(cloud.computer_use()["chatgpt_desktop"])
         self.assertFalse(any("evil" in str(file) for file in checked))
 
+    def test_executable_checks_duplicate_path_entries_once(self):
+        missing = self.root / "missing"
+        checked = []
+
+        def is_file(file):
+            checked.append(file)
+            return False
+
+        with patch.object(cloud, "SEARCH", (missing,) * 16), \
+                patch.object(cloud, "WINDOWS", False), patch.object(Path, "is_file", is_file):
+            self.assertIsNone(cloud.executable("codex"))
+        self.assertEqual(checked, [missing / "codex"])
+
 
 if __name__ == "__main__":
     unittest.main()
