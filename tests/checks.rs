@@ -814,7 +814,8 @@ fn a_proof_reuses_the_checks_install_without_sharing_test_writes() {
         "npm",
         &format!(
             "#!/bin/sh\ncase $* in\n\
-             ci) echo x >> '{}'; rm -rf node_modules; mkdir node_modules; touch node_modules/item ;;\n\
+             ci) echo x >> '{}'; rm -rf node_modules; mkdir node_modules; touch node_modules/item;\n\
+                 printf '%s' \"$NODE_ENV\" > node_modules/mode ;;\n\
              test) exec sh test.sh ;;\n\
              *) exit 1 ;;\nesac\n",
             count.display()
@@ -837,15 +838,18 @@ fn a_proof_reuses_the_checks_install_without_sharing_test_writes() {
         format!(
             "pwd >> '{}'\n\
              test -f node_modules/item && test ! -e node_modules/dirty || exit 0\n\
+             test \"$(cat node_modules/mode)\" = \"$NODE_ENV\" || exit 0\n\
              touch node_modules/dirty\n\
              grep -qx after code\n",
             places.display()
         ),
     )
     .unwrap();
-    let prove = || {
-        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+    let prove = |production: bool| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
+        command
             .current_dir(&work)
+            .env_clear()
             .env("PATH", repo.path())
             .env("XDG_CACHE_HOME", repo.0.path().join("cache"))
             .args(["prove", "--project"])
@@ -861,14 +865,16 @@ fn a_proof_reuses_the_checks_install_without_sharing_test_writes() {
                 "sh",
                 "-c",
                 "npm ci && npm test",
-            ])
-            .output()
-            .unwrap();
+            ]);
+        if production {
+            command.env("NODE_ENV", "production");
+        }
+        let out = command.output().unwrap();
         assert!(out.status.success(), "{out:?}");
         let said: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(said["status"], "proven", "{said}");
     };
-    prove();
+    prove(false);
     if cfg!(target_os = "macos") {
         assert_eq!(installs(&repo), 0);
         let places = fs::read_to_string(&places).unwrap();
@@ -879,8 +885,11 @@ fn a_proof_reuses_the_checks_install_without_sharing_test_writes() {
         assert_eq!(installs(&repo), 2);
     }
 
+    prove(true);
+    assert_eq!(installs(&repo), 2);
+
     fs::write(work.join("package-lock.json"), "{\"changed\":true}\n").unwrap();
-    prove();
+    prove(false);
     assert_eq!(installs(&repo), 2);
 }
 
