@@ -17,7 +17,7 @@ use super::{
     *,
 };
 use crate::{checks, transport};
-pub(super) use issues::unlinked;
+pub(crate) use issues::{seen, unlinked};
 pub(crate) use ship::Hub;
 use std::{
     collections::{BTreeMap, BTreeSet},

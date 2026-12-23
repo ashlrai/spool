@@ -153,5 +153,6 @@ Agents write most of Spool, and what is left of your plan can help. Tell your ag
 It takes an issue that is
 [ready for an agent](https://github.com/ashlrai/spool/issues?q=is%3Aopen+label%3A%22agent+ready%22),
 as [AGENTS.md](AGENTS.md) says. [CONTRIBUTING.md](CONTRIBUTING.md) is for people.
+[`spool contribute`](docs/contribute.md) lends your agents to any project that offers such issues.
 
 [MIT](LICENSE), by [Ashlr.AI](https://github.com/ashlrai)
