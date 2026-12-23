@@ -1040,3 +1040,28 @@ fn an_unknown_finding_says_which_id_and_where_to_look() {
     assert!(err.contains("finding not found: missing"), "{err}");
     assert!(err.contains("spool news status"), "{err}");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_fetched_link_that_is_not_https_is_dropped() {
+    for bad in [
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "http://github.com/ollama/ollama/releases",
+        "https://github.com/ollama/ollama/releases next",
+        "https://github.com/ollama/ollama/releases\u{200b}",
+    ] {
+        let f = Factory::new();
+        let mut page: Value = serde_json::from_str(&changelog(&[("a", "v1")])).unwrap();
+        page["sources"]["ollama"]["url"] = json!(bad);
+        page["sources"]["ollama"]["entries"][0]["url"] = json!(bad);
+        serve_changelog(f.root(), &page.to_string());
+        let view = check_news(&f);
+        let rows = view["sources"].as_array().unwrap();
+        let ollama = rows.iter().find(|s| s["id"] == "ollama").unwrap();
+        assert_eq!(ollama["url"], "", "{bad}");
+        assert_eq!(ollama["latest"]["url"], "", "{bad}");
+        let news = saved_news(&f);
+        assert_eq!(news["entries"]["a"]["url"], "", "{bad}");
+    }
+}

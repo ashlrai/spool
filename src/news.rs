@@ -274,7 +274,7 @@ impl News {
             if !page.ok {
                 continue;
             }
-            feed.url = page.url;
+            feed.url = safe_url(page.url);
             // Many pages name only the day, so the last reading's own day counts too.
             let since = match feed.read_at {
                 0 => at,
@@ -313,7 +313,7 @@ impl News {
                         // Copied into goals later, where no reader's check applies.
                         title: row.title.chars().filter(|c| !hidden(*c)).collect(),
                         at: row.at,
-                        url: row.url,
+                        url: safe_url(row.url),
                         text: wanted.then_some(row.text),
                         found_at: at,
                         rank: n,
@@ -472,6 +472,14 @@ fn hidden(c: char) -> bool {
         || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{feff}'
             | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
             | '\u{2060}'..='\u{206f}' | '\u{e0000}'..='\u{e0fff}')
+}
+
+fn safe_url(url: String) -> String {
+    if url.starts_with("https://") && !url.chars().any(|c| hidden(c) || c.is_whitespace()) {
+        url
+    } else {
+        String::new()
+    }
 }
 
 /// The whole of what a reader can say. A link or a hidden character has no
