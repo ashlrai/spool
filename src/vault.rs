@@ -794,6 +794,10 @@ fn dotenv(line: &str) -> Option<(&str, &str)> {
         .find_map(|q| Some(value.trim().strip_prefix(*q)?.split_once(*q)?.0));
     // A tab before a comment ends the value as a space does.
     let value = quoted.unwrap_or_else(|| {
+        let value = value.trim();
+        if value.starts_with('#') {
+            return "";
+        }
         let mut parts = value.split(" #").flat_map(|v| v.split("\t#"));
         parts.next().unwrap_or_default().trim()
     });
