@@ -828,6 +828,11 @@ for (zone,label) in [("America/New_York","Dec 25, 2:59 AM EST"),("Europe/Berlin"
     precondition(view.expiration == label && view.boost == "Jan 3, 4 PM PT" && view.deadline == label && view.buttons == [reset])
     precondition(childReads.values.reduce(0){ $0+max(0,$1-2) } == 0)
 }
+let trailingBanner = node("AXGroup",["AXSubrole":"AXApplicationGroup","AXDescription":"2x usage and a free reset"],[
+    node("AXGroup",[:],[node("AXStaticText",["AXValue":"As a holiday gift, you get up to 2x usage until Jan 3, 4 PM PT, plus a limit reset to use by Dec 25, 2:59 AM EST. Terms apply."])])])
+precondition(rows([week],[trailingBanner]) == [week])
+let trailingView = try View()
+precondition(trailingView.boost.isEmpty && trailingView.deadline.isEmpty)
 // Confirm a free reset only if everything in its confirmation was read.
 let deadline = Int(Date().timeIntervalSince1970) + 86400
 let format = DateFormatter()
