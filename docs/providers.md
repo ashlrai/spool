@@ -6,7 +6,7 @@ says how to start the worker, which account pays and how much may be used.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/agents-dark.webp">
-  <img src="images/agents.webp" alt="The Agents page of the app. Six workers, each with the computer it runs on, what pays for it and whether it is busy.">
+  <img src="images/agents.webp" alt="The page Everything of the app with a made-up factory. The agents stand below their makers, each with its account, what is left of it, whether it works, and a switch to turn it off.">
 </picture>
 
 ```sh

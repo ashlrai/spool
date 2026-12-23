@@ -41,7 +41,7 @@ the layers in every look, open `Spool.icon` in Icon Composer, which comes with X
 | `type.py` | Spool's letters, for headings and for the picture beside a link to a page, which `site/card.mjs` draws. Two o's in a row become the thread |
 | `logos.py` | The marks of other tools on the website, in one file |
 | `film.mjs` | The film at the top of the README and its still |
-| `desktop/tests/pictures.spec.ts` | The loop, the spools and the fleet map in `docs/images`, and the picture for shared links, from the app and the factory that builds Spool |
+| `desktop/tests/pictures.spec.ts` | The pictures of the app in `docs/images`, and the one for shared links. The loop, the spools and the fleet map show the factory that builds Spool, all others a made-up one |
 
 Draw the last ones again when these views of the app change:
 
@@ -50,8 +50,8 @@ cd desktop && npx vite build && SPOOL_FACTORY=~/factory/pool.json npx playwright
 ```
 
 It takes seconds, needs a `spool` that can read this factory, and changes nothing in it. Look
-at every picture before you publish it, since it shows real accounts, computers and jobs. So no
-release does this by itself.
+at the loop, the spools and the fleet map before you publish them, since they show real accounts,
+computers and jobs. So no release does this by itself.
 
 `test_site.py` checks that the website and the film show what is in this
 repository and load nothing from anywhere else.
