@@ -211,7 +211,7 @@ test('a dot has no limit to show, and says what is free and what is not',async({
     about:'Talking to it takes nothing from the limits of ChatGPT.'}
   const {pool,account,tip}=await open(page,{accounts:[claude,duet,dot,...never]})
   await expect(headings(pool)).toHaveText(['Subscriptionsleftresets','Persistent agents','Not read yet'])
-  await expect(account('OpenAI Dot')).toHaveText('OpenAI Dotno limit for conversations')
+  await expect(account('OpenAI Dot')).toHaveText('OpenAI Dotno limit to show')
   // It stands alone below the name, so it begins like a sentence.
   expect(await account('OpenAI Dot').locator('small').evaluate(e=>getComputedStyle(e,'::first-letter').textTransform)).toBe('uppercase')
   expect(await cutOff(pool.locator('.account b,.account small'))).toEqual([])
