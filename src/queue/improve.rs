@@ -285,6 +285,10 @@ struct Area {
     /// Tests for this area alone. Runs inside a clean copy of the project.
     #[schemars(length(min = 1))]
     test: Vec<String>,
+    /// Run independent proof tests side by side, giving each run this many seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 3600))]
+    parallel_proof_seconds: Option<u64>,
     /// What a worker has to be able to do to change it. Each is one of the
     /// `capabilities` in your pool.
     #[serde(default)]
@@ -357,6 +361,12 @@ impl Program {
             ensure!(
                 !a.files.is_empty() && !a.tests.is_empty() && command(&a.test),
                 "area {} needs files, tests and a test command",
+                a.id
+            );
+            ensure!(
+                a.parallel_proof_seconds
+                    .is_none_or(|n| (1..=3600).contains(&n)),
+                "area {} needs 1–3600 seconds for each parallel proof run",
                 a.id
             );
             let all: Vec<_> = a.files.iter().chain(&a.tests).chain(&a.read).collect();
@@ -1104,8 +1114,15 @@ impl Round<'_> {
         let at = self.tree.head()?;
         let memory = checks::home(&self.tree.dir)?;
         let project = [self.tree.dir.as_path(), Path::new(&at), &memory];
-        self.q
-            .improve(&job, self.pool, &path, &tests, "", Some((project, lot)))?;
+        let parallel = self.program.areas[next.index].parallel_proof_seconds;
+        self.q.improve(
+            &job,
+            self.pool,
+            &path,
+            &tests,
+            "",
+            Some((project, lot, parallel)),
+        )?;
         Ok(Some(job))
     }
 

@@ -796,6 +796,56 @@ fn a_first_plan_installs_packages_once_for_all_that_it_tries() {
 }
 
 #[test]
+fn parallel_proof_runs_each_version_once_in_its_own_checkout() {
+    let repo = Repo::plain(&[("code", "before\n"), ("test.sh", "")]);
+    let [old, work, seen] = ["old", "work", "seen"].map(|name| repo.0.path().join(name));
+    for dir in [&old, &work, &seen] {
+        fs::create_dir(dir).unwrap();
+    }
+    fs::write(old.join("code"), "before\n").unwrap();
+    fs::write(work.join("code"), "after\n").unwrap();
+    fs::write(
+        work.join("test.sh"),
+        r#"set -eu
+side=$(cat code)
+other=before
+if [ "$side" = before ]; then other=after; fi
+printf '%s\n' "$PWD" >> "$1/$side.runs"
+echo "$side" > own-marker
+touch "$1/$side.ready"
+until [ -f "$1/$other.ready" ]; do sleep 0.01; done
+test "$(cat own-marker)" = "$side"
+test "$side" = after
+"#,
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(&work)
+        .env("SPOOL_CORES", "2")
+        .args(["prove", "--project"])
+        .arg(repo.root())
+        .arg("--memory")
+        .arg(repo.0.path().join("memory"))
+        .args(["--at", "HEAD", "--original"])
+        .arg(&old)
+        .args(["--test-file", "test.sh", "--parallel", "--seconds", "30"])
+        .args(["--", "sh", "test.sh"])
+        .arg(&seen)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()["status"],
+        "proven"
+    );
+    let [before, after] =
+        ["before.runs", "after.runs"].map(|name| fs::read_to_string(seen.join(name)).unwrap());
+    assert_eq!(before.lines().count(), 1, "{before}");
+    assert_eq!(after.lines().count(), 1, "{after}");
+    assert_ne!(before, after);
+}
+
+#[test]
 fn a_proof_reuses_the_checks_install_without_sharing_test_writes() {
     let repo = Repo::new(
         json!([{

@@ -1329,7 +1329,7 @@ fn answer(top: &Path, heard: &Receiver<Heard>) -> Result<()> {
         if let Some(mut proof) = work.proof {
             // So everything that the tests start ends with them.
             proof.seconds = proof.seconds.or(Some(3600));
-            let (_turn, began) = (cores::take(None), Instant::now());
+            let (_turn, began) = (cores::take_proof(proof.parallel), Instant::now());
             let why = proof.run(&source, &memory)?;
             let habit = Habit {
                 seconds: began.elapsed().as_secs_f64(),

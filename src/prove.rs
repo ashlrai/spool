@@ -45,7 +45,10 @@ pub struct Options {
     /// Stop each test run after this many seconds.
     #[arg(long, value_parser = clap::value_parser!(u64).range(1..=3600))]
     seconds: Option<u64>,
-    /// The test command, run first on the change and then without it.
+    /// The two runs are independent and may run at the same time.
+    #[arg(long, requires_all = ["project", "seconds"], conflicts_with = "shorter")]
+    parallel: bool,
+    /// The test command, run on the change and without it.
     #[arg(last = true, required = true)]
     command: Vec<String>,
 }
@@ -130,13 +133,18 @@ fn passes(
     command: &[String],
     dir: &Path,
     last: Option<u64>,
+    share: Option<usize>,
 ) -> Result<Option<bool>> {
     let limit = seconds.or(last.map(|last| 4 * last + SPARE));
     // Output could carry text from the change.
     let mut run = Command::new(&command[0]);
     run.args(&command[1..])
         .current_dir(dir)
-        .envs(cores::given())
+        .envs(
+            share
+                .map(|n| ("SPOOL_CORES", n.to_string()))
+                .or_else(cores::given),
+        )
         .envs(transport::lent());
     // With --seconds the shared runner puts the test in a group of its own and
     // stops that group at the limit, including what a finished test left behind.
@@ -266,14 +274,15 @@ fn with(
     command: &[String],
     dir: &Path,
     last: Option<u64>,
+    share: Option<usize>,
 ) -> Result<std::result::Result<u64, &'static str>> {
     let began = Instant::now();
-    let mut passed = passes(seconds, command, dir, last)?;
+    let mut passed = passes(seconds, command, dir, last, share)?;
     let first = began.elapsed().as_secs();
     let mut took = first;
     if passed == Some(false) {
         let retry = Instant::now();
-        passed = passes(seconds, command, dir, last)?;
+        passed = passes(seconds, command, dir, last, share)?;
         took = first.max(retry.elapsed().as_secs());
     }
     Ok(match passed {
@@ -297,6 +306,8 @@ pub(crate) struct Proof {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     packages: Option<checks::ProofPackages>,
     pub(crate) seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) parallel: bool,
 }
 
 impl Proof {
@@ -314,6 +325,7 @@ impl Proof {
                 .map_or_else(Vec::new, checks::Plan::proof_keep),
             packages: plan.and_then(|plan| plan.proof_packages(&opts.command)),
             seconds: opts.seconds,
+            parallel: opts.parallel,
             ..Self::default()
         };
         if !opts.shorter {
@@ -326,7 +338,7 @@ impl Proof {
         Ok(proof)
     }
 
-    /// The change comes first. Cached packages are copied into separate trees.
+    /// Cached packages are copied into separate trees.
     pub(crate) fn run(&self, source: &Source, memory: &Path) -> Result<Option<&'static str>> {
         let mut kept = checks::Kept::take_proof(memory, &self.keep)?;
         let cached = self.packages.as_ref().and_then(|packages| {
@@ -343,7 +355,35 @@ impl Proof {
         let last = fs::read_to_string(&known).ok();
         let last = last.and_then(|s| s.parse().ok());
         let last = last.filter(|s| *s < 86_400);
-        let took = match with(self.seconds, command, here, last)? {
+        let slots = cores::given().and_then(|(_, n)| n.parse::<usize>().ok());
+        if self.parallel
+            && self.seconds.is_some()
+            && let (Some(without), Some(slots)) = (&self.without, slots.filter(|&n| n >= 2))
+            && (cached.is_some() || self.keep.is_empty())
+        {
+            let staged;
+            let there = if let Some((_, folders)) = &cached {
+                folders[1].path()
+            } else {
+                staged = kept.stage_proof(source, without)?;
+                staged.path()
+            };
+            let (changed, unchanged) = std::thread::scope(|scope| {
+                let unchanged = scope.spawn(|| self.without(command, there, None, Some(slots / 2)));
+                let changed = with(self.seconds, command, here, last, Some(slots - slots / 2));
+                (changed, unchanged.join())
+            });
+            return match changed? {
+                Ok(took) => {
+                    fs::write(&known, took.to_string())?;
+                    let passed = unchanged
+                        .map_err(|_| anyhow::anyhow!("the unchanged proof panicked"))??;
+                    Ok(Self::verdict(passed, true))
+                }
+                Err(why) => Ok(Some(why)),
+            };
+        }
+        let took = match with(self.seconds, command, here, last, None)? {
             Ok(took) => took,
             Err(why) => return Ok(Some(why)),
         };
@@ -357,13 +397,36 @@ impl Proof {
             kept.lay(source, without)?;
             &kept.dir
         };
+        Ok(Self::verdict(
+            self.without(command, there, Some(took), None)?,
+            self.parallel,
+        ))
+    }
+
+    fn without(
+        &self,
+        command: &[String],
+        there: &Path,
+        took: Option<u64>,
+        share: Option<usize>,
+    ) -> Result<Option<bool>> {
         // They can pass where an older test fails that uses a changed helper.
-        for command in self.alone.iter().chain([command]) {
-            if passes(self.seconds, command, there, Some(took))? != Some(true) {
-                return Ok(None);
+        for command in self.alone.as_deref().into_iter().chain([command]) {
+            let passed = passes(self.seconds, command, there, took, share)?;
+            if passed != Some(true) {
+                return Ok(passed);
             }
         }
-        Ok(Some("test-proves-nothing"))
+        Ok(Some(true))
+    }
+
+    fn verdict(passed: Option<bool>, parallel: bool) -> Option<&'static str> {
+        match passed {
+            Some(true) => Some("test-proves-nothing"),
+            // Contention may slow a concurrent run; that is not evidence.
+            None if parallel => Some("tests-hang"),
+            _ => None,
+        }
     }
 }
 
@@ -407,12 +470,12 @@ fn refusal(opts: &Options) -> Result<Option<&'static str>> {
     if let Some(why) = refused(opts, &here)? {
         return Ok(Some(why));
     }
-    let _turn = cores::take(None);
+    let _turn = cores::take_proof(opts.parallel);
     if let (Some(repo), Some(memory)) = (&opts.project, &opts.memory) {
         let source = checks::source(repo, memory)?;
         return Proof::new(&source, opts, &here)?.run(&source, memory);
     }
-    let took = match with(opts.seconds, &opts.command, &here, None)? {
+    let took = match with(opts.seconds, &opts.command, &here, None, None)? {
         Ok(took) => took,
         Err(why) => return Ok(Some(why)),
     };
@@ -427,7 +490,13 @@ fn refusal(opts: &Options) -> Result<Option<&'static str>> {
         fs::create_dir_all(to.parent().context("missing test directory")?)?;
         place(&here.join(name), &to)?;
     }
-    let also = passes(opts.seconds, &opts.command, without.path(), Some(took))?;
+    let also = passes(
+        opts.seconds,
+        &opts.command,
+        without.path(),
+        Some(took),
+        None,
+    )?;
     Ok((also == Some(true)).then_some("test-proves-nothing"))
 }
 
@@ -454,7 +523,9 @@ mod tests {
             "test -f warm && exit 0; touch warm; sleep 2; exit 1",
         ]
         .map(str::to_owned);
-        let took = with(None, &command, dir.path(), None).unwrap().unwrap();
+        let took = with(None, &command, dir.path(), None, None)
+            .unwrap()
+            .unwrap();
         assert!(took >= 2, "the cold attempt took longer than {took}s");
     }
 
@@ -482,6 +553,7 @@ mod tests {
             at: Some("main".into()),
             memory: Some(memory.clone()),
             seconds: None,
+            parallel: false,
             command: ["sh", "check"].map(str::to_owned).into(),
         };
         fs::write(work.join("code"), "new").unwrap();

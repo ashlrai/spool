@@ -164,6 +164,15 @@ pub(crate) fn take(cores: Option<usize>) -> Turn {
     }
 }
 
+pub(crate) fn take_proof(parallel: bool) -> Turn {
+    let available = if OWN.load(Ordering::Relaxed) == 0 {
+        jobs().div_ceil(2)
+    } else {
+        jobs()
+    };
+    take((parallel && available >= 2).then_some(2))
+}
+
 /// Wait like `take`, for work that another computer may do meanwhile. None when
 /// it did.
 pub(crate) fn take_unless(cores: usize, gone: impl Fn() -> bool) -> Option<Turn> {

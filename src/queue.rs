@@ -926,7 +926,7 @@ impl Queue<'_> {
         mission: &Path,
         tests: &[String],
         note: &str,
-        project: Option<([&Path; 3], Option<improve::Lot>)>,
+        project: Option<([&Path; 3], Option<improve::Lot>, Option<u64>)>,
     ) -> Result<Value> {
         let path = find(mission)?;
         let mut mission: Mission = read(&path)?;
@@ -956,7 +956,7 @@ impl Queue<'_> {
         ];
         for (flag, value) in ["--project", "--at", "--memory"]
             .iter()
-            .zip(project.iter().flat_map(|(paths, _)| paths))
+            .zip(project.iter().flat_map(|(paths, _, _)| paths))
         {
             verify.extend([(*flag).into(), text(value)?]);
         }
@@ -965,6 +965,8 @@ impl Queue<'_> {
         }
         if tests.is_empty() {
             verify.push("--shorter".into());
+        } else if let Some(seconds) = project.as_ref().and_then(|(_, _, seconds)| *seconds) {
+            verify.extend(["--parallel".into(), "--seconds".into(), seconds.to_string()]);
         }
         verify.push("--".into());
         verify.append(&mut mission.verify);
@@ -976,7 +978,7 @@ impl Queue<'_> {
         mission.goal.push_str(note);
         let parent = path.parent().context("missing parent")?;
         let mut snapshot = Snapshot::frozen(mission, parent, pool)?;
-        snapshot.identity.trial = project.and_then(|(_, lot)| lot);
+        snapshot.identity.trial = project.and_then(|(_, lot, _)| lot);
         self.publish(id.into(), 0, snapshot)
     }
 

@@ -118,6 +118,31 @@ fn first_change_clock(f: &Factory, args: &[&str]) -> std::process::Output {
 
 #[cfg(unix)]
 #[test]
+#[ignore = "offline performance fixture; run explicitly with --ignored --nocapture"]
+fn first_change_clock_with_a_one_second_check() {
+    let f = first_change_fixture();
+    let app = f.root().join("app");
+    fs::write(
+        app.join("Makefile"),
+        "test-hello:\n\tsleep 1\n\tpython3 -B -m unittest test_hello\n",
+    )
+    .unwrap();
+    f.commit("Run one slow check");
+    f.program(json!({"aim":"Let a greeting name its recipient.",
+        "areas":[{"id":"hello","files":["hello.py"],"tests":["test_hello.py"],
+            "test":["make","test-hello"],"parallel_proof_seconds":60}],
+        "judges":["bob"],"budget":4}));
+    let run = first_change_clock(&f, &[]);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    println!("{}", String::from_utf8_lossy(&run.stdout));
+}
+
+#[cfg(unix)]
+#[test]
 fn first_change_clock_times_setup_checks_and_a_proven_change() {
     let f = first_change_fixture();
     let head = f.git(&["rev-parse", "HEAD"]);

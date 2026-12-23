@@ -1074,8 +1074,7 @@ impl ProofPackages {
                 {
                     return None;
                 }
-                let folder = kept.proof_copy().ok()?;
-                source.lay(folder.path(), &Files::new(), files).ok()?;
+                let folder = kept.stage_proof(source, files).ok()?;
                 let shelf = Shelf::open(memory, &self.build, &key).ok()??;
                 shelf.fill(&self.build, folder.path()).then_some(folder)
             })
@@ -1204,6 +1203,12 @@ const PROOF_BUILD: &str = ".proof-tree";
 impl Kept {
     fn proof_copy(&self) -> std::io::Result<tempfile::TempDir> {
         tempfile::tempdir_in(self.list.with_extension(""))
+    }
+
+    pub(crate) fn stage_proof(&self, source: &Source, files: &Files) -> Result<tempfile::TempDir> {
+        let dir = self.proof_copy()?;
+        source.lay(dir.path(), &Files::new(), files)?;
+        Ok(dir)
     }
 
     pub(crate) fn take_proof(memory: &Path, keep: &[String]) -> Result<Self> {
