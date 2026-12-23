@@ -137,8 +137,9 @@ func parent(_ n: AXUIElement) throws -> AXUIElement {
     return value as! AXUIElement
 }
 
-func inside(_ root: AXUIElement, _ grouped: [AXUIElement:[AXUIElement]]) throws -> [AXUIElement] {
+func inside(_ root: AXUIElement, _ grouped: [AXUIElement:[AXUIElement]], skipping: AXUIElement? = nil) throws -> [AXUIElement] {
     var todo=grouped[root] ?? [], out=[AXUIElement]()
+    if let skipping { todo.removeAll { CFEqual($0,skipping) } }
     for _ in 0..<1800 {
         guard let n=todo.popLast() else {return out}
         out.append(n)
@@ -154,11 +155,12 @@ func meter(_ bar: AXUIElement, _ panel: AXUIElement, _ grouped: [AXUIElement:[AX
     let readable = value.count <= 80 && value.range(of:#"^([0-9.]+%|\$[0-9.,]+ / \$[0-9.,]+ USD) used$"#, options:.regularExpression) != nil
     var reset = "", p = bar
     for _ in 0..<6 where reset.isEmpty {
+        let seen = p
         p = try knownParents[p].unwrap()
         if CFEqual(p,panel) {break}
-        let scope=try inside(p,grouped)
+        let scope=try inside(p,grouped,skipping:seen)
         // Past its own card, a reset can belong to another meter.
-        if scope.filter({role($0)=="AXLevelIndicator"}).count != 1 {break}
+        if scope.contains(where:{role($0)=="AXLevelIndicator"}) {break}
         let resets=scope.filter{role($0)=="AXStaticText"}.map{text($0,"AXValue")}.filter{
             $0.range(of:#"^Resets (?:at|[A-Za-z]{3,9}) [0-9]{1,2}:[0-9]{2} [AP]M$"#, options:.regularExpression) != nil
         }

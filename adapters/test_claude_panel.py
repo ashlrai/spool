@@ -494,7 +494,7 @@ FileHandle.standardOutput.write(result)
 # the ones that ask macOS, so no permission, app or window is involved.
 CLAUDE_FIXTURE = r"""
 var fields = [AXUIElement:[String:Any]](), page = AXUIElementCreateApplication(900_000), extraPages = [AXUIElement]()
-var reads = [AXUIElement:Int](), childReads = [AXUIElement:Int](), pressed = [AXUIElement](), modal = page
+var reads = [AXUIElement:Int](), childReads = [AXUIElement:Int](), valueReads = [AXUIElement:Int](), pressed = [AXUIElement](), modal = page
 func press(_ b: AXUIElement, _ area: AXUIElement) throws {
     pressed.append(b)
     if pressed.count > 1 { return }
@@ -505,6 +505,7 @@ func press(_ b: AXUIElement, _ area: AXUIElement) throws {
 func attr(_ node: AXUIElement, _ key: String) -> CFTypeRef? {
     if key == "AXRole" { reads[node,default:0] += 1 }
     if key == "AXChildren" { childReads[node,default:0] += 1 }
+    if key == "AXValue" { valueReads[node,default:0] += 1 }
     return fields[node]?[key] as CFTypeRef?
 }
 func areas(_ site: UsageSite = .claude) throws -> [AXUIElement] { [page] + extraPages }
@@ -537,13 +538,22 @@ let credit = ["Claude Duet credit","$3.48 / $15 USD used","Resets Fri 6:00 PM"]
 let day = ["24-hour limit","$3.21 / $20 USD used","Resets at 9:08 AM"]
 precondition(rows([day,credit,week]) == [week,credit,day])
 childReads = [:]
+valueReads = [:]
 let deepWeek = deepCard(week[0],week[1],week[2])
 let deepCredit = deepCard(credit[0],credit[1],credit[2])
 precondition(rows([],[deepWeek,deepCredit]) == [week,credit])
 precondition(childReads.values.reduce(0){ $0+max(0,$1-2) } == 0)
+precondition(valueReads.count == 6 && valueReads.values.allSatisfy { $0 == 1 })
 // Duet can show no reset before its first use. Never lend it another meter's.
 let unused = [day[0],"$0 / $20 USD used",""]
 precondition(rows([unused,credit,week]) == [week,credit,unused])
+let nestedUnused = node("AXGroup",[:],[node("AXGroup",[:],[card(unused[0],unused[1],unused[2])])])
+valueReads = [:]
+precondition(rows([],[node("AXGroup",[:],[deepWeek,nestedUnused])]) == [week,unused])
+precondition(valueReads.count == 6 && valueReads.values.allSatisfy { $0 == 1 })
+let crowded = node("AXGroup",[:],[node("AXGroup",[:],[card(week[0],week[1],"")]),
+                                  node("AXLevelIndicator"),node("AXStaticText",["AXValue":week[2]])])
+precondition(rows([],[crowded]) == nil)
 precondition(rows([week,[credit[0],"Unlimited",credit[2]]]) == [week,[credit[0],"",credit[2]]])
 for bad in [["This week","70% used",""],["This week","70%",week[2]],["This week","",week[2]]] {
     precondition(rows([bad,credit,day]) == nil)
