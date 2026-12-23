@@ -6,9 +6,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs;
 use std::{
+    collections::BTreeMap,
     fs::File,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -234,6 +238,37 @@ pub fn run_dir(state: &Path, id: &str) -> Result<PathBuf> {
     Ok(state.join("runs").join(id))
 }
 
+static LOCAL_RUNS: RwLock<BTreeMap<PathBuf, usize>> = RwLock::new(BTreeMap::new());
+
+pub(crate) struct RunLock {
+    dir: PathBuf,
+    _file: File,
+}
+
+pub(crate) fn lock_run(dir: &Path) -> Result<RunLock> {
+    let file = lock(&dir.join("lock"))?;
+    let dir = dir.to_owned();
+    *LOCAL_RUNS
+        .write()
+        .expect("local runs")
+        .entry(dir.clone())
+        .or_default() += 1;
+    Ok(RunLock { dir, _file: file })
+}
+
+impl Drop for RunLock {
+    fn drop(&mut self) {
+        // Forget the run before dropping its lock. A concurrent read can probe
+        // the file in this gap, but cannot mistake an unlocked run for a live one.
+        let mut runs = LOCAL_RUNS.write().expect("local runs");
+        let count = runs.get_mut(&self.dir).expect("registered run");
+        *count -= 1;
+        if *count == 0 {
+            runs.remove(&self.dir);
+        }
+    }
+}
+
 /// The folder of a run that has started.
 pub fn past_run(state: &Path, id: &str) -> Result<PathBuf> {
     let dir = run_dir(state, id)?;
@@ -380,7 +415,12 @@ impl Reservation {
         let Ok(dir) = run_dir(state, run) else {
             return true;
         };
-        let works = crate::activity::alive(&dir);
+        let local = LOCAL_RUNS.read().expect("local runs").contains_key(&dir);
+        let works = local || {
+            #[cfg(test)]
+            LIVENESS_PROBES.set(LIVENESS_PROBES.get() + 1);
+            crate::activity::alive(&dir)
+        };
         let late = self.until.is_some_and(|end| end <= now());
         if works != late {
             return works;
@@ -421,6 +461,11 @@ impl Reservation {
             rec.id
         )
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static LIVENESS_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Only these windows wait for a collector. A failed poll says nothing about
@@ -1341,6 +1386,47 @@ mod tests {
     }
 
     #[test]
+    fn capacity_liveness_at_scale() -> Result<()> {
+        for total in [10, 100, 1_000] {
+            let state = tempfile::tempdir()?;
+            let state = state.path();
+            let call = || Reservation {
+                groups: vec!["account".into()],
+                step: 1,
+                role: "writer".into(),
+                total_units: 1,
+                until: Some(now() + LONGEST),
+                first: false,
+            };
+            let mut ledger = Ledger::default();
+            let mut guards = vec![];
+            for n in 0..=total {
+                let id = format!("run-{n}");
+                let dir = run_dir(state, &id)?;
+                fs::create_dir_all(&dir)?;
+                guards.push(lock_run(&dir)?);
+                if n != total {
+                    ledger.pending.insert(id, call());
+                }
+            }
+            ledger.save(state)?;
+            LIVENESS_PROBES.set(0);
+            let id = format!("run-{total}");
+            change(state, |ledger| {
+                assert_eq!(ledger.pending.len(), total);
+                ledger.pending.insert(id.clone(), call());
+                Ok(())
+            })?;
+            let reserve = LIVENESS_PROBES.replace(0);
+            release(state, &id)?;
+            let settle = LIVENESS_PROBES.get();
+            println!("{total} pending reservations: reserve={reserve}, settle={settle}");
+            assert_eq!((reserve, settle), (0, 0));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_call_keeps_its_place_as_long_as_its_agent_may_work() -> Result<()> {
         let state = tempfile::tempdir()?;
         let state = state.path();
@@ -1360,6 +1446,22 @@ mod tests {
         assert!(held()?);
         called(state, now() - LONGEST, None);
         assert!(!held()?);
+        Ok(())
+    }
+
+    #[test]
+    fn a_dropped_run_lock_goes_through_recovery_on_the_next_load() -> Result<()> {
+        let state = tempfile::tempdir()?;
+        let state = state.path();
+        let dir = called(state, now(), Some(1));
+        let waits = lock_run(&dir)?;
+        LIVENESS_PROBES.set(0);
+        assert!(Ledger::load(state)?.pending.contains_key("job"));
+        assert_eq!(LIVENESS_PROBES.get(), 0);
+        drop(waits);
+        assert!(!Ledger::load(state)?.pending.contains_key("job"));
+        assert_eq!(LIVENESS_PROBES.get(), 1);
+        assert_eq!(Ledger::load(state)?.spent["account"], 1);
         Ok(())
     }
 
