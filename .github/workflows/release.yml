@@ -1,23 +1,29 @@
 name: Draft release
+run-name: ${{ inputs.version && format('Build {0}', inputs.version) || 'Build trial' }}
 on:
   workflow_dispatch:
     inputs:
-      tag:
-        description: Existing stable version tag at the selected main commit (vX.Y.Z). Leave it empty to try every build of any branch and release nothing
+      version:
+        description: Stable version in the selected main commit (vX.Y.Z). Leave it empty for a trial
+        required: false
+        type: string
+      commit:
+        description: Exact main commit for a release (not needed for a trial)
         required: false
         type: string
 
 permissions: {}
 concurrency:
-  group: spool-release-${{ inputs.tag && 'public' || github.ref }}
+  group: spool-release-${{ inputs.version && 'public' || github.ref }}
   cancel-in-progress: false
 
 env:
-  SPOOL_RELEASE_TAG: ${{ inputs.tag }}
+  SPOOL_RELEASE_TAG: ${{ inputs.version }}
+  SPOOL_RELEASE_COMMIT: ${{ inputs.commit }}
 
 jobs:
   gate:
-    if: github.repository_id == '1505198232' && github.repository == 'ashlrai/spool' && (github.ref == 'refs/heads/main' || !inputs.tag)
+    if: github.repository_id == '1505198232' && github.repository == 'ashlrai/spool' && (github.ref == 'refs/heads/main' || !inputs.version)
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -48,7 +54,7 @@ jobs:
     # Holds the signing secrets, for the Mac builds of a release alone. See docs/signing.md.
     # An empty name means no environment, so everything else builds without one.
     environment:
-      name: ${{ inputs.tag && matrix.bundle == 'app' && 'signing' || '' }}
+      name: ${{ inputs.version && matrix.bundle == 'app' && 'signing' || '' }}
       deployment: false
     strategy:
       # One run shows what is wrong on every system.
@@ -243,7 +249,7 @@ jobs:
           retention-days: 1
 
   attest:
-    if: inputs.tag
+    if: inputs.version
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -274,7 +280,7 @@ jobs:
           retention-days: 1
 
   draft:
-    if: inputs.tag
+    if: inputs.version
     needs: attest
     runs-on: ubuntu-24.04
     # The packages can be ready before the checks of the same commit.
@@ -296,7 +302,7 @@ jobs:
           name: spool-provenance
           path: target/provenance/
           digest-mismatch: error
-      - name: Recheck the tag and CI, verify every attestation and create a draft only
+      - name: Verify the commit's checks and attestations, then create an unpublished draft
         run: python3 -I -S -O release/spool_release.py draft
         env:
           GH_TOKEN: ${{ github.token }}

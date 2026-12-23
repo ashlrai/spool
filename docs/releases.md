@@ -320,10 +320,11 @@ python3 -B release/publish.py
 ```
 
 It fetches the newest `main` and takes the version in the files, or, if that is taken, the
-next one. It commits that to `main`, together with [what is new](#say-what-is-new), tags it
-and starts the [release workflow](../.github/workflows/release.yml). The packages are built
-while the checks of that commit run, and only if all of them are green does it make the
-release public. While `main` is red it begins none. Last it writes the version, the links and the sizes of the apps into
+next one. It commits that to `main`, together with [what is new](#say-what-is-new),
+and starts the [release workflow](../.github/workflows/release.yml). Packages build
+while that commit's checks run. Publishing creates the tag at that exact commit,
+only after its checks pass. If they fail, the version stays available for the next
+attempt. While `main` is red it begins none. Last it writes the version, the links and the sizes of the apps into
 `site/release.json` and pushes that, and the website shows them.
 Nobody confirms a step. If it stops, run it again. It finishes the release
 it had begun, unless its build failed, and then takes up what came since. An

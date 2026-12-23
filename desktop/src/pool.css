@@ -61,9 +61,9 @@
 .account>.may{grid-column:2/-1;grid-row:2;display:flex;flex-wrap:wrap;column-gap:8px;margin-left:4px;text-align:left;color:var(--quiet)}
 .account.full>.may{grid-row:auto}
 /* A persistent agent: whether it is there, and what is left where it has a limit. */
-.mate>.share{grid-column:4/-1}
+.account.mate{grid-template-columns:28px auto minmax(0,1fr) auto}
 .mate.working>:is(small,em){color:var(--good)}
-.mate.waits>em{color:var(--warn)}
+.mate.waits>:is(small,em){color:var(--warn)}
 /* What is left of the limit to watch, and thinner below it that of the other one. */
 .threads{grid-area:2/2/3/-1;align-self:start;display:grid;gap:1px;margin-left:4px;--thread-width:3px}
 .account.part>.threads{grid-area:3/2/4/-1}

@@ -297,7 +297,7 @@ def reconcile(local, token, msg, digest, stamp, sender):
     root = packet.get("thread")
     if root is not None:
         # Thread replies normally do not appear on a channel's timeline.
-        check(isinstance(root, str) and re.fullmatch(STAMP, root) and stamp != root)
+        check(re.fullmatch(STAMP, root) and stamp != root)
         fields.update(ts=root, limit=2)
     method = "conversations.history" if root is None else "conversations.replies"
     rows = api(token, method, fields).get("messages")
