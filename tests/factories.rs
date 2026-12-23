@@ -493,3 +493,26 @@ fn a_name_with_control_characters_explains_why_it_was_rejected() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("control"), "{stderr}");
 }
+
+#[test]
+fn a_record_with_a_relative_pool_is_not_listed() {
+    let here = Computer::new();
+    let dir = here.factory("steady");
+    here.run(&dir, &["factories"]);
+    let other = here.factory("other");
+    let records = here.path("config/spool/factories");
+    fs::write(
+        records.join("relative.json"),
+        json!({"pool": "pool.json", "name": "relative"}).to_string(),
+    )
+    .unwrap();
+
+    let list = here.run(&other, &["factories", "--names"]);
+    let rows = list["factories"].as_array().unwrap();
+    assert!(!rows.iter().any(|row| row["name"] == "relative"));
+    assert_eq!(here.records(), 2);
+
+    assert_eq!(here.list().len(), 1);
+    assert_eq!(here.list()[0]["name"], "steady");
+    assert_eq!(here.records(), 1);
+}

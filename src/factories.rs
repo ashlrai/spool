@@ -127,7 +127,7 @@ pub(crate) fn known(here: Option<&Path>) -> Vec<Factory> {
 fn pool_kept(bytes: &[u8]) -> Option<Factory> {
     let value: Value = serde_json::from_slice(bytes).ok()?;
     let pool = PathBuf::from(value.get("pool")?.as_str()?);
-    if pool.as_os_str().is_empty() {
+    if !pool.is_absolute() {
         return None;
     }
     Some(Factory { pool, name: None })
@@ -147,7 +147,7 @@ fn list(here: Option<&Path>, check: bool) -> Vec<Factory> {
                 return None;
             };
             let (mut one, repair) = match serde_json::from_slice::<Factory>(&bytes) {
-                Ok(one) if !one.pool.as_os_str().is_empty() => (one, false),
+                Ok(one) if one.pool.is_absolute() => (one, false),
                 _ => match pool_kept(&bytes) {
                     Some(one) => (one, true),
                     None => {
