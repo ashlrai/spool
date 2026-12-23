@@ -1868,6 +1868,7 @@ fn with_all_in_the_leader_answers_a_question_about_code() {
     let decided = inbox["decided"].as_array().unwrap();
     assert_eq!(decided.len(), 1, "{decided:?}");
     assert_eq!(decided[0]["undo"], true);
+    assert_eq!(decided[0]["n"], 1);
     f.says(&[]);
     f.json(&["queue", "work", "--all-in"]);
     assert_eq!(f.job("name")["status"], "verified");

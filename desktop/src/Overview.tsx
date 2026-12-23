@@ -78,10 +78,10 @@ export function Home({app,left,panels,customize}:{app:App;left:number;panels:Pan
     <Standstill app={app}/>
     {asks(app).length?<Inbox app={app}>{loop}{out}</Inbox>:<div className="intro hero">
       <div><h1>{agents.length&&all.length?<><Count n={all.length}>{formatNum(all.length)}</Count> at work</>:headline(agents.length,all.length)}</h1>
-        {agents.length?<><Calm app={app}/><p>{where.filter(Boolean).join(' and ')}. <span>{working(agents,all.length)}.</span></p></>:
+        {agents.length?<><Calm app={app}>{out}</Calm><p>{where.filter(Boolean).join(' and ')}. <span>{working(agents,all.length)}.</span></p></>:
           <><p>Connect an account, or turn one on in Resources.</p>
-            <button className="btn primary" onClick={()=>app.open({type:'factory'})}>Connect an account</button></>}
-        {out}</div>
+            <button className="btn primary" onClick={()=>app.open({type:'factory'})}>Connect an account</button>
+            {out}</>}</div>
       {loop}
     </div>}
     {busy&&<WorkingNow app={app} all={all}/>}
