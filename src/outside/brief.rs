@@ -70,7 +70,8 @@ pub(super) fn run(s: &Session) -> Result<Value> {
             s.tool
         );
     };
-    let end = text.floor_char_boundary(MOST);
+    let whole = |at: &usize| text.is_char_boundary(*at);
+    let end = (0..=MOST.min(text.len())).rev().find(whole).unwrap_or(0);
     let took = u64::try_from(start.elapsed().as_millis())?;
     Ok(
         json!({"version":1,"id":id,"tool":s.tool,"brief":&text[..end],"cut":end < text.len(),"took_ms":took}),
