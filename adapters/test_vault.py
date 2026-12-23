@@ -551,6 +551,33 @@ class VaultTests(unittest.TestCase):
                 reply.read()
         self.assertEqual(n, 1)
 
+    def test_bytes_already_inside_tls_do_not_leak_into_the_next_job(self):
+        left, right = socket.socketpair()
+        self.addCleanup(left.close)
+        self.addCleanup(right.close)
+
+        class Pending:
+            def fileno(self):
+                return left.fileno()
+
+            def pending(self):
+                return 1
+
+        class Connection:
+            def __init__(self):
+                self.sock = Pending()
+                self.closed = False
+
+            def close(self):
+                self.closed = True
+
+        conn = Connection()
+        self.door.pool[self.host] = [conn]
+        idle = self.door.borrow(self.host)
+        self.addCleanup(idle.close)
+        self.assertIsNot(idle, conn)
+        self.assertTrue(conn.closed)
+
     def test_an_answer_given_before_the_upload_ended_is_passed_on(self):
         class HungUp(http.client.HTTPConnection):
             def send(self, data):

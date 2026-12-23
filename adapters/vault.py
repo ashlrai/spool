@@ -371,6 +371,7 @@ class Server(socketserver.ThreadingTCPServer):
                 if conn.sock is not None:
                     try:
                         ready, _, _ = select.select([conn.sock], [], [], 0)
+                        ready = ready or getattr(conn.sock, "pending", lambda: 0)()
                     except (OSError, TypeError, ValueError):
                         ready = True
                     if not ready:
