@@ -6,6 +6,7 @@ mod analytics;
 mod awake;
 mod batch;
 mod browser;
+mod characters;
 mod checks;
 mod community;
 mod compute;
@@ -32,6 +33,7 @@ mod kit;
 mod lab;
 mod lead;
 mod leftover;
+mod live;
 mod map;
 mod mcp;
 mod meter;
@@ -65,6 +67,7 @@ mod storage;
 mod store;
 mod team;
 mod teammates;
+mod terminal;
 mod topology;
 mod trace;
 mod transport;
@@ -661,6 +664,14 @@ fn app(cli: Cli) -> Result<Value> {
         return service::run(action, state, &path, cli.allow_sleep);
     }
     if let Command::Activity(options) = cmd {
+        if options.still {
+            live::still(state, &path, options.minutes)?;
+            return Ok(Value::Null);
+        }
+        // Whoever leaves the picture finds the list of it below the command.
+        if !options.all && !cli.json && live::watched() {
+            live::watch(state, &path, options.minutes);
+        }
         let mut report = activity::run(state, &options)?;
         report["hands_stopped"] = json!(hands::stopped(&home()?)?);
         return Ok(report);
