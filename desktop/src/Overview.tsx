@@ -101,8 +101,8 @@ function Jobs({app,jobs,name,changes=false}:{app:App;jobs:Job[];name:string;chan
       <td title={absolute(at)}>{works?duration(app.now-at):elapsed(at,app.now)}</td>
     </tr>})}</tbody></table></div>
 }
-/** The first of them, and more on request. */
-function Some({few=50,of,jobs,...rest}:Parameters<typeof Jobs>[0]&{few?:number;of:string}){
+/** The first of them, and more on request. The browser styles every row again when a dialog opens. */
+function Some({few=25,of,jobs,...rest}:Parameters<typeof Jobs>[0]&{few?:number;of:string}){
   const [shown,more]=useMore(few,50,of)
   return <><Jobs jobs={jobs.slice(0,shown)} {...rest}/>{more(jobs.length)}</>
 }
