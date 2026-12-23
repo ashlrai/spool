@@ -691,6 +691,12 @@ class PeerSetupTests(unittest.TestCase):
                 self.call("unsafe", "absent", PAYLOAD)
         self.assertEqual(list(self.home.iterdir()), [])
 
+    def test_malformed_fence_digest_is_unsafe_during_check(self):
+        self.prior()
+        for bad in ((AFTER.upper(), (), ""), ("not-a-digest", (), ""), (1, (), "")):
+            with patch.object(peer, "FENCE", bad):
+                self.call("unsafe", sha=BEFORE)
+
     def test_upgrade_scans_folder_once_to_prune_stale_files(self):
         self.prior()
         stage = self.folder / f".worker-stage-{'0' * 32}"
