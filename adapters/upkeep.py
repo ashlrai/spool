@@ -1003,9 +1003,10 @@ def extract_cursor(archive, staged):
             total += item.size
             require(0 <= item.size <= total <= MAX_INSTALL, "unsupported_package")
             if item.isdir():
-                file.mkdir(exist_ok=True)
+                file.mkdir(parents=True, exist_ok=True)
                 file.chmod(0o755)
             else:
+                file.parent.mkdir(parents=True, exist_ok=True)
                 with bundle.extractfile(item) as src, file.open("xb") as out:
                     shutil.copyfileobj(src, out, LIMIT)
                     require(out.tell() == item.size)

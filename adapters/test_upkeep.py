@@ -907,6 +907,26 @@ class UpkeepTests(unittest.TestCase):
             with self.assertRaises(u.Refusal):
                 u.validate_zip(archive, "Claude.app")
 
+    @unittest.skipIf(os.name == "nt", "POSIX file modes")
+    def test_extract_cursor_creates_missing_parent_directories(self):
+        archive = self.root / "payload.tar.gz"
+        staged = self.root / "stage"
+        members = [
+            ("dist-package/package.json", b'{"name":"@anysphere/agent-cli-runtime"}', 0o644),
+            ("dist-package/node", b"fixture", 0o755),
+            ("dist-package/index.js", b"fixture", 0o644),
+            ("dist-package/cursor-agent", b"fixture", 0o755),
+            ("dist-package/nested/helper.js", b"fixture", 0o644),
+        ]
+        with u.tarfile.open(archive, "w:gz") as tar:
+            for name, data, mode in members:
+                info = u.tarfile.TarInfo(name)
+                info.size = len(data)
+                info.mode = mode
+                tar.addfile(info, io.BytesIO(data))
+        u.extract_cursor(archive, staged)
+        self.assertEqual((staged / "nested/helper.js").read_bytes(), b"fixture")
+
     def test_archive_links_are_matched_as_macos_spells_names(self):
         import zipfile
 
