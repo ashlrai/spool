@@ -126,6 +126,24 @@ for changed in others {
 }
 simulate([tab,tab] + Array(repeating:busy,count:64) + [tab,tab])
 
+// A lookup can fail once after a read without ending the refresh.
+var lookups = 0
+let recovered = try? refreshed(selected:{
+    lookups += 1
+    if lookups == 4 { throw PanelError.unavailable }
+    return tab
+}, prior:{ url in
+    precondition(url == route)
+    return old
+}, reload:{ target in
+    precondition(target == tab)
+    return true
+}, read:{ url in
+    precondition(url == route)
+    return fresh
+}, pause:{ true })
+precondition(recovered == fresh.data)
+
 func opening(_ timeline: [UsageTab?], _ pages: [Screen?], expected: Screen? = nil) {
     var offset = 0, samples = 0
     let value = try? opened(target:others[2], lookup:{

@@ -724,11 +724,16 @@ func refreshed<Element: Equatable>(
         let current = try selected()
         try check(tab.matches(current))
         let next = current.loading ? nil : read(tab.url)
+        var verified = true
         if let usage = next, usage.replaces(previous) {
-            try check(try selected() == tab)
-            if usage == last { return usage.data }
+            if let confirmation = try? selected() {
+                try check(confirmation == tab)
+                if usage == last { return usage.data }
+            } else {
+                verified = false
+            }
         }
-        last = next
+        last = verified ? next : nil
         if !pause() { break }
     }
     throw PanelError.unavailable
