@@ -949,6 +949,30 @@ fn doctor_never_probes_workers_that_cost_more_than_their_group_has_left() {
 }
 
 #[test]
+fn doctor_never_probes_workers_whose_group_has_no_free_slots() {
+    let f = Fleet::new();
+    fs::create_dir(f.root().join(".spool")).unwrap();
+    f.write(
+        ".spool/capacity.json",
+        &json!({"spent":{},"pending":{"q-busy":{
+            "groups":["desktop"],"step":1,"role":"writer","total_units":1,"until":4102444800u64}}})
+        .to_string(),
+    );
+    let report = f.cli(&["doctor", "--live"]);
+    assert!(!f.root().join("cpu.probe").exists());
+    let worker = &report["resources"]["cpu"];
+    assert_eq!(worker["free_slots"], 0);
+    assert!(worker["blocked"].is_string());
+    assert!(worker["observation"].is_null());
+    // Clearing the reservation frees the slot so the probe is useful again.
+    f.write(".spool/capacity.json", r#"{"spent":{},"pending":{}}"#);
+    let report = f.cli(&["doctor", "--live"]);
+    assert!(f.root().join("cpu.probe").exists());
+    assert_eq!(report["resources"]["cpu"]["free_slots"], 1);
+    assert!(report["resources"]["cpu"]["blocked"].is_null());
+}
+
+#[test]
 fn doctor_never_probes_workers_whose_saved_window_is_exhausted() {
     // One unit left is enough to make the answer useful.
     for (remaining, useful) in [("0", false), ("100", true)] {

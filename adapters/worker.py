@@ -1236,12 +1236,51 @@ def cli_request(args, task, role, tmp):
                 str(policy),
                 *model,
             ]
+            return devin_answer(args, argv, path, cwd, env, tmp)
 
     text, code, tokens = run_cli(args, argv, prompt, cwd, env, tmp)
     if args.quota_events:
         return claude_result(
             text, code, reading=args.reading, expected_model=args.model if provider == "claude" else None,
         )
+    return text, tokens
+
+
+# What Devin says when a model ended its turn and had only thought.
+SILENT = b"The model ended its turn without a response."
+
+
+def devin_answer(args, argv, path, cwd, env, tmp):
+    """Devin's answer. A model there can think for minutes and end its turn without
+    a word. The session keeps those thoughts, so one more message asks for the
+    answer. A new call would start over."""
+    # A session is listed by its first words. These are only in this one.
+    name, started = f"Request {os.urandom(6).hex()}", time.monotonic()
+    path.write_bytes(name.encode() + b"\n\n" + path.read_bytes())
+
+    def turn(*more):
+        with tempfile.TemporaryFile(dir=tmp) as errors:
+            try:
+                return run_cli(args, [*argv, *more], b"", cwd, env, tmp, errors)
+            except subprocess.CalledProcessError:
+                errors.seek(0)
+                if SILENT not in errors.read(LIMIT):
+                    raise
+        args.reading.stage = "no_answer"
+
+    said = turn()
+    if not said:
+        near = ["--process-model", "in-process"] if "--process-model" in argv else []
+        rows = subprocess.run(
+            cli_argv(["devin", "list", "--format", "json", *near]), cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True,
+        ).stdout
+        (session,) = (row["id"] for row in decode(rows) if str(row["title"]).startswith(name))
+        path.write_text("You ended your turn without an answer. Write it now, exactly in the form asked for above.")
+        args.timeout -= time.monotonic() - started
+        said = turn("--resume", session)
+    require(said, "the agent gave no answer")
+    text, _, tokens = said
     return text, tokens
 
 
@@ -1293,7 +1332,7 @@ def own_settings(args, room, env):
     return {}
 
 
-def run_cli(args, argv, prompt, cwd, env, tmp):
+def run_cli(args, argv, prompt, cwd, env, tmp, errors=subprocess.DEVNULL):
     if args.provider in ANY:
         return run_any(args, prompt.decode(), cwd, env, tmp)
     with suppress(Exception):  # Only people read it. The call goes on without.
@@ -1308,7 +1347,7 @@ def run_cli(args, argv, prompt, cwd, env, tmp):
                 cli_argv(argv),
                 input=prompt,
                 stdout=output,
-                stderr=subprocess.DEVNULL,
+                stderr=errors,
                 cwd=cwd,
                 env=env,
                 # The alarm has to come first. It also ends what the agent started.

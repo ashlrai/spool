@@ -445,6 +445,26 @@ class Fixture(unittest.TestCase):
         self.assertEqual(json.loads(out.getvalue()),
                          dict(version=1, state="unavailable", evidence="worker_unavailable"))
 
+    def test_failed_cleanup_keeps_a_finished_answer(self):
+        class Busy(tempfile.TemporaryDirectory):
+            def __exit__(self, *exc):
+                super().__exit__(*exc)
+                raise OSError("PRIVATE")
+
+        argv = ["hosted.py", "worker", "--pool", str(self.pool), "--spool", str(self.root / "spool"),
+                "--resource", RESOURCE, "--window", WINDOW, "--challenge", "alias-3",
+                "--model", MODEL, "--environment", ENV, "--expect-plan", self.key,
+                "--expires-at", "1", "--isolated-environment", "--live"]
+        answer = dict(brief="public", edits={"case-alias-3.json": "[1,2,3,6]\n"})
+        uncertain = dict(version=1, status="uncertain", stage="transport")
+        for effect, code, expected in (([answer], 0, answer), (hosted.Stop("deadline"), 70, uncertain)):
+            out = io.StringIO()
+            with self.subTest(code=code), patch.object(sys, "argv", argv), redirect_stdout(out), \
+                    patch.object(hosted.tempfile, "TemporaryDirectory", Busy), \
+                    patch.object(hosted, "worker", side_effect=effect):
+                self.assertEqual(hosted.main(), code)
+                self.assertEqual(json.loads(out.getvalue()), expected)
+
     def test_missing_git_is_found_before_the_plan_is_spent(self):
         _, _, meter_key = hosted.meter(self.args, self.config)
         preview = dict(meter_sha256=meter_key, prompt="public", codex_sha256=self.key, spool_sha256=self.key,

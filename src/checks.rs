@@ -25,6 +25,8 @@ mod draft;
 
 pub(crate) const FILE: &str = "checks.json";
 const DAY: u64 = 86_400;
+/// Seconds for one of many tests in a quick look.
+const BRIEF: u64 = 15;
 const NAME: &str = "{name}";
 
 #[derive(clap::Args)]
@@ -90,8 +92,8 @@ pub(crate) struct Choice<'a> {
     pub(crate) part: Option<(usize, usize)>,
     /// One failure is enough. A check in `only` that is not there cannot fail.
     pub(crate) quick: bool,
-    /// Only what waits for no shared build, and one whose time is up does not
-    /// count. Somebody else runs them all.
+    /// Only what waits for no shared build. One of many tests gets `BRIEF`, and
+    /// whose time is up does not count. Somebody else runs them all.
     pub(crate) light: bool,
 }
 
@@ -535,12 +537,45 @@ pub(crate) fn failed(said: &str) -> Vec<String> {
     failed.into_iter().collect()
 }
 
-/// The end of a log, where the reason is.
+/// How test programs and compilers begin the line that says what failed.
+const FAILS: &[&str] = &[
+    "not ok ",
+    "FAIL: ",
+    "ERROR: ",
+    "--- FAIL: ",
+    "FAILED ",
+    "✘ ",
+    "✖ ",
+    "error: ",
+    "error[",
+];
+
+/// Whether this line says what failed. Cargo names the test first.
+pub(crate) fn fails(line: &str) -> bool {
+    let line = line.trim();
+    FAILS.iter().any(|begin| line.starts_with(begin))
+        || line.ends_with(" FAILED")
+        || line.contains(" panicked at ")
+}
+
 fn tail(log: &Path) -> String {
     let text = fs::read(log).unwrap_or_default();
-    let text = String::from_utf8_lossy(&text);
+    reason(&String::from_utf8_lossy(&text), 30)
+}
+
+/// The lines of a log that have the reason, at most so many. They begin with the
+/// first one that says what failed. If none does, they are the end.
+fn reason(text: &str, most: usize) -> String {
     let lines: Vec<_> = text.lines().collect();
-    lines[lines.len().saturating_sub(30)..].join("\n")
+    let last = lines.len().saturating_sub(most);
+    let from = lines.iter().position(|line| fails(line)).unwrap_or(last);
+    if from >= last {
+        return lines[from..].join("\n");
+    }
+    // It can fail again later, or say at the end how many did.
+    let head = most * 2 / 3;
+    let (start, rest) = (&lines[from..from + head], &lines[last + head + 1..]);
+    [start, &["…"], rest].concat().join("\n")
 }
 
 struct Room<'a> {
@@ -584,6 +619,7 @@ impl Room<'_> {
         id: &str,
         argv: &[String],
         env: &[String],
+        extra: &[(&str, &str)],
         limit: u64,
         dir: &Path,
     ) -> Result<bool> {
@@ -596,7 +632,10 @@ impl Room<'_> {
             let start = format!("umask {:o} && exec \"$0\" \"$@\"", crate::umask());
             [&["/bin/sh".into(), "-c".into(), start], argv].concat()
         };
-        let command = transport::command(argv, dir, env)?;
+        let mut command = transport::command(argv, dir, env)?;
+        for (key, value) in extra {
+            command.env(key, value);
+        }
         // Too slow counts as a failure of the check, not of Spool.
         let out = transport::run_logged(command, limit * 1000, file);
         // For whoever watches. The report follows on stdout.
@@ -615,16 +654,31 @@ impl Room<'_> {
     }
 
     /// What the group builds before its checks run.
-    fn first(&self, group: &Group, dir: &Path) -> Result<bool> {
+    fn first(&self, group: &Group, dir: &Path, own: &[&Check]) -> Result<bool> {
         let (argv, env) = (&group.first, &group.env);
-        Ok(argv.is_empty() || self.command(&first(group), argv, env, 3600, dir)?)
+        if argv.is_empty() {
+            return Ok(true);
+        }
+        let ids = own
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect::<Vec<_>>()
+            .join(",");
+        self.command(
+            &first(group),
+            argv,
+            env,
+            &[("SPOOL_CHECK_IDS", &ids)],
+            3600,
+            dir,
+        )
     }
 
     /// Where its group was built, or in a fresh folder with a few files and what
     /// another group built.
     fn check(&self, check: &Check, files: &Files, kept: Option<&Kept>, limit: u64) -> Result<bool> {
         let (id, env) = (&check.id, &check.group.env);
-        let run = |dir: &Path| self.command(id, &check.run, env, limit, dir);
+        let run = |dir: &Path| self.command(id, &check.run, env, &[], limit, dir);
         if let Some(kept) = kept.filter(|_| check.group.built()) {
             return run(&kept.dir);
         }
@@ -1071,6 +1125,10 @@ pub(crate) fn run_all(
             name.bytes().map(usize::from).sum::<usize>() % n == k - 1
         });
     }
+    if light {
+        let many = checks.iter_mut().filter(|c| c.group.each.is_some());
+        many.for_each(|c| c.limit = c.limit.min(BRIEF));
+    }
     if choice.again {
         checks.iter_mut().for_each(|c| c.known = false);
     }
@@ -1200,7 +1258,8 @@ pub(crate) fn run_all(
                             };
                             (outcome.passed, outcome.late) =
                                 run(check, all, kept.as_deref(), limit)?;
-                            Ok((vec![outcome], vec![]))
+                            let counts = !(light && outcome.late);
+                            Ok((counts.then_some(outcome).into_iter().collect(), vec![]))
                         })(),
                         Task::Build(group, own) => (|| {
                             let began = Instant::now();
@@ -1210,7 +1269,7 @@ pub(crate) fn run_all(
                             }
                             let mut kept = Kept::take(memory, &group.id, &group.keep)?;
                             kept.lay(&room.source, &files, &BTreeMap::new())?;
-                            if room.first(group, &kept.dir)? {
+                            if room.first(group, &kept.dir, &own)? {
                                 let seconds = began.elapsed().as_secs();
                                 let row = json!({"id":group.id,"seconds":seconds});
                                 builds.lock().expect("builds").push(row);
@@ -1333,7 +1392,7 @@ fn repair(repo: &Path, memory: &Path, wanted: impl Fn(&Group) -> bool) -> Result
     let can = plan.groups.iter().filter(|g| !g.fix.is_empty() && g.here());
     for g in can.filter(|g| wanted(g)) {
         let id = format!("{}: fix", g.id);
-        room.command(&id, &g.fix, &g.env, g.seconds, repo)?;
+        room.command(&id, &g.fix, &g.env, &[], g.seconds, repo)?;
     }
     Ok(())
 }
@@ -1451,6 +1510,41 @@ mod tests {
     }
 
     #[test]
+    fn a_reason_begins_with_the_line_that_says_what_failed() {
+        let many = |line: &str| format!("{line}\n").repeat(40);
+        for (before, says, after) in [
+            ("ok 1 - one\n", "not ok 2 - two", "  error: 1 !== 2\n"),
+            ("..F\n", "FAIL: test_a (test_b.C.test_a)", "Traceback\n"),
+            (".E\n", "ERROR: test_a (test_b.C.test_a)", "KeyError: 'a'\n"),
+            ("test a ... ok\n", "test b ... FAILED", "failures:\n"),
+            (". 1/2\n", "b --- FAILED", "failures:\n"),
+            ("", "thread 'b' (7) panicked at src/a.rs:1:2:", "left: 1\n"),
+            ("  ✓  1 a.spec.ts\n", "  ✘  2 b.spec.ts:3:1 › b", "Error\n"),
+            (
+                "   Compiling a\n",
+                "error[E0425]: cannot find `b`",
+                "--> src/a.rs\n",
+            ),
+            (
+                "   Checking a\n",
+                "error: for loop on unbounded range",
+                "--> a.rs\n",
+            ),
+        ] {
+            let short = reason(&format!("{}{says}\n{after}", many(before.trim())), 30);
+            assert_eq!(short, format!("{says}\n{}", after.trim_end()));
+            // What comes later is cut in the middle, and its end stays.
+            let long = format!("{before}{says}\n{after}{}# fail 1\n", many("ok"));
+            let long = reason(&long, 30);
+            assert!(long.starts_with(&format!("{says}\n{after}")), "{long}");
+            assert!(long.ends_with("ok\n# fail 1") && long.lines().count() == 30);
+        }
+        // Another program is not known, and then the end has to do.
+        let other = reason(&format!("Nothing here.\n{}Oh no.", many("Reading")), 30);
+        assert!(other.ends_with("Reading\nOh no.") && other.lines().count() == 30);
+    }
+
+    #[test]
     fn a_log_names_the_checks_that_failed_in_the_end() {
         let said = "job\tstep\t2026-01-01T12:00:00.1Z ✗ engine/a 1.0 s\n✗ engine/b 2.0 s\r\n\
             ✓ docs 0.1 s\n✓ engine/b 2.1 s\n✗ ui: first 60.0 s\n ✗ \nIt failed.";
@@ -1538,5 +1632,50 @@ mod tests {
         // A package goes by its folder.
         let own = ["conftest.py", "kit/__init__.py", "kit/part.py", "test_d.py"];
         assert_eq!(found("test_d.py"), own);
+    }
+
+    #[test]
+    fn first_receives_only_the_checks_being_built() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, memory) = (dir.path().join("app"), dir.path().join("memory"));
+        fs::create_dir(&repo).unwrap();
+        fs::write(repo.join("a.txt"), "a").unwrap();
+        fs::write(repo.join("b.txt"), "b").unwrap();
+        let seen = dir.path().join("seen.txt");
+        let plan = json!({
+            "version": 1,
+            "groups": [{
+                "id": "g",
+                "each": "{name}.txt",
+                "needs": ["*.txt"],
+                "first": ["sh", "-c", format!("printf '%s' \"$SPOOL_CHECK_IDS\" > '{}'", seen.display())],
+                "run": ["true"],
+                "keep": ["out"]
+            }]
+        });
+        fs::write(repo.join(FILE), plan.to_string()).unwrap();
+        let git = |args: &[&str]| {
+            let mut git = std::process::Command::new("git");
+            git.current_dir(&repo).args([
+                "-c",
+                "user.name=Op",
+                "-c",
+                "user.email=op@localhost",
+                "-c",
+                "commit.gpgsign=false",
+            ]);
+            assert!(git.args(args).output().unwrap().status.success());
+        };
+        git(&["init", "-q"]);
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "Start"]);
+        let only = vec!["g/a".to_owned()];
+        let choice = Choice {
+            only: &only,
+            ..Choice::default()
+        };
+        let said = run_all(&repo, Some("HEAD"), None, &memory, 1, choice).unwrap();
+        assert_eq!(said["status"], json!("passed"));
+        assert_eq!(fs::read_to_string(&seen).unwrap(), "g/a");
     }
 }

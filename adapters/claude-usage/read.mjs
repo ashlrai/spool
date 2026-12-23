@@ -47,7 +47,7 @@ function reading(row, now) {
   const day = row.resets_at.slice(0, 10);
   check(new Date(day).toISOString().slice(0, 10) === day);
   const reset = Math.floor(Date.parse(row.resets_at) / 1000);
-  check(Number.isSafeInteger(reset) && reset > now && reset <= 253402300799);
+  check(reset > now && reset <= 253402300799);
   return { remaining_bps: remainingBps(row.percent), reset_at: reset };
 }
 
@@ -196,21 +196,17 @@ export async function collect(query, options, config) {
     let report;
     let observed;
     for await (const event of stream) {
-      check(typeof event.session_id === "string" && event.session_id.length);
       if (!session) {
         check(
-          event.type === "system" &&
+          typeof event.session_id === "string" &&
+            event.session_id.length &&
+            event.type === "system" &&
             event.subtype === "init" &&
             none(event.tools) &&
-            none(event.mcp_servers),
-        );
-        check(
-          (event.plugins ?? []).every(
-            (p) =>
-              typeof p.name === "string" &&
-              allowed.delete(p.name) &&
-              p.source === p.name + "@builtin",
-          ),
+            none(event.mcp_servers) &&
+            (event.plugins ?? []).every(
+              (p) => allowed.delete(p.name) && p.source === p.name + "@builtin",
+            ),
         );
         session = event.session_id;
         continue;

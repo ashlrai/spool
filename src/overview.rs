@@ -10,7 +10,7 @@ use crate::{
 };
 use anyhow::Result;
 use serde_json::{Value, json};
-use std::{fmt::Write, path::Path};
+use std::path::Path;
 
 #[derive(clap::Args)]
 pub struct Options {
@@ -359,29 +359,25 @@ pub fn table(data: &Value) -> String {
     );
     if q["all_counts"] != q["counts"] {
         let all = &q["all_counts"];
-        write!(
-            out,
+        out += &format!(
             "\nAll revisions    {} verified   {} failed   {} abandoned",
             all["verified"].as_u64().unwrap_or(0),
             all["failed"].as_u64().unwrap_or(0),
             all["abandoned"].as_u64().unwrap_or(0)
-        )
-        .unwrap();
+        );
     }
     if let Some(t) = q["last_verified_at"].as_u64() {
-        write!(
-            out,
+        out += &format!(
             "\nLast verified in this pool {}",
             if at <= t {
                 "just now".into()
             } else {
                 format!("{} ago", report::countdown(at - t))
             }
-        )
-        .unwrap();
+        );
     }
     if !data["windows"].as_object().unwrap().is_empty() {
-        write!(out, "\n\n{}", report::table(data)).unwrap();
+        out += &format!("\n\n{}", report::table(data));
     }
     let width = workers.keys().map(String::len).fold(12, usize::max);
     let mut rows: Vec<_> = workers.iter().collect();
@@ -393,12 +389,10 @@ pub fn table(data: &Value) -> String {
         )
     });
     if !rows.is_empty() {
-        write!(
-            out,
+        out += &format!(
             "\n\n{:width$}  {:>9}  {:>6}  {:>9}  {:>10}  State",
             "Worker", "Funded", "Free", "Next hour", "Spend by"
-        )
-        .unwrap();
+        );
     }
     for (key, row) in rows {
         let cap = &row["funding"];
@@ -413,16 +407,7 @@ pub fn table(data: &Value) -> String {
             .map_or_else(|| "-".into(), |n| n.to_string());
         let calls = cap["funded"].as_u64().unwrap();
         let free = cap["free_slots"].as_u64().unwrap();
-        write!(
-            out,
-            "\n{key:width$}  {calls:>9}  {free:>6}  {target:>9}  {due:>10}  {status}"
-        )
-        .unwrap();
+        out += &format!("\n{key:width$}  {calls:>9}  {free:>6}  {target:>9}  {due:>10}  {status}");
     }
-    write!(
-        out,
-        "\n\n{routes} eligible routes before mission checks. Funded calls can overlap."
-    )
-    .unwrap();
-    out
+    out + &format!("\n\n{routes} eligible routes before mission checks. Funded calls can overlap.")
 }

@@ -609,6 +609,7 @@ pub fn valid_stage(stage: &str) -> bool {
         "deadline"
             | "setup"
             | "transport"
+            | "no_answer"
             | "stream_decode"
             | "session"
             | "init_policy"
@@ -840,16 +841,17 @@ pub(crate) fn reopen(state: &Path, dir: &Path, id: &str) -> Result<Record> {
 }
 
 pub fn settle(state: &Path, id: &str) -> Result<()> {
-    // Somebody deleted the folder or part of it, so no record is left to mark.
+    // The record was deleted or damaged, so none is left to mark.
     // The units stay spent, but the reservation must not hold its slot forever.
     let dir = run_dir(state, id)?;
     // Lock first. A coordinator may save the record just before it lets go.
     let guard = dir.is_dir().then(|| lock(&dir.join("lock"))).transpose()?;
-    if !dir.join("record.json").try_exists()? && Ledger::load(state)?.pending.contains_key(id) {
+    let record = own_record(&dir, id);
+    if record.is_err() && Ledger::load(state)?.pending.contains_key(id) {
         return release(state, id);
     }
     ensure!(guard.is_some(), "there is no run called {id}");
-    let mut record = own_record(&dir, id)?;
+    let mut record = record?;
     ensure!(record.open(), "{id} is over");
     record.abandon(state, &dir)
 }

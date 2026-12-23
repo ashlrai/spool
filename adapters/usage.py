@@ -418,7 +418,9 @@ def stop(child):
 
 def fetch(provider, timeout):
     command = {"codex": ["codex", "app-server"], "agy": ["agy", "usage", "--json"]}[provider]
-    env = {"HOME": os.environ.get("HOME"), "PATH": os.environ["PATH"]}
+    env = {"HOME": os.environ.get("HOME"), "PATH": os.environ.get("PATH")}
+    if not env["PATH"]:
+        not_started()
     if WINDOWS:
         # Keep shell launchers out of the trusted native command path.
         binary = shutil.which(command[0] + ".exe")

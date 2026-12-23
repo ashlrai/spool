@@ -665,3 +665,17 @@ fn a_worker_on_another_computer_tells_its_steps_too() {
     let asked = fs::read_to_string(f.root().join("asked")).unwrap();
     assert!(asked.contains(r#""asked": "1""#), "{asked}");
 }
+
+#[test]
+fn a_zero_length_step_does_not_appear_in_the_time_breakdown() {
+    let f = Factory::new();
+    f.steps(&[
+        step(1, "reading", 0, 100, json!({"target":"src/a.rs"})),
+        step(2, "waiting", 200, 200, json!({})),
+    ]);
+    f.work("app", "one");
+    assert_eq!(
+        f.summary()["workers"]["ann"]["time"],
+        json!({"reading":100})
+    );
+}

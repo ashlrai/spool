@@ -385,9 +385,10 @@ impl Sum {
             // Tools can run side by side. Each moment counts once.
             let (mut until, mut known) = (0, 0);
             for s in steps {
+                let start = s.at.max(until);
                 let end = s.end.unwrap_or(s.at);
-                if end > until {
-                    let ms = end - s.at.max(until);
+                if end > start {
+                    let ms = end - start;
                     *spent.time.entry(s.kind).or_default() += ms;
                     known += ms;
                     until = end;

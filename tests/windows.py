@@ -12,8 +12,9 @@ import subprocess
 import sys
 import time
 
-TESTS = ("analytics bus community declined grants init_devin inventory lead mcp models overview peer"
-         " proposal repair schema slack team_cases team_work").split()
+# Slowest checks first so round-robin sharding balances wall time across runners.
+TESTS = ("community team_work lead declined models bus overview team_cases mcp inventory proposal"
+         " analytics grants init_devin peer repair schema slack").split()
 ADAPTERS = "windows access cloud_inventory storage context_import team_mcp slack_bus grokbot".split()
 SPOOL = Path("target/debug/spool.exe").resolve()
 
@@ -24,17 +25,31 @@ def targets(names):
 
 def main(part=1, parts=1):
     python = [sys.executable, "-I", "-S", "-O"]
-    jobs = {name: ([sys.executable, "-B", "tests/rust.py", "run", name], ".") for name in ("spool", *TESTS)}
-    jobs.update({f"adapters/{n}": ([sys.executable, "-m", "unittest", f"test_{n}"], "adapters") for n in ADAPTERS})
-    jobs.update({
-        "lint": (["cargo", "clippy", "--locked", "--bin", "spool", *targets(TESTS), "--", "-D", "warnings"], "."),
-        "release": ([*python, "-m", "unittest", "discover", "-s", "release"], "."),
-        "smoke": ([*python, "tests/platform_smoke.py", str(SPOOL)], "."),
-        "proposals": ([*python, "examples/proposals.py"], "."),
-    })
-    jobs = dict(list(jobs.items())[part - 1::parts])
+    ordered = [
+        ("release", ([*python, "-m", "unittest", "discover", "-s", "release"], ".")),
+        ("community", ([sys.executable, "-B", "tests/rust.py", "run", "community"], ".")),
+        ("team_work", ([sys.executable, "-B", "tests/rust.py", "run", "team_work"], ".")),
+        ("spool", ([sys.executable, "-B", "tests/rust.py", "run", "spool"], ".")),
+        ("lead", ([sys.executable, "-B", "tests/rust.py", "run", "lead"], ".")),
+        ("lint", (["cargo", "clippy", "--locked", "--bin", "spool", *targets(TESTS), "--", "-D", "warnings"], ".")),
+        ("declined", ([sys.executable, "-B", "tests/rust.py", "run", "declined"], ".")),
+        ("models", ([sys.executable, "-B", "tests/rust.py", "run", "models"], ".")),
+        ("smoke", ([*python, "tests/platform_smoke.py", str(SPOOL)], ".")),
+        ("proposals", ([*python, "examples/proposals.py"], ".")),
+    ]
+    seen = {name for name, _ in ordered}
+    for name in TESTS:
+        if name not in seen:
+            ordered.append((name, ([sys.executable, "-B", "tests/rust.py", "run", name], ".")))
+    for name in ADAPTERS:
+        ordered.append((f"adapters/{name}", ([sys.executable, "-m", "unittest", f"test_{name}"], "adapters")))
+    jobs = dict(ordered[part - 1::parts])
     own = targets(name for name in TESTS if name in jobs)
-    subprocess.run([sys.executable, "-B", "tests/rust.py", "build", "--bin", "spool", *own], check=True)
+    build_args = ["--bin", "spool", *own] if ("spool" in jobs or own) else []
+    if build_args:
+        subprocess.run([sys.executable, "-B", "tests/rust.py", "build", *build_args], check=True)
+    elif "smoke" in jobs or "proposals" in jobs:
+        subprocess.run(["cargo", "build", "--bin", "spool", "--locked"], check=True)
     env = dict(os.environ, SPOOL_BIN=str(SPOOL))
 
     def run(job):

@@ -452,3 +452,15 @@ fn an_unconfirmed_claim_cannot_be_promoted_to_observed_by_a_reading() {
     assert_eq!(poll(&p, &mut l, WEEK, 10000, 145), 20);
     assert_eq!(poll(&p, &mut l, WEEK, 10000, 175), 20);
 }
+
+#[test]
+fn a_ready_offer_is_no_longer_ready_in_its_final_25_seconds() {
+    let (p, mut l, mut view) = fixture();
+    view.weekly_expires_at = Some(200);
+    l.claude_offer = Some(decide(&p, &mut l, &view, 100, true).unwrap());
+    view.observed_at = 131;
+    l.usage.observe(&p, WEEK, 2000, 12000, 131, 131).unwrap();
+    let e = decide(&p, &mut l, &view, 131, true).unwrap();
+    assert_eq!(e.state(174), "ready");
+    assert_eq!(e.state(175), "available");
+}

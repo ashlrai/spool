@@ -382,6 +382,8 @@ def sample(machine):
     available = memory.get("ram_available_bytes")
     if available is not None and not 0 <= available <= total:
         memory["ram_available_bytes"] = None
+    if memory.get("memory_pressure") == "unknown":
+        memory["memory_pressure"] = memory_signal(total, memory.get("ram_available_bytes"))
     used, swap = memory.get("swap_used_bytes"), memory.get("swap_total_bytes")
     if used is not None and (swap is None or not 0 <= used <= swap):
         memory["swap_used_bytes"] = None

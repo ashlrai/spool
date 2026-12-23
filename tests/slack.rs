@@ -215,6 +215,25 @@ fn a_message_link_timestamp_explains_the_form_reconcile_needs() {
 }
 
 #[test]
+fn a_missing_pool_digest_explains_where_to_find_it() {
+    let f = Fixture::setup();
+    let output = f.command("bus slack --id handoff check").output().unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("between bus and slack"), "{error}");
+    assert!(error.contains("pool_sha256 from bus status"), "{error}");
+    // Following the message gets past this check.
+    let status = f.get("bus status");
+    let scope = status["pool_sha256"].as_str().unwrap();
+    let next = f.command(&format!(
+        "bus --expect-pool {scope} slack --id handoff check"
+    ));
+    assert_eq!(receipt(next, 1), hold("missing_oauth"));
+    f.unclaimed();
+}
+
+#[test]
 fn no_dedicated_authorization_never_starts_python_or_claims_a_message() {
     let f = Fixture::setup();
     for action in [
