@@ -37,7 +37,8 @@ fn read(ledger: &mut Ledger, pool: &Pool, id: &str, left: u16, resets_at: u64, a
 }
 
 fn accounts(pool: &Pool, ledger: &Ledger, at: u64) -> Value {
-    let usage = meter::snapshot(pool, ledger, at, Default::default()).unwrap();
+    let mut usage = meter::snapshot(pool, ledger, at, Default::default()).unwrap();
+    crate::leftover::add_report(pool, "no history".as_ref(), &mut usage);
     list(
         pool,
         ledger,
@@ -293,8 +294,8 @@ fn a_limit_says_what_is_left_and_whether_it_lasts() {
             .contains("usage page")
     );
 
-    // An hour later nothing was read again, and then the periods end.
-    let old = accounts(&p, &l, NOW + HOUR);
+    // Ten minutes later nothing was read again, and then the periods end.
+    let old = accounts(&p, &l, NOW + 600);
     let codex = limit(one(&old, "Codex subscription"), "Weekly");
     assert_eq!(
         (&codex["state"], &codex["percent_left"]),
@@ -326,7 +327,11 @@ fn what_is_used_up_stays_so_until_it_starts_over() {
     let claude = &list[0];
     // The plan goes on when one model has nothing left.
     assert_eq!(claude["state"], "ready");
-    assert_eq!(limit(claude, "Fable weekly")["state"], "used_up");
+    let fable = limit(claude, "Fable weekly");
+    assert_eq!(
+        (&fable["state"], &fable["runs_out_at"]),
+        (&json!("used_up"), &Value::Null)
+    );
     assert_eq!(limit(claude, "Weekly")["tightest"], true);
     read(&mut l, &p, "claude-week", 0, NOW + 2 * DAY, NOW + 120);
     for (at, state) in [
