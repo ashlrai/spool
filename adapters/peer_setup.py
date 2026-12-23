@@ -277,7 +277,7 @@ def setup(worker_sha256, expected, payload_hex):
         with os.scandir(folder) as entries:
             for entry in entries:
                 name = entry.name
-                stale_stage = name.startswith(".worker-stage-")
+                stale_stage = name.startswith(".worker-stage-") and DIGEST.fullmatch(name[14:] * 2)
                 old_backup = (backup_name is not None and name != backup_name
                               and name.startswith(".worker-") and name.endswith(".bak")
                               and DIGEST.fullmatch(name[8:-4]))

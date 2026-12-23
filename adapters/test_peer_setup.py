@@ -715,3 +715,20 @@ class PeerSetupTests(unittest.TestCase):
             self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
         self.assertEqual(scans, 1)
         self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})
+
+    def test_pruning_only_removes_stage_files_with_a_hex_token(self):
+        self.prior()
+        stale = self.folder / f".worker-stage-{'0' * 32}"
+        stale.write_bytes(b"stale")
+        keep = [
+            self.folder / ".worker-stage-notes",
+            self.folder / f".worker-stage-{'0' * 31}",
+            self.folder / f".worker-stage-{'0' * 33}",
+            self.folder / f".worker-stage-{'A' * 32}",
+        ]
+        for path in keep:
+            path.write_bytes(b"keep")
+        self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup, *keep})
+        for path in keep:
+            self.assertEqual(path.read_bytes(), b"keep")
