@@ -407,7 +407,7 @@ impl Hands {
         Ok(apps.clone())
     }
 
-    fn app(&mut self, asked: &str) -> Result<App> {
+    fn app(&mut self, asked: &str, close: bool) -> Result<App> {
         let apps = self.apps()?;
         let names: Vec<_> = apps.iter().map(|a| app_name(a)).collect();
         let lower = asked.to_lowercase();
@@ -421,6 +421,10 @@ impl Hands {
         })?;
         let (listed, name) = (Path::new(&apps[at]), names[at].to_owned());
         let built = !apps[at].starts_with('/');
+        ensure!(
+            !close || built,
+            "{name} is not yours to close. Leave it open."
+        );
         let path = if built {
             let copy = self.copy.as_ref();
             let copy = copy.context("say with --in where the agent builds its apps")?;
@@ -533,7 +537,7 @@ impl Hands {
             );
         }
         let (what, asked) = verb.parts();
-        let app = self.app(asked)?;
+        let app = self.app(asked, matches!(verb, Verb::Close { .. }))?;
         let open = self.desk()?.attach(&app.path, app.built)?;
         let starts = matches!(verb, Verb::Open { .. } | Verb::Close { .. });
         ensure!(
@@ -615,11 +619,6 @@ impl Hands {
                 self.settle(None, START)?.show(None)
             }
             Verb::Close { .. } => {
-                ensure!(
-                    app.built,
-                    "{} is not yours to close. Leave it open.",
-                    app.name
-                );
                 if open {
                     self.desk()?.quit()?;
                 }
