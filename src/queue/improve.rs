@@ -186,6 +186,18 @@ pub struct Program {
     /// Branch on origin to open tested Cargo repair pull requests against.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cargo_repair_prs: Option<String>,
+    /// Area allowed to propose tested repairs to the root PyPI pins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pypi_repairs: Option<String>,
+    /// Branch on origin to open tested PyPI repair pull requests against.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pypi_repair_prs: Option<String>,
+    /// Area allowed to propose tested repairs to the root RubyGems pins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rubygems_repairs: Option<String>,
+    /// Branch on origin to open tested RubyGems repair pull requests against.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rubygems_repair_prs: Option<String>,
     /// Workers who may judge a change. Always on another account than its writer.
     #[serde(default)]
     judges: Vec<String>,
