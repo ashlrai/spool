@@ -15,6 +15,7 @@ import unittest
 from unittest.mock import patch
 
 import peer_setup as peer
+import together
 
 OLD = b"raise RuntimeError('never execute the prior worker')\n"
 NEW = b"raise RuntimeError('never execute the new worker')\n"
@@ -226,6 +227,7 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(list(self.folder.iterdir()), [self.worker])
 
     def test_special_files_links_permissions_and_sizes(self):
+        together.outside(self, "A program that runs as its owner")
         self.prior()
         for mode in (0o620, 0o602, 0o4600, 0o200):
             self.worker.chmod(mode)
@@ -446,3 +448,17 @@ class PeerSetupTests(unittest.TestCase):
             self.call("unsafe", BEFORE, PAYLOAD)
         self.assertEqual(self.worker.read_bytes(), OLD)
         self.assertEqual(list(self.folder.iterdir()), [self.worker])
+
+    def test_already_removed_stage_file_does_not_fail_cleanup(self):
+        self.prior()
+        original = os.unlink
+
+        def vanished(path, *, dir_fd=None):
+            original(path, dir_fd=dir_fd)
+            raise FileNotFoundError(path)
+
+        with patch.object(os, "unlink", vanished):
+            self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        self.assertEqual(self.worker.read_bytes(), NEW)
+        self.assertEqual(self.backup.read_bytes(), OLD)
+        self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})

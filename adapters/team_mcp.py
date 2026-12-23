@@ -115,8 +115,7 @@ def number(n, low=0, high=2**63 - 1):
 
 
 def plain(text):
-    return (isinstance(text, str) and 0 < len(text.encode("utf8")) <= 4096 and text.strip()
-            and all(c in "\t\r\n" or (ord(c) >= 32 and not 127 <= ord(c) <= 159) for c in text))
+    return visible(text) and 0 < len(text.encode("utf8")) <= 4096 and bool(text.strip())
 
 
 def tools(contribute, proposal=None):

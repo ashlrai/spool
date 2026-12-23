@@ -115,21 +115,14 @@ fn refresh_host(pool: &Pool, state: &Path, host: &str) -> Result<(Access, Option
     Ok((row, cache_error))
 }
 
-// The unreadable sentinel is above every observation time. The replacement
-// is the cache file written after that marker.
-fn modified_after(file: &Path, marker: &Path) -> bool {
-    let stamped = |path: &Path| fs::metadata(path).and_then(|meta| meta.modified()).ok();
-    matches!(
-        (stamped(file), stamped(marker)),
-        (Some(written), Some(marked)) if written > marked
-    )
+fn modified(path: &Path) -> Option<std::time::SystemTime> {
+    fs::metadata(path).and_then(|meta| meta.modified()).ok()
 }
 
 /// When Spool last asked the tools of a computer, even if it got no answer.
 pub(crate) fn asked(pool: &Pool, state: &Path, host: &str) -> Option<u64> {
     let path = Access::path(state, pool, host).ok()?;
-    let at = |path: &Path| fs::metadata(path).and_then(|meta| meta.modified()).ok();
-    let last = at(&path).max(at(&path.with_extension("failed")))?;
+    let last = modified(&path).max(modified(&path.with_extension("failed")))?;
     Some(last.duration_since(UNIX_EPOCH).ok()?.as_secs())
 }
 
@@ -161,7 +154,11 @@ pub(crate) fn scan(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -
                     let row = cached()?;
                     let finished = match (&row, started) {
                         (Some(saved), Some(prior)) if prior < u64::MAX => saved.observed_at > prior,
-                        (Some(_), Some(_)) => modified_after(&path, &failed),
+                        // The unreadable sentinel is above every observation time. The replacement
+                        // is the cache file written after that marker.
+                        (Some(_), Some(_)) => modified(&path)
+                            .zip(modified(&failed))
+                            .is_some_and(|(a, b)| a > b),
                         _ => false,
                     };
                     Ok((row, finished))

@@ -32,9 +32,18 @@ thread_local!(static MINE: Cell<usize> = const { Cell::new(0) });
 /// priority for each. A `shift` goes on by itself. For other `work` somebody
 /// can wait, and then a terminal shows it. A computer for CI does nothing else.
 pub(crate) fn begin(shift: bool, work: bool) {
-    let given = std::env::var(GIVEN).ok().and_then(|n| n.parse().ok());
+    let given = std::env::var(GIVEN)
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .filter(|&n| n > 0);
     let terminal = || stdin().is_terminal() || stdout().is_terminal() || stderr().is_terminal();
-    let watched = || terminal() || std::env::var_os("CI").is_some();
+    let ci = || {
+        std::env::var("CI").is_ok_and(|value| {
+            let value = value.trim();
+            !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
+        })
+    };
+    let watched = || terminal() || ci();
     if given.is_none() && (shift || work && !watched()) {
         give_way();
     } else {
@@ -234,7 +243,12 @@ fn used() -> usize {
 pub(crate) fn report() -> Value {
     let allowed = allowed();
     json!({"cores_in_use":used(),"cores_allowed":allowed,"cores_left":all() - allowed,
-        "work_waits":taken("door")})
+        "work_waits":waits()})
+}
+
+/// Whether a check or a build already waits here because all of them are in use.
+pub(crate) fn waits() -> bool {
+    taken("door")
 }
 
 /// For whoever starts a check that shares the cores, before it can go on.

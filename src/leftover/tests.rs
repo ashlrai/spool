@@ -838,6 +838,14 @@ fn a_broken_line_does_not_cost_the_others() {
 }
 
 #[test]
+fn what_jobs_took_begins_where_all_of_them_are_known() {
+    let levels = steady(2, 600, 5000, NOW + DAY);
+    let jobs = [(NOW, 600_000), (NOW - HOUR, 600_000)];
+    assert_eq!(took(&levels, 0, &jobs), (200.0, 2.0));
+    assert_eq!(took(&levels, NOW - HOUR, &jobs), (100.0, 1.0));
+}
+
+#[test]
 fn only_a_plan_that_surely_keeps_some_has_something_to_give() {
     let pool = pool();
     let end = NOW + 40 * HOUR;

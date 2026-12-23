@@ -1,6 +1,10 @@
 //! Every check runs inside the sandbox that the pool names, and a sandbox that
 //! does not start costs nothing. A small stand-in writes down what it was given
 //! and runs the rest. The examples in the docs run where their tool is installed.
+#[path = "support/fenced.rs"]
+mod fenced;
+
+use fenced::skipped;
 use serde_json::{Value, json};
 use std::{fs, path::Path, process::Command};
 
@@ -396,6 +400,33 @@ fn a_sandbox_that_hides_the_temp_folder_uses_no_units() {
 
 #[test]
 #[cfg(unix)]
+fn a_sandbox_whose_temp_folder_is_a_file_uses_no_units() {
+    let mut lab = Lab::new();
+    // It looks writable to test -w, but a check could not make a temporary file in it.
+    let file = format!("TMPDIR={}", lab.root().join("code").display());
+    lab.pool["check_inside"] = json!(["env", file]);
+    let err = lab.text(&["run", "m.json", "--id", "run"], 2);
+    assert!(err.contains("have a temp folder it can write in"), "{err}");
+    assert_eq!((lab.asked(), lab.left()), (0, json!(9)));
+}
+
+#[test]
+#[cfg(unix)]
+fn a_sandbox_probe_does_not_overwrite_a_file_in_the_temp_folder() {
+    let mut lab = Lab::new();
+    let victim = lab.root().join("victim");
+    fs::write(&victim, "keep").unwrap();
+    // Place a symlink at the probe's path before exec'ing sh with the same PID.
+    let trap = "import os, sys; os.symlink(sys.argv[1], os.path.join(os.environ['TMPDIR'], f'spool-probe-{os.getpid()}')); os.execvp(sys.argv[2], sys.argv[2:])";
+    lab.pool["check_inside"] = json!([PYTHON, "-c", trap, &victim]);
+    let err = lab.text(&["run", "m.json", "--id", "run"], 2);
+    assert!(err.contains("have a temp folder it can write in"), "{err}");
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "keep");
+    assert_eq!((lab.asked(), lab.left()), (0, json!(9)));
+}
+
+#[test]
+#[cfg(unix)]
 fn a_sandbox_that_makes_the_folder_read_only_uses_no_units() {
     let user = Command::new("id").arg("-u").output().unwrap();
     if user.stdout == b"0\n" {
@@ -543,14 +574,6 @@ sys.exit(3 if wrote or linked else Path("code").read_text() != "new")
     }
 }
 
-/// Written past the test runner, which hides what a passing test prints.
-#[cfg(unix)]
-fn skipped(why: &str) {
-    use std::io::Write;
-    let line = format!("skipped: {why}\n");
-    std::io::stderr().write_all(line.as_bytes()).unwrap();
-}
-
 #[cfg(target_os = "linux")]
 #[test]
 fn the_bubblewrap_example_holds() {
@@ -594,11 +617,8 @@ fn the_container_example_holds() {
 #[cfg(target_os = "macos")]
 #[test]
 fn the_mac_example_holds() {
-    let nested = Command::new("sandbox-exec")
-        .args(["-p", "(version 1) (allow default)", "true"])
-        .status();
-    match nested.unwrap().success() {
-        true => holds(example("sandbox-exec"), 1),
-        false => skipped("this test is inside a sandbox already"),
+    if fenced::fenced() {
+        return skipped("this test is inside a sandbox already");
     }
+    holds(example("sandbox-exec"), 1);
 }

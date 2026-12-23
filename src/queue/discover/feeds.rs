@@ -89,6 +89,15 @@ pub(in crate::queue) fn prepare<'a>(
     }
     let dir = q.dir.join("discovery");
     let _edit = if preview { None } else { Some(q.edit()?) };
+    match dir.symlink_metadata() {
+        Ok(meta) => ensure!(
+            meta.is_dir(),
+            "discovery directory {} is not a directory",
+            dir.display()
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
     let mut new = vec![];
     for feed in &mut feeds {
         let path = dir.join(format!("{}.json", feed.scanner.opts.id));

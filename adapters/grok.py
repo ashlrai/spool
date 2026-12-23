@@ -363,9 +363,12 @@ def public_reference(spec):
 
 def directory(path, create=False):
     root = Path(path)
-    if create:
-        root.mkdir(mode=0o700, exist_ok=True)
-    info = root.lstat()
+    try:
+        if create:
+            root.mkdir(mode=0o700, exist_ok=True)
+        info = root.lstat()
+    except OSError:
+        raise Problem("invalid_state") from None
     require(stat.S_ISDIR(info.st_mode), "invalid_state")
     if WINDOWS:
         require(not getattr(os.path, "isjunction", lambda _: False)(root), "invalid_state")
@@ -564,6 +567,7 @@ def token_usage(base, run_id):
 
 def status(root, key, usage, out):
     # Check the same path that is saved. Path drops a trailing slash.
+    require(out != "", "arguments")
     out = Path(out) if out else None
     # A worker's reply must never become the receipt of this or another job.
     require(not out or not out.name.lower().endswith((".intent.json", ".run.json")), "arguments")
