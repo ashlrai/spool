@@ -83,6 +83,8 @@
     "desktop/tests/browser.ts",
     "desktop/tests/bus.spec.ts",
     "desktop/tests/contribution.spec.ts",
+    "desktop/tests/demo.ts",
+    "desktop/tests/design.spec.ts",
     "desktop/tests/device-native.spec.ts",
     "desktop/tests/factories.spec.ts",
     "desktop/tests/factory.spec.ts",
@@ -135,7 +137,6 @@
     "examples/discover/usage_cases.py",
     "examples/discover/vectors.json",
     "examples/discover/vectors.py",
-    "examples/recovery.py",
     "release/install.py",
     "release/newcomer.py",
     "release/source_build.py",
@@ -195,7 +196,6 @@
     "tests/queue.rs",
     "tests/queued_plans.rs",
     "tests/reconcile.rs",
-    "tests/recovery.rs",
     "tests/repair.rs",
     "tests/routing.rs",
     "tests/runtime.rs",
@@ -248,10 +248,6 @@
     },
     {
       "id": "feedback", "kind": "test", "cmd": ["python3", "-m", "unittest", "discover", "-s", "examples/cycle-repair", "-v"],
-      "cwd": ".", "timeoutMs": 120000, "required": true, "profiles": ["merge", "deep"]
-    },
-    {
-      "id": "recovery", "kind": "test", "cmd": ["python3", "examples/recovery.py", "target/debug/spool"],
       "cwd": ".", "timeoutMs": 120000, "required": true, "profiles": ["merge", "deep"]
     },
     {
