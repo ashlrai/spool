@@ -50,10 +50,34 @@ pub struct Options {
 
 impl Options {
     fn mission(mut self, pool: &Pool) -> Result<Mission> {
+        fn resolve(root: &PathBuf, name: &str) -> Result<String> {
+            let path = root
+                .join(name)
+                .canonicalize()
+                .with_context(|| format!("invalid repair file {name:?}"))?;
+            ensure!(
+                path.starts_with(root),
+                "keep repair files inside the repair root: {name:?}"
+            );
+            let rel = path
+                .strip_prefix(root)
+                .ok()
+                .and_then(|item| item.to_str())
+                .context("expected a UTF-8 path")?;
+            ensure!(!rel.is_empty(), "invalid repair file {name:?}");
+            Ok(rel.replace('\\', "/"))
+        }
         let root = self
             .root
             .canonicalize()
             .with_context(|| format!("invalid repair root {:?}", self.root))?;
+        // Spellings that resolve to one source must share one repair.
+        for names in [&mut self.write, &mut self.context] {
+            for name in names {
+                let resolved = resolve(&root, name)?;
+                *name = resolved;
+            }
+        }
         // Option order has no meaning and must not fund the same repair twice.
         for names in [&mut self.write, &mut self.context, &mut self.resource] {
             names.sort();

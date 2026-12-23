@@ -659,3 +659,91 @@ fn repair_pin_outside_root_is_refused_before_checking() {
     assert!(!r.root().join("count").exists());
     assert!(!r.root().join(".spool").exists());
 }
+
+#[test]
+fn resolved_source_paths_fund_one_repair_of_a_file() {
+    let r = Repo::new();
+    let plan = r.repair(&[], 0);
+    let job = plan["job"].as_str().unwrap();
+    assert_eq!(r.repair(&["--submit", job], 0)["state"], "queued");
+    let checks = r.read("count").lines().count();
+    let same = r.call(
+        &[
+            "repair",
+            "--root",
+            "repo in space",
+            "--write",
+            "./src/quota.py",
+            "--context",
+            "src/../private.txt",
+            "--pin",
+            "check script.py",
+            "--pin",
+            "expected.txt",
+            "--failure-line",
+            "PRIVATE_FAILURE",
+            "--resource",
+            "rule",
+            "--budget",
+            "2",
+            "--goal",
+            "PRIVATE_GOAL",
+            "--",
+            PYTHON,
+            "-I",
+            "-S",
+            "check script.py",
+            "two words",
+            "--no-shell",
+            "$HOME",
+        ],
+        0,
+    );
+    assert_eq!(same["state"], "duplicate");
+    assert_eq!(same["job"], job);
+    assert_eq!(same["status"], "queued");
+    assert_eq!(same["granted_units"], 2);
+    assert_eq!(same["files"], json!(["src/quota.py", "private.txt"]));
+    assert_eq!(same["writable"], json!(["src/quota.py"]));
+    assert_eq!(r.read("count").lines().count(), checks);
+    let mut args = vec![
+        "repair",
+        "--root",
+        "repo in space",
+        "--family",
+        "alternate",
+        "--write",
+        "./src/quota.py",
+        "--context",
+        "private.txt",
+        "--pin",
+        "check script.py",
+        "--pin",
+        "expected.txt",
+        "--failure-line",
+        "PRIVATE_FAILURE",
+        "--resource",
+        "rule",
+        "--budget",
+        "2",
+        "--goal",
+        "PRIVATE_GOAL",
+        "--",
+        PYTHON,
+        "-I",
+        "-S",
+        "check script.py",
+        "two words",
+        "--no-shell",
+        "$HOME",
+    ];
+    let other = r.call(&args, 0);
+    assert_eq!(other["state"], "finding");
+    let other_job = other["job"].as_str().unwrap().to_owned();
+    assert_ne!(other_job, job);
+    args.splice(1..1, ["--submit", other_job.as_str()]);
+    let blocked = r.call(&args, 0);
+    assert_eq!(blocked["state"], "active");
+    assert_eq!(blocked["granted_units"], 0);
+    assert_eq!(r.call(&["status"], 0)["counts"], json!({"queued": 1}));
+}
