@@ -1,6 +1,11 @@
 import contextlib
 import io
 import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -79,6 +84,64 @@ class ShopTests(unittest.TestCase):
         shop.details.clicked()
         self.assertIsNot(shop.second, second)
         self.assertEqual(shop.second.get_child().get_text(), "Selected Item 60")
+
+
+def children(node):
+    for index in range(node.get_child_count()):
+        child = node.get_child_at_index(index)
+        if child is not None:
+            yield child
+
+
+@unittest.skipUnless(os.environ.get("SPOOL_TEST_ATSPI") == "1", "needs an isolated AT-SPI session")
+class AccessibilityBusTests(unittest.TestCase):
+    def test_shop_exports_the_fixture_controls(self):
+        import gi
+
+        gi.require_version("Atspi", "2.0")
+        from gi.repository import Atspi
+
+        Atspi.set_timeout(1000, 2000)
+        desktop = Atspi.get_desktop(0)
+        self.assertIsNotNone(desktop, "AT-SPI registry is unavailable")
+        self.assertEqual(desktop.get_child_count(), 0, "run in a fresh accessibility session")
+        fixture = Path(hands_linux.__file__).resolve()
+        with tempfile.TemporaryDirectory() as scratch, subprocess.Popen(
+            [sys.executable, "-B", str(fixture)], cwd=scratch,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        ) as process:
+            try:
+                shop = self.find_shop(desktop, process)
+                observed = set(self.tree(shop))
+                self.assertIn(("Name", Atspi.Role.TEXT), observed)
+                self.assertIn(("Size", Atspi.Role.COMBO_BOX), observed)
+                self.assertIn(("Add order", Atspi.Role.PUSH_BUTTON), observed)
+                self.assertIn(("Show details", Atspi.Role.PUSH_BUTTON), observed)
+                self.assertIn(("Items", Atspi.Role.LIST_BOX), observed)
+                self.assertIn(("Item 60", Atspi.Role.LABEL), observed)
+            finally:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+
+    def find_shop(self, desktop, process):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            self.assertIsNone(process.poll(), "the Shop fixture exited before it registered")
+            for app in children(desktop):
+                if app.get_process_id() == process.pid:
+                    for window in children(app):
+                        if window.get_name() == "Shop":
+                            return window
+            time.sleep(0.05)
+        self.fail("the Shop fixture did not register a window on the accessibility bus")
+
+    def tree(self, node):
+        yield node.get_name(), node.get_role()
+        for child in children(node):
+            yield from self.tree(child)
 
 
 if __name__ == "__main__":
