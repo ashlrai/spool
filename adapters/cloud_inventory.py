@@ -178,7 +178,10 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
 
 def help_fields(text, usage):
     plain = re.sub(r"\x1b\[[0-9;]*m", "", text).replace("\r\n", "\n")
-    require(re.search(r"(?im)^usage:\s*" + re.escape(usage) + r"(?:[ \t]|$)", plain))
+    tool, *rest = usage.split(" ", 1)
+    head = re.escape(tool) + (r"(?:\.(?:exe|cmd))?" if WINDOWS else "")
+    tail = re.escape(" " + rest[0]) if rest else ""
+    require(re.search(r"(?im)^usage:\s*" + head + tail + r"(?:[ \t]|$)", plain))
     flags = set(re.findall(r"(?m)^[ \t]{1,8}(?:-[A-Za-z],\s*)?--([a-z][a-z0-9-]*)(?=[\s=<\[]|$)", plain))
     headings = {"commands:", "subcommands:"}
     if usage == "devin":

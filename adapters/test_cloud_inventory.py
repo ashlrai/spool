@@ -395,6 +395,22 @@ class InventoryTests(unittest.TestCase):
             self.assertEqual(cloud.report()["computer_use"],
                              {"freefall": False, "noca": False, "chatgpt_desktop": True})
 
+    def test_windows_usage_line_with_extension_is_parsed(self):
+        with patch.object(cloud, "WINDOWS", True):
+            flags, commands = cloud.help_fields(
+                "Usage: codex.exe [OPTIONS]\nCommands:\n  exec  Run\n",
+                "codex",
+            )
+            self.assertEqual(commands, {"exec"})
+            self.assertEqual(flags, set())
+            flags, _ = cloud.help_fields(
+                "Usage: codex.exe exec [OPTIONS]\n  --cloud\n",
+                "codex exec",
+            )
+            self.assertEqual(flags, {"cloud"})
+            with self.assertRaises(cloud.Invalid):
+                cloud.help_fields("Usage: other.exe [OPTIONS]\n", "codex")
+
 
 if __name__ == "__main__":
     unittest.main()
