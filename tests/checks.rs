@@ -1427,6 +1427,27 @@ fn a_first_plan_downloads_go_modules_once() {
 }
 
 #[test]
+fn a_first_plan_runs_first_again_when_it_keeps_files_in_the_folder() {
+    let repo = Repo::plain(&[
+        ("Cargo.toml", ""),
+        ("go.mod", "module example.com/sums\n"),
+        (
+            "Makefile",
+            "lint:\n\tcat a && test -e target/ready\ntest:\n\tcat a && test -e target/ready\n",
+        ),
+        ("a", "1\n"),
+    ]);
+    repo.program(
+        "go",
+        "#!/bin/sh\ncase \"$*\" in\n--version) exit 1 ;;\nversion) echo 'go version go1.22' ;;\n\
+         'mod download') mkdir -p target && touch target/ready ;;\n*) exit 1 ;;\nesac\n",
+    );
+    let (ok, said) = repo.check(&["--write"]);
+    assert!(ok && said["status"] == "written", "{said}");
+    assert_eq!(ids(&said), ["make-lint", "make-test"]);
+}
+
+#[test]
 fn a_first_plan_for_uv_and_poetry_runs_their_workflow_checks() {
     let repo = Repo::plain(&[
         ("pyproject.toml", "[tool.pytest.ini_options]\n"),

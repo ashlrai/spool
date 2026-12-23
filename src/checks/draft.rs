@@ -693,7 +693,7 @@ impl<'a> Project<'a> {
             group.keep.clone_from(&known.keep);
         }
         // It keeps nothing in the folder, so an earlier download already filled its cache.
-        let filled = known.is_some() && !group.keep.iter().any(|k| k == PACKAGES);
+        let filled = known.is_some() && group.keep.is_empty();
         let built = if filled {
             true
         } else {
@@ -715,7 +715,7 @@ impl<'a> Project<'a> {
         } else if built
             && known.is_none()
             && !group.first.is_empty()
-            && !group.keep.iter().any(|k| k == PACKAGES)
+            && group.keep.is_empty()
         {
             self.installed.insert(
                 how,
