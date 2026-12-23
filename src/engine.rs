@@ -506,7 +506,9 @@ impl Engine<'_> {
         choice.action = name;
     }
 
-    fn priority(&self, action: &Action, ledger: &Ledger, at: u64) -> (bool, u64, bool) {
+    /// With all plans in use, first what would be lost at a reset, then plans that nobody
+    /// has a number for, and then what is used up before its reset anyway.
+    fn priority(&self, action: &Action, ledger: &Ledger, at: u64) -> (u8, u64, bool) {
         let deadline = if self.permissions.all_in {
             pace::action(self.pool, ledger, at, action).spend_by
         } else {
@@ -514,11 +516,15 @@ impl Engine<'_> {
         };
         let plan = |key: &String| matches!(billing(self.pool, key), "subscription" | "credit");
         let included = workers(action).any(plan);
-        (
-            deadline.is_none(),
-            deadline.unwrap_or(u64::MAX),
-            self.permissions.all_in && !included,
-        )
+        let all_in = self.permissions.all_in;
+        let early = |key: &String| ledger.early.contains(&self.pool.resources[key].group);
+        let rank = match deadline {
+            _ if all_in && workers(action).any(early) => 2,
+            Some(_) => 0,
+            None if all_in && included => 1,
+            None => 3,
+        };
+        (rank, deadline.unwrap_or(u64::MAX), all_in && !included)
     }
 
     pub(crate) fn paid(&self, action: &Action) -> bool {
@@ -527,7 +533,7 @@ impl Engine<'_> {
 
     // Among otherwise eligible routes, draw down the earliest expiring
     // allowance first. A pin always outranks this heuristic.
-    fn order(&self, id: &String, ledger: &Ledger, at: u64) -> ((bool, u64, bool), bool, u64) {
+    fn order(&self, id: &String, ledger: &Ledger, at: u64) -> ((u8, u64, bool), bool, u64) {
         let a = &self.pool.actions[id];
         let other = *id != self.pool.default;
         (self.priority(a, ledger, at), other, a.units(self.pool))
@@ -556,10 +562,14 @@ impl Engine<'_> {
         let Some(next) = self.next(&others, ledger, at) else {
             return format!("Only {who} can start this job now.");
         };
-        let ((late, end, extra), other, units) = self.order(id, ledger, at);
-        let ((next_late, next_end, next_extra), _, next_units) = self.order(next, ledger, at);
+        let ((rank, end, extra), other, units) = self.order(id, ledger, at);
+        let ((next_rank, next_end, next_extra), _, next_units) = self.order(next, ledger, at);
         let (id, next) = (who, called(self.pool, next, ledger));
-        if (late, end) != (next_late, next_end) {
+        if rank < 2 && next_rank == 2 {
+            format!(
+                "{id} goes first because the plan of {next} is used up before its reset anyway."
+            )
+        } else if end != next_end {
             format!("{id} goes first because its allowance resets soonest.")
         } else if extra != next_extra {
             format!("{id} draws on a plan that is already paid for, {next} does not.")
@@ -750,14 +760,11 @@ impl Engine<'_> {
         policy: Option<&Policy>,
         planner: bool,
     ) -> Result<Choice> {
-        self.choose_on(
-            forced,
-            policy,
-            planner,
-            &Ledger::load(self.state)?,
-            &mut Map::new(),
-            now(),
-        )
+        let (mut ledger, at) = (Ledger::load(self.state)?, now());
+        if self.permissions.all_in {
+            ledger.early = crate::leftover::early(self.pool, self.state, &ledger, at);
+        }
+        self.choose_on(forced, policy, planner, &ledger, &mut Map::new(), at)
     }
 
     pub fn choose_on(
@@ -881,7 +888,7 @@ impl Engine<'_> {
             (
                 id.clone(),
                 hash(&if self.permissions.all_in {
-                    "all-in-v2"
+                    "all-in-v3"
                 } else {
                     "earliest-reset-v1"
                 })?,

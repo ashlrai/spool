@@ -267,6 +267,10 @@ pub struct Ledger {
     /// Computers without room on their disk. Only a running shift knows them.
     #[serde(skip)]
     pub full: std::collections::BTreeSet<String>,
+    /// Accounts whose plan is used up before it starts over anyway. Others go first, or
+    /// what they have left would be lost.
+    #[serde(skip)]
+    pub early: std::collections::BTreeSet<String>,
     /// What providers just said, also what the rest of this does not count. It goes
     /// into the history of each window.
     #[serde(skip)]

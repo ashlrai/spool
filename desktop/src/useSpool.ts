@@ -22,6 +22,33 @@ export function useSeconds(every=1000){
 const same=(a:unknown,b:unknown):boolean=>a===b||!!a&&!!b&&typeof a==='object'&&typeof b==='object'&&Object.keys(a).length===Object.keys(b).length&&
   Object.entries(a).every(([key,value])=>same(value,(b as Record<string,unknown>)[key]))
 const errorText=(e:unknown)=>e instanceof Error ? e.message : String(e)
+/** Jobs whose receipts stay as they are. */
+const closed=['verified','failed','already_passing','cancelled']
+type Last={session:Workspace;snapshot:Snapshot}
+const lastKey='spool.last'
+/** The factory as it stood here last. It is there at once, while the engine still starts. Another version of Spool may read it
+    differently, and one that broke the start may not do so again, so each is used once and only by the version that kept it. */
+function takeLast():Last|null{
+  try{
+    const {of,...last}=JSON.parse(localStorage.getItem(lastKey)??'') as Last&{of:string}
+    return of===import.meta.url?last:null
+  }catch{return null}finally{localStorage.removeItem(lastKey)}
+}
+function keepLast(session:Workspace,snapshot:Snapshot){
+  // Of what is over only what a list shows, so that ten thousand jobs have room.
+  const jobs=snapshot.queue.jobs.map(j=>{
+    const {id,status,writer,units,notes,reason,updated_at,submitted_ns,pool_sha256}=j
+    return closed.includes(status)?{id,status,writer,units,notes,reason,updated_at,submitted_ns,pool_sha256}:j
+  })
+  try{localStorage.setItem(lastKey,JSON.stringify({of:import.meta.url,session,snapshot:{...snapshot,queue:{...snapshot.queue,jobs}}}))}catch{/* Too much, or no room. The next start waits for the engine. */}
+}
+/** The order of leaders that this person chose for a factory. */
+function routeOf(token:string):string[]|null{
+  try{
+    const list=JSON.parse(localStorage.getItem('route:'+token)??'null')
+    return Array.isArray(list)&&list.every(x=>typeof x==='string')?list:null
+  }catch{return null}
+}
 const emptyHistory: History = {turns:[],unreadable:0}
 
 // An offline snapshot can update the queue while a live probe is in progress.
@@ -41,10 +68,13 @@ function retainProbes(now: Snapshot, prev: Snapshot|null) {
 }
 
 export function useSpool(){
-  const [session,setSession]=useState<Workspace|null>(null)
-  const [loading,setLoading]=useState(true)
+  const [last]=useState(takeLast)
+  // It opens the factory of last time, so everything else waits for its answer.
+  const [opened]=useState(()=>dispatch<Workspace|null>('',{op:'bootstrap'}))
+  const [session,setSession]=useState(last?.session??null)
+  const [loading,setLoading]=useState(!last)
   const [catalog,setCatalog]=useState<Catalog|null>(null)
-  const [snapshot,setSnapshot]=useState<Snapshot|null>(null)
+  const [snapshot,setSnapshot]=useState(last?.snapshot??null)
   learnNames(snapshot)
   const [history,setHistory]=useState<History>(emptyHistory)
   const [sheet,setSheet]=useState<Sheet|null>(null)
@@ -61,12 +91,12 @@ export function useSpool(){
   const now=useSeconds(10_000)
   const [working,setWorking]=useState(false)
   const [refreshing,setRefreshing]=useState(false)
-  const [chosen,setChosen]=useState<string[]|null>(null)
+  const [chosen,setChosen]=useState(()=>last&&routeOf(last.session.token))
   const [pending,setPending]=useState<{id:string;message:string}|null>(null)
   const [sending,setSending]=useState(false)
   const [query,setQuery]=useState('')
   const [pendingOp,setPendingOp]=useState(false)
-  const active=useRef('')
+  const active=useRef(last?.session.token??'')
   const epoch=useRef(0)
   const inAction=useRef(false)
   const refreshingRef=useRef(false)
@@ -75,7 +105,7 @@ export function useSpool(){
   const lastLive=useRef(0)
   const token=session?.token??''
   const leaders=snapshot?leaderRouting(snapshot,chosen):[]
-  const call=useCallback(<T,>(request:Operation)=>dispatch<T>(token,request),[token])
+  const call=useCallback(async<T,>(request:Operation)=>{await opened.catch(()=>null);return dispatch<T>(token,request)},[opened,token])
   const report=useCallback((e:unknown)=>{setNotice('');setError(errorText(e))},[])
   const tell=useCallback((txt:string)=>{setError('');setNotice(txt)},[])
   const navigate=useCallback((p:Page,text='')=>{setPage(p);setSheet(null);setQuery(text)},[])
@@ -95,21 +125,27 @@ export function useSpool(){
     active.current=ws.token
     setSession(ws)
     setError('');setReadError('');setNotice('')
-    setSheet(null);setSnapshot(null);setHistory(emptyHistory);setChosen(null)
+    setSheet(null);setSnapshot(null);setHistory(emptyHistory);setChosen(routeOf(ws.token))
     lastLive.current=0
     if(reset)navigate('overview')
-    try {
-      const list=JSON.parse(localStorage.getItem('route:'+ws.token)??'null')
-      if(Array.isArray(list)&&list.every(x=>typeof x==='string'))setChosen(list)
-    } catch { /* Use the operator's default order. */ }
   },[navigate])
   useEffect(()=>{
     let mounted=true
-    dispatch<Catalog>('' ,{op:'catalog'}).then(c=>{if(mounted)setCatalog(c)}).catch(report)
-    dispatch<Workspace|null>('',{op:'bootstrap'}).then(ws=>{if(mounted&&ws)select(ws)})
-      .catch(report).finally(()=>{if(mounted)setLoading(false)})
+    opened.then(ws=>{
+      if(!mounted)return
+      if(ws&&ws.token!==last?.session.token)select(ws)
+      else setSession(was=>same(was,ws)?was:ws)
+    }).catch(report).finally(()=>{if(mounted)setLoading(false)})
     return()=>{mounted=false}
-  },[select,report])
+  },[last,opened,select,report])
+  // Little shows the public cases, so they are read only for that.
+  const cases=!catalog&&(page==='community'||sheet?.type==='case'||!loading&&!session)
+  useEffect(()=>{if(cases)dispatch<Catalog>('',{op:'catalog'}).then(setCatalog).catch(report)},[cases,report])
+  const kept=useRef(0)
+  useEffect(()=>{
+    if(!session||!snapshot||seconds()-kept.current<60)return
+    kept.current=seconds();keepLast(session,snapshot)
+  },[session,snapshot])
 
   const pullHistory=useCallback(async()=>{
     if(!session?.access.trusted)return
