@@ -484,8 +484,7 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             projection = Ledger::load(state)?;
         }
         let at = if options.plan { preview_time } else { now() };
-        let due = refresh
-            && refreshed.is_none_or(|last| last.elapsed() >= REFRESH_INTERVAL);
+        let due = refresh && refreshed.is_none_or(|last| last.elapsed() >= REFRESH_INTERVAL);
         let before = due.then(|| projection.clone());
         let mut cache = Map::<health::Observation>::new();
         let mut chosen = vec![];
