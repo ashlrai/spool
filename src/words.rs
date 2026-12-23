@@ -168,15 +168,13 @@ impl Names {
         let words: Vec<_> = line.split(' ').collect();
         let (mut out, mut at) = (vec![], 0);
         while at < words.len() {
-            let hit = (1..=4)
-                .rev()
-                .find_map(|n| {
-                    let end = (at..words.len())
-                        .filter(|index| !words[*index].is_empty())
-                        .nth(n - 1)?;
-                    let phrase = words[at..=end].join(" ");
-                    Some((end + 1 - at, self.name(&phrase)?))
-                });
+            let hit = (1..=4).rev().find_map(|n| {
+                let end = (at..words.len())
+                    .filter(|index| !words[*index].is_empty())
+                    .nth(n - 1)?;
+                let phrase = words[at..=end].join(" ");
+                Some((end + 1 - at, self.name(&phrase)?))
+            });
             let (n, word) = hit.unwrap_or_else(|| (1, words[at].to_owned()));
             out.push(word);
             at += n;
