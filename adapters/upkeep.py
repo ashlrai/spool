@@ -1094,7 +1094,7 @@ def validate_zip(archive, expected):
         for item in z.infolist():
             name = item.filename.rstrip("/")
             # macOS volumes usually ignore case and Unicode composition in names.
-            key = unicodedata.normalize("NFD", name).casefold()
+            key = name.lower() if name.isascii() else unicodedata.normalize("NFD", name).casefold()
             parts = name.split("/")
             total += item.file_size
             require(
