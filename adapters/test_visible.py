@@ -459,6 +459,22 @@ class VisibleTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "^No matching visible usage dashboard.$"):
                 visible.capture_dashboard("safari", "claude")
 
+    def test_dashboard_reports_timeout_read_failure_and_unsupported_os(self):
+        self.child.wait.side_effect = subprocess.TimeoutExpired(PRIVATE, 5)
+        with self.assertRaisesRegex(ValueError, "^" + TIMED_OUT.strip() + "$"):
+            visible.capture_dashboard("safari", "claude")
+        self.child.wait.side_effect = None
+        self.child.wait.return_value = 1
+        with self.assertRaisesRegex(
+                ValueError,
+                "^The browser read failed\\. Open the usage dashboard in the front tab, "
+                "allow Automation and JavaScript from Apple Events, and retry\\.$"):
+            visible.capture_dashboard("safari", "claude")
+        self.mock("visible.sys.platform", "linux")
+        with self.assertRaisesRegex(
+                ValueError, "^Reading the browser directly is only supported on macOS\\.$"):
+            visible.capture_dashboard("safari", "claude")
+
 
 if __name__ == "__main__":
     unittest.main()

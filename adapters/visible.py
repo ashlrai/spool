@@ -356,6 +356,14 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
             if source == "claude":
                 require(row[0] in _LABELS and row[1] and row[2].startswith("Resets "))
         return rows
+    except _UnsupportedPlatform:
+        raise ValueError("Reading the browser directly is only supported on macOS.") from None
+    except _ReadFailed:
+        raise ValueError("The browser read failed. Open the usage dashboard in the front tab, "
+                         "allow Automation and JavaScript from Apple Events, and retry.") from None
+    except subprocess.TimeoutExpired:
+        raise ValueError("The browser did not answer in time. Check for a macOS permission "
+                         "prompt or a hung browser and retry.") from None
     except Exception:
         raise ValueError("No matching visible usage dashboard.") from None
 
