@@ -5,6 +5,7 @@
 use crate::{
     again,
     crashes::{self, Crashes},
+    map::broken::broken,
     queue::{Queue, improve},
     rests,
     spec::{Map, Pool, read},
@@ -57,6 +58,11 @@ enum Help {
 const KEY: &str = "KEY";
 
 impl Help {
+    /// Whether it is about the one that stands still.
+    fn names(&self) -> bool {
+        matches!(self, Self::Run(command) if command.contains(&KEY))
+    }
+
     fn about(&self, key: &str) -> Value {
         let word = |word: &&'static str| {
             if *word == KEY {
@@ -229,6 +235,9 @@ pub(crate) struct Event {
     /// Spool's own repair has failed, so whoever leads takes over.
     #[serde(default)]
     pub turn: bool,
+    /// It is known to stand still, so nobody has to wait and see.
+    #[serde(skip)]
+    pub sure: bool,
     /// The file of Spool that has the cause, if this one tells better than its kind.
     #[serde(skip)]
     pub file: Option<String>,
@@ -277,15 +286,21 @@ impl Event {
     fn counts(&mut self, began: u64, at: u64) -> bool {
         let kind = kind(&self.kind);
         let long = at.saturating_sub(self.since.max(began));
-        let counts = long >= kind.after.max(3 * self.usual);
+        let (after, fails) = match self.sure {
+            true => (0, 10 * MINUTE),
+            false => (kind.after.max(3 * self.usual), kind.fails),
+        };
+        let counts = long >= after;
         if counts {
             self.id = format!("{}-{}-{}", self.kind, self.key, self.since);
-            self.helps = kind
-                .helps
-                .iter()
+            let helps = kind.helps.iter();
+            // What helps one worker is not for the pool.
+            let fits = |help: &&Help| self.kind != WORKER || !self.sure || !help.names();
+            self.helps = helps
+                .filter(fits)
                 .map(|help| help.about(&self.key))
                 .collect();
-            self.turn = long >= kind.fails.max(6 * self.usual);
+            self.turn = long >= fails.max(6 * self.usual);
         }
         counts
     }
@@ -308,7 +323,22 @@ impl Event {
             (ENDED, _) => format!("The improvement loop {says} {time} ago"),
             (CRASH, "spool") => format!("A process of Spool {says} {time} ago"),
             (CRASH, name) => format!("{name}, which Spool started, {says} {time} ago"),
-            (WORKER, name) => format!("{name} {says} for {time}"),
+            (WORKER, name) => {
+                let agents = self.evidence.get("agents").and_then(Value::as_array);
+                let all: Vec<_> = agents
+                    .into_iter()
+                    .flatten()
+                    .flat_map(Value::as_str)
+                    .collect();
+                let name = match all[..] {
+                    [] | [_] => name.to_owned(),
+                    [first, second] => format!("{first} and {second}"),
+                    [first, second, ref more @ ..] => {
+                        format!("{first}, {second} and {} more", more.len())
+                    }
+                };
+                format!("{name} {says} for {time}")
+            }
             _ => format!("{says} for {time}"),
         }
     }
@@ -511,8 +541,11 @@ pub(crate) fn plain(text: &str) -> String {
     text.split(' ').map(word).collect::<Vec<_>>().join(" ")
 }
 
-/// Workers that rest because their calls broke off.
+/// Workers that rest because their calls broke off. Those with one reason are one event.
 fn resting(pool: &Pool, ledger: &Ledger) -> Vec<Event> {
+    let mut groups = broken(pool, ledger);
+    groups.retain(|group| group.changed || group.agents.len() > 1);
+    let named = |id: &String| groups.iter().any(|group| group.agents.contains(id));
     let event = |(id, worker): (&String, &crate::spec::Resource)| {
         let rest = rests::until(ledger, id, now())?;
         let evidence = [
@@ -533,7 +566,35 @@ fn resting(pool: &Pool, ledger: &Ledger) -> Vec<Event> {
         })
     };
     let on = pool.resources.iter().filter(|(_, worker)| !worker.disabled);
-    on.filter_map(event).collect()
+    let on = on.filter(|(id, _)| !named(id));
+    let mut all: Vec<_> = on.filter_map(event).collect();
+    all.extend(groups.into_iter().map(|group| {
+        let first = &group.agents[0];
+        let slots = |id: &String| pool.groups[&pool.resources[id].group].slots;
+        let does = match group.changed {
+            true => "Look at what the last change of the pool did to them.",
+            false => "Others get their jobs, and now and then one job tries each of them again.",
+        };
+        Event {
+            kind: WORKER.into(),
+            key: match (group.changed, &group.agents[..]) {
+                (_, [one]) => one.clone(),
+                (true, _) => "pool".into(),
+                _ => pool.resources[first].group.clone(),
+            },
+            since: group.since,
+            places: group.agents.iter().map(slots).sum(),
+            sure: true,
+            evidence: known([
+                ("agents", json!(group.agents)),
+                ("calls", json!(group.calls)),
+                ("shares", json!(group.shares)),
+                ("pool_changed", json!(group.changed)),
+            ]),
+            ..Event::new(&group.why, does)
+        }
+    }));
+    all
 }
 
 /// What a person reads first, or nothing if all goes on.

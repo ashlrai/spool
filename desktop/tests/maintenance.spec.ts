@@ -67,12 +67,14 @@ function factory(){
     spool:{cores_in_use:5,cores_allowed:6,cores_left:2,work_waits:true}}
   const calls:Operation[]=[]
   const state={workspace,snapshot,models,spool,compute,calls,tools,machines,policy:policy as Maintenance|null,changed:false,maintenanceBusy:false,lost:false,last:null as unknown,
-    halfDone:false,gone:false,answer:Promise.resolve() as Promise<unknown>,
+    halfDone:false,gone:false,foreign:'',answer:Promise.resolve() as Promise<unknown>,
     news:{checked_at:0,unread:0,findings:[],sources:[]} as News}
   function invoke(req:Operation){
     calls.push(req)
     switch(req.op){
-      case 'bootstrap':return state.gone?null:workspace
+      case 'bootstrap':
+        if(state.foreign)throw Error(state.foreign)
+        return state.gone?null:workspace
       case 'choose':return workspace
       case 'catalog':return {open:0,covered:0,challenges:[]}
       case 'menuBar':return true
@@ -162,7 +164,7 @@ const test=base.extend<{fixture:ReturnType<typeof factory>['state']}>({
       // Spool itself needs no factory, so it takes any token.
       if(request.op!=='updateItself'&&token!==(['bootstrap','catalog','choose','restart','resumed'].includes(request.op)?'':state.workspace.token))violations.push('Wrong workspace')
       try{return invoke(request)}catch(e){
-        if(!state.lost&&!state.halfDone&&(!state.changed||request.op!=='models'||!request.qualify))violations.push(String(e))
+        if(!state.lost&&!state.halfDone&&!state.foreign&&(!state.changed||request.op!=='models'||!request.qualify))violations.push(String(e))
         throw e
       }
     })
@@ -312,13 +314,19 @@ test('an app that has its update says that it waits for a restart, and since whe
   tools['grok-bot']={...row,state:'available',detail:'restart_to_update',since:now-2*3600-60}
   tools['claude-desktop']={...row,state:'running',detail:'process_running',since:now-3*day-60}
   tools.chatgpt={...row,state:'running',detail:'process_running',since:now-600}
-  fixture.tools.push('grok-bot','claude-desktop','chatgpt')
+  tools['claude-duet']={...row,state:'available',detail:'busy_inside',since:now-3600-60}
+  tools['devin-desktop']={...row,state:'failed',detail:'app_stays_open',since:now-3600}
+  fixture.tools.push('grok-bot','claude-desktop','chatgpt','claude-duet','devin-desktop')
   await page.goto('/')
   await visit(page,'Updates')
   const line=(name:string)=>page.getByRole('table').getByRole('row',{name})
   await expect(line('Grokbot')).toContainText(/1\.15\.0.*Waits for a restart.*For 2h 1m/)
   await expect(line('Claude Desktop')).toContainText('Not downloaded for 3d 0h')
   await expect(line('ChatGPT')).toContainText('Quit and check again')
+  await expect(line('Claude Duet')).toContainText(/Waits for a restart.*For 1h 1m, something works in it/)
+  await expect(line('Devin')).toContainText('It did not end when asked')
+  await line('Grokbot').scrollIntoViewIfNeeded()
+  await shot(page,'desk-updates-waiting')
 })
 
 test('changelogs are collected without a model, read by one worker and shown as short advice',async({page,fixture})=>{
@@ -497,6 +505,22 @@ test('an update that macOS asks about comes with a click, and soon if agents wor
   await tell(page,asks)
   await button(page,'Install now').click()
   await expect.poll(restarts).toBe(2)
+})
+
+test('a pool from a newer Spool offers the update',async({page,fixture})=>{
+  fixture.foreign='parse pool.json: Spool 0.1.0 does not know `later` in line 9. Check the spelling, or bring a newer Spool with `spool upkeep self update`'
+  fixture.spool={...fixture.spool,latest:'0.2.0'}
+  await page.goto('/')
+  const alert=page.getByRole('alert')
+  await expect(alert).toContainText('does not know `later`')
+  // A build of one's own has no newer one.
+  await tell(page,{...fixture.spool,on:null})
+  await expect(button(alert,'Update Spool')).toHaveCount(0)
+  await tell(page,fixture.spool)
+  await shot(page,'desk-newer-pool')
+  await button(alert,'Update Spool').click()
+  await expect.poll(()=>fixture.calls.filter(c=>c.op==='restart').length).toBe(1)
+  expect(fixture.calls.filter(c=>c.op==='updateItself')).toEqual([{op:'updateItself'}])
 })
 
 const stood=(page:Page,kept:Record<string,unknown>,scroll=0)=>page.addInitScript(([kept,scroll])=>{

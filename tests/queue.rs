@@ -189,6 +189,10 @@ impl Queue {
         assert_eq!(item["units"], units, "{item}");
     }
 
+    fn restore_active_marker(&self, id: &str) {
+        fs::write(self.root().join(".spool/queue/active").join(id), "").unwrap();
+    }
+
     fn note(&self, id: &str, text: &str, code: i32) -> Value {
         self.say(&["note", id], text, code)
     }
@@ -1017,6 +1021,10 @@ fn priority_skips_blocked_work_and_pause_and_cancellation_survive_restart() {
     q.add("high", &["a"], 200);
     q.add("removed", &["a"], 100);
     q.invoke(&["cancel", "removed"], 0);
+    // It had not begun, so it can come back as it was.
+    q.invoke(&["retry", "removed"], 0);
+    q.status("removed", "queued", 0);
+    q.invoke(&["cancel", "removed"], 0);
     q.invoke(&["pause"], 0);
     assert_eq!(q.json(&["status"])["paused"], true);
     q.json(&["work"]);
@@ -1098,7 +1106,6 @@ fn a_live_consumer_accepts_late_work_while_an_independent_worker_is_busy() {
         assert_eq!(live["pending"], true);
         assert_eq!(live["units"], 1);
         q.invoke(&["work"], 2);
-        q.invoke(&["cancel", "hold"], 2);
         q.add("late", &["b"], 1);
         q.wait("late.finished");
         assert!(!q.root().join("hold.finished").exists());
@@ -1888,7 +1895,7 @@ fn a_job_whose_shift_died_before_its_first_call_can_be_cancelled() {
     // Whoever has it now decides.
     let shift = fs::File::create(q.root().join(".spool/queue/worker.lock")).unwrap();
     shift.lock().unwrap();
-    q.invoke(&["cancel", "taken"], 2);
+    assert!(q.json(&["cancel", "taken"])["cancels"].is_string());
     drop(shift);
     q.invoke(&["cancel", "taken"], 0);
     q.status("taken", "cancelled", 0);
@@ -1908,6 +1915,7 @@ fn a_verified_change_whose_shift_died_before_the_receipt_is_not_cancelled() {
     receipt["units"] = json!(0);
     receipt["candidate_sha256"] = Value::Null;
     fs::write(&path, receipt.to_string()).unwrap();
+    q.restore_active_marker("done");
     q.invoke(&["cancel", "done"], 2);
     // The next shift records the result without another call.
     q.json(&["work"]);
@@ -1931,6 +1939,7 @@ fn a_run_that_ended_before_its_receipt_keeps_its_outcome() {
         receipt["status"] = json!("running");
         receipt["units"] = json!(0);
         fs::write(&path, receipt.to_string()).unwrap();
+        q.restore_active_marker(id);
         q.invoke(&["cancel", id], 2);
         // The next shift records the result without another call.
         q.json(&["work"]);
@@ -2329,6 +2338,7 @@ fn only_an_untouched_bound_plan_can_bridge_an_interrupted_claim() {
     assert_eq!(q.calls(), "before a\n");
     // A completed checkpoint is never treated as a fresh plan.
     fs::write(receipt, &unclaimed).unwrap();
+    q.restore_active_marker("before");
     q.json(&["work"]);
     q.status("before", "held", 0);
     assert_eq!(q.calls(), "before a\n");
@@ -2564,6 +2574,7 @@ fn a_note_is_refused_when_the_run_ended_before_its_receipt() {
     receipt["units"] = json!(0);
     receipt["candidate_sha256"] = Value::Null;
     fs::write(&path, receipt.to_string()).unwrap();
+    q.restore_active_marker("done");
     let refused = q.note("done", "PRIVATE_NOTE", 2);
     let said = refused["error"].as_str().unwrap();
     assert!(said.contains("no agent would read"), "{said}");
@@ -3152,6 +3163,7 @@ fn a_verified_change_without_its_receipt_says_how_to_send_it_back() {
     receipt["units"] = json!(0);
     receipt["candidate_sha256"] = Value::Null;
     fs::write(&path, receipt.to_string()).unwrap();
+    q.restore_active_marker("done");
     let sent = q.revise("done", "next", "PRIVATE_COMMENT", 2);
     let said = sent["error"].as_str().unwrap();
     assert!(said.contains("not recorded yet"), "{said}");

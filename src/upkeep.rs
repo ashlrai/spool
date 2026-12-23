@@ -31,6 +31,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
+pub(crate) use tools::stuck;
 
 #[derive(clap::Subcommand)]
 pub enum Action {
@@ -57,6 +58,10 @@ pub enum Action {
         expect_current: String,
         #[arg(long)]
         expect_available: String,
+        /// Restart an app that has its update ready, though it is in use. What works
+        /// in it ends.
+        #[arg(long)]
+        now: bool,
     },
     /// Save an exact allowlist for future idle maintenance passes.
     Configure(Configure),
@@ -599,6 +604,10 @@ fn maintain(
             "maintenance permissions changed, review the policy"
         );
     }
+    // A good moment for that comes more often than a pass.
+    if policy.hosts.iter().any(|host| host == "local") {
+        let _ = tools::restart(state, pool, &policy.tools);
+    }
     let next = policy.next(state)?;
     if if_due && now() < next {
         return Ok(json!({"version":1,"status":"not_due","next_at":next,"spool":spool}));
@@ -659,7 +668,7 @@ fn maintain(
                 let result = if busy {
                     left("deferred")
                 } else {
-                    tools::apply(state, pool, host, id, from, to, Some(row))
+                    tools::apply(state, pool, host, id, [from, to], Some(row), false)
                         .unwrap_or_else(|_| left("held"))
                 };
                 let stop = matches!(
@@ -820,18 +829,17 @@ pub fn run(pool: &Pool, state: &Path, cmd: Action) -> Result<Value> {
             tool,
             expect_current,
             expect_available,
+            now,
         } => {
             let _admin = admin(state)?;
-            let _guard = idle(state)?;
-            tools::apply(
-                state,
-                pool,
-                &host,
-                &tool,
-                &expect_current,
-                &expect_available,
-                None,
-            )
+            // The queue need not rest while an app restarts.
+            let _guard = if now {
+                using_tools(state)?
+            } else {
+                idle(state)?
+            };
+            let versions = [&*expect_current, &*expect_available];
+            tools::apply(state, pool, &host, &tool, versions, None, now)
         }
         Action::Configure(policy) => configure(pool, state, policy),
         Action::Disable => {

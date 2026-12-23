@@ -21,6 +21,72 @@ const PROVED_FOR: Duration = Duration::from_secs(60);
 /// The last sandbox that worked, and when.
 static PROVED: Mutex<Option<(Vec<String>, Instant)>> = Mutex::new(None);
 
+const WITH_CACHES: &[&str] = &[
+    "sh",
+    "-c",
+    r#"
+cache=$(mktemp -d "$TMPDIR/.spool-cache.XXXXXXXXXX") || exit 125
+mkdir "$cache/go-build" || exit 125
+export GOCACHE="$cache/go-build" XDG_CACHE_HOME="$cache"
+exec "$@"
+"#,
+    "spool-cache",
+];
+
+pub(crate) fn default_fence() -> Option<Vec<String>> {
+    let (tool, args): (&str, &[&str]) = match std::env::consts::OS {
+        "linux" => (
+            "bwrap",
+            &[
+                "--ro-bind",
+                "/",
+                "/",
+                "--dev",
+                "/dev",
+                "--proc",
+                "/proc",
+                "--tmpfs",
+                "/run",
+                "--tmpfs",
+                "/tmp",
+                "--bind",
+                "{dir}",
+                "{dir}",
+                "--chdir",
+                "{dir}",
+                "--unshare-all",
+                "--die-with-parent",
+                "--new-session",
+                "--",
+                "env",
+                "TMPDIR=/tmp",
+            ],
+        ),
+        "macos" => (
+            "sandbox-exec",
+            &[
+                "-D",
+                "DIR={dir}",
+                "-p",
+                r#"(version 1) (allow default) (deny network*) (deny mach-lookup) (allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo")) (deny file-write*) (allow file-write* (subpath (param "DIR")) (literal "/dev/null"))"#,
+                "env",
+                "TMPDIR={dir}",
+            ],
+        ),
+        _ => return None,
+    };
+    let path = std::env::var_os("PATH")?;
+    let bin = std::env::split_paths(&path)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(tool))
+        .find(|bin| crate::transport::runs(bin))?;
+    Some(
+        std::iter::once(bin.to_str()?.to_owned())
+            .chain(args.iter().chain(WITH_CACHES).map(|&s| s.to_owned()))
+            .collect(),
+    )
+}
+
 /// Each ends with code 7, which no check may end with, if it can see the file
 /// that `prove` puts in its folder. With sh it also needs that folder and a
 /// temp folder that it can write in, or checks would fail for the lack of them.

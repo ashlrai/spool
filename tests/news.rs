@@ -132,6 +132,56 @@ fn advisory_check_needs_no_pool_or_worker() {
 }
 
 #[test]
+fn bundler_lockfiles_need_no_project_code_or_pool() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("gems.locked"),
+        "PATH\n  remote: .\n  specs:\n    local (1.0.0)\n\nDEPENDENCIES\n  local!\n",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root.path())
+        .args(["news", "advisories", "gems.locked", "--fixes"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+        json!({"version":1,"source":"osv","checked":0,"skipped":1,"findings":[]})
+    );
+    assert!(!root.path().join(".spool").exists());
+}
+
+#[test]
+fn cargo_lockfiles_need_no_project_code_or_pool() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("Cargo.lock"),
+        "version = 3\n\n[[package]]\nname = \"local\"\nversion = \"1.0.0\"\n",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root.path())
+        .args(["news", "advisories", "Cargo.lock", "--fixes"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+        json!({"version":1,"source":"osv","checked":0,"skipped":1,"findings":[]})
+    );
+    assert!(!root.path().join(".spool").exists());
+}
+
+#[test]
 fn a_worker_reads_once_and_only_its_small_form_is_kept() {
     let f = Factory::new();
     f.arrive(&[

@@ -709,6 +709,7 @@ pub fn usage(
         &signed_out,
         &Value::Null,
         &crate::vault::has,
+        &crate::teammates::view(pool, state, now()),
     );
     crate::cost::add(pool, state, now(), &mut usage["accounts"]);
     Ok(usage)
@@ -722,7 +723,7 @@ pub(crate) fn snapshot(
 ) -> Result<Value> {
     let accounts:Map<_>=pool.groups.iter().map(|(id,g)|{
         let used=ledger.spent.get(id).copied().unwrap_or(0);
-        let active=ledger.pending.values().flat_map(|r|&r.groups).filter(|k|*k==id).count();
+        let active=ledger.taken().filter(|k|*k==id).count();
         let expired=g.expires_at.is_some_and(|t|t<=at);
         (id.clone(),json!({"billing":g.billing,"windows":g.windows,"used":used,"limit":g.limit,
             "remaining":if expired{0}else{g.limit.saturating_sub(used)},"active":active,"slots":g.slots,

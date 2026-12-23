@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     fs,
     io::{BufRead, BufReader, ErrorKind, IsTerminal, Read, Write},
     net::{Ipv4Addr, TcpListener},
@@ -565,6 +566,10 @@ struct Server {
     /// Whoever starts one now.
     shift: Mutex<()>,
     asking: Mutex<Option<Question>>,
+    /// The chat services that are connected now.
+    lines: chat::Lines,
+    /// What a number means in each chat, by the device.
+    numbers: Mutex<BTreeMap<String, Vec<Value>>>,
     open: AtomicUsize,
 }
 
@@ -619,6 +624,8 @@ fn serve(options: Serve, state: &Path, pool: &Path) -> Result<Value> {
         cache: Mutex::new(None),
         shift: Mutex::new(()),
         asking: Mutex::new(None),
+        lines: Default::default(),
+        numbers: Default::default(),
         open: AtomicUsize::new(0),
     });
     println!(

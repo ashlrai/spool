@@ -1,0 +1,324 @@
+//! What a leader does, beside what it says. Each step is a command that exists
+//! anyway, so it can do nothing that a person could not type, and what it may do
+//! stands in one table. A file keeps who did what and why, and takes nothing out.
+use super::*;
+use crate::queue::{self, open_receipt};
+use std::{io::Write as _, path::PathBuf};
+
+/// Where the name of a job, an agent or an area goes.
+const TO: &str = "TO";
+const MOST: usize = 8;
+/// After that, nobody wants an old step any more.
+const DAY: u64 = 24 * 3600;
+
+struct Can {
+    what: &'static str,
+    /// What it is about: a job, an agent or an area. Nothing, if it is about all.
+    of: &'static str,
+    /// Whether it needs words, which the command reads from stdin.
+    text: bool,
+    run: &'static [&'static str],
+    /// What it does, for the model.
+    does: &'static str,
+    /// The same for people, before and after.
+    says: [&'static str; 2],
+    /// The step that takes it back.
+    back: Option<&'static str>,
+}
+
+#[rustfmt::skip]
+const CAN: [Can; 10] = [
+    Can { what: "pause", of: "", text: false, run: &["queue", "pause"], back: Some("resume"),
+        does: "start no new jobs, those that run may finish", says: ["Pause the queue", "Paused the queue"] },
+    Can { what: "resume", of: "", text: false, run: &["queue", "resume"], back: Some("pause"),
+        does: "allow new jobs again", says: ["Allow new jobs again", "Allowed new jobs again"] },
+    Can { what: "stop", of: "", text: false, run: &["queue", "stop"], back: None,
+        does: "end the shift once the jobs that run are done", says: ["End the shift after the jobs that run", "The shift ends after the jobs that run"] },
+    Can { what: "off", of: "agent", text: false, run: &["pool", "--off", TO], back: Some("on"),
+        does: "give this agent no new calls", says: ["Turn TO off", "Turned TO off"] },
+    Can { what: "on", of: "agent", text: false, run: &["pool", "--on", TO], back: Some("off"),
+        does: "give this agent calls again", says: ["Turn TO on", "Turned TO on"] },
+    Can { what: "retry", of: "job", text: false, run: &["queue", "retry", TO], back: None,
+        does: "put a held job back in line, or a cancelled one that had not begun", says: ["Put TO back in line", "Put TO back in line"] },
+    Can { what: "cancel", of: "job", text: false, run: &["queue", "cancel", TO], back: Some("retry"),
+        does: "cancel a job, also while its agent works", says: ["Cancel TO", "Cancelled TO"] },
+    Can { what: "note", of: "job", text: true, run: &["queue", "note", TO], back: None,
+        does: "send text to an unfinished job, all its later calls get it", says: ["Tell TO", "Told TO"] },
+    Can { what: "idea", of: "area", text: true, run: &["improve", "idea", TO], back: None,
+        does: "put text first in line as work for this area of the improvement loop", says: ["Give TO an idea", "Gave TO an idea"] },
+    Can { what: "refresh", of: "", text: false, run: &["status", "--refresh", "--live"], back: None,
+        does: "read all limits and check all agents again", says: ["Read all limits and check all agents", "Read all limits and checked all agents"] },
+];
+
+fn can(what: &str) -> Option<&'static Can> {
+    CAN.iter().find(|can| can.what == what)
+}
+
+/// One thing to do, as a model writes it.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Step {
+    #[serde(rename = "do")]
+    what: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    to: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    text: String,
+    pub why: String,
+    /// What it should bring, to compare with later.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    expect: String,
+}
+
+impl Step {
+    pub fn fits(&self) -> bool {
+        let short = |text: &str, most| text.len() <= most && !text.chars().any(char::is_control);
+        let about = self.what.len() + self.to.len();
+        about <= 200 && short(&self.why, 600) && short(&self.expect, 600) && self.text.len() <= 2000
+    }
+
+    /// The command for it, or why there is none.
+    fn command(&self, pool: &Pool) -> Result<(Vec<String>, Option<String>)> {
+        let can = can(&self.what).with_context(|| format!("there is no step {}", self.what))?;
+        if can.of.is_empty() {
+            ensure!(
+                self.to.is_empty(),
+                "{} is about nothing of its own",
+                self.what
+            );
+        } else {
+            identifier(&self.to)?;
+            ensure!(!self.to.starts_with('-'), "this is no name");
+        }
+        if can.of == "agent" {
+            ensure!(
+                pool.resources.contains_key(&self.to),
+                "there is no agent {}",
+                self.to
+            );
+        }
+        ensure!(
+            can.text != self.text.trim().is_empty(),
+            "a note and an idea need text, and nothing else has some"
+        );
+        let run = can.run.iter().map(|word| word.replace(TO, &self.to));
+        Ok((run.collect(), can.text.then(|| self.text.clone())))
+    }
+
+    /// Why only a person decides it: it can cost money, or nobody can take it back.
+    fn asks(&self, pool: &Pool, state: &Path) -> Option<&'static str> {
+        let agent = pool.resources.get(&self.to);
+        match self.what.as_str() {
+            "on" if agent.is_some_and(|r| pool.groups[&r.group].billing == "api") => {
+                Some("Each of its calls costs money.")
+            }
+            "cancel" if !queue::can_return(state, &self.to) => Some("It cannot be put back."),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum State {
+    /// Waits for a person.
+    Offered,
+    /// It began. When this is all, Spool ended before it knew more.
+    Began,
+    Done,
+    Failed,
+    Undone,
+}
+
+/// A step and what became of it. The last line of a step counts.
+#[derive(Clone, Deserialize, Serialize)]
+pub(crate) struct Row {
+    /// The turn and its number in it.
+    pub id: String,
+    pub n: usize,
+    pub at: u64,
+    /// Who wanted it: the model, in words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    by: Option<String>,
+    #[serde(flatten)]
+    pub step: Step,
+    pub says: String,
+    state: State,
+    /// Why it waits for a person, although the leader may act.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asks: Option<String>,
+    /// Whether others' words were in what the model read, so they can be in its own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    quoted: bool,
+    /// Why it did not work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failed: Option<String>,
+    /// Whether it can be taken back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    undo: bool,
+}
+
+fn file(state: &Path) -> PathBuf {
+    state.join("leader").join("decisions.jsonl")
+}
+
+fn note(state: &Path, row: &mut Row, now_is: State) -> Result<()> {
+    row.state = now_is;
+    row.at = now();
+    let can = can(&row.step.what);
+    let done = matches!(now_is, State::Done | State::Undone);
+    row.says = can
+        .map_or("", |can| can.says[usize::from(done)])
+        .replace(TO, &row.step.to);
+    // What a person said yes to can be final, and then nothing offers to undo it.
+    row.undo =
+        now_is == State::Done && row.asks.is_none() && can.is_some_and(|can| can.back.is_some());
+    let file = file(state);
+    fs::create_dir_all(file.parent().context("state folder")?)?;
+    let _guard = lock(&file.with_extension("lock"))?;
+    let mut out = fs::File::options().create(true).append(true).open(&file)?;
+    // One write, so a reader never sees half a line of it.
+    out.write_all(format!("{}\n", serde_json::to_string(row)?).as_bytes())?;
+    Ok(out.sync_all()?)
+}
+
+/// Every step of these turns, as it stands now.
+pub(crate) fn rows(state: &Path) -> Map<Row> {
+    let Ok(text) = open_receipt(&file(state)).and_then(|f| Ok(std::io::read_to_string(f)?)) else {
+        return Map::new();
+    };
+    let rows = text
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Row>(line).ok());
+    rows.map(|row| (row.id.clone(), row)).collect()
+}
+
+pub(super) fn of<'a>(rows: &'a Map<Row>, turn: &str) -> Vec<&'a Row> {
+    let own = |n: usize| rows.get(&format!("{turn}.{n}"));
+    (1..=MOST).map_while(own).collect()
+}
+
+fn carry_out(pool: &Pool, state: &Path, path: &Path, row: &mut Row) -> Result<()> {
+    note(state, row, State::Began)?;
+    let done = row.step.command(pool);
+    let done = done.and_then(|(run, text)| inbox::spool(path, &run, text));
+    row.failed = done.as_ref().err().map(ToString::to_string);
+    note(
+        state,
+        row,
+        if done.is_ok() {
+            State::Done
+        } else {
+            State::Failed
+        },
+    )
+}
+
+/// Do these steps, or offer them to a person. A turn that goes on after a crash does
+/// nothing twice, and one that read what others wrote does nothing by itself.
+pub(super) fn take(
+    (pool, state, path): (&Pool, &Path, &Path),
+    turn: &str,
+    by: Option<&str>,
+    steps: Vec<Step>,
+    act: bool,
+    quoted: bool,
+) -> Result<()> {
+    let known = rows(state);
+    for (n, step) in steps.into_iter().take(MOST).enumerate() {
+        let id = format!("{turn}.{}", n + 1);
+        if known.contains_key(&id) {
+            continue;
+        }
+        let mut row = Row {
+            id,
+            n: n + 1,
+            at: 0,
+            by: by.map(str::to_owned),
+            says: String::new(),
+            state: State::Offered,
+            asks: step.asks(pool, state).map(str::to_owned),
+            quoted,
+            failed: None,
+            undo: false,
+            step,
+        };
+        match row.step.command(pool) {
+            Err(why) => {
+                row.failed = Some(why.to_string());
+                note(state, &mut row, State::Failed)?;
+            }
+            Ok(_) if !act || quoted || row.asks.is_some() => note(state, &mut row, State::Offered)?,
+            Ok(_) => carry_out(pool, state, path, &mut row)?,
+        }
+    }
+    Ok(())
+}
+
+/// What waits for a person because the leader may not decide it.
+pub(crate) fn waiting(state: &Path) -> Vec<Row> {
+    let mut rows: Vec<_> = rows(state).into_values().collect();
+    rows.retain(|row| row.state == State::Offered && row.asks.is_some() && row.at + DAY > now());
+    rows
+}
+
+/// A person does what was offered, or takes back what was done.
+pub(super) fn press(
+    (pool, state, path): (&Pool, &Path, &Path),
+    turn: &str,
+    n: usize,
+    undo: bool,
+) -> Result<Value> {
+    let mut all = rows(state);
+    let row = all
+        .get_mut(&format!("{turn}.{n}"))
+        .context("there is no such step")?;
+    if undo {
+        ensure!(row.undo, "this cannot be taken back");
+        let back = can(&row.step.what)
+            .and_then(|can| can.back)
+            .context("no way back")?;
+        let step = Step {
+            what: back.into(),
+            text: String::new(),
+            ..row.step.clone()
+        };
+        let (run, text) = step.command(pool)?;
+        inbox::spool(path, &run, text)?;
+        note(state, row, State::Undone)?;
+    } else {
+        ensure!(
+            matches!(row.state, State::Offered | State::Failed),
+            "this was done already"
+        );
+        carry_out(pool, state, path, row)?;
+        if let Some(why) = &row.failed {
+            anyhow::bail!("{why}");
+        }
+    }
+    Ok(json!({"version":1,"step":row}))
+}
+
+/// What it may do, for the model. `free` is whether Spool does it at once.
+pub(super) fn told(free: bool) -> String {
+    let mut text = String::from(
+        " To do something, add do: a list of up to 8 steps, each {\"do\":NAME, \"to\":ID, \"text\":WORDS, \"why\":REASON, \
+         \"expect\":WHAT IT SHOULD BRING}. to and text only where the step names them.",
+    );
+    text += if free {
+        " Spool does them at once, in this order, right after your answer. So say in answer what you do, not that it is done. \
+         Act when the person asks for it, or when the facts of Spool call for it and it is easy to take back."
+    } else {
+        " A person sees each as a button."
+    };
+    for can in CAN {
+        let of = if can.of.is_empty() {
+            String::new()
+        } else {
+            format!(" to a {}", can.of)
+        };
+        let words = if can.text { " with text" } else { "" };
+        text += &format!("\n- {}{of}{words}: {}", can.what, can.does);
+    }
+    text
+}

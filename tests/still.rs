@@ -253,6 +253,30 @@ fn a_request_that_stays_open_and_a_release_that_fails_say_so() {
 }
 
 #[test]
+fn agents_that_fail_since_the_pool_changed_are_one_event_at_once() {
+    let factory = Factory::new();
+    let since = now() - 5 * MINUTE;
+    let rest = json!({"calls":3,"since":since,"family":"fix","others":false,"lately":[3,900]});
+    let calls = json!({"pool":"new","before":"old","changed_at":since,"answered":{}});
+    let ledger = json!({"rests":{"a":rest,"b":rest},"calls":calls});
+    fs::write(factory.state().join("capacity.json"), ledger.to_string()).unwrap();
+    let found = factory.finds();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(
+        says(&found[0]),
+        "a and b gave no answer for 5 minutes: all 6 calls since the pool changed broke off \
+         within 1 second. Look at what the last change of the pool did to them."
+    );
+    assert_eq!(
+        (&found[0]["key"], &found[0]["turn"]),
+        (&json!("pool"), &json!(false))
+    );
+    // What helps one worker is no command for the pool.
+    let helps = found[0]["helps"].as_array().unwrap();
+    assert!(helps.iter().all(|help| help["run"].is_null()));
+}
+
+#[test]
 fn a_shift_that_hangs_itself_is_noticed_by_whoever_asks() {
     let factory = Factory::new();
     fs::create_dir_all(factory.state().join("queue")).unwrap();
