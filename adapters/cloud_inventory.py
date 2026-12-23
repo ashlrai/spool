@@ -109,8 +109,10 @@ def environment(folder):
         "HOME", "USERPROFILE", "TMPDIR", "TMP", "TEMP", "APPDATA", "LOCALAPPDATA",
         "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR",
     )}
-    if WINDOWS and "SystemRoot" in os.environ:
-        clean["SystemRoot"] = os.environ["SystemRoot"]
+    if WINDOWS:
+        root = Path(os.environ.get("SystemRoot", ""))
+        if root.is_absolute() and re.fullmatch(r"[A-Za-z]:", root.drive):
+            clean["SystemRoot"] = os.environ["SystemRoot"]
     clean.update(PATH=search_path(SEARCH), LANG="C", CI="true", NO_COLOR="1",
                  DISABLE_AUTOUPDATER="1", DISABLE_UPDATES="1", DISABLE_TELEMETRY="1",
                  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
