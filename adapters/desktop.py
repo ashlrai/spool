@@ -45,6 +45,21 @@ class Stale(ValueError):
     pass
 
 
+ERRORS = {
+    # The demo clock is historical, so comparing with --demo cannot fix this.
+    Stale: (
+        "No reading. observed_at is not within the last 30 seconds. "
+        "Read the balance again and send that time in Unix seconds."
+    ),
+    # Only the developer tools check raises this. The panel was never read.
+    subprocess.CalledProcessError: (
+        "No display reading. Apple developer tools are not ready. Run xcode-select --install."
+    ),
+    # The tools check or Swift helper never finished, so the panel may be fine.
+    subprocess.TimeoutExpired: "No display reading. The macOS reader timed out. Try again.",
+}
+
+
 def require(ok):
     if not ok:
         raise ValueError()
@@ -186,27 +201,8 @@ def main(argv):
             result = report(read_rows(), int(time.time()), plan)
         print(json.dumps(result, separators=(",", ":")))
         return 0
-    except Stale:
-        # The demo clock is historical, so comparing with --demo cannot fix this.
-        print(
-            "No reading. observed_at is not within the last 30 seconds. "
-            "Read the balance again and send that time in Unix seconds.",
-            file=sys.stderr,
-        )
-        return 1
-    except subprocess.CalledProcessError:
-        # Only the developer tools check raises this. The panel was never read.
-        print(
-            "No display reading. Apple developer tools are not ready. Run xcode-select --install.",
-            file=sys.stderr,
-        )
-        return 1
-    except subprocess.TimeoutExpired:
-        # The tools check or Swift helper never finished, so the panel may be fine.
-        print("No display reading. The macOS reader timed out. Try again.", file=sys.stderr)
-        return 1
-    except Exception:
-        print(message, file=sys.stderr)
+    except Exception as exc:
+        print(ERRORS.get(type(exc), message), file=sys.stderr)
         return 1
 
 
