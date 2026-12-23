@@ -338,6 +338,12 @@ fn limits_are_called_what_people_call_them() {
         summary(&data, "openai-grant"),
         "At this pace OpenAI's credit is used up tomorrow at about 1 AM, 45 hours before it ends."
     );
+    let grant = steady(30, 200, 0, NOW + 60 * HOUR);
+    let data = told(&pool, history(vec![("openai-grant", grant)]));
+    assert_eq!(
+        summary(&data, "openai-grant"),
+        "OpenAI's credit is used up. It ends on Tuesday at 10 PM."
+    );
     // With a second limit, the first one of Codex is the short one.
     pool.windows.insert("codex-secondary".into(), window);
     assert_eq!(name(&pool, "codex-primary"), "Codex's five-hour limit");
@@ -347,78 +353,131 @@ fn limits_are_called_what_people_call_them() {
 #[test]
 fn a_longer_limit_holds_a_shorter_one_and_the_other_way_round() {
     let pool = pool();
-    let week = NOW + 60 * HOUR;
-    let short = NOW + 4 * HOUR;
+    let google = |short, week| {
+        let all = history(vec![("google-short", short), ("google-week", week)]);
+        told(&pool, all)
+    };
     // The week is used up tomorrow, so what is left of five hours is no loss.
+    let data = google(
+        steady(4, 500, 8000, NOW + 4 * HOUR),
+        steady(30, 200, 3000, NOW + 60 * HOUR),
+    );
+    let short = &data["windows"]["google-short"]["forecast"];
+    assert_eq!(short["left_bps"], 6000);
+    assert_eq!(short["held_by"], "google-week");
+    assert_eq!(
+        summary(&data, "google-short"),
+        "At this pace 60% of Google's five-hour limit is left today at 2 PM. What holds the work back is Google's week."
+    );
+    assert_eq!(data["leftover"]["would_expire"], json!([]));
+
+    // A full five hours take a fifth of the week, and nothing is left of these. Only two
+    // more begin before the week is over.
+    let data = google(
+        steady(3, 3000, 0, NOW + HOUR),
+        steady(3, 600, 9000, NOW + 10 * HOUR),
+    );
+    let week = &data["windows"]["google-week"]["forecast"];
+    assert_eq!(week["left_bps"], 9000 - 2 * 2000);
+    assert_eq!(week["held_by"], "google-short");
+    assert_eq!(data["leftover"]["would_expire"], json!(["google-week"]));
+
+    // The same with a little left of the five hours, where nothing went in the last one.
+    let quiet = |per_hour, left, end| {
+        let mut levels = until(NOW - HOUR, 3, per_hour, left, end);
+        note(&mut levels, Level::new(NOW, left, end));
+        levels
+    };
+    let data = google(
+        quiet(3000, 500, NOW + HOUR),
+        quiet(600, 7000, NOW + 6 * HOUR),
+    );
+    let week = &data["windows"]["google-week"]["forecast"];
+    assert_eq!(week["left_bps"], 7000 - (500 + 10_000) / 5);
+    assert_eq!(week["held_by"], "google-short");
+    // With less to do nothing holds the work back.
+    let data = google(
+        steady(4, 1000, 5000, NOW + HOUR),
+        steady(4, 200, 9000, NOW + 10 * HOUR),
+    );
+    let week = &data["windows"]["google-week"]["forecast"];
+    assert_eq!(week["left_bps"], 7000);
+    assert_eq!(week["held_by"], Value::Null);
+    // The last of a week does not last for all of the five hours.
+    let data = google(
+        steady(4, 1500, 4000, NOW + HOUR),
+        steady(4, 600, 200, NOW + 10 * HOUR),
+    );
+    let short = &data["windows"]["google-short"]["forecast"];
+    assert_eq!(short["left_bps"], 4000 - 200 * 1500 / 600);
+    // Too little use of one of them does not tell how both go together.
+    for (short, week) in [(450, 100), (1800, 40)] {
+        let data = google(
+            steady(4, short, 100, NOW + HOUR),
+            steady(4, week, 9000, NOW + HOUR),
+        );
+        let left = &data["windows"]["google-week"]["forecast"]["left_bps"];
+        assert_eq!(*left, 9000 - week, "{data:#}");
+    }
+}
+
+#[test]
+fn the_tightest_limit_holds() {
+    let mut pool = pool();
+    let window = pool.windows["key"];
+    let google = pool.groups.get_mut("google").unwrap();
+    google.windows.push("google-day".into());
+    pool.windows.insert("google-day".into(), window);
+    // Five percent of the day are left, and only one more begins before the week is over.
+    // Nobody saw the start of this one.
     let data = told(
         &pool,
         history(vec![
-            ("google-short", steady(4, 500, 8000, short)),
-            ("google-week", steady(30, 200, 3000, week)),
+            ("google-short", steady(4, 1000, 5000, NOW + HOUR)),
+            ("google-day", steady(4, 1000, 500, NOW + 2 * HOUR)),
+            ("google-week", steady(4, 500, 9000, NOW + 20 * HOUR)),
+        ]),
+    );
+    let week = &data["windows"]["google-week"]["forecast"];
+    assert_eq!(week["left_bps"], 9000 - (500 + 10_000) / 2);
+    assert_eq!(week["held_by"], "google-day");
+}
+
+#[test]
+fn what_is_lost_is_what_the_longest_limit_has_left() {
+    let mut pool = pool();
+    let week = NOW + 60 * HOUR;
+    let data = told(
+        &pool,
+        history(vec![
             ("claude-week", steady(30, 200, 3000, week)),
             ("fable", steady(30, 0, FULL, week)),
             ("key", steady(30, 0, FULL, week)),
         ]),
     );
-    assert_eq!(
-        data["windows"]["google-short"]["forecast"]["left_bps"],
-        6000
-    );
-    assert_eq!(
-        data["windows"]["google-short"]["forecast"]["held_by"],
-        "google-week"
-    );
-    assert_eq!(
-        summary(&data, "google-short"),
-        "At this pace 60% of Google's five-hour limit is left today at 2 PM. What holds the work back is Google's week."
-    );
     // No worker uses Fable here, but its week is part of the week of Claude.
-    assert_eq!(
-        data["windows"]["fable"]["forecast"]["held_by"],
-        "claude-week"
-    );
-    assert_eq!(
-        data["windows"]["claude-week"]["forecast"]["held_by"],
-        "claude-week"
-    );
+    for id in ["fable", "claude-week"] {
+        assert_eq!(data["windows"][id]["forecast"]["held_by"], "claude-week");
+    }
     // A key costs what it is used for. Nothing of it expires.
     assert_eq!(data["windows"]["key"]["forecast"]["left_bps"], FULL);
     assert_eq!(
         data["leftover"]["summary"],
-        "Nothing expires unused this week."
+        "Nothing expires unused this week. There is no forecast for 2 of 4 limits."
     );
+    // Five hours are part of a week, also of one that nobody read.
+    let short = steady(4, 500, 8000, NOW + 4 * HOUR);
+    let data = told(&pool, history(vec![("google-short", short)]));
+    assert_eq!(data["leftover"]["would_expire"], json!([]));
 
-    // A full five hours take a fifth of the week, and nothing is left of these. Only two
-    // more begin before the week is over.
-    let mut hours = steady(4, 2500, 0, NOW + HOUR);
-    hours.last_mut().unwrap().left_bps = 0;
+    // One model's own week is part of the account's, whatever they are called.
+    let window = pool.windows["key"];
+    let mut flash = pool.resources["gemini"].clone();
+    flash.windows.push("flash-week".into());
+    pool.resources.insert("flash".into(), flash);
+    pool.windows.insert("flash-week".into(), window);
     let data = told(
         &pool,
-        history(vec![
-            ("google-short", hours),
-            ("google-week", steady(4, 500, 9000, NOW + 10 * HOUR)),
-        ]),
-    );
-    let google = &data["windows"]["google-week"]["forecast"];
-    assert_eq!(google["held_by"], "google-short");
-    assert_eq!(google["left_bps"], 9000 - 2 * 2000);
-    assert_eq!(
-        data["leftover"]["would_expire"],
-        json!(["google-week"]),
-        "{data:#}"
-    );
-
-    // One model's own week is part of the account's, whatever they are called. It is no
-    // second loss.
-    let mut scoped = pool.clone();
-    let mut flash = scoped.resources["gemini"].clone();
-    flash.windows.push("flash-week".into());
-    scoped.resources.insert("flash".into(), flash);
-    scoped
-        .windows
-        .insert("flash-week".into(), pool.windows["key"]);
-    let data = told(
-        &scoped,
         history(vec![
             ("flash-week", steady(30, 100, 9000, week)),
             ("google-week", steady(30, 100, 8000, week)),
@@ -426,21 +485,22 @@ fn a_longer_limit_holds_a_shorter_one_and_the_other_way_round() {
     );
     assert_eq!(data["leftover"]["would_expire"], json!(["google-week"]));
 
-    // Too little use of one of them does not tell what five hours take of the week.
-    for (short, long) in [(250, 75), (700, 25)] {
-        let data = told(
-            &pool,
-            history(vec![
-                ("google-short", steady(4, short, 5000, NOW + HOUR)),
-                ("google-week", steady(4, long, 9000, NOW + 10 * HOUR)),
-            ]),
-        );
-        let google = &data["windows"]["google-week"]["forecast"];
-        assert_eq!(google["held_by"], Value::Null, "{short} {long}");
+    // Where the names do not tell which one is longer, their ends do.
+    let google = pool.groups.get_mut("google").unwrap();
+    google.windows = vec!["burst".into(), "total".into()];
+    for id in ["burst", "total"] {
+        pool.windows.insert(id.into(), window);
     }
+    let data = told(
+        &pool,
+        history(vec![
+            ("burst", steady(4, 500, 8000, NOW + 4 * HOUR)),
+            ("total", steady(30, 100, 8000, week)),
+        ]),
+    );
+    assert_eq!(data["leftover"]["would_expire"], json!(["total"]));
 
     // Without Fable there is still all the rest of Claude, also where nobody here uses it.
-    let mut pool = pool;
     pool.groups.get_mut("claude").unwrap().windows.clear();
     let data = told(
         &pool,
@@ -450,10 +510,8 @@ fn a_longer_limit_holds_a_shorter_one_and_the_other_way_round() {
         ]),
     );
     assert_eq!(data["windows"]["fable"]["forecast"]["held_by"], "fable");
-    assert_eq!(
-        data["windows"]["claude-week"]["forecast"]["held_by"],
-        Value::Null
-    );
+    let claude = &data["windows"]["claude-week"]["forecast"];
+    assert_eq!(claude["held_by"], Value::Null);
     assert_eq!(data["leftover"]["would_expire"], json!(["claude-week"]));
 }
 
@@ -482,6 +540,11 @@ fn a_limit_whose_time_has_not_begun_loses_nothing() {
         let silent = data["leftover"]["no_forecast"].as_array().unwrap();
         assert!(!silent.contains(&json!("claude-week")));
     }
+    // Nobody looked since, and the near end passed. Nothing ended with it.
+    let mut data = json!({"as_of":NOW,"windows":{"claude-week":{"error":"stale observation"}}});
+    let once = history(vec![("claude-week", vec![near(HOUR)])]);
+    report(&pool, once, &mut data, |at| at);
+    assert_eq!(data["windows"]["claude-week"]["past"], json!([]));
     // An end that stays is one of a time that runs, and all of it can be lost.
     let end = NOW - HOUR;
     let mut levels = vec![];
@@ -568,26 +631,32 @@ fn only_what_counts_now_has_a_forecast() {
     let observed = json!({"kind":"observed","limit":10_000,"max_age_seconds":300});
     let rolling = json!({"kind":"rolling","limit":10_000,"seconds":5 * HOUR});
     let credit = |end| json!({"kind":"expires","limit":10_000,"expires_at":end});
-    let row = |error: Option<&str>, expired| {
-        json!({"error":error,"expired":expired,"observed_at":NOW,
+    let row = |error: Option<&str>| {
+        json!({"error":error,"expired":false,"observed_at":NOW,
         "observed_remaining_bps":5000,"remaining":5000,"reset_at":end})
     };
     let ends = |end, left, expired| json!({"error":null,"expired":expired,"remaining":left,"expires_at":end});
-    for (window, row, counts) in [
-        (&observed, row(None, false), true),
-        (&observed, row(Some("stale observation"), false), false),
-        // What a rolling limit gives back comes bit by bit.
-        (&rolling, row(None, false), false),
-        (&credit(end), ends(end, 5000, false), true),
-        (&credit(NOW), ends(NOW, 0, true), false),
+    for (window, seen, counts, missed) in [
+        (&observed, row(None), true, false),
+        (&observed, row(Some("stale observation")), false, true),
+        // What a rolling limit gives back comes bit by bit, so nothing of it ends at once.
+        (&rolling, row(None), false, false),
+        (&credit(end), ends(end, 5000, false), true, false),
+        (&credit(NOW), ends(NOW, 0, true), false, false),
     ] {
         let window = serde_json::from_value(window.clone()).unwrap();
-        pool.windows.insert("key".into(), window);
-        let mut data = json!({"as_of":NOW,"windows":{"key":row}});
+        pool.windows.insert("google-week".into(), window);
+        let mut data = json!({"as_of":NOW,"windows":{"google-week":seen,"claude-week":row(None)}});
         let levels = until(NOW - HOUR, 30, 100, 5000, end);
-        report(&pool, history(vec![("key", levels)]), &mut data, |at| at);
-        let forecast = &data["windows"]["key"]["forecast"];
+        let all = history(vec![
+            ("google-week", levels.clone()),
+            ("claude-week", levels),
+        ]);
+        report(&pool, all, &mut data, |at| at);
+        let forecast = &data["windows"]["google-week"]["forecast"];
         assert_eq!(forecast.is_object(), counts, "{data:#}");
+        let silent = data["leftover"]["no_forecast"].as_array().unwrap();
+        assert_eq!(silent.contains(&json!("google-week")), missed, "{data:#}");
     }
 }
 

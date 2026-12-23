@@ -236,7 +236,7 @@ struct Forecast<'a> {
     hours: u64,
     used_up_at: Option<u64>,
     per_hour: f64,
-    /// The shorter limit that does not let all of it through in time.
+    /// The other limit that lets less of it through than the pace would take.
     through: Option<&'a str>,
 }
 
@@ -247,12 +247,10 @@ impl Forecast<'_> {
     }
 }
 
-/// None after too short a time. What a shorter limit does not let through is left in
-/// any case.
+/// None after too short a time. `held` is how much another limit lets through at most.
 fn forecast<'a>(levels: &[Level], held: Option<(f64, &'a str)>) -> Option<Forecast<'a>> {
     let now = levels.last()?;
     let left = now.left_bps as f64;
-    let through = held.map(|(_, by)| by);
     if now.left_bps < LITTLE {
         return Some(Forecast {
             left,
@@ -260,7 +258,7 @@ fn forecast<'a>(levels: &[Level], held: Option<(f64, &'a str)>) -> Option<Foreca
             hours: 0,
             used_up_at: Some(now.at),
             per_hour: 0.0,
-            through,
+            through: None,
         });
     }
     const AN_HOUR: f64 = HOUR as f64;
@@ -273,8 +271,8 @@ fn forecast<'a>(levels: &[Level], held: Option<(f64, &'a str)>) -> Option<Foreca
         return None;
     }
     let hours = (span / 8.0 / AN_HOUR).round().max(1.0);
-    let rest = held.map_or(0.0, |(rest, _)| rest);
-    let at_end = |(much, time): (f64, f64)| (left - much / time * ahead).max(rest);
+    let most = held.map_or(left, |(most, _)| most.min(left));
+    let at_end = |(much, time): (f64, f64)| left - (much / time * ahead).min(most);
     let pace = much / time;
     let end = at_end((much, time));
     Some(Forecast {
@@ -283,26 +281,28 @@ fn forecast<'a>(levels: &[Level], held: Option<(f64, &'a str)>) -> Option<Foreca
         hours: hours as u64,
         used_up_at: (end <= 0.0).then(|| now.at + (left / pace) as u64),
         per_hour: pace * AN_HOUR,
-        through,
+        through: held
+            .filter(|_| most < left.min(pace * ahead))
+            .map(|(_, by)| by),
     })
 }
 
-/// How much of a limit can still be used before it starts over, if a shorter one
-/// inside it lets only so much through at a time. None if the readings of both do not
-/// yet tell what a full short one takes of the long one.
-fn most(long: &[Level], short: &[Level], length: u64) -> Option<f64> {
-    let since = long.first()?.at.max(short.first()?.at);
+/// How much of a limit can still be used before it starts over, if all of that work
+/// needs another one too, which lets only so much through at a time. None while the
+/// readings do not tell how much of the one goes with how much of the other.
+fn most(this: &[Level], other: &[Level], length: u64) -> Option<f64> {
+    let since = this.first()?.at.max(other.first()?.at);
     let used = |levels| -> f64 {
         let seen = steps(levels).take_while(|(from, ..)| *from >= since);
         seen.map(|(.., used)| used).sum()
     };
-    let (of_long, of_short) = (used(long), used(short));
-    if of_long < 200.0 || of_short < 2000.0 {
+    let (of_this, of_other) = (used(this), used(other));
+    if of_this < 200.0 || of_other < 2000.0 {
         return None;
     }
-    let (long, short) = (long.last()?, short.last()?);
-    let more = long.ends_at.saturating_sub(short.ends_at).div_ceil(length);
-    Some(of_long / of_short * (short.left_bps + more * FULL) as f64)
+    let (this, other) = (this.last()?, other.last()?);
+    let more = this.ends_at.saturating_sub(other.ends_at).div_ceil(length);
+    Some(of_this / of_other * (other.left_bps + more * FULL) as f64)
 }
 
 /// The account and the period in the name of a window, as `meter::configure` gives it.
@@ -556,18 +556,11 @@ impl<'a> View<'a> {
             return None;
         }
         let levels = &self.all[id];
-        let left = levels.last()?.left_bps as f64;
-        let chain = self.chain(id);
-        let shorter = chain.iter().skip_while(|other| **other != id).skip(1);
-        let held = shorter
-            .filter(|other| self.now.contains(**other))
-            .filter_map(|other| {
-                let short = &self.all[*other];
-                Some((left - most(levels, short, length(other, short))?, *other))
-            })
-            .filter(|(rest, _)| *rest > 0.0)
-            .max_by(|a, b| a.0.total_cmp(&b.0));
-        forecast(levels, held)
+        let held = self.needs(id).into_iter().filter_map(|by| {
+            let other = &self.all[by];
+            Some((most(levels, other, length(by, other))?, by))
+        });
+        forecast(levels, held.min_by(|a, b| a.0.total_cmp(&b.0)))
     }
 }
 
@@ -640,7 +633,10 @@ fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64) {
             text.push(format!(
                 "{limit} has not started. Its time begins with the first request."
             ));
-        } else if !matches!(window, Window::Rolling { .. }) {
+        } else if !matches!(window, Window::Rolling { .. })
+            && (row["expired"] != true || !row["error"].is_null())
+        {
+            // One is missed here. Of a credit that ended there is nothing to say.
             if paid {
                 silent.push(id);
             }
