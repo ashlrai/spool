@@ -127,7 +127,15 @@ fn list(here: Option<&Path>, check: bool) -> Vec<Factory> {
         .flatten()
         .filter_map(|file| {
             let file = file.ok()?.path();
-            let mut one: Factory = read(&file).ok()?;
+            if file.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                return None;
+            }
+            let Ok(mut one) = read::<Factory>(&file) else {
+                if check {
+                    let _ = fs::remove_file(file);
+                }
+                return None;
+            };
             if one.name.as_deref().is_some_and(|name| !fits(name)) {
                 one.name = None;
             }

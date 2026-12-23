@@ -370,3 +370,22 @@ fn naming_a_missing_pool_reports_the_path() {
     assert!(stderr.contains("missing.json"), "{stderr}");
     assert!(stderr.contains("--pool"), "{stderr}");
 }
+
+#[test]
+fn corrupt_factory_records_are_pruned_when_listing() {
+    let here = Computer::new();
+    let dir = here.factory("steady");
+    here.run(&dir, &["factories"]);
+    let records = here.path("config/spool/factories");
+    for n in 0..20 {
+        fs::write(records.join(format!("corrupt-{n}.json")), "{").unwrap();
+    }
+    assert_eq!(here.records(), 21);
+
+    let list = here.run(&here.path(""), &["factories", "--names"]);
+    assert_eq!(list["factories"].as_array().unwrap().len(), 1);
+    assert_eq!(here.records(), 21);
+
+    assert_eq!(here.list().len(), 1);
+    assert_eq!(here.records(), 1);
+}
