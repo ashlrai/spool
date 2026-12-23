@@ -351,6 +351,7 @@ def main():
         capture = runpy.run_path(str(Path(__file__).with_name("visible.py")))[
             "capture_dashboard"
         ]
+        require(callable(capture))
     except Exception:
         raise ReaderUnavailable()
     # A slow capture must not carry old usage past a reset into the next window.

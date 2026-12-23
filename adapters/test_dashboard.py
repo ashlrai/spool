@@ -405,7 +405,7 @@ class Dashboard(unittest.TestCase):
             "dashboard.py", "claude", "--browser", "safari",
             "--timezone", "America/New_York", "--map", "This week=main",
         ]
-        for broken in (FileNotFoundError(), SyntaxError(), {}):
+        for broken in (FileNotFoundError(), SyntaxError(), {}, {"capture_dashboard": None}):
             with self.subTest(broken=broken):
                 with mock.patch.object(D["runpy"], "run_path", side_effect=[broken]), \
                         mock.patch.object(D["sys"], "argv", argv), \
