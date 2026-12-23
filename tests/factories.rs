@@ -334,3 +334,19 @@ fn names_do_not_check_or_prune_factory_folders() {
     assert!(here.list().is_empty());
     assert_eq!(here.records(), 0);
 }
+
+#[test]
+fn naming_a_missing_pool_reports_the_path() {
+    let here = Computer::new();
+    let out = here
+        .spool(
+            &here.path(""),
+            &["factories", "--name", "x", "--pool", "missing.json"],
+        )
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("missing.json"), "{stderr}");
+    assert!(stderr.contains("--pool"), "{stderr}");
+}

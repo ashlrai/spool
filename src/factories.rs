@@ -41,7 +41,12 @@ pub(crate) struct Factory {
 pub fn run(options: Options, pool: &Path) -> Result<Value> {
     let here = pool.canonicalize();
     if let Some(name) = options.name {
-        let path = here.as_ref().ok().context("name its pool with --pool")?;
+        let path = here.as_ref().ok().with_context(|| {
+            format!(
+                "no pool at {}; name an existing pool with --pool",
+                pool.display()
+            )
+        })?;
         let name = name.trim();
         ensure!(
             name.chars().count() <= 60 && !name.contains(|c: char| c.is_control() || hides(c)),
