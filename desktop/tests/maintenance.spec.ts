@@ -67,6 +67,7 @@ function factory(){
       case 'choose':return workspace
       case 'catalog':return {open:0,covered:0,challenges:[]}
       case 'menuBar':return true
+      case 'companion':return false
       case 'history':return {turns:[],unreadable:0}
       case 'snapshot':
         if(state.lost&&req.refresh)throw Error('Connection lost')
