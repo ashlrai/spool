@@ -64,6 +64,7 @@ class UpkeepTests(unittest.TestCase):
             ["--apply", "--tool", "grok", "--expect-current", "1.0.116", "--expect-available", "--PRIVATE"],
             ["--apply", "--tool", "codex", "--expect-current", "0.1.0", "--expect-available", "1;PRIVATE"],
             ["--app", "--tool", "claude"],
+            ["--now", "--tool", "grok-bot"],
         ):
             err = io.StringIO()
             with (
@@ -87,6 +88,7 @@ class UpkeepTests(unittest.TestCase):
                 ["--tool", "grok", "--expect-current", "1.0.116", "--expect-available", "1.0.117"],
                 pair,
             ),
+            (["--now", "--tool", "grok-bot"], "--now together with --apply"),
         ):
             err = io.StringIO()
             with (

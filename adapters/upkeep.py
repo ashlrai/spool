@@ -1515,6 +1515,10 @@ def parse(argv):
         parser.exit(
             2, "Nothing was updated. Use --apply with exactly one --tool, such as --apply --tool codex.\n"
         )
+    if args.now and not args.apply:
+        parser.exit(
+            2, "Nothing was updated. Use --now together with --apply and one --tool.\n"
+        )
     if args.expect_current is not None or args.expect_available is not None:
         try:
             require(args.apply and args.expect_current and args.expect_available)
