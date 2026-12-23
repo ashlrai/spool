@@ -1007,6 +1007,8 @@ mod tests {
         assert_eq!(tries(&pool, &[known], &busy, job), None);
         pool.groups.get_mut("fast").unwrap().billing = "api".into();
         assert_eq!(tries(&pool, &[known], &none, job), None, "that costs extra");
+        pool.groups.get_mut("fast").unwrap().billing = "local".into();
+        assert_eq!(tries(&pool, &[known], &none, job), None, "a plan goes on");
         Ok(())
     }
 
