@@ -1043,10 +1043,11 @@ impl Queue<'_> {
         let _lock = self.edit()?;
         let mut e = self.get(id)?;
         if retry {
+            let back = e.status == Status::Cancelled && can_return(self.state, id);
             ensure!(
-                e.status == Status::Held,
-                "only a held job can be tried again. One that waits goes on with spool queue \
-                 work, one that has ended needs a new ID"
+                e.status == Status::Held || back,
+                "only a held job can be tried again, or a cancelled one that had not begun. One \
+                 that waits goes on with spool queue work, one that has ended needs a new ID"
             );
         } else {
             ensure!(e.open(), "only a job that has not ended can be cancelled");
@@ -1336,6 +1337,13 @@ pub(crate) fn activity(
         report["more"] = json!("spool queue status --all");
     }
     Ok((report, asking))
+}
+
+/// Whether a job can go back in line after somebody cancelled it. One that never
+/// began is as it was. The improvement loop goes on without its own.
+pub(crate) fn can_return(state: &Path, id: &str) -> bool {
+    let began = run_dir(state, &format!("q-{id}")).is_ok_and(|dir| dir.exists());
+    !began && improve::origin(&improve::loops(state), id).is_none()
 }
 
 pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {

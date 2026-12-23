@@ -1,0 +1,71 @@
+//! What others work on: files that a branch on GitHub changes and that are not
+//! merged yet. The loop asks about them last, because whoever lands second mostly
+//! has to begin again.
+use super::*;
+use ship::{Hub, Ship};
+
+/// Where their branches are kept, away from those that Git shows.
+const KEPT: &str = "refs/spool/others/";
+const MINUTE: Duration = Duration::from_secs(60);
+/// A branch without a commit for so many seconds holds nobody up.
+const DAY: u64 = 86_400;
+
+#[derive(Default)]
+pub struct Others {
+    /// Nobody is asked before.
+    next: Option<Instant>,
+    /// What the branch that ends with this commit changes.
+    branches: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl Others {
+    pub fn look(&mut self, tree: &Tree, ship: &Ship) {
+        if self.next.is_some_and(|next| Instant::now() < next) {
+            return;
+        }
+        self.next = Some(Instant::now() + MINUTE);
+        // This is only about the order, so what cannot be read stops nothing.
+        if let Ok(branches) = self.read(tree, ship) {
+            self.branches = branches;
+        }
+    }
+
+    pub fn have(&self, area: &Area) -> bool {
+        let mut files = area.files.iter().chain(&area.tests);
+        files.any(|file| self.branches.values().any(|theirs| theirs.contains(file)))
+    }
+
+    fn read(&self, tree: &Tree, ship: &Ship) -> Result<BTreeMap<String, BTreeSet<String>>> {
+        let all = format!("+refs/heads/*:{KEPT}*");
+        let fetch = ["git", "fetch", "--quiet", "--no-tags", "--prune"];
+        let argv = [&fetch[..], &[&ship.remote, &all]].concat();
+        ensure!(Hub::call(&tree.dir, &argv, &[])?.success, "cannot fetch");
+        let (into, own) = (
+            format!("{KEPT}{}", ship.into),
+            format!("{KEPT}{}", tree.branch),
+        );
+        let open = format!("--no-merged={into}");
+        let format = "--format=%(objectname) %(committerdate:unix) %(refname)";
+        let mut branches = BTreeMap::new();
+        for row in tree.text(&["for-each-ref", &open, format, KEPT])?.lines() {
+            let mut row = row.splitn(3, ' ');
+            let (Some(commit), Some(at), Some(name)) = (row.next(), row.next(), row.next()) else {
+                continue;
+            };
+            if name == own || at.parse::<u64>()? + DAY < now() {
+                continue;
+            }
+            let files = match self.branches.get(commit) {
+                Some(files) => files.clone(),
+                None => {
+                    let since = format!("{into}...{commit}");
+                    let files = tree.text(&["diff", "--name-only", &since]);
+                    let files = files.unwrap_or_default();
+                    files.lines().map(str::to_owned).collect()
+                }
+            };
+            branches.insert(commit.to_owned(), files);
+        }
+        Ok(branches)
+    }
+}

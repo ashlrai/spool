@@ -11,6 +11,7 @@
 //! looks up on GitHub what people ask for.
 mod issues;
 mod look;
+mod others;
 mod ship;
 pub(crate) mod still;
 mod trial;
@@ -70,6 +71,8 @@ const SIMPLIFY: &str = "simplify";
 const TENFOLD: &str = "tenfold";
 const VERDICT: &str = "verdict.json";
 const DIFF: &str = "change.diff";
+/// The heading in AGENTS.md of what the project wants now.
+const WANTED: &str = "What we want now";
 const NOBODY: &str = "No worker on another account could judge it.";
 const UNFINISHED: &str = "Its review was never finished.";
 const LOG: usize = 400;
@@ -515,6 +518,15 @@ fn lands(log: &[Change], area: &Area) -> bool {
     !last.is_empty() && 2 * good.count() >= last.len()
 }
 
+/// What a project says under that heading.
+fn wanted(text: &str) -> String {
+    let text = format!("\n{text}");
+    let found = text.split_once(&format!("\n## {WANTED}\n"));
+    let rest = found.map_or("", |(_, rest)| rest);
+    let section = rest.split("\n## ").next().unwrap_or_default();
+    section.trim().to_owned()
+}
+
 /// How well an agent does depends most on the language, so each is a kind of job.
 fn kind(area: &Area) -> String {
     let language = area.files.first().map(Path::new).and_then(Path::extension);
@@ -619,6 +631,7 @@ struct Round<'a> {
     flight: Option<Flight>,
     /// Nothing takes off before.
     grounded: Option<Instant>,
+    others: others::Others,
 }
 
 impl Round<'_> {
@@ -748,7 +761,13 @@ impl Round<'_> {
                 continue;
             }
             let first = track.ideas.first();
-            let after = first.map_or(2, |idea| u8::from(!idea.urgent));
+            let after = match first {
+                Some(idea) if idea.urgent => 0,
+                // What the loop only thought of itself can wait for others.
+                _ if first.is_none_or(|idea| idea.judge) && self.others.have(area) => 3,
+                Some(_) => 1,
+                None => 2,
+            };
             let key = (after, track.asked_at, index);
             if best.is_none_or(|b| key < b) {
                 best = Some(key);
@@ -783,11 +802,9 @@ impl Round<'_> {
 
     fn goal(&self, next: &Next) -> String {
         let area = &self.program.areas[next.index];
-        let mut goal = String::new();
-        for (what, aim) in [("project", &self.program.aim), ("part", &area.aim)] {
-            if !aim.trim().is_empty() {
-                goal.push_str(&format!("About this {what}: {}\n\n", aim.trim()));
-            }
+        let mut goal = self.about();
+        if !area.aim.trim().is_empty() {
+            goal.push_str(&format!("About this part: {}\n\n", area.aim.trim()));
         }
         goal.push_str("Make one improvement to this part of the project. ");
         match &next.idea {
@@ -995,11 +1012,23 @@ impl Round<'_> {
         judges.iter().filter(|id| !silent(id)).cloned().collect()
     }
 
+    /// What the project is and what it wants now, for every writer and judge.
     fn about(&self) -> String {
-        match self.program.aim.trim() {
-            "" => String::new(),
-            aim => format!("About this project: {aim}\n\n"),
-        }
+        let (aim, wanted) = (self.program.aim.trim(), self.wanted());
+        let texts = [("About this project", aim), (WANTED, &wanted)];
+        let texts = texts.iter().filter(|(_, text)| !text.is_empty());
+        texts
+            .map(|(what, text)| format!("{what}: {text}\n\n"))
+            .collect()
+    }
+
+    /// From the newest commit, so that one sentence that lands there reaches
+    /// everybody, and one that nobody committed reaches nobody.
+    fn wanted(&self) -> String {
+        let text = self.tree.text(&["show", "HEAD:AGENTS.md"]);
+        let mut section = wanted(&text.unwrap_or_default());
+        ship::shorten(&mut section, 4096);
+        section
     }
 
     /// A change holds what its own test says. Where that is not enough to land,
@@ -1620,6 +1649,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         program,
         flight: None,
         grounded: None,
+        others: Default::default(),
     };
     if opts.plan {
         let mut next = vec![];
@@ -1700,6 +1730,9 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         // A pause finishes what is already out and asks for nothing new.
         let held = p.paused()?;
         moved |= issues::step(&mut p, &mut found, held || queue.paused()?)?;
+        if let Some(ship) = p.program.ship.as_ref().filter(|_| !held) {
+            p.others.look(&p.tree, ship);
+        }
         if p.program.ship.is_some() {
             // Without an answer only a number is missing.
             let looked = flow::requests::look(&p.tree.dir, queue.state, &mut requests);
