@@ -661,7 +661,7 @@ fn does_not_count_a_record_dropped_at_the_call_limit() {
         json!({"step":1,"role":"writer","worker":"w0"}),
     ));
     events.push(("joined", json!({"step":1,"role":"writer"})));
-    for i in 0..5 {
+    for i in 0..6 {
         let id = format!("r{i}");
         p.save(&id, &record(&id, &old, p.now, events.clone()));
     }
@@ -670,6 +670,8 @@ fn does_not_count_a_record_dropped_at_the_call_limit() {
     assert_eq!(r["coverage"]["truncated"], true);
     assert_eq!(r["workload"]["calls"], 80_004);
     assert_eq!(r["coverage"]["records"], 4);
+    // Four fit, the fifth is opened and refused, and the sixth stays closed.
+    assert_eq!(r["coverage"]["reads"], 5);
 }
 
 /// A change of one call, as an engine that knows prices writes it down.

@@ -456,6 +456,7 @@ impl Stats {
 #[derive(Default, Serialize)]
 struct Coverage {
     records: usize,
+    reads: usize,
     unreadable: usize,
     truncated: bool,
     ungrouped_calls: u64,
@@ -653,25 +654,28 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
     let (since, as_of) = (report.since, report.as_of);
     let revision = report.pool_sha256.clone();
     // Don't leak parse diagnostics, raw identifiers or filesystem paths.
-    let read = spread(&records, |(_, id)| -> Result<_> {
-        let dir = runs.join(id);
-        ensure!(dir.symlink_metadata()?.is_dir());
-        let receipt: Receipt = record_head(&dir.join("record.json"), MAX_BODY)?;
-        let current = (receipt.pool_sha256 == revision).then_some(pool);
-        let mut calls = receipt.calls(id, current)?;
-        calls.retain(|c| (since..=as_of).contains(&c.at));
-        // The marker only decides where calls in the window are counted.
-        let lead = !calls.is_empty()
-            && match dir.join("lead.json").symlink_metadata() {
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
-                meta => {
-                    ensure!(meta?.is_file());
-                    true
-                }
-            };
-        Ok((calls, lead))
-    });
-    for row in read {
+    // Open in priority order. The receipt that crosses the call cap is opened,
+    // and every later receipt stays closed.
+    for (_, id) in &records {
+        report.coverage.reads += 1;
+        let row = (|| -> Result<_> {
+            let dir = runs.join(id);
+            ensure!(dir.symlink_metadata()?.is_dir());
+            let receipt: Receipt = record_head(&dir.join("record.json"), MAX_BODY)?;
+            let current = (receipt.pool_sha256 == revision).then_some(pool);
+            let mut calls = receipt.calls(id, current)?;
+            calls.retain(|c| (since..=as_of).contains(&c.at));
+            // The marker only decides where calls in the window are counted.
+            let lead = !calls.is_empty()
+                && match dir.join("lead.json").symlink_metadata() {
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+                    meta => {
+                        ensure!(meta?.is_file());
+                        true
+                    }
+                };
+            Ok((calls, lead))
+        })();
         match row {
             Ok((calls, lead)) => {
                 if !report.include(calls, lead) {
