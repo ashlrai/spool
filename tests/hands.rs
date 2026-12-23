@@ -1142,7 +1142,11 @@ fn a_real_app_is_read_and_used_out_of_sight() {
         why.contains("The text did not appear within 1 seconds."),
         "{why}"
     );
-    done(&["press", "Demo", "Load preview"]);
+    let loading = done(&["press", "Demo", "Load preview"]);
+    assert!(
+        loading.contains("button \"Load preview\" disabled"),
+        "{loading}"
+    );
     let preview = done(&["wait", "Demo", "Preview ready"]);
     assert!(preview.contains("button \"Preview ready\" @"), "{preview}");
     assert!(done(&["type", "Demo", "Name", "Ada"]).contains("= \"Ada\""));
@@ -1200,6 +1204,8 @@ fn a_real_app_is_read_and_used_out_of_sight() {
     done(&["press", "Demo", "Confirm"]);
     done(&["wait", "Demo", "Confirm", "--gone"]);
     assert!(done(&["wait", "Demo", "Small for Ada"]).contains("text \"Small for Ada\""));
+    assert!(done(&["see", "Demo", "Item 8"]).contains("row \"Item 8\""));
+    assert!(done(&["press", "Demo", "Item 8", "Drop"]).contains("text \"Dropped 8\""));
 
     assert_eq!(done(&["close", "Demo"]), "The app has quit.\n");
     assert!(hands(&["see", "Demo"]).2.contains("Open it first"));

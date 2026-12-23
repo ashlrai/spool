@@ -2,6 +2,11 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Shop" Width="360" Height="420">
   <DockPanel Margin="12">
+    <Menu DockPanel.Dock="Top">
+      <MenuItem x:Name="OrderMenu" Header="Order">
+        <MenuItem x:Name="ResetSummary" Header="Reset summary"/>
+      </MenuItem>
+    </Menu>
     <StackPanel DockPanel.Dock="Top">
       <Label Content="_Name" Target="{Binding ElementName=NameEntry}"/>
       <TextBox x:Name="NameEntry" AutomationProperties.Name="Name"/>

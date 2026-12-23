@@ -101,6 +101,8 @@ measure the ten-project target in #108.
 `hands_linux.py` opens a local GTK Shop with a size popup, a scrolling list
 of sixty items, a confirmation dialog and a second window that reflects the
 current status. Drag **Sample order** onto **Drop here** to update the status.
+Choose **Order → Reset summary** to clear the status in both windows without
+clearing the form.
 The fixture uses synthetic data and needs no account or network.
 Choose **Load preview** to see **Loading…** change to **Preview ready** after
 two seconds without changing the order status.
@@ -121,7 +123,9 @@ HOME="$scratch" XDG_CONFIG_HOME="$scratch" XDG_CACHE_HOME="$scratch" \
 ```
 
 To check what an AT-SPI client actually sees, also install `at-spi2-core`
-and `gir1.2-atspi-2.0`. With the same temporary home, run the bus test
+and `gir1.2-atspi-2.0`. The client activates **Load preview** and checks
+that **Preview ready** appears without changing the order status.
+With the same temporary home, run the bus test
 with a fresh display and D-Bus session:
 
 ```sh
@@ -148,15 +152,17 @@ of the Shop test app from `tests/hands.rs`:
 python3 -B bench/hands.py target/debug/spool /path/to/Demo.app
 ```
 
-The nine jobs in `hands-shop.json` are smoke cases, not the twenty-job target.
+The eleven jobs in `hands-shop.json` are smoke cases, not the twenty-job target.
 They check the empty order, the size popup, the embedded page, finding the
 last item beyond the short view, adding and replacing an order summary,
-updating the details window, and cancelling and confirming in the sheet.
+updating the details window, cancelling and confirming in the sheet, and
+choosing **Drop** from a row's menu.
 The opt-in native test also checks that the Shop's second window shows
 updates from the main window, that cancelling in the Shop's confirmation
 sheet leaves the summary unchanged, and that confirming updates it.
-It also checks that Hands can wait for delayed page content loaded from
-local HTML, without a server.
+The benchmark and native test both press **Load preview** and wait for
+**Preview ready** in the embedded page. The fixture loads local HTML after
+two seconds, without a server; the benchmark counts time spent waiting.
 In a visible Shop window, drag **Sample parcel** onto **Drop here** to update
 the status. The native test checks the controls and sample payload handling,
 but does not move the pointer.
@@ -182,6 +188,8 @@ the job, even if it was fast. The report does not include window text.
 
 The WPF Shop has a size popup, a scrolling list of sixty items, a modal
 confirmation window, and a second window that shows the current status.
+Choose **Order → Reset summary** to clear the status in both windows without
+clearing the form.
 Drag **Sample order** onto **Drop here** to update the status.
 Choose **Load preview** to see **Loading...** change to **Preview ready**
 after two seconds without changing the order status.
@@ -201,8 +209,9 @@ python -B -m unittest discover -s bench -p test_hands_windows.py
 ```
 
 On an interactive Windows test desktop, opt into the separate UI Automation
-check. It displays Shop, reads only that process's window, sends no input,
-and closes Shop when the test ends:
+check. It displays Shop and uses only that process's window to invoke
+**Load preview**. It checks that **Preview ready** appears without changing
+the order status, then closes Shop. It does not send mouse or keyboard input:
 
 ```powershell
 $env:SPOOL_TEST_UIA = '1'

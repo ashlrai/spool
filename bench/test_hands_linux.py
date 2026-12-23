@@ -86,6 +86,27 @@ class ShopTests(unittest.TestCase):
         self.assertIsNot(shop.second, second)
         self.assertEqual(shop.second.get_child().get_text(), "Selected Item 60")
 
+    def test_order_menu_resets_the_summary_in_both_windows(self):
+        shop = self.shop
+        bar = shop.window.get_child().get_children()[0]
+        self.assertIsInstance(bar, self.gtk.MenuBar)
+        order, = bar.get_children()
+        reset, = order.get_submenu().get_children()
+        self.assertEqual(order.get_accessible().get_name(), "Order")
+        self.assertEqual(reset.get_accessible().get_name(), "Reset summary")
+        reset.activate()
+        self.assertEqual(shop.status.get_text(), "No order")
+
+        shop.name.set_text("Ada")
+        shop.add.clicked()
+        shop.dialog.response(self.gtk.ResponseType.OK)
+        shop.details.clicked()
+        self.assertEqual(shop.second.get_child().get_text(), "Small for Ada")
+        reset.activate()
+        self.assertEqual(shop.status.get_text(), "No order")
+        self.assertEqual(shop.second.get_child().get_text(), "No order")
+        self.assertEqual(shop.name.get_text(), "Ada")
+
     def test_preview_is_empty_then_loads_without_changing_order_status(self):
         shop = self.shop
         self.assertEqual(shop.preview.get_text(), "")
@@ -184,6 +205,7 @@ class AccessibilityBusTests(unittest.TestCase):
                 self.assertIn(("Show details", Atspi.Role.PUSH_BUTTON), observed)
                 self.assertIn(("Items", Atspi.Role.LIST_BOX), observed)
                 self.assertIn(("Item 60", Atspi.Role.LABEL), observed)
+                self.check_preview(shop, Atspi)
                 self.check_details(desktop, process, shop, Atspi)
             finally:
                 process.terminate()
@@ -232,6 +254,29 @@ class AccessibilityBusTests(unittest.TestCase):
                 return
             time.sleep(0.05)
         self.fail("the main and details windows did not both show the missing-name status")
+
+    def check_preview(self, shop, atspi):
+        load, = (node for node in self.tree(shop)
+                 if node.get_name() == "Load preview" and node.get_role() == atspi.Role.PUSH_BUTTON)
+        panel = load.get_parent()
+
+        def labels():
+            return {node.get_name() for node in children(panel)
+                    if node.get_role() == atspi.Role.LABEL}
+
+        self.assertNotIn("Preview ready", labels())
+        self.assertIn("No order", labels())
+        self.assertEqual(load.get_n_actions(), 1)
+        self.assertTrue(load.do_action(0))
+        deadline = time.monotonic() + 5
+        while True:
+            observed = labels()
+            if "Preview ready" in observed:
+                break
+            if time.monotonic() >= deadline:
+                self.fail("the preview did not become ready after the AT-SPI action")
+            time.sleep(0.05)
+        self.assertIn("No order", observed)
 
 
 if __name__ == "__main__":

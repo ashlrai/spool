@@ -35,6 +35,17 @@ class ShopTests(unittest.TestCase):
         self.assertEqual(named["DropTarget"].get("Content"), "Drop here")
         self.assertEqual(named["DropTarget"].get("AllowDrop"), "True")
 
+    def test_order_menu_contains_the_reset_action(self):
+        window = ElementTree.parse(FIXTURE).getroot()
+        menu = window.find(f"./{WPF}DockPanel/{WPF}Menu")
+        self.assertIsNotNone(menu)
+        order, = menu
+        reset, = order
+        self.assertEqual((order.tag, order.get(NAME), order.get("Header")),
+                         (WPF + "MenuItem", "OrderMenu", "Order"))
+        self.assertEqual((reset.tag, reset.get(NAME), reset.get("Header")),
+                         (WPF + "MenuItem", "ResetSummary", "Reset summary"))
+
     def test_preview_has_a_labeled_button_and_starts_empty(self):
         window = ElementTree.parse(FIXTURE).getroot()
         named = {node.get(NAME): node for node in window.iter() if node.get(NAME)}
@@ -55,7 +66,7 @@ class ShopTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt" and os.environ.get("SPOOL_TEST_UIA") == "1",
                          "requires an isolated interactive Windows desktop")
-    def test_external_uia_client_reads_only_the_fixture(self):
+    def test_external_uia_client_reads_and_loads_the_fixture_preview(self):
         shop_script = FIXTURE.with_suffix(".ps1").resolve()
         probe_script = FIXTURE.with_name("test-hands-uia.ps1").resolve()
         with tempfile.TemporaryDirectory() as scratch, subprocess.Popen(
