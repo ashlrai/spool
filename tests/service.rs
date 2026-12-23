@@ -1044,3 +1044,21 @@ fn upkeep_does_not_take_flags_from_positional_arguments() {
     assert!(!args.contains("--all-in"), "{args}");
     place.end();
 }
+
+#[test]
+fn stopping_one_command_does_not_report_another_as_finishing() {
+    let place = Place::new();
+    place.hold();
+    place.start("queue work --live");
+    place.start("remote serve --port 0");
+    place.until("worker", || place.at("started").exists());
+
+    place.json(&["service", "stop", "queue"]);
+    let answer = place.json(&["service", "stop", "remote"]);
+    assert_eq!(answer["stopped"], json!(["remote"]));
+    assert_eq!(answer["finishing"], json!(["remote"]));
+
+    fs::remove_file(place.at("hold")).unwrap();
+    place.until("end of the queue", || place.kept().is_empty());
+    place.end();
+}

@@ -516,7 +516,10 @@ fn stop(name: Option<&str>, entry: &Entry, state: &Path) -> Result<Value> {
     }
     let (mut stopped, mut finishing) = (vec![], vec![]);
     for (id, kept) in &mut book.commands {
-        if !kept.stopped && name.is_none_or(|name| name == id) {
+        if name.is_some_and(|name| name != id) {
+            continue;
+        }
+        if !kept.stopped {
             kept.stopped = true;
             stopped.push(id.clone());
         }
