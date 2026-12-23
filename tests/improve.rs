@@ -1966,6 +1966,16 @@ fn what_the_logs_on_github_point_at_is_left_out_at_once() {
     assert_eq!(f.called("\"create\""), 3);
 }
 
+#[cfg(unix)]
+#[test]
+fn whoever_wrote_the_line_that_a_log_names_is_left_out_at_once() {
+    // As a compiler says it. No word of it is new in that file.
+    let f = four_go_out("c", "error: no plain number here\n  --> .\\c.py:2:12");
+    let done = f.until("merged", json!(1));
+    assert_eq!((f.tried(), f.called("rerun")), (2, 0));
+    assert_eq!(count(&done), [3, 1, 0]);
+}
+
 /// The log on GitHub points at a change that has nothing to do with it.
 #[cfg(unix)]
 #[test]

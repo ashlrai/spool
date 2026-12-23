@@ -461,11 +461,10 @@ impl Tree {
                 ])?));
             }
             let mut found = false;
-            for (id, said) in
-                self.look(made.iter().flatten().next_back().unwrap_or(&last), until)?
-            {
+            let tip = made.iter().flatten().next_back().unwrap_or(&last);
+            for (id, said) in self.look(tip, until)? {
                 let own = made[..changes.len()].iter().flatten();
-                let Some(commit) = self.pointed(&said, own)? else {
+                let Some(commit) = self.pointed(&said, tip, own)? else {
                     continue;
                 };
                 let n = made.iter().position(|c| c.as_ref() == Some(commit));
@@ -508,12 +507,14 @@ impl Tree {
         Ok(tree.git(&args, &[])?.stdout)
     }
 
-    /// Which of these commits a log points at. It names a file of the change and
-    /// shows words that this file did not have before, such as the name of its
-    /// new test.
+    /// Which of these commits a log about the last one points at. It names a file
+    /// of the change and shows words that this file did not have before, such as
+    /// the name of its new test. Or it names a line that the change wrote, as a
+    /// compiler does.
     pub(super) fn pointed<'a>(
         &self,
         said: &str,
+        tip: &str,
         made: impl Iterator<Item = &'a String>,
     ) -> Result<Option<&'a String>> {
         let show = |commit: &str, file: &str| {
@@ -521,24 +522,44 @@ impl Tree {
             text.unwrap_or_default()
         };
         let shown = words(said);
-        let mut best = (0, None);
-        for change in made {
+        let made: Vec<_> = made.collect();
+        let (mut best, mut named) = ((0, None), BTreeSet::new());
+        for &change in &made {
             let mut new = 0;
-            for file in self
-                .files(change)?
-                .iter()
-                .filter(|file| mentions(said, file))
-            {
+            let files = self.files(change)?.into_iter();
+            for file in files.filter(|file| mentions(said, file)) {
+                let file = &file;
                 let (old, now) = (show(&format!("{change}^"), file), show(change, file));
                 let (old, now) = (words(&old), words(&now));
                 let own = shown.intersection(&now).filter(|w| !old.contains(*w));
                 new += own.count();
+                named.insert(file.clone());
             }
             if new > best.0 {
                 best = (new, Some(change));
             }
         }
-        Ok(best.1)
+        if best.1.is_some() {
+            return Ok(best.1);
+        }
+        let said = said.replace('\\', "/");
+        for file in named {
+            for (at, _) in said.match_indices(&file) {
+                let after = said[at + file.len()..].strip_prefix(':').unwrap_or("");
+                let line = after.split(|c: char| !c.is_ascii_digit()).next();
+                let Some(line) = line.filter(|line| !line.is_empty()) else {
+                    continue;
+                };
+                let line = format!("-L{line},{line}");
+                let args = ["blame", "--porcelain", &line, tip, "--", &file];
+                // It can count the lines of another state, and have too few.
+                let by = self.text(&args).unwrap_or_default();
+                if let Some(change) = made.iter().find(|c| by.starts_with(c.as_str())) {
+                    return Ok(Some(change));
+                }
+            }
+        }
+        Ok(None)
     }
 
     /// The files that a commit changed.

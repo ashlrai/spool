@@ -168,7 +168,7 @@ runs out of time, is left to GitHub.
    in `checks.json`, that runs here once, on all changes together, and goes on top of
    them as a commit of its own. Nobody is to blame then. Otherwise, if a log names a
    file of a change and shows words that are new in that file, such as the name of a
-   test, that change is left out. The rest runs again and ships, so several faults cost
+   test, or a line that a change wrote, as a compiler does, that change is left out. The rest runs again and ships, so several faults cost
    one more run. What was left out goes into the next pull request, and is given up if a
    log points at it once more. If nothing else is left, Spool closes the pull request
    and says why there.
