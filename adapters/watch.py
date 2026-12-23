@@ -126,7 +126,7 @@ class Pins:
 
 
 class Mission:
-    def __init__(self, path, pins, seen=None):
+    def __init__(self, path, pins, seen):
         self.path = pins.pin(path, "mission")
         before = pins.files[path][1]
         fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -164,32 +164,28 @@ class Mission:
         self.cache = pins.cache
         self.previous = self.sample(seen)
 
-    def sample(self, seen=None):
+    def sample(self, seen):
         """Only source files can be transiently absent during an editor save."""
         try:
             marks = []
             remaining = MAX
             for path in self.sources:
-                if seen is not None and path in seen:
-                    entry = seen[path]
-                    remaining -= entry[0][2]
-                    require(remaining >= 0)
-                else:
+                if path not in seen:
                     require(path.resolve(strict=True) == path)
                     mark = stamp(path)
-                    remaining -= mark[2]
-                    require(remaining >= 0)
+                    require(mark[2] <= remaining)
                     if path not in self.cache or self.cache[path][0] != mark:
                         self.cache[path] = fingerprint(path)
-                    entry = self.cache[path]
-                    if seen is not None:
-                        seen[path] = entry
+                    seen[path] = self.cache[path]
+                entry = seen[path]
+                remaining -= entry[0][2]
+                require(remaining >= 0)
                 marks.append(entry)
             return marks
         except (OSError, ValueError, RuntimeError):
             return None
 
-    def poll(self, app, pins, index, seen=None):
+    def poll(self, app, pins, index, seen):
         current = self.sample(seen)
         previous, self.previous = self.previous, current
         if current is None or (app.once and current != previous):
@@ -220,8 +216,7 @@ class Mission:
                     raise
                 return None, os.EX_TEMPFAIL
             finally:
-                if seen is not None:
-                    seen.clear()
+                seen.clear()
                 pins.check()
             if result.returncode:
                 return None, result.returncode if result.returncode > 0 else 128 - result.returncode
@@ -243,7 +238,7 @@ class Mission:
             raise Refused("trusted_input_changed", "mission")
         pins.pool_hash, self.definition = pool, definition
         # Rust hashed content, so a touch during inspection is not a change.
-        after = self.sample()
+        after = self.sample({})
         if after is None or [digest for _, digest in after] != [digest for _, digest in current]:
             self.previous = None
             return "unstable", 1
