@@ -490,6 +490,35 @@ impl Usage {
 
     pub fn charge(&mut self, pool: &Pool, key: &str, at: u64) -> Result<()> {
         let ids = self.windows(pool, key)?;
+        self.charge_windows(pool, key, at, ids)
+    }
+
+    /// Trial debits initially borrow the live balances and copy only touched limits.
+    pub(crate) fn charge_from(
+        &mut self,
+        live: &Self,
+        pool: &Pool,
+        key: &str,
+        at: u64,
+    ) -> Result<()> {
+        let ids = self.windows(pool, key)?;
+        for id in &ids {
+            if let Some(counter) = live.0.get(*id) {
+                self.0
+                    .entry((*id).clone())
+                    .or_insert_with(|| counter.clone());
+            }
+        }
+        self.charge_windows(pool, key, at, ids)
+    }
+
+    fn charge_windows(
+        &mut self,
+        pool: &Pool,
+        key: &str,
+        at: u64,
+        ids: BTreeSet<&String>,
+    ) -> Result<()> {
         let units = u64::from(pool.resources[key].units);
         // Validate the entire intersection before mutating anything. Rejection
         // cannot consume a second allowance or forget a historical debit.
