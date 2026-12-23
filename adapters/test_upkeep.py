@@ -101,6 +101,19 @@ class UpkeepTests(unittest.TestCase):
             self.assertIn("Nothing was updated.", err.getvalue())
             self.assertIn(advice, err.getvalue())
 
+    def test_now_does_not_delay_a_command_line_update(self):
+        newer = u.Install("claude", "2.1.346", "native", self.claude.path)
+        updated = u.report("updated", "verified", newer, "2.1.346")
+        with (
+            patch.object(u, "discover", return_value=self.claude),
+            patch.object(u, "release", return_value="2.1.346"),
+            patch.object(u, "process_images", return_value=["/usr/bin/python3"]),
+            patch.object(u, "apply", return_value=updated) as update,
+        ):
+            row = self.cli("--apply", "--now", "--tool", "claude")["claude"]
+        update.assert_called_once_with(self.claude, "2.1.346")
+        self.assertEqual(row["state"], "updated")
+
     def test_invalid_cli_arguments_confirm_no_update_and_point_to_help(self):
         for args in (["--tool", "PRIVATE"], ["--app", "--tool", "claude"]):
             err = io.StringIO()
