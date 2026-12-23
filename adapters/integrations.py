@@ -280,14 +280,15 @@ def node_sdks():
 
 
 def server(child, found):
-    budget = LIMIT
+    budget, index = LIMIT, 0
 
     def send(method, **extra):
         child.stdin.write(json.dumps(dict(method=method, **extra)).encode() + b"\n")
         child.stdin.flush()
 
-    def request(method, index, params):
-        nonlocal budget
+    def request(method, params):
+        nonlocal budget, index
+        index += 1
         send(method, id=index, params=params)
         for _ in range(128):
             raw = child.stdout.readline(budget + 1)
@@ -309,24 +310,16 @@ def server(child, found):
         raise ValueError()
 
     client = dict(name="spool", title="Spool", version="1")
-    request("initialize", 1, {"clientInfo": client})
+    request("initialize", {"clientInfo": client})
     send("initialized")
     # Request only installed snapshots. The marketplace listing command can
     # scan remote catalogs even without its option to display available entries.
-    for index, (key, method, params, project) in enumerate(
-        (
-            (
-                "codex_apps",
-                "app/installed",
-                {"forceRefresh": True},
-                lambda r: collect(r["apps"], app),
-            ),
-            ("codex_plugins", "plugin/installed", {}, codex_plugins),
-        ),
-        2,
+    for key, method, params, project in (
+        ("codex_apps", "app/installed", {"forceRefresh": True}, lambda r: collect(r["apps"], app)),
+        ("codex_plugins", "plugin/installed", {}, codex_plugins),
     ):
         try:
-            result = request(method, index, params)
+            result = request(method, params)
         except Unsupported:
             found[key] = source("unsupported")
         except MethodFailed:
@@ -339,8 +332,8 @@ def server(child, found):
 
     params = dict(detail="toolsAndAuthOnly", limit=16)
     rows, seen = [], set()
-    for index in range(4, 4 + MAX_PAGES):
-        page = request("mcpServerStatus/list", index, params)
+    for _ in range(MAX_PAGES):
+        page = request("mcpServerStatus/list", params)
         require(isinstance(page["data"], list) and len(page["data"]) <= params["limit"])
         # One bad row fails the whole listing, so check before asking for more.
         rows.extend(map(mcp, page["data"]))

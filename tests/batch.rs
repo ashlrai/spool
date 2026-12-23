@@ -672,6 +672,31 @@ fn preflight_rejects_duplicate_ids_bad_limits_and_existing_run_names() {
 }
 
 #[test]
+#[cfg(unix)]
+fn missions_outside_the_batch_folder_are_refused() {
+    let mut batch = Batch::new(&[("one", "a")]);
+    let inside = batch.root().join("queue/one");
+    let outside = batch.root().join("outside");
+    fs::rename(&inside, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &inside).unwrap();
+    // A parent path, an absolute path and a linked folder all escape.
+    for mission in [
+        json!("../outside/m.json"),
+        json!(outside.join("m.json")),
+        json!("one/m.json"),
+    ] {
+        batch.jobs[0]["mission"] = mission;
+        batch.run(&[], 2);
+        assert!(!batch.root().join(".spool").exists());
+        assert!(!batch.root().join("calls").exists());
+    }
+    fs::remove_file(&inside).unwrap();
+    fs::rename(&outside, &inside).unwrap();
+    assert_eq!(batch.run(&[], 0)["status"], "verified");
+    assert_eq!(batch.calls(), "a writer\n");
+}
+
+#[test]
 fn already_passing_and_failed_verification_are_distinct() {
     let passing = Batch::new(&[("unchanged", "a")]);
     fs::write(passing.root().join("queue/unchanged/code"), "fixed").unwrap();

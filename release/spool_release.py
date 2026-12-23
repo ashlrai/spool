@@ -113,7 +113,7 @@ def check_tag(tag, sha):
     try:
         ref = api(f"/git/ref/tags/{tag}")
     except ReleaseError as error:
-        raise ReleaseError(f"Cannot read {tag}. Push the exact release tag before dispatch.") from error
+        raise ReleaseError(f"Cannot read {tag}. {error}. If it is missing, push it before dispatch.") from error
     require(ref["ref"] == f"refs/tags/{tag}", "Expected the exact tag ref.")
     obj = ref["object"]
     if obj["type"] == "tag":
@@ -189,6 +189,8 @@ def git_bytes(*args):
         ).stdout
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
         raise ReleaseError("Failed to read the release source tree.") from error
+    except OSError as error:
+        raise ReleaseError(f"git {args[0]} could not start: {error.strerror}") from error
 
 
 def source_files(sha):

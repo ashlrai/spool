@@ -471,6 +471,36 @@ fn a_phone_sees_every_plan_and_computer_and_why_a_reading_is_missing() {
 }
 
 #[test]
+fn a_phone_hears_which_factory_this_is_and_of_another_one_at_work() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    let root = factory.root();
+    let sees = |name: &str, elsewhere: Value| {
+        let state = factory.get("/api/state", &token).1;
+        state["name"] == name && state["elsewhere"] == elsewhere
+    };
+    let folder = root.file_name().unwrap().to_str().unwrap();
+    factory.until("name", || sees(folder, Value::Null));
+    factory.json(&["factories", "--name", "Day shift"]);
+    factory.until("new name", || sees("Day shift", Value::Null));
+
+    fs::create_dir(root.join("night")).unwrap();
+    for file in ["pool.json", "m.json", "code"] {
+        fs::copy(root.join(file), root.join("night").join(file)).unwrap();
+    }
+    let night = |args: &[&str]| factory.command(&[&["--pool", "night/pool.json"], args].concat());
+    let added = night(&["queue", "add", "night/m.json", "--id", "job"]).output();
+    assert!(added.unwrap().status.success());
+    fs::write(root.join("hold"), "").unwrap();
+    let mut shift = night(&["queue", "work"]).stdout(Stdio::null()).spawn();
+    let says = json!("The factory in night is working: 1 job running.");
+    factory.until("other factory", || sees("Day shift", says.clone()));
+    fs::remove_file(root.join("hold")).unwrap();
+    assert!(shift.as_mut().unwrap().wait().unwrap().success());
+    factory.until("rest", || sees("Day shift", Value::Null));
+}
+
+#[test]
 fn a_phone_sees_what_the_loop_ships_and_can_pause_it() {
     let factory = Factory::new(&[]);
     let token = factory.join();
@@ -659,6 +689,30 @@ fn a_port_in_use_is_refused_with_the_way_around_it() {
         said.contains(&why) && said.contains("pair and connect"),
         "{said}"
     );
+}
+
+#[test]
+fn a_port_that_is_not_allowed_is_not_called_in_use() {
+    // Root may open every port, and then there is nothing to refuse.
+    let denied = |port: &u16| {
+        std::net::TcpListener::bind(("127.0.0.1", *port))
+            .is_err_and(|err| err.kind() == std::io::ErrorKind::PermissionDenied)
+    };
+    let Some(port) = (1..1024).find(denied) else {
+        return;
+    };
+    let mut factory = Factory::new(&[]);
+    let mut server = factory.server.take().unwrap();
+    drop(server.stdin.take());
+    server.wait().unwrap();
+    let out = factory
+        .command(&["remote", "serve", "--port", &port.to_string()])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let said = String::from_utf8_lossy(&out.stderr);
+    let why = format!("port {port} could not be opened. Pass another --port");
+    assert!(said.contains(&why) && !said.contains("in use"), "{said}");
 }
 
 #[test]
@@ -1178,4 +1232,42 @@ fn a_linked_chat_steers_asks_and_hears_back_and_strangers_do_nothing() {
     chat.write("7", Chat::now(), "status");
     factory.until("end", || factory.root().join("gone").exists());
     assert_eq!(chat.replies().len(), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn tailscale_gets_the_accounts_real_home_when_home_is_overridden() {
+    use std::os::unix::fs::PermissionsExt;
+    let factory = Factory::new(&[]);
+    let root = factory.root();
+    let script = r#"#!/bin/sh
+cd "$(dirname "$0")"
+printf '%s\n' "$HOME" >> homes
+case "$*" in
+  "status --json") echo '{"BackendState":"Running","Self":{"DNSName":"studio.tail1.ts.net."}}';;
+  "serve status --json") echo '{}';;
+esac
+"#;
+    let tool = root.join("tailscale");
+    fs::write(&tool, script).unwrap();
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let fake_home = root.join("fake-home");
+    fs::create_dir(&fake_home).unwrap();
+    let out = factory
+        .command(&["remote", "pair"])
+        .env("HOME", &fake_home)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+
+    let homes = fs::read_to_string(root.join("homes")).unwrap();
+    let seen: Vec<_> = homes.lines().collect();
+    assert!(!seen.is_empty());
+    let fake = fake_home.to_str().unwrap();
+    for home in &seen {
+        assert_ne!(*home, fake, "tailscale got overridden HOME: {seen:?}");
+        assert!(Path::new(home).is_absolute(), "not absolute: {home}");
+    }
 }

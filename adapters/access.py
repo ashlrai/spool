@@ -27,8 +27,9 @@ COMMANDS = {
     "devin": ("auth", rf"devin {VERSION}(?: \([0-9a-f]{{5,40}}\))?"),
     "agy": ("login", VERSION),
 }
-SEARCH = tuple(p for p in map(Path, os.environ.get("PATH", "").split(os.pathsep))
-               if p.is_absolute() and (not WINDOWS or re.fullmatch(r"[A-Za-z]:", p.drive)))
+# Nested shells often repeat PATH entries. Every provider would search them again.
+SEARCH = tuple(dict.fromkeys(p for p in map(Path, os.environ.get("PATH", "").split(os.pathsep))
+                             if p.is_absolute() and (not WINDOWS or re.fullmatch(r"[A-Za-z]:", p.drive))))
 
 
 class Unavailable(Exception):

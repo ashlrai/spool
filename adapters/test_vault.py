@@ -50,6 +50,14 @@ class Service(BaseHTTPRequestHandler):
             if self.command != "HEAD":
                 self.wfile.write(data)
             return
+        if self.path == "/hop":
+            self.send_response(200)
+            self.send_header("Connection", "X-Hop")
+            self.send_header("X-Hop", "1")
+            self.send_header("X-Kept", "2")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self.path == "/short":
             self.send_response(200)
             self.send_header("Content-Length", "100")
@@ -245,6 +253,12 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(reply.status, 200)
         self.assertEqual(json.loads(reply.read())["path"], "/?page=2")
 
+    def test_an_answer_header_for_one_connection_goes_no_further(self):
+        reply = self.ask(f"/{self.host}/hop", Authorization=TICKET)
+        self.assertEqual((reply.status, reply.read()), (200, b""))
+        self.assertIsNone(reply.headers["X-Hop"])
+        self.assertEqual(reply.headers["X-Kept"], "2")
+
     def test_an_answer_that_was_cut_short_does_not_look_whole(self):
         reply = self.ask(f"/{self.host}/short", Authorization=TICKET)
         with self.assertRaises(http.client.IncompleteRead):
@@ -320,6 +334,13 @@ class VaultTests(unittest.TestCase):
         with patch.object(vault, "connect", side_effect=OSError(SECRET)):
             reply = self.ask(Authorization=TICKET)
         self.assertEqual((reply.status, b"could not be reached" in reply.read()), (502, True))
+
+    def test_a_service_that_never_answers_is_not_called_unreachable(self):
+        with socket.create_server(("127.0.0.1", 0)) as silent:
+            there = lambda _: http.client.HTTPConnection("127.0.0.1", silent.getsockname()[1], timeout=0.2)
+            with patch.object(vault, "connect", there):
+                reply = self.ask(Authorization=TICKET)
+            self.assertEqual((reply.status, b"took too long" in reply.read()), (504, True))
 
     def test_an_unknown_host_names_the_hosts_that_are_allowed(self):
         reply = self.ask("/evil.example/", Authorization=TICKET)

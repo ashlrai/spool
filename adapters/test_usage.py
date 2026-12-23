@@ -547,9 +547,10 @@ time.sleep(10)
 
     def test_codex_optional_duration_is_valid_and_agrees_across_views(self):
         row = {"usedPercent": 10, "resetsAt": RESET}
-        for invalid in (False, True, 0, -1, 300.0, "300"):
+        for invalid in (False, True, 0, -1, 300.0, "300", 10**63):
             bad = dict(row, windowDurationMins=invalid)
             self.reject({"rateLimits": {"primary": bad}}, *CODEX)
+            self.reject({"rateLimits": {"limitId": "codex", "primary": bad}}, *CODEX_INVENTORY)
 
         default = {"limitId": "codex", "primary": dict(row, windowDurationMins=300)}
         named = dict(row, usedPercent=5, resetsAt=RESET + 1)

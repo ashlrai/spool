@@ -16,6 +16,7 @@ import time
 SWIFT = Path(__file__).resolve().with_suffix(".swift")
 ID = re.compile("gb-[0-9a-f]{32}")
 STATES = {"ok", "partial", "not_running", "permission_unavailable", "not_visible", "unsupported", "failed"}
+FIELDS = {"version", "observed_at", "source", "state", "hierarchy", "members", "links", "truncated"}
 MAX_PACKET = 65536
 
 
@@ -42,7 +43,7 @@ def unique(pairs):
 def validate(raw, now):
     require(len(raw) <= MAX_PACKET)
     data = json.loads(raw.decode("utf8"), object_pairs_hook=unique, parse_constant=lambda _: require(False))
-    require(isinstance(data, dict) and data.keys() == empty("failed").keys())
+    require(isinstance(data, dict) and data.keys() == FIELDS)
     require(type(data["version"]) is int and data["version"] == 1
             and type(data["observed_at"]) is int and abs(now - data["observed_at"]) <= 30
             and data["source"] == "accessibility" and isinstance(data["state"], str) and data["state"] in STATES

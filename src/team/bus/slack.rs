@@ -349,9 +349,13 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
         return Ok(hold("invalid_paths"));
     }
     let _lease = crate::upkeep::using_tools(&state)?;
-    // A claimed message can never be posted again. Do not start an
-    // interpreter only to learn that from the same ledger.
-    if matches!(opts.action, Action::Post(_))
+    // A claimed message can never be posted again, nor checked for a first
+    // post. Do not start an interpreter only to learn that from the same ledger.
+    let unclaimed_only = matches!(
+        opts.action,
+        Action::Post(_) | Action::Check { pending: false, .. }
+    );
+    if unclaimed_only
         && load(pool, &state)
             .ok()
             .flatten()

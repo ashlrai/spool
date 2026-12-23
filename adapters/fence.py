@@ -269,7 +269,8 @@ def serve(folders, room):
         elif method == "tools/list":
             result = {"tools": [RUN]}
         elif method == "tools/call":
-            words = given.get("arguments") or {}
+            words = given.get("arguments")
+            words = words if isinstance(words, dict) else {}  # Or the agent would wait for an answer to this call.
             command, seconds = words.get("command"), words.get("seconds", 120)
             text = "Follow the schema of the tool."
             if given.get("name") == "run" and isinstance(command, str) and isinstance(seconds, (int, float)) and 1 <= seconds <= LONGEST:

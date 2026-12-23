@@ -299,36 +299,30 @@ impl Producer<'_> {
         Ok(())
     }
 
+    fn interruption(&self) -> String {
+        format!("interrupted plan checkpoint {}", self.checkpoint.display())
+    }
+
     fn recorded(&self) -> Result<Option<History>> {
         if !self.checkpoint.try_exists()? {
             return Ok(None);
         }
-        match read(&self.checkpoint) {
-            Ok(history) => Ok(Some(history)),
-            Err(err) => {
-                let torn = fs::read(&self.checkpoint)
-                    .ok()
-                    .is_some_and(|data| serde_json::from_slice::<Value>(&data).is_err());
-                if torn {
-                    Err(err).context(format!(
-                        "interrupted plan checkpoint {}",
-                        self.checkpoint.display()
-                    ))
-                } else {
-                    Err(err)
-                }
+        read(&self.checkpoint).map(Some).map_err(|err| {
+            let torn = fs::read(&self.checkpoint)
+                .is_ok_and(|data| serde_json::from_slice::<Value>(&data).is_err());
+            if torn {
+                err.context(self.interruption())
+            } else {
+                err
             }
-        }
+        })
     }
 
     // A crash may leave the temp file. The previous checkpoint stays in place.
     fn persist(&self, history: &History) -> Result<()> {
         let tmp = self.checkpoint.with_extension("part");
         save(&tmp, history)?;
-        fs::rename(&tmp, &self.checkpoint).with_context(|| {
-            format!("interrupted plan checkpoint {}", self.checkpoint.display())
-        })?;
-        Ok(())
+        fs::rename(&tmp, &self.checkpoint).with_context(|| self.interruption())
     }
 
     fn advance(&self, deadline: Option<Instant>) -> Result<Value> {

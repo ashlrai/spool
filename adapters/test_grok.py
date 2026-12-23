@@ -577,6 +577,22 @@ print(commands[tuple(sys.argv[2:])])
         self.assertTrue(result["untrusted"])
         self.assertEqual(result["commit"], SHA)
 
+    def test_result_that_repeats_the_key_is_never_saved(self):
+        _, launch, check = self.params(PUBLIC)
+        clean = dict(file="src/main.rs", line=1, input="Empty pool", expected="Reject input")
+        with patch("grok.exchange", side_effect=self.provider):
+            self.invoke(launch)
+            for field in ["file", "input", "expected"]:
+                plain = json.dumps(dict(clean, **{field: PRIVATE}))
+                for reply in [plain, plain.replace(PRIVATE, "\\u0053" + PRIVATE[1:])]:
+                    with self.subTest(reply=reply):
+                        self.result = reply
+                        report = self.invoke(check + ["--out", self.output])
+                        self.assertEqual(report["artifact"], "invalid")
+                        self.assertFalse(self.output.exists())
+            self.result = json.dumps(clean)
+            self.assertTrue(self.invoke(check + ["--out", self.output])["exported"])
+
     def test_incomplete_public_reference_is_reported_as_unavailable(self):
         _, launch, _ = self.params(PUBLIC)
         public = dict(private=False, visibility="public", full_name="AshlrAI/Spool")

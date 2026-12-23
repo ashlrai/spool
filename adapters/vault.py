@@ -178,10 +178,15 @@ class Door(BaseHTTPRequestHandler):
             self.through()
         except Refused as error:
             self.say(error.status, str(error))
-        except (OSError, ValueError, http.client.HTTPException):
+        except (OSError, ValueError, http.client.HTTPException) as error:
             # The reason could quote a header, so only the host is named.
             self.close_connection = True
-            if not self.started:
+            if self.started:
+                return
+            if isinstance(error, socket.timeout):
+                # The request may have arrived, so asking again could repeat work.
+                self.say(504, "the service took too long, and may still have acted on the request")
+            else:
                 self.say(502, "the service could not be reached")
 
     def through(self):
@@ -235,10 +240,11 @@ class Door(BaseHTTPRequestHandler):
         if not empty and (answer.getheader("Content-Encoding") or "identity").strip().lower() != "identity":
             raise Refused(502, "the service sent a compressed answer, where a key could not be seen")
         stream = not empty and self.request_version != "HTTP/1.0"
+        drop = HOP | {n.strip().lower() for n in answer.getheader("Connection", "").split(",")}
         self.started = True
         self.send_response_only(answer.status, clean(answer.reason or ""))
         for name, value in answer.getheaders():
-            if name.lower() in HOP:
+            if name.lower() in drop:
                 continue
             if name.lower() in ("link", "location"):
                 # Stay on this path while the service moves or continues a page.

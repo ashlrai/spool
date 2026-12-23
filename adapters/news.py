@@ -149,20 +149,17 @@ def when(text):
 
 def on_site(source, home, link):
     """Keep an https link with no login that stays on this publisher's page."""
-    parts = urlsplit(link)
-    base = urlsplit(home)
-    root = base.path.rstrip("/")
-    path = parts.path.rstrip("/")
+    parts, base = urlsplit(link), urlsplit(home)
+    below = (parts.path + "/").startswith(base.path.rstrip("/") + "/")
     # A prefix is not enough: releases/../evil leaves the publisher's page.
     # A browser also reads %2e as a dot and a backslash as a slash.
-    under = ".." not in re.split(r"[/\\]", unquote(path)) and (path == root or path.startswith(root + "/"))
+    under = below and ".." not in re.split(r"[/\\]", unquote(parts.path))
     same = parts.hostname == base.hostname and under
-    extra = parts.hostname is not None and parts.hostname == ALSO.get(source)
     return bool(
         parts.scheme == "https"
         and not parts.username
         and not parts.password
-        and (same or extra)
+        and (same or parts.hostname == ALSO.get(source, ""))
         and re.fullmatch(r"[!-~]{1,400}", link)
     )
 
