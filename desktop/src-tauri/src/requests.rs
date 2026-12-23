@@ -451,6 +451,9 @@ pub enum Request {
     },
     Compute {
         refresh: bool,
+        /// How many cores checks and builds may use from now on. 0 is the usual share.
+        #[serde(default)]
+        cores: Option<u16>,
     },
     Storage {
         host: Option<String>,

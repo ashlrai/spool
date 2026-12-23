@@ -2,7 +2,7 @@ import { type Page } from '@playwright/test'
 import { expect, test, visit } from './app'
 import type { Operation, Snapshot, TopologyEdge, TopologyNode, TopologyReport, Worker } from '../src/types'
 
-function graph(now:number,refreshed:boolean){
+function graph(now:number,refreshed:boolean,channels:string[]){
   const nodes:TopologyNode[]=[]
   const edges:TopologyEdge[]=[]
   const add=(id:string,label:string,state:string,other:Partial<TopologyNode>={})=>
@@ -30,6 +30,11 @@ function graph(now:number,refreshed:boolean){
   }
   add('agent:helper','Helper','configured',{provider:'custom',surface:'agent'})
   add('agent:codex','Codex','configured',{provider:'custom',surface:'agent'})
+  for(const id of channels){
+    add('channel:'+id,id,'configured')
+    add('agent:over-'+id,'Over '+id,'configured',{provider:id==='duet'?'anthropic':'openai',surface:'agent'})
+    edge('agent:over-'+id,'channel:'+id,'uses')
+  }
   edge('agent:helper','worker:devin','operates')
   edge('agent:codex','team:project','member_of')
   edge('agent:helper','team:project','member_of')
@@ -64,7 +69,7 @@ function fleet(s:Snapshot){
   s.eligible_actions.review=funding
 }
 
-async function boot(page:Page,prepare:(s:Snapshot)=>void=fleet,trusted=true){
+async function boot(page:Page,prepare:(s:Snapshot)=>void=fleet,trusted=true,channels:string[]=[]){
   const token='a'.repeat(64)
   const hash='b'.repeat(64)
   const now=Math.floor(Date.now()/1000)
@@ -91,7 +96,7 @@ async function boot(page:Page,prepare:(s:Snapshot)=>void=fleet,trusted=true){
     if(r.op!=='topology'&&r.op!=='integrations'){errors.push(r.op);return null}
     calls.push(r)
     if(r.op==='integrations')return null
-    const report:TopologyReport={version:1,as_of:now,pool_sha256:hash,...graph(now,r.refresh)}
+    const report:TopologyReport={version:1,as_of:now,pool_sha256:hash,...graph(now,r.refresh,channels)}
     return report
   })
   await page.addInitScript(()=>{
@@ -189,6 +194,16 @@ test('what is on a computer shows once, as what it is, with the state it reports
   await expect(sheet).toContainText('This reading is old.')
   await expect(tie(/^Runs reviewer/)).toBeVisible()
   expect(calls).toEqual([{op:'topology',refresh:false}])
+  expect(errors).toEqual([])
+})
+
+test('a dot and Duet are known by the channel only they have, and nobody asks for the model of a dot',async({page})=>{
+  const {errors,row}=await boot(page,fleet,true,['dot','duet','slack'])
+  await visit(page,'Everything')
+  for(const [id,mark,says] of [['dot','chatgpt-dot','Model chosen by OpenAI'],['duet','claude-duet','Claude Duet'],['slack','openai','Slack']]){
+    await expect(row('Over '+id)).toContainText(says)
+    await expect(row('Over '+id)).toHaveAttribute('data-thread',mark)
+  }
   expect(errors).toEqual([])
 })
 

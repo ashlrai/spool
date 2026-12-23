@@ -63,11 +63,23 @@ def connect(host, timeout=600):
     return http.client.HTTPSConnection(host, timeout=timeout, context=trust())
 
 
+def forms(secret):
+    """The key itself, and the encodings a careless program often prints."""
+    found = {secret, secret.hex().encode(), secret.hex().upper().encode(),
+             base64.b64encode(secret), base64.b64encode(secret).rstrip(b"="),
+             "".join(chr(b) if chr(b).isalnum() or chr(b) in "-_.~" else f"%{b:02X}" for b in secret).encode()}
+    return [form for form in found if len(form) >= 6]
+
+
 class Scrub:
     """Replace keys in a stream. Only an ending that may start a key waits."""
 
     def __init__(self, keys):
-        self.keys = [(k["secret"].encode(), f"[{k['name']}]".encode()) for k in keys]
+        self.keys = []
+        for item in keys:
+            secret, name = item["secret"].encode(), f"[{item['name']}]".encode()
+            for form in forms(secret):
+                self.keys.append((form, name))
         self.rest = b""
 
     def feed(self, data, last=False):

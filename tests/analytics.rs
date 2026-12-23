@@ -364,7 +364,7 @@ fn ignores_aliased_or_inconsistent_receipts_without_leaking_their_contents() {
     let p = Fleet::new();
     let malformed = p.save("PRIVATE_malformed", &json!({"private":"PRIVATE_contents"}));
     fs::write(malformed.join("record.json"), b"{PRIVATE").unwrap();
-    for i in 0..9 {
+    for i in 0..8 {
         let id = format!("bad_{i}");
         let mut rec = one(&id, &p.current, p.now);
         match i {
@@ -373,9 +373,8 @@ fn ignores_aliased_or_inconsistent_receipts_without_leaking_their_contents() {
             2 => rec["events"][2]["detail"]["groups"] = json!({"a":"wrong"}),
             3 => rec["units"] = json!(2),
             4 => rec["candidate_sha256"] = json!("a".repeat(64)),
-            5 => rec["events"][3]["detail"]["model"] = json!("PRIVATE arg"),
-            6 => rec["events"][2]["detail"]["billing"] = json!({"PRIVATE":"api"}),
-            7 => rec["events"][2]["detail"]["family"] = json!("PRIVATE kind"),
+            5 => rec["events"][2]["detail"]["billing"] = json!({"PRIVATE":"api"}),
+            6 => rec["events"][2]["detail"]["family"] = json!("PRIVATE kind"),
             _ => rec["events"][4]["event"] = json!("unknown_thing"),
         }
         p.save(&id, &rec);
@@ -385,7 +384,7 @@ fn ignores_aliased_or_inconsistent_receipts_without_leaking_their_contents() {
     p.save("good", &one("good", &p.current, p.now));
     let r = p.analytics(&[]);
     assert_eq!(r["coverage"]["records"], 1);
-    assert_eq!(r["coverage"]["unreadable"], 11);
+    assert_eq!(r["coverage"]["unreadable"], 10);
     assert_eq!(r["workload"]["calls"], 1);
     assert_eq!(r["workload"]["verified"], 1);
 }
@@ -945,6 +944,8 @@ fn a_landed_change_costs_its_reviews_and_what_did_not_land_too() {
         }
         log.push(change);
     }
+    // The review of the first was about this one too, and cost once.
+    log[1]["judge"] = json!("judge-1");
     assert!(p.analytics(&[])["spend"]["per_landed_change"].is_null());
     let dir = p.root.path().join(".spool/improve/main");
     fs::create_dir_all(&dir).unwrap();

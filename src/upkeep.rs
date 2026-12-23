@@ -450,7 +450,7 @@ fn maintain(
             .filter(|row| row["scan_failed"] == true)
             .count();
         let cloud = crate::topology::refresh(pool, state, &policy.hosts);
-        let access = crate::access::scan(pool, state, &policy.hosts, true)
+        let access = crate::sign_ins::ask(pool, state, &policy.hosts)
             .values()
             .filter(|row| row["scan_failed"] == true)
             .count();

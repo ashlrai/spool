@@ -23,9 +23,15 @@ from threading import Thread
 import time
 
 
+if not globals().get("READY"):
+    import runpy
+    _runtime = runpy.run_path(str(Path(__file__).resolve().with_name("runtime.py")))
+    globals().update((key, _runtime[key]) for key in _runtime if not key.startswith("_"))
+
 # The public goal and prompt of each kind of challenge, without the size, so
 # that the list can grow. Coverage and mutable labels do not count. Changes to
 # the wording require a fresh review. See hosted.md.
+
 CATALOG = "2cfcd49bfc03ae7f388a8d2bf5c93b78f1f168b5194e575aa0a631cabd751591"
 # The largest number in an answer to each kind.
 KINDS = dict(alias=64, busy=64, checks=150, grant=64, pause=149, tie=64, turn=250, weekly=64)
@@ -54,30 +60,15 @@ def require(test, code="invalid"):
         raise Stop(code)
 
 
-def canonical(value):
-    return json.dumps(value, allow_nan=False, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode()
-
-
 def sha(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
 def decode(raw):
-    def unique(items):
-        obj = dict(items)
-        require(len(items) == len(obj))
-        return obj
-
-    def invalid(_):
+    def invalid():
         raise Stop("invalid")
 
-    require(0 < len(raw) <= MAX)
-    try:
-        result = json.loads(raw.decode("utf8"), object_pairs_hook=unique, parse_constant=invalid)
-    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
-        raise Stop("invalid") from None
-    require(isinstance(result, dict))
-    return result
+    return decode_object(raw, MAX, invalid, encoding="utf8", catch=True)
 
 
 def read(path, limit=MAX, private=False):
@@ -173,12 +164,7 @@ def command(argv, cwd, env, deadline, prompt=None, rpc=None):
     try:
         return result.result(timeout=max(0, deadline - time.monotonic()))
     except BaseException as exc:
-        with suppress(OSError, subprocess.TimeoutExpired):
-            if isolated:
-                os.killpg(child.pid, signal.SIGKILL)
-            else:
-                child.kill()
-            child.wait(timeout=1)
+        stop_child(child, group=isolated)
         if isinstance(exc, FutureTimeout):
             raise Stop("deadline") from None
         raise
@@ -219,31 +205,13 @@ def picker(binary, cwd, deadline, model, key=None):
     # Keep account and picker reads on the same connection. Bound the aggregate
     # response and reject duplicate or hidden selections.
     def rpc(child):
-        budget = MAX
-
-        def send(method, **fields):
-            child.stdin.write(canonical(dict(method=method, **fields)) + b"\n")
-            child.stdin.flush()
-
-        def ask(method, seq, **params):
-            nonlocal budget
-            send(method, id=seq, params=params)
-            while True:
-                raw = child.stdout.readline(budget + 1)
-                budget -= len(raw)
-                require(budget >= 0 and raw.endswith(b"\n"))
-                frame = decode(raw)
-                if "id" not in frame and isinstance(frame.get("method"), str):
-                    continue
-                require(type(frame.get("id")) is int and frame["id"] == seq
-                        and "method" not in frame and "error" not in frame)
-                return frame["result"]
-
-        ask("initialize", 1, clientInfo=dict(name="spool", title="Spool", version="1"))
+        send, ask = rpc_client(child, MAX, decode, require, canonical)
+        client = dict(name="spool", title="Spool", version="1")
+        ask("initialize", 1, dict(clientInfo=client), reject_error=True)
         send("initialized")
         binding = None
         if key:
-            account = ask("account/read", 2, refreshToken=False)["account"]
+            account = ask("account/read", 2, dict(refreshToken=False), reject_error=True)["account"]
             require(isinstance(account, dict) and account.get("type") == "chatgpt"
                     and isinstance(account.get("email"), str) and 0 < len(account["email"]) <= 320
                     and account.get("planType") in ("plus", "pro", "prolite", "promax", "team",
@@ -256,7 +224,7 @@ def picker(binary, cwd, deadline, model, key=None):
         cursors = set()
         matches = 0
         for seq in range(3 if key else 2, 19 if key else 18):
-            page = ask("model/list", seq, **params)
+            page = ask("model/list", seq, params, reject_error=True)
             require(isinstance(page["data"], list) and len(page["data"]) <= 64)
             for row in page["data"]:
                 if row["id"] == model or row["model"] == model:
@@ -398,21 +366,12 @@ def directory(path, private=False):
 
 
 def sync(path):
-    if not WINDOWS:
-        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+    sync_directory(path)
 
 
 def once(path, obj):
     # An empty/torn intent still prevents a subsequent call. Never truncate.
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
-    with os.fdopen(fd, "wb") as out:
-        out.write(canonical(obj) + b"\n")
-        out.flush()
-        os.fsync(out.fileno())
+    write_once(path, canonical(obj) + b"\n")
     sync(path.parent)
 
 

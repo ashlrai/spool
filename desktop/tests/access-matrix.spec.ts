@@ -140,7 +140,7 @@ test('a sign-in that ends within a week says when, and still counts until then',
   await expect(details.locator('.amCommand code')).toHaveText('claude auth login')
   await expect(button('Codex · This computer · Signed in')).toBeVisible()
   await button('Grok Build · This computer · Signed out').click()
-  await expect(details).toContainText('Source · grok models')
+  await expect(details).toContainText('Asked with grok models')
   report.machines.local.providers.claude.ends_at=report.as_of-60
   await button('Check sign-ins').click()
   await button('Claude Code · This computer · Ends soon').click()
@@ -229,7 +229,7 @@ test('copy only the provider command for the selected host and keep interactive 
       await button(label+' · '+host+' · '+(unverified?'Unknown':'Signed out')).click()
       await expect(details).toContainText(label+' on '+(host==='Cedar'?host:'this computer'))
       if(unverified)await expect(details).toContainText('Check with the provider.')
-      if(id==='agy')await expect(details).toContainText('Source · agy login --status')
+      if(id==='agy')await expect(details).toContainText('Asked with agy login --status')
       const steps=button('Sign-in steps')
       if(await steps.getAttribute('aria-expanded')==='false')await steps.click()
       await expect(details).toContainText('Run in a terminal on '+(host==='Cedar'?host:'this computer'))
@@ -348,6 +348,9 @@ for(const [id,label,profile] of [
 test('a suggested factory requires current local sign-in evidence without an existing worker',async({page})=>{
   const {report,calls,errors,button,details,creation}=await signs(page,true,true,'codex')
   const action=details.getByRole('button',{name:/Create factory/})
+  // What needs somebody is open at first. The rest is one press away.
+  await expect(details).toContainText('is not signed in')
+  await button('Codex · This computer · Signed in').click()
   await expect(action).toBeVisible()
   await button('Codex · Studio · Signed in').click()
   await expect(action).toHaveCount(0)
@@ -397,6 +400,7 @@ for(const mode of ['empty','tracking','local'] as const){
         {id:'install-claude',why:'Install what reads Claude’s usage',command:'npm ci',contacts:['npm']}],
     }
     const dialog=page.getByRole('dialog')
+    await button('Codex · This computer · Signed in').click()
     await button('Create factory with Codex').click()
     if(mode==='empty')await dialog.getByRole('checkbox',{name:/^Codex /}).first().uncheck()
     if(mode==='local')await dialog.getByLabel('Model ID',{exact:true}).fill('test-model')

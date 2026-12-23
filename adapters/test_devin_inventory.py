@@ -375,7 +375,7 @@ class DevinCommandTests(unittest.TestCase):
             else:
                 self.fail("unexpected provider command")
         options["stdout"].write(data.encode())
-        return SimpleNamespace(returncode=0)
+        return subprocess.CompletedProcess(argv, 0)
 
     def options(self, *more, provider="devin"):
         with patch.object(sys, "argv", ["worker.py", provider, "--allow-remote", *map(str, more)]):

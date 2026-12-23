@@ -188,7 +188,7 @@ fn cloud() -> Result<Cloud> {
             "cloud".into(),
         ],
         dir.path(),
-        GROK,
+        &transport::with_runtime_bytes(GROK),
         45_000,
         64 * 1024,
         &["GROK_BUILD_API_KEY".into()],

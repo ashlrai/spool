@@ -205,6 +205,26 @@ test('the keyboard and a finger open the same tooltip',async({page})=>{
   await expect(tip).toBeVisible()
 })
 
+test('a dot has no limit to show, and says what is free and what is not',async({page})=>{
+  await page.setViewportSize({width:1280,height:860})
+  const dot:Account={id:'chatgpt-dot',name:'OpenAI Dot',kind:'Persistent agent',maker:'OpenAI',mark:'chatgpt-dot',state:'no_limit',groups:['dot'],workers:[],limits:[],
+    about:'Talking to it takes nothing from the limits of ChatGPT.'}
+  const {pool,account,tip}=await open(page,{accounts:[claude,duet,dot,...never]})
+  await expect(headings(pool)).toHaveText(['Subscriptionsleftresets','Persistent agents','Not read yet'])
+  await expect(account('OpenAI Dot')).toHaveText('OpenAI Dotno limit for conversations')
+  // It stands alone below the name, so it begins like a sentence.
+  expect(await account('OpenAI Dot').locator('small').evaluate(e=>getComputedStyle(e,'::first-letter').textTransform)).toBe('uppercase')
+  expect(await cutOff(pool.locator('.account b,.account small'))).toEqual([])
+  await account('OpenAI Dot').hover()
+  await expect(tip).toContainText('Persistent agent from OpenAI')
+  await expect(tip).toContainText('takes nothing from the limits of ChatGPT')
+  await shot(page,'tooltip-dot')
+  // One line has no room for it, and "no limit" alone would not be true.
+  await pool.getByRole('button',{name:'Arrange the resource pool'}).click()
+  await page.getByRole('button',{name:'One line'}).click()
+  await expect(account('OpenAI Dot')).toHaveText('OpenAI Dot')
+})
+
 test('what has no number says why, and one click does what helps',async({page})=>{
   await page.setViewportSize({width:1280,height:1000})
   const {pool,account,tip}=await open(page,{accounts:[{...claude,state:'unread',limits:claude.limits.map(({id,name,tightest})=>({...unread(id,name),tightest,help:undefined}))},{...codex,state:'signed_out',fix:'sign_in'},...never],
@@ -364,14 +384,17 @@ for(const [busy,text] of [['codex','Codex subscriptionGPT-6.3-Astra extra high, 
 
 test('who works now, on what and for how long are three columns, and nothing in them is cut off',async({page})=>{
   await page.setViewportSize({width:1280,height:1400})
-  await open(page,{busy:['claude','antigravity','grok','devin-air']})
+  await open(page,{busy:['claude','antigravity','grok','devin-air','codex']})
   const now=page.getByRole('region',{name:'Working now'}),rows=now.locator('.nowCall')
-  await expect(rows).toHaveText(['Claude subscriptionOpus 5.6 highparser-42writes0s','AntigravityGemini 4 Neon lowparser-43writes0s','Grok subscriptionModel not known yetparser-44writes0s','DevinSWE 2.1 maxparser-45writes0s'])
-  expect(await cutOff(rows.locator('b,small,.jobName>span'))).toEqual([])
-  // Whatever is as wide as its column starts where the others do.
-  const edges=(what:string)=>rows.locator(what).evaluateAll(all=>new Set(all.map(e=>Math.round(e.getBoundingClientRect().x))).size)
-  expect(await edges('.agentLabel b')).toBe(1)
-  expect(await edges('.nowJob')).toBe(1)
+  await expect(rows).toHaveText(['Claude subscriptionOpus 5.6 highparser-42writes0s','AntigravityGemini 4 Neon lowparser-43writes0s','Grok subscriptionModel not known yetparser-44writes0s','DevinSWE 2.1 maxparser-45writes0s','Codex subscriptionGPT-6.3-Astra extra high, fastparser-46writes0s'])
+  // A long name moves no other column, however many rows stand beside each other.
+  const edges=(what:string)=>rows.locator(what).evaluateAll(all=>new Set(all.map(e=>Math.round(e.getBoundingClientRect().x-e.closest('li')!.getBoundingClientRect().x))).size)
+  for(const width of [1280,1440,1920]){
+    await page.setViewportSize({width,height:1400})
+    expect(await cutOff(rows.locator('b,small,.jobName>span'))).toEqual([])
+    expect(await edges('.agentLabel b')).toBe(1)
+    expect(await edges('.nowJob')).toBe(1)
+  }
 })
 
 test('the fleet map gives each model its version, its effort and its speed',async({page})=>{

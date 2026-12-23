@@ -5,12 +5,23 @@ import { tmpdir, userInfo } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+// Why there is no reading and what to do. Spool shows this to the person. Only
+// errors made here count: the text of any other could hold private data.
+class Told extends Error {}
+const told = (why) => new Told(why);
 // Spool then goes on with the last reading until that is too old.
-// Only errors made here count: the text of any other could hold private data.
-class Late extends Error {
-  exitCode = 75;
-}
-const late = (why) => new Late(why);
+const late = (why) => Object.assign(told(why), { exitCode: 75 });
+const UNKNOWN =
+  "Claude Code did not answer as this version of Spool expects. Update both: run claude update, " +
+  "and the install line on https://spool.ashlr.ai again.";
+// Signed out, too old, or signed in with something that shows no limits. Its
+// answer is the same.
+const NO_PLAN =
+  "Claude Code names no limits of a plan. Sign in to your plan with claude auth login. Spool " +
+  "passes it no token or key from your terminal. If you are signed in, run claude update. If that " +
+  "does not help, set a limit of your own: " +
+  "https://github.com/ashlrai/spool/blob/main/docs/usage.md#limits-of-your-own";
+const AGAIN = "Start over in a new folder";
 
 function check(value) {
   if (!value) throw new Error("No reliable Claude usage observation");
@@ -60,9 +71,15 @@ export function observation(report, options, now) {
       session.total_lines_removed === 0 &&
       empty(session.model_usage),
   );
+  if (!rates) throw told(NO_PLAN);
+  if (rates.extra_usage?.is_enabled === true) {
+    throw told(
+      "Paid extra usage is switched on, so a call could cost money. Switch it off for your " +
+        "Claude account, then try again.",
+    );
+  }
   check(rates.extra_usage == null || rates.extra_usage.is_enabled === false);
   // Null while Claude Code cannot fetch them, as when it asked too often.
-  // Without a plan there is no rate_limits at all.
   if (rates.limits === null) throw late("Claude Code could not fetch your limits just now.");
   check(Array.isArray(rates.limits) && rates.limits.length <= 32);
   const windows = {};
@@ -71,7 +88,12 @@ export function observation(report, options, now) {
     let id;
     if (row.kind === "weekly_all" && scope == null) {
       id = "claude-week";
-    } else if (row.kind === "session" && scope == null && options.dual) {
+    } else if (row.kind === "session" && scope == null) {
+      if (!options.dual) {
+        throw told(
+          `Your plan also has a limit for a few hours. ${AGAIN} with claude-cli-dual in place of claude-cli.`,
+        );
+      }
       id = "claude-short";
     } else if (
       row.kind === "weekly_scoped" &&
@@ -83,17 +105,21 @@ export function observation(report, options, now) {
       if (!options.fable) continue;
       id = "fable";
     } else {
-      // Refuse unknown limits, including a newly introduced session cap.
+      // Refuse unknown limits.
       throw new Error("Unmapped usage window");
     }
     check(!Object.hasOwn(windows, id));
     windows[id] = reading(row, now);
   }
-  check(
-    windows["claude-week"] &&
-      (!options.dual || windows["claude-short"]) &&
-      (!options.fable || windows.fable),
-  );
+  check(windows["claude-week"]);
+  if (options.dual && !windows["claude-short"]) {
+    throw told(
+      `Your plan has only a limit for the week. ${AGAIN} with claude-cli in place of claude-cli-dual.`,
+    );
+  }
+  if (options.fable && !windows.fable) {
+    throw told(`Your plan has no limit of its own for Fable. ${AGAIN} without fable.`);
+  }
   return { version: 1, observed_at: now, windows };
 }
 
@@ -185,6 +211,7 @@ export async function collect(query, options, config) {
     const matches = commands.filter(
       (item) => item.name === "usage" || item.aliases?.includes("usage"),
     );
+    if (!matches.length) throw told(NO_PLAN);
     check(matches.length === 1 && matches[0].name === "usage" && matches[0].builtin === true);
     const names = options.names && (await aliases(stream));
     approve(true);
@@ -219,7 +246,8 @@ export async function collect(query, options, config) {
       }
       check(event.session_id === session);
       if (event.type === "assistant") {
-        check(!report && event.usage_report && !event.error && !event.parent_tool_use_id);
+        check(!report && !event.error && !event.parent_tool_use_id);
+        if (!event.usage_report) throw told(NO_PLAN);
         report = event.usage_report;
         // The result can follow late. Date the reading by its own arrival.
         observed = Math.floor(Date.now() / 1000);
@@ -282,13 +310,18 @@ async function main() {
   const HOME = process.env.HOME || (windows && process.env.USERPROFILE);
   check(HOME && PATH && isAbsolute(HOME));
   const binary = executable(PATH.split(delimiter), windows);
-  check(binary);
+  if (!binary) throw told("Could not start claude. Check that it is installed and on PATH.");
   const env = { HOME, PATH, USER: userInfo().username };
   if (windows) {
     check(SYSTEMROOT && isAbsolute(SYSTEMROOT));
     Object.assign(env, { SYSTEMROOT, USERPROFILE: HOME });
   }
-  const { query } = await import("@anthropic-ai/claude-agent-sdk");
+  const { query } = await import("@anthropic-ai/claude-agent-sdk").catch(() => {
+    throw told(
+      "What reads Claude's usage is not installed. Run this in the folder of your pool: " +
+        "npm ci --prefix ./claude-usage --omit=optional --ignore-scripts --no-audit --no-fund",
+    );
+  });
   const cwd = mkdtempSync(join(tmpdir(), "spool-claude-"));
   try {
     const sample = await collect(
@@ -328,10 +361,8 @@ function isMain() {
 
 if (isMain()) {
   main().catch((error) => {
-    const why = error instanceof Late && error.message;
-    process.stderr.write(
-      (why || "No reliable Claude report. Check the CLI, SDK, account and reader options.") + "\n",
-    );
-    process.exitCode = why ? 75 : 1;
+    const { message: reason, exitCode = 1 } = error instanceof Told ? error : told(UNKNOWN);
+    process.stdout.write(JSON.stringify({ version: 1, reason }) + "\n");
+    process.exitCode = exitCode;
   });
 }
