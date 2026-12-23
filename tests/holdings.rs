@@ -107,6 +107,26 @@ fn what_was_in_the_way_of_duet_is_said_until_its_page_is_read() {
     let (sha, limits) = credit();
     assert_eq!(limits[1]["name"], "Weekly credit");
     assert_eq!(limits[1]["help"], "Google Chrome is closed.");
+    // Elsewhere Chrome's extension reads it.
+    let waits = || {
+        let entries = spool(root, &["inbox"], &Value::Null).unwrap()["entries"].take();
+        let mut entries = entries.as_array().unwrap().clone().into_iter();
+        entries.find(|entry| entry["kind"] == "page")
+    };
+    let mac = cfg!(target_os = "macos");
+    let entry = waits();
+    assert_eq!(entry.is_some(), mac);
+    if let Some(entry) = entry {
+        assert_eq!(entry["why"], "Google Chrome is closed.");
+        let answers = entry["answers"].as_array().unwrap();
+        let labels: Vec<_> = answers.iter().map(|a| a["label"].clone()).collect();
+        assert_eq!(
+            labels,
+            ["Read it now", "See what it needs", "Do without it"]
+        );
+        let run = json!(["offers", "--refresh", "--open-usage"]);
+        assert_eq!(answers[0]["run"], run);
+    }
 
     let page = json!({"version":1,"observed_at":now(),"remaining_bps":5400,"reset_at":reset,
         "boost_until":null,"weekly_expires_at":null,"holiday_weekly":false,"duet":{
@@ -119,8 +139,27 @@ fn what_was_in_the_way_of_duet_is_said_until_its_page_is_read() {
         (&json!(87.0), &Value::Null)
     );
     assert_eq!(limits[0]["note"], "Its time starts with the first use.");
-    let kept: Value = serde_json::from_slice(&fs::read(&ledger).unwrap()).unwrap();
+    let mut kept: Value = serde_json::from_slice(&fs::read(&ledger).unwrap()).unwrap();
     assert!(kept["claude_page"].is_null());
+
+    // A person is asked once a day. Spool reads it once an hour where it may.
+    let mut read = |hours: u64| {
+        let read = &mut kept["usage"]["duet-week"];
+        read["observation"]["observed_at"] = json!(now() - hours * 3600);
+        read["last_at"] = read["observation"]["observed_at"].clone();
+        fs::write(&ledger, kept.to_string()).unwrap();
+    };
+    assert!(waits().is_none());
+    read(23);
+    assert!(waits().is_none());
+    read(25);
+    assert_eq!(waits().is_some(), mac);
+    let book = root.join(".spool/inbox.json");
+    fs::write(book, json!({"always":["page"]}).to_string()).unwrap();
+    assert!(waits().is_none(), "Spool does it by itself");
+    let kinds = spool(root, &["inbox", "always"], &Value::Null).unwrap();
+    let kinds = kinds["always"].as_array().unwrap();
+    assert_eq!(kinds.iter().any(|kind| kind["kind"] == "page"), mac);
 }
 
 #[test]
