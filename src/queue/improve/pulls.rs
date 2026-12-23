@@ -53,6 +53,9 @@ pub struct Pull {
     /// What was last said there about this commit.
     said: Option<String>,
     proof: Option<Tried>,
+    /// GitHub's merge queue had this commit and let go of it.
+    #[serde(default)]
+    back: bool,
     /// Who judges a stranger's change for the operator, and what they say.
     judge: Option<String>,
     pub verdict: Option<String>,
@@ -374,8 +377,12 @@ impl Desk<'_, '_> {
         };
         let mut fit = self.fit(&area, id, pull)?;
         let argv = ["gh", "pr", "view", &id.to_string(), "--json"];
-        let argv = [&argv[..], &["headRefOid,statusCheckRollup"]].concat();
+        let argv = [&argv[..], &["state,headRefOid,statusCheckRollup"]].concat();
         let said = self.hub.hub(&argv, &[])?;
+        // It was merged since the list was made.
+        if said["state"] == "MERGED" {
+            return Ok(Merges);
+        }
         let seen = self.hub.seen(&said)?;
         if seen.head != pull.head {
             return Ok(Wait("Somebody added to it just now.".into()));
@@ -417,7 +424,19 @@ impl Desk<'_, '_> {
         if offer.over.is_none() && !self.stands(number)? {
             return Ok(withdrawn(number));
         }
-        let argv = ["gh", "pr", "merge", &id.to_string(), "--merge"];
+        let id = id.to_string();
+        // With a merge queue GitHub merges it some minutes later.
+        if self.hub.queued(&id)? {
+            return Ok(Merges);
+        }
+        pull.back |= pull.status == MERGES;
+        if pull.back {
+            let into = code(self.hub.target());
+            return Ok(missing(&[format!(
+                "GitHub took it out of its merge queue again. Most likely a check fails together with what landed before it. Merge {into} into it and look."
+            )]));
+        }
+        let argv = ["gh", "pr", "merge", &id, "--merge"];
         // Only the exact commit that was looked at here.
         let argv = [&argv[..], &["--match-head-commit", &pull.head]].concat();
         Ok(match self.hub.text(&argv, &[]) {
