@@ -183,7 +183,7 @@ fn note(state: &Path, row: &mut Row, now_is: State) -> Result<()> {
 }
 
 /// Every step of these turns, as it stands now.
-pub(super) fn rows(state: &Path) -> Map<Row> {
+pub(crate) fn rows(state: &Path) -> Map<Row> {
     let Ok(text) = open_receipt(&file(state)).and_then(|f| Ok(std::io::read_to_string(f)?)) else {
         return Map::new();
     };
