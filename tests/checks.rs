@@ -777,6 +777,50 @@ fn a_first_plan_installs_packages_once_for_all_that_it_tries() {
 }
 
 #[test]
+fn a_first_plan_tries_independent_checks_together_and_keeps_their_order() {
+    let repo = Repo::plain(&[
+        (
+            "Makefile",
+            "test-one:\n\tpython3 -B probe.py one two\ntest-two:\n\tpython3 -B probe.py two one\n",
+        ),
+        ("code.txt", "hello\n"),
+    ]);
+    repo.write(
+        "probe.py",
+        &format!(
+            r#"from pathlib import Path
+import sys
+import time
+
+own, other = sys.argv[1:]
+signals = Path({signals:?})
+(signals / own).touch()
+deadline = time.monotonic() + 30
+while not (signals / other).exists():
+    if time.monotonic() >= deadline:
+        sys.exit("the other check did not start while this one was running")
+    time.sleep(0.02)
+assert Path("code.txt").read_text().strip() == "hello"
+"#,
+            signals = repo.0.path().to_str().unwrap(),
+        ),
+    );
+    let (ok, said) = repo.check(&["--write", "--jobs", "2"]);
+    let order = ["make-test-one", "make-test-two"];
+    assert!(ok && ids(&said) == order, "{said}");
+    let plan: Value =
+        serde_json::from_slice(&fs::read(repo.root().join("checks.json")).unwrap()).unwrap();
+    let groups = plan["groups"].as_array().unwrap();
+    assert_eq!(
+        groups
+            .iter()
+            .map(|g| g["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        order
+    );
+}
+
+#[test]
 fn a_first_plan_tries_a_failing_install_once() {
     let scripts: serde_json::Map<_, _> = (0..12)
         .map(|n| (format!("test:{n}"), json!("cat a.js")))
