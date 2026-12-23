@@ -1060,7 +1060,7 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
             let Some(end) = failed.get(&draft.group.id) else {
                 return true;
             };
-            let again = draft.note.is_empty();
+            let again = draft.note.is_empty() && draft.group.needs != argv(ALL);
             if again {
                 draft.note = WIDE;
                 draft.group.needs = argv(ALL);

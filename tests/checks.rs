@@ -878,6 +878,24 @@ fn a_first_plan_tries_a_check_that_asks_for_git_once() {
 }
 
 #[test]
+fn a_first_plan_does_not_retry_a_check_that_already_had_every_file() {
+    let repo = Repo::plain(&[("a.txt", "1\n")]);
+    let runs = repo.0.path().join("runs");
+    let makefile = format!(
+        "test:\n\tcat a.txt && echo x >> '{0}' && test $$(wc -l < '{0}') -eq 1\n",
+        runs.display()
+    );
+    repo.write("Makefile", &makefile);
+    let (ok, said) = repo.check(&["--write"]);
+    assert!(ok && said["status"] == "nothing found", "{said}");
+    assert_eq!(
+        left(&said, "make test"),
+        "It passed at first and failed later"
+    );
+    assert_eq!(fs::read_to_string(&runs).unwrap().lines().count(), 3);
+}
+
+#[test]
 fn only_a_build_can_be_used_by_another_group() {
     let group = |id| json!({"id":id,"run":["true"],"needs":["*"]});
     for (field, value) in [("keep", json!(["out"])), ("from", json!("gone"))] {
