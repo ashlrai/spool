@@ -206,7 +206,7 @@ td:nth-child(n + 2) {min-width: 130px; color: var(--soft)}
 .views input:checked + label {background: var(--dye); color: var(--on-dye)}
 .views input:focus-visible + label {outline: 3px solid var(--behind); outline-offset: 3px}
 .views figure {display: none; width: 100%; margin: 14px 0 0}
-#live:checked ~ .live, #changes:checked ~ .changes, #agents:checked ~ .agents, #usage:checked ~ .usage {display: block}
+#live:checked ~ .live, #changes:checked ~ .changes {display: block}
 .views img {width: 100%; border: 1px solid var(--line); border-radius: 16px}
 figcaption {margin-top: 14px; color: var(--soft); font-size: 16px}
 
@@ -227,22 +227,13 @@ figcaption {margin-top: 14px; color: var(--soft); font-size: 16px}
 .yours {margin: 34px var(--edge) 10px; font-size: 21px; font-weight: 600}
 .any > .small {margin: 0 var(--edge)}
 
-/* The thread on a reel is as long as what is left of the plan. */
-.defs {position: absolute; width: 0; height: 0}
-.reels {display: grid; grid-template-columns: repeat(6, 1fr); gap: 24px; margin: 64px var(--edge) 30px; padding: 0; font-size: 16px; line-height: 1.4; text-align: center; list-style: none}
-.reels span {position: relative; display: grid; place-items: center; width: min(172px, 100%); aspect-ratio: 1; margin: 0 auto 18px}
-.reels svg {position: absolute; inset: 0; width: 100%; height: 100%}
-.reels img {position: relative}
-.reels b {display: block; font-size: 18px}
-.rim, .hub {fill: none; stroke: var(--line); stroke-width: 1.5; stroke-dasharray: none}
-.hub {fill: var(--bead)}
-.thread {fill: none; stroke: var(--dye); stroke-width: 4.2}
-.left-0 {stroke-dasharray: 0 100}
-.left-22 {stroke-dasharray: 22 100}
-.left-48 {stroke-dasharray: 48 100}
-.left-74 {stroke-dasharray: 74 100}
-.left-86 {stroke-dasharray: 86 100}
-.pool .small {margin: 0 var(--edge)}
+/* Parts of the app, as it draws them. */
+.drawn {display: block; margin: 56px var(--edge) 0}
+.drawn img {display: block; width: 100%; max-width: 1280px; height: auto}
+.pool .drawn + .beside {margin-top: 110px}
+.app .drawn {margin: 0}
+.app .drawn img {width: 294px}
+@media (min-width: 1100px) {.app .beside {grid-template-columns: 1fr 1fr 294px; align-items: start}}
 
 .pair {display: grid; grid-template-columns: 1fr 1fr; gap: 72px; padding-inline: var(--edge)}
 .pair > div {display: grid; align-content: start; gap: 22px}
@@ -321,6 +312,8 @@ footer .small {max-width: 52em; margin: 24px 0 40px}
   .works ul {grid-template-columns: repeat(auto-fill, minmax(142px, 1fr)); margin-top: 0; padding-bottom: 8px}
   .works a span {display: none}
   .works a {gap: 10px; padding: 8px 6px 8px 12px; font-size: 15px}
+  .drawn {margin-top: 36px}
+  .pool .drawn + .beside {margin-top: 72px}
   .phone picture {height: 340px}
   .ways {gap: 44px; margin-top: 32px}
   .systems {--bead-size: 76px; margin-bottom: 24px}
@@ -337,10 +330,6 @@ footer .small {max-width: 52em; margin: 24px 0 40px}
   .copy .button {position: static; margin: 0 0 0 18px; padding: .75em 1.2em; font-size: 16px}
   .files a:not(.button) {padding-block: .7em}
   .copy .button + .button {margin-left: 10px}
-  .reels {grid-template-columns: repeat(3, 1fr); gap: 32px 12px; margin-top: 44px; font-size: 14px}
-  .reels span {width: min(104px, 100%); margin-bottom: 12px}
-  .reels img {width: 36%; height: auto}
-  .reels b {font-size: 15px}
   pre {padding: 16px 18px; font-size: 13px}
   footer {margin-top: 80px}
   footer nav {gap: 0 30px}
@@ -350,6 +339,8 @@ footer .small {max-width: 52em; margin: 24px 0 40px}
 }
 /* A window onto the app, large enough to read. The rest is a swipe away. */
 @media (max-width: 600px) {
+  .pool .drawn {margin-right: 0; overflow: auto hidden}
+  .pool .drawn img {width: 760px; max-width: none}
   .views picture {display: block; height: 420px; margin-right: calc(-1 * var(--edge)); overflow: auto hidden; border: 1px solid var(--line); border-right: 0; border-radius: 16px 0 0 16px}
   .views img {width: 1152px; max-width: none; margin: -50px 0 0 -162px; border: 0; border-radius: 0}
 }

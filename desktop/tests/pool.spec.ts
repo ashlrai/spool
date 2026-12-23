@@ -544,6 +544,49 @@ test('the pool closes to the one fact that matters, shows one line for each acco
   await expect(rail.locator('.account')).toHaveCount(full.length)
 })
 
+test('the sidebar gets wider and narrower at its edge, shows only icons when it is very narrow, and stays so',async({page})=>{
+  await page.setViewportSize({width:1372,height:877})
+  const long={...codex,name:'A subscription with a long name'}
+  const {rail,pool,account}=await open(page,{accounts:[claude,long]})
+  const edge=page.getByRole('separator',{name:'Resize sidebar'}),width=async()=>Math.round((await box(rail)).width)
+  const drag=async(by:number)=>{
+    const b=await box(edge)
+    await page.mouse.move(b.x+4,600);await page.mouse.down();await page.mouse.move(b.x+4+by,600,{steps:6});await page.mouse.up()
+  }
+  const name=account('A subscription with a long name').locator('b'),start=await width()
+  expect(await cutOff(name)).toHaveLength(1)
+  await drag(110)
+  expect(await width()).toBe(start+110)
+  expect(await cutOff(name)).toEqual([])
+  await shot(page,'wide')
+  await page.reload()
+  await expect(pool).toBeVisible()
+  expect(await width()).toBe(start+110)
+  await drag(900)
+  expect(await width()).toBe(360)
+  await edge.press('ArrowLeft')
+  expect(await width()).toBe(344)
+  // Between its least width and the icons it holds on, so that nobody folds it by accident.
+  await drag(-190)
+  expect(await width()).toBe(180)
+  await expect(name).toBeVisible()
+  await edge.press('ArrowLeft')
+  expect(await width()).toBe(60)
+  await edge.press('ArrowRight')
+  expect(await width()).toBe(180)
+  await drag(-120)
+  expect(await width()).toBe(60)
+  await expect(name).toHaveCount(0)
+  await page.reload()
+  await expect(pool).toBeVisible()
+  expect(await width()).toBe(60)
+  // It opens with the width it had.
+  await page.getByRole('button',{name:'Expand sidebar'}).click()
+  expect(await width()).toBe(180)
+  await edge.dblclick()
+  expect(await width()).toBe(start)
+})
+
 test('a limit of one model does not speak for the account',async({page})=>{
   const only=claude.limits.map(l=>l.only_for?{...l,runs_out_at:l.resets_at!-3600}:l)
   expect(only.some(l=>l.only_for&&l.percent_left===0)).toBe(true)
