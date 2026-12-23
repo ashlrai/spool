@@ -427,7 +427,7 @@ def read_codex(child):
                 uses["efforts"] = [level for level in levels if level not in ("ultra", "persistent")]
                 uses["faster"] = not fast and any(tier["id"] == "priority" for tier in row.get("serviceTiers") or ())
                 found[model] = uses
-                if row["isDefault"] is True:
+                if row.get("isDefault") is True:
                     found["default"] = uses
             models = found
     return limits, models

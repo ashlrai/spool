@@ -231,6 +231,13 @@ if asked:
             self.fake_cli("codex", answer % (report, {"id": 3, "result": {"data": [valid, bad]}}))
             self.env["SPOOL_MODELS"] = "1"
             self.check(*args, short=4500)
+        # A non-default model may omit isDefault without dropping the list.
+        omitted = dict(row("gpt-6.2-sol", False))
+        del omitted["isDefault"]
+        self.fake_cli("codex", answer % (report, {"id": 3, "result": {"data": [omitted, valid]}}))
+        self.env["SPOOL_MODELS"] = "1"
+        said = json.loads(self.invoke(*args).stdout)
+        self.assertEqual(said["models"], {"codex": {"gpt-6.2-sol": other, "gpt-6.3-astra": new, "default": new}})
 
     def test_what_is_left_of_metas_plan_is_asked_for_without_a_prompt(self):
         # The frames follow the protocol that Meta publishes. Nobody here has an account.
