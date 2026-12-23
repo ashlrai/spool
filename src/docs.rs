@@ -754,9 +754,7 @@ impl Versions {
 /// never fails with it.
 pub(crate) fn seen() {
     if let Ok(file) = Versions::file() {
-        let link = file
-            .symlink_metadata()
-            .is_ok_and(|meta| meta.file_type().is_symlink());
+        let link = file.is_symlink();
         if !link && read::<Versions>(&file).map_or(true, |last| last.now != VERSION) {
             let _ = save(&file, &Versions::load().0);
         }
