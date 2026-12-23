@@ -9,7 +9,7 @@ only you can decide.
 ## What was decided, and why
 
 - **Allowance is scarce, agents are not.** What is left of a plan when it starts over is
-  lost. So a job goes first to [the plan that would lose most](all-in.md#who-gets-the-next-job),
+  lost. So a job goes first to [the plan that would lose something first](all-in.md#who-gets-the-next-job),
   whoever sold it. Credits with an end date count like plans, your other computers join over
   SSH, and a model of your own takes what no plan can. ([engine.rs](../src/engine.rs),
   [pace.rs](../src/pace.rs))
@@ -30,8 +30,8 @@ only you can decide.
   ([inbox.rs](../src/inbox.rs), [lead.rs](../src/lead.rs))
 - **You can see everything and have to watch nothing.** [One map](map.md) knows what there is
   and how it goes. You can follow [each step of a call](live.md), see [what it
-  costs](analytics.md#see-what-it-costs), and [steer a job](queue.md#steer-a-job-with-a-note)
-  while it runs. ([map.rs](../src/map.rs), [trace.rs](../src/trace.rs))
+  costs](analytics.md#see-what-it-costs), and [leave a note](queue.md#steer-a-job-with-a-note)
+  for the next agent on a job. ([map.rs](../src/map.rs), [trace.rs](../src/trace.rs))
 - **What is left should not be lost.** Every week, allowance that somebody paid for runs out
   unused. It goes into your own projects and, if you say so, into [an open
   one](contribute.md), Spool first of all. ([contribute.rs](../src/contribute.rs))

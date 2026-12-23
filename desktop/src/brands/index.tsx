@@ -14,7 +14,7 @@ export function Brand({ id, size = 22 }: { id: string; size?: number }) {
       : /^(?:nvidia[ -])?noca\b/i.test(id) ? Monitor
       : /^(?:local|here|mini|studio|peer|loopback|openai-compatible|nvidia)\b/i.test(id) ? Cpu
       : Bot
-    return <Icon className="spoolBrand" size={side} aria-hidden="true" focusable="false" />
+    return <Icon className="spoolBrand" size={side} style={{width:side,height:side}} aria-hidden="true" focusable="false" />
   }
 
   return (

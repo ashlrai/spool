@@ -160,6 +160,8 @@ pub(crate) fn adapter<'a>(r: &'a Resource, billing: &str) -> (&'static str, Opti
         Some("grok") => ("cli", Some("grok")),
         Some("glm") => ("cli", Some("glm")),
         Some("agy") => ("cli", Some("agy")),
+        // It has a sign-in of its own, and an organization pays.
+        Some("claude") if args.iter().any(|a| a == "--console") => ("cli", Some("claude-console")),
         Some("claude") => ("cli", Some("claude")),
         Some("devin") => ("cli", Some("devin")),
         Some("acp" | "command") => ("cli", program(args)),
