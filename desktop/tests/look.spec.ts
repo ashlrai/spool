@@ -327,10 +327,8 @@ test('only a worker goes by its model, and a tool or a member of the team by its
   await demo(page)
   // This factory has a worker called codex, and one called devin.
   const main=page.locator('main'),models=/GPT|SWE|Gemini 4|GLM 5|Grok 4/
-  await visit(page,'Models')
+  await visit(page,'Connections')
   await expect(page.getByRole('button',{name:'Devin and Grok'})).toBeVisible()
-  const offered=main.locator('.modelSources summary .inlineName')
-  await expect(offered).toHaveText(['Codex','Claude','Codex','Antigravity','Claude','GLM','Grok'])
   for(const view of ['Network','Shared memory']){
     await visit(page,view)
     if(view==='Shared memory')await main.getByRole('button',{name:/^Members/}).click()

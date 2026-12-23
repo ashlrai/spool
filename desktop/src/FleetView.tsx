@@ -4,7 +4,6 @@ import { useLasting } from './lasting'
 import { Analytics, type AnalyticsReport } from './Analytics'
 import { Compute, type ComputeReport } from './Compute'
 import { Connections, type ConnectionReport } from './Connections'
-import { Models } from './Models'
 import { Spend } from './Spend'
 import { Updates } from './Updates'
 import { TimeSpent } from './TimeSpent'
@@ -51,7 +50,6 @@ export function FleetView({app}:Props){
       onCores={cores=>void report.load({op:'compute',refresh:false,cores})}/>}
     {page==='integrations'&&<Connections app={app} {...shared} data={report.data as ConnectionReport|null}
       onUpdates={()=>app.navigate('updates')} onRefresh={()=>void report.load({op:'integrations',refresh:true})}/>}
-    {page==='models'&&<Models app={app}/>}
     {page==='updates'&&<Updates app={app}/>}
   </>
 }

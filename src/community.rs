@@ -224,7 +224,9 @@ impl Packet {
             .ok()
             .context("could not read community case file")?;
         ensure!(input.len() as u64 <= LIMIT, "case exceeds 4096 bytes");
-        let submitted: Self = object(&input).context("expected a community case object")?;
+        // Some editors start a UTF-8 file with a byte order mark.
+        let body = input.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&input);
+        let submitted: Self = object(body).context("expected a community case object")?;
         ensure!(submitted.version == 1, "expected case version 1");
         let c = challenge(&submitted.challenge)?;
         let actual = Self::checked(c, submitted.values)?;
@@ -519,7 +521,11 @@ fn check_out(out: &Option<PathBuf>) -> Result<()> {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(_) => bail!(OUTPUT_FAILED),
         }
-        ensure!(folder(path).is_dir(), OUTPUT_FAILED);
+        // A trailing separator names a directory, so no file can be saved there.
+        ensure!(
+            !path.to_string_lossy().ends_with(std::path::is_separator) && folder(path).is_dir(),
+            OUTPUT_FAILED
+        );
     }
     Ok(())
 }

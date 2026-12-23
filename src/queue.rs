@@ -188,9 +188,12 @@ pub(crate) struct Identity {
     pub(crate) revises: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     revision_sha256: Option<String>,
-    // In a trial of second tries, whether this job has one as it was before.
+    // From a trial that is over. A job that had begun is bound to all of this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     as_before: Option<bool>,
+    // In a trial of a part of a request, the half that this job is in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    trial: Option<improve::Lot>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -972,7 +975,7 @@ impl Queue<'_> {
         mission: &Path,
         tests: &[String],
         note: &str,
-        project: Option<([&Path; 3], Option<bool>)>,
+        project: Option<([&Path; 3], Option<improve::Lot>)>,
     ) -> Result<Value> {
         let path = find(mission)?;
         let mut mission: Mission = read(&path)?;
@@ -1017,12 +1020,12 @@ impl Queue<'_> {
         mission.verify = verify;
         mission.verify_hints = crate::prove::hints();
         mission.verify_failure_line = None;
-        // The command now runs twice.
-        mission.timeout_ms = mission.timeout_ms.saturating_mul(2).min(3_600_000);
+        // Allow two attempts with the change and one without it.
+        mission.timeout_ms = mission.timeout_ms.saturating_mul(3).min(3_600_000);
         mission.goal.push_str(note);
         let parent = path.parent().context("missing parent")?;
         let mut snapshot = Snapshot::frozen(mission, parent, pool)?;
-        snapshot.identity.as_before = project.and_then(|(_, as_before)| as_before);
+        snapshot.identity.trial = project.and_then(|(_, lot)| lot);
         self.publish(id.into(), 0, snapshot)
     }
 
@@ -1558,6 +1561,19 @@ pub(crate) fn can_return(state: &Path, id: &str) -> bool {
     !began && improve::origin(&improve::loops(state), id).is_none()
 }
 
+/// A job that was queued for an answer waits for the person again.
+pub(crate) fn wait_asked(state: &Path, id: &str) -> Result<()> {
+    let queue = Queue::new(state);
+    let _lock = queue.edit()?;
+    let mut entry = queue.get(id)?;
+    if entry.status == Status::Queued {
+        let old = entry.clone();
+        entry.set(Status::Held, Some("asked"));
+        queue.save_receipt(&old, &entry)?;
+    }
+    Ok(())
+}
+
 pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
     let queue = Queue::new(state);
     match command {
@@ -1668,9 +1684,8 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
             Ok(Value::Null)
         }
         cmd => {
-            let mut pool: Pool = read(pool_path)?;
+            let pool: Pool = read(pool_path)?;
             pool.validate()?;
-            crate::models::attach(&mut pool, state)?;
             match cmd {
                 Command::Discover(options) => discover::run(&queue, &pool, pool_path, options),
                 Command::Repair(options) => {

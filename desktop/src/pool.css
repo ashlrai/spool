@@ -37,7 +37,7 @@
 .account.plain{grid-template-rows:18px}
 .poolList .moving{border-radius:9px}
 /* Every limit in a line of its own, below the name and in the same columns. */
-.account.full{height:auto;padding:4px;grid-template-rows:18px;grid-auto-rows:auto;row-gap:2px}
+.account.full,.account.full.part{height:auto;padding:4px;grid-template-rows:18px;grid-auto-rows:auto;row-gap:2px}
 .line{grid-column:2/-1;display:grid;grid-template:16px 6px/minmax(0,1fr) auto minmax(37px,auto);align-items:center;column-gap:4px;margin-left:4px}
 .line>span:first-child{overflow:hidden;text-overflow:ellipsis;text-align:left}
 .line>:is(em,time){text-align:right;font-style:normal}
@@ -55,12 +55,18 @@
 .account>em{grid-column:4/-1}
 .account>.help{color:var(--brand)}
 .account:hover>.help{text-decoration:underline}
+/* A share or leftovers is a second line, so the name, the number and the time stay as they are. */
+.account.part{height:auto;padding:2px 4px;grid-template-rows:18px auto 6px}
+.account.part.plain{grid-template-rows:18px auto}
+.account>.may{grid-column:2/-1;grid-row:2;margin-left:4px;overflow:hidden;text-overflow:ellipsis;text-align:left;color:var(--quiet)}
+.account.full>.may{grid-row:auto}
 /* A persistent agent: whether it is there, and what is left where it has a limit. */
 .mate>.share{grid-column:4/-1}
 .mate.working>:is(small,em){color:var(--good)}
 .mate.waits>em{color:var(--warn)}
 /* What is left of the limit to watch, and thinner below it that of the other one. */
 .threads{grid-area:2/2/3/-1;align-self:start;display:grid;gap:1px;margin-left:4px;--thread-width:3px}
+.account.part>.threads{grid-area:3/2/4/-1}
 .threads .strand+.strand{--thread-width:2px}
 .poolMore{flex:none;display:flex;align-items:center;justify-content:flex-start;gap:12px;height:28px;padding:0 4px 0 11px;border-radius:9px;font-size:12px;font-weight:550;color:var(--soft)}
 .poolMore:hover{background:var(--hover)}
@@ -69,6 +75,7 @@
   .rail .pool{margin-top:8px}
   .poolList section+section{margin-top:4px}
   .account{height:26px}
+  .account.part{height:auto}
 }
 
 /* What is left is as long as its share. What is used shows through behind it. */

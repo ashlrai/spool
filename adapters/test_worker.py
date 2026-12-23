@@ -327,19 +327,26 @@ class AdapterTests(unittest.TestCase):
     def test_a_call_can_ask_for_an_effort_and_codex_for_its_fast_mode(self):
         for name, extra, passed in [
             ("claude", ["--effort", "max"], ["--effort", "max"]),
+            ("glm", ["--effort", "high"], ["--effort", "high"]),
             ("grok", ["--effort", "high"], ["--reasoning-effort", "high"]),
             ("codex", ["--effort", "xhigh", "--fast"], ["-c", 'model_reasoning_effort="xhigh"', "-c", 'service_tier="fast"']),
         ]:
             with self.subTest(provider=name):
-                self.fake_cli(name, FAKE_CLI)
+                self.fake_cli("claude" if name == "glm" else name, FAKE_CLI)
+                if name == "glm":
+                    self.env["ZAI_CODING_PLAN_KEY"] = "KEY_STUB"
                 self.expect_ok(self.invoke(name, "--allow-remote", "--model", "test", *extra))
                 argv = json.loads((self.home / "called").read_text())[1]
                 at = argv.index("--model")
                 self.assertEqual(argv[at:at + 2 + len(passed)], ["--model", "test", *passed])
                 (self.home / "called").unlink()
+        self.assertEqual(
+            worker.agy_command("gemini-4-neon", "high")[worker.agy_command("gemini-4-neon", "high").index("--effort"):][:2],
+            ["--effort", "high"],
+        )
         # What a tool does not know, or could read as more than one word, never reaches it.
         for name, *extra in [
-            ("agy", "--model", "gemini-4-test", "--effort", "high"),
+            ("agy", "--model", "gemini-4-test", "--effort", 'high" x="'),
             ("claude", "--fast"),
             ("codex", "--effort", 'high" x="'),
             ("codex", "--effort", ""),
@@ -1918,6 +1925,7 @@ HTTPServer((host, int(port)), Handler).serve_forever()
             version=1,
             stage="retry",
             hints=["Handle zero."],
+            proposal_rejections=["The proposal did not include any edits."],
             previous_edits={"x.py": "rejected"},
             extra="DO_NOT_FORWARD",
         )
@@ -1927,12 +1935,16 @@ HTTPServer((host, int(port)), Handler).serve_forever()
             self.assertEqual(task["files"], REQUEST["files"])
             self.assertNotIn("DO_NOT_FORWARD", json.dumps(task))
             self.assertEqual(task["feedback"]["verifier_hints"], ["Handle zero."])
+            self.assertEqual(task["feedback"]["proposal_rejections"], feedback["proposal_rejections"])
             self.assertEqual("rejected_edits" in task["feedback"], role == "writer")
         # Long edits come as a diff. Without a hint, a message says what happened.
         told = dict(version=1, stage="retry", hints=[], previous_diff="-old\n+bad\n", message="It was unchanged.")
         shown = json.loads(worker.task_text(dict(REQUEST, feedback=json.dumps(told))))["feedback"]
         self.assertEqual((shown["rejected_diff"], shown["message"]), ("-old\n+bad\n", "It was unchanged."))
-        for bad in (dict(previous_edits={"other": "bad"}), dict(previous_diff=["bad"]), dict(message=1)):
+        for bad in (
+            dict(previous_edits={"other": "bad"}), dict(previous_diff=["bad"]),
+            dict(message=1), dict(proposal_rejections=["valid", 1]),
+        ):
             with self.assertRaises(worker.Refusal):
                 worker.task_text(dict(REQUEST, feedback=json.dumps(dict(feedback, **bad))))
         old = dict(REQUEST, feedback="Previous proposal failed.")

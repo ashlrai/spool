@@ -59,9 +59,11 @@ async function signs(page:Page,allIn=true,trusted=true,starter?:StarterProvider)
     const r=frame.request
     if(r.op==='bootstrap')return {name:'Test',file:'/test/pool.json',token,access:{trusted,allIn,autoRefresh:false,rolling:[]}}
     if(r.op==='catalog')return {open:0,covered:0,challenges:[]}
+    if(r.op==='outside')return {on:false,sessions:[]}
     if(frame.token!==token&&(!creation.setup||frame.token!==creation.setup.workspace.token))errors.push('Wrong factory')
     if(r.op==='history')return {turns:[],unreadable:0}
     if(r.op==='snapshot')return snapshot
+    if(r.op==='models')return {work:[]}
     calls.push(r)
     if(r.op==='integrations')return {version:1,pool_sha256:hash,as_of:now,machines:{},routes:{}}
     if(r.op==='accessReport'){
@@ -329,7 +331,7 @@ for(const [id,label,profile] of [
     await choose.click()
     await expect(choose).toBeEnabled()
     expect(calls.at(-1)).toMatchObject({op:'create',factory:{
-      track:[profile],connect:[],model:'',allIn:false,followModels:false,anthropicModel:'',openaiModel:'',
+      track:[profile],connect:[],model:'',allIn:false,anthropicModel:'',openaiModel:'',
     }})
     if(id==='codex'){
       await allIn.check()

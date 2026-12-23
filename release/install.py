@@ -108,7 +108,7 @@ def windows_host():
     return None
 
 
-def host():
+def host(kind="cli"):
     system = platform.system()
     if system == "Windows":
         try:
@@ -121,7 +121,11 @@ def host():
         return None
     if system == "Darwin":
         return MAC if arm else mac_x64_host()
-    if system == "Linux" and platform.libc_ver()[0] == "glibc":
+    if system == "Linux":
+        # Keep the release target names for older installers and managed state.
+        # The standalone CLI is static; the desktop package still needs glibc.
+        if kind == "desktop" and platform.libc_ver()[0] != "glibc":
+            return None
         return LINUX_ARM if arm else LINUX
     return None
 
@@ -521,11 +525,15 @@ def check_cli(path, target, expected):
 
 
 def check_info(data, expected):
-    info = plistlib.loads(data)
-    require(info["CFBundleIdentifier"] == "ai.ashlr.spool"
-            and info["CFBundleExecutable"] == "spool-desktop"
-            and info["CFBundlePackageType"] == "APPL"
-            and info["CFBundleShortVersionString"] == expected, "invalid_app")
+    try:
+        info = plistlib.loads(data)
+    except Exception as error:
+        raise Stop("invalid_app") from error
+    require(isinstance(info, dict)
+            and info.get("CFBundleIdentifier") == "ai.ashlr.spool"
+            and info.get("CFBundleExecutable") == "spool-desktop"
+            and info.get("CFBundlePackageType") == "APPL"
+            and info.get("CFBundleShortVersionString") == expected, "invalid_app")
 
 
 def inspect_package(path, target, expected):
@@ -1834,7 +1842,7 @@ def main():
                 return keeper.run("sent")
         require(args.kind, "invalid_arguments")
         place = keeper.place(args.kind) if args.action in ("status", "rollback", "recover") else None
-        app = Installer(home, args.kind, host(), args.current, place)
+        app = Installer(home, args.kind, host(args.kind), args.current, place)
         return app.run(args.action, args.tag, source=args.source, running=args.running_cli,
                        checksum=args.running_sha256, desktop_checksum=args.desktop_sha256,
                        expect_installed=args.expect_installed, failed=args.failed)

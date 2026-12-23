@@ -338,6 +338,7 @@ fn reconcile(e: &mut Entry, engine: &Engine, options: &Options, ok: bool) -> Res
         "already_passing" => Status::AlreadyPassing,
         "uncertain" => Status::Uncertain,
         "abandoned" => Status::Abandoned,
+        "held" if ok => Status::Held,
         // It goes on when a person has answered its agent.
         "paused" if ok && stopped == "asked" => Status::Held,
         "paused" if ok => Status::Paused,
@@ -345,6 +346,7 @@ fn reconcile(e: &mut Entry, engine: &Engine, options: &Options, ok: bool) -> Res
     };
     let reason = match status {
         Status::Held if stopped == "asked" => Some("asked"),
+        Status::Held if rec.status == "held" => Some("lost_calls"),
         Status::Held => Some("execution_error"),
         Status::Paused if stopped == "checkpoint_requested" => Some("checkpoint_requested"),
         Status::Paused => Some("waiting_for_capacity"),
@@ -679,10 +681,6 @@ fn prepare(
             cache.blocked.insert(e.id.clone(), blocked);
             return Ok(None);
         }
-        choice.as_before = e.identity.as_before;
-        if choice.as_before == Some(true) {
-            (choice.best, choice.unproven) = (None, false);
-        }
         peers.place(queue, &engine, &mut choice, ledger, at)?;
         task.entry.action = Some(choice.action.clone());
         task.entry.learned = choice.learning.is_some();
@@ -764,9 +762,15 @@ impl Blocked {
         let pool = engine.pool;
         let mut groups = Map::new();
         let mut windows = Map::new();
+        let mut latest = latest;
         for (key, resource) in &pool.resources {
             if engine.allowed(key).is_err() {
                 continue;
+            }
+            if resource.probe
+                && let Some(rest) = crate::rests::until(ledger, key, at)
+            {
+                latest = latest.min(rest.until);
             }
             let id = &resource.group;
             groups
@@ -853,6 +857,11 @@ struct Signals<'a> {
 }
 
 impl Signals<'_> {
+    /// Whether no other shift may have the queue yet.
+    fn reigns(&self) -> bool {
+        self.consumer.lock().expect("lock of the queue").is_some()
+    }
+
     /// Count a thread for as long as it has this.
     fn looks(&self) -> Looks<'_> {
         self.looks.fetch_add(1, Ordering::AcqRel);
@@ -907,7 +916,7 @@ impl Drop for Cancel<'_> {
 
 pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) -> Result<Value> {
     let profiles = opts.profiles()?;
-    let source = Source::new(pool_path, queue.state, opts, pool)?;
+    let source = Source::new(pool_path, opts, pool)?;
     let meters = meter::QueueMeters::new(pool, &opts.recover_window, &opts.rolling_return)?;
     fs::create_dir_all(&queue.dir)?;
     let (consumer, stops) = {
@@ -934,6 +943,8 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
     let speaks = queue.dir.join("worker.json");
     save(&speaks, &json!({"version":env!("CARGO_PKG_VERSION")}))?;
     crate::store::patient(opts.for_seconds);
+    // One look at calls whose shift is gone, so a place elsewhere can come back.
+    change(queue.state, |_| Ok(()))?;
     let (seconds, most) = (opts.for_seconds, opts.at_most);
     crate::again::begin(queue.state, crate::again::SHIFT, seconds, most, stops);
     factories::remember(pool_path, pool);
@@ -977,6 +988,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         } else {
             None
         };
+        inbox::begin(queue.state, opts.permissions.all_in)?;
         if opts.for_seconds == 0 {
             // What it needs a person for stays in the list.
             let _ = inbox::by_itself(pool, queue.state, pool_path);
@@ -989,6 +1001,11 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         }
         let cancel = Cancel(&signals.cancelled);
         let report = consume(queue, source, opts, end, signals, meters, beside);
+        if opts.for_seconds == 0 && signals.reigns() {
+            // Questions asked in this pass are answered before the command returns.
+            // Held jobs stay as consume left them; the next pass retries those.
+            let _ = inbox::answer_asks_now(pool, queue.state, pool_path);
+        }
         drop(cancel);
         if let Some(handle) = background {
             scanned = handle
@@ -1289,6 +1306,7 @@ fn consume(
                             }
                         }
                         Status::Paused | Status::Uncertain => {}
+                        Status::Held if receipt.reason.as_deref() == Some("lost_calls") => {}
                         _ => finished += 1,
                     }
                     // Preserve only paused handoffs here. Unclaimed jobs
@@ -1441,7 +1459,9 @@ fn consume(
                 checked.retain(|id, _| ids.contains(id.as_str()));
                 paused.retain(|id| ids.contains(id.as_str()));
                 for mut e in entries {
-                    if !e.resumable() {
+                    let lost_calls =
+                        e.status == Status::Held && e.reason.as_deref() == Some("lost_calls");
+                    if !e.resumable() && !lost_calls {
                         meter_keys.remove(&e.id);
                         cache.blocked.remove(&e.id);
                         continue;
@@ -1482,6 +1502,9 @@ fn consume(
                     }
                     if moved && other.is_none() {
                         let Some(next) = queue.take_along(&e, pool, &digest, opts)? else {
+                            if lost_calls {
+                                continue;
+                            }
                             let why = "Its agent left the pool, and nobody else in it may go on.";
                             queue.defer(&e, Status::Blocked, NOBODY, Some(why.into()))?;
                             skipped.insert(e.id, NOBODY.into());
@@ -1492,7 +1515,17 @@ fn consume(
                             continue;
                         }
                     }
-                    if e.binding.is_some() && (other.is_some() || e.status == Status::Running) {
+                    if lost_calls {
+                        if other.is_some()
+                            || !queue
+                                .record(&e)
+                                .is_some_and(|rec| rec.worker_recovered(&calls))
+                        {
+                            continue;
+                        }
+                    } else if e.binding.is_some()
+                        && (other.is_some() || e.status == Status::Running)
+                    {
                         e = queue.defer(
                             &e,
                             Status::Paused,

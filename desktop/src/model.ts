@@ -26,6 +26,27 @@ export function worksWith(id:string,account?:string|null){
   const uses=usesOf(id),own=workerName(id)
   return uses?.title??(!uses?own:account?.startsWith(own)?uses.name:own+', model not known yet')
 }
+const effortWord=(effort:string)=>effort==='xhigh'||effort==='extra_high'||effort==='extra-high'?'extra high':effort==='none'?'without thinking':effort
+/** Where the thinking level comes from, for a tooltip. The first line of a tip is the name. */
+export function effortSays(id:string,tool?:string|null){
+  const uses=usesOf(id),effort=uses?.effort
+  if(!effort)return
+  const word=effortWord(effort),of=tool==='Claude'||tool==='GLM'?'Claude Code':tool==='Grok'?'Grok Build':tool||'the tool'
+  switch(uses.from?.effort){
+    case 'command':return word+', given with --effort'
+    case 'settings':return word+', from the settings of '+of
+    case 'default':return word+', the default of '+of
+    case 'list':return word+', from the list of '+of
+    case 'tool':return word+', as the tool said'
+    case null:case undefined:return word
+    default:{const never:never=uses.from.effort;return never}
+  }
+}
+/** The name of a worker, and where its thinking level comes from. */
+export function workerTitle(id:string,tool?:string|null){
+  const name=calledOn(id)?id:workerName(id),says=effortSays(id,tool)
+  return says?name+'\n'+says:name
+}
 /** Who an agent on GitHub says it is: behind its account, as in "@somebody dot", or in front of its branch, as in "dot/spool-12". */
 export const calledOn=(id:string)=>id.startsWith('@')?id.split(' ')[1]:/^(.+?)\//.exec(id)?.[1]
 /** The name of a tool, a maker or a group, and of an agent in its pool. Several of one kind say which they are: "devin-air" is Devin Air, and "studio-qwen" is Qwen Studio. */
@@ -305,5 +326,5 @@ export function nextStatus(s:Snapshot){
   const q=s.queue
   return q.stopping?'Draining':q.paused?'Paused':q.hold&&q.hold.until>s.as_of?'Updating':failing(s)?'Failing':running(s)?(countAtWork(s)?'Working':'Listening'):'Idle'
 }
-export const views:Record<Page,string> = { overview:'Home', live:'Live', queue:'Queue', changes:'Changes', agents:'Everything', usage:'Usage', models:'Models', compute:'Compute', integrations:'Connections',
+export const views:Record<Page,string> = { overview:'Home', live:'Live', queue:'Queue', changes:'Changes', agents:'Everything', usage:'Usage', compute:'Compute', integrations:'Connections',
   routes:'Routes', memory:'Shared memory', network:'Network', analytics:'Analytics', spend:'Spend', improve:'Improve', updates:'Updates', community:'Contribute' }

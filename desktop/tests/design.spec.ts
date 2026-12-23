@@ -1,7 +1,7 @@
 // Measures every view against the rules in desktop/DESIGN.md, light and dark, in a narrow and a wide window.
 import type { Page } from '@playwright/test'
 import { expect, test, visit } from './app'
-import { calm, demo, keeps, offered, stuck } from './demo'
+import { beside, calm, demo, keeps, offered, stuck } from './demo'
 import { views } from '../src/model'
 import type { Snapshot } from '../src/types'
 
@@ -26,10 +26,9 @@ type Breaks=Record<string,{rule:Rule;where:string;say:string}>
 // How often a view breaks a rule today. A number may only go down: whoever repairs something writes the lower one here.
 // A new view begins with what the parts it uses still break.
 const today:Record<string,Partial<Record<Rule,number>>>={
-  Models:{size:2, weight:2, distance:9, press:1},
 }
 /** What the factory says otherwise in a view. */
-const others:Record<string,Record<string,unknown>>={Welcome:{bootstrap:null},Leftovers:keeps,'Nothing waits':calm,'Stands still':{snapshot:{...calm.snapshot as Snapshot,still:stuck}},'Choose who answers':{snapshot:offered},
+const others:Record<string,Record<string,unknown>>={Welcome:{bootstrap:null},Leftovers:keeps,'Nothing waits':calm,'Stands still':{snapshot:{...calm.snapshot as Snapshot,still:stuck}},'Choose who answers':{snapshot:offered},'Steered elsewhere':{outside:beside},
   'Folder not read':{bootstrap:{barred:{id:'a'.repeat(16),name:'workshop',folder:'Documents',denied:true}}}}
 
 /** A folder for a picture of every view, so before and after can be compared. */
@@ -74,6 +73,12 @@ const all:[name:string,part:string,open:(page:Page)=>Promise<void>][]=[
   ['Customize','[aria-label="Customize Spool"]',page=>press(page,'Customize')],
   ['Resource pool','.poolMenu',page=>press(page,'Arrange the resource pool')],
   ['Account','.tip',async page=>{await page.mouse.move(0,0);await page.locator('.pool .account').first().hover()}],
+  ['Steered elsewhere','.leader',async page=>{
+    // In a narrow window the leader is closed at first.
+    const toggle=page.getByRole('button',{name:/^(Show|Hide) leader/})
+    if((await toggle.getAttribute('aria-label'))?.startsWith('Show'))await toggle.click()
+    await page.locator('.steering').waitFor()
+  }],
   ['Welcome','main',async()=>{}],
   ['Folder not read','main',async()=>{}],
 ]

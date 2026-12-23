@@ -186,6 +186,8 @@ enum Command {
     Topology(topology::Options),
     /// See the plans, meters and models of each provider.
     Providers(providers::Options),
+    /// See each account's models, and which of them does what best.
+    Models,
     /// See what makers offer you, and watch for a free Claude reset.
     Offers(offers::Options),
     /// Keep Spool and your agents up to date.
@@ -234,8 +236,6 @@ enum Command {
     Ask(inbox::Asked),
     /// See what every agent is doing and how its recent calls ended.
     Activity(activity::Options),
-    /// See new models and try them before they get work.
-    Models(models::Options),
     /// Solve a public challenge, or check an answer offline.
     Community {
         #[command(subcommand)]
@@ -499,6 +499,12 @@ fn app(cli: Cli) -> Result<Value> {
         Command::News {
             action: news::Action::Advisories { lockfile, fixes },
         } => return news::advisories(&lockfile, fixes),
+        Command::News {
+            action: news::Action::Repair(options),
+        } => return news::repair(&options),
+        Command::Improve {
+            action: queue::improve::Action::Repairs { program },
+        } => return queue::improve::repairs::run(&program),
         other => other,
     };
     if matches!(cmd, Command::CheckVerdict) {
@@ -629,7 +635,6 @@ fn app(cli: Cli) -> Result<Value> {
                 | queue::Command::Discover(_)
                 | queue::Command::Repair(_)
         ),
-        Command::Models(opts) => opts.online(),
         Command::Access(opts) => opts.refresh,
         Command::Integrations(opts) => opts.refresh,
         Command::Providers(opts) => opts.refresh,
@@ -752,10 +757,6 @@ fn app(cli: Cli) -> Result<Value> {
     if let Command::Upkeep { command } = cmd {
         return upkeep::run(&pool, state, command);
     }
-    if let Command::Models(options) = cmd {
-        return models::run(&pool, state, options);
-    }
-    models::attach(&mut pool, state)?;
     if let Command::Inbox(options) = cmd {
         return inbox::run(&pool, state, &path, options);
     }
@@ -781,6 +782,7 @@ fn app(cli: Cli) -> Result<Value> {
         Command::Integrations(options) => return integrations::run(&pool, state, options),
         Command::Topology(options) => return topology::run(&pool, state, options),
         Command::Providers(options) => return providers::run(&pool, state, options),
+        Command::Models => return models::run(&pool, state),
         Command::Offers(options) => return offers::run(&pool, state, options),
         Command::Credit(options) => return credit::run(options, &pool, state),
         Command::Status(options) => return overview::run(&pool, state, options),
@@ -817,10 +819,18 @@ fn app(cli: Cli) -> Result<Value> {
                 use std::io::Write;
                 loop {
                     let value = snapshot()?;
-                    if table {
-                        writeln!(std::io::stdout().lock(), "{}\n", report::table(&value))?;
+                    let text = if table {
+                        format!("{}\n\n", report::table(&value))
                     } else {
-                        writeln!(std::io::stdout().lock(), "{value}")?;
+                        format!("{value}\n")
+                    };
+                    match write!(std::io::stdout().lock(), "{text}") {
+                        // A reader such as `head` may leave early. The reports so far count.
+                        Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => {
+                            return Ok(Value::Null);
+                        }
+                        Err(err) => return Err(err).context("cannot print the result"),
+                        _ => {}
                     }
                     std::thread::sleep(std::time::Duration::from_secs(interval));
                 }
@@ -984,14 +994,12 @@ fn app(cli: Cli) -> Result<Value> {
     let choice = route
         .map(|r| {
             let policy: Option<Policy> = r.policy.as_deref().map(read).transpose()?;
-            if let Some((ledger, at)) = &snapshot {
-                e.choose_on(
+            if id.is_none() {
+                e.preview(
                     r.action.as_deref(),
                     policy.as_ref(),
                     r.planner,
-                    ledger,
-                    &mut Map::new(),
-                    *at,
+                    snapshot.as_ref().map(|(ledger, at)| (ledger, *at)),
                 )
             } else {
                 e.choose(r.action.as_deref(), policy.as_ref(), r.planner)
@@ -1129,6 +1137,16 @@ fn serve() -> std::process::ExitCode {
     }
     let bus = matches!(cli.command, Some(Command::Bus(_)));
     let queue = matches!(cli.command, Some(Command::Queue { .. }));
+    let run = matches!(
+        cli.command,
+        Some(
+            Command::Run { .. }
+                | Command::Resume { .. }
+                | Command::Status(_)
+                | Command::Lead(_)
+                | Command::Batch(_)
+        )
+    );
     // A paused improvement pass finished on purpose. It is not a failed job.
     let improve = matches!(cli.command, Some(Command::Improve { .. }));
     // What an agent reads there has many lines, also when something went wrong.
@@ -1189,6 +1207,7 @@ fn serve() -> std::process::ExitCode {
             if result["status"] == "error" {
                 2.into()
             } else if (bus && result["check_local_receipt"] == true)
+                || (run && result["status"] == "held")
                 || !(queue || improve)
                     && matches!(
                         result["status"].as_str(),

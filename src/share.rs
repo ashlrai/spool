@@ -5,6 +5,7 @@
 use crate::{
     holdings::called,
     leftover,
+    quota::Usage,
     spec::{Map, Pool},
     store::Ledger,
 };
@@ -48,6 +49,7 @@ pub type Choices = Map<Choice>;
 pub struct Lost {
     pub(crate) state: Option<PathBuf>,
     found: Arc<OnceLock<BTreeMap<String, u64>>>,
+    history: Arc<OnceLock<leftover::History>>,
 }
 
 /// `80`, `claude=80%`, `codex=leftover` or `codex=pool`.
@@ -153,11 +155,21 @@ impl Ledger {
     }
 
     /// What of an account would be lost at its next reset, and when that is.
-    fn lost(&self, pool: &Pool, group: &str, at: u64) -> Option<u64> {
-        let find = || {
-            let state = self.lost.state.as_ref();
-            state.map_or_else(BTreeMap::new, |dir| leftover::unused(pool, dir, self, at))
+    fn lost(&self, pool: &Pool, group: &str, at: u64, trial: Option<&Usage>) -> Option<u64> {
+        let state = self.lost.state.as_ref()?;
+        let history = || {
+            self.lost
+                .history
+                .get_or_init(|| leftover::load(state))
+                .clone()
         };
+        let find = || {
+            let windows = self.balances_with(pool, at, trial);
+            leftover::unused_from(pool, history(), json!({ "windows": windows }), at)
+        };
+        if trial.is_some_and(|usage| !usage.is_empty()) {
+            return find().get(group).copied().filter(|end| at < *end);
+        }
         let found = self.lost.found.get_or_init(find);
         found.get(group).copied().filter(|end| at < *end)
     }
@@ -181,14 +193,22 @@ impl Ledger {
     }
 
     /// Whether a call may go to this worker at all, before anybody looks at its limits.
-    pub(crate) fn may_use(&self, pool: &Pool, worker: &str, at: u64) -> Result<()> {
+    pub(crate) fn may_use(
+        &self,
+        pool: &Pool,
+        worker: &str,
+        at: u64,
+        trial: Option<&Usage>,
+    ) -> Result<()> {
         let r = &pool.resources[worker];
         let Some((choice, _)) = self.choice(pool, &r.group, at) else {
             return Ok(());
         };
         // Whoever asks the leader uses the plan themselves. That is no spare work.
         ensure!(
-            self.first || !self.closed(pool, &r.group, at),
+            self.first
+                || choice.way != Way::Leftover
+                || self.lost(pool, &r.group, at, trial).is_some(),
             "{} gives only what would be lost, and now nothing would",
             r.group
         );
@@ -213,6 +233,24 @@ impl Ledger {
         }
         let mut usage = self.usage.clone();
         usage.charge(pool, worker, at)?;
+        self.check_kept(&usage, pool, worker, at)?;
+        self.usage = usage;
+        if self.lost.found.get().is_some() {
+            self.lost.found = Arc::default();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_kept(
+        &self,
+        usage: &Usage,
+        pool: &Pool,
+        worker: &str,
+        at: u64,
+    ) -> Result<()> {
+        if self.uses.is_empty() {
+            return Ok(());
+        }
         for id in pool.limits(&pool.resources[worker]) {
             let kept = self.kept(pool, id, at);
             ensure!(
@@ -222,14 +260,13 @@ impl Ledger {
                 called(pool, id)
             );
         }
-        self.usage = usage;
         Ok(())
     }
 
     /// Whether the choice for this account gives nothing now, whatever its limits say.
     pub(crate) fn closed(&self, pool: &Pool, group: &str, at: u64) -> bool {
         let way = self.choice(pool, group, at).map(|(choice, _)| choice.way);
-        way == Some(Way::Leftover) && self.lost(pool, group, at).is_none()
+        way == Some(Way::Leftover) && self.lost(pool, group, at, None).is_none()
     }
 
     /// The choice for an account as every view shows it. None for a model of one's own.
@@ -241,7 +278,7 @@ impl Ledger {
             Way::All => says += "Everything",
             Way::Share { percent } => says += &format!("Up to {percent}%"),
             Way::Leftover => {
-                open = self.lost(pool, group, at);
+                open = self.lost(pool, group, at, None);
                 says += "Only what would be lost";
                 says += &match open {
                     Some(end) => format!(", now until {}", leftover::told(end, at)),

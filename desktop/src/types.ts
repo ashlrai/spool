@@ -7,7 +7,7 @@ export type TopologyNode = {
 export type TopologyEdge = {from:string; to:string; relation:string}
 export type TopologyReport = {version:1; as_of:number; pool_sha256:string; nodes:TopologyNode[]; edges:TopologyEdge[]}
 
-export type Page = 'overview'|'live'|'queue'|'changes'|'agents'|'usage'|'models'|'compute'|'integrations'|'routes'|'memory'|'network'|'analytics'|'spend'|'improve'|'updates'|'community'
+export type Page = 'overview'|'live'|'queue'|'changes'|'agents'|'usage'|'compute'|'integrations'|'routes'|'memory'|'network'|'analytics'|'spend'|'improve'|'updates'|'community'
 export type Access = {trusted:boolean; allIn:boolean; autoRefresh:boolean; monitorCompute?:boolean; monitorOffers?:boolean; redeemFree?:boolean; rolling:string[]}
 export type GrantSource = 'anthropic'|'openai'
 export type Workspace = {name:string; file:string; token:string; access: Access; maintenance?:string|null;
@@ -26,7 +26,7 @@ export type NativeUsage<S extends 'grok'|GrantSource> = {
   interval_seconds:number; as_of:number; next_at:number; observed_at:number|null
   available:boolean; remaining_bps:number|null; reset_at:number|null
 }
-export type Maintenance = {fleet:boolean; tools:string[]; models:boolean; qualify:boolean; integrations:boolean; cleanup?:boolean; news?:boolean; newsReaders?:string[]; keepImprove?:boolean; spoolCli:boolean; spoolDesktop:boolean; source:boolean; intervalHours:number}
+export type Maintenance = {fleet:boolean; tools:string[]; integrations:boolean; cleanup?:boolean; news?:boolean; newsReaders?:string[]; keepImprove?:boolean; spoolCli:boolean; spoolDesktop:boolean; source:boolean; intervalHours:number}
 export type Grant = {free_slots:number; funded:number; paused:boolean; spend_by:number|null; next_hour:number|null;limiting_windows:string[]; limiting_groups:string[]}
 export type GrantCheck = {binding_sha256:string; checked_at:number; status:'observed'|'inactive'|'unavailable'; interval_seconds:number}
 export type Reading = {kind:string; limit:number; seconds?:number; used:number|null; remaining:number; observed_at:number|null; observed_remaining_bps:number|null; reset_at:number|null; expires_at:number|null; expired:boolean; error:string|null; valid_until:number|null;
@@ -37,7 +37,7 @@ export type WorkerInfo = {billing:string; group:string; remote:boolean; windows:
 /** What an agent works with, in the engine's words: "Opus 5.6 high" is the name "Opus 5.6" and more, "high". */
 export type Uses = {words:string; name:string; more?:string|null; exact:boolean; mark?:string|null; model?:string|null; effort?:string|null; fast:boolean
   /** One line that names this agent and no other one, if its model is known at all. */
-  title?:string|null; from:Partial<Record<'model'|'effort'|'fast','tool'|'command'|'settings'|'list'|null>>}
+  title?:string|null; from:Partial<Record<'model'|'effort'|'fast','tool'|'command'|'settings'|'list'|'default'|null>>}
 /** What runs out on an account and starts over, or ends. */
 export type Limit = {id:string; name:string; state:'current'|'used_up'|'old'|'started_over'|'ended'|'unread'|'blocked'; percent_left?:number; units_left?:number; units?:number;
   resets_at?:number; ends_at?:number; read_at?:number; tried_at?:number; lasts_until_reset?:boolean; runs_out_at?:number; counted_by_spool?:boolean; note?:string; help?:string
@@ -61,11 +61,18 @@ export type Account = {id:string; name:string; kind:string; maker?:string; mark?
   /** What a job takes of it, in a sentence, and from how many jobs somebody knows that. */
   cost?:{says:string;jobs?:number}
   may_use?:MayUse; free_reset?:{use_by:number;read_at:number}; groups:string[]; workers:string[]; limits:Limit[]; models?:Model[]}
+/** A session that the person has with an agent outside Spool. The one they typed in last is steered. */
+export type Outside = {id?:string; tool:string; mark:string; app?:'desktop'|'terminal'|'editor'; folder:string; workbench?:string; title?:string
+  since:number; seen:number; asked?:number; agents:number; working:boolean; steered?:boolean}
+/** What the leader was told of such a session, in the words of a copy of it. */
+export type Carried = {tool:string; text:string; at:number}
 /** Whom a message is for: a worker, and what it is told where another model is asked for than its own. */
 export type Asked = {worker:string; pick?:{model:string;effort?:string;fast?:boolean}}
 /** A model of an account, with every way to ask for it. The engine takes only these. */
 export type Model = {name:string; mark?:string; window?:string; ways:Way[]}
 export type Way = Asked & {effort?:string; fast?:boolean; usual?:boolean}
+/** How often one agent did one kind of job with one model lately. It goes on with it, tries it, or left it. */
+export type Did = {kind:string; worker:string; model?:string|null; state:'used'|'tried'|'left'; jobs:number; succeeded:number; usual_ms:number}
 export type ExecutionTarget = {kind:'hosted_session'|'vm'|'serverless'|'computer'; provider:string; accelerator?:string}
 export type Worker = WorkerInfo & {
   target?:ExecutionTarget|null
@@ -88,11 +95,15 @@ export type Job = {
 }
 export type Counts = Record<string,number|undefined>
 /** What a person can answer. `open` is a page here or a link, where they do it themselves. */
-export type Answer = {id:string;label:string;run?:string[];says?:string;doing?:string;done?:string;open?:string;away:boolean}
+export type Answer = {id:string;label:string;then?:string;run?:string[];says?:string;doing?:string;done?:string;open?:string;away:boolean}
 /** Something that waits for a person. `src/inbox.rs` says what each part means. */
 export type Entry = {id:string;kind:string;ask:string;why:string;from?:string;job?:string;account?:string;provider?:string;host?:string
-  waiting:number;since?:number;due?:number;doing?:{says:string;since:number};failed?:string;answers:Answer[];text?:{label:string;run?:string[]}}
-export type Inbox = {entries:Entry[];done:{id:string;says:string;at:number}[];always:{kind:string;says:string;on:boolean}[]}
+  waiting:number;since?:number;due?:number;doing?:{says:string;since:number};failed?:string;answers:Answer[];text?:{label:string;then?:string;run?:string[]}
+  // Why the first answer is the first, what happens without one, and the same about all that are like it.
+  best?:string;nothing?:string;all?:{ask:string;why:string;answers:{label:string;then:string}[]}}
+/** What the leader decided, from `acts::rows()`. Home reads this list alone. */
+export type Decided = {id:string;n:number;says:string;text?:string;why:string;undo?:boolean;at:number}
+export type Inbox = {entries:Entry[];done:{id:string;says:string;at:number;undo?:boolean}[];always:{kind:string;says:string;on:boolean}[];decided?:Decided[]}
 /** What a person is told while they look elsewhere. `mac` is what macOS says about it. */
 export type Told = {about:'everything'|'stops';quiet:string|null;app:boolean;mac:'none'|'unsigned'|'ask'|'denied'|'allowed'}
 /** One thing that stands still. `src/still.rs` says what each part means, and `says` is all of it in one sentence. */
@@ -177,7 +188,7 @@ export type Deed = {id:string;n:number;says:string;why:string;text?:string;asks?
 export type History = {turns:Turn[];unreadable:number}
 export type StarterProvider = 'codex'|'claude'|'devin'|'agy'
 export type Setup = {workspace:Workspace;enabled:string[];tracking:boolean;steps:{id:string;why:string;command:string;contacts:string[]}[]}
-export type Factory = {name:string;model:string;port:number|null;peers:string[];track:string[];connect:string[];glmModel:string;devinModel?:string;openaiModel?:string;anthropicModel?:string;allIn:boolean;followModels?:boolean}
+export type Factory = {name:string;model:string;port:number|null;peers:string[];track:string[];connect:string[];glmModel:string;devinModel?:string;openaiModel?:string;anthropicModel?:string;allIn:boolean}
 export type Sheet =
   | {type:'access'|'work'|'add'|'command'|'route'|'phone'|'switch'|'alone'|'leftovers'}
   | {type:'factory';starter?:StarterProvider}
@@ -216,6 +227,8 @@ export type Operation =
   | {op:'restart';page:{kept:Record<string,unknown>;scroll?:number};seen:boolean}
   | {op:'resumed'}
   | {op:'updateItself';on?:boolean}
+  | {op:'outside';on?:boolean}
+  | {op:'outsideBrief';id:string}
   | {op:'switch';worker:string;on:boolean}
   | {op:'mayUse';accounts:string[];how:string}
   | {op:'leftovers';yes?:Yes}
@@ -272,7 +285,7 @@ export type Operation =
   | {op:'grantUsage';source:GrantSource;poolSha256:string;bindingSha256?:string;openUsage?:boolean}
   | {op:'grantMonitor';source:GrantSource;poolSha256:string;bindingSha256:string|null}
   | {op:'storage';host?:string;free?:boolean}
-  | {op:'models';refresh:boolean;qualify:boolean;resource?:string;expectModel?:string}
+  | {op:'models'}
   | {op:'maintenance';policy:Maintenance|null}
   | {op:'maintain';ifDue:boolean}
   | {op:'create';factory:Factory}

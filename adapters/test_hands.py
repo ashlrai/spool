@@ -228,9 +228,35 @@ with subprocess.Popen([server['command'], *server['args']], stdin=subprocess.PIP
             done = self.start("pass", "claude", options=(*options, "--probe"), worker=alone)
             self.assertEqual(json.loads(done.stdout)["evidence"], state)
 
-    def test_an_agent_that_cannot_be_given_only_apps_is_refused(self):
-        self.assertEqual(self.work("pass", "grok", apps=["spool"]), (1, None))
-        self.assertIsNone(self.seen)
+    def test_an_agent_that_takes_no_server_gets_its_apps_as_a_command(self):
+        spool = self.home / "my spool"
+        spool.write_text(f"""#!{sys.executable}
+import json, os, pathlib, sys
+if sys.argv[-1] != "serve":
+    sys.exit(print(json.dumps(sys.argv[1:])))
+told = pathlib.Path(__file__).with_name("served.json")
+told.write_text("null")
+sys.stdin.read()
+told.write_text(json.dumps([sys.argv[1:], "XAI_API_KEY" in os.environ]))
+""")
+        spool.chmod(0o755)
+        code, reply = self.work("""
+apps = os.environ["TMPDIR"] + "/apps"
+assert apps + " press APP" in said, said
+pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a", "a 'b'"], capture_output=True, text=True).stdout)
+""", "grok", apps=[str(spool), "hands", "--worker", "w"])
+        self.assertEqual(code, 0)
+        asks = self.seen["env"]["TMPDIR"] + "/asks"
+        words = ["hands", "--worker", "w", "--through", asks]
+        self.assertEqual(json.loads(reply["edits"]["new.py"]), [*words, "type", "Demo", "@k3f9a", "a 'b'"])
+        # The server stood outside the sandbox, without a key, and ended with the call.
+        self.assertEqual(json.loads((self.home / "served.json").read_text()), [[*words, "--in", self.seen["cwd"], "serve"], False])
+        self.assertIn("--deny MCPTool(*)", " ".join(self.seen["argv"]))
+
+    def test_apps_need_a_copy_of_the_project(self):
+        done = subprocess.run([sys.executable, "-I", WORKER, "claude", "--allow-remote"], input="{}", capture_output=True, text=True,
+                              env=dict(HOME=str(self.home), PATH=str(self.bin), SPOOL_APPS='["spool"]'))
+        self.assertEqual((done.returncode, done.stderr), (1, "using apps needs --project\n"))
 
     def test_a_reader_reports_and_changes_nothing(self):
         code, reply = self.work("pathlib.Path('sum.py').write_text('mine')", role="reader")
@@ -374,6 +400,7 @@ pathlib.Path('new.py').write_text('x')
         self.work("pathlib.Path('sum.py').write_text('x')", options=("--setup", setup), env=given)
         env = dict(line.split("=", 1) for line in (self.home / "env").read_text().splitlines())
         self.assertNotIn("hunter2", env.values())
+        self.assertNotIn("hunter2", self.seen["env"].values())
         self.assertNotIn("paid", env.values())
         self.assertEqual((env["SPOOL_PROJECT"], env["SPOOL_KEYS"], env["RUSTFLAGS"]), (str(self.repo), "2", "-g"))
         self.assertEqual(env["TMPDIR"], self.seen["env"]["TMPDIR"])

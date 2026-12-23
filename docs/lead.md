@@ -39,6 +39,12 @@ costs one call and one more each time it [looks something up](#it-looks-things-u
 `--budget` limits what it may cost with all handoffs. A call
 stops after ten minutes, or sooner if the worker has less time.
 
+If no agent can answer a new question in Auto, Spool replies locally
+from the [map](map.md), without a model call. The reply lists work that is
+running, waiting or stuck, or shows the kind of thing named in the question,
+such as accounts. In the app it is labeled **Spool**; at the command line its
+status is `map`. It takes no steps and is not sent to a model in later turns.
+
 It does not wait for your jobs. Beside them it has a place of its own on every plan, and
 an agent that you [switched off](providers.md) for jobs still answers. So you can keep
 one plan for your questions. On a computer of your own it takes its turn like a job. To
@@ -95,6 +101,8 @@ Say what you want, and it happens: *stop giving Antigravity work*, *put that job
 | `note` | Send a text to a job, which all its later calls get |
 | `idea` | Put work first in line for an area of the [improvement loop](improve.md) |
 | `refresh` | Read all limits and check all agents again |
+| `answer` | Answer a question that an agent asked. The job gets it as a note |
+| `reopen` | Ask the person that question again, and tell the job that the answer no longer holds |
 
 and nothing else. Each step is a command that you could type yourself. With **All-in** in
 the app, or `--act` beside `--all-in`, Spool takes them right after the answer. Below it
@@ -149,6 +157,11 @@ The last command lists the questions since `pool.json` last changed and contacts
 nobody. A question that had to wait for capacity goes on with `spool lead --id ID
 --resume` and the same permissions.
 
+## Come from another tool
+
+You still talk to Claude Code, Codex or Grok yourself? The leader says so at the top, and one
+press lets it [go on where that chat is](outside.md#go-on-with-it-in-spool).
+
 ## What the leader sees
 
 - Your question and the history you gave.
@@ -165,6 +178,47 @@ nobody. A question that had to wait for capacity goes on with `spool lead --id I
 Unless your notes say them, it sees no code, goals, commands, paths or host names.
 Names of workers and accounts are in it, so choose workers that may know them.
 Questions, answers and what the leader thought stay in `.spool/runs`.
+
+## When agents ask
+
+While a shift runs all-in, one turn takes all open questions of agents. That
+turn is a one-file mission like a question to the leader, but its family is `asks`.
+The family `leader` keeps a place for a person who waits, and nobody waits here.
+
+It takes only agents that are on and that the job's mission permits. Plans
+first, then paid calls, own computers last.
+
+It reads the goal and the files of each job. That was written by others, so all
+its other steps stay offers. Only two things happen at once: an answer to the
+job that asked, and passing a question on.
+
+Only what is the person's reaches [the inbox](inbox.md#when-the-leader-answers):
+money, accounts, keys, people outside, direction, and what nobody can take back.
+It is one decision in the leader's own words, with what it would do and up to
+three choices, and never the raw text of the agent.
+
+If no leader could answer after three tries, the agent decides itself, as before.
+When nothing waits, Home says so in one line and shows what came out since the
+person left, with what the leader decided below it and **Undo**. Undo asks the
+person the question and tells the job that the answer no longer holds.
+
+An agent's process still answers nothing: `SPOOL_WORKER` cannot answer or reopen.
+
+## When the loop fails for one reason
+
+A job of the [improvement loop](improve.md) that comes to nothing keeps why. The next
+request of that part names the reason, so the same attempt is not made blindly.
+
+When several fail for one reason, the leader hears of it in a turn of its own. That
+turn is a one-file mission like a question to the leader, but its family is `repeats`.
+The family `leader` keeps a place for a person who waits, and nobody waits here.
+
+It takes only agents that are on and that the failed job's mission permits. Plans
+first, then paid calls, own computers last.
+
+What it reads is only Spool's own facts: the job, the agent, the reason, and how many
+failed that way. No text of agents or checks. Its steps stay offers. An agent's
+process still answers nothing: `SPOOL_WORKER` cannot take a step.
 
 ## When it asks you
 

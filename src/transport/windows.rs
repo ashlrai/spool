@@ -1,6 +1,6 @@
 //! Supervise native Windows commands in a private, non-inheritable job.
 
-use super::{End, Output};
+use super::{End, Output, Silence};
 use anyhow::{Context, Result, ensure};
 use std::io::{self, Read, Write};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -156,6 +156,11 @@ pub(crate) fn ended(note: &Path) -> bool {
     note.exists()
 }
 
+/// The job is already gone with the Spool that made it.
+pub(crate) fn end(note: &Path) {
+    let _ = note;
+}
+
 fn read_output(mut stdout: impl Read, limit: usize) -> Result<Vec<u8>> {
     let mut output = Vec::new();
     let mut buf = [0; 16384];
@@ -202,6 +207,7 @@ pub(super) fn run(
     limit: usize,
     started: impl FnOnce(u32),
     end: Option<End>,
+    silence: Option<Silence>,
 ) -> Result<Output> {
     let start = Instant::now();
     let timeout = Duration::from_millis(timeout_ms);
@@ -236,6 +242,9 @@ pub(super) fn run(
                 ensure!(!end.as_ref().is_some_and(End::wanted), End::TOLD);
             }
             ensure!(!super::stopped(), "stopped");
+            if let Some(silence) = &silence {
+                silence.check(start.elapsed(), end.as_ref())?;
+            }
             let delay = Duration::from_millis(10);
             match results.recv_timeout(delay) {
                 Ok(result) => output = result?.or(output),
@@ -359,6 +368,7 @@ mod tests {
                 }
                 thread::sleep(Duration::from_secs(1));
             },
+            None,
             None,
         )?;
         assert!(result.success);

@@ -403,6 +403,7 @@ impl Bridge {
             | Request::Restart { .. }
             | Request::Resumed {}
             | Request::UpdateItself { .. }
+            | Request::Outside { .. }
             | Request::SaveCheckedCase { .. } => self.dispatch(token, request),
             _ => {
                 let _active = self.session.try_read().map_err(|_| {
@@ -439,6 +440,11 @@ impl Bridge {
                 return self.leave(&json!({"page":page})).map(|()| Value::Null);
             }
             Request::Resumed {} => return self.resumed(),
+            Request::Outside { on } => {
+                let turn = on.map(|on| if on { "--on" } else { "--off" });
+                let args: Vec<_> = ["outside"].into_iter().chain(turn).collect();
+                return self.engine.json(None, &args, None);
+            }
             Request::UpdateItself { on } => {
                 let turn = on.map_or("update", |on| if on { "on" } else { "off" });
                 self.engine.json(None, &["upkeep", "self", turn], None)?;
@@ -823,6 +829,11 @@ impl Bridge {
                 );
                 call(&["team", "read", "--kind", &kind, "--id", identifier(&id)?])
             }
+            Request::OutsideBrief { id } => {
+                ws.trusted()?;
+                self.engine
+                    .json(None, &["outside", "--brief", identifier(&id)?], None)
+            }
             Request::Analytics { days } => {
                 ensure!((1..=365).contains(&days), "Choose 1–365 days");
                 call(&["analytics", "--all", "--days", &days.to_string()])
@@ -1097,43 +1108,7 @@ impl Bridge {
                 }
                 call(&args)
             }
-            Request::Models {
-                refresh,
-                qualify,
-                resource,
-                expect_model,
-            } => {
-                let mut args = vec!["models"];
-                if refresh || qualify {
-                    ws.trusted()?;
-                }
-                if refresh {
-                    if !ws.access.all_in {
-                        args.push("--local-only")
-                    }
-                    args.extend(["--refresh", "--releases"])
-                }
-                if qualify {
-                    ensure!(
-                        ws.access.all_in && resource.is_some() && expect_model.is_some(),
-                        "Review one candidate in an all-in factory"
-                    );
-                    ws.flags(&mut args);
-                    args.extend(["--qualify", "--live"]);
-                }
-                if let Some(id) = resource.as_ref() {
-                    ensure!(qualify, "Choose a model check before selecting a worker");
-                    args.extend(["--resource", identifier(id)?]);
-                }
-                if let Some(model) = expect_model.as_deref() {
-                    ensure!(
-                        qualify && !model.starts_with('-') && model.len() <= 128,
-                        "Select a model candidate"
-                    );
-                    args.extend(["--expect-model", model]);
-                }
-                call(&args)
-            }
+            Request::Models => call(&["models"]),
             Request::Upkeep { refresh } => {
                 ws.trusted()?;
                 let mut args = vec!["upkeep", "status"];
@@ -1168,8 +1143,8 @@ impl Bridge {
                 if let Some(p) = policy {
                     ensure!((1..=24).contains(&p.interval_hours), "Choose 1–24 hours");
                     ensure!(
-                        ws.access.all_in || (!p.fleet && !p.qualify),
-                        "Remote updates and model qualification need all-in access"
+                        ws.access.all_in || !p.fleet,
+                        "Updates on other computers need all-in access"
                     );
                     let interval = p.interval_hours.to_string();
                     let mut args = vec!["upkeep", "configure", "--interval-hours", &interval];
@@ -1189,8 +1164,6 @@ impl Bridge {
                     for (enabled, flag) in [
                         (p.fleet, "--fleet"),
                         (p.news, "--news"),
-                        (p.models, "--models"),
-                        (p.qualify, "--qualify"),
                         (p.integrations, "--integrations"),
                         (p.cleanup, "--cleanup"),
                         (p.spool_cli, "--spool-cli"),

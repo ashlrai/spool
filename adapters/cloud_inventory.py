@@ -98,7 +98,8 @@ def computer_use():
 
 
 def environment(folder):
-    clean = {key: str(folder) for key in (
+    home = str(folder)
+    clean = {key: home for key in (
         "HOME", "USERPROFILE", "TMPDIR", "TMP", "TEMP", "APPDATA", "LOCALAPPDATA",
         "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR",
     )}
@@ -330,5 +331,5 @@ def report():
 
 if __name__ == "__main__":
     if len(sys.argv) != 1:
-        sys.exit("cloud inventory takes no arguments")
+        sys.exit("cloud inventory takes no arguments; run it again without any")
     print(json.dumps(report(), separators=(",", ":")))

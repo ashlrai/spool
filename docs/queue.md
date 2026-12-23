@@ -270,11 +270,13 @@ takes about five times as long ends, but not before nine minutes, and somebody e
 on with the job. The `timeout_ms` of the job stays the limit for every call.
 
 If three calls of an agent in a row break off, while others do the same kind of job, it
-rests for ten minutes. Then it gets one job. An answer ends the rest, and one more
-failure doubles it, up to two hours. If the third call ends within five seconds, nobody
+rests for ten minutes. Then one short readiness probe checks it before it gets another
+job. A successful probe ends the rest, and a failed probe doubles it, up to two hours.
+If the third call ends within five seconds, nobody
 else has to show that the job can be done, because the agent has not even read it. Such a
 rest stays at ten minutes until somebody else answers, as this computer may be offline.
-`spool status` says until when an agent rests, and `spool pool --on ID` ends that at once.
+`spool status` says until when an agent rests. For a worker without probe support, use
+`spool pool --on ID` to end the rest after checking the worker yourself.
 
 ## When everything stands still
 

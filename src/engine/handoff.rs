@@ -2,16 +2,56 @@
 //! verification attempt. Keep completed work and move only the unfinished
 //! part of the same attempt. A call whose agent may still work never gets here.
 use super::*;
+use serde_json::Value;
 use std::collections::BTreeSet;
 
+const LOST_WORKERS: usize = 3;
+
+fn lost_call(event: &Value) -> bool {
+    (event["event"] == "worker_stopped" && event["detail"]["stage"] != "signed_out")
+        || (event["event"] == "unknown" && event["detail"]["elapsed_ms"].is_u64())
+}
+
+fn lost_workers(rec: &Record, step: u8) -> usize {
+    let mut workers = BTreeSet::new();
+    let mut reader_answered = false;
+    for e in rec.events.iter().rev() {
+        let detail = &e["detail"];
+        match e["event"].as_str() {
+            // A reader reply does not erase a loss in the same parallel dispatch.
+            Some("reply") if detail["role"] == "reader" => reader_answered = true,
+            Some("dispatch") if reader_answered => break,
+            Some(
+                "reply" | "asked" | "edit_rejected" | "proposal_rejected" | "worker_recovered",
+            ) => {
+                break;
+            }
+            _ => {}
+        }
+        if detail["step"] == step
+            && lost_call(e)
+            && let Some(worker) = detail["worker"].as_str()
+        {
+            workers.insert(worker);
+        }
+    }
+    workers.len()
+}
+
 /// How many calls of a worker in this attempt ended without a usable answer, and
-/// how many nobody heard from.
+/// how many may still have been working after the call broke off.
 fn misses(rec: &Record, key: &str, step: u8, role: &str) -> (usize, usize) {
     let (mut ended, mut lost) = (0, 0);
-    for event in &rec.events {
+    let mut recovered = false;
+    for event in rec.events.iter().rev() {
+        recovered |= event["event"] == "worker_recovered";
         let d = &event["detail"];
         let reads = d["role"] == "reader";
-        if d["step"] != step || d["worker"] != key || reads != (role == "reader") {
+        if d["step"] != step
+            || d["worker"] != key
+            || reads != (role == "reader")
+            || (recovered && lost_call(event))
+        {
             continue;
         }
         match event["event"].as_str() {
@@ -106,6 +146,24 @@ fn repeated_snapshot(rec: &Record, step: u8) -> Result<Option<RepeatedSnapshot<'
 }
 
 impl Engine<'_> {
+    fn hold_for_worker(&self, attempt: Attempt, rec: &mut Record) -> Result<()> {
+        let answers = Ledger::load(self.state)?.calls.answers;
+        rec.status = "held".into();
+        rec.event(
+            attempt.dir,
+            "held",
+            json!({"step":attempt.step,"reason":"lost_calls","answers":answers}),
+        )
+    }
+
+    pub(super) fn too_many_lost(&self, attempt: Attempt, rec: &mut Record) -> Result<bool> {
+        let hold = lost_workers(rec, attempt.step) >= LOST_WORKERS;
+        if hold {
+            self.hold_for_worker(attempt, rec)?;
+        }
+        Ok(hold)
+    }
+
     /// Whether a writer could take a call if only nobody else kept it busy.
     fn busy(&self, writer: &[String]) -> Result<bool> {
         let mut ledger = self.books()?;
@@ -148,6 +206,9 @@ impl Engine<'_> {
     }
 
     pub(super) fn attempt(&self, attempt: Attempt, rec: &mut Record) -> Result<Option<Reply>> {
+        if self.too_many_lost(attempt, rec)? {
+            return Ok(None);
+        }
         // Whoever was lost is asked last, so first come all writers that can do
         // without a lost reader.
         let readers = &self.pool.actions[&rec.action].readers;
@@ -173,11 +234,14 @@ impl Engine<'_> {
         let initial = &pool.actions[&rec.action];
         let flexible = self.permissions.all_in;
         let budget = u64::from(self.mission.budget);
-        let mut last = None;
-        for n in 1..step {
-            last = saved_writer(rec, n)?.map(|(_, reply)| (n, reply)).or(last);
-        }
-        let feedback = feedback::Feedback::for_attempt(self.mission, &self.files, rec, last)?;
+        let retry_feedback = |rec: &Record| {
+            let mut last = None;
+            for n in 1..step {
+                last = saved_writer(rec, n)?.map(|(_, reply)| (n, reply)).or(last);
+            }
+            feedback::Feedback::for_attempt(self.mission, &self.files, rec, step, last)
+        };
+        let feedback = retry_feedback(rec)?;
         let reader_id = |key: &str| format!("{step}-reader-{key}");
         let missing: Vec<_> = initial
             .readers
@@ -378,6 +442,12 @@ impl Engine<'_> {
                 e["event"] == "dispatch" && d["role"] == "writer" && d["workers"][0] == key
             })
         };
+        let active = self.permissions.all_in.then(|| ledger.occupancy(true));
+        let route = Routing {
+            ledger: &ledger,
+            active: active.as_ref(),
+            at,
+        };
         routes.sort_by_cached_key(|(id, a)| {
             let key = &a.writer;
             let resource = &pool.resources[key];
@@ -403,7 +473,7 @@ impl Engine<'_> {
                 !(best == Some(id.as_str()) && cost(key) <= cost(&initial.writer)
                     || unproven && a.readers.is_empty() && !self.paid(a) && !tried(key)),
                 *id != &rec.action,
-                self.priority(a, &ledger, at),
+                self.priority(a, route),
                 cost(key),
                 std::cmp::Reverse(included.then_some((pace.next_hour, pace.expiring_windows))),
             )
@@ -436,6 +506,7 @@ impl Engine<'_> {
             if seen.contains(key) || (flexible && !supports_mode(key)) {
                 continue;
             }
+            let feedback = retry_feedback(rec)?;
             if let Err(error) = self.allowed(key) {
                 if flexible {
                     // Direct resume may be missing a previously granted API
@@ -592,7 +663,14 @@ impl Engine<'_> {
         // A worker that is only busy is worth waiting for. One that is off, resting
         // or out of reach can stay so for days, so only the last attempt waits for
         // it. The others go on, and the next one may ask everybody again.
-        let more = had_rejection && step < initial.attempts(self.mission) && !busy && !self.leads();
+        let answered = rec.events.iter().any(|e| {
+            e["detail"]["step"] == step
+                && matches!(
+                    e["event"].as_str(),
+                    Some("edit_rejected" | "proposal_rejected")
+                )
+        });
+        let more = answered && step < initial.attempts(self.mission) && !busy && !self.leads();
         if later && !more {
             rec.status = "paused".into();
             if !rec
@@ -604,6 +682,10 @@ impl Engine<'_> {
                 detail["waiting_for"] = json!(waiting_for);
                 rec.event(dir, "paused", detail)?;
             }
+            return Ok(None);
+        }
+        if !answered && lost_workers(rec, step) > 0 {
+            self.hold_for_worker(attempt, rec)?;
             return Ok(None);
         }
         let failure = if more || rejected_all {

@@ -7,7 +7,12 @@ mod worker;
 use serde_json::{Value, json};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
-use std::{fs, path::Path, process::Command};
+use std::{
+    fs,
+    io::Write,
+    path::Path,
+    process::{Command, Stdio},
+};
 
 const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
 const WORKER: &str = r#"
@@ -19,9 +24,13 @@ if "--probe" in sys.argv:
     sys.exit(0)
 request = json.load(sys.stdin)
 print(json.dumps(dict(n=1, kind="testing", at=0, end=65000, target="cargo test")), file=sys.stderr)
-kind = next((k for k in ("verdict", "area", "faults") if k + ".json" in request["files"]), "change")
+kind = next((k for k in ("verdict", "area", "faults", "answer") if k + ".json" in request["files"]), "change")
 with (root / "asked").open("a") as log:
     print(json.dumps(dict(request, by=name, kind=kind)), file=log)
+if kind == "verdict" and (root / "reject-verdict").exists():
+    (root / "reject-verdict").unlink()
+    print(json.dumps(dict(version=1, status="proposal_rejected")))
+    sys.exit(66)
 answer = json.loads((root / kind).read_text())
 away = root / "away"
 if kind in ("faults", "verdict") and away.exists():
@@ -38,6 +47,11 @@ if kind == "faults":
     faults = [dict(change=n, input=input, wrong=wrong) for text, input, wrong in answer["faults"] for n in found(text)]
     said = json.dumps(dict(read=read, faults=faults))
     answer = dict(brief="Read.", edits={"faults.json": said})
+if kind == "answer":
+    body = dict(answer=answer.get("answer", "Heard."), action="none")
+    if (root / "steps").exists():
+        body["do"] = json.loads((root / "steps").read_text())
+    answer = dict(brief="Heard.", edits={"answer.json": json.dumps(body)})
 edits = {name: text for name, text in answer["edits"].items() if name in request["files"]}
 print(json.dumps(dict(brief=answer["brief"], edits=edits)))
 "#;
@@ -81,6 +95,7 @@ impl Factory {
         f.change(FIXED, "Return zero for an empty list. It divided by zero.");
         f.verdict("land", REASON);
         f.reads("", json!([]));
+        f.hears("Heard.");
         f
     }
     fn root(&self) -> &Path {
@@ -106,6 +121,16 @@ impl Factory {
     }
     fn change(&self, code: &str, brief: &str) {
         self.changes(code, "assert mean([]) == 0\n", brief);
+    }
+    /// A change that does not prove itself, with this brief.
+    fn fails(&self, brief: &str) {
+        let edits = json!({"code_.py": CODE, "check.py": TEST});
+        let answer = json!({"brief": brief, "edits": edits});
+        fs::write(self.root().join("change"), answer.to_string()).unwrap();
+    }
+    fn hears(&self, answer: &str) {
+        let said = json!({"answer": answer, "brief": "Heard."});
+        fs::write(self.root().join("answer"), said.to_string()).unwrap();
     }
     fn changes(&self, code: &str, test: &str, brief: &str) {
         let edits = json!({"code_.py":code,"check.py":format!("{TEST}{test}")});
@@ -508,6 +533,32 @@ fn a_review_that_ends_without_a_verdict_is_asked_for_once_more() {
     assert_eq!(f.round()["refused"], 1);
 }
 
+#[test]
+fn a_rejected_review_says_why_to_the_next_reviewer() {
+    let f = Factory::new();
+    fs::write(f.root().join("reject-verdict"), "").unwrap();
+    let done = f.round();
+    assert_eq!(done["landed"], 1);
+    let job = done["recent"][0]["judge"].as_str().unwrap();
+    let trace = f
+        .spool(&["trace", &format!("q-{job}"), "--json"])
+        .output()
+        .unwrap();
+    assert!(trace.status.success(), "{trace:?}");
+    let trace = String::from_utf8(trace.stdout).unwrap();
+    let rejection = trace
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|event| event["event"] == "proposal_rejected")
+        .unwrap();
+    let why = rejection["detail"]["why"].as_str().unwrap();
+    assert_eq!(why, "The worker did not return a usable proposal.");
+    let asked = f.asked(true);
+    assert_eq!(asked.len(), 2);
+    let feedback: Value = serde_json::from_str(asked[1]["feedback"].as_str().unwrap()).unwrap();
+    assert_eq!(feedback["proposal_rejections"], json!([why]));
+}
+
 /// The changes in a call that reads what landed.
 fn diffs(request: &Value) -> Vec<&str> {
     let files = request["files"].as_object().unwrap().iter();
@@ -865,7 +916,7 @@ fn a_judge_that_ends_at_once_refuses_nothing_before_the_landing_either() {
         // Or it would rest before the second job is over.
         f.json(&["pool", "--on", "ann", "--on", "bob"]);
     }
-    assert_eq!(f.requests("verdict").len(), read + 4);
+    assert_eq!(f.requests("verdict").len(), read + 2);
     fs::remove_file(&away).unwrap();
     let done = f.round();
     assert_eq!((&done["landed"], &done["refused"]), (&json!(1), &json!(0)));
@@ -3957,6 +4008,19 @@ fn a_loop_that_takes_issues_stays_for_the_next_one() {
 }
 
 #[test]
+fn a_queued_proof_has_time_for_three_test_runs() {
+    let f = Factory::new();
+    f.pass();
+    f.pass();
+    let mut jobs = fs::read_dir(f.root().join(".spool/queue/jobs")).unwrap();
+    let job = jobs.next().unwrap().unwrap().path();
+    assert!(jobs.next().is_none());
+    let mission: Value =
+        serde_json::from_slice(&fs::read(job.join("mission.json")).unwrap()).unwrap();
+    assert_eq!(mission["timeout_ms"], 90_000, "{mission}");
+}
+
+#[test]
 fn prove_stops_a_test_run_and_its_processes_at_the_limit() {
     let dir = tempfile::tempdir().unwrap();
     let original = dir.path().join("original");
@@ -4140,7 +4204,13 @@ fn without_a_change_only_its_own_tests_are_built_and_run() {
             "proven",
             vec![alone, whole],
         ),
-        ("sum", "tests/one.rs", new("mean"), "tests-fail", vec![]),
+        (
+            "sum",
+            "tests/one.rs",
+            new("mean"),
+            "tests-fail",
+            vec![whole],
+        ),
     ] {
         let f = Factory::new();
         let cargo = f.root().join("cargo");
@@ -4227,43 +4297,76 @@ fn in_flight_writing_reserves_its_judging_budget() {
     assert!(done["granted_units"].as_u64().unwrap() <= 6);
 }
 
-/// Every proposal fails, so each job has a second try.
 #[test]
-fn a_trial_gives_half_of_the_second_tries_as_before_and_counts_both() {
+fn half_of_the_jobs_do_without_a_part_on_trial_and_each_counts_after_a_day() {
     let f = Factory::new();
-    let long: String = (0..400).map(|n| format!("# line {n}\n")).collect();
-    fs::write(f.root().join("app/code_.py"), format!("{long}{CODE}")).unwrap();
-    f.commit("Say more");
-    f.program(json!({"trial":true}));
-    f.change(&format!("{long}{CODE}# no repair\n"), "It is no repair.");
-    f.turns(6);
-    let status = f.pass();
-    let asked = fs::read_to_string(f.root().join("asked")).unwrap();
-    let asked: Vec<Value> = asked
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    let mut tries = [0, 0];
-    for (n, pair) in asked.chunks(2).enumerate() {
-        let job = format!("improve-main-mean-{}", n + 1);
-        let as_before = f.json(&["queue", "status", &job])["as_before"] == true;
-        tries[usize::from(as_before)] += 1;
-        let told = pair[1]["feedback"].as_str().unwrap();
-        assert_eq!(told.contains("+# no repair"), !as_before, "{told}");
-        assert_eq!(told.contains("previous_edits_omitted"), as_before, "{told}");
+    f.program(json!({"trial":"refused", "budget":400}));
+    f.verdict(
+        "refuse",
+        "Nobody ever calls this with an empty list, so it only adds a line.",
+    );
+    let told = "Refused here. Do not propose these again:";
+    let asked = |n: usize| {
+        let goal = f.asked(false)[n - 1]["goal"].to_string();
+        let jobs = f.json(&["improve", "status", "--all"])["refusals"].take();
+        let mut jobs: Vec<_> = jobs.as_array().unwrap().iter().collect();
+        jobs.sort_by_key(|c| c["asked_at"].as_u64());
+        let job = jobs[n - 1]["job"].as_str().unwrap();
+        (
+            goal.contains(told),
+            f.json(&["queue", "status", job])["trial"].take(),
+        )
+    };
+    let half = |out: bool| json!({"part":"refused","left_out":out});
+    let mut halves = [0, 0];
+    for n in 1..=8 {
+        f.round();
+        let (has, lot) = asked(n);
+        if n == 1 {
+            // Nothing was refused yet, so there was nothing to leave out.
+            assert_eq!((has, &lot), (false, &Value::Null));
+            continue;
+        }
+        assert_eq!(lot, half(!has), "{n}");
+        halves[usize::from(!has)] += 1;
     }
-    let [now, before] = tries;
-    assert!(now > 0 && before > 0, "{tries:?}");
-    let trial = status["trial"].as_str().unwrap();
-    let both = [format!("Now 0 of {now} "), format!("before 0 of {before} ")];
-    assert!(both.iter().all(|half| trial.contains(half)), "{trial}");
-    // Without the setting there is none. The next job was already waiting.
-    f.program(json!({}));
-    f.turns(1);
-    f.pass();
-    let job = format!("improve-main-mean-{}", now + before + 2);
-    let job = f.json(&["queue", "status", &job]);
-    assert!(job["as_before"].is_null(), "{job}");
+    let [with, without] = halves;
+    assert!(with > 0 && without > 0, "{halves:?}");
+    // A judge can still find something wrong with what landed, so nothing counts at once.
+    let trial = || f.pass()["trial"].as_str().unwrap().to_owned();
+    assert!(trial().contains("With it 0 of 0 "), "{}", trial());
+    f.remember(|old| {
+        for change in old["log"].as_array_mut().unwrap() {
+            change["at"] = json!(change["at"].as_u64().unwrap() - 86_400);
+        }
+    });
+    for _ in 0..2 {
+        let (said, one) = (trial(), format!("With it 0 of {with} "));
+        let other = format!("without it 0 of {without} ");
+        assert!(said.contains(&one) && said.contains(&other), "{said}");
+    }
+    // A part that does no good is left out of every request, until nobody asks anymore.
+    f.remember(|old| {
+        let count = json!({"stayed":700,"all":1300});
+        old["trials"] = json!({"refused":{"with":count,"without":count,"stays":false}});
+    });
+    let said = trial();
+    assert!(
+        said.contains("no clear difference") && said.contains("No request has it"),
+        "{said}"
+    );
+    let plan = |trial: Value| {
+        f.program(trial);
+        f.remember(|old| {
+            old["log"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|c| c["state"] == "refused")
+        });
+        f.json(&["improve", "run", "improve.json", "--plan"])["next"][0]["goal"].to_string()
+    };
+    assert!(!plan(json!({"trial":"landed", "budget":400})).contains(told));
+    assert!(plan(json!({"budget":400})).contains(told));
 }
 
 #[test]
@@ -4303,4 +4406,194 @@ fn accounts_that_are_shared_improve_only_what_everybody_can_read() {
     let f = on_github();
     assert_eq!(f.round()["landed"], 1);
     assert_eq!(f.called("visibility"), 0);
+}
+
+const HINT: &str =
+    "The new test also passes without your change. Make it exercise the new behavior.";
+const LEAK_AGENT: &str = "LEAK_AGENT_BRIEF_TEXT";
+const LEAK_CHECK: &str = "LEAK_CHECK_OUTPUT_TEXT";
+
+fn failed_twice() -> Factory {
+    let f = Factory::new();
+    f.program(json!({"backlog": 2, "attempts": 1}));
+    fs::write(
+        f.root().join("app/check.py"),
+        format!("{TEST}# {LEAK_CHECK}\n"),
+    )
+    .unwrap();
+    f.git(&["add", "-A"]);
+    f.commit("Name the leak");
+    f.fails(LEAK_AGENT);
+    // One area has one job at a time, so two failures take two rounds.
+    for _ in 0..2 {
+        f.pass();
+        f.json(&["queue", "work", "--live"]);
+    }
+    f
+}
+
+#[test]
+fn the_next_request_names_why_the_last_job_failed() {
+    let f = failed_twice();
+    let done = f.pass();
+    assert!(done["nothing"].as_u64().unwrap() >= 1, "{done}");
+    let recent = done["recent"].as_array().unwrap();
+    assert!(
+        recent
+            .iter()
+            .any(|row| row["why"].as_str().is_some_and(|why| why.contains("test"))),
+        "{recent:?}"
+    );
+    f.json(&["queue", "work", "--live"]);
+    let asked = f.asked(false);
+    let goal = asked.last().unwrap()["goal"].as_str().unwrap();
+    assert!(goal.contains("came to nothing"), "{goal}");
+    assert!(goal.contains("because"), "{goal}");
+    assert!(goal.contains("test") || goal.contains(HINT), "{goal}");
+}
+
+#[test]
+fn several_failures_for_one_reason_wake_the_leader_with_spool_facts() {
+    let f = failed_twice();
+    f.pass();
+    let turns = f.requests("answer");
+    assert_eq!(turns.len(), 1, "{turns:?}");
+    let turn = &turns[0];
+    let facts: Value = serde_json::from_str(turn["files"]["facts.json"].as_str().unwrap()).unwrap();
+    let keys: Vec<_> = facts.as_object().unwrap().keys().cloned().collect();
+    assert_eq!(keys, ["agent", "how_many", "job", "reason"]);
+    assert!(facts["how_many"].as_u64().unwrap() >= 2, "{facts}");
+    assert!(facts["job"].as_str().unwrap().starts_with("improve-"));
+    assert!(!facts["agent"].as_str().unwrap().is_empty());
+    assert!(
+        facts["reason"].as_str().unwrap().contains("test"),
+        "{facts}"
+    );
+    let blob = turn.to_string();
+    assert!(!blob.contains(LEAK_AGENT), "{blob}");
+    assert!(!blob.contains(LEAK_CHECK), "{blob}");
+    assert_eq!(family_of(&f, "repeats-"), "repeats");
+}
+
+fn family_of(f: &Factory, prefix: &str) -> String {
+    let dir = fs::read_dir(f.root().join(".spool/runs"))
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(prefix)
+        })
+        .expect("run");
+    let record: Value =
+        serde_json::from_slice(&fs::read(dir.join("record.json")).unwrap()).unwrap();
+    record["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|event| event["detail"]["family"].is_string())
+        .unwrap()["detail"]["family"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn repeats_take_agents_that_are_on_and_that_the_job_permits() {
+    let f = Factory::new();
+    let worker = |name: &str, group: &str| {
+        json!({"group":group,"units":1,"context_bytes":65536,"probe":true,
+            "capabilities":["need"],
+            "command": worker::command(&f.root().join("worker.py"), &[name])})
+    };
+    let pool = json!({"version":1,"default":"plan",
+    "resources":{
+        "plan": worker("plan", "plan"),
+        "cash": worker("cash", "cash"),
+        "here": worker("here", "here"),
+        "off": worker("off", "off"),
+        "other": {"group":"other","units":1,"context_bytes":65536,"probe":true,
+            "command": worker::command(&f.root().join("worker.py"), &["other"])}
+    },
+    "groups":{
+        "plan":{"billing":"subscription","slots":2,"limit":90},
+        "cash":{"billing":"api","slots":2,"limit":90},
+        "here":{"billing":"local","slots":2,"limit":90},
+        "off":{"billing":"local","slots":2,"limit":90},
+        "other":{"billing":"local","slots":2,"limit":90}
+    },
+    "actions":{
+        "plan":{"writer":"plan"}, "cash":{"writer":"cash"}, "here":{"writer":"here"},
+        "off":{"writer":"off"}, "other":{"writer":"other"}
+    }});
+    fs::write(f.root().join("pool.json"), pool.to_string()).unwrap();
+    f.program(json!({
+        "backlog": 2,
+        "attempts": 1,
+        "areas":[{"id":"mean","files":["code_.py"],"tests":["check.py"],
+            "test":[PYTHON,"-B","check.py"], "requires":["need"]}]
+    }));
+    f.json(&["pool", "--off", "off"]);
+    f.fails("Try once.");
+    for _ in 0..2 {
+        f.pass();
+        f.json(&["queue", "work", "--all-in", "--live"]);
+    }
+    f.pass();
+    let turns = f.requests("answer");
+    assert_eq!(turns.len(), 1, "{turns:?}");
+    assert_eq!(turns[0]["by"], "plan");
+    assert_eq!(family_of(&f, "repeats-"), "repeats");
+    // A person who asks the leader still has the family `leader`.
+    let mut lead = f
+        .spool(&[
+            "lead",
+            "--id",
+            "ask",
+            "--resource",
+            "plan,here",
+            "--all-in",
+            "--live",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    lead.stdin
+        .take()
+        .unwrap()
+        .write_all(br#"{"version":1,"message":"What waits?"}"#)
+        .unwrap();
+    let out = lead.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(family_of(&f, "ask"), "leader");
+}
+
+#[test]
+fn an_agent_cannot_take_a_leader_step() {
+    let f = failed_twice();
+    fs::write(
+        f.root().join("steps"),
+        r#"[{"do":"pause","why":"Several failed.","expect":"No new jobs."}]"#,
+    )
+    .unwrap();
+    f.pass();
+    let id = fs::read_dir(f.root().join(".spool/runs"))
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .find(|name| name.starts_with("repeats-"))
+        .expect("repeats turn");
+    let mut command = f.spool(&["lead", "--id", &id, "--do", "1"]);
+    let out = command.env("SPOOL_WORKER", "1").output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{err}");
+    assert!(err.contains("an agent cannot answer for a person"), "{err}");
 }

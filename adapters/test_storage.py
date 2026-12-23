@@ -137,6 +137,26 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.freed("--free", 0, hours=1), {"checks"})
         self.assertEqual(list(self.checks.iterdir()), [])
 
+    def test_only_the_first_entry_decides_whether_a_folder_is_empty(self):
+        objects = self.root / "clones/app/.git/objects"
+        objects.mkdir(parents=True)
+        cache = self.cache(objects)
+        shutil.rmtree(self.root / "clones/app")
+        for n in range(3):
+            (self.root / f"clones/other{n}").mkdir()
+        scanned = []
+
+        def entries(path):
+            def reading():
+                for n in range(3):
+                    scanned.append(1)
+                    yield object()
+            return contextlib.closing(reading())
+
+        with patch.object(storage.os, "scandir", entries):
+            self.assertTrue(storage.gone(str(cache), cache.name))
+        self.assertEqual(scanned, [1])
+
     def test_a_check_cache_stays_unless_its_repository_is_known_to_be_gone(self):
         (self.root / "clones/other").mkdir(parents=True)
         (self.root / "disk").mkdir()
@@ -515,6 +535,21 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(told.remove(row), 0)
         self.assertTrue(folder.is_symlink())
 
+    @unittest.skipUnless(POSIX, "links")
+    def test_a_link_that_came_before_the_look_empties_no_other_folder(self):
+        folder, other = self.made(), self.made("spool-other")
+        self.addCleanup(os.close, storage.hold(str(other / "lock")))  # another job works there
+        told = storage.Storage(60)
+        row = next(row for row in told.work() if row.path == str(folder))
+        shutil.rmtree(folder)
+        folder.symlink_to(other, target_is_directory=True)
+        with self.later(24):
+            seen = told.look(row)
+        if seen:
+            told.remove(seen)
+        self.assertTrue((other / "t/output").exists())
+        self.assertIsNone(seen)
+
     def test_a_folder_that_changed_since_the_look_is_put_back(self):
         def build_started(folder):
             self.addCleanup(os.close, storage.hold(str(folder / "debug/.cargo-lock")))
@@ -630,6 +665,17 @@ class StorageTests(unittest.TestCase):
             (folder / name).chmod(0o500)
         self.assertEqual(self.freed("--free", "all"), {"caches"})
         self.assertFalse(folder.exists())
+
+    def test_a_folder_that_was_not_measured_says_what_to_check(self):
+        folder = self.target()
+        told = storage.Storage(60)
+        row = storage.Row("caches", str(folder), storage.tagged)
+        with patch.object(storage, "USER", storage.USER + 1):
+            self.assertIsNone(told.look(row))
+        self.assertFalse(told.complete)
+        self.assertEqual(told.refused, {str(folder): "was not measured in full, so it was left alone, check that "
+                                       "it and everything inside belong to this user, can be read and lie on one disk, "
+                                       "and clean again"})
 
     # Interruptions, two at once, and the limits.
 

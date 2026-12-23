@@ -249,12 +249,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         let thinks = provider.is_some() && r.target.is_none();
         let uses = uses.remove(key).filter(|u| thinks || !u["model"].is_null());
         let tool = r.tool();
-        let model = r
-            .follow
-            .as_ref()
-            .and_then(|t| t.active.as_ref())
-            .map(|a| a.model.as_str())
-            .or_else(|| r.argument(|a| a == "--model"));
+        let model = r.argument(|a| a == "--model");
         let mut seen = std::collections::BTreeSet::new();
         let windows: Vec<_> = g
             .windows
@@ -286,7 +281,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
                 "peer":r.host,"target":r.target,"capabilities":r.capabilities,"slot_limit":g.slots,
                 "probe":r.probe,"context_bytes":r.input_limit(),"units":r.units,
                 "kind":kind,"provider":provider,"tool":tool,"model":model,"uses":uses,
-                "account":account(&r.group),"channel":r.follow.as_ref().map(|t| &t.channel),
+                "account":account(&r.group),
                 "off":ledger.off.contains(key),"signed_out":signed_out.contains(key)
             }),
         );
@@ -327,7 +322,6 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         "collectors":usage["collectors"],"accounts":accounts,"may_use":ledger.for_all(at),"leftovers":crate::contribute::told(pool, state),
         "windows":usage["windows"],"groups":usage["groups"],
         "recovery_windows":crate::quota::recovery::Policy::supported_windows(pool),
-        "model_sources":pool.model_sources.keys().collect::<Vec<_>>(),
         "leftover":usage["leftover"],
         "pending_reservations":ledger.pending.len(),"workers":workers,"disabled_workers":disabled,
         "actions":pool.actions,"eligible_actions":actions,"mix":mix,"next":next,"message":message,

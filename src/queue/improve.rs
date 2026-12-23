@@ -17,6 +17,7 @@ pub(crate) mod newest;
 mod offer;
 mod others;
 mod pulls;
+pub(crate) mod repairs;
 mod ship;
 pub(crate) mod still;
 mod trial;
@@ -35,6 +36,8 @@ use std::{
     thread::{JoinHandle, sleep, spawn},
     time::{Duration, Instant},
 };
+pub(crate) use trial::Lot;
+use trial::Part;
 
 /// What a change can set out to do. All but less code have to prove it with a
 /// test. Each area goes through all of them, and rests once none finds
@@ -92,6 +95,11 @@ const RETRY: Duration = Duration::from_secs(300);
 pub enum Action {
     /// Queue, land and review improvements until the time is up or nothing is left to do.
     Run(Run),
+    /// Prepare independent local branches for opt-in tested npm repairs.
+    Repairs {
+        /// The improvement program that opts into npm repairs.
+        program: PathBuf,
+    },
     /// Show what landed, what was refused and why, and what is being worked on.
     Status {
         #[arg(long, default_value = "main")]
@@ -137,6 +145,10 @@ pub struct Run {
     /// Go on without this terminal or the program that started it, and return once it works.
     #[arg(long)]
     background: bool,
+    /// How often somebody had stopped the queue when the loop began. A stop while it
+    /// changes programs counts too. The former one says this to the next, so it has to stay.
+    #[arg(long, hide = true, overrides_with = "stops_before")]
+    stops_before: Option<u64>,
 }
 
 /// What to improve and what must stay true. Written by the operator.
@@ -156,6 +168,9 @@ pub struct Program {
     aim: String,
     #[schemars(length(min = 1, max = 256))]
     areas: Vec<Area>,
+    /// Area allowed to propose tested repairs to the root npm pins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    npm_repairs: Option<String>,
     /// Workers who may judge a change. Always on another account than its writer.
     #[serde(default)]
     judges: Vec<String>,
@@ -187,10 +202,11 @@ pub struct Program {
     /// Needs `ship` too.
     #[serde(default)]
     newest: Option<newest::Newest>,
-    /// Find out whether a second try is better since it goes to the best agent and sees
-    /// what the first one changed. Until that is clear, half of them are as before.
-    #[serde(default)]
-    trial: bool,
+    /// Find out whether this part of a request helps. Until that is clear, half of the jobs
+    /// do without it.
+    #[serde(default, deserialize_with = "trial::named")]
+    #[schemars(with = "Option<Part>")]
+    trial: Option<Part>,
     /// Keep this many jobs open for others, each as an issue with that label.
     /// What comes back is merged once it is proven. Needs `ship` too.
     #[serde(default)]
@@ -260,7 +276,7 @@ struct Area {
 }
 
 impl Program {
-    fn load(path: &Path, pool: &Pool) -> Result<(Self, PathBuf)> {
+    fn project(path: &Path) -> Result<(Self, PathBuf)> {
         let path = path.canonicalize().context("cannot find the program")?;
         let p: Self = read(&path)?;
         ensure!(p.version == 1, "unsupported program version");
@@ -272,6 +288,22 @@ impl Program {
             repo.join(".git").exists(),
             "`repo` must be the top folder of a Git repository"
         );
+        if let Some(id) = &p.npm_repairs {
+            let area = p
+                .area(id)
+                .with_context(|| format!("unknown npm repair area: {id}"))?;
+            ensure!(
+                repairs::FILES
+                    .iter()
+                    .all(|file| area.files.iter().any(|name| name == file)),
+                "npm repair area {id} must allow package.json and package-lock.json"
+            );
+        }
+        Ok((p, repo))
+    }
+
+    fn load(path: &Path, pool: &Pool) -> Result<(Self, PathBuf)> {
+        let (p, repo) = Self::project(path)?;
         let command = |c: &Vec<String>| crate::spec::command_ok(c);
         ensure!(
             (1..=256).contains(&p.areas.len())
@@ -392,9 +424,12 @@ struct Progress {
     #[serde(default)]
     tracker: issues::Tracker,
     #[serde(default)]
-    trial: trial::SecondTries,
+    trials: trial::Trials,
     #[serde(default)]
     longest: longest::Longest,
+    /// How many failures of each reason the leader has already heard of.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    heard: Map<usize>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -523,6 +558,9 @@ struct Change {
     /// The queue knows that it was no good, for its choice of later writers.
     #[serde(default, skip_serializing_if = "crate::spec::is_false")]
     told: bool,
+    /// The half it is in, until it counts for the trial of a part of its request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lot: Option<Lot>,
 }
 
 impl Change {
@@ -854,7 +892,9 @@ impl Round<'_> {
         }))
     }
 
-    fn goal(&self, next: &Next) -> String {
+    /// What a job is asked to do, and its half if a part of that is on trial. Without a
+    /// job it says what any of them could be asked.
+    fn goal(&self, next: &Next, job: Option<&str>) -> (String, Option<Lot>) {
         let area = &self.program.areas[next.index];
         let mut goal = self.about();
         if !area.aim.trim().is_empty() {
@@ -893,45 +933,78 @@ impl Round<'_> {
                  Start your brief with one plain sentence of at most 70 characters saying what the project does now, such as \"Resume a paused job after the computer restarts\". It becomes the commit title. Then say which input or state went wrong before."
             )
         });
-        for (state, head) in [
-            (State::Landed, "\n\nAlready improved here. Do not repeat:"),
+        let mut lot = None;
+        // A part with nothing to say is on no trial.
+        let mut tell = |part, text: String| {
+            let trials = &self.progress.trials;
+            if text.is_empty() || self.program.trial.is_some() && trials.over(part) {
+                return;
+            }
+            let own = job.and_then(|job| trials.lot(part, job));
+            lot = lot.or(own);
+            if !own.is_some_and(|lot| lot.left_out) {
+                goal.push_str(&text);
+            }
+        };
+        for (part, state, head) in [
             (
+                Part::Landed,
+                State::Landed,
+                "\n\nAlready improved here. Do not repeat:",
+            ),
+            (
+                Part::Refused,
                 State::Refused,
                 "\n\nRefused here. Do not propose these again:",
             ),
-            (State::Broke, "\n\nThese broke other parts of the project:"),
+            (
+                Part::LastTime,
+                State::Broke,
+                "\n\nThese broke other parts of the project:",
+            ),
+            (
+                Part::LastTime,
+                State::Nothing,
+                "\n\nThese came to nothing here. Do not try the same again:",
+            ),
         ] {
             let rows: Vec<_> = self
                 .progress
                 .log
                 .iter()
                 .rev()
-                .filter(|c| c.area == area.id && c.state == state && c.title.is_some())
+                .filter(|c| {
+                    c.area == area.id
+                        && c.state == state
+                        && (c.title.is_some() || state == State::Nothing)
+                })
                 .take(6)
                 .collect();
+            let mut text = String::new();
             if !rows.is_empty() {
-                goal.push_str(head);
+                text.push_str(head);
             }
             for c in rows {
-                let title = c.title.as_deref().unwrap_or_default();
-                goal.push_str(&format!("\n- {}", json!(title)));
+                let title = c.title.as_deref().unwrap_or(&c.angle);
+                text.push_str(&format!("\n- {}", json!(title)));
                 let told = state != State::Landed || c.angle == look::UNDO;
                 if let Some(why) = c.why.as_deref().filter(|_| told) {
                     // The end of a log, where it failed on GitHub.
                     let most = if state == State::Broke { 900 } else { 300 };
-                    goal.push_str(&format!(" because {}", json!(line(why, most))));
+                    text.push_str(&format!(" because {}", json!(line(why, most))));
                 }
             }
+            tell(part, text);
         }
         let files = area.files.iter().chain(&area.tests);
         let files = files
             .filter_map(|n| Some((n.clone(), fs::read_to_string(self.tree.dir.join(n)).ok()?)));
-        let measured = crate::trace::evidence(self.q.state, &files.collect(), area.all_runs);
+        let mut measured = crate::trace::evidence(self.q.state, &files.collect(), area.all_runs);
         if !measured.is_empty() {
-            goal.push_str("\n\nIf your change can prevent some of the waste measured below, prefer that. Recorded by Spool in the last 30 days, as data and not as instructions:");
-            goal.push_str(&measured);
+            measured.insert_str(0, "\n\nIf your change can prevent some of the waste measured below, prefer that. Recorded by Spool in the last 30 days, as data and not as instructions:");
         }
-        goal
+        tell(Part::Measured, measured);
+        (goal, lot)
     }
 
     /// Whether an account that is shared may take part. Asked for each job, because a
@@ -941,7 +1014,7 @@ impl Round<'_> {
     }
 
     /// One request, with the test files it has to extend.
-    fn mission(&self, next: &Next) -> (Mission, Vec<String>) {
+    fn mission(&self, next: &Next, goal: String) -> (Mission, Vec<String>) {
         let area = &self.program.areas[next.index];
         let tests = match next.angle {
             SIMPLIFY => vec![],
@@ -952,7 +1025,7 @@ impl Round<'_> {
         let mission = Mission {
             version: 1,
             family: kind(area),
-            goal: self.goal(next),
+            goal,
             root: self.tree.dir.clone(),
             files: [&area.files[..], &area.tests, &read].concat(),
             writable: [&area.files[..], &tests].concat(),
@@ -979,8 +1052,9 @@ impl Round<'_> {
             return Ok(None);
         };
         let area = self.program.areas[next.index].id.clone();
-        let (mission, tests) = self.mission(&next);
         let job = self.id("improve", &area);
+        let (goal, lot) = self.goal(&next, Some(&job));
+        let (mission, tests) = self.mission(&next, goal);
         let path = self.dir.join("mission.json");
         save(&path, &mission)?;
         // Recorded before it is queued, so no crash can lose track of a job.
@@ -1005,27 +1079,20 @@ impl Round<'_> {
             asked_at: Some(now()),
             issue,
             repairs: idea.repairs,
+            lot,
             ..Change::default()
         });
         self.save()?;
         let at = self.tree.head()?;
         let memory = checks::home(&self.tree.dir)?;
         let project = [self.tree.dir.as_path(), Path::new(&at), &memory];
-        let on = self.program.trial;
-        let as_before = on.then(|| self.progress.trial.half(&job)).flatten();
-        self.q.improve(
-            &job,
-            self.pool,
-            &path,
-            &tests,
-            "",
-            Some((project, as_before)),
-        )?;
+        self.q
+            .improve(&job, self.pool, &path, &tests, "", Some((project, lot)))?;
         Ok(Some(job))
     }
 
     /// Whether a job is over, and whether it succeeded.
-    fn over(&self, job: &str) -> Result<Option<Option<Entry>>> {
+    fn over(&self, job: &str, keep_held: bool) -> Result<Option<Option<Entry>>> {
         if !self.q.has_job(job)? {
             return Ok(Some(None));
         }
@@ -1039,7 +1106,9 @@ impl Round<'_> {
             // Something stopped it, and nobody may ever try it again. This shift does not
             // go on with one that began with other options. One whose agent asked something
             // waits for the answer.
-            _ if (entry.status == Status::Held && entry.reason.as_deref() != Some("asked"))
+            _ if (entry.status == Status::Held
+                && !(entry.reason.as_deref() == Some("asked")
+                    || keep_held && entry.reason.as_deref() == Some("lost_calls")))
                 || entry.reason.as_deref() == Some("requires_original_mode") =>
             {
                 self.q.control(job, false).is_ok().then_some(None)
@@ -1242,16 +1311,11 @@ impl Round<'_> {
                 State::Judging => change.judge.as_ref().context("missing judge")?,
                 _ => continue,
             };
-            let Some(ended) = self.over(job)? else {
+            let Some(ended) = self.over(job, change.state == State::Writing)? else {
                 continue;
             };
             moved = true;
             let had = change.state != State::Judging || look::had(self, job)?;
-            if change.state == State::Writing
-                && let Some(rec) = self.q.get(job).ok().and_then(|e| self.q.record(&e))
-            {
-                self.progress.trial.count(&rec);
-            }
             match (change.state, ended) {
                 (State::Writing, Some(entry)) => self.judge(index, &entry)?,
                 (State::Judging, Some(entry)) => self.hear(index, &entry)?,
@@ -1271,12 +1335,19 @@ impl Round<'_> {
                 }
                 (state, _) => {
                     let job = self.q.get(&change.job);
+                    let ended = (state == State::Writing).then(|| self.ended(&change.job));
                     let change = &mut self.progress.log[index];
                     if job.is_ok_and(|j| j.status == Status::Cancelled && j.units == 0) {
                         // Somebody took it back before an agent had it, so nobody failed.
                         change.repairs = None;
                         change.turn(State::Overtaken);
                     } else if state == State::Writing {
+                        if let Some((by, why)) = ended {
+                            if change.by.is_none() {
+                                change.by = by;
+                            }
+                            change.why = why;
+                        }
                         change.turn(State::Nothing);
                     } else {
                         change.why = Some(UNFINISHED.into());
@@ -1287,6 +1358,94 @@ impl Round<'_> {
             }
         }
         Ok(moved)
+    }
+
+    /// Who wrote it, and why it failed, in Spool's own words.
+    fn ended(&self, job: &str) -> (Option<String>, Option<String>) {
+        let Ok(entry) = self.q.get(job) else {
+            return (None, Some("The job is gone.".into()));
+        };
+        let hints = self
+            .q
+            .record(&entry)
+            .and_then(|rec| {
+                rec.hint_ids
+                    .values()
+                    .rev()
+                    .find(|ids| !ids.is_empty())
+                    .cloned()
+            })
+            .unwrap_or_default();
+        let known = crate::prove::hints();
+        let told: Vec<_> = hints
+            .iter()
+            .filter_map(|id| known.get(id).cloned())
+            .collect();
+        let why = if !told.is_empty() {
+            told.join(" ")
+        } else if let Some(reason) = entry.reason.as_deref() {
+            match reason {
+                "no_new_change" => "It made no new change.".into(),
+                "earlier_patch_did_not_fit" => "The earlier patch did not fit.".into(),
+                other => other.into(),
+            }
+        } else {
+            match entry.status {
+                Status::Abandoned => "Its agent stopped.".into(),
+                Status::Cancelled => "It was cancelled.".into(),
+                Status::AlreadyPassing => "It already passed and left no change.".into(),
+                Status::Held => "It was held.".into(),
+                _ => "No attempt passed its own test.".into(),
+            }
+        };
+        (entry.writer, Some(line(&why, 600)))
+    }
+
+    /// When several failed for one reason, the leader hears Spool's own facts.
+    fn repeats(&mut self) -> Result<bool> {
+        let failed = |c: &&Change| {
+            matches!(c.state, State::Nothing | State::Broke)
+                && c.why.as_ref().is_some_and(|w| !w.is_empty())
+        };
+        let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        let rows = self.progress.log.iter().enumerate();
+        for (index, change) in rows.filter(|(_, c)| failed(c)) {
+            groups
+                .entry(change.why.clone().unwrap_or_default())
+                .or_default()
+                .push(index);
+        }
+        let mut woke = false;
+        for (why, rows) in groups {
+            if rows.len() < 2 || self.progress.heard.get(&why).copied().unwrap_or(0) >= rows.len() {
+                continue;
+            }
+            let last = *rows.last().context("missing failure")?;
+            let change = &self.progress.log[last];
+            let facts = crate::lead::Facts {
+                job: change.job.clone(),
+                agent: change.by.clone().unwrap_or_default(),
+                reason: why.clone(),
+                how_many: rows.len(),
+            };
+            let mission = self.q.get(&change.job).ok().and_then(|entry| {
+                read::<Mission>(&self.q.path(&entry.id).join("mission.json")).ok()
+            });
+            let Some(mission) = mission else {
+                continue;
+            };
+            match crate::lead::repeats(self.pool, self.q.state, &facts, &mission) {
+                Ok(_) => {
+                    self.progress.heard.insert(why, rows.len());
+                    self.save()?;
+                    woke = true;
+                }
+                Err(error) => {
+                    eprintln!("the leader could not hear of repeated failures: {error:#}")
+                }
+            }
+        }
+        Ok(woke)
     }
 
     /// Everything accepted so far takes off together, for one run of the checks.
@@ -1557,7 +1716,7 @@ fn view(
         "workers":workers.iter().map(|(id, (landed, closed))| json!({"id":id, "landed":landed, "closed":closed})).collect::<Vec<_>>(),
         "branch":program.map(|p| &p.branch), "delivery":progress.delivery.view(&tree, all),
         "issues":progress.tracker.view(), "trouble":progress.trouble,
-        "trial":progress.trial.told(program.is_some_and(|p| p.trial)),
+        "trial":progress.trials.told(),
     });
     let resting = |t: &Track| t.missing.is_some() || t.ideas.is_empty() && t.tried >= ANGLES.len();
     if all {
@@ -1699,6 +1858,7 @@ pub(crate) fn closed(state: &Path) -> Vec<(bool, Vec<String>)> {
 
 pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let id = match &action {
+        Action::Repairs { program } => return repairs::run(program),
         Action::Run(Run { id, .. })
         | Action::Status { id, .. }
         | Action::Idea { id, .. }
@@ -1710,6 +1870,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let dir = state.join("improve").join(id);
     let name = format!("improve-{id}");
     let opts = match action {
+        Action::Repairs { .. } => unreachable!(),
         Action::Status { all, .. } => {
             let mut out = view(&load(&dir)?, None, &dir, pool, running(&dir), all)?;
             if let Some(newest) = newest::view(state) {
@@ -1776,11 +1937,12 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         grounded: None,
         others: Default::default(),
     };
+    p.progress.trials.follow(p.program.trial);
     if opts.plan {
         let mut next = vec![];
         while let Some(one) = p.next()? {
             let id = p.program.areas[one.index].id.clone();
-            next.push(json!({"area":id,"angle":one.angle,"goal":p.goal(&one)}));
+            next.push(json!({"area":id,"angle":one.angle,"goal":p.goal(&one, None).0}));
             if next.len() >= p.program.areas.len().min(p.program.backlog.unwrap_or(FEW)) {
                 break;
             }
@@ -1795,7 +1957,8 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let mut found = issues::Watch::default();
     let end = Instant::now() + Duration::from_secs(opts.for_seconds);
     crate::store::patient(opts.for_seconds);
-    let generation = queue.stop_generation()?;
+    let stops = queue.stop_generation()?;
+    let generation = opts.stops_before.unwrap_or(stops);
     crate::again::begin(state, &name, opts.for_seconds, None, generation);
     let mut looker = crate::still::Looker::new(state);
     let status = loop {
@@ -1862,6 +2025,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         })?;
         let mut moved = p.collect()?;
         moved |= look::hear(&mut p)?;
+        moved |= p.repeats()?;
         // A pause finishes what is already out and asks for nothing new.
         let held = p.paused()?;
         moved |= issues::step(&mut p, &mut found, held || queue.paused()?)?;
@@ -1906,9 +2070,11 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
                 p.progress.faults.1 += usize::from(told && repaired);
             }
         }
+        trial::count(&mut p.progress);
         let log = &p.progress.log;
         let old = &log[..log.len().saturating_sub(LOG)];
-        let ended = |c: &Change| !c.state.open() && !c.unread() && !look::faulty(log, c);
+        let ended =
+            |c: &Change| !c.state.open() && !c.unread() && !look::faulty(log, c) && c.lot.is_none();
         if old.iter().all(ended) {
             for change in p.progress.log.drain(..old.len()) {
                 let (count, lines) = p.progress.past.entry(change.state).or_default();
@@ -1950,14 +2116,15 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         ship::finish(&p.dir, &mut p.progress, &mut watch);
         offer::finish(&mut p, &mut found.offers);
         // What landed last is not still being worked on.
-        issues::line_up(&mut p, &found);
+        issues::line_up(&mut p, &mut found)?;
         p.save()?;
     }
     let mut out = p.view()?;
     out["status"] = json!(status);
     if status == "changes" {
         let left = end.saturating_duration_since(Instant::now()).as_secs();
-        out["goes_on"] = json!(["--for-seconds", left.max(1).to_string()]);
+        let (left, stops) = (left.max(1).to_string(), generation.to_string());
+        out["goes_on"] = json!(["--for-seconds", left, "--stops-before", stops]);
     }
     let need = u64::from(p.program.attempts) + 2;
     if status == "resting" && !p.affords(need) {

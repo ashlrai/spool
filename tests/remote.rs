@@ -283,9 +283,12 @@ fn a_phone_sees_what_waits_and_answers_it() {
     );
     assert_eq!(
         entry["answers"],
-        json!([{"id":"retry","label":"I put it back","away":true},
-            {"id":"cancel","label":"Cancel it","away":true}])
+        json!([{"id":"retry","label":"I put it back","away":true,
+                "then":"The next agent with room goes on with it."},
+            {"id":"cancel","label":"Cancel it","away":true,
+                "then":"Nobody does this work, and nothing of it is used."}])
     );
+    assert_eq!(entry["nothing"], "If you do nothing, the work waits.");
     let retry = json!({"id":"changed-job","answer":"retry"});
     assert_eq!(post("/api/inbox", retry.clone()).0, 200);
     let started = &inbox()["entries"][0];
@@ -1746,4 +1749,30 @@ fn linking_an_unconnected_chat_service_names_the_add_command() {
             && said.contains("spool remote chat add telegram"),
         "{said}"
     );
+}
+
+#[test]
+fn a_phone_does_not_resume_the_loop_after_the_pool_changed() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    let paused = factory.root().join(".spool/improve/main/paused");
+    let hold = |on: bool| factory.post("/api/improve", &token, json!({"paused":on}));
+    assert_eq!(hold(true).0, 200);
+    assert!(paused.exists());
+
+    let path = factory.root().join("pool.json");
+    let reviewed = fs::read_to_string(&path).unwrap();
+    fs::write(&path, reviewed.replace("\"limit\":30", "\"limit\":31")).unwrap();
+    let (status, said) = hold(false);
+    assert_eq!(status, 409, "{said}");
+    assert_eq!(
+        said["error"],
+        "The pool changed. Review it in Spool on your computer"
+    );
+    assert!(paused.exists());
+    assert_eq!(hold(true).0, 200);
+
+    fs::write(&path, reviewed).unwrap();
+    assert_eq!(hold(false).0, 200);
+    assert!(!paused.exists());
 }

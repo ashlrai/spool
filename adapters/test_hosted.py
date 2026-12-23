@@ -83,6 +83,33 @@ class CodexTests(unittest.TestCase):
             time.sleep(0.05)
         self.assertEqual(state, "ended")
 
+    def test_a_look_at_codex_reads_only_the_end_of_a_long_log(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        item = json.dumps(dict(type="item.completed", text="x" * 1000)) + "\n"
+        path.write_text(item * 1000)
+        read, real = [], Path.open
+
+        def opened(path, *args, **options):
+            file = real(path, *args, **options)
+            inner = file.read
+
+            def counted(*most):
+                data = inner(*most)
+                read.append(len(data))
+                return data
+
+            file.read = counted
+            return file
+
+        for more, state in [("", "working"), ('{"type": "turn.completed"}\nBye\n', "ended")]:
+            with path.open("a") as log:
+                log.write(more)
+            read.clear()
+            with patch.object(Path, "open", opened):
+                self.assertEqual(hosted.codex_look(None, self.job), dict(state=state))
+            self.assertTrue(0 < sum(read) <= 1 << 16, sum(read))
+
     def test_codex_says_what_is_missing_and_can_be_asked_again(self):
         for how, why in [("Not logged in. Run `codex login`.", "codex login"), ("no such environment", "published")]:
             said = self.say(how, "codex", "--environment", ENVIRONMENT, "start")

@@ -32,7 +32,6 @@ import './bus.css'
 import './compute.css'
 import './connections.css'
 import './factories.css'
-import './models.css'
 import './proposals.css'
 import './providers.css'
 import './team.css'
@@ -119,7 +118,7 @@ function Content({app,state,left,customize}:{app:App;state:LayoutState;left:numb
     case 'memory':case 'network':return <Together app={app}/>
     case 'queue':return <Work key="queue" app={app}/>
     case 'usage':return <UsageView key={app.session?.token} app={app}/>
-    case 'analytics':case 'spend':case 'compute':case 'integrations':case 'models':case 'updates':
+    case 'analytics':case 'spend':case 'compute':case 'integrations':case 'updates':
       return <FleetView key={app.session!.token+app.page} app={app}/>
     case 'changes':return <Work key="changes" app={app} changes/>
     case 'improve':return <Improve key={app.session!.token} app={app}/>
@@ -185,7 +184,7 @@ function Desktop(){
       else if(key==='n'){e.preventDefault();if(app.requireTrust())app.open({type:'add'})}
       else if(key===','){e.preventDefault();app.open({type:'access'})}
       else if(key==='r'){e.preventDefault();void app.pull(true)}
-      else if(/^[0-9]$/.test(key)){e.preventDefault();app.navigate(numbered[(Number(key)||10)-1])}
+      else if(numbered[Number(key)-1]){e.preventDefault();app.navigate(numbered[Number(key)-1])}
     }
     window.addEventListener('keydown',keyboard);return()=>window.removeEventListener('keydown',keyboard)
   },[app,state])
