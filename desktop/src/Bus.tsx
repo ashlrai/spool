@@ -190,7 +190,7 @@ function Delivery({row,people,controls,saved}:{row:Receipt; people:People; contr
     {row.transport==='slack'&&controls.shared&&['awaiting_review','submitted'].includes(row.state)&&
       <button className="btn" disabled={controls.stale||!!controls.active} onClick={()=>controls.review(row)}
         title="Open the private message and check the connected Slack account. Sends nothing.">
-        <Brand id="slack" size={18}/>{row.state==='submitted'?'Review Slack receipt':'Review Slack draft'}
+        <Brand id="slack" size={20}/>{row.state==='submitted'?'Review Slack receipt':'Review Slack draft'}
       </button>}
     {row.transport==='slack'&&row.thread_root!=null&&row.state!=='awaiting_review'&&
       <p className="caption">Reply in an existing Slack thread. Check replies on the original delivery.</p>}

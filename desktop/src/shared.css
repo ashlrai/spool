@@ -61,7 +61,6 @@ dialog[open]:focus-visible,.leaderSize:focus-visible,.customize:focus-visible{ou
 .tmTabs{display:flex;align-items:center;gap:9px}
 .md li+li,.md li>:is(ul,ol),.md :is(h3,h4,h5,h6)+*,.phoneStep p,.mini .poolList section+section{margin-top:4px}
 .tmRow>svg:last-child,.poolFirst button>:first-child{justify-self:center}
-.arrange .iconButton svg{width:15px;height:15px}
 .barsSay span,.phoneTabs button{display:inline-flex;align-items:center;gap:8px}
 .barsTicks span,.stepAxis time{position:absolute;transform:translateX(-50%);white-space:nowrap}
 .modeMenu b,.modeMenu small,.phoneList b,.phoneList small{display:block}

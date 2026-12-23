@@ -61,6 +61,8 @@ button svg{pointer-events:none}
 button,nav,thead{-webkit-user-select:none;user-select:none}
 svg,img{display:block;flex-shrink:0}
 svg.lucide{stroke-width:1.75}
+/* An icon is 16 px. Many calls ask for one or two more or less, and one that asks for nothing gets 24. */
+svg.lucide:where([width="13"],[width="14"],[width="15"],[width="17"],[width="18"],[width="19"],[width="24"]){width:16px;height:16px}
 h1,h2,h3,p,pre{margin:0}
 h1,h2,h3,b,strong{color:var(--ink)}
 h1,h2,h3{font-weight:630;line-height:1.25}
