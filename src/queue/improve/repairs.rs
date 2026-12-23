@@ -320,6 +320,7 @@ fn proposal(
             "missing repair test evidence"
         );
         let reached = match ecosystem {
+            _ if repair["reachability_method"].is_string() => reachability(repair),
             Ecosystem::Npm => reachability(repair),
             Ecosystem::Go => "Reached: unknown. No Go reachability analysis was performed.".into(),
             Ecosystem::Cargo => {
@@ -346,6 +347,27 @@ fn proposal(
 mod tests {
     use super::NPM_FILES as FILES;
     use super::*;
+
+    #[test]
+    fn repair_pr_evidence_keeps_the_source_location_and_method() {
+        for (file, method) in [
+            (
+                "app.py",
+                "Static scan of committed Python imports; normalized package name is a guess",
+            ),
+            (
+                "lib/app.rb",
+                "Static scan of committed Ruby literal require calls",
+            ),
+        ] {
+            let report = json!({"reached":"imported","reachability_location":{"file":file,"line":7},
+                                "reachability_method":method});
+            let body = reachability(&report);
+            assert!(body.contains(&format!("Reached: imported (`{file}:7`)")));
+            assert!(body.contains(&format!("Method: {method}")));
+            assert!(body.contains("not proof that the vulnerable code runs"));
+        }
+    }
 
     fn prepare(path: &Path, scan: impl Fn(&Path) -> Result<Value>) -> Result<Value> {
         super::prepare(path, |repo, ecosystem| {
@@ -627,9 +649,11 @@ esac
             assert!(matches!(ecosystem, Ecosystem::Go));
             Ok(json!({"base":go_base,"repairs":[
                 {"status":"tested","package":"example.org/a","version":"1.0.0","fixed":"1.0.1","patch":first_go,
-                 "advisories":["GO-2026-0001"],"test_exit":0,"reachability":"unknown"},
+                 "advisories":["GO-2026-0001"],"test_exit":0,"reached":"imported",
+                 "reachability_location":{"file":"main.go","line":3},"reachability_method":"Static scan of committed Go source"},
                 {"status":"tested","package":"example.org/b","version":"1.0.0","fixed":"1.0.1","patch":second_go,
-                 "advisories":["GO-2026-0002"],"test_exit":0,"reachability":"unknown"},
+                 "advisories":["GO-2026-0002"],"test_exit":0,"reached":"unknown",
+                 "reachability_method":"Static scan of committed Go source"},
                 {"status":"tests_failed","package":"example.org/c"}
             ]}))
         };
@@ -692,7 +716,12 @@ esac
                 advisory,
                 "Fixed version: `1.0.1`",
                 "go test -mod=readonly -count=1 -json ./...` passed",
-                "Reached: unknown. No Go reachability analysis was performed.",
+                if advisory == "GO-2026-0001" {
+                    "Reached: imported (`main.go:3`)"
+                } else {
+                    "Reached: unknown."
+                },
+                "Method: Static scan of committed Go source",
             ] {
                 assert!(body.contains(evidence), "{body}");
             }
@@ -748,9 +777,11 @@ esac
             assert!(matches!(ecosystem, Ecosystem::Cargo));
             Ok(json!({"base":cargo_base,"repairs":[
                 {"status":"tested","package":"alpha","version":"1.0.0","fixed":"1.0.1","patch":first_cargo,
-                 "advisories":["RUSTSEC-2026-0001"],"test_exit":0,"reachability":"unknown"},
+                 "advisories":["RUSTSEC-2026-0001"],"test_exit":0,"reached":"imported",
+                 "reachability_location":{"file":"src/lib.rs","line":1},"reachability_method":"Static scan of committed Rust use declarations"},
                 {"status":"tested","package":"beta","version":"1.0.0","fixed":"1.0.1","patch":second_cargo,
-                 "advisories":["RUSTSEC-2026-0002"],"test_exit":0,"reachability":"unknown"},
+                 "advisories":["RUSTSEC-2026-0002"],"test_exit":0,"reached":"not imported",
+                 "reachability_method":"Static scan of committed Rust use declarations"},
                 {"status":"tests_failed","package":"gamma"}
             ]}))
         };
@@ -810,7 +841,12 @@ esac
                 advisory,
                 "Fixed version: `1.0.1`",
                 "cargo test --locked --color never` passed",
-                "Reached: unknown. No Cargo reachability analysis was performed.",
+                if name == "alpha" {
+                    "Reached: imported (`src/lib.rs:1`)"
+                } else {
+                    "Reached: not imported."
+                },
+                "Method: Static scan of committed Rust use declarations",
             ] {
                 assert!(body.contains(evidence), "{body}");
             }

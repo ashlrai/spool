@@ -66,6 +66,48 @@ LAYOUTS = {
 }
 
 
+class RepairImportEvidenceTests(unittest.TestCase):
+    def test_committed_imports_keep_positive_evidence_when_dynamic_loads_are_present(self):
+        cases = [
+            ("Go", "app.go", "example.org/pkg", "example.org/decoy",
+             'package app\n// import "example.org/decoy"\nimport alias "example.org/pkg/sub"\n'
+             'import loader "plugin"\nvar _ = loader.Open(name)\n'),
+            ("crates.io", "lib.rs", "good-crate", "decoy",
+             'const TEXT: &str = r#"extern crate decoy;"#;\n'
+             '/* nested /* comment */ use decoy; */\nuse good_crate::item;\ninclude!(name);\n'),
+            ("PyPI", "app.py", "good-pkg", "decoy",
+             '"""import decoy"""\nfrom importlib import import_module as load\nimport good_pkg.core\nload(name)\n'),
+            ("RubyGems", "app.rb", "good-gem", "decoy",
+             '# require "decoy"\ntext = "require \'decoy\'"\nrequire "good-gem"\nrequire(name)\n'),
+        ]
+        with tempfile.TemporaryDirectory() as folder:
+            repo = Path(folder)
+            root = repo / "project"
+            root.mkdir()
+            for _, file, _, _, source in cases:
+                (root / file).write_text(source, encoding="utf-8")
+            (repo / "outside.py").write_text("import decoy\n", encoding="utf-8")
+            for args in (["init", "-q"], ["add", "project", "outside.py"],
+                         ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                          "commit", "-qm", "Fixture"]):
+                news.repair_command(repo, ["git", *args])
+            (root / "app.py").write_text("import decoy\n", encoding="utf-8")
+            (root / "untracked.py").write_text("import decoy\n", encoding="utf-8")
+            for ecosystem, file, positive, absent, _ in cases:
+                with self.subTest(ecosystem=ecosystem):
+                    evidence = news.pinned_import_evidence(root, [positive, absent], ecosystem)
+                    self.assertEqual(evidence[positive]["reached"], "imported")
+                    self.assertEqual(evidence[positive]["reachability_location"], {"file": file, "line": 3})
+                    self.assertEqual(evidence[absent]["reached"], "unknown")
+                    self.assertNotIn("reachability_location", evidence[absent])
+                    self.assertIn("committed", evidence[absent]["reachability_method"])
+
+    def test_ruby_computed_require_and_rust_nested_uses_do_not_mistake_literals_for_loads(self):
+        self.assertEqual(news.ruby_literal_imports('require("decoy" + name)\n'), ([], False))
+        self.assertEqual(news.rust_literal_imports("use {foo::{decoy, bar}, r#good::x};\nextern crate another;"),
+                         ([("foo", 1), ("good", 1), ("another", 2)], True))
+
+
 class PypiRepairTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -98,6 +140,7 @@ class PypiRepairTests(unittest.TestCase):
         (self.root / "Pipfile").write_text(self.manifest, encoding="utf-8")
         self.write_lock(self.root, self.lock)
         (self.root / "test_project.py").write_text("# pinned test source\n", encoding="utf-8")
+        (self.root / "app.py").write_text("# import broken\nfrom good_pkg.tools import run\n", encoding="utf-8")
         self.command = news.repair_command
         self.git(self.repo, "init", "-q")
         self.git(self.repo, "add", "project")
@@ -179,7 +222,9 @@ class PypiRepairTests(unittest.TestCase):
 
     def test_pypi_repairs_only_tested_public_direct_pins(self):
         single = self.single()
-        self.assertEqual(single["reachability"], "unknown")
+        self.assertEqual(single["reached"], "imported")
+        self.assertEqual(single["reachability_location"], {"file": "app.py", "line": 2})
+        self.assertIn("normalized distribution name as a guess", single["reachability_method"])
         self.assertIn('+"Good_Pkg" = "==1.1" # keep this', single["patch"])
         self.assertIn('+      "version": "==1.1"', single["patch"])
         failed = self.single("broken")
@@ -204,6 +249,9 @@ class PypiRepairTests(unittest.TestCase):
         self.assertEqual(batch["base"], base)
         self.assertEqual((batch["checked"], batch["skipped"], batch["tested_repairs"]), (4, 3, 1))
         rows = {row["package"]: row for row in batch["repairs"]}
+        self.assertEqual({name: row["reached"] for name, row in rows.items()},
+                         {"good-pkg": "imported", "broken": "not imported", "unfixed": "not imported"})
+        self.assertIn("as a guess", rows["broken"]["reachability_method"])
         self.assertEqual(rows["good-pkg"]["patch"], single["patch"])
         self.assertEqual(rows["broken"]["attempts"], [{"fixed": "1.1", "status": "tests_failed", "test_exit": 1}])
         self.assertNotIn("patch", rows["broken"])
@@ -211,6 +259,15 @@ class PypiRepairTests(unittest.TestCase):
         self.assertIn("Remove or replace", rows["unfixed"]["fixes"][0]["mitigation"])
         subprocess.run(["git", "apply", "--check", "-"], cwd=self.repo, input=single["patch"].encode(), check=True)
         self.assertEqual(self.git(self.repo, "status", "--porcelain"), "")
+
+    def test_pypi_uses_top_level_names_only_from_the_lock(self):
+        self.lock["default"]["good-pkg"]["top_level.txt"] = "different_module\n"
+        self.write_lock(self.root, self.lock)
+        (self.root / "app.py").write_text("import good_pkg\nimport different_module\n", encoding="utf-8")
+        self.commit()
+        result = self.single()
+        self.assertEqual(result["reachability_location"], {"file": "app.py", "line": 2})
+        self.assertIn("top_level.txt from Pipfile.lock", result["reachability_method"])
 
     def test_pypi_rejects_other_lock_changes_and_requires_a_passing_test(self):
         for self.drift, message in (("lock", "selected locked package"), ("sync", "installation changed"),
@@ -338,6 +395,7 @@ BUNDLED WITH
         (self.root / "Gemfile").write_text(self.manifest, encoding="utf-8")
         (self.root / "Gemfile.lock").write_text(self.lock, encoding="utf-8")
         (self.root / "Rakefile").write_text("# original tests\n", encoding="utf-8")
+        (self.root / "app.rb").write_text("# require 'broken'\nKernel.require('good-gem/version')\n", encoding="utf-8")
         self.command = news.repair_command
         self.git("init", "-q")
         self.git("add", "nested")
@@ -452,7 +510,8 @@ BUNDLED WITH
         config.write_text("[color]\nui = always\n", encoding="utf-8")
         with patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(config)}):
             single = self.single()
-        self.assertEqual((single["reachability"], single["tested_repairs"]), ("unknown", 1))
+        self.assertEqual((single["reached"], single["tested_repairs"]), ("imported", 1))
+        self.assertEqual(single["reachability_location"], {"file": "app.rb", "line": 2})
         self.assertIn("+gem(\"good-gem\", '= 1.1') # keep this", single["patch"])
         self.assertIn("+    good-gem (1.1-x86_64-linux)", single["patch"])
         self.assertNotIn("\x1b[", single["patch"])
@@ -478,6 +537,8 @@ BUNDLED WITH
         self.assertEqual(batch["base"], base)
         self.assertEqual((batch["checked"], batch["skipped"], batch["tested_repairs"]), (3, 4, 1))
         repairs = {row["package"]: row for row in batch["repairs"]}
+        self.assertEqual({name: row["reached"] for name, row in repairs.items()},
+                         {"good-gem": "imported", "broken": "not imported", "unfixed": "not imported"})
         self.assertEqual(repairs["good-gem"]["patch"], single["patch"])
         self.assertEqual(repairs["broken"]["attempts"], [{"fixed": "1.1", "status": "tests_failed", "test_exit": 1}])
         self.assertNotIn("patch", repairs["broken"])
@@ -598,8 +659,11 @@ class CargoRepairTests(unittest.TestCase):
         return news.cargo_repair(self.root, name, "RUSTSEC-2026-0001", "1.0.1")
 
     def test_cargo_repairs_only_tested_public_direct_pins(self):
+        (self.root / "app.rs").write_text("// use broken;\nuse {good::item, std::io};\n", encoding="utf-8")
+        self.commit(self.root.parent, ["app.rs"])
         single = self.single()
-        self.assertEqual(single["reachability"], "unknown")
+        self.assertEqual(single["reached"], "imported")
+        self.assertEqual(single["reachability_location"], {"file": "app.rs", "line": 2})
         self.assertIn('+good = "=1.0.1" # preserve this', single["patch"])
         self.assertIn('+version = "1.0.1"', single["patch"])
         failed = self.single("broken")
@@ -612,6 +676,8 @@ class CargoRepairTests(unittest.TestCase):
         batch = news.cargo_repair_all(self.root)
         self.assertEqual((batch["checked"], batch["skipped"], batch["tested_repairs"]), (3, 2, 1))
         rows = {row["package"]: row for row in batch["repairs"]}
+        self.assertEqual({name: row["reached"] for name, row in rows.items()},
+                         {"good": "imported", "broken": "not imported", "unfixed": "not imported"})
         self.assertEqual(rows["good"]["patch"], single["patch"])
         self.assertEqual(rows["broken"]["attempts"], [
             {"fixed": "1.0.1", "status": "tests_failed", "test_exit": 101},
@@ -684,6 +750,10 @@ class GoRepairTests(unittest.TestCase):
         (self.root / "go.mod").write_text(self.manifest, encoding="utf-8")
         (self.root / "go.sum").write_text("example.org/good v1.0.0 h1:old=\n", encoding="utf-8")
         (self.root / "module_test.go").write_text("package project\n", encoding="utf-8")
+        (self.root / "app.go").write_text(
+            'package project\nimport (\n good "example.org/good/tools"\n // "example.org/broken"\n)\n',
+            encoding="utf-8",
+        )
         self.command = news.repair_command
         for args in (["init", "-q"], ["add", "module"],
                      ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
@@ -759,7 +829,8 @@ class GoRepairTests(unittest.TestCase):
     def test_single_and_batch_test_independent_go_repairs_without_touching_checkout(self):
         single = self.single()
         self.assertEqual((single["tested_repairs"], single["fixed"]), (1, "1.0.1"))
-        self.assertEqual(single["reachability"], "unknown")
+        self.assertEqual(single["reached"], "imported")
+        self.assertEqual(single["reachability_location"], {"file": "app.go", "line": 3})
         failed = self.single("broken")
         self.assertEqual(failed["status"], "tests_failed")
         self.assertNotIn("patch", failed)
@@ -771,6 +842,8 @@ class GoRepairTests(unittest.TestCase):
         batch = news.go_repair_all(self.root)
         self.assertEqual((batch["checked"], batch["skipped"], batch["tested_repairs"]), (3, 1, 1))
         rows = {row["package"].split("/")[-1]: row for row in batch["repairs"]}
+        self.assertEqual({name: row["reached"] for name, row in rows.items()},
+                         {"good": "imported", "broken": "not imported", "unfixed": "not imported"})
         self.assertEqual(rows["good"]["patch"], single["patch"])
         self.assertIn("+require example.org/good v1.0.1\n", single["patch"])
         self.assertIn("+example.org/good v1.0.1 h1:fixed=", single["patch"])

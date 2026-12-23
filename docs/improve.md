@@ -152,13 +152,13 @@ For a standalone Go module at the repository root, use `"go_repairs":
 "dependencies"` and let that area edit both `go.mod` and `go.sum`. Add
 `"go_repair_prs": "main"` to push and open Go repair pull requests. The same
 command and delivery rules apply; Go PRs record the project's passing
-`go test` result and say Go reachability is unknown.
+`go test` result and its static import evidence.
 
 For a standalone Cargo package at the repository root, use `"cargo_repairs":
 "dependencies"` and let that area edit both `Cargo.toml` and `Cargo.lock`.
 Add `"cargo_repair_prs": "main"` to push and open Cargo repair pull
-requests. Cargo PRs record the passing `cargo test --locked` result and say
-Cargo reachability is unknown.
+requests. Cargo PRs record the passing `cargo test --locked` result and its
+static import evidence.
 
 Enable npm, Go, and Cargo independently. When more than one is enabled,
 the report gives totals and a separate report for each under `ecosystems`.

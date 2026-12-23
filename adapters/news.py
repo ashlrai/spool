@@ -15,6 +15,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
+import ast
 import hashlib
 import html
 import http.client
@@ -86,7 +87,7 @@ PYPI_VERSION = re.compile(
     r"(?:\+[a-z0-9]+(?:[-_.][a-z0-9]+)*)?",
     re.IGNORECASE | re.ASCII,
 )
-PIPENV_PIN_FIELDS = {"version", "hashes", "index", "markers", "extras", "no_binary"}
+PIPENV_PIN_FIELDS = {"version", "hashes", "index", "markers", "extras", "no_binary", "top_level.txt"}
 GO_MODULE = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:/[a-zA-Z0-9_.~-]+)*")
 GO_VERSION = re.compile(rf"v{SEMVER_VERSION.pattern}")
 GO_FIX_VERSION = re.compile(rf"v?{SEMVER_VERSION.pattern}")
@@ -558,12 +559,13 @@ def advisories(path, fixes=False):
             "findings": findings}
 
 
-def repair_command(root, args, *, capture=False, check=True, timeout=240, env=None):
+def repair_command(root, args, *, capture=False, check=True, timeout=240, env=None, data=None):
     try:
-        with subprocess.Popen(args, cwd=root, env=env, stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+        with subprocess.Popen(args, cwd=root, env=env, stdin=subprocess.PIPE if data is not None else None,
+                              stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL, start_new_session=os.name == "posix") as child:
             try:
-                stdout, _ = child.communicate(timeout=timeout)
+                stdout, _ = child.communicate(input=data, timeout=timeout)
             except subprocess.TimeoutExpired:
                 if os.name != "posix":
                     child.kill()
@@ -929,6 +931,272 @@ def npm_repair_all(project):
                 "tested_repairs": sum(repair["status"] == "tested" for repair in repairs), "repairs": repairs}
 
 
+SOURCE_STRING = r'''"(?:[^"\\\n]|\\[^\n])*"'''
+SOURCE_WORD = r"(?:[^\W\d]|_)\w*"
+GO_IMPORT_TOKENS = re.compile(
+    rf"(?P<skip>//[^\n]*|\s+)|(?P<block>/\*)|{SOURCE_STRING}|{SOURCE_WORD}|"
+    r"'(?:[^'\\\n]|\\[^\n])*'|\x60[^\x60]*\x60|."
+)
+RUST_IMPORT_TOKENS = re.compile(
+    rf"(?P<skip>//[^\n]*|\s+)|(?P<block>/\*)|(?P<raw>(?:br|cr|r)(?P<hash>\#*)\")|"
+    rf'"(?:[^"\\]|\\[\s\S])*"|(?:r\#)?{SOURCE_WORD}|::|'
+    r"'(?:[^'\\\n]|\\(?:u\{[0-9a-fA-F_]+\}|x[0-9a-fA-F]{2}|[^\n]))'|."
+)
+RUBY_IMPORT_TOKENS = re.compile(
+    r"(?P<skip>#[^\n]*|\s+|^=begin(?:[ \t][^\n]*)?\n.*?^=end(?=[ \t\n]|$))|"
+    r"""(?P<unsupported>^=begin\b|^__END__\b|<<[-~]?['"]?\w|%[qQwWiIrxs]?[^\w\s=]|[/\x60])|"""
+    rf'''"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|{SOURCE_WORD}|&&|\|\||::|.''',
+    re.M | re.S,
+)
+IMPORT_SCANS = {
+    "Go": ({".go"}, "Static scan of committed Go source for literal import paths under the module"),
+    "crates.io": ({".rs"}, "Static scan of committed Rust use and extern crate declarations"
+                  " (crate name with hyphens replaced by underscores)"),
+    "PyPI": ({".py", ".pyi"}, "Static scan of committed Python import and from declarations"),
+    "RubyGems": ({".rb", ".rake", ".gemspec", ".ru"}, "Static scan of committed Ruby source for literal require calls"
+                 " (first path segment matched to the gem name)"),
+}
+
+
+def import_tokens(source, pattern):
+    tokens, pos, line = [], 0, 1
+    while pos < len(source):
+        token = pattern.match(source, pos)
+        end = token.end()
+        if token.lastgroup == "block":
+            depth = 1
+            markers = re.compile(r"/\*|\*/" if pattern is RUST_IMPORT_TOKENS else r"\*/")
+            for marker in markers.finditer(source, end):
+                depth += 1 if marker[0] == "/*" else -1
+                if not depth:
+                    end = marker.end()
+                    break
+            if depth:
+                return tokens, False
+        elif pattern is RUST_IMPORT_TOKENS and token["raw"]:
+            terminator = '"' + token["hash"]
+            end = source.find(terminator, end)
+            if end == -1:
+                return tokens, False
+            end += len(terminator)
+            tokens.append(("", line))
+        elif pattern is RUBY_IMPORT_TOKENS and token["unsupported"]:
+            return tokens, token[0] == "__END__"
+        elif token[0] in ('"', "\x60") or token[0] == "'" and pattern is not RUST_IMPORT_TOKENS:
+            return tokens, False
+        elif token.lastgroup != "skip":
+            if pattern is RUBY_IMPORT_TOKENS and token[0].startswith('"') and "#{" in token[0]:
+                return tokens, False
+            tokens.append((token[0], line))
+        line += source.count("\n", pos, end)
+        pos = end
+    return tokens, True
+
+
+def go_literal_imports(source):
+    tokens, complete = import_tokens(source, GO_IMPORT_TOKENS)
+    found = []
+    for i, (token, _) in enumerate(tokens):
+        if token != "import":
+            continue
+        group = i + 1 < len(tokens) and tokens[i + 1][0] == "("
+        cursor = i + 2 if group else i + 1
+        while cursor < len(tokens):
+            target, line = tokens[cursor]
+            cursor += 1
+            if group and target in (")", ";"):
+                if target == ")":
+                    break
+                continue
+            if target == "." or re.fullmatch(SOURCE_WORD, target):
+                if cursor >= len(tokens):
+                    complete = False
+                    break
+                target, line = tokens[cursor]
+                cursor += 1
+            if not target.startswith(('"', "\x60")) or "\\" in target:
+                complete = False
+                break
+            path = target[1:-1]
+            found.append((path, line))
+            if path == "plugin":
+                complete = False
+            if not group:
+                break
+        else:
+            complete = False
+    return found, complete
+
+
+def rust_literal_imports(source):
+    tokens, complete = import_tokens(source, RUST_IMPORT_TOKENS)
+    found = []
+    for i, (token, _) in enumerate(tokens):
+        if token in ("libloading", "dlopen", "LoadLibraryA", "LoadLibraryW", "include"):
+            complete = False
+        if token == "extern" and i + 2 < len(tokens) and tokens[i + 1][0] == "crate":
+            crate, line = tokens[i + 2]
+            found.append((crate.removeprefix("r#"), line))
+        elif token == "use":
+            want_root, levels = True, []
+            for j in range(i + 1, len(tokens)):
+                part, line = tokens[j]
+                if part == ";" or part == "}" and not levels:
+                    break
+                if part == "{":
+                    levels.append(not want_root)
+                    want_root = True
+                elif part == "}":
+                    levels.pop()
+                    want_root = False
+                elif part == "," and levels:
+                    want_root = True
+                elif part != "::" and want_root:
+                    crate = part.removeprefix("r#")
+                    if not any(levels) and re.fullmatch(SOURCE_WORD, crate):
+                        found.append((crate, line))
+                    want_root = False
+    return found, complete
+
+
+def python_literal_imports(source):
+    tree = ast.parse(source)
+    found, dynamic = [], {"__import__", "import_module", "exec", "eval", "run_module", "run_path",
+                          "spec_from_file_location", "SourceFileLoader"}
+    importlib_names = {"importlib"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            found.extend((alias.name.split(".")[0], getattr(alias, "lineno", node.lineno)) for alias in node.names)
+            importlib_names.update(alias.asname for alias in node.names
+                                   if alias.name == "importlib" and alias.asname)
+        elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
+            found.append((node.module.split(".")[0], node.lineno))
+            if node.module.split(".")[0] in ("builtins", "importlib", "runpy"):
+                dynamic.update(alias.asname for alias in node.names if alias.name in dynamic and alias.asname)
+    complete = not any(isinstance(node, ast.Name) and node.id in dynamic
+                       or isinstance(node, ast.Attribute) and node.attr in dynamic
+                       or isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "getattr"
+                       and node.args and isinstance(node.args[0], ast.Name) and node.args[0].id in importlib_names
+                       for node in ast.walk(tree))
+    return found, complete
+
+
+def ruby_literal_imports(source):
+    tokens, complete = import_tokens(source, RUBY_IMPORT_TOKENS)
+    found = []
+    for i, (token, line) in enumerate(tokens):
+        if token in ("autoload", "load", "eval", "class_eval", "instance_eval", "send", "public_send", "__send__",
+                     "alias", "alias_method"):
+            complete = False
+        if token not in ("require", "require_relative") or i and tokens[i - 1][0] in ("def", ":"):
+            continue
+        start = i + 1
+        call = start < len(tokens) and tokens[start][0] == "("
+        start += call
+        target = tokens[start][0] if start < len(tokens) else ""
+        after, next_line = tokens[start + 1] if start + 1 < len(tokens) else ("", line)
+        if (not target.startswith(("'", '"')) or "\\" in target or target.startswith('"') and "#" in target
+                or (after != ")" if call else next_line == line and after not in (
+                    "", ";", ")", "]", "}", "if", "unless", "and", "or", "&&", "||"))):
+            complete = False
+        elif token == "require":
+            found.append((target[1:-1].split("/")[0].removesuffix(".rb"), line))
+    return found, complete
+
+
+def committed_imports(root, ecosystem):
+    extensions, _ = IMPORT_SCANS[ecosystem]
+    scan = {"Go": go_literal_imports, "crates.io": rust_literal_imports,
+            "PyPI": python_literal_imports, "RubyGems": ruby_literal_imports}[ecosystem]
+    found, blobs, complete = {}, [], True
+    remaining = 16 * 1024 * 1024
+    try:
+        entries = repair_command(root, ["git", "ls-tree", "-r", "-l", "-z", "HEAD", "--", "."],
+                                 capture=True).stdout
+        for entry in entries.rstrip(b"\0").split(b"\0") if entries else ():
+            header, raw = entry.split(b"\t", 1)
+            mode, kind, oid, size = header.split()
+            if mode in (b"120000", b"160000"):
+                complete = False
+                continue
+            path = Path(os.fsdecode(raw))
+            if path.suffix not in extensions and not (ecosystem == "RubyGems" and path.name in ("Rakefile", "Gemfile")):
+                continue
+            size = int(size)
+            if kind != b"blob" or size > min(1024 * 1024, remaining):
+                complete = False
+                continue
+            try:
+                name = raw.decode("utf-8")
+            except UnicodeError:
+                complete = False
+                continue
+            remaining -= size
+            blobs.append((name, oid, size))
+        if blobs:
+            content = repair_command(root, ["git", "cat-file", "--batch"], capture=True,
+                                     data=b"".join(oid + b"\n" for _, oid, _ in blobs)).stdout
+            offset = 0
+            for filename, oid, size in blobs:
+                start = content.index(b"\n", offset) + 1
+                if (content[offset:start].split() != [oid, b"blob", str(size).encode()]
+                        or content[start + size:start + size + 1] != b"\n"):
+                    return found, False
+                offset = start + size + 1
+                try:
+                    source = content[start:start + size].decode("utf-8-sig")
+                    source = source.replace("\r\n", "\n").replace("\r", "\n")
+                    imports, covered = scan(source)
+                    complete &= covered
+                    for target, line in sorted(imports, key=lambda match: match[1]):
+                        found.setdefault(target, {"file": filename, "line": line})
+                except (ValueError, SyntaxError, RecursionError):
+                    complete = False
+    except (OSError, ValueError):
+        complete = False
+    return found, complete
+
+
+def pinned_import_evidence(root, names, ecosystem, top_levels=None, modules=None):
+    names = set(names)
+    if not names:
+        return {}
+    found, complete = committed_imports(root, ecosystem)
+    method = IMPORT_SCANS[ecosystem][1]
+    if ecosystem == "Go":
+        by_module = {}
+        modules = set(modules) if modules is not None else names
+        for target, location in found.items():
+            while target and target not in modules:
+                target = target.rpartition("/")[0]
+            if target:
+                by_module.setdefault(target, location)
+        found = by_module
+    evidence = {}
+    for name in names:
+        label = method
+        aliases = (name.replace("-", "_") if ecosystem == "crates.io" else name,)
+        if ecosystem == "PyPI":
+            if top_levels and (locked := top_levels.get(name)):
+                aliases = locked
+                label += " using top_level.txt from Pipfile.lock"
+            else:
+                aliases = (name.replace("-", "_"),)
+                label += " using the normalized distribution name as a guess (no top_level.txt in Pipfile.lock)"
+        location = next((found[alias] for alias in aliases if alias in found), None)
+        evidence[name] = {"reached": "imported" if location else "not imported" if complete else "unknown",
+                          "reachability_method": label,
+                          **({"reachability_location": location} if location else {})}
+    return evidence
+
+
+def add_import_evidence(root, findings, ecosystem, **options):
+    evidence = pinned_import_evidence(root, (finding["package"] for finding in findings), ecosystem, **options)
+    for finding in findings:
+        del finding["reachability"]
+        finding.update(evidence[finding["package"]])
+
+
 def npm_repair_cause(project, finding):
     def test(clone, relative, name, fixed):
         before = npm_repair_files(clone / relative)
@@ -1009,7 +1277,8 @@ def go_direct(clone, relative):
     selected = go_selected(root, clone.parent) if direct else {}
     if go_repair_files(root) != [manifest, sums]:
         raise ValueError("Go repair needs a baseline that does not change module files on listing")
-    return {name: version[1:] for name, version in direct.items() if selected.get(name) == version}, len(required)
+    return ({name: version[1:] for name, version in direct.items() if selected.get(name) == version},
+            len(required), selected)
 
 
 def go_sum_rows(raw):
@@ -1069,14 +1338,15 @@ def go_repair(project, name, advisory, fixed):
         raise ValueError("expected a Go module, advisory ID and exact fixed version")
     fixed = fixed.removeprefix("v")
     with repair_checkout(project) as (clone, relative):
-        versions, _ = go_direct(clone, relative)
+        versions, _, selected = go_direct(clone, relative)
         version = versions.get(name)
         if version is None:
             raise ValueError("Go repair needs a selected direct module in go.mod")
         if advisory not in osv_matches([(name, version)], "Go")[0]:
             raise ValueError("OSV does not match the advisory to the current version")
         fixes = osv_fixes(advisory, {name}, "Go").get(name)
-        report = {"version": 1, "package": name, "advisory": advisory, "from": version, "reachability": "unknown"}
+        evidence = pinned_import_evidence(clone / relative, [name], "Go", modules=selected)[name]
+        report = {"version": 1, "package": name, "advisory": advisory, "from": version, **evidence}
         if fixes == []:
             return {**report, "status": "no_fixed_version_listed", "tested_repairs": 0,
                     "mitigation": GO_REPAIR_MITIGATION}
@@ -1092,8 +1362,9 @@ def go_repair_all(project):
     with repair_checkout(project) as (clone, relative):
         base = repair_command(clone, ["git", "rev-parse", "HEAD"], capture=True).stdout.decode("ascii").strip()
         root = clone / relative
-        versions, total = go_direct(clone, relative)
+        versions, total, selected = go_direct(clone, relative)
         findings = advisory_findings(sorted(versions.items()), "Go")
+        add_import_evidence(root, findings, "Go", modules=selected)
         add_fix_evidence(findings, "Go", GO_REPAIR_MITIGATION)
         repairs = [repair_cause(root, finding, "Go", go_test_pin) for finding in findings]
         return {"version": 1, "source": "osv", "base": base, "checked": len(versions),
@@ -1243,7 +1514,8 @@ def cargo_repair(project, name, advisory, fixed):
         if advisory not in osv_matches([(name, version)], "crates.io")[0]:
             raise ValueError("OSV does not match the advisory to the current version")
         fixes = osv_fixes(advisory, {name}, "crates.io").get(name)
-        report = {"version": 1, "package": name, "advisory": advisory, "from": version, "reachability": "unknown"}
+        evidence = pinned_import_evidence(clone / relative, [name], "crates.io")[name]
+        report = {"version": 1, "package": name, "advisory": advisory, "from": version, **evidence}
         if fixes == []:
             return {**report, "status": "no_fixed_version_listed", "tested_repairs": 0,
                     "mitigation": "Remove or replace the dependency and verify it is absent from the lockfile."}
@@ -1260,6 +1532,7 @@ def cargo_repair_all(project):
         base = repair_command(clone, ["git", "rev-parse", "HEAD"], capture=True).stdout.decode("ascii").strip()
         versions, total = cargo_direct(clone, relative)
         findings = advisory_findings(sorted(versions.items()), "crates.io")
+        add_import_evidence(clone / relative, findings, "crates.io")
         add_fix_evidence(findings, "crates.io")
         repairs = [repair_cause(clone / relative, finding, "crates.io", cargo_test_pin) for finding in findings]
         return {"version": 1, "source": "osv", "base": base, "checked": len(versions),
@@ -1326,6 +1599,19 @@ def pipenv_pins(manifest, raw):
                 and lock[group][key].get("index", first_index) == first_index):
             pins[name] = version, group, key, start, end
     return lock, pins, len(declared)
+
+
+def pypi_top_levels(lock, pins):
+    result = {}
+    for name, (_, group, key, _, _) in pins.items():
+        data = lock[group][key].get("top_level.txt")
+        if isinstance(data, str):
+            data = data.splitlines()
+        if isinstance(data, list):
+            aliases = tuple(item.strip() for item in data if isinstance(item, str) and item.strip().isidentifier())
+            if aliases:
+                result[name] = aliases
+    return result
 
 
 def pipenv_repair_command(root, workspace, args, **options):
@@ -1409,14 +1695,16 @@ def pypi_repair(project, name, advisory, fixed):
     if not name or not ADVISORY_ID.fullmatch(advisory) or not PYPI_VERSION.fullmatch(fixed):
         raise ValueError("expected a PyPI package, advisory ID and exact fixed version")
     with repair_checkout(project) as (clone, relative):
-        _, pins, _ = pipenv_pins(*pipenv_repair_files(clone / relative))
+        root = clone / relative
+        lock, pins, _ = pipenv_pins(*pipenv_repair_files(root))
         if name not in pins:
             raise ValueError("PyPI repair needs an exact direct public PyPI pin")
         version = pins[name][0]
         if advisory not in osv_matches([(name, version)], "PyPI")[0]:
             raise ValueError("OSV does not match the advisory to the current version")
         fixes = osv_fixes(advisory, {name}, "PyPI").get(name)
-        report = {"version": 1, "package": name, "advisory": advisory, "from": version, "reachability": "unknown"}
+        evidence = pinned_import_evidence(root, [name], "PyPI", top_levels=pypi_top_levels(lock, pins))[name]
+        report = {"version": 1, "package": name, "advisory": advisory, "from": version, **evidence}
         if fixes == []:
             return {**report, "status": "no_fixed_version_listed", "tested_repairs": 0,
                     "mitigation": "Remove or replace the dependency and verify it is absent from the lockfile."}
@@ -1432,8 +1720,9 @@ def pypi_repair_all(project):
     with repair_checkout(project) as (clone, relative):
         base = repair_command(clone, ["git", "rev-parse", "HEAD"], capture=True).stdout.decode("ascii").strip()
         root = clone / relative
-        _, pins, total = pipenv_pins(*pipenv_repair_files(root))
+        lock, pins, total = pipenv_pins(*pipenv_repair_files(root))
         findings = advisory_findings(sorted((name, pin[0]) for name, pin in pins.items()), "PyPI")
+        add_import_evidence(root, findings, "PyPI", top_levels=pypi_top_levels(lock, pins))
         add_fix_evidence(findings, "PyPI")
         repairs = [repair_cause(root, finding, "PyPI", pipenv_test_pin) for finding in findings]
         return {"version": 1, "source": "osv", "base": base, "checked": len(pins),
@@ -1613,7 +1902,8 @@ def rubygems_repair(project, name, advisory, fixed):
         if advisory not in osv_matches([(name, version)], "RubyGems")[0]:
             raise ValueError("OSV does not match the advisory to the current version")
         fixes = osv_fixes(advisory, {name}, "RubyGems").get(name)
-        report = {"version": 1, "package": name, "advisory": advisory, "from": version, "reachability": "unknown"}
+        evidence = pinned_import_evidence(root, [name], "RubyGems")[name]
+        report = {"version": 1, "package": name, "advisory": advisory, "from": version, **evidence}
         if fixes == []:
             return {**report, "status": "no_fixed_version_listed", "tested_repairs": 0,
                     "mitigation": "Remove or replace the dependency and verify it is absent from the lockfile."}
@@ -1633,6 +1923,7 @@ def rubygems_repair_all(project):
         manifest, raw = rubygems_repair_files(root)
         pins, total = rubygems_pins(manifest, *gem_lock_sections(raw))
         findings = advisory_findings(sorted((name, pin[0]) for name, pin in pins.items()), "RubyGems")
+        add_import_evidence(root, findings, "RubyGems")
         add_fix_evidence(findings, "RubyGems")
         repairs = [repair_cause(root, finding, "RubyGems", rubygems_test_pin) for finding in findings]
         return {"version": 1, "source": "osv", "base": base, "checked": len(pins),

@@ -116,6 +116,17 @@ Computed module names, JSX markup, or files the scan
 cannot read or cover can leave a result unknown.
 This is evidence about a package import, not whether vulnerable functions run.
 
+Go, Cargo, PyPI and RubyGems use the same report fields. Their methods look
+for Go import paths under the selected module, Rust `use` or `extern crate`
+declarations (hyphens become underscores), Python `import` or `from`
+declarations, and literal Ruby `require` calls. The Python scan uses
+`top_level.txt` only when the name is recorded in the lock entry. Otherwise
+it marks the normalized distribution name as a guess. Ruby compares the first
+require path segment to the gem name; the two names can differ. The scans
+read committed source as data, including tests and examples, without running
+it. A known dynamic loader or a source file the scan cannot cover leaves
+unmatched pins `unknown`. A literal match still reports its file and line.
+
 Nothing is applied, committed, queued, opened as a pull request or merged.
 To propose the repairs, see [Improve](improve.md#propose-tested-npm-repairs).
 
@@ -135,8 +146,8 @@ the fixed version. Run it only if you trust the project's tests: Spool runs
 `go test -mod=readonly -count=1 ./...` and requires at least one passing test.
 
 `--all` tries each pin independently and suggests removing or replacing a
-module when OSV lists no fix. A failed test produces no patch. Go repair
-reports say reachability is unknown. To propose or publish passing patches,
+module when OSV lists no fix. A failed test produces no patch.
+To propose or publish passing patches,
 see [Improve](improve.md#propose-tested-npm-repairs).
 
 ## Test Cargo repairs
@@ -157,7 +168,7 @@ and build directory. Spool reports a lockfile format upgrade from 3 to 4 if
 Cargo makes one. It rejects patches if another locked package changes or if
 `cargo test --locked` fails or runs no passing tests. Run this only if
 you trust the project's tests. The report suggests removing or replacing the
-crate when OSV lists no fix and says reachability is unknown. To propose or
+crate when OSV lists no fix. To propose or
 publish passing patches, see [Improve](improve.md#propose-tested-npm-repairs).
 
 ## Test PyPI repairs
@@ -178,7 +189,7 @@ Spool rejects changes to other locked packages and runs the project's
 suite with `pipenv run python -m pytest`. A failed run or a run with no
 passing tests yields no patch. Use this only if you trust the project's
 tests. The report suggests removing or replacing the dependency if OSV
-lists no fix and says reachability is unknown.
+lists no fix.
 
 ## Test RubyGems repairs
 
@@ -198,7 +209,7 @@ gem home. Spool rejects changes to any other locked gem and runs
 `bundle exec rake test` after a frozen install. It returns no patch if the
 command fails or does not report at least one passing Minitest test. Run this
 only if you trust the project's Gemfile and tests. The report suggests removing
-or replacing the gem if OSV lists no fix and says reachability is unknown.
+or replacing the gem if OSV lists no fix.
 
 ## Have it read for you
 
