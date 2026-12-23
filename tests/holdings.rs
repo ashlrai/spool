@@ -59,7 +59,11 @@ fn status_and_usage_name_the_same_accounts_and_a_name_changes_no_fingerprint() {
     write(&pool);
     let before = ask("usage").unwrap();
     assert_eq!(names(&before), ["Claude subscription", "Claude Duet"]);
-    let status = ask("status").unwrap();
+    let mut status = ask("status").unwrap();
+    // Only the status says what each account can be asked for.
+    let account = status["accounts"][0].as_object_mut().unwrap();
+    let models = account.remove("models").unwrap();
+    assert_eq!(models[0]["ways"], json!([{"worker":"writer","usual":true}]));
     assert_eq!(status["accounts"], before["accounts"]);
     assert_eq!(status["accounts"][0]["workers"], json!(["writer"]));
 

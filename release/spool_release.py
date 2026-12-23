@@ -36,8 +36,8 @@ PLATFORMS = {
     "aarch64-pc-windows-msvc": ("nsis", "-setup.exe"),
 }
 # Keep these names aligned with ci.yml. A successful workflow may contain skipped jobs.
-REQUIRED_CI = {"macOS"} | {f"{where} {part}" for where, parts in (("Linux", 4), ("Interface", 5), ("Windows", 3))
-                          for part in range(1, parts + 1)}
+REQUIRED_CI = {f"{where} {part}" for where, parts in (("Linux", 4), ("macOS", 2), ("Interface", 5), ("Windows", 4))
+               for part in range(1, parts + 1)}
 # Named as Tauri reads them, except the last one, which Tauri wants as a file.
 # docs/signing.md says where each comes from.
 SECRETS = ("APPLE_CERTIFICATE", "APPLE_CERTIFICATE_PASSWORD", "APPLE_API_ISSUER", "APPLE_API_KEY",

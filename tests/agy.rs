@@ -29,6 +29,10 @@ if sys.argv[1:] == ["usage", "--json"]:
     print(json.dumps(dict(status="SUCCESS", num_turns=0, command=command)))
     sys.exit(0)
 
+if sys.argv[1:] == ["models"]:  # Costs nothing, like the limits.
+    print("gemini-4-neon-low  Gemini 4 Neon (Low)")
+    sys.exit(0)
+
 if (home / "after").exists():
     (home / "fractions").write_text((home / "after").read_text())
 with (home / "calls").open("a") as out:

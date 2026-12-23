@@ -223,14 +223,25 @@ test("send only the negotiated built-in command and retain just mapped limits", 
 
 test("what the aliases stand for comes along when Spool asks, and never costs the limits", async () => {
   const rows = [
-    { value: "opus", resolvedModel: "claude-opus-5-6", description: "PRIVATE" },
     { value: "default", resolvedModel: "claude-opus-5-6[1m]" },
+    {
+      value: "opus",
+      resolvedModel: "claude-opus-5-6",
+      description: "PRIVATE",
+      supportedEffortLevels: ["low", "max"],
+    },
     { value: "claude-haiku-5-5" },
   ];
   const options = { fable: true, names: true };
   const sample = await collect(mock([builtin], events(), {}, rows), options, {});
-  const opus = { model: "claude-opus-5-6" };
-  assert.deepEqual(sample.models, { claude: { opus, default: opus } });
+  // What JSON leaves out was not told.
+  assert.deepEqual(JSON.parse(JSON.stringify(sample.models)), {
+    claude: {
+      opus: { model: "claude-opus-5-6", place: 0, efforts: ["low", "max"] },
+      default: { model: "claude-opus-5-6", place: 0 },
+      "claude-haiku-5-5": { model: "claude-haiku-5-5", place: 1 },
+    },
+  });
   for (const broken of [undefined, [], [{ value: 1 }]]) {
     const plain = await collect(mock([builtin], events(), {}, broken), options, {});
     assert.equal(plain.windows.fable.remaining_bps, 9000);
