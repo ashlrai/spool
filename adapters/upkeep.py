@@ -989,6 +989,13 @@ def extract_cursor(archive, staged):
     # Never apply member-supplied owners, special modes or link targets.
     with tarfile.open(archive, "r|gz") as bundle:
         total = 0
+        folders = set()
+
+        def directory(path):
+            if path not in folders:
+                path.mkdir(parents=True, exist_ok=True)
+                folders.update((path, *path.parents))
+
         for count, item in enumerate(bundle):
             parts = item.name.split("/")
             require(
@@ -1003,10 +1010,10 @@ def extract_cursor(archive, staged):
             total += item.size
             require(0 <= item.size <= total <= MAX_INSTALL, "unsupported_package")
             if item.isdir():
-                file.mkdir(parents=True, exist_ok=True)
+                directory(file)
                 file.chmod(0o755)
             else:
-                file.parent.mkdir(parents=True, exist_ok=True)
+                directory(file.parent)
                 with bundle.extractfile(item) as src, file.open("xb") as out:
                     shutil.copyfileobj(src, out, LIMIT)
                     require(out.tell() == item.size)

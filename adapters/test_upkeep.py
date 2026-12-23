@@ -926,7 +926,16 @@ class UpkeepTests(unittest.TestCase):
                 info.size = len(data)
                 info.mode = mode
                 tar.addfile(info, io.BytesIO(data))
-        u.extract_cursor(archive, staged)
+        calls = []
+        original = Path.mkdir
+
+        def counted(path, *args, **kwargs):
+            calls.append(path)
+            return original(path, *args, **kwargs)
+
+        with patch.object(Path, "mkdir", counted):
+            u.extract_cursor(archive, staged)
+        self.assertEqual(len(calls), 2)
         self.assertEqual((staged / "nested/helper.js").read_bytes(), b"fixture")
 
     def test_archive_links_are_matched_as_macos_spells_names(self):
