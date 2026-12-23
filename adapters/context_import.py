@@ -247,14 +247,20 @@ def selected_text(args, raw):
         if source == "project":
             source += "-" + Path(args.input).stem.lower()
         text = raw.decode("utf-8-sig")
-    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    if args.lines is not None:
-        bounds = re.fullmatch(r"([1-9][0-9]{0,5})-([1-9][0-9]{0,5})", args.lines)
-        require(bounds and int(bounds[1]) <= int(bounds[2]) <= len(lines), "invalid_lines")
-        lines = lines[int(bounds[1]) - 1:int(bounds[2])]
-    elif args.heading is not None:
-        lines = section(lines, args.heading)
-    note = "\n".join(lines).strip(" \t\r\n")
+    if "\r" in text:
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+    if args.lines is None and args.heading is None:
+        # Only a line or heading selector needs each line.
+        note = text.strip(" \t\r\n")
+    else:
+        lines = text.split("\n")
+        if args.lines is not None:
+            bounds = re.fullmatch(r"([1-9][0-9]{0,5})-([1-9][0-9]{0,5})", args.lines)
+            require(bounds and int(bounds[1]) <= int(bounds[2]) <= len(lines), "invalid_lines")
+            lines = lines[int(bounds[1]) - 1:int(bounds[2])]
+        else:
+            lines = section(lines, args.heading)
+        note = "\n".join(lines).strip(" \t\r\n")
     safe_text(note)
     return source, note
 

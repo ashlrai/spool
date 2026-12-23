@@ -250,6 +250,36 @@ class Import(unittest.TestCase):
             converter.safe_text(note + "é")
         self.assertEqual(scan.call_count, 1)
 
+    def test_whole_note_is_not_split_into_lines(self):
+        class Text(str):
+            splits = 0
+
+            def split(self, sep=None, maxsplit=-1):
+                if sep == "\n":
+                    Text.splits += 1
+                return str.split(self, sep, maxsplit)
+
+            def replace(self, old, new, count=-1):
+                return Text(str.replace(self, old, new, count))
+
+        class Raw(bytes):
+            def decode(self, encoding="utf-8", errors="strict"):
+                return Text(bytes.decode(self, encoding, errors))
+
+        whole = converter.parse(self.args("markdown", self.note))
+        for raw, note in (
+            (b"# Summary\n" + ANS.encode() + b"\n# Other\nrest\n",
+             "# Summary\n" + ANS + "\n# Other\nrest"),
+            (b"line\r\nrow\r\n", "line\nrow"),
+        ):
+            Text.splits = 0
+            self.assertEqual(converter.selected_text(whole, Raw(raw))[1], note)
+            self.assertEqual(Text.splits, 0)
+        Text.splits = 0
+        ranged = converter.parse(self.args("markdown", self.note, "--lines", "1-1"))
+        self.assertEqual(converter.selected_text(ranged, Raw(b"one\ntwo\n"))[1], "one")
+        self.assertEqual(Text.splits, 1)
+
     def test_surrogate_in_message_is_control_characters(self):
         self.chat.write_bytes(self.chat.read_bytes().replace(ANS.encode(), b"A\\uD800B"))
         args = self.args("chatgpt", self.chat, *SCOPE)
