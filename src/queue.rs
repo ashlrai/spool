@@ -1375,6 +1375,10 @@ pub(crate) fn activity(
     q.tell_hold(&mut report)?;
     q.computers(active, &mut report);
     report["jobs"] = Value::Array(jobs);
+    let day = now().saturating_sub(86_400);
+    let away = improve::away(state).into_iter();
+    let away = away.filter(|a| a.status == "running" || a.at() > day);
+    report["away"] = away.map(|a| a.view()).collect();
     if since.is_some() && older > 0 {
         report["older"] = json!(older);
         report["more"] = json!("spool queue status --all");
