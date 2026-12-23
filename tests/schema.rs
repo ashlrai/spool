@@ -53,6 +53,11 @@ fn the_label_for_issues_is_as_long_as_github_allows() {
 }
 
 #[test]
+fn no_more_than_32_jobs_wait_for_others() {
+    check_bounds("improvement", &[("/properties/offer/maximum", 32)]);
+}
+
+#[test]
 fn mission_limits_match_snapshot_validation() {
     check_bounds(
         "mission",
