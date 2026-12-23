@@ -132,6 +132,9 @@ pub struct Run {
     for_seconds: u64,
     #[arg(long, default_value_t = 15, value_parser = clap::value_parser!(u64).range(1..=3600))]
     interval_seconds: u64,
+    /// Go on without this terminal or the program that started it, and return once it works.
+    #[arg(long)]
+    background: bool,
 }
 
 /// What to improve and what must stay true. Written by the operator.
@@ -1005,12 +1008,10 @@ impl Round<'_> {
                 Some(None)
             }
             Status::Running => None,
-            // Something stopped it, and nobody may ever try it again. The queue never
-            // goes on with a job from before the pool changed, and this shift not with
-            // one that began with other options. One whose agent asked something waits
-            // for the answer.
+            // Something stopped it, and nobody may ever try it again. This shift does not
+            // go on with one that began with other options. One whose agent asked something
+            // waits for the answer.
             _ if (entry.status == Status::Held && entry.reason.as_deref() != Some("asked"))
-                || entry.identity.pool_sha256 != hash(self.pool)?
                 || entry.reason.as_deref() == Some("requires_original_mode") =>
             {
                 self.q.control(job, false).is_ok().then_some(None)
@@ -1244,7 +1245,7 @@ impl Round<'_> {
                     let job = self.q.get(&change.job);
                     let change = &mut self.progress.log[index];
                     if job.is_ok_and(|j| j.status == Status::Cancelled && j.units == 0) {
-                        // Nobody had begun it when the pool changed, so nobody failed.
+                        // Somebody took it back before an agent had it, so nobody failed.
                         change.repairs = None;
                         change.turn(State::Overtaken);
                     } else if state == State::Writing {
@@ -1430,7 +1431,7 @@ impl Round<'_> {
 }
 
 /// The runner holds `lock`. Another process sees that and knows the loop is up.
-fn running(dir: &Path) -> bool {
+pub(crate) fn running(dir: &Path) -> bool {
     std::fs::File::open(dir.join("lock")).is_ok_and(|file| {
         matches!(
             file.try_lock_shared(),
@@ -1666,6 +1667,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     validate_id(id)?;
     ensure!(id.len() <= 24, "choose a shorter ID");
     let dir = state.join("improve").join(id);
+    let name = format!("improve-{id}");
     let opts = match action {
         Action::Status { all, .. } => {
             return view(&load(&dir)?, None, &dir, pool, running(&dir), all);
@@ -1705,6 +1707,9 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         }
         Action::Run(opts) => opts,
     };
+    if opts.background {
+        return crate::again::background(state, &name, opts.for_seconds, false);
+    }
     let (program, repo) = Program::load(&opts.program, pool)?;
     fs::create_dir_all(&dir)?;
     let dir = dir.canonicalize()?;
@@ -1745,11 +1750,19 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let end = Instant::now() + Duration::from_secs(opts.for_seconds);
     crate::store::patient(opts.for_seconds);
     let generation = queue.stop_generation()?;
+    crate::again::begin(state, &name, opts.for_seconds, None, generation);
     let mut looker = crate::still::Looker::new(state);
     let status = loop {
+        crate::again::alive();
         // A shift looks at both.
         if !queue.consumer_active()? {
             looker.look(pool, state, |_| 0);
+        }
+        let stopped = queue.stop_generation()? != generation;
+        if crate::crashes::closed() && !stopped && Instant::now() < end {
+            // Each round starts programs, and all of them would hang now.
+            p.rest(Duration::from_secs(1));
+            continue;
         }
         for item in fs::read_dir(&p.dir)?.filter_map(|e| e.ok()) {
             if item.file_name() != "ideas" {

@@ -196,6 +196,35 @@ fn npm_repair_needs_no_pool_and_rejects_invalid_versions_offline() {
 }
 
 #[test]
+fn go_module_files_need_no_project_code_or_pool() {
+    let root = tempfile::tempdir().unwrap();
+    for (name, content) in [
+        (
+            "go.mod",
+            "module example.org/project\nrequire example.org/local v1.0.0\nreplace example.org/local => ./local\n",
+        ),
+        ("go.sum", "example.org/local v1.0.0/go.mod h1:example=\n"),
+    ] {
+        fs::write(root.path().join(name), content).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(root.path())
+            .args(["news", "advisories", name, "--fixes"])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+            json!({"version":1,"source":"osv","checked":0,"skipped":1,"findings":[]})
+        );
+    }
+    assert!(!root.path().join(".spool").exists());
+}
+
+#[test]
 fn a_worker_reads_once_and_only_its_small_form_is_kept() {
     let f = Factory::new();
     f.arrive(&[
