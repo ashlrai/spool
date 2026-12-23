@@ -65,6 +65,7 @@ GEM_FIX_VERSION = re.compile(rf"{GEM_VERSION.pattern}(?:-[a-zA-Z0-9-]+(?:\.[a-zA
 GEM_PIN = re.compile(rb"""(?m)^[ \t]*gem(?:[ \t]*(?P<call>\()|[ \t]+)[ \t]*"""
                      rb"""(?P<quote>['"])(?P<name>[a-zA-Z0-9_.][a-zA-Z0-9_.-]*)(?P=quote)[ \t]*,[ \t]*"""
                      rb"""(?P<value>['"])(?:=[ \t]*)?(?P<version>[0-9]+(?:\.[a-zA-Z0-9]+)*)(?P=value)"""
+                     rb"""(?:[ \t]*,[ \t]*[a-zA-Z_]\w*:[ \t]*[^ \t\r\n#][^\r\n]*?)?"""
                      rb"""[ \t]*(?(call)\)[ \t]*)(?:#[^\r\n]*)?\r?$""")
 CARGO_NAME = re.compile(r'name = "([a-zA-Z0-9_-]+)"')
 CARGO_VERSION = re.compile(rf'version = "({SEMVER_VERSION.pattern})"')

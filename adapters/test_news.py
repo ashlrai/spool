@@ -407,6 +407,21 @@ BUNDLED WITH
     def single(self, name="good-gem"):
         return news.rubygems_repair(self.root, name, "OSV-fixture", "1.1")
 
+    def test_gemfile_pin_preserves_trailing_keyword_options(self):
+        for line in (
+            b'gem "good-gem", "1.0", require: false # keep',
+            b'gem("good-gem", "1.0", require: false, group: :test) # keep',
+        ):
+            with self.subTest(line=line):
+                pins, _ = news.rubygems_pins(line, *news.gem_lock_sections(self.lock.encode()))
+                version, start, end = pins["good-gem"]
+                self.assertEqual(version, "1.0")
+                self.assertEqual(line[:start] + b"1.1" + line[end:], line.replace(b'"1.0"', b'"1.1"'))
+        for line in (b'gem "good-gem",\n  "1.0"', b'gem "good-gem", "1.0", "< 2", require: false'):
+            with self.subTest(line=line):
+                pins, _ = news.rubygems_pins(line, *news.gem_lock_sections(self.lock.encode()))
+                self.assertNotIn("good-gem", pins)
+
     def test_single_and_batch_test_only_public_direct_pins_on_the_scanned_commit(self):
         config = self.repo / ".git" / "force-color"
         config.write_text("[color]\nui = always\n", encoding="utf-8")

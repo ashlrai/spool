@@ -189,8 +189,9 @@ spool news repair path/to/project --ecosystem rubygems --all
 
 Use Git and Bundler on Linux or macOS, with committed `Gemfile` and
 `Gemfile.lock` files. Spool repairs exact direct requirements declared as
-literal strings, such as `gem "example-gem", "1.2.2"`, when the lock identifies
-RubyGems.org as the gem's only source. It skips Git, path, and private-source pins.
+literal strings on one line, such as `gem "example-gem", "1.2.2", require: false`,
+when the lock identifies RubyGems.org as the gem's only source. It skips
+multi-line declarations and Git, path, and private-source pins.
 
 Each candidate clones the scanned checkout and gets its own bundle path and
 gem home. Spool rejects changes to any other locked gem and runs
