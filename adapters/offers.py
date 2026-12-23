@@ -91,18 +91,23 @@ def parse(panel, now):
     # Both Duet windows are required. They are separate from the account's
     # weekly subscription, and never provide evidence for a reset.
     duet = {}
-    _, used, end = keys.get("24-hour limit", ("", "", ""))
-    try:
-        # The 24 hours start with the first use. Until then the page shows no end
-        # for them, and this reading only stands in until the next one.
-        unused = bool(used) and not end and METER["claude_meter"](used) == 10000
-        windows = ["Claude Duet credit=duet-week", "24-hour limit=duet-day"]
-        duet = METER["normalize"]("claude", [row for row in keys.values() if all(row)], zone, now,
-                                   windows[:1] if unused else windows)["windows"]
-        if unused:
-            duet["duet-day"] = {"remaining_bps": 10000, "reset_at": now + 900}
-    except (KeyError, ValueError, TypeError, OverflowError):
-        pass
+    credit = keys.get("Claude Duet credit")
+    day = keys.get("24-hour limit")
+    if credit and all(credit) and day:
+        _, used, end = day
+        try:
+            # The 24 hours start with the first use. Until then the page shows no end
+            # for them, and this reading only stands in until the next one.
+            unused = bool(used) and not end and METER["claude_meter"](used) == 10000
+            if all(day) or unused:
+                windows = ["Claude Duet credit=duet-week", "24-hour limit=duet-day"]
+                duet_rows = [credit] if unused else [credit, day]
+                duet = METER["normalize"]("claude", duet_rows, zone, now,
+                                           windows[:1] if unused else windows)["windows"]
+                if unused:
+                    duet["duet-day"] = {"remaining_bps": 10000, "reset_at": now + 900}
+        except (KeyError, ValueError, TypeError, OverflowError):
+            pass
     return {"version": 1, "observed_at": now, "remaining_bps": bps, "reset_at": reset,
             "weekly_expires_at": expires, "boost_until": boost,
             "holiday_weekly": expires is not None and expires == deadline, "duet": duet}

@@ -70,6 +70,22 @@ class OfferReaderTests(unittest.TestCase):
         self.assertFalse(result["holiday_weekly"])
         self.assertEqual(result["duet"], {})
 
+    def test_missing_duet_rows_skip_meter_normalization(self):
+        calls = 0
+        original = D["METER"]["normalize"]
+
+        def counted(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return original(*args, **kwargs)
+
+        D["METER"]["normalize"] = counted
+        self.addCleanup(D["METER"].__setitem__, "normalize", original)
+        panel = labels()
+        panel["rows"] = panel["rows"][:1]
+        self.assertEqual(D["parse"](panel, START)["duet"], {})
+        self.assertEqual(calls, 0)
+
     def test_blank_duet_label_does_not_hide_the_weekly_meter(self):
         for row in (1, 2):
             for cell in (1, 2):
