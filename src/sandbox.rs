@@ -150,7 +150,7 @@ pub(crate) fn prove(pool: &Pool) -> Result<()> {
                 Proof::Works(at) if at.elapsed() < PROVED_FOR => return Ok(()),
                 Proof::Failed(message, at) if at.elapsed() < PROVED_FOR => {
                     bail!("{message}");
-                },
+                }
                 _ => {}
             }
         }
