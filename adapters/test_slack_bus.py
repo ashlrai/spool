@@ -201,6 +201,23 @@ class SlackTests(unittest.TestCase):
                 self.assertEqual([item[0] for item in calls], ["auth.test", "conversations.info"])
                 self.assertNotIn(BODY, json.dumps([item[1] for item in calls]))
 
+    def test_broken_connections_hold_as_service_unavailable(self):
+        for method, failure in [
+            ("request", TimeoutError()),
+            ("getresponse", bus.http.client.HTTPException("closed")),
+            ("read", ConnectionResetError()),
+        ]:
+            with self.subTest(method=method), patch.object(bus.http.client, "HTTPSConnection") as http:
+                conn = http.return_value
+                if method == "read":
+                    conn.getresponse.return_value.status = 200
+                    conn.getresponse.return_value.read.side_effect = failure
+                else:
+                    getattr(conn, method).side_effect = failure
+                with self.assertRaisesRegex(bus.Hold, "service_unavailable"):
+                    bus.api(TOKEN, "auth.test", {})
+                conn.close.assert_called_once()
+
     def test_malformed_json_or_utf8_bodies_hold_as_invalid_receipt(self):
         for body in (b"", b"<html>error</html>", b'{"ok":', b"\xff"):
             with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):

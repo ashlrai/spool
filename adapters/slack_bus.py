@@ -105,6 +105,8 @@ def api(token, method, params):
         if method == "conversations.info":
             data["_service_time"] = service_time(response.getheader("Date"))
         return data
+    except (http.client.HTTPException, OSError):
+        raise Hold("service_unavailable")
     finally:
         conn.close()
 
