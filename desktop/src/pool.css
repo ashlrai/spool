@@ -8,15 +8,17 @@
 .poolHead .iconButton{width:28px;height:28px}
 /* What runs out first and what starts over next, while not all of it is in sight. */
 .poolFirst{flex:none;margin-bottom:8px}
-.poolFirst button{display:flex;justify-content:space-between;gap:8px;width:100%;min-height:28px;padding:0 6px 0 4px;border-radius:8px;font-size:12px;font-weight:430;color:var(--soft);white-space:nowrap}
+.poolFirst button{display:grid;grid-template-columns:29px minmax(0,1fr) auto;gap:0 9px;justify-items:start;width:100%;min-height:28px;padding:0 6px 0 4px;border-radius:9px;font-size:12px;font-weight:430;color:var(--soft);white-space:nowrap}
 .poolFirst button:hover{background:var(--hover)}
-.poolFirst b{overflow:hidden;text-overflow:ellipsis;font-weight:560;color:var(--ink)}
+.poolFirst button>:first-child{justify-self:center}
 .poolList{flex:0 1 auto;min-height:0;overflow:hidden auto;overscroll-behavior:contain;padding-bottom:14px;scroll-padding:26px 0 14px;
   -webkit-mask:linear-gradient(#000 calc(100% - 14px),#0000);mask:linear-gradient(#000 calc(100% - 14px),#0000)}
 .poolList ul{list-style:none;margin:0;padding:0}
 .poolList section+section{margin-top:12px}
 .poolList h3{position:sticky;top:0;z-index:1;padding:4px 6px 2px 4px;background:var(--bg);font-size:12px;line-height:16px;font-weight:560;letter-spacing:0;color:var(--soft);white-space:nowrap}
 .poolList h3,.limit{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(25px,auto);column-gap:4px}
+/* The two heads stand over their numbers, far enough apart to be two. */
+.poolList h3{column-gap:10px}
 .poolList h3 span{text-align:right;font-weight:430;color:var(--quiet)}
 .account{display:grid;grid-template-columns:29px minmax(0,1fr);gap:0 9px;width:100%;padding:6px 6px 7px 4px;border-radius:9px;text-align:left;font-size:12px;font-weight:430;color:var(--soft);white-space:nowrap}
 .account:hover{background:var(--hover)}

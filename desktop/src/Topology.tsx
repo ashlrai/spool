@@ -99,7 +99,7 @@ export const FleetMap=memo(function FleetMap({s,query='',shown,onPick,onQueue}:P
     const brief=width<900?state.replace(/ of \d+/,''):state
     if(!column)return {mode,state,brief,text:state?'':agents(rows.length)}
     const bad=rows.filter(r=>tones[r.mode]==='warn'&&r.mode!==mode)
-    const left=row.left?.old||row.mode==='signin'||(row.mode==='limited'&&row.until)?'':row.left?.share==null?row.left?.text??'No limit set':row.left.text+' left'
+    const left=row.left?.old||row.left?.own||row.mode==='signin'||(row.mode==='limited'&&row.until)?'':row.left?.share==null?row.left?.text??'No limit set':row.left.text+' left'
     return {mode,state,brief,bad,text:jobs.length>1?jobs.length+' jobs':jobs.length?jobName(jobs[0].id):rows.length===1?left:all?agents(rows.length):'',
       since:jobs.length===1?'for '+duration(s.as_of-jobs[0].calling!.at):''}
   }
@@ -139,7 +139,7 @@ export const FleetMap=memo(function FleetMap({s,query='',shown,onPick,onQueue}:P
             style={{left:at(n).x,top:n.y,width:at(n).width}} aria-pressed={!!query&&query===n.query}
             aria-label={[n.column===2?first.model:n.name,tool,n.column===1?'on '+(on.size>1?on.size+' computers':first.host):'',n.column===2?'used by '+agents(n.rows.length):text,state,since,look].filter(Boolean).join(', ')}
             title={[n.column===2?first.uses?.model??first.model:n.name,tool,state,n.column===2?'':text,since,look].filter(Boolean).join(', ')} onPointerEnter={()=>setOver(n)} onFocus={()=>{setActive(i);setOver(n)}} onBlur={()=>setOver(null)} onClick={()=>onPick(query===n.query?'':n.query)}>
-            {!n.column&&slim?null:n.column===1&&!(own&&first.model)?<WorkerMark id={first.worker!} size={20}/>:maker?<Brand id={maker} size={17}/>:<Icon size={17}/>}
+            {!n.column&&slim?null:n.column===1&&!(own&&first.model)?<WorkerMark id={first.worker!} size={20}/>:maker?<Brand id={maker} size={17}/>:<Icon size={n.column===1?20:17}/>}
             <span><b>{n.name}</b>{(state||text)&&<small>{state&&<em className={tones[mode]}><Dot tone={tones[mode]}/>{brief}</em>}{text&&!(state&&slim)&&<i>{text}</i>}</small>}</span>
             {look&&<em className="warn"><CircleAlert size={12}/>{bad.length}</em>}
           </button>

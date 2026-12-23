@@ -9,6 +9,8 @@ import type { Reading, Snapshot, TopologyNode, TopologyReport, Uses, Worker, Wor
 export const kinds={subscription:'Subscription',cli:'CLI',api:'API key',local:'Local model',sdk:'SDK',agent:'Persistent agent',computer:'Computer'} as const
 export type Kind=keyof typeof kinds
 export type Left={share:number|null;text:string;at:number|null;ends?:boolean;title?:string;exact?:string
+  /** Only Spool counts it. It says nothing of what the account has left. */
+  own?:boolean
   /** How old the reading is, where it is too old to go by. */
   old?:string}
 export type Row={
@@ -31,7 +33,7 @@ function kindOf(w:WorkerInfo):Kind{
   return w.kind==='api'||w.billing==='api'||w.billing==='credit'?'api':'cli'
 }
 /** The program a worker drives. Two workers of one tool on one computer share it. */
-function toolOf(id:string,w:WorkerInfo&Partial<Worker>){
+export function toolOf(id:string,w:WorkerInfo&Partial<Worker>){
   if(w.target)return targetLabel(w.target)
   if(w.provider)return w.provider==='claude'?'Claude Code':nameOf(w.provider)
   return w.kind==='local_api'?'Local server':ownName(id)
@@ -57,7 +59,7 @@ function leftOf(s:Snapshot,w:WorkerInfo):Left|undefined{
   if(read)return {share:read.left,text:about(read.left),exact:percent(read.left),at:read.old?null:read.at,ends:read.ends,old:read.old,title:meterName(read.id)}
   if(w.windows.length)return {share:null,text:'No reading yet',at:null,old:'Never read'}
   const g=s.groups[w.group],own=ownLimit(g)
-  return own&&{...own,at:g.expires_at,ends:true,title:'Spool’s own limit'}
+  return own&&{...own,own:true,at:g.expires_at,ends:true,title:'Spool’s own limit'}
 }
 
 function workers(s:Snapshot):Row[]{

@@ -45,7 +45,7 @@ const uses=(name:string,more='',from:Uses['from']['model']='tool'):Uses=>({name,
 const runs:Record<string,Partial<Worker>>={claude:{uses:uses('Opus 5.6','high')},'claude-fable':{uses:uses('Fable 5.2')},codex:{uses:{...uses('GPT-6.1-Sol','extra high, fast','list'),mark:'openai'}},
   antigravity:{uses:{...uses('Gemini 4 Neon','low','command'),mark:'gemini'}},'devin-air':{uses:{...uses('SWE 2.1','max','command'),mark:'devin'},peer:'air'},'devin-studio':{uses:{...uses('SWE 2.1','high','command'),mark:'devin'},peer:'studio'},
   grok:{uses:{...uses('Model not known yet'),words:'Model not known yet',title:null,exact:false,mark:null,model:null,from:{}}},
-  local:{uses:{...uses('Model "fast"','','command'),exact:false,mark:null,model:'fast'}}}
+  local:{kind:'local_api',provider:null,billing:'local',uses:{...uses('Model "fast"','','command'),exact:false,mark:null,model:'fast'}}}
 const worker=(id:string,peer:string|null=null)=>({state:'eligible',peer,blocked:null,probe:true,model:null,channel:null,capabilities:[],context_bytes:4096,slot_limit:1,units:1,observation:null,billing:'subscription',
   funding:{free_slots:1,funded:1,paused:false,spend_by:null,next_hour:null,limiting_groups:[],limiting_windows:[]},
   provider:id.split('-')[0],group:id.split('-')[0],windows:[]}) as unknown as Worker
@@ -56,8 +56,8 @@ async function open(page:Page,{accounts=all,layout,workers={},busy}:Options={}){
   const snapshot={
     pool_sha256,as_of:now,all_in:true,live:false,status:'ok',message:'',next:'',pending_reservations:0,...(accounts&&{accounts}),
     model_sources:[],recovery_windows:[],collectors:{},disabled_workers:{},mix:{calls:{}},actions:{},eligible_actions:{},windows:{'grok-week':{kind:'observed'}},
-    groups:Object.fromEntries(ids.map(id=>[worker(id).group,{active:0,slots:1,used:0,limit:4294967295,blocked:null}])),
-    workers:Object.fromEntries(ids.map(id=>[id,{...worker(id),account:accounts?.find(a=>a.workers.includes(id))?.name,...runs[id],...workers[id]}])),
+    groups:Object.fromEntries(ids.map(id=>[worker(id).group,{active:0,slots:1,used:431,limit:id.startsWith('devin')?10000:4294967295,blocked:null}])),
+    workers:Object.fromEntries(ids.map(id=>[id,{...worker(id),account:accounts?.find(a=>a.workers.includes(id)&&a.kind!=='Local model')?.name??null,...runs[id],...workers[id]}])),
     queue:{counts:{running:busy?1:0},all_counts:{},units:0,consumer_active:!!busy,stopping:false,paused:false,other_pool_pending:0,unreadable:0,ready_plans:0,last_verified_at:null,
       jobs:busy?[{id:'parser-42',run:'q-parser-42',priority:0,status:'running',action:null,writer:busy,handoffs:0,units:1,submitted_ns:0,updated_at:now,pending:false,binding:null,candidate_sha256:null,
         evidence_recorded:false,learned:false,reason:null,pool_sha256,calling:{workers:[busy],role:'writer',step:1,at:now}}]:[]},
@@ -250,7 +250,12 @@ test('in a low window the pool scrolls, says what comes first, and everything el
   }
   expect(await rail.evaluate(e=>e.scrollHeight<=e.clientHeight)).toBe(true)
   const first=pool.locator('.poolFirst button')
-  await expect(first).toHaveText(['Antigravityruns out in 2h','Clauderesets in 3h'])
+  await expect(first).toHaveText(['Weeklyruns out in 2h','5 hoursresets in 3h'])
+  await expect(first.first()).toHaveAccessibleName('Runs out first: Antigravity, Weekly, in 2h')
+  await expect(first.last()).toHaveAccessibleName('Resets next: Claude subscription, 5 hours, in 3h')
+  // They stand in the same columns as the rows below them.
+  const edges=(it:Locator)=>it.evaluate(e=>[...e.children].slice(0,2).map(e=>{const {x,width}=e.getBoundingClientRect();return Math.round(e.tagName==='SPAN'?x:x+width/2)}))
+  expect(await edges(first.first())).toEqual(await account('Claude subscription').evaluate(e=>[e.children[0],e.children[1]].map((e,i)=>{const {x,width}=e.getBoundingClientRect();return Math.round(i?x:x+width/2)})))
   await shot(page,'fourteen')
   await expect(account('Antigravity')).not.toBeInViewport({ratio:.9})
   await first.first().click()
@@ -345,11 +350,11 @@ test('without accounts there is a way to connect one, and an older engine has no
   expect(next.errors).toEqual([])
 })
 
-test('who works now has the name of the account, and below it the model in full',async({page})=>{
+for(const [busy,text] of [['codex','Codex subscriptionGPT-6.1-Sol extra high, fast'],['local','Local serverModel "fast"']])test('who works now has the name of the account, and below it the model in full: '+busy,async({page})=>{
   await page.setViewportSize({width:1280,height:1400})
-  await open(page,{busy:'codex'})
+  await open(page,{busy})
   const now=page.getByRole('region',{name:'Working now'}),label=now.locator('.agentLabel')
-  await expect(label).toHaveText('Codex subscriptionGPT-6.1-Sol extra high, fast')
+  await expect(label).toHaveText(text)
   expect(await cutOff(label.locator('b,small'))).toEqual([])
   await now.getByRole('button',{name:/Show its steps$/}).click()
   await expect(page.getByRole('dialog')).toContainText('parser-42')
@@ -362,6 +367,8 @@ test('the fleet map gives each model its version, its effort and its speed',asyn
   await expect.poll(async()=>(await models.allInnerTexts()).map(text=>text.replace(/\n+/g,', ')).sort()).toEqual(
     ['Fable 5.2','GPT-6.1-Sol, extra high, fast','Gemini 4 Neon, low','Model "fast"','Model not known yet','Opus 5.6, high','SWE 2.1, high','SWE 2.1, max'])
   expect(await cutOff(models.locator('b,small'))).toEqual([])
+  // Only Spool counts the units of a group. They are not what the account has left.
+  await expect(page.getByRole('region',{name:'Fleet map'}).getByRole('button',{name:/^Devin, on air/})).toHaveAccessibleName('Devin, on air, Ready')
   // The exact ID is there for who needs it.
   await expect(models.filter({hasText:'Opus 5.6'})).toHaveAttribute('title',/id-of-Opus 5\.6/)
 })

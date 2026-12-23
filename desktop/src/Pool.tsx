@@ -43,7 +43,7 @@ export function Pool({app,state}:{app:App;state:LayoutState}){
   // An older engine has no list.
   if(!accounts)return null
   /** Where something happens first, for when not all of it is in sight. */
-  const first=(key:'runs_out_at'|'resets_at')=>accounts.filter(a=>shown.includes(a.id)).flatMap(a=>a.limits.map(l=>({a,at:l[key]??0})))
+  const first=(key:'runs_out_at'|'resets_at')=>accounts.filter(a=>shown.includes(a.id)).flatMap(a=>a.limits.map(l=>({a,l,at:l[key]??0})))
     .filter(({at})=>at>app.now).sort((x,y)=>x.at-y.at)[0]
   // All groups share the columns, so only the first one with numbers names them.
   const top=groups.find(g=>g.name!==later&&g.accounts.some(a=>a.limits.length&&shown.includes(a.id)))
@@ -61,9 +61,12 @@ export function Pool({app,state}:{app:App;state:LayoutState}){
       <button className={'iconButton'+(open?' active':'')} aria-label="Arrange the resource pool" title="Arrange the resource pool" aria-expanded={open}
         onClick={()=>setOpen(!open)}><Ellipsis size={17}/></button></header>
     {open&&<div className="poolMenu customizeBody" role="group" aria-label="Arrange the resource pool" ref={menu}><PoolSettings app={app} state={state}/></div>}
-    {cut&&!mini&&<div className="poolFirst">{([['runs_out_at','runs out'],['resets_at','resets']] as const).map(([key,what])=>{
+    {cut&&!mini&&<div className="poolFirst">{([['runs_out_at','runs out','Runs out first'],['resets_at','resets','Resets next']] as const).map(([key,what,why])=>{
       const next=first(key)
-      return next&&<button key={key} onClick={()=>find(`[data-account="${CSS.escape(next.a.id)}"]`).focus()}><b>{short(next.a)}</b><span className={key==='runs_out_at'?'warn':undefined}>{what} in {roughly(next.at-app.now)}</span></button>})}</div>}
+      if(!next)return null
+      const {a,l,at}=next,when=' in '+roughly(at-app.now),all=why+': '+a.name+', '+l.name+','+when
+      return <button key={key} title={all} aria-label={all} onClick={()=>find(`[data-account="${CSS.escape(a.id)}"]`).focus()}>
+        <Brand id={a.mark??'local'} size={17}/><span>{l.name}</span><span className={key==='runs_out_at'?'warn':undefined}>{what+when}</span></button>})}</div>}
     <div className={'poolList'+(pool.brief?' brief':'')} onKeyDown={keys} ref={list}>{groups.map(({name,accounts})=>{
       const rows=accounts.filter(a=>shown.includes(a.id))
       return rows.length>0&&<section key={name} aria-label={name}>

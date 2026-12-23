@@ -2,7 +2,7 @@ import { Brand, brandKey, workerMarks } from './brands'
 import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { Check, ChevronRight, CircleDot, Command, LoaderCircle, Monitor, Network, Search, X, type LucideIcon } from 'lucide-react'
-import { why } from './inventory'
+import { toolOf, why } from './inventory'
 import { agentColor, jobName, jobNumber, jobState, pretty, usesOf, workerName, workerState, worksWith } from './model'
 import type { Snapshot } from './types'
 import type { App } from './useSpool'
@@ -51,8 +51,8 @@ export function WorkerLabel({id}:{id:string|null|undefined}){
 }
 /** Who works and with what: the account first, then the model it runs just now. */
 export function AgentLabel({id}:{id:string}){
-  const workers=useContext(Workers),account=Object.hasOwn(workers,id)?workers[id].account:null
-  return <span className="agentLabel"><WorkerMark id={id} size={22}/><span><b>{account??workerName(id)}</b>{account&&<ModelLine id={id}/>}</span></span>
+  const workers=useContext(Workers),worker=Object.hasOwn(workers,id)?workers[id]:undefined
+  return <span className="agentLabel"><WorkerMark id={id} size={20}/><span><b>{worker?worker.account??toolOf(id,worker):workerName(id)}</b>{usesOf(id)&&<ModelLine id={id}/>}</span></span>
 }
 /** The model of an agent has the mark of the model, and the exact ID for who points at it. */
 export function ModelLine({id}:{id:string}){
