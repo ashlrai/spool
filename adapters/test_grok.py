@@ -119,10 +119,12 @@ print(commands[tuple(sys.argv[2:])])
     def test_older_cli_never_treats_usage_as_a_prompt(self):
         with (
             patch("grok.shutil.which", return_value=str(self.root / "grok.exe")),
-            patch("grok.local_command", side_effect=[b"grok 1.0.0", b"  models   Models"]) as run,
+            patch("grok.local_command", return_value=b"grok 1.0.0") as run,
+            patch("grok.local_scan", return_value=False) as scan,
         ):
             self.assertEqual(self.invoke(["inventory", "--usage"])["usage"], "unsupported")
-            self.assertEqual(run.call_count, 2)
+            self.assertEqual(run.call_count, 1)
+            scan.assert_called_once()
 
     def test_relative_path_entries_are_not_searched_or_inherited(self):
         name = "grok.exe" if grok.WINDOWS else "grok"
@@ -134,6 +136,44 @@ print(commands[tuple(sys.argv[2:])])
             result = self.invoke(["inventory"])
         self.assertEqual(result["cli"], "ok")
         self.assertEqual(run.call_args.args[3]["PATH"], str(self.root))
+
+    def test_help_probes_never_keep_a_whole_transcript(self):
+        class Pipe(io.BytesIO):
+            def __init__(self, raw):
+                super().__init__(raw)
+                self.lengths = []
+
+            def read(self, size=-1):
+                chunk = super().read(size)
+                self.lengths.append(len(chunk))
+                return chunk
+
+        padding = b"x" * (48 * 1024) + b"\n"
+        payloads = {
+            ("--version",): b"grok 1.0.0",
+            ("--help",): padding + b"  usage    Show the plan\n",
+            ("usage", "--help"): padding + b"  --json   Print plan JSON\n",
+            ("usage", "--json"): b"{}",
+        }
+        children = []
+
+        def spawn(command, **kwargs):
+            child = Mock()
+            child.stdout = Pipe(payloads[tuple(command[2:])])
+            child.wait.return_value = 0
+            children.append(child)
+            return child
+
+        name = "grok.exe" if grok.WINDOWS else "grok"
+        with (
+            patch("grok.shutil.which", return_value=str(self.root / name)),
+            patch("grok.subprocess.Popen", side_effect=spawn),
+            patch("grok.stop_child"),
+        ):
+            self.assertEqual(self.invoke(["inventory", "--usage"])["usage"], "unrecognized")
+        self.assertEqual(len(children), 4)
+        lengths = children[1].stdout.lengths + children[2].stdout.lengths
+        self.assertLessEqual(max(lengths) * 32, 128 * 1024)
 
     def test_capability_exposes_only_exact_numeric_first_party_ids(self):
         names = [PRIVATE, "composer-latest", "claude-4.6-sonnet-thinking", MODEL, "composer-2.5"]

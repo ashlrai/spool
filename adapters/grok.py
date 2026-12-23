@@ -56,7 +56,124 @@ def bounded(fn, seconds):
     return background(fn).result(timeout=max(0, seconds))
 
 
-def local_command(binary, args, cwd, env, deadline):
+def plan_step(byte, at):
+    if byte == b"plan"[at]:
+        at += 1
+    else:
+        at = 1 if byte == b"plan"[0] else 0
+    return at
+
+
+class UsageScan:
+    WORD = b"usage"
+
+    def __init__(self):
+        self.state = 0
+        self.at = 0
+        self.plan = 0
+        self.gap = False
+        self.found = False
+
+    def feed(self, chunk):
+        for byte in chunk:
+            if byte == 10:
+                self.state = 0
+                self.at = 0
+                self.plan = 0
+                self.gap = False
+                continue
+            if self.found or self.state == 5:
+                continue
+            if self.state == 0:
+                self.state = 1 if byte in b" \t" else 5
+            elif self.state == 1:
+                if byte in b" \t":
+                    pass
+                elif byte == self.WORD[0]:
+                    self.state = 2
+                    self.at = 1
+                else:
+                    self.state = 5
+            elif self.state == 2:
+                if byte == self.WORD[self.at]:
+                    self.at += 1
+                    if self.at == len(self.WORD):
+                        self.state = 3
+                        self.gap = False
+                else:
+                    self.state = 5
+            elif self.state == 3:
+                if byte in b" \t":
+                    self.gap = True
+                elif self.gap:
+                    self.state = 4
+                    self.plan = plan_step(byte, 0)
+                else:
+                    self.state = 5
+            else:
+                self.plan = plan_step(byte, self.plan)
+                if self.plan == 4:
+                    self.found = True
+
+    def end(self):
+        return self.found
+
+
+class JsonScan:
+    WORD = b"--json"
+
+    def __init__(self):
+        self.state = 0
+        self.at = 0
+        self.plan = 0
+        self.has_plan = False
+        self.found = False
+
+    def feed(self, chunk):
+        for byte in chunk:
+            if not self.has_plan:
+                self.plan = plan_step(byte, self.plan)
+                self.has_plan = self.plan == 4
+            if byte == 10:
+                if self.state in (3, 4):
+                    self.found = True
+                self.state = 0
+                self.at = 0
+                continue
+            if self.found or self.state == 5:
+                continue
+            if self.state == 0:
+                self.state = 1 if byte in b" \t" else 5
+            elif self.state == 1:
+                if byte in b" \t":
+                    pass
+                elif byte == self.WORD[0]:
+                    self.state = 2
+                    self.at = 1
+                else:
+                    self.state = 5
+            elif self.state == 2:
+                if byte == self.WORD[self.at]:
+                    self.at += 1
+                    if self.at == len(self.WORD):
+                        self.state = 3
+                else:
+                    self.state = 5
+            elif self.state == 3:
+                if byte in b" \t":
+                    self.found = True
+                elif byte == 13:
+                    self.state = 4
+                else:
+                    self.state = 5
+            else:
+                self.state = 5
+
+    def end(self):
+        return (self.found or self.state in (3, 4)) and self.has_plan
+
+
+def local_process(binary, args, cwd, env, deadline, consume):
     require(time.monotonic() < deadline)
     child = subprocess.Popen(
         [binary, "--no-auto-update", *args],
@@ -70,14 +187,38 @@ def local_command(binary, args, cwd, env, deadline):
 
     def read():
         with child.stdout:
-            raw = child.stdout.read(128 * 1024 + 1)
-            require(len(raw) <= 128 * 1024 and child.wait(timeout=1) == 0)
-            return raw
+            result = consume(child.stdout)
+            require(child.wait(timeout=1) == 0)
+            return result
 
     try:
         return bounded(read, deadline - time.monotonic())
     finally:
         stop_child(child)
+
+
+def local_command(binary, args, cwd, env, deadline):
+    def consume(stdout):
+        raw = stdout.read(128 * 1024 + 1)
+        require(len(raw) <= 128 * 1024)
+        return raw
+
+    return local_process(binary, args, cwd, env, deadline, consume)
+
+
+def local_scan(binary, args, cwd, env, deadline, scan):
+    def consume(stdout):
+        left = 128 * 1024 + 1
+        while left:
+            chunk = stdout.read(min(4096, left))
+            if not chunk:
+                break
+            left -= len(chunk)
+            scan.feed(chunk)
+        require(left)
+        return scan.end()
+
+    return local_process(binary, args, cwd, env, deadline, consume)
 
 
 def metadata():
@@ -137,13 +278,13 @@ def inventory(usage):
                 return info
             # Never pass a session/turn id or treat generic token statistics
             # as the user's subscription balance.
-            if not re.search(rb"(?m)^[ \t]+usage[ \t]+[^\n]*plan", run("--help")):
+            if not local_scan(
+                binary, ("--help",), cwd, env, deadline, UsageScan()
+            ):
                 info["usage"] = "unsupported"
                 return info
-            help_text = run("usage", "--help")
-            if (
-                not re.search(rb"(?m)^[ \t]+--json(?:[ \t]|\r?$)", help_text)
-                or b"plan" not in help_text
+            if not local_scan(
+                binary, ("usage", "--help"), cwd, env, deadline, JsonScan()
             ):
                 info["usage"] = "unsupported"
                 return info
