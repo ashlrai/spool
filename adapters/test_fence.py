@@ -109,6 +109,16 @@ class CommandTests(unittest.TestCase):
             fence.end_the_rest("fence", 1)
         kill.assert_called_once_with(7, signal.SIGKILL)
 
+    def test_end_the_rest_encodes_the_fence_names_once(self):
+        pids = b"\n".join(str(pid).encode() for pid in range(1, 21))
+        listings = [Mock(stdout=pids), Mock(stdout=b"1\n")]
+        with patch("fence.select"), patch("ctypes.CDLL") as library, patch("ctypes.c_char_p", wraps=ctypes.c_char_p) as char_p, \
+                patch("subprocess.run", side_effect=listings), patch("os.kill"):
+            library.return_value.sandbox_check.side_effect = (
+                lambda pid, operation, kind, service: pid == 7 and service.value == b"fence")
+            fence.end_the_rest("fence", 1)
+        self.assertEqual(char_p.call_count, 2)
+
     def test_it_takes_a_program_or_serves_a_folder(self):
         for words in [], ["--write", "."], ["--serve"], ["--write", ".", "--serve", "--", "true"]:
             with self.subTest(words), patch("sys.argv", ["fence.py", *words]), redirect_stderr(io.StringIO()), \

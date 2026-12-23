@@ -108,9 +108,10 @@ def end_the_rest(name, *starters):
     select.kqueue().control(events, 1)
     ask = ctypes.CDLL(None).sandbox_check
     ask.argtypes = ctypes.c_int, ctypes.c_char_p, ctypes.c_int
+    own, other = ctypes.c_char_p(name.encode()), ctypes.c_char_p((name + "-").encode())
 
     def refused(pid, service):  # 2 asks about a service, 1 << 30 keeps it out of the system's log.
-        return ask(pid, b"mach-lookup", 2 | 1 << 30, ctypes.c_char_p(service.encode()))
+        return ask(pid, b"mach-lookup", 2 | 1 << 30, service)
 
     while True:
         listed = []
@@ -120,7 +121,7 @@ def end_the_rest(name, *starters):
             time.sleep(0.1)
             continue
         # Another fence may refuse everything. Only this one tells the two names apart.
-        inside = [pid for pid in map(int, listed) if refused(pid, name) and not refused(pid, name + "-")]
+        inside = [pid for pid in map(int, listed) if refused(pid, own) and not refused(pid, other)]
         for pid in inside:
             with suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGKILL)
