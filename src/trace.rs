@@ -400,7 +400,15 @@ fn repeated(steps: &[Step], waste: &mut impl FnMut(Waste, Option<&String>, u64, 
         }
     };
     for s in steps {
-        let Some(target) = &s.target else { continue };
+        let Some(target) = &s.target else {
+            // An edit without a name can be to any of these files.
+            if s.kind == Kind::Editing {
+                for (target, seen) in reads.drain() {
+                    settle(target, seen);
+                }
+            }
+            continue;
+        };
         match s.kind {
             Kind::Reading => {
                 let seen = reads.entry(target);
@@ -489,8 +497,10 @@ fn same_work(state: &Path, run: &str, files: &Map<String>) -> bool {
     };
     read::<Mission>(&job.join("mission.json")).is_ok_and(|m| {
         m.writable.iter().any(|name| {
-            let then = fs::read_to_string(job.join("source").join(name));
-            files.get(name).zip(then.ok()).is_some_and(|(now, then)| {
+            // Most old jobs have other files. Those are not worth a read.
+            let path = job.join("source").join(name);
+            let then = |now| Some((now, fs::read_to_string(path).ok()?));
+            files.get(name).and_then(then).is_some_and(|(now, then)| {
                 let (now, then) = (lines(now), lines(&then));
                 let same = now.intersection(&then).count();
                 same > 0 && same * 2 >= now.len().max(then.len())

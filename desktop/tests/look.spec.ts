@@ -1,5 +1,6 @@
 import { type Page } from '@playwright/test'
-import { expect, test, visit } from './app'
+import { expect, home, test, visit } from './app'
+import { headline, jobName, jobNumber, jobTitle, revisionId } from '../src/model'
 import type { Job, Operation, Reading, Snapshot, Worker } from '../src/types'
 
 // A made-up fleet. No engine, account or provider is contacted.
@@ -13,7 +14,9 @@ const reading=(bps:number)=>({kind:'observed',limit:10000,remaining:bps,used:100
 const job=(id:string,worker:string,calling=true)=>({id,run:'q-'+id,pool_sha256:'b'.repeat(64),status:'running',writer:worker,units:1,handoffs:0,priority:0,updated_at:now-60,submitted_ns:0,
   calling:calling?{workers:[worker],role:'writer',step:2,at:now-60}:null}) as unknown as Job
 
+/** Starts the app on this fleet. What it returns is what the page asked so far. */
 async function boot(page:Page,change:(s:Snapshot)=>void=()=>{},theme='light'){
+  const asked:string[]=[]
   const snapshot={pool_sha256:'b'.repeat(64),as_of:now,all_in:true,live:false,status:'ok',message:'',next:'',pending_reservations:0,
     model_sources:[],recovery_windows:[],collectors:{},disabled_workers:{},mix:{calls:{}},actions:{},eligible_actions:{},groups:{},
     windows:{'claude-week':reading(5400),'codex-primary':reading(0)},
@@ -23,6 +26,7 @@ async function boot(page:Page,change:(s:Snapshot)=>void=()=>{},theme='light'){
   change(snapshot)
   await page.exposeFunction('lookFixture',(frame:{request:Operation})=>{
     const r=frame.request
+    asked.push(r.op)
     if(r.op==='bootstrap')return {name:'Demo factory',file:'/test/pool.json',token:'a'.repeat(64),access:{trusted:true,allIn:true,autoRefresh:false,rolling:[]}}
     if(r.op==='catalog')return {open:0,covered:0,challenges:[]}
     if(r.op==='history')return {turns:[],unreadable:0}
@@ -37,9 +41,10 @@ async function boot(page:Page,change:(s:Snapshot)=>void=()=>{},theme='light'){
     Object.defineProperty(window,'__TAURI_INTERNALS__',{value:{invoke:(_:string,frame:unknown)=>shell.lookFixture(frame)}})
   },theme)
   await page.goto('/')
-  await expect(page.getByRole('heading',{name:'Fleet',exact:true})).toBeVisible()
+  await expect(home(page)).toBeVisible()
+  return {snapshot,times:(op:string)=>asked.filter(x=>x===op).length}
 }
-const beads=(page:Page)=>page.getByRole('group',{name:'Agents at work'}).getByRole('button')
+const beads=(page:Page)=>home(page).getByRole('button')
 const beside=(page:Page)=>page.getByRole('list',{name:'Agents beside it'}).getByRole('button')
 /** Whether a bead is somewhere else after some steps. */
 const moves=(page:Page)=>page.evaluate(async()=>{
@@ -85,7 +90,7 @@ test('every bead stays on the thread, on top of it, all the way round',async({pa
     })
     expect(on,'part '+part).toEqual([true,true,true])
     seen.add(at)
-    await page.clock.runFor(22_500)
+    await page.clock.runFor(33_750)
   }
   expect(seen.size).toBe(8)
 })
@@ -128,7 +133,8 @@ test('the loop stands still once the queue has stopped',async({page})=>{
 
 test('without an agent Home says once how to start',async({page})=>{
   await boot(page,s=>{s.workers={};s.windows={};s.queue.jobs=[];s.queue.consumer_active=false})
-  await expect(page.getByText('No agent is turned on yet. Connect an account, or turn one on in Resources.')).toBeVisible()
+  await expect(page.getByRole('heading',{level:1,name:'No agents yet'})).toBeVisible()
+  await expect(page.getByText('Connect an account, or turn one on in Resources.')).toBeVisible()
   await expect(beside(page)).toHaveCount(0)
   await expect(page.getByRole('heading',{name:'Fleet map'})).toHaveCount(0)
   await page.getByRole('button',{name:'Connect an account'}).click()
@@ -137,6 +143,16 @@ test('without an agent Home says once how to start',async({page})=>{
   // The bead with the plus is a second way for the pointer.
   await page.locator('.bead.free').click()
   await expect(page.getByRole('dialog')).toBeVisible()
+})
+
+test('the thread has the dye of the name by day, and at night it is darker than the marks',async({page})=>{
+  await boot(page)
+  const dye=(theme:string,shade='')=>page.evaluate(([theme,shade])=>{
+    Object.assign(document.documentElement.dataset,{theme,shade})
+    return ['.loopFront','.loopBack','.ring .left'].map(path=>{const {stroke,strokeOpacity}=getComputedStyle(document.querySelector(path)!);return stroke+' '+strokeOpacity})
+  },[theme,shade])
+  expect(await dye('light')).toEqual(['rgb(63, 75, 209) 1','rgb(162, 175, 255) 1','rgb(63, 75, 209) 1'])
+  for(const shade of ['','dim'])expect(await dye('dark',shade)).toEqual(['rgb(90, 104, 221) 1','rgb(90, 104, 221) 0.42','rgb(90, 104, 221) 1'])
 })
 
 test('more agents than the loop has room for are counted, and the rest are in Live',async({page})=>{
@@ -149,6 +165,101 @@ test('more agents than the loop has room for are counted, and the rest are in Li
   await expect(page.getByRole('heading',{name:'Live',exact:true,level:1})).toBeVisible()
 })
 
+test('the headline says what goes on, and what needs a person comes first and leads there',async({page})=>{
+  expect([headline(0,3,2),headline(9,1,2),headline(9,3,2),headline(9,0,12),headline(9,0,0)]).toEqual(['No agents yet','1 needs you','3 need you','12 at work','All at rest'])
+  const {snapshot:s}=await boot(page), title=page.getByRole('heading',{level:1})
+  await expect(title).toHaveText('3 at work')
+  // One agent has two of the three jobs.
+  await expect(page.getByText('4 agents on 1 computer. 2 working on 3 jobs, 2 ready.')).toBeVisible()
+  await expect(title.getByRole('button')).toHaveCount(0)
+  s.queue.jobs.push({...job('odd-check','claude',false),status:'held'})
+  s.queue.counts.held=1
+  s.workers.codex.signed_out=true
+  await page.getByRole('button',{name:'Refresh usage and probes'}).click()
+  await expect(title).toHaveText('2 need you')
+  await title.getByRole('button').click()
+  await expect(page.locator('table.jobs tbody tr')).toHaveText([/^odd-check/])
+})
+
+test('a job of the loop reads as its kind and its area, and its ID stays in reach',async({page})=>{
+  const id='improve-main-results-recovery-1944'
+  expect([jobName(id),jobNumber(id),jobTitle(id)]).toEqual(['Improve results recovery','1944','Improve results recovery 1944'])
+  expect(jobTitle('judge-main-newcomer-1952')).toBe('Judge newcomer 1952')
+  // A loop with a name of its own keeps it, and so does every other job.
+  expect(jobTitle('judge-night-parser-7')).toBe('Judge night parser 7')
+  for(const other of ['first','improve','improve-the-parser','judge-7','fix-improve-main-parser-7'])expect(jobTitle(other)).toBe(other)
+  // The change of a job is made again under its own ID.
+  expect(revisionId(id,[])).toBe(id+'-r2')
+  expect(jobTitle(id+'-r2')).toBe('Improve results recovery 1944-r2')
+  const long='rename-the-settings-of-the-notification-service-in-every-package-7'
+  await page.setViewportSize({width:800,height:700})
+  await boot(page,s=>{s.queue.jobs=[job(id,'claude'),{...job('judge-main-work-1950','grok',false),status:'verified'},{...job(long,'grok',false),status:'verified'}]})
+  await expect(beads(page)).toHaveAccessibleName('Claude, Improve results recovery. Show its steps')
+  await expect(beads(page)).toHaveAttribute('title','Claude, Improve results recovery\n'+id)
+  await expect(page.getByRole('region',{name:'Working now'}).getByTitle(id)).toContainText('Improve results recovery 1944')
+  const results=page.getByRole('table',{name:'Recent work'})
+  await expect(results.getByTitle('judge-main-work-1950')).toHaveText('Judge work 1950')
+  // A name that is too long gives way in the middle, as those of a series differ at the end.
+  const name=results.getByTitle(long).locator('.jobName')
+  await expect(name).toHaveText(long)
+  expect(await name.evaluate(el=>{const [front]=el.children as unknown as HTMLElement[],end=document.createRange();end.selectNodeContents(el.lastChild!)
+    return [front.scrollWidth>front.clientWidth,end.getBoundingClientRect().right<=el.closest('td')!.getBoundingClientRect().right]})).toEqual([true,true])
+  await results.getByTitle('judge-main-work-1950').click()
+  await expect(page.getByRole('dialog',{name:'Judge work 1950'})).toBeVisible()
+})
+
+test('recent work is what came out, the latest first and a line each',async({page})=>{
+  const row=(id:string,status:string,ago:number):Job=>({...job(id,'grok',false),status,updated_at:now-ago*60})
+  await boot(page,s=>{s.queue.jobs=[job('at-work','claude'),row('waits','queued',0),row('stuck','held',0),row('given-up','cancelled',0),row('parser','verified',9),row('lexer','failed',3),
+    row('left','abandoned',12),row('done-before','already_passing',30),...[40,50,60].map(ago=>row('old-'+ago,'verified',ago))]})
+  const results=page.getByRole('table',{name:'Recent work'}).getByRole('row')
+  await expect(results).toHaveText(['lexerFailedGrok3m ago','parserVerifiedGrok9m ago','leftAbandonedGrok12m ago','done-beforeAlready passingGrok30m ago','old-40VerifiedGrok40m ago','old-50VerifiedGrok50m ago'])
+  expect(new Set(await results.evaluateAll(all=>all.map(r=>Math.round(r.getBoundingClientRect().height)))).size).toBe(1)
+})
+
+test('why a job waits is one line in a list, and all of it is a word away',async({page})=>{
+  const why='studio usually delivers this kind of job sooner than all others that may do it, and it should be free in about 4 minutes.', more=' Then it starts by itself.'
+  await page.setViewportSize({width:800,height:700})
+  await boot(page,s=>{s.queue.jobs=[{...job('later','grok',false),status:'queued',why:why+more}]})
+  await page.getByRole('navigation',{name:'Factory'}).getByRole('button',{name:'Work',exact:true}).click()
+  const line=page.locator('table.jobs small')
+  await expect(line).toHaveText(why)
+  await expect(line).toHaveAttribute('title',why+more)
+  expect(await line.evaluate(el=>[el.scrollWidth>el.clientWidth,el.getBoundingClientRect().height<20])).toEqual([true,true])
+})
+
+test('Home asks little while agents work, and draws only what changed',async({page})=>{
+  await page.clock.install()
+  // Lists ask for dates each time they are drawn.
+  await page.addInitScript(()=>{
+    const w=window as unknown as {drawn:number},say=Date.prototype.toLocaleString
+    w.drawn=0;Date.prototype.toLocaleString=function(...how:[]){w.drawn++;return say.apply(this,how)}
+  })
+  const {snapshot:s,times}=await boot(page,s=>{s.queue.jobs.push({...job('parser','grok',false),status:'verified'})})
+  const drawn=()=>page.evaluate(()=>(window as unknown as {drawn:number}).drawn)
+  await expect(page.getByRole('table',{name:'Recent work'})).toContainText('parser')
+  const [once,asked]=[await drawn(),times('snapshot')]
+  // It is asked for eight times. Only the words for how long ago change, every ten seconds.
+  for(let i=1;i<=8;i++){
+    await page.clock.runFor(3600)
+    await expect.poll(()=>times('snapshot')).toBe(asked+i)
+  }
+  expect(await drawn()).toBeLessThanOrEqual(4*once)
+  // The jobs say who works, so the record of all calls is read once and then rarely.
+  expect(times('activity')).toBeLessThanOrEqual(3)
+  s.queue.jobs[3].status='failed'
+  await page.clock.runFor(3600)
+  await expect(page.getByRole('table',{name:'Recent work'})).toContainText('Failed')
+  // Each reading opens every job, so thousands of them are read less often.
+  s.queue.jobs.push(...Array.from({length:2000},(_,i)=>({...job('old-'+i,'grok',false),status:'verified',updated_at:1})))
+  await page.clock.runFor(3600)
+  const many=times('snapshot')
+  await page.clock.runFor(11_000)
+  expect(times('snapshot')).toBe(many)
+  await page.clock.runFor(2000)
+  await expect.poll(()=>times('snapshot')).toBe(many+1)
+})
+
 test('the letters and the text face come with the app, and figures stand in columns',async({page})=>{
   await boot(page)
   const drawn=await page.evaluate(async()=>{
@@ -159,7 +270,7 @@ test('the letters and the text face come with the app, and figures stand in colu
   })
   expect(drawn).toEqual({loaded:['Hanken Grotesk loaded','Spool loaded'],figures:[1,1,1]})
   const face=(name:string)=>page.getByRole('heading',{name,exact:true}).last().evaluate(el=>getComputedStyle(el).fontFamily.split(',')[0].replaceAll('"',''))
-  expect(await face('Fleet')).toBe('Spool')
+  expect(await face('3 at work')).toBe('Spool')
   expect(await face('Recent work')).toBe('Hanken Grotesk')
   // Where the app speaks it has its letters. The name of a thing stays as its owner wrote it.
   await page.getByRole('button',{name:'New job'}).first().click()

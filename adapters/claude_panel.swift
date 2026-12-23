@@ -850,7 +850,8 @@ func redeem(_ view: View, deadline: Int, remaining: Int) throws {
             .joined(separator:" ").lowercased()
         try check(prose.contains("weekly") && prose.contains("reset") && prose.count<1500)
         try check(!["$","buy","upgrade","charge","pay","purchase","billing","subscribe","add credits","enable"].contains(where:{prose.contains($0)}))
-        try check(!items.contains{["AXCheckBox","AXTextField","AXLink","AXRadioButton","AXComboBox"].contains(role($0))})
+        // Descendants skips the inside of other roles, such as a radio group or table.
+        try check(items.allSatisfy{["AXGroup","AXList","AXListMarker","AXScrollArea","AXStaticText","AXHeading","AXImage","AXButton"].contains(role($0))})
         let controls=items.filter{role($0)=="AXButton"}
         try check(controls.allSatisfy{named($0,"Reset for free") || named($0,"Cancel") || named($0,"Close")})
         let confirm=try only(controls.filter{named($0,"Reset for free")})

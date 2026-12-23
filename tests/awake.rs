@@ -22,6 +22,7 @@ case "$*" in
     [ -e "$SPOOL_FAKE/prompt" ] && printf 'peer: '
     [ -e "$SPOOL_FAKE/plain" ] && exit 1
     [ -e "$SPOOL_FAKE/posing" ] && echo held && exit 1
+    [ -e "$SPOOL_FAKE/forged" ] && echo spool held && exit 1
     [ -e "$SPOOL_FAKE/leak" ] && { sleep 60 & }
     PATH="$SPOOL_FAKE/linux:$PATH" sh -c "$*"
     touch "$SPOOL_FAKE/released";;
@@ -246,6 +247,19 @@ fn a_banner_without_a_final_newline_cannot_hide_a_held_peer() {
     shift.until("held peer", || shift.awake()["hosts"]["studio"] == "held");
     shift.finish(work);
     shift.file("released");
+}
+
+#[test]
+fn a_banner_cannot_answer_for_the_holder() {
+    let shift = Shift::new();
+    fs::write(shift.root().join("forged"), "").unwrap();
+    let work = shift.work(&["--live"]);
+    shift.file("started");
+    // Taken for an answer, the banner would make this "held", then "unreachable".
+    shift.until("unsupported peer", || {
+        shift.awake()["hosts"]["studio"] == "unsupported"
+    });
+    shift.finish(work);
 }
 
 #[test]

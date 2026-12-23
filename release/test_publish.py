@@ -134,6 +134,20 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(done[3], f"v{publish.successor(self.now)}")
         self.assertTrue(any(d.startswith("git push --quiet origin HEAD:main") for d in self.did))
 
+    def test_a_draft_without_a_tag_is_not_used_for_the_next_version(self):
+        tag = f"v{self.now}"
+        taken = f"v{publish.successor(self.now)}"
+        free = f"v{publish.successor(publish.successor(self.now))}"
+        self.rows = [self.draft(taken), self.draft(tag, False)]
+        self.tags = {tag: OLD}
+        self.run_all()
+        self.assertEqual(self.out, [free])
+
+    def test_a_draft_without_a_tag_is_not_published(self):
+        self.rows = [self.draft(f"v{self.now}")]
+        self.run_all()
+        self.assertEqual(self.out, [f"v{publish.successor(self.now)}"])
+
     def test_nothing_new_does_nothing_and_failed_checks_stop_it(self):
         self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": NEW}
         self.assertIsNone(self.run_all())

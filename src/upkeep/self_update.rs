@@ -33,12 +33,12 @@ pub struct Options {
     source: bool,
 }
 
+fn lower_hex(s: &str, len: usize) -> bool {
+    s.len() == len && s.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 fn installed_digest(value: &str) -> std::result::Result<String, &'static str> {
-    if value.len() == 64
-        && value
-            .bytes()
-            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-    {
+    if lower_hex(value, 64) {
         Ok(value.into())
     } else {
         Err("expected installed_sha256 from upkeep self status")
@@ -175,8 +175,8 @@ fn failed(kind: &str, error: impl std::fmt::Display) -> Value {
     json!({"version":1,"kind":kind,"status":"error","reason":"installer_unavailable","detail":detail,
         "next":format!("Fix the cause in detail, then run: spool upkeep self status --kind {kind}")})
 }
-fn safe_call(action: &str, kind: &str, tag: Option<&str>, source: bool) -> Value {
-    call(action, kind, tag, source, None, None).unwrap_or_else(|e| failed(kind, e))
+fn safe_call(action: &str, kind: &str) -> Value {
+    call(action, kind, None, false, None, None).unwrap_or_else(|e| failed(kind, e))
 }
 
 fn pinned(action: &str, kind: &str, tag: &str, source: bool, sha: &str) -> Value {
@@ -185,15 +185,15 @@ fn pinned(action: &str, kind: &str, tag: &str, source: bool, sha: &str) -> Value
 
 pub fn inspect(check: bool) -> Value {
     let action = if check { "check" } else { "status" };
-    json!({"cli":safe_call(action,"cli",None,false),"desktop":safe_call(action,"desktop",None,false)})
+    json!({"cli":safe_call(action,"cli"),"desktop":safe_call(action,"desktop")})
 }
 
 fn stage(kind: &str, source: bool) -> Value {
-    let status = safe_call("status", kind, None, false);
+    let status = safe_call("status", kind);
     if status["pending"] == true || status["status"] != "ready" || status["managed"] != true {
         return status;
     }
-    let check = safe_call("check", kind, None, false);
+    let check = safe_call("check", kind);
     if check["status"] != "available" {
         return check;
     }
@@ -222,12 +222,7 @@ fn stage(kind: &str, source: bool) -> Value {
 /// may become arguments of the installer.
 fn exact(version: &str, sha: &str) -> bool {
     let number = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
-    version.split('.').count() == 3
-        && version.split('.').all(number)
-        && sha.len() == 40
-        && sha
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    version.split('.').count() == 3 && version.split('.').all(number) && lower_hex(sha, 40)
 }
 
 /// A staged target wins over the installed version. An adopted local copy
@@ -312,7 +307,7 @@ pub fn maintain(
         if !finish && !disabled {
             return stage(kind, build);
         }
-        let mut status = safe_call("status", kind, None, false);
+        let mut status = safe_call("status", kind);
         if disabled && status["status"] != "error" {
             status["reason"] = json!("updates_disabled");
         }

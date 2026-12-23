@@ -189,12 +189,12 @@ def publish(given, every=0):
         older = older and older["conclusion"] in (None, "success")
     if older:
         head = at
-    elif (release and not release["draft"]) or (at and at != head):
+    elif (release and (not release["draft"] or not at)) or (at and at != head):
         # That version is taken. A tag never moves to other source.
         new = successor(version(ROOT))
-        while tagged("v" + new):
+        while "v" + new in known or tagged("v" + new):
             new = successor(new)
-        tag, release, at = "v" + new, known.get("v" + new), None
+        tag, release, at = "v" + new, None, None
         head = commit(f"Spool {tag}", VERSIONED, lambda: bump(ROOT, new))
     say(f"Releasing {tag} from {head[:12]}")
     if not release:

@@ -162,9 +162,11 @@ fn with_verified<T>(
     let path = dir.join("record.json");
     regular(&path)?;
     let rec: Record = read(&path)?;
+    ensure!(rec.id == id, "expected a run record with matching ID");
     ensure!(
-        rec.id == id && rec.status == "verified",
-        "expected a verified run with matching ID"
+        rec.status == "verified",
+        "expected a verified run, but its status is {}",
+        rec.status
     );
 
     let (mission, before) = inputs(mission_path, &rec.input_sha256)?;

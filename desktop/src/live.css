@@ -3,11 +3,11 @@
 .nowList li{height:36px;border-bottom:1px solid var(--rule)}
 .nowList li[aria-hidden]{visibility:hidden}
 .nowCall{flex:1;min-width:0;height:100%;justify-content:flex-start;gap:12px;text-align:left;color:var(--soft);font-weight:430;border-radius:5px}
-.nowName{flex:1;display:flex;min-width:0;white-space:pre}
-.nowName>span{overflow:hidden;text-overflow:ellipsis}
+.nowCall .jobName{flex:1}
+.nowCall>small{flex-shrink:0;color:var(--quiet);font-size:12px}
 .nowCall .inlineName{flex-shrink:0;color:var(--ink);font-weight:570}
 .nowCall time{font-weight:600;color:var(--brand)}
-.nowCall:hover .nowName{color:var(--ink)}
+.nowCall:hover .jobName{color:var(--ink)}
 .handsNow{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;font-size:13px;color:var(--soft)}
 .lanePanel{border:1px solid var(--rule);border-radius:12px;background:var(--paper)}
 .lanePanel+.caption{margin-top:10px}

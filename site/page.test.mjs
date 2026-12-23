@@ -51,30 +51,44 @@ for (const [who, userAgent, architecture, system, target] of [
   ['Ubuntu', 'X11; Ubuntu; Linux x86_64; rv:140.0) Firefox/140.0', undefined, 'Linux', 'x86_64-unknown-linux-gnu'],
 ]) test(`${who} gets its file with one click`, async () => {
   const page = await visit({ userAgent: `Mozilla/5.0 (${userAgent}` }, says(architecture))
-  const mine = page.locator('.systems section').first()
-  await expect(mine.locator('h3')).toHaveText(system)
+  await expect(page.getByLabel(system)).toBeChecked()
   await expect(page.locator('#download')).toHaveText(`Download for ${system}`)
-  await expect(page.locator('#download img')).toHaveAttribute('src', `/systems/${system.toLowerCase()}.svg`)
+  await expect(page.locator('#download .mark')).toHaveCSS('mask-image', new RegExp(`/systems/${system.toLowerCase()}.svg`))
   // One button here too. The file for the other processor stays beside it.
-  for (const button of ['#download', '.systems .button']) await expect(page.locator(button)).toHaveAttribute('href', apps[target].url)
-  for (const link of await mine.locator('.files a').all()) await expect(link).toBeVisible()
+  for (const button of ['#download', '.files .button:visible']) await expect(page.locator(button)).toHaveAttribute('href', apps[target].url)
+  await expect(page.locator('.files a:visible')).toHaveCount(2)
 })
 
-test('A phone and a browser without scripts get a link to every file', async () => {
+test('A phone and a browser without scripts can choose every file', async () => {
   for (const options of [{ userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Safari/604.1' }, { javaScriptEnabled: false }]) {
-    const page = await visit(options)
+    const page = await visit(options), found = []
     await expect(page.locator('#download')).toHaveAttribute('href', '#get')
-    const links = await page.locator('.files a').all()
-    for (const link of links) await expect(link).toBeVisible()
-    assert.deepEqual((await Promise.all(links.map(link => link.getAttribute('href')))).sort(), Object.values(apps).map(app => app.url).sort())
+    for (const [system, line] of [['Windows', /ps1 \| iex/], ['macOS', /sh \| sh/], ['Linux', /sh \| sh/]]) {
+      await page.locator('.systems label', { hasText: system }).click()
+      const links = page.locator('.files a:visible')
+      await expect(links).toHaveText([new RegExp(`Download for ${system}`), new RegExp(`Download for ${system}`)])
+      await expect(page.locator('.get [data-system].copy:visible code')).toHaveText(line)
+      for (const link of await links.all()) found.push(await link.getAttribute('href'))
+    }
+    assert.deepEqual(found.sort(), Object.values(apps).map(app => app.url).sort())
   }
+})
+
+test('A phone hands the sentence for an agent to another app', async () => {
+  const page = await visit({ hasTouch: true }, `Object.defineProperties(navigator, {
+    share: {value: async ({ text }) => { window.shared = text }}, maxTouchPoints: {value: 5}})`)
+  for (const box of await page.locator('.copy').filter({ has: page.getByRole('button', { name: 'Send' }) }).all()) {
+    await box.getByRole('button', { name: 'Send' }).click()
+    assert.equal(await page.evaluate(() => window.shared), await box.locator('code').textContent())
+  }
+  await expect(page.getByRole('button', { name: 'Send' })).toHaveCount(2)
 })
 
 test('One click copies a line, and the button says so', async () => {
   const page = await visit({}, `Object.defineProperty(navigator, 'clipboard', {value: {writeText: async text => { window.copied = text }}})`)
   for (const path of ['/', '/docs/start']) {
     await page.goto(path)
-    for (const box of await page.locator('.copy').all()) {
+    for (const box of await page.locator('.copy:visible').all()) {
       await box.getByRole('button', { name: 'Copy' }).click()
       await expect(box.getByRole('button')).toHaveText('Copied')
       assert.equal(await page.evaluate(() => window.copied), await box.locator('code').textContent())

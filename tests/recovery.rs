@@ -506,6 +506,23 @@ fn corrupt_recovery_history_cannot_authorize_an_accelerated_retry() {
 }
 
 #[test]
+fn damaged_history_is_set_aside_so_new_recoveries_can_be_learned() {
+    let f = Fixture::new();
+    f.train();
+    let dir = f.root.path().join(".spool/recovery");
+    let path = dir.join("outcomes.json");
+    let mut damaged = fs::read(&path).unwrap();
+    damaged.truncate(damaged.len() / 2);
+    fs::write(&path, &damaged).unwrap();
+    f.job("three", "three", 3, LEARN, "aab");
+    assert_eq!(fs::read(dir.join("damaged.json")).unwrap(), damaged);
+    // The damaged rows no longer count, so a second new recovery is needed.
+    f.job("four", "four", 3, LEARN, "aab");
+    f.job("five", "five", 2, LEARN, "ab");
+    assert_eq!(f.first_check("five")["retry"]["recoveries"], 2);
+}
+
+#[test]
 fn a_linked_history_folder_is_neither_read_nor_written() {
     let f = Fixture::new();
     f.train();

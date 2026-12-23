@@ -199,7 +199,8 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     for (key, r) in &pool.resources {
         let g = &pool.groups[&r.group];
         let (kind, provider) = integrations::adapter(r, &g.billing);
-        let tool = r.argument(|a| a.ends_with("worker.py"));
+        // Another program's arguments are private, even if its name ends alike.
+        let tool = r.argument(|a| a.rsplit(['/', '\\']).next() == Some("worker.py"));
         let model = r
             .follow
             .as_ref()

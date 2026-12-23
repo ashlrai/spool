@@ -395,6 +395,34 @@ fn a_sandbox_that_hides_the_temp_folder_uses_no_units() {
 }
 
 #[test]
+#[cfg(unix)]
+fn a_sandbox_that_makes_the_folder_read_only_uses_no_units() {
+    let user = Command::new("id").arg("-u").output().unwrap();
+    if user.stdout == b"0\n" {
+        return skipped("root can write in a read-only folder");
+    }
+    let mut lab = Lab::new();
+    // It starts in the right folder, but a check could not write there.
+    let readonly = "import os, subprocess, sys; os.chmod('.', 0o555)\ntry:\n sys.exit(subprocess.run(sys.argv[1:]).returncode)\nfinally:\n os.chmod('.', 0o755)";
+    lab.pool["check_inside"] = json!([PYTHON, "-c", readonly]);
+    let err = lab.text(&["run", "m.json", "--id", "run"], 2);
+    assert!(err.contains("write in that folder"), "{err}");
+    assert_eq!((lab.asked(), lab.left()), (0, json!(9)));
+}
+
+#[test]
+#[cfg(unix)]
+fn a_sandbox_in_which_writes_fail_uses_no_units() {
+    let mut lab = Lab::new();
+    // The folder looks writable, also to root, but no file can hold a byte.
+    let full = r#"ulimit -f 0; exec "$@""#;
+    lab.pool["check_inside"] = json!(["sh", "-c", full, "sh"]);
+    let err = lab.text(&["run", "m.json", "--id", "run"], 2);
+    assert!(err.contains("write in that folder"), "{err}");
+    assert_eq!((lab.asked(), lab.left()), (0, json!(9)));
+}
+
+#[test]
 fn a_pool_without_a_sandbox_is_what_it_was() {
     let mut lab = Lab::new();
     lab.pool.as_object_mut().unwrap().remove("check_inside");

@@ -173,6 +173,21 @@ fn a_stray_file_among_the_jobs_does_not_block_them() {
 }
 
 #[test]
+fn a_stray_folder_among_the_jobs_does_not_block_them() {
+    let tmp = fixture();
+    let root = tmp.path();
+    let jobs = root.join(".spool/queue/jobs");
+    let stray = jobs.join("new folder");
+    fs::create_dir(&stray).unwrap();
+    let report = cli(root, INSPECT, 0);
+    assert_eq!(report["accepted_jobs"], 2);
+    assert_eq!(report["audit"]["proposed_bound"], 5);
+    // With a receipt it claims to be a job, and its name is refused.
+    fs::copy(jobs.join("good/receipt.json"), stray.join("receipt.json")).unwrap();
+    cli(root, INSPECT, 2);
+}
+
+#[test]
 fn a_deleted_run_is_not_credited_and_does_not_block_the_others() {
     let tmp = fixture();
     let root = tmp.path();
