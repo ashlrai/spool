@@ -313,7 +313,8 @@ beside it. `spool check --jobs 4` uses its own four cores and waits for nobody.
 
 A model server can hold much memory long after its last answer. If one that Spool knows,
 such as Ollama, did not work for two hours, `spool compute` names it and says how to get
-the memory back. The samples of a shift tell. Spool itself stops no server.
+the memory back. The samples of a shift tell. Spool stops no server but
+[one that it started itself](providers.md#local-models).
 
 ## Learn from results
 

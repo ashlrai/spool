@@ -37,6 +37,8 @@ if "disk_available_bytes" in script:
         ram_total_bytes=1 << 36, ram_available_bytes=1 << 35, pressure="normal", memory_pressure="normal",
         disk_total_bytes=1 << 40, disk_free_bytes=free, disk_available_bytes=left, disk_pressure=pressure)))
     sys.exit()
+with open(root / "places", "w") as log:
+    log.write(next(line for line in script.splitlines() if line.startswith("OLLAMA = ")))
 with open(root / "sweeps", "a") as log:
     print(host, *args[3:], "after a call" if (root / "called").exists() else "before any call", file=log)
 while (root / "wait").exists():
@@ -44,7 +46,7 @@ while (root / "wait").exists():
 free += disk.get("free_frees", disk["frees"])
 file.write_text(json.dumps(dict(left=disk["left"] + disk["frees"], free=free, frees=0)))
 kind = lambda size, freed: dict(items=3, bytes=size, removable=freed, freed=freed)
-print(json.dumps(dict(version=1, observed_at=disk.get("observed_at", now), complete=True, busy=disk.get("busy", False), refused=disk.get("refused", {}), before=disk.get("before"), kinds=dict(
+print(json.dumps(dict(version=1, observed_at=disk.get("observed_at", now), complete=True, busy=disk.get("busy", False), refused=disk.get("refused", {}), models=disk.get("models", []), before=disk.get("before"), kinds=dict(
     checks=kind(disk.get("checks", 62 << 30), disk["frees"]), caches=kind(0, 0), work=kind(0, 0), leftovers=dict(items=3, bytes=disk.get("leftovers", 210 << 30), removable=disk.get("old", 0), freed=0)))))
 "#;
 
@@ -146,6 +148,7 @@ impl Place {
             .env("PATH", path)
             .env("HOME", self.path("home"))
             .env("XDG_CACHE_HOME", self.path("cache"))
+            .env("OLLAMA_MODELS", self.path("cache"))
             .env("TMPDIR", self.path("tmp"))
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -392,6 +395,129 @@ fn a_peer_cannot_make_up_an_earlier_look() {
     assert!(row["look"].is_object(), "{told}");
     assert!(row["since"].is_null(), "{told}");
     assert_eq!(row["grew"], json!({}), "{told}");
+}
+
+#[test]
+fn local_models_are_told_with_what_they_take_and_whether_the_pool_uses_them() {
+    let place = Place::new();
+    place.stand_ins();
+    let model = |name: &str, keeper: &str, bytes: u64, ids: Value| {
+        json!({"name":name,"keeper":keeper,"bytes":bytes * 1_000_000_000,"memory_bytes":null,
+            "ids":ids,"used_at":null,"folder":null,"prompts":false})
+    };
+    let mut big = model(
+        "big:7b",
+        "Ollama",
+        37,
+        json!([["Ollama", "big:7b"], ["Ollama", "same:latest"]]),
+    );
+    big["folder"] = json!("~/kept");
+    let chat = json!([["LM Studio", "Chat-30B-4bit"], ["oMLX", "fast"]]);
+    let chat = model("Chat-30B-4bit", "LM Studio", 17, chat);
+    let mut prompts = model("Earlier prompts", "oMLX", 9, json!([]));
+    prompts["prompts"] = json!(true);
+    let other = model(
+        "org/other",
+        "Hugging Face",
+        16,
+        json!([[null, "org/other"]]),
+    );
+    let look = |big: &Value| {
+        let models = json!([other, chat, prompts, big]);
+        let disk = json!({"left":500 * GIB,"frees":0,"models":models});
+        place.write("disk-local.json", disk.to_string());
+        let told = place.json("pool", &["storage"]);
+        (
+            told["machines"]["local"]["models"].clone(),
+            told["summary"].as_str().unwrap().to_owned(),
+        )
+    };
+    let pool = |workers: &[&str]| {
+        let worker = |words: &str| {
+            let words = words.split(' ');
+            let command: Vec<_> = ["python3", "/x/worker.py"]
+                .into_iter()
+                .chain(words)
+                .collect();
+            json!({"group":"cpu","units":1,"context_bytes":8192,"command":command})
+        };
+        let all = workers.iter().enumerate();
+        let mut all: Vec<_> = all
+            .map(|(n, words)| (format!("w{n}"), worker(words)))
+            .collect();
+        all.push(("here".into(), worker("codex")));
+        all.push(("there".into(), worker("codex")));
+        place.pool(json!({"resources":all.into_iter().collect::<serde_json::Map<_, _>>()}));
+    };
+    let used = |rows: &Value| -> Vec<(String, usize)> {
+        let of = |row: &Value| {
+            let name = row["name"].as_str().unwrap().to_owned();
+            (name, row["used_by"].as_array().unwrap().len())
+        };
+        rows.as_array().unwrap().iter().map(of).collect()
+    };
+    let users = |rows: &[(&str, usize)]| -> Vec<(String, usize)> {
+        rows.iter()
+            .map(|(name, n)| (name.to_string(), *n))
+            .collect()
+    };
+
+    pool(&["ollama --model big:7b --port 11435 --models ~/kept"]);
+    let mut running = big.clone();
+    running["memory_bytes"] = json!(22_000_000_000_u64);
+    running["used_at"] = json!(1);
+    look(&running);
+    let given = fs::read_to_string(place.path("places")).unwrap();
+    assert_eq!(given, r#"OLLAMA = [[11435,"~/kept"]]"#);
+    // It rests again. What it held in memory is still known.
+    let (rows, text) = look(&big);
+    let first = [
+        ("big:7b", 1),
+        ("Chat-30B-4bit", 0),
+        ("org/other", 0),
+        ("Earlier prompts", 0),
+    ];
+    assert_eq!(used(&rows), users(&first));
+    let line = text.lines().find(|line| line.contains("big:7b")).unwrap();
+    for part in ["37.0 GB", "22.0 GB", "Ollama"] {
+        assert!(line.contains(part), "{text}");
+    }
+    let end = "The pool uses one of them. The others take 42.0 GB. Spool removes no model. \
+               To remove one yourself:
+    Chat-30B-4bit: in LM Studio, under My Models
+    org/other: hf cache rm model/org/other
+    Earlier prompts: delete the SSD cache in the dashboard of oMLX";
+    assert!(text.ends_with(end), "{text}");
+
+    // Each server has its own names for a model.
+    pool(&["ollama --model same --port 11434"]);
+    assert_eq!(used(&look(&big).0), users(&first));
+    for (worker, name) in [
+        ("local --model fast --port 8123", "Chat-30B-4bit"),
+        ("local --model maker/chat-30b --port 1234", "Chat-30B-4bit"),
+        ("local --model org/other --port 8000", "org/other"),
+    ] {
+        pool(&[worker]);
+        let (rows, text) = look(&big);
+        let named = used(&rows).into_iter().filter(|(_, n)| *n == 1);
+        let named: Vec<_> = named
+            .map(|(name, _)| name)
+            .filter(|n| n != "Earlier prompts")
+            .collect();
+        assert_eq!(named, [name], "{text}");
+        // They belong to the model that oMLX serves.
+        let prompts = text.contains("Earlier prompts: ");
+        assert_eq!(prompts, name != "Chat-30B-4bit", "{text}");
+        let how = "big:7b: ollama rm big:7b same:latest, on a server whose OLLAMA_MODELS is ~/kept";
+        assert!(text.contains(how), "{text}");
+    }
+
+    // A name that nothing on the disk has. No model is called unused without saying so.
+    pool(&["local --model mine --port 8000"]);
+    let (_, text) = look(&big);
+    let said = "The pool uses none of them. It also asks for mine of w0, which may be one of the \
+                others under another name.";
+    assert!(text.contains(said), "{text}");
 }
 
 #[test]

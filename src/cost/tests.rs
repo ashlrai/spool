@@ -1,5 +1,5 @@
 use super::*;
-use crate::spec::hash;
+use crate::spec::{digest, hash};
 use std::fs;
 
 const NOW: u64 = 1_797_900_000;
@@ -167,6 +167,40 @@ fn a_job_on_an_own_computer_takes_its_time_and_memory() {
     let program = desk.cost(json!({"kind":"Computer","workers":["own"],"limits":[]}));
     let says = "A job keeps the computer busy for about 10 min, from 1 job.";
     assert_eq!(program["says"], says);
+}
+
+#[test]
+fn a_model_that_was_seen_on_the_disk_says_what_it_takes_there() {
+    let mut desk = Desk::new();
+    let own = desk.pool.resources.get_mut("own").unwrap();
+    own.command = ["python3", "worker.py", "ollama", "--model", "m"]
+        .map(String::from)
+        .into();
+    let seen = |memory: Option<u64>| {
+        let name = format!(
+            "inventory/models-{}-{}.json",
+            hash(&desk.pool).unwrap(),
+            digest(b"local")
+        );
+        let model = json!({"name":"m:latest","keeper":"Ollama","bytes":37_000_000_000u64,"memory_bytes":memory,
+            "ids":[["Ollama","m:latest"]],"used_at":null,"folder":null,"prompts":false});
+        let shelf = json!({"version":1,"observed_at":NOW,"models":[model]});
+        desk.write(&name, [shelf].into_iter());
+        desk.own()
+    };
+    let cost = seen(None);
+    let says = "How much memory its model takes is not known. The model takes 37.0 GB on disk.";
+    assert!(cost["says"].as_str().unwrap().ends_with(says), "{cost}");
+    // What Ollama tells of the model counts more than what its server took in all.
+    desk.sampled(&[&[("Ollama", 3)]]);
+    let cost = seen(Some(22_000_000_000));
+    let says = "Its model server held 22.0 GB of memory. The model takes 37.0 GB on disk.";
+    assert!(cost["says"].as_str().unwrap().ends_with(says), "{cost}");
+    let known = (&cost["memory_bytes"], &cost["disk_bytes"]);
+    assert_eq!(
+        known,
+        (&json!(22_000_000_000u64), &json!(37_000_000_000u64))
+    );
 }
 
 #[test]
