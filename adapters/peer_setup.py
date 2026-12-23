@@ -213,6 +213,8 @@ def setup(worker_sha256, expected, payload_hex):
                 require(os.access(".", os.W_OK, dir_fd=root))
                 return "missing", None, None
             unchanged(expected == "absent")
+            if works():
+                return "busy", None, None
             os.mkdir(FOLDER, mode=0o700, dir_fd=root)
         folder = directory(FOLDER, root)
         if initial is not None:
