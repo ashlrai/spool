@@ -106,7 +106,7 @@ pub(crate) fn isolated_python(script: &str) -> Option<Command> {
     None
 }
 
-fn runs(file: &Path) -> bool {
+pub(crate) fn runs(file: &Path) -> bool {
     #[cfg(unix)]
     let fits = |meta: std::fs::Metadata| {
         std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111 != 0

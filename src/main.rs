@@ -662,6 +662,10 @@ fn app(cli: Cli) -> Result<Value> {
         return inbox::ask(state, asked);
     }
     let mut pool: Pool = read(&path)?;
+    if matches!(cmd, Command::Contribute(_)) && pool.check_inside.as_ref().is_none_or(Vec::is_empty)
+    {
+        pool.check_inside = sandbox::default_fence();
+    }
     pool.validate()?;
     if let Command::Bus(options) = cmd {
         return team::bus::run(&pool, state, options, &path);

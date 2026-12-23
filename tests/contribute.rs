@@ -47,8 +47,13 @@ elif args[0] == "api":
 elif args[:2] == ["repo", "clone"]:
     subprocess.run(["git", "clone", str(root / "remote.git"), args[3]], check=True)
 elif args[:2] == ["pr", "list"]:
-    late = mode == "late-pull" and (root / "workers").exists()
-    print(json.dumps(state.get("open", []) + [dict(headRefName="spool/issue-1")] * late))
+    late = []
+    if (root / "workers").exists():
+        if mode == "late-pull":
+            late = [dict(headRefName="spool/issue-1")]
+        elif mode == "late-cap":
+            late = [dict(headRefName="spool/issue-9", author=dict(login="another-agent"))]
+    print(json.dumps(state.get("open", []) + late))
 elif args[:2] == ["issue", "list"]:
     print(json.dumps([
         dict(number=n, title="A\u200b title @not-a-person", body=state.get("body", "PRIVATE_TASK #999"),
@@ -91,6 +96,30 @@ if Path(command[0]).name == "spool" and command[1] == "check":
 else:
     assert not Path(".git").exists()
 sys.exit(subprocess.run(command).returncode)
+"#;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const DEFAULT_FENCE: &str = r#"#!/usr/bin/env python3
+import os, sys
+from pathlib import Path
+
+args = sys.argv[1:]
+folder = str(Path.cwd())
+if Path(sys.argv[0]).name == "bwrap":
+    assert args[:22] == ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
+                        "--tmpfs", "/run", "--tmpfs", "/tmp", "--bind", folder, folder,
+                        "--chdir", folder, "--unshare-all", "--die-with-parent",
+                        "--new-session", "--", "env", "TMPDIR=/tmp"]
+    command = args[22:]
+else:
+    assert args[:3] == ["-D", f"DIR={folder}", "-p"]
+    assert "(deny network*)" in args[3] and "(deny file-write*)" in args[3]
+    assert args[4:6] == ["env", f"TMPDIR={folder}"]
+    command = args[6:]
+root = Path.cwd().parent
+with (root / "default-fence").open("a") as log:
+    print(Path(command[0]).name, file=log)
+os.execvp("python3", ["python3", "-I", str(root / "fence.py"), folder, "30", *command])
 "#;
 
 const WORKER: &str = r#"
@@ -140,6 +169,7 @@ sys.exit(mode == "never-passes" or mode == "check-fails" and changed)
 struct Lab {
     root: tempfile::TempDir,
     pool: Value,
+    search_path: bool,
 }
 
 impl Lab {
@@ -185,7 +215,11 @@ impl Lab {
             "actions":{"one":{"writer":"private_worker"}},
             "check_inside":["python3","-I",dir.join("fence.py"),"{dir}","{seconds}"]
         });
-        Self { root, pool }
+        Self {
+            root,
+            pool,
+            search_path: true,
+        }
     }
 
     fn dir(&self) -> &Path {
@@ -207,11 +241,9 @@ impl Lab {
         let dir = self.dir();
         fs::write(dir.join("scenario"), scenario.to_string()).unwrap();
         fs::write(dir.join("pool.json"), self.pool.to_string()).unwrap();
-        let path = std::env::join_paths(
-            [dir.to_path_buf()]
-                .into_iter()
-                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
-        )
+        let path = std::env::join_paths([dir.to_path_buf()].into_iter().chain(
+            std::env::split_paths(&std::env::var_os("PATH").unwrap()).filter(|_| self.search_path),
+        ))
         .unwrap();
         let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
         command
@@ -485,6 +517,7 @@ fn agents_that_cost_money_or_have_tools_never_help() {
     let refused = |change: &dyn Fn(&mut Value), why: &str| {
         let mut lab = Lab::new();
         change(&mut lab.pool);
+        lab.search_path = false;
         let out = lab.run(json!({"issues":[1]}), &["--yes", "--use-plan"], "");
         assert!(!out.status.success());
         let said = String::from_utf8_lossy(&out.stderr);
@@ -520,6 +553,49 @@ fn agents_that_cost_money_or_have_tools_never_help() {
         &|pool| drop(pool.as_object_mut().unwrap().remove("check_inside")),
         "your pool needs a sandbox",
     );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn default_checks_are_fenced_unless_the_pool_names_a_fence() {
+    for setting in ["empty", "unset", "configured", "broken"] {
+        let mut lab = Lab::new();
+        match setting {
+            "empty" => lab.pool["check_inside"] = json!([]),
+            "configured" => {}
+            _ => {
+                lab.pool.as_object_mut().unwrap().remove("check_inside");
+            }
+        }
+        let name = if cfg!(target_os = "linux") {
+            "bwrap"
+        } else {
+            "sandbox-exec"
+        };
+        let fence = lab.dir().join(name);
+        let program = if setting == "broken" {
+            "#!/bin/sh\nexit 1\n"
+        } else {
+            DEFAULT_FENCE
+        };
+        fs::write(&fence, program).unwrap();
+        fs::set_permissions(&fence, fs::Permissions::from_mode(0o700)).unwrap();
+        let out = lab.run(json!({"issues":[1]}), &["--yes"], "");
+        if setting == "broken" {
+            assert!(!out.status.success());
+            assert!(String::from_utf8_lossy(&out.stderr).contains("so nothing was checked"));
+            assert!(lab.records("checks").is_empty());
+            assert!(lab.calls("repo", "clone").is_empty());
+            continue;
+        }
+        assert_eq!(report(&out)["opened"][0]["issue"], 1);
+        assert_eq!(lab.records("checks").len(), 2);
+        if setting == "configured" {
+            assert!(lab.records("default-fence").is_empty());
+        } else {
+            assert_eq!(lab.records("default-fence"), ["sh", "python3", "python3"]);
+        }
+    }
 }
 
 #[test]
@@ -580,6 +656,31 @@ fn what_somebody_else_sent_meanwhile_does_not_slip_into_the_next_change() {
     assert_eq!(result["opened"][0]["issue"], 2);
     assert_eq!(lab.records("sent"), ["other"]);
     assert_eq!(lab.released(), 1);
+}
+
+#[test]
+fn a_cap_reached_while_the_agent_works_stops_before_pushing() {
+    let lab = Lab::new();
+    let out = lab.run(
+        json!({"mode":"late-cap","issues":[1, 2]}),
+        &["--yes", "--limit", "2", "--max-open-prs", "1"],
+        "",
+    );
+    let result = report(&out);
+    assert_eq!(result["status"], "open_pr_limit");
+    assert_eq!(result["attempted"], 1);
+    assert_eq!(
+        result["skipped"],
+        json!([{"issue":1,"reason":"open_pr_limit"}])
+    );
+    assert_eq!(result["opened"], json!([]));
+    assert_eq!(lab.records("checks").len(), 2);
+    assert_eq!(lab.calls("issue", "comment").len(), 1);
+    assert_eq!(lab.released(), 1);
+    lab.off();
+
+    let again = lab.run(json!({"issues":[1]}), &["--yes"], "");
+    assert_eq!(report(&again)["opened"][0]["issue"], 1);
 }
 
 #[test]
