@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react'
-import { ArrowDown, ArrowUp, Eye, EyeOff, GripVertical, PanelLeft, PanelRight, Plus, Trash2, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, Eye, EyeOff, GripVertical, Plus, Trash2, X } from 'lucide-react'
 import { arranged } from './accounts'
 import { accents, groupings, owners, pagesOf, panelNames, places, promptLimit, sorted, type Accent, type LayoutState, type Owner, type Panel, type Place, type Theme } from './layout'
+import { Sides } from './LeaderPlace'
 import { views } from './model'
 import type { Page } from './types'
 import { IconButton } from './ui'
@@ -79,9 +80,7 @@ export function Customize({app,state,close}:{app:App;state:LayoutState;close:()=
         <div className="choice"><span>Sidebar</span><div className="segmented" role="group" aria-label="Sidebar">
           <button aria-pressed={!mini} onClick={()=>change({rail:'open'})}>Names</button>
           <button aria-pressed={mini} onClick={()=>change({rail:'mini'})}>Icons</button></div></div>
-        <div className="choice"><span>Leader</span><div className="segmented" role="group" aria-label="Leader position">
-          <button aria-pressed={layout.side==='left'} onClick={()=>change({side:'left'})}><PanelLeft size={14}/>Left</button>
-          <button aria-pressed={layout.side==='right'} onClick={()=>change({side:'right'})}><PanelRight size={14}/>Right</button></div></div>
+        <div className="choice"><span>Leader</span></div><Sides state={state}/>
       </section>
       <section><h3>Quick prompts</h3>
         <div className="promptList">{layout.prompts.map((text,i)=><div key={i}>

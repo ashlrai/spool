@@ -18,6 +18,7 @@ export const brandTones = {
   grokbot: 'mono',
   xai: 'mono',
   devin: 'mono',
+  'devin-bot': 'color',
   zai: 'mono',
   ollama: 'mono',
   lmstudio: 'mono',
