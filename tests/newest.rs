@@ -26,6 +26,7 @@ cp src/program made
 "#;
 const PROGRAM: &str = r#"#!/bin/sh
 set -eu
+if [ "$1" = --kept ]; then shift; fi
 case "$1 ${2-}" in
     'queue work'|'improve run')
         printf '%s\n' "$1 $2" >> "$TEST_ROOT/changed"
