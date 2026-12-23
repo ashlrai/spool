@@ -54,6 +54,7 @@ mod spec;
 mod storage;
 mod store;
 mod team;
+mod teammates;
 mod topology;
 mod trace;
 mod transport;
@@ -155,6 +156,8 @@ enum Command {
     Integrations(integrations::Options),
     /// Share messages and context between agents.
     Team(team::Options),
+    /// See the agents that work on their own, and their last sign.
+    Teammates(teammates::Options),
     /// Connect an MCP client to the team of this factory.
     Mcp(mcp::Options),
     /// Let agents use the apps you list, in the background.
@@ -632,6 +635,9 @@ fn app(cli: Cli) -> Result<Value> {
     }
     if let Command::Trace(options) = cmd {
         return trace::summary(&pool, state, &options);
+    }
+    if let Command::Teammates(options) = cmd {
+        return teammates::run(&pool, state, &options);
     }
     if let Command::Compute(options) = cmd {
         return compute::run(&pool, state, options);
