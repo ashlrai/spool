@@ -80,7 +80,12 @@ pub(crate) fn outgrown(ledger: &Ledger, pool: &Pool, id: &str) -> Option<String>
 /// The earlier version of its tool that this worker has to start until a new one fits.
 /// What the owner starts stays as it is.
 pub(crate) fn fits(ledger: &Ledger, pool: &Pool, id: &str) -> Option<String> {
-    let (host, tool) = sign_ins::place(pool, id)?;
+    let worker = pool.resources.get(id)?;
+    let host = worker.host.as_deref().unwrap_or(fleet::LOCAL);
+    let tool = match sign_ins::place(pool, id) {
+        Some((_, tool)) => tool,
+        None => worker.target.as_ref()?.provider.as_str(),
+    };
     ledger.rehearsed.get(host)?.get(tool)?.fits.get(id).cloned()
 }
 
