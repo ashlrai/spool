@@ -438,10 +438,21 @@ def read_codex(child):
 def agy_models(binary, cwd, env):
     """The models in the group that Spool reads the limits of. Others of Antigravity
     draw from a group of their own. The effort is a part of each name."""
-    said = subprocess.run([binary, "models"], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10,
-                          check=True).stdout
-    names = re.findall(r"(?m)^[ \t]*(gemini-[a-z0-9-]{1,80})[ \t]+\S", said[:MAX_BYTES].decode())
+    child = subprocess.Popen(
+        [binary, "models"],
+        cwd=cwd,
+        env=env,
+        start_new_session=not WINDOWS,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        said = child.stdout.read(MAX_BYTES + 1)
+        require(len(said) <= MAX_BYTES and child.wait(timeout=10) == 0)
+    finally:
+        stop(child)
+    names = re.findall(r"(?m)^[ \t]*(gemini-[a-z0-9-]{1,80})[ \t]+\S", said.decode())
     names = [name for name in names if "orchestrator" not in name]
     return {name: {"model": name, "place": place} for place, name in enumerate(names)}
 

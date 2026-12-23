@@ -323,6 +323,18 @@ print(json.dumps(%r))
         self.env["SPOOL_MODELS"] = "1"
         self.check(PRIVATE, *AGY, "--fetch", short=9876)
 
+    def test_agy_models_rejects_output_over_max_bytes(self):
+        self.fake_cli("agy", """
+if sys.argv[1:] == ["models"]:
+    print("gemini-4-neon-low\tGemini Neon (Low)")
+    print(" " * (2 * 1024 * 1024))
+    sys.exit()
+assert sys.argv[1:] == ["usage", "--json"]
+print(json.dumps(%r))
+""" % agy())
+        self.env["SPOOL_MODELS"] = "1"
+        self.check(PRIVATE, *AGY, "--fetch", short=9876)
+
     def test_invalid_arguments_never_launch_a_command(self):
         home = self.fake_cli("codex", "raise SystemExit(2)")
         for extra in (
