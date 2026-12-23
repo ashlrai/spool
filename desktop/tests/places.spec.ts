@@ -21,14 +21,14 @@ test('five places hold every page, and each old number key still leads to its pa
     await expect.poll(()=>tabs(page)).toEqual(names)
     await expect(page.locator('.tabs [aria-current=page]')).toHaveText(names[0])
   }
-  for(const [key,place,name] of [['1','Home','Fleet'],['2','Live','Live'],['3','Work','Queue'],['4','Resources','Everything'],['5','Resources','Usage'],['6','Work','Changes'],
+  for(const [key,place,name] of [['1','Home','All at rest'],['2','Live','Live'],['3','Work','Queue'],['4','Resources','Everything'],['5','Resources','Usage'],['6','Work','Changes'],
     ['7','Insights','Analytics'],['8','Resources','Compute'],['9','Resources','Models'],['0','Resources','Connections']]){
     await page.keyboard.press('Control+'+key)
     await expect(page.getByRole('heading',{level:1,name,exact:true})).toBeAttached()
     await expect(rail(page).locator('.navList [aria-current=page]')).toHaveAccessibleName(place)
   }
   // Old names still find their page, and pages without a tab show theirs while open.
-  for(const [word,name] of [['work queue','Queue'],['topology','Fleet'],['integrations','Connections'],['memory','Shared memory'],['updates','Updates'],['challenges','Contribute']]){
+  for(const [word,name] of [['work queue','Queue'],['topology','All at rest'],['integrations','Connections'],['memory','Shared memory'],['updates','Updates'],['challenges','Contribute']]){
     await visit(page,word)
     await expect(page.getByRole('heading',{level:1,name,exact:true})).toBeAttached()
   }

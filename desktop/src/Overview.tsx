@@ -1,12 +1,12 @@
 import { Fragment, useCallback, useMemo } from 'react'
 import { ArrowUpRight, BookOpen, Check, ChevronRight, ClipboardCheck, FileCode2, FileDiff, Gauge, ListTodo, MessageSquareText, Plus, RefreshCw } from 'lucide-react'
 import { useLasting } from './lasting'
-import { absolute, count, currentJobs, elapsed, failing, formatNum, jobName, jobWaits, needsYou, recent, running, time, toReview, views, waitingJobs, waits, workerName } from './model'
+import { absolute, count, currentJobs, elapsed, ended, failing, formatNum, headline, jobName, jobSays, jobWaits, needsYou, recent, running, time, toReview, views, waitingJobs, waits, workerName } from './model'
 import type { Job, Page, Snapshot } from './types'
 import type { App } from './useSpool'
 import { Bars } from './Bars'
-import { inventory, ownLimit, tally } from './inventory'
-import { Empty, MetricBar, SearchBox, Status, useMore, WorkerLabel, WorkerMark, WorkerNames } from './ui'
+import { atWork, inventory, ownLimit, tally, type Row } from './inventory'
+import { Empty, JobName, MetricBar, SearchBox, Status, useMore, WorkerLabel, WorkerMark, WorkerNames } from './ui'
 import { FleetMap } from './Topology'
 import { Loop } from './Loop'
 import { SpoolRack } from './Spools'
@@ -32,12 +32,26 @@ function Summary({app,left}:{app:App;left:number}){
   </div>
 }
 
+/** How the agents are. One that has several jobs is at work more than once, so both are said. */
+function working(agents:Row[],jobs:number){
+  return jobs>agents.filter(a=>a.mode==='working').length?tally(agents).replace('working','working on '+count(jobs,'job')):tally(agents)
+}
+/** What came of the work, the latest first. What waits or runs stands under Work. */
+function Results({app}:{app:App}){
+  const {jobs}=app.snapshot!.queue,rows=useMemo(()=>recent(jobs.filter(j=>ended.includes(j.status))).slice(0,6),[jobs])
+  if(!rows.length)return <Empty icon={ListTodo} title="No results yet" body="What an agent did, and whether it passed its check, stands here once it is done.">
+    <button className="btn" onClick={()=>app.open({type:'add'})}><Plus size={15}/>New job</button></Empty>
+  return <div className="tableWrap"><table className="results" aria-label="Recent work"><tbody>{rows.map(j=><tr key={j.id} onClick={()=>{if(app.requireTrust())app.open({type:'job',id:j.id})}}>
+    <td><button className="rowButton" title={j.id}><JobName id={j.id}/></button></td><td><Status state={j.status}/></td><td><WorkerLabel id={j.writer}/></td>
+    <td title={absolute(j.updated_at)}>{elapsed(j.updated_at,app.now)}</td></tr>)}</tbody></table></div>
+}
+
 export function Home({app,left,panels,customize}:{app:App;left:number;panels:Panel[];customize:()=>void}){
   const s=app.snapshot!,{navigate}=app
-  const agents=useMemo(()=>inventory(s,null).filter(r=>r.worker&&!r.disabled),[s])
+  const agents=useMemo(()=>inventory(s,null).filter(r=>r.worker&&!r.disabled),[s]),all=useMemo(()=>atWork(s,agents),[s,agents])
   const pick=useCallback((query:string)=>navigate('agents',query),[navigate]),queue=useCallback(()=>navigate('queue'),[navigate])
-  const {jobs,signIn}=needsYou(s)
-  const needs:[string,()=>void][]=[],busy=s.queue.consumer_active||app.working
+  const {jobs,signIn}=needsYou(s),title=headline(agents.length,jobs+signIn.length,all.length)
+  const needs:[string,()=>void][]=[],busy=running(s)||app.working
   if(jobs)needs.push([jobs+(jobs===1?' job needs':' jobs need')+' your review.',()=>navigate('queue',s.queue.jobs.some(j=>toReview(s,j))?'review':'')])
   if(signIn.length===1)needs.push([workerName(signIn[0])+' needs you to sign in again.',()=>app.open({type:'agent',id:signIn[0]})])
   else if(signIn.length)needs.push([signIn.length+' agents need you to sign in again.',()=>pick('"needs sign-in"')])
@@ -47,22 +61,21 @@ export function Home({app,left,panels,customize}:{app:App;left:number;panels:Pan
       <FleetMap s={s} onPick={pick} onQueue={queue}/></section>,
     allowances:<section><div className="sectionHead"><h2>Resource pool</h2><More page="usage" app={app}/></div>
       <SpoolRack s={s} now={app.now}/></section>,
-    work:<section><div className="sectionHead"><h2>Recent work</h2><More page="queue" app={app}/></div>
-      {/* What an agent has right now stands above, under Working now.
-          What was done stays here when the pool file changes, as the counts above do. */}
-      <JobList app={app} jobs={recent(s.queue.jobs).filter(j=>!busy||!j.calling).slice(0,5)}/></section>,
+    work:<section><div className="sectionHead"><h2>Recent work</h2><More page="queue" app={app}/></div><Results app={app}/></section>,
   }
   return <div className="view">
     <div className="intro hero">
-      <div><h1>Fleet</h1>{agents.length?<p>{rangeCount(agents.length,'agent')} on {rangeCount(new Set(agents.map(r=>r.host)).size,'computer')}. <span>{tally(agents)}.</span></p>:
-          <><p>No agent is turned on yet. Connect an account, or turn one on in Resources.</p>
+      {/* What is counted there stands first among the needs. */}
+      <div><h1>{agents.length&&jobs+signIn.length?<button onClick={needs[0][1]}>{title}</button>:title}</h1>
+        {agents.length?<p>{rangeCount(agents.length,'agent')} on {rangeCount(new Set(agents.map(r=>r.host)).size,'computer')}. <span>{working(agents,all.length)}.</span></p>:
+          <><p>Connect an account, or turn one on in Resources.</p>
             <button className="btn primary" onClick={()=>app.open({type:'factory'})}>Connect an account</button></>}
         <Summary app={app} left={left}/></div>
-      <Loop app={app} agents={agents}/>
+      <Loop app={app} agents={agents} all={all}/>
     </div>
     {!app.session?.access.trusted&&!app.session?.changed&&<button className="noticeRow" onClick={()=>app.open({type:'access'})}>You can only look at this factory until you trust its pool file. Review access to run agents or check usage.</button>}
     {needs.length>0&&<div className="needs">{needs.map(([text,go])=><button key={text} className="noticeRow warn" onClick={go}>{text}</button>)}</div>}
-    {busy&&<WorkingNow app={app}/>}
+    {busy&&<WorkingNow app={app} all={all}/>}
     {panels.map(id=><Fragment key={id}>{sections[id]}</Fragment>)}
     {!panels.length&&<Empty title="Every Home panel is hidden" body="Choose which panels to show and in what order."><button className="btn" onClick={customize}>Customize</button></Empty>}
   </div>
@@ -77,8 +90,8 @@ function JobList({app,jobs,changes=false,of}:{app:App;jobs:Job[];changes?:boolea
   return <><div className="tableWrap"><table className="jobs">
     <thead><tr><th>Job</th>{!changes&&<th>Status</th>}<th>Writer</th><th>Units</th><th>Updated</th><th/></tr></thead>
     <tbody>{jobs.slice(0,shown).map(j=><tr key={j.id} onClick={()=>{if(app.requireTrust())app.open({type:'job',id:j.id,diff:changes})}}>
-      <td><button className="rowButton" title={j.id}>{jobName(j.id)}</button>
-        {!!j.notes&&<span className="noteCount" title={j.notes+(j.notes===1?' note':' notes')+' to its agents'}><MessageSquareText size={12}/>{j.notes}</span>}<small>{jobWaits(app.snapshot!,j)}</small></td>
+      <td><button className="rowButton" title={j.id}><JobName id={j.id}/></button>
+        {!!j.notes&&<span className="noteCount" title={j.notes+(j.notes===1?' note':' notes')+' to its agents'}><MessageSquareText size={12}/>{j.notes}</span>}<small title={jobSays(app.snapshot!,j)}>{jobWaits(app.snapshot!,j)}</small></td>
       {!changes&&<td><Status state={j.status}/></td>}
       <td>{j.calling?<WorkerNames ids={j.calling.workers}/>:<WorkerLabel id={j.writer}/>}</td><td className="number">{j.units}</td><td title={absolute(j.updated_at)}>{elapsed(j.updated_at,app.now)}</td>
       <td>{changes?<FileCode2 size={16}/>:<ChevronRight size={14}/>}</td>

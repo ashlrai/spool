@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { ArrowRight, Check, CircleSlash, Coffee, MessageSquarePlus, MessageSquareText, Pause, Radio, Unplug, X } from 'lucide-react'
 import { useLasting } from './lasting'
-import { absolute, currentJobs, duration, runName, time, workerName } from './model'
+import { absolute, duration, jobName, runJob, runName, time, workerName } from './model'
+import type { AtWork } from './inventory'
 import { openTrace } from './Trace'
-import { Empty, Spin, useWidth, WorkerLabel } from './ui'
+import { Empty, JobName, Spin, useWidth, WorkerLabel } from './ui'
 import './live.css'
-import type { App } from './useSpool'
+import { useSeconds, type App } from './useSpool'
 import type { Activity, ActivityCall, ActivityRun, Awake } from './types'
 
 const spans=[15,60,360,1440] as const
@@ -15,7 +16,7 @@ const ROW=24, PAD=10, MAX_ROWS=5
 const steps=[5,10,15,30,60,120,180,360]
 
 /** Follows the record while agents work, and only glances at it otherwise. */
-function useActivity(app:App,minutes:number){
+function useActivity(app:App,minutes:number,pace=1500){
   const [data,setData]=useState<Activity>()
   const [failure,setFailure]=useState('')
   const call=app.call, busy=!!app.snapshot?.queue.consumer_active||app.working
@@ -28,11 +29,11 @@ function useActivity(app:App,minutes:number){
         if(!alive)return
         setData(next);setFailure('')
       }catch(e){if(alive)setFailure(String(e))}
-      if(alive)timer=setTimeout(get,busy?1500:8000)
+      if(alive)timer=setTimeout(get,busy?pace:8000)
     }
     void get()
     return()=>{alive=false;clearTimeout(timer)}
-  },[call,minutes,busy])
+  },[call,minutes,busy,pace])
   return {data,failure}
 }
 
@@ -85,7 +86,7 @@ function arrange(data:Activity,now:number,least:number,kept:Map<string,number>):
 }
 
 const nameOf=(run:ActivityRun)=>runName(run.run)
-function openJob(app:App,run:ActivityRun){
+function openJob(app:App,run:Pick<ActivityRun,'job'>){
   if(run.job&&app.snapshot?.queue.jobs.some(j=>j.id===run.job)&&app.requireTrust())app.open({type:'job',id:run.job})
 }
 const clock=(seconds:number)=>{
@@ -94,13 +95,14 @@ const clock=(seconds:number)=>{
 }
 const took=(c:ActivityCall)=>c.elapsed_ms!=null&&c.elapsed_ms<60_000?(c.elapsed_ms/1000).toFixed(1)+'s':duration((c.end??c.start)-c.start)
 
-/** One call at work: on what and for how long. It opens the steps, and beside it is the way to steer. */
-function NowCall({app,run,c,children}:{app:App;run:ActivityRun;c:ActivityCall;children?:React.ReactNode}){
-  const name=nameOf(run), role=c.role==='reader'?'Reviewing ':'', took=clock(app.now-c.start)
-  const what=role+name+(c.step>1?', attempt '+c.step:''), end=Math.max(name.lastIndexOf('-'),name.length-12)
-  return <><button className="nowCall" title={what} aria-label={workerName(c.worker)+', '+what+', '+took+'. Show its steps'} onClick={()=>openTrace(app,run.run,c)}>
-      {/* Jobs of a series differ in their last part, so what is before it gives way. */}
-      {children}<span className="nowName"><span>{role+name.slice(0,end)}</span>{name.slice(end)}</span><time>{took}</time></button>
+/** An agent at work: on what and for how long. It opens the steps, and beside it is the way to steer.
+ * Between two calls the checks of its job run. */
+function NowCall({app,run,worker,call,since,took,children}:{app:App;run:Pick<ActivityRun,'run'|'job'>;worker:string;call?:Pick<ActivityCall,'role'|'step'>;since:number;took:string;children?:React.ReactNode}){
+  const id=runJob(run.run), name=jobName(id), attempt=call&&call.step>1?', attempt '+call.step:''
+  const does=!call?'checks':call.role==='reader'?'reviews':''
+  return <><button className="nowCall" title={id+attempt} aria-label={[workerName(worker),name+attempt,does,took].filter(Boolean).join(', ')+'. Show its steps'}
+      onClick={()=>openTrace(app,run.run,call&&{worker,step:call.step,start:since})}>
+      {children}<JobName id={id}/>{does&&<small>{does}</small>}<time>{took}</time></button>
     {run.job&&<button className="iconButton" title="Steer with a note" aria-label={'Steer '+name} onClick={()=>{
       openJob(app,run);requestAnimationFrame(()=>document.querySelector<HTMLElement>('.noteBar textarea')?.focus())}}><MessageSquarePlus size={15}/></button>}</>
 }
@@ -115,24 +117,24 @@ function Hands({app,data}:{app:App;data:Activity}){
 }
 
 const FEW=6
-/** Home shows who works now, the longest first. The rest is on Live. */
-export function WorkingNow({app}:{app:App}){
-  const {data}=useActivity(app,15)
-  const calls=data?.runs.flatMap(run=>run.calls.map(c=>({run,c})))??[]
-  const open=calls.filter(({c})=>c.outcome==='working').sort((a,b)=>a.c.start-b.c.start)
-  // So that what is below does not jump, a call has its place before it is read,
-  // and leaves it empty for two minutes.
-  const places=Math.min(FEW,data?calls.filter(({c})=>(c.end??app.now)>app.now-120).length:currentJobs(app.snapshot!).filter(j=>j.calling).length)
+/** Home shows who works now, the longest first. The rest is on Live, where the seconds run. */
+export function WorkingNow({app,all}:{app:App;all:AtWork}){
+  // The jobs say who works. Only what agents do in apps needs the record, and it is dear to read.
+  const {data}=useActivity(app,1,15_000)
+  // So that what is below does not jump, whoever is done leaves an empty place for two minutes.
+  const used=useRef<number[]>([]).current, open=all.slice(0,FEW)
+  open.forEach((_,i)=>{used[i]=app.now})
+  const places=used.filter(at=>at>app.now-120).length
   return <>{data&&<Hands app={app} data={data}/>}
-    <section aria-label="Working now"><div className="sectionHead"><h2>Working now</h2>{open.length>FEW&&<span className="secondary">{open.length} agents</span>}<span className="push"/>
+    <section aria-label="Working now"><div className="sectionHead"><h2>Working now</h2>{all.length>FEW&&<span className="secondary">{FEW} of {all.length}</span>}<span className="push"/>
       <button className="link" aria-label="View all in Live" onClick={()=>app.navigate('live')}>View all</button></div>
-      <ul className="nowList">{open.slice(0,FEW).map(({run,c})=><li key={run.run+c.step+c.role+c.worker}><NowCall app={app} run={run} c={c}><WorkerLabel id={c.worker}/></NowCall></li>)}
+      <ul className="nowList">{open.map(({key,row,job,since})=><li key={key}><NowCall app={app} run={{run:job.run,job:job.id}} worker={row.worker!} call={job.calling} since={since} took={duration(app.now-since)}><WorkerLabel id={row.worker}/></NowCall></li>)}
         {Array.from({length:Math.max(0,places-open.length)},(_,i)=><li key={i} aria-hidden/>)}</ul>
-      {data&&!places&&<p className="caption">No agent has a call right now.</p>}</section></>
+      {!places&&<p className="caption">No agent has a call right now.</p>}</section></>
 }
 
 function Lanes({app,data,minutes}:{app:App;data:Activity;minutes:number}){
-  const now=Math.max(app.now,data.as_of), start=now-minutes*60
+  const now=Math.max(useSeconds(),data.as_of), start=now-minutes*60
   const [plot,width]=useWidth<HTMLDivElement>(600,20)
   const kept=useRef(new Map<string,number>()).current
   const {lanes,height}=useMemo(()=>arrange(data,now,minutes*480/width,kept),[data,now,minutes,width,kept])
@@ -191,7 +193,7 @@ function Lanes({app,data,minutes}:{app:App;data:Activity;minutes:number}){
         <span>{time(tip.item.start)}{tip.item.notes>0&&', with '+(tip.item.notes===1?'your note':tip.item.notes+' notes')}</span>
       </div>}
     </div>
-    <ul className="laneNow" aria-label="Working now">{open.map(({item,top})=><li key={keyOf(item)} style={{top}}><NowCall app={app} run={item.run} c={item}/></li>)}</ul></div>
+    <ul className="laneNow" aria-label="Working now">{open.map(({item,top})=><li key={keyOf(item)} style={{top}}><NowCall app={app} run={item.run} worker={item.worker} call={item} since={item.start} took={clock(now-item.start)}/></li>)}</ul></div>
   </div>
 }
 
@@ -206,7 +208,7 @@ const noteOf=(c:ActivityCall)=>c.notes>0&&<em>with {c.notes===1?'your note':c.no
 function story(data:Activity):Line[]{
   const lines:Line[]=[]
   for(const run of data.runs){
-    const job=<b>{nameOf(run)}</b>
+    const job=<b><JobName id={runJob(run.run)}/></b>
     for(const c of run.calls){
       const who=<WorkerLabel id={c.worker}/>, k=kind(run,c)
       // The timeline names who works, and a check says who wrote what it judged.

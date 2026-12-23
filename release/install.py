@@ -1165,6 +1165,7 @@ class Installer:
                 replacement()
             require(measure(path) == payload, "digest_mismatch")
             previous = self.state["previous"]
+            staged = self.state["staged"]
             installed = dict(row, payload=payload)
             if app:
                 # A confirmed desktop exit can compare the paired executables
@@ -1173,9 +1174,11 @@ class Installer:
                 installed.update(engine_sha256=digest(nested / "spool"),
                                  desktop_sha256=digest(nested / "spool-desktop"))
             self.save(installed=installed, previous=None if rollback else old, pending=None,
-                      staged=self.state["staged"] if rollback or adopted else None)
+                      # A local replacement is always newer than the staged release.
+                      staged=staged if rollback or adopted and not replacement else None)
             self.managed = True
             self.discard(old if rollback else previous)
+            self.discard(staged)
             status = "rolled_back" if rollback else "adopted" if adopted else "installed"
             return self.result(status, installed, path, verified=True)
         except Exception:
