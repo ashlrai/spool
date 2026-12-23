@@ -9,6 +9,10 @@ mod dialog;
 mod engine;
 #[path = "../src/factory.rs"]
 mod factory;
+// Nobody clicks a notification here.
+#[allow(dead_code)]
+#[path = "../src/notify.rs"]
+mod notify;
 #[path = "../src/requests.rs"]
 mod requests;
 #[path = "../src/session.rs"]
@@ -46,9 +50,13 @@ fn main() -> Result<()> {
         let frame: Frame = serde_json::from_str(&input?).context("Bad test frame")?;
         let handle = app.clone();
         std::thread::spawn(move || {
-            // The item in the menu bar asks the bridge without a request.
+            // The item in the menu bar and the notification ask the bridge
+            // without a request.
             let result = if frame.request["op"] == "glance" {
                 Ok(json!(handle.glance()))
+            } else if frame.request["op"] == "notify" {
+                let selected = handle.selected();
+                selected.map(|ws| json!(ws.map(|ws| handle.notify(&ws))))
             } else {
                 serde_json::from_value(frame.request)
                     .map_err(anyhow::Error::new)

@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test'
-import { mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, home, soon } from './app'
 import { answer, createFleet, test, type nativeBridge } from './native'
@@ -248,4 +248,74 @@ test('the question is the largest thing on the page, and only its answers look l
   await only('same',several.slice(1))
   await only('asked',several.slice(4))
   await only('empty',[],{always:kinds.map((k,i)=>({...k,on:i<2}))})
+})
+
+test('a person who looks elsewhere is told once, for all of it, and only after they turned it on',async({page,native})=>{
+  createFleet(native.root)
+  const {token}=await native.trust(true),mac=join(native.root,'macos'),book=join(native.root,'.spool','inbox.json')
+  const says=(state:string)=>writeFileSync(join(mac,'state'),state)
+  mkdirSync(mac);says('unsigned')
+  // The app looks every few seconds. What it shows then is in this file.
+  const shown=async()=>{
+    await native.invoke({token,request:{op:'snapshot',refresh:false}})
+    await native.invoke({token:'',request:{op:'notify'} as never})
+    return existsSync(join(mac,'shown'))?JSON.parse(readFileSync(join(mac,'shown'),'utf8')):undefined
+  }
+  /** Lets it be so many seconds later for what the app knows. */
+  const later=(seconds:number)=>{
+    const data=JSON.parse(readFileSync(book,'utf8')),app=data.tell.places.app
+    app.last=Math.max(0,app.last-seconds)
+    for(const known of Object.values<number[]>(app.known))known[0]-=seconds
+    writeFileSync(book,JSON.stringify(data))
+  }
+  await native.load(page)
+  await expect(home(page)).toBeVisible()
+  await page.keyboard.press('ControlOrMeta+,')
+  const box=(name:RegExp)=>page.getByRole('checkbox',{name})
+  const tell=box(/^Tell me when something waits/)
+  // macOS would ask again after every update of such an app.
+  await expect(tell).toBeDisabled()
+  await tell.scrollIntoViewIfNeeded()
+  await shots(page,'tell-unsigned')
+  await page.keyboard.press('Escape')
+  says('ask')
+  await page.keyboard.press('ControlOrMeta+,')
+  await expect(tell).not.toBeChecked()
+  ask(native,'Is the launch on Monday?')
+  expect(await shown()).toBeUndefined()
+  await tell.click()
+  await expect(tell).toBeChecked()
+  await expect.poll(()=>readFileSync(join(mac,'state'),'utf8')).toBe('allowed')
+  await box(/^Quiet hours/).click()
+  await page.getByLabel('to',{exact:true}).fill('08:30')
+  await expect.poll(()=>native.cli('inbox','tell')).toMatchObject({about:'everything',quiet:'22:00-08:30',app:true})
+  await shots(page,'tell')
+  await box(/^Quiet hours/).click()
+  await expect.poll(()=>native.cli('inbox','tell').quiet).toBeNull()
+
+  // Two at once are one notification, without a word of what is asked.
+  ask(native,'Is the launch on Tuesday?')
+  native.cli('ask','Which port is free?','--from','claude')
+  expect(await shown()).toBeUndefined()
+  later(700)
+  const notice=await shown()
+  expect(notice).toMatchObject({title:'3 things need you',body:'3 questions.',answer:{id:'yourself',label:'You decide, all 3'}})
+  expect(JSON.stringify(notice)).not.toMatch(/launch|port/)
+  // Its button gives that answer to all of them. Then it goes from the screen.
+  await native.invoke({token,request:{op:'answer',ids:notice.ids,answer:notice.answer.id} as never})
+  expect(native.cli('inbox').entries).toEqual([])
+  expect(await shown()).toBeNull()
+
+  // What macOS refuses is not told, and it is not lost either.
+  says('denied')
+  await expect(async()=>{
+    await page.keyboard.press('Escape');await page.keyboard.press('ControlOrMeta+,')
+    await expect(page.getByText('macOS does not let Spool show it.')).toBeVisible({timeout:1000})
+  }).toPass()
+  ask(native,'Or on Friday?')
+  await shown();later(700)
+  expect(await shown()).toBeNull()
+  says('allowed')
+  await shown();later(700)
+  expect(await shown()).toMatchObject({title:'An agent asks something'})
 })

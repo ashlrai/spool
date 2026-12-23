@@ -662,6 +662,9 @@ impl Bridge {
                 let args = ["inbox", "always", identifier(&kind)?, "--off"];
                 call(&args[..if on { 3 } else { 4 }])
             }
+            Request::Tell { about, quiet, app } => {
+                self.tell_me(&ws, about.as_deref(), quiet.as_deref(), app)
+            }
             Request::Revise { id, new_id, text } => {
                 ws.trusted()?;
                 let (id, new_id) = (identifier(&id)?, identifier(&new_id)?);

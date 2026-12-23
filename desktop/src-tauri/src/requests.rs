@@ -380,6 +380,12 @@ pub enum Request {
         kind: String,
         on: bool,
     },
+    /// See or choose when this person is told that something waits.
+    Tell {
+        about: Option<String>,
+        quiet: Option<String>,
+        app: Option<bool>,
+    },
     Revise {
         id: String,
         new_id: String,
