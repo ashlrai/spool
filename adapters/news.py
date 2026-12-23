@@ -45,7 +45,18 @@ CARGO_SOURCES = (
     'source = "registry+https://github.com/rust-lang/crates.io-index"',
     'source = "sparse+https://index.crates.io/"',
 )
-VERSION_PATTERN = {"npm": SEMVER_VERSION, "RubyGems": GEM_FIX_VERSION, "crates.io": SEMVER_VERSION}
+PYPI_NAME = re.compile(r"[a-zA-Z0-9](?:[a-zA-Z0-9_.-]*[a-zA-Z0-9])?")
+PYPI_VERSION = re.compile(
+    r"v?(?:[0-9]+!)?[0-9]+(?:\.[0-9]+)*"
+    r"(?:[-_.]?(?:a|b|c|rc|alpha|beta|pre|preview)[-_.]?[0-9]*)?"
+    r"(?:-[0-9]+|[-_.]?(?:post|rev|r)[-_.]?[0-9]*)?"
+    r"(?:[-_.]?dev[-_.]?[0-9]*)?"
+    r"(?:\+[a-z0-9]+(?:[-_.][a-z0-9]+)*)?",
+    re.IGNORECASE | re.ASCII,
+)
+PIPENV_PIN_FIELDS = {"version", "hashes", "index", "markers", "extras"}
+VERSION_PATTERN = {"npm": SEMVER_VERSION, "RubyGems": GEM_FIX_VERSION,
+                   "crates.io": SEMVER_VERSION, "PyPI": PYPI_VERSION}
 ADVISORY_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}")
 SOURCES = {
     "claude-code": "https://code.claude.com/docs/en/changelog.md",
@@ -173,6 +184,12 @@ def osv_matches(versions, ecosystem):
     return matches
 
 
+def pypi_name(name):
+    if isinstance(name, str) and PYPI_NAME.fullmatch(name):
+        return re.sub(r"[-_.]+", "-", name).lower()
+    return None
+
+
 def fixed_versions(record, id_, name, ecosystem):
     if not isinstance(record, dict) or record.get("id") != id_ or record.get("withdrawn"):
         return None
@@ -183,7 +200,10 @@ def fixed_versions(record, id_, name, ecosystem):
     matched = False
     for entry in affected:
         package = entry.get("package") if isinstance(entry, dict) else None
-        if not isinstance(package, dict) or package.get("ecosystem") != ecosystem or package.get("name") != name:
+        if not isinstance(package, dict) or package.get("ecosystem") != ecosystem:
+            continue
+        package_name = package.get("name")
+        if (pypi_name(package_name) if ecosystem == "PyPI" else package_name) != name:
             continue
         matched = True
         ranges = entry.get("ranges", [])
@@ -324,12 +344,55 @@ def cargo_versions(raw):
     return versions, skipped
 
 
+def pipenv_versions(raw):
+    try:
+        lock = json.loads(raw)
+    except (ValueError, RecursionError):
+        raise ValueError("invalid Pipfile.lock JSON") from None
+    meta = lock.get("_meta") if isinstance(lock, dict) else None
+    if not isinstance(meta, dict) or meta.get("pipfile-spec") != 6:
+        raise ValueError("expected a Pipenv lockfile, spec 6")
+    sources = meta.get("sources")
+    if not isinstance(sources, list) or not sources:
+        raise ValueError("expected sources in the Pipenv lockfile")
+    indexes, public = set(), set()
+    for source in sources:
+        name = source.get("name") if isinstance(source, dict) else None
+        if not isinstance(name, str) or not name or name in indexes:
+            raise ValueError("invalid source in the Pipenv lockfile")
+        indexes.add(name)
+        if source.get("verify_ssl") is True and source.get("url") in (
+                "https://pypi.org/simple", "https://pypi.org/simple/"):
+            public.add(name)
+    default = sources[0]["name"] if len(sources) == 1 else None
+    versions, skipped = set(), 0
+    for category, entries in lock.items():
+        if category == "_meta":
+            continue
+        if not isinstance(entries, dict):
+            raise ValueError("invalid category in the Pipenv lockfile")
+        for name, entry in entries.items():
+            name = pypi_name(name)
+            index = entry.get("index", default) if isinstance(entry, dict) else None
+            version = entry.get("version") if isinstance(entry, dict) else None
+            if (not name or not isinstance(index, str) or index not in public
+                    or not PIPENV_PIN_FIELDS.issuperset(entry)
+                    or not isinstance(version, str) or not version.startswith("==")
+                    or not PYPI_VERSION.fullmatch(version[2:])):
+                skipped += 1
+                continue
+            versions.add((name, version[2:]))
+    return versions, skipped
+
+
 def advisories(path, fixes=False):
     filename = Path(path).name
     if filename in ("Gemfile.lock", "gems.locked"):
         kind, ecosystem, parse = "Bundler", "RubyGems", gem_versions
     elif filename == "Cargo.lock":
         kind, ecosystem, parse = "Cargo", "crates.io", cargo_versions
+    elif filename == "Pipfile.lock":
+        kind, ecosystem, parse = "Pipenv", "PyPI", pipenv_versions
     else:
         kind, ecosystem, parse = "npm", "npm", npm_versions
     limit = 32 * 1024 * 1024
