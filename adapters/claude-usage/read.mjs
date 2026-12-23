@@ -146,17 +146,14 @@ function inventory(rows) {
     const { value, resolvedModel } = row;
     check(typeof value === "string");
     const key = value.replace(/\[1m\]$/, "");
-    const alias = order.includes(key);
-    if (!alias && !exact.test(key)) continue;
+    if (!order.includes(key) && !exact.test(key)) continue;
     const id = (resolvedModel ?? key).replace(/\[1m\]$/, "");
     const match = id.length <= 128 && exact.exec(id);
     if (!match) continue;
-    check(alias ? (key === "default" || key === match[1]) : key === id);
+    check(key === "default" || key === id || key === match[1]);
     const prev = seen.get(key);
-    if (prev) {
-      check(prev.model === id);
-      continue;
-    }
+    if (prev?.model === id) continue;
+    check(!prev);
     if (!places.has(id)) places.set(id, places.size);
     seen.set(key, { model: id, place: places.get(id), efforts: efforts(row) });
   }
