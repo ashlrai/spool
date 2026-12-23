@@ -172,7 +172,7 @@ impl Profile {
             for text in s.account.iter().chain(&s.grant) {
                 ensure!(
                     !text.is_empty()
-                        && text.len() <= 128
+                        && text.chars().count() <= 128
                         && !text.contains(char::is_control)
                         && text.split_whitespace().collect::<Vec<_>>().join(" ") == *text,
                     "invalid display label"

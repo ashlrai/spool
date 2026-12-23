@@ -1495,3 +1495,14 @@ fn prepare_register_and_native_review_never_quote_a_corrupted_pool() {
     f.cli(&["browser", "grok", "--profile", "profile.json"], 2);
     assert!(!f.root.join(".spool").exists());
 }
+
+#[test]
+fn prepare_counts_display_label_characters_not_bytes() {
+    let f = Reader::new();
+    let path = f.root.join("profile.json");
+    let mut profile = read(&path);
+    profile["sources"]["grok"]["account"] = json!("é".repeat(100));
+    save(&path, profile);
+    f.cli(PREPARE, 0);
+    assert!(f.root.join(READER).exists());
+}
