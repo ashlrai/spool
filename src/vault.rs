@@ -897,7 +897,7 @@ fn import(file: &Path, clean: bool) -> Result<Value> {
             // op://vault/key, and in the first line of a longer value.
             Some(_) if value.contains(['$', ':', '"', '\'']) => {}
             Some((_, host, _)) if usable(value, false).is_ok() => found.push((name, value, *host)),
-            None if secretive(name) => unknown.push(name),
+            None if secretive(name) && !unknown.contains(&name) => unknown.push(name),
             _ => {}
         }
     }
