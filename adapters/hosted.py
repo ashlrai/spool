@@ -370,6 +370,10 @@ def plan(args, cwd, deadline):
         # binaries to say so. The receipt itself is checked in authorize.
         receipt = location(args.pool) / (args.expect_plan + ".review.json")
         require(os.path.lexists(receipt), "review_required")
+    elif args.operation == "review":
+        require(SHA.fullmatch(args.expect_plan), "invalid_plan")
+        receipt = location(args.pool) / (args.expect_plan + ".review.json")
+        require(not os.path.lexists(receipt), "already_reviewed")
     spool = executable(args.spool)
     binary = codex_binary()
     require(describe("codex", binary, cwd, deadline)["supported"], "unsupported_codex")

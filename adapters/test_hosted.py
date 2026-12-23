@@ -434,6 +434,21 @@ class Fixture(unittest.TestCase):
                 hosted.worker(args, self.root)
             self.assertEqual(describe.call_count, 1)
 
+    def test_reviewed_plan_is_not_rebuilt_by_repeated_review(self):
+        args = SimpleNamespace(**dict(vars(self.args), operation="review", spool=str(self.root / "spool"),
+                                      expires_at=int(hosted.time.time()) + 3600))
+        root = hosted.location(args.pool)
+        root.mkdir(mode=0o700)
+        hosted.once(root / (self.key + ".review.json"), {})
+        with patch.object(hosted, "executable", return_value=self.pool), \
+                patch.object(hosted, "codex_binary", return_value=self.pool), \
+                patch.object(hosted, "describe", return_value=dict(supported=True)) as describe, \
+                patch.object(hosted, "public_case", return_value=dict(id="alias-3", prompt="public")) as catalog, \
+                patch.object(hosted, "fingerprint", return_value=self.key) as fingerprint:
+            with self.assertRaisesRegex(hosted.Stop, "already_reviewed"):
+                hosted.plan(args, self.root, hosted.time.monotonic() + 5)
+            self.assertEqual([m.call_count for m in (describe, catalog, fingerprint)], [0, 0, 0])
+
     def test_expired_plan_probe_reports_unavailable(self):
         argv = ["hosted.py", "worker", "--pool", str(self.pool), "--spool", str(self.root / "spool"),
                 "--resource", RESOURCE, "--window", WINDOW, "--challenge", "alias-3",
