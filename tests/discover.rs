@@ -1001,3 +1001,35 @@ if sys.argv[3] == "a":
     assert_eq!(d.read("checks"), "a\n");
     assert_eq!(d.run(SUITE)["counts"], json!({"queued":3}));
 }
+
+#[test]
+fn a_symlink_cannot_send_an_outside_file_to_a_job() {
+    let d = Example::new();
+    let original = d.read(FIRST);
+    let outside = d.root().parent().unwrap().join("outside.py");
+    fs::write(&outside, format!("{original}# PRIVATE_OUTSIDE\n")).unwrap();
+    let live = d.root().join(FIRST);
+    fs::remove_file(&live).unwrap();
+    std::os::unix::fs::symlink(&outside, &live).unwrap();
+    d.single(FIRST);
+    d.prepend("check.py", "(root / 'checked').touch()");
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(d.root())
+        .arg("queue")
+        .args(SCAN)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(2), "{stdout} {stderr}");
+    for expected in ["mission.json", FIRST, "inside its root"] {
+        assert!(stderr.contains(expected), "{stderr}");
+    }
+    assert!(!stdout.contains("PRIVATE_OUTSIDE"), "{stdout}");
+    assert!(!stderr.contains("PRIVATE_OUTSIDE"), "{stderr}");
+    assert!(!d.root().join("checked").exists());
+    assert!(!d.root().join(".spool").exists());
+    fs::remove_file(&live).unwrap();
+    d.write(FIRST, &original);
+    assert_eq!(d.run(SCAN)["counts"], json!({"queued":1}));
+}
