@@ -34,7 +34,7 @@ pub struct Options {
     pub(crate) all: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 pub(crate) struct Call {
     /// Which event of the record sent it. Its steps are kept by this number.
     #[serde(skip)]
@@ -365,7 +365,7 @@ pub fn run(state: &Path, options: &Options) -> Result<Value> {
                     units: a.units,
                     marks: a.passed.into_iter().map(mark).collect(),
                     calls: vec![Call {
-                        event: 0,
+                        way: a.worker.clone(),
                         worker: a.worker,
                         role: "writer".into(),
                         step: 1,
@@ -373,10 +373,7 @@ pub fn run(state: &Path, options: &Options) -> Result<Value> {
                         end: a.end,
                         elapsed_ms: a.end.map(|end| (end - a.start) * 1000).filter(|ms| *ms > 0),
                         outcome: a.outcome,
-                        why: None,
-                        uses: None,
-                        notes: 0,
-                        bill: Bill::default(),
+                        ..Call::default()
                     }],
                     hands: None,
                 }
