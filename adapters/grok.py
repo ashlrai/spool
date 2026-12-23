@@ -259,31 +259,30 @@ def inventory(usage):
         used_percent=None,
         reset_at=None,
     )
+    def unavailable(reason):
+        info["cli"] = reason
+        if usage:
+            info["usage"] = reason
+        return info
+
     try:
         entries = [
             entry
             for entry in os.environ.get("PATH", "").split(os.pathsep)
             if os.path.isabs(entry)
         ]
-        path = os.pathsep.join(entries)
         name = "grok.exe" if WINDOWS else "grok"
-        binary = None
-        for entry in entries:
-            binary = shutil.which(os.path.join(entry, name))
-            if binary:
-                break
+        candidates = (shutil.which(os.path.join(entry, name)) for entry in entries)
+        binary = next(filter(None, candidates), None)
         if not binary:
-            info["cli"] = "missing"
-            if usage:
-                info["usage"] = "missing"
-            return info
+            return unavailable("missing")
         require(os.path.isabs(binary))
         if WINDOWS:
             binary = os.path.realpath(binary)
             require(binary.lower().endswith(".exe"))
         deadline = time.monotonic() + 14
         with tempfile.TemporaryDirectory(prefix="spool-grok-") as cwd:
-            env = {"HOME": cwd, "PATH": path}
+            env = {"HOME": cwd, "PATH": os.pathsep.join(entries)}
             if WINDOWS:
                 env.update(USERPROFILE=cwd, SYSTEMROOT=os.environ["SYSTEMROOT"])
 
@@ -295,25 +294,19 @@ def inventory(usage):
                 run("--version").strip(),
             )
             if not version:
-                info["cli"] = "unsupported"
-                if usage:
-                    info["usage"] = "unsupported"
-                return info
+                return unavailable("unsupported")
             info.update(cli="ok", cli_version=version[1].decode("ascii"))
             if not usage:
                 return info
             # Never pass a session/turn id or treat generic token statistics
             # as the user's subscription balance.
-            if not local_scan(
-                binary, ("--help",), cwd, env, deadline, UsageScan()
+            for args, scan in (
+                (("--help",), UsageScan),
+                (("usage", "--help"), JsonScan),
             ):
-                info["usage"] = "unsupported"
-                return info
-            if not local_scan(
-                binary, ("usage", "--help"), cwd, env, deadline, JsonScan()
-            ):
-                info["usage"] = "unsupported"
-                return info
+                if not local_scan(binary, args, cwd, env, deadline, scan()):
+                    info["usage"] = "unsupported"
+                    return info
             home = os.environ.get("HOME") or (os.environ.get("USERPROFILE") if WINDOWS else None)
             require(home and os.path.isabs(home))
             env["HOME"] = home
