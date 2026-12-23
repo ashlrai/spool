@@ -262,6 +262,198 @@ class PypiRepairTests(unittest.TestCase):
         self.assertEqual(Path(os.fsdecode(result.stdout).strip()), workspace)
 
 
+class RubygemsRepairTests(unittest.TestCase):
+    manifest = """source "https://rubygems.org"
+gem("good-gem", '= 1.0') # keep this
+gem "broken", "1.0"
+gem "unfixed", "1.0"
+gem "local", "1.0"
+gem "vcs", "1.0"
+gem "private", "1.0"
+gem "range", "~> 1.0"
+"""
+    lock = """GIT
+  remote: https://example.invalid/vcs.git
+  revision: 0123456789
+  specs:
+    vcs (1.0)
+
+PATH
+  remote: local
+  specs:
+    local (1.0)
+
+GEM
+  remote: https://example.invalid/private/
+  specs:
+    private (1.0)
+
+GEM
+  remote: https://rubygems.org/
+  specs:
+    broken (1.0)
+    good-gem (1.0)
+    good-gem (1.0-x86_64-linux)
+      helper (>= 1.0)
+    helper (1.0)
+    range (1.0)
+    unfixed (1.0)
+
+PLATFORMS
+  ruby
+  x86_64-linux
+
+DEPENDENCIES
+  broken (= 1.0)
+  good-gem (= 1.0)
+  local (= 1.0)!
+  private (= 1.0)!
+  range (~> 1.0)
+  unfixed (= 1.0)
+  vcs (= 1.0)!
+
+CHECKSUMS
+  good-gem (1.0) sha256={digest}
+  good-gem (1.0-x86_64-linux) sha256={digest}
+  helper (1.0) sha256={digest}
+
+BUNDLED WITH
+   2.6.0
+""".format(digest="a" * 64)
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.repo = Path(folder.name)
+        self.root = self.repo / "nested"
+        self.root.mkdir()
+        (self.root / "Gemfile").write_text(self.manifest, encoding="utf-8")
+        (self.root / "Gemfile.lock").write_text(self.lock, encoding="utf-8")
+        (self.root / "Rakefile").write_text("# original tests\n", encoding="utf-8")
+        self.command = news.repair_command
+        self.git("init", "-q")
+        self.git("add", "nested")
+        self.commit()
+        self.drift, self.workspaces = None, set()
+        for mock in (
+            patch.object(news, "repair_command", side_effect=self.commands),
+            patch.object(news, "osv_matches", side_effect=self.matches),
+            patch.object(news, "osv_fixes", side_effect=self.fixes),
+        ):
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def git(self, *args):
+        return self.command(self.repo, ["git", *args], capture=True).stdout.decode().strip()
+
+    def commit(self):
+        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qam", "Fixture")
+
+    def commands(self, root, args, **options):
+        if args[0] != "bundle":
+            return self.command(root, args, **options)
+        self.assertNotEqual(root, self.root)
+        workspace, env = root.parents[1], options["env"]
+        self.assertEqual(Path(env["HOME"]), workspace)
+        for key in ("BUNDLE_PATH", "GEM_HOME", "GEM_SPEC_CACHE", "BUNDLE_USER_HOME", "BUNDLE_APP_CONFIG"):
+            self.assertEqual(Path(env[key]).parent, workspace)
+        self.assertEqual(env["BUNDLE_IGNORE_CONFIG"], "1")
+        self.assertEqual(Path(env["BUNDLE_GEMFILE"]), root / "Gemfile")
+        command = args[1:]
+        manifest = (root / "Gemfile").read_text(encoding="utf-8")
+        name, = [name for name, line in (("good-gem", "gem(\"good-gem\", '= 1.1')"), ("broken", 'gem "broken", "1.1"'))
+                 if line in manifest]
+        lock = root / "Gemfile.lock"
+        self.assertEqual(env["BUNDLE_FROZEN"], "false" if command[0] == "lock" else "true")
+        if command[0] == "lock":
+            self.assertEqual(command, ["lock", "--update", name, "--conservative"])
+            self.assertNotIn(workspace, self.workspaces)
+            self.workspaces.add(workspace)
+            old = lock.read_text(encoding="utf-8")
+            self.assertEqual(old, self.lock)
+            new = old.replace(f"{name} (1.0", f"{name} (1.1").replace(f"{name} (= 1.0)", f"{name} (= 1.1)")
+            new = new.replace(f"{name} (1.1) sha256=" + "a" * 64, f"{name} (1.1) sha256=" + "b" * 64)
+            if self.drift == "other_gem":
+                new = new.replace("helper (1.0)", "helper (1.1)")
+            if self.drift == "other_checksum":
+                new = new.replace("helper (1.0) sha256=" + "a" * 64, "helper (1.0) sha256=" + "b" * 64)
+            lock.write_text(new, encoding="utf-8")
+            if self.drift == "other_file":
+                (root / "Rakefile").write_text("# modified by lock\n", encoding="utf-8")
+        elif command == ["install"]:
+            if self.drift == "install":
+                lock.write_text(self.lock, encoding="utf-8")
+        else:
+            self.assertEqual(command, ["exec", "rake", "test"])
+            self.assertEqual((root / "Rakefile").read_text(encoding="utf-8"), "# original tests\n")
+            if self.drift == "test":
+                (root / "Rakefile").write_text("# modified by tests\n", encoding="utf-8")
+            summary = {
+                "empty": b"0 runs, 0 assertions, 0 failures, 0 errors, 0 skips\n",
+                "skipped": b"1 runs, 0 assertions, 0 failures, 0 errors, 1 skips\n",
+            }.get(self.drift, b"2 runs, 1 assertions, 0 failures, 0 errors, 1 skips\n")
+            return subprocess.CompletedProcess(args, int(name == "broken"), summary)
+        return subprocess.CompletedProcess(args, 0)
+
+    def matches(self, versions, ecosystem):
+        self.assertEqual(ecosystem, "RubyGems")
+        self.assertLessEqual(set(dict(versions)), {"good-gem", "unfixed", "broken"})
+        return [{"OSV-fixture"} if version == "1.0" else set() for _, version in versions]
+
+    def fixes(self, advisory, names, ecosystem):
+        self.assertEqual((advisory, ecosystem), ("OSV-fixture", "RubyGems"))
+        return {name: [] if name == "unfixed" else ["1.1"] for name in names}
+
+    def single(self, name="good-gem"):
+        return news.rubygems_repair(self.root, name, "OSV-fixture", "1.1")
+
+    def test_single_and_batch_test_only_public_direct_pins_on_the_scanned_commit(self):
+        config = self.repo / ".git" / "force-color"
+        config.write_text("[color]\nui = always\n", encoding="utf-8")
+        with patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(config)}):
+            single = self.single()
+        self.assertEqual((single["reachability"], single["tested_repairs"]), ("unknown", 1))
+        self.assertIn("+gem(\"good-gem\", '= 1.1') # keep this", single["patch"])
+        self.assertIn("+    good-gem (1.1-x86_64-linux)", single["patch"])
+        self.assertNotIn("\x1b[", single["patch"])
+        subprocess.run(["git", "apply", "--check", "-"], cwd=self.repo, input=single["patch"].encode(), check=True)
+        failed = self.single("broken")
+        self.assertEqual(failed["status"], "tests_failed")
+        self.assertNotIn("patch", failed)
+        self.assertIn("Remove or replace", self.single("unfixed")["mitigation"])
+        for name in ("local", "vcs", "private", "range", "helper"):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "exact direct public RubyGems pin"):
+                self.single(name)
+        base = self.git("rev-parse", "HEAD")
+
+        def advance_head(versions, ecosystem):
+            if len(versions) > 1:
+                (self.root / "Rakefile").write_text("# later commit\n", encoding="utf-8")
+                self.commit()
+            return self.matches(versions, ecosystem)
+
+        with patch.object(news, "osv_matches", side_effect=advance_head):
+            batch = news.rubygems_repair_all(self.root)
+        self.assertNotEqual(self.git("rev-parse", "HEAD"), base)
+        self.assertEqual(batch["base"], base)
+        self.assertEqual((batch["checked"], batch["skipped"], batch["tested_repairs"]), (3, 4, 1))
+        repairs = {row["package"]: row for row in batch["repairs"]}
+        self.assertEqual(repairs["good-gem"]["patch"], single["patch"])
+        self.assertEqual(repairs["broken"]["attempts"], [{"fixed": "1.1", "status": "tests_failed", "test_exit": 1}])
+        self.assertNotIn("patch", repairs["broken"])
+        self.assertEqual(repairs["unfixed"]["status"], "no_fixed_version_listed")
+        self.assertIn("Remove or replace", repairs["unfixed"]["fixes"][0]["mitigation"])
+        self.assertEqual(self.git("status", "--porcelain"), "")
+
+    def test_rejects_lock_or_source_drift_and_requires_a_passing_test(self):
+        for self.drift, message in (("other_gem", "selected locked gem"), ("other_checksum", "selected locked gem"),
+                                    ("other_file", "changed files outside"), ("install", "installation changed"),
+                                    ("test", "tests changed"), ("empty", "passing Minitest"),
+                                    ("skipped", "passing Minitest")):
+            with self.subTest(drift=self.drift), self.assertRaisesRegex(ValueError, message):
+                self.single()
+
+
 class CargoRepairTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()

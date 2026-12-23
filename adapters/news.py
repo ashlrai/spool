@@ -59,8 +59,13 @@ JSX_TAG = re.compile(r"""<(/?)([\w.:\-]*)(?:\s+(?:"[^"]*"|'[^']*'|[^<>{}'"/])*)?
 JS_EXPRESSION_START = {"=", "(", "[", "{", ",", ":", "?", ";", "return", "=>", "!", "&&", "||"}
 SEMVER_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?(?:\+[a-zA-Z0-9.-]+)?")
 GEM_VERSION = re.compile(r"[0-9]+(?:\.[a-zA-Z0-9]+)*")
-GEM_SPEC = re.compile(rf"    ([a-zA-Z0-9_.-]+) \(({GEM_VERSION.pattern})(?:-[a-zA-Z0-9_.-]+)?\)")
+GEM_NAME = re.compile(r"[a-zA-Z0-9_.-]+")
+GEM_SPEC = re.compile(rf"    ({GEM_NAME.pattern}) \(({GEM_VERSION.pattern})(?:-[a-zA-Z0-9_.-]+)?\)")
 GEM_FIX_VERSION = re.compile(rf"{GEM_VERSION.pattern}(?:-[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)?")
+GEM_PIN = re.compile(rb"""(?m)^[ \t]*gem(?:[ \t]*(?P<call>\()|[ \t]+)[ \t]*"""
+                     rb"""(?P<quote>['"])(?P<name>[a-zA-Z0-9_.][a-zA-Z0-9_.-]*)(?P=quote)[ \t]*,[ \t]*"""
+                     rb"""(?P<value>['"])(?:=[ \t]*)?(?P<version>[0-9]+(?:\.[a-zA-Z0-9]+)*)(?P=value)"""
+                     rb"""[ \t]*(?(call)\)[ \t]*)(?:#[^\r\n]*)?\r?$""")
 CARGO_NAME = re.compile(r'name = "([a-zA-Z0-9_-]+)"')
 CARGO_VERSION = re.compile(rf'version = "({SEMVER_VERSION.pattern})"')
 CARGO_SOURCES = (
@@ -332,23 +337,32 @@ def npm_versions(raw):
     return versions, skipped
 
 
-def gem_versions(raw):
+def gem_lock_sections(raw):
     try:
         text = raw.decode("utf-8")
     except UnicodeError:
         raise ValueError("invalid Bundler lockfile text") from None
-    versions, skipped = set(), 0
     sections = [section.splitlines() for section in re.split(r"(?m)^(?=\S)", text) if section]
     sources = [lines for lines in sections if lines[0] in ("GEM", "GIT", "PATH", "PLUGIN SOURCE")]
     if not sources or not any(lines[0] == "DEPENDENCIES" for lines in sections):
         raise ValueError("expected a Bundler lockfile")
-    for kind, *lines in sources:
-        if "  specs:" not in lines:
-            raise ValueError("expected specs in the Bundler lockfile")
-        index = lines.index("  specs:")
-        remotes = [line.removeprefix("  remote: ") for line in lines[:index] if line.startswith("  remote: ")]
-        public = kind == "GEM" and remotes in (["https://rubygems.org/"], ["https://rubygems.org"])
-        for line in lines[index + 1:]:
+    return sections, sources
+
+
+def gem_source_specs(lines):
+    if "  specs:" not in lines:
+        raise ValueError("expected specs in the Bundler lockfile")
+    start = lines.index("  specs:") + 1
+    remotes = [line.removeprefix("  remote: ") for line in lines[:start] if line.startswith("  remote: ")]
+    return start, lines[0] == "GEM" and remotes in (["https://rubygems.org/"], ["https://rubygems.org"])
+
+
+def gem_versions(raw):
+    _, sources = gem_lock_sections(raw)
+    versions, skipped = set(), 0
+    for lines in sources:
+        start, public = gem_source_specs(lines)
+        for line in lines[start:]:
             if not line.startswith("    ") or line.startswith("     "):
                 continue
             spec = GEM_SPEC.fullmatch(line)
@@ -1422,6 +1436,159 @@ def pypi_repair_all(project):
                 "tested_repairs": sum(repair["status"] == "tested" for repair in repairs), "repairs": repairs}
 
 
+def rubygems_repair_files(root):
+    result = []
+    for name in ("Gemfile", "Gemfile.lock"):
+        path = root / name
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("RubyGems repair needs committed Gemfile and Gemfile.lock files")
+        with path.open("rb") as file:
+            raw = file.read(LIMIT + 1)
+        if len(raw) > LIMIT:
+            raise ValueError("RubyGems repair files are too large")
+        result.append(raw)
+    return result
+
+
+def rubygems_pins(manifest, sections, sources):
+    locked = {}
+    for lines in sources:
+        start, public = gem_source_specs(lines)
+        for line in lines[start:]:
+            if spec := GEM_SPEC.fullmatch(line):
+                locked.setdefault(spec[1], set()).add((spec[2], public))
+    deps = [line for lines in sections if lines[0] == "DEPENDENCIES" for line in lines[1:] if line]
+    direct = set(deps)
+    pins, seen = {}, set()
+    for match in GEM_PIN.finditer(manifest):
+        name, version = (match[key].decode("ascii") for key in ("name", "version"))
+        if name in seen:
+            pins.pop(name, None)
+        elif locked.get(name) == {(version, True)} and f"  {name} (= {version})" in direct:
+            pins[name] = (version, *match.span("version"))
+        seen.add(name)
+    return pins, len(deps)
+
+
+def rubygems_lock_without_pin(sections, name, version):
+    identity = rf"{re.escape(name)} \({re.escape(version)}(-[a-zA-Z0-9_.-]+)?\)"
+    spec = re.compile(rf"    {identity}")
+    checksum = re.compile(rf"  {identity}(?: sha256=[a-f0-9]{{64}})?")
+    result = []
+    for lines in sections:
+        if lines[0] == "GEM":
+            start, public = gem_source_specs(lines)
+            if public:
+                result.extend(lines[:start])
+                selected = False
+                for line in lines[start:]:
+                    if selected and line.startswith("      "):
+                        continue
+                    match = spec.fullmatch(line)
+                    selected = match is not None
+                    result.append(f"    {name} (*{match[1] or ''})" if match else line)
+                continue
+        for line in lines:
+            if lines[0] == "DEPENDENCIES" and line == f"  {name} (= {version})":
+                line = f"  {name} (= *)"
+            elif lines[0] == "CHECKSUMS" and (match := checksum.fullmatch(line)):
+                line = f"  {name} (*{match[1] or ''})"
+            result.append(line)
+    return result
+
+
+def bundle_repair_command(root, workspace, args, *, frozen=True, **options):
+    env = dict(os.environ, HOME=str(workspace), GEM_HOME=str(workspace / "gems"),
+               GEM_SPEC_CACHE=str(workspace / "spec-cache"), BUNDLE_PATH=str(workspace / "bundle"),
+               BUNDLE_USER_HOME=str(workspace / "bundler"), BUNDLE_APP_CONFIG=str(workspace / "config"),
+               BUNDLE_GEMFILE=str(root / "Gemfile"), BUNDLE_IGNORE_CONFIG="1",
+               BUNDLE_FROZEN="true" if frozen else "false")
+    return repair_command(root, ["bundle", *args], env=env, **options)
+
+
+def rubygems_test_pin(clone, relative, name, fixed):
+    root, workspace = clone / relative, clone.parent
+    manifest, raw = rubygems_repair_files(root)
+    sections, sources = gem_lock_sections(raw)
+    pins, _ = rubygems_pins(manifest, sections, sources)
+    if name not in pins or not GEM_FIX_VERSION.fullmatch(fixed):
+        raise ValueError("RubyGems repair needs an exact direct public RubyGems pin")
+    old, start, end = pins[name]
+    version = fixed.replace("-", ".pre.")
+    if version == old:
+        raise ValueError("expected a different fixed version")
+    expected = manifest[:start] + version.encode("ascii") + manifest[end:]
+    (root / "Gemfile").write_bytes(expected)
+    bundle_repair_command(root, workspace, ["lock", "--update", name, "--conservative"], frozen=False)
+    after, locked = rubygems_repair_files(root)
+    updated, sources = gem_lock_sections(locked)
+    new_pins, _ = rubygems_pins(after, updated, sources)
+    if (after != expected or new_pins.get(name, (None,))[0] != version
+            or rubygems_lock_without_pin(sections, name, old) != rubygems_lock_without_pin(updated, name, version)):
+        raise ValueError("Bundler changed more than the selected locked gem")
+    changed = repair_command(clone, ["git", "diff", "--name-only", "-z", "HEAD", "--"], capture=True).stdout
+    allowed = {os.fsencode((relative / file).as_posix()) for file in ("Gemfile", "Gemfile.lock")}
+    if set(changed.split(b"\0")) != allowed | {b""}:
+        raise ValueError("Bundler changed files outside Gemfile and Gemfile.lock")
+    diff = ["git", "diff", "--binary", "--no-ext-diff", "--no-color", "HEAD", "--"]
+    patch = repair_command(clone, diff, capture=True).stdout
+    if not patch or len(patch) > 1024 * 1024:
+        raise ValueError("expected a small repair diff")
+    bundle_repair_command(root, workspace, ["install"])
+    if repair_command(clone, diff, capture=True).stdout != patch:
+        raise ValueError("Bundler installation changed the repair diff")
+    result = bundle_repair_command(root, workspace, ["exec", "rake", "test"], capture=True, check=False)
+    if result.returncode:
+        return {"status": "tests_failed", "test_exit": result.returncode}
+    summaries = re.findall(rb"(?m)^([0-9]+) runs?, [0-9]+ assertions?, 0 failures?, 0 errors?, ([0-9]+) skips?\r?$",
+                           result.stdout)
+    if not any(int(runs) > int(skips) for runs, skips in summaries):
+        raise ValueError("RubyGems repair needs at least one passing Minitest test from bundle exec rake test")
+    if repair_command(clone, diff, capture=True).stdout != patch:
+        raise ValueError("the project tests changed the repair diff")
+    return {"status": "tested", "test_exit": result.returncode, "patch": patch.decode("utf-8")}
+
+
+def rubygems_repair(project, name, advisory, fixed):
+    if not GEM_NAME.fullmatch(name) or not ADVISORY_ID.fullmatch(advisory) or not GEM_FIX_VERSION.fullmatch(fixed):
+        raise ValueError("expected a RubyGems package, advisory ID and exact fixed version")
+    with repair_checkout(project) as (clone, relative):
+        root = clone / relative
+        manifest, raw = rubygems_repair_files(root)
+        pins, _ = rubygems_pins(manifest, *gem_lock_sections(raw))
+        if name not in pins:
+            raise ValueError("RubyGems repair needs an exact direct public RubyGems pin")
+        version = pins[name][0]
+        if advisory not in osv_matches([(name, version)], "RubyGems")[0]:
+            raise ValueError("OSV does not match the advisory to the current version")
+        fixes = osv_fixes(advisory, {name}, "RubyGems").get(name)
+        report = {"version": 1, "package": name, "advisory": advisory, "from": version, "reachability": "unknown"}
+        if fixes == []:
+            return {**report, "status": "no_fixed_version_listed", "tested_repairs": 0,
+                    "mitigation": "Remove or replace the dependency and verify it is absent from the lockfile."}
+        if fixed not in (fixes or []):
+            raise ValueError("OSV does not list this fixed version for the gem")
+        if osv_matches([(name, fixed)], "RubyGems")[0]:
+            raise ValueError("OSV matches an advisory to the proposed version")
+        with repair_checkout(root) as (candidate, relative):
+            result = rubygems_test_pin(candidate, relative, name, fixed)
+        return {**report, "fixed": fixed, "tested_repairs": int(result["status"] == "tested"), **result}
+
+
+def rubygems_repair_all(project):
+    with repair_checkout(project) as (clone, relative):
+        base = repair_command(clone, ["git", "rev-parse", "HEAD"], capture=True).stdout.decode("ascii").strip()
+        root = clone / relative
+        manifest, raw = rubygems_repair_files(root)
+        pins, total = rubygems_pins(manifest, *gem_lock_sections(raw))
+        findings = advisory_findings(sorted((name, pin[0]) for name, pin in pins.items()), "RubyGems")
+        add_fix_evidence(findings, "RubyGems")
+        repairs = [repair_cause(root, finding, "RubyGems", rubygems_test_pin) for finding in findings]
+        return {"version": 1, "source": "osv", "base": base, "checked": len(pins),
+                "skipped": total - len(pins),
+                "tested_repairs": sum(repair["status"] == "tested" for repair in repairs), "repairs": repairs}
+
+
 def plain(text, limit):
     """Visible text only. Instructions can hide in markup or odd characters."""
     # Decode before stripping, twice, so an encoded tag cannot come back.
@@ -1617,7 +1784,8 @@ def main(names):
     repairs = {"--npm-repair": (5, npm_repair), "--npm-repair-all": (2, npm_repair_all),
                "--go-repair": (5, go_repair), "--go-repair-all": (2, go_repair_all),
                "--cargo-repair": (5, cargo_repair), "--cargo-repair-all": (2, cargo_repair_all),
-               "--pypi-repair": (5, pypi_repair), "--pypi-repair-all": (2, pypi_repair_all)}
+               "--pypi-repair": (5, pypi_repair), "--pypi-repair-all": (2, pypi_repair_all),
+               "--rubygems-repair": (5, rubygems_repair), "--rubygems-repair-all": (2, rubygems_repair_all)}
     if names and names[0] in repairs and len(names) == repairs[names[0]][0]:
         _, repair = repairs[names[0]]
         try:

@@ -534,6 +534,64 @@ fn pypi_repair_dispatches_both_modes_without_a_pool_or_network() {
 }
 
 #[test]
+fn rubygems_repair_dispatches_both_modes_without_a_pool_or_network() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("Gemfile"),
+        "source 'https://rubygems.org'\n",
+    )
+    .unwrap();
+    fs::write(
+        root.path().join("Gemfile.lock"),
+        "GEM\n  remote: https://rubygems.org/\n  specs:\n\nPLATFORMS\n  ruby\n\nDEPENDENCIES\n",
+    )
+    .unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &["add", "Gemfile", "Gemfile.lock"],
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-qm",
+            "Fixture",
+        ],
+    ] {
+        assert!(
+            Command::new("git")
+                .current_dir(root.path())
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(root.path())
+            .args(["news", "repair", ".", "--ecosystem", "rubygems"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let single = run(&["missing", "OSV-fixture", "1.1"]);
+    assert!(!single.status.success());
+    assert!(String::from_utf8_lossy(&single.stderr).contains("exact direct public RubyGems pin"));
+    let batch = run(&["--all"]);
+    assert!(
+        batch.status.success(),
+        "{}",
+        String::from_utf8_lossy(&batch.stderr)
+    );
+    let report: Value = serde_json::from_slice(&batch.stdout).unwrap();
+    assert_eq!(report["checked"], 0);
+    assert_eq!(report["repairs"], json!([]));
+    assert!(!root.path().join(".spool").exists());
+}
+
+#[test]
 fn go_module_files_need_no_project_code_or_pool() {
     let root = tempfile::tempdir().unwrap();
     for (name, content) in [
