@@ -176,7 +176,7 @@ fn a_forecast_says_what_is_left_or_when_it_is_used_up() {
     assert_eq!(google["held_by"], "google-week");
     assert_eq!(
         summary(&data, "google-week"),
-        "At this pace Google's week is used up tomorrow at about 1 AM, 45 hours before it starts over."
+        "At this pace Antigravity's week is used up tomorrow at about 1 AM, 45 hours before it starts over."
     );
     // The sum says what is lost, the next one first, and what it knows nothing of.
     assert_eq!(
@@ -199,34 +199,74 @@ fn a_forecast_says_what_is_left_or_when_it_is_used_up() {
 
 #[test]
 fn too_short_a_time_gives_no_forecast() {
-    let pool = pool();
-    let claude = |hours, ahead| {
-        let levels = steady(hours, 100, 5000, NOW + ahead * HOUR);
-        told(&pool, history(vec![("claude-week", levels)]))
-    };
-    let data = claude(2, 60);
-    assert_eq!(data["windows"]["claude-week"]["forecast"], Value::Null);
+    let mut pool = pool();
+    pool.windows
+        .insert("openai-grant".into(), pool.windows["key"]);
+    // Nothing tells when a credit was full.
+    let credit = |levels| told(&pool, history(vec![("openai-grant", levels)]));
+    let steady = |hours, ahead| credit(steady(hours, 100, 5000, NOW + ahead * HOUR));
+    let data = steady(2, 60);
+    assert_eq!(data["windows"]["openai-grant"]["forecast"], Value::Null);
     assert_eq!(
-        summary(&data, "claude-week"),
-        "It is too early to say how much of Claude's week will be left on Tuesday at 10 PM."
+        summary(&data, "openai-grant"),
+        "It is too early to say how much of OpenAI's credit will be left on Tuesday at 10 PM."
     );
     assert_eq!(
         data["leftover"]["summary"],
         "It is too early to say what will expire unused."
     );
-    // Three hours say something about sixty, and two about forty.
-    assert_eq!(
-        claude(3, 60)["windows"]["claude-week"]["forecast"]["left_bps"],
-        0
-    );
-    assert_eq!(
-        claude(2, 40)["windows"]["claude-week"]["forecast"]["left_bps"],
-        1000
-    );
+    // Three hours say something about sixty, and two about forty. How the last three went
+    // is only known once these were seen.
+    for (hours, ahead, left, sure) in [(3, 60, 0, true), (2, 40, 1000, false)] {
+        let data = steady(hours, ahead);
+        let credit = &data["windows"]["openai-grant"]["forecast"];
+        assert_eq!(
+            (&credit["left_bps"], &credit["sure"]),
+            (&json!(left), &json!(sure))
+        );
+    }
     // Less than an hour says nothing about anything.
-    let short = steady(1, 1200, 5000, NOW + 2 * HOUR).split_off(1);
-    let data = told(&pool, history(vec![("google-short", short)]));
-    assert_eq!(data["windows"]["google-short"]["forecast"], Value::Null);
+    let short = until(NOW, 1, 1200, 5000, NOW + 2 * HOUR).split_off(1);
+    assert_eq!(
+        credit(short)["windows"]["openai-grant"]["forecast"],
+        Value::Null
+    );
+}
+
+#[test]
+fn a_limit_was_full_when_it_started() {
+    let pool = pool();
+    let week = |readings: u64, per_hour, left, ahead| {
+        let levels = steady(readings, per_hour, left, NOW + ahead * HOUR);
+        told(&pool, history(vec![("claude-week", levels)]))
+    };
+    // The first reading comes after half of the week, of which 30% went.
+    let data = week(0, 0, 7000, 84);
+    assert_eq!(
+        data["windows"]["claude-week"]["forecast"],
+        json!({"left_bps":4000,"low_bps":4000,"high_bps":4000,"sure":false,
+            "used_up_at":null,"bps_per_hour":36,"held_by":null})
+    );
+    assert_eq!(
+        summary(&data, "claude-week"),
+        "At this pace 40% of Claude's week is left on Wednesday at 10 PM."
+    );
+    let sum = data["leftover"]["summary"].as_str().unwrap();
+    assert!(
+        sum.starts_with("At this pace up to 40% of Claude's week could expire on Wednesday "),
+        "{sum}"
+    );
+    // It is sure once it saw the last hours.
+    for (readings, sure) in [(2, false), (3, true)] {
+        let data = week(readings, 100, 1600, 84);
+        let claude = &data["windows"]["claude-week"]["forecast"];
+        assert_eq!(claude["used_up_at"], NOW + 16 * HOUR);
+        assert_eq!(claude["sure"], sure);
+        assert!(!summary(&data, "claude-week").contains("At the pace of the last"));
+    }
+    // The first hours of a week say nothing about the rest.
+    let early = |ahead| week(0, 0, 9000, ahead)["windows"]["claude-week"]["forecast"].is_null();
+    assert_eq!((early(161), early(160)), (true, false));
 }
 
 #[test]
@@ -283,9 +323,9 @@ fn what_went_before_the_first_reading_of_a_period_counts() {
     for level in steady(5, 200, 8000, NOW + 20 * HOUR) {
         note(&mut levels, level);
     }
-    let data = told(&pool, history(vec![("claude-week", levels)]));
-    let claude = &data["windows"]["claude-week"]["forecast"];
-    assert_eq!(claude["bps_per_hour"], 200);
+    let data = told(&pool, history(vec![("key", levels)]));
+    let key = &data["windows"]["key"]["forecast"];
+    assert_eq!(key["bps_per_hour"], 200);
 }
 
 #[test]
@@ -299,10 +339,10 @@ fn what_an_early_reset_gave_back_is_no_use() {
         .into_iter()
         .skip(1)
         .for_each(|level| note(&mut levels, level));
-    let data = told(&pool, history(vec![("claude-week", levels)]));
-    let claude = &data["windows"]["claude-week"];
-    assert_eq!(claude["past"][0]["left_bps"], 4000);
-    let pace = claude["forecast"]["bps_per_hour"].as_u64().unwrap();
+    let data = told(&pool, history(vec![("key", levels)]));
+    let key = &data["windows"]["key"];
+    assert_eq!(key["past"][0]["left_bps"], 4000);
+    let pace = key["forecast"]["bps_per_hour"].as_u64().unwrap();
     assert!((195..=200).contains(&pace), "{pace}");
 }
 
@@ -316,20 +356,24 @@ fn limits_are_called_what_people_call_them() {
         "devin-max-week",
         "duet-day",
         "claude-2-week",
+        "cursor-month",
+        "acme-week",
     ] {
         pool.windows.insert(id.into(), window);
     }
     for (id, text) in [
-        ("fable", "Fable's week"),
-        ("google-short", "Google's five-hour limit"),
+        ("fable", "Claude Fable's week"),
+        ("google-short", "Antigravity's five-hour limit"),
         ("codex-primary", "Codex's week"),
         ("openai-grant", "OpenAI's credit"),
         ("devin-max-week", "Devin's week"),
         ("duet-day", "Claude Duet's day"),
-        ("claude-2-week", "claude-2-week"),
+        ("claude-2-week", "Claude 2's week"),
+        ("cursor-month", "Cursor's month"),
+        ("acme-week", "acme-week"),
         ("key", "key"),
     ] {
-        assert_eq!(name(&pool, id), text);
+        assert_eq!(called(&pool, id), text);
     }
     // Credit ends for good.
     let grant = steady(30, 200, 3000, NOW + 60 * HOUR);
@@ -346,8 +390,8 @@ fn limits_are_called_what_people_call_them() {
     );
     // With a second limit, the first one of Codex is the short one.
     pool.windows.insert("codex-secondary".into(), window);
-    assert_eq!(name(&pool, "codex-primary"), "Codex's five-hour limit");
-    assert_eq!(name(&pool, "codex-secondary"), "Codex's week");
+    assert_eq!(called(&pool, "codex-primary"), "Codex's five-hour limit");
+    assert_eq!(called(&pool, "codex-secondary"), "Codex's week");
 }
 
 #[test]
@@ -367,30 +411,30 @@ fn a_longer_limit_holds_a_shorter_one_and_the_other_way_round() {
     assert_eq!(short["held_by"], "google-week");
     assert_eq!(
         summary(&data, "google-short"),
-        "At this pace 60% of Google's five-hour limit is left today at 2 PM. What holds the work back is Google's week."
+        "At this pace 60% of Antigravity's five-hour limit is left today at 2 PM. What holds the work back is Antigravity's week."
     );
     assert_eq!(data["leftover"]["would_expire"], json!([]));
 
     // A full five hours take a fifth of the week, and nothing is left of these. Only two
     // more begin before the week is over.
     let data = google(
-        steady(3, 3000, 0, NOW + HOUR),
-        steady(3, 600, 9000, NOW + 10 * HOUR),
+        steady(3, 2250, 0, NOW + HOUR),
+        steady(10, 450, 5500, NOW + 10 * HOUR),
     );
     let week = &data["windows"]["google-week"]["forecast"];
-    assert_eq!(week["left_bps"], 9000 - 2 * 2000);
+    assert_eq!(week["left_bps"], 5500 - 2 * 2000);
     assert_eq!(week["held_by"], "google-short");
     assert_eq!(data["leftover"]["would_expire"], json!(["google-week"]));
 
     // The same with a little left of the five hours, where nothing went in the last one.
-    let quiet = |per_hour, left, end| {
-        let mut levels = until(NOW - HOUR, 3, per_hour, left, end);
+    let quiet = |hours, per_hour, left, end| {
+        let mut levels = until(NOW - HOUR, hours, per_hour, left, end);
         note(&mut levels, Level::new(NOW, left, end));
         levels
     };
     let data = google(
-        quiet(3000, 500, NOW + HOUR),
-        quiet(600, 7000, NOW + 6 * HOUR),
+        quiet(3, 3000, 500, NOW + HOUR),
+        quiet(5, 600, 7000, NOW + 6 * HOUR),
     );
     let week = &data["windows"]["google-week"]["forecast"];
     assert_eq!(week["left_bps"], 7000 - (500 + 10_000) / 5);
@@ -398,10 +442,10 @@ fn a_longer_limit_holds_a_shorter_one_and_the_other_way_round() {
     // With less to do nothing holds the work back.
     let data = google(
         steady(4, 1000, 5000, NOW + HOUR),
-        steady(4, 200, 9000, NOW + 10 * HOUR),
+        steady(10, 100, 9000, NOW + 10 * HOUR),
     );
     let week = &data["windows"]["google-week"]["forecast"];
-    assert_eq!(week["left_bps"], 7000);
+    assert_eq!(week["left_bps"], 8000);
     assert_eq!(week["held_by"], Value::Null);
     // The last of a week does not last for all of the five hours.
     let data = google(
@@ -435,11 +479,11 @@ fn the_tightest_limit_holds() {
         history(vec![
             ("google-short", steady(4, 1000, 5000, NOW + HOUR)),
             ("google-day", steady(4, 1000, 500, NOW + 2 * HOUR)),
-            ("google-week", steady(4, 500, 9000, NOW + 20 * HOUR)),
+            ("google-week", steady(20, 200, 6000, NOW + 20 * HOUR)),
         ]),
     );
     let week = &data["windows"]["google-week"]["forecast"];
-    assert_eq!(week["left_bps"], 9000 - (500 + 10_000) / 2);
+    assert_eq!(week["left_bps"], 6000 - (500 + 10_000) / 5);
     assert_eq!(week["held_by"], "google-day");
 }
 
@@ -707,7 +751,7 @@ fn only_what_counts_now_has_a_forecast() {
     assert_eq!(data["leftover"]["no_forecast"].as_array().unwrap().len(), 4);
     assert_eq!(
         summary(&data, "google-week"),
-        "It is too early to say how much of Google's week will be left on Tuesday at 2 AM."
+        "It is too early to say how much of Antigravity's credit will be left on Tuesday at 2 AM."
     );
 }
 

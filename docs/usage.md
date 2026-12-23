@@ -65,8 +65,9 @@ about all plans together, and each limit has its own sentence below the table.
 
 - A forecast goes on as fast as the last day went, or as much time as is still ahead if
   that is less. If the last hours lead somewhere else, it says so.
-- It needs readings from an hour, and from eight for a whole week. Until then it says
-  that it is too early. It stays for an hour if a reader fails.
+- It needs an hour, and of a whole week eight. Until then it says that it is too early.
+  The first reading tells how fast it went since the limit started over. It is not sure
+  before it saw the last hours. It stays for an hour if a reader fails.
 - Where one limit is part of another, as five hours are of a week, you see which one
   holds the work back. Only what the longer one has left in the end counts as lost.
 - A reset that comes early ends a period too. You see when it came and what was left. If
@@ -75,8 +76,8 @@ about all plans together, and each limit has its own sentence below the table.
 In JSON, `leftover` has the first line, and each window its `summary`, its `forecast` and
 its `past` periods. Shares are in hundredths of a percent, so 2000 is 20 percent.
 `left_bps` is what the last day leads to. That and what the last hours lead to lie
-between `low_bps` and `high_bps`, and `sure` says that these are close. `used_up_at` is
-when nothing is left, and `held_by` the window that holds the work back.
+between `low_bps` and `high_bps`, and `sure` says that both are known and close.
+`used_up_at` is when nothing is left, and `held_by` the window that holds the work back.
 
 ## What to use first
 

@@ -37,7 +37,8 @@ fn read(ledger: &mut Ledger, pool: &Pool, id: &str, left: u16, resets_at: u64, a
 }
 
 fn accounts(pool: &Pool, ledger: &Ledger, at: u64) -> Value {
-    let usage = meter::snapshot(pool, ledger, at, Default::default()).unwrap();
+    let mut usage = meter::snapshot(pool, ledger, at, Default::default()).unwrap();
+    crate::leftover::add_report(pool, "no history".as_ref(), &mut usage);
     list(
         pool,
         ledger,

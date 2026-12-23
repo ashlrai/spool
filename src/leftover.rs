@@ -2,6 +2,7 @@
 //! over. That part is lost, so people and agents should know of it in time. The
 //! ledger has only the last reading. This keeps the ones before it.
 use crate::{
+    holdings::{self, called, parts},
     quota::Window,
     spec::{Map, Pool},
     store::{Ledger, now, replace},
@@ -234,8 +235,9 @@ fn used(levels: &[Level], span: f64) -> (f64, f64) {
 struct Forecast<'a> {
     /// What is left when the limit starts over, if it goes on as it did.
     left: f64,
-    /// The same, if it goes on as in the last hours, and how many these are.
-    lately: f64,
+    /// The same, if it goes on as in the last hours, and how many these are. None if the
+    /// readings do not go back that far.
+    lately: Option<f64>,
     hours: u64,
     used_up_at: Option<u64>,
     per_hour: f64,
@@ -246,18 +248,24 @@ struct Forecast<'a> {
 impl Forecast<'_> {
     /// Whether both ways to look at it come to the same.
     fn sure(&self) -> bool {
-        (self.left - self.lately).abs() <= 1000.0
+        let lately = self.lately;
+        lately.is_some_and(|lately| (self.left - lately).abs() <= 1000.0)
     }
 }
 
-/// None after too short a time. `held` is how much another limit lets through at most.
-fn forecast<'a>(levels: &[Level], held: Option<(f64, &'a str)>) -> Option<Forecast<'a>> {
-    let now = levels.last()?;
+/// None after too short a time. `length` is how long the limit runs, if that is known,
+/// and `held` how much another one lets through at most.
+fn forecast<'a>(
+    levels: &[Level],
+    length: Option<u64>,
+    held: Option<(f64, &'a str)>,
+) -> Option<Forecast<'a>> {
+    let (first, now) = (levels.first()?, levels.last()?);
     let left = now.left_bps as f64;
     if now.left_bps < LITTLE {
         return Some(Forecast {
             left,
-            lately: left,
+            lately: Some(left),
             hours: 0,
             used_up_at: Some(now.at),
             per_hour: 0.0,
@@ -268,7 +276,12 @@ fn forecast<'a>(levels: &[Level], held: Option<(f64, &'a str)>) -> Option<Foreca
     let ahead = (now.ends_at - now.at) as f64;
     // As far back as the end is ahead, but at most a day, which has its night too.
     let span = ahead.clamp(AN_HOUR, DAY as f64);
-    let (much, time) = used(levels, span);
+    // It was full when it started, also if nobody looked.
+    let start = length.and_then(|length| first.ends_at.checked_sub(length));
+    let start = start.filter(|at| *at < first.at);
+    let start = start.map(|at| Level::new(at, FULL, first.ends_at));
+    let all: Vec<_> = start.iter().chain(levels).cloned().collect();
+    let (much, time) = used(&all, span);
     // What was seen in an hour does not carry for a week.
     if time < (ahead / 20.0).max(AN_HOUR) {
         return None;
@@ -280,7 +293,8 @@ fn forecast<'a>(levels: &[Level], held: Option<(f64, &'a str)>) -> Option<Foreca
     let end = at_end((much, time));
     Some(Forecast {
         left: end,
-        lately: at_end(used(levels, hours * AN_HOUR)),
+        lately: ((now.at - first.at) as f64 >= hours * AN_HOUR)
+            .then(|| at_end(used(levels, hours * AN_HOUR))),
         hours: hours as u64,
         used_up_at: (end <= 0.0).then(|| now.at + (left / pace) as u64),
         per_hour: pace * AN_HOUR,
@@ -306,55 +320,6 @@ fn most(this: &[Level], other: &[Level], length: u64) -> Option<f64> {
     let (this, other) = (this.last()?, other.last()?);
     let more = this.ends_at.saturating_sub(other.ends_at).div_ceil(length);
     Some(of_this / of_other * (other.left_bps + more * FULL) as f64)
-}
-
-/// The account and the period in the name of a window, as `meter::configure` gives it.
-fn parts(id: &str) -> (&str, &str) {
-    match id {
-        // One model of Claude, whose week is part of the week of the account.
-        "fable" => ("claude", "week"),
-        _ => id.rsplit_once('-').unwrap_or((id, "")),
-    }
-}
-
-/// How long a limit runs. Where its name does not tell, as long as its end was ever
-/// away.
-fn length(id: &str, levels: &[Level]) -> u64 {
-    match parts(id).1 {
-        "short" => 5 * HOUR,
-        "day" => DAY,
-        "week" | "secondary" => 7 * DAY,
-        _ => {
-            let ahead = levels.iter().map(|l| l.ends_at - l.at);
-            ahead.max().unwrap_or(0).max(1)
-        }
-    }
-}
-
-fn name(pool: &Pool, id: &str) -> String {
-    let (of, period) = parts(id);
-    let of = match of {
-        _ if id == "fable" => "Fable",
-        "claude" => "Claude",
-        "codex" => "Codex",
-        "google" => "Google",
-        "grok" => "Grok",
-        "glm" => "GLM",
-        "duet" => "Claude Duet",
-        "devin-pro" | "devin-max" => "Devin",
-        "openai" => "OpenAI",
-        "anthropic" => "Anthropic",
-        _ => return id.into(),
-    };
-    let period = match period {
-        "short" => "five-hour limit",
-        // Codex calls its week primary too, where a plan has no other limit.
-        "primary" if pool.windows.contains_key("codex-secondary") => "five-hour limit",
-        "primary" | "secondary" => "week",
-        "grant" => "credit",
-        other => other,
-    };
-    format!("{of}'s {period}")
 }
 
 /// A time the way people say it, such as `tomorrow at 9 AM`. Both are times on the
@@ -470,6 +435,12 @@ fn current(window: &Window, row: &Value, at: u64) -> Option<Level> {
     level.makes_sense().then_some(level)
 }
 
+/// The account in the name of a window. One model of Claude has a week that is part of
+/// the week of the account.
+fn account(id: &str) -> &str {
+    parts(id).0.trim_end_matches("-fable")
+}
+
 struct View<'a> {
     pool: &'a Pool,
     all: History,
@@ -516,7 +487,7 @@ impl<'a> View<'a> {
         let alone: Vec<_> = pool.windows.keys().filter(alone).collect();
         users.extend(alone.into_iter().map(|id| {
             let all = pool.windows.keys().map(String::as_str);
-            let same = |other: &&str| *other != "fable" && parts(other).0 == parts(id).0;
+            let same = |other: &&str| *other != "fable" && account(other) == account(id);
             (
                 all.filter(|other| other == id || same(other)).collect(),
                 true,
@@ -528,6 +499,12 @@ impl<'a> View<'a> {
             now,
             users,
         }
+    }
+
+    /// How long a limit runs. Where nothing tells, as long as its end was ever away.
+    fn length(&self, id: &str) -> u64 {
+        let ahead = self.all[id].iter().map(|l| l.ends_at - l.at);
+        holdings::length(self.pool, id).unwrap_or_else(|| ahead.max().unwrap_or(1))
     }
 
     /// The limits that all who need this one need too, and itself.
@@ -544,7 +521,7 @@ impl<'a> View<'a> {
     /// can be. Of two that are as long, that is the one with more users.
     fn chain(&self, id: &str) -> Vec<&'a str> {
         let mut chain: Vec<_> = self.needs(id).into_iter().collect();
-        chain.sort_by_key(|id| (Reverse(length(id, &self.all[*id])), self.needs(id).len()));
+        chain.sort_by_key(|id| (Reverse(self.length(id)), self.needs(id).len()));
         chain
     }
 
@@ -567,9 +544,10 @@ impl<'a> View<'a> {
         let levels = &self.all[id];
         let held = self.needs(id).into_iter().filter_map(|by| {
             let other = &self.all[by];
-            Some((most(levels, other, length(by, other))?, by))
+            Some((most(levels, other, self.length(by))?, by))
         });
-        forecast(levels, held.min_by(|a, b| a.0.total_cmp(&b.0)))
+        let held = held.min_by(|a, b| a.0.total_cmp(&b.0));
+        forecast(levels, holdings::length(self.pool, id), held)
     }
 }
 
@@ -589,7 +567,7 @@ fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64) {
     let say = |then, about| moment(wall(then), wall(at), about);
     let (mut lost, mut silent) = (vec![], vec![]);
     for (id, window) in &pool.windows {
-        let (levels, limit) = (&view.all[id], name(pool, id));
+        let (levels, limit) = (&view.all[id], called(pool, id));
         let (read_at, end) = levels.last().map_or((0, 0), |l| (l.at, l.ends_at));
         let ends = say(end, false);
         let paid = view.paid(id);
@@ -597,7 +575,7 @@ fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64) {
         let row = &mut data["windows"][id];
         row["forecast"] = Value::Null;
         if let Some(f) = found.get(id.as_str()) {
-            let credit = matches!(window, Window::Expires { .. }) || parts(id).1 == "grant";
+            let credit = holdings::is_credit(pool, id);
             let over = if credit { "ends" } else { "starts over" };
             text.push(match f.used_up_at {
                 Some(then) if then == read_at => format!("{limit} is used up. It {over} {ends}."),
@@ -608,8 +586,8 @@ fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64) {
                 ),
                 None => format!("At this pace {} of {limit} is left {ends}.", share(f.left)),
             });
-            if !f.sure() {
-                let (hours, left) = (span(f.hours * HOUR), share(f.lately));
+            if let Some(lately) = f.lately.filter(|_| !f.sure()) {
+                let (hours, left) = (span(f.hours * HOUR), share(lately));
                 let hours = hours.trim_start_matches("an ");
                 text.push(format!(
                     "At the pace of the last {hours}, {left} of it is left."
@@ -621,10 +599,11 @@ fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64) {
             let first = chain.iter().find(used_up).copied();
             let holds = first.or_else(|| found.get(chain.first()?)?.through);
             if let Some(by) = holds.filter(|by| by != id) {
-                let by = name(pool, by);
+                let by = called(pool, by);
                 text.push(format!("What holds the work back is {by}."));
             }
-            let most = f.left.max(f.lately);
+            let lately = f.lately.unwrap_or(f.left);
+            let most = f.left.max(lately);
             let (what, would, loss) = if f.sure() {
                 (share(f.left), "would", f.left)
             } else {
@@ -635,7 +614,7 @@ fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64) {
                 lost.push((end, id, format!("{what} of {limit} {would} expire {ends}")));
             }
             row["forecast"] = json!({"left_bps":f.left.round() as u64,"sure":f.sure(),
-                "low_bps":f.left.min(f.lately).round() as u64,"high_bps":most.round() as u64,
+                "low_bps":f.left.min(lately).round() as u64,"high_bps":most.round() as u64,
                 "used_up_at":f.used_up_at,"bps_per_hour":f.per_hour.round() as u64,
                 "held_by":holds});
         } else if view.now.contains(id.as_str()) && view.unstarted(id) {

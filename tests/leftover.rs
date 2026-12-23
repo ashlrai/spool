@@ -132,8 +132,9 @@ fn an_early_reset_is_known_even_while_the_ledger_refuses_it() {
     assert_eq!(week["past"][0]["left_bps"], 4500);
     assert_eq!(week["past"][0]["early"], true);
     let text = week["summary"].as_str().unwrap();
-    assert!(text.starts_with("It is too early to say "), "{text}");
-    assert!(text.contains(" It started over early, "), "{text}");
+    // The five days before it tell the pace.
+    let start = "At this pace 23% of Claude's week is left in 7 days. It started over early, ";
+    assert!(text.starts_with(start), "{text}");
     assert!(
         text.contains(" with 45% left. Until its old end, on "),
         "{text}"
@@ -164,12 +165,12 @@ fn people_and_agents_hear_what_would_expire() {
     let plan = Plan::new();
     // Six in the evening in London, and eleven five hours further east.
     let end = (now() / DAY + 3) * DAY + 18 * HOUR;
-    plan.day(50, 9000, end);
-    plan.read(9000, end, true);
+    plan.day(50, 8500, end);
+    plan.read(8500, end, true);
     let usage = plan.cli(&["usage"]);
     let week = &usage["windows"]["claude-week"];
     let left = week["forecast"]["left_bps"].as_u64().unwrap();
-    let expected = 9000 - 50 * (end - now()) / HOUR;
+    let expected = 8500 - 50 * (end - now()) / HOUR;
     assert!(left.abs_diff(expected) <= 60, "{left} {expected}");
     assert_eq!(week["forecast"]["sure"], true);
     assert_eq!(usage["leftover"]["would_expire"], json!(["claude-week"]));
