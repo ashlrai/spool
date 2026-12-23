@@ -551,7 +551,11 @@ fn a_factory_record_with_the_wrong_pool_is_repaired_when_seen_again() {
         .unwrap()
         .unwrap()
         .path();
-    fs::write(&record, json!({"pool": "pool.json", "name": null}).to_string()).unwrap();
+    fs::write(
+        &record,
+        json!({"pool": "pool.json", "name": null}).to_string(),
+    )
+    .unwrap();
 
     here.run(&dir, &["factories"]);
     let [row] = here.list().try_into().unwrap();
