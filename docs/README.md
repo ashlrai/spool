@@ -11,7 +11,7 @@ that does it.
 | **Run it** | [Jobs](queue.md) · [Jobs from failing checks](discovery.md) · [Changes that build on each other](advance.md) · [A project that improves itself](improve.md) · [Jobs for agents elsewhere](hosted.md) · [Only the checks a change needs](checks.md) · [News about your tools](news.md) · [Lend your agents to an open project](contribute.md) |
 | **Watch and steer it** | [What waits for you](inbox.md) · [Everything at a glance](map.md) · [Live view](live.md) · [Results](analytics.md) · [Phone](phone.md) · [Chat apps](chat.md) · [Leader](lead.md) |
 | **Keep it safe** | [Keys and accounts](vault.md) · [What all-in may spend](all-in.md) · [Checks in a sandbox](sandbox.md) · [What holds when an input is hostile](attacks.md) · [Disk space](storage.md) |
-| **Build on it** | [Commands and files](protocol.md) · [Coding assistants](assistants.md) · [Notes and requests for a team](team.md) · [Changes proposed by others](proposals.md) · [Channels](bus.md) · [Signing the Mac app](signing.md) |
+| **Build on it** | [Commands and files](protocol.md) · [Coding assistants](assistants.md) · [Notes and requests for a team](team.md) · [Public numbers](numbers.md) · [Changes proposed by others](proposals.md) · [Channels](bus.md) · [Signing the Mac app](signing.md) |
 
 The program has the same pages, for its own version and without a network. `spool docs`
 lists them, and `spool docs --find "use two accounts"` finds the place that says how.

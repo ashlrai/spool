@@ -554,8 +554,12 @@ fn check(options: &Options, clone: &Path) -> Result<Check> {
         )
     } else if has("Cargo.toml") {
         new("cargo test", &["cargo", "test", "--locked"])
+    } else if has("go.mod") {
+        new("go test", &["go", "test", "./..."])
     } else if has("package.json") {
         new("npm test", &["npm", "test"])
+    } else if has("pyproject.toml") || has("pytest.ini") {
+        new("pytest", &["pytest"])
     } else if has("Makefile") {
         new("make test", &["make", "test"])
     } else {
