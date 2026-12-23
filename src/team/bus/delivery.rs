@@ -671,9 +671,10 @@ pub(super) fn pending(pool: &Pool, state: &Path, id: &str) -> Result<Value> {
     let team = get(pool, state)?;
     let d = team.bus.deliveries.get(id).context("unknown delivery")?;
     ensure!(
-        d.external_id.is_none() && team.share_all,
-        "no unresolved delivery"
+        team.share_all,
+        "team sharing is local, enable it with team sharing all"
     );
+    ensure!(d.external_id.is_none(), "no unresolved delivery");
     let mut row = packet(
         &team,
         id,
