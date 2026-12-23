@@ -58,6 +58,8 @@ const PREVIOUS: &[&str] = &[
 
 /// The same for adapters/fence.py, which goes with the worker.
 const PREVIOUS_FENCES: &[&str] = &[
+    "5606660c0abab36b9cff7809a5aeecc4364d75e5e274f3c3719308b4213ef5c6", // bbfd027
+    "8e13f3449c7e1e80a19779500f33c2df623efdded34407cddd64088495e2d497", // 2e2b001
     "3a792ba469142395abecf118ca4db5b4d2abf0116a6d282209520d1d08538c09", // 000b0cc
     "af41f943e8f2c56874fe65aef954708991f655f6f3207623c731dd850d99ea0f", // 32baf95
     "440053795536ecf812541c326046bcc209562648356004e7ea129fbcf5760ce5", // 8b8eb99
