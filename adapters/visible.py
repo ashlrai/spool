@@ -135,7 +135,7 @@ _DASHBOARD = _PREAMBLE.replace("EXTRA_HIDDEN", "style.display === 'none'") + r""
     COLLECT_ROWS
     if (!focused() || !rows.length || rows.length > 32 ||
         rows.some(row => row.some(s => s.length > 256))) return '';
-    return JSON.stringify({rows:rows, accounts:accounts});
+    return JSON.stringify({rows, accounts});
 })()
 """
 
@@ -235,7 +235,7 @@ function run(argv) {
         if (!tab) return null;
         const url = tab.url();
         if (!foreground() || !urls.includes(url)) return null;
-        return {tab:tab, url:url, window:win.id(), index:chrome ? tab.id() : tab.index()};
+        return {tab, url, window:win.id(), index:chrome ? tab.id() : tab.index()};
     }
     const before = current();
     if (!before) return '';
@@ -250,9 +250,8 @@ function run(argv) {
 """
 
 _MATCH = r"""
-    const rows = data;
-    if (!Array.isArray(rows) || rows.length > 32) return '';
-    const matches = rows.filter(row => Array.isArray(row) && row.length === 2 && row[0] === label);
+    if (!Array.isArray(data) || data.length > 32) return '';
+    const matches = data.filter(row => Array.isArray(row) && row.length === 2 && row[0] === label);
     if (matches.length !== 1 || typeof matches[0][1] !== 'string' ||
         !/^[0-9$%,. ]{1,32}(?:used|remaining)?$/.test(matches[0][1])) return '';
     return matches[0][1];
@@ -365,8 +364,7 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
     if browser not in ("chrome", "safari"):
         raise ValueError("Unsupported browser. Use 'chrome' or 'safari'.")
     if source not in _PROFILES:
-        sources = ", ".join(sorted(_PROFILES))
-        raise ValueError(f"Unsupported dashboard source. Use one of: {sources}.")
+        raise ValueError(f"Unsupported dashboard source. Use one of: {', '.join(sorted(_PROFILES))}.")
     if (source, account is not None) not in _PROGRAMS:
         raise ValueError(f"Account matching is not supported for {source}. Omit account and retry.")
     extra = []
