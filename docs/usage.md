@@ -1,4 +1,4 @@
-# See and use what is left
+# See your usage limits and use what is left
 
 Spool reads what is left of each plan and credit, adds what it has given out itself,
 and spends first what would be lost first.
@@ -57,7 +57,7 @@ reads what it needs before it starts an agent.
 | Devin | Numbers you [supply](#devin) |
 | Anything else | A [program of yours](#your-own-source) |
 
-[Connect what you have](providers.md) says how to switch each one on. Several workers on
+[Connect your coding agents](providers.md) says how to switch each one on. Several workers on
 one account belong in one group, on whatever computer they run. Otherwise the same plan
 counts twice. For the same reason, use only one folder with a pool for an account.
 

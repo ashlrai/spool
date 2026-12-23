@@ -11,7 +11,7 @@ sys.exit(0 if Path("code").read_bytes()==b"fixed\n" else 1)
 
 fn fixture() -> Fixture {
     let mut f = Fixture::new();
-    f.pool["groups"]["l"]["billing"] = json!("subscription");
+    f.pool["groups"]["l"] = json!({"billing":"subscription","limit":20,"slots":1});
     f.pool["resources"]["off"]["disabled"] = json!(true);
     f.init();
     f.send("repair", "operator", "a", None);
