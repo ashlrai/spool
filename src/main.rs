@@ -267,7 +267,7 @@ enum Command {
     },
     /// See workers and their limits, or switch one off and on.
     Pool {
-        /// Give this worker no new calls. One that already runs finishes. Repeat for more.
+        /// Give this worker no new jobs. The leader may still ask it. Repeat for more.
         #[arg(long, value_name = "WORKER", value_delimiter = ',')]
         off: Vec<String>,
         /// Give this worker calls again. Repeat for more.
@@ -1097,6 +1097,7 @@ fn serve() -> std::process::ExitCode {
         Some(Command::Map(_)) if person => Some(map::text),
         Some(Command::Upkeep { command }) if person && command.tells() => Some(upkeep::text),
         Some(Command::Inbox(_)) if person => Some(inbox::text),
+        Some(Command::Teammates(o)) if person && o.hand.is_some() => Some(teammates::text),
         Some(Command::Numbers(_)) if person => Some(numbers::text),
         // These go into a file as they are.
         Some(Command::Schema { .. } | Command::Mcp(_)) if person => Some(|out| format!("{out:#}")),

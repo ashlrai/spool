@@ -10,7 +10,7 @@ const ROWS: usize = 40;
 pub const CELL: usize = 48;
 
 /// How much of what ended a report has when nobody asks for all of it.
-const LATEST: usize = 20;
+pub(crate) const LATEST: usize = 20;
 
 /// Keeps what goes on and the latest of what ended, in the order they have.
 /// Returns how many older ones that leaves out.
