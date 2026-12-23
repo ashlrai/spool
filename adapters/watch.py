@@ -123,7 +123,7 @@ class Pins:
 
 
 class Mission:
-    def __init__(self, path, pins):
+    def __init__(self, path, pins, seen=None):
         self.path = pins.pin(path, "mission")
         before = pins.files[path][1]
         fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -156,27 +156,35 @@ class Mission:
         # One digest per accepted snapshot. Returning to old content needs no queue calls.
         self.sent = set()
         self.cache = pins.cache
-        self.previous = self.sample()
+        self.previous = self.sample(seen)
 
-    def sample(self):
+    def sample(self, seen=None):
         """Only source files can be transiently absent during an editor save."""
         try:
             marks = []
             remaining = MAX
             for path in self.sources:
-                require(path.resolve(strict=True) == path)
-                mark = stamp(path)
-                remaining -= mark[2]
-                require(remaining >= 0)
-                if path not in self.cache or self.cache[path][0] != mark:
-                    self.cache[path] = fingerprint(path)
-                marks.append(self.cache[path])
+                if seen is not None and path in seen:
+                    entry = seen[path]
+                    remaining -= entry[0][2]
+                    require(remaining >= 0)
+                else:
+                    require(path.resolve(strict=True) == path)
+                    mark = stamp(path)
+                    remaining -= mark[2]
+                    require(remaining >= 0)
+                    if path not in self.cache or self.cache[path][0] != mark:
+                        self.cache[path] = fingerprint(path)
+                    entry = self.cache[path]
+                    if seen is not None:
+                        seen[path] = entry
+                marks.append(entry)
             return marks
         except (OSError, ValueError, RuntimeError):
             return None
 
-    def poll(self, app, pins, index):
-        current = self.sample()
+    def poll(self, app, pins, index, seen=None):
+        current = self.sample(seen)
         previous, self.previous = self.previous, current
         if current is None or (app.once and current != previous):
             return "unstable", 1
@@ -207,6 +215,8 @@ class Mission:
                     raise
                 return None, os.EX_TEMPFAIL
             finally:
+                if seen is not None:
+                    seen.clear()
                 pins.check()
             if result.returncode:
                 return None, result.returncode if result.returncode > 0 else 128 - result.returncode
@@ -283,14 +293,16 @@ def main():
         cli.error("interval")
     pins = Pins()
     app.spool, app.pool = pins.pin(app.spool, "spool"), pins.pin(app.pool, "pool")
-    missions = [Mission(path, pins) for path in app.mission]
+    seen = {}
+    missions = [Mission(path, pins, seen) for path in app.mission]
     require(len({m.path for m in missions}) == len(missions))
     while True:
         time.sleep(app.interval)
         pins.check()
         failure = 0
+        seen = {}
         for index, mission in enumerate(missions, 1):
-            name, code = mission.poll(app, pins, index)
+            name, code = mission.poll(app, pins, index, seen)
             if code and mission.last_error != (name, code):
                 event(name, mission=index, code=code)
             mission.last_error = (name, code)

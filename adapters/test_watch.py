@@ -468,6 +468,27 @@ class WatchTests(unittest.TestCase):
             [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"] * 2
         )
 
+    def test_missions_sharing_a_source_stat_it_once_per_tick(self):
+        extra = []
+        for i in range(14):
+            mission = self.root / f"mission-{i}.json"
+            mission.write_bytes(self.mission.read_bytes())
+            extra.extend(["--mission", mission])
+        ticks = iter(range(1, 102))
+        clock = SimpleNamespace(sleep=lambda _: next(ticks))
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command(*extra)), contextlib.redirect_stdout(output):
+            with patch.object(watch, "time", clock), patch.object(
+                watch, "stamp", wraps=watch.stamp
+            ) as stat:
+                with self.assertRaises(StopIteration):
+                    watch.main()
+        # 3 startup stamps + 30 on submit tick + 1 per idle tick across 100 idle ticks.
+        self.assertEqual([c.args[0] for c in stat.call_args_list].count(self.source), 133)
+        self.assertEqual(
+            [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"] * 15
+        )
+
     def test_idle_ticks_do_not_rehash_settled_sources(self):
         ticks = iter(range(1, 6))
         clock = SimpleNamespace(sleep=lambda _: next(ticks))
