@@ -924,10 +924,8 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
 
     let mut works = vec![];
     for tool in tools(&files, &found) {
-        let out = transport::invoke(&tool, repo, &[], 30_000, 1 << 16, &[]);
-        if let Some(out) = out.ok().filter(|out| out.success) {
-            let version = String::from_utf8_lossy(&out.stdout).into_owned();
-            room.tools.push((tool[0].clone(), version));
+        if let Some(said) = version(&tool, repo) {
+            room.tools.push((tool[0].clone(), said));
             works.push(tool);
         }
     }

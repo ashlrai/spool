@@ -29,7 +29,8 @@ that the answer has the right form. Check it before you act on it.
 
 `--resource` names up to 16 workers, the first choice first. Only these see the
 question. With `--all-in` another one takes over when a plan is used up. A question
-costs one call, and `--budget` limits what it may cost with all handoffs. A call
+costs one call and one more each time it [looks something up](#it-looks-things-up), and
+`--budget` limits what it may cost with all handoffs. A call
 stops after ten minutes, or sooner if the worker has less time.
 
 ## Choose a model
@@ -56,6 +57,17 @@ printf '%s\n' '{"version": 1, "message": "Plan the next release."}' |
 Spool takes only what the tool lists for this account, and otherwise says what there
 is. `spool status --json` has it all under `accounts`, in `models`. A model with a limit
 of its own, such as Fable, counts on that limit too.
+
+## It looks things up
+
+What it is told at first is short. For the rest it asks [the map](map.md), in the words of
+`spool map`: which jobs failed in the last hour, what a job was sent to and why. It can ask
+eight questions at once and three times before it answers. Each round is one more call, and
+all of them count on the `--budget` of your question. Above the answer stands what it
+looked up.
+
+It can do that when each worker you named takes at least 128 KB (`context_bytes`). A
+smaller one answers from what it is told.
 
 ## See it work
 
@@ -94,8 +106,12 @@ nobody. A question that had to wait for capacity goes on with `spool lead --id I
 ## What the leader sees
 
 - Your question and the history you gave.
-- How many jobs are in which state, your workers and their accounts by name, whether
-  each can work now, and what is left of each limit.
+- How many jobs are in which state, your workers and their models, whether each can work
+  now and who has nothing to do.
+- Your accounts by name, how you pay for each, what a job takes from it, and what is left
+  of each limit until when. It is told to use your plans first, each before it starts
+  over, and a model on your own computer only for what they leave.
+- What it looks up in [the map](map.md): only facts that a model may see.
 - What is [new in your tools](news.md), if you had it read.
 - If you [share notes with a team](team.md): the notes that fit, up to four open
   requests to the leader and which channels and computers there are.

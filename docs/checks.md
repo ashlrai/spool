@@ -23,8 +23,8 @@ command. Then it tries each one:
 3. What passes goes into `checks.json`. The result says what was left out and why.
 
 This takes a while, once. Each check runs at least twice, the first time one after
-the other, and installs its own packages, with `npm ci` for one. A `checks.json`
-that is there stays as it is.
+the other. Packages of Node are [installed once](#install-packages-once) for all of
+them. A `checks.json` that is there stays as it is.
 
 **What it runs.** It knows tools such as `cargo test` and `ruff check`. A script or a
 target counts by its name, such as `test`, `lint` or `format:check`. Before Spool
@@ -82,6 +82,7 @@ One check for each of four languages:
 | `each` | One check for every file like this one. `{name}` is the part that varies. |
 | `fix` | How to repair what it finds. |
 | `first` | A build that the whole group shares. It runs once, before the checks. |
+| `first_needs` | The files that `first` is made from, such as a lock file. While they stay the same, `first` [does not run again](#install-packages-once). |
 | `keep` | Folders to hold on to between runs, such as `target`. |
 | `from` | Another group whose build these checks use, such as the program in it. `needs` then lists only what they read themselves. |
 | `env` | Variables to pass on. Only `PATH`, `SPOOL_CORES` and a temp folder are there by themselves. |
@@ -110,6 +111,28 @@ files the check could use. As long as these stay the same, it counts: in every
 branch and worktree, and after you go back to an older version. It is kept for 30
 days. A failure is never remembered. A check that failed first and passed alone
 is reported as unsteady and has to pass again.
+
+## Install packages once
+
+A check of a Node project needs its packages, and they rarely change. Name the files
+that decide which ones these are, and Spool installs them once:
+
+```json
+{ "id": "lint", "run": ["npm", "run", "lint"], "needs": ["**"],
+  "first": ["npm", "ci"], "first_needs": ["package.json", "package-lock.json", ".npmrc"],
+  "keep": ["node_modules"] }
+```
+
+`first` runs again when one of these files changes, or the version of Node or of the
+command itself, if `tools` names it. It also runs again after a check failed, because
+the packages can be the reason. On a Mac, groups that install the same way get a copy
+of the same packages, which takes about a second. Elsewhere each group installs them
+once for itself.
+
+Name every file that `first` reads, also a `package.json` in a workspace and a script
+that runs after the install. Spool does not notice one that is missing here. The list
+that `spool check --write` makes has every file that the disk saw it read. Leave
+`first_needs` out where `first` also builds your own code.
 
 ## Split a slow check
 
@@ -153,6 +176,45 @@ minute more than ten times its usual time is stopped. So is any after five minut
 unless `seconds` allows more. A busy computer can be the reason, so it then runs
 once more by itself, for up to ten minutes or twice as long as `seconds`. Only after
 that it counts as failed.
+
+## Use another computer
+
+Do you have [more than one](three-macs.md)? Name those that may help in `checks` in your
+`pool.json`, by the name that a worker has as its `host`:
+
+```json
+"checks": ["spool-mini", "spool-studio"]
+```
+
+```sh
+spool --pool ~/spool-home/pool.json check
+```
+
+[What lands by itself](improve.md#checks) uses them too. Spool gives them a check when this
+computer is full, or has nothing free for it, and they are likely to be done sooner. It
+learns how long each check takes on each computer. `--away` leaves everything they can do to
+them, also when there is room here.
+
+- **What it needs there.** The same system and kind of processor, Python, Git and an SSH
+  connection that asks for nothing. Spool sends itself and the files that the checks use,
+  each only once. A check that fails there runs here before it counts, because a program can
+  be missing there.
+- **When it helps.** Nobody used the keyboard or the mouse there for five minutes, it is not on
+  its battery, less than half of its processors is busy, and memory and disk have room.
+  As soon as somebody comes back, it stops. Only a Mac says when it was last used.
+- **When it is slow or gone.** After 12 seconds of silence, the check runs here. So does one
+  that takes much longer than it did before. While nobody knows yet how long a check takes
+  there, it keeps its place in the line here.
+- **What stays there.** Everything is in `~/spool-home/checks`: the files, what was built, and
+  a home folder for the programs that the checks start, with the packages they download. The
+  checks end with the connection. To take all of it back, delete that folder.
+
+A pass there counts here too, for the versions of `tools` on that computer. If yours are
+newer, only CI tells what they would say.
+
+The checks run with your rights on that computer, as they do here. So name no pool when you
+check a change that a stranger sent and you did not read. Without `--pool`, nothing leaves this
+computer, even if the project has a `pool.json`.
 
 ## In CI
 

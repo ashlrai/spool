@@ -118,7 +118,8 @@ Who can do the work, and whose account pays. `spool init`
   first, at the same time, and tell the writer what they found. `max_attempts`
   lowers the attempts of the mission.
 - `check_inside` puts every check in [a sandbox](sandbox.md). `storage` names the folders in
-  which Spool [may delete caches](storage.md#let-more-go).
+  which Spool [may delete caches](storage.md#let-more-go). `checks` names the computers that
+  [may run checks](checks.md#use-another-computer) for this one.
 
 Everything but `local` needs your permission on each command: `--allow
 subscription`, `credit`, `api` or `ssh`. [`--all-in`](all-in.md) stands for all of
@@ -129,7 +130,7 @@ until `pool.json` changes. `--planner` asks the program under `planner` in the p
 which reads `family` and `goal` and answers `{"action": "ID"}`. None of these goes
 with `--all-in`. Otherwise Spool takes the plan whose limit starts over first,
 then the default, then the cheapest. A [local model](all-in.md#models-of-your-own) only
-gets small jobs and what no plan can take. A choice you made is never replaced.
+gets what no plan can take. A choice you made is never replaced.
 
 ## Settle an uncertain call
 

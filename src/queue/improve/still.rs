@@ -1,0 +1,112 @@
+//! What of a loop stands still. It is read by whoever looks, also while the loop
+//! itself hangs.
+use super::{BTreeMap, Change, PathBuf, Progress, State, fs, load, running, ship};
+use crate::{
+    still::{Event, LANDING, ROUND, known},
+    store::saved,
+};
+use serde_json::json;
+use std::{
+    path::Path,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+/// Whether a loop runs here.
+pub(crate) fn any(state: &Path) -> bool {
+    let folders = fs::read_dir(state.join("improve")).into_iter().flatten();
+    folders.flatten().any(|folder| running(&folder.path()))
+}
+
+/// What each loop saved last. It is read again only when that is new.
+#[derive(Default)]
+pub(crate) struct Loops(BTreeMap<PathBuf, (SystemTime, Progress)>);
+
+impl Loops {
+    pub(crate) fn look(&mut self, state: &Path) -> Vec<Event> {
+        let folders = fs::read_dir(state.join("improve")).into_iter().flatten();
+        let mut rows = vec![];
+        for dir in folders.filter_map(|folder| Some(folder.ok()?.path())) {
+            let Some(time) = saved(&dir.join("progress.json")).filter(|_| running(&dir)) else {
+                self.0.remove(&dir);
+                continue;
+            };
+            if self.0.get(&dir).is_none_or(|(last, _)| *last != time)
+                && let Ok(progress) = load(&dir)
+            {
+                self.0.insert(dir.clone(), (time, progress));
+            }
+            let name = dir.file_name().unwrap_or_default().to_string_lossy();
+            let row = |(kind, row): (&str, Event)| Event {
+                kind: kind.into(),
+                // Of two requests, each stands still by itself.
+                key: format!("{name}{}", row.key),
+                ..row
+            };
+            let time = time.duration_since(UNIX_EPOCH).unwrap_or_default();
+            // It saves at the end of each round, whatever came of that.
+            let round = Event {
+                since: time.as_secs(),
+                ..Event::new("one step takes that long", "It goes on once that ends.")
+            };
+            rows.push(row((ROUND, round)));
+            if let Some((_, progress)) = self.0.get(&dir) {
+                rows.extend(landing(progress).map(|found| row((LANDING, found))));
+                rows.extend(ship::still(&progress.delivery).map(row));
+            }
+        }
+        rows
+    }
+}
+
+/// Changes wait, and none of them lands.
+fn landing(progress: &Progress) -> Option<Event> {
+    let of = |state| {
+        progress
+            .log
+            .iter()
+            .filter(move |c: &&Change| c.state == state)
+    };
+    let first = of(State::Landing).map(|c| c.at).min()?;
+    let waiting = of(State::Landing).count();
+    // Those that landed together did so in the same moments.
+    let mut landings: Vec<_> = of(State::Landed).map(|c| c.at / 60).collect();
+    landings.sort_unstable();
+    landings.dedup();
+    let mut gaps: Vec<_> = landings.windows(2).map(|two| two[1] - two[0]).collect();
+    gaps.sort_unstable();
+    let last = landings.last().map_or(0, |minute| minute * 60);
+    let since = first.max(last);
+    let taken = of(State::Broke).filter(|c| c.at >= since);
+    let taken = taken.max_by_key(|c| c.at);
+    let job = taken.map(|c| &c.job);
+    let landed = (last > 0).then_some(last);
+    let evidence = [
+        ("waiting", json!(waiting)),
+        ("landed_at", json!(landed)),
+        ("job", json!(job)),
+    ];
+    let broke = taken.and_then(|c| c.why.as_deref());
+    let said = progress.trouble.as_deref().or(broke);
+    let (why, does) = match (&progress.trouble, broke) {
+        (Some(_), _) => (
+            "the branch cannot take a change",
+            "Spool tries again every five minutes.",
+        ),
+        (None, Some(_)) => (
+            "a change failed a check with the others",
+            "Spool set that change aside and goes on with the others.",
+        ),
+        (None, None) => (
+            "it takes that long to try what waits",
+            "Spool takes out what it finds a fault in.",
+        ),
+    };
+    Some(Event {
+        since,
+        // The one that waited longest can be taken out.
+        after: last.max(1),
+        evidence: known(evidence),
+        usual: gaps.get(gaps.len() / 2).map_or(0, |minutes| minutes * 60),
+        ..Event::new(why, does).said("a check", said)
+    })
+}

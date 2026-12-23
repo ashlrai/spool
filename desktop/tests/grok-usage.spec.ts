@@ -117,7 +117,7 @@ test('Mac permission setup stays separate from data reads, monitoring and openin
   await expect(button('Request Chrome automation')).toHaveCount(0)
   fixture.chrome='allowed'
   await button('Check permissions').click()
-  await expect(access).toContainText('Accessibility allowed · Chrome automation allowed')
+  await expect(access).toContainText('Accessibility allowed, Chrome automation allowed')
   await page.clock.fastForward(180_000)
   expect(calls).toEqual([inspect,check,{...check,request:'accessibility'},check,{...check,request:'automation'},check])
   expect(errors).toEqual([])
@@ -266,7 +266,7 @@ test('grant monitors use independent review, registration and revocation, with n
   await button('Turn on').click()
   await expect(anthropic).toContainText('Checked every 2 minutes')
   await page.clock.fastForward(181_000)
-  await expect(anthropic).toContainText('Check due')
+  await expect(anthropic).toContainText('check due')
   await anthropic.getByText('Stop regular checks').click()
   await expect(anthropic.getByText('Stop regular checks')).toHaveCount(0)
   await expect(openai.getByText('Stop regular checks')).toBeVisible()

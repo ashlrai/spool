@@ -67,6 +67,8 @@ how old everything is. It goes on by itself once there is a connection again.
 
 - It begins with your inbox while something waits, and again when you were away for five
   minutes.
+- It can [tell you when something waits](inbox.md#be-told-while-you-look-elsewhere) while it
+  is closed. That is off until you turn it on in **Inbox**.
 - What you type stays on the phone until it has arrived, even if you close the page.
 - **Stop** and **Cancel job** take a second tap.
 - While it is open, it says when a job finished, when something needs you and when the
