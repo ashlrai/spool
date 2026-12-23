@@ -348,7 +348,9 @@ fn cancelling_a_plan_retracts_its_published_unclaimed_child() {
 #[test]
 fn a_partly_published_child_keeps_its_plan_open_until_it_can_be_read() {
     let d = Shift::blocked();
-    d.edit(".spool/queue/registered/fix.json", |t| t["checks"] = json!(32));
+    d.edit(".spool/queue/registered/fix.json", |t| {
+        t["checks"] = json!(32)
+    });
     let partial = d.root().join(".spool/queue/jobs/seq-fix-2");
     fs::create_dir(&partial).unwrap();
     assert_eq!(d.run(&["cancel-plan", "fix"])["status"], "cancelled");
