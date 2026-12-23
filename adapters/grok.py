@@ -40,9 +40,6 @@ def require(condition, reason="invalid_response"):
         raise Problem(reason)
 
 
-encoded = canonical
-
-
 def decode(raw):
     def integer(s):
         require(len(s) <= 24)
@@ -238,24 +235,18 @@ def parse(args):
     return parser.parse_args(args)
 
 
-def execute(args):
-    if args.operation == "inventory":
-        return inventory(args.usage)
-    return cloud()
-
-
 def main(args):
+    code = 1
     try:
-        result = execute(parse(args))
+        parsed = parse(args)
+        result = inventory(parsed.usage) if parsed.operation == "inventory" else cloud()
+        code = 0
     except Problem as exc:
         result = dict(version=1, state=str(exc))
-        print(encoded(result).decode())
-        return 1
     except Exception:
-        print('{"state":"failed","version":1}')
-        return 1
-    print(encoded(result).decode())
-    return 0
+        result = dict(version=1, state="failed")
+    print(canonical(result).decode())
+    return code
 
 
 if __name__ == "__main__":
