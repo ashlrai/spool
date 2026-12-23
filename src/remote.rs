@@ -102,9 +102,6 @@ pub struct Serve {
     /// Let a paired phone message the leader. Workers in order of preference.
     #[arg(long, value_delimiter = ',', value_name = "WORKERS")]
     leader: Vec<String>,
-    /// Confirm each return after exhaustion in the same subscription period.
-    #[arg(long, requires = "all_in", value_name = "ID", value_delimiter = ',')]
-    rolling_return: Vec<String>,
     /// For a parent that reviewed the pool. Start nothing once that changed,
     /// and stop when stdin closes.
     #[arg(long, hide = true)]
@@ -1218,9 +1215,6 @@ impl Server {
         }
         if !p.allow.is_empty() {
             command.args(["--allow", &p.allow.join(",")]);
-        }
-        for id in &self.options.rolling_return {
-            command.args(["--rolling-return", id]);
         }
     }
 

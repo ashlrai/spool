@@ -10,7 +10,7 @@
 # It compares each file with the checksum of its release. The command line goes to
 # ~/.local/bin, or to SPOOL_INSTALL_DIR, and the Mac app to ~/Applications. On Debian
 # and Ubuntu the app is a package, and the system asks for your password. It changes
-# nothing else, and nothing at all when the newest one is already there.
+# nothing else, and nothing at all when the newest one, or a newer one, is already there.
 # To check who built a file, see
 # https://github.com/ashlrai/spool/blob/main/docs/releases.md
 set -eu
@@ -25,6 +25,14 @@ fetch() {
   curl -fsSL --retry 3 -o "$1" "$from/download/$tag/$1" || stop "The download failed. Try again."
   [ "$($sum <"$1")" = "$(sed -n "s/ [ *]$1\$//p" SHA256SUMS)  -" ] ||
     stop "The download does not match its checksum. It was not installed."
+}
+
+# Whether that version is higher than the release. For some minutes after a release, some
+# of GitHub's servers still name the one before it.
+newer() {
+  case $1 in "" | *[!0-9.]*) return 1 ;; esac
+  [ "$1" != "$version" ] &&
+    [ "$(printf '%s\n' "$1" "$version" | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)" = "$1" ]
 }
 
 # The new app is complete and has run before the old one goes, and the old one comes
@@ -92,6 +100,7 @@ main() {
   [ -n "$name" ] || stop "The newest release has no file for $system. $build"
   tag=${name#spool-}
   tag=${tag%"-$system"}
+  version=${tag#v}
   asset=$name
   case $system in
     *-unknown-linux-gnu)
@@ -100,10 +109,14 @@ main() {
       ;;
   esac
   if command -v sha256sum >/dev/null; then sum=sha256sum; else sum="shasum -a 256"; fi
+  has=$("$to/spool" --version 2>/dev/null || true)
+  has=${has#spool }
   if [ -x "$to/spool" ] && [ "$($sum <"$to/spool")" = "$(sed -n "s/ [ *]$name\$//p" SHA256SUMS)  -" ]; then
-    echo "Spool ${tag#v} is already here: $to/spool"
+    echo "Spool $version is already here: $to/spool"
+  elif newer "$has"; then
+    echo "Spool $has is already here, newer than $version, which GitHub names now: $to/spool"
   else
-    echo "Downloading Spool ${tag#v}"
+    echo "Downloading Spool $version"
     fetch "$asset"
     if [ "$asset" != "$name" ]; then
       gzip -dc "$asset" > "$name" || stop "The download could not be unpacked. It was not installed."
@@ -139,14 +152,16 @@ main() {
         has=$(dpkg-query -W -f '${Package} ${Version} ${db:Status-Status}' spool 2>/dev/null || true)
         ;;
     esac
-    if [ "${has% installed}" = "spool ${tag#v}" ]; then
-      echo "The app ${tag#v} is already here: $place"
+    has=${has#spool }
+    has=${has% installed}
+    if [ "$has" = "$version" ] || newer "$has"; then
+      echo "The app $has is already here: $place"
     elif pgrep -x spool-desktop >/dev/null 2>&1; then
       stop "The app is running. Quit Spool, then run this line again."
     elif [ -e "$place" ] && grep -qs '"installed":{' "$HOME/.local/share/spool/updates/desktop/state.json"; then
       stop "Spool keeps this app up to date itself. See https://spool.ashlr.ai/docs/releases"
     else
-      echo "Downloading the app ${tag#v}"
+      echo "Downloading the app $version"
       fetch "$name"
       case $system in *darwin) mac_app ;; *) linux_app ;; esac
       echo "The app is here: $place"

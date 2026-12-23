@@ -3,7 +3,6 @@
 use super::*;
 use crate::{
     Permissions, health,
-    quota::recovery::Policy,
     store::{Ledger, run_dir},
 };
 use std::{
@@ -31,9 +30,6 @@ pub(super) struct Options {
     /// Maximum new requests to try. Existing turns never consume this allowance.
     #[arg(long,default_value_t=8,value_parser=clap::value_parser!(u8).range(1..=32))]
     limit: u8,
-    /// Apply the usual repeated subscription return checks to this window.
-    #[arg(long, requires = "all_in", value_delimiter = ',')]
-    rolling_return: Vec<String>,
     #[command(flatten)]
     permissions: Permissions,
 }
@@ -98,7 +94,6 @@ impl Request<'_> {
             id: self.key.to_owned(),
             fallback: Vec::new(),
             resume: false,
-            rolling_return: opts.rolling_return.clone(),
             permissions: Permissions {
                 live: true,
                 all_in: opts.permissions.all_in,
@@ -355,7 +350,6 @@ pub(super) fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     );
     selected.sort_by_key(|(id, m)| (m.at, *id));
     let eligible = selected.len();
-    Policy::configured(pool, &[], &opts.rolling_return)?;
     let dir = state::directory(state, pool, false)?;
     respond::exists(&state.join("runs"))?;
     let ledger = Ledger::load(state)?;

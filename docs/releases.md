@@ -21,8 +21,8 @@ that `spool` starts. It puts `spool` in `~/.local/bin`, on Windows in
 app goes to `~/Applications`. On Debian and Ubuntu, apt installs the app and asks for your
 password. On Windows, its setup program runs without questions and puts it in the Start
 menu. From then on Spool [keeps itself up to date](#keep-spool-up-to-date). You can still
-run the line again, for the app after you quit it. When you have the newest version,
-nothing changes.
+run the line again, for the app after you quit it. When you have the newest version, or a
+newer one than GitHub names, nothing changes. To go back to an older one, delete yours first.
 
 If there is no file for your computer, or it does not open, build Spool yourself. The
 [command line](start.md#1-install-it) takes one command, the

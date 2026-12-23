@@ -174,6 +174,24 @@ class ScriptTests(unittest.TestCase):
         self.installed("v9.8.7")
         self.assertEqual([p.name for p in self.to.iterdir()], [self.program.name])
 
+    def test_a_release_from_before_the_one_here_changes_nothing(self):
+        # GitHub names it as the newest for some minutes, and 10 is more than 9.
+        self.to.mkdir()
+        if WINDOWS:
+            code = 'class Spool { static void Main() { System.Console.WriteLine("spool 9.10.0"); } }'
+            subprocess.run(["powershell", "-NoProfile", "-Command", f"Add-Type -TypeDefinition '{code}' "
+                            f"-OutputType ConsoleApplication -OutputAssembly '{self.program}'"], check=True, timeout=120)
+        else:
+            self.program.write_text("#!/bin/sh\necho spool 9.10.0\n")
+            self.program.chmod(0o755)
+        before = self.program.read_bytes()
+        self.release("v9.9.0")
+        done = self.install()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("Spool 9.10.0 is already here, newer than 9.9.0", done.stdout)
+        self.assertNotIn("Downloading", done.stdout)
+        self.assertEqual(self.program.read_bytes(), before)
+
     def test_a_wrong_or_missing_file_changes_nothing(self):
         self.release("v9.8.7")
         self.install()
@@ -308,6 +326,9 @@ class ScriptTests(unittest.TestCase):
         self.files[file] = good
         done = self.install(app="--app")
         self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.app(), "9.9.0")
+        self.release("v9.8.7")
+        self.assertIn("The app 9.9.0 is already here", self.install(app="--app").stdout)
         self.assertEqual(self.app(), "9.9.0")
 
     @unittest.skipUnless(MAC or WINDOWS, "the test for Debian and Ubuntu follows")

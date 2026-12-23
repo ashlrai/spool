@@ -13,8 +13,9 @@ page of the maker.
 
 Offers change. **Read** is the day on which somebody last read the page. `spool news check`
 looks at the pages of the offers that fit you: if one still names the same amounts, Spool counts
-that day instead, and if not, it tells you. After 60 days without a look, `spool offers` says that
-a row is old.
+that day instead, and if not, it tells you. In Spool's own repository it can [write the row
+anew](news.md#let-it-run-by-itself). After 60 days without a look, `spool offers` says that a
+row is old.
 
 ## What must never see private code
 

@@ -706,6 +706,7 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
         last_time: String::new(),
         limits: Map::new(),
         revision: None,
+        source: Default::default(),
     };
     let engine = Engine {
         pool,
@@ -717,12 +718,7 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
     };
     if permissions.all_in && !pool.collectors.is_empty() {
         let keys = by.iter().collect();
-        meter::QueueMeters::new(pool, &[], &[])?.refresh(
-            pool,
-            state,
-            &mut Ledger::load(state)?,
-            &keys,
-        )?;
+        meter::QueueMeters::default().refresh(pool, state, &mut Ledger::load(state)?, &keys)?;
     }
     let choice = lead::choose(&engine)?;
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
@@ -831,6 +827,11 @@ pub(crate) fn maintain(
 ) -> Result<Value> {
     let looked = check(pool, state, vec![], with.is_some())?;
     let mut out = json!({"status":"checked","unread":looked["unread"]});
+    if let Some(with) = with.filter(|_| permissions.live) {
+        // The changelogs were read, whatever happens to the list of offers.
+        out["offer"] = offers::order(pool, state, &with.mission)
+            .map_or_else(|error| json!({"error":error.to_string()}), |job| json!(job));
+    }
     if by.is_empty() || !permissions.live || !Ledger::load(state)?.pending.is_empty() {
         return Ok(out);
     }

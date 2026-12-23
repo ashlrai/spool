@@ -167,7 +167,7 @@ fn explicit_model_stays_on_its_own_meter_and_requires_observation() {
             reason
                 .as_str()
                 .unwrap()
-                .contains(&format!("missing observation for {first}"))
+                .contains(&format!("nobody has read yet how much is left of {first}"))
         );
     }
 }

@@ -573,9 +573,9 @@ fn a_command_that_cannot_do_its_work_waits_longer_each_time() {
     };
     let row = start();
     assert_eq!((&row["status"], pause(&row)), (&json!("failed"), 10));
-    assert!(says(&row, "error", "cannot find the program"));
+    assert!(says(&row, "error", "cannot find missing.json"));
     assert!(says(&row, "summary", "starts again in"));
-    assert!(says(&row, "summary", "cannot find the program"));
+    assert!(says(&row, "summary", "cannot find missing.json"));
     // The next try has only what is left of the round.
     thread::sleep(Duration::from_secs(1));
     for (starts, wait) in [(2, 20), (3, 40)] {

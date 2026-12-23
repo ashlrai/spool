@@ -875,6 +875,7 @@ final class Shop: NSObject, NSApplicationDelegate, NSTableViewDataSource, NSTabl
         size.setAccessibilityLabel("Size")
         let add = NSButton(title: "Add", target: self, action: #selector(sum))
         let show = NSButton(title: "Show details", target: self, action: #selector(showDetails))
+        let review = NSButton(title: "Review", target: self, action: #selector(reviewOrder))
         let load = NSButton(title: "Load preview", target: self, action: #selector(loadPreview(_:)))
         page.loadHTMLString("<button>Order</button>", baseURL: nil)
         page.heightAnchor.constraint(equalToConstant: 99).isActive = true
@@ -882,7 +883,7 @@ final class Shop: NSObject, NSApplicationDelegate, NSTableViewDataSource, NSTabl
         items.addTableColumn(NSTableColumn())
         (items.dataSource, items.delegate, items.menu) = (self, self, menu)
         window.styleMask = [.titled, .closable]
-        window.contentView = NSStackView(views: [name, secret, size, add, count, show, load, page, items])
+        window.contentView = NSStackView(views: [name, secret, size, add, count, show, review, load, page, items])
         window.title = "Shop"
         detailWindow.title = "Order details"
         detailWindow.isReleasedWhenClosed = false
@@ -895,6 +896,16 @@ final class Shop: NSObject, NSApplicationDelegate, NSTableViewDataSource, NSTabl
     }
     @objc func sum() { status("\(size.titleOfSelectedItem!) for \(name.stringValue)") }
     @objc func showDetails() { detailWindow.orderBack(nil) }
+    @objc func reviewOrder() {
+        guard window.attachedSheet == nil else { return }
+        let alert = NSAlert()
+        alert.messageText = "Review summary"
+        alert.addButton(withTitle: "Confirm")
+        alert.addButton(withTitle: "Cancel")
+        alert.beginSheetModal(for: window) { response in
+            if response == .alertFirstButtonReturn { self.sum() }
+        }
+    }
     @objc func loadPreview(_ sender: NSButton) {
         sender.isEnabled = false
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
@@ -1028,6 +1039,22 @@ fn a_real_app_is_read_and_used_out_of_sight() {
             .contains("Only a person")
     );
     assert!(hands(&["picture", "Demo"]).2.contains("out of sight"));
+
+    assert!(done(&["type", "Demo", "Name", "Ada"]).contains("= \"Ada\""));
+    assert!(!done(&["see", "Demo"]).contains("button \"Confirm\""));
+    done(&["press", "Demo", "Review"]);
+    let sheet = done(&["wait", "Demo", "Confirm"]);
+    assert!(sheet.contains("button \"Confirm\" @"), "{sheet}");
+    done(&["press", "Demo", "Cancel"]);
+    done(&["wait", "Demo", "Confirm", "--gone"]);
+    assert!(done(&["see", "Demo", "Small for Lee"]).contains("text \"Small for Lee\""));
+
+    done(&["press", "Demo", "Review"]);
+    done(&["wait", "Demo", "Confirm"]);
+    done(&["press", "Demo", "Confirm"]);
+    done(&["wait", "Demo", "Confirm", "--gone"]);
+    assert!(done(&["wait", "Demo", "Small for Ada"]).contains("text \"Small for Ada\""));
+
     assert_eq!(done(&["close", "Demo"]), "The app has quit.\n");
     assert!(hands(&["see", "Demo"]).2.contains("Open it first"));
 }

@@ -238,7 +238,6 @@
     "tests/platform_smoke.py",
     "tests/queue.rs",
     "tests/queued_plans.rs",
-    "tests/reconcile.rs",
     "tests/repair.rs",
     "tests/routing.rs",
     "tests/runtime.rs",

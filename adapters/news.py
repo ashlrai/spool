@@ -4,6 +4,7 @@
   python3 -I -S news.py codex claude-code
   python3 -I -S news.py --advisories package-lock.json
   python3 -I -S news.py --offers < pages.json
+  python3 -I -S news.py --offer-page https://maker.example/offer
 
 Fixed official pages over HTTPS. No redirects, cookies, proxy settings or
 accounts. Every title and text returned is data written by somebody else. It
@@ -41,6 +42,8 @@ if not globals().get("READY"):
 # Codex once wrote more than a megabyte of notes in two weeks.
 
 LIMIT = 2 * 1024 * 1024
+# What an agent reads of the page of an offer, beside the list of all offers.
+PAGE = 16_000
 PYTEST_REPORT_LIMIT = 32 * 1024 * 1024
 REPAIR_DIFF = ("git", "diff", "--binary", "--no-ext-diff", "--no-color", "HEAD", "--")
 TIMEOUT = 25
@@ -2167,12 +2170,16 @@ def read(source):
     return {"ok": True, "url": page, "entries": list(rows.values())}
 
 
-def gone(url, words):
-    """What the page of an offer no longer shows."""
+def shown(url):
     if not url.startswith("https://"):
         raise ValueError("not a web page")
     # Without the space, a word would stick to the one in the next tag.
-    text = " ".join(plain(fetch(url).replace("<", " <"), LIMIT).lower().split())
+    return " ".join(plain(fetch(url).replace("<", " <"), LIMIT).split())
+
+
+def gone(url, words):
+    """What the page of an offer no longer shows."""
+    text = shown(url).lower()
     # $100 is not in $100,000, and not in US$100.
     return [word for word in words
             if not re.search(rf"(?<![\w$]){re.escape(word.lower())}(?!\w|[,.]\d)", text)]
@@ -2216,6 +2223,13 @@ def main(names):
         except (OSError, http.client.HTTPException):
             report = {"error": "cannot connect to OSV"}
         print(json.dumps(report))
+        return 0
+    if len(names) == 2 and names[0] == "--offer-page":
+        try:
+            page = {"text": shown(names[1])[:PAGE], "day": time.strftime("%Y-%m-%d", time.gmtime())}
+        except (ValueError, OSError, http.client.HTTPException):
+            page = {}
+        print(json.dumps(page))
         return 0
     if names == ["--offers"]:
         print(json.dumps(offers(json.load(sys.stdin))))

@@ -84,6 +84,8 @@ other kinds they offer it below the first. In a terminal, put commas between the
 | A sign-in that ends within a week | Sign in again before it does, or later |
 | A [free reset](usage.md#use-a-free-claude-reset) of a plan that ends within two days, or while the plan is used up | Use it on its page, or let it go. Whoever lets Spool use resets is not asked |
 | A credit that ends within a week, and that no agent can use because its key is missing | Connect it, or let it end |
+| A credit that ends within a week, on an account that you set up without an agent | Add an agent, or let it end |
+| A tenth or more of the week's credit of Claude Duet that would be left over, in the last two days of the week | [Give it work](persistent-agents.md), or let it end |
 | A full disk | See [what takes the space](storage.md) |
 | [Other apps](hands.md) that this Mac does not let agents use | Allow it in System Settings, or do without it |
 | A message or a change from a [teammate](team.md) | Answer it, or read the change |
@@ -96,7 +98,7 @@ other kinds they offer it below the first. In a terminal, put commas between the
 | A pool file that changed | Allow the new version |
 
 What needs nobody is not in there. A change that passed its checks waits in **Changes**,
-and a plan that is used up starts over by itself. Only what ends for good is there, once.
+and a plan that is used up starts over by itself. Only what is lost for good is there, once.
 
 ## What Spool does by itself
 
@@ -110,7 +112,7 @@ spool inbox always held
 
 **Spool does 7 things by itself** below the list shows them, each with its switch. Turn
 one off there to be asked about it, with all-in too. In a terminal `spool inbox always`
-lists them, and `--off` turns one off.
+lists them and those that you turned off, and `--off` turns one off.
 
 | Kind | What Spool does |
 | --- | --- |

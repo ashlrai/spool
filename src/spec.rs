@@ -5,6 +5,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
+    sync::OnceLock,
 };
 
 mod names;
@@ -349,6 +350,7 @@ pub struct Mission {
     pub verify_failure_line: Option<String>,
     #[schemars(range(min = 1))]
     pub budget: u32,
+    #[serde(default = "ten_minutes")]
     #[schemars(range(min = 1, max = 3600000))]
     pub timeout_ms: u64,
     #[serde(default = "once")]
@@ -373,6 +375,41 @@ pub struct Mission {
     /// reason, and because it is private.
     #[serde(skip)]
     pub(crate) revision: Option<crate::queue::revise::Revision>,
+    /// Where GitHub is asked whether `public` is still true.
+    #[serde(skip)]
+    pub(crate) source: Source,
+}
+
+/// The repository of a public mission, and what GitHub last said about it.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Source {
+    /// The folder of the project, and the address of its repository.
+    pub(crate) at: Option<(PathBuf, String)>,
+    /// Asked once, right before an account that is shared may get the job.
+    open: OnceLock<bool>,
+}
+
+impl Source {
+    pub(crate) fn of(dir: &Path) -> Self {
+        let at = crate::contribute::origin(dir).map(|origin| (dir.into(), origin));
+        let open = OnceLock::new();
+        Self { at, open }
+    }
+
+    /// Whether GitHub says that everybody can read it. No answer means no.
+    pub(crate) fn public(&self) -> bool {
+        let ask = |(dir, origin): &(PathBuf, String)| crate::contribute::public(dir, origin);
+        *self.open.get_or_init(|| self.at.as_ref().is_some_and(ask))
+    }
+
+    pub(crate) fn closed(&self) -> bool {
+        self.open.get() == Some(&false)
+    }
+
+    /// GitHub said so already.
+    pub(crate) fn close(&self) {
+        let _ = self.open.set(false);
+    }
 }
 
 impl Mission {
@@ -382,11 +419,25 @@ impl Mission {
 
     /// Its word alone does not open files to an account that is shared.
     pub(crate) fn check_public(&self, base: &Path) -> Result<()> {
-        ensure!(
-            !self.public || crate::contribute::public(&base.join(&self.root)),
-            "GitHub does not say that this repository is public. Leave `public` out of the mission"
-        );
+        if self.public {
+            ensure!(
+                Source::of(&base.join(&self.root)).public(),
+                "GitHub does not say that this repository is public. Leave `public` out of the mission"
+            );
+            let _ = self.source.open.set(true);
+        }
         Ok(())
+    }
+
+    /// Whether an account that is shared may see it. What the operator said of an earlier
+    /// change is not public, even if the files are.
+    pub(crate) fn shareable(&self) -> bool {
+        self.public && self.revision.is_none() && !self.source.closed()
+    }
+
+    /// The same, but with an answer from GitHub that is not older than this run.
+    pub(crate) fn shareable_now(&self) -> bool {
+        self.shareable() && self.source.public()
     }
 
     /// The goal, and what the operator says of an earlier change to it.
@@ -405,6 +456,10 @@ impl Mission {
                 .iter()
                 .all(|need| r.capabilities.contains(need))
     }
+}
+
+fn ten_minutes() -> u64 {
+    600_000
 }
 
 fn once() -> u8 {

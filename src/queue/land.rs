@@ -108,6 +108,14 @@ impl Job {
     fn passes(&self, queue: &Queue, pool: &Pool, tree: &Tree) -> Result<bool> {
         let mut mission = self.mission.clone();
         mission.root = tree.dir.join(&self.prefix);
+        // What Spool itself gave the job to read is in no project. Its check has a copy.
+        let own = queue.state.canonicalize()?;
+        let given = |name: &String| {
+            let mut pinned = self.mission.verify_files.iter();
+            !mission.writable.contains(name)
+                && pinned.any(|file| file.starts_with(&own) && file.ends_with(name))
+        };
+        mission.files.retain(|name| !given(name));
         for name in &mission.files {
             let there = mission.root.join(name).is_file();
             ensure!(there, "{}{name} is not committed", self.prefix);

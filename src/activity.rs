@@ -110,7 +110,7 @@ pub(crate) fn alive(dir: &Path) -> bool {
         .is_ok_and(|f| matches!(f.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
 }
 
-fn outcome(kind: &str) -> Option<&'static str> {
+pub(crate) fn outcome(kind: &str) -> Option<&'static str> {
     Some(match kind {
         "reply" | "asked" => "replied",
         "quota_paused" => "quota",

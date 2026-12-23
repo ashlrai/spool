@@ -371,7 +371,7 @@ pub fn doctor(pool: &Pool, state: &Path, permissions: &Permissions) -> Result<Va
         let r = &pool.resources[id];
         let g = &pool.groups[&r.group];
         let (busy, remaining) = room(&ledger, pool, &r.group);
-        busy < g.slots as usize
+        busy < crate::extra::places(&ledger, pool, &r.group, now()) as usize
             && remaining as u128 >= r.units as u128
             && g.expires_at.is_none_or(|t| t > now())
             && g.windows.iter().chain(&r.windows).all(|w| {
@@ -426,7 +426,7 @@ pub(crate) fn diagnose(
             json!({
                 "group":r.group, "billing":g.billing, "host":r.host,
                 "probe":r.probe, "blocked":blocked, "leader_blocked":leads,
-                "observation":reports.get(id), "free_slots":(g.slots as usize).saturating_sub(busy),
+                "observation":reports.get(id), "free_slots":(crate::extra::places(ledger,pool,&r.group,at) as usize).saturating_sub(busy),
                 "remaining_units":remaining,"expires_at":g.expires_at,
                 "funding":crate::pace::writer(pool,ledger,at,id),
                 "authentication":"unknown","provider_quota":"unknown","credit_balance":"unknown",

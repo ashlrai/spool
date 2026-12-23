@@ -194,7 +194,7 @@ pub(crate) fn now_do(look: Look) -> Vec<(String, &'static str, u64)> {
                 *all.entry((id.clone(), what)).or_default() += places;
             }
         }
-        let left = u64::from(pool.groups[id].slots).saturating_sub(busy);
+        let left = u64::from(crate::extra::places(ledger, pool, id, at)).saturating_sub(busy);
         if left > 0 {
             free.push((held(pool, ledger, id, at), id, left));
         }
