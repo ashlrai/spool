@@ -983,6 +983,21 @@ fn two_long_entries_share_one_reading() {
     assert_eq!(f.asked().len() - before, 1);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_long_entry_is_kept_only_as_large_as_a_reading_can_use() {
+    let f = Factory::new();
+    let oversized = 200_000;
+    let mut page: Value = serde_json::from_str(&changelog(&[("a", "v1")])).unwrap();
+    page["sources"]["ollama"]["entries"][0]["text"] = json!("x".repeat(oversized));
+    serve_changelog(f.root(), &page.to_string());
+    check_news(&f);
+    let news = saved_news(&f);
+    let kept = news["entries"]["a"]["text"].as_str().unwrap().len();
+    assert_eq!(kept, 17_800);
+    assert!(kept * 10 <= oversized);
+}
+
 #[test]
 fn an_unknown_finding_says_which_id_and_where_to_look() {
     let f = Factory::new();

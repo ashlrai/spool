@@ -202,6 +202,41 @@ class IssueTests(unittest.TestCase):
         self.assertEqual(read, ["issues/5/comments?per_page=100"])
         self.assertEqual(sent, ["issues/5/comments"])
 
+    def test_comment_pages_are_read_backward_until_the_newest_state(self):
+        rows = results(Fedora={"demo": "no Python"})
+        comment = newcomer.describe(newcomer.trouble(rows), LINK)
+        old = newcomer.state({FEDORA: {"install": ""}})
+        issue = {"number": 3, "body": f"<!-- newcomer {old} -->", "comments": 901}
+        pages, read, sent = [], 0, []
+
+        def github(route, *options, **more):
+            nonlocal read
+            if "input" in more:
+                sent.append(route)
+                return ""
+            if route.startswith("issues?"):
+                return json.dumps(issue) + "\n"
+            pages.append(route)
+            if route == "issues/3/comments?per_page=100":
+                bodies = ["No state here."] * 900 + [comment]
+            elif route == "issues/3/comments?page=10&per_page=100":
+                bodies = [comment]
+            else:
+                bodies = ["No state here."] * 100
+            read += len(bodies)
+            return "\n".join(json.dumps({"body": body}) for body in bodies)
+
+        with tempfile.TemporaryDirectory() as room, patch.object(newcomer, "github", github), \
+                patch.dict(os.environ, GITHUB_RUN_ID="7"), contextlib.redirect_stdout(io.StringIO()):
+            for row in rows:
+                folder = Path(room) / row["system"]
+                folder.mkdir()
+                (folder / "result.json").write_text(json.dumps(row), encoding="utf-8")
+            newcomer.main(["report", room])
+        self.assertEqual(pages, ["issues/3/comments?page=10&per_page=100"])
+        self.assertEqual(read, 1)
+        self.assertEqual(sent, [])
+
     def test_pull_requests_are_not_read_as_issues(self):
         seen = []
 

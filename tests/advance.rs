@@ -559,3 +559,28 @@ fn missing_promoted_job_names_the_job_id() {
     assert!(stderr.contains("missing promoted job"), "{stderr}");
     assert!(stderr.contains("seq-fix-1"), "{stderr}");
 }
+
+#[test]
+fn a_verifier_file_cannot_escape_the_mission_directory() {
+    let d = Example::new();
+    fs::write(d.root().join("../secret"), "s3cret").unwrap();
+    let mut mission = d.get("balance.json");
+    mission["verify_files"] = json!(["../secret"]);
+    d.set("balance.json", mission);
+    let out = d
+        .cmd(&["advance", "plan.json", "--id", "fix"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("escapes the mission"), "{stderr}");
+    assert!(stderr.contains("secret"), "{stderr}");
+    assert!(!stderr.contains("s3cret"), "{stderr}");
+    assert_eq!(d.run(&["status"])["jobs"], json!([]));
+    fs::write(d.root().join("fixture"), "v1").unwrap();
+    let mut mission = d.get("balance.json");
+    mission["verify_files"] = json!(["fixture"]);
+    d.set("balance.json", mission);
+    assert_eq!(d.advance()["job"], "seq-fix-1");
+}

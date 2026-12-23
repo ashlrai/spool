@@ -642,7 +642,16 @@ pub(crate) fn given(pool: &Pool, state: &Path, ledger: &Ledger, at: u64) -> BTre
 /// is left expires.
 pub(crate) fn unused(pool: &Pool, state: &Path, ledger: &Ledger, at: u64) -> BTreeMap<String, u64> {
     let data = json!({"windows":ledger.balances(pool, at)});
-    View::new(pool, load(state), &data, at).unused()
+    unused_from(pool, load(state), data, at)
+}
+
+pub(crate) fn unused_from(
+    pool: &Pool,
+    history: History,
+    data: Value,
+    at: u64,
+) -> BTreeMap<String, u64> {
+    View::new(pool, history, &data, at).unused()
 }
 
 /// Adds to a usage report what will be left of each window and how its last periods

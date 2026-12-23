@@ -325,6 +325,24 @@ fn restoring_a_changed_schedule_keeps_the_new_limit() {
 }
 
 #[test]
+fn a_released_rolling_history_does_not_pin_a_longer_duration() {
+    let mut f = Fleet::new();
+    f.pool["windows"] = json!({"week":{"kind":"rolling","seconds":1,"limit":2}});
+    for id in ["a", "b"] {
+        f.pool["groups"][id]["windows"] = json!(["week"]);
+    }
+    let run = f.cli(&["run", "job.json", "--id", "one", "--all-in"]);
+    assert_eq!(run["status"], "verified");
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    f.pool["windows"]["week"]["seconds"] = json!(604800);
+    let usage = f.cli(&["usage"]);
+    let week = &usage["windows"]["week"];
+    assert_eq!(week["error"], Value::Null);
+    assert_eq!(week["seconds"], 604800);
+    assert_eq!(week["remaining"], 2);
+}
+
+#[test]
 fn a_long_rolling_window_shares_history_rows_between_nearby_charges() {
     let mut f = Fleet::new();
     f.pool["windows"] = json!({"week":{"kind":"rolling","seconds":604800,"limit":40}});

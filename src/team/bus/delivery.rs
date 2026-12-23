@@ -434,7 +434,7 @@ impl std::fmt::Display for ReconcileRequired {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "reconcile pending Slack reply {} before continuing",
+            "reconcile_required: reconcile pending Slack reply {} before continuing",
             self.0
         )
     }

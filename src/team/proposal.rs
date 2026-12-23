@@ -21,6 +21,7 @@ use std::{
 };
 
 const MAX_PACKET: usize = 256 * 1024;
+const MAX_MCP_PACKET: usize = 64 * 1024;
 const MAX_FILES: usize = 128;
 
 #[derive(clap::Args)]
@@ -275,13 +276,17 @@ impl Submission {
     }
     fn read(target: &Assignment, file: Option<PathBuf>, mcp: bool) -> Result<Self> {
         let mut bytes = if let Some(path) = file {
-            regular(&path, MAX_PACKET)?
+            regular(&path, MAX_PACKET)
+                .with_context(|| format!("cannot read the answer file {}", path.display()))?
         } else {
+            let limit = if mcp { MAX_MCP_PACKET } else { MAX_PACKET };
             let mut data = vec![];
-            io::stdin()
-                .take(MAX_PACKET as u64 + 1)
-                .read_to_end(&mut data)?;
-            ensure!(data.len() <= MAX_PACKET, "submission exceeds 256 KiB");
+            io::stdin().take(limit as u64 + 1).read_to_end(&mut data)?;
+            ensure!(
+                data.len() <= limit,
+                "submission exceeds {} KiB",
+                limit / 1024
+            );
             data
         };
         // Some Windows editors put a byte order mark before the JSON.

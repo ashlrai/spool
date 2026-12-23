@@ -3957,6 +3957,19 @@ fn a_loop_that_takes_issues_stays_for_the_next_one() {
 }
 
 #[test]
+fn a_queued_proof_has_time_for_three_test_runs() {
+    let f = Factory::new();
+    f.pass();
+    f.pass();
+    let mut jobs = fs::read_dir(f.root().join(".spool/queue/jobs")).unwrap();
+    let job = jobs.next().unwrap().unwrap().path();
+    assert!(jobs.next().is_none());
+    let mission: Value =
+        serde_json::from_slice(&fs::read(job.join("mission.json")).unwrap()).unwrap();
+    assert_eq!(mission["timeout_ms"], 90_000, "{mission}");
+}
+
+#[test]
 fn prove_stops_a_test_run_and_its_processes_at_the_limit() {
     let dir = tempfile::tempdir().unwrap();
     let original = dir.path().join("original");
@@ -4140,7 +4153,13 @@ fn without_a_change_only_its_own_tests_are_built_and_run() {
             "proven",
             vec![alone, whole],
         ),
-        ("sum", "tests/one.rs", new("mean"), "tests-fail", vec![]),
+        (
+            "sum",
+            "tests/one.rs",
+            new("mean"),
+            "tests-fail",
+            vec![whole],
+        ),
     ] {
         let f = Factory::new();
         let cargo = f.root().join("cargo");

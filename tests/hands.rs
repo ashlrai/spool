@@ -204,6 +204,30 @@ fn a_request_that_is_too_long_gets_one_answer() {
 }
 
 #[test]
+fn the_newest_supported_protocol_version_is_accepted() {
+    let project = Project::new();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
+    let mut server = command
+        .current_dir(project.path())
+        .env("XDG_CONFIG_HOME", project.path().join("config"))
+        .args(["hands", "--worker", "maker", "serve"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let initialize = json!({"jsonrpc":"2.0","id":1,"method":"initialize",
+        "params":{"protocolVersion":"2026-07-28"}});
+    let mut input = server.stdin.take().unwrap();
+    writeln!(input, "{initialize}").unwrap();
+    drop(input);
+    let out = server.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let said = String::from_utf8(out.stdout).unwrap();
+    let said: Value = serde_json::from_str(&said).unwrap();
+    assert_eq!(said["result"]["protocolVersion"], "2026-07-28");
+}
+
+#[test]
 fn a_request_that_was_cancelled_before_its_turn_costs_nothing() {
     let project = Project::new();
     let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
@@ -475,6 +499,60 @@ fn a_row_in_a_group_keeps_its_lists_context_menu() {
         .find(|l| l.part.role == "Row")
         .expect("row");
     assert_eq!(row.part.menu, Some(2));
+}
+
+#[test]
+fn a_foreign_menu_hides_its_items() {
+    let item = view::Part {
+        role: "MenuItem".into(),
+        name: "Secret".into(),
+        does: vec!["Press".into()],
+        ..Default::default()
+    };
+    let menu = view::Part {
+        role: "Menu".into(),
+        foreign: true,
+        kids: vec![item],
+        ..Default::default()
+    };
+    let bar = view::Part {
+        role: "MenuBarItem".into(),
+        name: "File".into(),
+        kids: vec![menu],
+        ..Default::default()
+    };
+    let look = view::Look {
+        menus: vec![bar],
+        ..Default::default()
+    };
+    let view = view::View::new(look, 200);
+    assert!(view.matching("Secret").is_empty());
+    assert!(view.target("Secret").unwrap().is_none());
+}
+
+#[test]
+fn target_only_quotes_the_name_on_error() {
+    let button = view::Part {
+        role: "Button".into(),
+        name: "Add".into(),
+        does: vec!["Press".into()],
+        ..Default::default()
+    };
+    let window = view::Part {
+        role: "Window".into(),
+        name: "Shop".into(),
+        kids: vec![button],
+        ..Default::default()
+    };
+    let look = view::Look {
+        windows: vec![window],
+        ..Default::default()
+    };
+    let view = view::View::new(look, 200);
+    team::proposal::CHECKS.with(|n| n.set(0));
+    assert!(view.target("Add").unwrap().is_some());
+    assert!(view.target("Missing").unwrap().is_none());
+    assert_eq!(team::proposal::CHECKS.with(|n| n.get()), 0);
 }
 
 /// A window with a field, a password, a popup, a button, a text, a page and a list

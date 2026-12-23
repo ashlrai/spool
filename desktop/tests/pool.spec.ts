@@ -237,6 +237,64 @@ test('a count of the sidebar has its word, and in a narrow one stands alone',asy
   await expect.poll(()=>badge.evaluate(b=>(b as HTMLElement).innerText)).toMatch(/^\d+$/)
 })
 
+test('what Spool may use of an account is in its tooltip, and in its row unless that is everything',async({page})=>{
+  await page.setViewportSize({width:1372,height:877})
+  const accounts=[
+    {...claude,may_use:{how:'share' as const,percent:80,own:true,says:'Up to 80%'}},
+    {...codex,may_use:{how:'all' as const,own:false,says:'Everything'}},
+    {...antigravity,may_use:{how:'leftover' as const,own:true,says:'Only what would be lost, nothing now'}},
+    {...devin,may_use:{how:'share' as const,percent:50,own:true,says:'Up to 50%, until 6:00 PM'}},
+    here,
+  ]
+  const {pool,account,tip,errors}=await open(page,{accounts})
+  // Everything is the usual case, so the row stays as it was. A share or leftovers has its short word under the name.
+  await expect(account('Claude subscription')).toHaveText('Claude54%3dUp to 80%')
+  await expect(account('Codex subscription')).toHaveText('Codex31%4d')
+  await expect(account('Codex subscription')).not.toContainText('Everything')
+  await expect(account('Antigravity')).toHaveText('Antigravity1.8%4dOnly leftovers')
+  await expect(account('Devin')).toHaveText('Devin78%5dUp to 50%')
+  await expect(account('Claude subscription')).toHaveAccessibleName(/Up to 80%/)
+  await expect(account('Codex subscription')).not.toHaveAccessibleName(/Everything/)
+  expect(await cutOff(pool.locator('.account>:not(.threads,:first-child)'))).toEqual([])
+  await account('Claude subscription').hover()
+  await expect(tip).toContainText('Up to 80%')
+  await shot(page,'may-use-share')
+  await account('Antigravity').hover()
+  await expect(tip).toContainText('Only what would be lost, nothing now')
+  await shot(page,'may-use-leftover')
+  await account('Codex subscription').hover()
+  await expect(tip).toContainText('Everything')
+  await account('Devin').hover()
+  await expect(tip).toContainText('Up to 50%, until 6:00 PM')
+  // The narrow sidebar keeps the short word whole. The smallest window does too, once the sidebar stays open.
+  await page.evaluate(()=>document.querySelector<HTMLElement>('.shell')!.style.setProperty('--rail','180px'))
+  await expect(account('Claude subscription')).toContainText('Up to 80%')
+  await expect(account('Antigravity')).toContainText('Only leftovers')
+  expect(await cutOff(pool.locator('.account>.may'))).toEqual([])
+  await shot(page,'may-use-narrow')
+  const smallPage=await page.context().newPage()
+  await smallPage.setViewportSize({width:790,height:580})
+  const small=await open(smallPage,{accounts,layout:{version:2,rail:'open'}})
+  await expect(small.account('Claude subscription')).toContainText('Up to 80%')
+  await expect(small.account('Antigravity')).toContainText('Only leftovers')
+  await expect(small.account('Codex subscription')).not.toContainText('Everything')
+  expect(await cutOff(small.pool.locator('.account>.may'))).toEqual([])
+  await small.account('Claude subscription').hover()
+  await expect(small.tip).toContainText('Up to 80%')
+  await shot(smallPage,'may-use-small')
+  const folded=await open(await page.context().newPage(),{accounts,layout:{version:2,rail:'mini'}})
+  await expect(folded.account('Claude subscription')).toHaveText('')
+  await folded.account('Claude subscription').hover()
+  await expect(folded.tip).toContainText('Up to 80%')
+  const signed=await open(await page.context().newPage(),{accounts:[{...codex,state:'signed_out',fix:'sign_in',may_use:{how:'share',percent:80,own:true,says:'Up to 80%'}}],workers:{codex:{signed_out:true}},layout:{version:2,rail:'open'}})
+  await expect(signed.account('Codex subscription')).toHaveText('Codex31%Sign inUp to 80%')
+  await expect(signed.account('Codex subscription').locator('em')).toHaveText('Sign in')
+  expect(errors).toEqual([])
+  expect(small.errors).toEqual([])
+  expect(folded.errors).toEqual([])
+  expect(signed.errors).toEqual([])
+})
+
 test('a tooltip beside the sidebar says all there is to know',async({page})=>{
   await page.setViewportSize({width:1280,height:1000})
   const {rail,account,tip}=await open(page,{busy:'claude'})

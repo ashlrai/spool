@@ -182,7 +182,7 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
             received, state, balance, expires = row
             left, total = cents_pair(balance, " / ")
             if state in ("Inactive", "Expired"):
-                # Some providers omit the expiration of an inactive award.
+                # Some providers omit the expiration of an inactive or expired award.
                 start = date_time(received, zone)
                 require(start <= now)
                 if expires != "-":
@@ -239,10 +239,15 @@ def destinations(source, mappings):
 def normalize(source, rows, zone, now, mappings, grant=None, account=None):
     windows = {}
     require(rows)
-    for key, dest in destinations(source, mappings).items():
+    mapped = destinations(source, mappings)
+    by_label = {}
+    if source == "claude":
+        for row in rows:
+            by_label.setdefault(row[0], []).append(row)
+    for key, dest in mapped.items():
         evidence = None
         if source == "claude":
-            ((_, value, reset),) = [row for row in rows if row[0] == key]
+            ((_, value, reset),) = by_label.get(key, ())
             bps, end = claude_meter(value), next_reset(reset, zone, now)
             if key == "24-hour limit":
                 require(end <= now + 86400)
