@@ -438,6 +438,47 @@ fn forecast_reads_a_repeated_input_of_another_family_once() {
 }
 
 #[test]
+fn forecast_reads_a_repeated_input_of_this_family_once_across_actions() {
+    let mut f = Fleet::new();
+    let mut actions = Vec::new();
+    for i in 0..10 {
+        let name = format!("a{i}");
+        f.pool["groups"][&name] = f.pool["groups"]["a"].clone();
+        f.pool["resources"][&name] = f.pool["resources"]["a"].clone();
+        f.pool["resources"][&name]["group"] = json!(&name);
+        f.pool["actions"][&name] = json!({"writer":&name});
+        actions.push(name);
+    }
+    let mut jobs = Vec::new();
+    for i in 0..10 {
+        let job = format!("job{i}");
+        f.submit(&job, json!({"goal":"one","allow_resources":actions}));
+        f.drain();
+        assert_eq!(f.cli(&["queue", "status", &job])["status"], "verified");
+        jobs.push(job);
+    }
+    fs::remove_file(f.dir.path().join(".spool/capacity.json")).unwrap();
+    // Every missing mission that is read adds one to the unreadable count.
+    let damage = |job: &str| {
+        let path = format!(".spool/queue/jobs/{job}/mission.json");
+        fs::remove_file(f.dir.path().join(path)).unwrap();
+    };
+    for job in &jobs[..9] {
+        damage(job);
+    }
+    let args = ["plan", "m.json", "--forecast", "--all-in", "--live"];
+    let plan = f.cli(&args);
+    assert_eq!(plan["forecast"]["unreadable"], 0);
+    for action in &actions {
+        assert_eq!(plan["forecast"]["actions"][action]["tasks"], 1);
+        assert_eq!(plan["forecast"]["actions"][action]["verified"], 1);
+    }
+    // Without a readable newest mission, the older ones are still needed.
+    damage(&jobs[9]);
+    assert_eq!(f.cli(&args)["forecast"]["unreadable"], 10);
+}
+
+#[test]
 fn forecast_reports_a_failed_check_with_contradictory_times() {
     let mut f = Fleet::new();
     f.pool["groups"]["a"]["limit"] = json!(20);
