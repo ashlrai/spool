@@ -1585,3 +1585,33 @@ fn stale_import_expectation_tells_operator_to_rerun_without_expect() {
     Fixture::result(out, false);
     assert!(message.contains("without --expect"), "{message}");
 }
+
+#[test]
+fn stale_forget_expectation_reports_current_digest_and_read_command() {
+    let f = Fixture::new();
+    f.init();
+    let saved = f
+        .child(
+            &["remember", "--agent", "operator", "--id", "note"],
+            Some(json!({"text": "Run the tests."})),
+        )
+        .wait_with_output()
+        .unwrap();
+    Fixture::result(saved, true);
+    let current = f.ok(&["read", "--kind", "memory", "--id", "note"])["sha256"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let out = f
+        .child(&["forget", "--id", "note", "--expect", "stale"], None)
+        .wait_with_output()
+        .unwrap();
+    let message = String::from_utf8_lossy(&out.stderr).into_owned();
+    Fixture::result(out, false);
+    assert!(message.contains(&current), "{message}");
+    assert!(
+        message.contains("spool team read --kind memory --id note"),
+        "{message}"
+    );
+    f.ok(&["forget", "--id", "note", "--expect", &current]);
+}

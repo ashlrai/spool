@@ -305,7 +305,11 @@ pub fn run(pool: &Pool, state: &Path, opts: Options, path: &Path) -> Result<Valu
         }
         Action::Forget { id, expect } => edit(pool, state, None, |team| {
             let n = team.memories.get(&id).context("unknown memory")?;
-            ensure!(digest(n.text.as_bytes()) == expect, "memory changed");
+            let current = digest(n.text.as_bytes());
+            ensure!(
+                current == expect,
+                "memory changed (now {current}); run `spool team read --kind memory --id {id}` to review it"
+            );
             team.memories.remove(&id);
             Ok(true)
         }),
