@@ -215,6 +215,7 @@ impl Record {
             Stage::Rest => return None,
             Stage::Ready | Stage::Shift if !shift => return None,
             Stage::Back => &self.former.last()?.0,
+            _ if cfg!(windows) || upkeep::off() => return None,
             _ => &self.to,
         };
         let same = |(path, time): &(PathBuf, u64)| path == own && stamp(path) == *time;

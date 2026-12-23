@@ -486,6 +486,21 @@ fn without_the_switch_the_loop_says_nothing_about_new_programs() {
 }
 
 #[test]
+fn turning_updates_off_prevents_a_staged_switch() {
+    let f = Factory::new();
+    f.ready();
+    success(
+        f.tool(SPOOL)
+            .env("DISABLE_UPDATES", "1")
+            .args(["queue", "work", "--for-seconds", "1"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(f.newest()["stage"], "ready");
+    assert!(f.changed().is_empty());
+}
+
+#[test]
 fn status_says_what_runs_and_when_and_what_both_hours_gave() {
     let f = Factory::new();
     f.ready();
