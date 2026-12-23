@@ -655,3 +655,27 @@ fn shared_clean_verdicts_persist_and_keep_prior_clean_cache() {
     d.queue(&["work", "--feed", "three=three"]);
     assert_eq!(d.checks("a"), 2);
 }
+
+#[test]
+fn persisted_clean_verdicts_after_the_first_target_are_shared_across_feeds() {
+    let d = Fixture::new();
+    d.profile("one", &["a", "b", "c"], 2);
+    d.profile("two", &["a", "b", "c"], 2);
+    for file in ["a", "b", "c"] {
+        d.write(file, "good");
+    }
+    d.queue(&["work", "--feed", "one=one"]);
+    assert_eq!(d.checks("a"), 1);
+    assert_eq!(d.checks("b"), 1);
+    assert_eq!(d.checks("c"), 1);
+    let result = d.queue(&["work", "--feed", "one=one", "--feed", "two=two"]);
+    assert_eq!(result["feeds"]["one"]["counts"], json!({"clean": 3}));
+    assert_eq!(result["feeds"]["two"]["counts"], json!({"clean": 3}));
+    assert_eq!(d.checks("a"), 1);
+    assert_eq!(d.checks("b"), 1);
+    assert_eq!(d.checks("c"), 1);
+    d.queue(&["work", "--feed", "two=two"]);
+    assert_eq!(d.checks("a"), 1);
+    assert_eq!(d.checks("b"), 1);
+    assert_eq!(d.checks("c"), 1);
+}

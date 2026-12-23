@@ -141,8 +141,16 @@ fn share_verdict(
     failed: bool,
 ) -> Result<()> {
     let paths = feeds[from].template.targets[index].paths().to_owned();
-    for peer in feeds.iter_mut() {
+    for (j, peer) in feeds.iter_mut().enumerate() {
+        if j == from {
+            continue;
+        }
         for i in 0..peer.template.targets.len() {
+            if (!failed && peer.scanner.clean.get(&i).map(String::as_str) == Some(job))
+                || (failed && peer.scanner.check_errors.get(&i).map(String::as_str) == Some(job))
+            {
+                continue;
+            }
             if peer.template.targets[i].paths() == paths.as_slice()
                 && format!("find-{}", hash(&peer.template.snapshot(i)?.identity)?) == job
             {
@@ -176,7 +184,6 @@ fn rotate(feeds: &mut [Prepared<'_>]) -> Result<()> {
                     break;
                 }
                 let index = feed.items.len();
-                let known_clean = feed.scanner.clean.get(&index).cloned();
                 let known_error = feed.scanner.check_errors.get(&index).cloned();
                 let mut item = match feed.scanner.inspect(&feed.template, index, &mut feed.cap) {
                     Ok(item) => item,
@@ -185,16 +192,21 @@ fn rotate(feeds: &mut [Prepared<'_>]) -> Result<()> {
                 };
                 item["target"] = json!(index + 1);
                 let queued = item["state"] == "queued";
+                let clean = item["state"] == "clean";
                 let failed = item["state"] == "check_error";
                 feed.items.push(item);
-                let (known, found) = if failed {
-                    (known_error, feed.scanner.check_errors.get(&index).cloned())
+                let share = if failed {
+                    feed.scanner
+                        .check_errors
+                        .get(&index)
+                        .filter(|job| known_error.as_ref() != Some(*job))
+                        .cloned()
+                } else if clean {
+                    feed.scanner.clean.get(&index).cloned()
                 } else {
-                    (known_clean, feed.scanner.clean.get(&index).cloned())
+                    None
                 };
-                if found != known
-                    && let Some(job) = found
-                {
+                if let Some(job) = share {
                     share_verdict(feeds, i, index, &job, failed)?;
                     feed = &mut feeds[i];
                 }
