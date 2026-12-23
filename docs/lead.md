@@ -39,6 +39,11 @@ costs one call and one more each time it [looks something up](#it-looks-things-u
 `--budget` limits what it may cost with all handoffs. A call
 stops after ten minutes, or sooner if the worker has less time.
 
+It does not wait for your jobs. Beside them it has a place of its own on every plan, and
+an agent that you [switched off](providers.md) for jobs still answers. So you can keep
+one plan for your questions. On a computer of your own it takes its turn like a job. To
+keep an agent out of it, leave it out of `--resource`, or of the order in the app.
+
 ## Choose a model
 
 In the app, press the name below your message or ⌘J. **Auto** asks the first in your
@@ -72,8 +77,8 @@ eight questions at once and three times before it answers. Each round is one mor
 all of them count on the `--budget` of your question. Above the answer stands what it
 looked up.
 
-It can do that when each worker you named takes at least 128 KB (`context_bytes`). A
-smaller one answers from what it is told.
+It can do that when each worker you named has room for it (`context_bytes`). The 32 KB of a
+new factory hold two or three rounds. One without that room answers from what it is told.
 
 ## It acts
 
@@ -84,7 +89,7 @@ Say what you want, and it happens: *stop giving Antigravity work*, *put that job
 | --- | --- |
 | `pause`, `resume` | Start no new jobs, or allow them again |
 | `stop` | End the shift once the jobs that run are done |
-| `off`, `on` | Give an agent no new calls, or give it some again |
+| `off`, `on` | Give an agent no new jobs, or give it some again |
 | `retry` | Put a held job back in line, or a cancelled one that had not begun |
 | `cancel` | Cancel a job that does not run |
 | `note` | Send a text to a job, which all its later calls get |

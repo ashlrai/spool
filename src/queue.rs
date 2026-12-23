@@ -3,6 +3,7 @@
 mod advance;
 mod attribution;
 mod copies;
+mod counts;
 mod discover;
 mod forecast;
 pub(crate) mod improve;
@@ -651,13 +652,17 @@ impl Queue<'_> {
         if self.has_active_dir()? {
             return Ok(());
         }
-        let stage = tempfile::tempdir_in(&self.dir)?;
         let (jobs, unreadable) = self.entries()?;
+        self.publish_active(&jobs, &unreadable)
+    }
+
+    fn publish_active(&self, jobs: &[Entry], unreadable: &[String]) -> Result<()> {
+        let stage = tempfile::tempdir_in(&self.dir)?;
         for id in jobs
             .iter()
             .filter(|e| e.open())
             .map(|e| &e.id)
-            .chain(&unreadable)
+            .chain(unreadable)
         {
             Self::mark_active(stage.path(), id)?;
         }
@@ -683,11 +688,11 @@ impl Queue<'_> {
         }
     }
 
-    fn active_entries(&self) -> Result<Vec<Entry>> {
+    fn active_ids(&self, scheduling: bool) -> Result<Vec<String>> {
         let mut ids = Vec::new();
         for item in fs::read_dir(self.active_dir())? {
             let item = item?;
-            crate::io_counts::entry(true, false);
+            crate::io_counts::entry(scheduling, false);
             if let Ok(id) = item.file_name().into_string()
                 && validate_id(&id).is_ok()
                 && item.file_type()?.is_file()
@@ -695,6 +700,11 @@ impl Queue<'_> {
                 ids.push(id);
             }
         }
+        Ok(ids)
+    }
+
+    fn active_entries(&self) -> Result<Vec<Entry>> {
+        let ids = self.active_ids(true)?;
         let found = spread(&ids, |id| self.get(id));
         let mut entries = Vec::new();
         let mut stale = Vec::new();
@@ -710,6 +720,9 @@ impl Queue<'_> {
             for id in stale {
                 let receipt = self.get(&id);
                 if self.stale_active(&id, &receipt) {
+                    if receipt.is_ok() {
+                        self.invalidate_counts()?;
+                    }
                     self.forget_active(&id)?;
                 } else if let Ok(entry) = receipt {
                     entries.push(entry);
@@ -793,10 +806,20 @@ impl Queue<'_> {
     }
     /// Every job with every field, or what somebody needs for the next step.
     fn summary(&self, all: bool) -> Result<Value> {
+        let edit = if !all && self.dir.is_dir() {
+            self.edit().ok()
+        } else {
+            None
+        };
         let ledger = Ledger::load(self.state)?;
-        let (entries, unreadable) = self.entries_at(Some(&ledger))?;
         let active = self.consumer_active()?;
-        let mut counts = Map::<usize>::new();
+        let (entries, unreadable, index) = if edit.is_some() {
+            self.compact_entries(&ledger)?
+        } else {
+            let (entries, unreadable) = self.entries_at(Some(&ledger))?;
+            (entries, unreadable, None)
+        };
+        let mut counts = Map::new();
         let mut jobs = Vec::new();
         let mut units = 0u64;
         for view in spread(&entries, |e| self.bare_view(e, &ledger, active)) {
@@ -808,13 +831,24 @@ impl Queue<'_> {
                 .context("unit overflow")?;
             jobs.push(view);
         }
+        let mut omitted = 0;
+        if let Some(index) = index {
+            omitted = index.add_omitted(&mut counts, &mut units)?;
+        }
+        drop(edit);
         let mut report = json!({"version":1,"paused":self.paused()?,"consumer_active":active,"stopping":active && self.stopping()?,"counts":counts,
             "units":units,"unreadable":unreadable});
         self.tell_hold(&mut report)?;
         report["jobs"] = Value::Array(jobs);
-        advance::inbox::summarize(self, &mut report)?;
+        advance::inbox::summarize(self, &mut report, |id| {
+            (!all)
+                .then(|| self.get_at(id, Some(&ledger)).ok())
+                .flatten()
+                .map(|entry| self.bare_view(&entry, &ledger, active))
+                .transpose()
+        })?;
         if !all {
-            brief(&mut report);
+            brief(&mut report, omitted);
         }
         if let Some(still) = crate::still::told(self.state) {
             report["still"] = still;
@@ -1126,8 +1160,12 @@ impl Queue<'_> {
             Self::mark_active(&active, &id)?;
             sync_directory(&active)?;
         }
+        let index = self.read_counts();
         rename(stage.path(), &self.path(&id))?;
         sync_directory(&self.dir.join("jobs"))?;
+        if let Some(index) = index {
+            self.save_counts(index)?;
+        }
         let mut result = serde_json::to_value(e)?;
         result["duplicate"] = json!(false);
         result["accepted"] = json!(true);
@@ -1182,8 +1220,9 @@ impl Queue<'_> {
         }
         // Whoever wanted to drop it earlier has changed their mind.
         let _ = self.wish(&e.run).map(fs::remove_file);
+        let old = e.clone();
         e.set(Status::Queued, None);
-        save(&self.receipt(id), &e)?;
+        self.save_receipt(&old, &e)?;
         Ok(serde_json::to_value(e)?)
     }
 
@@ -1246,6 +1285,7 @@ impl Queue<'_> {
 
     /// Cancel such a job and the run it has begun. The caller holds the edit lock.
     fn give_up(&self, e: &Entry, why: Option<&str>) -> Result<Entry> {
+        let old = e;
         let mut e = e.clone();
         if e.status != Status::Running {
             // What it waited for. Only the reason for an agent that began stays.
@@ -1262,22 +1302,21 @@ impl Queue<'_> {
             }
         }
         e.set(Status::Cancelled, why);
-        save(&self.receipt(&e.id), &e)?;
-        self.forget_active(&e.id)?;
+        self.save_receipt(old, &e)?;
         Ok(e)
     }
 }
 
 /// Leaves every job that is not finished and the latest that are, each with what
 /// tells what to do about it.
-fn brief(report: &mut Value) {
+fn brief(report: &mut Value, omitted: usize) {
     let Value::Array(mut jobs) = report["jobs"].take() else {
         return;
     };
     let finished =
         |job: &Value| serde_json::from_value(job["status"].clone()).is_ok_and(Status::finished);
     let ended = |job: &Value| finished(job).then(|| job["updated_at"].as_u64().unwrap_or(0));
-    let older = show::latest(&mut jobs, ended);
+    let older = omitted + show::latest(&mut jobs, ended);
     if older > 0 {
         report["older"] = json!(older);
         report["more"] = json!("spool queue status --all");
