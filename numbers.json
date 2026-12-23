@@ -2,56 +2,68 @@
  "version": 1,
  "repository": "ashlrai/spool",
  "branch": "main",
- "commit": "55b75c36bebb5d06f567d45f1e4fdc16d94fadbe",
- "read_at": "2026-12-23T08:26:42Z",
+ "commit": "bbbdf7e0c7b028baca80f437016424d54202497c",
+ "read_at": "2026-12-23T15:50:38Z",
  "started_at": "2026-12-21T06:02:03Z",
  "days": 2,
- "changes": 1925,
- "verified": 1810,
+ "changes": 2439,
+ "verified": 2315,
  "verified_since": "2026-12-22T08:44:16Z",
- "written_by_loop": 1196,
+ "written_by_loop": 1368,
  "last_7_days": {
-  "changes": 1925,
-  "verified": 1810
+  "changes": 2439,
+  "verified": 2315
  },
- "merges": 263,
- "verified_merges": 249,
+ "merges": 390,
+ "verified_merges": 375,
  "required_checks": [
   "Verified"
  ],
- "minutes_to_land": 38,
- "releases": 6,
+ "minutes_to_land": 42,
+ "releases": 7,
  "stars": 1,
  "agents": [
   {
    "id": "claude",
    "name": "Claude Code",
    "mark": "claude-code",
-   "changes": 1363
+   "changes": 1546
   },
   {
    "id": "agy",
    "name": "Antigravity",
    "mark": "antigravity",
-   "changes": 303
+   "changes": 386
   },
   {
    "id": "devin",
    "name": "Devin",
    "mark": "devin",
-   "changes": 89
+   "changes": 210
   },
   {
    "id": "grok",
    "name": "Grok Build",
    "mark": "grok",
-   "changes": 46
+   "changes": 61
+  },
+  {
+   "id": "anthropic",
+   "name": "Anthropic",
+   "mark": "anthropic",
+   "changes": 52
   },
   {
    "id": "cursor",
    "name": "Cursor",
    "mark": "cursor",
-   "changes": 20
+   "changes": 38
+  },
+  {
+   "id": "glm",
+   "name": "Z.ai",
+   "mark": "zai",
+   "changes": 7
   },
   {
    "id": "instinct",
@@ -375,9 +387,51 @@
     1
    ],
    [
-    "2026-12-23T08:26:42Z",
-    1925,
-    1810,
+    "2026-12-23T09:00:00Z",
+    1956,
+    1838,
+    1
+   ],
+   [
+    "2026-12-23T10:00:00Z",
+    2052,
+    1933,
+    1
+   ],
+   [
+    "2026-12-23T11:00:00Z",
+    2336,
+    2216,
+    1
+   ],
+   [
+    "2026-12-23T12:00:00Z",
+    2387,
+    2266,
+    1
+   ],
+   [
+    "2026-12-23T13:00:00Z",
+    2409,
+    2285,
+    1
+   ],
+   [
+    "2026-12-23T14:00:00Z",
+    2419,
+    2295,
+    1
+   ],
+   [
+    "2026-12-23T15:00:00Z",
+    2431,
+    2307,
+    1
+   ],
+   [
+    "2026-12-23T15:50:38Z",
+    2439,
+    2315,
     1
    ]
   ]
