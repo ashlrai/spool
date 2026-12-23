@@ -1,146 +1,123 @@
-.tm{container:team / inline-size;display:flex;flex-direction:column;gap:14px;min-width:0}
-.tmSetup{max-width:640px;margin:0 auto;display:grid;justify-items:start;gap:12px;padding:20px 0}
-.tmSymbol{display:grid;place-items:center;color:var(--brand);background:var(--haze);border:1px solid var(--tint-edge);
-  border-radius:11px;width:42px;height:42px;flex-shrink:0}
-.tmSetup h2{font-size:21px;letter-spacing:-.65px}
-.tmSetup fieldset{border:0;display:grid;gap:8px;min-width:0;padding:0;margin:6px 0}
+.tm{container:team / inline-size;display:flex;flex-direction:column;gap:24px;min-width:0}
+.tmSetup{max-width:640px;margin:0 auto;display:grid;justify-items:start;gap:16px;padding:24px 0}
+.tmSymbol{display:grid;place-items:center;color:var(--brand);background:var(--haze);border-radius:10px;width:40px;height:40px;flex-shrink:0}
+.tmSetup h2{font-family:var(--letters);font-weight:400;font-palette:var(--threads);font-size:28px;line-height:32px;letter-spacing:0}
+.tmSetup fieldset{border:0;display:grid;gap:8px;min-width:0;padding:0;margin:0}
 .tmSetup legend{color:var(--soft);font-size:12px;margin-bottom:8px}
-.tmSetup label{display:flex;align-items:start;cursor:pointer;gap:11px;border:1px solid var(--rule);border-radius:10px;padding:13px}
+.tmSetup label{display:flex;align-items:start;cursor:pointer;gap:12px;border:1px solid var(--rule);border-radius:10px;padding:12px}
 .tmSetup input[type=radio]{margin:2px 0}
 .tmSetup label:has(:checked){background:var(--haze);border-color:var(--tint-edge)}
 .tmSetup label:focus-within{outline:2px solid var(--brand);outline-offset:2px}
-.tmSetup small{display:block;margin-top:4px;font-size:12px;line-height:1.5}
-.tmHeader,.tmNotice,.tmTabs,.tmPending,.tmControls,.tmIdentity,.tmRoute,.tmRoster{display:flex;align-items:center;gap:9px}
-.tmHeader{gap:12px;flex-wrap:wrap}
-.tmHeader .caption{margin-top:4px}
-.tmHeader .tmSymbol+div{flex:1 1 220px}
-.tmHeader .push{flex-grow:0}
-.tmPending{font-size:12px;color:var(--brand);background:var(--haze);padding:6px 10px;gap:6px;font-weight:530}
-.tmPending:hover{background:var(--tint)}
-.tmTabs{gap:19px;overflow:auto;border-bottom:1px solid var(--rule)}
-.tmTabs button{flex-shrink:0;border-radius:0;padding:10px 1px;font-weight:530;color:var(--soft);font-size:12.5px;
-  border-bottom:2px solid transparent;outline-offset:-3px}
-.tmTabs button span{font-weight:500;font-size:11px;font-variant-numeric:tabular-nums}
-.tmTabs button[aria-pressed=true]{color:var(--brand);border-color:var(--brand)}
-.tmTabs button:hover{color:var(--ink)}
+.tmSetup small{display:block;margin-top:4px}
+.tmActions,.tmNotice,.tmControls,.tmIdentity,.tmRoute{display:flex;align-items:center;gap:8px}
+.tmActions{margin-left:auto;flex-shrink:0}
 .tmControls{flex-wrap:wrap}
-.tmControls .search{flex:1 1 190px;max-width:295px}
-.tmControls .iconButton{width:21px;height:21px}
-.tmControls select{font-size:12px;min-height:34px;padding:6px 10px}
-.tmNotice{font-size:12.5px;color:var(--good)}
-.tmStarter{display:flex;align-items:center;gap:7px 15px;flex-wrap:wrap;padding:12px 15px;
-  border:1px solid var(--tint-edge);border-radius:9px;background:var(--haze);font-size:12px;line-height:1.5}
-.tmStarter span{flex:1 1 230px}
-.tmStarter .link{gap:4px;font-size:12px}
-.tmRoster{line-height:1.5;color:var(--soft);font-size:12px}
-.tmRoster>b{color:var(--ink)}
-.tmList{border:1px solid var(--rule);border-radius:11px;min-width:0;overflow:hidden}
-.tmRow{width:100%;display:grid;grid-template-columns:18px minmax(0,2fr) minmax(0,1fr) minmax(88px,auto) 23px;align-items:center;
-  border-radius:0;padding:12px 14px;font-size:12.5px;gap:12px;text-align:left;min-width:0;overflow-wrap:anywhere}
-div.tmRow{grid-template-columns:minmax(0,2fr) minmax(0,1fr) minmax(88px,auto) 23px}
-.tmRow+.tmRow{border-top:1px solid var(--rule)}
+.tmNotice{color:var(--good)}
+.tmStarter{max-width:72ch;color:var(--soft)}
+.tmStarter .link{margin-left:8px}
+/* One line for each thing, with its mark in the first 20 px. */
+.tmList{border-top:1px solid var(--rule);min-width:0}
+.tmRow{width:100%;min-height:44px;display:grid;align-items:center;gap:8px;text-align:left;min-width:0;
+  border-radius:0;border-bottom:1px solid var(--rule)}
+.memory .tmRow{grid-template-columns:20px minmax(0,2fr) minmax(0,1fr) 72px 16px}
+.mail .tmRow{grid-template-columns:minmax(0,1.6fr) minmax(0,1fr) 108px 72px 16px}
+.members .tmRow{grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1fr) 72px 28px}
 .tmRow>svg{color:var(--quiet)}
-.tmRow>svg:last-child{justify-self:center}
-.tmRow .iconButton{width:25px;height:25px}
-button.tmRow:not(:disabled):hover{background:var(--float)}
+.tmRow b{font-weight:550}
+.tmRow :is(b,small),.tmIdentity span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tmRow small>img{vertical-align:-4px;margin-right:4px}
+button.tmRow:not(:disabled):hover{background:var(--haze)}
 button.tmRow:not(:disabled):hover>svg:last-child{color:var(--brand)}
-.tmRow:focus-visible{outline-offset:-3px}
+.tmRow:focus-visible{outline-offset:-2px}
 .tmTitle{display:grid;gap:4px;min-width:0}
-.tmTitle b,.tmTitle small,.tmIdentity span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.tmIdentity{gap:6px;min-width:0;font-weight:520;color:var(--ink)}
+.tmTitle :is(b,small){white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tmIdentity{min-width:0;font-weight:550;color:var(--ink)}
 /* As wide as a brand mark, so names in a column start at one line. */
-.tmIdentity>.lucide{width:20px}
-.tmRoute{min-width:0;color:var(--soft);gap:8px}
-.tmDate{font-size:11.5px;color:var(--soft);font-variant-numeric:tabular-nums}
-.tmDate{text-align:right}
-.tmBody{padding:13px 15px;background:var(--float);border:1px solid var(--rule);border-radius:10px;overflow-wrap:anywhere}
+.tmIdentity>:first-child{width:20px;flex-shrink:0}
+.memory .tmIdentity{font-weight:430;color:var(--text)}
+.tmRoute{min-width:0}
+.tmChannel{white-space:nowrap;font-size:12px;color:var(--soft)}
+.tmChannel>*{margin-left:8px;font-size:12px}
+.tmDate{font-size:12px;color:var(--soft);font-variant-numeric:tabular-nums;text-align:right}
+.tmBody{padding:12px 16px;background:var(--float);border-radius:10px;overflow-wrap:anywhere}
 .tmBody>.md{max-height:42vh;overflow:auto}
-.tmDialog .field textarea{font:inherit;font-size:13px;line-height:1.6}
+.tmDialog .field textarea{font:inherit;line-height:20px}
 .tmDialog .bad{color:var(--bad)}
 @container team (max-width:590px){
-  .tmControls .push{display:none}
-  .tmRow,div.tmRow{grid-template-columns:minmax(0,1fr) auto;gap:8px;padding:12px}
-  .tmRow>svg:first-child{display:none}
-  .tmRow>.tmTitle:first-of-type{grid-column:1/-1}
-  .tmDate{display:none}
-  .tmTabs{gap:14px}
-  .tmTabs button{font-size:12px}
-  .tmControls .search{max-width:none}
-}
-@container team (max-width:390px){
-  .tmTabs button>svg{display:none}
-  .tmHeader .tmSymbol{display:none}
-  .tmSetup{padding:0}
+  .tm .filterRow .push{display:none}
+  .memory .tmRow{grid-template-columns:20px minmax(0,1fr) auto 16px}
+  .memory .tmIdentity{display:none}
+  .mail .tmRow{grid-template-columns:minmax(0,1fr) auto 16px;padding-block:8px}
+  .mail .tmRow small{grid-row:2;grid-column:1;padding-left:28px}
+  .mail .tmRow>svg{grid-row:1/3;grid-column:3}
+  .mail .tmDate{display:none}
+  .members .tmRow{grid-template-columns:minmax(0,1fr) auto 28px;padding-block:8px}
+  .members .tmRow small:first-of-type{grid-row:2;grid-column:1;padding-left:28px}
+  .members .tmDate{grid-row:2;grid-column:2}
+  .members .tmChannel{text-align:right}
 }
 
-.tmSharing{background:var(--haze);border:1px solid var(--tint-edge);border-radius:10px;padding:14px 16px;
-  display:grid;gap:9px;font-size:12.5px}
+.tmSharing{background:var(--haze);border-radius:10px;padding:16px;display:grid;gap:8px}
 .tmSharing .tmControls{justify-content:flex-end}
 .tmDialog .tmForget{color:var(--bad)}
 
 .tmReceipt{max-width:100%;text-align:left;overflow-wrap:anywhere}
-.tmPreview{display:grid;gap:8px;padding:13px;background:var(--float);border-radius:10px;border:1px solid var(--rule)}
-.tmPreviewTitle{display:flex;align-items:center;gap:8px;font-weight:560;color:var(--ink)}
-.tmPreview textarea{line-height:1.55;min-height:80px;max-height:35vh}
+.tmPreview{display:grid;gap:8px;padding:12px;background:var(--float);border-radius:10px}
+.tmPreviewTitle{display:flex;align-items:center;gap:8px;font-weight:550;color:var(--ink)}
+.tmPreview textarea{line-height:20px;min-height:80px;max-height:35vh}
 
-.tmRun{display:grid;justify-items:start;gap:7px;padding:13px 15px;background:var(--haze);border:1px solid var(--tint-edge);border-radius:10px}
+.tmRun{display:grid;justify-items:start;gap:8px;padding:12px 16px;background:var(--haze);border-radius:10px}
 .tmRun .btn{max-width:100%;white-space:normal;overflow-wrap:anywhere}
-.tmRunMark{display:inline-grid;place-items:center;flex-shrink:0;width:21px;height:21px;border-radius:6px;background:var(--paper);color:var(--ink)}
+.tmRunMark{display:inline-grid;place-items:center;flex-shrink:0;width:20px;height:20px;border-radius:6px;background:var(--paper);color:var(--ink)}
 
 dialog.tmWork{width:min(610px,94vw)}
-.tmWorkScope,.tmWorkResult,.tmWorkResult>span{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.tmWorkScope,.tmWorkResult,.tmWorkResult>span{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .tmWorkScope,.tmWorkResult{justify-content:space-between;font-size:12px;color:var(--soft)}
 .tmWorkScope{font-variant-numeric:tabular-nums}
-.tmWorkScope b{padding:5px 8px;border-radius:6px;color:var(--brand);background:var(--haze);font-weight:550}
-.tmWork .search{max-width:none}
-.tmWorkList{border:1px solid var(--rule);border-radius:10px;overflow:hidden}
-.tmWorkList>p,.tmRequest{padding:11px 13px}
-.tmRequest+.tmRequest{border-top:1px solid var(--rule)}
+.tmWorkScope b{color:var(--brand);font-weight:550}
+.tmWork .search{width:auto}
+.tmWorkList{border-top:1px solid var(--rule)}
+.tmWorkList>p,.tmRequest{padding:12px 0}
+.tmRequest{display:grid;gap:8px;min-width:0;border-bottom:1px solid var(--rule)}
 .tmRequest[data-selected=true]{background:var(--haze)}
-.tmRequest{display:grid;gap:9px;min-width:0}
-.tmWorkLine{display:flex;align-items:center;gap:10px;font-size:12.5px;min-width:0}
+.tmWorkLine{display:flex;align-items:center;gap:8px;min-width:0}
 .tmWorkLine>label{flex:1;display:flex;gap:12px;align-items:center;min-width:0}
 .tmWorkLine>label:has(input:enabled){cursor:pointer}
-.tmWorkLine input{width:15px;height:15px}
-.tmWorkLine label>span{min-width:0;display:grid;gap:5px}
-.tmWorkLine .tmRoute{font-size:12px;flex-wrap:wrap;gap:4px 7px}
-.tmWorkLine .tmRoute small{font-size:11.5px}
-.tmWorkLine .iconButton{flex-shrink:0;width:28px;height:28px}
+.tmWorkLine input{width:16px;height:16px}
+.tmWorkLine label>span{min-width:0;display:grid;gap:4px}
+.tmWorkLine .tmRoute{font-size:12px;flex-wrap:wrap;gap:4px 8px}
+.tmWorkLine .iconButton{flex-shrink:0}
 .tmCost{font-variant-numeric:tabular-nums;color:var(--soft);font-size:12px}
-.tmWork .tmBody{font-size:12.5px}
 .tmWork .tmBody>.md{max-height:180px}
 .tmWork .modalActions .secondary{font-size:12px}
-.tmWorkSummary{padding:13px 15px;display:grid;gap:6px;background:var(--float);border:1px solid var(--rule);border-radius:10px;
-  font-size:12.5px;font-variant-numeric:tabular-nums}
-.tmWorkSummary b{font-weight:600}
+.tmWorkSummary{padding:12px 16px;display:grid;gap:8px;background:var(--float);border-radius:10px;font-variant-numeric:tabular-nums}
 @media(max-width:520px){
-  .tmWorkLine{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px}
+  .tmWorkLine{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}
   .tmWorkLine .iconButton{grid-area:1/2/3}
-  .tmWorkLine:has(input) .tmCost{padding-left:27px}
+  .tmWorkLine:has(input) .tmCost{padding-left:28px}
   .tmWork .modalActions .secondary{flex-basis:100%}
 }
 
-.tmThread{font-size:13px;padding:10px 12px;border:1px solid var(--rule);border-radius:9px;overflow-wrap:anywhere}
+.tmThread{overflow-wrap:anywhere}
 .tmThread .caption{min-width:0}
 .tmThread .link{flex-shrink:0}
 
-.tmRelay{display:grid;gap:8px;min-width:0;border-top:1px solid var(--rule);padding:15px 0 2px}
+.tmRelay{display:grid;gap:8px;min-width:0;border-top:1px solid var(--rule);padding:16px 0 0}
 .tmRelay b,.tmRelayRow{display:flex;align-items:center;gap:8px;overflow-wrap:anywhere;min-width:0}
-.tmRelay b{font-size:13px;font-weight:560}
+.tmRelay b{font-weight:550}
 .tmRelay .tmRelayCheck{font-size:12px;color:var(--brand)}
-.tmRelay .link{justify-self:start;display:inline-flex;align-items:center;gap:5px;overflow-wrap:anywhere}
+.tmRelay .link{justify-self:start;display:inline-flex;align-items:center;gap:4px;overflow-wrap:anywhere}
 .tmRelayRow{align-items:end;flex-wrap:wrap}
 .tmRelayRow .field{flex:1 1 180px;min-width:0}
-.tmRelayRow .field select{min-height:34px;min-width:0}
+.tmRelayRow .field select{min-width:0}
 .tmRelayRow .caption{margin-right:auto}
-.tmRelayRow .btn{min-height:34px}
 
-.tmClient h2,.tmProvider,.tmGrant{display:flex;align-items:center;gap:9px}
+.tmClient h2,.tmProvider,.tmGrant{display:flex;align-items:center;gap:8px}
 .tmProvider select{flex:1;min-width:0}
-.tmClient .field textarea[readonly]{font:12px/1.5 var(--mono,monospace);overflow:auto;user-select:text;-webkit-user-select:text}
-.tmGrant{align-items:flex-start;line-height:1.45;font-size:13px;color:var(--ink)}
+.tmClient .field textarea[readonly]{font:12px/20px var(--mono,monospace);overflow:auto;user-select:text;-webkit-user-select:text}
+.tmGrant{align-items:flex-start;color:var(--ink)}
 .tmGrant input{margin:2px 0 0}
-.tmGrant small{display:block;color:var(--soft);font-size:12px;margin-top:4px}
+.tmGrant small{display:block;margin-top:4px}
 
 .tmRelay>.btn{justify-self:start}
 .tmOrigin,.tmOrigin h3{display:flex;align-items:center;gap:8px}
@@ -148,9 +125,8 @@ dialog.tmWork{width:min(610px,94vw)}
 .tmOrigin details{color:var(--soft);font-size:12px;max-width:100%}
 .tmOrigin details[open]{width:100%}
 .tmOrigin summary{cursor:pointer}
-.tmOrigin code{font-size:11px;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}
+.tmOrigin code{overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}
 .tmFocus .field{min-width:0}
-.tmFocusRoute{display:flex;gap:6px;flex-wrap:wrap}
-.tmFocusRoute span{display:inline-flex;align-items:center;gap:5px;font-size:12px;min-width:0;
-  overflow-wrap:anywhere;padding:3px 7px;border:1px solid var(--rule);border-radius:6px}
+.tmFocusRoute{display:flex;gap:8px 12px;flex-wrap:wrap}
+.tmFocusRoute span{display:inline-flex;align-items:center;gap:4px;font-size:12px;min-width:0;overflow-wrap:anywhere}
 .tmFocus .tmRelayRow{justify-content:flex-end}
