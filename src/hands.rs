@@ -524,7 +524,15 @@ impl Hands {
 
     /// All an agent can do passes through here.
     fn call(&mut self, verb: &Verb) -> Result<Answer> {
-        let answer = self.perform(verb);
+        let answer = self.perform(verb).and_then(|(text, picture)| {
+            if let Err(error) = self.running() {
+                if let Some(file) = picture {
+                    fs::remove_file(file)?;
+                }
+                return Err(error);
+            }
+            Ok((text, picture))
+        });
         if let Err(error) = &answer {
             let (what, app) = verb.parts();
             let reason = error.to_string();
@@ -659,7 +667,10 @@ impl Hands {
     fn look(&mut self, read: Read, longest: usize) -> Result<View> {
         let end = Instant::now() + SLOW;
         let look = loop {
-            match self.desk()?.look(read) {
+            self.running()?;
+            let look = self.desk()?.look(read);
+            self.running()?;
+            match look {
                 Err(_) if Instant::now() < end => sleep(TICK),
                 look => break look?,
             }
@@ -702,7 +713,9 @@ impl Hands {
         let mut last: Option<View> = None;
         loop {
             sleep(TICK);
-            let view = match self.look(read, 200) {
+            let look = self.look(read, 200);
+            self.running()?;
+            let view = match look {
                 Ok(view) => view,
                 // An app that is busy with the last action can't answer.
                 Err(_) if start.elapsed() <= longest => continue,
@@ -882,7 +895,9 @@ impl Hands {
         let end = Instant::now() + Duration::from_secs(seconds.min(LONGEST_WAIT));
         let mut first = None;
         loop {
+            self.running()?;
             let look = self.desk()?.look(Read::Full);
+            self.running()?;
             match look.map(|l| View::new(l, 200)) {
                 Ok(view) => {
                     let before = first.as_ref().unwrap_or(&view);
@@ -905,7 +920,6 @@ impl Hands {
                 // The end of what keeps it busy may be what the agent waits for.
                 Err(error) => ensure!(Instant::now() < end, error),
             }
-            self.running()?;
             sleep(TICK * 2);
         }
     }
