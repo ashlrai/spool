@@ -12,6 +12,7 @@ import re
 import stat
 import subprocess
 import sys
+import unicodedata
 
 SHORTCUTS = "/usr/bin/shortcuts"
 ALIAS = r"[a-z][a-z0-9_-]{0,63}"
@@ -77,6 +78,7 @@ def packet(args, action, reviewed=None):
     body = row["text"]
     check(isinstance(body, str) and len(body) <= 4096 and body.strip()
           and not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]", body)
+          and not any(unicodedata.category(char) == "Cf" for char in body)
           and len(body.encode("utf-8")) <= 4096)
     return row
 
