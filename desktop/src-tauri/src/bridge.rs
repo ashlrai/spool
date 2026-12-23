@@ -396,6 +396,7 @@ impl Bridge {
             | Request::NameFactory { .. }
             | Request::DismissFactory { .. }
             | Request::MenuBar { .. }
+            | Request::Companion { .. }
             | Request::PrivacySettings {}
             | Request::OpenPage { .. }
             | Request::Restart { .. }
@@ -425,6 +426,7 @@ impl Bridge {
                 return Ok(Value::Null);
             }
             Request::MenuBar { on } => return self.switch_menu_bar(on),
+            Request::Companion { on } => return self.switch_companion(on),
             Request::Factories {}
             | Request::OpenFactory { .. }
             | Request::NameFactory { .. }

@@ -221,6 +221,10 @@ pub enum Request {
     MenuBar {
         on: Option<bool>,
     },
+    /// Whether the companion stands on the desktop. Without `on` it only asks.
+    Companion {
+        on: Option<bool>,
+    },
     /// End, and open again where the page and the window stand now. `seen` says
     /// whether anything of the window was in sight.
     Restart {
