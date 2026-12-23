@@ -5,14 +5,13 @@ Stems and round reels, as in the wordmark. Two o's in a row become the endless
 thread, in its own two colors, so every "tool", "loop" and "pool" carries it.
 Text keeps its capitals in the page and shows them as small letters, like the
 name does. Figures all take the same room, so they stand in columns. Needs
-fontTools and brotli.
+fontTools and brotli for the font, and nothing for `site/letters.json`, the
+same shapes for the pictures that the website draws.
 """
+import json
 import math
+import re
 from pathlib import Path
-
-from fontTools.fontBuilder import FontBuilder
-from fontTools.pens.cu2quPen import Cu2QuPen
-from fontTools.pens.ttGlyphPen import TTGlyphPen
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "site/spool.woff2", ROOT / "desktop/public/fonts/spool.woff2"
@@ -21,6 +20,14 @@ TALL, LOW = 148, -50
 FIGURE = 110  # The room that each figure takes.
 # The thread in front and the one behind: on paper, at night and on dye.
 COLORS = [("3f4bd1", "a2afff"), ("a2afff", "5a68dd"), ("ffffff", "8f9bff")]
+SIGNS = {".": "period", ",": "comma", "'": "quoteright", "\u2019": "quoteright", "-": "hyphen", "\u2014": "emdash",
+         "?": "question", ":": "colon", "%": "percent", "\u2026": "ellipsis", "<": "less", ">": "greater", " ": "space",
+         **{str(i): f"figure{i}" for i in range(10)}}
+ROUND = "a c d e g o o_o q"
+KERN = """
+          pos r @round -30; pos r [period comma] -70; pos [v y w] @round -22; pos @round [v y w] -14;
+          pos [v y w] [period comma] -70; pos k @round -26; pos f @round -26; pos t @round -10;
+          pos r t 12; pos r y 14; pos e v -12; pos e t -8; pos o_o t -8; pos quoteright s -20;"""
 
 
 def sweep(x, y, r, a, b):
@@ -188,34 +195,56 @@ def letters():
     }
 
 
-def main():
-    drawn, glyphs, widths = letters(), {}, {}
+def shapes():
+    """The curves of each letter and the room it takes, in the units of the font."""
+    drawn, out = letters(), {}
     for i, contours in enumerate(figures()):
         across = [p[0] for c in contours for p in [c[0], *(s[-1] for s in c[1:])]]
         drawn[f"figure{i}"] = ((FIGURE - min(across) - max(across)) / 2, 0, contours)
     for name, (left, right, contours) in drawn.items():
         ends = [p[0] for c in contours for p in [c[0], *(s[-1] for s in c[1:])]] or [0]
+        at = lambda p: (round((p[0] + left) * UNIT), round(p[1] * UNIT))
+        width = FIGURE if name.startswith("figure") else left + max(ends) + right
+        out[name] = round(width * UNIT), [[at(start), *(tuple(map(at, part)) for part in parts)] for start, *parts in contours]
+    return out
+
+
+def sheet():
+    """What the website needs to draw a line of text: for each letter its room and
+    its outline as numbers, two for a line and six for a curve, and for each pair
+    that wants it how much closer it stands."""
+    drawn = shapes()
+    name = {**{c: c for c in drawn if len(c) == 1}, **SIGNS, "oo": "front", "behind": "behind"}
+    group = lambda text: (ROUND if text == "@round" else text.strip("[]")).split()
+    sign = {n: c for c, n in name.items() if c != "'"} | {"o_o": "oo"}
+    pairs = [(sign[a] + " " + sign[b], int(by)) for left, right, by in re.findall(r"pos (\[.*?\]|\S+) (\[.*?\]|\S+) (-?\d+);", KERN)
+             for a in group(left) for b in group(right)]
+    flat = lambda contour: [contour[0], *([n for p in part for n in p] for part in contour[1:])]
+    letters = {c: [drawn[n][0], [flat(contour) for contour in drawn[n][1]]] for c, n in name.items()}
+    return json.dumps({"letters": letters, "pairs": dict(pairs)}, separators=(",", ":")).replace('],"', '],\n"') + "\n"
+
+
+def main():
+    (ROOT / "site/letters.json").write_text(sheet())
+    from fontTools.fontBuilder import FontBuilder
+    from fontTools.pens.cu2quPen import Cu2QuPen
+    from fontTools.pens.ttGlyphPen import TTGlyphPen
+    drawn, glyphs, widths = shapes(), {}, {}
+    for name, (width, contours) in drawn.items():
         pen = TTGlyphPen(None)
         curved = Cu2QuPen(pen, 0.6)
-        at = lambda p: (round((p[0] + left) * UNIT), round(p[1] * UNIT))
         for start, *parts in contours:
-            curved.moveTo(at(start))
+            curved.moveTo(start)
             for part in parts:
-                (curved.curveTo if len(part) == 3 else curved.lineTo)(*map(at, part))
+                (curved.curveTo if len(part) == 3 else curved.lineTo)(*part)
             curved.closePath()
-        glyphs[name] = pen.glyph()
-        widths[name] = round((left + max(ends) + right) * UNIT) if contours else round((left + right) * UNIT)
-        if name.startswith("figure"):
-            widths[name] = FIGURE * UNIT
+        glyphs[name], widths[name] = pen.glyph(), width
     order = [".notdef", *(n for n in drawn if n != ".notdef")]
-    marks = {".": "period", ",": "comma", "'": "quoteright", "\u2019": "quoteright", "-": "hyphen", "\u2014": "emdash",
-             "?": "question", ":": "colon", "%": "percent", "\u2026": "ellipsis", "<": "less", ">": "greater", " ": "space"}
-    marks |= {str(i): f"figure{i}" for i in range(10)}
     both = {c: n for n in order if len(n) == 1 for c in (n, n.upper())}
 
     font = FontBuilder(1000, isTTF=True)
     font.setupGlyphOrder(order)
-    font.setupCharacterMap({ord(c): n for c, n in {**both, **marks}.items()})
+    font.setupCharacterMap({ord(c): n for c, n in {**both, **SIGNS}.items()})
     font.setupGlyf(glyphs)
     for name in order:
         glyph = font.font["glyf"][name]
@@ -228,14 +257,11 @@ def main():
     font.setupOS2(version=4, sTypoAscender=TALL * UNIT, sTypoDescender=LOW * UNIT, sTypoLineGap=0, usWinAscent=800,
                   usWinDescent=300, sxHeight=520, sCapHeight=520, usWeightClass=800, fsSelection=0x80)
     font.setupPost(keepGlyphNames=False)
-    font.addOpenTypeFeatures("""
-        feature liga { sub o o by o_o; } liga;
-        feature kern {
-          @round = [a c d e g o o_o q];
-          pos r @round -30; pos r [period comma] -70; pos [v y w] @round -22; pos @round [v y w] -14;
-          pos [v y w] [period comma] -70; pos k @round -26; pos f @round -26; pos t @round -10;
-          pos r t 12; pos r y 14; pos e v -12; pos e t -8; pos o_o t -8; pos quoteright s -20;
-        } kern;
+    font.addOpenTypeFeatures(f"""
+        feature liga {{ sub o o by o_o; }} liga;
+        feature kern {{
+          @round = [{ROUND}];{KERN}
+        }} kern;
     """)
     font.setupCOLR({"o_o": [("front", 0), ("behind", 1)]}, version=0)
     font.setupCPAL([[tuple(int(c[i : i + 2], 16) / 255 for i in (0, 2, 4)) + (1,) for c in pair] for pair in COLORS])

@@ -31,9 +31,10 @@ const accounts:Account[]=([['claude','Claude subscription','Anthropic','claude-c
   ['zai','GLM Lite','Z.ai','zai',['glm'],[limit('glm-week','Weekly',{tightest:true})]],['studio','studio',undefined,'qwen',['qwen'],[]],['cedar','cedar',undefined,'gemma',['local'],[]]] as [string,string,string|undefined,string,string[],Limit[]][])
   .map(([id,name,maker,mark,workers,limits])=>({id,name,maker,mark,workers,limits,kind:maker?'Subscription':'Local model',state:id==='zai'?'signed_out':id==='openai'?'used_up':'ready',groups:[id]}))
 for(const a of accounts)if(a.maker)for(const id of a.workers)Object.assign(workers[id],{account:a.name,provider:{'claude-code':'claude',antigravity:'agy',zai:'glm'}[a.mark!]??a.mark})
-// Two that no agent works with: an old reading, and one that was never read.
+// Three that no worker belongs to: an old reading, one that was never read, and one without a limit.
 accounts.push({id:'claude-duet',name:'Claude Duet',kind:'Persistent agent',maker:'Anthropic',mark:'claude-duet',state:'old',groups:[],workers:[],limits:[{id:'duet-week',name:'Weekly credit',state:'old',percent_left:74,resets_at:now+2*day,read_at:now-21*hour,tightest:true}]},
-  {id:'openai',name:'OpenAI organization',kind:'API credit',maker:'OpenAI',mark:'openai',state:'unread',never_read:true,fix:'page',groups:[],workers:[],limits:[{id:'openai-grant',name:'Credit',state:'unread',tightest:true}]})
+  {id:'openai',name:'OpenAI organization',kind:'API credit',maker:'OpenAI',mark:'openai',state:'unread',never_read:true,fix:'page',groups:[],workers:[],limits:[{id:'openai-grant',name:'Credit',state:'unread',tightest:true}]},
+  {id:'chatgpt-dot',name:'OpenAI Dot',kind:'Persistent agent',maker:'OpenAI',mark:'chatgpt-dot',state:'no_limit',groups:[],workers:[],limits:[]})
 
 const areas=['csv-import','date-parser','search','invoices','login','export','tax-rules','printer','undo','shortcuts','backup','calendar','attachments-of-old-messages','themes','units']
 const job=(i:number,status:string,ago:number,more:Partial<Job>={}):Job=>{
@@ -96,8 +97,9 @@ const signedIn=(state:string,...workers:string[])=>({state,evidence:'status',wor
 const accessReport={...head,machines:each(host=>({scan_failed:false,fresh:true,observed_at:now-600,platform:host===2?'linux':'macos',providers:{claude:signedIn('signed_in','opus','sonnet'),codex:signedIn(host?'signed_out':'signed_in','codex'),
   grok:signedIn('signed_in','grok'),agy:signedIn('signed_in','agy'),devin:signedIn(host?'missing':'signed_in','devin'),gemini:signedIn('missing')}}))}
 const topology={...head,nodes:[...hosts.map(id=>({id:'host:'+id,kind:'host',label:id,state:'fresh',observed_at:now-60,evidence:['observed']})),
-  ...['codex','claude','grok','ollama'].map(id=>({id:'tool:local:'+id,kind:'tool',label:id,provider:id,surface:'cli',state:id==='codex'?'signed_out':'signed_in',evidence:['found'],observed_at:now-900}))],
-  edges:['codex','claude','grok','ollama'].map(id=>({from:'tool:local:'+id,to:'host:local',relation:'runs_on'}))}
+  ...['codex','claude','grok','ollama'].map(id=>({id:'tool:local:'+id,kind:'tool',label:id,provider:id,surface:'cli',state:id==='codex'?'signed_out':'signed_in',evidence:['found'],observed_at:now-900})),
+  {id:'channel:dot',kind:'channel',label:'dot',state:'configured',evidence:[]},{id:'agent:planner',kind:'agent',label:'Planner',provider:'openai',surface:'agent',state:'observed',observed_at:now-300,evidence:[]}],
+  edges:[...['codex','claude','grok','ollama'].map(id=>({from:'tool:local:'+id,to:'host:local',relation:'runs_on'})),{from:'agent:planner',to:'channel:dot',relation:'uses'}]}
 
 const models={...head,checks:{},release_checked_at:now-7200,release_fresh:true,release_failed:false,
   releases:{version:1,observed_at:now-7200,providers:Object.fromEntries(['codex','agy','claude','glm','grok'].map(id=>[id,{ids:[id+'-next',id+'-small'],ok:true}]))},
@@ -120,8 +122,8 @@ const traceSummary={...head,since:now-7*day,runs:420,unreadable:0,truncated:fals
   waste:[['retry','python -m pytest'],['reread','src/dates.py'],['idle',null],['failed_check',null]].map(([kind,target],i)=>({kind,worker:pick(writers,i),target,count:40-i*7,ms:(30-i*6)*minute*1000,runs:over.slice(i,i+3).map(j=>j.run)}))}
 
 const change=(i:number,state:string,more={})=>({job:job(i,'',0).id,area:pick(areas,i),angle:'tests',at:now-i*900,state,title:pick(['Read dates with two digits for the year','Keep the order of equal results','Say which row has no price','Close the file when an export fails'],i),by:pick(writers,i),judged_by:pick(writers,i+1),...more})
-const improve={...head,paused:false,running:true,waiting:9,branch:'spool/improve',landed:148,refused:21,nothing:12,broke:4,overtaken:3,granted_units:410,lines:5200,
-  open:running.map((_,i)=>change(i,i%4===3?'judging':'writing',{title:undefined,by:undefined,judged_by:undefined})),landings:Array.from({length:24},(_,i)=>change(20+i,'landed',{why:'The new test fails without the change.',commit:'a1b2c3d4e5f6'})),
+const improve={...head,paused:false,running:true,waiting:9,branch:'spool/improve',landed:148,refused:21,nothing:12,broke:4,overtaken:3,granted_units:410,lines:5200,unread:{changes:7},faults:{found:9,repaired:8,open:1},
+  open:running.map((_,i)=>change(i,i%4===3?'landing':'writing',{title:undefined,by:undefined,judged_by:undefined})),landings:Array.from({length:24},(_,i)=>change(20+i,'landed',{commit:'a1b2c3d4e5f6',...i<7?{judged_by:undefined}:i===8&&{fault:'A date without a year: It reads the day as the year.'}})),
   refusals:Array.from({length:6},(_,i)=>change(50+i,'refused',{why:'The test passes with the old code too, so it proves nothing.'})),
   workers:writers.map((id,i)=>({id,landed:60>>i,closed:70>>i})),areas:areas.map((id,i)=>({id,landed:20-i,closed:24-i,resting:i%6===5,missing:i===9?'src/keys.py':null})),
   delivery:{stage:'merged',commit:'a1b2c3d4e5f6',number:41,merged:40,released:'0.4.1',then:'released',waits:['Keep the order of equal results','Say which row has no price'],last:{at:now-4*hour,titles:['Read dates with two digits for the year']}},

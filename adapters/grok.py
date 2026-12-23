@@ -9,7 +9,6 @@ See docs/hosted.md for approval, status, recovery and independent verification.
 """
 
 import argparse
-from concurrent.futures import Future
 from contextlib import suppress
 import hashlib
 import http.client
@@ -19,15 +18,19 @@ from pathlib import Path
 import re
 import shutil
 import signal
-import ssl
 import stat
 import subprocess
 import sys
 import tempfile
-from threading import Thread
 import time
 import uuid
 
+
+
+if not globals().get("READY"):
+    import runpy
+    _runtime = runpy.run_path(str(Path(__file__).resolve().with_name("runtime.py")))
+    globals().update((key, _runtime[key]) for key in _runtime if not key.startswith("_"))
 
 BUILD = "api.cursor.com"
 GITHUB = "api.github.com"
@@ -56,45 +59,23 @@ def require(condition, reason="invalid_response"):
         raise Problem(reason)
 
 
-def encoded(value):
-    return json.dumps(
-        value, ensure_ascii=True, allow_nan=False, sort_keys=True, separators=(",", ":")
-    ).encode()
+encoded = canonical
 
 
 def decode(raw):
-    def unique(pairs):
-        result = dict(pairs)
-        require(len(result) == len(pairs))
-        return result
-
     def integer(s):
         require(len(s) <= 24)
         return int(s)
 
-    def invalid(_):
+    def invalid():
         raise Problem("invalid_response")
 
-    require(0 < len(raw) <= LIMIT)
-    value = json.loads(
-        raw.decode("utf-8"), object_pairs_hook=unique, parse_int=integer, parse_constant=invalid
-    )
-    require(isinstance(value, dict))
-    return value
+    return decode_object(raw, LIMIT, invalid, parse_int=integer)
 
 
 def bounded(fn, seconds):
     # Bound resolution and stalled pipes as well as socket operations.
-    future = Future()
-
-    def run():
-        try:
-            future.set_result(fn())
-        except Exception as exc:
-            future.set_exception(exc)
-
-    Thread(target=run, daemon=True).start()
-    return future.result(timeout=max(0, seconds))
+    return background(fn).result(timeout=max(0, seconds))
 
 
 def local_command(binary, args, cwd, env, deadline):
@@ -118,13 +99,7 @@ def local_command(binary, args, cwd, env, deadline):
     try:
         return bounded(read, deadline - time.monotonic())
     finally:
-        if child.poll() is None:
-            with suppress(OSError):
-                if WINDOWS:
-                    child.kill()
-                else:
-                    os.killpg(child.pid, signal.SIGKILL)
-            child.wait(timeout=1)
+        stop_child(child)
 
 
 def metadata():
@@ -202,20 +177,6 @@ def inventory(usage):
         pass
     return info
 
-
-def trust():
-    """Verify every certificate, without SSLKEYLOGFILE."""
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    context.load_default_certs()
-    # Python from python.org comes to a Mac with no root certificates. Use the
-    # set that macOS itself maintains, so a fresh computer can connect.
-    if (
-        sys.platform == "darwin"
-        and not context.cert_store_stats()["x509_ca"]
-        and not ssl.get_default_verify_paths().capath
-    ):
-        context.load_verify_locations("/etc/ssl/cert.pem")
-    return context
 
 
 def exchange(host, path, body=None):
@@ -400,15 +361,6 @@ def public_reference(spec):
     require(revision.get("sha") == commit, "public_reference_unavailable")
 
 
-def sync_directory(path):
-    if not WINDOWS:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-
-
 def directory(path, create=False):
     root = Path(path)
     if create:
@@ -428,13 +380,9 @@ def save_once(path, value):
     # Never overwrite an existing intent or follow a destination symlink.
     # Even a torn record blocks another submission until manually reconciled.
     try:
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0), 0o600)
+        write_once(path, encoded(value) + b"\n")
     except FileExistsError:
         raise Problem("already_exists") from None
-    with os.fdopen(fd, "wb") as stream:
-        stream.write(encoded(value) + b"\n")
-        stream.flush()
-        os.fsync(stream.fileno())
     sync_directory(path.parent)
 
 

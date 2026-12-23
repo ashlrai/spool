@@ -103,6 +103,31 @@ function SignInSteps({service,host,show,canCheck}:{
   </div>
 }
 
+/** The computers this session may ask, this one first. */
+function hosts(app:App,data:AccessReport|null){
+  return Object.entries(data?.machines??{}).filter(([id])=>app.session!.access.allIn||id==='local')
+    .sort(([a],[b])=>Number(b==='local')-Number(a==='local')||a.localeCompare(b))
+}
+/** The sign-ins somebody has to renew, tool by tool. */
+function ended(machines:[string,HostReport][],now:number){
+  return services.flatMap(service=>machines.flatMap(([host,m])=>{
+    const found=result(m,service,now)
+    return found===status.no||found.works&&found!==status.yes?[{service,host}]:[]
+  }))
+}
+export function signInsAnswer(app:App,data:AccessReport|null){
+  const machines=hosts(app,data), due=ended(machines,app.now)
+  if(!machines.some(([,m])=>m.observed_at||m.scan_failed))return null
+  if(!due.length)return services.some(s=>machines.some(([,m])=>result(m,s,app.now).works))
+    ?{lead:'No sign-in needs you',text:'Every tool that can tell says that it is signed in.'}
+    :{lead:'No sign-in is known now',text:'Check sign-ins asks each tool whether it is signed in.'}
+  const places=services.flatMap(service=>{
+    const at=due.filter(d=>d.service===service).map(d=>d.host==='local'?'this computer':d.host)
+    return at.length?[service.label+' on '+at.join(at.length===2?' and ':', ')]:[]
+  })
+  return {lead:due.length+(due.length===1?' sign-in needs you':' sign-ins need you'),text:places.join(', ')+'.'}
+}
+
 type Props={app:App;report:ReturnType<typeof useReport<AccessReport>>}
 
 export function AccessMatrix(props:Props){
@@ -111,12 +136,13 @@ export function AccessMatrix(props:Props){
 }
 
 function SignIns({app,report:{data,error,busy}}:Props){
-  const [service,setService]=useLasting('access.service',services[0])
-  const [host,setHost]=useLasting('access.host','local')
+  const [picked,pick]=useLasting<{service:Service;host:string}|null>('access.picked',null)
   const [frame,width]=useWidth<HTMLElement>(0)
   const fleet=app.session!.access.allIn
-  const machines=Object.entries(data?.machines??{}).filter(([id])=>fleet||id==='local')
-    .sort(([a],[b])=>Number(b==='local')-Number(a==='local')||a.localeCompare(b))
+  const machines=hosts(app,data)
+  // What needs somebody is open at first.
+  const {service,host}=picked??ended(machines,app.now)[0]??{service:services[0],host:'local'}
+  const setHost=(host:string)=>pick({service,host})
   const index=Math.max(0,machines.findIndex(([id])=>id===host))
   const columns=Math.min(4,Math.max(1,Math.floor((width-148)/135)))
   const start=Math.floor(index/columns)*columns
@@ -152,20 +178,20 @@ function SignIns({app,report:{data,error,busy}}:Props){
               {visible.map(([id,m])=>{
                 const Icon=id==='local'?Laptop:Server
                 return <th key={id} scope="col">
-                  <div className="amName"><Icon size={15}/><b title={hostName(id)}>{hostName(id)}</b></div>
+                  <div className="amName"><Icon size={16}/><b title={hostName(id)}>{hostName(id)}</b></div>
                   <small title={absolute(m.observed_at??null)}>
                     {[systems.get(m.platform??''),m.observed_at?elapsed(m.observed_at,app.now):'Not checked'].filter(Boolean).join(', ')}</small>
                 </th>
               })}
             </tr></thead>
             <tbody>{services.map(s=><tr key={s.id}>
-              <th scope="row"><div className="amName"><Brand id={s.mark} size={22}/><b>{s.label}</b></div></th>
+              <th scope="row"><div className="amName"><Brand id={s.mark} size={20}/><b>{s.label}</b></div></th>
               {visible.map(([id,m])=>{
                 const value=result(m,s,app.now)
                 return <td key={id}>
-                  <button className={'amCell '+value.tone} aria-pressed={s===service&&current[0]===id}
+                  <button className={'amCell '+value.tone} aria-pressed={s.id===service.id&&current[0]===id}
                     aria-label={s.label+' · '+hostName(id)+' · '+value.name} title={value.detail}
-                    onClick={()=>{setService(s);setHost(id)}}>
+                    onClick={()=>pick({service:s,host:id})}>
                     <Dot tone={value.tone}/>{value.name}
                   </button>
                 </td>
@@ -175,11 +201,11 @@ function SignIns({app,report:{data,error,busy}}:Props){
         </div>
         <div className="amDetails" role="region" aria-label="Sign-in details">
           <div>
-            <div className="amName"><Brand id={service.mark} size={23}/>
+            <div className="amName"><Brand id={service.mark} size={20}/>
               <h3>{service.label} on {current[0]==='local'?'this computer':current[0]}</h3>
             </div>
             <p>{outcome.detail}</p>
-            {command&&<small>Source · <code>{command}</code></small>}
+            {command&&<small>Asked with <code>{command}</code></small>}
             {outcome!==status.yes&&outcome!==status.missing&&<SignInSteps
               key={JSON.stringify([service.id,current[0],outcome.name])} service={service} host={current[0]}
               show={outcome===status.no&&!other} canCheck={!!service.source&&outcome!==status.unsupported}/>}
@@ -187,26 +213,27 @@ function SignIns({app,report:{data,error,busy}}:Props){
           <div>
             <h3>Agents with this sign-in</h3>
             {other&&!outcome.works&&<p className="amAlternative">
-              <Brand id={service.mark} size={19}/>
+              <Brand id={service.mark} size={20}/>
               <span>Already signed in on <b>{other.host==='local'?'this computer':other.host}</b>. That may be enough.</span>
             </p>}
             {routes.length?routes.map(route=>
               <button key={route.id} className="amRoute" aria-label={'Inspect '+route.id+' on '+hostName(route.host)}
                 onClick={()=>app.open({type:'agent',id:route.id})}>
-                <span><b>{route.label}</b>{!route.label.endsWith(' · '+hostName(route.host))&&' · '+hostName(route.host)}</span>
+                <span><b>{route.label}</b>{!route.label.endsWith(' · '+hostName(route.host))&&<small>{hostName(route.host)}</small>}</span>
                 <small>{route.state}</small><ArrowUpRight size={14}/>
               </button>):starter?<div className="amStarter">
                 <p>No agent here uses it. A new factory can start with this account.</p>
                 <button className="btn" disabled={app.pendingOp||app.working} title={app.working?'Finish the active queue before switching factories.':undefined}
                   onClick={()=>app.open({type:'factory',starter})}>
-                  <Brand id={service.mark} size={19}/>Create factory with {service.label}<ArrowUpRight size={14}/>
+                  <Brand id={service.mark} size={20}/>Create factory with {service.label}<ArrowUpRight size={14}/>
                 </button>
               </div>:<p>{outcome.works?'No agent here uses it.':'None is known to be signed in.'}</p>}
           </div>
         </div>
         {!fleet&&<p className="caption">Without all-in, only this computer is asked.</p>}
       </>}
-    {current&&fleet&&app.snapshot!.all_in&&<PeerSetup app={app} host={current[0]} select={setHost}
+    {/* This part can write on another computer, so only a person chooses it. */}
+    {current&&fleet&&app.snapshot!.all_in&&<PeerSetup app={app} host={picked?current[0]:'local'} select={setHost}
       machines={machines} disabled={busy} stale={!!error||!!app.readError}/>}
   </section>
 }

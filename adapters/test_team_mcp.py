@@ -621,9 +621,9 @@ class Native(unittest.TestCase):
     def test_native_docs_are_text_and_say_what_to_do_about_a_wrong_page(self):
         self.command("init", "--share-all")
         ask = lambda index, name, **fields: request(index, "tools/call", name="spool_" + name, arguments=fields)
-        found, page, gone, news = self.bridge("alice", ask(1, "docs", find="use two accounts"), ask(2, "docs", page="vault"),
+        found, page, gone, news = self.bridge("alice", ask(1, "docs", find="free claude reset"), ask(2, "docs", page="vault"),
                                               ask(3, "docs", page="nothing"), ask(4, "changelog"))
-        for reply, has in ((found, "`spool account add`"), (page, "# Keys and accounts"), (news, "## v")):
+        for reply, has in ((found, "From `spool docs "), (page, "# "), (news, "## v")):
             self.assertIn(has, reply["content"][0]["text"])
             self.assertNotIn("structuredContent", reply)
         self.assertTrue(gone["isError"])

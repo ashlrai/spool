@@ -10,7 +10,7 @@ use crate::{
     outcomes::Costs,
     pace,
     queue::{Queue, notes::Note},
-    sandbox,
+    sandbox, sign_ins,
     spec::*,
     store::*,
     trace::{long, many},
@@ -36,6 +36,9 @@ struct Receipt {
     status: String,
     #[serde(default)]
     stage: Option<String>,
+    /// When the limit that stopped it starts over.
+    #[serde(default)]
+    resets_at: Option<u64>,
 }
 
 enum Dispatch<'a> {
@@ -181,15 +184,39 @@ fn goal<'a>(mission: &'a Mission, last_time: &str, extra: Extra) -> Cow<'a, str>
 
 enum Outcome {
     Reply(Reply),
-    QuotaPaused,
+    /// Its limit is reached, and maybe until when.
+    QuotaPaused(Option<u64>),
     /// It ended without an answer, and how. Another agent can go on.
     Rejected(&'static str, Option<(&'static str, String)>),
     /// Its agent may still work, and where it got stuck.
     Unknown(anyhow::Error, Option<String>),
 }
 
-fn confirmed_pause(code: Option<i32>, raw: &[u8]) -> bool {
-    code == Some(75) && receipt(raw, "quota_paused").is_some()
+impl Outcome {
+    /// Whether its provider took the sign-in, if this shows it. Text that is no
+    /// proposal does not, because it can be the tool that asks to sign in.
+    fn signed_in(&self) -> Option<bool> {
+        match self {
+            Self::Reply(_) | Self::QuotaPaused(_) | Self::Rejected("edit_rejected", _) => {
+                Some(true)
+            }
+            Self::Rejected(_, Some(("stage", stage))) if stage == "signed_out" => Some(false),
+            _ => None,
+        }
+    }
+
+    /// Whether it stopped before its model said anything, and nobody knows why.
+    fn unexplained(&self) -> bool {
+        match self {
+            Self::Rejected("worker_stopped", Some(("stage", stage))) => stage == "transport",
+            Self::Rejected("worker_stopped" | "dispatch_declined", _) => true,
+            _ => false,
+        }
+    }
+}
+
+fn confirmed_pause(code: Option<i32>, raw: &[u8]) -> Option<Receipt> {
+    receipt(raw, "quota_paused").filter(|_| code == Some(75))
 }
 
 fn accepts_decline(worker: &Resource, account: &Group) -> bool {
@@ -209,6 +236,7 @@ fn accepts_decline(worker: &Resource, account: &Group) -> bool {
 fn receipt(raw: &[u8], status: &str) -> Option<Receipt> {
     let said: Receipt = crate::transport::object(raw).filter(|_| raw.len() <= 256)?;
     let known = said.stage.as_deref().is_none_or(valid_stage);
+    let known = known && (said.resets_at.is_none() || status == "quota_paused");
     (said.version == 1 && said.status == status && known).then_some(said)
 }
 
@@ -334,6 +362,38 @@ pub(crate) fn planned<'a>(
         }
     }
     planned
+}
+
+/// Those who cannot take a job, without the ones that the pool has switched
+/// off, unless the job asks for them by name.
+pub fn left_out(pool: &Pool, m: &Mission, mut excluded: Map<String>) -> Map<String> {
+    let counts = |key: &String| !pool.resources[key].disabled || m.allow_resources.contains(key);
+    excluded.retain(|id, _| workers(&pool.actions[id]).all(counts));
+    excluded
+}
+
+/// Why nobody can take a job, for the person who added it.
+fn nobody(pool: &Pool, m: &Mission, excluded: Map<String>) -> String {
+    let switch = "To switch one on, name it with spool init --connect in a new folder, or take \
+                  \"disabled\" from it in pool.json.";
+    if pool.resources.values().all(|r| r.disabled) {
+        return format!("Every worker in the pool is switched off. {switch}");
+    }
+    let mut on = left_out(pool, m, excluded.clone());
+    if on.is_empty() {
+        on = excluded;
+    }
+    let mut text = "Nobody can take this job now.".to_owned();
+    for (id, why) in &on {
+        text += &format!("\n  {id}: {why}");
+    }
+    if text.contains("resource disabled") {
+        text += &format!("\n{switch}");
+    }
+    if text.contains("observation for") || text.contains("collector unavailable") {
+        text += "\nspool usage --refresh says why a reading is missing.";
+    }
+    text
 }
 
 /// How the account of this worker is paid.
@@ -486,8 +546,7 @@ impl Engine<'_> {
         } else {
             self.deadline(action, ledger, at)
         };
-        let plan = |key: &String| matches!(billing(self.pool, key), "subscription" | "credit");
-        let included = workers(action).any(plan);
+        let included = self.included(action);
         let all_in = self.permissions.all_in;
         let early = |key: &String| ledger.early.contains(&self.pool.resources[key].group);
         let rank = match deadline {
@@ -497,6 +556,12 @@ impl Engine<'_> {
             None => 3,
         };
         (rank, deadline.unwrap_or(u64::MAX), all_in && !included)
+    }
+
+    /// Whether it draws on a plan or a credit that is there anyway.
+    pub(crate) fn included(&self, action: &Action) -> bool {
+        let plan = |key: &String| matches!(billing(self.pool, key), "subscription" | "credit");
+        workers(action).any(plan)
     }
 
     pub(crate) fn paid(&self, action: &Action) -> bool {
@@ -868,10 +933,8 @@ impl Engine<'_> {
         };
         ensure!(pool.actions.contains_key(&name), "unknown proposed action");
         if let Some(reason) = excluded.get(&name) {
-            bail!(
-                "ineligible action {name}: {reason}. Exclusions: {}",
-                serde_json::to_string(&excluded)?
-            );
+            ensure!(pin.is_none(), "{name} cannot take this job now: {reason}");
+            bail!(nobody(pool, self.mission, excluded));
         }
         Ok(Choice {
             why: match (pin, &compute) {
@@ -956,8 +1019,8 @@ impl Engine<'_> {
 
     fn outcome(&self, id: &str, role: &str, out: &crate::transport::Output) -> Result<Outcome> {
         let r = &self.pool.resources[id];
-        if confirmed_pause(out.code, &out.stdout) {
-            return Ok(Outcome::QuotaPaused);
+        if let Some(said) = confirmed_pause(out.code, &out.stdout) {
+            return Ok(Outcome::QuotaPaused(said.resets_at));
         }
         let rejection = match out.code {
             Some(65) => Some("edit_rejected"),
@@ -1203,8 +1266,11 @@ impl Engine<'_> {
                 .collect::<Vec<_>>()
         });
         let mut lost = None;
+        let (mut told, mut unexplained) = (vec![], vec![]);
         let ledger = Ledger::load(self.state)?;
         for ((id, key), (result, elapsed_ms, said)) in ids.iter().zip(keys).zip(results) {
+            told.extend(result.signed_in().map(|works| (key, works)));
+            unexplained.extend(result.unexplained().then_some(key));
             // However it ended, it cost something, and the price needs the model.
             let used = |mut detail: serde_json::Value| {
                 name::note(&mut detail, &self.pool.resources[key], &said, &ledger);
@@ -1221,11 +1287,11 @@ impl Engine<'_> {
                     }
                     rec.event(dir, kind, used(detail))?;
                 }
-                Outcome::QuotaPaused => {
+                Outcome::QuotaPaused(until) => {
                     // Keep the reservation charged. Record the group pause
                     // before joining so a crash can only leave a held call.
                     change(self.state, |l| {
-                        l.pause_group(self.pool, key, now());
+                        l.pause_group(self.pool, key, until, now());
                         Ok(())
                     })?;
                     rec.event(
@@ -1264,8 +1330,12 @@ impl Engine<'_> {
         )?;
         change(self.state, |l| {
             l.pending.remove(&rec.id);
+            for (key, works) in told {
+                sign_ins::heard(l, self.pool, key, works);
+            }
             Ok(())
         })?;
+        sign_ins::look(self.pool, self.state, unexplained.into_iter());
         if (role == "reader" || ids.iter().all(|id| !rec.replies.contains_key(id)))
             && !attempt.checkpoint_requested()?
         {
@@ -1765,9 +1835,9 @@ mod tests {
     fn quota_receipts_require_a_bounded_unambiguous_object_and_terminal_code() {
         let code = Some(75);
         let good = br#"{ "status": "quota_paused", "version": 1 }"#;
-        assert!(confirmed_pause(code, good));
+        assert!(confirmed_pause(code, good).is_some());
         for other in [None, Some(0), Some(1)] {
-            assert!(!confirmed_pause(other, good));
+            assert!(confirmed_pause(other, good).is_none());
         }
         for bad in [
             r#"[1,"quota_paused"]"#,
@@ -1777,9 +1847,9 @@ mod tests {
             r#"{"version":2,"status":"quota_paused"}"#,
             r#"{"version":1,"status":"quota_paused"}{}"#,
         ] {
-            assert!(!confirmed_pause(code, bad.as_bytes()));
+            assert!(confirmed_pause(code, bad.as_bytes()).is_none());
         }
-        assert!(!confirmed_pause(code, &[&[b' '; 256][..], good].concat()));
+        assert!(confirmed_pause(code, &[&[b' '; 256][..], good].concat()).is_none());
     }
 
     #[test]
@@ -1788,6 +1858,7 @@ mod tests {
         for stage in [
             "deadline",
             "transport",
+            "signed_out",
             "no_answer",
             "stream_decode",
             "session",

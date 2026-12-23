@@ -4,7 +4,7 @@ import { dispatch } from './dispatch'
 import { forget, stood, useLasting } from './lasting'
 import { useRenewal } from './Renewal'
 import type { Access, Asked, Catalog, Control, Draft, Factory, FactoryRow, History, LeadFocus, Maintenance, Operation, Page, Setup, Sheet, Snapshot, Turn, Workspace } from './types'
-import { leaderRouting, learnNames, workerName } from './model'
+import { leaderRouting, learnNames, ownName, workerName } from './model'
 
 const seconds=()=>Math.floor(Date.now()/1000)
 /** The time, every second. Only what counts seconds asks for it, as all of it is drawn again each time. */
@@ -256,7 +256,7 @@ export function useSpool(){
     const ws=await call<Workspace>(request)
     if(active.current!==token||ws.token!==token)return
     setSession(ws)
-    const meter=request.op==='grokMonitor'?'Grok':workerName(request.source)+' grant'
+    const meter=request.op==='grokMonitor'?'Grok':ownName(request.source)+' grant'
     tell(request.bindingSha256?'Watching the reviewed '+meter+' meter on this Mac.':meter+' monitoring stopped.')
   })
   const preview=(op:Extract<Operation,{op:'prepare'|'chooseTeamMission'}>|{op:'firstMission'|'chooseMission'},onReady?:()=>void)=>perform(async()=>{

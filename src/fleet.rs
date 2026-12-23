@@ -106,6 +106,7 @@ pub fn deliver<T: DeserializeOwned>(
                 .all(|b| b.is_ascii_alphanumeric() || b"_-.+".contains(&b))),
         "invalid inventory argument"
     );
+    let body = crate::transport::with_runtime_bytes(body);
     let (argv, env) = if host == LOCAL {
         let mut cmd = vec![PYTHON.into(), "-I".into(), "-S".into(), "-".into()];
         cmd.extend_from_slice(args);
@@ -156,7 +157,7 @@ pub fn deliver<T: DeserializeOwned>(
     let out = invoke(
         &argv,
         &std::env::temp_dir(),
-        &[body, files].concat(),
+        &[&body, files].concat(),
         timeout,
         512 * 1024,
         &env,
