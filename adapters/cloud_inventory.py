@@ -119,9 +119,14 @@ def computer_use():
 
 
 
-def system_root():
-    root = Path(os.environ.get("SystemRoot", ""))
+@lru_cache(maxsize=1)
+def validated_system_root(value):
+    root = Path(value)
     return root if root.is_absolute() and re.fullmatch(r"[A-Za-z]:", root.drive) else None
+
+
+def system_root():
+    return validated_system_root(os.environ.get("SystemRoot", ""))
 
 
 def environment(folder):
