@@ -1442,6 +1442,27 @@ fn thread_stop(stop: PathBuf) {
 }
 
 #[test]
+fn a_stop_during_a_read_withholds_the_matched_text() {
+    for (verb, args) in [
+        ("see", json!({"app":"Notes"})),
+        ("wait", json!({"app":"Notes","text":"Fixture note"})),
+    ] {
+        let mut room = Room::new(vec![text("Fixture note")]);
+        assert!(
+            room.ask(verb, args.clone())
+                .unwrap()
+                .contains("Fixture note")
+        );
+
+        let stop = room.stop();
+        room.change(|app| app.stop = Some(stop));
+        let error = room.fails(verb, args);
+        assert!(error.contains("stopped all hands"), "{error}");
+        assert!(!room.record().contains("Fixture note"));
+    }
+}
+
+#[test]
 fn nothing_is_done_for_a_call_that_was_cancelled_or_an_agent_that_left() {
     let mut room = Room::new(vec![part("Button", "Add", &["Press"])]);
     let client = Arc::new(Client::default());
@@ -1684,6 +1705,21 @@ fn no_picture_shows_what_another_process_put_into_the_window() {
     assert_eq!(room.log(), ["picture 7"; 2]);
     let again = room.fails("picture", picture);
     assert_eq!((again, room.log()), (answer, vec![]));
+}
+
+#[test]
+fn a_stop_during_a_picture_discards_the_capture() {
+    let mut room = Room::new(vec![text("Ready")]);
+    let picture = json!({"app":"Notes"});
+    let image = room.folder.path().join(".spool/hands.png");
+    let stop = room.stop();
+    room.change(|app| {
+        app.meanwhile = Some(Box::new(move |_| fs::write(&stop, "").unwrap()));
+    });
+    let error = room.fails("picture", picture);
+    assert!(error.contains("stopped all hands"), "{error}");
+    assert!(!image.exists());
+    assert_eq!(room.log(), ["picture 7"]);
 }
 
 #[test]
