@@ -599,6 +599,32 @@ fn a_refusal_on_the_command_line_is_plain_text() {
 }
 
 #[test]
+fn checking_a_saved_path_requires_names_and_keeps_the_existing_app_scope() {
+    let project = Project::new();
+    let (code, _, why) = project.spool(&["hands", "--worker", "maker", "check-path", "Demo"]);
+    assert_ne!(code, 0);
+    assert!(why.contains("<NAMES>"), "{why}");
+
+    let (code, answer, why) =
+        project.spool(&["hands", "--worker", "maker", "check-path", "Mail", "Add"]);
+    assert_eq!((code, answer.as_str()), (2, ""));
+    assert!(why.contains("is not one of your apps"), "{why}");
+
+    let (code, answer, why) = project.spool(&[
+        "hands",
+        "--worker",
+        "maker",
+        "--through",
+        ".",
+        "check-path",
+        "Demo",
+        "Add",
+    ]);
+    assert_eq!((code, answer.as_str()), (2, ""));
+    assert!(why.contains("An agent can only see, press"), "{why}");
+}
+
+#[test]
 fn only_requested_playback_includes_hands_outcomes() {
     let project = Project::new();
     project.run("maker");

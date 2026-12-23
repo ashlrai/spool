@@ -1822,6 +1822,75 @@ fn a_name_counts_only_when_nothing_else_has_it() {
 }
 
 #[test]
+fn a_saved_path_checks_names_without_using_the_controls() {
+    let mut room = Room::new(vec![field("Name", "", "Fixture note"), button("Add")]);
+    let names = ["Name".into(), "Add".into(), "Name".into()];
+    assert_eq!(
+        room.hands.check_path("Notes", &names).unwrap(),
+        json!({"checked":3})
+    );
+    let logged = record(&room.folder.path().join(".spool"));
+    assert_eq!(logged.len(), 1);
+    assert_eq!(
+        logged[0]["detail"],
+        json!({"worker":"w","did":"check-path","app":"Notes"})
+    );
+    assert!(room.log().is_empty());
+}
+
+#[test]
+fn a_saved_path_refuses_unverifiable_names_without_returning_app_data() {
+    let mut disabled = button("Disabled");
+    disabled.disabled = true;
+    let mut room = Room::new(vec![
+        button("Add"),
+        disabled,
+        field("Duplicate", "", "Fixture note"),
+        field("Duplicate", "", "Other note"),
+        field("Secret", "SecureTextField", "Fixture secret"),
+    ]);
+    for name in ["Missing", "Disabled", "Duplicate", "Secret"] {
+        let why = room
+            .hands
+            .check_path("Notes", &["Add".into(), name.into()])
+            .unwrap_err();
+        assert_eq!(
+            why.to_string(),
+            "Step 2 does not name a unique, usable control in the current view."
+        );
+    }
+    assert!(room.hands.check_path("Notes", &[]).is_err());
+    for name in [" ", "@r1234"] {
+        let why = room.hands.check_path("Notes", &[name.into()]).unwrap_err();
+        assert!(
+            why.to_string()
+                .contains("Step 1 needs an exact control name")
+        );
+    }
+    room.change(|app| app.cut = true);
+    assert!(room.hands.check_path("Notes", &["Add".into()]).is_err());
+    assert!(!room.record().contains("Fixture"));
+    assert!(room.log().is_empty());
+}
+
+#[test]
+fn a_saved_path_does_not_open_a_closed_app_or_return_after_a_stop() {
+    let mut room = Room::new(vec![button("Add")]);
+    let names = ["Add".into()];
+    room.change(|app| app.running = false);
+    let why = room.hands.check_path("Notes", &names).unwrap_err();
+    assert!(why.to_string().contains("Open it first"));
+    let stop = room.stop();
+    room.change(|app| {
+        app.running = true;
+        app.stop = Some(stop);
+    });
+    let why = room.hands.check_path("Notes", &names).unwrap_err();
+    assert!(why.to_string().contains("operator stopped all hands"));
+    assert!(room.log().is_empty());
+}
+
+#[test]
 fn every_answer_says_when_something_was_not_read() {
     let mut room = Room::new(vec![button("Add")]);
     let gone = json!({"app":"Notes","text":"Milk","gone":true});

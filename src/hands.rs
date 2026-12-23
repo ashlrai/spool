@@ -124,6 +124,13 @@ pub struct Options {
 enum Command {
     #[command(flatten)]
     Do(Verb),
+    /// Check saved control names in a running app without using them.
+    CheckPath {
+        app: String,
+        /// Exact control names in the saved path, not references.
+        #[arg(required = true, num_args = 1..)]
+        names: Vec<String>,
+    },
     /// Give one agent the same verbs as tools, over MCP stdio.
     Serve,
     /// Stop the hands of every agent on one computer.
@@ -548,6 +555,36 @@ impl Hands {
             self.note(what, &app, &[("failed", reason.into())])?;
         }
         answer
+    }
+
+    fn check_path(&mut self, app: &str, names: &[String]) -> Result<Value> {
+        ensure!(!names.is_empty(), "Give at least one control name.");
+        for (i, name) in names.iter().enumerate() {
+            ensure!(
+                !name.trim().is_empty() && !name.starts_with('@'),
+                "Step {} needs an exact control name, not a reference.",
+                i + 1
+            );
+        }
+        self.running()?;
+        let app = self.app(app)?;
+        ensure!(
+            self.desk()?.attach(&app.path, app.built)?,
+            "{} is not running. Open it first.",
+            app.name
+        );
+        self.running()?;
+        self.note("check-path", &app.name, &[])?;
+        let view = self.look(Read::Menus, 200)?;
+        for (i, name) in names.iter().enumerate() {
+            ensure!(
+                matches!(view.target(name), Ok(Some(_))),
+                "Step {} does not name a unique, usable control in the current view.",
+                i + 1
+            );
+        }
+        self.running()?;
+        Ok(json!({"checked": names.len()}))
     }
 
     fn perform(&mut self, verb: &Verb) -> Result<Answer> {
@@ -1188,6 +1225,9 @@ pub fn run(options: Options, pool: &Path, state: &Path) -> Result<Value> {
             return Ok(Value::Null);
         }
         (_, Some(_)) => bail!("An agent can only see, press, type, open, wait, picture and close."),
+        (Command::CheckPath { app, names }, None) => {
+            return Hands::new(&options, pool, state)?.check_path(app, names);
+        }
         (Command::Stop { .. }, None) => stop_on(&shared)?,
         (Command::Resume, None) if stopped(&shared)? => fs::remove_file(&stop)?,
         (Command::Resume | Command::Status { .. }, None) => (),
