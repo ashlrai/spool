@@ -311,7 +311,7 @@ mod tests {
         ];
         cli.command.splice(2..5, words.map(str::to_owned));
         let one = (8192 + INSTRUCTIONS + 3 * 1000) * 4 + 1000 * 10;
-        assert_eq!(most(&cli, at).unwrap(), 4 * one);
+        assert_eq!(super::most(&cli, at).unwrap(), 4 * one);
         cli.command.truncate(3);
         let why = credit.take("it", &cli, at).unwrap_err().to_string();
         assert!(why.starts_with("nothing bounds"), "{why}");
