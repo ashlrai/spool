@@ -45,9 +45,9 @@ Agents get different tasks, so a high share may only mean easy ones. To compare
 two ways of working on the same tasks, run an
 [experiment](protocol.md#compare-ways-of-working).
 
-It covers up to 365 days, starts with the newest runs and stops after 10,000 of them
-or 128 MiB. **Truncated** says when that happened. A run is saved after each of its
-calls, so a run last saved more than a day before the first day is not even read.
+It covers up to 365 days, starts with the newest runs and stops after 10,000 of them.
+**Truncated** says when that happened. A run is saved after each of its calls, so a run
+last saved more than a day before the first day is not even read.
 **Records** counts those that were, also when no call of theirs falls into these days.
 
 The names of your workers, accounts and models are in the report. Goals, code and

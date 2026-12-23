@@ -5,9 +5,8 @@ mod spend;
 use crate::{
     init,
     prices::Used,
-    queue,
     spec::{Map, Pool, hash, identifier, unique_map},
-    store::now,
+    store::{now, record_head, spread},
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -15,7 +14,6 @@ use serde_json::Value;
 use std::{
     collections::BTreeMap,
     fs,
-    io::Read,
     path::Path,
     time::{Duration, SystemTime},
 };
@@ -24,7 +22,6 @@ const DAY: u64 = 86_400;
 const DIRECTORY_LIMIT: usize = 65_536;
 const RECORD_LIMIT: usize = 10_000;
 const MAX_BODY: u64 = 8 * 1024 * 1024;
-const MAX_SCAN: u64 = 128 * 1024 * 1024;
 const MAX_CALLS: u64 = 100_000;
 const MAX_SERIES: usize = 1024;
 
@@ -632,79 +629,74 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
     // A run is saved after each of its calls, so one last saved before the window
     // has no call in it. The extra day is for a clock that was set back.
     let floor = SystemTime::UNIX_EPOCH + Duration::from_secs(report.since.saturating_sub(DAY));
-    let mut paths = Vec::new();
     let entries = fs::read_dir(&runs).with_context(|| {
         format!(
             "could not read {}. Check its permissions, then retry",
             runs.display()
         )
     })?;
-    for (i, entry) in entries.enumerate() {
-        if i == DIRECTORY_LIMIT {
-            report.coverage.truncated = true;
-            break;
+    let mut entries: Vec<_> = entries.take(DIRECTORY_LIMIT + 1).collect();
+    report.coverage.truncated = entries.len() > DIRECTORY_LIMIT;
+    entries.truncate(DIRECTORY_LIMIT);
+    let found = spread(&entries, |entry| -> Result<_> {
+        let entry = entry.as_ref().ok().context("entry")?;
+        let id = entry.file_name().into_string().ok().context("invalid id")?;
+        identifier(&id)?;
+        ensure!(entry.file_type()?.is_dir());
+        let meta = entry.path().join("record.json").symlink_metadata()?;
+        ensure!(meta.is_file());
+        let saved = meta.modified()?;
+        if saved < floor {
+            return Ok(None);
         }
-        let candidate = (|| -> Result<_> {
-            let entry = entry?;
-            let id = entry.file_name().into_string().ok().context("invalid id")?;
-            identifier(&id)?;
-            ensure!(entry.file_type()?.is_dir());
-            let meta = entry.path().join("record.json").symlink_metadata()?;
-            ensure!(meta.is_file());
-            let saved = meta.modified()?;
-            if saved < floor {
-                return Ok(None);
-            }
-            ensure!(meta.len() <= MAX_BODY);
-            Ok(Some((std::cmp::Reverse(saved), id, meta.len())))
-        })();
-        match candidate {
-            Ok(row) => paths.extend(row),
+        ensure!(meta.len() <= MAX_BODY);
+        Ok(Some((std::cmp::Reverse(saved), id)))
+    });
+    let mut records = Vec::new();
+    for row in found {
+        match row {
+            Ok(row) => records.extend(row),
             Err(_) => report.coverage.unreadable += 1,
         }
     }
-    paths.sort_unstable();
+    records.sort_unstable();
+    report.coverage.truncated |= records.len() > RECORD_LIMIT;
+    records.truncate(RECORD_LIMIT);
     let control = hash(&Map::from([(
         "slots.py".to_owned(),
         init::SOURCE.to_owned(),
     )]))?;
-    let mut bytes = Vec::new();
-    let mut left = MAX_SCAN;
-    for (i, (_, id, size)) in paths.into_iter().enumerate() {
-        if i == RECORD_LIMIT || size + 1 > left {
-            report.coverage.truncated = true;
-            break;
-        }
-        // Don't leak parse diagnostics, raw identifiers or filesystem paths.
-        let result = (|| -> Result<bool> {
-            let dir = runs.join(&id);
-            ensure!(dir.symlink_metadata()?.is_dir());
-            let file = queue::open_receipt(&dir.join("record.json"))?;
-            bytes.clear();
-            left -= size + 1;
-            file.take(size + 1).read_to_end(&mut bytes)?;
-            ensure!(bytes.len() as u64 == size);
-            let receipt: Receipt = serde_json::from_slice(&bytes)?;
-            let previous = receipt.pool_sha256 != report.pool_sha256;
-            let mut calls = receipt.calls(&id, (!previous).then_some(pool))?;
-            calls.retain(|c| (report.since..=report.as_of).contains(&c.at));
-            let qualification = receipt.qualification(&control);
-            // The marker only decides where calls in the window are counted.
-            // The receipt alone already decides that for a qualification.
-            let lead = !calls.is_empty()
-                && !qualification
-                && match dir.join("lead.json").symlink_metadata() {
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
-                    meta => {
-                        ensure!(meta?.is_file());
-                        true
-                    }
-                };
-            Ok(report.include(calls, previous, lead, qualification))
-        })();
-        match result {
-            Ok(true) => {}
-            Ok(false) => break,
+    let (since, as_of) = (report.since, report.as_of);
+    let revision = report.pool_sha256.clone();
+    // Don't leak parse diagnostics, raw identifiers or filesystem paths.
+    let read = spread(&records, |(_, id)| -> Result<_> {
+        let dir = runs.join(id);
+        ensure!(dir.symlink_metadata()?.is_dir());
+        let receipt: Receipt = record_head(&dir.join("record.json"), MAX_BODY)?;
+        let previous = receipt.pool_sha256 != revision;
+        let mut calls = receipt.calls(id, (!previous).then_some(pool))?;
+        calls.retain(|c| (since..=as_of).contains(&c.at));
+        let qualification = receipt.qualification(&control);
+        // The marker only decides where calls in the window are counted.
+        // The receipt alone already decides that for a qualification.
+        let lead = !calls.is_empty()
+            && !qualification
+            && match dir.join("lead.json").symlink_metadata() {
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+                meta => {
+                    ensure!(meta?.is_file());
+                    true
+                }
+            };
+        Ok((calls, previous, lead, qualification))
+    });
+    for row in read {
+        match row {
+            Ok((calls, previous, lead, qualification)) => {
+                if !report.include(calls, previous, lead, qualification) {
+                    break;
+                }
+            }
             Err(_) => report.coverage.unreadable += 1,
         }
     }
