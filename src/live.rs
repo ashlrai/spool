@@ -56,9 +56,7 @@ fn person(get: impl Fn(&str) -> Option<String>) -> bool {
 /// Whether the terminal is likely to have the signs made of dots.
 fn dots(get: impl Fn(&str) -> Option<String>) -> bool {
     let set = |name: &&str| get(name).filter(|value| !value.is_empty());
-    let words = ["LC_ALL", "LC_CTYPE", "LANG"]
-        .iter()
-        .find_map(|name| set(&name));
+    let words = ["LC_ALL", "LC_CTYPE", "LANG"].iter().find_map(set);
     let words = words.map(|words| words.to_lowercase().replace('-', ""));
     words.is_none_or(|words| words.contains("utf8")) && get("TERM").as_deref() != Some("linux")
 }

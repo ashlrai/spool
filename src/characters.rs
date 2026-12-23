@@ -105,7 +105,7 @@ fn wave(x: f64) -> f64 {
 fn turn(x: f64) -> f64 {
     let a = x.abs().min(1.0);
     let rest = 1.5707288 + a * (-0.2121144 + a * (0.074261 - a * 0.0187293));
-    let turn = 0.25 - (1.0 - a).sqrt() * rest / 6.283185307;
+    let turn = 0.25 - (1.0 - a).sqrt() * rest / std::f64::consts::TAU;
     if x < 0.0 { -turn } else { turn }
 }
 
@@ -386,7 +386,9 @@ impl Canvas {
         const BITS: [u32; 8] = [1, 8, 2, 16, 4, 32, 64, 128];
         let signs: Vec<char> = SIGNS.chars().collect();
         let signs: Vec<(char, [f64; 8])> = signs
-            .chunks_exact(9)
+            .as_chunks::<9>()
+            .0
+            .iter()
             .map(|s| {
                 (
                     s[0],
