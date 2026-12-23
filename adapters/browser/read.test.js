@@ -352,3 +352,21 @@ test("hidden subtrees and visible ancestors are checked once per read", () => {
   assert.deepEqual(run("anthropic", [button(), t], { labels: [] }), rows);
   assert.equal(checks, 1);
 });
+
+test("reject grant tables paginated by a form button or padded aria-label", () => {
+  const padded = () => element("button", { "aria-label": " Go to\nnext page " }, [], ">");
+  for (const extra of [
+    element("form", {}, [button("Next page")]),
+    element("form", {}, [padded()]),
+    padded(),
+  ]) {
+    assert.equal(run("openai", [button(), table(), extra]), null);
+  }
+  const hidden = element("form", { hidden: "" }, [button("Next page")]);
+  assert.deepEqual(run("openai", [button(), table(), hidden]), [credit]);
+  const t = table();
+  const foot = element("tfoot", {}, [element("button", { "aria-label": " Load more " }, [], "+")]);
+  foot.parentElement = t;
+  t.children.push(foot);
+  assert.equal(run("openai", [button(), t]), null);
+});

@@ -120,7 +120,7 @@ function readDashboard(source, account, labels, offers) {
   }
 
   function turnsPage(b) {
-    return [text(b), b.getAttribute("aria-label") || ""].some(v =>
+    return [text(b), clean(b.getAttribute("aria-label") || "")].some(v =>
       /^(?:(?:go to )?(?:next|previous|first|last)(?: page)?|(?:show|load) more)$/i.test(v));
   }
 
@@ -131,9 +131,10 @@ function readDashboard(source, account, labels, offers) {
     if (controls.length > 64) return false;
     let count = 0;
     for (const b of controls) {
-      if (!rendered(b) || b.closest("form,table") || b.querySelector(unsafe)) continue;
+      if (!rendered(b)) continue;
+      if (checkPages && !b.closest("table") && turnsPage(b)) return false;
+      if (b.closest("form,table") || b.querySelector(unsafe)) continue;
       if (text(b) === wanted) count++;
-      if (checkPages && turnsPage(b)) return false;
     }
     return count === 1;
   }
