@@ -97,6 +97,14 @@ fn quoted_text_is_one_word() {
 }
 
 #[test]
+fn escaped_quotes_stay_inside_a_quoted_word() {
+    let text = br#"xx "a \"b\" c" "d""#;
+    assert_eq!(odd::word(text, 4), 3..14);
+    assert_eq!(odd::word(text, 16), 15..18);
+    assert_eq!(odd::word(br#""a\\" "b""#, 7), 6..9);
+}
+
+#[test]
 fn a_huge_odd_text_does_not_flood_the_log() {
     let named = |example: String| {
         let failed = std::panic::catch_unwind(|| odd::each(vec![example], |_| panic!("broke")));
