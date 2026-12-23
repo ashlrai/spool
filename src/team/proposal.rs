@@ -143,6 +143,11 @@ fn regular(path: &Path, max: usize) -> Result<Vec<u8>> {
     Ok(data)
 }
 
+fn portable_path(name: &str) -> bool {
+    let well_formed = spec::source_path(name) && name.split('/').all(spec::windows_component);
+    well_formed && !name.chars().any(char::is_control) && review::visible(name)
+}
+
 fn signature(team: &Team, agent: &str) -> Result<String> {
     ensure!(
         key(agent) && !matches!(agent, OPERATOR | LEADER),
@@ -198,11 +203,8 @@ impl Offer {
                     .collect::<std::collections::BTreeSet<_>>()
                     .len()
                     == self.writable.len()
-                && self.files.iter().all(|(name, body)| spec::source_path(name)
-                    && name.split('/').all(spec::windows_component)
-                    && !name.chars().any(char::is_control)
+                && self.files.iter().all(|(name, body)| portable_path(name)
                     && portable.insert(name.to_lowercase())
-                    && review::visible(name)
                     && review::visible(body))
                 && review::visible(&self.goal)
                 && serde_json::to_vec(&self.packet())?.len() <= MAX_PACKET,

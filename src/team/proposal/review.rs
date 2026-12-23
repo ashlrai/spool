@@ -83,10 +83,7 @@ pub(super) fn inspect(
     );
     let mut candidate = snap.files;
     ensure!(
-        candidate.keys().all(|name| spec::source_path(name)
-            && name.split('/').all(spec::windows_component)
-            && !name.chars().any(char::is_control)
-            && visible(name)),
+        candidate.keys().all(|name| portable_path(name)),
         "expected portable source paths"
     );
     for (name, body) in &submission.edits {
