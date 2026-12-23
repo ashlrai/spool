@@ -560,6 +560,14 @@ class GlmTests(unittest.TestCase):
             with self.subTest(args=args):
                 self.invoke(envelope(), *args, reason="No model quota")
 
+    def test_json_hooks_do_not_call_require_per_item(self):
+        details = [{"modelCode": "search", "usage": count} for count in range(100)]
+        raw = json.dumps(envelope(dict(MCP, usageDetails=details), SHORT)).encode()
+        with patch.object(glm_usage, "require", wraps=glm_usage.require) as check:
+            rows = glm_usage.limits(raw)
+        self.assertEqual(len(rows), 2)
+        self.assertLessEqual(check.call_count, 10)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -103,12 +103,14 @@ def fetch(connections=None):
 
 def unique(pairs):
     obj = dict(pairs)
-    require(len(obj) == len(pairs))
+    if len(obj) != len(pairs):
+        raise ValueError()
     return obj
 
 
 def integer(text):
-    require(len(text) <= 64)
+    if len(text) > 64:
+        raise ValueError()
     return int(text)
 
 
