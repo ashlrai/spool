@@ -224,7 +224,9 @@ def help_fields(text, usage):
     commands, section = set(), False
     for line in plain.splitlines():
         if line and not line[0].isspace():
-            section = line.strip().lower() in headings
+            # Cobra and the like qualify the table, e.g. "Available Commands:".
+            heading = line.strip().lower()
+            section = heading in headings or heading.endswith((" commands:", " subcommands:"))
         if section:
             match = re.match(r"^[ \t]{1,4}((?:[a-z][a-z0-9-]*,\s*)*[a-z][a-z0-9-]*)"
                              r"(?=\s{2,}|\s+[\[<]|$)", line, re.I)

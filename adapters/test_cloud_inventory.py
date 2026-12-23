@@ -612,6 +612,16 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(row["evidence"], ["codex_exec", "codex_json"])
         self.assertIn(("exec", "--help"), self.calls)
 
+    def test_qualified_commands_headings_are_command_tables(self):
+        for heading in ("Available Commands:", "Additional Commands:"):
+            _, commands = cloud.help_fields(f"Usage:\n  codex [command]\n\n{heading}\n  exec   Run\n", "codex")
+            self.assertEqual(commands, {"exec"})
+        row = self.inspect("codex", "Available Commands:\n  exec   Run non-interactively", {
+            ("exec", "--help"): "Usage: codex exec [OPTIONS]\n      --json",
+        })
+        self.assertEqual(row["evidence"], ["codex_exec", "codex_json"])
+        self.assertIn(("exec", "--help"), self.calls)
+
     def test_windows_computer_use_ignores_unc_localappdata(self):
         checked = []
         real = Path.is_file
