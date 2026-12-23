@@ -4,11 +4,12 @@
 //! it safe for several to do this at once. It holds a path and the name
 //! somebody gave, and nothing about jobs.
 use crate::{
-    community, docs, overview,
+    community, docs, fleet, overview,
     queue::{self, Queue},
     show::hides,
     spec::{Pool, digest, hash, read},
     store::{Ledger, home, save},
+    transport,
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -147,6 +148,50 @@ fn list(here: Option<&Path>, check: bool) -> Vec<Factory> {
     }
     all.sort_by(|a, b| a.pool.cmp(&b.pool));
     all
+}
+
+/// The computers that may check this project: those under `checks` in the pool of a
+/// factory here that improves it. Whoever clones it from another address or has a change
+/// that somebody sent keeps all of it here, because maybe nobody read that yet.
+pub(crate) fn checkers(repo: &Path) -> Vec<String> {
+    let origin = |at: &Path| said(at, &["config", "--get", "remote.origin.url"]);
+    let Some(ours) = origin(repo).filter(|_| !sent(repo)) else {
+        return vec![];
+    };
+    let improves = |factory: &Factory| {
+        let loops = fs::read_dir(factory.state().join("improve"));
+        let mut trees = loops.into_iter().flatten().flatten();
+        trees.any(|one| origin(&one.path().join("tree")).as_ref() == Some(&ours))
+    };
+    let hosts = known(None).into_iter().filter_map(|factory| {
+        let pool = read::<Pool>(&factory.pool).ok()?;
+        let hosts = pool.validate().ok().map(|()| fleet::checkers(&pool))?;
+        (!hosts.is_empty() && improves(&factory)).then_some(hosts)
+    });
+    hosts.flatten().collect()
+}
+
+/// Whether the branch at work follows a request or somebody else's copy, as `gh pr
+/// checkout` leaves it. Without a branch nobody can tell.
+fn sent(repo: &Path) -> bool {
+    let Some(branch) = said(repo, &["symbolic-ref", "--short", "HEAD"]) else {
+        return true;
+    };
+    let follows = |what| {
+        said(
+            repo,
+            &["config", "--get", &format!("branch.{branch}.{what}")],
+        )
+    };
+    follows("remote").is_some_and(|from| from != "origin" && from != ".")
+        || follows("merge").is_some_and(|name| !name.starts_with("refs/heads/"))
+}
+
+fn said(repo: &Path, args: &[&str]) -> Option<String> {
+    let git = transport::project_command(repo, args).ok()?;
+    let out = transport::run(git, &[], 10_000, 1 << 16).ok()?;
+    let text = String::from_utf8(out.stdout).ok()?;
+    Some(text.trim().to_owned()).filter(|text| out.success && !text.is_empty())
 }
 
 /// What this factory is called, and what another one does while it rests.

@@ -6,6 +6,7 @@ use super::*;
 use crate::{
     Permissions,
     awake::Awake,
+    compute,
     engine::{self, Choice, Desk, Engine, Running, Waits, workers},
     factories,
     flow::places::{self, Places},
@@ -1209,6 +1210,7 @@ fn consume(
                         queue.replace(&slot.entry, &receipt, None, None)?,
                         "job changed during execution"
                     );
+                    let receipt = queue.dropped(receipt)?;
                     // Notify only after the receipt exposing the free slot is durable.
                     signals.released.store(true, Ordering::Release);
                     let peer_finished = releases > slot.releases_at_start;
@@ -1358,6 +1360,11 @@ fn consume(
                         queue.defer(&e, Status::Uncertain, "unconfirmed_dispatch", None)?;
                         continue;
                     }
+                    if e.binding.is_some() && queue.wish(&e.run).is_some_and(|w| w.exists()) {
+                        e.set(Status::Paused, None);
+                        queue.dropped(e)?;
+                        continue;
+                    }
                     if e.binding.is_some() && (other.is_some() || e.status == Status::Running) {
                         e = queue.defer(
                             &e,
@@ -1403,6 +1410,7 @@ fn consume(
                     } else {
                         Default::default()
                     };
+                    let crowded = compute::History::all_crowded(queue.state, pool, now());
                     let project = |observed: &Ledger, slots: &[Slot<'_>]| {
                         let mut ledger = observed.clone();
                         for slot in slots {
@@ -1410,6 +1418,7 @@ fn consume(
                         }
                         // After the jobs that already run, which may finish.
                         ledger.full = signals.disks.full();
+                        ledger.crowded = crowded.clone();
                         ledger.early = early.clone();
                         ledger.given = given.clone();
                         ledger

@@ -93,7 +93,7 @@ fn included_worker_keeps_paid_windows_visible_without_spending_them() {
         assert!(included["windows"].is_null());
         assert_eq!(included["billing"], "subscription");
         assert_eq!(included["slots"], 1);
-        assert_eq!(included["limit"], u32::MAX);
+        assert!(included["limit"].is_null());
         assert_eq!(pool["groups"]["devin"]["windows"], windows);
         let kit = tmp.path().join("kit");
         let providers = invoke(&kit, &["providers"], 0);

@@ -5,6 +5,8 @@ const {PI, cos, sin, min, max, hypot, floor} = Math
 const clamp = v => min(1, max(0, v))
 const ease = v => v * v * (3 - 2 * v)
 const mix = (a, b, p) => a + (b - a) * p
+// Safari 15 has no round corners. Everything else of the picture works there.
+CanvasRenderingContext2D.prototype.roundRect ??= function (...box) { this.rect(...box.slice(0, 4)) }
 
 /* One picture, four shapes: a tangle, a map, a night and a loop. Every tool
    keeps its bead and its piece of thread from one shape to the next. */
@@ -13,7 +15,10 @@ function story(canvas) {
   const still = matchMedia('(prefers-reduced-motion: reduce)'), dark = matchMedia('(prefers-color-scheme: dark)'), small = matchMedia('(max-width: 900px)')
   const POINTS = 24, CELL = 128, ROW = 8, TURN = 110 // TURN: seconds to go round the loop
   const sprite = new Image(), logo = new Image(), beads = document.createElement('canvas')
-  let ctx = canvas.getContext('2d'), W, H, wide, whole, pinned, stride, part, color, tools, groups, shapes, hub, time, ring, spots = [], hot = -1, seen = true, asked = 0, seed
+  let ctx = canvas.getContext('2d'), W, H, wide, whole, pinned, stride, part, color, tools, groups, shapes, hub, time, ring, spots = [], hot = -1, asked = 0, seed
+  let calm = still.matches, at = 0, last = 0, moved = 0
+  // The pictures on the screen, and since when each part has been there.
+  const seen = new Set(pictures), began = []
 
   const random = () => (seed = seed * 16807 % 2147483647) / 2147483647
   const thread = at => Float64Array.from({length: POINTS * 2}, (_, j) => at((j >> 1) / (POINTS - 1))[j & 1])
@@ -38,7 +43,7 @@ function story(canvas) {
       c.stroke()
       m.globalCompositeOperation = 'source-over'
       m.clearRect(0, 0, CELL, CELL)
-      m.drawImage(sprite, i % ROW * s, floor(i / ROW) * s, s, s, 30, 30, CELL - 60, CELL - 60)
+      if (sprite.naturalWidth) m.drawImage(sprite, i % ROW * s, floor(i / ROW) * s, s, s, 30, 30, CELL - 60, CELL - 60)
       if (!el.dataset.thread) { // A mark without a color of its own takes the ink.
         m.globalCompositeOperation = 'source-in'
         m.fillStyle = color.ink
@@ -53,13 +58,18 @@ function story(canvas) {
     wide = !small.matches
     // On a phone the words stay with the picture, below it or beside it. Where
     // they leave it no room, each part has a picture of its own.
-    root.classList.toggle('pinned', pinned = !wide && !still.matches)
+    root.classList.remove('plain') // Its pictures would count as words.
+    root.classList.toggle('pinned', pinned = !wide && !calm)
     const text = steps[1].getBoundingClientRect(), above = text.top - words.getBoundingClientRect().top, beside = text.right < innerWidth * .7
     const room = words.clientHeight
     if (pinned && (beside ? room < text.height + 24 : above < 240)) root.classList.toggle('pinned', pinned = false)
     root.classList.toggle('plain', !wide && !pinned)
+    root.classList.toggle('calm', calm)
     if (!wide && !pinned) for (const el of steps.slice(pictures.length)) {
-      el.prepend(pictures[pictures.length] = document.createElement('canvas'))
+      const picture = document.createElement('canvas')
+      pictures.push(picture)
+      el.prepend(picture)
+      watch.observe(picture)
     }
     W = canvas.clientWidth
     H = canvas.clientHeight
@@ -82,6 +92,8 @@ function story(canvas) {
     tools = groups.flatMap((g, group) => g.mine.map(el => (
       {name: el.textContent, mark: el.dataset.mark, thread: el.dataset.thread, cell: marks.indexOf(el), group})))
     shapes = [tangle(), map(box), night(box), loop(box)]
+    // Each is finished before anybody sees it. So none is ever empty, whatever happens next.
+    if (!wide && !pinned) pictures.forEach((el, k) => { ctx = el.getContext('2d'); show(k, 0, 1) })
   }
 
   function tangle() {
@@ -284,16 +296,36 @@ function story(canvas) {
 
   function draw(now) {
     asked = 0
-    if (!wide && !pinned) return pictures.forEach((el, k) => { ctx = el.getContext('2d'); show(k, 0) })
-    const s = still.matches ? Math.round(where()) : where()
-    if (pinned && part !== (part = Math.round(s))) {
-      words.classList.toggle('now', part > 0)
-      steps.forEach((el, k) => el.classList.toggle('now', k === part))
+    const since = k => max(0, now - (began[k] ?? now)) / 1000, night = k => clamp((since(k) - .2) / 6)
+    let alive = false
+    if (!wide && !pinned) {
+      // Each picture comes out of the one before as soon as it is on the screen.
+      pictures.forEach((el, k) => {
+        if (calm || !seen.has(el)) return
+        ctx = el.getContext('2d')
+        alive = true
+        show(k && k - .8 * (1 - clamp(since(k) / 1.8)), now / 1000, night(k))
+      })
+    } else if (pinned) {
+      // The picture follows the thumb. When that rests, it goes on to the nearer part and never stops between two.
+      const rests = now - moved > 160, aim = rests ? Math.round(where()) : where()
+      at = Math.abs(aim - at) < .002 ? aim : mix(aim, at, Math.exp((last - now) / 90))
+      last = now
+      if (part !== (part = Math.round(at))) {
+        began[part] = now
+        words.classList.toggle('now', part > 0)
+        steps.forEach((el, k) => el.classList.toggle('now', k === part))
+      }
+      alive = show(at, now / 1000, night(2)) || !rests || at !== aim || night(2) < 1
+    } else {
+      const s = calm ? Math.round(where()) : where()
+      alive = show(s, calm ? 0 : now / 1000, clamp((s - 1.55) / .42)) && !calm
     }
-    show(s, still.matches ? 0 : now / 1000)
+    if (alive && pictures.some(el => seen.has(el))) ask()
   }
 
-  function show(s, t) {
+  /* Draws the way from one shape to the next, and says whether something in it moves by itself. */
+  function show(s, t, play) {
     const n = tools.length, k = min(2, floor(s)), winding = k === 2, p = clamp((s - k - .2) / (winding ? .7 : .6)), a = shapes[k], b = shapes[k + 1]
     const shown = i => i === k ? 1 - p : i === k + 1 ? p : 0
     // The thread winds up one piece after another. Before that they go in no order.
@@ -328,16 +360,16 @@ function story(canvas) {
       pieces.forEach(pull)
       if (shown(1) > .98) jobs(t, pieces)
       if (shown(1)) center(shown(1) ** 3)
-      if (shown(2)) hours(shown(2) ** 3, clamp((s - 1.55) / (pinned ? .6 : .42)))
+      if (shown(2)) hours(shown(2) ** 3, play)
     }
     spots.forEach(place)
     name(spots[hot])
-    if (seen && (wide || pinned) && !still.matches && shown(2) < .98) ask()
+    return shown(2) < .98
   }
 
   function center(alpha) {
     ctx.globalAlpha = alpha
-    ctx.drawImage(logo, hub.x - hub.size / 2, hub.y - hub.size / 2, hub.size, hub.size)
+    if (logo.naturalWidth) ctx.drawImage(logo, hub.x - hub.size / 2, hub.y - hub.size / 2, hub.size, hub.size)
     ctx.fillStyle = color.ink
     type(wide ? 15 : 12, 600)
     for (const label of hub.labels) ctx.fillText(...label)
@@ -357,7 +389,7 @@ function story(canvas) {
 
   function hours(alpha, play) {
     const {named, lanes, runs, kept, step, x0, base, start, stop, x, y} = time
-    const until = mix(start, stop, still.matches ? 1 : play), thick = min(13, step * .56), done = kept.filter(c => c.at < until)
+    const until = mix(start, stop, play), thick = min(13, step * .56), done = kept.filter(c => c.at < until)
     for (const l of lanes) if (spots[l.tool].tool && lanes.find(o => o.tool === l.tool) !== l) bead(tools[l.tool].cell, x0 - (wide ? 38 : 20), l.middle, wide ? 40 : 30, 0, alpha)
     ctx.globalAlpha = alpha
     // From whoever wrote it, to whoever judged it, to the project.
@@ -421,24 +453,52 @@ function story(canvas) {
   }
 
   const ask = () => { asked ||= requestAnimationFrame(draw) }
-  sprite.onload = async () => {
-    await document.fonts.ready
+  const watch = new IntersectionObserver(list => {
+    for (const {target, isIntersecting, intersectionRatio} of list) {
+      seen[isIntersecting ? 'add' : 'delete'](target)
+      if (isIntersecting) target.classList.add('seen')
+      if (intersectionRatio > .3 && !pinned && !calm) began[pictures.indexOf(target)] ??= performance.now()
+    }
+    ask()
+  }, {threshold: [0, .31]})
+  // Whoever asked for less motion can still see it move.
+  const play = document.createElement('button')
+  play.className = 'button play'
+  play.textContent = 'Show it moving'
+  play.onclick = () => {
+    calm = false
+    play.remove()
+    measure()
+    for (const el of pictures) { // Each says once more that it is on the screen.
+      watch.unobserve(el)
+      watch.observe(el)
+    }
+  }
+
+  const load = (image, src) => new Promise(done => { image.onload = image.onerror = done; image.src = src })
+  async function start() {
+    const files = Promise.all([load(logo, '/mark.svg'), load(sprite, '/logos.svg')])
+    // The letters decide where there is room for the picture. It does not wait for them forever.
+    await Promise.race([document.fonts.ready, new Promise(done => setTimeout(done, 1500))])
+    if (calm) steps[0].append(play)
     paint()
     const size = new ResizeObserver(() => { measure(); ask() })
     for (const el of [canvas, ...all('.step > :not(details)')]) size.observe(el)
-    new IntersectionObserver(([e]) => { if (seen = e.isIntersecting) ask() }).observe(canvas)
-    addEventListener('scroll', () => { if (wide || pinned) ask() }, {passive: true})
+    watch.observe(canvas)
+    addEventListener('scroll', () => { moved = performance.now(); if (wide || pinned) ask() }, {passive: true})
     root.addEventListener('pointermove', point)
     // Words that are not on the screen come there with the keyboard, too.
     root.addEventListener('focusin', e => {
       const k = steps.findIndex(el => el.contains(e.target))
       if (pinned && k > 0 && k !== part) scrollBy({top: steps[0].getBoundingClientRect().bottom - (.5 - k) * stride, behavior: 'instant'})
     })
-    dark.addEventListener('change', () => { paint(); ask() })
-    still.addEventListener('change', () => { measure(); ask() })
+    const again = () => { paint(); measure(); ask() }
+    dark.addEventListener('change', again)
+    still.addEventListener('change', () => { calm = still.matches; again() })
+    await files // The marks come onto the beads when they are here.
+    again()
   }
-  logo.src = '/mark.svg'
-  sprite.src = '/logos.svg'
+  start()
 }
 
 const canvas = one('.stage canvas')

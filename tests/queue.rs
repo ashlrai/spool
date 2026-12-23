@@ -1108,7 +1108,6 @@ fn a_live_consumer_accepts_late_work_while_an_independent_worker_is_busy() {
         assert_eq!(live["pending"], true);
         assert_eq!(live["units"], 1);
         q.invoke(&["work"], 2);
-        q.invoke(&["cancel", "hold"], 2);
         q.add("late", &["b"], 1);
         q.wait("late.finished");
         assert!(!q.root().join("hold.finished").exists());
@@ -1980,7 +1979,7 @@ fn a_job_whose_shift_died_before_its_first_call_can_be_cancelled() {
     // Whoever has it now decides.
     let shift = fs::File::create(q.root().join(".spool/queue/worker.lock")).unwrap();
     shift.lock().unwrap();
-    q.invoke(&["cancel", "taken"], 2);
+    assert!(q.json(&["cancel", "taken"])["cancels"].is_string());
     drop(shift);
     q.invoke(&["cancel", "taken"], 0);
     q.status("taken", "cancelled", 0);

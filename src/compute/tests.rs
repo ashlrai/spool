@@ -6,22 +6,6 @@ fn reading(at: u64, cpu: u16) -> Sample {
         "disk_total_bytes":1<<27,"disk_free_bytes":1<<25,"disk_pressure":"normal",
         "swap_total_bytes":800,"swap_used_bytes":20,"memory_pressure":"normal","pressure":"normal"})).unwrap()
 }
-fn example() -> Pool {
-    let pool:Pool=serde_json::from_value(json!({
-        "version":1,"default":"here",
-        "groups":{"device":{"billing":"local","slots":2,"limit":100},
-                  "online":{"billing":"subscription","slots":1,"limit":30}},
-        "resources":{
-            "local":{"group":"device","command":["worker"],"units":1,"context_bytes":6000},
-            "other":{"group":"device","command":["worker"],"host":"other","units":1,"context_bytes":6000},
-            "remote":{"group":"online","command":["worker"],"host":"other","units":1,"context_bytes":6000,
-                "probe":true,"target":{"kind":"hosted_session","provider":"example"}}
-        },
-        "actions":{"here":{"writer":"local"},"peer":{"writer":"other"},"cloud":{"writer":"remote"}}
-    })).unwrap();
-    pool.validate().unwrap();
-    pool
-}
 fn history(a: Sample, b: Sample) -> History {
     let mut h = History::default();
     h.machines
@@ -33,60 +17,6 @@ fn history(a: Sample, b: Sample) -> History {
         .or_default()
         .receive(Some(b), 200);
     h
-}
-
-#[test]
-fn tie_break_requires_fresh_evidence_on_both_sides_and_material_difference() {
-    let p = example();
-    let first = reading(200, 7000);
-    let choose = |h: &History, at| {
-        h.prefer(&p.default, p.actions.keys(), &p, at)
-            .map(|(id, trace)| (id.clone(), trace))
-    };
-    assert!(choose(&history(first.clone(), reading(200, 5501)), 200).is_none());
-    let h = history(first.clone(), reading(200, 5500));
-    let (winner, why) = choose(&h, 245).unwrap();
-    assert_eq!(winner, "peer");
-    assert_eq!(why["to_cpu_bps"], 5500);
-    assert!(choose(&h, 246).is_none());
-    assert!(choose(&h, 199).is_none());
-    let mut failed = h;
-    failed.machines.get_mut("other").unwrap().receive(None, 201);
-    assert!(choose(&failed, 201).is_none());
-    assert!(choose(&history(reading(188, 7000), reading(200, 0)), 234).is_none());
-    assert!(choose(&history(reading(200, 7000), reading(188, 0)), 234).is_none());
-    let mut unknown = reading(200, 0);
-    unknown.memory_pressure = Pressure::Unknown;
-    assert!(choose(&history(first, unknown), 201).is_none());
-}
-
-#[test]
-fn pressure_outweighs_cpu_and_cloud_never_inherits_a_launcher_sample() {
-    let p = example();
-    let mut a = reading(200, 50);
-    a.disk_pressure = Some(Pressure::Critical);
-    let b = reading(200, 9300);
-    let h = history(a.clone(), b.clone());
-    let (id, why) = h.prefer(&p.default, p.actions.keys(), &p, 201).unwrap();
-    assert_eq!(id, "peer");
-    assert_eq!(why["from_pressure"], "critical");
-    assert!(
-        h.prefer(
-            &p.default,
-            p.actions.keys().filter(|s| s.as_str() == "cloud"),
-            &p,
-            201
-        )
-        .is_none()
-    );
-    let reverse = history(b, a);
-    assert!(
-        reverse
-            .prefer(&p.default, p.actions.keys(), &p, 201)
-            .is_none()
-    );
-    let cloud = String::from("cloud");
-    assert!(reverse.prefer(&cloud, p.actions.keys(), &p, 201).is_none());
 }
 
 #[test]
@@ -155,7 +85,7 @@ fn a_filling_disk_says_how_fast_and_when_it_is_full() {
 }
 
 #[test]
-fn a_computer_without_room_for_a_model_is_known_from_a_recent_sample() {
+fn a_computer_without_room_is_known_from_a_recent_sample() {
     let h = |cpu, memory| {
         let mut busy = reading(200, cpu);
         busy.memory_pressure = memory;
@@ -168,7 +98,12 @@ fn a_computer_without_room_for_a_model_is_known_from_a_recent_sample() {
     assert!(!h(9000, Pressure::Critical).crowded("local", 321));
     assert!(!h(9000, Pressure::Critical).crowded("other", 200));
     assert!(!h(9000, Pressure::Critical).crowded("new", 200));
-    // A full disk is no reason. A model needs none.
+    for (load, crowded) in [(8.0, false), (8.1, true)] {
+        let mut s = reading(200, 0);
+        s.load_1m = Some(load);
+        assert_eq!(history(s, reading(200, 0)).crowded("local", 200), crowded);
+    }
+    // A full disk is no reason. Work that needs one looks for itself.
     let mut full = reading(200, 0);
     full.disk_pressure = Some(Pressure::Critical);
     assert!(!history(full, reading(200, 0)).crowded("local", 200));
