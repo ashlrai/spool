@@ -364,14 +364,12 @@ class Server(socketserver.ThreadingTCPServer):
         return connect(host)
 
     def give_back(self, host, conn):
-        if conn.sock is None:
-            conn.close()
-            return
-        with self.pool_lock:
-            idle = self.pool.setdefault(host, [])
-            if len(idle) < 16:
-                idle.append(conn)
-                return
+        if conn.sock is not None:
+            with self.pool_lock:
+                idle = self.pool.setdefault(host, [])
+                if len(idle) < 16:
+                    idle.append(conn)
+                    return
         conn.close()
 
     def server_close(self):
