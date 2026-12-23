@@ -69,7 +69,7 @@ pub(crate) fn heard(text: &str, state: &Path) -> String {
 
 fn own() -> Result<Book> {
     let path = home()?.join("words.json");
-    if path.exists() {
+    if path.symlink_metadata().is_ok() {
         read(&path)
     } else {
         Ok(Book::new())

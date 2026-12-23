@@ -1083,3 +1083,18 @@ fn a_broken_version_symlink_is_reported_as_unreadable_in_changelog() {
     let path = report["unreadable"].as_str().unwrap();
     assert!(path.ends_with("version.json"), "{report}");
 }
+
+#[test]
+fn a_broken_words_symlink_is_reported_as_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let file = dir.path().join("config/spool/words.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink("missing.json", &file).unwrap();
+    let (code, shown) = run(dir.path(), false, &["--pool", "demo/pool.json", "words"]);
+    assert_eq!(code, 2, "{shown}");
+    let wrong = serde_json::from_str::<Value>(&shown).unwrap();
+    let error = wrong["error"].as_str().unwrap();
+    assert!(error.contains("words.json"), "{error}");
+}
