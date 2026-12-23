@@ -306,7 +306,10 @@ fn export(job: String, pool: &Path, mission: Option<PathBuf>) -> Result<Packet> 
     // Reuse Spool's locked, settled reconstruction, then require a single
     // known fixture and replay it. Only canonical numbers leave this function.
     // No path in a message. What someone types here is about to be shared.
-    let path = pool.canonicalize().ok().context("cannot find the pool")?;
+    let path = pool
+        .canonicalize()
+        .ok()
+        .context("cannot find the pool. Pass --pool with the pool.json path.")?;
     ensure!(path.is_file(), "expected a pool file");
     let state = path.parent().unwrap().join(".spool");
     let edits: Map<String> = if let Some(file) = mission {

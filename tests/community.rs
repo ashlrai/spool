@@ -978,3 +978,22 @@ fn prepare_does_not_read_the_pool_when_the_directory_exists() {
     let reply: Value = serde_json::from_str(&stderr).unwrap();
     assert_eq!(reply["error"], "choose a new directory for this challenge");
 }
+
+#[test]
+fn export_without_a_pool_points_to_the_pool_option() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    assert_eq!(
+        refusal(
+            root,
+            &[
+                "--pool",
+                "PRIVATE missing.json",
+                "community",
+                "export",
+                "once",
+            ]
+        ),
+        "cannot find the pool. Pass --pool with the pool.json path."
+    );
+}
