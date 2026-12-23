@@ -40,6 +40,7 @@ if not globals().get("READY"):
 # Codex once wrote more than a megabyte of notes in two weeks.
 
 LIMIT = 2 * 1024 * 1024
+PYTEST_REPORT_LIMIT = 32 * 1024 * 1024
 TIMEOUT = 25
 ENTRIES, TEXT, TITLE = 8, 6000, 160
 NPM_NAME = re.compile(r"(?:@[a-zA-Z0-9_.-]+/)?[a-zA-Z0-9_.-]+")
@@ -1321,7 +1322,10 @@ def pipenv_repair_command(root, workspace, args, **options):
 def pipenv_passing_tests(path):
     try:
         with path.open("rb") as report:
-            xml = ElementTree.fromstring(report.read(LIMIT + 1))
+            raw = report.read(PYTEST_REPORT_LIMIT + 1)
+        if len(raw) > PYTEST_REPORT_LIMIT:
+            raise ValueError("pytest report exceeds the repair size limit")
+        xml = ElementTree.fromstring(raw)
     except (OSError, ElementTree.ParseError):
         return False
     return any(not any(case.find(tag) is not None for tag in ("failure", "error", "skipped"))

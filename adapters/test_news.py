@@ -230,6 +230,15 @@ class PypiRepairTests(unittest.TestCase):
                     locked, group, _, start, end = pins[name]
                     self.assertEqual((locked, group, manifest[start:end]), (version, category, version.encode()))
 
+    def test_pipenv_reads_large_pytest_reports_or_reports_the_limit(self):
+        report = self.repo / "pytest.xml"
+        report.write_bytes(b"<testsuite><testcase><system-out>" + b"x" * news.LIMIT
+                           + b"</system-out></testcase></testsuite>")
+        self.assertTrue(news.pipenv_passing_tests(report))
+        with patch.object(news, "PYTEST_REPORT_LIMIT", news.LIMIT):
+            with self.assertRaisesRegex(ValueError, "pytest report exceeds the repair size limit"):
+                news.pipenv_passing_tests(report)
+
     def test_pipenv_can_load_user_site_packages_with_an_isolated_home(self):
         home = self.repo / "home"
         workspace = self.repo / "workspace"
