@@ -29,6 +29,7 @@ use crate::{checks, cores, engine::billing, flow, pace, transport};
 pub(crate) use issues::ready;
 pub(crate) use issues::{seen, unlinked};
 pub(crate) use ship::Hub;
+pub(crate) use ship::verify as check_delivery;
 use std::{
     collections::{BTreeMap, BTreeSet},
     slice::from_ref,
@@ -2090,6 +2091,12 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             looked.unwrap_or_else(|error| eprintln!("{error:#}"));
         }
         moved |= !held && longest::step(&mut p)?;
+        if p.flight.is_none() || p.tree.elsewhere {
+            match ship::advance_repair(&mut p, held || queue.paused()?) {
+                Ok(changed) => moved |= changed,
+                Err(error) => eprintln!("delivery repair: {error:#}"),
+            }
+        }
         while !queue.paused()? && !held && p.ask()?.is_some() {
             moved = true;
         }

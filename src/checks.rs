@@ -105,6 +105,8 @@ pub(crate) struct Choice<'a> {
     pub(crate) part: Option<(usize, usize)>,
     /// One failure is enough. A check in `only` that is not there cannot fail.
     pub(crate) quick: bool,
+    /// A named check may only run on another platform or on GitHub.
+    pub(crate) allow_missing: bool,
     /// Only a look that ends then, because somebody else runs them all. It leaves
     /// out what waits for a shared build and what is known to take long. Whose
     /// time is up does not count, and it is not started the next time.
@@ -1558,6 +1560,7 @@ fn run_on(
         only,
         except,
         quick,
+        allow_missing,
         until,
         hear,
         ..
@@ -1569,7 +1572,7 @@ fn run_on(
         id.split('/').next() == Some(g.id.as_str()) || built(id, plan.builder(g))
     };
     for id in only.iter().chain(except) {
-        let known = quick || plan.groups.iter().any(|g| of(id, g));
+        let known = quick || allow_missing || plan.groups.iter().any(|g| of(id, g));
         ensure!(known, "no group {id}");
     }
     let mut chosen: Vec<_> = plan.groups.iter().collect();
@@ -1610,7 +1613,7 @@ fn run_on(
     let habits: Map<Habit> = read(&habits_at).unwrap_or_default();
     let mut checks = plan_checks(&room, &plan, &chosen, files, &habits)?;
     for id in only.iter().chain(except).filter(|id| id.contains('/')) {
-        let known = quick || checks.iter().any(|c| c.id == *id);
+        let known = quick || allow_missing || checks.iter().any(|c| c.id == *id);
         ensure!(known, "no check {id}");
     }
     let named = |ids: &[String], c: &Check| ids.contains(&c.id) || ids.contains(&c.group.id);
