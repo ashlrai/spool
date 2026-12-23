@@ -22,7 +22,7 @@ const GROUPS: [(&str, &str); 9] = [
     ("Work", "queue service run plan patch batch resume settle"),
     (
         "Watch",
-        "status map inbox activity factories trace analytics remote",
+        "status map inbox activity factories trace analytics numbers remote",
     ),
     ("Talk", "lead team teammates ask words"),
     (
@@ -573,6 +573,9 @@ spool community prepare alias-3 pilot --practice
 spool community check case.json
 spool community export first --out replay.json
 spool contribute OWNER/REPO -- python3 -m unittest
+spool numbers
+spool numbers --publish
+spool numbers --check "build and test"
 spool vault set OPENAI_API_KEY
 spool vault run -- claude
 spool vault list
@@ -675,6 +678,7 @@ mod tests {
         // A comma can be part of a sentence or the name of a file.
         let whole = [
             "ask",
+            "check",
             "choice",
             "context",
             "feed",

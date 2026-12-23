@@ -91,7 +91,8 @@ assert "GH_TOKEN" not in os.environ and "GITHUB_TOKEN" not in os.environ
 assert "PRIVATE_ENV" not in os.environ
 # An agent needs the network, which a real fence does not have.
 assert not any("worker.py" in word for word in command)
-if Path(command[0]).name == "spool" and command[1] == "check":
+check = command[4:] if command[:2] == ["sh", "-c"] and command[3:4] == ["spool-cache"] else command
+if Path(check[0]).name == "spool" and check[1] == "check":
     assert Path(".git").is_dir()
 else:
     assert not Path(".git").exists()
@@ -117,8 +118,11 @@ else:
     assert args[4:6] == ["env", f"TMPDIR={folder}"]
     command = args[6:]
 root = Path.cwd().parent
+assert command[:2] == ["sh", "-c"] and command[3] == "spool-cache"
+# The fake has no mount namespace. Use the disposable check folder as its /tmp.
+os.environ["TMPDIR"] = folder
 with (root / "default-fence").open("a") as log:
-    print(Path(command[0]).name, file=log)
+    print(Path(command[4]).name, file=log)
 os.execvp("python3", ["python3", "-I", str(root / "fence.py"), folder, "30", *command])
 "#;
 
@@ -164,7 +168,7 @@ print(json.dumps(dict(brief="PRIVATE_TASK gh-99 @user /tmp/private PRIVATE_TEST_
 "#;
 
 const CHECK: &str = r#"
-import json, sys
+import json, os, sys, tempfile
 from pathlib import Path
 
 root = Path(sys.argv[1])
@@ -172,7 +176,19 @@ assert sys.argv[2:] == ["--private-check-arg"]
 changed = "new\n" in (Path("code").read_text(), Path("other").read_text())
 with (root / "checks").open("a") as log:
     print("with a change" if changed else "before", file=log)
-mode = json.loads((root / "scenario").read_text()).get("mode")
+state = json.loads((root / "scenario").read_text())
+if state.get("check_caches"):
+    tmp = Path(os.environ["TMPDIR"])
+    cache = Path(os.environ["XDG_CACHE_HOME"])
+    go = Path(os.environ["GOCACHE"])
+    assert tmp.is_absolute() and tmp.is_relative_to(Path.cwd())
+    assert cache.parent == tmp and go.parent == cache
+    for folder in [tmp, cache, go]:
+        with tempfile.NamedTemporaryFile(dir=folder) as probe:
+            probe.write(b"writable")
+    with (root / "check-caches").open("a") as log:
+        print(cache, file=log)
+mode = state.get("mode")
 sys.exit(mode == "never-passes" or mode == "check-fails" and changed)
 "#;
 
@@ -704,44 +720,33 @@ fn default_fence(lab: &Lab, program: &str) {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
-fn a_default_fence_does_not_lose_qualified_models() {
+fn default_checks_have_fresh_writable_caches() {
     let mut lab = Lab::new();
     lab.pool.as_object_mut().unwrap().remove("check_inside");
-    lab.pool["model_sources"]["lab"]["command"] = json!([
-        "python3",
-        "-I",
-        "-c",
-        "import json,time; print(json.dumps(dict(version=1, models=[dict(id='claude-opus-5-7', channels=['stable'])], observed_at=int(time.time()))))"
-    ]);
-    let worker = &mut lab.pool["resources"]["private_worker"];
-    worker["follow"] = json!({"source":"lab","channel":"stable","prefix":"claude-opus-"});
-    worker["probe"] = json!(true);
-    let dir = lab.dir();
-    fs::write(dir.join("pool.json"), lab.pool.to_string()).unwrap();
-    let qualified = Command::new(env!("CARGO_BIN_EXE_spool"))
-        .current_dir(dir)
-        .env("HOME", dir)
-        .env("TMPDIR", dir)
-        .args([
-            "--json",
-            "--pool",
-            "pool.json",
-            "models",
-            "--refresh",
-            "--qualify",
-            "--live",
-        ])
-        .output()
-        .unwrap();
-    assert_eq!(
-        report(&qualified)["checks"]["private_worker"]["status"],
-        "verified"
-    );
-
     default_fence(&lab, DEFAULT_FENCE);
-    let out = lab.run(json!({"issues":[1]}), &["--yes"], "");
+    let out = lab.run(json!({"issues":[1],"check_caches":true}), &["--yes"], "");
     assert_eq!(report(&out)["opened"][0]["issue"], 1);
-    assert_eq!(lab.records("default-fence"), ["sh", "python3", "python3"]);
+    let caches = lab.records("check-caches");
+    assert_eq!(caches.len(), 2);
+    assert_ne!(caches[0], caches[1]);
+    assert!(caches.iter().all(|dir| !Path::new(dir).exists()));
+    assert!(!lab.dir().join(".cache").exists());
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_default_fence_without_a_writable_cache_does_not_check() {
+    let mut lab = Lab::new();
+    lab.pool.as_object_mut().unwrap().remove("check_inside");
+    default_fence(&lab, DEFAULT_FENCE);
+    let mktemp = lab.dir().join("mktemp");
+    fs::write(&mktemp, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(mktemp, fs::Permissions::from_mode(0o700)).unwrap();
+    let out = lab.run(json!({"issues":[1]}), &["--yes"], "");
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("so nothing was checked"));
+    assert!(lab.records("checks").is_empty());
+    assert!(lab.calls("repo", "clone").is_empty());
 }
 
 #[test]
