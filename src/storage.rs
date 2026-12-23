@@ -83,9 +83,7 @@ impl Disk {
     }
 
     fn full(&self) -> bool {
-        self.pressure == Pressure::Critical
-            || (self.available >= (self.total / 10).min(10 * GIB)
-                && self.free < (self.total / 100).min(2 * GIB))
+        self.pressure == Pressure::Critical || self.free < (self.total / 100).min(2 * GIB)
     }
 
     /// Room for new jobs again after it was full.

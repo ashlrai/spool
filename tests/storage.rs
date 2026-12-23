@@ -608,6 +608,22 @@ fn room_that_is_only_available_does_not_start_jobs_until_it_is_free() {
 }
 
 #[test]
+fn low_free_space_holds_jobs_even_when_available_space_is_below_ten_gib() {
+    let place = Place::new();
+    place.stand_ins();
+    let disk = json!({"left":8 * GIB,"free":GIB,"frees":0});
+    place.write("disk-local.json", disk.to_string());
+    place.disk("studio", 500, 0);
+    place.add("mine", "here");
+    let done = place.work(&[]).wait_with_output().unwrap();
+    assert!(done.status.success(), "{done:?}");
+    assert_eq!(place.job("mine"), (json!("blocked"), json!("disk_full")));
+    let told = fs::read_to_string(place.path("pool/.spool/queue/storage.json")).unwrap();
+    let told: Value = serde_json::from_str(&told).unwrap();
+    assert_eq!(told["local"]["status"], "full");
+}
+
+#[test]
 fn a_full_disk_waits_until_space_is_free_and_not_only_available() {
     let place = Place::new();
     place.stand_ins();
