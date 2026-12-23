@@ -746,6 +746,30 @@ class UpkeepTests(unittest.TestCase):
             with self.assertRaises(u.Refusal):
                 u.validate_zip(archive, "Claude.app")
 
+    def test_archive_links_are_matched_as_macos_spells_names(self):
+        import zipfile
+
+        archive = self.root / "payload"
+        for name, member, safe in (
+            ("Link", "link/payload", False),
+            ("Link", "LINK", False),
+            ("\u00e9", "e\u0301/payload", False),
+            ("Link", "other/payload", True),
+        ):
+            link = zipfile.ZipInfo("Claude.app/" + name)
+            link.external_attr = 0o120777 << 16
+            file = zipfile.ZipInfo("Claude.app/" + member)
+            file.external_attr = 0o100644 << 16
+            with zipfile.ZipFile(archive, "w") as z:
+                z.writestr(link, "inside")
+                z.writestr(file, b"data")
+            with self.subTest(name=name, member=member):
+                if safe:
+                    u.validate_zip(archive, "Claude.app")
+                else:
+                    with self.assertRaisesRegex(u.Refusal, "unsupported_package"):
+                        u.validate_zip(archive, "Claude.app")
+
     def test_archive_links_cannot_climb_out_through_another_link(self):
         import zipfile
 

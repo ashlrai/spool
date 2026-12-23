@@ -961,6 +961,7 @@ def mac_policy(install, cwd):
 
 def validate_zip(archive, expected):
     import posixpath
+    import unicodedata
     import zipfile
 
     # Preserve the vendor's framework symlinks with ditto. Validate every
@@ -971,17 +972,19 @@ def validate_zip(archive, expected):
     with zipfile.ZipFile(archive) as z:
         for item in z.infolist():
             name = item.filename.rstrip("/")
+            # macOS volumes usually ignore case and Unicode composition in names.
+            key = unicodedata.normalize("NFD", name).casefold()
             parts = name.split("/")
             total += item.file_size
             require(
                 len(names) < 60_000
-                and name not in names
+                and key not in names
                 and total <= MAX_INSTALL
                 and parts[0] == expected
                 and all(p not in ("", ".", "..") for p in parts),
                 "unsupported_package",
             )
-            names.add(name)
+            names.add(key)
             mode = item.external_attr >> 16
             if stat.S_ISLNK(mode):
                 require(item.file_size < 4096 and parts[0] == expected)
@@ -991,7 +994,7 @@ def validate_zip(archive, expected):
                 # A ".." after a name can follow another link, unlike the text above.
                 climbs = [p.split("/").count("..") for p in (dest, posixpath.normpath(dest))]
                 require(climbs[0] == climbs[1], "unsupported_package")
-                links.add(name)
+                links.add(key)
             else:
                 require(stat.S_ISREG(mode) or stat.S_ISDIR(mode), "unsupported_package")
     for name in names:
