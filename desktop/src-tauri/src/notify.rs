@@ -231,8 +231,6 @@ mod native {
             // macOS does not keep it, so this does, for as long as the app runs.
             std::mem::forget(notified);
         }
-        // What an earlier run left there may be settled.
-        clear();
     }
 }
 

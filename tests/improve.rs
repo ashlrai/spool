@@ -1668,6 +1668,8 @@ elif verb == "view":
     now["statusCheckRollup"] = [result(check, head) for check in json.loads((root / "ci").read_text())]
     fits = subprocess.run(["git", "-C", str(hub), "merge-tree", "--write-tree", "main", "spool/improve"], capture_output=True)
     now["mergeable"] = "CONFLICTING" if fits.returncode else "MERGEABLE"
+    if (root / "unknown").exists():
+        now["mergeable"] = "UNKNOWN"
     print(json.dumps(now))
 elif verb == "edit":
     now.update(title=argv[argv.index("--title") + 1], body=sys.stdin.read())
@@ -1719,6 +1721,15 @@ fn four_go_out(culprit: &str, log: &str) -> Factory {
 
 #[cfg(unix)]
 impl Factory {
+    /// As if the request had been sent so many seconds earlier.
+    fn age(&self, seconds: u64) {
+        let progress = self.root().join(".spool/improve/main/progress.json");
+        let mut old: Value = serde_json::from_slice(&fs::read(&progress).unwrap()).unwrap();
+        let sent = old["delivery"]["at"].as_u64().unwrap();
+        old["delivery"]["at"] = json!(sent - seconds);
+        fs::write(&progress, old.to_string()).unwrap();
+    }
+
     fn connect(&self) {
         use std::os::unix::fs::PermissionsExt;
         let root = self.root();
@@ -1849,6 +1860,45 @@ fn a_change_that_fails_only_on_github_is_found_there_and_left_out() {
         assert_eq!(f.asked_for(json!(says).to_string().trim_matches('"')), 1);
         assert_eq!(f.asked_for("fails on GitHub"), 0);
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn what_a_tool_can_repair_is_nobodys_fault() {
+    let f = four_wait("import a, b, c, d");
+    let app = f.root().join("app");
+    let mut plan: Value =
+        serde_json::from_slice(&fs::read(app.join("checks.json")).unwrap()).unwrap();
+    // It needs what the check keeps between two runs.
+    let fix = "echo > kept/built && sed 's/return 1/return 0 + 1/' c.py > new && cat new > c.py";
+    let lint =
+        json!({"id":"lint","run":["true"],"fix":["sh","-c",fix],"needs":["*.py"],"keep":["kept"]});
+    plan["groups"].as_array_mut().unwrap().push(lint);
+    fs::write(app.join("checks.json"), plan.to_string()).unwrap();
+    f.commit("A linter");
+    f.ships();
+    f.checks(json!([{"name":"Linux","with":["c.py", "return 1"],
+        "detailsUrl":"https://github.com/acme/app/actions/runs/1/job/22"}]));
+    fs::write(
+        f.root().join("said"),
+        "\u{2717} lint 3.0 s\ncheck_c.py: case_of_c",
+    )
+    .unwrap();
+    assert_eq!(count(&f.pass()), [4, 0, 0]);
+    // It did not run for the landing, only now that GitHub says that it fails.
+    assert!(!f.git(&["show", "spool/improve:c.py"]).contains("0 + 1"));
+    let run = ["improve", "run", "improve.json", "--for-seconds", "9"];
+    f.json(&[&run[..], &["--interval-seconds", "1"]].concat());
+    let done = f.until("merged", json!(1));
+    assert_eq!(count(&done), [4, 0, 0], "{done}");
+    assert!(
+        f.git(&["show", "origin/main:c.py"])
+            .ends_with("return 0 + 1")
+    );
+    // Sent twice, and nothing was only run again or looked for.
+    assert_eq!((f.tried(), f.called("rerun")), (2, 0));
+    let mending = f.root().join(".spool/improve/main/mending");
+    assert!(mending.join("c.py").exists() && !mending.join("kept").exists());
 }
 
 /// How many landed, wait to land and broke something.
@@ -2117,6 +2167,7 @@ fn what_github_does_not_check_is_all_checked_here_before_it_is_merged() {
 
     // It was sent long ago, so nobody looks at it there. One of them fails here.
     f.recall("at", json!(0));
+    assert_eq!(f.pass()["delivery"]["merged"], 0);
     let done = f.pass();
     assert_eq!(done["landed"], 3);
     assert_eq!(done["delivery"]["merged"], 0);
@@ -2154,9 +2205,17 @@ fn the_next_request_begins_right_after_a_merge() {
 #[cfg(unix)]
 #[test]
 fn a_request_is_merged_while_a_landing_is_checked() {
-    // What somebody else added to the project meanwhile can be in its way.
-    for (theirs, landed, overtaken) in [("", 2, 0), ("OTHER = 1\n", 1, 1)] {
+    // What somebody else added to the project meanwhile can be in its way. GitHub
+    // does not always know that yet.
+    for (theirs, known, landed, overtaken) in [
+        ("", true, 2, 0),
+        ("OTHER = 1\n", true, 1, 1),
+        ("OTHER = 1\n", false, 1, 1),
+    ] {
         let f = on_github();
+        if !known {
+            fs::write(f.root().join("unknown"), "").unwrap();
+        }
         // With the second change in, this waits until the first request is merged.
         let whole = "import code_, time\nend = time.time() + 20\n\
             while hasattr(code_, 'ANY') and '\"merge\"' not in open(CALLS).read():\n    \
@@ -2625,20 +2684,41 @@ fn a_service_that_only_comments_holds_nothing_up() {
 
 #[cfg(unix)]
 #[test]
-fn a_project_with_workflows_waits_longer_for_checks_to_start() {
-    let age = |f: &Factory, seconds: u64| {
-        let progress = f.root().join(".spool/improve/main/progress.json");
-        let mut old: Value = serde_json::from_slice(&fs::read(&progress).unwrap()).unwrap();
-        let sent = old["delivery"]["at"].as_u64().unwrap();
-        old["delivery"]["at"] = json!(sent - seconds);
-        fs::write(&progress, old.to_string()).unwrap();
-    };
+fn the_loop_goes_on_while_all_checks_run_here() {
+    let f = on_github();
+    let app = f.root().join("app");
+    // It passes once the loop has written something down meanwhile.
+    let record = f.root().join(".spool/improve/main/progress.json");
+    let slow = format!(
+        "import os, time\nend = time.time() + 20\nat = lambda: os.stat({record:?}).st_mtime_ns\n\
+         was = at()\nwhile at() == was:\n    assert time.time() < end\n    time.sleep(0.05)\n"
+    );
+    fs::write(app.join("slow.py"), slow).unwrap();
+    let mut plan: Value =
+        serde_json::from_slice(&fs::read(app.join("checks.json")).unwrap()).unwrap();
+    // What builds something first does not run for a landing.
+    let group = json!({"id":"slow","first":["true"],"run":["python3","slow.py"],"needs":["*.py"]});
+    plan["groups"].as_array_mut().unwrap().push(group);
+    fs::write(app.join("checks.json"), plan.to_string()).unwrap();
+    f.commit("A slow check");
+    f.git(&["push", "-q", "origin", "main"]);
+    f.program(json!({"ship":{"every_minutes":0}}));
+    fs::write(f.root().join("ci"), "[]").unwrap();
+    f.round();
+    f.age(120);
+    let run = ["improve", "run", "improve.json", "--for-seconds", "9"];
+    let done = f.json(&[&run[..], &["--interval-seconds", "1"]].concat());
+    assert_eq!(done["delivery"]["merged"], 1, "{done}");
+}
 
+#[cfg(unix)]
+#[test]
+fn a_project_with_workflows_waits_longer_for_checks_to_start() {
     let f = on_github();
     f.program(json!({"ship":{"every_minutes":0}}));
     fs::write(f.root().join("ci"), "[]").unwrap();
     f.round();
-    age(&f, 120);
+    f.age(120);
     f.pass();
     assert_eq!(f.pass()["delivery"]["merged"], 1);
 
@@ -2651,7 +2731,7 @@ fn a_project_with_workflows_waits_longer_for_checks_to_start() {
     f.program(json!({"ship":{"every_minutes":0}}));
     fs::write(f.root().join("ci"), "[]").unwrap();
     f.round();
-    age(&f, 120);
+    f.age(120);
     let waiting = f.pass();
     assert_eq!(waiting["delivery"]["stage"], "checking");
     assert_eq!(waiting["delivery"]["merged"], 0);
@@ -2659,7 +2739,7 @@ fn a_project_with_workflows_waits_longer_for_checks_to_start() {
     assert!(why.contains("workflow"), "{why}");
     // Its workflows may never run here, so it says that this ends by itself.
     assert!(why.contains("merges 30 minutes after"), "{why}");
-    age(&f, 30 * 60);
+    f.age(30 * 60);
     f.pass();
     assert_eq!(f.pass()["delivery"]["merged"], 1);
 }

@@ -388,6 +388,13 @@ pub(crate) fn sharing(pool: &Pool, state: &Path) -> Result<bool> {
     Ok(load(pool, state)?.is_some_and(|t| t.share_all))
 }
 
+/// The computers of the team's members. No SSH leads to a hosted one, so what
+/// is known about it is what it said.
+pub(crate) fn computers(pool: &Pool, state: &Path) -> Vec<Value> {
+    let team = load(pool, state).ok().flatten();
+    team.map_or(vec![], |team| bus::devices::inventory(&team, now()))
+}
+
 pub(crate) fn attach(pool: &Pool, state: &Path, graph: &mut Graph, at: u64) -> Result<()> {
     let Some(team) = load(pool, state)? else {
         return Ok(());

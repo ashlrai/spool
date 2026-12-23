@@ -73,10 +73,8 @@ for your other computers.
 | Devin CLI | `devin auth login` | `signed_in` or `signed_out` |
 | Antigravity | `agy login` | `signed_in` or `signed_out` |
 | Grok Build | `grok login` | `signed_in` or `signed_out` |
-| Gemini CLI | `gemini`, then `/auth` | `unknown` once it is installed |
-| Cursor, OpenCode, GitHub Copilot, Goose, Qwen Code, Kimi, Kiro, Cline, Droid, Pi, Aider | its own way | `unknown` once it is installed |
+| [Any other agent](#use-any-other-agent) | its own way | `unknown` once it is installed |
 
-Gemini CLI and those in the last row need [a worker added by hand](#use-any-other-agent).
 
 `missing` means the tool is not on the path. `unknown` means it gave no clear
 answer. A sign-in says nothing about the plan, its limits or its models.
@@ -158,7 +156,7 @@ worker asks the signed-in CLI whether that exact model is still free, and declin
 job if not. Two other ways:
 
 - `--devin-model UID` uses a model that counts against your plan. Spool then needs
-  [readings of its limits](usage.md#devin). On-demand credits can still be charged
+  [readings of its limits](usage.md#devin-from-another-source). On-demand credits can still be charged
   when a plan runs out, so check that setting with Devin.
 - `--devin-preview UID` with `--follow-models` tries another model for as long as
   it is free.
@@ -185,9 +183,13 @@ spool init my-pool --connect muse --project /absolute/path/to/repository
 It is started as `muse exec --json` in a copy of your project, inside Spool's fence and without
 its own sandbox, because macOS starts none inside another. Spool reads its steps, its model and
 its tokens, and tells apart that it is not signed in and that its plan is used up. Contributor
-mode is off for these calls, so Meta does not train on them. To choose a model, add
-`"--model", "muse-spark-1.3"` and `"--reasoning-effort", "high"` before `{prompt}` in
-`pool.json`.
+mode is off for these calls, so Meta does not train on them. With it, Meta gives you more
+usage for the same plan. [Choose its model](#choose-its-model) in `pool.json`.
+
+With `--track muse` in the same command, Spool reads what is left of the plan for these hours
+and for the week, and gives Muse Code work only while there is something. It asks
+`muse serve`, which costs no prompt. Meta calls that part of its protocol experimental. Without
+`--track` it gets 20 calls.
 
 All of this follows [Meta's documentation](https://dev.meta.ai/docs/muse-code) and the
 [protocol it publishes](https://github.com/meta-models/muse-code-sdk). It was tried with a
@@ -205,8 +207,8 @@ Keys come from the environment or [the vault](vault.md), and on
 [another computer](three-macs.md#use-a-coding-agent-there) from its own environment.
 OpenAI needs `OPENAI_API_KEY` and `OPENAI_ORGANIZATION_ID`, and may need
 `OPENAI_PROJECT_ID`. Anthropic needs `ANTHROPIC_API_KEY` and `ANTHROPIC_WORKSPACE_ID`.
-A key for xAI, `XAI_API_KEY`, works with the worker `xai`, which you add
-[by hand](protocol.md#the-pool).
+`XAI_API_KEY` works with the worker `xai`, and `META_API_KEY` for Meta's Muse models with
+the worker `meta`. You add these two [by hand](protocol.md#the-pool).
 
 A provider may go on charging after credits run out. Set a hard limit there.
 
@@ -353,6 +355,17 @@ or [WSL2](#on-windows).
 An agent that was not tried is started the way its maker documents, and nobody here has seen
 it finish a job. [Hand in its first run](#hand-in-a-first-run) if it works for you.
 
+### Choose its model
+
+An agent works with the model of its own settings. Muse Code, OpenCode, Goose, Aider and Pi
+also take one from the pool. Put it before `--` in the worker's `command` in `pool.json`:
+
+```json
+["--model", "muse-spark-1.3", "--effort", "high", "--", "muse", "exec"]
+```
+
+`--effort` says how hard to think, in the agent's own word. Muse Code, Aider and Pi take it.
+
 ### Connect one by hand
 
 An agent that is not in the table works too. For one that speaks the
@@ -380,7 +393,8 @@ calls in all. [Others](usage.md#limits-of-your-own) start over each week or mont
 
 An agent without the protocol works too, if it takes a task and does it in the current
 folder. Write `command` in place of `acp`. It gets the task on standard input, or where one
-of its arguments says `{prompt}`. Spool reads the answer, the model and the tokens from the
+of its arguments says `{prompt}`. The worker's `--model` and `--effort` go where they say
+`{model}` and `{effort}`. Without them, the argument before goes too. Spool reads the answer, the model and the tokens from the
 events of Claude Code, Codex, OpenCode, Pi and Muse Code. From any other it takes the last
 lines as its answer.
 
@@ -404,11 +418,11 @@ Spool puts [a fence](../adapters/fence.py) of its own around them:
   agent itself is still there, and it may not ask.
 - A key in the agent's own settings is still spent. Let the `billing` of its group say who
   pays.
-- On [another computer](three-macs.md#use-a-coding-agent-there), put `fence.py` beside
-  `worker.py`, write `--keep .cursor` without the `~/`, and leave out `env` and `{prompt}`.
+- On [another computer](three-macs.md#use-a-coding-agent-there), write `--keep .cursor`
+  without the `~/`, and leave out `env` and `{prompt}`.
 
-`spool init` writes both files, and an update
-[renews them](releases.md#what-an-update-brings-to-your-pool).
+`spool init` writes `worker.py` and `fence.py`, and `spool peer` does so on another
+computer. An update [renews them](releases.md#what-an-update-brings-to-your-pool).
 
 Gemini CLI 0.74.1 started here but did no work, because Google turned down the personal account
 it was signed in to.

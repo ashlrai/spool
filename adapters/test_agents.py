@@ -67,6 +67,9 @@ class TableTests(unittest.TestCase):
                 self.assertEqual(row["args"].count("{prompt}"), row["kind"] == "command")
                 self.assertFalse(any(worker.KEYS.search(key) for key in row.get("env", [])))
 
+        programs = [row["program"] for row in TABLE.values() if "program" in row]
+        self.assertEqual(sorted(set(programs)), sorted(programs))
+
     def test_what_an_agent_printed_is_read_the_same_way_today(self):
         self.assertGreater(len(RECORDINGS), 3)
         for path in RECORDINGS:
@@ -81,10 +84,10 @@ class TableTests(unittest.TestCase):
 
 
 class MuseTests(Desk):
-    def muse(self, do):
+    def muse(self, do, *words):
         self.program("muse", MUSE)
         row = TABLE["muse"]
-        return self.work(do, provider=row["kind"], program=(row["program"], *row["args"]))
+        return self.work(do, words=words, provider=row["kind"], program=(row["program"], *row["args"]))
 
     def test_a_job_from_its_events(self):
         code, reply = self.muse(FIX + """
@@ -98,11 +101,17 @@ item("completed", "agentMessage", status="completed", text="I look once more.", 
 say("something/new", more=1)
 """)
         self.assertEqual((code, reply), (0, {"brief": "Fixed the sum.", "edits": {"sum.py": "a + b\n"}, "tokens": 9400}))
-        self.assertEqual(self.seen[:-1], TABLE["muse"]["args"][:-1])
+        self.assertEqual(self.seen[:-1], ["exec", "--json", "--yolo", "--disable-request-user-input", "--no-session-log", "--contributor-mode", "off"])
         self.assertNotIn("PRIVATE", json.dumps(self.steps))
         self.assertEqual(self.used[-1], [{"model": "muse-spark-1.3", "input": 2000, "cached": 7000, "output": 400, "thinking": 50}])
         found = {(step["kind"], step.get("target"), step.get("failed", False)) for step in self.steps}
         self.assertLessEqual({("reading", "sum.py", False), ("testing", "cargo test", True), ("editing", "edit_file", False)}, found)
+
+    def test_the_pool_chooses_its_model_and_effort(self):
+        self.muse(FIX, "--model", "muse-wonder-1.0", "--effort", "xhigh")
+        self.assertEqual(self.seen[-5:-1], ["--model", "muse-wonder-1.0", "--reasoning-effort", "xhigh"])
+        self.muse(FIX, "--effort", "low")
+        self.assertEqual(self.seen[-4:-1], ["off", "--reasoning-effort", "low"])
 
     def test_why_it_did_not_finish(self):
         for error, why, status, until in (

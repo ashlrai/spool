@@ -30,6 +30,12 @@ use catalog as integrations;
 #[path = "../src/access.rs"]
 mod access;
 
+mod agents {
+    pub fn programs() -> impl Iterator<Item = (&'static str, &'static str)> {
+        [("claude", "claude"), ("devin", "devin")].into_iter()
+    }
+}
+
 #[allow(dead_code)]
 mod store {
     use anyhow::{Result, bail};
@@ -1417,7 +1423,7 @@ fn a_capability_reading_from_the_future_keeps_the_saved_one() {
 }
 
 fn sign_ins(at: u64) -> Value {
-    let mut report = json!({
+    json!({
         "version":1,"observed_at":at,"platform":"linux",
         "providers":{
             "devin":{"state":"signed_in","evidence":"status"},
@@ -1427,12 +1433,7 @@ fn sign_ins(at: u64) -> Value {
             "gemini":{"state":"unknown","evidence":"unsupported"},
             "agy":{"state":"unknown","evidence":"unsupported"}
         }
-    });
-    let others = "cursor-cli opencode copilot goose qwen kimi kiro-cli cline droid pi aider";
-    for tool in others.split(' ') {
-        report["providers"][tool] = json!({"state":"missing","evidence":"missing"});
-    }
-    report
+    })
 }
 
 #[test]
@@ -1637,7 +1638,7 @@ fn a_windows_program_suffix_does_not_hide_the_provider() {
     for (program, provider) in [
         ("/usr/local/bin/goose", json!("goose")),
         ("C:\\tools\\goose.exe", json!("goose")),
-        ("C:\\tools\\cursor-agent.cmd", json!("cursor-cli")),
+        ("C:\\tools\\cursor-agent.cmd", json!("cursor")),
         ("C:\\tools\\other.exe", Value::Null),
     ] {
         p.config["resources"]["local"]["command"] =

@@ -2,7 +2,7 @@ import type { Page } from '@playwright/test'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, home, soon } from './app'
-import { answer, createFleet, test, type nativeBridge } from './native'
+import { answer, createFleet, nativeBridge, test } from './native'
 import { ask, hopeless, hour, kinds, minute, now, older, several } from './waiting'
 import type { Entry, Inbox, Job, Snapshot } from '../src/types'
 
@@ -170,7 +170,8 @@ test('what only a person can do is one press away and waits until it is done',as
   await expect(button(page,'See what happened')).toBeVisible()
   await pick('Approve the maintenance again?')
   await button(page,'Look at it').click()
-  await expect(title(page)).toHaveText('Updates')
+  // Its headline is what the check found, once that is there.
+  await expect(title(page)).toHaveText(/^(Updates|This is a build of your own)$/)
   await place(page,'Home').click()
   await expect(title(page)).toHaveText('Sign in to Codex on this computer.')
 })
@@ -256,9 +257,9 @@ test('a person who looks elsewhere is told once, for all of it, and only after t
   const says=(state:string)=>writeFileSync(join(mac,'state'),state)
   mkdirSync(mac);says('unsigned')
   // The app looks every few seconds. What it shows then is in this file.
-  const shown=async()=>{
-    await native.invoke({token,request:{op:'snapshot',refresh:false}})
-    await native.invoke({token:'',request:{op:'notify'} as never})
+  const shown=async(app=native,pass=token)=>{
+    await app.invoke({token:pass,request:{op:'snapshot',refresh:false}})
+    await app.invoke({token:'',request:{op:'notify'} as never})
     return existsSync(join(mac,'shown'))?JSON.parse(readFileSync(join(mac,'shown'),'utf8')):undefined
   }
   /** Lets it be so many seconds later for what the app knows. */
@@ -301,10 +302,16 @@ test('a person who looks elsewhere is told once, for all of it, and only after t
   const notice=await shown()
   expect(notice).toMatchObject({title:'3 things need you',body:'3 questions.',answer:{id:'yourself',label:'You decide, all 3'}})
   expect(JSON.stringify(notice)).not.toMatch(/launch|port/)
-  // Its button gives that answer to all of them. Then it goes from the screen.
-  await native.invoke({token,request:{op:'answer',ids:notice.ids,answer:notice.answer.id} as never})
-  expect(native.cli('inbox').entries).toEqual([])
-  expect(await shown()).toBeNull()
+  // Spool restarts by itself, and nobody may have read it by then.
+  const again=nativeBridge(native.root)
+  try {
+    const next=(await again.trust(true)).token
+    expect(await shown(again,next)).toEqual(notice)
+    // Its button gives that answer to all of them. Then it goes from the screen.
+    await again.invoke({token:next,request:{op:'answer',ids:notice.ids,answer:notice.answer.id} as never})
+    expect(native.cli('inbox').entries).toEqual([])
+    expect(await shown(again,next)).toBeNull()
+  } finally {await again.close()}
 
   // What macOS refuses is not told, and it is not lost either.
   says('denied')

@@ -62,9 +62,10 @@ pub struct Look {
     pub view: View,
     /// What waits for the person, whether the engine has something new to say
     /// about it, and what the notification stands for that is on the screen.
-    pub waits: Vec<String>,
+    /// Nobody knows either before the first look.
+    pub waits: Option<Vec<String>>,
     pub news: bool,
-    pub shown: Vec<String>,
+    pub shown: Option<Vec<String>>,
 }
 impl Default for Look {
     fn default() -> Self {
@@ -73,9 +74,9 @@ impl Default for Look {
             alone: false,
             checked: Value::Null,
             view: only("No factory is open"),
-            waits: vec![],
+            waits: None,
             news: false,
-            shown: vec![],
+            shown: None,
         }
     }
 }
@@ -349,8 +350,10 @@ impl Bridge {
                 selected = self.selected();
             }
             if let Ok(Some(ws)) = &selected {
-                // The answer comes through `tell`, whoever asked.
-                let _ = self.handle(&ws.token, Request::Snapshot { refresh: false });
+                // The answer comes through `tell`, whoever asked. Jobs that are over
+                // do not show here.
+                let (refresh, since) = (false, u64::MAX);
+                let _ = self.handle(&ws.token, Request::Snapshot { refresh, since });
             }
             look = self.look.lock().unwrap();
             look.alone = true;
@@ -372,7 +375,8 @@ impl Bridge {
                 look.view = view(report, &look.checked, trusted);
                 let inbox = &report["inbox"];
                 let waits = inbox["entries"].as_array().into_iter().flatten();
-                look.waits = waits.map(|entry| text(&entry["id"]).to_owned()).collect();
+                let ids = waits.map(|entry| text(&entry["id"]).to_owned());
+                look.waits = Some(ids.collect());
                 look.news = inbox["tell"]["news"] == true;
             }
             // The queue can still be read when only a live check failed.

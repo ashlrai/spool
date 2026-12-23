@@ -1,7 +1,7 @@
 //! Account-safe integration catalog. An advertised connector is evidence
 //! about the host application only. It never grants permissions to a worker.
 use crate::{
-    access,
+    agents,
     fleet::{self, LOCAL, Scope, Snapshot},
     spec::{Map, Pool, Resource, hash, unique_map},
     store::now,
@@ -75,6 +75,7 @@ fn sdk(id: &str) -> bool {
             | "claude-agent"
             | "gemini"
             | "mcp"
+            | "meta"
             | "ollama"
             | "openai"
             | "openai-agents"
@@ -154,6 +155,7 @@ pub(crate) fn adapter<'a>(r: &'a Resource, billing: &str) -> (&'static str, Opti
         Some("openai") => ("api", Some("openai")),
         Some("anthropic") => ("api", Some("anthropic")),
         Some("xai") => ("api", Some("xai")),
+        Some("meta") => ("api", Some("meta")),
         Some("codex") => ("cli", Some("codex")),
         Some("grok") => ("cli", Some("grok")),
         Some("glm") => ("cli", Some("glm")),
@@ -176,11 +178,8 @@ fn program(args: &[String]) -> Option<&'static str> {
     let stem = [".exe", ".cmd"]
         .into_iter()
         .find_map(|end| file.strip_suffix(end));
-    let name = match stem.unwrap_or(file) {
-        "cursor-agent" => "cursor-cli",
-        name => name,
-    };
-    access::PROVIDERS.into_iter().find(|id| *id == name)
+    let name = stem.unwrap_or(file);
+    agents::programs().find_map(|(id, program)| (program == name).then_some(id))
 }
 
 /// The new reading, and why it could not be saved if it was not.

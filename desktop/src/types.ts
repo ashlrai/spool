@@ -79,12 +79,18 @@ export type Snapshot = {
   actions:Record<string,{readers:string[];writer:string}>; eligible_actions:Record<string,Grant>;
   mix:{calls:Record<string,number>};
   queue:{counts:Counts; all_counts:Counts; units:number; consumer_active:boolean; stopping:boolean; paused:boolean; other_pool_pending:number; unreadable:number; ready_plans:number; last_verified_at:number|null; jobs:Job[]; awake?:Awake
+    /** Jobs that ended longer ago than the ten thousand that are listed. */
+    older?:number
     // Starts again after each shift, until somebody stops it. The last one can have failed.
     kept?:{error:string|null}|null}
   inbox?:Inbox
   // Another factory that works while this one rests.
   elsewhere?:FactoryRow|null
+  teammates?:Record<string,Teammate>
 }
+/** An agent with a computer of its own. Its state comes only from what it left, and `seen` says what that was. */
+export type Teammate = {kind:string;state:'working'|'waits'|'free'|'unseen';seen_at?:number;seen?:string;url?:string
+  asks?:string;open:{number:number;title:string;url:string}[];checked_at?:number;failed?:string}
 export type PhonePolicy = {start:boolean;leaders:string[]}
 export type PhoneStatus = {policy:PhonePolicy|null;running:boolean;error:string|null;address:string|null;pairing_expires_at:number|null
   devices:{id:string;name:string;login:string|null;chat:boolean;paired_at:number;seen_at:number}[]}
@@ -106,7 +112,9 @@ export type Awake = {here:string;hosts:Record<string,string>}
 export type ActivityCall = {worker:string;role:string;step:number;start:number;end:number|null;elapsed_ms:number|null;notes:number
   outcome:'working'|'replied'|'quota'|'declined'|'rejected'|'stopped'|'lost';why?:string
   /** What it worked with, once it ended. */
-  uses?:string}
+  uses?:string
+  /** What its tool told until now, in millionths of a dollar at API prices, and who pays: a plan, a credit or a key. */
+  tokens?:number|null;micro_usd?:number;billing?:string}
 export type ActivityMark = {at:number;kind:'passed'|'failed'|'handoff'|'paused';step:number;worker?:string;from?:string}
 export type ActivityRun = {run:string;job:string|null;status:string;units:number;calls:ActivityCall[];marks:ActivityMark[]
   hands?:{app:string;at:number;actions:number}}
@@ -117,7 +125,7 @@ export type Notes = {job:string;open:boolean;notes:Note[];remaining:number;max_b
 export type StepKind = 'thinking'|'replying'|'reading'|'searching'|'editing'|'command'|'testing'|'waiting'
 // Times are milliseconds from the start of the call.
 export type Step = {n:number;kind:StepKind;at:number;end:number|null;target?:string;failed?:boolean;undone?:boolean;tokens?:number}
-export type TraceCall = ActivityCall & {tokens:number|null;steps:Step[]|null;truncated:boolean}
+export type TraceCall = ActivityCall & {steps:Step[]|null;truncated:boolean}
 export type Trace = {event:string; at:number; seq:number; run:string; detail:Record<string,unknown>; calls?:TraceCall[]}
 export type TimeSplit = Partial<Record<StepKind,number>>
 export type TraceSummary = {pool_sha256:string;as_of:number;since:number;runs:number;unreadable:number;truncated:boolean
@@ -160,9 +168,12 @@ export type Operation =
   | {op:'bootstrap'|'catalog'|'choose'|'history'|'chooseMission'|'firstMission'|'checkCase'|'allow'|'factories'}
   | {op:'openFactory'|'dismissFactory';id:string}
   | {op:'nameFactory';id:string;name:string}
-  | {op:'snapshot';refresh:boolean}
+  | {op:'snapshot';refresh:boolean;since?:number}
   | {op:'menuBar';on?:boolean}
   | {op:'tell';about?:Told['about'];quiet?:string;app?:boolean}
+  | {op:'restart';page:{kept:Record<string,unknown>;scroll?:number};seen:boolean}
+  | {op:'resumed'}
+  | {op:'updateItself';on:boolean}
   | {op:'switch';worker:string;on:boolean}
   | {op:'analytics';days:number}
   | {op:'activity';minutes:number}

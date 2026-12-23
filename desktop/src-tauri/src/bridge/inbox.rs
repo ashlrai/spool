@@ -75,8 +75,17 @@ impl Bridge {
     pub fn notify(&self, ws: &Workspace) {
         let (news, over) = {
             let mut look = self.look.lock().unwrap();
-            let settled = !look.shown.iter().any(|id| look.waits.contains(id));
-            let over = settled && !std::mem::take(&mut look.shown).is_empty();
+            let Some(waits) = look.waits.clone() else {
+                return;
+            };
+            // Spool restarts by itself. One from before then stands for what waits now.
+            let first = look.shown.is_none();
+            let shown = look.shown.get_or_insert_with(|| waits.clone());
+            let settled = !shown.iter().any(|id| waits.contains(id));
+            let over = settled && (first || !shown.is_empty());
+            if over {
+                shown.clear();
+            }
             (look.news, over)
         };
         if over {
@@ -93,7 +102,7 @@ impl Bridge {
         {
             notify::show(&notice);
             let shown = ids.split(',').map(str::to_owned).collect();
-            self.look.lock().unwrap().shown = shown;
+            self.look.lock().unwrap().shown = Some(shown);
         }
     }
 }

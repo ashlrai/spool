@@ -24,7 +24,7 @@ const GROUPS: [(&str, &str); 9] = [
         "Watch",
         "status inbox activity factories trace analytics remote",
     ),
-    ("Talk", "lead team ask words"),
+    ("Talk", "lead team teammates ask words"),
     (
         "Resources",
         "usage pool providers models integrations offers topology browser hands",
@@ -477,6 +477,8 @@ spool team sharing local --revision 1
 spool team add-client --id desk --revision 1
 spool team sync --grok-bot
 spool team --expect-pool=DIGEST promote --id ask --mission mission.json --revision 1
+spool teammates
+spool teammates --refresh
 spool team proposal offer mission.json --agent desk --id slots
 spool team proposal list
 spool team proposal review --id slots
@@ -540,18 +542,21 @@ spool check --only unit,lint
 spool check --list
 spool prove --original ../before --test-file test_app.py -- python3 -m unittest
 spool news check
+spool news advisories package-lock.json
 spool news status
 spool news read --resource claude --all-in --live
 spool news improve FINDING --mission mission.json --test-file test_app.py
 spool news dismiss FINDING
 spool upkeep status
 spool upkeep check
-spool upkeep configure --spool-cli --spool-desktop
+spool upkeep configure --all-tools --integrations
 spool upkeep check --tool codex
 spool upkeep apply --tool codex --expect-current 1.2.0 --expect-available 1.3.0
 spool upkeep maintain --if-due
 spool upkeep disable
-spool upkeep self check --kind cli
+spool upkeep self update
+spool upkeep self off
+spool upkeep self rollback
 spool changelog
 spool changelog 0.1.9
 spool changelog --all
