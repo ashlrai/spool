@@ -63,12 +63,13 @@ test('the item says what the window shows, and each row opens its place',async({
     .toEqual(['Google · weekly · 7.5% left','Claude · weekly · 28% left','Claude Fable · 38% left','Codex · 57% left'])
   expect(plans[1].text).toMatch(/ · resets in 1d [23]h$/)
 
-  // The window asks about the same two, and about the one that somebody here can see. Its plans have the same words.
+  // The window asks about the job, and about the one that somebody here can see. A check that finds nobody
+  // signed in stands at its agent only, because the next report no longer knows it. Its plans have the same words.
   await native.load(page)
   await page.getByRole('button',{name:'Refresh usage and probes'}).click()
   const main=page.getByRole('main')
   await expect(main.getByRole('region',{name:'Needs you'}).getByRole('heading')).toHaveText('Has the agent of this job stopped?')
-  await expect(main.getByRole('region',{name:'Also waits'}).getByRole('row')).toHaveText([/^Try this job again\?broken-check/,/^Sign in to Codex on this computer\./])
+  await expect(main.getByRole('region',{name:'Also waits'}).getByRole('row')).toHaveText([/^Try this job again\?broken-check/])
   const spools=main.getByRole('list',{name:'Allowance left by provider'})
   for(const {text} of plans)await expect(spools).toContainText(/[\d.]+% left/.exec(text)![0])
 

@@ -20,9 +20,9 @@ macro_rules! pages {
     ($($name:literal)*) => { [$(($name, include_str!(concat!("../docs/", $name, ".md")))),*] };
 }
 /// In the order of the index. A test fails when one is missing here or there.
-const PAGES: [(&str, &str); 32] = pages!(
+const PAGES: [(&str, &str); 33] = pages!(
     "start" "releases" "about" "providers" "usage" "browser" "three-macs" "hands" "integrations"
-    "queue" "discovery" "advance" "improve" "checks" "news" "live" "analytics" "phone" "chat" "lead"
+    "queue" "discovery" "advance" "improve" "checks" "news" "inbox" "live" "analytics" "phone" "chat" "lead"
     "vault" "all-in" "sandbox" "storage" "protocol" "assistants" "team" "proposals" "bus" "hosted"
     "signing" "design"
 );
@@ -31,7 +31,7 @@ const CHANGELOG: &str = include_str!("../CHANGELOG.md");
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Where to read about the commands that have no page of their name.
-const ELSEWHERE: [(&str, &str); 18] = [
+const ELSEWHERE: [(&str, &str); 19] = [
     ("start", "up init access factories"),
     ("releases", "changelog"),
     ("three-macs", "compute peer"),
@@ -39,6 +39,7 @@ const ELSEWHERE: [(&str, &str); 18] = [
     ("usage", "offers observe"),
     ("integrations", "topology upkeep"),
     ("queue", "service batch"),
+    ("inbox", "ask"),
     ("checks", "check"),
     ("news", "prove"),
     ("live", "activity"),

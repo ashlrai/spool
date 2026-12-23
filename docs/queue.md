@@ -162,8 +162,8 @@ Each agent also gets the earlier change and your comment. The first job and its 
 as they are, and **Revises** on the new job names it. In the app, [write below the
 patch](../desktop/README.md#send-a-patch-back).
 
-A job that failed can go back the same way. It left no change, so its agents get the goal
-and your comment.
+A job that failed takes a comment, too. It left no change, so the agents of the new job
+get its goal and what you wrote.
 
 A comment takes 2,000 bytes. It is private, and you can give it on standard input like a
 note. When the new job has ended, it can have one of these reasons:
