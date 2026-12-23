@@ -854,10 +854,10 @@ impl Round<'_> {
                 Some(None)
             }
             Status::Running => None,
-            // The queue never goes on with a job from before the pool changed, and
-            // this shift not with one that began with other options.
-            // Something in the way of a job stopped it. This area goes on with the next
-            // one, unless its agent asked something and waits for the answer.
+            // Something stopped it, and nobody may ever try it again. The queue never
+            // goes on with a job from before the pool changed, and this shift not with
+            // one that began with other options. One whose agent asked something waits
+            // for the answer.
             _ if (entry.status == Status::Held && entry.reason.as_deref() != Some("asked"))
                 || entry.identity.pool_sha256 != hash(self.pool)?
                 || entry.reason.as_deref() == Some("requires_original_mode") =>

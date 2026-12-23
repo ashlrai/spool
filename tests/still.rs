@@ -149,6 +149,7 @@ fn changes_that_wait_while_nothing_lands_are_the_first_line_with_the_reason() {
         "Nothing landed for 73 minutes: these checks failed with it: style in …. Spool set \
          that change aside and goes on with the others."
     );
+    assert_eq!(next["what"], "Nothing landed for 73 minutes");
     // Whoever acts on it can tell Spool's words from those of others, and a command
     // from a sentence.
     assert_eq!(next["why"], "a change failed a check with the others");

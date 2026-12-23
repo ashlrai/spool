@@ -70,6 +70,8 @@ export type Answer = {id:string;label:string;run?:string[];says?:string;doing?:s
 export type Entry = {id:string;kind:string;ask:string;why:string;from?:string;job?:string;account?:string;provider?:string;host?:string
   waiting:number;since?:number;due?:number;doing?:{says:string;since:number};failed?:string;answers:Answer[];text?:{label:string;run?:string[]}}
 export type Inbox = {entries:Entry[];done:{id:string;says:string;at:number}[];always:{kind:string;says:string;on:boolean}[]}
+/** One thing that stands still. `src/still.rs` says what each part means, and `says` is all of it in one sentence. */
+export type Still = {id:string;kind:string;key:string;since:number;places:number;what:string;says:string}
 export type Snapshot = {
   as_of:number; all_in:boolean; pool_sha256:string; live:boolean; status:string; message:string; next:string; pending_reservations:number; updates?:number;
   accounts?:Account[]; model_sources:string[]; recovery_windows:string[]; windows:Record<string,Reading>; collectors:Record<string,boolean>; groups:Record<string,{active:number;slots:number;used:number;limit:number;billing:string;windows:string[];expires_at:number|null;paused_until:number|null}>;
@@ -82,6 +84,8 @@ export type Snapshot = {
     // Starts again after each shift, until somebody stops it. The last one can have failed.
     kept?:{error:string|null}|null}
   inbox?:Inbox
+  /** What stands still, the most expensive first. Nothing while all goes on. */
+  still?:Still[]
   // Another factory that works while this one rests.
   elsewhere?:FactoryRow|null
   teammates?:Record<string,Teammate>

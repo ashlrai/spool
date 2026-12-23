@@ -509,6 +509,7 @@ pub(crate) fn events(state: &Path) -> Vec<Event> {
 pub(crate) fn told(state: &Path) -> Option<Value> {
     let rows = events(state).into_iter().map(|event| {
         let mut all = json!(event);
+        all["what"] = json!(event.what(now()));
         all["says"] = json!(event.says(now()));
         all
     });

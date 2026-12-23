@@ -459,6 +459,20 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn what_stands_still_comes_before_all_else() {
+        let says = "Nothing landed for 40 minutes: a check fails. Spool set it aside.";
+        let still = json!([{"kind":"landing", "turn":false, "says":says}]);
+        let text = page(&json!({"counts": {"queued": 2}, "still": still}), 40);
+        assert!(
+            text.starts_with(
+                "Nothing landed for 40 minutes: a check\nfails. Spool set it aside.\n\nCounts"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("Still"), "{text}");
+    }
+
+    #[test]
     fn a_unit_in_a_name_goes_to_the_value() {
         let ago = now() - 90;
         let result = json!({

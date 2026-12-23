@@ -20,6 +20,18 @@ export function differences(changed:Changed){
   }).join(' ')||'Spool does not know what is different, so look at the file first.'
 }
 
+/** Where the cause of a standstill can be seen. */
+const cause:Record<string,[Page,string]>={queue:['queue','See the queue'],worker:['agents','See the agent']}
+/** What stands still in this factory, the most expensive first, and nothing at all while all goes on. */
+export function Standstill({app}:{app:App}){
+  const [first,...rest]=app.snapshot!.still??[]
+  if(!first)return null
+  const [page,label]=cause[first.kind]??['improve','See the loop']
+  return <div className="notice warn" role="status">
+    <p><b>{first.what}</b>{first.says.slice(first.what.length)}{rest.map(row=><Fragment key={row.id}><br/>{row.says}</Fragment>)}</p>
+    <button className="link" onClick={()=>app.navigate(page,first.kind==='worker'?first.key:undefined)}>{label}</button></div>
+}
+
 /** Lines above every page: what is wrong with this factory, and which other one works while it rests. */
 export function Notices({app}:{app:App}){
   const {session,snapshot,readError}=app
