@@ -720,6 +720,19 @@ class DevinCommandTests(unittest.TestCase):
             self.dispatch(args)
         self.assertEqual(self.args, [])
 
+    def test_missing_cli_is_named_with_the_next_step(self):
+        message = (
+            "Devin CLI was not found on PATH; install the Devin CLI or add its directory "
+            "to PATH, then try again"
+        )
+        with (
+            patch("shutil.which", return_value=None),
+            patch.object(sys, "argv", [devin.__file__]),
+            self.assertRaises(SystemExit) as stopped,
+        ):
+            runpy.run_path(devin.__file__, run_name="__main__")
+        self.assertEqual(stopped.exception.code, message)
+
     def test_unsupported_cli_and_oversize_reply_fail_closed(self):
         with patch("shutil.which", return_value=None), self.assertRaises(ValueError):
             devin.inventory()

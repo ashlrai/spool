@@ -38,6 +38,10 @@ class PlanError(ValueError):
     """The plan cannot include a model. The message holds no raw CLI output."""
 
 
+class CliError(ValueError):
+    """The Devin CLI cannot be found. The message holds no raw CLI output."""
+
+
 def require(ok):
     if not ok:
         raise ValueError("Devin inventory unavailable")
@@ -186,7 +190,11 @@ def inventory(included_only=False):
         env.update(USERPROFILE=home, SYSTEMROOT=os.environ["SYSTEMROOT"])
     name = "devin.exe" if os.name == "nt" else "devin"
     binary = shutil.which(name, path=path)
-    require(binary and Path(binary).is_absolute())
+    if not (binary and Path(binary).is_absolute()):
+        raise CliError(
+            "Devin CLI was not found on PATH; install the Devin CLI or add its directory "
+            "to PATH, then try again"
+        )
     if os.name == "nt":
         require(binary.lower().endswith(".exe"))
     deadline = time.monotonic() + 20
@@ -258,7 +266,7 @@ if __name__ == "__main__":
         print(json.dumps(channels(report, preview) if args else report, separators=(",", ":")))
     except (TimeoutError, subprocess.TimeoutExpired):
         sys.exit("Devin did not answer within 20 seconds; check the connection and try again")
-    except PlanError as error:
+    except (CliError, PlanError) as error:
         sys.exit(str(error))
     except Exception:
         sys.exit("Devin inventory unavailable")
