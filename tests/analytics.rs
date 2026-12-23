@@ -1193,3 +1193,46 @@ fn rejects_current_pool_handoff_from_unknown_original_writer() {
     assert_eq!(r["coverage"]["records"], 0);
     assert!(r["workers"].get("ghost").is_none());
 }
+
+#[test]
+fn stops_reading_once_the_call_cap_is_full() {
+    let p = Fleet::new();
+    let old = "d".repeat(64);
+    let midnight = p.now / DAY * DAY;
+    let workers: Vec<String> = (0..16).map(|i| format!("w{i}")).collect();
+    let mut events = Vec::with_capacity(1250 * 18);
+    for _ in 0..1250 {
+        events.push((
+            "dispatch",
+            json!({"step":1,"role":"reader","workers":workers,"units":16}),
+        ));
+        for w in &workers {
+            events.push(("quota_paused", json!({"step":1,"role":"reader","worker":w})));
+        }
+        events.push(("joined", json!({"step":1,"role":"reader"})));
+    }
+    let stamp = |path: PathBuf, at: u64| {
+        let file = fs::File::options()
+            .write(true)
+            .open(path.join("record.json"))
+            .unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(at))
+            .unwrap();
+    };
+    for i in 0..5 {
+        let id = format!("full_{i}");
+        let path = p.save(&id, &record(&id, &old, p.now, events.clone()));
+        stamp(path, p.now);
+    }
+    for i in 0..50 {
+        let id = format!("older_{i}");
+        let path = p.save(&id, &one(&id, &p.current, midnight - 1));
+        stamp(path, p.now - 60);
+    }
+    let r = p.analytics(&["--days", "1"]);
+    assert_eq!(r["coverage"]["unreadable"], 0);
+    assert_eq!(r["coverage"]["truncated"], true);
+    assert_eq!(r["workload"]["calls"], 100_000);
+    assert_eq!(r["coverage"]["records"], 5);
+    assert_eq!(r["coverage"]["reads"], 5);
+}

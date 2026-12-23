@@ -650,6 +650,10 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
     // Open in priority order. The receipt that crosses the call cap is opened,
     // and every later receipt stays closed.
     for (_, id) in &records {
+        if report.workload.calls + report.lead.calls >= MAX_CALLS {
+            report.coverage.truncated = true;
+            break;
+        }
         report.coverage.reads += 1;
         let row = (|| -> Result<_> {
             let dir = runs.join(id);
