@@ -863,9 +863,10 @@ fn a_default_fence_without_a_writable_cache_does_not_check() {
     let mut lab = Lab::new();
     lab.pool.as_object_mut().unwrap().remove("check_inside");
     default_fence(&lab, DEFAULT_FENCE);
-    let mktemp = lab.dir().join("mktemp");
-    fs::write(&mktemp, "#!/bin/sh\nexit 1\n").unwrap();
-    fs::set_permissions(mktemp, fs::Permissions::from_mode(0o700)).unwrap();
+    // Not mktemp: on a Mac, Spool puts one of its own before all others.
+    let mkdir = lab.dir().join("mkdir");
+    fs::write(&mkdir, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(mkdir, fs::Permissions::from_mode(0o700)).unwrap();
     let out = lab.run(json!({"issues":[1]}), &["--yes"], "");
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("so nothing was checked"));
