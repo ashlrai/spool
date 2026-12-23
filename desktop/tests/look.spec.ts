@@ -1,7 +1,7 @@
 import { type Page } from '@playwright/test'
 import { expect, home, test, visit } from './app'
 import { demo } from './demo'
-import { headline, jobName, jobNumber, jobSays, jobTitle, needsYou, nextStatus, revisionId } from '../src/model'
+import { headline, jobName, jobNumber, jobSays, jobTitle, nextStatus, revisionId, toReview, waits } from '../src/model'
 import type { Job, Operation, Reading, Snapshot, Worker } from '../src/types'
 
 // A made-up fleet. No engine, account or provider is contacted.
@@ -212,7 +212,8 @@ test('a wait for an update is waiting, and not something for a person',async({pa
   s.queue.counts={queued:1,running:0}
   expect(nextStatus(s)).toBe('Updating')
   expect(jobSays(s,s.queue.jobs[0])).toContain('after the update')
-  expect(needsYou(s).jobs).toBe(0)
+  expect(waits.includes(s.queue.jobs[0].status)).toBe(true)
+  expect(toReview(s,s.queue.jobs[0])).toBe(false)
   await page.getByRole('button',{name:'Refresh usage and probes'}).click()
   await visit(page,'queue')
   await expect(page.getByText(/New jobs wait while a program is updated/)).toBeVisible()
