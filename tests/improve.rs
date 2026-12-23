@@ -3222,6 +3222,64 @@ fn a_request_of_somebody_else_that_stands_green_in_conflict_is_measured() {
     assert_eq!(said["requests"]["waits"][0]["slowest"][0]["number"], 3);
 }
 
+#[test]
+fn the_longest_part_of_the_way_becomes_the_next_job() {
+    let f = Factory::new();
+    let area = |owns: &str| {
+        json!([{"id":"mean","files":["code_.py"],"tests":["check.py"],
+        "test":[PYTHON,"-B","check.py"],"owns":[owns]}])
+    };
+    f.program(json!({"areas":area("sendin")}));
+    let wrong = f.run(&["improve", "run", "improve.json", "--plan"]);
+    let wrong = String::from_utf8_lossy(&wrong.stderr);
+    assert!(wrong.contains("no part of the way"), "{wrong}");
+
+    f.program(json!({"areas":area("sending")}));
+    f.lands_first();
+    let file = f.root().join(".spool/queue/arrived.jsonl");
+    let at = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() - 600;
+    let line = |n: u64| {
+        json!({"job":format!("improve-own-mean-{n}"),"area":"mean","to":"main","at":at,
+        "took":{"agent":300,"sending":1200 + n}})
+        .to_string()
+            + "\n"
+    };
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(file, (1..=12).map(line).collect::<String>()).unwrap();
+    let said = |f: &Factory| f.json(&["analytics"])["way"]["does"].clone();
+    assert_eq!(said(&f), Value::Null);
+    let done = f.round();
+    assert_eq!(done["recent"][0]["angle"], "idea", "{done}");
+    let asked = f.asked(false)[0]["goal"].as_str().unwrap().to_owned();
+    for part in [
+        "waiting for the pull request before it",
+        "improve-own-mean-12 with 20 min",
+    ] {
+        assert!(asked.contains(part), "{part}: {asked}");
+    }
+    // An hour later the loop looks again and sees that the change landed.
+    let progress = f.root().join(".spool/improve/main/progress.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&progress).unwrap()).unwrap();
+    saved["longest"]["looked"] = json!(0);
+    fs::write(&progress, saved.to_string()).unwrap();
+    f.pass();
+    let says = said(&f);
+    let says = says.as_str().unwrap();
+    assert!(
+        says.ends_with("landed. Whether it helps shows after a day."),
+        "{says}"
+    );
+    // The status names the part, its area and the number before the change.
+    let status = f.json(&["improve", "status"]);
+    let longest = &status["longest"][0];
+    assert_eq!(
+        (&longest["part"], &longest["area"], &longest["before"]),
+        (&json!("sending"), &json!("mean"), &json!("20 min")),
+        "{status}"
+    );
+    assert_eq!(longest["after"], Value::Null, "{status}");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_pull_request_from_a_fork_is_never_taken_for_its_own() {

@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     access, fleet::LOCAL, hands, holdings, kit, lead, offers, queue, report::countdown, service,
-    show::usd, sign_ins, store::Ledger, team, topology, upkeep,
+    show::usd, sign_ins, store::Ledger, team, topology, trace::long, upkeep,
 };
 use std::{cell::OnceCell, collections::BTreeMap, time::UNIX_EPOCH};
 
@@ -224,10 +224,12 @@ impl<'a> See<'a> {
     fn over(&self, row: &Value) -> bool {
         let (id, first) = (said(row, "id"), &row["revises"]);
         let later = |other: &&Value| {
-            other["revises"] == *id
-                || !first.is_null()
-                    && other["revises"] == *first
-                    && other["submitted_ns"].as_u64() > row["submitted_ns"].as_u64()
+            // A cancelled try is as if it had not been made.
+            said(other, "status") != "cancelled"
+                && (other["revises"] == *id
+                    || !first.is_null()
+                        && other["revises"] == *first
+                        && other["submitted_ns"].as_u64() > row["submitted_ns"].as_u64())
         };
         first.is_null() && said(row, "status") == "verified"
             || row["updated_at"].as_u64().unwrap_or(0) + WEEK < self.at
@@ -898,6 +900,29 @@ impl<'a> See<'a> {
                             _ => "Look at why a release failed.",
                         },
                         "Spool tries again every five minutes, and it did not work so far.",
+                    )
+                });
+            }
+            for part in row["longest"].as_array().into_iter().flatten() {
+                let what = said(part, "what");
+                let mean = long(part["ms"].as_u64().unwrap_or(0));
+                out.push(Entry {
+                    since: part["at"].as_u64(),
+                    answers: vec![
+                        Answer::open("See the numbers", "analytics", &["analytics"]),
+                        Answer::go("Leave it"),
+                    ],
+                    ..Entry::new(
+                        "slow",
+                        &format!("{name}-{}", said(part, "part")),
+                        "Look at what keeps your changes waiting.",
+                        format!(
+                            "{mean} of the way of a change is {what}. {}",
+                            match part["nobody"] == true {
+                                true => "No area of the loop owns it.",
+                                false => "Three changes of the loop did not make that shorter.",
+                            }
+                        ),
                     )
                 });
             }
