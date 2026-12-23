@@ -175,12 +175,18 @@ fn merge(team: &mut Team, packet: &Packet, removed: &[String], at: u64) -> Resul
     }
     let mut ids = BTreeSet::new();
     for n in &packet.memories {
+        ensure!(ids.insert(&n.id), "duplicate memory: {}", n.id);
         ensure!(
-            ids.insert(&n.id)
-                && team.agents.contains_key(&n.author)
-                && text_ok(&n.text)
-                && n.expires_at.is_none_or(|t| t > at),
-            "invalid or expired memory"
+            team.agents.contains_key(&n.author),
+            "unknown memory author {} for {}",
+            n.author,
+            n.id
+        );
+        ensure!(text_ok(&n.text), "invalid memory text: {}", n.id);
+        ensure!(
+            n.expires_at.is_none_or(|t| t > at),
+            "expired memory: {}",
+            n.id
         );
         if let Some(old) = team.memories.get(&n.id) {
             ensure!(
