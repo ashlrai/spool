@@ -53,6 +53,9 @@ pub struct Options {
     /// Sum up recent runs: where the time went for each worker, and what was done more than once.
     #[arg(long)]
     summary: bool,
+    /// Include observed window changes after app presses and typing.
+    #[arg(long, requires = "id")]
+    pub(crate) hands_outcomes: bool,
     /// How many days to sum up.
     #[arg(long, default_value_t = 7, value_parser = clap::value_parser!(u16).range(1..=365))]
     days: u16,
@@ -426,7 +429,7 @@ impl Run {
 }
 
 /// Print one run as JSON lines, one for each event.
-pub fn print(state: &Path, id: &str) -> Result<()> {
+pub fn print(state: &Path, id: &str, hands_outcomes: bool) -> Result<()> {
     let dir = past_run(state, id)?;
     let mut record: Record = read(&dir.join("record.json"))?;
     let mut told = BTreeMap::<usize, Vec<Told>>::new();
@@ -437,7 +440,7 @@ pub fn print(state: &Path, id: &str) -> Result<()> {
         record.events[event]["calls"] = json!(calls);
     }
     // What was done in apps stands between the events of its time.
-    let hands = crate::hands::record(&dir);
+    let hands = crate::hands::playback(&dir, hands_outcomes);
     if !hands.is_empty() {
         record.events.extend(hands);
         record.events.sort_by_key(|e| e["at"].as_u64());

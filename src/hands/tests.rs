@@ -1564,6 +1564,45 @@ fn every_action_is_recorded_before_it_happens_and_failures_after() {
     assert_eq!(room.log(), [""; 0]);
 }
 
+#[test]
+fn playback_reports_only_observed_changes_without_window_text() {
+    let mut room = Room::new(vec![
+        part("Button", "Plain", &["Press"]),
+        part("Button", "Quit", &["Press"]),
+        part("PopUpButton", "Size", &["Press"]),
+        field("Name", "", ""),
+        text("private fixture window text"),
+    ]);
+    let dir = room.folder.path().join(".spool");
+    assert!(playback(&dir, true).is_empty());
+    let typed = "private fixture typed text";
+    let answer = room
+        .ask("type", json!({"app":"Notes","target":"Name","text":typed}))
+        .unwrap();
+    assert!(answer.contains(typed));
+    assert!(room.press("Plain").unwrap().contains("Nothing changed"));
+    assert!(room.press("Size").unwrap().starts_with("choices:"));
+    assert_eq!(room.press("Quit").unwrap(), "The app has quit.\n");
+    assert!(room.press("Quit").is_err());
+    let results: Vec<_> = playback(&dir, true)
+        .into_iter()
+        .filter(|event| event["event"] == "hands_result")
+        .map(|event| event["detail"].clone())
+        .collect();
+    assert_eq!(
+        results,
+        [
+            json!({"worker":"w","app":"Notes","did":"type","changed":true}),
+            json!({"worker":"w","app":"Notes","did":"press","changed":false}),
+            json!({"worker":"w","app":"Notes","did":"press","changed":true}),
+        ]
+    );
+    let raw = room.record();
+    assert!(!raw.contains(typed));
+    assert!(!raw.contains("private fixture window text"));
+    assert!(record(&dir).iter().all(|e| e["event"] == "hands"));
+}
+
 /// One person has one screen, whatever the project.
 #[test]
 fn two_agents_never_act_in_the_same_installed_app() {
