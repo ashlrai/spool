@@ -251,3 +251,27 @@ fn work_goes_on_where_nothing_can_be_written_down() {
     assert_eq!(run(&["factories"])["factories"][0]["name"], "factory");
     assert_eq!(fs::read_dir(&config).unwrap().count(), 0);
 }
+
+#[test]
+fn a_pool_folder_does_not_share_its_default_name_with_a_named_factory() {
+    let here = Computer::new();
+    let default = here.factory("pool");
+    let other = here.factory("other");
+    here.run(&default, &["factories"]);
+    here.run(&other, &["factories", "--name", "My factory"]);
+    let list = here.list();
+    let names: Vec<_> = list
+        .iter()
+        .map(|row| row["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names.iter().filter(|&&name| name == "My factory").count(),
+        1
+    );
+    let default_row = list
+        .iter()
+        .find(|row| row["pool"] == json!(default.join("pool.json")))
+        .unwrap();
+    assert_ne!(default_row["name"], "My factory");
+    assert!(default_row["name"].as_str().unwrap().ends_with("pool"));
+}
