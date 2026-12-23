@@ -1594,6 +1594,18 @@ class UpdateTests(unittest.TestCase):
             self.assertEqual(updater.PARCEL["folder"], folder)
         self.assertEqual((folder / "asset.bin").read_bytes(), b"abcd")
 
+    def test_receive_rejects_more_files_than_a_parcel_can_need(self):
+        folder = self.home / "parcel"
+        folder.mkdir()
+        files = [[f"parcel-{number}", 1] for number in range(33)]
+        raw = (json.dumps({"files": files}).encode() + b"\n"
+               + b"x" * len(files))
+        with patch.object(updater, "PARCEL", None), \
+             patch.object(updater.sys, "stdin", io.TextIOWrapper(io.BytesIO(raw))):
+            with self.assertRaisesRegex(updater.Stop, "invalid_metadata"):
+                updater.receive(folder)
+        self.assertEqual(list(folder.iterdir()), [])
+
     def test_malformed_release_metadata_reports_invalid_metadata(self):
         repo = {"id": updater.REPO_ID, "full_name": updater.REPO,
                 "private": False, "default_branch": "main"}

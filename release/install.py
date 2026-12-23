@@ -1805,7 +1805,7 @@ def receive(folder):
     global PARCEL
     parcel = parse(sys.stdin.buffer.readline())
     files = parcel.get("files") if isinstance(parcel, dict) else None
-    require(isinstance(files, list), "invalid_metadata")
+    require(isinstance(files, list) and len(files) <= 32, "invalid_metadata")
     for item in files:
         require(isinstance(item, list) and len(item) == 2
                 and isinstance(item[0], str) and item[0] not in (".", "..")
