@@ -865,3 +865,28 @@ fn a_cycle_refused_for_quota_runs_no_checks() {
     assert_eq!(checks.lines().count(), 0);
     assert!(!root.join("rounds").exists());
 }
+
+#[test]
+fn a_dangling_symlink_output_path_is_refused_before_any_check_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    assert!(run(root, false, 20, false).status.success());
+    let log = root.join("checks");
+    let script = format!("echo x >> '{}'; grep -qx pass answer", log.display());
+    for name in ["train.json", "test.json"] {
+        let mut mission: Value =
+            serde_json::from_slice(&fs::read(root.join(name)).unwrap()).unwrap();
+        mission["verify"] = json!(["sh", "-c", script]);
+        fs::write(root.join(name), mission.to_string()).unwrap();
+    }
+    std::os::unix::fs::symlink(root.join("missing"), root.join("dangling")).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .args(["experiment", "spec.json", "--out", "dangling"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("dangling is already there"), "{err}");
+    assert!(!log.exists(), "experiment ran a check first");
+}

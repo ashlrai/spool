@@ -417,7 +417,7 @@ fn load_round(pool: &Pool, path: &Path, seen: &mut BTreeSet<String>) -> Result<R
 // Checks and probes can be slow, so refuse a used directory before them.
 fn check_fresh(out: &Path) -> Result<()> {
     ensure!(
-        !out.exists(),
+        out.symlink_metadata().is_err(),
         "{} is already there. Name another output directory.",
         out.display()
     );
