@@ -942,6 +942,18 @@ sys.exit(code)
     }
 
     #[test]
+    fn a_reconcile_without_an_attempt_is_held_without_starting_the_adapter() {
+        let f = Fixture::simulated();
+        let reconcile = format!(
+            "reconcile --sender {SENDER} --expect {} --timestamp 1800000000.000100",
+            f.digest
+        );
+        assert_eq!(f.call(&reconcile, "ok", 1), hold("local_hold"));
+        assert!(!f.root.path().join("runtime/starts").exists());
+        f.unclaimed();
+    }
+
+    #[test]
     fn symlinked_local_state_is_an_invalid_path() {
         let f = Fixture::simulated();
         let away = f.root.path().join("state-away");

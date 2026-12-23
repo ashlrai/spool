@@ -339,8 +339,9 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
     }
     let _lease = crate::upkeep::using_tools(&state)?;
     // A claimed message can never be posted again, nor checked for a first
-    // post. A pending check requires an unresolved attempt. Do not start an
-    // interpreter only to learn that from the same ledger.
+    // post. A pending check requires an unresolved attempt, and a reconcile
+    // requires an attempt. Do not start an interpreter only to learn that
+    // from the same ledger.
     let unclaimed_only = matches!(
         opts.action,
         Action::Post(_) | Action::Check { pending: false, .. }
@@ -350,6 +351,11 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
             .ok()
             .flatten()
             .is_some_and(|t| t.bus.outgoing(&opts.id))
+    } else if matches!(opts.action, Action::Reconcile { .. }) {
+        load(pool, &state)
+            .ok()
+            .flatten()
+            .is_some_and(|t| !t.bus.outgoing(&opts.id))
     } else {
         matches!(opts.action, Action::Check { pending: true, .. })
             && delivery::pending(pool, &state, &opts.id).is_err()
