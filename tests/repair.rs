@@ -629,10 +629,7 @@ sys.exit(1)
     );
     let refused = r.repair(&[], 2);
     let error = refused["error"].as_str().unwrap();
-    assert!(
-        error.contains("during preview, nothing queued"),
-        "{error}"
-    );
+    assert!(error.contains("during preview, nothing queued"), "{error}");
     assert!(!r.root().join(".spool").exists());
 }
 
