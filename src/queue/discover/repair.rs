@@ -82,6 +82,24 @@ impl Options {
         for names in [&mut self.write, &mut self.context, &mut self.resource] {
             names.sort();
         }
+        let mut seen = BTreeSet::new();
+        for name in &self.write {
+            ensure!(
+                seen.insert(name),
+                "duplicate --write file {name:?}; list each writable file once"
+            );
+        }
+        let mut context = BTreeSet::new();
+        for name in &self.context {
+            ensure!(
+                !seen.contains(name),
+                "file {name:?} is listed in both --write and --context; remove it from --context"
+            );
+            ensure!(
+                context.insert(name),
+                "duplicate --context file {name:?}; list each context file once"
+            );
+        }
         let mut resources = BTreeSet::new();
         for key in &self.resource {
             ensure!(resources.insert(key), "duplicate repair resource {key:?}");
