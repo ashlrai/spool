@@ -19,13 +19,8 @@ import { Mode } from './Mode'
 import { asks } from './Inbox'
 import { useLasting, stood } from './lasting'
 import { Pool } from './Pool'
-<<<<<<< HEAD
 import { RenewalLine, UpdateFor } from './Renewal'
-import { Dot, IconButton, Kbd, Mark, Spin, Workers } from './ui'
-=======
-import { RenewalLine } from './Renewal'
 import { Dot, IconButton, Kbd, Mark, placeIcons, Spin, Workers } from './ui'
->>>>>>> origin/main
 import './style.css'
 // These views change the base, so they come after it.
 import './access-matrix.css'
