@@ -5,6 +5,8 @@
 mod worker;
 
 use serde_json::{Value, json};
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
 use std::{fs, path::Path, process::Command};
 
 const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
@@ -3278,6 +3280,57 @@ import feature
     assert!(out.status.success(), "{stdout}");
     std::thread::sleep(std::time::Duration::from_secs(3));
     assert!(!work.join("escaped").exists());
+}
+
+/// Without `--seconds` the test stays in the group of whoever began the proof.
+/// A job that ends then takes a hanging test with it.
+#[cfg(unix)]
+#[test]
+fn a_proof_without_seconds_ends_with_whoever_began_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let original = dir.path().join("original");
+    let work = dir.path().join("work");
+    fs::create_dir(&original).unwrap();
+    fs::create_dir(&work).unwrap();
+    fs::write(original.join("check.py"), "pass\n").unwrap();
+    fs::write(
+        work.join("check.py"),
+        "import os, time, pathlib\npathlib.Path('sleeper.pid').write_text(str(os.getpid()))\ntime.sleep(30)\n",
+    )
+    .unwrap();
+    let mut prove = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(&work)
+        .env("XDG_CACHE_HOME", dir.path().join("cache"))
+        .args(["prove", "--original", original.to_str().unwrap()])
+        .args(["--test-file", "check.py", "--", PYTHON, "-B", "check.py"])
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let pid_file = work.join("sleeper.pid");
+    let began = std::time::Instant::now();
+    while !pid_file.exists() {
+        assert!(began.elapsed().as_secs() < 5, "the test did not start");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let sleeper = fs::read_to_string(&pid_file).unwrap();
+    let group = format!("-{}", prove.id());
+    let _ = Command::new("kill")
+        .args(["-s", "KILL", "--", group.as_str()])
+        .status();
+    let _ = prove.wait();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let alive = Command::new("kill")
+        .args(["-0", sleeper.trim()])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap()
+        .success();
+    if alive {
+        let _ = Command::new("kill")
+            .args(["-s", "KILL", sleeper.trim()])
+            .status();
+    }
+    assert!(!alive, "the hanging test outlived the proof");
 }
 
 /// Cargo as far as a proof can tell. A test holds when the code has every word

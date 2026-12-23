@@ -292,9 +292,18 @@ fn objects(repo: &Path) -> Result<PathBuf> {
 impl Source<'_> {
     fn git(&self, args: &[&str], input: &[u8], limit: usize) -> Result<Vec<u8>> {
         let mut cmd = transport::project_command(&self.repo, args)?;
-        cmd.env("GIT_INDEX_FILE", self.memory.join("index"))
-            .env("GIT_OBJECT_DIRECTORY", self.memory.join("objects"))
-            .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", &self.objects);
+        cmd.env(
+            "GIT_INDEX_FILE",
+            transport::for_git(&self.memory.join("index")),
+        )
+        .env(
+            "GIT_OBJECT_DIRECTORY",
+            transport::for_git(&self.memory.join("objects")),
+        )
+        .env(
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            transport::for_git(&self.objects),
+        );
         let out = transport::run(cmd, input, 300_000, limit)?;
         ensure!(out.success, "git {} failed", args[0]);
         Ok(out.stdout)
@@ -1509,6 +1518,56 @@ pub fn run(opts: Options) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn git_is_given_a_path_it_can_open() {
+        assert_eq!(transport::for_git(Path::new("repo")), Path::new("repo"));
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                transport::for_git(Path::new(r"\\?\C:\work\repo")),
+                Path::new(r"C:\work\repo")
+            );
+            assert_eq!(
+                transport::for_git(Path::new(r"\\?\UNC\host\share\repo")),
+                Path::new(r"\\host\share\repo")
+            );
+        }
+    }
+
+    #[test]
+    fn the_worktree_can_be_read_after_its_path_is_resolved() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("app");
+        let memory = dir.path().join("memory");
+        fs::create_dir(&repo).unwrap();
+        fs::write(repo.join("a.txt"), "a\n").unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(&repo)
+                .args([
+                    "-c",
+                    "user.name=Op",
+                    "-c",
+                    "user.email=op@localhost",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{args:?} {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&["init", "-q"]);
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "Start"]);
+        let tree = source(&repo, &memory).unwrap().tree(None).unwrap();
+        assert_eq!(tree.len(), 40);
+    }
 
     #[test]
     fn patterns_stay_inside_folders_unless_told_otherwise() {
