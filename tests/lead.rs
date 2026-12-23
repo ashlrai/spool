@@ -3336,8 +3336,8 @@ fn one_turn_can_have_another_model_of_the_account_on_its_own_limit() {
         paid["models"],
         json!([
             {"name":"Opus 5.6","mark":"claude","ways":[
-                {"worker":"primary","pick":{"model":"opus"},"usual":true},
                 {"worker":"primary","pick":{"model":"opus","effort":"low"},"effort":"low"},
+                {"worker":"primary","pick":{"model":"opus"},"usual":true,"effort":"medium"},
                 {"worker":"primary","pick":{"model":"opus","effort":"max"},"effort":"max"}]},
             {"name":"Fable 5.2","mark":"claude","window":"fable","ways":[
                 {"worker":"primary","pick":{"model":"fable"},"usual":true},
