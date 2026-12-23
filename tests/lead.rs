@@ -1145,6 +1145,28 @@ fn history_rejects_a_dangling_runs_symlink() {
 }
 
 #[test]
+#[cfg(unix)]
+fn history_reports_a_symlinked_turn_directory_as_unreadable() {
+    let f = Fixture::new();
+    f.cli(LEAD, TURN, 0);
+    let calls = f.calls();
+    let run = f.dir.path().join(".spool/runs/turn");
+    let outside = f.dir.path().join("outside-turn");
+    fs::rename(&run, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &run).unwrap();
+    assert_eq!(
+        f.cli(TEXT, "", 0),
+        json!({"version":1,"turns":[],"unreadable":1})
+    );
+    fs::remove_file(&run).unwrap();
+    fs::rename(&outside, &run).unwrap();
+    let restored = f.cli(HISTORY, "", 0);
+    assert_eq!(restored["unreadable"], 0);
+    assert_eq!(restored["turns"][0]["id"], "turn");
+    assert_eq!(f.calls(), calls);
+}
+
+#[test]
 fn history_reports_a_locked_uncertain_turn_as_running() {
     let f = Fixture::new();
     f.write("primary", "lost");

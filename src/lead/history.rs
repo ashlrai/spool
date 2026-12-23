@@ -233,18 +233,34 @@ pub(super) fn list(pool: &Pool, state: &Path, limit: usize, include_text: bool) 
         let mut files = fs::read_dir(runs)?.collect::<std::io::Result<Vec<_>>>()?;
         files.retain(|f| !f.file_name().to_string_lossy().starts_with("q-"));
         files.sort_by_cached_key(|f| {
-            let dir = f.path();
-            let meta = dir
-                .join("record.json")
-                .metadata()
-                .or_else(|_| dir.join(MAP_REPLY).metadata());
-            std::cmp::Reverse(meta.and_then(|m| m.modified()).ok())
+            let meta = f.file_type().ok().filter(|t| t.is_dir()).and_then(|_| {
+                let dir = f.path();
+                dir.join("record.json")
+                    .symlink_metadata()
+                    .ok()
+                    .filter(|m| m.is_file())
+                    .or_else(|| {
+                        dir.join(MAP_REPLY)
+                            .symlink_metadata()
+                            .ok()
+                            .filter(|m| m.is_file())
+                    })
+            });
+            std::cmp::Reverse(meta.and_then(|m| m.modified().ok()))
         });
         for file in files {
             let Ok(id) = file.file_name().into_string() else {
                 continue;
             };
-            if !file.file_type()?.is_dir() || identifier(&id).is_err() {
+            let kind = file.file_type()?;
+            if identifier(&id).is_err() {
+                continue;
+            }
+            if kind.is_symlink() {
+                unreadable += 1;
+                continue;
+            }
+            if !kind.is_dir() {
                 continue;
             }
             let dir = file.path();
