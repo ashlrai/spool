@@ -114,6 +114,27 @@ spool improve continue
 
 `continue` does not start the loop.
 
+## Propose tested npm repairs
+
+For a standalone npm project at the root of the repository, name the area
+allowed to change both `package.json` and `package-lock.json`:
+
+```json
+"npm_repairs": "dependencies"
+```
+
+Run `spool improve repairs improve.json` to use
+[`spool news repair --all`](news.md#test-npm-repairs). The command does nothing
+without `npm_repairs`. Run it only if you trust the project's `npm test` script.
+It creates one local `spool/npm-repairs/…` branch per tested vulnerable pin.
+Every branch starts from the same tested commit and contains only its own
+repair. A repeat does not overwrite an existing proposal. Pins without a
+tested repair still appear in the report, including mitigation when available.
+
+This command does not need workers, run the improvement loop, push, open a
+pull request, or merge, even when the program sets `ship`. Review each branch
+before deciding what to send. The patches were tested separately, not together.
+
 ## Judge after or before
 
 A change lands on its own proof, and is judged after that. One call reads up to 20
