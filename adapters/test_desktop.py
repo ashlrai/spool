@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
@@ -97,6 +98,7 @@ class DesktopTests(unittest.TestCase):
         self.child = self.launch.return_value.__enter__.return_value
         self.child.wait.return_value = 0
         self.read = self.mock("desktop.os.read")
+        self.killpg = self.mock("desktop.os.killpg")
 
     def mock(self, key, *args, **kwargs):
         ctx = patch(key, *args, **kwargs)
@@ -261,8 +263,15 @@ class DesktopTests(unittest.TestCase):
             self.assertIn("timed out", err.getvalue())
             self.assertNotIn("panel", err.getvalue())
             self.assertNotIn(PRIVATE, err.getvalue())
-        self.child.kill.assert_called_once()
+        self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
         self.read.assert_not_called()
+
+    def test_timed_out_reader_stops_swift_child_too(self):
+        self.child.wait.side_effect = subprocess.TimeoutExpired(PRIVATE, 15)
+        self.display([WEEK])
+        self.assertIs(self.launch.call_args.kwargs["start_new_session"], True)
+        self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
+        self.child.kill.assert_not_called()
 
     def test_unsupported_computer_is_named(self):
         for key, value in (
@@ -357,7 +366,7 @@ class DesktopTests(unittest.TestCase):
         self.display([WEEK])
         self.child.wait.side_effect = subprocess.TimeoutExpired(PRIVATE, 15)
         self.display([WEEK])
-        self.child.kill.assert_called_once()
+        self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
         self.read.assert_not_called()
 
 

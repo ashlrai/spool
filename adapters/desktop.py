@@ -25,6 +25,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import stat
 import subprocess
 import sys
@@ -101,12 +102,14 @@ def read_rows():
     with subprocess.Popen(
         ["/usr/bin/swift", str(HELPER)],
         stdout=subprocess.PIPE,
+        # swift runs the script in a child process, so a timeout must stop the group.
+        start_new_session=True,
         **options,
     ) as child:
         try:
             require(child.wait(timeout=15) == 0)
         except subprocess.TimeoutExpired:
-            child.kill()
+            os.killpg(child.pid, signal.SIGKILL)
             raise
         raw = os.read(child.stdout.fileno(), 513)
     require(len(raw) <= 512)
