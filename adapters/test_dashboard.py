@@ -341,6 +341,22 @@ class Dashboard(unittest.TestCase):
                     D["grants"]("openai", table, ZONE, NOW, None)
                 self.assertNotIsInstance(raised.exception, D["NoEligibleGrant"])
 
+    def test_command_says_when_the_page_reader_cannot_be_loaded(self):
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "This week=main",
+        ]
+        for broken in (FileNotFoundError(), SyntaxError(), {}):
+            with self.subTest(broken=broken):
+                with mock.patch.object(D["runpy"], "run_path", side_effect=[broken]), \
+                        mock.patch.object(D["sys"], "argv", argv), \
+                        self.assertRaises(SystemExit) as raised:
+                    run(path, run_name="__main__")
+                self.assertIn("visible.py could not be loaded", raised.exception.code)
+                self.assertNotIn("Check the focused page", raised.exception.code)
+
     def test_malformed_account_or_grant_never_reaches_page_capture(self):
         run = runpy.run_path
         path = str(Path(__file__).with_name("dashboard.py"))
@@ -362,3 +378,12 @@ class Dashboard(unittest.TestCase):
                     run(path, run_name="__main__")
                 self.assertIn("the command is invalid", raised.exception.code)
                 capture.assert_not_called()
+
+    def test_help_explains_credit_mapping_for_api_grants(self):
+        output = io.StringIO()
+        with mock.patch.object(D["sys"], "argv", ["dashboard.py", "--help"]), \
+                contextlib.redirect_stdout(output), \
+                self.assertRaises(SystemExit) as raised:
+            D["main"]()
+        self.assertEqual(raised.exception.code, 0)
+        self.assertIn("credit=WINDOW", output.getvalue())

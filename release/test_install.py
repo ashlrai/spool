@@ -566,6 +566,18 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(app.record.read_bytes(), before)
         self.assertTrue(self.app().run("status", None)["installed_adopted"])
 
+    def test_replace_local_is_not_blocked_by_an_older_staged_release(self):
+        identity = self.developer_pair("cli")
+        staged = self.app().run("stage", self.tag)
+        newer = dict(expect_installed=identity["expect_installed"], **self.developer_build("1.1.0"))
+        with self.assertRaisesRegex(updater.Stop, "version_not_newer"):
+            self.app("1.1.0").run("install", self.tag)
+        result = self.app("1.1.0").run("replace-local", None, **newer)
+        self.assertEqual(result["status"], "adopted")
+        self.assertEqual((result["installed"], result["previous"]), ("1.1.0", "0.9.0"))
+        self.assertEqual(self.install("v1.2.0")["previous"], "1.1.0")
+        self.assertFalse(Path(staged["path"]).exists())
+
     def test_replace_local_refuses_a_changed_destination_or_broken_rollback_cache(self):
         for kind in ("cli", "desktop"):
             with self.subTest(kind=kind):
@@ -1366,6 +1378,25 @@ class UpdateTests(unittest.TestCase):
             opener.return_value.open.return_value = Dropped()
             with self.assertRaisesRegex(updater.Stop, "network_error"):
                 self.download("https://github.com/example", updater.MIB)
+
+    def test_a_cut_off_api_answer_is_a_network_error(self):
+        class Socket:
+            def __init__(self, body):
+                self.body = body
+
+            def makefile(self, mode):
+                return io.BytesIO(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n" + self.body)
+
+        def download(body):
+            reply = http.client.HTTPResponse(Socket(body))
+            reply.begin()
+            with patch.object(updater, "build_opener") as opener:
+                opener.return_value.open.return_value = reply
+                return self.download("https://api.github.com/example", updater.MIB)
+
+        self.assertEqual(download(b'{"id": 1}'), {"id": 1})
+        with self.assertRaisesRegex(updater.Stop, "network_error"):
+            download(b'{"id": ')
 
     def test_non_https_and_unknown_redirects_are_rejected(self):
         for url in ("http://github.com/example", "https://other.invalid/a", "https://github.com@other.invalid/a"):

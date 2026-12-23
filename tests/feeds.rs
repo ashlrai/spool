@@ -259,6 +259,36 @@ fn identical_clean_inputs_are_checked_once_across_feeds() {
 }
 
 #[test]
+fn identical_broken_inputs_are_checked_once_across_feeds() {
+    let d = Fixture::new();
+    d.profile("one", &["noisy"], 2);
+    d.profile("two", &["b", "noisy"], 2);
+    d.profile("other", &["noisy"], 2);
+    let mut mission: Value =
+        serde_json::from_slice(&fs::read(d.0.path().join("other.mission")).unwrap()).unwrap();
+    mission["goal"] = json!("A different goal.");
+    d.write("other.mission", &mission.to_string());
+    let result = d.queue(&[
+        "work",
+        "--feed",
+        "one=one",
+        "--feed",
+        "two=two",
+        "--feed",
+        "other=other",
+    ]);
+    assert_eq!(result["feeds"]["one"]["counts"], json!({"check_error":1}));
+    assert_eq!(
+        result["feeds"]["two"]["counts"],
+        json!({"queued":1,"check_error":1})
+    );
+    assert_eq!(result["feeds"]["other"]["counts"], json!({"check_error":1}));
+    // One shared failure, plus one for the mission that differs.
+    assert_eq!(d.checks("noisy"), 2);
+    assert_eq!(result["counts"], json!({"verified":1}));
+}
+
+#[test]
 fn timed_feeds_rotate_on_release_without_waiting_an_hour_and_respect_pause() {
     let d = Fixture::new();
     d.profile("broken", &["noisy"], 1);
@@ -484,4 +514,58 @@ fn symlinked_discovery_pin_is_rejected() {
     let dir = d.0.path().join(".spool/queue/discovery");
     std::os::unix::fs::symlink(dir.join("real.json"), dir.join("linked.json")).unwrap();
     d.invoke(&["work", "--feed", "linked=one"], 2);
+}
+
+#[test]
+fn idle_feeds_reuse_clean_verdicts_checked_during_a_refill() {
+    let d = Fixture::new();
+    d.write(
+        "worker.py",
+        r#"import json, sys, time
+from pathlib import Path
+name, = json.load(sys.stdin)["writable"]
+root = Path(__file__).parent
+if name == "b":
+    (root / "working").write_text("")
+    while not (root / "finish").exists():
+        time.sleep(0.05)
+with (root / "calls").open("a") as out:
+    print(name, file=out)
+print(json.dumps({"brief":"fix", "edits":{name:"good"}}))
+"#,
+    );
+    d.profile("one", &["a", "b", "c"], 1);
+    d.profile("two", &["a"], 1);
+    d.write("a", "good");
+    thread::scope(|scope| {
+        let handle = scope.spawn(|| {
+            d.queue(&[
+                "work",
+                "--jobs",
+                "1",
+                "--for-seconds",
+                "30",
+                "--interval-seconds",
+                "3600",
+                "--feed",
+                "one=one",
+                "--feed",
+                "two=two",
+            ])
+        });
+        d.wait(|v| d.exists("working") && v["feeds"]["two"]["status"] == "idle");
+        assert_eq!(d.checks("a"), 1);
+        d.write("a", "good\n");
+        d.write("finish", "");
+        d.wait(|v| v["counts"]["verified"] == 2);
+        assert_eq!(d.checks("a"), 2);
+        d.queue(&["pause"]);
+        d.wait(|v| v["feeds"]["two"]["status"] == "paused");
+        d.queue(&["resume"]);
+        d.wait(|v| v["feeds"]["two"]["status"] == "idle");
+        d.queue(&["stop"]);
+        let result = handle.join().unwrap();
+        assert_eq!(result["finished"], 2);
+        assert_eq!(d.checks("a"), 2);
+    });
 }

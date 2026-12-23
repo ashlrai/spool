@@ -395,6 +395,50 @@ fn a_record_of_another_run_does_not_free_the_slot_of_a_call() {
 }
 
 #[test]
+#[cfg(unix)]
+fn expired_idle_reservations_are_dropped_without_reading_their_records() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+    let f = Fixture::new("credit");
+    f.begin();
+    let dir = f.temp.path().join(".spool/runs/expired");
+    fs::create_dir_all(&dir).unwrap();
+    let fifo = dir.join("record.json");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    f.update(f.ledger(), |l| {
+        l["pending"]["expired"] = json!({"groups":["shared"],"step":1,"role":"writer",
+            "total_units":1,"until":1});
+    });
+    let done = Arc::new(AtomicBool::new(false));
+    let reads = Arc::new(AtomicUsize::new(0));
+    let (done_w, reads_w, fifo_w) = (Arc::clone(&done), Arc::clone(&reads), fifo.clone());
+    let writer = std::thread::spawn(move || {
+        loop {
+            let mut pipe = fs::File::options().write(true).open(&fifo_w).unwrap();
+            if done_w.load(Ordering::SeqCst) {
+                break;
+            }
+            reads_w.fetch_add(1, Ordering::SeqCst);
+            let _ = pipe.write_all(b"{}");
+        }
+    });
+    let report = f.usage();
+    done.store(true, Ordering::SeqCst);
+    let _ = fs::File::open(&fifo);
+    writer.join().unwrap();
+    assert!(report["pending"]["expired"].is_null());
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+}
+
+#[test]
 fn settling_a_run_whose_folder_was_deleted_frees_its_slot_without_a_refund() {
     let f = Fixture::new("credit");
     f.begin();

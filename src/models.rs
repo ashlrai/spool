@@ -338,12 +338,17 @@ pub fn maintain(
 
 pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let key = hash(pool)?;
+    let tracked: Vec<_> = pool
+        .resources
+        .iter()
+        .filter(|(_, r)| !r.disabled && r.follow.is_some())
+        .map(|(id, _)| id.as_str())
+        .collect();
     for id in &opts.resource {
         ensure!(
-            pool.resources
-                .get(id)
-                .is_some_and(|r| !r.disabled && r.follow.is_some()),
-            "select an enabled, tracked worker"
+            tracked.contains(&id.as_str()),
+            "Cannot check {id}, select an enabled, tracked worker: {}",
+            tracked.join(", ")
         );
     }
     if let Some(expected) = &opts.expect_model {
@@ -380,8 +385,12 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
             !opts.local_only || due.model_sources.values().all(|s| s.host.is_none()),
             "Remote catalogs require fleet access"
         );
+        let before = json!(cache);
         cache.refresh(&due, &opts)?;
-        cache.save(state)?;
+        // A supervisor asks often, and mostly nothing is due.
+        if json!(cache) != before {
+            cache.save(state)?;
+        }
     }
     let mut checks = Map::new();
     if let Some(expected) = &opts.expect_model {

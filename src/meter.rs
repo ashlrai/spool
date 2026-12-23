@@ -317,6 +317,8 @@ impl Collected {
         ensure!(
             self.version == 1
                 && self.observed_at >= start
+                // A call during the poll must not excuse an impossible reading as late.
+                && self.windows.values().all(|r| r.remaining_bps <= 10_000)
                 && self.windows.len() + self.disabled_windows.len() == c.windows.len()
                 && c.windows.iter().all(|id| all.contains(id))
                 && (self.disabled_windows.is_empty()
@@ -638,14 +640,22 @@ pub(crate) fn collect_usage(
     selected: &[String],
 ) -> Result<Map<bool>> {
     if collect {
-        ensure!(
-            selected.is_empty()
-                || recovery
-                    .iter()
-                    .chain(rolling)
-                    .all(|id| selected.iter().any(|name| collected_by(pool, name, id))),
-            "select the collector for every recovery window"
-        );
+        if !selected.is_empty() {
+            for id in recovery.iter().chain(rolling) {
+                if !selected.iter().any(|name| collected_by(pool, name, id)) {
+                    if let Some((collector, _)) = pool
+                        .collectors
+                        .iter()
+                        .find(|(_, c)| c.windows.iter().any(|w| w == id))
+                    {
+                        anyhow::bail!(
+                            "recovery window {id} needs --collector {collector} (or omit --collector)"
+                        );
+                    }
+                    anyhow::bail!("select the collector for every recovery window");
+                }
+            }
+        }
         refresh_with(
             pool,
             state,

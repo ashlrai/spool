@@ -142,7 +142,7 @@ def source_map(files):
                 and not re.search(r'[\\:*?"<>|\r\n\t]', path))
         for part in path.split("/"):
             require(part and not part.endswith((" ", ".")) and part.lower() != ".git"
-                    and not re.fullmatch(r"AUX|CON|NUL|PRN|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]",
+                    and not re.fullmatch(r"AUX|CON|GIT~1|NUL|PRN|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]",
                                          part.split(".", 1)[0].rstrip(" "), re.I | re.ASCII))
         seen.add(path.lower())
 

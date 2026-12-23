@@ -349,7 +349,7 @@ impl News {
         while !by.is_empty() {
             by.retain(|_, rows| {
                 if let Some((id, e)) = rows.pop() {
-                    let size = e.text.as_ref().map_or(0, String::len).min(room / 2) + 200;
+                    let size = e.text.as_ref().map_or(0, String::len).min(excerpt(room)) + 200;
                     if size <= left && out.len() < 48 {
                         left -= size;
                         out.push((id, e));
@@ -502,6 +502,12 @@ pub fn check_reading() -> Result<Value> {
     Ok(json!({"status": if ok { "ok" } else { "failed" }}))
 }
 
+/// One entry's share of a reading. Framing comes out of the half, or two
+/// long entries never fit in the same call.
+fn excerpt(room: usize) -> usize {
+    (room / 2).saturating_sub(200)
+}
+
 fn floor(text: &str, mut max: usize) -> usize {
     max = max.min(text.len());
     while !text.is_char_boundary(max) {
@@ -572,7 +578,7 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
         .enumerate()
         .map(|(n, (_, e))| {
             json!({"change":n,"source":e.source,"title":e.title,"published":date(e.at),
-                "text":e.text.as_deref().map(|t| &t[..floor(t, room / 2)])})
+                "text":e.text.as_deref().map(|t| &t[..floor(t, excerpt(room))])})
         })
         .collect();
     let about: BTreeMap<_, _> = batch

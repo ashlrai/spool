@@ -152,6 +152,7 @@ class SourceBuild:
     def npm_cache(cls, lock, home, fresh):
         packages = json.loads(lock.read_bytes())["packages"]
         cls.check(len(packages) < 4096, "unsupported_lockfile")
+        copied = set()
         for key, package in packages.items():
             if not key:
                 continue
@@ -161,6 +162,10 @@ class SourceBuild:
                       and package.get("resolved", "").startswith("https://registry.npmjs.org/")
                       and re.fullmatch(r"sha512-[A-Za-z0-9+/]{86}==", integrity), "unsupported_lockfile")
             checksum = base64.b64decode(integrity[7:], validate=True).hex()
+            # Nested folders often repeat one package. Copy its content once.
+            if checksum in copied:
+                continue
+            copied.add(checksum)
             path = Path(".npm/_cacache/content-v2/sha512") / checksum[:2] / checksum[2:4] / checksum[4:]
             cls.copy_cache(home / path, fresh / path, checksum, "sha512")
 
@@ -245,8 +250,12 @@ class SourceBuild:
         cls.run(root, env, ["node", "-e", node_check], "node_required")
         cls.run(root, env, ["npm", "--version"], "npm_required")
         cls.run(root, env, ["cargo", "--version"], "rust_required")
-        cls.npm_cache(desktop / "package-lock.json", home, fresh)
-        cls.rust_cache(root, home, fresh)
+        try:
+            cls.npm_cache(desktop / "package-lock.json", home, fresh)
+            cls.rust_cache(root, home, fresh)
+        except (AttributeError, KeyError, TypeError, ValueError) as error:
+            # Old formats lack whole tables. Damaged files may not parse.
+            raise SourceError("unsupported_lockfile") from error
         cls.run(desktop, env, ["npm", "ci", "--offline", "--ignore-scripts", "--no-fund", "--no-audit"],
                 "offline_npm_cache_required")
         for tree in (root, desktop / "src-tauri"):

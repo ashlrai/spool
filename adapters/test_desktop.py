@@ -266,6 +266,31 @@ class DesktopTests(unittest.TestCase):
         self.tools.assert_not_called()
         self.launch.assert_not_called()
 
+    def test_unlisted_command_is_named(self):
+        def failure(argv):
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(desktop.main(argv), 1)
+            self.assertEqual(out.getvalue(), "")
+            self.assertNotIn(PRIVATE, err.getvalue())
+            return err.getvalue()
+
+        for argv in (
+            [],
+            ["devin", "--stdin"],
+            ["devin", "--plan", "teams"],
+            ["devin", "--plan", "pro", PRIVATE],
+            ["devin", "--plan", "pro", "--demo", "--stdin"],
+        ):
+            message = failure(argv)
+            self.assertIn("not one listed in --help", message)
+            self.assertNotIn("panel", message)
+            self.assertNotIn("limits", message)
+        self.tools.assert_not_called()
+        self.launch.assert_not_called()
+        self.child.wait.return_value = 1
+        self.assertIn("panel", failure(["devin"]))
+
     def test_no_tools_permission_or_stale_child_output(self):
         self.tools.side_effect = subprocess.CalledProcessError(1, PRIVATE)
         self.display([WEEK])
@@ -308,6 +333,28 @@ class IncludedTests(unittest.TestCase):
         for payload in (b"", b"\xff", b"{", b"[]\n{}"):
             self.read(payload, error=message)
         self.read([], error="No reading. Check the plan and fresh included limits against --demo.")
+
+    def test_offline_modes_never_load_panel_arithmetic(self):
+        script = (
+            "import sys; sys.path.insert(0, sys.argv[1]); import desktop; "
+            "code = desktop.main(sys.argv[2:]); "
+            "print(*({'fractions', 'decimal'} & set(sys.modules)), file=sys.stderr); "
+            "sys.exit(code)"
+        )
+        now = int(time.time())
+        week = dict(remaining_bps=6300, reset_at=now + 86400)
+        obj = dict(version=1, plan="max", observed_at=now, included=dict(weekly=week))
+        for mode in ("--stdin", "--unavailable", "--demo"):
+            with self.subTest(mode=mode):
+                result = subprocess.run(
+                    [sys.executable, "-I", "-B", "-c", script, str(desktop.HELPER.parent)]
+                    + ["devin", "--plan", "max", mode],
+                    input=json.dumps(obj).encode(),
+                    capture_output=True,
+                    timeout=10,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stderr.split(), [])
 
     def test_exact_window_shape_and_freshness(self):
         day = dict(remaining_bps=0, reset_at=NOW + 3600)

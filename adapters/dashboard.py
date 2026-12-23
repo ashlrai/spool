@@ -119,6 +119,10 @@ class InvalidCommand(ValueError):
     """The command can never succeed as written, whatever the page shows."""
 
 
+class ReaderUnavailable(ValueError):
+    """The page reader beside this file is missing or damaged."""
+
+
 class NoEligibleGrant(ValueError):
     """A scoped table was read, but it supplies no positive, current grant."""
 
@@ -251,7 +255,13 @@ def main():
     cli.add_argument("--timezone", required=True)
     cli.add_argument("--account", help="exact organization button label for API grants")
     cli.add_argument("--grant", help="exact Anthropic API grant name")
-    cli.add_argument("--map", action="append", required=True, metavar="LABEL=WINDOW")
+    cli.add_argument(
+        "--map",
+        action="append",
+        required=True,
+        metavar="LABEL=WINDOW",
+        help="meter label=window (use credit=WINDOW for anthropic and openai)",
+    )
     try:
         args = cli.parse_args()
         require(bool(args.account) == (args.source != "claude"))
@@ -269,9 +279,12 @@ def main():
         destinations(args.source, args.map)
     except Exception:
         raise InvalidCommand()
-    capture = runpy.run_path(str(Path(__file__).with_name("visible.py")))[
-        "capture_dashboard"
-    ]
+    try:
+        capture = runpy.run_path(str(Path(__file__).with_name("visible.py")))[
+            "capture_dashboard"
+        ]
+    except Exception:
+        raise ReaderUnavailable()
     # A slow capture must not carry old usage past a reset into the next window.
     now = int(time.time())
     rows = capture(args.browser, args.source, args.account)
@@ -290,6 +303,11 @@ if __name__ == "__main__":
             "No observation. The page was not read because the command is invalid. "
             "Correct the source, --browser, --timezone (IANA name), --account (anthropic and openai only), "
             "--grant (anthropic only) or --map; --help lists them."
+        )
+    except ReaderUnavailable:
+        sys.exit(
+            "No observation. The page was not read because visible.py could not be loaded. "
+            "Restore it beside dashboard.py."
         )
     except NoEligibleGrant:
         sys.exit(

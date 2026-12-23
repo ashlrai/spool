@@ -526,6 +526,27 @@ fn a_call_that_began_after_a_reading_does_not_close_its_account() {
 }
 
 #[test]
+fn a_call_during_a_poll_does_not_excuse_an_impossible_reading() {
+    let mut f = Fixture::new();
+    f.sample["observed_at"] = json!(now() - 5);
+    f.cli(&["observe"], &f.sample.to_string(), 0);
+    let mut invalid = f.sample.clone();
+    invalid["windows"]["day"]["remaining_bps"] = json!(10001);
+    fs::write(f.dir.path().join("sample"), invalid.to_string()).unwrap();
+    f.reject_during("slow", || {
+        // The ledger counts whole seconds.
+        thread::sleep(Duration::from_millis(1100));
+        assert_eq!(f.run("charged", false), "remote");
+    });
+    let usage = f.usage();
+    for id in ["account", "day"] {
+        assert_eq!(usage["windows"][id]["error"], "collector unavailable");
+        assert_eq!(usage["windows"][id]["remaining"], 0);
+    }
+    assert_eq!(usage["spent"], json!({"plan":2}));
+}
+
+#[test]
 fn report_unit_tests_stay_in_their_own_file_and_run_once() {
     let output = Command::new(std::env::current_exe().unwrap())
         .arg("--list")
@@ -1070,4 +1091,31 @@ fn invalid_observe_readings_fail_before_creating_state() {
         f.cli(&["observe"], &invalid.to_string(), 2);
     }
     assert!(!f.dir.path().join(".spool").exists());
+}
+
+#[test]
+fn a_scoped_recovery_error_names_the_missing_collector() {
+    let mut f = Fixture::new();
+    f.pool["collectors"]["second"] = json!({
+        "command":["git","--version"],"windows":["other"]
+    });
+    f.usage(); // Writes pool.json.
+    let output = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(f.dir.path())
+        .args([
+            "usage",
+            "--refresh",
+            "--collector",
+            "second",
+            "--rolling-return",
+            "day",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for text in ["day", "--collector provider", "omit --collector"] {
+        assert!(stderr.contains(text), "{stderr}");
+    }
+    assert!(!f.dir.path().join("polls").exists());
 }

@@ -138,8 +138,14 @@ fn modified_after(file: &Path, marker: &Path) -> bool {
 pub(crate) fn scan(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -> Map<Value> {
     fleet::parallel(hosts, |host| {
         let cached = || Access::cached(state, pool, host);
-        let result = if refresh {
-            refresh_host(pool, state, host).map(|(row, cache_error)| (Some(row), cache_error))
+        let (view, cache_error, reason) = if refresh {
+            match refresh_host(pool, state, host) {
+                Ok((row, cache_error)) => (Some(row), cache_error, None),
+                Err(error) => {
+                    let reason = format!("sign-in scan failed: {error}");
+                    (cached().ok().flatten(), None, Some(reason))
+                }
+            }
         } else {
             // Read the marker first so a successful replacement cannot
             // accidentally clear a failure for an older row already in hand.
@@ -147,7 +153,7 @@ pub(crate) fn scan(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -
                 .and_then(|path| {
                     let failed = path.with_extension("failed");
                     if !failed.try_exists()? {
-                        return cached();
+                        return Ok((cached()?, true));
                     }
                     // The marker stores the observation time the scan started
                     // with. A newer saved report means removal was interrupted.
@@ -155,32 +161,27 @@ pub(crate) fn scan(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -
                         .ok()
                         .and_then(|text| serde_json::from_str::<u64>(text.trim()).ok());
                     let row = cached()?;
-                    ensure!(
-                        match (&row, started) {
-                            (Some(saved), Some(prior)) if prior < u64::MAX => {
-                                saved.observed_at > prior
-                            }
-                            (Some(_), Some(_)) => modified_after(&path, &failed),
-                            _ => false,
-                        },
-                        "sign-in check incomplete"
-                    );
-                    Ok(row)
+                    let finished = match (&row, started) {
+                        (Some(saved), Some(prior)) if prior < u64::MAX => saved.observed_at > prior,
+                        (Some(_), Some(_)) => modified_after(&path, &failed),
+                        _ => false,
+                    };
+                    Ok((row, finished))
                 })
-                .map(|row| (row, None))
+                .map(|(row, finished)| {
+                    let reason = "last sign-in check did not finish";
+                    (row, None, (!finished).then(|| reason.to_owned()))
+                })
+                .unwrap_or_else(|_| {
+                    let reason = "saved sign-in report could not be read";
+                    (None, None, Some(reason.to_owned()))
+                })
         };
-        let scan_error = result.as_ref().err().map(|error| {
-            let reason = if refresh {
-                format!("sign-in scan failed: {error}")
-            } else if cached().is_err() {
-                "saved sign-in report could not be read".to_owned()
-            } else {
-                "last sign-in check did not finish".to_owned()
-            };
-            format!("{reason}; run access --host {host} --refresh to try again")
+        let scan_error = reason.map(|reason| {
+            let next = format!("run access --host {host} --refresh to try again");
+            format!("{reason}; {next}")
         });
         let failed = scan_error.is_some();
-        let (view, cache_error) = result.unwrap_or_else(|_| (cached().ok().flatten(), None));
         let at = now();
         let mut out = json!({"scan_failed":failed,"fresh":false,"providers":{}});
         if let Some(error) = cache_error {

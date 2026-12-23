@@ -179,7 +179,9 @@ fn hold(host: &str, disk: &Disk, takes: Option<&Result<String>>) -> Hold {
         size(enough)
     );
     match takes {
-        Ok(takes) if takes.is_empty() => {}
+        Ok(takes) if takes.is_empty() => {
+            words += " Spool found nothing large to remove. Move or delete files there yourself.";
+        }
         Ok(takes) => {
             words += &format!(
                 " What takes the space: {takes}. Run spool storage{} to see what can go.",
@@ -230,7 +232,7 @@ mod tests {
         assert!(judge(4, Pressure::Critical, None));
         assert!(told().contains("cleaning") && told().contains("The disk of studio has 4.3 GB"));
         assert!(watch.judge(None, None) && judge(8, Pressure::Elevated, Some(&swept)));
-        assert!(told().contains("until it has 10.7 GB.\""));
+        assert!(told().contains("until it has 10.7 GB. Spool found nothing"));
         assert!(!judge(11, Pressure::Elevated, None));
         assert_eq!(told(), "{}");
         assert!(!watch.judge(None, None));

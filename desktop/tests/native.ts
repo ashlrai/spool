@@ -129,15 +129,39 @@ export function createFleet(root:string) {
     guards:[{verify:cmd('guard'),timeout_ms:5000}],verify_files:[],allow_resources:['local'],budget:2,attempts:2,timeout_ms:12000,
   }))
 }
-/** A shift that is killed in the middle of a call. Its agent goes on until the file `hold` is gone. */
-export async function dieDuringCall(root:string){
+/** A shift whose agent goes on with its call until the file `hold` is gone. */
+async function busy(root:string,jobs=1){
   const holding=join(root,'holding')
   rmSync(holding,{force:true})
   writeFileSync(join(root,'hold'),'')
   // With the options of the app, as only a shift with the same ones goes on with the job.
-  const shift=spawn(engine,['queue','work','--jobs','1','--live','--learn'],{cwd:root,stdio:'ignore',
-    env:{...process.env,XDG_CACHE_HOME:join(root,'..','cache')}})
+  const shift=spawn(engine,['queue','work','--jobs',String(jobs),'--live','--learn'],{cwd:root,stdio:'ignore',
+    env:{...process.env,XDG_CACHE_HOME:join(root,'..','cache'),XDG_CONFIG_HOME:join(root,'..','config')}})
+  const closed=new Promise(done=>shift.once('close',done))
   await expect.poll(()=>existsSync(holding),{timeout:20_000}).toBe(true)
+  return {shift,closed}
+}
+/** A shift that is killed in the middle of a call. */
+export async function dieDuringCall(root:string){
+  const {shift,closed}=await busy(root)
   shift.kill('SIGKILL')
-  await new Promise(done=>shift.once('close',done))
+  await closed
+}
+/** Another factory of the same person. */
+export function neighbour(native:ReturnType<typeof nativeBridge>,name:string){
+  const root=join(native.root,'..',name)
+  mkdirSync(root)
+  createFleet(root)
+  const run=(...args:string[])=>native.cli('--pool',join(root,'pool.json'),...args)
+  run('factories')
+  return {
+    /** Work on this many jobs, until the returned function lets them end. */
+    async work(jobs=1){
+      for(let i=0;i<jobs;i++)run('queue','add',join(root,'mission.json'),'--id','job-'+i)
+      const {closed}=await busy(root,jobs)
+      // The app keeps its list for a while. Who asks for the list gets a new one.
+      await native.invoke({token:'',request:{op:'factories'}})
+      return ()=>{rmSync(join(root,'hold'),{force:true});return closed}
+    },
+  }
 }

@@ -237,6 +237,14 @@ class WatchTests(unittest.TestCase):
                 )
         self.assertFalse(self.calls.exists())
 
+    def test_file_as_source_root_is_not_reported_as_drift(self):
+        spec = json.loads(self.mission.read_text())
+        self.mission.write_text(json.dumps(dict(spec, root="guard.py")))
+        (refusal,) = self.once(code=2)
+        self.assertEqual(refusal["reason"], "missing")
+        self.assertEqual(refusal["component"], "source_root")
+        self.assertFalse(self.calls.exists())
+
     def test_expect_input_race_and_private_errors(self):
         self.mock_spool(before="if action == 'add': source.write_text('after inspection')")
         self.assertEqual(self.once(code=17)[0]["event"], "add_failed")
@@ -260,6 +268,26 @@ class WatchTests(unittest.TestCase):
                 watch.main()
         self.assertEqual(self.calls.read_text().count("inspect"), 2)
         self.assertEqual(self.calls.read_text().count("add"), 1)
+
+    def test_reverted_source_is_not_submitted_again(self):
+        edits = {2: "changed", 4: "PRIVATE text"}
+        ticks = iter(range(1, 6))
+
+        def edit(_):
+            count = next(ticks)
+            if count in edits:
+                self.source.write_text(edits[count])
+
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(output):
+            with patch.object(watch, "time", SimpleNamespace(sleep=edit)):
+                with self.assertRaises(StopIteration):
+                    watch.main()
+        self.assertEqual(self.calls.read_text().count("inspect"), 2)
+        self.assertEqual(self.calls.read_text().count("add"), 2)
+        self.assertEqual(
+            [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"] * 2
+        )
 
     def test_process_limit_is_retried(self):
         real = subprocess.run

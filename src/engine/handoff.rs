@@ -280,7 +280,9 @@ impl Engine<'_> {
                 // reservation still checks the whole team at one fresh instant.
                 let mut projected = Ledger::load(self.state)?;
                 let at = now();
-                let readers_fit = !flexible || projected.stage_at(pool, &missing, at).is_ok();
+                let readers_fit = !flexible
+                    || (missing.iter().all(|id| self.allowed(id).is_ok())
+                        && projected.stage_at(pool, &missing, at).is_ok());
                 for &writer in &teams {
                     if !readers_fit {
                         break;
@@ -588,6 +590,11 @@ impl Engine<'_> {
         } else if pending.is_empty() {
             // The mission, context ceilings, checked hints and completed
             // reviews are immutable on resume. No reset can make them fit.
+            detail["why"] = json!(
+                "no agent left has room for the files, hints and reviews of this job. \
+                 Name fewer files or allow an agent with a larger context_bytes, \
+                 then start it as a new job"
+            );
             "context_exhausted"
         } else {
             "capacity_exhausted"

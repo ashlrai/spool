@@ -449,6 +449,24 @@ fn rust_names_an_input_file_that_is_not_utf8_text() {
 }
 
 #[test]
+fn rust_counts_verifier_hint_characters_not_bytes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(root, "pool.json", &pool());
+    fs::write(root.join("file"), "input").unwrap();
+    let mut m = mission();
+    let accepted = format!("é{}", "h".repeat(447));
+    assert_eq!(accepted.chars().count(), 448);
+    assert!(accepted.len() > 448);
+    m["verify_hints"] = json!({"hint": accepted});
+    write(root, "mission.json", &m);
+    cli(root, &["queue", "inspect", "mission.json"], 0);
+    m["verify_hints"] = json!({"hint": format!("é{}", "h".repeat(448))});
+    write(root, "mission.json", &m);
+    cli(root, &["queue", "inspect", "mission.json"], 2);
+}
+
+#[test]
 fn rust_accepts_observed_identifiers_and_rejects_invalid_window_names() {
     use std::time::{SystemTime, UNIX_EPOCH};
     let tmp = tempfile::tempdir().unwrap();

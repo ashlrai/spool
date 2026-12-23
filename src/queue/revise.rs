@@ -106,6 +106,15 @@ impl Queue<'_> {
         let row = serde_json::json!(entry);
         let first = row["revises"].as_str();
         let failed = entry.status == Status::Failed && first.is_none();
+        let mission = self.path(job).join("mission.json");
+        // A shift can die between the last check and the receipt.
+        let ended = matches!(row["status"].as_str(), Some("running" | "interrupted"))
+            && patch::verified(self.state, &mission, &entry.run).is_ok();
+        ensure!(
+            !ended,
+            "the change of {job} passed its checks, but that is not recorded yet. \
+             `spool queue work` records it without another agent call. Then send it back."
+        );
         ensure!(
             failed || entry.status == Status::Verified,
             "{}",
@@ -121,7 +130,6 @@ impl Queue<'_> {
         );
         let (mut candidate_sha256, mut patch) = Default::default();
         if !failed {
-            let mission = self.path(job).join("mission.json");
             let (before, after) = patch::verified(self.state, &mission, &entry.run)?;
             candidate_sha256 = hash(&after)?;
             patch = String::from_utf8(patch::diff(&before, &after)?)?;
