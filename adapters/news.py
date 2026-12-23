@@ -49,7 +49,9 @@ CARGO_SOURCES = (
 GO_MODULE = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:/[a-zA-Z0-9_.~-]+)*")
 GO_VERSION = re.compile(rf"v{SEMVER_VERSION.pattern}")
 GO_FIX_VERSION = re.compile(rf"v?{SEMVER_VERSION.pattern}")
-GO_MOD_TOKEN = re.compile(r'\s*(?://.*|("(?:[^"\\]|\\.)*"|`[^`]*`|[^\s"`]+))(?=\s|$)')
+GO_MOD_TOKEN = re.compile(
+    r'\s*(?://.*|([()]|(?:"(?:[^"\\]|\\.)*"|`[^`]*`|(?:[^/\s()"`]|/(?!/))+)(?=\s|[()]|//|$)))'
+)
 VERSION_PATTERN = {"npm": SEMVER_VERSION, "RubyGems": GEM_FIX_VERSION, "crates.io": SEMVER_VERSION,
                    "Go": GO_FIX_VERSION}
 ADVISORY_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}")

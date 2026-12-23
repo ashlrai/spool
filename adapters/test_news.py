@@ -63,6 +63,23 @@ LAYOUTS = {
 
 
 class AdvisoryTests(unittest.TestCase):
+    def test_go_mod_reads_compact_blocks_and_comments_without_spaces(self):
+        lock = b"""module example.org/project
+require(// requirements
+    example.org/plain v1.0.0// indirect
+    example.org/forked v1.0.0
+    example.org/excluded v1.0.0
+)
+replace(
+    example.org/forked => example.net/fork v1.1.0// use the fork
+)
+exclude(
+    example.org/excluded v1.0.0
+)
+"""
+        self.assertEqual(news.go_mod_versions(lock), ({("example.org/plain", "1.0.0"),
+                                                       ("example.net/fork", "1.1.0")}, 1))
+
     def test_checks_go_sum_archives_and_uses_go_fix_evidence(self):
         lock = """golang.org/x/net v0.12.0 h1:a=
 golang.org/x/net v0.12.0 h1:a=
