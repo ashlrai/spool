@@ -300,6 +300,23 @@ test('a phone pairs from a link, steers a running job and stops the shift',async
   await close();await server.stop()
 })
 
+test('the first page begins with what stands still, and says nothing of it while all goes on',async({browser,native})=>{
+  createFleet(native.root)
+  const server=await serve(native.root),{page,close}=await phone(browser)
+  await paired(page,server.address,native)
+  await expect(page.getByRole('heading',{name:'Nothing running'})).toBeVisible()
+  await expect(page.locator('main .notice')).toHaveCount(0)
+  const says='Nothing landed for 40 minutes: a change failed a check with the others. Spool set that change aside and goes on with the others.'
+  await page.route('**/api/state',async route=>{
+    const response=await route.fetch(),all=await response.json()
+    expect(all.still).toEqual([])
+    await route.fulfill({response,json:{...all,still:[{id:'landing-main-1',kind:'landing',since:minute,what:'Nothing landed for 40 minutes',says}]}})
+  })
+  await soon(page,expect=>expect(page.locator('main>*').first()).toHaveText(says))
+  await shot(page,'phone-still')
+  await close();await server.stop()
+})
+
 test('the first page says that another factory works while this one rests',async({browser,native})=>{
   createFleet(native.root)
   const server=await serve(native.root),{page,close}=await phone(browser)
