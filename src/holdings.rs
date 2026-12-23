@@ -581,7 +581,9 @@ impl View<'_> {
         // Until its first use it has no end. Its reading has one soon.
         let waits = matches!(id, "duet-day" | "glm-short" | "glm-week")
             && left == Some(100.0)
-            && end.zip(read).is_some_and(|(end, read)| end - read < HOUR);
+            && end
+                .zip(read)
+                .is_some_and(|(end, read)| end.checked_sub(read).is_some_and(|left| left < HOUR));
         let over = !waits && end.is_some_and(|end| end <= self.at);
         // What a person read on the page, less what calls cost since.
         let said = &row["credit"];
