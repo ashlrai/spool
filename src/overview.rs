@@ -188,7 +188,11 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
                     .is_some_and(|left| left >= r.units as u64)
                 && group["active"].as_u64().unwrap_or(0) < g.slots as u64
                 && (opts.refresh
-                    || windows.all(|id| usage["windows"][id]["observed_remaining_bps"] != 0))
+                    || windows.all(|id| {
+                        let window = &usage["windows"][id];
+                        window["observed_remaining_bps"] != 0
+                            && window["recovery"]["state"] != "pending"
+                    }))
         }),
     );
     let collectors = meter::collect_usage(
