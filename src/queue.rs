@@ -1639,7 +1639,21 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
                     discover::repair::run(&queue, &pool, pool_path, options)
                 }
                 Command::Advance(options) => advance::run(&queue, &pool, pool_path, options),
-                Command::Add(s) => queue.add(s, &pool),
+                Command::Add(s) => {
+                    let mut job = queue.add(s, &pool)?;
+                    if job["duplicate"] != true {
+                        let next = if queue.paused()? {
+                            "The queue is paused. `spool queue resume` allows new jobs again."
+                        } else if queue.consumer_active()? {
+                            "The shift that runs takes it."
+                        } else {
+                            "`spool queue work --all-in --live` starts a shift."
+                        };
+                        let id = job["id"].as_str().context("missing ID")?;
+                        job["summary"] = json!(format!("{id} is in the queue. {next}"));
+                    }
+                    Ok(job)
+                }
                 Command::Revise { job, id, text } => {
                     queue.revise(&job, id, &text.map_or_else(notes::stdin, Ok)?, &pool)
                 }

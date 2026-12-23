@@ -887,7 +887,7 @@ impl Ledger {
                     || !observed(pool, id)
                     || crate::quota::estimates(pool, id)
                         && self.failures.get(id).is_none_or(|f| !f.disabled),
-                "collector unavailable for {id}"
+                "how much is left of {id} could not be read"
             );
         }
         Ok(())

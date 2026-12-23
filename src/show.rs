@@ -254,6 +254,8 @@ fn hidden(map: &Map<String, Value>, key: &str) -> bool {
         "still" => true,
         // A sentence for the app. The other fields of its row say the same.
         "says" => true,
+        // The app picks a picture with it, and `steered` says where a person typed last.
+        "mark" | "asked" | "seen" => map.contains_key("mark") && map.contains_key("tool"),
         // The last line says it.
         "older" | "more" => map.get("more").is_some_and(Value::is_string),
         // The next command asks for these, so a person has to see them.
@@ -288,7 +290,8 @@ fn fields(map: &Map<String, Value>) -> Vec<(&String, &Value)> {
 fn rank(key: &str) -> usize {
     let first = "id name label title run status state blocked verified writer_runs units \
         runs action why tokens included_micro_usd credit_micro_usd \
-        paid_micro_usd per_finished_micro_usd lost_micro_usd finished calls from_cache_bps";
+        paid_micro_usd per_finished_micro_usd lost_micro_usd finished calls from_cache_bps \
+        folder tool steered since agents";
     let mut first = first.split(' ');
     first.position(|k| k == key).unwrap_or(usize::MAX)
 }
@@ -672,6 +675,16 @@ sentence that is long
         let result = json!({"branch": "spool/ready", "next": "git log -p HEAD..spool/ready"});
         let shown = "Branch  spool/ready\nNext    git log -p HEAD..spool/ready";
         assert_eq!(page(&result, 20), shown);
+    }
+
+    #[test]
+    fn a_session_shows_where_it_is_before_how_it_was_found() {
+        let row = json!({"id": "a1", "title": "Ship", "folder": "shop", "tool": "Codex", "app": "terminal",
+            "mark": "codex", "agents": 2, "asked": 1_798_041_003, "seen": 1_798_041_003, "steered": true});
+        let shown = page(&json!({"sessions": [row]}), 80);
+        let names = "Id  Title  Folder  Tool   Steered  Agents  App";
+        assert!(shown.contains(names), "{shown}");
+        assert!(!shown.contains("1798041003"), "{shown}");
     }
 
     #[test]

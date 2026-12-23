@@ -154,6 +154,48 @@ print(json.dumps([out.decode(), termios.tcgetattr(theirs) == before, run.returnc
 "#;
 
 #[test]
+fn a_new_job_an_empty_list_and_a_missing_file_say_what_to_do() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| dir.path().join(name);
+    let mission = json!({"version":1,"family":"fix","goal":"Fix it.","root":".","files":["a.txt"],
+        "writable":["a.txt"],"verify":["false"],"budget":1,"timeout_ms":5000});
+    let worker = json!({"group":"cpu","units":1,"context_bytes":8192,"command":["true"]});
+    let pool = json!({"version":1,"default":"one","groups":{"cpu":{"billing":"local","slots":1,"limit":5}},
+        "resources":{"one":worker},"actions":{"one":{"writer":"one"}}});
+    fs::write(at("a.txt"), "a\n").unwrap();
+    fs::write(at("mission.json"), mission.to_string()).unwrap();
+    fs::write(at("pool.json"), pool.to_string()).unwrap();
+    let run = |args: &[&str]| run(dir.path(), true, args);
+
+    let add = |id| run(&["queue", "add", "mission.json", "--id", id]);
+    let next = "`spool queue work --all-in --live` starts a shift.\n";
+    assert_eq!(add("one"), (0, format!("one is in the queue. {next}")));
+    // Who adds it again sees how far it is.
+    let (code, again) = add("one");
+    assert!(
+        code == 0 && again.contains("Duplicate          yes\n"),
+        "{again}"
+    );
+    run(&["queue", "pause"]);
+    let (_, paused) = add("two");
+    assert!(paused.contains("`spool queue resume`"), "{paused}");
+
+    let (code, said) = run(&["improve", "run", "improve.json", "--plan"]);
+    assert_eq!(code, 2);
+    assert!(
+        said.starts_with("spool: cannot find improve.json: "),
+        "{said}"
+    );
+
+    let (code, off) = run(&["outside", "--off"]);
+    assert_eq!(code, 0);
+    assert_eq!(
+        off,
+        "Spool does not look. `spool outside --on` turns it on again.\n"
+    );
+}
+
+#[test]
 fn a_picture_leaves_the_terminal_as_it_was() {
     let dir = tempfile::tempdir().unwrap();
     run(dir.path(), false, &["up", "demo"]);

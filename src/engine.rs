@@ -453,7 +453,7 @@ fn nobody(pool: &Pool, m: &Mission, excluded: Map<String>) -> String {
     if text.contains("resource disabled") {
         text += &format!("\n{switch}");
     }
-    if text.contains("observation for") || text.contains("collector unavailable") {
+    if text.contains("observation for") || text.contains("could not be read") {
         text += "\nspool usage --refresh says why a reading is missing.";
     }
     text
