@@ -196,33 +196,27 @@ def formula_text(tag, sums):
             name = names(tag, target)[0]
             require(name in sums, f"{tag} has no checksum for {name}.")
             url = f"https://github.com/{REPO}/releases/download/{tag}/{name}"
-            rows.append(
-                f"    on_{cpu} do\n"
-                f'      url "{url}"\n'
-                f'      sha256 "{sums[name]}"\n'
-                f"    end"
-            )
+            rows.append(f'    on_{cpu} do\n      url "{url}"\n      sha256 "{sums[name]}"\n    end')
         return f"  on_{system} do\n" + "\n".join(rows) + "\n  end"
 
-    return (
-        "class Spool < Formula\n"
-        '  desc "Turns the coding agents, models and computers you have into one team"\n'
-        f'  homepage "https://github.com/{REPO}"\n'
-        '  license "MIT"\n'
-        "\n"
-        f"{chunk('macos')}\n"
-        "\n"
-        f"{chunk('linux')}\n"
-        "\n"
-        "  def install\n"
-        '    bin.install Dir["spool-v*"].fetch(0) => "spool"\n'
-        "  end\n"
-        "\n"
-        "  test do\n"
-        '    assert_match version.to_s, shell_output("#{bin}/spool --version")\n'
-        "  end\n"
-        "end\n"
-    )
+    return f"""class Spool < Formula
+  desc "Turns the coding agents, models and computers you have into one team"
+  homepage "https://github.com/{REPO}"
+  license "MIT"
+
+{chunk('macos')}
+
+{chunk('linux')}
+
+  def install
+    bin.install Dir["spool-v*"].fetch(0) => "spool"
+  end
+
+  test do
+    assert_match version.to_s, shell_output("#{{bin}}/spool --version")
+  end
+end
+"""
 
 
 def formula(release):
