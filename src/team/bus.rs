@@ -273,13 +273,13 @@ fn status(pool: &Pool, state: &Path) -> Result<Value> {
         .iter()
         .map(|(id, d)| -> Result<Value> {
             let ack = t.messages[id].acknowledged_at;
-            let state = match (d.delivered, ack) {
-                (None, _) => "submitted",
-                (Some(_), None) => "delivered",
-                (Some(_), Some(_)) => "acknowledged",
+            let (state, time) = match (d.delivered, ack) {
+                (None, _) => ("submitted", d.submitted),
+                (Some(delivered), None) => ("delivered", delivered),
+                (Some(delivered), Some(ack)) => ("acknowledged", ack.max(delivered)),
             };
             let mut row = json!({"id":id,"agent":d.agent,"transport":d.transport,"state":state,
-            "at":ack.max(d.delivered).unwrap_or(d.submitted),"replies":d.reply_count()});
+            "at":time,"replies":d.reply_count()});
             if let Some(parent) = delivery::thread_parent(&t, &t.messages[id])? {
                 row["thread_root"] = json!(parent.local);
             } else if d.transport == "slack" && d.delivered.is_some() {
@@ -336,13 +336,12 @@ pub(super) fn briefing(t: &Team, query: &str, at: u64) -> Result<Option<Value>> 
                 .is_some_and(|ids| ids.iter().any(|id| mentioned(id.as_str().unwrap()))))
     });
     let mut left = 2048usize;
-    let mut push = |key: &str, row: Value| -> Result<()> {
-        let bytes = serde_json::to_vec(&row)?.len() + 1;
+    let mut push = |key: &str, row: Value| {
+        let bytes = row.to_string().len() + 1;
         if let Some(next) = left.checked_sub(bytes) {
             summary[key].as_array_mut().unwrap().push(row);
             left = next;
         }
-        Ok(())
     };
     // A route can be verified by a later inbound reply. Count delivery
     // receipts independently so the leader can report actual send times.
@@ -363,7 +362,7 @@ pub(super) fn briefing(t: &Team, query: &str, at: u64) -> Result<Option<Value>> 
             route["last_delivery_at"] = json!(latest);
             route["replies"] = json!(replies);
         }
-        push("routes", route)?;
+        push("routes", route);
     }
     for mut row in computers.into_iter().take(16) {
         row.as_object_mut().unwrap().remove("host");
@@ -381,7 +380,7 @@ pub(super) fn briefing(t: &Team, query: &str, at: u64) -> Result<Option<Value>> 
                 row.as_object_mut().unwrap().remove(key);
             }
         }
-        push("computers", row)?;
+        push("computers", row);
     }
     Ok(Some(summary))
 }

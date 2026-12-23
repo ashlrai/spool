@@ -1392,6 +1392,27 @@ fn an_entry_published_during_a_long_gap_between_checks_is_still_new() {
     assert!(news["entries"]["b"]["text"].is_string(), "{news}");
 }
 
+#[cfg(unix)]
+#[test]
+fn an_edit_to_an_entry_from_before_the_last_check_is_not_new() {
+    let f = Factory::new();
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    let ago = |days: u64| json!(now - days * 86_400);
+    let check = |rows: &[(&str, &str)], days: &[u64]| {
+        let mut page: Value = serde_json::from_str(&changelog(rows)).unwrap();
+        for (n, d) in days.iter().enumerate() {
+            page["sources"]["ollama"]["entries"][n]["at"] = ago(*d);
+        }
+        serve_changelog(f.root(), &page.to_string());
+        check_news(&f)["unread"].clone()
+    };
+    assert_eq!(check(&[("a", "v1")], &[5]), 1);
+    // An edit to that older entry gives it a new id, but it is still before the last check.
+    assert_eq!(check(&[("b", "v1")], &[5]), 1);
+    let news = saved_news(&f);
+    assert!(news["entries"]["b"].get("text").is_none(), "{news}");
+}
+
 #[test]
 fn an_unknown_finding_is_named_before_the_first_check() {
     let improve = [

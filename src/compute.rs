@@ -299,11 +299,15 @@ impl History {
             .join(format!("compute-{}.json", hash(pool)?)))
     }
     fn load(file: &Path) -> Result<Self> {
-        if !file.try_exists()? {
-            return Ok(Self::default());
-        }
+        let meta = match fs::symlink_metadata(file) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::default());
+            }
+            Err(error) => return Err(error.into()),
+        };
         ensure!(
-            fs::metadata(file)?.len() <= 4 * 1024 * 1024,
+            meta.is_file() && meta.len() <= 4 * 1024 * 1024,
             "invalid machine history"
         );
         // The parser quotes what it rejects, and that may be private.

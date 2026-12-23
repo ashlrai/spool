@@ -702,6 +702,23 @@ fn a_saved_reader_reply_with_an_edit_stops_the_resume() {
 }
 
 #[test]
+fn a_saved_writer_reply_without_edits_stops_the_resume() {
+    let p = Project::new();
+    p.write("fault", "");
+    p.output(RUN, 2);
+    p.charges(2);
+    fs::remove_file(p.dir.path().join("fault")).unwrap();
+    let path = ".spool/runs/repair/record.json";
+    let mut record = parse(&p.read(path));
+    let edits = &mut record["replies"]["1-writer-writer"]["edits"];
+    assert_eq!(*edits, json!({"code":"intermediate"}));
+    *edits = json!({});
+    p.write(path, &record.to_string());
+    p.output(RESUME, 2);
+    p.charges(2);
+}
+
+#[test]
 fn actual_hint_envelope_must_fit_before_dispatch() {
     for resource in ["reader", "writer"] {
         let mut p = Project::new();

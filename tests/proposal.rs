@@ -290,6 +290,32 @@ fn a_missing_answer_file_is_named() {
 }
 
 #[test]
+fn a_mission_file_that_cannot_be_read_is_named() {
+    let t = Lab::new();
+    let named = |err: &Value| {
+        let text = err.as_str().unwrap();
+        assert!(text.contains("cannot read the mission file"), "{text}");
+    };
+    let err = t.proposal(
+        &["offer", "absent.json", "--id", "sample", "--agent", "peer"],
+        None,
+        2,
+    );
+    named(&err);
+    assert!(t.get(&["list"])["proposals"].as_array().unwrap().is_empty());
+    let review = t.stage("CASE_CORRECT\n");
+    let pin = review["review_sha256"].as_str().unwrap();
+    let mission = fs::read(t.path("mission.json")).unwrap();
+    fs::remove_file(t.path("mission.json")).unwrap();
+    named(&t.proposal(REVIEW, None, 2));
+    named(&t.with_pin("verify", pin, 2));
+    // A step that could not read the mission uses up no check.
+    fs::write(t.path("mission.json"), mission).unwrap();
+    assert_eq!(t.with_pin("verify", pin, 0)["status"], "verified");
+    t.clean();
+}
+
+#[test]
 fn a_refused_answer_says_what_to_correct() {
     let t = Lab::new();
     let answer = t.candidate("CASE_CORRECT\n");
@@ -342,8 +368,17 @@ fn the_same_answer_can_be_repeated_another_way() {
     assert_eq!(again["submission_sha256"], first["submission_sha256"]);
     let other = json!({"version":1,"request_sha256":answer["request_sha256"],
         "edits":{"slot.txt":"CASE_WRONG\n"}});
-    t.proposal(SUBMIT, Some(&other.to_string()), 2);
+    let err = t.proposal(SUBMIT, Some(&other.to_string()), 2);
+    let text = err.as_str().unwrap();
+    assert!(text.contains("the first answer counts"), "{text}");
+    assert!(text.contains("use a new ID"), "{text}");
     assert_eq!(row, t.row());
+    let review = t.get(REVIEW);
+    let pin = review["review_sha256"].as_str().unwrap();
+    assert_eq!(t.with_pin("verify", pin, 0)["status"], "verified");
+    let after = t.proposal(&mcp, Some(&body), 0);
+    assert_eq!(after["replayed"], true);
+    assert_eq!(after["status"], "verified");
     t.clean();
 }
 
@@ -614,5 +649,251 @@ fn an_mcp_answer_over_64_kib_is_refused() {
         t.proposal(SUBMIT, Some(&oversized), 0)["status"],
         "submitted"
     );
+    t.clean();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_malformed_verify_digest_never_starts_git() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = Lab::new();
+    fs::create_dir(t.path("bin")).unwrap();
+    t.write(
+        "bin/git",
+        r#"#!/bin/sh
+echo run >> "$0.log"
+PATH="${PATH#*:}"
+exec git "$@"
+"#,
+    );
+    fs::set_permissions(t.path("bin/git"), fs::Permissions::from_mode(0o755)).unwrap();
+    let runs = || {
+        fs::read_to_string(t.path("bin/git.log"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    let review = t.stage("CASE_CORRECT\n");
+    let reviewed = runs();
+    assert!(reviewed > 0);
+    for bad in ["", "REVIEW_SHA256", &"A".repeat(64)] {
+        t.with_pin("verify", bad, 2);
+    }
+    assert_eq!(runs(), reviewed);
+    let pin = review["review_sha256"].as_str().unwrap();
+    assert_eq!(t.with_pin("verify", pin, 0)["status"], "verified");
+    t.clean();
+}
+
+#[test]
+fn an_open_proposal_does_not_keep_a_second_copy_of_shared_sources() {
+    let t = Lab::new();
+    t.write("context.txt", "x".repeat(128 * 1024));
+    let mut mission: Value =
+        serde_json::from_slice(&fs::read(t.path("mission.json")).unwrap()).unwrap();
+    mission["files"] = json!(["slot.txt", "expected.txt", "context.txt"]);
+    t.write("mission.json", mission.to_string());
+    let preview = t.get(OFFER);
+    let pin = preview["offer_sha256"].as_str().unwrap();
+    let response = t.get(&[OFFER, &["--expect", pin]].concat());
+    assert_eq!(response["status"], "offered");
+    let request = t.get(READ);
+    assert_eq!(request["files"].as_object().unwrap().len(), 3);
+    let body = json!({"version":1,"request_sha256":request["request_sha256"],"edits":{"slot.txt":"CASE_CORRECT\n"}});
+    let submitted = t.proposal(SUBMIT, Some(&body.to_string()), 0);
+    assert_eq!(submitted["status"], "submitted");
+    let state = fs::metadata(t.path(".spool/team").join(&t.scope).join("state.json"))
+        .unwrap()
+        .len();
+    assert!(state * 10 < 128 * 1024, "{state}");
+    t.clean();
+}
+
+#[test]
+fn an_unknown_or_closed_proposal_creates_no_lock_file() {
+    let t = Lab::new();
+    let dir = t.path(".spool/team").join(&t.scope);
+    let locks = || {
+        fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with("code-"))
+            .count()
+    };
+    let pin = "a".repeat(64);
+    t.proposal(&["verify", "--id", "unknown", "--expect", &pin], None, 2);
+    t.proposal(&["close", "--id", "unknown", "--expect", &pin], None, 2);
+    assert_eq!(locks(), 0);
+    t.clean();
+}
+
+#[test]
+fn a_malformed_close_digest_creates_no_lock_file() {
+    let t = Lab::new();
+    t.share();
+    let dir = t.path(".spool/team").join(&t.scope);
+    let locks = || {
+        fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with("code-"))
+            .count()
+    };
+    for bad in ["", "CLOSE_SHA256", &"A".repeat(64)] {
+        t.with_pin("close", bad, 2);
+    }
+    assert_eq!(locks(), 0);
+    let row = t.row();
+    assert_eq!(
+        t.with_pin("close", row["close_sha256"].as_str().unwrap(), 0)["status"],
+        "closed"
+    );
+    t.clean();
+}
+
+#[test]
+fn a_mismatched_close_digest_creates_no_lock_file() {
+    let t = Lab::new();
+    t.share();
+    let dir = t.path(".spool/team").join(&t.scope);
+    let locks = || {
+        fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with("code-"))
+            .count()
+    };
+    t.with_pin("close", &"a".repeat(64), 2);
+    assert_eq!(locks(), 0);
+    let row = t.row();
+    assert_eq!(
+        t.with_pin("close", row["close_sha256"].as_str().unwrap(), 0)["status"],
+        "closed"
+    );
+    t.clean();
+}
+
+#[test]
+fn an_unready_verify_creates_no_lock_file() {
+    let t = Lab::new();
+    t.share();
+    let dir = t.path(".spool/team").join(&t.scope);
+    let locks = || {
+        fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with("code-"))
+            .count()
+    };
+    t.with_pin("verify", &"a".repeat(64), 2);
+    assert_eq!(locks(), 0);
+    t.clean();
+}
+
+#[test]
+fn a_mismatched_verify_digest_creates_no_lock_file() {
+    let t = Lab::new();
+    let review = t.stage("CASE_CORRECT\n");
+    let dir = t.path(".spool/team").join(&t.scope);
+    let locks = || {
+        fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with("code-"))
+            .count()
+    };
+    t.with_pin("verify", &"a".repeat(64), 2);
+    assert_eq!(locks(), 0);
+    let pin = review["review_sha256"].as_str().unwrap();
+    assert_eq!(t.with_pin("verify", pin, 0)["status"], "verified");
+    t.clean();
+}
+
+#[test]
+fn an_unready_proposal_step_says_what_to_do_next() {
+    let pin = "a".repeat(64);
+    let t = Lab::new();
+    t.share();
+    for err in [
+        t.proposal(REVIEW, None, 2),
+        t.with_pin("verify", &pin, 2),
+        t.with_pin("patch", &pin, 2),
+    ] {
+        let text = err.as_str().unwrap();
+        assert!(text.contains("no answer submitted yet"), "{text}");
+    }
+    t.clean();
+
+    let t = Lab::new();
+    let review = t.stage("CASE_CORRECT\n");
+    let review_pin = review["review_sha256"].as_str().unwrap();
+    let patch_early = t.with_pin("patch", review_pin, 2);
+    assert!(
+        patch_early
+            .as_str()
+            .unwrap()
+            .contains("not verified yet; review and verify it first"),
+        "{patch_early}"
+    );
+    assert_eq!(t.with_pin("verify", review_pin, 0)["status"], "verified");
+    let verify_again = t.with_pin("verify", review_pin, 2);
+    assert!(
+        verify_again
+            .as_str()
+            .unwrap()
+            .contains("already verified; take the patch with proposal patch"),
+        "{verify_again}"
+    );
+    t.clean();
+
+    let t = Lab::new();
+    let review = t.stage("CASE_WRONG\n");
+    let review_pin = review["review_sha256"].as_str().unwrap();
+    assert_eq!(t.with_pin("verify", review_pin, 1)["status"], "failed");
+    for err in [
+        t.with_pin("verify", review_pin, 2),
+        t.with_pin("patch", review_pin, 2),
+    ] {
+        let text = err.as_str().unwrap();
+        assert!(
+            text.contains("already failed; close it and use a new ID"),
+            "{text}"
+        );
+    }
+    t.clean();
+}
+
+#[test]
+fn closing_proposals_removes_their_lock_files() {
+    let t = Lab::new();
+    let dir = t.path(".spool/team").join(&t.scope);
+    let locks = || {
+        fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with("code-"))
+            .count()
+    };
+    for n in 0..10 {
+        let id = format!("closed{n}");
+        let offer = t.get(&["offer", "mission.json", "--id", &id, "--agent", "peer"]);
+        let pin = offer["offer_sha256"].as_str().unwrap();
+        let row = t.get(&[
+            "offer",
+            "mission.json",
+            "--id",
+            &id,
+            "--agent",
+            "peer",
+            "--expect",
+            pin,
+        ]);
+        let close = row["close_sha256"].as_str().unwrap();
+        assert_eq!(
+            t.get(&["close", "--id", &id, "--expect", close])["status"],
+            "closed"
+        );
+    }
+    assert_eq!(locks(), 0);
     t.clean();
 }

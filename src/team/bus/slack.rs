@@ -118,7 +118,7 @@ impl Action {
         );
         ensure!(
             delivery::digest_ok(&review.expect),
-            "invalid Slack preview digest"
+            "invalid Slack preview digest; copy expect from bus preview --id LOCAL_ID"
         );
         argv.extend(["--sender", &review.sender, "--expect", &review.expect]);
         Ok(argv)

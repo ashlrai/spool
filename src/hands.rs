@@ -979,16 +979,14 @@ pub fn offer(pool: &Pool, worker: &str, run: &str) -> Result<Option<String>> {
         return Ok(None);
     };
     let (spool, shared) = (std::env::current_exe()?, home()?);
+    let (spool, path, shared) = (
+        spool.to_string_lossy(),
+        path.to_string_lossy(),
+        shared.to_string_lossy(),
+    );
     let words = [
-        spool.as_os_str(),
-        "--pool".as_ref(),
-        path.as_os_str(),
-        "hands".as_ref(),
-        "--shared".as_ref(),
-        shared.as_os_str(),
+        &*spool, "--pool", &path, "hands", "--shared", &shared, "--worker", worker, "--run", run,
     ];
-    let mut words = words.map(|w| w.to_string_lossy()).to_vec();
-    words.extend(["--worker", worker, "--run", run].map(Into::into));
     Ok(Some(json!(words).to_string()))
 }
 
@@ -1175,12 +1173,11 @@ fn peer_status(pool: &Path, host: &str) -> Result<Value> {
 
 fn peer_stop(pool: &Path, host: &str) -> Result<Value> {
     let reply = peer_call(&read(pool)?, host, PeerCommand::Stop)?;
-    let receipt: StopReceipt = transport::object(&reply)
-        .with_context(|| format!("Could not confirm that Hands stopped on {host}"))?;
-    ensure!(
-        receipt.version == 1 && receipt.stopped,
-        "Could not confirm that Hands stopped on {host}"
+    let unconfirmed = format!(
+        "Could not confirm that Hands stopped on {host}. Check it with spool hands status --host {host}."
     );
+    let receipt: StopReceipt = transport::object(&reply).with_context(|| unconfirmed.clone())?;
+    ensure!(receipt.version == 1 && receipt.stopped, "{unconfirmed}");
     Ok(json!({"version":receipt.version,"host":host,"stopped":receipt.stopped}))
 }
 
@@ -1198,10 +1195,7 @@ pub fn run(options: Options, pool: &Path, state: &Path) -> Result<Value> {
         host: Some(host), ..
     } = &options.command
     {
-        ensure!(
-            options.through.is_none(),
-            "An agent can only see, press, type, open, wait, picture and close."
-        );
+        options.computer_scope("--host")?;
         if host != fleet::LOCAL {
             return peer_status(pool, host);
         }

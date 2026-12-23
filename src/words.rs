@@ -69,7 +69,7 @@ pub(crate) fn heard(text: &str, state: &Path) -> String {
 
 fn own() -> Result<Book> {
     let path = home()?.join("words.json");
-    if path.exists() {
+    if path.symlink_metadata().is_ok() {
         read(&path)
     } else {
         Ok(Book::new())
@@ -86,23 +86,45 @@ fn edit(change: impl FnOnce(&mut Book) -> Result<()>) -> Result<Value> {
     Ok(json!({"version":1,"names":book}))
 }
 
+/// A hash after whitespace starts a comment, unless it is inside quotes.
+fn uncommented(line: &str) -> &str {
+    let mut quote = None;
+    let mut spaced = true;
+    for (at, c) in line.char_indices() {
+        match (quote, c) {
+            (Some(mark), _) if c == mark => quote = None,
+            (None, '"' | '\'') if spaced => quote = Some(c),
+            (None, '#') if spaced => return line[..at].trim_end(),
+            _ => {}
+        }
+        spaced = c.is_whitespace();
+    }
+    line
+}
+
 /// The operator's own names, their Lexicon, and what this project is called.
 fn known(mut book: Book, state: &Path) -> Book {
     let lexicon = home().map(|spool| spool.with_file_name("lexicon").join("lexicon.yaml"));
     let lexicon = lexicon.and_then(|path| Ok(fs::read_to_string(path)?));
     let (mut aliases, mut listing) = (None, false);
-    for line in lexicon.iter().flat_map(|text| text.lines()) {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
+    for raw in lexicon.iter().flat_map(|text| text.lines()) {
+        let line = uncommented(raw).trim().trim_start_matches("- ").trim();
+        if line.is_empty() || line == "-" || line.starts_with('#') {
             continue;
         }
-        let line = line.trim_start_matches("- ");
+        if raw.starts_with('-') {
+            aliases = None;
+        }
         let value = |s: &str| s.trim().trim_matches(['"', '\'']).to_owned();
         if let Some(canonical) = line.strip_prefix("canonical:") {
-            aliases = Some(book.entry(value(canonical)).or_default());
+            let canonical = value(canonical);
+            aliases = (!canonical.is_empty()).then(|| book.entry(canonical).or_default());
         } else if listing && !line.contains(": ") && !line.ends_with(':') {
-            if let Some(aliases) = &mut aliases {
-                aliases.insert(value(line));
+            let alias = value(line);
+            if !alias.is_empty()
+                && let Some(aliases) = &mut aliases
+            {
+                aliases.insert(alias);
             }
             continue;
         }
@@ -114,7 +136,11 @@ fn known(mut book: Book, state: &Path) -> Book {
         .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned());
     let folder = dir.file_name().and_then(|n| n.to_str()).unwrap_or_default();
     let origin = origin.unwrap_or_default();
-    let origin = origin.rsplit(['/', ':']).next().unwrap_or_default();
+    let origin = origin
+        .trim_end_matches('/')
+        .rsplit(['/', ':'])
+        .next()
+        .unwrap_or_default();
     for name in [folder, origin.trim_end_matches(".git")] {
         if !name.is_empty() {
             book.entry(name.into()).or_default();
@@ -165,10 +191,13 @@ impl Names {
         let words: Vec<_> = line.split(' ').collect();
         let (mut out, mut at) = (vec![], 0);
         while at < words.len() {
-            let most = 4.min(words.len() - at);
-            let hit = (1..=most)
-                .rev()
-                .find_map(|n| Some((n, self.name(&words[at..at + n].join(" "))?)));
+            let hit = (1..=4).rev().find_map(|n| {
+                let end = (at..words.len())
+                    .filter(|index| !words[*index].is_empty())
+                    .nth(n - 1)?;
+                let phrase = words[at..=end].join(" ");
+                Some((end + 1 - at, self.name(&phrase)?))
+            });
             let (n, word) = hit.unwrap_or_else(|| (1, words[at].to_owned()));
             out.push(word);
             at += n;
@@ -183,11 +212,16 @@ impl Names {
         let known = self.0.get(&fold(core))?;
         let name = known.first().filter(|_| known.len() == 1)?;
         // A plain word is right as it was said, or was only meant as a word.
-        let plain = name.chars().skip(1).all(char::is_lowercase) && fold(name) == fold(core);
+        let plain = !core.contains(' ')
+            && name
+                .chars()
+                .skip(1)
+                .all(|c| c.is_lowercase() || c.is_numeric())
+            && fold(name) == fold(core);
         // Paths, links and addresses mean what they say. Between two words
         // there is only a space.
-        let exact = phrase.contains(['/', '\\', '@', '~'])
-            || core.split(' ').any(|w| w.trim_matches(edge) != w);
+        let exact =
+            phrase.contains(['/', '\\', '@', '~']) || core.split(' ').any(|w| w.contains(edge));
         (!plain && !exact).then(|| phrase.replacen(core, name, 1))
     }
 }

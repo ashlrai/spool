@@ -44,6 +44,35 @@ pub(in crate::queue) struct Prepared<'a> {
     ready: bool,
 }
 
+impl Prepared<'_> {
+    fn progress(&self, status: &str, counts: Map<u32>) -> Progress {
+        Progress {
+            id: self.scanner.opts.id.clone(),
+            status: status.into(),
+            counts,
+            jobs: self.cap.jobs,
+            granted_units: self.cap.granted,
+            passes: self.passes,
+            updated_at: now(),
+        }
+    }
+}
+
+// A symlinked stand-in could lead outside the queue. Missing is fine: the
+// first pin or clean cache creates it.
+fn directory(path: &Path, kind: &str) -> Result<()> {
+    match path.symlink_metadata() {
+        Ok(meta) => ensure!(
+            meta.is_dir(),
+            "{kind} {} is not a directory; remove it or replace it with a real directory",
+            path.display()
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
+}
+
 // Preflight every profile and its prior grants before allowing the consumer
 // to accept any work. A bad sibling must not pin a new ID on a failed start.
 pub(in crate::queue) fn prepare<'a>(
@@ -89,15 +118,8 @@ pub(in crate::queue) fn prepare<'a>(
     }
     let dir = q.dir.join("discovery");
     let _edit = if preview { None } else { Some(q.edit()?) };
-    match dir.symlink_metadata() {
-        Ok(meta) => ensure!(
-            meta.is_dir(),
-            "discovery directory {} is not a directory",
-            dir.display()
-        ),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
-    }
+    directory(&dir, "discovery directory")?;
+    directory(&q.dir.join("discovery-clean"), "discovery clean cache")?;
     let mut new = vec![];
     for feed in &mut feeds {
         let path = dir.join(format!("{}.json", feed.scanner.opts.id));
@@ -109,8 +131,15 @@ pub(in crate::queue) fn prepare<'a>(
                     path.display(),
                     feed.scanner.opts.id
                 );
+                let saved: String = read(&path).with_context(|| {
+                    format!(
+                        "discovery pin {} for campaign {} is unreadable; restore the original file to resume it, or use a new ID to start a new budget",
+                        path.display(),
+                        feed.scanner.opts.id
+                    )
+                })?;
                 ensure!(
-                    read::<String>(&path)? == feed.template.pin,
+                    saved == feed.template.pin,
                     "discovery profile, pool or verifier changed for campaign {}; restore them to resume it, or use a new ID to start a new budget",
                     feed.scanner.opts.id
                 );
@@ -120,6 +149,20 @@ pub(in crate::queue) fn prepare<'a>(
                     new.push((path, &feed.template.pin));
                 }
             }
+            Err(error) => return Err(error.into()),
+        }
+        let clean = q
+            .dir
+            .join("discovery-clean")
+            .join(format!("{}.json", feed.scanner.opts.id));
+        match clean.symlink_metadata() {
+            Ok(meta) => ensure!(
+                meta.is_file(),
+                "discovery clean cache {} for campaign {} is not a regular file; remove it or replace it with a regular file",
+                clean.display(),
+                feed.scanner.opts.id
+            ),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
         feed.cap = Capacity::load(q, &feed.template, &feed.scanner.opts.id)?;
@@ -141,17 +184,27 @@ fn share_verdict(
     failed: bool,
 ) -> Result<()> {
     let paths = feeds[from].template.targets[index].paths().to_owned();
-    for peer in feeds.iter_mut() {
+    for (j, peer) in feeds.iter_mut().enumerate() {
+        if j == from {
+            continue;
+        }
         for i in 0..peer.template.targets.len() {
+            if (!failed && peer.scanner.clean.get(&i).map(String::as_str) == Some(job))
+                || (failed && peer.scanner.check_errors.get(&i).map(String::as_str) == Some(job))
+            {
+                continue;
+            }
             if peer.template.targets[i].paths() == paths.as_slice()
                 && format!("find-{}", hash(&peer.template.snapshot(i)?.identity)?) == job
             {
-                let verdicts = if failed {
-                    &mut peer.scanner.check_errors
+                if failed {
+                    peer.scanner.check_errors.insert(i, job.to_owned());
                 } else {
-                    &mut peer.scanner.clean
-                };
-                verdicts.insert(i, job.to_owned());
+                    peer.scanner.load_clean()?;
+                    if peer.scanner.clean.insert(i, job.to_owned()).as_deref() != Some(job) {
+                        peer.scanner.save_clean()?;
+                    }
+                }
             }
         }
     }
@@ -174,25 +227,34 @@ fn rotate(feeds: &mut [Prepared<'_>]) -> Result<()> {
                     break;
                 }
                 let index = feed.items.len();
-                let known_clean = feed.scanner.clean.get(&index).cloned();
                 let known_error = feed.scanner.check_errors.get(&index).cloned();
                 let mut item = match feed.scanner.inspect(&feed.template, index, &mut feed.cap) {
                     Ok(item) => item,
-                    Err(_) if !feed.scanner.opts.plan && source_missing(&feed.template) => break,
-                    Err(error) => return Err(error),
+                    Err(error)
+                        if !feed.scanner.opts.plan
+                            && deferrable_source_failure(&feed.template, &error) =>
+                    {
+                        break;
+                    }
+                    Err(error) => return Err(feed_error(&feed.scanner.opts.id, error)),
                 };
                 item["target"] = json!(index + 1);
                 let queued = item["state"] == "queued";
+                let clean = item["state"] == "clean";
                 let failed = item["state"] == "check_error";
                 feed.items.push(item);
-                let (known, found) = if failed {
-                    (known_error, feed.scanner.check_errors.get(&index).cloned())
+                let share = if failed {
+                    feed.scanner
+                        .check_errors
+                        .get(&index)
+                        .filter(|job| known_error.as_ref() != Some(*job))
+                        .cloned()
+                } else if clean {
+                    feed.scanner.clean.get(&index).cloned()
                 } else {
-                    (known_clean, feed.scanner.clean.get(&index).cloned())
+                    None
                 };
-                if found != known
-                    && let Some(job) = found
-                {
+                if let Some(job) = share {
                     share_verdict(feeds, i, index, &job, failed)?;
                     feed = &mut feeds[i];
                 }
@@ -219,6 +281,26 @@ fn rotate(feeds: &mut [Prepared<'_>]) -> Result<()> {
     }
 }
 
+fn authority_changed(error: &anyhow::Error) -> bool {
+    error
+        .chain()
+        .any(|cause| cause.to_string() == "discovery profile, mission, pool or verifier changed")
+}
+
+fn feed_error(id: &str, error: anyhow::Error) -> anyhow::Error {
+    if authority_changed(&error) {
+        anyhow::anyhow!(
+            "discovery profile, mission, pool or verifier changed for campaign {id}; restore them to resume it, or use a new ID to start a new budget"
+        )
+    } else {
+        error
+    }
+}
+
+fn deferrable_source_failure(t: &Campaign, error: &anyhow::Error) -> bool {
+    source_missing(t) && !authority_changed(error)
+}
+
 fn source_missing(t: &Campaign) -> bool {
     // An interrupted write can leave a source that is no longer valid text.
     t.templates.iter().any(|t| {
@@ -243,18 +325,7 @@ pub(in crate::queue) fn follow(
     let path = first.scanner.q.dir.join("discovery-active.json");
     if publish_progress {
         for feed in &feeds {
-            active.update(
-                original,
-                Progress {
-                    id: feed.scanner.opts.id.clone(),
-                    status: "scanning".into(),
-                    counts: Map::new(),
-                    jobs: feed.cap.jobs,
-                    granted_units: feed.cap.granted,
-                    passes: 0,
-                    updated_at: now(),
-                },
-            );
+            active.update(original, feed.progress("scanning", Map::new()));
         }
         save(&path, &active)?;
     }
@@ -270,7 +341,9 @@ pub(in crate::queue) fn follow(
             let scanner = &feed.scanner;
             let mut result = match scanner.finish(&feed.template, std::mem::take(&mut feed.items)) {
                 Ok(result) => result,
-                Err(_) if !scanner.opts.plan && source_missing(&feed.template) => {
+                Err(error)
+                    if !scanner.opts.plan && deferrable_source_failure(&feed.template, &error) =>
+                {
                     let status = scanner.controls()?.unwrap_or("check_error");
                     let id = &scanner.opts.id;
                     if let Some(result) = results.get_mut(id) {
@@ -295,37 +368,20 @@ pub(in crate::queue) fn follow(
                             }),
                         );
                     }
-                    active.update(
-                        original,
-                        Progress {
-                            id: id.clone(),
-                            status: status.into(),
-                            counts: Map::new(),
-                            jobs: feed.cap.jobs,
-                            granted_units: feed.cap.granted,
-                            passes: feed.passes,
-                            updated_at: now(),
-                        },
-                    );
+                    active.update(original, feed.progress(status, Map::new()));
                     feed.ready = false;
                     continue;
                 }
-                Err(error) => return Err(error),
+                Err(error) => return Err(feed_error(&scanner.opts.id, error)),
             };
             feed.passes += 1;
             result["passes"] = json!(feed.passes);
-            let row = Progress {
-                id: scanner.opts.id.clone(),
-                status: result["status"]
-                    .as_str()
-                    .context("missing scan status")?
-                    .into(),
-                counts: serde_json::from_value(result["counts"].clone())?,
-                jobs: serde_json::from_value(result["jobs"].clone())?,
-                granted_units: serde_json::from_value(result["granted_units"].clone())?,
-                passes: feed.passes,
-                updated_at: now(),
-            };
+            let mut row = feed.progress(
+                result["status"].as_str().context("missing scan status")?,
+                serde_json::from_value(result["counts"].clone())?,
+            );
+            row.jobs = serde_json::from_value(result["jobs"].clone())?;
+            row.granted_units = serde_json::from_value(result["granted_units"].clone())?;
             feed.ready = row.counts.contains_key("backlog") || row.counts.contains_key("active");
             results.insert(row.id.clone(), result);
             active.update(original, row);
@@ -374,7 +430,7 @@ pub(in crate::queue) fn follow(
                     Ok(template) => template,
                     // A lost or unreadable source defers only its campaign until the
                     // next ordinary pass. Changed authority still ends the shift.
-                    Err(_) if source_missing(&feed.template) => {
+                    Err(error) if deferrable_source_failure(&feed.template, &error) => {
                         let status = feed.scanner.controls()?.unwrap_or("check_error");
                         let id = &feed.scanner.opts.id;
                         if let Some(result) = results.get_mut(id) {
@@ -389,16 +445,22 @@ pub(in crate::queue) fn follow(
                         feed.ready = false;
                         continue;
                     }
-                    Err(error) => return Err(error),
+                    Err(error) => return Err(feed_error(&feed.scanner.opts.id, error)),
                 };
                 feed.cap = Capacity::load(feed.scanner.q, &feed.template, &feed.scanner.opts.id)?;
                 if !clean.is_empty() {
+                    feed.scanner.load_clean()?;
+                    let mut changed = false;
                     for target in 0..feed.template.targets.len() {
                         let job =
                             format!("find-{}", hash(&feed.template.snapshot(target)?.identity)?);
-                        if clean.contains(&job) {
+                        if clean.contains(&job) && feed.scanner.clean.get(&target) != Some(&job) {
                             feed.scanner.clean.insert(target, job);
+                            changed = true;
                         }
+                    }
+                    if changed {
+                        feed.scanner.save_clean()?;
                     }
                 }
             }

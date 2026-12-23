@@ -142,6 +142,20 @@ fn a_new_pool_reads_grok_and_devin_on_their_own_screens() {
     assert!(pool["windows"]["devin-max-week"]["estimate"].is_null());
 }
 
+#[cfg(unix)]
+#[test]
+fn cli_devin_setup_omits_the_desktop_demo_step() {
+    let tmp = tempfile::tempdir().unwrap();
+    let kit = invoke(tmp.path(), &["init", "kit", "--track", "devin-max-cli"], 0);
+    let demos = kit["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|step| step["id"] == "devin-demo")
+        .count();
+    assert_eq!(demos, 0, "{kit}");
+}
+
 #[test]
 fn explicit_model_stays_on_its_own_meter_and_requires_observation() {
     for (plan, uid, first) in [
@@ -672,4 +686,27 @@ fn removing_all_scripts_still_renews_a_noted_pool() {
         fs::read(kit.join("worker.py")).unwrap(),
         include_bytes!("../adapters/worker.py")
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_corrupt_scripts_note_does_not_block_script_renewal() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    starter(home, "devin-max", &[]);
+    install_devin_double(home);
+    let kit = home.join("kit");
+    fs::write(kit.join(".scripts.json"), "{broken").unwrap();
+    fs::remove_file(kit.join("fence.py")).unwrap();
+    let out = invoke(
+        &kit,
+        &["run", "mission.json", "--live", "--all-in", "--id", "first"],
+        0,
+    );
+    assert_eq!(out["status"], "verified");
+    assert_eq!(
+        fs::read(kit.join("fence.py")).unwrap(),
+        include_bytes!("../adapters/fence.py")
+    );
+    assert!(serde_json::from_slice::<Value>(&fs::read(kit.join(".scripts.json")).unwrap()).is_ok());
 }

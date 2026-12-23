@@ -9,21 +9,31 @@ function readDashboard(source, account, labels, offers) {
   const valid = text => !!text && text.length <= 256 && !/\p{C}/u.test(text);
   const text = el => clean(el.innerText);
 
-  // The page cannot change during one synchronous read. Look at each style once.
-  const visible = new Set();
+  // The page cannot change during one synchronous read. Check each node once,
+  // caching both visible and hidden subtrees from the top down.
+  const hidden = '[hidden],[inert],[aria-hidden="true"],[contenteditable]';
+  const visible = new Map();
 
   // A dedicated tab can be inactive or scrolled. Still require rendered elements.
   function rendered(el) {
-    if (el.closest('[hidden],[inert],[aria-hidden="true"],[contenteditable]')) return false;
     const path = [];
-    for (let p = el; p && !visible.has(p); p = p.parentElement) {
-      const css = getComputedStyle(p);
-      if (css.visibility !== "visible" || css.display === "none" ||
-          css.contentVisibility === "hidden" || Number(css.opacity) === 0) return false;
-      path.push(p);
+    let p = el;
+    for (; p && !visible.has(p); p = p.parentElement) path.push(p);
+    let ok = !p || visible.get(p);
+    for (let i = path.length - 1; i >= 0; i--) {
+      const node = path[i];
+      if (ok) {
+        if (node.matches(hidden)) {
+          ok = false;
+        } else {
+          const css = getComputedStyle(node);
+          ok = css.visibility === "visible" && css.display !== "none" &&
+            css.contentVisibility !== "hidden" && Number(css.opacity) !== 0;
+        }
+      }
+      visible.set(node, ok);
     }
-    // Only now is every ancestor known to be visible too.
-    for (const p of path) visible.add(p);
+    if (!ok) return false;
     const r = el.getBoundingClientRect();
     return r.width > 0 && r.height > 0;
   }
@@ -76,13 +86,22 @@ function readDashboard(source, account, labels, offers) {
     const panel = matches[0];
     const meters = panel.querySelectorAll(meter);
     if (meters.length > 32) return null;
+    // Count meters per ancestor once so unrequested cards do not rescan shared containers.
+    const counts = new Map();
+    for (const bar of meters) {
+      for (let p = bar.parentElement; p && p !== panel; p = p.parentElement) {
+        const n = counts.get(p) || 0;
+        if (n > 1) break;
+        counts.set(p, n + 1);
+      }
+    }
     const found = new Map();
     for (const bar of meters) {
       if (!rendered(bar) || bar.closest(dialog) !== panel) continue;
       let p = bar, pending = false;
       for (let depth = 0; depth < 5; depth++) {
         p = p.parentElement;
-        if (!p || p === panel || p.querySelector(unsafe) || p.querySelectorAll(meter).length !== 1) break;
+        if (!p || p === panel || counts.get(p) !== 1 || p.querySelector(unsafe)) break;
         if (!rendered(p)) continue;
         const lines = p.innerText.split(/\r?\n/).map(clean);
         const keys = lines.filter(line => names.includes(line));
@@ -110,7 +129,7 @@ function readDashboard(source, account, labels, offers) {
   }
 
   function turnsPage(b) {
-    return [text(b), b.getAttribute("aria-label") || ""].some(v =>
+    return [text(b), clean(b.getAttribute("aria-label") || "")].some(v =>
       /^(?:(?:go to )?(?:next|previous|first|last)(?: page)?|(?:show|load) more)$/i.test(v));
   }
 
@@ -121,9 +140,10 @@ function readDashboard(source, account, labels, offers) {
     if (controls.length > 64) return false;
     let count = 0;
     for (const b of controls) {
-      if (!rendered(b) || b.closest("form,table") || b.querySelector(unsafe)) continue;
+      if (!rendered(b)) continue;
+      if (checkPages && !b.closest("table") && turnsPage(b)) return false;
+      if (b.closest("form,table") || b.querySelector(unsafe)) continue;
       if (text(b) === wanted) count++;
-      if (checkPages && turnsPage(b)) return false;
     }
     return count === 1;
   }
@@ -183,9 +203,10 @@ function readDashboard(source, account, labels, offers) {
             rows.some(old => row.every((v, i) => old[i] === v))) return null;
         if (openai && !["Active", "Expired", "Inactive"].includes(row[1])) return null;
         // A row that gives no work still reaches the host. Keep other page text out of it.
-        if (openai && (!date.test(row[0]) || !(date.test(row[3]) || /^[-–—]$/.test(row[3])))) return null;
+        if (openai && (!date.test(row[0]) || !(date.test(row[3]) || /^(?:[-–—]|Never|None|N\/A)$/.test(row[3])))) return null;
         const left = openai ? balance(row[2], " / ") : balance(row[1], " of ");
         if (left === null) return null;
+        if (!openai && !/^(?:API|Batch API)(?:, (?:API|Batch API))*$/.test(row[2])) return null;
         if (!openai || row[1] === "Active") {
           // Keep complete rows for native calendar and scope checks. Multiple
           // tranches may share a label, but identical deadlines are ambiguous.

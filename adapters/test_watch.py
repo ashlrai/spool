@@ -243,10 +243,59 @@ class WatchTests(unittest.TestCase):
                 )
         self.assertFalse(self.calls.exists())
 
+    def test_non_executable_spool_is_named(self):
+        self.controller.chmod(0o600)
+        (refusal,) = self.once(code=2)
+        self.assertEqual(
+            refusal,
+            dict(
+                version=1,
+                event="refused",
+                reason="not_executable",
+                component="spool",
+                action="make it executable or point --spool at a spool executable, then restart watch",
+            ),
+        )
+        self.assertFalse(self.calls.exists())
+
+    def test_non_executable_spool_after_startup_is_named(self):
+        self.mock_spool(
+            after="if action == 'inspect': (root / 'spool').chmod(0o600)"
+        )
+        (refusal,) = self.once(code=2)
+        self.assertEqual(
+            refusal,
+            dict(
+                version=1,
+                event="refused",
+                reason="not_executable",
+                component="spool",
+                action="make it executable or point --spool at a spool executable, then restart watch",
+            ),
+        )
+        self.assertNotIn("add ", self.calls.read_text())
+
     def test_invalid_options_are_explained(self):
         for more in (("--interval", "0"), ("--interval", "PRIVATE"), ("--PRIVATE",)):
             with self.subTest(more=more):
                 (refusal,) = self.once(*more, code=2)
+                self.assertEqual(
+                    refusal,
+                    dict(
+                        version=1,
+                        event="refused",
+                        reason="invalid_options",
+                        action="run watch --help, correct the options, then restart watch",
+                    ),
+                )
+        self.assertFalse(self.calls.exists())
+
+    def test_duplicate_mission_option_is_explained(self):
+        alias = self.root / "alias.json"
+        alias.symlink_to(self.mission)
+        for duplicate in (self.mission, alias):
+            with self.subTest(duplicate=duplicate.name):
+                (refusal,) = self.once("--mission", duplicate, code=2)
                 self.assertEqual(
                     refusal,
                     dict(
@@ -275,12 +324,71 @@ class WatchTests(unittest.TestCase):
                 )
         self.assertFalse(self.calls.exists())
 
+    def test_incomplete_mission_is_named(self):
+        for spec in (
+            {},
+            dict(root="src"),
+            dict(root=1, files=["a b"]),
+            dict(root="src", files=[]),
+            dict(root="src", files=[1]),
+            dict(root="src", files=["a b"], verify_files="guard.py"),
+        ):
+            with self.subTest(spec=spec):
+                self.mission.write_text(json.dumps(dict(spec, version=1)))
+                (refusal,) = self.once(code=2)
+                self.assertEqual(
+                    refusal,
+                    dict(
+                        version=1,
+                        event="refused",
+                        reason="invalid",
+                        component="mission",
+                        action="correct its JSON or version, then restart watch",
+                    ),
+                )
+        self.assertFalse(self.calls.exists())
+
     def test_file_as_source_root_is_not_reported_as_drift(self):
         spec = json.loads(self.mission.read_text())
         self.mission.write_text(json.dumps(dict(spec, root="guard.py")))
         (refusal,) = self.once(code=2)
         self.assertEqual(refusal["reason"], "missing")
         self.assertEqual(refusal["component"], "source_root")
+        self.assertFalse(self.calls.exists())
+
+    def test_directory_as_startup_file_is_named(self):
+        folder = self.root / "folder"
+        folder.mkdir()
+        for more, kind in (
+            (("--spool", folder), "spool"),
+            (("--pool", folder), "pool"),
+            (("--mission", folder), "mission"),
+        ):
+            with self.subTest(kind=kind):
+                (refusal,) = self.once(*more, code=2)
+                self.assertEqual(
+                    refusal,
+                    dict(
+                        version=1,
+                        event="refused",
+                        reason="missing",
+                        component=kind,
+                        action="restore it or correct its path, then restart watch",
+                    ),
+                )
+        spec = json.loads(self.mission.read_text())
+        self.mission.write_text(json.dumps(dict(spec, verify_files=["folder"])))
+        (refusal,) = self.once(code=2)
+        self.assertEqual(
+            refusal,
+            dict(
+                version=1,
+                event="refused",
+                reason="missing",
+                component="verify_file",
+                action="restore it or correct its path, then restart watch",
+            ),
+        )
         self.assertFalse(self.calls.exists())
 
     def test_expect_input_race_and_private_errors(self):
@@ -290,6 +398,25 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(self.once(code=2)[0]["event"], "refused")
         self.mock_spool(after="if action == 'add': reply['duplicate'] = 1")
         self.assertEqual(self.once(code=2)[0]["event"], "refused")
+
+    def test_invalid_spool_reply_is_explained(self):
+        for after in (
+            "reply['input_sha256'] = 'PRIVATE'",
+            "if action == 'add': reply['duplicate'] = 1",
+        ):
+            with self.subTest(after=after):
+                self.mock_spool(after=after)
+                (refusal,) = self.once(code=2)
+                self.assertEqual(
+                    refusal,
+                    dict(
+                        version=1,
+                        event="refused",
+                        reason="invalid_reply",
+                        component="spool",
+                        action="point --spool at a compatible spool executable, then restart watch",
+                    ),
+                )
 
     def test_definition_drift_is_fatal_even_with_a_stable_manifest(self):
         self.mock_spool(
@@ -449,6 +576,93 @@ class WatchTests(unittest.TestCase):
             [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"] * 2
         )
 
+    def test_missions_sharing_a_source_stat_it_once_per_tick(self):
+        extra = []
+        for i in range(14):
+            mission = self.root / f"mission-{i}.json"
+            mission.write_bytes(self.mission.read_bytes())
+            extra.extend(["--mission", mission])
+        ticks = iter(range(1, 102))
+        clock = SimpleNamespace(sleep=lambda _: next(ticks))
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command(*extra)), contextlib.redirect_stdout(output):
+            with patch.object(watch, "time", clock), patch.object(
+                watch, "stamp", wraps=watch.stamp
+            ) as stat:
+                with self.assertRaises(StopIteration):
+                    watch.main()
+        # 3 startup stamps + 30 on submit tick + 1 per idle tick across 100 idle ticks.
+        self.assertEqual([c.args[0] for c in stat.call_args_list].count(self.source), 133)
+        self.assertEqual(
+            [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"] * 15
+        )
+
+    def test_idle_ticks_do_not_rehash_settled_sources(self):
+        ticks = iter(range(1, 6))
+        clock = SimpleNamespace(sleep=lambda _: next(ticks))
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(output):
+            with patch.object(watch, "time", clock), patch.object(
+                watch.hashlib, "sha256", wraps=watch.hashlib.sha256
+            ) as digest:
+                with self.assertRaises(StopIteration):
+                    watch.main()
+        # 5 startup fingerprints + 1 content hash + 1 job id; idle ticks add none.
+        self.assertEqual(digest.call_count, 7)
+        self.assertEqual(
+            [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"]
+        )
+
+    def test_submission_does_not_repeat_pin_checks_between_queue_calls(self):
+        real_check = watch.Pins.check
+        checks = 0
+
+        def count(pins):
+            nonlocal checks
+            checks += 1
+            return real_check(pins)
+
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command("--once")), contextlib.redirect_stdout(output):
+            with patch.object(watch.Pins, "check", count):
+                self.assertEqual(watch.main(), 0)
+        # 1 tick check + 1 after inspect + 1 after add.
+        self.assertEqual(checks, 3)
+        self.assertEqual(
+            [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"]
+        )
+
+    def test_sampling_many_sources_avoids_per_file_resolve(self):
+        pkg = self.source.parent / "pkg"
+        pkg.mkdir()
+        names = []
+        for i in range(100):
+            (pkg / f"f{i}").write_text("ok")
+            names.append(f"pkg/f{i}")
+        spec = json.loads(self.mission.read_text())
+        self.mission.write_text(json.dumps(dict(spec, files=names)))
+        real_resolve = Path.resolve
+        resolves = 0
+
+        def count(path, strict=False):
+            nonlocal resolves
+            resolves += 1
+            return real_resolve(path, strict=strict)
+
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command("--once")), contextlib.redirect_stdout(output):
+            with patch.object(Path, "resolve", count):
+                self.assertEqual(watch.main(), 0)
+        # 8 startup resolves + 5 per Pins.check() (tick, after inspect, after add); none per source.
+        self.assertEqual(resolves, 23)
+        self.assertEqual(
+            [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"]
+        )
+        outside = self.root / "outside"
+        pkg.rename(outside)
+        pkg.symlink_to(outside)
+        self.assertEqual(self.once(code=1)[0]["event"], "unstable")
+
     def test_no_symlink_escape_or_undeclared_reads(self):
         self.source.unlink()
         self.source.symlink_to(self.guard)
@@ -458,6 +672,28 @@ class WatchTests(unittest.TestCase):
                 json.dumps(dict(json.loads(self.mission.read_text()), files=[name]))
             )
             self.assertEqual(self.once(code=2)[0]["event"], "refused")
+        self.assertFalse(self.calls.exists())
+
+    def test_source_root_cannot_reach_git_metadata(self):
+        spec = json.loads(self.mission.read_text())
+        git = self.root / ".git"
+        git.mkdir()
+        (git / "config").write_text("PRIVATE")
+        (self.root / "link").symlink_to(git)
+        for root in (".git", "src/../.git", "link"):
+            with self.subTest(root=root):
+                self.mission.write_text(json.dumps(dict(spec, root=root, files=["config"])))
+                (refusal,) = self.once(code=2)
+                self.assertEqual(
+                    refusal,
+                    dict(
+                        version=1,
+                        event="refused",
+                        reason="invalid",
+                        component="mission",
+                        action="correct its JSON or version, then restart watch",
+                    ),
+                )
         self.assertFalse(self.calls.exists())
 
     def test_root_and_verify_files_cannot_escape_mission_directory(self):
@@ -499,6 +735,26 @@ class WatchTests(unittest.TestCase):
         ):
             self.mission.write_text(json.dumps(dict(spec, **patch_spec)))
             self.assertEqual(self.once(code=2), [dict(version=1, event="refused")])
+        self.assertFalse(self.calls.exists())
+
+    def test_mission_swap_after_pinning_cannot_read_another_file(self):
+        outside = self.root / "outside.json"
+        outside.write_bytes(self.mission.read_bytes())
+        real_pin = watch.Pins.pin
+
+        def swap(pins, path, kind="input"):
+            target = real_pin(pins, path, kind)
+            if kind == "mission":
+                target.unlink()
+                target.symlink_to(outside)
+            return target
+
+        with patch.object(sys, "argv", self.command("--once")), contextlib.redirect_stdout(
+            io.StringIO()
+        ):
+            with patch.object(watch.Pins, "pin", swap):
+                with self.assertRaises(OSError):
+                    watch.main()
         self.assertFalse(self.calls.exists())
 
     @unittest.skipUnless(os.environ.get("SPOOL_BIN"), "set SPOOL_BIN for queue integration")

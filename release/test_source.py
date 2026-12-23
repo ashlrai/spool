@@ -137,6 +137,36 @@ class SourceTests(unittest.TestCase):
             Builder.unpack(self.source, TAG, SHA, self.output)
         self.assertFalse(self.output.exists())
 
+    def test_a_failed_checkout_is_removed_so_the_next_try_can_start(self):
+        self.source.write_bytes(Builder.pack(self.files, TAG, SHA))
+        opening = Path.open
+
+        def full_disk(file, *args, **kwargs):
+            if file == self.output / "src/main.rs":
+                raise OSError(28, "No space left on device")
+            return opening(file, *args, **kwargs)
+
+        with patch.object(Path, "open", full_disk), self.assertRaisesRegex(OSError, "No space"):
+            Builder.unpack(self.source, TAG, SHA, self.output)
+        self.assertFalse(self.output.exists())
+        Builder.unpack(self.source, TAG, SHA, self.output)
+        self.assertEqual((self.output / "src/main.rs").read_bytes(), b"src/main.rs")
+
+    def test_unpack_creates_each_checkout_directory_once(self):
+        files = {**self.files, **{f"src/mod_{i}.rs": b"fn main() {}" for i in range(200)}}
+        self.source.write_bytes(Builder.pack(files, TAG, SHA))
+        making, calls = Path.mkdir, 0
+
+        def count_mkdir(path, *args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return making(path, *args, **kwargs)
+
+        with patch.object(Path, "mkdir", count_mkdir):
+            Builder.unpack(self.source, TAG, SHA, self.output)
+        self.assertLessEqual(calls, 15)
+        self.assertEqual((self.output / "src/mod_199.rs").read_bytes(), b"fn main() {}")
+
     def test_path_traversal_links_hidden_files_and_case_collisions_are_refused(self):
         excluded = ["src/../attack.rs", "/src/a.rs", "desktop/src/.env", "src/.git/config",
                     "src/other\\a.rs", "desktop/node_modules/demo.ts", "src/target/a.rs",
@@ -154,6 +184,39 @@ class SourceTests(unittest.TestCase):
             with self.assertRaises(Stop):
                 Builder.unpack(self.source, TAG, SHA, self.output)
         self.assertFalse(self.output.exists())
+
+    def test_a_cache_file_removed_during_the_copy_is_skipped(self):
+        home = self.root / "operator"
+        home.mkdir()
+        cached = home / "cached.tar"
+        cached.write_bytes(b"cache")
+        copy = shutil.copyfile
+
+        def remove_first(source_file, dest_file):
+            cached.unlink()
+            return copy(source_file, dest_file)
+
+        with patch("shutil.copyfile", side_effect=remove_first):
+            Builder.copy_cache(cached, self.output / "cached.tar")
+        self.assertFalse((self.output / "cached.tar").exists())
+
+    def test_copy_cache_stats_each_source_file_once(self):
+        home = self.root / "operator"
+        home.mkdir()
+        cached = home / "cached.tar"
+        cached.write_bytes(b"cache")
+        stat_fn, calls = os.stat, 0
+
+        def count_stat(path, *args, **kwargs):
+            nonlocal calls
+            if isinstance(path, (str, os.PathLike)) and Path(path) == cached:
+                calls += 1
+            return stat_fn(path, *args, **kwargs)
+
+        with patch("os.stat", side_effect=count_stat), patch("shutil.copyfile"):
+            Builder.copy_cache(cached, self.output / "cached.tar")
+            Builder.copy_cache(home / "missing.tar", self.output / "missing.tar")
+        self.assertEqual(calls, 1)
 
     def test_only_pinned_integrity_matched_npm_content_moves_into_the_fresh_profile(self):
         home = self.root / "operator"
@@ -200,6 +263,34 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(copy.call_count, 2)
         for path, data in paths.items():
             self.assertEqual((self.output / path).read_bytes(), data)
+
+    @unittest.skipIf(sys.version_info < (3, 11), "development builds require Python 3.11")
+    def test_rust_index_cache_is_checked_once_per_crate_name(self):
+        home = self.root / "operator"
+        registry = Path(".cargo/registry")
+        index = "index.crates.io-1949cf8c6b5b557f"
+        checksum = hashlib.sha256(b"crate").hexdigest()
+        meta = registry / "index" / index / ".cache/se/rd/serde"
+        (home / meta).parent.mkdir(parents=True)
+        (home / meta).write_bytes(b"index")
+        for version in ("1.0.0", "2.0.0"):
+            crate = home / registry / "cache" / index / f"serde-{version}.crate"
+            crate.parent.mkdir(parents=True, exist_ok=True)
+            crate.write_bytes(b"crate")
+        entries = [
+            f'[[package]]\nname = "{name}"\nversion = "{version}"\n'
+            f'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+            f'checksum = "{checksum}"\n'
+            for name in ("serde", "win") for version in ("1.0.0", "2.0.0")
+        ]
+        (self.root / "Cargo.lock").write_text("version = 4\n\n" + "\n".join(entries))
+        tauri = self.root / "desktop/src-tauri"
+        tauri.mkdir(parents=True)
+        (tauri / "Cargo.lock").write_text("version = 4\npackage = []\n")
+        with patch.object(Builder, "copy_cache", wraps=Builder.copy_cache) as copy:
+            Builder.rust_cache(self.root, home, self.output)
+        self.assertEqual(copy.call_count, 6)
+        self.assertEqual((self.output / meta).read_bytes(), b"index")
 
     def test_npm_packages_cannot_be_placed_outside_node_modules(self):
         spec = {"resolved": "https://registry.npmjs.org/x/-/x.tgz",
@@ -353,6 +444,71 @@ class SourceTests(unittest.TestCase):
                 Builder.build(self.root, self.source, {"sha": SHA, "tag": TAG}, self.output)
         self.assertFalse(self.output.exists())
 
+    @unittest.skipUnless(os.name == "posix" and sys.version_info >= (3, 11), "macOS source build")
+    def test_the_final_copy_does_not_write_through_a_linked_destination(self):
+        self.source.write_bytes(Builder.pack(self.files, TAG, SHA))
+        package = b"fixture-local-zip"
+        digest = hashlib.sha256(package).hexdigest()
+        outside = self.root / "outside"
+        outside.write_bytes(b"keep")
+        self.output.symlink_to(outside)
+
+        def simulate(root, env, argv, reason, timeout):
+            if "tests/desktop_bundle.py" in argv:
+                folder = Path(argv[-1])
+                folder.mkdir()
+                (folder / "Spool.app.zip").write_bytes(package)
+                (folder / "SHA256SUMS").write_text(f"{digest}  Spool.app.zip\n")
+
+        with patch.object(source.sys, "platform", "darwin"), patch.object(Builder, "preflight"), \
+                patch.object(Builder, "run", side_effect=simulate):
+            result = Builder.build(self.root, self.source, {"sha": SHA, "tag": TAG}, self.output)
+        self.assertEqual(result, digest)
+        self.assertFalse(self.output.is_symlink())
+        self.assertEqual(self.output.read_bytes(), package)
+        self.assertEqual(outside.read_bytes(), b"keep")
+
+    @unittest.skipUnless(os.name == "posix" and sys.version_info >= (3, 11), "macOS source build")
+    def test_a_linked_checked_directory_is_refused(self):
+        self.source.write_bytes(Builder.pack(self.files, TAG, SHA))
+        package = b"outside-zip"
+        digest = hashlib.sha256(package).hexdigest()
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "Spool.app.zip").write_bytes(package)
+        (outside / "SHA256SUMS").write_text(f"{digest}  Spool.app.zip\n", newline="\n")
+
+        def simulate(root, env, argv, reason, timeout):
+            if "tests/desktop_bundle.py" in argv:
+                Path(argv[-1]).symlink_to(outside, target_is_directory=True)
+
+        with patch.object(source.sys, "platform", "darwin"), patch.object(Builder, "preflight"), \
+                patch.object(Builder, "run", side_effect=simulate), \
+                self.assertRaisesRegex(Stop, "invalid_app"):
+            Builder.build(self.root, self.source, {"sha": SHA, "tag": TAG}, self.output)
+        self.assertFalse(self.output.exists())
+
+    @unittest.skipIf(sys.version_info < (3, 11), "development builds require Python 3.11")
+    def test_a_full_disk_during_the_final_copy_is_reported_as_a_failed_build(self):
+        self.source.write_bytes(Builder.pack(self.files, TAG, SHA))
+        package = b"fixture-local-zip"
+        digest = hashlib.sha256(package).hexdigest()
+
+        def simulate(root, env, argv, reason, timeout):
+            if "tests/desktop_bundle.py" in argv:
+                folder = Path(argv[-1])
+                folder.mkdir()
+                (folder / "Spool.app.zip").write_bytes(package)
+                (folder / "SHA256SUMS").write_text(f"{digest}  Spool.app.zip\n", newline="\n")
+
+        with patch.object(source.sys, "platform", "darwin"), patch.object(Builder, "preflight"), \
+                patch.object(Builder, "run", side_effect=simulate), \
+                patch("shutil.copyfile", side_effect=OSError(28, "No space left on device")), \
+                self.assertRaisesRegex(Stop, "source_build_failed"):
+            Builder.build(self.root, self.source, {"sha": SHA, "tag": TAG}, self.output)
+        self.assertFalse(self.output.exists())
+        self.assertEqual(list(self.root.glob("output.*.tmp")), [])
+
     @unittest.skipUnless(os.name == "posix", "process groups")
     def test_an_interrupted_build_does_not_leave_its_command_running(self):
         children = []
@@ -487,6 +643,24 @@ class SourceTests(unittest.TestCase):
         self.assertIsNone(source._BUILD_LEASE.get())
 
     @unittest.skipUnless(os.name == "posix" and sys.version_info >= (3, 11), "macOS source build")
+    def test_a_target_that_cannot_be_opened_is_removed_and_falls_back(self):
+        self.prepare_targets()
+        Builder.unpack(self.source, TAG, SHA, self.output)
+        cache = self.root / "Library/Application Support/Spool/build-cache/v1"
+        opening = os.open
+
+        def refuse_target(path, *args, **kwargs):
+            if isinstance(path, str) and re.fullmatch(r"build-[0-9a-f]{32}", path):
+                raise OSError("cannot open")
+            return opening(path, *args, **kwargs)
+
+        with patch("os.open", side_effect=refuse_target):
+            with Builder.targets(self.root, self.output, {"sha": SHA, "tag": TAG}) as targets:
+                self.assertIsNone(targets)
+        self.assertIsNone(source._BUILD_LEASE.get())
+        self.assertEqual(list(cache.iterdir()), [])
+
+    @unittest.skipUnless(os.name == "posix" and sys.version_info >= (3, 11), "macOS source build")
     def test_a_cache_that_cannot_hold_a_lease_falls_back_and_leaves_nothing(self):
         self.prepare_targets()
         Builder.unpack(self.source, TAG, SHA, self.output)
@@ -498,6 +672,20 @@ class SourceTests(unittest.TestCase):
                     self.assertIsNone(source._BUILD_LEASE.get())
                 failed.assert_called_once()
                 self.assertEqual(list(cache.iterdir()), [])
+
+    @unittest.skipUnless(os.name == "posix" and sys.version_info >= (3, 11), "macOS source build")
+    def test_a_moved_target_parent_is_reported_as_unsafe_and_leaves_nothing(self):
+        self.prepare_targets()
+        Builder.unpack(self.source, TAG, SHA, self.output)
+        cache = self.root / "Library/Application Support/Spool/build-cache/v1"
+        other = self.root / "other"
+        other.mkdir()
+        for effect in (FileNotFoundError("moved"), [other.lstat()]):
+            with self.subTest(effect=effect), patch.object(Path, "lstat", side_effect=effect), \
+                    self.assertRaisesRegex(Stop, "unsafe_dependency_cache"):
+                with Builder.targets(self.root, self.output, {"sha": SHA, "tag": TAG}):
+                    pass
+            self.assertEqual(list(cache.iterdir()), [])
 
     @unittest.skipUnless(sys.platform == "darwin" and sys.version_info >= (3, 11), "macOS source build")
     def test_what_a_killed_build_leaves_goes_after_some_hours(self):

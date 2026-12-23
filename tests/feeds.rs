@@ -635,3 +635,240 @@ fn a_source_removed_during_a_check_defers_only_its_own_feed() {
         assert_eq!(result["counts"], json!({"verified": 1}));
     });
 }
+
+#[test]
+fn shared_clean_verdicts_persist_and_keep_prior_clean_cache() {
+    let d = Fixture::new();
+    d.profile("one", &["a"], 2);
+    d.profile("two", &["b", "a"], 2);
+    d.profile("three", &["a"], 2);
+    d.write("a", "good");
+    d.write("b", "good");
+    d.queue(&["work", "--feed", "two=two"]);
+    assert_eq!(d.checks("a"), 1);
+    assert_eq!(d.checks("b"), 1);
+    d.queue(&["work", "--feed", "one=one", "--feed", "two=two"]);
+    assert_eq!(d.checks("a"), 2);
+    assert_eq!(d.checks("b"), 1);
+    d.queue(&["work", "--feed", "one=one", "--feed", "three=three"]);
+    assert_eq!(d.checks("a"), 2);
+    d.queue(&["work", "--feed", "three=three"]);
+    assert_eq!(d.checks("a"), 2);
+}
+
+#[test]
+fn persisted_clean_verdicts_after_the_first_target_are_shared_across_feeds() {
+    let d = Fixture::new();
+    d.profile("one", &["a", "b", "c"], 2);
+    d.profile("two", &["a", "b", "c"], 2);
+    for file in ["a", "b", "c"] {
+        d.write(file, "good");
+    }
+    d.queue(&["work", "--feed", "one=one"]);
+    assert_eq!(d.checks("a"), 1);
+    assert_eq!(d.checks("b"), 1);
+    assert_eq!(d.checks("c"), 1);
+    let result = d.queue(&["work", "--feed", "one=one", "--feed", "two=two"]);
+    assert_eq!(result["feeds"]["one"]["counts"], json!({"clean": 3}));
+    assert_eq!(result["feeds"]["two"]["counts"], json!({"clean": 3}));
+    assert_eq!(d.checks("a"), 1);
+    assert_eq!(d.checks("b"), 1);
+    assert_eq!(d.checks("c"), 1);
+    d.queue(&["work", "--feed", "two=two"]);
+    assert_eq!(d.checks("a"), 1);
+    assert_eq!(d.checks("b"), 1);
+    assert_eq!(d.checks("c"), 1);
+}
+
+#[test]
+fn symlinked_discovery_clean_dir_is_rejected() {
+    let d = Fixture::new();
+    d.profile("one", &["a"], 2);
+    d.write("a", "good");
+    let outside = d.0.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    let queue = d.0.path().join(".spool/queue");
+    fs::create_dir_all(&queue).unwrap();
+    std::os::unix::fs::symlink(&outside, queue.join("discovery-clean")).unwrap();
+    d.invoke(&["work", "--feed", "a=one"], 2);
+    assert!(!outside.join("a.json").exists());
+}
+
+#[test]
+fn symlinked_discovery_dir_names_the_path_and_the_way_forward() {
+    let d = Fixture::new();
+    d.profile("one", &["a"], 2);
+    let outside = d.0.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    let queue = d.0.path().join(".spool/queue");
+    fs::create_dir_all(&queue).unwrap();
+    std::os::unix::fs::symlink(&outside, queue.join("discovery")).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(d.0.path())
+        .args(["queue", "work", "--feed", "a=one"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains(
+            "discovery is not a directory; remove it or replace it with a real directory"
+        ),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn non_file_discovery_clean_cache_is_rejected_before_checking() {
+    let d = Fixture::new();
+    d.profile("one", &["a"], 2);
+    d.write("a", "good");
+    let clean = d.0.path().join(".spool/queue/discovery-clean");
+    fs::create_dir_all(clean.join("a.json")).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(d.0.path())
+        .args(["queue", "work", "--feed", "a=one"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains(
+            "discovery-clean/a.json for campaign a is not a regular file; remove it or replace it with a regular file"
+        ),
+        "{stderr}"
+    );
+    assert!(!d.exists(".spool/queue/discovery/a.json"));
+    assert!(!d.exists("checks"));
+}
+
+#[test]
+fn malformed_discovery_pin_names_the_campaign_and_the_way_forward() {
+    let d = Fixture::new();
+    d.profile("one", &["a"], 2);
+    d.write("a", "good");
+    let dir = d.0.path().join(".spool/queue/discovery");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("broken.json"), "{").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(d.0.path())
+        .args(["queue", "work", "--feed", "broken=one"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains(
+            "discovery/broken.json for campaign broken is unreadable; restore the original file to resume it, or use a new ID"
+        ),
+        "{stderr}"
+    );
+    assert!(!d.exists("checks"));
+}
+
+#[test]
+fn changed_authority_ends_a_shift_even_when_the_old_source_is_missing() {
+    let d = Fixture::new();
+    d.profile("one", &["a"], 2);
+    d.write("a", "good");
+    d.write("b", "good");
+    let mut shift = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(d.0.path())
+        .args([
+            "queue",
+            "work",
+            "--for-seconds",
+            "30",
+            "--interval-seconds",
+            "3600",
+            "--feed",
+            "gone=one",
+        ])
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    d.wait(|v| v["feeds"]["gone"]["status"] == "idle");
+    fs::remove_file(d.0.path().join("a")).unwrap();
+    let mut mission: Value =
+        serde_json::from_slice(&fs::read(d.0.path().join("one.mission")).unwrap()).unwrap();
+    mission["files"] = json!(["b"]);
+    mission["writable"] = json!(["b"]);
+    d.write("one.mission", &mission.to_string());
+    d.queue(&["pause"]);
+    let until = Instant::now() + Duration::from_secs(2);
+    while shift.try_wait().unwrap().is_none() && Instant::now() < until {
+        thread::sleep(Duration::from_millis(50));
+    }
+    if shift.try_wait().unwrap().is_none() {
+        d.queue(&["resume"]);
+        let until = Instant::now() + Duration::from_secs(2);
+        while shift.try_wait().unwrap().is_none() && Instant::now() < until {
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+    if shift.try_wait().unwrap().is_none() {
+        d.queue(&["stop"]);
+    }
+    let out = shift.wait_with_output().unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.contains("discovery profile, mission, pool or verifier changed"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_mid_shift_authority_change_names_its_campaign_and_the_way_forward() {
+    let d = Fixture::new();
+    d.profile("one", &["a"], 2);
+    d.profile("two", &["b"], 2);
+    d.write("a", "good");
+    d.write("b", "good");
+    let mut shift = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(d.0.path())
+        .args([
+            "queue",
+            "work",
+            "--for-seconds",
+            "30",
+            "--interval-seconds",
+            "3600",
+            "--feed",
+            "one=one",
+            "--feed",
+            "two=two",
+        ])
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    d.wait(|v| v["feeds"]["one"]["status"] == "idle" && v["feeds"]["two"]["status"] == "idle");
+    let mut mission: Value =
+        serde_json::from_slice(&fs::read(d.0.path().join("two.mission")).unwrap()).unwrap();
+    mission["goal"] = json!("A different goal.");
+    d.write("two.mission", &mission.to_string());
+    d.queue(&["pause"]);
+    let until = Instant::now() + Duration::from_secs(2);
+    while shift.try_wait().unwrap().is_none() && Instant::now() < until {
+        thread::sleep(Duration::from_millis(50));
+    }
+    if shift.try_wait().unwrap().is_none() {
+        d.queue(&["resume"]);
+        let until = Instant::now() + Duration::from_secs(2);
+        while shift.try_wait().unwrap().is_none() && Instant::now() < until {
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+    if shift.try_wait().unwrap().is_none() {
+        d.queue(&["stop"]);
+    }
+    let out = shift.wait_with_output().unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.contains(
+            "discovery profile, mission, pool or verifier changed for campaign two; restore them to resume it, or use a new ID to start a new budget"
+        ),
+        "{stderr}"
+    );
+}

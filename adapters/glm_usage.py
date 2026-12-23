@@ -36,6 +36,7 @@ if not globals().get("READY"):
 MAX_BYTES = 256 * 1024
 WINDOWS = os.name == "nt"
 DURATIONS = {"5h": 5 * 3600, "weekly": 7 * 86400}
+NO_READING = "The quota service did not return a reading. Try again later."
 # Spool shows a reason to somebody who never started this script.
 LOOK = "Look at both with python3 -I glm_usage.py --fetch --summary in the folder of pool.json."
 
@@ -56,8 +57,14 @@ def deadline(*_):
 def windows_fetch(timeout):
     # Windows has no SIGALRM. Keep the one-shot process bounded even if the
     # server keeps sending just enough bytes to reset the socket timeout.
-    return background(fetch).result(timeout=timeout)
-
+    connections = []
+    pending = background(lambda: fetch(connections))
+    try:
+        return pending.result(timeout=timeout)
+    except FutureTimeout:
+        for connection in connections:
+            connection.close()
+        raise
 
 
 def refuse(status):
@@ -68,7 +75,7 @@ def refuse(status):
         raise QuotaError("Quota checks are rate limited. Wait before checking again.")
 
 
-def fetch():
+def fetch(connections=None):
     key = os.environ.get("ZAI_CODING_PLAN_KEY", "")
     if not (0 < len(key) <= 1024 and key.isascii() and key.isprintable() and " " not in key):
         raise QuotaError(
@@ -77,26 +84,31 @@ def fetch():
     # A dedicated TLS context verifies the hostname and certificate without
     # enabling SSLKEYLOGFILE. http.client has no proxy or redirect handler.
     connection = http.client.HTTPSConnection("api.z.ai", timeout=6, context=trust())
+    if connections is not None:
+        connections.append(connection)
     try:
         # The monitor endpoint takes the raw plan key, without a Bearer prefix.
         connection.request("GET", "/api/monitor/usage/quota/limit", headers={"Authorization": key})
         response = connection.getresponse()
         refuse(response.status)
         if response.status != 200:
-            raise QuotaError("The quota service did not return a reading. Try again later.")
+            raise QuotaError(NO_READING)
         size = response.length
-        require(size is None or 0 < size <= MAX_BYTES)
+        if size is not None and size > MAX_BYTES:
+            raise QuotaError("The quota response is too large.")
+        require(size is None or size >= 0)
         try:
             raw = response.read(MAX_BYTES + 1)
         except http.client.IncompleteRead:
-            raise QuotaError(
-                "The quota response was cut short. Check your connection and try again."
-            )
-        if size is not None and len(raw) != size:
+            raw = None
+        if raw is None or (size is not None and len(raw) != size):
             # A bounded read returns early without an error when the server hangs up.
             raise QuotaError(
                 "The quota response was cut short. Check your connection and try again."
             )
+        if not raw:
+            # An empty 200 is no reading, not a bad response for somebody to check.
+            raise QuotaError(NO_READING)
         return raw
     finally:
         connection.close()
@@ -104,13 +116,26 @@ def fetch():
 
 def unique(pairs):
     obj = dict(pairs)
-    require(len(obj) == len(pairs))
+    if len(obj) != len(pairs):
+        raise ValueError()
     return obj
 
 
 def integer(text):
-    require(len(text) <= 64)
+    if len(text) > 64:
+        raise ValueError()
     return int(text)
+
+
+class Real:
+    __slots__ = ("text",)
+
+    def __init__(self, text):
+        self.text = text
+
+
+def constant(_):
+    raise ValueError()
 
 
 def number(text):
@@ -120,24 +145,29 @@ def number(text):
     return value
 
 
+DECODER = json.JSONDecoder(
+    object_pairs_hook=unique,
+    parse_int=integer,
+    parse_float=Real,
+    parse_constant=constant,
+)
+
+
 def limits(raw):
-    require(0 < len(raw) <= MAX_BYTES)
-    data = json.loads(
-        raw.decode("utf-8"),
-        object_pairs_hook=unique,
-        parse_int=integer,
-        parse_float=number,
-        parse_constant=number,
-    )
-    require(isinstance(data, dict) and "error" not in data)
+    if len(raw) > MAX_BYTES:
+        raise QuotaError("The quota response is too large.")
+    require(len(raw) > 0)
+    data = DECODER.decode(raw.decode("utf-8"))
+    require(isinstance(data, dict))
     require("code" in data or "success" in data)
     if "code" in data:
         require(type(data["code"]) is int)
         refuse(data["code"])
-        require(data["code"] in (0, 200))
-    require(data.get("success", True) is True)
+        if data["code"] not in (0, 200):
+            raise QuotaError(NO_READING)
+    require("error" not in data and data.get("success", True) is True)
     rows = data["data"]["limits"]
-    require(isinstance(rows, list) and 1 <= len(rows) <= 32)
+    require(isinstance(rows, list) and len(rows) <= 32)
     return rows
 
 
@@ -151,9 +181,9 @@ def reset_time(milliseconds, now, period):
     return None
 
 
-def summary_state(row, reset, now, period):
+def summary_state(row, used, reset, now, period):
     if reset is not None:
-        return "exhausted" if row["percentage"] == 100 else "reported"
+        return "exhausted" if used == 100 else "reported"
     milliseconds = row.get("nextResetTime")
     if milliseconds is None:
         return "reset_missing"
@@ -187,6 +217,8 @@ def readings(rows, now, *, summary=False):
             continue
         require(row.get("disabled", False) is False)
         used = row["percentage"]
+        if type(used) is Real:
+            used = number(used.text)
         require(type(used) in (int, Decimal) and 0 <= used <= 100)
         remaining = int((100 - Fraction(used)) * 100)
         reset = reset_time(row.get("nextResetTime"), now, period)
@@ -195,7 +227,7 @@ def readings(rows, now, *, summary=False):
             reset = now + 900
         windows[period] = {"remaining_bps": remaining, "reset_at": reset}
         if summary:
-            windows[period]["state"] = summary_state(row, reset, now, period)
+            windows[period]["state"] = summary_state(row, used, reset, now, period)
     if not windows:
         raise QuotaError("No model quota found. Check the personal Coding Plan and key type.")
     if summary:
@@ -208,7 +240,7 @@ class Parser(argparse.ArgumentParser):
         raise QuotaError("Use --summary for display or --map PERIOD=WINDOW for collection.")
 
 
-def observe(argv):
+def _parser():
     parser = Parser(
         description=__doc__,
         allow_abbrev=False,
@@ -218,7 +250,14 @@ def observe(argv):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--map", action="append", default=[], metavar="PERIOD=WINDOW")
     mode.add_argument("--summary", action="store_true", help="show both periods and reset issues")
-    args = parser.parse_args(argv)
+    return parser
+
+
+PARSER = _parser()
+
+
+def observe(argv):
+    args = PARSER.parse_args(argv)
     mappings = {}
     for mapping in args.map:
         period, _, target = mapping.partition("=")
@@ -247,17 +286,24 @@ def observe(argv):
             signal.alarm(0)
             signal.signal(signal.SIGALRM, previous)
     else:
-        if sys.stdin.isatty():
+        try:
+            is_tty = sys.stdin.isatty()
+            is_file = False if is_tty else os.path.isfile(sys.stdin.fileno())
+            raw = b"" if is_tty or is_file else sys.stdin.buffer.read(MAX_BYTES + 1)
+        except (OSError, ValueError):
+            raise QuotaError(
+                "Could not read standard input. Pipe in a fresh response or add --fetch."
+            )
+        if is_tty:
             raise QuotaError(
                 "Standard input is a terminal, not a quota response. "
                 "Pipe in a fresh response or add --fetch."
             )
-        if os.path.isfile(sys.stdin.fileno()):
+        if is_file:
             raise QuotaError(
                 "Standard input is a saved file, not a fresh quota response. "
                 "Pipe in a fresh response or add --fetch."
             )
-        raw = sys.stdin.buffer.read(MAX_BYTES + 1)
         if not raw:
             raise QuotaError(
                 "No quota response arrived on stdin. Pipe in a fresh response or add --fetch."

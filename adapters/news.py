@@ -2046,6 +2046,7 @@ def on_site(source, home, link):
         parts.scheme == "https"
         and not parts.username
         and not parts.password
+        and parts.port is None
         and (same or parts.hostname == ALSO.get(source, ""))
         and re.fullmatch(r"[!-~]{1,400}", link)
     )

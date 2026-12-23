@@ -1,7 +1,7 @@
 //! Odd text for the tests of everything that reads what others wrote. A seed
 //! always gives the same text, so what went wrong once goes wrong again.
 use std::{
-    collections::HashMap,
+    collections::HashSet,
     ops::Range,
     sync::{Arc, Mutex, mpsc},
     time::Duration,
@@ -59,19 +59,19 @@ impl Odd {
 
     /// Now and then pieces and bytes in a row. Mostly a valid example with one
     /// to three changes, because that gets further into a reader.
-    pub(crate) fn text(&mut self, valid: &[String]) -> Vec<u8> {
+    pub(crate) fn text<S: AsRef<[u8]>>(&mut self, valid: &[S]) -> Vec<u8> {
         let mut text = Vec::new();
-        if self.below(16) == 0 {
+        if valid.is_empty() || self.below(16) == 0 {
             for _ in 0..self.below(12) {
                 text.extend(self.pick(&PIECES).bytes());
                 text.push(self.below(256) as u8);
             }
             return text;
         }
-        text.extend(self.pick(valid).bytes());
+        text.extend_from_slice(self.pick(valid).as_ref());
         for _ in 0..=self.below(3) {
             let other = self.pick(valid);
-            self.change(&mut text, other.as_bytes());
+            self.change(&mut text, other.as_ref());
         }
         text
     }
@@ -102,8 +102,26 @@ impl Odd {
 }
 
 /// The name, number or quoted text at a place.
-fn word(text: &[u8], at: usize) -> Range<usize> {
-    let apart = |b: &u8| b" ,:;/{}[]\r\n".contains(b);
+pub(crate) fn word(text: &[u8], at: usize) -> Range<usize> {
+    let apart = |b: &u8| b" ,:;/{}[]\t\r\n".contains(b);
+    let mut open = None;
+    let mut escaped = false;
+    for (i, &b) in text.iter().enumerate() {
+        if escaped {
+            escaped = false;
+        } else if open.is_some() && b == b'\\' {
+            escaped = true;
+        } else if b == b'"' {
+            if let Some(from) = open.take() {
+                let end = at == i + 1 && (at == text.len() || apart(&text[at]));
+                if at >= from && (at <= i || end) {
+                    return from..i + 1;
+                }
+            } else {
+                open = Some(i);
+            }
+        }
+    }
     let from = text[..at].iter().rposition(apart).map_or(0, |i| i + 1);
     let to = text[at..].iter().position(apart);
     from..to.map_or(text.len(), |i| at + i)
@@ -112,31 +130,38 @@ fn word(text: &[u8], at: usize) -> Range<usize> {
 /// Give a reader a lot of odd text. It says whether it took each one. The one
 /// that makes it panic, or never come back, is named. A text that comes up again
 /// keeps its first answer and is not read again.
-pub(crate) fn each(valid: Vec<String>, mut read: impl FnMut(&[u8]) -> bool + Send + 'static) {
+pub(crate) fn each(valid: Vec<String>, read: impl FnMut(&[u8]) -> bool + Send + 'static) {
+    each_from(valid, read);
+}
+
+pub(crate) fn each_from<S: AsRef<[u8]> + Send + 'static>(
+    valid: Vec<S>,
+    mut read: impl FnMut(&[u8]) -> bool + Send + 'static,
+) {
     assert!(!valid.is_empty(), "need at least one valid example");
+    let valid: Vec<Vec<u8>> = valid.iter().map(|text| text.as_ref().to_vec()).collect();
     let given = Arc::new(Mutex::new(Vec::new()));
     let (done, end) = mpsc::channel();
     let now = given.clone();
     std::thread::spawn(move || {
-        let mut known = HashMap::new();
+        let mut known = HashSet::new();
         let mut give = |text: Vec<u8>| {
-            *known.entry(text).or_insert_with_key(|text| {
-                text.clone_into(&mut now.lock().unwrap());
-                read(text)
-            })
+            if known.contains(&text) {
+                return None;
+            }
+            text.clone_into(&mut now.lock().unwrap());
+            let took = read(&text);
+            known.insert(text);
+            Some(took)
         };
-        if !valid.iter().all(|text| give(text.clone().into())) {
+        if !valid.iter().all(|text| give(text.clone()).unwrap_or(true)) {
             return done.send(None);
         }
         let mut odd = Odd::new(5);
-        // An example that came out unchanged says nothing about odd text.
-        let new = |text: &Vec<u8>| valid.iter().all(|example| example.as_bytes() != text);
-        for _ in 0..MANY {
-            give(odd.text(&valid));
-        }
-        let took = known
-            .iter()
-            .filter(|(text, took)| **took && new(text))
+        let took = std::iter::repeat_with(|| give(odd.text(&valid)))
+            .flatten()
+            .take(MANY)
+            .filter(|&took| took)
             .count();
         done.send(Some(took))
     });
@@ -146,10 +171,23 @@ pub(crate) fn each(valid: Vec<String>, mut read: impl FnMut(&[u8]) -> bool + Sen
         let start = given[..shown].escape_ascii();
         format!("{start} ({shown} of {} bytes)", given.len())
     };
-    let took = end
-        .recv_timeout(PATIENCE)
-        .unwrap_or_else(|_| panic!("no answer to {}", last()))
-        .unwrap_or_else(|| panic!("an example is no longer valid: {}", last()));
+    let took = match end.recv_timeout(PATIENCE) {
+        Ok(Some(took)) => took,
+        Ok(None) => panic!("an example is no longer valid: {}", last()),
+        Err(mpsc::RecvTimeoutError::Disconnected) => panic!(
+            "the reader panicked before answering {}; fix the reader and run again",
+            last()
+        ),
+        Err(mpsc::RecvTimeoutError::Timeout) => panic!(
+            "no answer within {} seconds to {}; make the reader return for every input",
+            PATIENCE.as_secs(),
+            last()
+        ),
+    };
     // What is always turned away at the door tests only the door.
-    assert!(took > MANY / 100, "took only {took}");
+    assert!(
+        took > MANY / 100,
+        "took only {took} of {MANY} odd texts (need more than {}); add valid examples or broaden the reader",
+        MANY / 100
+    );
 }

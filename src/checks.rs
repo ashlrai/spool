@@ -668,6 +668,8 @@ struct Check<'a> {
     /// What that build is made of, when it belongs to another group. The check
     /// then has a folder of its own.
     base: Option<Files>,
+    /// What `first` reads, so a pass ends when those files change.
+    made_of: Files,
     key: String,
     known: bool,
     /// Seconds it may take.
@@ -793,6 +795,11 @@ impl Room<'_> {
         let (run, group) = (&check.run, check.group);
         let (first, env) = (&group.first, &group.env);
         let own = hash(&("check-v1", place, tools, run, first, env, files))?;
+        let own = if check.made_of.keys().any(|path| !files.contains_key(path)) {
+            hash(&(own, &check.made_of))?
+        } else {
+            own
+        };
         match (check.build, &check.base) {
             (Some(build), Some(base)) => hash(&(own, &build.first, base)),
             _ => Ok(own),
@@ -1241,6 +1248,9 @@ fn plan_checks<'a>(
     for &group in chosen {
         let (build, from) = (plan.builder(group), plan.from(group));
         let base = from.map(|g| g.common(files));
+        let made_of = build
+            .map(|b| select(files, &b.first_needs))
+            .unwrap_or_default();
         let mut add = |id: String, run: Vec<String>, files: Files, all: Option<Files>| {
             let usual = habits.get(&id).map_or(f64::MAX, |h| h.seconds);
             let limit = ((usual * 10.0) as u64).saturating_add(60);
@@ -1253,6 +1263,7 @@ fn plan_checks<'a>(
                 all,
                 build,
                 base: base.clone(),
+                made_of: made_of.clone(),
                 key: String::new(),
                 known: false,
             };
@@ -1738,6 +1749,7 @@ fn run_on(
                             let mut files = Files::new();
                             for check in &own {
                                 files.extend(check.base.as_ref().unwrap_or(&check.files).clone());
+                                files.extend(check.made_of.clone());
                             }
                             let mut kept = Kept::take(memory, &group.id, &group.keep)?;
                             kept.lay(&room.source, &files)?;

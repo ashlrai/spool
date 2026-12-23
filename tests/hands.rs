@@ -306,6 +306,39 @@ fn computer_only_status_needs_no_pool_and_reports_no_workers() {
 }
 
 #[test]
+fn hands_status_with_host_refuses_worker_run_and_folder_options() {
+    let project = Project::new();
+    for args in [
+        &[
+            "hands",
+            "--worker",
+            "maker",
+            "status",
+            "--host",
+            "desk.invalid",
+        ][..],
+        &["hands", "--run", "r1", "status", "--host", "desk.invalid"][..],
+        &["hands", "--in", ".", "status", "--host", "desk.invalid"][..],
+        &["hands", "--shared", ".", "status", "--host", "desk.invalid"][..],
+        &[
+            "hands",
+            "--through",
+            ".",
+            "status",
+            "--host",
+            "desk.invalid",
+        ][..],
+    ] {
+        let (code, _, why) = project.spool(args);
+        assert_ne!(code, 0, "{args:?}");
+        assert!(
+            why.contains("--host does not take worker, run or folder options"),
+            "{args:?}: {why}"
+        );
+    }
+}
+
+#[test]
 fn the_operator_can_stop_only_the_named_peer_without_a_peer_pool() {
     let project = Project::new();
     let root = project.path();
@@ -408,7 +441,10 @@ exec env -i "HOME=$PWD" "PATH=$PATH" /bin/sh -c "$1"
     assert_eq!(fs::read_to_string(marker).unwrap(), "existing marker");
     for reply in ["", r#"{"version":1,"stopped":false}"#] {
         fs::write(root.join("reply"), reply).unwrap();
-        denied(&stop, "Could not confirm that Hands stopped");
+        denied(
+            &stop,
+            "Could not confirm that Hands stopped on desk.invalid. Check it with spool hands status --host desk.invalid.",
+        );
     }
     fs::write(root.join("unavailable"), "").unwrap();
     denied(&stop, "Could not confirm that Hands stopped");
@@ -827,6 +863,46 @@ fn a_foreign_menu_hides_its_items() {
     let view = view::View::new(look, 200);
     assert!(view.matching("Secret").is_empty());
     assert!(view.target("Secret").unwrap().is_none());
+}
+
+#[test]
+fn a_foreign_menu_title_is_not_shown() {
+    let foreign = view::Part {
+        role: "MenuBarItem".into(),
+        name: "Secret".into(),
+        foreign: true,
+        ..Default::default()
+    };
+    let own = view::Part {
+        role: "MenuBarItem".into(),
+        name: "File".into(),
+        ..Default::default()
+    };
+    let look = view::Look {
+        menus: vec![foreign, own],
+        ..Default::default()
+    };
+    let shown = view::View::new(look, 200).show(None);
+    assert!(!shown.contains("Secret"), "{shown}");
+    assert!(shown.contains("menus: \"File\"\n"), "{shown}");
+}
+
+#[test]
+fn menu_titles_are_quoted_only_when_shown() {
+    let menu = view::Part {
+        role: "MenuBarItem".into(),
+        name: "File".into(),
+        ..Default::default()
+    };
+    let look = view::Look {
+        menus: vec![menu],
+        ..Default::default()
+    };
+    team::proposal::CHECKS.with(|n| n.set(0));
+    let view = view::View::new(look, 200);
+    assert_eq!(team::proposal::CHECKS.with(|n| n.get()), 0);
+    assert!(view.show(None).contains("menus: \"File\"\n"));
+    assert_eq!(team::proposal::CHECKS.with(|n| n.get()), 4);
 }
 
 #[test]

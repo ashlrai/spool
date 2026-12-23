@@ -149,6 +149,32 @@ class Import(unittest.TestCase):
         self.assertFalse((self.root / "history").exists())
         self.assertFalse((self.root / "index.html").exists())
 
+    def test_zip_for_unsupported_source_reports_unsupported_archive(self):
+        bundle = self.root / "export.zip"
+        bundle.write_bytes(archive([("note.md", ANS)]))
+        args = self.args("markdown", bundle)
+        with self.assertRaisesRegex(converter.Refused, "unsupported_archive"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_archive")
+
+    def test_truncated_archive_reports_unsupported_format(self):
+        bundle = self.root / "export.zip"
+        bundle.write_bytes(archive([("summary.md", ANS)])[:20])
+        args = self.args("claude-memory", bundle, "--member", "summary.md")
+        with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
+
+    def test_corrupted_archive_member_reports_unsupported_format(self):
+        bundle = self.root / "export.zip"
+        raw = archive([("summary.md", ANS)])
+        offset = 30 + int.from_bytes(raw[26:28], "little") + int.from_bytes(raw[28:30], "little")
+        bundle.write_bytes(raw[:offset] + b"\xff" + raw[offset + 1:])
+        args = self.args("claude-memory", bundle, "--member", "summary.md")
+        with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
+
     def test_claude_memory_markdown_selector_ignores_fenced_headings(self):
         bundle = self.root / "export.zip"
         content = "~~~\n# Summary\nPRIVATE_CODE\n~~~\n# Summary\n" + ANS + "\n# Other\nPRIVATE_OTHER"
@@ -183,6 +209,15 @@ class Import(unittest.TestCase):
         self.note.write_text("# Notes on C#\n" + ANS + "\n", encoding="utf-8")
         result = self.convert(*self.args("markdown", self.note, "--heading", "Notes on C#"))
         self.assertEqual(result["status"], "preview")
+
+    def test_heading_scan_skips_regexes_on_plain_lines(self):
+        lines = ["# Summary", ANS, *("Plain body line." for _ in range(200)), "# Other", "PRIVATE_OTHER"]
+        with mock.patch.object(converter.re, "match", wraps=converter.re.match) as match, \
+                mock.patch.object(converter.re, "fullmatch", wraps=converter.re.fullmatch) as fullmatch:
+            chosen = converter.section(lines, "Summary")
+        self.assertEqual(chosen, lines[:-2])
+        self.assertEqual(match.call_count, 0)
+        self.assertEqual(fullmatch.call_count, 2)
 
     def test_rejects_ambiguous_members_and_special_archive_files(self):
         bundle = self.root / "export.zip"
@@ -250,12 +285,55 @@ class Import(unittest.TestCase):
             converter.safe_text(note + "é")
         self.assertEqual(scan.call_count, 1)
 
+    def test_whole_note_is_not_split_into_lines(self):
+        class Text(str):
+            splits = 0
+
+            def split(self, sep=None, maxsplit=-1):
+                if sep == "\n":
+                    Text.splits += 1
+                return str.split(self, sep, maxsplit)
+
+            def replace(self, old, new, count=-1):
+                return Text(str.replace(self, old, new, count))
+
+        class Raw(bytes):
+            def decode(self, encoding="utf-8", errors="strict"):
+                return Text(bytes.decode(self, encoding, errors))
+
+        whole = converter.parse(self.args("markdown", self.note))
+        for raw, note in (
+            (b"# Summary\n" + ANS.encode() + b"\n# Other\nrest\n",
+             "# Summary\n" + ANS + "\n# Other\nrest"),
+            (b"line\r\nrow\r\n", "line\nrow"),
+        ):
+            Text.splits = 0
+            self.assertEqual(converter.selected_text(whole, Raw(raw))[1], note)
+            self.assertEqual(Text.splits, 0)
+        Text.splits = 0
+        ranged = converter.parse(self.args("markdown", self.note, "--lines", "1-1"))
+        self.assertEqual(converter.selected_text(ranged, Raw(b"one\ntwo\n"))[1], "one")
+        self.assertEqual(Text.splits, 1)
+
     def test_surrogate_in_message_is_control_characters(self):
         self.chat.write_bytes(self.chat.read_bytes().replace(ANS.encode(), b"A\\uD800B"))
         args = self.args("chatgpt", self.chat, *SCOPE)
         with self.assertRaisesRegex(converter.Refused, "control_characters"):
             self.convert(*args)
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "control_characters")
+
+    def test_hexadecimal_topic_slug_is_not_mistaken_for_a_secret(self):
+        topic = "0123456789abcdef0123456789abcdef"
+        result = self.convert(*self.args("markdown", self.note, "--topic", topic))
+        self.assertEqual(result["memories"][0]["id"], "ctx-markdown-" + topic)
+
+    def test_secret_token_topic_slug_is_refused(self):
+        for topic in ("sk-proj-private_abcdefghj01234", "ghp_0123456789abcdef"):
+            args = self.args("markdown", self.note, "--topic", topic)
+            with self.subTest(topic=topic):
+                with self.assertRaisesRegex(converter.Refused, "sensitive_content"):
+                    self.convert(*args)
+                self.assertEqual(self.run_adapter(args, ok=False)["reason"], "sensitive_content")
 
     def test_manual_transcripts_require_a_single_selected_answer(self):
         self.note.write_text("**User**: PRIVATE_QUESTION\n**Assistant**: " + ANS)
@@ -426,6 +504,45 @@ class Import(unittest.TestCase):
                 with self.assertRaisesRegex(converter.Refused, "output_path"):
                     self.convert(*save)
                 self.assertEqual(self.run_adapter(save, ok=False)["reason"], "output_path")
+
+    def test_missing_or_file_source_path_reports_source_path(self):
+        for path in (self.root / "missing.md", self.note / "missing.md"):
+            args = self.args("markdown", path)
+            with self.subTest(path=str(path)):
+                with self.assertRaisesRegex(converter.Refused, "source_path"):
+                    self.convert(*args)
+                self.assertEqual(self.run_adapter(args, ok=False)["reason"], "source_path")
+
+    def test_invalid_utf8_and_json_report_unsupported_format(self):
+        chat_args = self.args("chatgpt", self.chat, *SCOPE)
+        for raw in (b"{", b"\xffPRIVATE_DATA"):
+            self.chat.write_bytes(raw)
+            with self.subTest(raw=raw):
+                with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
+                    self.convert(*chat_args)
+                self.assertEqual(self.run_adapter(chat_args, ok=False)["reason"], "unsupported_format")
+        self.note.write_bytes(b"\xffPRIVATE_DATA")
+        note_args = self.args("markdown", self.note)
+        with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
+            self.convert(*note_args)
+        self.assertEqual(self.run_adapter(note_args, ok=False)["reason"], "unsupported_format")
+
+    def test_malformed_chatgpt_conversation_reports_refused_reason(self):
+        args = self.args("chatgpt", self.chat, *SCOPE)
+        for mutate, reason in (
+            (lambda row: row.pop("mapping"), "unsupported_format"),
+            (lambda row: row.pop("current_node"), "unsupported_format"),
+            (lambda row: row["mapping"][MESSAGE].pop("parent"), "unsupported_format"),
+            (lambda row: row["mapping"][MESSAGE]["message"].pop("author"), "visible_text_only"),
+            (lambda row: row["mapping"][MESSAGE]["message"].update(content=None), "visible_text_only"),
+        ):
+            row = conversation()
+            mutate(row)
+            self.chat.write_bytes(converter.encode([row]))
+            with self.subTest(reason=reason):
+                with self.assertRaisesRegex(converter.Refused, reason):
+                    self.convert(*args)
+                self.assertEqual(self.run_adapter(args, ok=False)["reason"], reason)
 
     @unittest.skipUnless(ENGINE, "set SPOOL_BIN for native team import verification")
     def test_real_spool_import_requires_second_review_and_keeps_local_only(self):

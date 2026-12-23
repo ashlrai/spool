@@ -727,7 +727,7 @@ impl Versions {
         let said = file.as_ref().and_then(|file| read::<Self>(file).ok());
         // No file is a first start. One that is there and cannot be read
         // lost the version that worked here.
-        let unreadable = file.filter(|file| file.exists() && said.is_none());
+        let unreadable = file.filter(|file| file.symlink_metadata().is_ok() && said.is_none());
         let last = said.unwrap_or_default();
         if last.now == VERSION {
             return (last, unreadable);

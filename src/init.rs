@@ -693,7 +693,7 @@ fn setup_steps<'a>(root: &'a Path, pool: &'a Pool, connected: bool) -> Vec<Step<
             vec![],
         );
     }
-    if !pool.groups["devin"].windows.is_empty() {
+    if !pool.groups["devin"].windows.is_empty() && !pool.collectors.contains_key("devin") {
         let plan = if pool.windows.contains_key("devin-pro-day") {
             "pro"
         } else {

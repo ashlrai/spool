@@ -406,7 +406,12 @@ impl View {
             lines: vec![],
             items: vec![],
             parts: vec![],
-            titles: look.menus.iter().map(|m| quote(&m.name, 80)).collect(),
+            titles: look
+                .menus
+                .iter()
+                .filter(|m| !m.foreign)
+                .map(|m| m.name.clone())
+                .collect(),
             open: look.open().iter().map(|m| m.key).collect(),
             again: Read::Short,
             front: look.front,
@@ -477,15 +482,14 @@ impl View {
         // does not, because each text in it can be a choice of its own. Nor does
         // a field, because that text is what somebody typed.
         let mut told = vec![part.name.clone(), part.value.clone().unwrap_or_default()];
-        let list = part.lists() || ["Menu", "TabGroup"].contains(&part.role.as_str());
-        let holds = list || part.takes_text();
+        let lists = part.lists();
+        let holds = lists || part.takes_text() || matches!(part.role.as_str(), "Menu" | "TabGroup");
         if part.name.is_empty() && !holds && (part.role == "Row" || part.usable()) {
             told.clear();
             Part::texts(&kids, &mut told);
             part.name = told.join(", ");
         }
         let more = part.more;
-        let lists = part.lists();
         let start = self.lines.len();
         let mut here = place.to_owned();
         let only_layout = part.layout();
@@ -670,7 +674,8 @@ impl View {
             _ => list(&lines, "", " Use find to see them."),
         };
         if find.is_none() && !self.titles.is_empty() {
-            text += &format!("menus: {}\n", self.titles.join(", "));
+            let titles: Vec<_> = self.titles.iter().map(|t| quote(t, 80)).collect();
+            text += &format!("menus: {}\n", titles.join(", "));
         }
         if self.cut {
             text += CUT;

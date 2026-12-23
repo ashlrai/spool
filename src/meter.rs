@@ -689,9 +689,10 @@ pub(crate) fn snapshot(
     let status = if failed.is_empty() { "ok" } else { "blocked" };
     let mut report = json!({"version":1,"status":status,"as_of":at,"pool_sha256":hash(pool)?,
         "groups":accounts,"spent":ledger.spent,"collectors":collectors,"windows":ledger.balances(pool,at),"pending":ledger.pending});
+    let reads: BTreeSet<_> = collected_windows(pool).map(String::as_str).collect();
     for (id, row) in report["windows"].as_object_mut().into_iter().flatten() {
         // Whether Spool reads it, or waits until another program does.
-        row["reads"] = json!(collected(pool, id));
+        row["reads"] = json!(reads.contains(id.as_str()));
     }
     if !failed.is_empty() {
         report["failed"] = json!(failed);

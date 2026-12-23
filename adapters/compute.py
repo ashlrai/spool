@@ -146,11 +146,12 @@ def running():
     # Memory in KiB, and the time as [days-][hours:]minutes:seconds.
     command = ["ps", "-A", "-o", "rss=", "-o", "time=", "-o", "args="]
     # Every command line of the computer can be long. Never hold them all.
-    with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL, env=PROBE_ENV) as ps:
-        timer = threading.Timer(5, ps.kill)
-        timer.start()
-        try:
+    timer = None
+    try:
+        with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, env=PROBE_ENV) as ps:
+            timer = threading.Timer(5, ps.kill)
+            timer.start()
             for line in ps.stdout:
                 text = line.decode("utf-8", "replace").rstrip("\r\n")
                 memory, clock, command = (text.split(None, 2) + ["", ""])[:3]
@@ -159,7 +160,8 @@ def running():
                 for part in clock.split(":"):
                     seconds = seconds * 60 + float(part)
                 yield int(memory) * 1024, int(days or 0) * 86400 + seconds, command
-        finally:
+    finally:
+        if timer is not None:
             timer.cancel()
     if ps.returncode:
         raise subprocess.CalledProcessError(ps.returncode, "ps")
@@ -362,7 +364,7 @@ class MemoryStatus(c.Structure):
     # MEMORYSTATUSEX's last six fields include commit limits. Never expose
     # those values as the size or usage of the backing page files.
     _fields_ = [("length", UINT), ("load", UINT), ("physical", U64), ("available", U64),
-                ("unused", U64 * 6)]
+                ("unused", U64 * 5)]
 
 
 def windows_memory(stats, pagefiles):
@@ -444,17 +446,19 @@ class Windows:
             program = handle(self.kernel.OpenProcess(UINT(0x1000), 0, UINT(pid)))
             if not program:
                 continue
-            path, length, memory = c.create_unicode_buffer(1024), UINT(1024), ProcessMemory()
-            memory.cb = c.sizeof(memory)
-            made, ended, kernel, user = U64(), U64(), U64(), U64()
-            if self.kernel.QueryFullProcessImageNameW(program, UINT(0), path, c.byref(length)):
-                folder, _, name = path.value.rpartition("\\")
-                command = "/.lmstudio/" if "\\.lmstudio" in folder.lower() else name
-                if SERVER.match(command) \
-                        and self.kernel.K32GetProcessMemoryInfo(program, c.byref(memory), memory.cb) \
-                        and self.kernel.GetProcessTimes(program, *map(c.byref, (made, ended, kernel, user))):
-                    yield memory.used, (kernel.value + user.value) / 1e7, command
-            self.kernel.CloseHandle(program)
+            try:
+                path, length, memory = c.create_unicode_buffer(1024), UINT(1024), ProcessMemory()
+                memory.cb = c.sizeof(memory)
+                made, ended, kernel, user = U64(), U64(), U64(), U64()
+                if self.kernel.QueryFullProcessImageNameW(program, UINT(0), path, c.byref(length)):
+                    folder, _, name = path.value.rpartition("\\")
+                    command = "/.lmstudio/" if "\\.lmstudio" in folder.lower() else name
+                    if SERVER.match(command) \
+                            and self.kernel.K32GetProcessMemoryInfo(program, c.byref(memory), memory.cb) \
+                            and self.kernel.GetProcessTimes(program, *map(c.byref, (made, ended, kernel, user))):
+                        yield memory.used, (kernel.value + user.value) / 1e7, command
+            finally:
+                self.kernel.CloseHandle(program)
 
     def disk(self, path):
         # shutil reports the free bytes of the whole volume. A quota can
