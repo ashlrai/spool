@@ -617,10 +617,11 @@ def npm_checkout(project):
 
 
 def js_import_target(tokens, index, keyword, typescript):
-    if typescript and tokens[index] == "type" and tokens[index + 1] not in ("from", ","):
-        return None
+    type_reference = typescript and tokens[index] == "type" and tokens[index + 1] not in ("from", ",")
+    if type_reference:
+        index += 1
     if keyword == "import" and tokens[index].startswith(("'", '"')):
-        return tokens[index]
+        return tokens[index], type_reference
     default = False
     if JS_WORD.fullmatch(tokens[index]):
         default = True
@@ -637,14 +638,13 @@ def js_import_target(tokens, index, keyword, typescript):
         while tokens[index] and tokens[index] not in ("}", "{", ";"):
             index += 1
         if tokens[index] != "}":
-            return ""
+            return "", type_reference
         if typescript and not default and specifiers < index:
             starts = [specifiers] + [i + 1 for i in range(specifiers, index - 1) if tokens[i] == ","]
-            if all(tokens[i] == "type" and JS_WORD.fullmatch(tokens[i + 1])
-                   and tokens[i + 1] != "as" for i in starts):
-                return None
+            type_reference |= all(tokens[i] == "type" and JS_WORD.fullmatch(tokens[i + 1])
+                                  and tokens[i + 1] != "as" for i in starts)
         index += 1
-    return tokens[index + 1] if tokens[index] == "from" else ""
+    return (tokens[index + 1] if tokens[index] == "from" else ""), type_reference
 
 
 def jsx_end(source, start):
@@ -670,11 +670,12 @@ def ts_type_reference(tokens, index):
     if keyword == "require":
         return (index >= 3 and tokens[index - 1] == "=" and
                 (tokens[index - 3] == "import" or tokens[max(0, index - 4):index - 2] == ["import", "type"]))
-    return ((index > 0 and tokens[index - 1] == "typeof") or tokens[index + 4] == "." or
-            (index >= 3 and tokens[index - 3] == "type" and tokens[index - 1] == "="))
+    type_query = (index >= 3 and tokens[index - 3] == "type" and tokens[index - 1] == "=")
+    property_reference = tokens[index + 4] == "." and tokens[index + 6] != "("
+    return type_query or property_reference or (index > 0 and tokens[index - 1] == "typeof")
 
 
-def js_imports(source, typescript=False):
+def js_imports(source, typescript=False, declaration=False):
     tokens, lines = [], []
     line, end, complete = 1, 0, True
     while end < len(source):
@@ -703,7 +704,7 @@ def js_imports(source, typescript=False):
             tokens.append(token)
             lines.append(line)
         line += token.count("\n")
-    tokens.extend([""] * 4)
+    tokens.extend([""] * 6)
     found = {}
     for index, number in enumerate(lines):
         keyword, next_ = tokens[index:index + 2]
@@ -711,18 +712,19 @@ def js_imports(source, typescript=False):
             continue
         if keyword == "export" and next_ not in ("{", "*", "type"):
             continue
+        type_reference = False
         if next_ == "(":
-            if typescript and ts_type_reference(tokens, index):
-                continue
+            type_reference = typescript and ts_type_reference(tokens, index)
             target, close = tokens[index + 2:index + 4]
             if close != ")" and not (keyword == "import" and close == ","):
                 complete = False
                 continue
         elif keyword in ("import", "export") and next_ != ".":
-            if typescript and keyword == "import" and tokens[index + 2] == "=":
+            if typescript and keyword == "import" and (tokens[index + 2] == "=" or
+                    next_ == "type" and tokens[index + 3] == "="):
                 continue
-            target = js_import_target(tokens, index + 1, keyword, typescript)
-            if target is None or (keyword == "export" and not target):
+            target, type_reference = js_import_target(tokens, index + 1, keyword, typescript)
+            if keyword == "export" and not target:
                 continue
         else:
             continue
@@ -732,7 +734,9 @@ def js_imports(source, typescript=False):
         spec = target[1:-1]
         name = "/".join(spec.split("/")[:2]) if spec.startswith("@") else spec.split("/")[0]
         if NPM_NAME.fullmatch(name):
-            found.setdefault(name, number)
+            evidence = (number, type_reference or declaration)
+            if name not in found or (found[name][1] and not evidence[1]):
+                found[name] = evidence
     return found, complete
 
 
@@ -749,7 +753,7 @@ def npm_import_evidence(root, names):
         tracked, complete = b"", False
     for raw in tracked.split(b"\0"):
         rel = Path(os.fsdecode(raw))
-        if "node_modules" in rel.parts or rel.name.endswith((".d.ts", ".d.mts", ".d.cts")):
+        if "node_modules" in rel.parts:
             continue
         if rel.suffix in (".vue", ".svelte"):
             complete = False
@@ -768,17 +772,22 @@ def npm_import_evidence(root, names):
                 continue
             remaining -= len(raw_source)
             source = raw_source.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
-            imports, covered = js_imports(source, rel.suffix in TS_SOURCE)
+            imports, covered = js_imports(source, rel.suffix in TS_SOURCE,
+                                          declaration=rel.name.endswith((".d.ts", ".d.mts", ".d.cts")))
             complete &= covered
         except (OSError, UnicodeError, RuntimeError):
             complete = False
             continue
         for name in names.intersection(imports):
-            found.setdefault(name, {"file": filename, "line": imports[name]})
+            line, type_reference = imports[name]
+            if name not in found or (found[name]["type_reference"] and not type_reference):
+                found[name] = {"file": filename, "line": line, "type_reference": type_reference}
     return {
         name: {"reached": "imported" if name in found else "not imported" if complete else "unknown",
                "reachability_method": NPM_IMPORT_METHOD,
-               **({"reachability_location": found[name]} if name in found else {})}
+               **({"reachability_location": {"file": found[name]["file"], "line": found[name]["line"]},
+                   **({"reachability_type_reference": True} if found[name]["type_reference"] else {})}
+                  if name in found else {})}
         for name in names
     }
 

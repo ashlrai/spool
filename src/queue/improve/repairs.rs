@@ -9,7 +9,12 @@ fn reachability(repair: &Value) -> String {
             (Some(file), Some(line)) => {
                 let file = file.replace('`', "\\u{60}");
                 let file = file.escape_debug();
-                format!("imported (`{file}:{line}`)")
+                let note = if repair["reachability_type_reference"].as_bool() == Some(true) {
+                    "; possible type reference, may be erased at compile time"
+                } else {
+                    ""
+                };
+                format!("imported (`{file}:{line}`{note})")
             }
             _ => "unknown".into(),
         },
@@ -297,7 +302,8 @@ esac
                 {"status":"tested","package":"a","version":"1.0.0","fixed":"1.0.1","patch":first,"advisories":["OSV-a","GHSA-a"],"test_exit":0,
                  "reached":"imported","reachability_location":{"file":"src/main.js","line":7},"reachability_method":"Static scan of committed JS/TS source"},
                 {"status":"tested","package":"b","version":"1.0.0","fixed":"1.0.1","patch":second,"advisories":["OSV-b"],"test_exit":0,
-                 "reached":"not imported","reachability_method":"Static scan of committed JS/TS source"},
+                 "reached":"imported","reachability_location":{"file":"src/types.ts","line":4},"reachability_type_reference":true,
+                 "reachability_method":"Static scan of committed JS/TS source"},
                 {"status":"tests_failed","package":"c"}
             ]}))
         };
@@ -327,7 +333,10 @@ esac
         git(&["config", "--unset", "push.followTags"])?;
         for (row, (advisory, evidence)) in report["proposals"].as_array().unwrap().iter().zip([
             ("OSV-a", "Reached: imported (`src/main.js:7`)"),
-            ("OSV-b", "Reached: not imported"),
+            (
+                "OSV-b",
+                "Reached: imported (`src/types.ts:4`; possible type reference, may be erased at compile time)",
+            ),
         ]) {
             let branch = row["delivery"]["branch"].as_str().unwrap();
             let local = git(&["rev-parse", row["branch"].as_str().unwrap()])?;
@@ -342,7 +351,7 @@ esac
                 evidence,
                 "Method: Static scan of committed JS/TS source",
                 "not proof that the vulnerable code runs",
-            ] {
+        ] {
                 assert!(body.contains(evidence), "{body}");
             }
         }

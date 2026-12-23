@@ -345,18 +345,19 @@ class NpmRepairTests(unittest.TestCase):
                   "export { value as named } from 'first/subpath';\n"
                   "export * from 'second';\n"
                   "export * as ns from '@scope/third';\n")
-        self.assertEqual(news.js_imports(source), ({"first": 2, "second": 3, "@scope/third": 4}, True))
+        self.assertEqual(news.js_imports(source), ({"first": (2, False), "second": (3, False),
+                                                   "@scope/third": (4, False)}, True))
 
     def test_import_scan_recovers_after_regex_comparison_and_simple_jsx(self):
         source = ("const pattern = /[x]require('regex-decoy')/;\n"
                   "const compare = a<b && b/2;\n"
                   "const ui = <><div>require('jsx-decoy')</div><Item /></>;\n"
                   "import 'actual';\n")
-        self.assertEqual(news.js_imports(source), ({"actual": 4}, False))
+        self.assertEqual(news.js_imports(source), ({"actual": (4, False)}, False))
         self.assertEqual(news.js_imports(source[:source.index("const ui")] + "import 'actual';"),
-                         ({"actual": 3}, True))
+                         ({"actual": (3, False)}, True))
 
-    def test_typescript_type_references_do_not_count_as_package_imports(self):
+    def test_typescript_type_references_are_reported_without_claiming_runtime_loads(self):
         source = ("import type T from 'type-only';\n"
                   "import { type T1, type T2 as Alias } from 'named-type';\n"
                   "export type { T } from 'type-export';\n"
@@ -368,9 +369,27 @@ class NpmRepairTests(unittest.TestCase):
                   "import type from 'value-called-type';\n"
                   "import { type T, val } from 'mixed';\n"
                   "const lazy = import('runtime');\n"
-                  "const loaded = require('commonjs');\n")
+                  "const loaded = require('commonjs');\n"
+                  "const chain = import('then-chain').then(load);\n"
+                  "const kind = typeof import('typeof-expression');\n"
+                  "import x = require('used-alias'); x.run();\n"
+                  "import { type T } from 'verbatim-runtime';\n"
+                  "import 'verbatim-runtime';\n")
         self.assertEqual(news.js_imports(source, typescript=True),
-                         ({"value-called-type": 9, "mixed": 10, "runtime": 11, "commonjs": 12}, True))
+                         ({"type-only": (1, True), "named-type": (2, True), "type-export": (3, True),
+                           "named-type-export": (4, True), "type-query": (5, True), "type-module": (6, True),
+                           "import-alias": (7, True), "type-alias": (8, True), "value-called-type": (9, False),
+                           "mixed": (10, False), "runtime": (11, False), "commonjs": (12, False),
+                           "then-chain": (13, False), "typeof-expression": (14, True), "used-alias": (15, True),
+                           "verbatim-runtime": (17, False)}, True))
+        self.assertEqual(news.js_imports("import { type T } from 'verbatim-runtime';", typescript=True),
+                         ({"verbatim-runtime": (1, True)}, True))
+        (self.root / "types.d.ts").write_text("import type { T } from 'declaration';\n", encoding="utf-8")
+        self.command(self.root, ["git", "add", "--", "types.d.ts"])
+        evidence = news.npm_import_evidence(self.root, ["declaration"])["declaration"]
+        self.assertEqual(evidence["reached"], "imported")
+        self.assertEqual(evidence["reachability_location"], {"file": "types.d.ts", "line": 1})
+        self.assertIs(evidence["reachability_type_reference"], True)
 
     def test_repairs_a_nested_project_and_reports_repository_relative_paths(self):
         project = self.root / "desktop"
