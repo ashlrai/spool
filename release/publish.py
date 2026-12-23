@@ -128,9 +128,15 @@ def wait(what, look, minutes):
     raise ReleaseError(f"{what} took more than {minutes} minutes.")
 
 
-def newest(workflow, sha, event):
-    rows = api(f"/actions/workflows/{workflow}/runs?branch=main&event={event}&head_sha={sha}&per_page=1")
-    return next(iter(rows["workflow_runs"]), None)
+def newest_build(tag, sha=None, legacy=False):
+    exact = f"&head_sha={sha}" if sha else ""
+    rows = api(f"/actions/workflows/release.yml/runs?branch=main&event=workflow_dispatch{exact}&per_page=100")
+    titles = {f"Build {tag}"}
+    if legacy:
+        titles.add("Draft release")
+    return next((r for r in rows["workflow_runs"]
+                 if r["display_title"] in titles and re.fullmatch("[a-f0-9]{40}", r["head_sha"])
+                 and (not sha or r["head_sha"] == sha)), None)
 
 
 def red():
@@ -457,79 +463,86 @@ def publish(given, every=0):
     tag = "v" + version(ROOT)
     release = known.get(tag)
     at = tagged(tag)
-    older = None
-    if at and at != head and (not release or release["draft"]):
-        older = newest("release.yml", at, "workflow_dispatch")
-        if older and older["status"] != "completed" and every:
-            return say(f"{tag} is being built. What came since waits for the next one.")
-        # What was begun goes out first, unless its build failed.
-        older = older and older["conclusion"] in (None, "success")
+    begun = None
+    if not release or release["draft"]:
+        target = at or (release or {}).get("target_commitish")
+        if not release or target and re.fullmatch("[a-f0-9]{40}", target):
+            begun = newest_build(tag, target, legacy=bool(at))
+    ready = release and release["draft"] and (at or begun and begun["conclusion"] == "success")
+    active = begun and begun["status"] != "completed"
+    older = (ready or active) and begun and begun["head_sha"] != head
+    if older and active and every:
+        return say(f"{tag} is being built. What came since waits for the next one.")
     if older:
-        head = at
-    elif (release and (not release["draft"] or not at)) or (at and at != head):
+        head = begun["head_sha"]
+    elif (release and not (ready or active)) or (at and at != head):
         # That version is taken. A tag never moves to other source.
         new = successor(version(ROOT))
         while "v" + new in known or tagged("v" + new):
             new = successor(new)
-        tag, release, at = "v" + new, None, None
-    if not at and (failed := red()):
-        # A tag never goes away, so none is made for what cannot be released.
+        tag, release, at, begun, active = "v" + new, None, None, None, False
+    if not ready:
+        release = None
+    starting = not (at or release or active)
+    if starting and (failed := red()):
         require(every, f"main is red: {failed}")
         return say(f"main is red, so {tag} waits: {failed}")
     # Spool's own loop begins this once a judge has read what it made up to here.
     seen = os.environ.get("SPOOL_COMMIT")
-    if not at and seen and run("git", "log", "--format=%h", "--grep=^Spool-Job: ", f"{seen}..{head}"):
+    if starting and seen and run("git", "log", "--format=%h", "--grep=^Spool-Job: ", f"{seen}..{head}"):
         return say(f"More came in since {seen[:12]} that no judge has read yet, so {tag} waits.")
     found = changelog.find((ROOT / CHANGELOG).read_text(encoding="utf-8"), tag)
-    if not at and not (found and tag == "v" + version(ROOT) and not unlisted()):
-        # The program tells what is new in it, so its source has to say it before the tag.
+    if starting and not (found and tag == "v" + version(ROOT) and not unlisted()):
+        # The source says what is new before its packages are built.
         text = "" if found else given or entry(tag, before)
         newest_main()
         # The message keeps what each point rests on. What came in while an agent wrote is left to the next entry.
         head = commit(f"Spool {tag}\n\n{text}\n\nChanges-Until: {head}", (*VERSIONED, WORKERS, CHANGELOG), lambda: state(tag, text))
     say(f"Releasing {tag} from {head[:12]}")
     if not release:
-        if not at:
+        if not active:
             run("git", "fetch", "--quiet", "origin", "main", timeout=300)
             if run("git", "rev-parse", "origin/main") != head:
                 # GitHub builds the newest commit there. Take along what came in.
                 return publish(given, every)
-            left = run("git", "tag", "--list", tag) and run("git", "rev-parse", f"{tag}^{{commit}}")
-            if left and left != head:
-                # A stopped push left it, and main moved on. One on GitHub comes back with the next fetch.
-                run("git", "tag", "-d", tag)
+            if not at and run("git", "tag", "--list", tag):
+                # An old publisher may have stopped before pushing. A stale local ref
+                # would prevent the next fetch from receiving the public tag.
                 require(not tagged(tag), f"Another run put {tag} on GitHub. Run this again.")
-            if left != head:
-                run("git", "tag", "-m", f"Spool {tag}", tag, head)
-            run("git", "push", "--quiet", "origin", f"refs/tags/{tag}", timeout=300)
-        begun = newest("release.yml", head, "workflow_dispatch")
-        ended = begun and begun["conclusion"]
+                run("git", "tag", "-d", tag)
+        begun = newest_build(tag, head, legacy=bool(at))
         last = None
-        # Also when it ended well, but somebody deleted the draft that it left.
-        if not begun or ended and (ended != "success" or not drafted(tag)):
+        if begun and begun["conclusion"] == "success":
+            release = drafted(tag)
+        if not release and (not begun or begun["status"] == "completed"):
             last = begun["id"] if begun else 0
-            run("gh", "workflow", "run", "release.yml", "--repo", REPO, "--ref", "main", "-f", f"tag={tag}")
+            run("gh", "workflow", "run", "release.yml", "--repo", REPO, "--ref", "main",
+                "-f", f"version={tag}", "-f", f"commit={head}")
 
         def look():
             # A build started here has another id than the last one.
-            row = newest("release.yml", head, "workflow_dispatch")
+            row = newest_build(tag, head, legacy=bool(at))
             return row if row and row["id"] != last else None
-        for _ in range(24):
-            if look():
-                break
-            time.sleep(5)
-        else:
-            # Main may have moved on between the tag and the start. Then GitHub took the newer commit.
-            raise ReleaseError(f"GitHub does not build {tag}. Run this again.")
-        # They become a draft only if every check of this commit is green.
-        wait("the packages and the checks", look, 90)
-        release = drafted(tag)
+        if not release:
+            for _ in range(24):
+                if look():
+                    break
+                time.sleep(5)
+            else:
+                raise ReleaseError(f"GitHub does not build {tag} from {head[:12]}. Run this again.")
+            # They become a draft only if every check of this commit is green.
+            wait("the packages and the checks", look, 90)
+            release = drafted(tag)
     if release and not release["draft"]:
         return say(f"{tag} was published by another run.")
     require(release, f"Expected a draft of {tag}.")
+    remote = tagged(tag)
+    require(not remote or remote == head, f"{tag} does not point to {head}. Run this again.")
+    require(remote or release.get("target_commitish") == head, f"The draft of {tag} must target {head}.")
     require(len(release["assets"]) == ASSETS,
             f"{tag} has {len(release['assets'])} files instead of {ASSETS}. Delete the draft and run this again.")
-    subprocess.run(["gh", "release", "edit", tag, "--repo", REPO, "--draft=false", "--latest", "--notes-file", "-"],
+    subprocess.run(["gh", "release", "edit", tag, "--repo", REPO, "--draft=false", "--latest",
+                    "--target", head, "--notes-file", "-"],
                    input=notes(tag, before, release).encode(), cwd=ROOT, check=True, stdout=subprocess.DEVNULL, timeout=120)
     say(f"Published https://github.com/{REPO}/releases/tag/{tag}")
     if older:

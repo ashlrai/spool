@@ -96,8 +96,8 @@ class ReleaseTests(unittest.TestCase):
             route = args[2].removeprefix(prefix)
             if route == "":
                 return json.dumps(self.repo)
-            if route == f"/git/ref/tags/{TAG}":
-                return json.dumps({"ref": f"refs/tags/{TAG}", "object": self.tag_object})
+            if route == f"/git/matching-refs/tags/{TAG}":
+                return json.dumps([{"ref": f"refs/tags/{TAG}", "object": self.tag_object}] if self.tag_object else [])
             if route == f"/git/tags/{MOVED}":
                 return json.dumps({"tag": TAG, "object": {"type": "commit", "sha": SHA}})
             if route == f"/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha={SHA}&per_page=1":
@@ -115,7 +115,8 @@ class ReleaseTests(unittest.TestCase):
                           for name, body in self.uploaded.items()]
                 if self.bad_upload:
                     assets[-1]["digest"] = "sha256:" + "0" * 64
-                return json.dumps({"draft": True, "tag_name": TAG, "body": self.notes, "assets": assets})
+                return json.dumps({"draft": True, "tag_name": TAG, "target_commitish": SHA,
+                                   "body": self.notes, "assets": assets})
         if args[:3] == ("gh", "attestation", "verify"):
             for flag, expected in (("--repo", release.REPO), ("--source-digest", SHA),
                                    ("--source-ref", release.BRANCH), ("--predicate-type", release.PREDICATE),
@@ -129,7 +130,7 @@ class ReleaseTests(unittest.TestCase):
         if args[:3] == ("gh", "release", "create"):
             self.assertEqual(args[3], TAG)
             self.assertIn("--draft", args)
-            self.assertIn("--verify-tag", args)
+            self.assertNotIn("--verify-tag", args)
             self.assertEqual(args[args.index("--target") + 1], SHA)
             self.assertEqual(args[args.index("--repo") + 1], release.REPO)
             self.assertIsNone(self.uploaded)
@@ -159,8 +160,8 @@ class ReleaseTests(unittest.TestCase):
         config = (folder / "release.yml").read_text(encoding="utf-8")
         head, *steps = config.split("\n  build:\n", 1)[1].split("\n  attest:\n", 1)[0].split("\n      - ")
         # The maintainer opens this environment to main alone, so no pull request gets what is in it. Other
-        # systems and a run without a tag must not ask for it, or GitHub would refuse such a run on a branch.
-        self.assertIn("    environment:\n      name: ${{ inputs.tag && matrix.bundle == 'app' && 'signing' || '' }}\n"
+        # systems and a trial must not ask for it, or GitHub would refuse such a run on a branch.
+        self.assertIn("    environment:\n      name: ${{ inputs.version && matrix.bundle == 'app' && 'signing' || '' }}\n"
                       "      deployment: false\n", head)
         (signing,) = [step for step in steps if "secrets." in step]
         names = [signing_key.SECRET, *release.SECRETS]
@@ -507,6 +508,7 @@ exit "$RESULT"
             "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": release.BRANCH,
             "GITHUB_SHA": SHA, "GITHUB_WORKFLOW_SHA": SHA,
             "GITHUB_WORKFLOW_REF": f"{release.WORKFLOW}@{release.BRANCH}", "SPOOL_RELEASE_TAG": TAG,
+            "SPOOL_RELEASE_COMMIT": SHA,
         }
         self.assertEqual(release.check_context(env, SHA), SHA)
         for key in env.keys() - {"SPOOL_RELEASE_TAG"}:
@@ -542,7 +544,7 @@ exit "$RESULT"
         # The jobs that vouch for it and publish it never start for one.
         config = (release.ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         for job in ("attest", "draft"):
-            self.assertRegex(config, rf"\n  {job}:\n    if: inputs\.tag\n")
+            self.assertRegex(config, rf"\n  {job}:\n    if: inputs\.version\n")
 
     def test_noncanonical_or_untrusted_tags_fail_before_any_external_process(self):
         for tag in ["", "1.0.0", "v1.2", "v1.2.3+meta", "v1.2.3-rc.1", "v01.2.3", "v1.2.3\n",
@@ -629,6 +631,7 @@ exit "$RESULT"
                 release.wait_ci(SHA, minutes=0)
 
     def test_a_draft_waits_for_the_checks_of_its_commit(self):
+        self.tag_object = None
         running = dict(self.workflow, status="in_progress", conclusion=None)
         done, tries = dict(self.workflow), []
 
@@ -641,6 +644,7 @@ exit "$RESULT"
             release.draft(TAG, SHA, self.root)
         self.assertEqual(tries, [None])
         self.assertIsNotNone(self.uploaded)
+        self.assertIsNone(self.tag_object)
 
     def test_tag_moving_after_build_stops_before_create(self):
         self.tag_object["sha"] = MOVED
@@ -733,7 +737,7 @@ exit "$RESULT"
 
         def malformed(*args, **_):
             result = self.fake_gh(*args)
-            return "" if self.uploaded is not None and args[2].endswith(f"/git/ref/tags/{TAG}") else result
+            return "" if self.uploaded is not None and args[2].endswith(f"/git/matching-refs/tags/{TAG}") else result
 
         for stop, error in ((interrupt, KeyboardInterrupt), (malformed, ValueError)):
             with self.subTest(error=error):
