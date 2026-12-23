@@ -704,7 +704,18 @@ fn service_receipt_thread_and_local_ack_are_independent_idempotent_events() {
     for _ in 0..2 {
         s.input(&format!("bus deliver {args}"), observed.clone(), true);
     }
-    s.deny("bus pending --id work");
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(s.0.path())
+        .args(["bus", "pending", "--id", "work"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let message =
+        "delivery already confirmed, read its thread with bus thread --id work";
+    assert!(stderr.contains(message), "{stderr}");
     assert_eq!(state(), "delivered");
     assert_eq!(s.ok("bus thread --id work")["external_id"], stamp);
     observed["external_id"] = json!(format!("{}.654321", pending["submitted"]));

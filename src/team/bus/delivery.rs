@@ -674,7 +674,14 @@ pub(super) fn pending(pool: &Pool, state: &Path, id: &str) -> Result<Value> {
         team.share_all,
         "team sharing is local, enable it with team sharing all"
     );
-    ensure!(d.external_id.is_none(), "no unresolved delivery");
+    if d.external_id.is_some() {
+        let thread = thread_parent(&team, &team.messages[id])?
+            .map_or(id, |parent| parent.local);
+        anyhow::bail!(
+            "delivery already confirmed, read its thread with bus thread --id {}",
+            thread
+        );
+    }
     let mut row = packet(
         &team,
         id,
