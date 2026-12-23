@@ -129,6 +129,15 @@ class CommandTests(unittest.TestCase):
             fence.end_the_rest("fence", 1)
         self.assertEqual(char_p.call_count, 2)
 
+    def test_end_the_rest_ignores_sandbox_check_errors(self):
+        listings = [Mock(stdout=b" 7\n"), Mock(stdout=b" 1\n")]
+        with patch("fence.select"), patch("ctypes.CDLL") as library, \
+                patch("subprocess.run", side_effect=listings), patch("os.kill") as kill:
+            library.return_value.sandbox_check.side_effect = (
+                lambda pid, operation, kind, service: -1 if pid == 7 and service.value == b"fence" else 0)
+            fence.end_the_rest("fence", 1)
+        kill.assert_not_called()
+
     def test_it_takes_a_program_or_serves_a_folder(self):
         for words in [], ["--write", "."], ["--serve"], ["--write", ".", "--serve", "--", "true"]:
             with self.subTest(words), patch("sys.argv", ["fence.py", *words]), redirect_stderr(io.StringIO()), \
