@@ -1002,6 +1002,35 @@ sys.exit(code)
     }
 
     #[test]
+    fn an_unreadable_team_state_holds_a_reconcile_without_starting_the_adapter() {
+        let f = Fixture::simulated();
+        assert_eq!(f.call(&f.post(), "lost", 1), hold("unavailable"));
+        let stamp = fs::read_to_string(f.root.path().join("runtime/submitted")).unwrap();
+        let count = || {
+            fs::read_to_string(f.root.path().join("runtime/starts"))
+                .unwrap()
+                .lines()
+                .count()
+        };
+        let starts = count();
+        fs::write(
+            f.root
+                .path()
+                .join(".spool/team")
+                .join(&f.pool)
+                .join("state.json"),
+            "corrupted",
+        )
+        .unwrap();
+        let reconcile = format!(
+            "reconcile --sender {SENDER} --expect {} --timestamp {stamp}",
+            f.digest
+        );
+        assert_eq!(f.call(&reconcile, "ok", 1), hold("local_hold"));
+        assert_eq!(count(), starts);
+    }
+
+    #[test]
     fn symlinked_local_state_is_an_invalid_path() {
         let f = Fixture::simulated();
         let away = f.root.path().join("state-away");

@@ -364,7 +364,7 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
         {
             return Ok(hold("sender_unbound"));
         }
-        load(pool, &state).ok().flatten().is_some_and(|t| {
+        load(pool, &state).ok().flatten().is_none_or(|t| {
             t.bus
                 .deliveries
                 .get(opts.id.as_str())
