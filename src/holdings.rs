@@ -426,7 +426,9 @@ impl View<'_> {
         }
         let read = limits.iter().any(|row| row["state"] != "unread");
         let never = !local && !read && (on.is_empty() && !(dot && nobody) || !limits.is_empty());
-        // The largest number a pool can hold stands for no limit.
+        // A number that a person set for Spool. It stands beside the limit of the maker only when
+        // it holds all work back, since two limits for one plan read like a mistake. The largest
+        // number a pool can hold stands for none.
         let counts = groups
             .iter()
             .map(|id| &self.usage["groups"][id.as_str()])
@@ -435,7 +437,7 @@ impl View<'_> {
             });
         if let Some(least) = counts.min_by_key(|g| g["remaining"].as_u64())
             && !on.is_empty()
-            && (!local || least["remaining"] == 0)
+            && (!local && !read || least["remaining"] == 0)
         {
             limits.push(own(least));
         }
@@ -723,7 +725,7 @@ impl View<'_> {
 pub(crate) const OWN: &str = "own";
 const PAID: &str = "Each call costs money. It is not part of a subscription.";
 
-/// Spool's own limit for a group.
+/// The limit that a person set for a group.
 fn own(group: &Value) -> Value {
     let left = group["remaining"].as_u64().unwrap_or(0);
     let limit = group["limit"].as_u64().filter(|n| *n < u32::MAX.into());
@@ -735,10 +737,14 @@ fn own(group: &Value) -> Value {
     };
     let percent = limit.map(|n| left as f64 * 100.0 / n.max(1) as f64);
     json!({
-        "id":OWN,"name":"Spool's own limit","state":state,"counted_by_spool":true,
+        "id":OWN,"name":"Your limit for Spool","state":state,"counted_by_spool":true,
         "percent_left":percent.or(ended.then_some(0.0)),
         "units_left":limit.map(|_| left),"units":limit,"ends_at":group["expires_at"],
-        "note":(state == "used_up").then_some("It does not start over. The pool file sets it."),
+        "note":match state {
+            "used_up" => Some("It does not start over. The pool file sets it."),
+            "current" => Some("Spool stops there, since it cannot see what the account itself has left. The pool file sets it."),
+            _ => None,
+        },
     })
 }
 
