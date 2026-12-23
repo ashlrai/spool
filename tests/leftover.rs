@@ -21,6 +21,9 @@ if sys.argv[1] == "read":
 elif sys.argv[1] == "work":
     json.load(sys.stdin)
     print(json.dumps({"brief": "fixed", "edits": {"code": "fixed"}}))
+elif sys.argv[1] == "stop":
+    print(json.dumps({"version": 1, "status": "worker_stopped"}))
+    sys.exit(68)
 else:
     sys.exit(Path("code").read_text() != "fixed")
 "#;
@@ -344,5 +347,31 @@ fn work_that_nobody_waits_for_saves_a_quick_plan_that_runs_out() {
     assert_eq!(
         writer(GONE, later, "improve-rs", "0", 6, "--refresh"),
         "opus"
+    );
+}
+
+#[test]
+fn a_job_moves_on_to_a_plan_that_would_have_something_left() {
+    let plan = two_plans(GONE, Some((7000, 10, 4)));
+    let edit = |name: &str, change: &dyn Fn(&mut Value)| {
+        let path = plan.0.path().join(name);
+        let mut value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        change(&mut value);
+        fs::write(path, value.to_string()).unwrap();
+    };
+    edit("pool.json", &|pool| {
+        pool["groups"]["machine"]["billing"] = json!("subscription");
+        pool["resources"]["grok"]["command"][4] = json!("stop");
+    });
+    edit("mission.json", &|mission| mission["budget"] = json!(2));
+    // Grok stops without an answer. Opus resets first, but it is used up before that.
+    let run = plan.cli(&["run", "mission.json", "--id", "one", "--all-in"]);
+    assert_eq!(
+        (&run["action"], &run["handoffs"]),
+        (&json!("grok"), &json!(1))
+    );
+    assert_eq!(
+        (&run["status"], &run["writer"]),
+        (&json!("verified"), &json!("local"))
     );
 }

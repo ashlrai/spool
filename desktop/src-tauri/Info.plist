@@ -4,5 +4,11 @@
 <dict>
     <key>NSAppleEventsUsageDescription</key>
     <string>Spool uses Google Chrome to read the Claude and Grok usage pages and the Anthropic and OpenAI organization credit pages you choose to check or monitor.</string>
+    <key>NSDesktopFolderUsageDescription</key>
+    <string>Your factory or a project that its agents work on is in this folder.</string>
+    <key>NSDocumentsFolderUsageDescription</key>
+    <string>Your factory or a project that its agents work on is in this folder.</string>
+    <key>NSDownloadsFolderUsageDescription</key>
+    <string>Your factory or a project that its agents work on is in this folder.</string>
 </dict>
 </plist>

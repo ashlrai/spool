@@ -234,6 +234,25 @@ fn a_factory_that_is_gone_or_only_for_practice_is_not_listed() {
 
 #[cfg(unix)]
 #[test]
+fn names_come_without_a_look_into_any_folder() {
+    let here = Computer::new();
+    let dir = here.factory("away");
+    here.run(&dir, &["queue", "work"]);
+    // Whoever opens this waits for ever, as while macOS asks about a folder.
+    let pool = dir.join("pool.json");
+    fs::remove_file(&pool).unwrap();
+    let made = Command::new("mkfifo").arg(&pool).status().unwrap();
+    assert!(made.success());
+    let row = json!({"name":"away","pool":pool,"state":"unread",
+        "running":null,"waiting":null,"finished_at":null});
+    for from in [here.path(""), dir] {
+        let list = here.run(&from, &["factories", "--names"]);
+        assert_eq!(list["factories"], json!([row]));
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn work_goes_on_where_nothing_can_be_written_down() {
     use std::os::unix::fs::PermissionsExt;
     let here = Computer::new();

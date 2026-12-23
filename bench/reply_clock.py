@@ -51,7 +51,7 @@ class Event:
     body: str
 
     def reference(self):
-        return {"id": self.key, "url": self.url, "at": stamp(self.at), "kind": self.kind}
+        return {"id": self.key, "thread": self.thread, "url": self.url, "at": stamp(self.at), "kind": self.kind}
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -305,11 +305,131 @@ def report(events, discussions, start, cutoff, review):
             "evidence": evidence}
 
 
+def duration(seconds):
+    whole = max(0, int(seconds))
+    hours, remainder = divmod(whole, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    parts = []
+    if hours:
+        parts.append(f"{hours}h")
+    if minutes or hours:
+        parts.append(f"{minutes}m")
+    parts.append(f"{seconds}s")
+    return " ".join(parts)
+
+
+def report_time(value):
+    return timestamp(value).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+
+def reference_label(reference):
+    kind = reference.get("kind", "")
+    thread = str(reference.get("thread", ""))
+    if kind == "issue" and thread.isdigit():
+        return f"Issue #{thread}"
+    if kind == "pr" and thread.isdigit():
+        return f"PR #{thread}"
+    if kind.startswith("discussion"):
+        number = thread[1:] if thread.startswith("d") else thread
+        return f"Discussion #{number}" if number.isdigit() else "Discussion"
+    if kind in {"review", "inline"} and thread.isdigit():
+        return f"PR #{thread} {kind}"
+    if thread.isdigit():
+        return f"Thread #{thread} {kind}".strip()
+    return kind.replace("-", " ").capitalize() or "Arrival"
+
+
+def reference_link(reference):
+    label = reference_label(reference)
+    url = reference.get("url", "")
+    try:
+        parsed = urllib.parse.urlsplit(url)
+    except ValueError:
+        return label
+    path_ok = re.fullmatch(r"/ashlrai/spool/(?:issues|pull|discussions)/[0-9]+", parsed.path)
+    fragment_ok = not parsed.fragment or re.fullmatch(
+        r"(?:issuecomment-[0-9]+|pullrequestreview-[0-9]+|discussion_r[0-9]+|discussioncomment-[0-9]+)",
+        parsed.fragment,
+    )
+    if parsed.scheme == "https" and parsed.netloc == "github.com" and path_ok and not parsed.query and fragment_ok:
+        return f"[{label}]({url})"
+    return label
+
+
+def markdown_report(result):
+    evidence = result.get("evidence", [])
+    mature = result.get("mature_eligible", 0)
+    cutoff = timestamp(result["window"]["cutoff"])
+    on_time = sum(
+        item.get("bucket") == "within_hour"
+        and cutoff - timestamp(item["arrival"]["at"]) >= HOUR
+        for item in evidence
+    )
+    rate = result.get("on_time_rate")
+    if rate is None:
+        reasons = []
+        if not mature:
+            reasons.append("no arrivals at least one hour old")
+        if result.get("mature_review_pending"):
+            reasons.append("human usefulness review pending")
+        if result.get("unclassified_arrival_candidates"):
+            reasons.append("newcomer/question review pending")
+        rate_text = "N/A (" + "; ".join(reasons or ["not enough reviewed data"]) + ")"
+    else:
+        rate_text = f"{rate:.1%} ({on_time}/{mature})"
+
+    lines = [
+        "# Spool newcomer reply times",
+        "",
+        f"Window: {report_time(result['window']['start'])} to "
+        f"{report_time(result['window']['cutoff'])} (end exclusive).",
+        f"Eligible arrivals: {len(evidence)}. Mature arrivals: {mature}.",
+        f"Within-hour rate among mature arrivals: {rate_text}.",
+        f"Confirmed hour misses: {result.get('confirmed_hour_misses', 0)}.",
+        "",
+        "## Arrival waits",
+    ]
+    if not evidence:
+        lines.append("No eligible newcomer arrivals in this window.")
+    for item in evidence:
+        arrival = item["arrival"]
+        label = reference_link(arrival)
+        bucket = item.get("bucket")
+        first = item.get("first_useful")
+        if first:
+            detail = f"first useful reply in {duration(item['lag_seconds'])}"
+            if bucket == "answered_late":
+                detail += " (over one hour)"
+            lines.append(f"- {label}: {detail}.")
+        elif bucket == "review_pending":
+            candidates_found = item.get("candidates", [])
+            word = "reply" if len(candidates_found) == 1 else "replies"
+            detail = f"human usefulness review pending for {len(candidates_found)} possible {word}"
+            lines.append(f"- {label}: {detail}.")
+            if candidates_found:
+                lines.append("  Candidates: " + ", ".join(reference_link(ref) for ref in candidates_found) + ".")
+        else:
+            elapsed = duration((cutoff - timestamp(arrival["at"])).total_seconds())
+            if bucket == "hour_open":
+                detail = f"no reviewed useful reply yet; {elapsed} elapsed (hour still open)"
+            else:
+                detail = f"no reviewed useful reply after {elapsed} (over one hour)"
+            lines.append(f"- {label}: {detail}.")
+
+    unclassified = result.get("unclassified_arrival_candidates", [])
+    if unclassified:
+        lines.extend(("", "## Arrival review", "Classify these public arrivals before relying on the rate:"))
+        lines.extend(f"- {reference_link(ref)}." for ref in unclassified)
+    return "\n".join(lines) + "\n"
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--until", help="exclusive cutoff with timezone; defaults to now")
     parser.add_argument("--since", help="inclusive start with timezone; defaults to seven days before cutoff")
     parser.add_argument("--review", type=Path, help="JSON decisions made after reading the public threads")
+    parser.add_argument("--format", choices=("json", "markdown"), default="json",
+                        help="print machine-readable JSON or a post-ready Markdown summary")
     args = parser.parse_args(argv)
     try:
         cutoff = timestamp(args.until) if args.until else dt.datetime.now(dt.timezone.utc)
@@ -322,7 +442,10 @@ def main(argv=None):
     except (OSError, ValueError, KeyError, TypeError) as exc:
         print(f"No report: {exc}", file=sys.stderr)
         return 1
-    print(json.dumps(output, indent=2))
+    if args.format == "markdown":
+        print(markdown_report(output), end="")
+    else:
+        print(json.dumps(output, indent=2))
     return 0
 
 
