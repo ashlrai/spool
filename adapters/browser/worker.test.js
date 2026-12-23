@@ -258,6 +258,69 @@ test("accepts an allowed Claude redirect while the initial blank tab is pending"
   assert.equal(other.session["paused.grok"], true);
 });
 
+test("waits for an allowed Claude redirect that starts during a read", async () => {
+  let gets = 0;
+  const loading = worker({
+    get: tab => {
+      if (++gets === 3) { tab.url = redirect; tab.status = "complete"; delete tab.pendingUrl; }
+    },
+    read: ({ tab, result, n }) => {
+      if (n !== 1) return;
+      Object.assign(tab, { pendingUrl: redirect, status: "loading" });
+      result.result = null;
+    },
+  });
+  await loading.click();
+  assert.deepEqual(loading.sent[0].payload.rows, rows);
+  assert.deepEqual(loading.closed, [1]);
+  assert.deepEqual(loading.session, {});
+
+  const finished = worker({
+    read: ({ tab, result, n }) => {
+      if (n === 1) {
+        tab.url = redirect;
+        result.documentId = "doc-old";
+      } else {
+        assert.deepEqual(finished.reads[n - 1].target,
+          n === 2 ? { tabId: 1, frameIds: [0] } : { tabId: 1, documentIds: ["doc-new"] });
+        result.documentId = "doc-new";
+      }
+    },
+  });
+  await finished.click();
+  assert.deepEqual(finished.sent[0].payload.rows, rows);
+  assert.deepEqual(finished.closed, [1]);
+  assert.equal(finished.reads.length, 3);
+
+  let thrownGets = 0;
+  const navigated = worker({
+    get: tab => {
+      if (++thrownGets === 3) tab.status = "complete";
+    },
+    read: ({ tab, n }) => {
+      if (n !== 1) return;
+      Object.assign(tab, { url: redirect, status: "loading" });
+      throw Error("frame removed");
+    },
+  });
+  await navigated.click();
+  assert.deepEqual(navigated.sent[0].payload.rows, rows);
+  assert.deepEqual(navigated.closed, [1]);
+  assert.deepEqual(navigated.session, {});
+
+  const login = worker({
+    read: ({ tab }) => {
+      Object.assign(tab, { url: "https://claude.ai/login", status: "loading" });
+      throw Error("frame removed");
+    },
+  });
+  await login.click();
+  assert.deepEqual(login.closed, []);
+  assert.equal(login.reads.length, 1);
+  assert.equal(login.sent[0].payload.rows, null);
+  assert.equal(login.session["paused.claude"], true);
+});
+
 test("alarm wakes a fresh worker, respects persistent pauses and continues other sources", async () => {
   const profiles = [profile, { source: "grok", account: "Example Org", labels: ["weekly"] }];
   const first = worker({ profiles, open: tab => {
