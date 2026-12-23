@@ -15,6 +15,13 @@ source, for macOS, Linux and Windows.
 You can [install it](#install), [get the app](https://spool.ashlr.ai/#get),
 [read the docs](docs) or [talk to us on Discord](https://discord.gg/rtBcPuDJxG).
 
+<a href="https://spool.ashlr.ai/numbers">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ashlrai/spool/numbers/numbers-dark.svg">
+  <img src="https://raw.githubusercontent.com/ashlrai/spool/numbers/numbers.svg" alt="How many changes of Spool are verified, and since when. The page behind this picture says how to count them yourself.">
+</picture>
+</a>
+
 ## What it is made of
 
 | Piece | What it does | See it | Code |
@@ -125,8 +132,9 @@ times there was nothing worth changing. They are in this repository, by the auth
 
 | | |
 | --- | --- |
-| Agents | Claude Code, Codex, Grok Build, Devin and Antigravity. [By their name](docs/providers.md#use-any-other-agent) also Muse Code, Cursor, GitHub Copilot, OpenCode, Goose and many more, and any that speaks the Agent Client Protocol |
-| Persistent agents | OpenAI's dot, Claude Duet, Instinct, Grok Bot and Devin Bot. They can [take jobs from one list](docs/persistent-agents.md) and so work on a project together |
+| Agents | Claude Code, Codex, Grok Build, Devin and Antigravity. [By their name](docs/providers.md#use-any-other-agent) also Muse Code, Cursor, GitHub Copilot, OpenCode, Goose, OpenClaw and many more, and any that speaks the Agent Client Protocol |
+| Persistent agents | OpenAI's dot, Claude Duet, Instinct, Grok Bot, Devin Bot and OpenClaw. They can [take jobs from one list](docs/persistent-agents.md) and so work on a project together. Meta's Muse connects to GitHub too, but nobody has seen it do a job |
+| Apps for many agents | Conductor, Paradev, Emdash and T3 Code. Spool [goes on from their workspaces](docs/providers.md#go-on-from-another-app) |
 | Models by key | OpenAI, Anthropic, xAI, Meta and Z.ai's coding plan |
 | Models at home | Ollama, and anything that speaks the OpenAI protocol, such as LM Studio or vLLM |
 | Computers | macOS, Linux and Windows, and every other Mac or Linux computer you reach [over SSH](docs/three-macs.md) |
