@@ -70,7 +70,15 @@ def codex_start(args, job):
     path.parent.mkdir(parents=True, exist_ok=True)
     argv = [shutil.which("codex"), "exec", "--cloud", "--env", args.environment, "--ignore-user-config",
             "--skip-git-repo-check", "--json", *(["--model", args.model] if args.model else []), "-"]
-    with path.open("xb") as log:  # A second session for a job ends here.
+    try:
+        log = path.open("xb")  # A second session for a job ends here.
+    except FileExistsError:
+        with path.open("rb") as old:
+            for event in codex_events(old):
+                if event.get("type") == "thread.started":
+                    return dict(state="started", id=identity(event["thread_id"]), url=PAGES["codex"])
+        raise
+    with log:
         try:
             run = subprocess.Popen(argv, cwd=path.parent, start_new_session=True,
                                    stdin=subprocess.PIPE, stdout=log, stderr=log)

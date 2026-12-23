@@ -70,7 +70,7 @@ class CodexTests(unittest.TestCase):
         said = self.say("starts", *codex, "start")
         self.assertEqual(said, dict(state="started", id="0199-synthetic", url="https://chatgpt.com/codex"))
         self.assertEqual(self.say("starts", *codex, "look"), dict(state="working"))
-        self.assertEqual(self.say("starts", *codex, "start")["state"], "unclear")
+        self.assertEqual(self.say("starts", *codex, "start"), said)
         [call] = self.called()
         self.assertEqual(call["said"], TASK)
         self.assertEqual(call["argv"], ["exec", "--cloud", "--env", ENVIRONMENT, "--ignore-user-config",
