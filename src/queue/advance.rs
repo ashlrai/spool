@@ -85,6 +85,16 @@ impl Suite {
             } else {
                 files = selected;
             }
+            for rel in &m.verify_files {
+                ensure!(
+                    rel.is_relative()
+                        && !rel
+                            .components()
+                            .any(|c| matches!(c, std::path::Component::ParentDir)),
+                    "verifier file {} escapes the mission",
+                    rel.display()
+                );
+            }
             let inputs = m.verifier(parent)?;
             m.verify_files = inputs.keys().map(PathBuf::from).collect();
             verifier.extend(inputs);
