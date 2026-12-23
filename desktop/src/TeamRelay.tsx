@@ -90,7 +90,7 @@ export function TeamRelay({mail,text,team,app,refresh,openReply}:Props){
         {reviewed?<><CheckCheck size={15}/>Queue local copy</>:<>Review copy</>}
       </button>
     </div>:!copies.length&&<p className="caption">MCP setup under Members adds a local mailbox.</p>}
-    {reviewed&&recipient&&<b className="tmRelayCheck"><Brand id={identityMark(recipient.provider)??''} size={20}/>Reviewed for {recipient.id} · External text only</b>}
+    {reviewed&&recipient&&<b className="tmRelayCheck"><Brand id={identityMark(recipient.provider)??''} size={20}/>Reviewed for {recipient.id}, external text only</b>}
     {review&&!reviewed&&recipient&&<p className="caption" role="status">The team changed. Review the copy again.</p>}
     {issue&&<div className="errorBox" role="alert">{issue}</div>}
     {notice&&<p className="tmNotice" role="status">{notice}</p>}
