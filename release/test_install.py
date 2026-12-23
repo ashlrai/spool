@@ -1505,6 +1505,30 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(len(report["places"]), 2)
         self.assertEqual(works.call_count, 1)
 
+    def test_look_skips_hashing_places_without_a_recorded_own_digest(self):
+        binaries = []
+        for folder in (self.home / ".local/share/spool/bin", self.home / ".local/bin"):
+            folder.mkdir(parents=True)
+            binary = folder / "spool"
+            binary.write_bytes(native_binary(self.target, b"spool 1.0.0\n"))
+            binary.chmod(0o700)
+            binaries.append(binary)
+        keeper = updater.Keeper(self.home, self.target)
+        with patch.object(updater, "worker_active", return_value=False), \
+             patch.object(keeper, "works", return_value=False), \
+             patch.object(updater, "digest", wraps=updater.digest) as hashed:
+            report = keeper.look("1.1.0")
+        self.assertEqual(len(report["places"]), 2)
+        self.assertEqual(hashed.call_count, 0)
+        updater.tree(self.home, keeper.base, create=True)
+        keeper.save(places={str(binaries[0]): {"version": "1.0.0", "own": updater.digest(binaries[0])}})
+        with patch.object(updater, "worker_active", return_value=False), \
+             patch.object(keeper, "works", return_value=False), \
+             patch.object(updater, "digest", wraps=updater.digest) as hashed:
+            report = keeper.look("1.1.0")
+        self.assertEqual(hashed.call_count, 1)
+        self.assertEqual(sorted(place["state"] for place in report["places"]), ["current", "own"])
+
     def test_parcel_notes_keep_the_same_plain_text_limits_as_release_notes(self):
         keeper = updater.Keeper(self.home, self.target)
         updater.tree(self.home, keeper.base, create=True)

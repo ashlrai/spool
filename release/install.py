@@ -1462,7 +1462,7 @@ class Keeper:
             with contextlib.suppress(Stop):
                 app.load()
             old = self.data["places"].get(str(path), {})
-            own = old.get("own") == (digest(path) if path.is_file() else fingerprint(path))
+            own = bool(old.get("own")) and old["own"] == (digest(path) if path.is_file() else fingerprint(path))
             row = {key: old[key] for key in ("reason", "to") if old.get(key)} if old.get("version") == found else {}
             state = "own" if own else old.get("state", "current") if row else "current"
             staged = app.state["staged"]
