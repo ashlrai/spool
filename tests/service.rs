@@ -1016,3 +1016,24 @@ fn a_failed_command_says_how_to_try_again_now() {
     assert!(says(&status, "summary", hint), "{status}");
     place.end();
 }
+
+#[test]
+fn upkeep_does_not_take_flags_from_positional_arguments() {
+    let place = Place::new();
+    let out = place.run(&[
+        "service",
+        "start",
+        "improve",
+        "run",
+        "--for-seconds",
+        "1",
+        "--",
+        "--all-in",
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    place.update();
+    place.until("an upkeep", || !place.calls(" upkeep ").is_empty());
+    let args = &place.calls(" upkeep ")[0][4];
+    assert!(!args.contains("--all-in"), "{args}");
+    place.end();
+}

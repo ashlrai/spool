@@ -922,7 +922,13 @@ impl Keeper<'_> {
         command.args(["upkeep", "maintain", "--if-due"]);
         // It may use what the commands may use.
         for flag in ["--all-in", "--live"] {
-            if orders().any(|order| order.args.iter().any(|arg| arg == flag)) {
+            if orders().any(|order| {
+                order
+                    .args
+                    .iter()
+                    .take_while(|arg| *arg != "--")
+                    .any(|arg| arg == flag)
+            }) {
                 command.arg(flag);
             }
         }
