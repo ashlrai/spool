@@ -3,7 +3,7 @@
 //! times, counts and the name of a file, program or model are kept, beside the
 //! run's record, never what was said.
 use crate::{
-    activity::{Call, MAX_RUNS, Mark, scan, trace as calls},
+    activity::{Call, MAX_RUNS, Mark, calls, scan},
     models::name::{Said, Use},
     prices::Used,
     show::hides,
@@ -145,11 +145,15 @@ impl Usage {
     }
 }
 
+/// What the worker of this call told until now.
+pub(crate) fn used(dir: &Path, event: usize, worker: &str) -> Option<Vec<Used>> {
+    read(&path(dir, event, worker).with_extension("used")).ok()
+}
+
 /// Write what a call used beside how it ended, if its worker told. Some tools say
 /// their model apart from that, and a row with it has all that a price needs.
 pub(crate) fn note_used(detail: &mut Value, dir: &Path, event: usize, worker: &str) {
-    let file = path(dir, event, worker).with_extension("used");
-    let Ok(mut used) = read::<Vec<Used>>(&file) else {
+    let Some(mut used) = used(dir, event, worker) else {
         return;
     };
     for row in used.iter_mut().filter(|row| row.model.is_none()) {
@@ -256,7 +260,6 @@ pub(crate) fn record(
 struct Told {
     #[serde(flatten)]
     call: Call,
-    tokens: Option<u64>,
     steps: Option<Vec<Step>>,
     truncated: bool,
 }
@@ -293,7 +296,6 @@ impl Told {
             steps
         });
         Self {
-            tokens: call.tokens,
             call,
             steps,
             truncated,
@@ -315,7 +317,7 @@ struct Run {
 
 impl Run {
     fn load(dir: &Path, record: &Record, alive: bool) -> Self {
-        let (calls, marks) = calls(record, alive);
+        let (calls, marks) = calls(record, dir, alive);
         let calls = calls.into_iter().map(|call| Told::load(dir, call));
         Self {
             id: record.id.clone(),
