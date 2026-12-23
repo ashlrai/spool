@@ -105,12 +105,6 @@ impl Focus {
             .get(&self.id)
             .context("unknown focus message")?;
         ensure!(
-            msg.acknowledged_at.is_none(),
-            "message {} was already acknowledged, select a pending one or ask {} to resend",
-            self.id,
-            msg.from
-        );
-        ensure!(
             msg.relay.is_none() && digest(msg.text.as_bytes()) == self.sha256,
             "review a pending local message"
         );
@@ -165,6 +159,12 @@ impl Focus {
             ));
             current = row.reply_to.as_ref();
         }
+        ensure!(
+            msg.acknowledged_at.is_none(),
+            "message {} was already acknowledged, select a pending one or ask {} to resend",
+            self.id,
+            msg.from
+        );
         // Confirming a receipt rereads its saved run, so do it only for a
         // reply that passed every other check.
         if let (OPERATOR, Some(receipt), Some(parent)) =

@@ -2645,6 +2645,61 @@ fn focus_explains_an_acknowledged_message_before_any_call() {
 }
 
 #[test]
+fn focus_checks_review_and_eligibility_before_reporting_acknowledged() {
+    use sha2::{Digest, Sha256};
+    let f = Fixture::new();
+    f.cli(&["team", "init", "--share-all"], "", 0);
+    f.send("ask", "operator", "primary", None, "Check the workspace");
+    let reply = f.cli(
+        &["team", "respond", "--id", "ask", "--all-in", "--live"],
+        "",
+        0,
+    );
+    let calls = f.calls();
+    // `team respond` acknowledges the request, which is still ineligible.
+    let err = f.cli(LEAD, &f.focus("ask").to_string(), 2);
+    let message = err["error"].as_str().unwrap();
+    assert!(
+        message.contains("outside the leader or operator inbox"),
+        "{message}"
+    );
+    assert!(!message.contains("resend"), "{message}");
+
+    let reply_id = reply["reply_id"].as_str().unwrap();
+    f.cli(
+        &["team", "ack", "--agent", "operator", "--id", reply_id],
+        "",
+        0,
+    );
+    let linked = f.focus(reply_id);
+    let scope = linked["focus"]["pool_sha256"].as_str().unwrap();
+    let digest = Sha256::digest(format!("team-job-v1:{scope}:ask"));
+    let job = format!(".spool/queue/jobs/team-{digest:x}");
+    fs::create_dir_all(f.dir.path().join(job)).unwrap();
+    let err = f.cli(LEAD, &linked.to_string(), 2);
+    let message = err["error"].as_str().unwrap();
+    assert!(
+        message.contains("cannot focus an external thread or linked job"),
+        "{message}"
+    );
+    assert!(!message.contains("resend"), "{message}");
+
+    f.send("old", "operator", "leader", None, "Handled request");
+    f.cli(&["team", "ack", "--agent", "leader", "--id", "old"], "", 0);
+    let mut wrong_digest = f.focus("old");
+    wrong_digest["focus"]["sha256"] = json!("0".repeat(64));
+    let err = f.cli(LEAD, &wrong_digest.to_string(), 2);
+    let message = err["error"].as_str().unwrap();
+    assert!(
+        message.contains("review a pending local message"),
+        "{message}"
+    );
+    assert!(!message.contains("resend"), "{message}");
+    assert_eq!(f.calls(), calls);
+    assert!(!f.dir.path().join(".spool/runs/turn").exists());
+}
+
+#[test]
 fn an_unknown_leader_resource_is_named_before_any_call() {
     let f = Fixture::new();
     let args = ["lead", "--id", "turn", "--resource", "absent"];
