@@ -731,28 +731,37 @@ impl<'a> Project<'a> {
         Ok(Ok(probe))
     }
 
-    /// Run it once with every file, and see what it opens.
-    fn attempt(
+    fn try_probe(room: &Room, draft: &mut Draft, probe: &Probe, tries: usize) -> Result<bool> {
+        let group = &draft.group;
+        let name = format!("{}: with every file", group.id);
+        let mut passed = false;
+        // A busy computer can fail a good check, so there is a second try. One that
+        // took this long may never end.
+        for _ in 0..tries {
+            if !passed && draft.seconds < 600.0 {
+                let began = Instant::now();
+                passed = room.command(
+                    &name,
+                    &group.run,
+                    &group.env,
+                    &[],
+                    group.seconds,
+                    &probe.kept.dir,
+                )?;
+                draft.seconds = began.elapsed().as_secs_f64();
+            }
+        }
+        Ok(passed)
+    }
+
+    fn finish_probe(
         &self,
         room: &Room,
         draft: &mut Draft,
         probe: Probe,
+        passed: bool,
     ) -> Result<Result<Kept, Rejection>> {
         let (files, group) = (self.files, &mut draft.group);
-        let dir = &probe.kept.dir;
-        let line = group.run.join(" ");
-        let name = format!("{}: with every file", group.id);
-        probe.mark();
-        let mut passed = false;
-        // A busy computer can fail a good check, so there is a second try. One that
-        // took this long may never end.
-        for _ in 0..2 {
-            if !passed && draft.seconds < 600.0 {
-                let began = Instant::now();
-                passed = room.command(&name, &group.run, &group.env, &[], group.seconds, dir)?;
-                draft.seconds = began.elapsed().as_secs_f64();
-            }
-        }
         let seen = probe.seen();
         if probe.reads {
             group.needs = needs(files, &(&probe.first_seen | &seen));
@@ -760,6 +769,7 @@ impl<'a> Project<'a> {
             draft.note = BLIND;
         }
         // As an empty target does, or a test of an installed copy.
+        let line = group.run.join(" ");
         let python = starts(&line, "python3 -m pytest") || starts(&line, "python3 -m unittest");
         let start = |p: &String| makes(p) || p == manifest(&group.run[0]);
         let own = |p: &String| match python {
@@ -767,6 +777,7 @@ impl<'a> Project<'a> {
             false => !p.starts_with('.') && !start(p),
         };
         let drop = if !passed {
+            let name = format!("{}: with every file", group.id);
             Some(rejection(room, &name, || {
                 "It fails here, even with every file".into()
             })?)
@@ -781,7 +792,7 @@ impl<'a> Project<'a> {
         // With room for a slower computer.
         group.seconds = ((draft.seconds * 5.0) as u64).clamp(seconds(), 7200);
         if let Some(drop) = drop {
-            let _ = Kept::remove(dir);
+            let _ = Kept::remove(&probe.kept.dir);
             Ok(Err(drop))
         } else {
             Ok(Ok(probe.kept))
@@ -996,14 +1007,19 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
         if staged.is_empty() {
             break;
         }
+        let parallel = staged.iter().filter(|(_, probe)| probe.is_ok()).count() > 1;
         let outcomes = std::thread::scope(|scope| {
-            let (project, room) = (&project, &room);
+            let room = &room;
             let tasks: Vec<_> = staged
                 .into_iter()
                 .map(|(mut draft, probe)| {
                     scope.spawn(move || {
                         let outcome = match probe {
-                            Ok(probe) => project.attempt(room, &mut draft, probe)?,
+                            Ok(probe) => {
+                                probe.mark();
+                                let passed = Project::try_probe(room, &mut draft, &probe, 2)?;
+                                Ok((probe, passed))
+                            }
                             Err(rejected) => Err(rejected),
                         };
                         Ok::<_, anyhow::Error>((draft, outcome))
@@ -1015,7 +1031,16 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
                 .map(|task| task.join().expect("check probe"))
                 .collect::<Result<Vec<_>>>()
         })?;
-        for (draft, outcome) in outcomes {
+        for (mut draft, outcome) in outcomes {
+            let outcome = match outcome {
+                Ok((probe, mut passed)) => {
+                    if parallel && !passed {
+                        passed = Project::try_probe(&room, &mut draft, &probe, 1)?;
+                    }
+                    project.finish_probe(&room, &mut draft, probe, passed)?
+                }
+                Err(rejected) => Err(rejected),
+            };
             match outcome {
                 Ok(kept) => {
                     // Only a build of a kept check is used again, and only one of the same.

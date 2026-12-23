@@ -821,6 +821,57 @@ assert Path("code.txt").read_text().strip() == "hello"
 }
 
 #[test]
+fn a_first_plan_retries_a_contended_probe_alone() {
+    let repo = Repo::plain(&[
+        (
+            "Makefile",
+            "test-holder:\n\tpython3 -B probe.py holder\ntest-waiter:\n\tpython3 -B probe.py waiter\n",
+        ),
+        ("code.txt", "hello\n"),
+    ]);
+    repo.write(
+        "probe.py",
+        &format!(
+            r#"from pathlib import Path
+import sys
+import time
+
+signals = Path({signals:?})
+held = signals / "held"
+failed = signals / "failed"
+twice = signals / "twice"
+deadline = time.monotonic() + 30
+
+def wait_for(marker):
+    while not marker.exists():
+        if time.monotonic() >= deadline:
+            sys.exit(f"missing {{marker}}")
+        time.sleep(0.02)
+
+if Path.cwd().is_relative_to(signals / "cache"):
+    if sys.argv[1] == "holder":
+        held.touch()
+        wait_for(twice)
+        held.unlink()
+    else:
+        wait_for(held if not twice.exists() else twice)
+        if held.exists():
+            (twice if failed.exists() else failed).touch()
+            sys.exit("shared resource busy")
+assert Path("code.txt").read_text().strip() == "hello"
+"#,
+            signals = repo.0.path().to_str().unwrap(),
+        ),
+    );
+    let (ok, said) = repo.check(&["--write", "--jobs", "2"]);
+    assert!(repo.0.path().join("twice").exists(), "{said}");
+    assert!(
+        ok && ids(&said) == ["make-test-holder", "make-test-waiter"],
+        "{said}"
+    );
+}
+
+#[test]
 fn a_first_plan_tries_a_failing_install_once() {
     let scripts: serde_json::Map<_, _> = (0..12)
         .map(|n| (format!("test:{n}"), json!("cat a.js")))
