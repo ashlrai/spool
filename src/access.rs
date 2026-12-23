@@ -9,7 +9,7 @@ use crate::{
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{fs, path::Path, time::UNIX_EPOCH};
 
 /// Each is also the name of its program. Cursor's is `cursor-agent`.
 pub(crate) const PROVIDERS: [&str; 17] = [
@@ -139,6 +139,14 @@ fn modified_after(file: &Path, marker: &Path) -> bool {
     )
 }
 
+/// When Spool last asked the tools of a computer, even if it got no answer.
+pub(crate) fn asked(pool: &Pool, state: &Path, host: &str) -> Option<u64> {
+    let path = Access::path(state, pool, host).ok()?;
+    let at = |path: &Path| fs::metadata(path).and_then(|meta| meta.modified()).ok();
+    let last = at(&path).max(at(&path.with_extension("failed")))?;
+    Some(last.duration_since(UNIX_EPOCH).ok()?.as_secs())
+}
+
 pub(crate) fn scan(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -> Map<Value> {
     fleet::parallel(hosts, |host| {
         let cached = || Access::cached(state, pool, host);
@@ -225,20 +233,6 @@ pub(crate) fn scan(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -
         }
         out
     })
-}
-
-/// Workers whose tool said a moment ago that nobody is signed in to it.
-pub(crate) fn signed_out(pool: &Pool, state: &Path) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    for row in scan(pool, state, &fleet::machines(pool), false).values() {
-        for tool in row["providers"].as_object().into_iter().flatten() {
-            if row["fresh"] == true && tool.1["state"] == "signed_out" {
-                let ids = tool.1["workers"].as_array().into_iter().flatten();
-                out.extend(ids.filter_map(Value::as_str).map(str::to_owned));
-            }
-        }
-    }
-    out
 }
 
 pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
