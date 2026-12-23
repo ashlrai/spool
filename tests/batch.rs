@@ -689,6 +689,24 @@ fn resume_never_rewrites_an_unchanged_report() {
 }
 
 #[test]
+fn resume_never_rewrites_an_unchanged_blocked_report() {
+    let batch = Batch::new(&[("denied", "credit")]);
+    let first = batch.run(&[], 1);
+    assert_eq!(first["status"], "blocked");
+    let path = batch.root().join(".spool/batches/tasks/report.json");
+    let marked = fs::read_to_string(&path).unwrap() + "\n\n";
+    let mut rewrites = 0;
+    for _ in 0..10 {
+        fs::write(&path, &marked).unwrap();
+        let again = batch.run(&["--resume"], 1);
+        assert_eq!(again["status"], "blocked");
+        rewrites += usize::from(fs::read_to_string(&path).unwrap() != marked);
+    }
+    assert_eq!(rewrites, 0);
+    assert!(!batch.root().join("calls").exists());
+}
+
+#[test]
 #[cfg(unix)]
 fn failure_before_the_first_checkpoint_names_the_run_and_cause() {
     let batch = Batch::new(&[("one", "a")]);

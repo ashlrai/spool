@@ -202,6 +202,13 @@ fn summary(batch: &Batch, options: &Options, results: &mut [Value], binding: &st
     out
 }
 
+fn save_report(path: &Path, report: &Value) -> Result<()> {
+    if read::<Value>(path).ok().as_ref() != Some(report) {
+        save(path, report)?;
+    }
+    Ok(())
+}
+
 fn fits(pool: &Pool, ledger: &Ledger, (readers, writer): (&[String], &String), at: u64) -> bool {
     let mut trial = ledger.clone();
     trial.stage_at(pool, readers, at).is_ok()
@@ -567,7 +574,7 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
                 break;
             }
             let snapshot = summary(&batch, options, &mut results, &manifest.binding);
-            save(&dir.join("report.json"), &snapshot)?;
+            save_report(&dir.join("report.json"), &snapshot)?;
             // wait_for_capacity only detects blocked -> available changes
             // after this snapshot. A short cooldown can expire during the
             // worker's join and checkpoint writes, before waiting even starts.
@@ -637,9 +644,8 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
         }
     }
     let report = summary(&batch, options, &mut results, &manifest.binding);
-    let report_path = dir.join("report.json");
-    if !options.plan && (wave > 0 || !report_path.try_exists()?) {
-        save(&report_path, &report)?;
+    if !options.plan {
+        save_report(&dir.join("report.json"), &report)?;
     }
     Ok(report)
 }
