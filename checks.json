@@ -63,6 +63,12 @@
       "cores": 3
     },
     {
+      "id": "changelog",
+      "run": ["sh", "-c", "SPOOL_BIN=target/debug/spool python3 -B release/test_changelog.py EngineTests"],
+      "needs": ["release/**", "docs/*.md", "CHANGELOG.md"],
+      "from": "engine"
+    },
+    {
       "id": "adapters",
       "each": "adapters/test_{name}.py",
       "run": ["python3", "-B", "-m", "unittest", "discover", "-s", "adapters", "-p", "test_{name}.py"],
@@ -72,7 +78,7 @@
       "id": "installer",
       "each": "release/test_{name}.py",
       "run": ["python3", "-I", "-S", "-O", "-m", "unittest", "discover", "-s", "release", "-p", "test_{name}.py"],
-      "needs": ["LICENSE", "release/**", "Formula/**", "site/install.*", "docs/releases.md", "docs/signing.md", "adapters/**", "src/**", "tests/*.py", "Cargo.*", ".github/**", "desktop/*.*", "desktop/scripts/**", "desktop/src-tauri/**"]
+      "needs": ["LICENSE", "release/**", "Formula/**", "site/install.*", "docs/*.md", "CHANGELOG.md", "adapters/**", "src/**", "tests/*.py", "Cargo.*", ".github/**", "desktop/*.*", "desktop/scripts/**", "desktop/src-tauri/**"]
     },
     {
       "id": "bundle",
@@ -113,7 +119,7 @@
     {
       "id": "page",
       "run": ["node", "--test", "site/page.test.mjs"],
-      "needs": ["site/**", "docs/**", "desktop/src/markdown.mjs", "desktop/public/fonts/*.woff2", "desktop/package.json", "skills/spool/**", "README.md"],
+      "needs": ["site/**", "docs/**", "desktop/src/markdown.mjs", "desktop/public/fonts/*.woff2", "desktop/package.json", "skills/spool/**", "README.md", "CHANGELOG.md"],
       "from": "types",
       "env": ["SPOOL_TEST_CHROME"],
       "cores": 2

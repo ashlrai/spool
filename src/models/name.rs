@@ -180,7 +180,6 @@ pub fn note(detail: &mut Value, r: &Resource, said: &[Said], ledger: &Ledger) {
 /// One name for a worker together with what it works with, such as `opus
 /// claude-opus-5-6 high fast`. By it a result counts for the same in the chat, in the
 /// queue and in what was learned. What nobody knows is left out.
-#[allow(dead_code)] // The next change of outcomes.rs counts by it.
 pub fn way(worker: &str, used: &Value) -> String {
     let fast = (used["fast"] == true).then_some("fast");
     let parts = [
@@ -217,16 +216,18 @@ fn describe(asked: &Use, said: &[Said], list: Option<&Listed>) -> Value {
         .iter()
         .find_map(|(from, u)| Some((*from, u.model.as_deref()?)));
     // An alias stands for a model of the list, and a model has a usual effort.
-    let key = named.map_or("default", |(_, id)| bare(id));
+    let key = named.map_or("default", |(_, id)| id);
     let found = list
-        .and_then(|list| list.models.get(key))
+        .and_then(|list| list.models.get(key).or_else(|| list.models.get(bare(key))))
         .map(|offer| &offer.usual);
     all.extend(found.map(|found| (From::List, found)));
     let model = named
         .filter(|(_, id)| read(id).exact)
         .or_else(|| Some((From::List, found?.model.as_deref()?)))
         .or(named);
-    let name = model.map(|(_, id)| read(id)).unwrap_or_default();
+    let mut name = model.map(|(_, id)| read(id)).unwrap_or_default();
+    // What the list names as a model is one, even without a version.
+    name.exact |= found.is_some_and(|found| found.model.as_deref() == model.map(|(_, id)| id));
     let effort = all
         .iter()
         .find_map(|(from, u)| Some((*from, u.effort.as_deref()?)))
@@ -279,12 +280,16 @@ pub(super) struct Name {
     pub effort: Option<String>,
     pub fast: bool,
     /// Not just an alias, which stands for another model tomorrow.
-    exact: bool,
+    pub exact: bool,
 }
 
-/// An ID without its folder and the size of its context.
+/// An ID without its folder, the size of its context and the day it was made.
 pub(super) fn bare(id: &str) -> &str {
     let id = id.strip_suffix("[1m]").unwrap_or(id);
+    let id = id
+        .rsplit_once('-')
+        .filter(|(_, day)| is_day(day))
+        .map_or(id, |(id, _)| id);
     // Hugging Face keeps each version in a folder that only has the name of a commit.
     let folder = id
         .split(['/', '\\'])
@@ -292,6 +297,10 @@ pub(super) fn bare(id: &str) -> &str {
     let last = || id.split(['/', '\\']).rfind(|part| !part.is_empty());
     let named = folder.map(|name| name.rsplit("--").next().unwrap_or(name));
     named.or_else(last).unwrap_or(id)
+}
+
+fn is_day(part: &str) -> bool {
+    part.len() == 8 && part.starts_with("20") && part.bytes().all(|b| b.is_ascii_digit())
 }
 
 const CLAUDE: &[&str] = &["opus", "sonnet", "haiku", "fable"];
@@ -361,7 +370,7 @@ pub(super) fn read(id: &str) -> Name {
     let mut words: Vec<String> = Vec::new();
     let mut joins = false;
     for part in &parts {
-        if part.len() == 8 && part.starts_with("20") && part.bytes().all(|b| b.is_ascii_digit()) {
+        if is_day(part) {
             continue;
         }
         let version = small(part);
@@ -470,6 +479,11 @@ mod tests {
                 json!({"model":"claude-opus-5-6","fast":false}),
                 "opus claude-opus-5-6",
             ),
+            // The tool says the day of a model, its list may not.
+            (
+                json!({"model":"claude-haiku-4-5-20251001"}),
+                "opus claude-haiku-4-5",
+            ),
             (json!({"effort":"max"}), "opus max"),
             (Value::Null, "opus"),
         ] {
@@ -514,6 +528,10 @@ mod tests {
                     offer(used("gpt-6.3-astra", "medium", None)),
                 ),
                 ("opus".into(), offer(used("claude-opus-5-5", "", None))),
+                (
+                    "gemini-helium-low".into(),
+                    offer(used("gemini-helium-low", "", None)),
+                ),
             ]),
         };
         let show = |asked: &Use, said: &[Said]| {
@@ -528,6 +546,12 @@ mod tests {
         assert_eq!(
             show(&none, &[]),
             ("GPT-6.3-Astra medium".into(), json!("list"))
+        );
+        // A model without a version is no alias if the tool lists it like this.
+        let helium = used("gemini-helium-low", "", None);
+        assert_eq!(
+            show(&helium, &[]),
+            ("Gemini Helium low".into(), json!("list"))
         );
         let settings = said(From::Settings, used("", "high", Some(true)));
         let tool = said(From::Tool, used("claude-opus-5-6", "", Some(false)));
