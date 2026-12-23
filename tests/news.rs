@@ -849,3 +849,13 @@ fn two_long_entries_share_one_reading() {
     assert_eq!(read["unread"], json!(0), "{read}");
     assert_eq!(f.asked().len() - before, 1);
 }
+
+#[test]
+fn an_unknown_finding_says_which_id_and_where_to_look() {
+    let f = Factory::new();
+    let out = f.run(&["news", "dismiss", "missing"]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("finding not found: missing"), "{err}");
+    assert!(err.contains("spool news status"), "{err}");
+}

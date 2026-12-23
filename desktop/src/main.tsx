@@ -8,7 +8,7 @@ import { Wordmark } from './Spools'
 import { FleetView, UsageView } from './FleetView'
 import { Community, Home, Work } from './Overview'
 import { Resources, Routes, Together } from './Resources'
-import { Leader } from './Leader'
+import { Leader, whoAnswers } from './Leader'
 import { Live } from './Live'
 import { Improve } from './Improve'
 import { Sheets } from './Sheets'
@@ -17,6 +17,7 @@ import { Customize } from './Customize'
 import { numbered, placeOf, places, tabsOf, useLayout, type LayoutState, type Place } from './layout'
 import { Mode } from './Mode'
 import { useLasting, stood } from './lasting'
+import { Pool } from './Pool'
 import { RenewalLine } from './Renewal'
 import { Dot, IconButton, Kbd, Mark, Spin, Workers } from './ui'
 import './style.css'
@@ -57,6 +58,7 @@ function Navigation({app,state,customize}:{app:App;state:LayoutState;customize:(
         <Icon size={17}/><span>{places[id]}</span>{n>0&&<span className={'badge'+(id==='home'?' warn':'')}>{n}</span>}
       </button>})}
     </div>
+    <Pool app={app} state={state}/>
     <div className="push"/>
     <div className="railTools">{tools.map(([name,Icon,run],i)=>
       <button key={i} className="iconButton" id={i===2?'customize':undefined} aria-label={name} title={name} onClick={run}><Icon size={17}/>{i===3&&updates>0&&<Dot tone="blue"/>}</button>)}</div>
@@ -164,6 +166,7 @@ function Desktop(){
       if(!(e.ctrlKey||e.metaKey)||e.altKey||app.sheet||!app.session)return
       if(key==='k'){e.preventDefault();app.open({type:'command'})}
       else if(key==='l'){e.preventDefault();showLeader()}
+      else if(key==='j'){e.preventDefault();whoAnswers(app)}
       else if(key==='b'){e.preventDefault();state.toggleRail()}
       else if(key==='n'){e.preventDefault();if(app.requireTrust())app.open({type:'add'})}
       else if(key===','){e.preventDefault();app.open({type:'access'})}

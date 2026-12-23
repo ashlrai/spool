@@ -475,3 +475,13 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(json.loads(out.getvalue()), {"version": 1, "error": "compute_unavailable"})
         self.assertEqual(err.getvalue(), "Compute sampling does not support this system. Retrying will not help. "
                                          "Use a macOS, Linux or Windows computer.\n")
+
+    def test_sysconf_ram_fallback_computes_memory_pressure(self):
+        host = Fixture()
+        host.memory = lambda: dict(ram_total_bytes=None, ram_available_bytes=m.GIB,
+                                   swap_total_bytes=None, swap_used_bytes=None, memory_pressure="unknown")
+        with patch.object(m.os, "sysconf", side_effect=[2 * 1024 * 1024, 4096], create=True):
+            row = sample(host)
+        self.assertEqual(row["ram_total_bytes"], 8 * m.GIB)
+        self.assertEqual(row["memory_pressure"], "elevated")
+        self.assertEqual(row["pressure"], "elevated")

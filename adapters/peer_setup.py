@@ -252,13 +252,15 @@ def setup(worker_sha256, expected, payload_hex):
         if previous:
             backup_name = f".worker-{old}.bak"
             # An interrupted upgrade leaves a valid backup. Reuse only an exact copy.
-            backup = read(folder, backup_name)
-            if backup is None:
-                backup = publish(folder, backup_name, previous[1], None, guard)
+            saved = read(folder, backup_name)
+            unchanged(saved is None or saved[1] == previous[1])
+            if saved is None or saved[0][2] & 0o077:
+                # Other accounts must not read the old worker through a loose copy.
+                backup = publish(folder, backup_name, previous[1], saved, guard)
             else:
+                backup = saved
                 # The earlier attempt may have stopped before syncing its backup.
                 os.fsync(folder)
-            unchanged(backup[1] == previous[1])
         else:
             # A crash must not lose a new folder, even one left by an earlier attempt.
             os.fsync(root)

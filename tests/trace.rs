@@ -197,6 +197,42 @@ fn a_call_is_kept_step_by_step_without_secrets_or_noise() {
 }
 
 #[test]
+fn the_model_that_an_agent_names_stays_with_its_call_and_with_the_agent() {
+    let f = Factory::new();
+    let uses = || {
+        let status: Value = serde_json::from_str(&f.spool(&["status"])).unwrap();
+        status["workers"]["ann"]["uses"].clone()
+    };
+    assert_eq!(uses(), Value::Null);
+    f.steps(&[
+        json!({"from":"settings","effort":"xhigh"}),
+        json!({"from":"tool","model":"claude-opus-5-6[1m]","fast":true}),
+        step(1, "thinking", 0, 5, json!({})),
+    ]);
+    f.work("app", "one");
+    let now = uses();
+    assert_eq!(now["words"], "Opus 5.6 extra high, fast");
+    assert_eq!(
+        now["from"],
+        json!({"model":"tool","effort":"settings","fast":"tool"})
+    );
+    assert_eq!(f.call("one")["uses"], "Opus 5.6 extra high, fast");
+    let record = fs::read_to_string(f.root().join(".spool/runs/q-one/record.json")).unwrap();
+    let record: Value = serde_json::from_str(&record).unwrap();
+    let mut events = record["events"].as_array().unwrap().iter();
+    let reply = events.find(|e| e["event"] == "reply").unwrap();
+    // Whoever counts what a call cost needs the exact names.
+    assert_eq!(
+        json!([
+            reply["detail"]["model"],
+            reply["detail"]["effort"],
+            reply["detail"]["fast"]
+        ]),
+        json!(["claude-opus-5-6[1m]", "xhigh", true])
+    );
+}
+
+#[test]
 fn a_worker_that_tells_too_much_is_cut_off_and_still_answers() {
     let f = Factory::new();
     f.steps(&[json!("flood")]);
@@ -628,4 +664,18 @@ fn a_worker_on_another_computer_tells_its_steps_too() {
     assert_eq!(f.call("far")["steps"][0]["kind"], "waiting");
     let asked = fs::read_to_string(f.root().join("asked")).unwrap();
     assert!(asked.contains(r#""asked": "1""#), "{asked}");
+}
+
+#[test]
+fn a_zero_length_step_does_not_appear_in_the_time_breakdown() {
+    let f = Factory::new();
+    f.steps(&[
+        step(1, "reading", 0, 100, json!({"target":"src/a.rs"})),
+        step(2, "waiting", 200, 200, json!({})),
+    ]);
+    f.work("app", "one");
+    assert_eq!(
+        f.summary()["workers"]["ann"]["time"],
+        json!({"reading":100})
+    );
 }

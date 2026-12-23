@@ -429,6 +429,17 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(self.backup.read_bytes(), OLD)
         self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})
 
+    def test_reused_backup_is_made_private(self):
+        self.prior()
+        self.worker.chmod(0o600)
+        self.backup.write_bytes(OLD)
+        self.backup.chmod(0o644)
+        self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        self.assertEqual(stat.S_IMODE(self.backup.stat().st_mode), 0o600)
+        self.assertEqual(self.backup.read_bytes(), OLD)
+        self.assertEqual(self.worker.read_bytes(), NEW)
+        self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})
+
     def test_stage_write_failure_leaves_old_worker(self):
         self.prior()
         with patch.object(os, "fsync", side_effect=OSError("private diagnostic")):

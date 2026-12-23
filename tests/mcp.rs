@@ -275,7 +275,15 @@ fn standalone_client_config_starts_a_read_only_server_and_preserves_legacy_frami
         .iter()
         .map(|v| v["name"].as_str().unwrap())
         .collect::<Vec<_>>();
-    assert_eq!(names, ["spool_team_brief", "spool_team_inbox"]);
+    assert_eq!(
+        names,
+        [
+            "spool_team_brief",
+            "spool_team_inbox",
+            "spool_docs",
+            "spool_changelog"
+        ]
+    );
     let response = s.request(
         3,
         "tools/call",
@@ -314,7 +322,7 @@ fn modern_contributions_use_bound_sender_and_survive_only_while_the_team_is_shar
             .as_array()
             .unwrap()
             .len(),
-        5
+        7
     );
     let note = s.call(
         3,
@@ -635,7 +643,19 @@ fn serving_requires_a_live_sharing_decision_a_real_member_and_an_exact_pool_pin(
     }
     f.get(&["team", "sharing", "all", "--revision", "1"]);
     f.refused(&["mcp", "--agent", "alice"]);
-    f.refused(&["mcp", "--agent", "alice", "--expect-pool", &"a".repeat(64)]);
+    let old = "a".repeat(64);
+    let out = f
+        .cli(&["mcp", "--agent", "alice", "--expect-pool", &old])
+        .output()
+        .unwrap();
+    let advice = String::from_utf8(out.stderr.clone()).unwrap();
+    denied(out);
+    // The refusal names the command that works, which the next call follows.
+    assert!(
+        advice.contains("with --config and without --expect-pool"),
+        "{advice}"
+    );
+    assert!(f.get(&["mcp", "--agent", "alice", "--config"])["mcpServers"].is_object());
     f.refused(&[
         "mcp",
         "--agent",

@@ -16,10 +16,11 @@ const FENCE: &[u8] = include_bytes!("../adapters/fence.py");
 const PATH: &str = "spool-home/worker.py";
 
 // Only versions published in this repository are eligible for replacement.
-// Add the new digest on top when changing adapters/worker.py, and keep the others:
-// a version that is missing here would count as a file that a person changed.
+// When adapters/worker.py changes, add the digest of the one in `main`.
+// `python3 tests/last_worker.py` tells which one is missing.
 // Locally modified, unrecognized and custom-path adapters remain untouched.
 const PREVIOUS: &[&str] = &[
+    "2b40295ccadddcc36062fd748c5dd866c81173c0ba324187a6b53bfee4efb499", // cbf141f
     "b6a4776a140680182a538449bfa24a250cb702ea8220c8f9b150e5fc2a54d69c", // 3284435
     "93c7e87a5b82f5a322c47ad7d51392c40c0ec5d47a1041e299f9574ccc18fdcc", // 5a1e426
     "c2c79246bb39bc136c34a01e2837407f868b6d97c0431b2572c1f2880b752731", // 1139665
@@ -174,7 +175,7 @@ impl<'a> Report<'a> {
         fleet::allowed(pool, &opts.host)?;
         ensure!(
             opts.expect.as_deref().is_none_or(valid),
-            "invalid peer review"
+            "invalid peer review: pass the 64-character lowercase hex review_sha256 from --check"
         );
         let workers: Vec<_> = pool
             .resources

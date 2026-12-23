@@ -481,6 +481,31 @@ fn settling_a_run_whose_record_was_deleted_frees_its_slot_without_a_refund() {
 }
 
 #[test]
+fn settling_a_run_whose_record_is_damaged_frees_its_slot_without_a_refund() {
+    let f = Fixture::new("credit");
+    f.begin();
+    f.update(f.ledger(), |l| {
+        l["spent"]["shared"] = json!(1);
+        l["pending"]["damaged"] =
+            json!({"groups":["shared"],"step":1,"role":"writer","total_units":1});
+    });
+    let dir = f.temp.path().join(".spool/runs/damaged");
+    fs::create_dir_all(&dir).unwrap();
+    let cut = "{\"id\":\"damaged\",";
+    fs::write(dir.join("record.json"), cut).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .args(["settle", "damaged", "--workers-stopped"])
+        .current_dir(f.temp.path())
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stderr);
+    let ledger: Value = serde_json::from_slice(&fs::read(f.ledger()).unwrap()).unwrap();
+    assert!(ledger["pending"]["damaged"].is_null(), "{text}");
+    assert_eq!(ledger["spent"]["shared"], 1);
+    assert_eq!(fs::read_to_string(dir.join("record.json")).unwrap(), cut);
+}
+
+#[test]
 #[cfg(unix)]
 fn settling_takes_the_lock_before_it_looks_for_the_record() {
     let f = Fixture::new("credit");

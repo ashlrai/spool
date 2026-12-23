@@ -41,14 +41,6 @@ fn review(pool: &Pool, opts: &mut Options) -> Result<()> {
 }
 
 #[test]
-fn every_later_version_knows_the_files_of_today() {
-    for (file, known) in [(WORKER, PREVIOUS), (FENCE, PREVIOUS_FENCES)] {
-        let new = digest(file);
-        assert!(known.contains(&&*new), "add {new} and keep the others");
-    }
-}
-
-#[test]
 fn only_the_current_payload_and_exact_previous_backup_can_confirm_an_upgrade() -> Result<()> {
     let (tmp, pool, mut opts) = fixture()?;
     review(&pool, &mut opts)?;

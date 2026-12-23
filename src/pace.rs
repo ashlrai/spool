@@ -126,12 +126,7 @@ fn demand(pool: &Pool, readers: &[String], writer: &str) -> (Map<Demand>, Map<u6
         group.readers += u64::from(reader);
         // A scope repeated at account and model level charges the worker
         // once. Two distinct workers sharing it each owe their own units.
-        for id in pool.groups[&r.group]
-            .windows
-            .iter()
-            .chain(&r.windows)
-            .collect::<BTreeSet<_>>()
-        {
+        for id in pool.limits(r).collect::<BTreeSet<_>>() {
             *windows.entry(id.clone()).or_default() += u64::from(r.units);
         }
     }
@@ -233,10 +228,12 @@ fn project(pool: &Pool, source: Source<'_>, at: u64, readers: &[String], writer:
     // weekly call expire in five minutes. If two windows bind equally,
     // only the later reset releases their intersection. A hard expiry
     // always caps the opportunity, including on a nonbinding grant.
+    // No reset renews an account cap. When the cap is below every window,
+    // its calls stay usable past the short resets, so pace to the last.
     let binding = allowances.values().min().copied();
     let renewal = resets
         .iter()
-        .filter(|(calls, _)| Some(*calls) == binding)
+        .filter(|(calls, _)| Some(*calls) == binding || binding > Some(funded))
         .map(|(_, end)| *end)
         .max();
     let spend_by = hard

@@ -56,25 +56,16 @@ impl Window {
 
     // A new limit can change headroom, but a change to the clock would
     // silently reinterpret or discard debits already made under this ID.
-    fn clock(mut self) -> Self {
-        match &mut self {
-            Self::Periodic {
-                limit,
-                seconds,
-                anchor,
-            } => {
-                *limit = 0;
-                if *seconds > 0 {
-                    *anchor %= *seconds;
-                }
-            }
-            Self::Monthly { limit } | Self::Rolling { limit, .. } | Self::Expires { limit, .. } => {
-                *limit = 0
-            }
-            // Observed percentages were converted using this exact limit.
-            Self::Observed { .. } => {}
+    fn clock(self) -> Self {
+        let mut window = self.with_limit(0);
+        if let Self::Periodic {
+            seconds, anchor, ..
+        } = &mut window
+            && *seconds > 0
+        {
+            *anchor %= *seconds;
         }
-        self
+        window
     }
 
     // Restoring a clock must not undo a limit the operator has since changed.
@@ -660,8 +651,7 @@ impl Usage {
 
     pub(crate) fn windows<'a>(&self, pool: &'a Pool, key: &str) -> Result<BTreeSet<&'a String>> {
         let r = pool.resources.get(key).context("unknown worker")?;
-        let g = pool.groups.get(&r.group).context("unknown group")?;
-        Ok(g.windows.iter().chain(&r.windows).collect())
+        Ok(pool.limits(r).collect())
     }
 
     pub(crate) fn remaining(&self, pool: &Pool, id: &str, at: u64) -> Result<u64> {

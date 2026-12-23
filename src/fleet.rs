@@ -180,13 +180,13 @@ pub trait Snapshot: Serialize + DeserializeOwned {
     }
     fn cached(state: &Path, pool: &Pool, host: &str) -> Result<Option<Self>> {
         let path = Self::path(state, pool, host)?;
-        if !path.try_exists()? {
-            return Ok(None);
-        }
-        ensure!(
-            fs::metadata(&path)?.len() <= 1024 * 1024,
-            "invalid inventory size"
-        );
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        ensure!(meta.file_type().is_file(), "invalid inventory file");
+        ensure!(meta.len() <= 1024 * 1024, "invalid inventory size");
         let row: Self = read(&path)?;
         row.validate()?;
         Ok(Some(row))

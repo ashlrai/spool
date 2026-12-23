@@ -206,7 +206,17 @@ fn watch(
             }
             return;
         };
-        let first = lines.recv_timeout(START);
+        let deadline = Instant::now() + START;
+        let first = loop {
+            let wait = GRACE.min(deadline.saturating_duration_since(Instant::now()));
+            let reply = lines.recv_timeout(wait);
+            if reply != Err(RecvTimeoutError::Timeout)
+                || Instant::now() >= deadline
+                || !running(slot)
+            {
+                break reply;
+            }
+        };
         if first.as_deref() == Ok("held") {
             report.set(host, "held");
             // Blocks until the holder exits, because it prints nothing else. A

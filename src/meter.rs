@@ -1,10 +1,11 @@
 //! Read-only commands translate a provider's public usage signal to a small
 //! allowlisted envelope. They never receive the mission, ledger, or other meters.
 use crate::{
+    models::name,
     quota::{Reading, Window, recovery::Policy},
     spec::*,
     store::*,
-    transport,
+    trace, transport,
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -112,6 +113,10 @@ pub fn collected(pool: &Pool, id: &str) -> bool {
     collected_windows(pool).any(|w| w == id)
 }
 
+fn is_observed(pool: &Pool, id: &str) -> bool {
+    matches!(pool.windows.get(id), Some(Window::Observed { .. }))
+}
+
 pub fn validate(pool: &Pool) -> Result<()> {
     let mut assigned = BTreeSet::new();
     for (id, c) in &pool.collectors {
@@ -127,8 +132,7 @@ pub fn validate(pool: &Pool) -> Result<()> {
         }
         for name in &c.windows {
             ensure!(
-                assigned.insert(name)
-                    && matches!(pool.windows.get(name), Some(Window::Observed { .. })),
+                assigned.insert(name) && is_observed(pool, name),
                 "collector {id} requires unique observed windows"
             );
         }
@@ -198,10 +202,7 @@ fn input() -> Result<Vec<u8>> {
 pub fn observe(pool: &Pool, state: &Path, withdraw_on_conflict: bool) -> Result<Value> {
     let sample = Sample::parse(&input()?)?;
     ensure!(
-        sample
-            .windows
-            .keys()
-            .all(|id| matches!(pool.windows.get(id), Some(Window::Observed { .. }))),
+        sample.windows.keys().all(|id| is_observed(pool, id)),
         "expected observed windows"
     );
     // Dashboard reports can be structurally valid yet disagree about the
@@ -211,12 +212,7 @@ pub fn observe(pool: &Pool, state: &Path, withdraw_on_conflict: bool) -> Result<
         let mut withdrawn = false;
         let at = now();
         if let Err(error) = sample.apply(pool, ledger, at, None) {
-            if !withdraw_on_conflict
-                || !sample.windows.keys().all(|id| {
-                    matches!(pool.windows.get(id), Some(Window::Observed { .. }))
-                        && !collected(pool, id)
-                })
-            {
+            if !withdraw_on_conflict || sample.windows.keys().any(|id| collected(pool, id)) {
                 return Err(error);
             }
             Unavailable {
@@ -287,8 +283,10 @@ pub fn unavailable(pool: &Pool, state: &Path) -> Result<Value> {
     ensure!(
         report.version == 1
             && !report.windows.is_empty()
-            && report.windows.iter().all(|id| seen.insert(id)
-                && matches!(pool.windows.get(id), Some(Window::Observed { .. }))),
+            && report
+                .windows
+                .iter()
+                .all(|id| seen.insert(id) && is_observed(pool, id)),
         "expected failure v1 with unique observed windows"
     );
     report.fresh(now())?;
@@ -309,6 +307,9 @@ struct Collected {
     windows: Map<Reading>,
     #[serde(default)]
     disabled_windows: Vec<String>,
+    /// What the models of a tool are called, for each tool and alias.
+    #[serde(default)]
+    models: Map<Map<name::Offer>>,
 }
 
 impl Collected {
@@ -348,6 +349,12 @@ impl Collected {
             windows: self.windows,
         }
         .apply(pool, ledger, at, Some(before))?;
+        for (tool, models) in self.models {
+            let plain = |offer: name::Offer| offer.shown(|text| trace::shown(text, &[]));
+            let models = models.into_iter().map(|(id, offer)| (id, plain(offer)));
+            let (at, models) = (self.observed_at, models.collect());
+            ledger.listed.insert(tool, name::Listed { at, models });
+        }
         for id in self.disabled_windows {
             ledger.block_window(
                 &id,
@@ -367,7 +374,7 @@ fn fetch(c: &Collector, limit: Duration) -> Result<Option<Collected>> {
     let wd = tempfile::tempdir()?;
     let (start, began) = (now(), Instant::now());
     let ms = limit.as_millis() as u64;
-    let result = match transport::invoke(&c.command, wd.path(), &[], ms, MAX_BYTES, &c.env) {
+    let result = match transport::reader(&c.command, wd.path(), ms, MAX_BYTES, &c.env) {
         Err(_) if began.elapsed() >= limit => return Ok(None),
         result => result?,
     };
@@ -489,7 +496,7 @@ pub(crate) fn dashboard(
     review: Option<GrantReview<'_>>,
 ) -> Result<bool> {
     ensure!(
-        matches!(pool.windows.get(id), Some(Window::Observed { .. })) && !collected(pool, id),
+        is_observed(pool, id) && !collected(pool, id),
         "expected a dedicated browser window"
     );
     let sample = bytes.and_then(|b| Sample::parse(b).ok()).filter(|s| {
@@ -676,7 +683,18 @@ pub fn usage(
     selected: &[String],
 ) -> Result<Value> {
     let collectors = collect_usage(pool, state, collect, recovery, rolling, selected)?;
-    snapshot(pool, &Ledger::load(state)?, now(), collectors)
+    let ledger = Ledger::load(state)?;
+    let mut usage = snapshot(pool, &ledger, now(), collectors)?;
+    let signed_out = crate::access::signed_out(pool, state);
+    usage["accounts"] = crate::holdings::list(
+        pool,
+        &ledger,
+        &usage,
+        &signed_out,
+        &Value::Null,
+        &crate::vault::has,
+    );
+    Ok(usage)
 }
 
 pub(crate) fn snapshot(

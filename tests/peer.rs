@@ -469,3 +469,27 @@ fn malformed_expect_pool_is_reported_as_invalid_digest() {
     assert!(!changed.status.success());
     assert!(String::from_utf8_lossy(&changed.stderr).contains("pool changed"));
 }
+
+#[test]
+fn malformed_expect_tells_the_caller_how_to_get_a_review_digest() {
+    let tmp = fixture();
+    let root = tmp.path();
+    let bad = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .args([
+            "--pool",
+            "kit/pool.json",
+            "peer",
+            "--host",
+            ALIAS,
+            "--install",
+            "--expect",
+            "bad",
+        ])
+        .output()
+        .unwrap();
+    assert!(!bad.status.success());
+    let stderr = String::from_utf8_lossy(&bad.stderr);
+    assert!(stderr.contains("invalid peer review"));
+    assert!(stderr.contains("review_sha256 from --check"));
+}

@@ -11,9 +11,11 @@ says how to start the worker, which account pays and how much may be used.
 
 ```sh
 spool init my-pool --all-in --track claude-cli,codex --connect claude,codex
+cd my-pool
 ```
 
-This writes the files and contacts nobody. Then follow the steps it prints.
+The first command writes the files and contacts nobody. Enter the new folder before
+running commands that use `pool.json`. Then follow the steps printed by `spool init`.
 [Start](start.md) shows the whole way with real output.
 
 ## Choose the accounts
@@ -65,7 +67,7 @@ for your other computers.
 | Codex | `codex login` | `signed_in` or `signed_out` |
 | Devin CLI | `devin auth login` | `signed_in` or `signed_out` |
 | Antigravity | `agy login` | `signed_in` or `signed_out` |
-| Grok Build | `grok login` | `unknown` once it is installed. The [check of a worker](#check-one-worker) tells more |
+| Grok Build | `grok login` | `signed_in` or `signed_out` |
 | Gemini CLI | `gemini`, then `/auth` | `unknown` once it is installed |
 | Cursor, OpenCode, GitHub Copilot, Goose, Qwen Code, Kimi, Kiro, Cline, Droid, Pi, Aider | its own way | `unknown` once it is installed |
 
@@ -73,6 +75,9 @@ Gemini CLI and those in the last row need [a worker added by hand](#use-any-othe
 
 `missing` means the tool is not on the path. `unknown` means it gave no clear
 answer. A sign-in says nothing about the plan, its limits or its models.
+
+Claude Code also tells when its sign-in ends, however much you use it. `ends_at` is the
+moment from which that can happen. Sign in again before it.
 
 People sign in themselves, on the computer that does the work. Spool copies no
 sign-in, opens no credential store and prints no account names.

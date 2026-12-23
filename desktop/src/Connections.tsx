@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowUpRight, Cable, ChevronDown, ChevronRight, CircleAlert, CodeXml,
   Download, Layers3, Monitor, Network, Plug, Puzzle, RefreshCw, Search,
-  Terminal, X, type LucideIcon,
+  X, type LucideIcon,
 } from 'lucide-react'
 import { useLasting } from './lasting'
 import { Brand, brandKey } from './brands'
@@ -13,7 +13,6 @@ import { Detail, Dot, Empty, Host, IconButton, State, WorkerLabel, openDialog } 
 import { useReport } from './useReport'
 import type { App } from './useSpool'
 import { AccessMatrix, type AccessReport } from './AccessMatrix'
-import { states } from './Updates'
 
 type SourceId = 'codex_apps' | 'codex_mcp' | 'codex_plugins' | 'claude_plugins' | 'node_sdks' | 'python_sdks'
 type Item = {
@@ -22,11 +21,7 @@ type Item = {
 }
 type Source = {state:'ok'|'failed'|'missing'|'offline'|'unsupported'; items:Item[]; other:number}
 type Inventory = {version:number; observed_at:number; refresh:boolean; sources:Record<SourceId,Source>}
-type Tool = {
-  state:string; current:string|null; available:string|null; observed_at:number
-  manager:string; detail:string
-}
-type Software = {version:number; platform:string; observed_at:number; tools:Record<string,Tool>}
+type Software = {version:number; platform:string; observed_at:number; tools:Record<string,unknown>}
 type Machine = {
   connectors:Inventory|null; scan_failed:boolean
   software:Software|{scan_failed:true; previous?:Software|null}|null
@@ -42,11 +37,10 @@ type Props = {
 
 const groups = {
   app: 'Apps', plugin: 'Plugins', mcp: 'MCP servers', sdk: 'SDKs',
-  cli: 'Command-line tools', desktop: 'Desktop apps',
 }
 type Kind = keyof typeof groups
 const symbols:Record<Kind,LucideIcon> = {
-  app:Layers3, plugin:Puzzle, mcp:Cable, sdk:CodeXml, cli:Terminal, desktop:Monitor,
+  app:Layers3, plugin:Puzzle, mcp:Cable, sdk:CodeXml,
 }
 const origins:Record<SourceId, {title:string; kind:Kind; provider:string}> = {
   codex_apps: {title:'Codex app',kind:'app',provider:'codex'},
@@ -58,7 +52,6 @@ const origins:Record<SourceId, {title:string; kind:Kind; provider:string}> = {
 }
 const platform = (id?:string) => id==='macos'?'macOS':id==='linux'?'Linux':id==='windows'?'Windows':''
 const count = (n:number, noun:string) => n+' '+noun+(n===1?'':'s')
-const desktops = new Set(['claude-desktop','claude-duet','chatgpt','codex-app','devin-desktop','grok-bot','chrome','lm-studio','cursor'])
 const sourceIds = Object.keys(origins) as SourceId[]
 const fallback = (value:boolean|null) => value==null ? 'Unknown' : value ? 'Yes' : 'No'
 
@@ -66,7 +59,7 @@ type Signal = {label:string; tone:string; attention?:boolean}
 type Entry = {
   key:string; host:string; id:string; kind:Kind; name:string; origin:string; provider?:string
   mark:string; signal:Signal; observed:number; cached:boolean; note?:string
-  item?:Item; tool?:Tool
+  item:Item
 }
 type Node = {
   host:string; entries:Entry[]; connectors:Inventory|null; software:Software|null
@@ -85,24 +78,16 @@ function signal(item:Item):Signal {
   return {label:'Installed',tone:'dim'}
 }
 
-function toolSignal(tool:Tool):Signal {
-  const label=states[tool.state]??pretty(tool.state)
-  if(tool.state==='available')return {label,tone:'blue'}
-  if(['blocked','failed','unknown'].includes(tool.state))return {label,tone:'warn',attention:true}
-  return {label,tone:['current','updated'].includes(tool.state)?'good':'dim'}
-}
-
 // Keep evidence attached to the exact source and computer. Installing a
 // plugin in two agents is two observations, even if the label is identical.
+// Program versions live on Updates, which already compares them with the newest release.
 function inventory(data:ConnectionReport):Node[] {
   const hosts=Object.keys(data.machines).sort((a,b)=>Number(b==='local')-Number(a==='local')||a.localeCompare(b))
   return hosts.map(host=>{
     const {connectors,software:report,scan_failed}=data.machines[host]
-    const failed=!!report&&'scan_failed' in report
-    const software=failed ? report.previous??null : report
+    const software=report&&'scan_failed' in report ? report.previous??null : report
     const entries:Entry[]=[], issues:string[]=[]
     if(scan_failed)issues.push(connectors?'The last check failed. This is an older reading.':'The check failed.')
-    if(failed)issues.push(software?'Versions could not be read. These are older.':'Versions could not be read.')
     let hidden=0
     for(const source of sourceIds) {
       const summary=connectors?.sources[source], {title,kind,provider}=origins[source]
@@ -120,22 +105,14 @@ function inventory(data:ConnectionReport):Node[] {
         note:item.tools==null?undefined:count(item.tools,'tool'),
       })
     }
-    for(const [id,tool] of Object.entries(software?.tools??{})) {
-      const desktop=desktops.has(id)
-      entries.push({
-        key:host+'/software/'+id,id,host,tool,kind:desktop?'desktop':'cli',origin:desktop?'Desktop app':'Command line',
-        name:nameOf(id),mark:id==='lms'?'lmstudio':id,signal:toolSignal(tool),
-        observed:tool.observed_at||software!.observed_at,cached:failed,note:tool.current??undefined,
-      })
-    }
-    return {host,entries,connectors,software,issues,hidden,cached:scan_failed||failed}
+    return {host,entries,connectors,software,issues,hidden,cached:scan_failed}
   })
 }
 
-const compact:Partial<Record<Kind,string>>={mcp:'MCP',cli:'CLI',desktop:'Desktop'}
+const compact:Partial<Record<Kind,string>>={mcp:'MCP'}
 const types=Object.keys(groups) as Kind[]
 const statuses={
-  all:'Any state', attention:'Needs attention', update:'Update ready', disabled:'Disabled', missing:'Not installed',
+  all:'Any state', attention:'Needs attention', disabled:'Disabled',
 }
 type Filters = {host:string; kind:Kind|''; status:keyof typeof statuses; query:string}
 const initial:Filters={host:'',kind:'',status:'all',query:''}
@@ -144,22 +121,17 @@ const perPage=50
 function matches(row:Entry,{host,kind,status,query}:Filters) {
   if((host&&host!==row.host)||(kind&&kind!==row.kind))return false
   const catalog=[row.id,row.name,row.host,hostName(row.host),row.origin,row.signal.label,row.provider,row.note,
-    groups[row.kind],row.tool?.manager].join(' ').toLowerCase()
+    groups[row.kind]].join(' ').toLowerCase()
   if(!query.toLowerCase().trim().split(/\s+/).every(word=>catalog.includes(word)))return false
-  const missing=row.tool?.state==='missing'
   switch(status) {
-    case 'missing': return missing
     case 'attention': return !!row.signal.attention
-    case 'disabled': return row.item?.enabled===false
-    case 'update': return row.tool?.state==='available'
-    default: return !missing
+    case 'disabled': return row.item.enabled===false
+    default: return true
   }
 }
 function tally(node:Node,kind:Kind) {
-  if(kind==='cli'||kind==='desktop') {
-    if(!node.software||!node.entries.some(row=>row.kind===kind))return null
-  } else if(!sourceIds.some(id=>origins[id].kind===kind&&node.connectors?.sources[id]?.state==='ok'))return null
-  return node.entries.filter(row=>row.kind===kind&&row.tool?.state!=='missing').length
+  if(!sourceIds.some(id=>origins[id].kind===kind&&node.connectors?.sources[id]?.state==='ok'))return null
+  return node.entries.filter(row=>row.kind===kind).length
 }
 
 // What a check does on the computers, wherever somebody can ask for one.
@@ -235,7 +207,7 @@ function Result({row}:{row:Entry}) {
   return <span className={'status '+row.signal.tone}><Dot tone={row.signal.tone}/>{row.signal.label}</span>
 }
 
-function Listings({nodes,data,snapshot,onWorker,onUpdates}:Pick<Props,'snapshot'|'onWorker'|'onUpdates'> & {nodes:Node[]; data:ConnectionReport}) {
+function Listings({nodes,data,snapshot,onWorker}:Pick<Props,'snapshot'|'onWorker'> & {nodes:Node[]; data:ConnectionReport}) {
   const [filters,setFilters]=useLasting<Filters>('connections.filters',initial)
   const [limit,setLimit]=useLasting('connections.limit',perPage)
   const [selected,setSelected]=useState<string|null>(null)
@@ -275,7 +247,7 @@ function Listings({nodes,data,snapshot,onWorker,onUpdates}:Pick<Props,'snapshot'
             {row.note&&<small title={row.note}>{row.note}</small>}
           </span></span>
           <span className="cnOrigin">
-            {row.item&&row.provider&&<Brand id={row.provider} size={19}/>}
+            {row.provider&&<Brand id={row.provider} size={19}/>}
             <span>{row.origin}</span>
           </span>
           {many&&<span className="cnLocation" title={hostName(row.host)}>{hostName(row.host)}</span>}
@@ -289,13 +261,13 @@ function Listings({nodes,data,snapshot,onWorker,onUpdates}:Pick<Props,'snapshot'
         body={resettable?'Try another word, computer or state.':'Nothing Spool knows is installed on these computers.'}/>}
     </section>
     {current&&<Inspector row={current} rows={rows} snapshot={snapshot} select={setSelected}
-      close={()=>setSelected(null)} onWorker={onWorker} onUpdates={onUpdates}/>}
+      close={()=>setSelected(null)} onWorker={onWorker}/>}
   </>
 }
 
 function Evidence({row}:{row:Entry}) {
-  const {item,tool,kind}=row
-  if(item)return <>
+  const {item,kind}=row
+  return <>
     {kind!=='sdk'&&<Detail label="Enabled">{fallback(item.enabled)}</Detail>}
     {kind==='app'&&<Detail label="Ready">{fallback(item.callable)}</Detail>}
     {kind==='mcp'&&<>
@@ -309,26 +281,19 @@ function Evidence({row}:{row:Entry}) {
       :kind==='plugin'?'Spool lists plugins and does not run them.'
       :'Its package is in the usual folder. Spool did not load it.'}</p>
   </>
-  if(tool)return <>
-    <Detail label="Installed">{tool.current??(tool.state==='missing'?'No':'Version unknown')}</Detail>
-    <Detail label="Available">{tool.available??'Unknown'}</Detail>
-    <Detail label="Managed by">{tool.manager==='npm'?'npm':pretty(tool.manager)}</Detail>
-    <Detail label="Last check">{pretty(tool.detail)}</Detail>
-  </>
-  return null
 }
 
-type InspectorProps = Pick<Props,'snapshot'|'onWorker'|'onUpdates'> & {
+type InspectorProps = Pick<Props,'snapshot'|'onWorker'> & {
   row:Entry; rows:Entry[]; select:(key:string)=>void; close:()=>void
 }
-function Inspector({row,rows,snapshot,select,close,onWorker,onUpdates}:InspectorProps) {
+function Inspector({row,rows,snapshot,select,close,onWorker}:InspectorProps) {
   const dialog=useRef<HTMLDialogElement>(null)
   const body=useRef<HTMLDivElement>(null)
   // Closed while still on the page, so focus returns to the row that opened it.
   useLayoutEffect(()=>openDialog(dialog.current!),[])
   useEffect(()=>{body.current?.scrollTo(0,0);dialog.current?.focus()},[row.key])
   const here=Object.keys(snapshot.workers).filter(id=>(snapshot.workers[id].peer??'local')===row.host)
-  const related=rows.filter(other=>other.key!==row.key&&other.id===row.id&&other.item&&row.item)
+  const related=rows.filter(other=>other.key!==row.key&&other.id===row.id)
   function leave(action:()=>void){close();action()}
   return <dialog ref={dialog} className="cnSheet" aria-label={row.name+' details'}
     onKeyDown={e=>e.stopPropagation()} onCancel={e=>{e.preventDefault();close()}}
@@ -360,9 +325,6 @@ function Inspector({row,rows,snapshot,select,close,onWorker,onUpdates}:Inspector
           </button>)}
         </section>}
       </div>
-      {row.tool&&<div className="modalActions">
-        <button className="btn primary" onClick={()=>leave(onUpdates)}><Download size={15}/>Updates</button>
-      </div>}
     </div>
   </dialog>
 }
@@ -386,7 +348,7 @@ export function Connections({app,data,snapshot,busy,onRefresh,onWorker,onUpdates
         'Antigravity may contact Google to answer. No model runs, and no sign-in leaves its computer.')}
     </div>
     {tab==='access'?<AccessMatrix app={app} report={access}/>:
-      data&&nodes.some(n=>n.connectors||n.software||n.issues.length)?<Listings nodes={nodes} data={data} snapshot={snapshot} onWorker={onWorker} onUpdates={onUpdates}/>:
-      <Empty icon={Plug} title={busy?'Checking…':'No tools were read yet'} body={'Check tools lists the apps, plugins and MCP servers your agents can use. '+starts}/>}
+      data&&nodes.some(n=>n.connectors||n.issues.length)?<Listings nodes={nodes} data={data} snapshot={snapshot} onWorker={onWorker}/>:
+      <Empty icon={Plug} title={busy?'Checking…':'No tools were read yet'} body={'Check tools lists the apps, plugins and MCP servers your agents can use. Program versions are on Updates. '+starts}/>}
   </div>
 }
