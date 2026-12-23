@@ -170,7 +170,13 @@ pub(crate) fn recommend(engine: &Engine<'_>, rec: &Record) -> Result<Option<Valu
         .into_iter()
         .filter(|r| r.pool == rec.pool_sha256 && r.live == rec.live && r.family == family)
         .collect();
-    if rows.len() < MIN_TASKS as usize || rows.iter().any(|r| !r.verified) {
+    // A self-correction keeps the original writer's second chance. A failed
+    // backup only rules out itself, not a successor proven on other tasks.
+    let lost = |name: &str| {
+        let target = digest(name.as_bytes());
+        rows.iter().any(|r| !r.verified && r.action == target)
+    };
+    if rows.len() < MIN_TASKS as usize || lost(&rec.action) {
         return Ok(None);
     }
     // Only one clear successor, proven on other tasks, can be recommended.
@@ -181,6 +187,7 @@ pub(crate) fn recommend(engine: &Engine<'_>, rec: &Record) -> Result<Option<Valu
             .filter(|r| r.task != current && r.action == target)
             .count();
         (n >= MIN_TASKS as usize
+            && !lost(name)
             && action.readers.is_empty()
             && action.writer != initial.writer
             && action.attempts(engine.mission) >= 2

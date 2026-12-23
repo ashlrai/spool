@@ -275,6 +275,28 @@ fn an_answer_saved_with_a_byte_order_mark_is_accepted() {
 }
 
 #[test]
+fn the_same_answer_can_be_repeated_another_way() {
+    let t = Lab::new();
+    let answer = t.candidate("CASE_CORRECT\n");
+    let body = answer.to_string();
+    let mcp = [SUBMIT, &["--mcp"]].concat();
+    let first = t.proposal(&mcp, Some(&body), 0);
+    assert_eq!(first["replayed"], false);
+    let row = t.row();
+    assert_eq!(row["source"], "mcp");
+    // The reply was lost, so the operator hands in the same answer.
+    assert_eq!(row, t.proposal(SUBMIT, Some(&body), 0));
+    let again = t.proposal(&mcp, Some(&body), 0);
+    assert_eq!(again["replayed"], true);
+    assert_eq!(again["submission_sha256"], first["submission_sha256"]);
+    let other = json!({"version":1,"request_sha256":answer["request_sha256"],
+        "edits":{"slot.txt":"CASE_WRONG\n"}});
+    t.proposal(SUBMIT, Some(&other.to_string()), 2);
+    assert_eq!(row, t.row());
+    t.clean();
+}
+
+#[test]
 fn an_answered_request_is_not_handed_out_again() {
     let t = Lab::new();
     let body = t.candidate("CASE_WRONG\n").to_string();

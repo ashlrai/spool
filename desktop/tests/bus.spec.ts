@@ -67,6 +67,7 @@ async function mailbox(page:Page,mode:'active'|'disabled'|'untrusted'='active'){
     const r=frame.request
     const access={trusted:mode!=='untrusted',allIn:false,autoRefresh:false,rolling:[]}
     if(r.op==='bootstrap')return {name:'Test',file:'/test/pool.json',token,access}
+    if(r.op==='factories')return []
     if(r.op==='choose')return {name:'Other',file:'/other/pool.json',token:other,access}
     if(r.op==='catalog')return {open:0,covered:0,challenges:[]}
     if(frame.token!==token&&frame.token!==other)errors.push('Wrong factory')

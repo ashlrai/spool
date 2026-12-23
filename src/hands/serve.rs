@@ -39,6 +39,7 @@ pub fn serve(mut hands: Hands) -> Result<()> {
     hands.apps()?;
     let client = Arc::new(Client::default());
     hands.client = Some(client.clone());
+    let waiting = client.clone();
     let (send, frames) = mpsc::channel();
     // Read on while a call runs. An agent that left or lost patience ends it.
     thread::spawn(move || {
@@ -66,7 +67,15 @@ pub fn serve(mut hands: Hands) -> Result<()> {
         client.closed.store(true, Relaxed);
     });
     let mut output = stdout();
+    let cancelled = |id: &Value| {
+        let mut all = waiting.cancelled.lock().expect("nobody panics with it");
+        all.remove(&id.to_string())
+    };
     for frame in frames {
+        // Cancelled before its turn, so nobody reads an answer.
+        if frame.get("id").is_some_and(cancelled) {
+            continue;
+        }
         if let Some(reply) = answer(&mut hands, &frame) {
             writeln!(output, "{reply}")?;
             output.flush()?;

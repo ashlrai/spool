@@ -175,7 +175,9 @@ _BUTTONS = r"""
         const name = text(b);
         if ([name, b.getAttribute('aria-label') || ''].some(v =>
             /^(?:(?:go to )?(?:next|previous|first|last)(?: page)?|(?:show|load) more)$/i.test(v))) return '';
-        if (name && name.length <= 128 && !b.closest('table')) accounts.push(name);
+        // An open menu offers other accounts. Only a button outside it can name this one.
+        if (name && name.length <= 128 &&
+            !b.closest('table,[role="menu"],[role="listbox"]')) accounts.push(name);
         if (accounts.length > 64) return '';
     }
 """
