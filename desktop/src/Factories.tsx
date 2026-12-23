@@ -28,7 +28,8 @@ export function Standstill({app}:{app:App}){
   return rows.length>0&&<div className="notice warn still" role="status">{rows.map(({id,kind,key,what,says},i)=>{
     const [page,label]=cause[kind]??['improve','See the loop']
     return <div key={id}><p>{i?what:<b>{what}</b>}{says.slice(what.length)}</p>
-      <button className="link" onClick={()=>app.navigate(page,kind==='worker'?key:undefined)}>{label}</button></div>})}</div>
+      {/* A crash is over, and no page tells more of it. */}
+      {kind!=='crash'&&<button className="link" onClick={()=>app.navigate(page,kind==='worker'?key:undefined)}>{label}</button>}</div>})}</div>
 }
 
 /** Lines above every page: what is wrong with this factory, and which other one works while it rests. */

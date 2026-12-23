@@ -1177,10 +1177,11 @@ fn herald(server: &Weak<Server>, lines: &Lines) {
                 let new = held.iter().filter(|d| !full.contains(d.0));
                 let mut news: Vec<_> = new.map(|d| d.2.to_owned()).collect();
                 full = held.iter().map(|d| d.0.to_owned()).collect();
-                // And one for each long standstill. One agent that rests is none.
+                // And one for each long standstill. An agent that rests and a crash hold up nobody.
                 let long = |row: &&Value| {
                     let since = row["since"].as_u64().unwrap_or(u64::MAX);
-                    row["kind"] != "worker" && since.saturating_add(LONG) <= now()
+                    !["worker", "crash"].contains(&said(row, "kind"))
+                        && since.saturating_add(LONG) <= now()
                 };
                 let rows: Vec<_> = stands(&state).filter(long).collect();
                 let new = rows.iter().filter(|row| !still.contains(said(row, "id")));
