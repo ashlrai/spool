@@ -2846,6 +2846,23 @@ fn a_taken_id_is_refused_before_the_change_is_read() {
 }
 
 #[test]
+#[cfg(unix)]
+fn a_taken_revision_id_is_refused_before_the_change_is_read() {
+    let q = Queue::new();
+    q.add("good", &["a"], 0);
+    q.json(&["work"]);
+    q.status("good", "verified", 1);
+    q.revise("good", "good-b", "PRIVATE_COMMENT", 0);
+    let path = q.root().join(".spool/runs/q-good/candidate/code");
+    let args = ["revise", "good", "--id", "good-b", "PRIVATE_COMMENT other"];
+    let (out, count) = count_reads(&path, &mut q.command(&args));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{err}");
+    assert!(err.contains("different submission"), "{err}");
+    assert_eq!(count, 0);
+}
+
+#[test]
 fn each_agent_of_a_team_gets_what_fits_it() {
     let q = Queue::new();
     let path = q.root().join("fleet.json");
