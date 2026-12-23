@@ -598,6 +598,10 @@ def main():
     elif args.op == "stage":
         exe = "spool.exe" if PLATFORMS[args.target][0] == "nsis" else "spool"
         native, engine = built_paths(checkout, args.target, exe)
+        if PLATFORMS[args.target][0] == "deb":
+            # The desktop package stays GNU; only the standalone CLI is static.
+            # Keep release file names stable for older managed updaters.
+            engine = checkout / "target/linux-cli" / args.target.replace("-gnu", "-musl") / "release/spool"
         stage(tag, args.target, native, engine, TARGET / "release-assets")
     elif args.op == "assemble":
         assemble(tag, sha, TARGET / "platforms", TARGET / "release-assets")

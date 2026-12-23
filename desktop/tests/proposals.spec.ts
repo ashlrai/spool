@@ -57,6 +57,7 @@ async function factory(page:Page,options:{status?:Row['status'];trusted?:boolean
     if(r.op==='bootstrap')return {name:'Example',file:'/example/pool.json',token,
       access:{trusted:options.trusted??true,allIn:false,autoRefresh:false,rolling:[]}}
     if(r.op==='catalog')return {open:0,covered:0,challenges:[]}
+    if(r.op==='outside')return {on:false,sessions:[]}
     if(frame.token!==token)errors.push('Wrong factory')
     if(r.op==='history')return {turns:[],unreadable:0}
     if(r.op==='snapshot'&&!r.refresh)return snapshot

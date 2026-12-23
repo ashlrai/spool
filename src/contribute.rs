@@ -539,7 +539,11 @@ fn ask(
     end: u64,
     request: &[u8],
 ) -> Result<Option<Reply>> {
-    let resource = &pool.resources[worker];
+    let mut resource = pool.resources[worker].clone();
+    let ledger = Ledger::load(state).ok();
+    if let Some(old) = ledger.and_then(|all| crate::rehearsal::fits(&all, pool, worker)) {
+        resource.command.extend(["--release".into(), old]);
+    }
     let run = format!("contribute-{}", &hash(&(now(), std::process::id()))?[..24]);
     let mut booked = false;
     store::change(state, |ledger| {
@@ -561,7 +565,7 @@ fn ask(
         return Ok(None);
     }
     let time = CALL_MS.min(end.saturating_sub(now()).saturating_mul(1000));
-    let out = transport::worker(resource, Some((request, time.max(1))), None, None);
+    let out = transport::worker(&resource, Some((request, time.max(1))), None, None);
     store::change(state, |ledger| {
         ledger.pending.remove(&run);
         Ok(())

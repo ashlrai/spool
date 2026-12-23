@@ -54,6 +54,8 @@ if '--probe' in sys.argv:
     sys.exit(0)
 req = json.load(sys.stdin)
 assert req['files'] == {'src':'PRIVATE_INPUT'}
+if (Path(__file__).parent/'mode').read_text() in ('reject', 'forged'):
+    assert req['feedback'] == 'Previous proposal rejected. The worker did not return a usable proposal.'
 with (Path(__file__).parent/'calls').open('a') as log:
     print('second',file=log)
 print(json.dumps(dict(brief='fixed',edits=dict(src='fixed'))))
@@ -165,7 +167,10 @@ class TerminalPipeline(unittest.TestCase):
     def test_a_complete_answer_that_is_no_proposal(self):
         for mode in ("reject", "forged"):
             with self.subTest(mode=mode):
-                self.assertEqual(self.passed_on(mode, "proposal_rejected"), [dict(model="sonnet", input=50, output=41)])
+                self.assertEqual(
+                    self.passed_on(mode, "proposal_rejected", why="The worker did not return a usable proposal."),
+                    [dict(model="sonnet", input=50, output=41)],
+                )
 
     def test_a_stream_that_is_cut_short_or_contradicts_itself(self):
         for mode, stage in (("lost", "terminal"), ("mismatch", "text_mismatch"), ("bad-usage", "usage")):

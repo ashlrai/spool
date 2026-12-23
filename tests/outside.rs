@@ -32,7 +32,7 @@ if action == "--probe":
                           target=dict(kind="hosted_session", provider="claude"))))
     sys.exit()
 with (root / "sessions").open("a") as log:
-    print(json.dumps(dict(json.load(sys.stdin), action=action, worker=name)), file=log)
+    print(json.dumps(dict(json.load(sys.stdin), action=action, worker=name, argv=sys.argv)), file=log)
 print((root / f"{name}.{action}").read_text())
 "#;
 
@@ -750,6 +750,24 @@ fn a_pull_request_that_answers_no_job_is_left_alone() {
 
 const STARTED: &str =
     r#"{"version":1,"state":"started","id":"session_1","url":"https://claude.ai/code/session_1"}"#;
+
+#[test]
+fn a_cloud_session_starts_the_version_before() {
+    let f = Outside::new(json!({"cloud":["sky"]}));
+    fs::create_dir_all(f.root().join(".spool")).unwrap();
+    let kept = json!({"spent":{},"pending":{},"rehearsed":{"local":{"claude":{
+        "version":"2.1.11","misread":{"sky":"parse"},
+        "fits":{"sky":"2.1.10"}}}}});
+    f.write(".spool/capacity.json", &kept);
+    fs::write(f.root().join("sky.start"), STARTED).unwrap();
+    f.pass();
+    let argv = f.started()[0]["argv"].clone();
+    let argv: Vec<String> = serde_json::from_value(argv).unwrap();
+    assert!(
+        argv.windows(2).any(|pair| pair == ["--release", "2.1.10"]),
+        "{argv:?}"
+    );
+}
 
 #[test]
 fn a_session_gets_one_job_and_a_place_of_its_own() {

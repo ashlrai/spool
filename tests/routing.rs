@@ -1116,17 +1116,17 @@ fn what_failed_its_check_goes_to_whoever_does_best() {
 }
 
 #[test]
-fn in_a_trial_a_second_try_can_be_as_it_was_before() {
-    for (as_before, second) in [(true, "usual"), (false, "best")] {
+fn a_second_try_goes_to_the_best_also_in_a_job_from_a_trial_that_is_over() {
+    for as_before in [json!(null), json!(true)] {
         let f = Fleet::new(&["usual", "best"]);
         f.remember(&[("usual", 15, true), ("best", 10, true)].repeat(2));
         fs::write(f.root().join("twice"), "").unwrap();
         f.add_slow_check("one", 2);
         f.change(".spool/queue/jobs/one/receipt.json", |job| {
-            job["as_before"] = json!(as_before);
+            job["as_before"] = as_before;
         });
         f.json(&[&WORK[..], &["--all-in"]].concat());
-        assert_eq!(f.calls(), format!("one usual\none {second}\n"));
+        assert_eq!(f.calls(), "one usual\none best\n");
     }
 }
 

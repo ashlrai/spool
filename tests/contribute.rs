@@ -146,6 +146,8 @@ assert "GH_TOKEN" not in os.environ and "GITHUB_TOKEN" not in os.environ
 if "--probe" in sys.argv:
     print(json.dumps(dict(version=1, state="available", evidence="worker_ready")))
     sys.exit(0)
+with (root / "argv").open("a") as log:
+    print(json.dumps(sys.argv), file=log)
 task = json.load(sys.stdin)
 if "slots.py" in task["files"]:
     print(json.dumps(dict(brief="", edits={"slots.py": task["files"]["slots.py"].replace("total + busy", "total - busy")})))
@@ -522,6 +524,24 @@ fn whoever_may_write_sends_the_branch_to_the_project_itself() {
     assert!(!body(&lab.published()[0]).contains("spool-numbers"));
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(!said.contains("Go on?") && !said.contains("the tokens"));
+}
+
+#[test]
+fn a_contribution_starts_the_version_before() {
+    let lab = Lab::new();
+    let state = lab.dir().join(".spool");
+    fs::create_dir_all(&state).unwrap();
+    let kept = json!({"spent":{},"pending":{},"rehearsed":{"local":{"claude":{
+        "version":"2.1.11","misread":{"private_worker":"parse"},
+        "fits":{"private_worker":"2.1.10"}}}}});
+    fs::write(state.join("capacity.json"), kept.to_string()).unwrap();
+    let out = lab.run(json!({"issues":[1]}), &["--yes"], "");
+    assert_eq!(report(&out)["opened"][0]["issue"], 1, "{out:?}");
+    let argv: Vec<String> = serde_json::from_str(&lab.records("argv")[0]).unwrap();
+    assert!(
+        argv.windows(2).any(|pair| pair == ["--release", "2.1.10"]),
+        "{argv:?}"
+    );
 }
 
 #[test]
