@@ -134,6 +134,8 @@ the job, even if it was fast. The report does not include window text.
 
 The WPF Shop has a size popup, a scrolling list of sixty items, a modal
 confirmation window, and a second window that shows the current status.
+Choose **Order → Reset summary** to clear the status in both windows without
+clearing the form.
 Drag **Sample order** onto **Drop here** to update the status.
 It uses only synthetic data. From the repository folder on Windows, launch
 it with the built-in Windows PowerShell:

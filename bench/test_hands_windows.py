@@ -35,6 +35,17 @@ class ShopTests(unittest.TestCase):
         self.assertEqual(named["DropTarget"].get("Content"), "Drop here")
         self.assertEqual(named["DropTarget"].get("AllowDrop"), "True")
 
+    def test_order_menu_contains_the_reset_action(self):
+        window = ElementTree.parse(FIXTURE).getroot()
+        menu = window.find(f"./{WPF}DockPanel/{WPF}Menu")
+        self.assertIsNotNone(menu)
+        order, = menu
+        reset, = order
+        self.assertEqual((order.tag, order.get(NAME), order.get("Header")),
+                         (WPF + "MenuItem", "OrderMenu", "Order"))
+        self.assertEqual((reset.tag, reset.get(NAME), reset.get("Header")),
+                         (WPF + "MenuItem", "ResetSummary", "Reset summary"))
+
     @unittest.skipUnless(os.name == "nt", "requires Windows WPF")
     def test_native_controls_and_order_flow(self):
         with tempfile.TemporaryDirectory() as scratch:
