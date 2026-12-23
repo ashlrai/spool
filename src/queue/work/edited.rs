@@ -30,6 +30,7 @@ impl<'a> Source<'a> {
         };
         let seen = PoolStamp::read(path);
         let raw = fs::read(path)?;
+        crate::io_counts::read(raw.len());
         new.allowed(&raw)?;
         // An edit since then is taken up at the first look.
         if hash(&serde_json::from_slice::<Pool>(&raw)?)? == hash(pool)? {

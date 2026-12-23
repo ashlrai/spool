@@ -212,21 +212,21 @@ fn dispatch_with_results_and_pool_at_scale() {
 }
 
 #[test]
-fn replacing_the_pool_between_claims_stops_the_worker() {
+fn replacing_the_pool_between_claims_stops_no_work() {
     let factory = Factory::new();
     for id in ["first", "second"] {
         factory.add(id);
     }
     fs::write(factory.root().join("change-pool"), "").unwrap();
-    let out = factory
-        .command(&["work", "--live", "--jobs", "1"])
-        .output()
-        .unwrap();
-    assert!(!out.status.success());
-    let error = String::from_utf8_lossy(&out.stderr);
-    assert!(error.contains("pool changed, restart the queue"), "{error}");
-    assert_eq!(factory.run(&["status", "first"])["status"], "verified");
-    assert_eq!(factory.run(&["status", "second"])["status"], "queued");
+    factory.run(&["work", "--live", "--jobs", "1"]);
+    let (first, second) = (
+        factory.run(&["status", "first"]),
+        factory.run(&["status", "second"]),
+    );
+    for job in [&first, &second] {
+        assert_eq!(job["status"], "verified");
+    }
+    assert_ne!(first["pool_sha256"], second["pool_sha256"]);
 }
 
 #[test]
