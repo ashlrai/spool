@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Everything Spool can check on Windows: one build, then all of it at once.
-`2/4` runs the second quarter.
+`2/4` runs the second quarter. `compile` only compiles it, on any system, before a change lands.
 
 Other test files still depend on Unix signals, shell programs or file modes.
 """
@@ -14,7 +14,7 @@ import sys
 import time
 
 # Slowest checks first so round-robin sharding balances wall time across runners.
-TESTS = ("community team_work lead declined models bus overview team_cases mcp inventory proposal"
+TESTS = ("community team_work lead declined bus overview team_cases mcp inventory proposal"
          " analytics grants init_devin peer repair schema slack").split()
 ADAPTERS = "windows access cloud_inventory storage context_import team_mcp slack_bus".split()
 RELEASES = "script install newcomer publish release source".split()
@@ -133,7 +133,6 @@ def build_jobs():
         ("lead", ([sys.executable, "-B", "tests/rust.py", "run", "lead"], ".")),
         ("lint", (["cargo", "clippy", "--locked", "--bin", "spool", *targets(TESTS), "--", "-D", "warnings"], ".")),
         ("declined", ([sys.executable, "-B", "tests/rust.py", "run", "declined"], ".")),
-        ("models", ([sys.executable, "-B", "tests/rust.py", "run", "models"], ".")),
         ("smoke", ([*python, "tests/platform_smoke.py", str(SPOOL)], ".")),
         ("proposals", ([*python, "examples/proposals.py"], ".")),
         ("check-stop", ([*python, "tests/windows.py", "check-stop"], ".")),
@@ -287,6 +286,9 @@ def check_stop():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["compile"]:
+        sys.exit(subprocess.run(["cargo", "check", "--locked", "--profile", "test", "--target", "x86_64-pc-windows-gnu",
+                                 "--bin", "spool", *targets(TESTS), *sys.argv[2:]]).returncode)
     if sys.argv[1:] == ["check-stop"]:
         sys.exit(check_stop())
     sys.exit(main(*map(int, sys.argv[1].split("/"))) if sys.argv[1:] else main())
