@@ -23,7 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// What a change can set out to do. All but the last have to prove it with a
+/// What a change can set out to do. All but less code have to prove it with a
 /// test. Each area goes through all of them, and rests once none finds
 /// anything new in the same source.
 const ANGLES: &[(&str, &str)] = &[
@@ -55,8 +55,13 @@ const ANGLES: &[(&str, &str)] = &[
         SIMPLIFY,
         "Say the same thing in clearly less code. Remove what is repeated, unused or more general than anything needs. Nothing may behave differently. It has to be easier to read, not just denser, so keep the comments and messages that help.",
     ),
+    (
+        TENFOLD,
+        "Choose one number of this code that a person or an agent feels as its use grows, such as steps, calls, reads, kept bytes or messages. Make it ten times better, not ten percent. If the design is in the way, change the design. Nothing the code promises may be lost. The test must count, never measure time.",
+    ),
 ];
 const SIMPLIFY: &str = "simplify";
+const TENFOLD: &str = "tenfold";
 const VERDICT: &str = "verdict.json";
 const DIFF: &str = "change.diff";
 const LOG: usize = 400;
@@ -653,8 +658,12 @@ impl Round<'_> {
                  Start your brief with one plain sentence of at most 70 characters saying what is simpler now, such as \"Read every setting in one place\". It becomes the commit title. Then say why nothing behaves differently."
             )
         } else {
+            let size = match next.angle {
+                TENFOLD => "The change may be as large as that takes. Say the number before and after in your brief.",
+                _ => "Make the smallest change that fully solves it. Prefer a real problem you can name over a likely one.",
+            };
             format!(
-                "Make the smallest change that fully solves it. Prefer a real problem you can name over a likely one.\n\
+                "{size}\n\
                  Add a test in {tests} that fails without your change and passes with it.\n\
                  Start your brief with one plain sentence of at most 70 characters saying what the project does now, such as \"Resume a paused job after the computer restarts\". It becomes the commit title. Then say which input or state went wrong before."
             )
