@@ -599,6 +599,14 @@ fn a_check_leaves_nothing_in_the_temp_folder_and_a_killed_run_can_be_told() {
 }
 
 #[test]
+fn mktemp_prefix_cannot_escape_the_temp_folder() {
+    let place = Place::new();
+    project(&place, "! mktemp -t ../../escape");
+    assert_eq!(place.json("app", &["check"])["ran"], 1);
+    assert_eq!(names(&place.path("tmp")), [""; 0]);
+}
+
+#[test]
 fn room_that_is_only_available_does_not_start_jobs_until_it_is_free() {
     let place = Place::new();
     place.stand_ins();
