@@ -83,6 +83,8 @@ enum Stage {
     Ready,
     /// The shift proves it.
     Shift,
+    /// The shift proved it. The loop changes when it can.
+    LoopReady,
     /// The loop runs it as well, and proves itself.
     Loop,
     Kept,
@@ -230,10 +232,10 @@ pub(crate) fn aim(state: &Path, shift: bool) -> Option<PathBuf> {
 /// The same for one that has let go of everything and changes now.
 pub(crate) fn change_over(state: &Path, shift: bool) -> Option<PathBuf> {
     let to = aim(state, shift)?;
-    let turn = |record: &mut Record| {
-        if record.stage == Stage::Ready {
-            record.turn(Stage::Shift);
-        }
+    let turn = |record: &mut Record| match (record.stage, shift) {
+        (Stage::Ready, true) => record.turn(Stage::Shift),
+        (Stage::LoopReady, false) => record.turn(Stage::Loop),
+        _ => {}
     };
     change(state, turn).ok().map(|()| to)
 }
@@ -279,7 +281,7 @@ fn excused(state: &Path, before: &Hour, after: &Hour) -> bool {
 pub(crate) fn look(pool: &Pool, state: &Path) -> Result<()> {
     let record = load(state);
     let next = match record.stage {
-        Stage::Shift => Stage::Loop,
+        Stage::Shift => Stage::LoopReady,
         Stage::Loop => Stage::Kept,
         _ => return Ok(()),
     };
@@ -356,7 +358,7 @@ pub(crate) fn text(report: &Value) -> String {
         Some("ready") => {
             format!("Commit {commit} is ready. The shift and loop still run {former}.")
         }
-        Some("shift") => format!(
+        Some("shift" | "loop_ready") => format!(
             "The shift began running commit {commit} {}. The loop still runs {former}.",
             since("shift_since")
         ),
@@ -385,9 +387,12 @@ pub(crate) fn text(report: &Value) -> String {
             crate::trace::many(failed, "call")
         )
     };
-    if matches!(stage, Some("ready" | "shift" | "loop" | "kept" | "back")) {
+    if matches!(
+        stage,
+        Some("ready" | "shift" | "loop_ready" | "loop" | "kept" | "back")
+    ) {
         out += &format!("\nHour before: {}", hour("before"));
-        if record["measured"] == true || matches!(stage, Some("loop" | "kept")) {
+        if record["measured"] == true || matches!(stage, Some("loop_ready" | "loop" | "kept")) {
             out += &format!("\nHour after: {}", hour("after"));
         } else {
             out += "\nHour after: Not measured yet.";

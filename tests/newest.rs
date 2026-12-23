@@ -324,9 +324,15 @@ fn the_shift_changes_first_then_the_loop_and_both_can_go_back() {
     assert_eq!(f.changed(), "queue work\n");
     assert_eq!(f.newest()["stage"], "shift");
     f.age();
+    success(f.spool(&["queue", "work"]));
+    assert_eq!(f.newest()["stage"], "loop_ready");
+    f.age();
+    success(f.spool(&["queue", "work"]));
+    assert_eq!(f.newest()["stage"], "loop_ready");
     success(f.run("4"));
     assert_eq!(f.changed(), "queue work\nimprove run\n");
     assert_eq!(f.newest()["stage"], "loop");
+    assert!(f.newest()["loop_since"].as_u64().unwrap() >= now() - 5);
 
     // The loop ended after the change, before it proved itself. Its old program
     // starts again with the same arguments and leaves a normal report.
