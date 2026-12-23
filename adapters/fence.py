@@ -251,15 +251,16 @@ def serve(folders, room):
     def say(request, **more):
         print(json.dumps({"jsonrpc": "2.0", "id": request, **more}), flush=True)
 
+    def slot(request):
+        return (type(request), request) if isinstance(request, (str, int, float)) else None
+
     def take(frame):
         method, given = frame.get("method"), frame.get("params")
         given = given if isinstance(given, dict) else {}
         if method == "notifications/cancelled":
-            target = given.get("requestId")
-            if isinstance(target, (str, int, float)):
-                for call in by_id.pop((type(target), target), ()):
-                    call.request = cancelled
-                    call.stop()
+            for call in by_id.pop(slot(given.get("requestId")), ()):
+                call.request = cancelled
+                call.stop()
         if "id" not in frame:
             return
         if method == "initialize":
@@ -281,9 +282,8 @@ def serve(folders, room):
                 try:
                     call = Call(frame["id"], folders, room, command, seconds)
                     calls.add(call)
-                    request = call.request
-                    if isinstance(request, (str, int, float)):
-                        by_id.setdefault((type(request), request), set()).add(call)
+                    if key := slot(call.request):
+                        by_id.setdefault(key, set()).add(call)
                     return
                 except OSError as error:  # No process or open file is left. The other calls go on.
                     text = f"The command did not start: {error}"
@@ -305,13 +305,10 @@ def serve(folders, room):
                 if call != 0 and not call.read():
                     calls.remove(call)
                     request = call.request
-                    if isinstance(request, (str, int, float)):
-                        key = (type(request), request)
-                        group = by_id.get(key)
-                        if group:
-                            group.discard(call)
-                            if not group:
-                                del by_id[key]
+                    if group := by_id.get(key := slot(request)):
+                        group.discard(call)
+                        if not group:
+                            del by_id[key]
                     result = call.result()
                     if request is not cancelled:
                         say(request, result=result)
