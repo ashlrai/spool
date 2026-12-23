@@ -1,4 +1,4 @@
-use super::{End, Output};
+use super::{End, Output, Silence};
 use anyhow::{Context, Result, ensure};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
@@ -168,6 +168,7 @@ pub(super) fn run(
     limit: usize,
     started: impl FnOnce(u32),
     end: Option<End>,
+    silence: Option<Silence>,
 ) -> Result<Output> {
     command.process_group(0);
     let start = Instant::now();
@@ -227,6 +228,9 @@ pub(super) fn run(
             );
         }
         ensure!(!super::stopped(), "stopped");
+        if !exited && let Some(silence) = &silence {
+            silence.check(start.elapsed(), end.as_ref())?;
+        }
         if exited {
             group.stop();
         }
