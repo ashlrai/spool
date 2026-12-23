@@ -35,6 +35,8 @@ pub fn run(action: Option<Action>, state: &Path) -> Result<Value> {
     Ok(match action {
         None => json!({"version":1,"names":known(own()?, state)}),
         Some(Action::Add { name, heard }) => edit(|book| {
+            let name = name.trim().to_owned();
+            let heard: Vec<String> = heard.into_iter().map(|s| s.trim().to_owned()).collect();
             let sound = |s: &String| !fold(s).is_empty() && s.len() <= 200;
             ensure!(
                 sound(&name) && heard.iter().all(sound),

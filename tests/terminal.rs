@@ -1409,3 +1409,20 @@ fn lexicon_entry_without_canonical_does_not_add_aliases_to_previous_name() {
     let list: Value = serde_json::from_str(&shown).unwrap();
     assert_eq!(list["names"]["Ashlr.AI"], json!(["ashler ai"]));
 }
+
+#[test]
+fn spaces_around_added_names_and_comma_separated_heard_phrases_are_trimmed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let words = |args: &[&str]| {
+        let args = [&["--pool", "demo/pool.json", "words"], args].concat();
+        let (code, shown) = run(dir.path(), false, &args);
+        assert_eq!(code, 0, "{shown}");
+        serde_json::from_str::<Value>(&shown).unwrap()
+    };
+    let added = words(&["add", " GitHub ", "--heard", "git hub, get hub"]);
+    assert_eq!(added["names"]["GitHub"], json!(["get hub", "git hub"]));
+    let fixed = words(&["fix", "push to git hub and get hub"]);
+    assert_eq!(fixed["text"], "push to GitHub and GitHub");
+}
