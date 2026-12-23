@@ -109,13 +109,10 @@ pub struct Pool {
     #[serde(deserialize_with = "unique_map")]
     #[schemars(extend("propertyNames" = {"pattern":"^[A-Za-z0-9_-]{1,96}$"}))]
     pub collectors: Map<crate::meter::Collector>,
-    #[serde(
-        default,
-        skip_serializing_if = "Map::is_empty",
-        deserialize_with = "unique_map"
-    )]
-    #[schemars(extend("propertyNames" = {"pattern":"^[A-Za-z0-9_-]{1,96}$"}))]
-    pub model_sources: Map<crate::models::Source>,
+    #[serde(rename = "model_sources", default, skip_serializing)]
+    #[serde(deserialize_with = "gone")]
+    #[schemars(skip)]
+    pub _model_sources: (),
     #[serde(deserialize_with = "unique_map")]
     #[schemars(extend("minProperties" = 1))]
     #[schemars(extend("propertyNames" = {"pattern":"^[A-Za-z0-9_-]{1,96}$"}))]
@@ -175,9 +172,10 @@ pub struct Resource {
         deserialize_with = "crate::topology::optional_target"
     )]
     pub target: Option<crate::topology::Target>,
-    /// Optional channel in an operator-controlled, read-only model inventory.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub follow: Option<crate::models::Track>,
+    #[serde(rename = "follow", default, skip_serializing)]
+    #[serde(deserialize_with = "gone")]
+    #[schemars(skip)]
+    pub _follow: (),
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub windows: Vec<String>,
     #[schemars(regex(pattern = "^[A-Za-z0-9_-]{1,96}$"))]
@@ -483,7 +481,6 @@ impl Pool {
         }
         crate::quota::validate(self)?;
         crate::meter::validate(self)?;
-        crate::models::validate(self)?;
         for (id, a) in &self.actions {
             ensure!(
                 a.max_attempts.is_none_or(|n| (1..=8).contains(&n)),
@@ -697,6 +694,13 @@ impl InputSizes {
 }
 
 // Keep duplicate labels from silently replacing stricter limits or source bindings.
+/// Two fields that a pool of an earlier version can still have.
+fn gone<'de, D: serde::Deserializer<'de>>(_: D) -> std::result::Result<(), D::Error> {
+    Err(serde::de::Error::custom(
+        "Spool finds new models by itself now. Take out model_sources and every follow",
+    ))
+}
+
 pub fn unique_map<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     d: D,
 ) -> std::result::Result<Map<T>, D::Error> {

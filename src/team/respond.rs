@@ -89,9 +89,7 @@ impl Receipt {
 
 pub(super) fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     ensure!(opts.permissions.live, "team responses require --live");
-    let mut active = pool.clone();
-    crate::models::attach(&mut active, state)?;
-    dispatch(&active, state, opts, None)
+    dispatch(pool, state, opts, None)
 }
 
 fn found(path: &Path, valid: fn(&fs::Metadata) -> bool, problem: &str) -> Result<bool> {

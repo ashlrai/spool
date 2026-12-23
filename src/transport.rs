@@ -178,7 +178,7 @@ pub fn worker(
         }
         env = SSH_ENV.map(String::from).to_vec();
     }
-    argv.extend(crate::models::command(r)?);
+    argv.extend(crate::models::command(r));
     let (input, timeout_ms, limit) = match request {
         Some((input, timeout)) => (input, timeout, crate::spec::MAX),
         None => {

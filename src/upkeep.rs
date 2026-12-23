@@ -7,7 +7,7 @@ pub(crate) mod tools;
 use crate::{
     Permissions,
     fleet::{self, LOCAL, Scope},
-    integrations, models, news,
+    integrations, news,
     queue::Queue,
     spec::{Pool, digest, hash, read},
     store::{Ledger, lock, now, save, share},
@@ -81,12 +81,6 @@ pub struct Configure {
     /// Include enabled SSH machines as well as local. Save exact aliases.
     #[command(flatten)]
     scope: Scope,
-    /// Refresh signed-in model catalogs and advisory public release notes.
-    #[arg(long)]
-    models: bool,
-    /// Allow a verified repair for each new candidate, using ordinary capacity.
-    #[arg(long, requires = "models")]
-    qualify: bool,
     /// Refresh installed connector, plugin, MCP and SDK metadata.
     #[arg(long)]
     integrations: bool,
@@ -129,6 +123,8 @@ struct Policy {
     pool_sha256: String,
     hosts: Vec<String>,
     tools: Vec<String>,
+    // Nothing does these two any more. An approval holds for the digest of all
+    // fields, so they stay as an earlier version saved them.
     models: bool,
     qualify: bool,
     integrations: bool,
@@ -170,6 +166,9 @@ impl Policy {
     fn path(state: &Path, pool: &Pool) -> Result<PathBuf> {
         Ok(state.join(format!("upkeep-policy-{}.json", hash(pool)?)))
     }
+    fn empty(&self) -> bool {
+        !(self.integrations || self.cleanup || self.news || self.spool_cli) && self.tools.is_empty()
+    }
     fn validate(&self, pool: &Pool) -> Result<()> {
         ensure!(
             self.version == 1
@@ -181,19 +180,8 @@ impl Policy {
                 && (!self.source
                     || (self.spool_desktop
                         && cfg!(all(target_os = "macos", target_arch = "aarch64"))))
-                && (!self.qualify || self.models)
-                && (!self.models
-                    || pool
-                        .model_sources
-                        .values()
-                        .all(|s| s.host.as_ref().is_none_or(|h| self.hosts.contains(h))))
                 && (!self.spool_cli || self.hosts.iter().any(|h| h == LOCAL))
-                && (self.models
-                    || self.integrations
-                    || self.cleanup
-                    || self.news
-                    || self.spool_cli
-                    || !self.tools.is_empty()),
+                && !self.empty(),
             "invalid or empty maintenance scope"
         );
         ensure!(
@@ -218,6 +206,9 @@ impl Policy {
             return Ok(None);
         }
         let v: Self = read(&path)?;
+        if v.empty() {
+            return Ok(None);
+        }
         v.validate(pool)?;
         Ok(Some(v))
     }
@@ -271,8 +262,8 @@ fn configure(pool: &Pool, state: &Path, c: Configure) -> Result<Value> {
         } else {
             c.tool
         },
-        models: c.models,
-        qualify: c.qualify,
+        models: false,
+        qualify: false,
         integrations: c.integrations,
         cleanup: c.cleanup,
         news: c.news,
@@ -363,10 +354,6 @@ fn maintain(
     if if_due && now() < next {
         return Ok(json!({"version":1,"status":"not_due","next_at":next}));
     }
-    ensure!(
-        !policy.qualify || (permissions.live && permissions.all_in),
-        "qualification needs --live --all-in"
-    );
     // Work may begin again while this looks around. Only what replaces a
     // program needs everybody at rest, and asks for it again.
     if idle(state).is_err() {
@@ -374,7 +361,6 @@ fn maintain(
     }
     let mut updates = json!({});
     let mut retry = false;
-    let reading = permissions.clone();
     let storage = if policy.cleanup {
         crate::storage::maintain(pool, state, &policy.hosts)
     } else {
@@ -432,12 +418,6 @@ fn maintain(
         retry = busy || machines.values().any(|m| m["status"] == "unavailable");
         updates = json!(machines);
     }
-    let mut models = Value::Null;
-    if policy.models {
-        models = models::maintain(pool, state, if_due, policy.qualify, permissions)
-            .unwrap_or_else(|_| json!({"status":"unavailable"}));
-        retry |= models["status"] == "unavailable";
-    }
     let mut changelogs = Value::Null;
     if policy.news {
         // An edited mission is not the one that was approved. Keep reading, and
@@ -448,7 +428,7 @@ fn maintain(
             state,
             &policy.news_readers,
             approved.map(|i| &i.with),
-            &reading,
+            &permissions,
         )
         .unwrap_or_else(|_| json!({"status":"unavailable"}));
         if policy.improve.is_some() && approved.is_none() {
@@ -494,7 +474,7 @@ fn maintain(
     };
     save(&policy.receipt(state)?, &last)?;
     Ok(
-        json!({"version":1,"status":"complete","last":last,"integrations":integrations,"models":models,"news":changelogs,"next_at":policy.next(state)?}),
+        json!({"version":1,"status":"complete","last":last,"integrations":integrations,"news":changelogs,"next_at":policy.next(state)?}),
     )
 }
 

@@ -441,7 +441,7 @@ impl View<'_> {
             (None, Some(host)) => host.into(),
             _ => pretty(id),
         });
-        let model = |r: &Resource| r.follow.is_some() || r.argument(|a| a == "--model").is_some();
+        let model = |r: &Resource| r.argument(|a| a == "--model").is_some();
         let kind = match billing {
             _ if mark == Some("claude-duet") => "Persistent agent",
             Some("credit") => "API credit",

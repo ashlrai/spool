@@ -1,7 +1,7 @@
 //! Read-only summaries of dispatches. The private reply map, source trees,
 //! mission text, command arguments and conversation history are never decoded.
 use crate::{
-    init, queue,
+    models, queue,
     spec::{Map, Pool, hash, identifier, unique_map},
     store::now,
 };
@@ -41,8 +41,6 @@ struct Receipt {
     pool_sha256: String,
     status: String,
     units: u64,
-    #[serde(default)]
-    live: bool,
     candidate_sha256: Option<String>,
     events: Vec<Event>,
 }
@@ -60,12 +58,12 @@ struct Event {
 #[serde(default)]
 struct Detail {
     pool_sha256: Option<String>,
-    family: Option<String>,
     step: u8,
     role: String,
     worker: String,
     workers: Vec<String>,
     writer: String,
+    model: Option<String>,
     original_writer: Option<String>,
     units: u64,
     tokens: Option<u32>,
@@ -75,8 +73,6 @@ struct Detail {
     snapshot_sha256: Option<String>,
     #[serde(deserialize_with = "unique_map")]
     groups: Map<String>,
-    #[serde(deserialize_with = "unique_map")]
-    models: Map<String>,
     #[serde(deserialize_with = "unique_map")]
     worker_units: Map<u32>,
 }
@@ -123,12 +119,7 @@ impl Detail {
         ensure!((1..=16).contains(&count) && (1..=8).contains(&self.step));
         ensure!(self.role == "reader" || (self.role == "writer" && count == 1));
         ensure!((count as u64..=count as u64 * u64::from(u32::MAX)).contains(&self.units));
-        for key in self
-            .groups
-            .keys()
-            .chain(self.models.keys())
-            .chain(self.worker_units.keys())
-        {
+        for key in self.groups.keys().chain(self.worker_units.keys()) {
             ensure!(self.workers.contains(key));
         }
         let mut rows = Vec::with_capacity(count);
@@ -147,8 +138,6 @@ impl Detail {
                 identifier(group)?;
                 ensure!(current.is_none_or(|r| r.group == *group));
             }
-            let model = self.models.get(worker);
-            ensure!(model.is_none_or(|id| crate::models::clean_id(id)));
             let units = if !self.worker_units.is_empty() {
                 let units = *self.worker_units.get(worker).context("units")?;
                 ensure!(units > 0 && current.is_none_or(|r| r.units == units));
@@ -165,7 +154,7 @@ impl Detail {
                 Route {
                     worker: worker.clone(),
                     group: group.cloned(),
-                    model: model.cloned(),
+                    model: None,
                 },
                 units,
             ));
@@ -176,34 +165,6 @@ impl Detail {
 }
 
 impl Receipt {
-    fn qualification(&self, control_hash: &str) -> bool {
-        if !self.live || !self.id.strip_prefix("model-").is_some_and(digest) {
-            return false;
-        }
-        let mut dispatches = self.events.iter().filter(|e| e.event == "dispatch");
-        let Some(dispatch) = dispatches.next() else {
-            return false;
-        };
-        let d = &dispatch.detail;
-        // A quota stop can be followed by a retry of the same dispatch.
-        let repeated = dispatches.all(|e| {
-            let r = &e.detail;
-            (r.step, &r.role, &r.models, &r.family) == (d.step, &d.role, &d.models, &d.family)
-        });
-        repeated
-            && d.role == "writer"
-            && d.models.len() == 1
-            && match &d.family {
-                Some(family) => family == "model-qualification",
-                // Older qualifications can be identified by the exact
-                // bundled control. A user-supplied ID prefix is insufficient.
-                None => self.events.iter().any(|e| {
-                    e.event == "baseline"
-                        && e.detail.snapshot_sha256.as_deref() == Some(control_hash)
-                }),
-            }
-    }
-
     // Validate each run before mutating any aggregates. A dispatch accounts
     // for each worker once. Only the matching writer's joined reply can own
     // the subsequent check, including a same-step retry after a quota stop.
@@ -226,7 +187,7 @@ impl Receipt {
         let mut calls: Vec<Call> = Vec::new();
         let mut batch: Option<(usize, &Detail)> = None;
         let mut writer: Option<(usize, u8)> = None;
-        let mut prior: Option<Route> = None;
+        let mut prior: Option<usize> = None;
         let mut transfer: Option<&Detail> = None;
         let mut charged = 0_u64;
         let mut verified = false;
@@ -269,11 +230,12 @@ impl Receipt {
                                     }
                                 }
                             } else {
-                                source = last.filter(|r| r.worker != route.worker);
+                                let last = last.map(|i: usize| &calls[i].route);
+                                source = last.filter(|r| r.worker != route.worker).cloned();
                             }
                         }
                         if is_writer {
-                            prior = Some(route.clone());
+                            prior = Some(calls.len());
                         }
                         calls.push(Call {
                             route,
@@ -308,6 +270,8 @@ impl Receipt {
                         .find(|c| c.route.worker == d.worker)
                         .context("unexpected worker")?;
                     ensure!(call.outcome.is_none());
+                    ensure!(d.model.as_deref().is_none_or(models::clean_id));
+                    call.route.model.clone_from(&d.model);
                     call.outcome = Some(match event.event.as_str() {
                         "reply" => {
                             call.tokens = d.tokens;
@@ -469,7 +433,6 @@ struct Report {
     current: Stats,
     previous: Stats,
     lead: Stats,
-    qualifications: Stats,
     workers: Map<Stats>,
     groups: Map<Stats>,
     models: Map<Stats>,
@@ -512,14 +475,8 @@ impl Report {
         }
     }
 
-    fn include(
-        &mut self,
-        calls: Vec<Call>,
-        previous: bool,
-        lead: bool,
-        qualification: bool,
-    ) -> bool {
-        let total = self.workload.calls + self.lead.calls + self.qualifications.calls;
+    fn include(&mut self, calls: Vec<Call>, previous: bool, lead: bool) -> bool {
+        let total = self.workload.calls + self.lead.calls;
         if total + calls.len() as u64 > MAX_CALLS {
             self.coverage.truncated = true;
             return false;
@@ -529,10 +486,6 @@ impl Report {
         for c in &calls {
             if lead {
                 self.lead.add(serial, c, previous, true);
-                continue;
-            }
-            if qualification {
-                self.qualifications.add(serial, c, previous, true);
                 continue;
             }
             self.workload.add(serial, c, previous, true);
@@ -561,7 +514,6 @@ impl Report {
             &mut self.current,
             &mut self.previous,
             &mut self.lead,
-            &mut self.qualifications,
         ]
         .into_iter()
         .chain(self.trend.iter_mut().map(|d| &mut d.stats))
@@ -630,10 +582,6 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
         }
     }
     paths.sort_unstable();
-    let control = hash(&Map::from([(
-        "slots.py".to_owned(),
-        init::SOURCE.to_owned(),
-    )]))?;
     let mut bytes = Vec::new();
     let mut left = MAX_SCAN;
     for (i, (_, id, size)) in paths.into_iter().enumerate() {
@@ -654,11 +602,8 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
             let previous = receipt.pool_sha256 != report.pool_sha256;
             let mut calls = receipt.calls(&id, (!previous).then_some(pool))?;
             calls.retain(|c| (report.since..=report.as_of).contains(&c.at));
-            let qualification = receipt.qualification(&control);
             // The marker only decides where calls in the window are counted.
-            // The receipt alone already decides that for a qualification.
             let lead = !calls.is_empty()
-                && !qualification
                 && match dir.join("lead.json").symlink_metadata() {
                     Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
                     meta => {
@@ -666,7 +611,7 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
                         true
                     }
                 };
-            Ok(report.include(calls, previous, lead, qualification))
+            Ok(report.include(calls, previous, lead))
         })();
         match result {
             Ok(true) => {}

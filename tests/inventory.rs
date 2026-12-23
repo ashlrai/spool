@@ -907,7 +907,6 @@ fn upkeep_is_disabled_until_an_exact_valid_policy_is_saved_and_can_be_revoked() 
         &["upkeep", "configure", "--spool-cli", "--host", PEER],
         "invalid or empty",
     );
-    p.reject(&["upkeep", "configure", "--qualify"], "--models");
     p.reject(&["upkeep", "configure", "--spool-desktop"], "--spool-cli");
     p.reject(&["upkeep", "configure", "--source"], "--spool-desktop");
     p.reject(

@@ -244,7 +244,7 @@ pub fn observe(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -> Re
         let windows=group.windows.iter().chain(&r.windows).collect::<BTreeSet<_>>();
         Some((id.clone(),json!({"host":host,"enabled":!r.disabled,"kind":kind,"provider":provider,"group":r.group,
             "billing":group.billing,"probe":r.probe,"target":r.target,"capabilities":r.capabilities,"windows":windows,
-            "model":r.follow.as_ref().and_then(|t|t.active.as_ref()).map(|a| &a.model)})))
+            "model":r.argument(|a|a=="--model")})))
     }).collect();
     Ok(
         json!({"version":1,"as_of":now(),"pool_sha256":hash(pool)?,"machines":machines,"routes":routes}),

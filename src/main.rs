@@ -203,8 +203,6 @@ enum Command {
     As(accounts::As),
     /// See what every agent is doing and how its recent calls ended.
     Activity(activity::Options),
-    /// See new models and try them before they get work.
-    Models(models::Options),
     /// Solve a public challenge, or check an answer offline.
     Community {
         #[command(subcommand)]
@@ -536,7 +534,6 @@ fn app(cli: Cli) -> Result<Value> {
                 | queue::Command::Discover(_)
                 | queue::Command::Repair(_)
         ),
-        Command::Models(opts) => opts.online(),
         Command::Access(opts) => opts.refresh,
         Command::Integrations(opts) => opts.refresh,
         Command::Providers(opts) => opts.refresh,
@@ -597,7 +594,7 @@ fn app(cli: Cli) -> Result<Value> {
     if let Command::Words { action } = cmd {
         return words::run(action, state);
     }
-    let mut pool: Pool = read(&path)?;
+    let pool: Pool = read(&path)?;
     pool.validate()?;
     if let Command::Bus(options) = cmd {
         return team::bus::run(&pool, state, options, &path);
@@ -620,10 +617,6 @@ fn app(cli: Cli) -> Result<Value> {
     if let Command::Upkeep { command } = cmd {
         return upkeep::run(&pool, state, command);
     }
-    if let Command::Models(options) = cmd {
-        return models::run(&pool, state, options);
-    }
-    models::attach(&mut pool, state)?;
     if let Command::News { action } = cmd {
         return news::run(&pool, state, action);
     }

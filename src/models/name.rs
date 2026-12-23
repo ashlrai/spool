@@ -106,10 +106,8 @@ pub fn asked(r: &Resource) -> Use {
         return pick.uses.clone();
     }
     let own = |flag: &str| r.argument(|a| a == flag).map(str::to_owned);
-    // A followed model takes the place of the one in the command.
-    let active = r.follow.as_ref().and_then(|t| t.active.as_ref());
     Use {
-        model: active.map(|a| a.model.clone()).or_else(|| own("--model")),
+        model: own("--model"),
         effort: own("--effort"),
         fast: r.own().iter().any(|a| a == "--fast").then_some(true),
     }

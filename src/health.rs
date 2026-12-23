@@ -37,7 +37,6 @@ pub fn authorize(pool: &Pool, permissions: &Permissions, id: &str) -> Result<()>
         r.target.is_none() || permissions.live,
         "execution target requires --live: {id}"
     );
-    crate::models::require_ready(r)?;
     Ok(())
 }
 
