@@ -682,6 +682,36 @@ fn app_names_match_case_insensitively_beyond_ascii() {
 }
 
 #[test]
+fn closing_an_installed_app_is_refused_before_touching_it() {
+    let project = Project::new();
+    let (code, answer, why) = project.spool(&["hands", "--worker", "maker", "close", "Notes"]);
+    assert_eq!((code, answer.as_str()), (2, ""));
+    assert_eq!(why, "Notes is not yours to close. Leave it open.\n");
+    let mut find = Command::new("find");
+    let found = find
+        .arg(project.path())
+        .args(["-name", "hands.jsonl"])
+        .output()
+        .unwrap();
+    let path = String::from_utf8(found.stdout).unwrap();
+    let lines: Vec<Value> = fs::read_to_string(path.trim())
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(
+        lines[0]["detail"],
+        json!({
+            "worker": "maker",
+            "did": "close",
+            "app": "Notes",
+            "failed": "Notes is not yours to close. Leave it open.",
+        })
+    );
+}
+
+#[test]
 fn text_is_found_as_it_is_on_screen_and_not_as_it_is_printed() {
     let part = |role: &str, value: &str| view::Part {
         role: role.into(),
