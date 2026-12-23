@@ -79,8 +79,12 @@ class NativeTests(unittest.TestCase):
                 self.assertEqual(bundle.native_target(kind), target)
                 for other in bundle.TARGETS:
                     if target != other:
-                        with self.assertRaises(ValueError):
-                            bundle.native_target(kind, other)
+                        if (kind == "app" and target == "aarch64-apple-darwin"
+                                and other == "x86_64-apple-darwin"):
+                            self.assertEqual(bundle.native_target(kind, other), other)
+                        else:
+                            with self.assertRaises(ValueError):
+                                bundle.native_target(kind, other)
                 with self.assertRaises(ValueError):
                     bundle.native_target("app" if kind != "app" else "deb")
         with patch.object(bundle.install, "host", return_value=None):

@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, type Page } from '@playwright/test'
 import { visit } from './app'
+import { demo, offered } from './demo'
 import { createFleet, nativeBridge, test } from './native'
 import type { Operation, Reading, Snapshot, TopologyReport, Worker } from '../src/types'
 
@@ -202,6 +203,17 @@ for(const watched of [false,true])test('a factory whose accounts are '+(watched?
   await expect(page.locator('.rsRow',{hasText:'Off'})).toHaveCount(5)
   await page.getByRole('button',{name:watched?'Create a factory':'Connect an account'}).click()
   await expect(page.getByRole('dialog')).toContainText('Open an existing pool')
+})
+
+test('an account that is called like its tool says so once',async({page})=>{
+  const {uses,...like}=offered.workers!.grok
+  await demo(page,{snapshot:{...offered,workers:{...offered.workers,muse:{...like,provider:'muse',account:'Muse Code'}}}})
+  await visit(page,'Everything')
+  const muse=row(page,'Muse Code')
+  await expect(muse.locator('.rsWho')).toHaveText('Muse CodeSubscription')
+  await expect(muse.locator('.rsWhat')).toHaveText('')
+  // One that has a name of its own still says which tool it is.
+  await expect(row(page,'Grok subscription').locator('.rsWhat')).toHaveText('Grok')
 })
 
 test('whatever keeps an agent from work is said beside it in plain words, and only once',async({page})=>{

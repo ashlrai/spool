@@ -137,7 +137,7 @@ const improve={...head,paused:false,running:true,waiting:9,branch:'spool/improve
   open:running.map((_,i)=>change(i,i%4===3?'landing':'writing',{title:undefined,by:undefined,judged_by:undefined})),landings:Array.from({length:24},(_,i)=>change(20+i,'landed',{commit:'a1b2c3d4e5f6',...i<7?{judged_by:undefined}:i===8&&{fault:'A date without a year: It reads the day as the year.'}})),
   refusals:Array.from({length:6},(_,i)=>change(50+i,'refused',{why:'The test passes with the old code too, so it proves nothing.'})),
   workers:writers.map((id,i)=>({id,landed:60>>i,closed:70>>i})),areas:areas.map((id,i)=>({id,landed:20-i,closed:24-i,resting:i%6===5,missing:i===9?'src/keys.py':null})),
-  delivery:{stage:'merged',commit:'a1b2c3d4e5f6',number:41,merged:40,released:'0.4.1',then:'released',waits:['Keep the order of equal results','Say which row has no price'],last:{at:now-4*hour,titles:['Read dates with two digits for the year']}},
+  delivery:{stage:'merged',commit:'a1b2c3d4e5f6',number:41,merged:40,released:'0.4.1',waits:['Keep the order of equal results','Say which row has no price'],last:{at:now-4*hour,titles:['Read dates with two digits for the year']}},
   issues:{open:[{id:12,title:'The export forgets the last row',status:'queued'}]}}
 
 const agents=[['operator','human','spool','desktop'],['leader','leader','spool','leader'],['claude','worker','claude','cli'],['devin','worker','devin','cli'],['grok','agent','grok','grok-bot']].map(([id,role,provider,channel],i)=>({id,role,provider,channel,...role==='worker'&&{worker:id==='claude'?'opus':id,parent:'leader'},pending:i%2}))
