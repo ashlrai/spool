@@ -17,13 +17,21 @@ fn terminal(r: &Record) -> bool {
     matches!(r.status.as_str(), "verified" | "failed")
 }
 
+fn has_proof(path: &Path) -> Result<bool> {
+    match path.symlink_metadata() {
+        Ok(_) => Ok(true),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err.into()),
+    }
+}
+
 // Completions are immutable. Record a separate digest for the entire receipt,
 // including events and private replies. Mutable turns stay resumable through
 // the engine's original input binding and outstanding reservation checks.
 pub(super) fn save_completion(r: &Record, dir: &Path, s: &Snapshot) -> Result<()> {
     if s.pool_sha256.is_some() && terminal(r) {
         let path = dir.join("lead-completion.json");
-        if !path.try_exists()? {
+        if !has_proof(&path)? {
             save(&path, &json!({"version":1,"sha256":hash(r)?}))?;
         }
         verify_completion(r, dir, s)?;
@@ -33,7 +41,7 @@ pub(super) fn save_completion(r: &Record, dir: &Path, s: &Snapshot) -> Result<()
 
 pub(super) fn verify_completion(r: &Record, dir: &Path, s: &Snapshot) -> Result<()> {
     let path = dir.join("lead-completion.json");
-    if !path.try_exists()? {
+    if !has_proof(&path)? {
         return Ok(());
     }
     let proof: Value = checkpoint(&path)?;
@@ -67,7 +75,14 @@ fn status(dir: &Path, r: &Record, ledger: &Ledger) -> Result<(&'static str, u64)
         "verified" if hold.is_none() => "verified",
         "failed" if hold.is_none() => "failed",
         "abandoned" if hold.is_none() => "abandoned",
-        "uncertain" if hold.is_some() => "uncertain",
+        "held" if hold.is_none() => "held",
+        "uncertain" if hold.is_some() => {
+            if idle(dir)? {
+                "uncertain"
+            } else {
+                "running"
+            }
+        }
         "running" | "paused" | "uncertain" if r.status == "running" || hold.is_none() => {
             if !idle(dir)? {
                 "running"
@@ -93,6 +108,15 @@ fn project(
     include_text: bool,
     oldest: Option<&(u64, SystemTime, String)>,
 ) -> Result<Option<(u64, SystemTime, Value)>> {
+    let map = dir.join(MAP_REPLY);
+    if has_proof(&map)? {
+        let reply: MapReply = checkpoint(&map)?;
+        if reply.pool_sha256 != pool_hash {
+            return Ok(None);
+        }
+        let modified = map.metadata()?.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        return Ok(Some((reply.at, modified, reply.row(id, include_text))));
+    }
     let path = dir.join("record.json");
     let s: Snapshot = checkpoint(&dir.join("lead.json"))?;
     if s.pool_sha256.as_ref().is_some_and(|h| h != pool_hash) {
@@ -128,9 +152,8 @@ fn project(
         "invalid leader plan"
     );
     // A coordinator can stop after the final record but before its proof.
-    let unsealed = terminal(&r)
-        && s.pool_sha256.is_some()
-        && !dir.join("lead-completion.json").try_exists()?;
+    let unsealed =
+        terminal(&r) && s.pool_sha256.is_some() && !has_proof(&dir.join("lead-completion.json"))?;
     verify_completion(&r, dir, &s)?;
     let (mut state, units) = status(dir, &r, ledger)?;
     let (writer, handoffs) = r.route();
@@ -164,7 +187,7 @@ fn project(
     let files = s.files()?;
     // The verifier includes this executable's path. A different installation
     // may read a turn without being able to continue its exact mission.
-    let resume = if matches!(state, "paused" | "interrupted")
+    let resume = if matches!(state, "paused" | "interrupted" | "held")
         && s.grants.is_empty()
         && !id.starts_with('-')
         && r.input_sha256 == hash(&(&s.mission()?, &files, &Map::<String>::new()))?
@@ -177,11 +200,14 @@ fn project(
     // Resuming saves the proof without a new call. Until then, hide the result.
     let value = if unsealed { Value::Null } else { value };
     let mut row = json!({"id":id,"at":at,"status":state,"units":units,"writer":writer,
-        "uses":value["uses"],"elapsed_ms":value["elapsed_ms"],"bills":value["bills"],"handoffs":handoffs,"action":value["action"],"resume":resume});
+        "uses":value["uses"],"elapsed_ms":value["elapsed_ms"],"bills":value["bills"],"looked":value["looked"],"handoffs":handoffs,"action":value["action"],"resume":resume});
     s.add_focus_metadata(&mut row);
     if include_text {
         row["message"] = json!(s.request.message);
         row["answer"] = value["answer"].clone();
+    }
+    if s.quotes(&r) {
+        row["quoted"] = json!(true);
     }
     Ok(Some((at, modified, row)))
 }
@@ -190,16 +216,28 @@ pub(super) fn list(pool: &Pool, state: &Path, limit: usize, include_text: bool) 
     let runs = state.join("runs");
     let mut unreadable = 0usize;
     let mut turns = std::collections::BTreeMap::new();
-    if runs.try_exists()? {
-        ensure!(runs.symlink_metadata()?.is_dir(), "invalid run directory");
+    let exists = match runs.symlink_metadata() {
+        Ok(meta) => {
+            ensure!(meta.is_dir(), "invalid run directory");
+            true
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+        Err(err) => return Err(err.into()),
+    };
+    if exists {
         let ledger = Ledger::load(state)?;
         let revision = hash(pool)?;
+        let steps = acts::rows(state);
         // Newest first, so older turns can skip their receipts. The runs of jobs
         // are no turns, and there can be thousands of them.
         let mut files = fs::read_dir(runs)?.collect::<std::io::Result<Vec<_>>>()?;
         files.retain(|f| !f.file_name().to_string_lossy().starts_with("q-"));
         files.sort_by_cached_key(|f| {
-            let meta = f.path().join("record.json").metadata();
+            let dir = f.path();
+            let meta = dir
+                .join("record.json")
+                .metadata()
+                .or_else(|_| dir.join(MAP_REPLY).metadata());
             std::cmp::Reverse(meta.and_then(|m| m.modified()).ok())
         });
         for file in files {
@@ -210,20 +248,30 @@ pub(super) fn list(pool: &Pool, state: &Path, limit: usize, include_text: bool) 
                 continue;
             }
             let dir = file.path();
-            match dir.join("lead.json").symlink_metadata() {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            match has_proof(&dir.join("lead.json")).and_then(|lead| {
+                if lead {
+                    Ok(true)
+                } else {
+                    has_proof(&dir.join(MAP_REPLY))
+                }
+            }) {
+                Ok(false) => continue,
                 Err(_) => {
                     unreadable += 1;
                     continue;
                 }
-                Ok(_) => {}
+                Ok(true) => {}
             }
             let oldest = turns.keys().next().filter(|_| turns.len() == limit);
             // Never include a parser diagnostic or a corrupt turn's ID.
             match project(pool, &revision, &ledger, &dir, &id, include_text, oldest) {
                 Err(_) => unreadable += 1,
                 Ok(None) => {}
-                Ok(Some((at, modified, row))) => {
+                Ok(Some((at, modified, mut row))) => {
+                    let steps = acts::of(&steps, &id);
+                    if include_text && !steps.is_empty() {
+                        row["steps"] = json!(steps);
+                    }
                     turns.insert((at, modified, id), row);
                     if turns.len() > limit {
                         turns.pop_first();

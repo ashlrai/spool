@@ -3,7 +3,7 @@
 mod spend;
 
 use crate::{
-    flow, init,
+    flow, models,
     prices::Used,
     spec::{Map, Pool, hash, identifier, unique_map},
     store::{now, record_head, spread},
@@ -43,8 +43,6 @@ struct Receipt {
     pool_sha256: String,
     status: String,
     units: u64,
-    #[serde(default)]
-    live: bool,
     candidate_sha256: Option<String>,
     events: Vec<Event>,
 }
@@ -85,8 +83,6 @@ struct Detail {
     groups: Map<String>,
     #[serde(deserialize_with = "unique_map")]
     billing: Map<String>,
-    #[serde(deserialize_with = "unique_map")]
-    models: Map<String>,
     #[serde(deserialize_with = "unique_map")]
     worker_units: Map<u32>,
 }
@@ -141,7 +137,6 @@ impl Detail {
             .groups
             .keys()
             .chain(self.billing.keys())
-            .chain(self.models.keys())
             .chain(self.worker_units.keys())
         {
             ensure!(self.workers.contains(key));
@@ -163,8 +158,10 @@ impl Detail {
                 ensure!(current.is_none_or(|r| r.group == *group));
             }
             let paid = pool.and_then(|p| Some(&p.groups.get(group?)?.billing));
-            let model = self.models.get(worker);
-            ensure!(model.is_none_or(|id| crate::models::clean_id(id)));
+            let billing = self.billing.get(worker).or(paid);
+            if let Some(billing) = billing {
+                ensure!(paid.is_none_or(|p| p == billing));
+            }
             let units = if !self.worker_units.is_empty() {
                 let units = *self.worker_units.get(worker).context("units")?;
                 ensure!(units > 0 && current.is_none_or(|r| r.units == units));
@@ -181,8 +178,8 @@ impl Detail {
                 Route {
                     worker: worker.clone(),
                     group: group.cloned(),
-                    billing: self.billing.get(worker).or(paid).cloned(),
-                    model: model.cloned(),
+                    billing: billing.cloned(),
+                    model: None,
                 },
                 units,
             ));
@@ -193,34 +190,6 @@ impl Detail {
 }
 
 impl Receipt {
-    fn qualification(&self, control_hash: &str) -> bool {
-        if !self.live || !self.id.strip_prefix("model-").is_some_and(digest) {
-            return false;
-        }
-        let mut dispatches = self.events.iter().filter(|e| e.event == "dispatch");
-        let Some(dispatch) = dispatches.next() else {
-            return false;
-        };
-        let d = &dispatch.detail;
-        // A quota stop can be followed by a retry of the same dispatch.
-        let repeated = dispatches.all(|e| {
-            let r = &e.detail;
-            (r.step, &r.role, &r.models, &r.family) == (d.step, &d.role, &d.models, &d.family)
-        });
-        repeated
-            && d.role == "writer"
-            && d.models.len() == 1
-            && match &d.family {
-                Some(family) => family == "model-qualification",
-                // Older qualifications can be identified by the exact
-                // bundled control. A user-supplied ID prefix is insufficient.
-                None => self.events.iter().any(|e| {
-                    e.event == "baseline"
-                        && e.detail.snapshot_sha256.as_deref() == Some(control_hash)
-                }),
-            }
-    }
-
     // Validate each run before mutating any aggregates. A dispatch accounts
     // for each worker once. Only the matching writer's joined reply can own
     // the subsequent check, including a same-step retry after a quota stop.
@@ -237,13 +206,16 @@ impl Receipt {
                 | "already_passing"
         ));
         let first = self.events.first().context("plan")?;
+        let mut pools = self.events.iter().rev();
+        let pool_was = pools.find(|e| e.event == "pool_changed").unwrap_or(first);
         ensure!(
-            first.event == "plan" && first.detail.pool_sha256.as_ref() == Some(&self.pool_sha256)
+            first.event == "plan"
+                && pool_was.detail.pool_sha256.as_ref() == Some(&self.pool_sha256)
         );
         let mut calls: Vec<Call> = Vec::new();
         let mut batch: Option<(usize, &Detail)> = None;
         let mut writer: Option<(usize, u8)> = None;
-        let mut prior: Option<Route> = None;
+        let mut prior: Option<usize> = None;
         let mut transfer: Option<&Detail> = None;
         let mut charged = 0_u64;
         let mut verified = false;
@@ -287,11 +259,12 @@ impl Receipt {
                                     }
                                 }
                             } else {
-                                source = last.filter(|r| r.worker != route.worker);
+                                let last = last.map(|i: usize| &calls[i].route);
+                                source = last.filter(|r| r.worker != route.worker).cloned();
                             }
                         }
                         if is_writer {
-                            prior = Some(route.clone());
+                            prior = Some(calls.len());
                         }
                         calls.push(Call {
                             route,
@@ -328,6 +301,7 @@ impl Receipt {
                         .find(|c| c.route.worker == d.worker)
                         .context("unexpected worker")?;
                     ensure!(call.outcome.is_none());
+                    call.route.model = d.model.clone().filter(|id| models::clean_id(id));
                     call.ended = Some(event.clone());
                     call.outcome = Some(match event.event.as_str() {
                         "reply" => {
@@ -490,7 +464,6 @@ struct Report {
     current: Stats,
     previous: Stats,
     lead: Stats,
-    qualifications: Stats,
     workers: Map<Stats>,
     groups: Map<Stats>,
     models: Map<Stats>,
@@ -542,14 +515,8 @@ impl Report {
         }
     }
 
-    fn include(
-        &mut self,
-        calls: Vec<Call>,
-        previous: bool,
-        lead: bool,
-        qualification: bool,
-    ) -> bool {
-        let total = self.workload.calls + self.lead.calls + self.qualifications.calls;
+    fn include(&mut self, calls: Vec<Call>, previous: bool, lead: bool) -> bool {
+        let total = self.workload.calls + self.lead.calls;
         if total + calls.len() as u64 > MAX_CALLS {
             self.coverage.truncated = true;
             return false;
@@ -560,10 +527,6 @@ impl Report {
         for c in &calls {
             if lead {
                 self.lead.add(serial, c, previous, true);
-                continue;
-            }
-            if qualification {
-                self.qualifications.add(serial, c, previous, true);
                 continue;
             }
             self.workload.add(serial, c, previous, true);
@@ -592,7 +555,6 @@ impl Report {
             &mut self.current,
             &mut self.previous,
             &mut self.lead,
-            &mut self.qualifications,
         ]
         .into_iter()
         .chain(self.trend.iter_mut().map(|d| &mut d.stats))
@@ -615,15 +577,24 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
     for dir in [state, &runs] {
         match dir.symlink_metadata() {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            meta => ensure!(
-                meta.with_context(|| format!(
-                    "could not read {}. Check its permissions, then retry",
-                    state.display()
-                ))?
-                .is_dir(),
-                "{} is not a directory. Move it, or replace a link with its target, then retry",
-                dir.display()
-            ),
+            meta => {
+                let meta = meta.with_context(|| {
+                    format!(
+                        "could not read {}. Check its permissions, then retry",
+                        state.display()
+                    )
+                })?;
+                ensure!(
+                    !meta.is_symlink(),
+                    "{} is a symbolic link, not a directory. Replace it with its target, then retry",
+                    dir.display()
+                );
+                ensure!(
+                    meta.is_dir(),
+                    "{} is not a directory. Move it, then retry",
+                    dir.display()
+                );
+            }
         }
     }
     // A run is saved after each of its calls, so one last saved before the window
@@ -662,10 +633,6 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
     records.sort_unstable();
     report.coverage.truncated |= records.len() > RECORD_LIMIT;
     records.truncate(RECORD_LIMIT);
-    let control = hash(&Map::from([(
-        "slots.py".to_owned(),
-        init::SOURCE.to_owned(),
-    )]))?;
     let (since, as_of) = (report.since, report.as_of);
     let revision = report.pool_sha256.clone();
     // Don't leak parse diagnostics, raw identifiers or filesystem paths.
@@ -676,11 +643,8 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
         let previous = receipt.pool_sha256 != revision;
         let mut calls = receipt.calls(id, (!previous).then_some(pool))?;
         calls.retain(|c| (since..=as_of).contains(&c.at));
-        let qualification = receipt.qualification(&control);
         // The marker only decides where calls in the window are counted.
-        // The receipt alone already decides that for a qualification.
         let lead = !calls.is_empty()
-            && !qualification
             && match dir.join("lead.json").symlink_metadata() {
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
                 meta => {
@@ -688,12 +652,12 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
                     true
                 }
             };
-        Ok((calls, previous, lead, qualification))
+        Ok((calls, previous, lead))
     });
     for row in read {
         match row {
-            Ok((calls, previous, lead, qualification)) => {
-                if !report.include(calls, previous, lead, qualification) {
+            Ok((calls, previous, lead)) => {
+                if !report.include(calls, previous, lead) {
                     break;
                 }
             }
@@ -719,15 +683,25 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let mut report = report.finalize()?;
     report["spend"] = spend;
     // Always the last day, because they say what is slow now.
-    let (way, places) = (flow::report(state), flow::places::report(state)?);
-    let says = [&way, &places]
-        .into_iter()
-        .filter_map(|part| part["says"].as_str());
+    let requests = flow::requests::report(state);
+    let (mut way, places) = (flow::report(state), flow::places::report(state)?);
+    let longest = way["longest"].as_str();
+    if let Some(does) = longest.and_then(|part| crate::queue::improve::does(state, part)) {
+        way["does"] = does.into();
+    }
+    let says = [
+        &way["says"],
+        &way["does"],
+        &requests["says"],
+        &places["says"],
+    ];
+    let says = says.into_iter().filter_map(Value::as_str);
     let says = says.collect::<Vec<_>>().join(" ");
     if !says.is_empty() {
         report["says"] = says.into();
     }
     (report["way"], report["places"]) = (way, places);
+    report["requests"] = requests;
     if !opts.all {
         report.as_object_mut().map(|row| row.remove("trend"));
         report["more"] = "trend with --all".into();

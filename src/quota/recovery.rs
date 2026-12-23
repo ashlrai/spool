@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 const CONFIRM_SECONDS: u64 = 30;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "state", rename_all = "snake_case")]
 pub(super) enum Receipt {
     Pending {
         pool: [u8; 32],
@@ -51,7 +51,6 @@ impl Receipt {
 /// Only an explicit rolling policy may confirm a second return. The normal
 /// receipt remains the last completed return across failed or passive polls.
 #[derive(Default, Clone, Copy, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct Rolling {
     repeats: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -729,6 +728,53 @@ mod tests {
         Ok(())
     }
 
+    fn interrupt(
+        mode: &str,
+        p: &mut Pool,
+        l: &mut Ledger,
+        at: u64,
+        bps: u16,
+        cooldown: u64,
+    ) -> Result<()> {
+        match mode {
+            "passive" => l.usage.observe(p, "week", bps, 500, at, at)?,
+            "plain" => {
+                poll(p, l, at, bps)?;
+            }
+            "stale" => {}
+            "cooldown" => {
+                l.cooldowns.insert("plan".into(), cooldown);
+            }
+            "account" => p.groups.get_mut("plan").unwrap().limit += 1,
+            "failed" => l.block_window(
+                "week",
+                MeterFailure {
+                    at,
+                    passive: false,
+                    disabled: false,
+                },
+            ),
+            "zero" => {
+                poll(p, l, at, 0)?;
+            }
+            "pending" => {
+                l.pending.insert(
+                    "job".into(),
+                    Reservation {
+                        groups: vec!["plan".into()],
+                        step: 1,
+                        role: "writer".into(),
+                        total_units: 3,
+                        until: None,
+                        first: false,
+                    },
+                );
+            }
+            _ => unreachable!(),
+        }
+        Ok(())
+    }
+
     #[test]
     fn interruptions_never_turn_a_repeat_into_an_unspent_first_return() -> Result<()> {
         for mode in [
@@ -741,41 +787,7 @@ mod tests {
             let first = rolling(&p, &mut l, 32, 5000)?;
             rolling(&p, &mut l, 33, 0)?;
             rolling(&p, &mut l, 34, 7000)?;
-            match mode {
-                "passive" => l.usage.observe(&p, "week", 7000, 500, 35, 35)?,
-                "plain" => {
-                    poll(&p, &mut l, 35, 7000)?;
-                }
-                "stale" => {}
-                "cooldown" => {
-                    l.cooldowns.insert("plan".into(), 40);
-                }
-                "account" => p.groups.get_mut("plan").unwrap().limit += 1,
-                "failed" => l.block_window(
-                    "week",
-                    MeterFailure {
-                        at: 35,
-                        passive: false,
-                        disabled: false,
-                    },
-                ),
-                "zero" => {
-                    rolling(&p, &mut l, 35, 0)?;
-                }
-                "pending" => {
-                    l.pending.insert(
-                        "busy".into(),
-                        Reservation {
-                            groups: vec!["plan".into()],
-                            step: 1,
-                            role: "writer".into(),
-                            total_units: 3,
-                            until: None,
-                        },
-                    );
-                }
-                _ => unreachable!(),
-            }
+            interrupt(mode, &mut p, &mut l, 35, 7000, 40)?;
             let at = if mode == "stale" { 125 } else { 65 };
             let held = rolling(&p, &mut l, at, 8000)?;
             assert_eq!(held["remaining"], 0, "{mode}");
@@ -836,44 +848,13 @@ mod tests {
     #[test]
     fn invalidated_pairs_require_new_evidence() -> Result<()> {
         for mode in [
-            "failure", "passive", "zero", "stale", "account", "pending", "cooldown",
+            "failed", "passive", "zero", "stale", "account", "pending", "cooldown",
         ] {
             let mut p = pool();
             let mut l = Ledger::default();
             poll(&p, &mut l, 10, 0)?;
             poll(&p, &mut l, 11, 9000)?;
-            match mode {
-                "failure" => l.block_window(
-                    "week",
-                    MeterFailure {
-                        at: 25,
-                        passive: false,
-                        disabled: false,
-                    },
-                ),
-                "passive" => l.usage.observe(&p, "week", 9000, 500, 25, 25)?,
-                "zero" => {
-                    poll(&p, &mut l, 25, 0)?;
-                }
-                "stale" => {}
-                "account" => p.groups.get_mut("plan").unwrap().limit += 1,
-                "pending" => {
-                    l.pending.insert(
-                        "job".into(),
-                        Reservation {
-                            groups: vec!["plan".into()],
-                            step: 1,
-                            role: "writer".into(),
-                            total_units: 3,
-                            until: None,
-                        },
-                    );
-                }
-                "cooldown" => {
-                    l.cooldowns.insert("plan".into(), 200);
-                }
-                _ => unreachable!(),
-            }
+            interrupt(mode, &mut p, &mut l, 25, 9000, 200)?;
             let sample = poll(&p, &mut l, if mode == "stale" { 101 } else { 47 }, 9000)?;
             assert_eq!(sample["remaining"], 0, "{mode}");
             if matches!(mode, "pending" | "cooldown") {

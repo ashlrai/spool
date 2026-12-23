@@ -24,6 +24,11 @@ def require(ok):
         raise ValueError()
 
 
+def require_text(value, limit=128, compact=False):
+    require(isinstance(value, str) and 0 < len(value) <= limit and value.isprintable())
+    require(not compact or value == " ".join(value.split()))
+
+
 def dollars(value):
     require(
         re.fullmatch(
@@ -87,10 +92,30 @@ def next_reset(line, zone, now):
         local = datetime.combine(date, clock)
         if offset == 0:
             # An earlier skipped or repeated clock time should not block
-            # tomorrow's reset. Both possible instants must be safely past.
-            latest = max(local.replace(tzinfo=zone, fold=f).timestamp() for f in (0, 1))
-            if latest // 60 < now // 60:
-                continue
+            # tomorrow's reset. Every real instant must be safely past.
+            # A skipped spring-forward label is past once the clock jumps.
+            real = []
+            bounds = []
+            for fold in (0, 1):
+                aware = local.replace(tzinfo=zone, fold=fold)
+                epoch = aware.timestamp()
+                bounds.append(int(epoch))
+                if datetime.fromtimestamp(epoch, zone).replace(tzinfo=None) == local:
+                    real.append(epoch)
+            if real:
+                if max(real) // 60 < now // 60:
+                    continue
+            else:
+                lo, hi = min(bounds), max(bounds)
+                while hi - lo > 1:
+                    mid = (lo + hi) // 2
+                    same = (
+                        datetime.fromtimestamp(mid, zone).utcoffset()
+                        == datetime.fromtimestamp(lo, zone).utcoffset()
+                    )
+                    lo, hi = (mid, hi) if same else (lo, mid)
+                if hi // 60 <= now // 60:
+                    continue
         reset = timestamp(local, zone)
         # A minute-only label cannot distinguish a pending reset from a stale one.
         require(reset // 60 != now // 60)
@@ -132,14 +157,15 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
     require(source in ("anthropic", "openai"))
     require(isinstance(rows, list) and 1 <= len(rows) <= 32)
     if source == "anthropic":
-        require(isinstance(grant, str) and 0 < len(grant) <= 128 and grant.isprintable())
+        require_text(grant)
     seen = set()
     matched = False
     active = {}
     issued = {}
     for row in rows:
         require(isinstance(row, list) and len(row) == (5 if source == "anthropic" else 4))
-        require(all(isinstance(s, str) and 0 < len(s) <= 256 and s.isprintable() for s in row))
+        for cell in row:
+            require_text(cell, 256)
         require(tuple(row) not in seen)
         seen.add(tuple(row))
         if source == "anthropic":
@@ -156,7 +182,7 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
             received, state, balance, expires = row
             left, total = cents_pair(balance, " / ")
             if state in ("Inactive", "Expired"):
-                # Some providers omit the expiration of an inactive award.
+                # Some providers omit the expiration of an inactive or expired award.
                 start = date_time(received, zone)
                 require(start <= now)
                 if expires != "-":
@@ -202,6 +228,7 @@ def destinations(source, mappings):
     require(mappings)
     for mapping in mappings:
         key, dest = mapping.split("=")
+        require_text(key, compact=True)
         require(re.fullmatch("[a-zA-Z0-9_-]{1,96}", dest))
         require(key not in found and dest not in found.values())
         require(source == "claude" or key == ("weekly" if source == "grok" else "credit"))
@@ -212,10 +239,15 @@ def destinations(source, mappings):
 def normalize(source, rows, zone, now, mappings, grant=None, account=None):
     windows = {}
     require(rows)
-    for key, dest in destinations(source, mappings).items():
+    mapped = destinations(source, mappings)
+    by_label = {}
+    if source == "claude":
+        for row in rows:
+            by_label.setdefault(row[0], []).append(row)
+    for key, dest in mapped.items():
         evidence = None
         if source == "claude":
-            ((_, value, reset),) = [row for row in rows if row[0] == key]
+            ((_, value, reset),) = by_label.get(key, ())
             bps, end = claude_meter(value), next_reset(reset, zone, now)
             if key == "24-hour limit":
                 require(end <= now + 86400)
@@ -233,8 +265,7 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None):
         else:
             require(source in ("openai", "anthropic"))
             if account is not None:
-                require(isinstance(account, str) and 0 < len(account) <= 128 and account.isprintable()
-                        and account == " ".join(account.split()))
+                require_text(account, compact=True)
                 evidence = {"scope_sha256": fingerprint(["grant-v1", source, account, grant, zone.key, dest])}
             bps, end = grants(source, rows, zone, now, grant, evidence=evidence)
         windows[dest] = {"remaining_bps": bps, "reset_at": end}
@@ -267,13 +298,9 @@ def main():
         require(bool(args.account) == (args.source != "claude"))
         require(bool(args.grant) == (args.source == "anthropic"))
         if args.account is not None:
-            require(
-                0 < len(args.account) <= 128
-                and args.account.isprintable()
-                and args.account == " ".join(args.account.split())
-            )
+            require_text(args.account, compact=True)
         if args.grant is not None:
-            require(0 < len(args.grant) <= 128 and args.grant.isprintable())
+            require_text(args.grant)
         zone = ZoneInfo(args.timezone)
         # A mapping that can never be accepted must not cost a capture on every run.
         destinations(args.source, args.map)

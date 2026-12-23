@@ -14,7 +14,7 @@ pub(crate) mod tools;
 use crate::{
     Permissions,
     fleet::{self, LOCAL, Scope},
-    integrations, models, news,
+    integrations, news,
     queue::Queue,
     spec::{Pool, digest, hash, read},
     store::{Ledger, lock, now, save, share},
@@ -22,7 +22,7 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 #[cfg(windows)]
 pub(crate) use keep::ORIGINAL;
-pub(crate) use keep::{asks, begin, go_on, pause, program, text};
+pub(crate) use keep::{asks, begin, go_on, off, pause, program, text};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -31,6 +31,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
+pub(crate) use tools::stuck;
 
 #[derive(clap::Subcommand)]
 pub enum Action {
@@ -57,6 +58,10 @@ pub enum Action {
         expect_current: String,
         #[arg(long)]
         expect_available: String,
+        /// Restart an app that has its update ready, though it is in use. What works
+        /// in it ends.
+        #[arg(long)]
+        now: bool,
     },
     /// Save an exact allowlist for future idle maintenance passes.
     Configure(Configure),
@@ -117,12 +122,6 @@ pub struct Configure {
     /// Include enabled SSH machines as well as local. Save exact aliases.
     #[command(flatten)]
     scope: Scope,
-    /// Refresh signed-in model catalogs and advisory public release notes.
-    #[arg(long)]
-    models: bool,
-    /// Allow a verified repair for each new candidate, using ordinary capacity.
-    #[arg(long, requires = "models")]
-    qualify: bool,
     /// Refresh installed connector, plugin, MCP and SDK metadata.
     #[arg(long)]
     integrations: bool,
@@ -165,6 +164,8 @@ struct Policy {
     pool_sha256: String,
     hosts: Vec<String>,
     tools: Vec<String>,
+    // Nothing does these two any more. An approval holds for the digest of all
+    // fields, so they stay as an earlier version saved them.
     models: bool,
     qualify: bool,
     integrations: bool,
@@ -206,6 +207,9 @@ impl Policy {
     fn path(state: &Path, pool: &Pool) -> Result<PathBuf> {
         Ok(state.join(format!("upkeep-policy-{}.json", hash(pool)?)))
     }
+    fn empty(&self) -> bool {
+        !(self.integrations || self.cleanup || self.news || self.spool_cli) && self.tools.is_empty()
+    }
     /// The files of every version of the pool, the newest last.
     fn all(state: &Path) -> Vec<PathBuf> {
         let files = fs::read_dir(state).into_iter().flatten().flatten();
@@ -241,8 +245,6 @@ impl Policy {
             }
         }
         for (flag, on) in [
-            ("--models", self.models),
-            ("--qualify", self.qualify),
             ("--integrations", self.integrations),
             ("--cleanup", self.cleanup),
             ("--news", self.news),
@@ -261,7 +263,6 @@ impl Policy {
     fn words(&self) -> String {
         let parts = [
             (!self.tools.is_empty(), "tool updates"),
-            (self.models, "new models"),
             (self.integrations, "connections"),
             (self.cleanup, "cleaning up"),
             (self.news, "news"),
@@ -281,19 +282,8 @@ impl Policy {
                 && (!self.source
                     || (self.spool_desktop
                         && cfg!(all(target_os = "macos", target_arch = "aarch64"))))
-                && (!self.qualify || self.models)
-                && (!self.models
-                    || pool
-                        .model_sources
-                        .values()
-                        .all(|s| s.host.as_ref().is_none_or(|h| self.hosts.contains(h))))
                 && (!self.spool_cli || self.hosts.iter().any(|h| h == LOCAL))
-                && (self.models
-                    || self.integrations
-                    || self.cleanup
-                    || self.news
-                    || self.spool_cli
-                    || !self.tools.is_empty()),
+                && !self.empty(),
             "invalid or empty maintenance scope"
         );
         ensure!(
@@ -318,6 +308,9 @@ impl Policy {
             return Ok(None);
         }
         let v: Self = read(&path)?;
+        if v.empty() {
+            return Ok(None);
+        }
         v.validate(pool)?;
         Ok(Some(v))
     }
@@ -381,6 +374,9 @@ pub(crate) fn lapsed(state: &Path, pool: &Pool) -> Result<Option<Lapsed>> {
         return Ok(None);
     };
     let mut policy: Policy = read(&path)?;
+    if policy.empty() {
+        return Ok(None);
+    }
     let key = policy.pool_sha256[..12].into();
     policy.pool_sha256 = hash(pool)?;
     let same = policy.validate(pool).is_ok() && policy.improve.iter().all(Improve::unchanged);
@@ -412,8 +408,8 @@ fn configure(pool: &Pool, state: &Path, c: Configure) -> Result<Value> {
         } else {
             c.tool
         },
-        models: c.models,
-        qualify: c.qualify,
+        models: false,
+        qualify: false,
         integrations: c.integrations,
         cleanup: c.cleanup,
         news: c.news,
@@ -599,14 +595,14 @@ fn maintain(
             "maintenance permissions changed, review the policy"
         );
     }
+    // A good moment for that comes more often than a pass.
+    if policy.hosts.iter().any(|host| host == "local") {
+        let _ = tools::restart(state, pool, &policy.tools);
+    }
     let next = policy.next(state)?;
     if if_due && now() < next {
         return Ok(json!({"version":1,"status":"not_due","next_at":next,"spool":spool}));
     }
-    ensure!(
-        !policy.qualify || (permissions.live && permissions.all_in),
-        "qualification needs --live --all-in"
-    );
     // Work may begin again while this looks around. A tool update waits for
     // the queue. Spool itself is updated in a pause.
     if policy.tools.is_empty() && idle(state).is_err() {
@@ -614,7 +610,6 @@ fn maintain(
     }
     let mut updates = json!({});
     let mut retry = false;
-    let reading = permissions.clone();
     let storage = if policy.cleanup {
         crate::storage::maintain(pool, state, &policy.hosts)
     } else {
@@ -659,7 +654,7 @@ fn maintain(
                 let result = if busy {
                     left("deferred")
                 } else {
-                    tools::apply(state, pool, host, id, from, to, Some(row))
+                    tools::apply(state, pool, host, id, [from, to], Some(row), false)
                         .unwrap_or_else(|_| left("held"))
                 };
                 let stop = matches!(
@@ -676,12 +671,6 @@ fn maintain(
         retry = busy || machines.values().any(|m| m["status"] == "unavailable");
         updates = json!(machines);
     }
-    let mut models = Value::Null;
-    if policy.models {
-        models = models::maintain(pool, state, if_due, policy.qualify, permissions)
-            .unwrap_or_else(|_| json!({"status":"unavailable"}));
-        retry |= models["status"] == "unavailable";
-    }
     let mut changelogs = Value::Null;
     if policy.news {
         // An edited mission is not the one that was approved. Keep reading, and
@@ -692,7 +681,7 @@ fn maintain(
             state,
             &policy.news_readers,
             approved.map(|i| &i.with),
-            &reading,
+            &permissions,
         )
         .unwrap_or_else(|_| json!({"status":"unavailable"}));
         if policy.improve.is_some() && approved.is_none() {
@@ -730,7 +719,7 @@ fn maintain(
     };
     save(&policy.receipt(state)?, &last)?;
     Ok(
-        json!({"version":1,"status":"complete","last":last,"integrations":integrations,"models":models,"news":changelogs,"next_at":policy.next(state)?,"spool":spool}),
+        json!({"version":1,"status":"complete","last":last,"integrations":integrations,"news":changelogs,"next_at":policy.next(state)?,"spool":spool}),
     )
 }
 
@@ -803,7 +792,7 @@ pub fn run(pool: &Pool, state: &Path, cmd: Action) -> Result<Value> {
             let machines = fleet::parallel(&hosts, |host| {
                 match tools::check(state, pool, host, &tool) {
                     Ok(v) => json!(v),
-                    Err(_) => json!({"scan_failed":true}),
+                    Err(e) => json!({"scan_failed":true,"detail":e.to_string()}),
                 }
             });
             let releases = if spool {
@@ -820,18 +809,17 @@ pub fn run(pool: &Pool, state: &Path, cmd: Action) -> Result<Value> {
             tool,
             expect_current,
             expect_available,
+            now,
         } => {
             let _admin = admin(state)?;
-            let _guard = idle(state)?;
-            tools::apply(
-                state,
-                pool,
-                &host,
-                &tool,
-                &expect_current,
-                &expect_available,
-                None,
-            )
+            // The queue need not rest while an app restarts.
+            let _guard = if now {
+                using_tools(state)?
+            } else {
+                idle(state)?
+            };
+            let versions = [&*expect_current, &*expect_available];
+            tools::apply(state, pool, &host, &tool, versions, None, now)
         }
         Action::Configure(policy) => configure(pool, state, policy),
         Action::Disable => {
@@ -855,8 +843,6 @@ pub fn run(pool: &Pool, state: &Path, cmd: Action) -> Result<Value> {
 mod tests {
     use super::*;
     use crate::store::now;
-    #[cfg(unix)]
-    use std::thread;
 
     #[cfg(unix)]
     #[test]
@@ -866,22 +852,11 @@ mod tests {
         fs::create_dir_all(state.join("queue")).unwrap();
         File::create(state.join("queue/worker.lock")).unwrap();
         File::create(state.join("software.lock")).unwrap();
-        let hold = |path: &Path, shared: bool| {
-            let path = path.display().to_string();
-            let kind = if shared { "LOCK_SH" } else { "LOCK_EX" };
-            std::process::Command::new("python3")
-                .args([
-                    "-c",
-                    &format!(
-                        "import fcntl,time; f=open({path:?},'r+'); fcntl.flock(f, fcntl.{kind}); time.sleep(8)"
-                    ),
-                ])
-                .spawn()
-                .unwrap()
-        };
-        let mut worker = hold(&state.join("queue/worker.lock"), false);
-        let mut tools = hold(&state.join("software.lock"), true);
-        thread::sleep(Duration::from_millis(200));
+        // Other handles of the same files, as another process has them.
+        let worker = File::open(state.join("queue/worker.lock")).unwrap();
+        worker.lock().unwrap();
+        let tools = File::open(state.join("software.lock")).unwrap();
+        tools.lock_shared().unwrap();
         let began = now();
         let err = match rest_until(state, began + 1) {
             Ok(_) => panic!("the wait ended while a call was still going"),
@@ -891,10 +866,6 @@ mod tests {
         assert!(now() > began);
         assert!(now() < began + 8);
         assert!(Queue::new(state).hold().unwrap().is_none());
-        let _ = worker.kill();
-        let _ = tools.kill();
-        let _ = worker.wait();
-        let _ = tools.wait();
     }
 
     #[test]

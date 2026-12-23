@@ -91,7 +91,7 @@ fn odd_text_has_up_to_three_changes() {
 #[test]
 fn a_huge_odd_text_does_not_flood_the_log() {
     let named = |example: String| {
-        let failed = std::panic::catch_unwind(|| odd::each(vec![example], |_| false));
+        let failed = std::panic::catch_unwind(|| odd::each(vec![example], |_| panic!("broke")));
         failed
             .unwrap_err()
             .downcast_ref::<String>()
@@ -146,6 +146,33 @@ fn odd_text_that_comes_up_again_is_not_read_again() {
         true
     });
     assert_eq!(repeats.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn a_refused_example_is_named_as_refused() {
+    let failed = std::panic::catch_unwind(|| {
+        odd::each(vec!["[1]".to_string(), "[2]".to_string()], |text| {
+            text == b"[1]"
+        });
+    });
+    let error = failed.expect_err("a refused example was accepted");
+    let error = error.downcast_ref::<String>().unwrap();
+    assert!(
+        error.contains("an example is no longer valid: [2]"),
+        "{error}"
+    );
+}
+
+#[test]
+fn empty_examples_are_refused() {
+    let failed = std::panic::catch_unwind(|| odd::each(Vec::new(), |_| true));
+    let error = failed.expect_err("empty examples were accepted");
+    let message = error
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| error.downcast_ref::<String>().map(String::as_str))
+        .unwrap();
+    assert!(message.contains("at least one valid example"), "{message}");
 }
 
 #[test]
@@ -365,4 +392,30 @@ print(json.dumps("#;
     let calls = fs::read_to_string(root.join("calls")).unwrap();
     assert_eq!(calls.matches("case-even.json").count(), 2);
     assert_eq!(calls.matches("case-odd.json").count(), 3);
+}
+
+#[test]
+fn an_interrupted_results_line_does_not_corrupt_the_next_outcome() {
+    let dir = fixture();
+    let root = dir.path();
+    let prepare = ["jobs", "--resource", "first", "--units", "1"];
+    corpus(root, "prepare", &prepare, 0);
+    let drive = [
+        "jobs", "--id", "one", "--backup", "next", "--submit", "--budget", "4",
+    ];
+    corpus(root, "drive", &drive, 1);
+    let results = root.join(".spool/queue/results.jsonl");
+    fs::write(&results, "{\"job\":\"cut\"").unwrap();
+    let mut cmd = Command::new(BIN);
+    cmd.args(["queue", "work", "--all-in", "--learn"]);
+    assert_eq!(
+        read(cmd, root, 0)["counts"],
+        json!({"verified":1,"failed":1})
+    );
+    let text = fs::read_to_string(&results).unwrap();
+    let valid = text
+        .lines()
+        .filter(|line| serde_json::from_str::<Value>(line).is_ok())
+        .count();
+    assert_eq!(valid, 2, "{text}");
 }

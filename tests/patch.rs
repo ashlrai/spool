@@ -139,6 +139,11 @@ fn export_uses_the_supplied_pool_and_source_from_an_unrelated_directory() {
     let busy = export();
     assert_eq!(busy.status.code(), Some(2));
     assert!(busy.stdout.is_empty());
+    let error = String::from_utf8(busy.stderr).unwrap();
+    assert!(
+        error.contains("wait for it to finish, then try again"),
+        "{error}"
+    );
     drop(lock);
     let result = export();
     assert!(result.status.success());
@@ -235,6 +240,39 @@ fn a_repository_around_the_temporary_files_cannot_run_filters() {
 }
 
 #[test]
+fn personal_git_attributes_cannot_change_the_patch() {
+    let tmp = project();
+    let root = tmp.path();
+    let expected = spool(root, "patch");
+    assert!(expected.status.success());
+    let bin = tempfile::tempdir().unwrap();
+    fs::create_dir(bin.path().join("git")).unwrap();
+    fs::write(bin.path().join("git/attributes"), "* -diff\n").unwrap();
+    let wrapper = tempfile::tempdir().unwrap();
+    let fake = wrapper.path().join("git");
+    let path = std::env::var("PATH").unwrap();
+    // Give Git a personal attributes file, then run the real Git.
+    let script = format!(
+        "#!/bin/sh\nPATH='{path}'\nXDG_CONFIG_HOME='{}'\nexport PATH XDG_CONFIG_HOME\nexec git \"$@\"\n",
+        bin.path().display()
+    );
+    fs::write(&fake, script).unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .env("PATH", format!("{}:{path}", wrapper.path().display()))
+        .args(["patch", "mission.json", "--id", "repair"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.stdout, expected.stdout);
+}
+
+#[test]
 fn changed_inputs_say_how_to_continue() {
     let tmp = project();
     let root = tmp.path();
@@ -296,6 +334,50 @@ fn missing_inputs_say_how_to_continue() {
         fs::write(&path, original).unwrap();
         assert!(spool(root, "patch").status.success());
     }
+}
+
+#[test]
+fn missing_mission_root_says_how_to_continue() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let work = root.join("work");
+    fs::create_dir(&work).unwrap();
+    fs::write(work.join("a"), OLD).unwrap();
+    fs::write(root.join("expected"), NEW).unwrap();
+    let reply = json!({"brief":"fix","edits":{"a":NEW}});
+    let pool = json!({
+        "version":1,"default":"one",
+        "groups":{"shared":{"slots":1,"limit":2,"billing":"local"}},
+        "resources":{"cpu":{"group":"shared","units":1,"context_bytes":4096,
+             "command":["printf","%s",reply.to_string()]}},
+        "actions":{"one":{"writer":"cpu"}}
+    });
+    let mission = json!({
+        "version":1,"family":"test","goal":"fix the text","root":"work",
+        "files":["a"],"writable":["a"],
+        "verify":["cmp","a",root.join("expected")],"verify_files":["expected"],
+        "budget":1,"timeout_ms":3000
+    });
+    fs::write(root.join("mission.json"), mission.to_string()).unwrap();
+    fs::write(root.join("pool.json"), pool.to_string()).unwrap();
+    let out = spool(root, "run");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let moved = root.join("moved");
+    fs::rename(&work, &moved).unwrap();
+    let out = spool(root, "patch");
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty(), "partial patch emitted");
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        error.contains("restore them or run again with a new --id"),
+        "{error}"
+    );
+    fs::rename(&moved, &work).unwrap();
+    assert!(spool(root, "patch").status.success());
 }
 
 #[test]

@@ -333,6 +333,21 @@ class UpdateTests(unittest.TestCase):
         with self.assertRaisesRegex(updater.Stop, "invalid_state"):
             self.app().run("status", None)
 
+    def test_malformed_state_records_report_invalid_state(self):
+        self.install("v1.0.0")
+        app = self.app()
+        valid = json.loads(app.record.read_bytes())
+        missing = json.loads(json.dumps(valid))
+        del missing["installed"]["slot"]
+        wrong_type = json.loads(json.dumps(valid))
+        wrong_type["installed"]["asset"] = 123
+        bad_pending = {**valid, "pending": {}}
+        for broken in ([], {**valid, "installed": []}, missing, wrong_type, bad_pending):
+            with self.subTest(broken=broken):
+                app.record.write_text(json.dumps(broken), encoding="utf-8")
+                with self.assertRaisesRegex(updater.Stop, "invalid_state"):
+                    self.app().run("status", None)
+
     def test_standalone_and_embedded_status_match_with_no_writes(self):
         module = Path(updater.__file__).resolve()
         code = module.with_name("source_build.py").read_bytes() + b"\n" + module.read_bytes()
@@ -387,6 +402,23 @@ class UpdateTests(unittest.TestCase):
         self.assertTrue(back["adopted"] and back["managed"])
         self.assertFalse(back["verified"])
         self.assertEqual(back["local_sha256"], identity["checksum"])
+
+    def test_adopt_drops_a_staged_release_that_is_not_newer(self):
+        staged = self.app().run("stage", self.tag)
+        adopted = self.app("1.0.0").run("adopt", None, **self.developer_build("1.0.0"))
+        self.assertIsNone(adopted["staged"])
+        self.assertFalse(Path(staged["path"]).parent.exists())
+        status = self.app("1.0.0").run("status", None)
+        self.assertEqual((status["tag"], status["path"]), ("v1.0.0", adopted["path"]))
+        self.kind, self.target = "desktop", updater.MAC
+        self.release("v1.0.0")
+        staged = self.app().run("stage", self.tag)
+        build = self.developer_build("1.1.0", in_place=True)
+        adopted = self.app("1.1.0").run("adopt", None, **build)
+        self.assertIsNone(adopted["staged"])
+        self.assertFalse(Path(staged["path"]).parent.exists())
+        status = self.app("1.1.0").run("status", None)
+        self.assertEqual((status["tag"], status["path"]), ("v1.1.0", adopted["path"]))
 
     def test_adoption_requires_the_current_bytes_and_never_replaces_another_file(self):
         running = self.home / "local-engine"
@@ -1046,6 +1078,23 @@ class UpdateTests(unittest.TestCase):
             with self.assertRaisesRegex(updater.Stop, reason):
                 self.app().run("install", self.tag)
             self.assertFalse(self.app().destination.exists())
+
+    def test_malformed_mac_info_plist_reports_invalid_app(self):
+        self.kind, self.target = "desktop", updater.MAC
+        for raw in (b"not a plist", plistlib.dumps(["not", "a", "dict"]),
+                    plistlib.dumps({"CFBundleShortVersionString": "1.0.0"})):
+            with self.subTest(raw=raw):
+                output = io.BytesIO()
+                with zipfile.ZipFile(output, "w") as app:
+                    app.writestr("Spool.app/Contents/Info.plist", raw)
+                    app.writestr("Spool.app/Contents/MacOS/spool",
+                                 native_binary(self.target, b"spool 1.0.0\n"))
+                    app.writestr("Spool.app/Contents/MacOS/spool-desktop",
+                                 native_binary(self.target, b"app v1.0.0"))
+                self.release("v1.0.0", output.getvalue())
+                with self.assertRaisesRegex(updater.Stop, "invalid_app"):
+                    self.app().run("stage", self.tag)
+                self.assertFalse(self.app().record.exists())
 
     def test_mac_package_cannot_install_files_that_other_users_could_change(self):
         self.kind, self.target = "desktop", updater.MAC

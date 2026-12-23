@@ -61,6 +61,7 @@ precondition([raise,dedicated].allSatisfy { $0.contains("(count of tabs of w) is
 
 precondition((try? PanelAction(["--reload"])) == .reload)
 precondition((try? PanelAction(["--open","--reload"])) == .focusAndReload)
+precondition((try? PanelAction(["--behind","--reload"])) == .reloadBehind)
 precondition((try? PanelAction(["--redeem-free","15","5"])) == .redeemFree(deadline:15,remaining:5))
 for flags in [[],["--open"],["--reload","--open"],["--reload","--reload"],["--reload","--redeem-free","1","2"],
               ["--open","--reload","--redeem-free"],["--redeem-free","1","--reload"],["--reload",route]] {
@@ -138,12 +139,20 @@ func opening(_ timeline: [UsageTab?], _ pages: [Screen?], expected: Screen? = ni
 }
 opening([nil,busy,tab,tab,tab,tab],[fresh,fresh],expected:fresh)
 opening([others[2],others[2],tab,tab,tab,tab],[fresh,later,later],expected:later)
+opening([tab,tab,nil,tab,tab],[fresh,fresh])
+opening([tab,tab,nil,tab,tab,tab,tab],[fresh,fresh,fresh],expected:fresh)
 opening([tab,tab],[fresh])
 opening([others[0]],[])
 opening([others[1]],[])
 opening([tab,busy],[fresh])
 opening([tab,others[0]],[fresh])
 opening([],[])
+for (flags,site) in [(["--reload"],"Claude"),(["--grok","--reload"],"Grok"),
+                     (["--grant","openai","--reload"],"organization grant")] {
+    let message = panelFailure(flags)
+    precondition(message.hasPrefix("No unique \(site) Usage panel. Run `spool browser access`, then "))
+    precondition(message.hasSuffix("not minimized.\n"))
+}
 print("ok")
 """
 
@@ -533,10 +542,22 @@ precondition(rows([week,week]) == nil && rows([credit,day]) == nil)
 // A confirmation inside Usage covers it like one beside it.
 let confirmation = node("AXGroup",["AXSubrole":"AXApplicationAlertDialog"],[node("AXButton",["AXTitle":"Cancel"])])
 precondition(rows([week],[confirmation]) == nil)
-// Two walks, the search for the heading, and one read for meters and offers.
+for covering in [node("AXSheet"),node("AXDialog"),node("AXApplicationDialog"),
+                 node("AXApplicationAlertDialog"),node("AXGroup",["AXSubrole":"AXSheet"])] {
+    precondition(rows([week],[covering]) == nil)
+}
+precondition(rows([week]) == [week])
+let sheet = node("AXSheet")
+fields[page]!["AXChildren"] = try children(page) + [sheet]
+fields[sheet]!["AXParent"] = page
+precondition((try? View(at:UsageSite.claude.urls[0])) == nil)
+// Two walks read each role. Heading, meters and offers reuse the second.
 let note = node("AXStaticText",["AXValue":"Note"])
+var spare = [AXUIElement]()
+for _ in 0..<24 { spare.append(node("AXStaticText",["AXValue":"Spare"])) }
 reads = [:]
-precondition(rows([week],[note]) == [week] && reads[note] == 4)
+precondition(rows([week],[note]+spare) == [week])
+precondition(reads[note] == 2 && spare.allSatisfy { reads[$0] == 2 })
 // A page that says it is loading can show 0% before the real number.
 fields = [:]
 _ = rows([week])
@@ -587,6 +608,7 @@ precondition(confirms([]) && confirms([node("AXImage")]))
 for kind in ["AXRadioGroup","AXPopUpButton","AXTable"] {
     precondition(!confirms([node(kind,[:],[node("AXRadioButton",["AXTitle":"Pay $5"])])]))
 }
+precondition(!confirms([node("AXGroup",["AXSubrole":"AXSheet"])]))
 _ = rows([week,credit,unused])
 FileHandle.standardOutput.write(try panelData(View().payload()))
 """

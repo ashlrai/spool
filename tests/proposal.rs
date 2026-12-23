@@ -275,6 +275,21 @@ fn an_answer_saved_with_a_byte_order_mark_is_accepted() {
 }
 
 #[test]
+fn a_missing_answer_file_is_named() {
+    let t = Lab::new();
+    let body = t.candidate("CASE_CORRECT\n").to_string();
+    let err = t.proposal(&[SUBMIT, &["--file", "absent.json"]].concat(), None, 2);
+    let text = err.as_str().unwrap();
+    assert!(
+        text.contains("cannot read the answer file absent.json"),
+        "{text}"
+    );
+    // The offer is still open.
+    assert_eq!(t.proposal(SUBMIT, Some(&body), 0)["status"], "submitted");
+    t.clean();
+}
+
+#[test]
 fn a_refused_answer_says_what_to_correct() {
     let t = Lab::new();
     let answer = t.candidate("CASE_CORRECT\n");
@@ -565,5 +580,39 @@ fn revoking_a_running_check_stops_the_next_command() {
     assert!(!t.path("guard").exists());
     assert_eq!(t.row()["status"], "closed");
     t.with_pin("patch", pin, 2);
+    t.clean();
+}
+
+#[test]
+fn local_sharing_refuses_new_proposal_offers() {
+    let t = Lab::new();
+    let preview = t.get(OFFER);
+    let pin = preview["offer_sha256"].as_str().unwrap();
+    let rev = t.cmd(&["team", "status"], None, 0)["revision"].to_string();
+    t.cmd(&["team", "sharing", "local", "--revision", &rev], None, 0);
+    let err = t.proposal(OFFER, None, 2);
+    assert!(
+        err.as_str().unwrap().contains("enable team sharing"),
+        "{err}"
+    );
+    t.proposal(&[OFFER, &["--expect", pin]].concat(), None, 2);
+    assert!(t.get(&["list"])["proposals"].as_array().unwrap().is_empty());
+    t.clean();
+}
+
+#[test]
+fn an_mcp_answer_over_64_kib_is_refused() {
+    let t = Lab::new();
+    let body = t.candidate("CASE_CORRECT\n").to_string();
+    let oversized = format!("{body}{}", " ".repeat(64 * 1024));
+    let mcp = [SUBMIT, &["--mcp"]].concat();
+    let err = t.proposal(&mcp, Some(&oversized), 2);
+    let text = err.as_str().unwrap();
+    assert!(text.contains("submission exceeds 64 KiB"), "{text}");
+    assert_eq!(t.row()["status"], "offered");
+    assert_eq!(
+        t.proposal(SUBMIT, Some(&oversized), 0)["status"],
+        "submitted"
+    );
     t.clean();
 }

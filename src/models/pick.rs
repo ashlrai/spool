@@ -254,6 +254,28 @@ impl Way<'_> {
     }
 }
 
+/// The models that the tool of each account lists now, a row for each.
+pub(crate) fn offered(pool: &Pool, ledger: &Ledger) -> Vec<Value> {
+    let ways = ways(pool, ledger);
+    let mut rows: Vec<(&str, &str, Vec<&str>)> = vec![];
+    for way in &ways {
+        let (account, effort) = (&pool.resources[way.worker].group, way.effort.as_deref());
+        let same = |(of, name, _): &&mut (&str, &str, _)| *of == account && *name == way.name;
+        if rows.iter_mut().find(same).is_none() {
+            rows.push((account, &way.name, vec![]));
+        }
+        let efforts = rows.iter_mut().find(same).map(|(.., efforts)| efforts);
+        if let (Some(efforts), Some(effort)) = (efforts, effort.map(level))
+            && !efforts.contains(&effort)
+        {
+            efforts.push(effort);
+        }
+    }
+    let row =
+        |(account, name, efforts)| json!({"account":account, "model":name, "efforts":efforts});
+    rows.into_iter().map(row).collect()
+}
+
 /// Put beside each account what it offers: a row for each model, with every way to
 /// ask for it.
 pub fn offer(pool: &Pool, ledger: &Ledger, accounts: &mut Value) {
@@ -454,7 +476,7 @@ mod tests {
             ),
             [
                 "Gemini 4 Neon: *low agy gemini-4-neon-low, high agy gemini-4-neon-high",
-                "Grok 4.7: *- grok grok-4.7, - fast grok grok-4.7-build-fast",
+                "Grok 4.7: *high grok grok-4.7, - fast grok grok-4.7-build-fast",
             ]
         );
         // Who has no list here offers what its pool names, on its own computer.
@@ -502,17 +524,17 @@ mod tests {
                 "gemini-4-neon-low":neon("low"),"gemini-4-carbon-low":{"model":"gemini-4-carbon-low"}}
         });
         let new = |command: &str, pick| new_for(command, &listed, pick);
-        // A family stays one. Claude Code does not say how hard a model thinks by itself.
+        // A family stays one. The documented default of Opus 5.6 is medium.
         let opus = "worker.py claude --model opus";
-        let steps = ["claude-opus-5-6 medium", "claude-opus-5-6 xhigh"];
+        let steps = ["claude-opus-5-6 low", "claude-opus-5-6 high"];
         assert_eq!(new(opus, None), steps);
         // From there it goes on, or back to what the pool says.
         assert_eq!(
             new(opus, Some("w claude-opus-5-6 xhigh")),
             [
+                "claude-opus-5-6 medium",
                 "claude-opus-5-6 high",
-                "claude-opus-5-6 max",
-                "claude-opus-5-6"
+                "claude-opus-5-6 max"
             ]
         );
         assert_eq!(
@@ -570,12 +592,15 @@ mod tests {
             let open = open(pool, &ledger, at);
             open.iter().map(Way::id).collect()
         };
-        let opus = ["w claude-opus-5-6"];
+        let opus = ["w claude-opus-5-6 medium"];
         assert_eq!(ways(&pool, 5), opus, "the pool does not know that limit");
         let window = json!({"kind":"expires","limit":1,"expires_at":10});
         let window = serde_json::from_value(window).unwrap();
         pool.windows.insert("fable".into(), window);
-        assert_eq!(ways(&pool, 5), ["w claude-opus-5-6", "w claude-fable-5-2"]);
+        assert_eq!(
+            ways(&pool, 5),
+            ["w claude-opus-5-6 medium", "w claude-fable-5-2"]
+        );
         assert_eq!(ways(&pool, 10), opus, "nothing is left of it");
     }
 }

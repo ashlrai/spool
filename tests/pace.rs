@@ -325,6 +325,24 @@ fn restoring_a_changed_schedule_keeps_the_new_limit() {
 }
 
 #[test]
+fn a_released_rolling_history_does_not_pin_a_longer_duration() {
+    let mut f = Fleet::new();
+    f.pool["windows"] = json!({"week":{"kind":"rolling","seconds":1,"limit":2}});
+    for id in ["a", "b"] {
+        f.pool["groups"][id]["windows"] = json!(["week"]);
+    }
+    let run = f.cli(&["run", "job.json", "--id", "one", "--all-in"]);
+    assert_eq!(run["status"], "verified");
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    f.pool["windows"]["week"]["seconds"] = json!(604800);
+    let usage = f.cli(&["usage"]);
+    let week = &usage["windows"]["week"];
+    assert_eq!(week["error"], Value::Null);
+    assert_eq!(week["seconds"], 604800);
+    assert_eq!(week["remaining"], 2);
+}
+
+#[test]
 fn a_long_rolling_window_shares_history_rows_between_nearby_charges() {
     let mut f = Fleet::new();
     f.pool["windows"] = json!({"week":{"kind":"rolling","seconds":604800,"limit":40}});
@@ -385,6 +403,36 @@ fn a_changed_window_asks_for_a_reading_once_its_period_ended() {
 }
 
 #[test]
+fn a_spent_account_says_how_to_restore_its_calls() {
+    let mut f = Fleet::new();
+    f.pool["groups"]["b"]["windows"] = json!([]);
+    f.pool["groups"]["b"]["limit"] = json!(1);
+    let job = f.root.path().join("job.json");
+    let mut mission: Value = serde_json::from_slice(&fs::read(&job).unwrap()).unwrap();
+    mission["allow_resources"] = json!(["b"]);
+    fs::write(job, mission.to_string()).unwrap();
+    let run = f.cli(&["run", "job.json", "--id", "spend", "--all-in"]);
+    assert_eq!(run["status"], "verified");
+
+    let spent = f.cli(&["usage", "--pace"]);
+    let b = &spent["pace"]["workers"]["b"];
+    assert_eq!(b["funded"], 0);
+    assert_eq!(b["limiting_groups"], json!(["b"]));
+    let note = b["notes"][0].as_str().unwrap_or_default();
+    assert!(
+        note.contains("group b cannot fund one whole attempt"),
+        "{note}"
+    );
+    assert!(note.contains("raise its limit in the pool"), "{note}");
+
+    f.pool["groups"]["b"]["limit"] = json!(2);
+    let renewed = f.cli(&["usage", "--pace"]);
+    let b = &renewed["pace"]["workers"]["b"];
+    assert_eq!(b["funded"], 1);
+    assert!(b.get("notes").is_none());
+}
+
+#[test]
 fn an_expired_account_says_how_to_restore_its_calls() {
     let mut f = Fleet::new();
     f.pool["groups"]["b"]["windows"] = json!([]);
@@ -411,6 +459,38 @@ fn an_expired_account_says_how_to_restore_its_calls() {
     assert_eq!(b["funded"], 100);
     assert!(b.get("notes").is_none());
     assert!(!f.root.path().join("calls").exists());
+}
+
+#[test]
+fn a_spent_grant_says_how_to_restore_its_calls() {
+    let mut f = Fleet::new();
+    f.pool["windows"] = json!({"grant":{"kind":"expires","limit":1,"expires_at":f.at+1800}});
+    f.pool["groups"]["a"]["windows"] = json!([]);
+    f.pool["groups"]["b"]["windows"] = json!(["grant"]);
+    let job = f.root.path().join("job.json");
+    let mut mission: Value = serde_json::from_slice(&fs::read(&job).unwrap()).unwrap();
+    mission["allow_resources"] = json!(["b"]);
+    fs::write(job, mission.to_string()).unwrap();
+    let run = f.cli(&["run", "job.json", "--id", "spend", "--all-in"]);
+    assert_eq!(run["status"], "verified");
+
+    let spent = f.cli(&["usage", "--pace"]);
+    let b = &spent["pace"]["workers"]["b"];
+    assert_eq!(b["funded"], 0);
+    assert_eq!(b["limiting_windows"], json!(["grant"]));
+    let note = b["notes"][0].as_str().unwrap_or_default();
+    assert!(
+        note.contains("window grant cannot fund one whole attempt"),
+        "{note}"
+    );
+    assert!(note.contains("add a new window in the pool"), "{note}");
+
+    f.pool["windows"]["next"] = json!({"kind":"expires","limit":2,"expires_at":f.at+1800});
+    f.pool["groups"]["b"]["windows"] = json!(["next"]);
+    let renewed = f.cli(&["usage", "--pace"]);
+    let b = &renewed["pace"]["workers"]["b"];
+    assert_eq!(b["funded"], 2);
+    assert!(b.get("notes").is_none());
 }
 
 #[test]

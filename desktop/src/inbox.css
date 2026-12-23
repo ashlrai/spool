@@ -25,9 +25,12 @@
 .ibFacts{display:flex;flex-wrap:wrap;align-items:center;gap:4px 16px}
 .inbox textarea{width:100%;max-width:560px;margin-top:8px}
 .ibAnswers,.ibAlways{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
-.ibAnswers{margin-top:12px}
+/* What follows stands below each answer, so that nobody has to guess. */
+.ibAnswers{align-items:flex-start;gap:16px 24px;margin:12px 0 8px}
+.ibWay{display:grid;justify-items:start;gap:4px;max-width:240px;min-width:0}
+.ibWay small{color:var(--soft)}
 .inbox .ibAnswers .btn{margin:0}
-.inbox .ibAnswers .apart{margin-left:8px;border-color:transparent;background:none;color:var(--soft)}
+.inbox .ibAnswers .apart{margin-left:-12px;border-color:transparent;background:none;color:var(--soft)}
 .ibAnswers .primary kbd{background:#ffffff26;border-color:transparent;color:inherit}
 .ibAlways{gap:8px 24px;margin-top:8px}
 .ibAlways .inlineCheck{min-height:28px}

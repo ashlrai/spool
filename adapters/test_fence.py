@@ -163,10 +163,37 @@ class CommandTests(unittest.TestCase):
                 self.assertEqual(json.loads(said.getvalue()), {"jsonrpc": "2.0", "id": 1, "result": {
                     "content": [{"type": "text", "text": "Follow the schema of the tool."}], "isError": True}})
 
+    def test_a_call_with_true_for_its_seconds_follows_the_schema(self):
+        call = dict(id=1, method="tools/call", params=dict(name="run", arguments=dict(command="true", seconds=True)))
+        line = json.dumps(call).encode() + b"\n"
+        said = io.StringIO()
+        # True is not a number, but it is an int to Python. So nothing may start.
+        with patch("select.select", return_value=([0], [], [])), patch("os.read", side_effect=[line, b""]), \
+                patch("os.fork", side_effect=BlockingIOError(11, "no process left")) as fork, redirect_stdout(said):
+            fence.serve({}, 0)
+        fork.assert_not_called()
+        self.assertEqual(json.loads(said.getvalue()), {"jsonrpc": "2.0", "id": 1, "result": {
+            "content": [{"type": "text", "text": "Follow the schema of the tool."}], "isError": True}})
+
     def test_macos_has_to_list_the_servers_that_are_there(self):
         nothing = subprocess.CompletedProcess([], 0, b",state,\nlaunchd.1,,\nudp4 *:5353<->*:*,,\n")
         with patch("subprocess.run", return_value=nothing), patch("fence.aside"), self.assertRaises(OSError):
             fence.on_mac({}, ["true"], True)
+
+    def test_macos_closes_no_port_when_no_other_server_runs(self):
+        only_ours = subprocess.CompletedProcess([], 0, b"tcp4 127.0.0.1:5000<->*:*,Listen,\n")
+        with patch("socket.create_server") as server, patch("subprocess.run", return_value=only_ours), \
+                patch("os.open", side_effect=OSError), patch("fence.aside"):
+            server.return_value.__enter__.return_value.getsockname.return_value = ("127.0.0.1", 5000)
+            argv = fence.on_mac({}, ["true"], True)
+        rules = argv[argv.index("-p") + 1]
+        self.assertIn('(allow network-outbound (remote tcp4 "localhost:*")', rules)
+        self.assertNotIn("(deny network-outbound )", rules)
+
+    def test_macos_ends_options_before_the_program(self):
+        with patch("os.open", side_effect=OSError), patch("fence.aside"):
+            argv = fence.on_mac({}, ["-p", "(version 1)(allow default)", "true"])
+        self.assertEqual(argv[-4:], ["--", "-p", "(version 1)(allow default)", "true"])
 
 
 @unittest.skipUnless(fence_starts(), "no fence starts here: it needs bubblewrap on Linux, and none starts inside another")

@@ -29,8 +29,34 @@ pub fn find(path: &Path) -> Result<PathBuf> {
 }
 
 pub fn read<T: DeserializeOwned>(path: &Path) -> Result<T> {
-    serde_json::from_slice(&fs::read(path).with_context(|| format!("read {}", path.display()))?)
+    let bytes = fs::read(path).with_context(|| format!("read {}", path.display()))?;
+    crate::io_counts::read(bytes.len());
+    parse(path, &bytes)
+}
+
+/// `path` is only for the error.
+pub(crate) fn parse<T: DeserializeOwned>(path: &Path, bytes: &[u8]) -> Result<T> {
+    serde_json::from_slice(bytes)
+        .map_err(foreign)
         .with_context(|| format!("parse {}", path.display()))
+}
+
+/// A word that this Spool does not know is misspelled, or from a newer one. The
+/// app makes a button of the command.
+fn foreign(error: serde_json::Error) -> anyhow::Error {
+    let said = error.to_string();
+    let word = ["unknown field `", "unknown variant `"]
+        .iter()
+        .find_map(|start| said.strip_prefix(start)?.split('`').next());
+    match word {
+        Some(word) => anyhow::anyhow!(
+            "Spool {} does not know `{word}` in line {}. Check the spelling, or bring a newer \
+             Spool with `spool upkeep self update`",
+            env!("CARGO_PKG_VERSION"),
+            error.line()
+        ),
+        None => error.into(),
+    }
 }
 
 pub fn identifier(id: &str) -> Result<()> {
@@ -79,13 +105,10 @@ pub struct Pool {
     #[serde(deserialize_with = "unique_map")]
     #[schemars(extend("propertyNames" = {"pattern":"^[A-Za-z0-9_-]{1,96}$"}))]
     pub collectors: Map<crate::meter::Collector>,
-    #[serde(
-        default,
-        skip_serializing_if = "Map::is_empty",
-        deserialize_with = "unique_map"
-    )]
-    #[schemars(extend("propertyNames" = {"pattern":"^[A-Za-z0-9_-]{1,96}$"}))]
-    pub model_sources: Map<crate::models::Source>,
+    #[serde(rename = "model_sources", default, skip_serializing)]
+    #[serde(deserialize_with = "gone")]
+    #[schemars(skip)]
+    pub _model_sources: (),
     #[serde(deserialize_with = "unique_map")]
     #[schemars(extend("minProperties" = 1))]
     #[schemars(extend("propertyNames" = {"pattern":"^[A-Za-z0-9_-]{1,96}$"}))]
@@ -113,11 +136,21 @@ pub struct Pool {
     #[serde(default, skip_serializing, deserialize_with = "unique_map")]
     #[schemars(extend("propertyNames" = {"pattern":"^[A-Za-z0-9._][A-Za-z0-9._-]*$"}))]
     pub storage: Map<crate::storage::Cleaning>,
+    /// Other computers that may run checks of your projects, by their SSH alias.
+    // No job depends on it either.
+    #[serde(default, skip_serializing)]
+    #[schemars(extend("items" = {"type":"string","pattern":"^[A-Za-z0-9._][A-Za-z0-9._-]*$"}))]
+    pub checks: Vec<String>,
     /// Agents with a computer of their own, by their name in one word.
     // Spool starts none of them, so the fingerprint leaves them out too.
     #[serde(default, skip_serializing, deserialize_with = "unique_map")]
     #[schemars(extend("propertyNames" = {"pattern":"^[A-Za-z0-9_-]{1,96}$"}))]
     pub teammates: Map<crate::teammates::Teammate>,
+}
+
+/// The largest number that older pools can hold stands for no limit.
+pub(crate) fn unlimited() -> u64 {
+    u32::MAX.into()
 }
 
 #[derive(schemars::JsonSchema, Clone, Deserialize, Serialize, Debug)]
@@ -132,6 +165,10 @@ pub struct Group {
     pub windows: Vec<String>,
     #[schemars(range(min = 1))]
     pub slots: u32,
+    /// How many units it may spend in all. Left out, only the provider sets a limit.
+    // Always part of the fingerprint, so jobs that wait stay valid when a pool leaves
+    // out what it had as the largest number.
+    #[serde(default = "unlimited")]
     pub limit: u64,
     #[schemars(regex(pattern = "^(local|credit|api|subscription)$"))]
     pub billing: String,
@@ -143,6 +180,10 @@ pub struct Group {
     // the jobs that wait stay valid when it changes.
     #[serde(default, skip_serializing)]
     pub spare: Option<bool>,
+    /// Its maker keeps what goes there and may train on it. So it only gets jobs whose
+    /// mission says `public`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub shared: bool,
 }
 
 #[derive(schemars::JsonSchema, Clone, Deserialize, Serialize, Debug)]
@@ -156,9 +197,10 @@ pub struct Resource {
         deserialize_with = "crate::topology::optional_target"
     )]
     pub target: Option<crate::topology::Target>,
-    /// Optional channel in an operator-controlled, read-only model inventory.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub follow: Option<crate::models::Track>,
+    #[serde(rename = "follow", default, skip_serializing)]
+    #[serde(deserialize_with = "gone")]
+    #[schemars(skip)]
+    pub _follow: (),
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub windows: Vec<String>,
     #[schemars(regex(pattern = "^[A-Za-z0-9_-]{1,96}$"))]
@@ -316,6 +358,10 @@ pub struct Mission {
     pub requires: Vec<String>,
     #[serde(default)]
     pub allow_resources: Vec<String>,
+    /// Everybody can read this repository on GitHub, so an account that is `shared` may
+    /// see its files too.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub public: bool,
     /// What an earlier job on the same files cost, for agents to read. Never
     /// part of the mission, its hash or its evidence.
     #[serde(skip)]
@@ -330,6 +376,15 @@ pub struct Mission {
 }
 
 impl Mission {
+    /// Its word alone does not open files to an account that is shared.
+    pub(crate) fn check_public(&self, base: &Path) -> Result<()> {
+        ensure!(
+            !self.public || crate::contribute::public(&base.join(&self.root)),
+            "GitHub does not say that this repository is public. Leave `public` out of the mission"
+        );
+        Ok(())
+    }
+
     /// The goal, and what the operator says of an earlier change to it.
     pub(crate) fn asked(&self, patch: bool) -> std::borrow::Cow<'_, str> {
         match &self.revision {
@@ -354,6 +409,10 @@ fn once() -> u8 {
 
 pub(crate) fn command_ok(cmd: &[String]) -> bool {
     cmd.first().is_some_and(|s| !s.trim().is_empty()) && cmd.iter().all(|s| !s.contains('\0'))
+}
+
+fn one_line(s: &str, max: usize) -> bool {
+    !s.trim().is_empty() && s.chars().count() <= max && !s.chars().any(char::is_control)
 }
 
 impl Action {
@@ -384,6 +443,19 @@ impl Action {
 }
 
 impl Pool {
+    /// As a file for people, without a number that no person has set.
+    pub(crate) fn file(&self) -> Result<serde_json::Value> {
+        let mut file = serde_json::to_value(self)?;
+        for (id, group) in &self.groups {
+            if group.limit == unlimited() {
+                file["groups"][id]
+                    .as_object_mut()
+                    .map(|g| g.remove("limit"));
+            }
+        }
+        Ok(file)
+    }
+
     /// Whether the models of this group are one's own and there for what the
     /// plans leave.
     pub fn spare(&self, group: &str) -> bool {
@@ -437,6 +509,13 @@ impl Pool {
                 "a cache folder for {host} has to start with / or ~/ and name a folder below it"
             );
         }
+        for host in &self.checks {
+            let mut workers = self.resources.values();
+            ensure!(
+                workers.any(|r| r.host.as_ref() == Some(host)),
+                "checks names {host}, but no worker is there"
+            );
+        }
         for (name, teammate) in &self.teammates {
             teammate.validate(name)?;
         }
@@ -455,9 +534,7 @@ impl Pool {
                 "only a local group can say whether it is spare, and {name} is none"
             );
             ensure!(
-                g.name.as_deref().is_none_or(|n| !n.trim().is_empty()
-                    && n.chars().count() <= 60
-                    && !n.chars().any(char::is_control)),
+                g.name.as_deref().is_none_or(|n| one_line(n, 60)),
                 "the name of group {name} needs 1 to 60 letters on one line"
             );
         }
@@ -501,7 +578,6 @@ impl Pool {
         }
         crate::quota::validate(self)?;
         crate::meter::validate(self)?;
-        crate::models::validate(self)?;
         for (id, a) in &self.actions {
             ensure!(
                 a.max_attempts.is_none_or(|n| (1..=8).contains(&n)),
@@ -560,21 +636,13 @@ impl Mission {
         ensure!(self.verify_hints.len() <= 32, "too many verifier hints");
         if let Some(line) = &self.verify_failure_line {
             ensure!(
-                self.verify_hints.len() == 1
-                    && !line.trim().is_empty()
-                    && line.chars().count() <= 512
-                    && !line.chars().any(char::is_control),
+                self.verify_hints.len() == 1 && one_line(line, 512),
                 "verify_failure_line requires a single hint and a printable line of 1–512 characters"
             );
         }
         for (id, hint) in &self.verify_hints {
             identifier(id)?;
-            ensure!(
-                !hint.trim().is_empty()
-                    && hint.chars().count() <= 448
-                    && !hint.chars().any(char::is_control),
-                "invalid verifier hint"
-            );
+            ensure!(one_line(hint, 448), "invalid verifier hint");
         }
         ensure!(
             (1..=8).contains(&self.attempts)
@@ -615,13 +683,14 @@ impl Mission {
             );
             let path = root.join(name);
             ensure!(
-                path.canonicalize()? == path && path.is_file(),
-                "input must be a regular file without symlinks"
+                find(&path)? == path && path.is_file(),
+                "input file {name} must be a regular file without symlinks. Replace it or remove it from files"
             );
             bytes += fs::metadata(&path)?.len();
             ensure!(bytes <= MAX as u64, "mission exceeds 2 MiB");
             let body = fs::read_to_string(&path)
                 .with_context(|| format!("cannot read {name} as UTF-8 text"))?;
+            crate::io_counts::read(body.len());
             files.insert(name.clone(), body);
         }
         Ok(files)
@@ -655,6 +724,7 @@ pub fn materialize(dir: &Path, files: &Map<String>) -> Result<()> {
         // Never overwrite a local path, including a case-insensitive alias.
         use std::io::Write;
         fs::File::create_new(path)?.write_all(body.as_bytes())?;
+        crate::io_counts::written(body.len());
     }
     Ok(())
 }
@@ -721,6 +791,13 @@ impl InputSizes {
 }
 
 // Keep duplicate labels from silently replacing stricter limits or source bindings.
+/// Two fields that a pool of an earlier version can still have.
+fn gone<'de, D: serde::Deserializer<'de>>(_: D) -> std::result::Result<(), D::Error> {
+    Err(serde::de::Error::custom(
+        "Spool finds new models by itself now. Take out model_sources and every follow",
+    ))
+}
+
 pub fn unique_map<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     d: D,
 ) -> std::result::Result<Map<T>, D::Error> {

@@ -2,7 +2,7 @@ import { useId, useLayoutEffect, useRef } from 'react'
 import { Plus } from 'lucide-react'
 import type { AtWork, Row } from './inventory'
 import { jobName } from './model'
-import { openTrace } from './Trace'
+import { openTrace, traceSays } from './Trace'
 import { RingThread, useWidth, WorkerMark } from './ui'
 import type { App } from './useSpool'
 import './loop.css'
@@ -56,13 +56,13 @@ export function Loop({app,agents,all}:{app:App;agents:Row[];all:AtWork}){
   const s=app.snapshot!, mask=useId(), [ref,width]=useWidth<HTMLDivElement>(340), scale=width/WIDE
   const {beads,more}=useBeads(all), by=useSeats([...beads.map(([key])=>key),...more?['more']:[]])
   const size=19*scale, seats=[...by].join()
-  const moving=all.length>0&&(s.queue.consumer_active||app.working)
+  const moving=all.some(b=>b.job.away)||all.length>0&&(s.queue.consumer_active||app.working)
   const gone=useRef(0)
   useLayoutEffect(()=>{
     const loop=ref.current!, still=matchMedia('(prefers-reduced-motion:reduce)'), moved=[...loop.querySelectorAll<HTMLElement>('.bead')]
     const put=()=>{for(const bead of moved){
       const [x,y]=spot((gone.current+Number(bead.dataset.seat)/SEATS)%1)
-      bead.style.transform=`translate(-50%,-50%) translate(${(WIDE/2+x)*scale}px,${(HIGH/2+y)*scale}px)`}}
+      bead.style.translate=`calc(${(WIDE/2+x)*scale}px - 50%) calc(${(HIGH/2+y)*scale}px - 50%)`}}
     let seen=true, timer:ReturnType<typeof setInterval>|undefined
     // It waits for a hand or the focus, so a bead is easy to reach.
     const go=()=>{
@@ -92,12 +92,12 @@ export function Loop({app,agents,all}:{app:App;agents:Row[];all:AtWork}){
         <path className="loopBack" mask={`url(#${mask})`} d={BEHIND}/><path className="loopFront" d={FRONT}/></svg>
       {beads.map(([key,[{row,job},...others]])=>{
         if(others.length){
-          const what=[...new Set([row,...others.map(o=>o.row)])].map(r=>r.name).join(', ')+': '+(others.length+1)+' jobs'
-          return <button key={key} className="bead" data-seat={by.get(key)} style={place} title={what} aria-label={what+'. Show them in Live'} onClick={()=>app.navigate('live')}>
-            <WorkerMark id={row.worker!} of="model" size={Math.round(size*.46)}/>{others.length+1}</button>
+          const n=others.length+1,what=[...new Set([row,...others.map(o=>o.row)])].map(r=>r.name).join(', ')+': '+n+' jobs'
+          return <button key={key} className={'bead'+(n>9?' wide':'')} data-seat={by.get(key)} style={n>9?{minWidth:size,height:size}:place} title={what} aria-label={what+'. Show them in Live'} onClick={()=>app.navigate('live')}>
+            <WorkerMark id={row.worker!} of="model" size={Math.round(size*.46)}/>{n}</button>
         }
         const what=row.name+', '+jobName(job.id)+(job.calling?job.calling.role==='reader'?', reviewing':'':', running checks')
-        return <button key={key} className="bead" data-seat={by.get(key)} style={place} title={what+'\n'+job.id} aria-label={what+'. Show its steps'}
+        return <button key={key} className="bead" data-seat={by.get(key)} style={place} title={what+'\n'+job.id} aria-label={what+'. '+traceSays(app,job.run)}
           onClick={()=>openTrace(app,job.run,job.calling&&{worker:row.worker!,step:job.calling.step,start:job.calling.at})}><WorkerMark id={row.worker!} of="model" size={mark}/></button>})}
       {more>0&&<button className="bead" data-seat={by.get('more')} style={place} title={more+' more in Live'} onClick={()=>app.navigate('live')}>+{more}</button>}
       {/* The button beside it says the same, so this one is for the pointer alone. */}
@@ -106,6 +106,6 @@ export function Loop({app,agents,all}:{app:App;agents:Row[];all:AtWork}){
     <ul className="standing" aria-label="Agents beside it" style={{maxWidth:Math.ceil(rest.length/rows)*39}}>{rest.map(row=>{
       const left=row.left, share=left?left.share:100, what=row.name+', '+row.state.toLowerCase()+(left?', '+left.text+(left.share===null?'':' left'):'')
       return <li key={row.key}><button className={'ring'+(row.mode==='ready'||row.mode==='busy'?'':' resting')} title={what} aria-label={what} onClick={()=>app.open({type:'agent',id:row.worker!})}>
-        <RingThread left={share}/><WorkerMark id={row.worker!} of="model" size={17}/></button></li>})}</ul>
+        <RingThread left={share}/><WorkerMark id={row.worker!} of="model" size={16}/></button></li>})}</ul>
   </div>
 }

@@ -60,11 +60,6 @@ class DevinCatalogTests(unittest.TestCase):
         uid = "glm-5.3"
         for plan in ("pro", "max", "teams", "team"):
             data = devin.project(payload(family("glm", model(uid), model("glm-5.4"))), plan)
-            self.assertEqual(
-                devin.channels(data, uid)["models"], [{"id": uid, "channels": ["preview"]}]
-            )
-            with self.assertRaises(ValueError):
-                devin.channels(data)
             with patch("devin_inventory.inventory", return_value=(data, True)):
                 self.assertEqual(devin.permit(uid, preview=uid), (uid, True))
                 for model_id, choice in [(uid, None), ("glm-5.4", uid), (uid, "glm-5.4")]:
@@ -86,30 +81,17 @@ class DevinCatalogTests(unittest.TestCase):
             ("max", "other", "auto", "Free"),
         ]:
             report = devin.project(payload(family(family_id, model(variant, price))), plan)
-            with self.assertRaises(ValueError):
-                devin.channels(report, variant)
+            self.assertFalse(devin.eligible(report, variant, variant), (plan, variant, price))
         self.assertFalse(devin.preview_uid("../invalid"))
         for level in ("low", "medium", "high", "xhigh", "max"):
             self.assertTrue(devin.preview_uid(f"{uid}-{level}"))
             for alias in ("glm-latest", "glm-default", "auto"):
                 self.assertFalse(devin.preview_uid(f"{alias}-{level}"), (alias, level))
 
-    def test_rejected_preview_says_which_id_to_pass(self):
-        message = (
-            "Devin preview must be one exact model id, not an SWE, default, auto, or latest alias; "
-            "run devin_inventory.py with no flags to list model ids by cost tier"
-        )
-        for uid in ("glm-latest", "auto", "swe-2-1-high", "../invalid"):
-            with (
-                patch.object(sys, "argv", [devin.__file__, "--channels", "--devin-preview", uid]),
-                self.assertRaises(SystemExit) as stopped,
-            ):
-                runpy.run_path(devin.__file__, run_name="__main__")
-            self.assertEqual(stopped.exception.code, message)
-
     def test_plan_requires_one_recognized_line_and_discards_identity(self):
         self.assertEqual(devin.parse_plan("Logged in\n  Plan:              Max\n"), "max")
         self.assertEqual(devin.parse_plan("\x1b[32m✓\x1b[0m Logged in\nPlan: Pro\n"), "pro")
+        self.assertEqual(devin.parse_plan("Checking...\r✓ Logged in\nPlan: Max\n"), "max")
         for label in ("Pro", "Max", "TEAMS", "Team", "Free", "Trial", "Enterprise"):
             text = (
                 f"Signed in as {PRIVATE}\n  \x1b[1mPlan:\x1b[0m {label}\r\nWorkspace: {PRIVATE}\n"
@@ -149,7 +131,7 @@ class DevinCatalogTests(unittest.TestCase):
         ):
             self.assertEqual(devin.parse_plan(text), "unknown", text)
 
-    def test_only_included_swe_is_followed_in_a_mixed_account_catalog(self):
+    def test_only_included_swe_counts_in_a_mixed_account_catalog(self):
         data = devin.project(
             payload(
                 family(
@@ -174,13 +156,8 @@ class DevinCatalogTests(unittest.TestCase):
                 "high": ["swe-2-1-max-lightning"],
             },
         )
-        self.assertEqual(
-            devin.channels(data)["models"],
-            [
-                {"id": "swe-2-flash-high", "channels": ["flash-high"]},
-                {"id": MAX, "channels": ["swe-max"]},
-            ],
-        )
+        self.assertEqual(devin.newest(data, "swe-max"), MAX)
+        self.assertEqual(devin.newest(data, "swe-flash-high"), "swe-2-flash-high")
 
     def test_canonical_tiers_and_private_metadata_projection(self):
         with patch("devin_inventory.time.time", return_value=NOW):
@@ -210,8 +187,7 @@ class DevinCatalogTests(unittest.TestCase):
         for tier in (None, False, "", "free", "Free ", "FREE", "Included", "No cost", "New", [], {}):
             report = devin.project(payload(family("swe", model(HIGH, tier))), "max")
             self.assertEqual(report["families"][0]["tiers"], {"unknown": [HIGH]})
-            with self.assertRaises(ValueError):
-                devin.channels(report)
+            self.assertFalse(devin.eligible(report, HIGH, None))
         data = devin.project(payload(family("swe", {"model_uid": HIGH})), "pro")
         self.assertIn("unknown", data["families"][0]["tiers"])
 
@@ -254,55 +230,6 @@ class DevinCatalogTests(unittest.TestCase):
         for plan in ("free", "trial", "enterprise", "unknown", "Max", None):
             self.assertFalse(devin.included(plan, HIGH, "free"))
 
-    def test_channels_preserve_effort_speed_and_compare_versions_numerically(self):
-        data = devin.project(
-            payload(
-                family(
-                    "swe",
-                    *[
-                        model(uid)
-                        for uid in (
-                            "swe-2-1-high",
-                            "swe-2-10-high",
-                            "swe-2-9-high",
-                            "swe-3-max",
-                            "swe-2-1-max",
-                            "swe-2-1-low",
-                            "swe-2-1-xhigh",
-                            "swe-2",
-                            "swe-2-ultrafast-high",
-                        )
-                    ],
-                ),
-                family(
-                    "flash",
-                    model("swe-2-flash-high"),
-                    model("swe-2-1-flash-high"),
-                    model("swe-2-flash"),
-                ),
-                family("paid", model("swe-12-2-high", "Low cost"), model("other-free")),
-            ),
-            "pro",
-        )
-        result = devin.channels(data)
-        self.assertEqual(result["observed_at"], data["observed_at"])
-        self.assertEqual(result["version"], 1)
-        self.assertEqual(
-            {row["channels"][0]: row["id"] for row in result["models"]},
-            {
-                "swe-default": "swe-2",
-                "swe-high": "swe-2-10-high",
-                "swe-max": "swe-3-max",
-                "swe-low": "swe-2-1-low",
-                "swe-xhigh": "swe-2-1-xhigh",
-                "flash-high": "swe-2-1-flash-high",
-                "flash-default": "swe-2-flash",
-            },
-        )
-        for plan in ("trial", "free", "enterprise", "unknown"):
-            with self.assertRaises(ValueError):
-                devin.channels(dict(data, plan=plan))
-
     def test_only_safe_labels_survive_and_empty_duplicate_or_oversize_catalogs_fail(self):
         invalid = (
             "bad/uid",
@@ -333,6 +260,13 @@ class DevinCatalogTests(unittest.TestCase):
             payload(family("x", model(HIGH)), family("x", model(MAX))),
             '{"families":[],"families":[]}',
             '{"families":{}}',
+            "null",
+            "[]",
+            "{}",
+            '{"families":[null]}',
+            '{"families":[{"slug":"x"}]}',
+            '{"families":[{"slug":"x","variants":[null]}]}',
+            '{"families":[{"slug":"x","variants":[{}]}]}',
             payload(*(family("f" + str(i), model("v" + str(i))) for i in range(257))),
             payload(family("x", *(model("v" + str(i)) for i in range(8193)))),
         ]:
@@ -595,33 +529,9 @@ class DevinCommandTests(unittest.TestCase):
                     devin.permit(uid, preview=preview)
                 self.assertEqual(self.args, status)
             self.args.clear()
-            with (
-                patch.object(sys, "argv", [devin.__file__, "--channels"]),
-                self.assertRaises(SystemExit),
-            ):
-                runpy.run_path(devin.__file__, run_name="__main__")
-            self.assertEqual(self.args, status)
-            self.args.clear()
             report, _ = devin.inventory()
             self.assertTrue(report["families"])
             self.assertEqual(len(self.args), 3)
-
-    def test_ineligible_plan_is_named_with_the_next_step(self):
-        for self.account, plan in (
-            ("Signed out\nPlan: Max", "unknown"),
-            (f"Logged in\nPlan: {PRIVATE}", "unknown"),
-            ("Logged in\nPlan: Free", "free"),
-        ):
-            with (
-                patch.object(sys, "argv", [devin.__file__, "--channels"]),
-                self.assertRaises(SystemExit) as stopped,
-            ):
-                runpy.run_path(devin.__file__, run_name="__main__")
-            self.assertEqual(
-                stopped.exception.code,
-                f"Devin plan is {plan}, not one of max, pro, team, teams; "
-                "run devin auth status, sign in with one of those plans and try again",
-            )
 
     def test_worker_checks_the_model_and_tier_again_before_every_dispatch(self):
         args = self.included_args()

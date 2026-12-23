@@ -45,6 +45,30 @@ class Stale(ValueError):
     pass
 
 
+class Reset(ValueError):
+    pass
+
+
+TOOLS_ERROR = (
+    "No display reading. Apple developer tools are not ready. Run xcode-select --install."
+)
+
+ERRORS = {
+    # The demo clock is historical, so comparing with --demo cannot fix this.
+    Stale: (
+        "No reading. observed_at is not within the last 30 seconds. "
+        "Read the balance again and send that time in Unix seconds."
+    ),
+    # The input was well formed, but its balance belongs to a period that has ended.
+    Reset: "No reading. A limit reset after it was read. Read the balance again.",
+    # Missing or unconfigured Apple developer tools fail before the panel is read.
+    subprocess.CalledProcessError: TOOLS_ERROR,
+    FileNotFoundError: TOOLS_ERROR,
+    # The tools check or Swift helper never finished, so the panel may be fine.
+    subprocess.TimeoutExpired: "No display reading. The macOS reader timed out. Try again.",
+}
+
+
 def require(ok):
     if not ok:
         raise ValueError()
@@ -127,7 +151,10 @@ def normalize(data, plan, now):
         require(isinstance(row, dict) and row.keys() == {"remaining_bps", "reset_at"})
         remaining, reset = row["remaining_bps"], row["reset_at"]
         require(type(remaining) is int and 0 <= remaining <= 10_000)
-        require(type(reset) is int and now < reset <= observed + MAX_PERIOD[period])
+        require(type(reset) is int)
+        if observed <= reset <= now:
+            raise Reset()
+        require(now < reset <= observed + MAX_PERIOD[period])
         windows[name] = {"remaining_bps": remaining, "reset_at": reset}
     return {"version": 1, "observed_at": observed, "windows": windows}
 
@@ -147,7 +174,7 @@ def demo(plan):
 
 
 def main(argv):
-    if argv in (["--help"], ["-h"], ["devin", "--help"]):
+    if argv in (["--help"], ["-h"], ["devin", "--help"], ["devin", "-h"]):
         print(__doc__)
         return 0
     message = "No display reading. The command is not one listed in --help."
@@ -179,34 +206,15 @@ def main(argv):
                 message = "No reading. The mode is not one listed in --help."
                 raise ValueError()
         else:
-            if sys.platform != "darwin" or not HELPER.is_file():
+            if sys.platform != "darwin" or HELPER.is_symlink() or not HELPER.is_file():
                 message = "No display reading. It needs macOS and desktop.swift beside this adapter. See --help."
                 raise ValueError()
             message = "No display reading. Check Devin's focused Usage & limits panel and --help."
             result = report(read_rows(), int(time.time()), plan)
         print(json.dumps(result, separators=(",", ":")))
         return 0
-    except Stale:
-        # The demo clock is historical, so comparing with --demo cannot fix this.
-        print(
-            "No reading. observed_at is not within the last 30 seconds. "
-            "Read the balance again and send that time in Unix seconds.",
-            file=sys.stderr,
-        )
-        return 1
-    except subprocess.CalledProcessError:
-        # Only the developer tools check raises this. The panel was never read.
-        print(
-            "No display reading. Apple developer tools are not ready. Run xcode-select --install.",
-            file=sys.stderr,
-        )
-        return 1
-    except subprocess.TimeoutExpired:
-        # The tools check or Swift helper never finished, so the panel may be fine.
-        print("No display reading. The macOS reader timed out. Try again.", file=sys.stderr)
-        return 1
-    except Exception:
-        print(message, file=sys.stderr)
+    except Exception as exc:
+        print(ERRORS.get(type(exc), message), file=sys.stderr)
         return 1
 
 

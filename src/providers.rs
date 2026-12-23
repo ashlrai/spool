@@ -296,7 +296,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
             if &r.group == id {
                 windows.extend(&r.windows);
                 workers.insert(key.clone(),json!({"enabled":!r.disabled,"host":r.host.as_deref().unwrap_or(LOCAL),
-                    "model":r.follow.as_ref().and_then(|t|t.active.as_ref()).map(|a|&a.model),
+                    "model":r.argument(|a|a=="--model"),
                     "windows":r.windows,"included_only":r.command.iter().any(|s|s=="--devin-included")}));
             }
         }

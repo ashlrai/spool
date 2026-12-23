@@ -22,15 +22,18 @@
 //! doing     {says, since} while an answer that takes a while is carried out
 //! failed    why the last answer did not work
 //! answers   one for each button, the best first
-//! text      {label, run} where words of a person are an answer, too
+//! text      {label, then, run} where words of a person are an answer, too
+//! best      why the first answer is the first
+//! nothing   what happens without an answer
+//! all       {ask, why, nothing, answers} for a question about all that are like it
 //! ```
 //!
 //! What is due within the hour comes first, then what most jobs wait for.
 //!
 //! # An answer
 //!
-//! It has an `id`, a `label`, `away` if it needs nobody at the computer, and one
-//! of these:
+//! It has an `id`, a `label`, `then` for what follows from it, `away` if it needs
+//! nobody at the computer, and one of these:
 //!
 //! - `run`, the arguments of a command of this program.
 //! - `open`, a page of the app or a link. Only a person can do it there.
@@ -47,15 +50,17 @@
 //!
 //! Each is a method in `inbox/sources.rs`. It reads what Spool knows already,
 //! contacts nobody, and returns nothing once a thing is settled, however that
-//! came about. Nobody has to take an entry away.
+//! came about. Nobody has to take an entry away. What a person reads about its kind
+//! stands in `inbox/words.rs`.
 mod sources;
 pub(crate) mod tell;
+mod words;
 use crate::{
-    overview,
-    queue::{improve, notes},
+    activity, overview,
+    queue::{self, improve, notes},
     report, show,
     spec::{Map, Mission, Pool, digest, read},
-    store::{now, save},
+    store::{Record, now, run_dir, save},
     transport,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -70,7 +75,10 @@ use std::{
     io::Write as _,
     path::Path,
     process::{Command, Stdio},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -99,17 +107,23 @@ const PATIENCE: u64 = 900;
 /// How long the list says that something worked.
 const NEWS: u64 = 300;
 
+const SIGN_IN: &str = "signin";
+const CODE: &str = "Asking for a code…";
 const HELD: &str = "held";
 const FAILED: &str = "failed";
 const REVIEW: &str = "review";
 const QUESTION: &str = "question";
 const CLOSED: &str = "closed";
 const SCRIPT: &str = "script";
+const PAGE: &str = "page";
 const MESSAGE: &str = "message";
 const FAILING: &str = "failing";
-/// The kinds that a person can leave to Spool, and what it does then. Nothing
-/// that signs in, spends, sends, cancels or permits something is in here.
-const SAFE: [(&str, &str); 6] = [
+const STEP: &str = "step";
+/// The kinds that a person can leave to Spool, and what it does then. With all-in
+/// that is how it begins, but not for `PAGE`: that uses the browser of a person, so
+/// they say so first. Nothing that signs in, spends, sends, cancels or permits
+/// something is in here.
+const SAFE: [(&str, &str); 7] = [
     (HELD, "Try a job that broke off again, up to three times."),
     (
         QUESTION,
@@ -119,6 +133,10 @@ const SAFE: [(&str, &str); 6] = [
     (REVIEW, "Let changes go that came back as you asked."),
     (CLOSED, "Let closed pull requests go."),
     (SCRIPT, "Keep the scripts that you changed."),
+    (
+        PAGE,
+        "Read Duet's credit on Claude's usage page, once an hour, behind your other windows.",
+    ),
 ];
 
 #[derive(clap::Args)]
@@ -195,6 +213,20 @@ pub(crate) struct Entry {
     /// Where words are an answer, too.
     #[serde(skip_serializing_if = "Option::is_none")]
     text: Option<Field>,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    best: &'static str,
+    nothing: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    all: Option<Value>,
+    /// Its row in the table of words, for a kind that has several.
+    #[serde(skip)]
+    case: &'static str,
+    /// What it is about, unless that is a job.
+    #[serde(skip)]
+    about: Option<String>,
+    /// How many tokens the last tries took.
+    #[serde(skip)]
+    cost: Option<u64>,
 }
 
 #[derive(Clone, Serialize)]
@@ -202,6 +234,8 @@ struct Answer {
     /// What to type instead of its number.
     id: String,
     label: String,
+    /// What follows from it.
+    then: String,
     /// The command for it. Without one there is nothing to do.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     run: Vec<String>,
@@ -222,6 +256,8 @@ struct Answer {
 #[derive(Clone, Serialize)]
 struct Field {
     label: &'static str,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    then: &'static str,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     run: Vec<String>,
 }
@@ -235,6 +271,7 @@ impl Answer {
         Self {
             id: id.into(),
             label: label.into(),
+            then: String::new(),
             run: words(run),
             says: None,
             doing: None,
@@ -275,6 +312,17 @@ impl Answer {
         Self::new("go", label, &[])
     }
 
+    /// The same from a phone. A window would open where nobody is, so a tool that can
+    /// shows a code there.
+    fn afar(&self) -> Self {
+        let mut answer = self.clone();
+        if self.id == SIGN_IN {
+            answer.run.push("--code".into());
+            answer.doing = Some(CODE.into());
+        }
+        answer
+    }
+
     fn goes(&self) -> bool {
         self.run.is_empty() && self.says.is_none()
     }
@@ -311,7 +359,80 @@ impl Entry {
             failed: None,
             answers: vec![],
             text: None,
+            best: "",
+            nothing: "",
+            all: None,
+            case: kind,
+            about: None,
+            cost: None,
         }
+    }
+
+    /// Say it in the words of the table: about this one, or about so many like it.
+    fn say(&self, many: Option<usize>, cost: Option<u64>) -> (String, String, Vec<[String; 3]>) {
+        let words = words::of(self.case);
+        let one = self.about.clone();
+        let one = one.or_else(|| self.job.as_deref().map(words::work));
+        let work = match many {
+            Some(n) => format!("{n} {}", words.several),
+            None => one.unwrap_or_default(),
+        };
+        let (it, is) = if many.is_some() {
+            ("them", "are")
+        } else {
+            ("it", "is")
+        };
+        let cost = cost.map_or(String::new(), |n| {
+            format!(" The last tries took {} tokens.", show::tokens(n))
+        });
+        let with = [("work", &*work), ("it", it), ("is", is), ("cost", &*cost)];
+        let or = |text: &str, own: &str| match text {
+            "" => own.to_owned(),
+            text => words::fill(text, &with),
+        };
+        let answer = |answer: &Answer| match words.way(&answer.id) {
+            Some(way) => [
+                or(way.label, &answer.label),
+                or(way.then, ""),
+                or(way.done, answer.done.as_deref().unwrap_or_default()),
+            ],
+            None => [answer.label.clone(), String::new(), String::new()],
+        };
+        // Words of a person are the last of them.
+        let own = self
+            .text
+            .as_ref()
+            .map(|text| Answer::new("text", text.label, &[]));
+        (
+            or(words.ask, &self.ask),
+            or(words.why, &self.why),
+            self.answers.iter().chain(&own).map(answer).collect(),
+        )
+    }
+
+    /// What to say after this answer. Nothing after one in words means the last.
+    fn after(&self, picked: Option<&Answer>, many: Option<usize>) -> Option<String> {
+        let (_, _, mut said) = self.say(many, None);
+        let at = picked.and_then(|a| self.answers.iter().position(|b| b.id == a.id));
+        let [_, _, done] = said.swap_remove(at.unwrap_or(said.len() - 1));
+        (!done.is_empty()).then_some(done)
+    }
+
+    fn dress(mut self) -> Self {
+        let words = words::of(self.case);
+        let (ask, why, answers) = self.say(None, self.cost);
+        (self.ask, self.why) = (ask, why);
+        for (answer, [label, then, _]) in self.answers.iter_mut().zip(answers) {
+            (answer.label, answer.then) = (label, then);
+        }
+        if let (Some(text), Some(way)) = (&mut self.text, words.way("text")) {
+            text.then = way.then;
+            if !way.label.is_empty() {
+                text.label = way.label;
+            }
+        }
+        (self.best, self.nothing) = (words.best, words.nothing);
+        self
     }
 
     fn order(&self, now: u64) -> impl Ord + use<> {
@@ -337,8 +458,14 @@ impl Entry {
 
     /// What Spool answers where it may.
     fn own(&self) -> Option<&Answer> {
-        let can = |a: &&Answer| a.open.is_none();
-        self.answer("yourself").or(self.answers.iter().find(can))
+        match self.kind {
+            // No choice of an agent is taken for it. The last answer leaves it to the
+            // agent, or lets it go when its job has ended.
+            QUESTION => self.answers.last(),
+            // To try it again costs something, and that can go on without end.
+            FAILED | REVIEW | CLOSED => self.answer("go"),
+            _ => self.answers.iter().find(|a| a.open.is_none()),
+        }
     }
 }
 
@@ -357,6 +484,9 @@ pub(crate) struct Question {
     at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     answer: Option<(u64, String)>,
+    /// Whether it was asked after reading what others wrote.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) quoted: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -373,13 +503,48 @@ struct Book {
     questions: Map<Question>,
     /// The kinds that Spool answers by itself.
     always: BTreeSet<String>,
+    /// Whether the last shift was all-in. Then Spool answers all that it safely can.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    all_in: bool,
+    /// The kinds that a person wants to be asked about even so.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    never: BTreeSet<String>,
     /// What a person let go, and when.
     gone: Map<u64>,
     /// How often Spool gave an answer by itself, and when it last did.
     tries: Map<(usize, u64)>,
     /// How the last answer goes or went, what to say about it, and since when.
     runs: Map<(State, String, u64)>,
+    /// How one press can be taken back. Older versions never wrote this.
+    #[serde(skip_serializing_if = "Map::is_empty")]
+    undo: Map<Taken>,
     tell: tell::Tell,
+}
+
+/// What one press did, so that Undo can take all of it back.
+#[derive(Clone, Serialize, Deserialize)]
+struct Taken {
+    /// Every ID that the press answered.
+    ids: Vec<String>,
+    how: Back,
+    at: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    undone: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Back {
+    /// Take these IDs out of `gone`.
+    Gone,
+    /// Pause the queue again.
+    Pause,
+    /// Turn these agents on again.
+    On(Vec<String>),
+    /// Put a cancelled job back, while it can return.
+    Retry(String),
+    /// Cancel a new job, until an agent has it.
+    Cancel(String),
 }
 
 impl Book {
@@ -410,6 +575,7 @@ impl Book {
         book.gone.retain(|_, went| at < *went + 52 * WEEK);
         book.tries.retain(|_, (_, last)| at < *last + WEEK);
         book.runs.retain(|_, (_, _, last)| at < *last + WEEK);
+        book.undo.retain(|_, taken| at < taken.at + WEEK);
         save(&state.join("inbox.json"), &book)?;
         Ok(done)
     }
@@ -426,14 +592,21 @@ impl Book {
         }
     }
 
-    /// Whether Spool still takes care of it without a person.
-    fn covers(&self, entry: &Entry) -> bool {
-        self.always.contains(entry.kind) && self.tried(&entry.id).0 < PAUSES.len()
+    /// Whether Spool answers this kind by itself.
+    fn owns(&self, kind: &str) -> bool {
+        let safe = || kind != PAGE && SAFE.iter().any(|(safe, _)| *safe == kind);
+        self.always.contains(kind) || self.all_in && !self.never.contains(kind) && safe()
     }
 
-    fn kinds(&self) -> Vec<Value> {
-        let row = |(kind, says)| json!({"kind":kind,"says":says,"on":self.always.contains(kind)});
-        SAFE.into_iter().map(row).collect()
+    /// Whether Spool still takes care of it without a person.
+    fn covers(&self, entry: &Entry) -> bool {
+        self.owns(entry.kind) && self.tried(&entry.id).0 < PAUSES.len()
+    }
+
+    fn kinds(&self, pool: &Pool) -> Vec<Value> {
+        let row = |(kind, says)| json!({"kind":kind,"says":says,"on":self.owns(kind)});
+        let has = |(kind, _): &(&str, _)| *kind != PAGE || sources::has_page(pool);
+        SAFE.into_iter().filter(has).map(row).collect()
     }
 }
 
@@ -444,7 +617,7 @@ pub(crate) fn list(pool: &Pool, state: &Path, data: &Value) -> Value {
     let mut entries = sources::all(pool, state, &book, data);
     entries.retain(|e| !book.covers(e) && !book.gone.contains_key(&e.id));
     for entry in &mut entries {
-        if book.always.contains(entry.kind) {
+        if book.owns(entry.kind) {
             entry.why += &format!(" Spool tried {} times by itself.", PAUSES.len());
         }
         let doing = book.doing(&entry.id);
@@ -456,15 +629,65 @@ pub(crate) fn list(pool: &Pool, state: &Path, data: &Value) -> Value {
             entry.failed = Some(why.clone());
         }
     }
+    for entry in entries.iter_mut().filter(|e| e.kind == FAILED) {
+        let run = entry.job.as_deref().map(|job| format!("q-{job}"));
+        entry.cost = run.and_then(|run| took(state, &run));
+        let (_, _, answers) = entry.say(None, entry.cost);
+        for (answer, [_, then, _]) in entry.answers.iter_mut().zip(answers) {
+            answer.then = then;
+        }
+    }
     let at = now();
     entries.sort_by_key(|e| e.order(at));
+    // One answer can be for all of a kind. Then there is one question about them.
+    let mut like = Map::<Vec<usize>>::new();
+    for (n, entry) in entries.iter().enumerate() {
+        if !words::of(entry.case).several.is_empty() {
+            let ways: Vec<_> = entry.answers.iter().map(|a| &*a.id).collect();
+            let key = format!("{} {}", entry.case, ways.join(" "));
+            like.entry(key).or_default().push(n);
+        }
+    }
+    for these in like.into_values().filter(|these| these.len() > 1) {
+        let costs = these.iter().filter_map(|n| entries[*n].cost);
+        let cost = costs.reduce(u64::saturating_add);
+        let (ask, why, answers) = entries[these[0]].say(Some(these.len()), cost);
+        let answer = |[label, then, _]: &[String; 3]| json!({"label":label,"then":then});
+        let own = entries[these[0]].answers.len();
+        let answers: Vec<_> = answers.iter().take(own).map(answer).collect();
+        let all = json!({"ask":ask,"why":why,"answers":answers});
+        for n in these {
+            entries[n].all = Some(all.clone());
+        }
+    }
     let fresh = |(state, _, last): &(State, String, u64)| *state == State::Done && at < last + NEWS;
     let done = book.runs.iter().filter(|(_, run)| fresh(run));
-    let done = done.map(|(id, (_, says, at))| json!({"id":id,"says":says,"at":at}));
+    let mut done: Vec<_> = done.map(|(id, (_, says, at))| (at, says, id)).collect();
+    // Whoever answers ten questions in a row does not need ten lines about it.
+    done.sort_by_key(|(at, ..)| Reverse(**at));
+    let mut told = BTreeSet::new();
+    let done = done.into_iter().filter_map(|(at, says, id)| {
+        let mut row = json!({"id":id,"says":says,"at":at});
+        let undo = can_undo(state, &book, id);
+        if undo {
+            row["undo"] = json!(true);
+        }
+        (told.insert(says) || undo).then_some(row)
+    });
+    let done = done.take(3);
     let done: Vec<_> = done.collect();
     let entries: Vec<_> = entries.iter().map(|entry| json!(entry)).collect();
     let tell = book.tell.report(&entries);
-    json!({"entries":entries,"done":done,"always":book.kinds(),"tell":tell})
+    json!({"entries":entries,"done":done,"always":book.kinds(pool),"tell":tell})
+}
+
+/// How many tokens the calls of a run took, as far as its agents said it.
+fn took(state: &Path, run: &str) -> Option<u64> {
+    let dir = run_dir(state, run).ok()?;
+    let record: Record = read(&dir.join("record.json")).ok()?;
+    let (calls, _) = activity::calls(&record, &dir, false);
+    let tokens = calls.iter().filter_map(|call| call.bill.tokens);
+    tokens.reduce(u64::saturating_add).filter(|n| *n > 0)
 }
 
 fn everything(pool: &Pool, state: &Path) -> Result<(Book, Vec<Entry>)> {
@@ -488,6 +711,9 @@ pub(crate) fn answer(
     said: &Said,
     away: bool,
 ) -> Result<Value> {
+    if matches!(said, Said::Answer(name) if name.eq_ignore_ascii_case("undo")) {
+        return undo((pool, state, path), ids);
+    }
     let (book, mut wanted) = everything(pool, state)?;
     let ids: Vec<_> = ids.split(',').map(str::trim).collect();
     wanted.retain(|e| ids.contains(&e.id.as_str()) && !book.gone.contains_key(&e.id));
@@ -499,6 +725,28 @@ pub(crate) fn answer(
             Ok(()) => done.push(&entry.id),
             Err(why) => failed.push(why),
         }
+    }
+    // One press is one line and one Undo, even when it answered several.
+    if let [first, _, ..] = done[..] {
+        let ids: Vec<_> = done.iter().map(|id| (*id).clone()).collect();
+        let entry = wanted.iter().find(|e| e.id == *first);
+        let entry = entry.filter(|e| !words::of(e.case).several.is_empty());
+        let says = match said {
+            Said::Answer(name) => entry.and_then(|e| e.after(e.answer(name), Some(ids.len()))),
+            Said::Words(_) => None,
+        };
+        Book::edit(state, |book| {
+            for id in &ids {
+                if let Some(taken) = book.undo.get_mut(id) {
+                    taken.ids = ids.clone();
+                }
+            }
+            if let Some(says) = says {
+                book.runs.retain(|id, _| !ids.contains(id));
+                book.runs.insert(first.clone(), (State::Done, says, now()));
+            }
+            Ok(())
+        })?;
     }
     let all = wanted.len();
     match (failed.len(), failed.pop()) {
@@ -515,9 +763,11 @@ fn give(
     away: bool,
 ) -> Result<()> {
     let picked = match said {
-        Said::Answer(name) => entry.answer(name),
+        Said::Answer(name) if away => entry.answer(name).map(Answer::afar),
+        Said::Answer(name) => entry.answer(name).cloned(),
         Said::Words(_) => None,
     };
+    let picked = picked.as_ref();
     let (Said::Answer(text) | Said::Words(text)) = said;
     let (run, text) = match (picked, &entry.text) {
         (Some(Answer { open: Some(_), .. }), _) => {
@@ -541,26 +791,147 @@ fn give(
         }
         Ok(())
     })?;
-    let done = picked.and_then(|a| a.done.as_ref());
+    let slow = picked.is_some_and(|a| a.doing.is_some());
+    let back = back_of(picked, run);
     let result = act(state, path, entry, run, text).and_then(|()| {
         let left = |entries: &[Entry]| entries.iter().any(|e| e.id == *id);
-        let helped = done.is_none() || !left(&everything(pool, state)?.1);
+        let helped = !slow || !left(&everything(pool, state)?.1);
         ensure!(helped, "it still does not work");
         Ok(())
     });
     Book::edit(state, |book| {
         let said = match &result {
-            Ok(()) => done.map(|done| (State::Done, done.clone(), now())),
+            Ok(()) => entry
+                .after(picked, None)
+                .map(|done| (State::Done, done, now())),
             Err(why) => Some((State::Failed, why.to_string(), now())),
         };
         book.runs.remove(id);
         book.runs.extend(said.map(|said| (id.clone(), said)));
         if result.is_ok() {
             book.tries.remove(id);
+            if let Some(how) = back {
+                book.undo.insert(
+                    id.clone(),
+                    Taken {
+                        ids: vec![id.clone()],
+                        how,
+                        at: now(),
+                        undone: false,
+                    },
+                );
+            } else {
+                book.undo.remove(id);
+            }
         }
         Ok(())
     })?;
     result
+}
+
+/// How this command can be taken back, if it can.
+fn back_of(picked: Option<&Answer>, run: &[String]) -> Option<Back> {
+    match run {
+        // A choice or words of a person can also have no command. Only letting go does.
+        [] if picked.is_some_and(Answer::goes) => Some(Back::Gone),
+        [queue, resume] if queue == "queue" && resume == "resume" => Some(Back::Pause),
+        [pool, off, ids] if pool == "pool" && off == "--off" => {
+            Some(Back::On(ids.split(',').map(str::to_owned).collect()))
+        }
+        [queue, cancel, id] if queue == "queue" && cancel == "cancel" => {
+            Some(Back::Retry(id.clone()))
+        }
+        [queue, revise, _, flag, id]
+            if queue == "queue" && revise == "revise" && flag == "--id" =>
+        {
+            Some(Back::Cancel(id.clone()))
+        }
+        _ => None,
+    }
+}
+
+fn can_undo(state: &Path, book: &Book, id: &str) -> bool {
+    whole(state, book, id).is_ok()
+}
+
+/// All that one press answered, if each of it can still come back.
+fn whole<'a>(state: &Path, book: &'a Book, id: &str) -> Result<Vec<(&'a String, &'a Taken)>> {
+    let none = || format!("{id} cannot be undone");
+    let taken = book.undo.get(id).with_context(none)?;
+    let each = |id: &'a String| {
+        let taken = book.undo.get(id).with_context(none)?;
+        still(state, taken).map(|()| (id, taken))
+    };
+    taken.ids.iter().map(each).collect()
+}
+
+fn still(state: &Path, taken: &Taken) -> Result<()> {
+    ensure!(!taken.undone, "this is undone already");
+    ensure!(now() < taken.at + NEWS, "this can no longer be undone");
+    match &taken.how {
+        Back::Gone => {
+            let book = Book::load(state)?;
+            ensure!(
+                taken.ids.iter().any(|id| book.gone.contains_key(id)),
+                "this is settled already"
+            );
+        }
+        Back::Pause | Back::On(_) => {}
+        Back::Retry(id) => ensure!(
+            queue::can_return(state, id),
+            "this job cannot go back in line"
+        ),
+        Back::Cancel(id) => ensure!(
+            queue::can_return(state, id),
+            "an agent has this job already"
+        ),
+    }
+    Ok(())
+}
+
+/// Take back all that one press answered.
+fn undo((_, state, path): (&Pool, &Path, &Path), ids: &str) -> Result<Value> {
+    let id = ids.split(',').map(str::trim).find(|id| !id.is_empty());
+    let id = id.context("this cannot be undone")?;
+    let book = Book::load(state)?;
+    let all = whole(state, &book, id)?;
+    for (id, taken) in &all {
+        match &taken.how {
+            Back::Gone => {}
+            Back::Pause => spool(path, &words(&["queue", "pause"]), None)?,
+            Back::On(agents) => {
+                let run = ["pool".into(), "--on".into(), agents.join(",")];
+                spool(path, &run, None)?;
+            }
+            Back::Retry(job) => spool(path, &words(&["queue", "retry", job]), None)?,
+            Back::Cancel(job) => spool(path, &words(&["queue", "cancel", job]), None)?,
+        }
+        Book::edit(state, |book| {
+            book.gone.remove(*id);
+            book.runs.remove(*id);
+            if let Some(row) = book.undo.get_mut(*id) {
+                row.undone = true;
+            }
+            Ok(())
+        })?;
+    }
+    let ids: Vec<_> = all.iter().map(|(id, _)| id).collect();
+    Ok(json!({"version":1,"undone":ids}))
+}
+
+/// Say more about what goes on for this, for example what a person has to do now.
+pub(crate) fn says(state: &Path, id: &str, what: &str) -> Result<()> {
+    Book::edit(state, |book| {
+        // One that ends soon has its end behind that.
+        let end = |rest: &str| rest.chars().all(|c| c == '-' || c.is_ascii_digit());
+        for (key, (doing, says, _)) in &mut book.runs {
+            let same = key.strip_prefix(id).is_some_and(end);
+            if same && *doing == State::Doing {
+                *says = what.into();
+            }
+        }
+        Ok(())
+    })
 }
 
 /// Do what an answer says. Its command gets the words on stdin.
@@ -593,7 +964,7 @@ fn act(state: &Path, path: &Path, entry: &Entry, run: &[String], text: Option<&s
 }
 
 /// This program again, just as a person would start it.
-fn spool(path: &Path, run: &[String], text: Option<String>) -> Result<()> {
+pub(crate) fn spool(path: &Path, run: &[String], text: Option<String>) -> Result<()> {
     let mut command = Command::new(std::env::current_exe()?);
     command
         .current_dir(path.parent().context("pool folder")?)
@@ -619,7 +990,8 @@ fn spool(path: &Path, run: &[String], text: Option<String>) -> Result<()> {
 /// Give the answers that a person left to Spool. A shift does this again and
 /// again, so a factory goes on without anybody.
 pub(crate) fn by_itself(pool: &Pool, state: &Path, path: &Path) -> Result<()> {
-    if Book::load(state)?.always.is_empty() {
+    let book = Book::load(state)?;
+    if !book.all_in && book.always.is_empty() {
         return Ok(());
     }
     let (book, entries) = everything(pool, state)?;
@@ -631,23 +1003,43 @@ pub(crate) fn by_itself(pool: &Pool, state: &Path, path: &Path) -> Result<()> {
         if answer.goes() || busy || now() < last + PAUSES[count] {
             continue;
         }
+        let mut run = answer.run.clone();
+        if entry.kind == PAGE {
+            // That is no failed try. It just waits.
+            if !crate::browser::access::behind() {
+                continue;
+            }
+            run = words(&["offers", "--refresh", "--behind"]);
+        }
         // Counted first, so what breaks off here does not go on without end.
         Book::edit(state, |book| {
             Ok(book.tries.insert(entry.id.clone(), (count + 1, now())))
         })?;
         // What does not work comes to a person once the tries are used up.
-        let _ = act(state, path, entry, &answer.run, answer.says.as_deref());
+        let _ = act(state, path, entry, &run, answer.says.as_deref());
     }
     Ok(())
 }
 
+/// A shift begins, and whoever started it said how much Spool may do.
+pub(crate) fn begin(state: &Path, all_in: bool) -> Result<()> {
+    if Book::load(state)?.all_in == all_in {
+        return Ok(());
+    }
+    Book::edit(state, |book| {
+        book.all_in = all_in;
+        Ok(())
+    })
+}
+
 /// Do that for as long as a shift goes on.
-pub(crate) fn follow(pool: &Pool, state: &Path, path: &Path, over: &AtomicBool) {
+pub(crate) fn follow(pool: &Mutex<&Pool>, state: &Path, path: &Path, over: &AtomicBool) {
     let mut next = Instant::now();
     while !over.load(Ordering::Acquire) {
         if Instant::now() >= next {
             // No reason to end the shift. What went wrong stays in the list.
-            let _ = by_itself(pool, state, path);
+            let now = *pool.lock().expect("pool of the shift");
+            let _ = by_itself(now, state, path);
             next = Instant::now() + Duration::from_secs(30);
         }
         thread::sleep(Duration::from_millis(100));
@@ -678,6 +1070,7 @@ impl Question {
                 .collect(),
             at: now(),
             answer: None,
+            quoted: false,
         }
     }
 
@@ -751,10 +1144,11 @@ impl Question {
                     book.questions.values().filter(|q| mine(q)).count() < MAX_OPEN,
                     "{MAX_OPEN} of your questions wait already. Go on without this one"
                 );
-                let own = book.always.contains(QUESTION);
+                let own = book.owns(QUESTION);
                 let own = own.then(|| {
                     Answer::yourself(&Field {
                         label: "",
+                        then: "",
                         run: vec![],
                     })
                     .says
@@ -773,10 +1167,13 @@ impl Question {
 pub(crate) fn answers(state: &Path, from: &str) -> Vec<Value> {
     let book = Book::load(state).unwrap_or_default();
     let mine = book.questions.into_values().filter(|q| q.from == from);
-    let answered = mine.filter_map(|q| q.answer.map(|(at, answer)| (at, q.text, answer)));
+    let answered = mine.filter_map(|q| q.answer.map(|(at, answer)| (at, q.text, answer, q.quoted)));
     let mut answered: Vec<_> = answered.collect();
     answered.sort_unstable_by(|a, b| b.cmp(a));
-    let row = |(at, asked, answer)| json!({"asked":asked,"answer":answer,"at":at});
+    let row = |(at, asked, answer, quoted)| match quoted {
+        true => json!({"asked":asked,"answer":answer,"at":at,"quoted":true}),
+        false => json!({"asked":asked,"answer":answer,"at":at}),
+    };
     answered.into_iter().take(MAX_OPEN).map(row).collect()
 }
 
@@ -790,7 +1187,7 @@ pub(crate) fn away(state: &Path, inbox: &Value, reviewed: bool) -> Value {
         ];
         let mut out = show::pick(entry, &keys);
         // The rest are Spool's own words.
-        let theirs = [QUESTION, MESSAGE, FAILING].map(|kind| entry["kind"] == kind);
+        let theirs = [QUESTION, MESSAGE, FAILING, STEP].map(|kind| entry["kind"] == kind);
         let theirs = theirs.contains(&true);
         let clean = |row: &Value, key: &str| {
             json!(match said(row, key) {
@@ -800,7 +1197,11 @@ pub(crate) fn away(state: &Path, inbox: &Value, reviewed: bool) -> Value {
         };
         let answer = |answer: &Value| {
             let mut out = show::pick(answer, &["id", "open", "doing"]);
+            if answer["id"] == SIGN_IN {
+                out["doing"] = json!(CODE);
+            }
             out["label"] = clean(answer, "label");
+            out["then"] = clean(answer, "then");
             out["away"] = json!(reviewed && answer["away"] == true);
             out
         };
@@ -808,7 +1209,13 @@ pub(crate) fn away(state: &Path, inbox: &Value, reviewed: bool) -> Value {
         out["why"] = clean(entry, "why");
         out["answers"] = rows(entry, "answers").iter().map(answer).collect();
         if reviewed && entry["text"].is_object() {
-            out["text"] = show::pick(&entry["text"], &["label"]);
+            out["text"] = show::pick(&entry["text"], &["label", "then"]);
+        }
+        for key in ["best", "nothing"] {
+            out[key] = json!(yours(said(entry, key)));
+        }
+        if entry["all"].is_object() {
+            out["all"] = entry["all"].clone();
         }
         // What a command says can name a file as well.
         if let Some(why) = entry["failed"].as_str() {
@@ -831,6 +1238,10 @@ pub(crate) fn away(state: &Path, inbox: &Value, reviewed: bool) -> Value {
     let mut done = rows(inbox, "done");
     for row in &mut done {
         row["says"] = json!(yours(said(row, "says")));
+        // Nothing is answered from away for a pool that nobody reviewed.
+        if !reviewed {
+            row["undo"] = json!(false);
+        }
     }
     json!({"entries":entries,"done":done,"always":inbox["always"]})
 }
@@ -950,7 +1361,7 @@ pub fn run(pool: &Pool, state: &Path, path: &Path, options: Options) -> Result<V
             answer((pool, state, path), &id, &said, false)
         }
         Some(Action::Always { kind: None, .. }) => {
-            Ok(json!({"version":1,"always":Book::load(state)?.kinds()}))
+            Ok(json!({"version":1,"always":Book::load(state)?.kinds(pool)}))
         }
         Some(Action::Always {
             kind: Some(kind),
@@ -991,12 +1402,14 @@ pub(crate) fn always(
     };
     let kinds = Book::edit(state, |book| {
         if on {
+            book.never.remove(kind);
             book.always.insert(kind.into());
         } else {
             book.always.remove(kind);
+            book.never.insert(kind.into());
             book.gone.extend(gone.into_iter().map(|id| (id, now())));
         }
-        Ok(book.kinds())
+        Ok(book.kinds(pool))
     })?;
     if on {
         by_itself(pool, state, path)?;
@@ -1025,7 +1438,15 @@ pub fn text(data: &Value) -> String {
     }
     let entries = rows(data, "entries");
     for done in rows(data, "done") {
-        let _ = writeln!(out, "{}\n", said(&done, "says"));
+        let _ = writeln!(out, "{}", said(&done, "says"));
+        if done["undo"] == true {
+            let _ = writeln!(
+                out,
+                "    Undo  spool inbox answer {} undo",
+                said(&done, "id")
+            );
+        }
+        out.push('\n');
     }
     if data["entries"].is_array() && entries.is_empty() {
         out += "Nothing needs you.\n\n";
@@ -1068,16 +1489,27 @@ pub fn text(data: &Value) -> String {
                     Some(_) => format!("spool {}", run.join(" ")),
                     None => format!("spool inbox answer {id} {at}"),
                 };
-                (said(answer, "label").to_owned(), how)
+                (
+                    said(answer, "label").to_owned(),
+                    how,
+                    said(answer, "then").to_owned(),
+                )
             })
             .collect();
         if let Some(label) = entry["text"]["label"].as_str() {
-            ways.push((label.into(), format!("spool inbox answer {id} \"…\"")));
+            let then = said(&entry["text"], "then").to_owned();
+            ways.push((label.into(), format!("spool inbox answer {id} \"…\""), then));
         }
-        let wide = ways.iter().map(|(label, _)| label.chars().count());
+        let wide = ways.iter().map(|(label, ..)| label.chars().count());
         let wide = wide.max().unwrap_or(0);
-        for (label, how) in ways {
+        for (label, how, then) in ways {
             let _ = writeln!(out, "    {label:wide$}  {how}");
+            if !then.is_empty() {
+                let _ = writeln!(out, "    {:wide$}  {then}", "");
+            }
+        }
+        if let Some(nothing) = entry["nothing"].as_str() {
+            let _ = writeln!(out, "  {nothing}");
         }
         out.push('\n');
     }
@@ -1100,6 +1532,89 @@ pub fn text(data: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_kind_says_what_each_answer_does_and_what_happens_without_one() {
+        // These take a while, and then the source says what came of it.
+        let slow = ["signin", "done", "restart", "install", "read"];
+        for words in words::WORDS {
+            let of = words.of;
+            assert_eq!(words.ask.is_empty(), words.why.is_empty(), "{of}");
+            assert!(!words.nothing.is_empty(), "{of} needs a line for no answer");
+            assert!(!words.answers.is_empty(), "{of} needs an answer");
+            for way in words.answers {
+                assert!(!way.then.is_empty(), "{of}: what does {} do?", way.id);
+                let looks = way.id == "open" || slow.contains(&way.id);
+                assert!(
+                    looks || !way.done.is_empty(),
+                    "{of}: what did {} do?",
+                    way.id
+                );
+            }
+            if !words.several.is_empty() {
+                assert!(words.ask.contains("{work}"), "{of}: how many?");
+            }
+        }
+        // No source has a kind without a row.
+        let named = [
+            ("QUESTION", "question.waits"),
+            ("STEP", STEP),
+            ("FAILING", FAILING),
+            ("PAGE", PAGE),
+            ("MESSAGE", MESSAGE),
+            ("CLOSED", CLOSED),
+            ("SCRIPT", SCRIPT),
+            ("SIGN_IN", SIGN_IN),
+        ];
+        let source = include_str!("inbox/sources.rs");
+        let made = source.split("Entry::new(").skip(1);
+        let made = made.filter_map(|rest| rest.split([',', ')']).next());
+        let made = made.map(|kind| kind.trim().trim_matches('"'));
+        let kinds = made.filter(|kind| *kind != "kind");
+        let kinds: Vec<_> = kinds
+            .chain(["held", "failed", "review", "stale", "off", "allow"])
+            .collect();
+        assert!(kinds.len() > 25, "{kinds:?}");
+        for kind in kinds {
+            let known = named.iter().find(|(name, _)| *name == kind);
+            let kind = known.map_or(kind, |(_, kind)| kind);
+            let of = |words: &&words::Words| {
+                words.of == kind || words.of.starts_with(&format!("{kind}."))
+            };
+            assert!(
+                words::WORDS.iter().any(|words| of(&words)),
+                "{kind} has no words"
+            );
+        }
+    }
+
+    #[test]
+    fn work_has_the_name_that_a_person_gave_it() {
+        assert_eq!(words::work("review-awake-r3"), "“Review awake”");
+        assert_eq!(words::work("fix_the_parser"), "“Fix the parser”");
+        assert_eq!(
+            words::work("find-0123456789abcdef"),
+            "a repair that Spool found"
+        );
+    }
+
+    #[test]
+    fn all_in_never_uses_the_browser_of_a_person_unasked() {
+        let mut book = Book {
+            all_in: true,
+            ..Book::default()
+        };
+        let own = |book: &Book| {
+            SAFE.map(|(kind, _)| kind)
+                .into_iter()
+                .filter(|kind| book.owns(kind))
+                .count()
+        };
+        assert_eq!(own(&book), SAFE.len() - 1);
+        assert!(!book.owns(PAGE));
+        book.always.insert(PAGE.into());
+        assert!(book.owns(PAGE));
+    }
 
     #[test]
     fn a_question_is_found_wherever_an_agent_puts_it() {
@@ -1145,6 +1660,21 @@ mod tests {
         let (question, _) =
             Question::find("a\u{1b}[2J", "Ask the operator: \u{1b}[31mRed?").unwrap();
         assert!(!question.text.contains('\u{1b}') && !question.from.contains('\u{1b}'));
+    }
+
+    #[test]
+    fn a_phone_signs_in_with_a_code_and_opens_no_window() {
+        let press = Answer::new(SIGN_IN, "Sign in", &["access", "--sign-in", "a"]);
+        let press = press.slow("Sign in in the window that opened.", "A works again.");
+        let afar = press.afar();
+        assert_eq!(afar.run, ["access", "--sign-in", "a", "--code"]);
+        let list = json!({"entries":[{"id":"signin-a","kind":"signin","answers":[press]}]});
+        let shown = away(Path::new("nowhere"), &list, true);
+        let answer = &shown["entries"][0]["answers"][0];
+        assert_eq!(answer["doing"], json!(afar.doing));
+        assert_eq!(answer["away"], true);
+        let other = Answer::new("done", "I signed in", &["access"]).afar();
+        assert_eq!(other.run, ["access"]);
     }
 
     #[test]
@@ -1271,5 +1801,22 @@ Spool does this by itself. Add --off to take one back:
         let none = json!({"entries":[],"always":[]});
         assert_eq!(text(&none), "Nothing needs you.\n\n");
         assert_eq!(text(&json!({"answered":["a","b"]})), "Answered: 2.\n");
+    }
+
+    #[test]
+    fn an_older_book_without_undo_still_loads() {
+        let book: Book = serde_json::from_value(json!({
+            "questions":{},
+            "always":[],
+            "gone":{},
+            "tries":{},
+            "runs":{"signin-c":["done","C works again.",1]}
+        }))
+        .unwrap();
+        assert!(book.undo.is_empty());
+        assert_eq!(book.runs["signin-c"].1, "C works again.");
+        let saved = serde_json::to_value(&book).unwrap();
+        assert!(saved.get("undo").is_none(), "{saved}");
+        assert_eq!(saved["runs"]["signin-c"][0], "done");
     }
 }

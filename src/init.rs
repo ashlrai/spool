@@ -43,9 +43,9 @@ pub struct Options {
     /// Git repository that connected agents without --track work in, in a copy of it.
     #[arg(long, requires = "connect", value_name = "PATH")]
     project: Option<PathBuf>,
-    /// Follow signed-in Claude, Codex, Antigravity and included Devin channels after qualification.
-    #[arg(long, requires = "connect")]
-    follow_models: bool,
+    /// Let agents work that may cost money, where Spool cannot see who pays. Without it, a terminal asks.
+    #[arg(long, requires = "project")]
+    may_cost_money: bool,
     /// Pin the model covered by your Z.ai Coding Plan. Required for --connect glm.
     #[arg(long, requires = "connect", value_name = "MODEL")]
     glm_model: Option<String>,
@@ -61,8 +61,13 @@ pub struct Options {
     /// Use a metered Devin model instead of requiring included SWE High.
     #[arg(long, requires = "devin_workspace", value_name = "UID")]
     devin_model: Option<String>,
-    /// Qualify an exact non-SWE UID only while the signed-in CLI marks it Free.
-    #[arg(long, requires_all = ["devin_workspace","follow_models"], conflicts_with = "devin_model", value_name = "UID")]
+    /// Use this non-SWE UID only while the signed-in CLI marks it Free.
+    #[arg(
+        long,
+        requires = "devin_workspace",
+        conflicts_with = "devin_model",
+        value_name = "UID"
+    )]
     devin_preview: Option<String>,
     /// Ask bundled writers for exact text replacements. Readers are unchanged.
     #[arg(long)]
@@ -86,7 +91,7 @@ const CLAUDE_USAGE: [(&str, &str); 2] = [
         include_str!("../adapters/claude-usage/package-lock.json"),
     ),
 ];
-pub(crate) const SOURCE: &str = "def free_slots(total, busy):\n    return max(0, total + busy)\n";
+const SOURCE: &str = "def free_slots(total, busy):\n    return max(0, total + busy)\n";
 // Compare bytes instead of importing a model's proposed Python program.
 pub(crate) const CHECK: &str = r#"from pathlib import Path
 
@@ -195,6 +200,7 @@ fn starter_pool(
                     billing: billing.into(),
                     expires_at: None,
                     spare: None,
+                    shared: false,
                 },
             );
         }
@@ -218,7 +224,7 @@ fn starter_pool(
             id.into(),
             Resource {
                 target: None,
-                follow: None,
+                _follow: (),
                 windows: vec![],
                 group: group.into(),
                 command,
@@ -389,7 +395,7 @@ fn starter_pool(
     }
     Pool {
         version: 1,
-        model_sources: Map::new(),
+        _model_sources: (),
         windows: Map::new(),
         collectors: Map::new(),
         groups,
@@ -399,6 +405,7 @@ fn starter_pool(
         planner: vec![],
         check_inside: None,
         storage: Map::new(),
+        checks: vec![],
         teammates: Map::new(),
     }
 }
@@ -572,21 +579,6 @@ fn setup_steps<'a>(root: &'a Path, pool: &'a Pool, connected: bool) -> Vec<Step<
             pool.collectors.keys().map(String::as_str).collect(),
         );
     }
-    if !pool.model_sources.is_empty() {
-        let sources = || pool.model_sources.keys().map(String::as_str).collect();
-        add(
-            "discover-models",
-            "See which models each one offers",
-            vec!["spool", "models", "--refresh"],
-            sources(),
-        );
-        add(
-            "qualify-models",
-            "Try new models on one small repair",
-            vec!["spool", "models", "--qualify", "--all-in", "--live"],
-            sources(),
-        );
-    }
     if connected {
         // A forecast reads the ledger and never polls a provider or starts work.
         add(
@@ -642,7 +634,7 @@ pub fn init(options: Options) -> Result<Value> {
         all_in,
         connect,
         project,
-        follow_models,
+        may_cost_money,
         glm_model,
         openai_model,
         anthropic_model,
@@ -675,11 +667,10 @@ pub fn init(options: Options) -> Result<Value> {
         ensure!(
             devin_workspace.is_some()
                 && devin_model.is_none()
-                && follow_models
                 && crate::providers::public_id(uid)
                 && uid.split(['-', '_', '.']).next() != Some("swe")
                 && pinned(uid),
-            "pin one non-SWE Devin preview UID with --follow-models"
+            "name one exact non-SWE model of Devin with --devin-preview"
         );
     }
     let grants = [("openai", openai_model), ("anthropic", anthropic_model)];
@@ -721,7 +712,10 @@ pub fn init(options: Options) -> Result<Value> {
     }
     let models = grants.iter().filter_map(|(_, model)| model.as_ref());
     ensure!(
-        models.chain(&glm_model).all(|name| pinned(name)),
+        models
+            .chain(&glm_model)
+            .chain(&devin_model)
+            .all(|name| pinned(name)),
         "pin an exact model, not a name that can move to another one"
     );
     ensure!(
@@ -802,7 +796,7 @@ pub fn init(options: Options) -> Result<Value> {
             }
         }
         for group in pool.groups.values_mut().filter(|g| !g.windows.is_empty()) {
-            group.limit = u64::from(u32::MAX);
+            group.limit = crate::spec::unlimited();
         }
         for window in pool.windows.values_mut() {
             if let crate::quota::Window::Observed { limit, .. } = window {
@@ -822,7 +816,13 @@ pub fn init(options: Options) -> Result<Value> {
             "--project is for agents without --track"
         );
         let script = script.to_str().context("expected a UTF-8 path")?;
-        told = agents::connect(&mut pool, [PYTHON, script], project, &described)?;
+        told = agents::connect(
+            &mut pool,
+            [PYTHON, script],
+            project,
+            &described,
+            may_cost_money,
+        )?;
     }
     let own: Vec<_> = connect
         .iter()
@@ -883,9 +883,6 @@ pub fn init(options: Options) -> Result<Value> {
             pool.groups.insert(r.group.clone(), group);
         }
     }
-    if follow_models {
-        crate::models::configure(&mut pool, &root)?;
-    }
     pool.validate()?;
     let team = pool.actions.get("team");
     let budget = team.map_or(3, |action| action.units(&pool));
@@ -896,9 +893,15 @@ pub fn init(options: Options) -> Result<Value> {
         "timeout_ms": 1_200_000, "verify": [PYTHON, "-I", "-S", root.join("check.py")],
         "verify_files": [root.join("check.py")]
     }))?;
+    // Adding one account to an existing pool.json cannot just insert missing
+    // keys: starter_pool already writes disabled templates for every worker
+    // and group, so merging would have to mutate existing resources, groups,
+    // collectors and windows, stage missing helpers, and change init's
+    // contract that an existing directory is rejected.
     ensure!(
-        // A link to a missing folder does not exist, but its name is taken.
-        !dir.exists() && !root.is_symlink(),
+        // A link to a missing folder or a file named with a trailing slash
+        // does not pass dir.exists(), so check the resolved path.
+        !root.exists() && !root.is_symlink(),
         "{} is already there. Delete it or name another folder.",
         dir.display()
     );
@@ -915,7 +918,6 @@ pub fn init(options: Options) -> Result<Value> {
     }
     let mut scripts = kit::SCRIPTS.to_vec();
     scripts.retain(|(name, _)| match *name {
-        kit::MODELS => follow_models,
         kit::CLAUDE => claude_cli,
         _ => true,
     });
@@ -929,7 +931,7 @@ pub fn init(options: Options) -> Result<Value> {
     mission.snapshot(&root)?;
     mission.verifier(&root)?;
     save(&root.join("mission.json"), &mission)?;
-    save(&root.join("pool.json"), &pool)?;
+    save(&root.join("pool.json"), &pool.file()?)?;
     cleanup.armed = false;
     factories::remember(&root.join("pool.json"), &pool);
     let peer_info: Vec<_> = team

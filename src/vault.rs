@@ -4,7 +4,7 @@
 //! The list beside it holds names and the hosts each key may go to, never a
 //! value. `run` gives a program stand-ins, and a small local proxy
 //! (adapters/vault.py) swaps each one for its key on the way to those hosts.
-use crate::{accounts, spec::*, store::*, transport};
+use crate::{accounts, spec::*, store::*, terminal, transport};
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Subcommand};
 use serde::{Deserialize, Serialize};
@@ -691,98 +691,6 @@ fn ticket() -> Result<String> {
     Ok(format!("spool-{hex}"))
 }
 
-/// What a person types or pastes is not shown, and echo comes back even after
-/// Ctrl-C.
-#[cfg(unix)]
-mod terminal {
-    use std::sync::OnceLock;
-    static BEFORE: OnceLock<libc::termios> = OnceLock::new();
-
-    extern "C" fn leave(signal: libc::c_int) {
-        show();
-        // SAFETY: both calls are async-signal-safe. The signal arrives again
-        // once this returns, and ends Spool.
-        unsafe {
-            libc::signal(signal, libc::SIG_DFL);
-            libc::raise(signal);
-        }
-    }
-
-    /// The terminal as it was, without some of what it does for a person.
-    fn without(flags: libc::tcflag_t) {
-        if let Some(mut now) = BEFORE.get().copied() {
-            now.c_lflag &= !flags;
-            // SAFETY: async-signal-safe, with a pointer to a live value.
-            unsafe { libc::tcsetattr(0, libc::TCSANOW, &now) };
-        }
-    }
-
-    pub fn hide() {
-        // SAFETY: termios is plain data, and the pointer is to a live value.
-        unsafe {
-            let mut now: libc::termios = std::mem::zeroed();
-            if libc::tcgetattr(0, &mut now) == 0 {
-                let _ = BEFORE.set(now);
-                let leave = leave as extern "C" fn(libc::c_int) as libc::sighandler_t;
-                libc::signal(libc::SIGINT, leave);
-                without(libc::ECHO);
-            }
-        }
-    }
-
-    pub fn show() {
-        without(0);
-    }
-
-    /// Throw away what was pasted after the first line. The shell would show
-    /// it, run it and remember it. Over a slow connection a paste comes in
-    /// parts, so once there is more, wait longer for the rest.
-    pub fn more() -> bool {
-        // Otherwise a last line without an end would not count as waiting.
-        without(libc::ECHO | libc::ICANON);
-        let mut more = false;
-        while waiting(if more { 1000 } else { 300 }) {
-            more = true;
-            // SAFETY: descriptor 0 is this terminal.
-            if unsafe { libc::tcflush(0, libc::TCIFLUSH) } != 0 {
-                break;
-            }
-        }
-        more
-    }
-
-    /// Whether anything arrives in time. `poll` cannot watch /dev/tty on a Mac.
-    fn waiting(milliseconds: libc::suseconds_t) -> bool {
-        // SAFETY: a set of descriptors is plain data, and every pointer is to
-        // a live value.
-        unsafe {
-            let mut input: libc::fd_set = std::mem::zeroed();
-            libc::FD_SET(0, &mut input);
-            let mut time = libc::timeval {
-                tv_sec: 0,
-                tv_usec: milliseconds * 1000 - 1,
-            };
-            let none = std::ptr::null_mut();
-            libc::select(1, &mut input, none, none, &mut time) > 0
-        }
-    }
-}
-
-#[cfg(windows)]
-mod terminal {
-    pub fn hide() {
-        let _ = std::process::Command::new("stty").arg("-echo").status();
-    }
-
-    pub fn show() {
-        let _ = std::process::Command::new("stty").arg("echo").status();
-    }
-
-    pub fn more() -> bool {
-        false
-    }
-}
-
 /// One secret from stdin. Echo is off while it is typed or pasted.
 pub(crate) fn hidden(what: &str) -> Result<String> {
     const MOST: u64 = 16 * 1024;
@@ -812,13 +720,13 @@ pub(crate) fn hidden(what: &str) -> Result<String> {
     Ok(serde_json::from_str(&secret).unwrap_or_else(|_| secret.trim().to_owned()))
 }
 
-fn usable(value: &str, hosts: &[String]) -> Result<()> {
+fn usable(value: &str, open: bool) -> Result<()> {
     ensure!(
         value.len() >= 8,
         "expected a key of at least 8 characters on stdin"
     );
     ensure!(
-        hosts.is_empty() || value.bytes().all(|b| b.is_ascii_graphic()),
+        open || value.bytes().all(|b| b.is_ascii_graphic()),
         "a key for a host must be one line without spaces"
     );
     ensure!(!value.contains('\0'), "expected text");
@@ -847,7 +755,7 @@ fn set(options: &Set) -> Result<Value> {
         hosts.push(known.1.to_owned());
     }
     let value = hidden("key")?;
-    usable(&value, &hosts)?;
+    usable(&value, hosts.is_empty())?;
     Vault::edit(|vault| {
         vault.put(&options.name, &value, hosts)?;
         Ok(vault.show(&options.name))
@@ -886,9 +794,9 @@ fn rewrite(file: &Path, text: &str) -> Result<()> {
 fn import(file: &Path, clean: bool) -> Result<Value> {
     let text =
         || fs::read_to_string(file).with_context(|| format!("cannot read {}", file.display()));
-    let (mut different, mut unknown) = (Vec::new(), Vec::new());
-    let mut found = Vec::new();
-    for (name, value) in text()?.lines().filter_map(dotenv) {
+    let contents = text()?;
+    let (mut different, mut unknown, mut found) = (Vec::new(), Vec::new(), Vec::new());
+    for (name, value) in contents.lines().filter_map(dotenv) {
         if value.is_empty() || value == CLEANED {
             continue;
         }
@@ -896,32 +804,30 @@ fn import(file: &Path, clean: bool) -> Result<Value> {
             // No key has these. They are in a reference such as ${KEY} or
             // op://vault/key, and in the first line of a longer value.
             Some(_) if value.contains(['$', ':', '"', '\'']) => {}
-            Some((_, host, _)) if usable(value, &[host.to_string()]).is_ok() => {
-                found.push((name.to_owned(), value.to_owned(), host.to_string()));
-            }
-            None if secretive(name) => unknown.push(name.to_owned()),
+            Some((_, host, _)) if usable(value, false).is_ok() => found.push((name, value, *host)),
+            None if secretive(name) && !unknown.contains(&name) => unknown.push(name),
             _ => {}
         }
     }
     let kept = Vault::edit(|vault| {
         let mut kept = BTreeMap::new();
         // When a name is there twice, programs use the last one.
-        for (name, value, host) in found.iter().rev() {
+        for &(name, value, host) in found.iter().rev() {
             let other = match kept.get(name) {
-                Some((last, _)) => *last != value,
+                Some(&(last, _)) => last != value,
                 // A person may keep another key under this name on purpose.
-                None => vault.list.keys.contains_key(name) && vault.value(name)? != *value,
+                None => vault.list.keys.contains_key(name) && vault.value(name)? != value,
             };
             if !other {
                 kept.insert(name, (value, host));
-            } else if !different.contains(name) {
-                different.push(name.clone());
+            } else if !different.contains(&name) {
+                different.push(name);
             }
         }
         // Only now, so that a failure above leaves no key that is not listed.
-        for (name, (value, host)) in &kept {
-            if !vault.list.keys.contains_key(*name) {
-                vault.put(name, value, vec![host.to_string()])?;
+        for (&name, &(value, host)) in &kept {
+            if !vault.list.keys.contains_key(name) {
+                vault.put(name, value, vec![host.to_owned()])?;
             }
         }
         Ok(kept)
@@ -933,7 +839,7 @@ fn import(file: &Path, clean: bool) -> Result<Value> {
             .split_inclusive('\n')
             .map(|line| match (dotenv(line), line.split_once('=')) {
                 (Some((name, value)), Some((start, rest)))
-                    if kept.iter().any(|(n, (v, _))| *n == name && *v == value) =>
+                    if kept.get(name).is_some_and(|&(v, _)| v == value) =>
                 {
                     format!("{start}={}", rest.replacen(value, CLEANED, 1))
                 }

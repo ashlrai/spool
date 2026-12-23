@@ -1,6 +1,11 @@
 """Offline tests of the changelog reader against the shapes real pages use."""
+import io
 import json
+import os
 from pathlib import Path
+import signal
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -61,12 +66,596 @@ LAYOUTS = {
 }
 
 
+class NpmRepairTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.manifest = self.root / "package.json"
+        self.lock = self.root / "package-lock.json"
+        self.manifest.write_text(json.dumps({
+            "name": "fixture", "dependencies": {"example": "1.0.0"},
+            "scripts": {"test": "python test.py"},
+        }, indent=2) + "\n", encoding="utf-8")
+        self.lock.write_text(json.dumps({
+            "lockfileVersion": 3, "packages": {
+                "": {"dependencies": {"example": "1.0.0"}},
+                "node_modules/example": {
+                    "version": "1.0.0", "resolved": "https://registry.npmjs.org/example/-/example-1.0.0.tgz",
+                    "integrity": "sha512-old",
+                },
+            },
+        }, indent=2) + "\n", encoding="utf-8")
+        (self.root / "test.py").write_text(
+            "import json, sys\nfrom pathlib import Path\n"
+            "pin = json.loads(Path('package-lock.json').read_text())['packages']['node_modules/example']\n"
+            "sys.exit(pin['version'] != '1.0.1' or Path('fail-test').exists())\n", encoding="utf-8",
+        )
+        for args in (["init", "-q"], ["add", "--", "package.json", "package-lock.json", "test.py"],
+                     ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                      "commit", "-qm", "Fixture"]):
+            subprocess.run(["git", *args], cwd=self.root, check=True)
+        self.command = news.repair_command
+        self.npm = []
+        self.pin_drift = False
+        self.fail_test = False
+        self.artifact_metadata = False
+
+    def commands(self, root, args, **options):
+        if args[0] != "npm":
+            return self.command(root, args, **options)
+        self.npm.append(args)
+        if args[1] == "test":
+            self.assertIn("--if-present=false", args)
+            if self.fail_test:
+                (root / "fail-test").touch()
+            return self.command(root, [sys.executable, "test.py"], **options)
+        if args[1] == "install":
+            self.assertIn("--ignore-scripts", args)
+            self.assertEqual(args[-1], "example@1.0.1")
+            manifest, lock = news.npm_repair_files(root)
+            manifest["dependencies"]["example"] = "1.0.1"
+            lock["packages"][""]["dependencies"]["example"] = "1.0.1"
+            lock["packages"]["node_modules/example"].update(
+                version="1.0.1", resolved="https://registry.npmjs.org/example/-/example-1.0.1.tgz",
+                integrity="sha512-fixed",
+            )
+            if self.artifact_metadata:
+                lock["packages"]["node_modules/example"]["funding"] = {"url": "https://example.invalid/fund"}
+            if self.pin_drift:
+                lock["packages"]["node_modules/other"] = {"version": "2.0.0"}
+            for name, data in (("package.json", manifest), ("package-lock.json", lock)):
+                (root / name).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        else:
+            self.assertEqual(args[1], "ci")
+            self.assertIn("--ignore-scripts", args)
+        return subprocess.CompletedProcess(args, 0)
+
+    def repair(self):
+        with patch.object(news, "repair_command", side_effect=self.commands), \
+                patch.object(news, "osv_matches", side_effect=[[{"OSV-fixture"}], [set()]]) as matches, \
+                patch.object(news, "osv_fixes", return_value={"example": ["1.0.1"]}):
+            result = news.npm_repair(self.root, "example", "OSV-fixture", "1.0.1")
+            self.assertEqual([call.args for call in matches.call_args_list],
+                             [([("example", "1.0.0")], "npm"), ([("example", "1.0.1")], "npm")])
+            return result
+
+    def test_tests_one_repair_and_leaves_the_checkout_unchanged(self):
+        before = self.command(self.root, [sys.executable, "test.py"], check=False)
+        self.assertEqual(before.returncode, 1)
+        result = self.repair()
+        self.assertEqual([args[1] for args in self.npm], ["install", "ci", "test"])
+        self.assertEqual((result["status"], result["test_exit"], result["tested_repairs"]), ("tested", 0, 1))
+        self.assertRegex(result["patch"], r'(?m)^\+\s+"example": "1\.0\.1"')
+        self.assertEqual(json.loads(self.manifest.read_bytes())["dependencies"]["example"], "1.0.0")
+        self.assertEqual(self.command(self.root, ["git", "status", "--porcelain"], capture=True).stdout, b"")
+
+    def test_does_not_report_a_patch_when_tests_fail(self):
+        self.fail_test = True
+        result = self.repair()
+        self.assertEqual((result["status"], result["tested_repairs"]), ("tests_failed", 0))
+        self.assertNotIn("patch", result)
+
+    def test_patch_applies_when_git_marks_the_lockfile_binary(self):
+        (self.root / ".gitattributes").write_text("package-lock.json -diff\n", encoding="utf-8")
+        self.command(self.root, ["git", "add", "--", ".gitattributes"])
+        self.command(self.root, ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                                 "commit", "-qm", "Mark lockfile binary"])
+        result = self.repair()
+        applied = subprocess.run(["git", "apply", "--check"], cwd=self.root, input=result["patch"].encode(),
+                                 capture_output=True)
+        self.assertEqual(applied.returncode, 0, applied.stderr.decode())
+
+    @unittest.skipUnless(os.name == "posix", "needs Unix process groups")
+    def test_timeout_stops_test_descendants(self):
+        self.assert_repair_stops_test_descendants(times_out=True)
+
+    @unittest.skipUnless(os.name == "posix", "needs Unix process groups")
+    def test_success_stops_test_descendants(self):
+        self.assert_repair_stops_test_descendants(times_out=False)
+
+    def assert_repair_stops_test_descendants(self, *, times_out):
+        import fcntl
+
+        script = ("import os, subprocess, sys, time\n"
+                  "from pathlib import Path\n"
+                  "if sys.argv[1] != 'child':\n"
+                  "    child = subprocess.Popen([sys.executable, __file__, 'child'])\n"
+                  "    if sys.argv[1] == 'timeout':\n"
+                  "        child.wait()\n"
+                  "    while not Path('ready').exists():\n"
+                  "        time.sleep(0.01)\n"
+                  "else:\n"
+                  "    import fcntl\n"
+                  "    with open('held', 'w') as held:\n"
+                  "        fcntl.flock(held, fcntl.LOCK_EX)\n"
+                  "        Path('ready').write_text(str(os.getpid()))\n"
+                  "        time.sleep(10)\n")
+        (self.root / "parent.py").write_text(script, encoding="utf-8")
+        if times_out:
+            with self.assertRaisesRegex(ValueError, "could not finish"):
+                self.command(self.root, [sys.executable, "parent.py", "timeout"], timeout=1)
+        else:
+            result = self.command(self.root, [sys.executable, "parent.py", "success"], timeout=3)
+            self.assertEqual(result.returncode, 0)
+        pid = int((self.root / "ready").read_text())
+        with (self.root / "held").open() as held:
+            deadline = time.monotonic() + 1
+            while True:
+                try:
+                    fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    if time.monotonic() < deadline:
+                        time.sleep(0.01)
+                        continue
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    self.fail("the command left its child holding the lock")
+                break
+
+    def test_includes_dev_dependencies_when_the_project_omits_them(self):
+        (self.root / ".npmrc").write_text("omit=dev\n", encoding="utf-8")
+        self.command(self.root, ["git", "add", "--", ".npmrc"])
+        self.command(self.root, ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                                 "commit", "-qm", "Omit development dependencies by default"])
+
+        original_commands = self.commands
+
+        def commands(root, args, **options):
+            if args[:2] == ["npm", "ci"]:
+                self.assertEqual((root / ".npmrc").read_text(), "omit=dev\n")
+                if "--include=dev" not in args:
+                    (root / "fail-test").touch()
+            return original_commands(root, args, **options)
+
+        with patch.object(self, "commands", wraps=commands):
+            self.assertEqual(self.repair()["tested_repairs"], 1)
+
+    def test_batch_repairs_pins_independently_and_reports_no_fix(self):
+        manifest, lock = news.npm_repair_files(self.root)
+        for name in ("other", "broken", "unfixed", "unknown"):
+            manifest["dependencies"][name] = "1.0.0"
+            lock["packages"][""]["dependencies"][name] = "1.0.0"
+            lock["packages"][f"node_modules/{name}"] = {
+                "version": "1.0.0", "resolved": f"https://registry.npmjs.org/{name}/-/{name}-1.0.0.tgz",
+                "integrity": "sha512-old",
+            }
+        for path, data in ((self.manifest, manifest), (self.lock, lock)):
+            path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        (self.root / "test.py").write_text(
+            "import json, sys\nfrom pathlib import Path\n"
+            "pins = json.loads(Path('package.json').read_text())['dependencies']\n"
+            "sys.exit(sum(v == '1.0.1' for v in pins.values()) != 1 or pins['broken'] != '1.0.0')\n",
+            encoding="utf-8",
+        )
+        self.command(self.root, ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                                 "commit", "-qam", "Add more pins"])
+
+        def commands(root, args, **options):
+            if args[:2] != ["npm", "install"] or args[-1] == "example@1.0.1":
+                return self.commands(root, args, **options)
+            name, version = args[-1].split("@")
+            files = news.npm_repair_files(root)
+            files[0]["dependencies"][name] = version
+            files[1]["packages"][""]["dependencies"][name] = version
+            files[1]["packages"][f"node_modules/{name}"].update(
+                version=version, resolved=f"https://registry.npmjs.org/{name}/-/{name}-{version}.tgz",
+                integrity="sha512-fixed",
+            )
+            for file, data in zip(("package.json", "package-lock.json"), files):
+                (root / file).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+            return subprocess.CompletedProcess(args, 0)
+
+        def matches(versions, ecosystem):
+            self.assertEqual(ecosystem, "npm")
+            return [({"OSV-fixture", "OSV-second"} if name == "example" else {"OSV-fixture"})
+                    if version in ("1.0.0", "1.0.0+bad") else set() for name, version in versions]
+
+        def fixes(advisory, names, _):
+            return {name: (None if name == "unknown" else [] if name == "unfixed" else
+                           ["1.0.0+bad", "1.0.1"] if name == "other" else ["1.0.1"]) for name in names}
+
+        with patch.object(news, "repair_command", side_effect=commands), \
+                patch.object(news, "osv_matches", side_effect=matches), \
+                patch.object(news, "osv_fixes", side_effect=fixes):
+            self.assertEqual(news.npm_repair(self.root, "example", "OSV-fixture", "1.0.1")["tested_repairs"], 1)
+            result = news.npm_repair_all(self.root)
+
+        self.assertEqual((result["checked"], result["tested_repairs"]), (5, 2))
+        repairs = {item["package"]: item for item in result["repairs"]}
+        self.assertEqual(len(result["repairs"]), 5)
+        self.assertEqual(repairs["example"]["advisories"], ["OSV-fixture", "OSV-second"])
+        self.assertEqual(repairs["other"]["attempts"], [{"fixed": "1.0.0+bad", "status": "affected"}])
+        for name, untouched in (("example", "other"), ("other", "example")):
+            self.assertRegex(repairs[name]["patch"], rf'(?m)^\+\s+"{name}": "1\.0\.1"')
+            self.assertNotRegex(repairs[name]["patch"], rf'(?m)^\+\s+"{untouched}": "1\.0\.1"')
+        self.assertEqual(repairs["broken"]["attempts"][0]["status"], "tests_failed")
+        self.assertEqual(repairs["unfixed"]["status"], "no_fixed_version_listed")
+        self.assertIn("Remove or replace", repairs["unfixed"]["fixes"][0]["mitigation"])
+        self.assertEqual(repairs["unknown"]["status"], "fix_evidence_unavailable")
+        for name in ("broken", "unfixed", "unknown"):
+            self.assertNotIn("patch", repairs[name])
+        self.assertEqual(self.command(self.root, ["git", "status", "--porcelain"], capture=True).stdout, b"")
+
+    def test_repairs_a_nested_project_and_reports_repository_relative_paths(self):
+        project = self.root / "desktop"
+        project.mkdir()
+        subprocess.run(["git", "mv", "--", "package.json", "package-lock.json", "test.py", "desktop"],
+                       cwd=self.root, check=True)
+        subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                        "commit", "-qm", "Nest npm project"], cwd=self.root, check=True)
+        self.root = project
+        result = self.repair()
+        self.assertEqual(result["tested_repairs"], 1)
+        self.assertIn("diff --git a/desktop/package-lock.json b/desktop/package-lock.json", result["patch"])
+
+    def test_requires_a_test_script_even_when_npm_would_skip_it(self):
+        manifest = json.loads(self.manifest.read_bytes())
+        del manifest["scripts"]
+        self.manifest.write_text(json.dumps(manifest), encoding="utf-8")
+        (self.root / ".npmrc").write_text("if-present=true\n", encoding="utf-8")
+        subprocess.run(["git", "add", "--", "package.json", ".npmrc"], cwd=self.root, check=True)
+        subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                        "commit", "-qm", "No test script"], cwd=self.root, check=True)
+        with self.assertRaisesRegex(ValueError, "repair needs a package.json test script"):
+            self.repair()
+        self.assertEqual(self.npm, [])
+
+    def test_refuses_unrelated_dependency_changes_before_running_tests(self):
+        self.pin_drift = True
+        with self.assertRaisesRegex(ValueError, "changed more than the selected dependency pin"):
+            self.repair()
+        self.assertEqual([args[1] for args in self.npm], ["install"])
+
+    def test_allows_metadata_for_the_repaired_package_to_change(self):
+        self.artifact_metadata = True
+        result = self.repair()
+        self.assertEqual(result["tested_repairs"], 1)
+        self.assertIn('"funding"', result["patch"])
+
+
 class AdvisoryTests(unittest.TestCase):
-    def scan(self, packages, reply, version=3):
+    def test_checks_exact_pypi_pins_and_uses_normalized_fix_evidence(self):
+        pypi = {"name": "public", "url": "https://pypi.org/simple", "verify_ssl": True}
+        pin = {"index": "public", "version": "==1!2.0rc1.post2.dev3"}
+        lock = {
+            "_meta": {"pipfile-spec": 6},
+            "default": {
+                "Example_Pkg": pin,
+                "implicit": {"version": "==2.3"},
+                "wildcard": {"index": "public", "version": "==1.*"},
+                "local": {**pin, "path": "."},
+                "git-package": {**pin, "git": "https://example.test/repo"},
+                "private-package": {**pin, "index": "private"},
+                "insecure-package": {**pin, "index": "insecure"},
+            },
+            "develop": {"example-pkg": pin},
+            "tools": {"tooling": {"index": "public", "version": "==3.0"}},
+        }
+        detail = {"id": "OSV-example", "affected": [
+            {"package": {"ecosystem": "PyPI", "name": "EXAMPLE.PKG"},
+             "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1!2.0.post1"}]}]},
+        ]}
+        for sources, pins, skipped in [
+            ([pypi], [("implicit", "2.3"), ("tooling", "3.0")], 5),
+            ([pypi, {"name": "private", "url": "https://private.example.test/simple", "verify_ssl": True},
+              {**pypi, "name": "insecure", "verify_ssl": False}], [("tooling", "3.0")], 6),
+        ]:
+            with self.subTest(sources=sources), tempfile.TemporaryDirectory() as folder, \
+                    patch.object(news, "osv_batch") as batch, \
+                    patch.object(news, "osv_json", return_value=detail) as details:
+                lock["_meta"]["sources"] = sources
+                path = Path(folder) / "Pipfile.lock"
+                path.write_text(json.dumps(lock), encoding="utf-8")
+                batch.return_value = {"results": [{"vulns": [{"id": "OSV-example"}]}, *({} for _ in pins)]}
+                report = news.advisories(path, fixes=True)
+                batch.assert_called_once_with([
+                    {"package": {"ecosystem": "PyPI", "name": name}, "version": version}
+                    for name, version in [("example-pkg", "1!2.0rc1.post2.dev3"), *pins]
+                ])
+                details.assert_called_once_with("GET", "/v1/vulns/OSV-example")
+                self.assertEqual((report["checked"], report["skipped"]), (len(pins) + 1, skipped))
+                self.assertEqual(report["findings"], [{
+                    "package": "example-pkg", "version": "1!2.0rc1.post2.dev3",
+                    "advisories": ["OSV-example"], "reachability": "unknown",
+                    "fixes": [{"advisory": "OSV-example", "status": "reported", "versions": ["1!2.0.post1"]}],
+                }])
+
+    def scan_pipenv_pin(self, url, pin):
+        lock = {"_meta": {"pipfile-spec": 6, "sources": [{"name": "pypi", "url": url, "verify_ssl": True}]},
+                "default": {"example": {"version": "==1.0", **pin}}, "develop": {}}
+        with tempfile.TemporaryDirectory() as folder, patch.object(news, "osv_batch") as batch:
+            path = Path(folder) / "Pipfile.lock"
+            path.write_text(json.dumps(lock), encoding="utf-8")
+            batch.return_value = {"results": [{}]}
+            report = news.advisories(path)
+            batch.assert_called_once_with([
+                {"package": {"ecosystem": "PyPI", "name": "example"}, "version": "1.0"},
+            ])
+        self.assertEqual((report["checked"], report["skipped"]), (1, 0))
+
+    def test_checks_pins_from_the_legacy_pypi_index(self):
+        for url in ("https://pypi.python.org/simple", "https://pypi.python.org/simple/"):
+            with self.subTest(url=url):
+                self.scan_pipenv_pin(url, {})
+
+    def test_checks_pypi_pins_that_disallow_binary_distributions(self):
+        self.scan_pipenv_pin("https://pypi.org/simple", {"no_binary": True})
+
+    def test_go_mod_ignores_empty_blocks(self):
+        lock = b"""module example.org/project
+require()
+replace ( )
+exclude()// nothing to exclude
+require example.org/public v1.2.3
+"""
+        self.assertEqual(news.go_mod_versions(lock), ({("example.org/public", "1.2.3")}, 0))
+
+    def test_go_mod_skips_local_replacements_with_non_registry_names(self):
+        lock = b"""module example.org/project
+require (
+    local v0.0.0
+    otherlocal v0.1.0
+    example.org/public v1.2.3
+)
+replace local => ./local
+replace otherlocal v0.1.0 => ../otherlocal
+"""
+        self.assertEqual(news.go_mod_versions(lock), ({("example.org/public", "1.2.3")}, 2))
+
+    def test_go_mod_reads_compact_blocks_and_comments_without_spaces(self):
+        lock = b"""module example.org/project
+require(// requirements
+    example.org/plain v1.0.0// indirect
+    example.org/forked v1.0.0
+    example.org/excluded v1.0.0
+)
+replace(
+    example.org/forked => example.net/fork v1.1.0// use the fork
+)
+exclude(
+    example.org/excluded v1.0.0
+)
+"""
+        self.assertEqual(news.go_mod_versions(lock), ({("example.org/plain", "1.0.0"),
+                                                       ("example.net/fork", "1.1.0")}, 1))
+
+    def test_checks_go_sum_archives_and_uses_go_fix_evidence(self):
+        lock = """golang.org/x/net v0.12.0 h1:a=
+golang.org/x/net v0.12.0 h1:a=
+golang.org/x/net v0.12.0/go.mod h1:b=
+golang.org/x/net v0.10.0/go.mod h1:c=
+golang.org/x/net v0.12.1-0.20231201000000-abcdef123456 h1:d=
+golang.org/x/net v2.0.0+incompatible h1:e=
+"""
+        package = {"ecosystem": "Go", "name": "golang.org/x/net"}
+        detail = {"id": "GO-example", "affected": [
+            {"package": package,
+             "ranges": [{"type": "SEMVER", "events": [{"introduced": "0"}, {"fixed": "0.12.1"}]}]},
+        ]}
+        with tempfile.TemporaryDirectory() as folder, patch.object(news, "osv_batch") as batch, \
+                patch.object(news, "osv_json", return_value=detail) as details:
+            path = Path(folder) / "go.sum"
+            path.write_text(lock, encoding="utf-8")
+            batch.return_value = {"results": [{"vulns": [{"id": "GO-example"}]}, {}, {}]}
+            report = news.advisories(path, fixes=True)
+            batch.assert_called_once_with([
+                {"package": package, "version": version}
+                for version in ("0.12.0", "0.12.1-0.20231201000000-abcdef123456", "2.0.0+incompatible")
+            ])
+            details.assert_called_once_with("GET", "/v1/vulns/GO-example")
+        self.assertEqual((report["checked"], report["skipped"]), (3, 2))
+        self.assertEqual(report["findings"], [{
+            "package": "golang.org/x/net", "version": "0.12.0", "advisories": ["GO-example"],
+            "reachability": "unknown",
+            "fixes": [{"advisory": "GO-example", "status": "reported", "versions": ["0.12.1"]}],
+        }])
+
+    def test_checks_go_mod_requirements_and_effective_replacements(self):
+        lock = b"""module example.org/project
+go 1.24.1
+toolchain go1.24.2
+require example.org/normal v1.0.0
+require (
+    "example.org/forked/v2" v2.0.0 // indirect
+    example.org/local v1.0.0
+    example.org/excluded v1.0.0
+    example.org/versioned v1.0.0
+)
+exclude example.org/excluded v1.0.0
+replace (
+    example.org/forked/v2 => example.net/fork/v2 v2.1.0
+    example.org/local => "../local // tree"
+    example.org/versioned v1.2.0 => ../different-version
+    example.org/unused => example.net/unused v1.0.0
+)
+"""
+        with tempfile.TemporaryDirectory() as folder, patch.object(news, "osv_batch") as batch:
+            path = Path(folder) / "go.mod"
+            path.write_bytes(lock)
+            batch.return_value = {"results": [{}, {}, {}]}
+            report = news.advisories(path, fixes=True)
+            batch.assert_called_once_with([
+                {"package": {"ecosystem": "Go", "name": name}, "version": version}
+                for name, version in (("example.net/fork/v2", "2.1.0"), ("example.org/normal", "1.0.0"),
+                                      ("example.org/versioned", "1.0.0"))
+            ])
+        self.assertEqual((report["checked"], report["skipped"], report["findings"]), (3, 2, []))
+
+    def test_checks_public_cargo_versions_and_uses_crates_fix_evidence(self):
+        lock = """# This file is automatically @generated by Cargo.
+version = 4
+
+[[package]]
+name = "project"
+version = "0.1.0"
+dependencies = [
+ "example-crate 1.0.0",
+ "example-crate 2.0.0-rc.1",
+]
+
+[[package]]
+name = "example-crate"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[[package]]
+name = "example-crate"
+version = "2.0.0-rc.1"
+source = "sparse+https://index.crates.io/"
+
+[[package]]
+name = "private-crate"
+version = "1.0.0"
+source = "registry+https://private.example.test/index"
+
+[[package]]
+name = "git-crate"
+version = "1.0.0"
+source = "git+https://example.test/repo#abcdef"
+"""
+        package = {"ecosystem": "crates.io", "name": "example-crate"}
+        detail = {"id": "OSV-example", "affected": [
+            {"package": package,
+             "ranges": [{"type": "SEMVER", "events": [{"introduced": "0"}, {"fixed": "1.0.1"}]}]},
+        ]}
+        with tempfile.TemporaryDirectory() as folder, patch.object(news, "osv_batch") as batch, \
+                patch.object(news, "osv_json", return_value=detail) as details:
+            path = Path(folder) / "Cargo.lock"
+            path.write_text(lock, encoding="utf-8")
+            batch.return_value = {"results": [{"vulns": [{"id": "OSV-example"}]}, {}]}
+            report = news.advisories(path, fixes=True)
+            batch.assert_called_once_with([
+                {"package": package, "version": "1.0.0"},
+                {"package": package, "version": "2.0.0-rc.1"},
+            ])
+            details.assert_called_once_with("GET", "/v1/vulns/OSV-example")
+        self.assertEqual((report["checked"], report["skipped"]), (2, 3))
+        self.assertEqual(report["findings"], [{
+            "package": "example-crate", "version": "1.0.0", "advisories": ["OSV-example"], "reachability": "unknown",
+            "fixes": [{"advisory": "OSV-example", "status": "reported", "versions": ["1.0.1"]}],
+        }])
+
+    def test_skips_unicode_local_cargo_names_and_checks_public_crates(self):
+        lock = """version = 4
+
+[[package]]
+name = "café"
+version = "1.0.0"
+dependencies = [
+ "example",
+]
+
+[[package]]
+name = "example"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+"""
+        with tempfile.TemporaryDirectory() as folder, patch.object(news, "osv_batch") as batch:
+            path = Path(folder) / "Cargo.lock"
+            path.write_text(lock, encoding="utf-8")
+            batch.return_value = {"results": [{"vulns": [{"id": "OSV-example"}]}]}
+            report = news.advisories(path)
+            batch.assert_called_once_with([
+                {"package": {"ecosystem": "crates.io", "name": "example"}, "version": "1.0.0"},
+            ])
+        self.assertEqual((report["checked"], report["skipped"]), (1, 1))
+        self.assertEqual(report["findings"][0]["advisories"], ["OSV-example"])
+
+    def test_checks_public_rubygems_versions_and_uses_ruby_fix_evidence(self):
+        lock = """GIT
+  remote: https://example.test/repo.git
+  revision: abc
+  specs:
+    git_gem (1.0.0)
+
+PATH
+  remote: .
+  specs:
+    local_gem (1.0.0)
+
+GEM
+  remote: https://rubygems.org/
+  specs:
+    example (2.1.0)
+    example (2.1.0-x86_64-linux-gnu)
+    example (2.1.0-arm64-darwin)
+      helper (>= 1)
+    helper (1.0.pre.2)
+    other (3.0)
+
+GEM
+  remote: https://rubygems.org/
+  remote: https://private.example.test/
+  specs:
+    mixed_source (1.0.0)
+
+GEM
+  remote: https://private.example.test/
+  specs:
+    private_gem (1.0.0)
+
+PLATFORMS
+  x86_64-linux
+
+DEPENDENCIES
+  example
+
+BUNDLED WITH
+   2.6.0
+"""
+        expected = [
+            {"package": {"ecosystem": "RubyGems", "name": name}, "version": version}
+            for name, version in [("example", "2.1.0"), ("helper", "1.0.pre.2"), ("other", "3.0")]
+        ]
+        detail = {"id": "OSV-example", "affected": [
+            {"package": {"ecosystem": ecosystem, "name": "example"},
+             "ranges": [{"type": "ECOSYSTEM",
+                         "events": [{"introduced": "0"}, *({"fixed": version} for version in versions)]}]}
+            for ecosystem, versions in [("npm", ["9.9.9"]), ("RubyGems", ["2.1.0.1", "2.2.0-rc1"])]
+        ]}
+        with tempfile.TemporaryDirectory() as folder, patch.object(news, "osv_batch") as batch, \
+                patch.object(news, "osv_json", return_value=detail) as details:
+            path = Path(folder) / "Gemfile.lock"
+            path.write_text(lock, encoding="utf-8")
+            batch.return_value = {"results": [{"vulns": [{"id": "OSV-example"}]}, {}, {}]}
+            report = news.advisories(path, fixes=True)
+            batch.assert_called_once_with(expected)
+            details.assert_called_once_with("GET", "/v1/vulns/OSV-example")
+        self.assertEqual((report["checked"], report["skipped"]), (3, 4))
+        self.assertEqual(report["findings"], [{
+            "package": "example", "version": "2.1.0", "advisories": ["OSV-example"], "reachability": "unknown",
+            "fixes": [{"advisory": "OSV-example", "status": "reported",
+                       "versions": ["2.1.0.1", "2.2.0-rc1"]}],
+        }])
+
+    def scan(self, packages, reply, version=3, *, fixes=False):
         with tempfile.TemporaryDirectory() as folder, patch.object(news, "osv_batch", reply):
             path = Path(folder) / "package-lock.json"
             path.write_text(json.dumps({"lockfileVersion": version, "packages": packages}))
-            return news.advisories(path)
+            return news.advisories(path, fixes=fixes)
 
     def test_finds_twenty_known_affected_versions_without_executing_a_project(self):
         def locked(name, version="1.0.0"):
@@ -118,6 +707,59 @@ class AdvisoryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "version 2 or 3"):
             self.scan(packages, never, version=1)
         never.assert_not_called()
+
+    def test_reports_fixed_versions_a_mitigation_or_unavailable_evidence(self):
+        packages = {
+            location: {"version": version, "resolved": f"https://registry.npmjs.org/a/-/a-{version}.tgz"}
+            for location, version in [("node_modules/a", "1.0.0"), ("node_modules/b/node_modules/a", "2.0.0")]
+        }
+        reply = Mock(return_value={"results": [
+            {"vulns": [{"id": "OSV-fixed"}, {"id": "OSV-no-fix"}]},
+            {"vulns": [{"id": "OSV-fixed"}, {"id": "OSV-failed"}, {"id": "OSV-other"}]},
+        ]})
+
+        def affected(events, name="a", ecosystem="npm", kind="SEMVER"):
+            return {"package": {"name": name, "ecosystem": ecosystem},
+                    "ranges": [{"type": kind, "events": events}]}
+
+        records = {
+            "OSV-fixed": [
+                affected([{"introduced": "0"}, {"fixed": "1.1.0"}, {"fixed": "2.1.0"}, {"fixed": "2.1.0"}]),
+                affected([{"fixed": "8.0.0"}], name="other"),
+                affected([{"fixed": "9.0.0"}], ecosystem="PyPI"),
+                affected([{"fixed": "7.0.0"}], kind="GIT"),
+            ],
+            "OSV-no-fix": [affected([{"introduced": "0"}, {"last_affected": "1.0.0"}])],
+            "OSV-other": [affected([{"fixed": "2.1.0"}], name="other")],
+        }
+
+        def detail(method, path):
+            self.assertEqual(method, "GET")
+            self.assertTrue(path.startswith("/v1/vulns/"))
+            id_ = path.rsplit("/", 1)[-1]
+            if id_ == "OSV-failed":
+                raise OSError("private detail")
+            return {"id": id_, "affected": records[id_], "details": "Untrusted advisory text"}
+
+        with patch.object(news, "osv_json", side_effect=detail) as fetch:
+            before = self.scan(packages, reply)
+            fetch.assert_not_called()
+            self.assertEqual(sum("fixes" in row for row in before["findings"]), 0)
+            after = self.scan(packages, reply, fixes=True)
+            self.assertCountEqual([call.args for call in fetch.call_args_list],
+                                  [("GET", f"/v1/vulns/{id_}") for id_ in [*records, "OSV-failed"]])
+        a, b = after["findings"]
+        reported = {"advisory": "OSV-fixed", "status": "reported", "versions": ["1.1.0", "2.1.0"]}
+        self.assertEqual(a["fixes"], [
+            reported,
+            {"advisory": "OSV-no-fix", "status": "not_listed",
+             "mitigation": "Remove or replace the dependency and verify it is absent from the lockfile."},
+        ])
+        self.assertEqual(b["fixes"], [
+            {"advisory": "OSV-failed", "status": "unavailable"},
+            reported,
+            {"advisory": "OSV-other", "status": "unavailable"},
+        ])
 
     def test_asks_for_a_hundred_at_a_time_and_keeps_each_answer_with_its_package(self):
         sizes = []
@@ -171,6 +813,16 @@ class AdvisoryTests(unittest.TestCase):
                 response.status, response.read.return_value = status, body
                 with self.assertRaisesRegex(ValueError, error):
                     news.osv_batch(queries)
+
+    def test_advisories_requires_one_lockfile_path(self):
+        for args in (["--advisories"], ["--advisory-fixes"], ["--advisories", "a.json", "b.json"]):
+            with self.subTest(args), patch.object(news, "advisories") as scan, patch("builtins.print") as shown:
+                self.assertEqual(news.main(args), 2)
+                scan.assert_not_called()
+                self.assertEqual(
+                    shown.call_args.args[0],
+                    f"{args[0]} takes one npm lockfile path, such as package-lock.json.",
+                )
 
 
 class NewsTests(unittest.TestCase):
@@ -323,6 +975,24 @@ class NewsTests(unittest.TestCase):
             self.assertEqual(news.main(["codex"]), 0)
         self.assertIn("Could not read codex: no reply within 0 s.", shown.call_args_list[0][0][0])
 
+    def test_the_page_of_an_offer_must_still_show_the_same_amounts(self):
+        page = "<p>Up to $1,000&nbsp;a month, or US$20.</p><b>Ultra</b><i>plan</i><script>$500</script>"
+        for words, missing in [(["$1,000", "Ultra", "a month"], []), (["$1", "$20", "$500", "Ult"],) * 2]:
+            with self.subTest(words), patch.object(news, "fetch", lambda _: page):
+                self.assertEqual(news.gone("https://maker.example/offer", words), missing)
+
+        def fetch(url):
+            if url.endswith("closed"):
+                raise ValueError("the site answered HTTP 404")
+            return page
+        pages = {"https://maker.example/" + name: ["Ultra", "$7"] for name in ("open", "closed")}
+        # An address that is no web page is never opened.
+        pages["file:///etc/hosts"] = ["Ultra"]
+        with patch.object(news, "fetch", fetch), patch("sys.stdin", io.StringIO(json.dumps(pages))), \
+                patch("builtins.print") as shown:
+            self.assertEqual(news.main(["--offers"]), 0)
+        self.assertEqual(json.loads(shown.call_args[0][0]), {"https://maker.example/open": ["$7"]})
+
     def test_a_refused_list_of_sources_says_what_is_wrong_with_it(self):
         for names, problem in [(["codex", "codexx"], "Unknown source: 'codexx'."),
                                (["codex", "codex"], "A source is named twice. Name each one once."),
@@ -402,6 +1072,19 @@ class NewsTests(unittest.TestCase):
         row = self.read("mlx", broken)["entries"][0]
         self.assertEqual((row["title"], row["text"], row["url"]),
                          ("v1", "ok", "https://github.com/ml-explore/mlx/releases"))
+
+    def test_a_github_release_with_missing_fields_does_not_crash(self):
+        page = json.dumps([{"message": "notice"}, {"tag_name": "v1.2.0", "published_at": None}])
+        rows = self.read("gemini-cli", page)["entries"]
+        self.assertEqual([(r["title"], r["at"], r["text"]) for r in rows], [("v1.2.0", None, "")])
+        with self.assertRaises(ValueError):
+            self.read("gemini-cli", json.dumps({"message": "rate limit"}))
+
+    def test_an_empty_feed_tag_falls_back_to_the_next_one(self):
+        page = ("<rss><channel><item><title>v1</title><published></published><pubDate>Mon, 21 Dec 2026 00:00:00 GMT</pubDate>"
+                "<content:encoded><![CDATA[]]></content:encoded><description>Real notes</description></item></channel></rss>")
+        row = self.read("slack", page)["entries"][0]
+        self.assertEqual((row["title"], time.gmtime(row["at"])[:3], row["text"]), ("v1", (2026, 12, 21), "Real notes"))
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { expect, home, soon } from './app'
 import { answer, createFleet, nativeBridge, test } from './native'
 import { ask, hopeless, hour, kinds, minute, now, older, several } from './waiting'
-import type { Entry, Inbox, Job, Snapshot } from '../src/types'
+import type { Account, Entry, Inbox, Job, Snapshot } from '../src/types'
 
 type Native=ReturnType<typeof nativeBridge>
 async function shots(page:Page,name:string){
@@ -29,8 +29,8 @@ function busy(said:Snapshot,entries:Entry[],more:Partial<Inbox>={}){
 async function show(page:Page,native:Native,entries:Entry[],more?:Partial<Inbox>){
   createFleet(native.root)
   await native.trust(true)
-  const list={entries,more}
-  await native.load(page,async(request,said)=>request.op==='snapshot'?busy(said as Snapshot,list.entries,list.more):said)
+  const list:{entries:Entry[];more?:Partial<Inbox>;accounts?:Account[]}={entries,more}
+  await native.load(page,async(request,said)=>request.op==='snapshot'?{...busy(said as Snapshot,list.entries,list.more),...list.accounts&&{accounts:list.accounts}}:said)
   await expect(home(page)).toBeVisible()
   return list
 }
@@ -52,7 +52,7 @@ test('one question at a time, answered by a press or in words, and the one who a
   await expect(title(page)).toHaveText('Which name should it get?')
   await expect(main(page).getByText('I would take quiet.')).toBeVisible()
   await expect(rows(page)).toHaveText([/^Which port is free\?/])
-  await expect(place(page,'Home')).toHaveText('Home2')
+  await expect(place(page,'Home')).toHaveText('Home2 for you')
   await button(page,'silent').click()
   // The next one takes its place, and the keyboard goes on from there.
   await expect(title(page)).toHaveText('Which port is free?')
@@ -77,7 +77,8 @@ test('one key answers and one goes on, but not while somebody types and not twic
   await native.load(page)
   await expect(title(page)).toHaveText('Which name?')
   await page.clock.pauseAt(Date.now()+minute*1000)
-  const press=async(key:string)=>{await page.clock.runFor(500);await page.keyboard.press(key)}
+  // A key counts once the page has drawn that somebody could read the question.
+  const press=async(key:string)=>{await page.clock.runFor(500);await expect(page.locator('.inbox.fresh')).toHaveCount(0);await page.keyboard.press(key)}
   await press('n');await expect(title(page)).toHaveText('Which color?')
   await press('n');await expect(title(page)).toHaveText('Which size?')
   await press('n');await expect(title(page)).toHaveText('Which name?')
@@ -101,26 +102,36 @@ test('one answer settles all of a kind, and what is left to Spool can be taken b
   test.slow()
   createFleet(native.root)
   hopeless(native.root)
-  const {token}=await native.trust(true),kinds=()=>native.cli('inbox').entries.map((e:Entry)=>e.kind)
-  const fail=async(...ids:string[])=>{
-    for(const id of ids)native.cli('queue','add','never.json','--id',id)
-    await native.invoke({token,request:{op:'work',jobs:ids.length,seconds:0}})
-  }
-  await fail('first','second')
+  await native.trust(true)
+  const kinds=()=>native.cli('inbox').entries.map((e:Entry)=>e.kind)
+  // The app works all-in, and then nobody is asked.
+  const fail=(...ids:string[])=>{for(const id of ids)native.cli('queue','add','never.json','--id',id);native.cli('queue','work','--live')}
+  fail('first','second')
   ask(native,'Which port is free?')
   await page.clock.install()
   await native.load(page)
-  await expect(title(page)).toHaveText('Let this failed job go?')
-  await button(page,'“Let it go” for all 2').click()
+  // One question about both, and below each answer what follows from it.
+  await expect(title(page)).toHaveText('No agent could finish 2 jobs. Try again?')
+  const asked=page.getByRole('region',{name:'Needs you'})
+  await expect(asked.locator('.ibWay')).toHaveText([/^Try them againY?An agent starts over as soon as one is free\./,/^Drop themNothing is lost, since no change was made\./])
+  await expect(asked).toContainText('If you do nothing, this question goes away after a week')
+  await button(page,'One by one').click()
+  await expect(title(page)).toHaveText('No agent could finish “First”. Try again?')
+  await expect(rows(page)).toHaveText([/^No agent could finish “Second”/,/^Which port/])
+  await page.clock.runFor(500)
+  await button(page,'Drop it').click()
+  await expect(title(page)).toHaveText('No agent could finish “Second”. Try again?')
+  await page.clock.runFor(500)
+  await button(page,'Drop it').click()
   await expect(title(page)).toHaveText('Which port is free?')
   expect(kinds()).toEqual(['question'])
 
   // What comes later does not take the place of the one that somebody reads.
-  await fail('third')
-  await soon(page,expect=>expect(rows(page)).toHaveText([/^Let this failed job go\?third/]))
+  fail('third')
+  await soon(page,expect=>expect(rows(page)).toHaveText([/^No agent could finish “Third”\. Try again\?/]))
   await expect(title(page)).toHaveText('Which port is free?')
   await rows(page).getByRole('button').click()
-  await expect(title(page)).toHaveText('Let this failed job go?')
+  await expect(title(page)).toHaveText('No agent could finish “Third”. Try again?')
   await page.clock.runFor(500)
   await page.getByLabel('From now on, let failed jobs go.').click()
   await expect(title(page)).toHaveText('Which port is free?')
@@ -131,8 +142,8 @@ test('one answer settles all of a kind, and what is left to Spool can be taken b
   await list.click()
   await expect(list).not.toBeChecked()
   await page.keyboard.press('Escape')
-  await fail('fourth')
-  await soon(page,expect=>expect(rows(page)).toHaveText([/^Let this failed job go\?fourth/]))
+  fail('fourth')
+  await soon(page,expect=>expect(rows(page)).toHaveText([/^No agent could finish “Fourth”\. Try again\?/]))
 })
 
 test('an answer that takes a while says so, and then whether it helped',async({page,native})=>{
@@ -160,19 +171,61 @@ test('an answer that takes a while says so, and then whether it helped',async({p
 })
 
 test('what only a person can do is one press away and waits until it is done',async({page,native})=>{
-  await show(page,native,several)
+  const list=await show(page,native,several),opened='Sign in in the window that opened. Spool goes on when you are done.'
   const pick=async(ask:string)=>{await rows(page).filter({hasText:ask}).getByRole('button').click();await expect(title(page)).toHaveText(ask)}
   await expect(title(page)).toHaveText('Sign in to Codex on this computer.')
+  await answer(page,'answer',{version:1,answered:[]})
+  list.entries=[{...several[0],doing:{says:opened,since:now}},...several.slice(1)]
   await button(page,'Sign in').click()
-  await expect(page.getByRole('dialog',{name:'Codex'})).toBeVisible()
+  await expect(page.getByRole('status').getByText(opened)).toBeVisible()
+  // The agent itself has the same press, and says the same.
+  await page.keyboard.press('ControlOrMeta+k')
+  await page.getByRole('dialog').getByRole('textbox').or(page.getByRole('combobox')).first().fill('codex')
+  await page.keyboard.press('Enter')
+  const codex=page.getByRole('dialog',{name:'Codex'})
+  await expect(codex.getByRole('status')).toHaveText(opened)
+  await shots(page,'sign-in-opened')
+  list.entries=[{...several[0],failed:'the sign-in was not finished'},...several.slice(1)]
+  await soon(page,expect=>expect(codex.getByRole('alert')).toHaveText('That did not work: the sign-in was not finished'))
+  await shots(page,'sign-in')
+  await answer(page,'answer','somebody does this already',true)
+  await codex.getByRole('button',{name:'Sign in'}).click()
+  await expect(codex.getByRole('alert')).toHaveText('That did not work: somebody does this already')
   await page.keyboard.press('Escape')
-  await pick('Let this failed job go?')
+  list.entries=[...several,{id:'credit-1',kind:'credit',ask:'Is Anthropic’s credit there again?',why:'The last one is over, so its agents rest. The billing page says it.',account:'codex',provider:'anthropic',waiting:0,
+    answers:[{id:'came',label:'Yes, $4.00',away:true},{id:'open',label:'Enter what is left',open:'credit',away:false},{id:'go',label:'Not yet',away:true}]}]
+  await pick('Is Anthropic’s credit there again?')
+  await shots(page,'credit-again')
+  await button(page,'Enter what is left').click()
+  await expect(page.getByRole('dialog',{name:'Credit of Codex subscription'})).toBeVisible()
+  await page.keyboard.press('Escape')
+  list.entries=[...several,{id:'page-1',kind:'page',ask:'Read what Claude Duet has left.',why:'Google Chrome is closed. Spool reads this on Claude’s usage page there.',account:'claude-duet',provider:'claude',waiting:0,
+    answers:[{id:'read',label:'Read it now',doing:'Reading Claude’s usage page…',done:'Duet’s credit is read.',away:false},{id:'open',label:'See what it needs',open:'offers',away:false},{id:'go',label:'Do without it',away:true}]}]
+  await pick('Read what Claude Duet has left.')
+  await expect(page.getByLabel('From now on, read Duet’s credit on Claude’s usage page, once an hour, behind your other windows.')).not.toBeChecked()
+  await shots(page,'page')
+  await button(page,'See what it needs').click()
+  await expect(title(page)).toHaveText('Usage')
+  await place(page,'Home').click()
+  await pick('No agent could finish “Dark colors”. Try again?')
   await expect(button(page,'See what happened')).toBeVisible()
   await pick('Approve the maintenance again?')
   await button(page,'Look at it').click()
   await expect(title(page)).toHaveText('This is a build of your own')
   await place(page,'Home').click()
   await expect(title(page)).toHaveText('Sign in to Codex on this computer.')
+})
+
+test('a credit that ends unused leads to the key it lacks',async({page,native})=>{
+  const list=await show(page,native,[]),lacks:Account={id:'glm',name:'GLM Lite',kind:'Subscription',mark:'zai',state:'needs_key',needs_key:'ZAI_CODING_PLAN_KEY',fix:'key',groups:[],workers:[],limits:[]}
+  list.accounts=[lacks]
+  list.entries=[{id:'ends-glm-credit-1',kind:'ends',ask:'Use the credit of GLM Lite before it ends?',why:'80% of it is left, and no agent can use it before it is connected.',account:'glm',provider:'zai',waiting:0,due:now+50*hour,
+    answers:[{id:'open',label:'Connect it',open:'key',away:false},{id:'go',label:'Let it end',away:true}]}]
+  await page.getByRole('button',{name:'Refresh usage and probes'}).click()
+  await expect(title(page)).toHaveText('Use the credit of GLM Lite before it ends?')
+  await shots(page,'ends')
+  await button(page,'Connect it').click()
+  await expect(page.getByRole('dialog',{name:'Connect GLM Lite'}).getByLabel('Paste it here')).toBeFocused()
 })
 
 test('beside every other page it is one question, and whoever types goes on typing',async({page,native})=>{

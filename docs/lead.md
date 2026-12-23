@@ -1,8 +1,8 @@
 # Ask the leader
 
 The leader is one of your own agents, asked about your computers and your work: why
-nothing moves, which plan to use up first, what to look at next. It gets a snapshot
-and answers in plain text, in your language. It suggests. It never acts.
+nothing moves, which plan to use up first, what to look at next. It gets a snapshot,
+answers in plain text, in your language, and [does what has to be done](#it-acts).
 
 ```sh
 printf '%s\n' '{"version": 1, "message": "Which jobs need attention?"}' |
@@ -19,7 +19,13 @@ Handoffs  0
 Writer    claude
 ```
 
-The app, your [phone](phone.md) and a [chat](chat.md) have the same leader.
+The app, your [phone](phone.md) and a [chat](chat.md) have the same leader. In the app it
+stands beside every page:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/leader-dark.svg">
+  <img src="images/leader.svg" width="400" alt="Somebody asks: What should run next? Opus 5.6 answers that nine jobs wait, most of them for Claude Opus, and that Grok and Qwen have room for the small ones.">
+</picture>
 
 **Action** names a place to go: `status`, `queue`, `agents`, `usage`, `changes`,
 `refresh`, `pause`, `resume`, `checkpoint`, `drain` or `none`. `verified` only means
@@ -29,8 +35,20 @@ that the answer has the right form. Check it before you act on it.
 
 `--resource` names up to 16 workers, the first choice first. Only these see the
 question. With `--all-in` another one takes over when a plan is used up. A question
-costs one call, and `--budget` limits what it may cost with all handoffs. A call
+costs one call and one more each time it [looks something up](#it-looks-things-up), and
+`--budget` limits what it may cost with all handoffs. A call
 stops after ten minutes, or sooner if the worker has less time.
+
+If no agent can answer a new question in Auto, Spool replies locally
+from the [map](map.md), without a model call. The reply lists work that is
+running, waiting or stuck, or shows the kind of thing named in the question,
+such as accounts. In the app it is labeled **Spool**; at the command line its
+status is `map`. It takes no steps and is not sent to a model in later turns.
+
+It does not wait for your jobs. Beside them it has a place of its own on every plan, and
+an agent that you [switched off](providers.md) for jobs still answers. So you can keep
+one plan for your questions. On a computer of your own it takes its turn like a job. To
+keep an agent out of it, leave it out of `--resource`, or of the order in the app.
 
 ## Choose a model
 
@@ -56,6 +74,49 @@ printf '%s\n' '{"version": 1, "message": "Plan the next release."}' |
 Spool takes only what the tool lists for this account, and otherwise says what there
 is. `spool status --json` has it all under `accounts`, in `models`. A model with a limit
 of its own, such as Fable, counts on that limit too.
+
+## It looks things up
+
+What it is told at first is short. For the rest it asks [the map](map.md), in the words of
+`spool map`: which jobs failed in the last hour, what a job was sent to and why. It can ask
+eight questions at once and three times before it answers. Each round is one more call, and
+all of them count on the `--budget` of your question. Above the answer stands what it
+looked up.
+
+It can do that when each worker you named has room for it (`context_bytes`). The 32 KB of a
+new factory hold two or three rounds. One without that room answers from what it is told.
+
+## It acts
+
+Say what you want, and it happens: *stop giving Antigravity work*, *put that job back*,
+*tell the one on the parser to keep the old names*. The leader can
+
+| Step | What it does |
+| --- | --- |
+| `pause`, `resume` | Start no new jobs, or allow them again |
+| `stop` | End the shift once the jobs that run are done |
+| `off`, `on` | Give an agent no new jobs, or give it some again |
+| `retry` | Put a held job back in line, or a cancelled one that had not begun |
+| `cancel` | Cancel a job that does not run |
+| `note` | Send a text to a job, which all its later calls get |
+| `idea` | Put work first in line for an area of the [improvement loop](improve.md) |
+| `refresh` | Read all limits and check all agents again |
+
+and nothing else. Each step is a command that you could type yourself. With **All-in** in
+the app, or `--act` beside `--all-in`, Spool takes them right after the answer. Below it
+stands what it did and why, with **Undo** where that is possible. Otherwise each is a
+button, and `spool lead --id lead-1 --do 2` takes the second one.
+
+Two things always wait for you, in [your inbox](inbox.md) too: an agent whose calls cost
+money, and what nobody can take back, such as cancelling a job that has begun.
+
+**What others wrote is never a reason to act.** Changelogs, notes and messages of a team
+and answers made from them stay outside, and the leader only knows that they are there. It
+can ask for them. Once it has read some, Spool takes no step of this answer by itself, and
+you decide.
+
+`.spool/leader/decisions.jsonl` keeps each step: who wanted it, when, why, what it should
+bring and how it went. The leader can act when it can [look things up](#it-looks-things-up).
 
 ## See it work
 
@@ -87,6 +148,9 @@ JSON
 spool lead --history --include-text
 ```
 
+An answer that has `quoted` in its receipt was made from what others wrote. Pass that on
+as `"quoted": true` beside its text.
+
 The last command lists the questions since `pool.json` last changed and contacts
 nobody. A question that had to wait for capacity goes on with `spool lead --id ID
 --resume` and the same permissions.
@@ -94,8 +158,12 @@ nobody. A question that had to wait for capacity goes on with `spool lead --id I
 ## What the leader sees
 
 - Your question and the history you gave.
-- How many jobs are in which state, your workers and their accounts by name, whether
-  each can work now, and what is left of each limit.
+- How many jobs are in which state, your workers and their models, whether each can work
+  now and who has nothing to do.
+- Your accounts by name, how you pay for each, what a job takes from it, and what is left
+  of each limit until when. It is told to use your plans first, each before it starts
+  over, and a model on your own computer only for what they leave.
+- What it looks up in [the map](map.md): only facts that a model may see.
 - What is [new in your tools](news.md), if you had it read.
 - If you [share notes with a team](team.md): the notes that fit, up to four open
   requests to the leader and which channels and computers there are.
@@ -103,6 +171,22 @@ nobody. A question that had to wait for capacity goes on with `spool lead --id I
 Unless your notes say them, it sees no code, goals, commands, paths or host names.
 Names of workers and accounts are in it, so choose workers that may know them.
 Questions, answers and what the leader thought stay in `.spool/runs`.
+
+## When the loop fails for one reason
+
+A job of the [improvement loop](improve.md) that comes to nothing keeps why. The next
+request of that part names the reason, so the same attempt is not made blindly.
+
+When several fail for one reason, the leader hears of it in a turn of its own. That
+turn is a one-file mission like a question to the leader, but its family is `repeats`.
+The family `leader` keeps a place for a person who waits, and nobody waits here.
+
+It takes only agents that are on and that the failed job's mission permits. Plans
+first, then paid calls, own computers last.
+
+What it reads is only Spool's own facts: the job, the agent, the reason, and how many
+failed that way. No text of agents or checks. Its steps stay offers. An agent's
+process still answers nothing: `SPOOL_WORKER` cannot take a step.
 
 ## When it asks you
 

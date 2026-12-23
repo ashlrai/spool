@@ -361,6 +361,9 @@ if mode == 'uncommitted':
 if mode == 'fake_delivered':
     print(json.dumps(dict(version=1, pool_sha256=sys.argv[6], id=sys.argv[8], state='delivered')))
     sys.exit()
+if mode == 'fake_checked':
+    print(json.dumps(dict(state='checked', matched=0, imported=0, replay='--replay' in sys.argv, more=False, after=None)))
+    sys.exit()
 old_run = subprocess.run
 def local(argv, **kw):
     assert argv[:6] == [sys.argv[2], '--pool', sys.argv[4], 'bus', '--expect-pool', sys.argv[6]]
@@ -864,6 +867,28 @@ sys.exit(code)
     }
 
     #[test]
+    fn a_pending_check_requires_an_unresolved_attempt_without_starting_the_adapter() {
+        let f = Fixture::simulated();
+        assert_eq!(f.call("check --pending", "ok", 1), hold("local_hold"));
+        assert!(!f.root.path().join("runtime/starts").exists());
+        assert_eq!(f.call(&f.post(), "ok", 0)["state"], "delivered");
+        let starts = fs::read_to_string(f.root.path().join("runtime/starts"))
+            .unwrap()
+            .lines()
+            .count();
+        assert_eq!(starts, 1);
+        assert_eq!(f.call("check --pending", "ok", 1), hold("local_hold"));
+        assert_eq!(
+            fs::read_to_string(f.root.path().join("runtime/starts"))
+                .unwrap()
+                .lines()
+                .count(),
+            starts
+        );
+        assert_eq!(f.attempts(), 1);
+    }
+
+    #[test]
     fn a_recorded_post_is_delivered_even_when_the_adapter_stops_early() {
         let f = Fixture::simulated();
         assert_eq!(
@@ -917,6 +942,18 @@ sys.exit(code)
     }
 
     #[test]
+    fn a_reconcile_without_an_attempt_is_held_without_starting_the_adapter() {
+        let f = Fixture::simulated();
+        let reconcile = format!(
+            "reconcile --sender {SENDER} --expect {} --timestamp 1800000000.000100",
+            f.digest
+        );
+        assert_eq!(f.call(&reconcile, "ok", 1), hold("local_hold"));
+        assert!(!f.root.path().join("runtime/starts").exists());
+        f.unclaimed();
+    }
+
+    #[test]
     fn symlinked_local_state_is_an_invalid_path() {
         let f = Fixture::simulated();
         let away = f.root.path().join("state-away");
@@ -938,6 +975,30 @@ sys.exit(code)
             hold("unavailable")
         );
         assert_eq!(f.call(&f.post(), "fake_delivered", 1), hold("unavailable"));
+        f.unclaimed();
+    }
+
+    #[test]
+    fn a_forged_delivery_receipt_for_an_already_delivered_reconcile_is_rejected() {
+        let f = Fixture::simulated();
+        assert_eq!(f.call(&f.post(), "ok", 0)["state"], "delivered");
+        let stamp = fs::read_to_string(f.root.path().join("runtime/submitted")).unwrap();
+        let reconcile = format!(
+            "reconcile --sender {SENDER} --expect {} --timestamp {stamp}",
+            f.digest
+        );
+        assert_eq!(f.call(&reconcile, "fake_delivered", 1), hold("unavailable"));
+        assert_eq!(f.attempts(), 1);
+    }
+
+    #[test]
+    fn a_reply_receipt_requires_a_delivered_thread_in_the_local_ledger() {
+        let f = Fixture::simulated();
+        assert_eq!(f.call("replies", "fake_checked", 1), hold("unavailable"));
+        assert_eq!(
+            f.call("replies --replay", "fake_checked", 1),
+            hold("unavailable")
+        );
         f.unclaimed();
     }
 }

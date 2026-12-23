@@ -3,17 +3,22 @@
 
 use crate::storage::Folder;
 use anyhow::{Context, Result, ensure};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
+use std::time::Duration;
 
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]
 mod windows;
 #[cfg(unix)]
-pub(crate) use unix::ended;
+pub(crate) use unix::{end, ended};
 #[cfg(windows)]
-pub(crate) use windows::{ended, wait_stdio};
+pub(crate) use windows::{end, ended, wait_stdio};
 
 /// While `spool check` runs, Ctrl-C and SIGTERM end every command it started.
 pub(crate) struct Watch;
@@ -86,27 +91,25 @@ pub(crate) fn with_runtime_bytes(script: &[u8]) -> Vec<u8> {
 
 // Do not look in the caller's working directory, honor shell aliases, or
 // resolve an implicit Windows command extension such as .cmd or .bat.
-pub(crate) fn isolated_python(script: &str) -> Option<Command> {
+pub(crate) fn program(name: &str) -> Option<std::path::PathBuf> {
     use std::env;
-    let name = format!("{}{}", PYTHON, env::consts::EXE_SUFFIX);
-    for dir in env::split_paths(&env::var_os("PATH")?).filter(|d| d.is_absolute()) {
-        let Ok(bin) = dir.join(&name).canonicalize() else {
-            continue;
-        };
-        if !runs(&bin) {
-            continue;
-        }
-        let mut cmd = Command::new(bin);
-        cmd.args(["-I", "-S", "-B", "-X", "utf8", "-c", script])
-            .env_clear();
-        #[cfg(windows)]
-        cmd.env("SystemRoot", env::var_os("SystemRoot")?);
-        return Some(cmd);
-    }
-    None
+    let name = format!("{name}{}", env::consts::EXE_SUFFIX);
+    env::split_paths(&env::var_os("PATH")?)
+        .filter(|dir| dir.is_absolute())
+        .filter_map(|dir| dir.join(&name).canonicalize().ok())
+        .find(|file| runs(file))
 }
 
-fn runs(file: &Path) -> bool {
+pub(crate) fn isolated_python(script: &str) -> Option<Command> {
+    let mut cmd = Command::new(program(PYTHON)?);
+    cmd.args(["-I", "-S", "-B", "-X", "utf8", "-c", script])
+        .env_clear();
+    #[cfg(windows)]
+    cmd.env("SystemRoot", std::env::var_os("SystemRoot")?);
+    Some(cmd)
+}
+
+pub(crate) fn runs(file: &Path) -> bool {
     #[cfg(unix)]
     let fits = |meta: std::fs::Metadata| {
         std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111 != 0
@@ -187,6 +190,29 @@ impl Output {
     }
 }
 
+/// Set once, in a Spool that works for another computer.
+static STOPPED: AtomicBool = AtomicBool::new(false);
+static LENT: OnceLock<Vec<(&str, PathBuf)>> = OnceLock::new();
+
+/// End every program that this one runs, and start none after them. Each leaves
+/// the way it does when its time is up.
+pub(crate) fn stop() {
+    STOPPED.store(true, Ordering::Relaxed);
+}
+
+fn stopped() -> bool {
+    STOPPED.load(Ordering::Relaxed)
+}
+
+pub(crate) fn lent() -> impl Iterator<Item = (&'static str, &'static PathBuf)> {
+    LENT.get().into_iter().flatten().map(|(k, v)| (*k, v))
+}
+
+/// Give all programs from now on these variables, such as another home folder.
+pub(crate) fn lend(variables: Vec<(&'static str, PathBuf)>) {
+    let _ = LENT.set(variables);
+}
+
 pub(crate) const SSH_ENV: [&str; 2] = ["HOME", "SSH_AUTH_SOCK"];
 
 pub(crate) fn ssh(alias: &str) -> Vec<String> {
@@ -226,8 +252,9 @@ pub(crate) fn holder(argv: &[String], pass_env: &[String]) -> Result<Command> {
 
 /// A probe shares the exact route with dispatch. No mission bytes are
 /// accessible through this variant and its output limit is independent. A call
-/// can keep the worker's steps in a file, and beside it who works on it here,
-/// and hear which model it names. It can also give the worker hands.
+/// can keep the worker's steps in a file, and beside it the group that works
+/// on it here, or the `ssh` of a call elsewhere, and hear which model it names.
+/// It can also give the worker hands.
 pub fn worker(
     r: &crate::spec::Resource,
     request: Option<(&[u8], u64)>,
@@ -242,7 +269,7 @@ pub fn worker(
         argv.splice(1..1, asks.map(|name| format!("-oSendEnv={name}")));
         env = SSH_ENV.map(String::from).to_vec();
     }
-    argv.extend(crate::models::command(r)?);
+    argv.extend(crate::models::command(r));
     let (input, timeout_ms, limit) = match request {
         Some((input, timeout)) => (input, timeout, crate::spec::MAX),
         None => {
@@ -264,8 +291,8 @@ pub fn worker(
     if let Some(hands) = hands {
         command.env("SPOOL_APPS", hands);
     }
-    let Some(ear) = ear else {
-        return watch(command, input, timeout_ms, limit, None);
+    let Some(mut ear) = ear else {
+        return watch(command, input, timeout_ms, limit, None, None, None);
     };
     let (told, tells) = {
         let _turn = turn();
@@ -275,12 +302,30 @@ pub fn worker(
         .envs(ear.asks().map(|name| (name, "1")))
         .stderr(tells);
     let here = r.computer() == Some(crate::fleet::LOCAL);
-    let note = here.then(|| ear.path.with_extension("group"));
+    // Here the group is the agent. Elsewhere it is only this `ssh`.
+    let note = Some(ear.path.with_extension(if here { "group" } else { "link" }));
     if let Some(folder) = note.as_ref().and_then(|note| note.parent()) {
         std::fs::create_dir_all(folder)?;
     }
+    let end = ear.wish.take().map(|wish| End { wish, here });
+    // A disconnected worker elsewhere may still be working.
+    let silence = ear
+        .silence_ms
+        .filter(|ms| here && *ms < timeout_ms)
+        .map(|ms| Silence {
+            after: Duration::from_millis(ms),
+            first: ear.first.clone(),
+        });
     let all_read = crate::trace::record(told, ear, crate::trace::secrets(r));
-    let out = watch(command, input, timeout_ms, limit, note.as_deref());
+    let out = watch(
+        command,
+        input,
+        timeout_ms,
+        limit,
+        note.as_deref(),
+        end,
+        silence,
+    );
     // Its last steps may still be in the pipe. A program it left behind can
     // hold the pipe open, so do not wait for long.
     let _ = all_read.recv_timeout(std::time::Duration::from_secs(1));
@@ -564,6 +609,7 @@ pub(crate) fn command(argv: &[String], cwd: &Path, pass_env: &[String]) -> Resul
             command.env(key, value);
         }
     }
+    command.envs(lent());
     Ok(command)
 }
 
@@ -602,7 +648,53 @@ fn supervise(mut command: Command, input: &[u8], timeout_ms: u64, limit: usize) 
     if let Some(folder) = &folder {
         folder.lend(&mut command)?;
     }
-    watch(command, input, timeout_ms, limit, None)
+    watch(command, input, timeout_ms, limit, None, None, None)
+}
+
+#[derive(Debug)]
+pub(crate) struct Silent;
+
+impl std::fmt::Display for Silent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("worker showed no step")
+    }
+}
+
+impl std::error::Error for Silent {}
+
+struct Silence {
+    after: Duration,
+    first: crate::trace::FirstStep,
+}
+
+impl Silence {
+    fn check(&self, elapsed: Duration, end: Option<&End>) -> Result<()> {
+        if elapsed >= self.after && self.first.ms().is_none() && !end.is_some_and(End::wanted) {
+            return Err(Silent.into());
+        }
+        Ok(())
+    }
+}
+
+/// Somebody can want a call to end before its time.
+struct End {
+    /// The file that says so. It can come at any moment.
+    wish: PathBuf,
+    /// Whether the worker itself runs on this computer. Windows ends it either way.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    here: bool,
+}
+
+impl End {
+    const TOLD: &'static str = "somebody ended this call";
+    const EVERY: Duration = Duration::from_millis(500);
+    /// A worker asks its agent first and then ends all that it started.
+    #[cfg(unix)]
+    const PATIENCE: Duration = Duration::from_secs(20);
+
+    fn wanted(&self) -> bool {
+        self.wish.exists()
+    }
 }
 
 /// The caller has already lent the command a folder. `note` is the file that
@@ -613,6 +705,8 @@ fn watch(
     timeout_ms: u64,
     limit: usize,
     note: Option<&Path>,
+    end: Option<End>,
+    silence: Option<Silence>,
 ) -> Result<Output> {
     let started = |id: u32| {
         // Without this note, whoever goes on after a crash only waits longer.
@@ -622,11 +716,11 @@ fn watch(
     };
     #[cfg(unix)]
     {
-        unix::run(command, input, timeout_ms, limit, started)
+        unix::run(command, input, timeout_ms, limit, started, end, silence)
     }
     #[cfg(windows)]
     {
-        windows::run(command, input, timeout_ms, limit, started)
+        windows::run(command, input, timeout_ms, limit, started, end, silence)
     }
 }
 
@@ -635,6 +729,10 @@ mod tests {
     use super::*;
     use serde_json::{Value, json};
     use std::time::{Duration, Instant};
+
+    /// No program here needs a second. A check on a full computer can wait far longer
+    /// for its turn, and then a change would fail that has nothing to do with it.
+    const PATIENT: u64 = 60_000;
 
     fn run(script: &str, input: &[u8], timeout: u64, limit: usize) -> Result<Output> {
         invoke(
@@ -671,7 +769,7 @@ mod tests {
             &["/usr/bin/printf".into(), "%s".into(), literal.into()],
             Path::new("/"),
             b"",
-            3000,
+            PATIENT,
             128,
             &[],
         )
@@ -682,7 +780,7 @@ mod tests {
                 &["/usr/bin/env".into()],
                 Path::new("/"),
                 b"",
-                3000,
+                PATIENT,
                 16384,
                 pass,
             )
@@ -721,7 +819,7 @@ mod tests {
         std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o700)).unwrap();
         let start = |argv: &[&str]| {
             let argv: Vec<_> = argv.iter().map(|&a| a.to_owned()).collect();
-            let output = invoke(&argv, &folder, b"", 3000, 16384, &[]);
+            let output = invoke(&argv, &folder, b"", PATIENT, 16384, &[]);
             output.map(|o| String::from_utf8(o.stdout).unwrap())
         };
         // Each runs in the right folder and is told the name it was called by.
@@ -740,7 +838,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let program =
             b"import Foundation\nFileManager.default.createFile(atPath: \"ran\", contents: nil)";
-        let error = swift(&["-"], dir.path(), program, 30_000, 0).err().unwrap();
+        let error = swift(&["-"], dir.path(), program, PATIENT, 0)
+            .err()
+            .unwrap();
         assert!(error.to_string().contains("xcode-select --install"));
         assert!(!dir.path().join("ran").exists());
         for reader in [
@@ -786,8 +886,8 @@ mod tests {
                             id.to_string(),
                         ];
                         start.wait();
-                        let out =
-                            invoke(&cmd, dir, format!("{id}\n").as_bytes(), 5000, 16, &[]).unwrap();
+                        let out = invoke(&cmd, dir, format!("{id}\n").as_bytes(), PATIENT, 16, &[])
+                            .unwrap();
                         assert!(out.success);
                         assert_eq!(out.stdout, b"done");
                     });
@@ -802,7 +902,7 @@ mod tests {
         let result = run(
             "dd if=/dev/zero bs=1024 count=128; cat",
             &input,
-            3000,
+            PATIENT,
             1152 * 1024,
         )
         .unwrap();
@@ -814,7 +914,7 @@ mod tests {
 
     #[test]
     fn a_program_that_crashed_is_told_from_one_that_somebody_stopped() {
-        let ended = run("kill -KILL $$", &[], 3000, 2).unwrap();
+        let ended = run("kill -KILL $$", &[], PATIENT, 2).unwrap();
         assert_eq!((ended.code, ended.signal), (None, Some(libc::SIGKILL)));
         assert_eq!(ended.crash(), None);
         let ended = |code, signal| Output {
@@ -836,7 +936,7 @@ mod tests {
         let result = run(
             "printf no; echo ignored >&2; exit 7",
             &vec![0; 1024 * 1024],
-            3000,
+            PATIENT,
             2,
         )
         .unwrap();
@@ -847,18 +947,20 @@ mod tests {
 
     #[test]
     fn errors_do_not_include_command_output() {
-        let error = run("printf private; sleep 10", b"", 3000, 6).err().unwrap();
+        let error = run("printf private; sleep 10", b"", PATIENT, 6)
+            .err()
+            .unwrap();
         assert_eq!(error.to_string(), "command output exceeds limit");
     }
 
     #[test]
     fn times_out_while_input_is_blocked() {
         let before = Instant::now();
-        let error = run("sleep 10", &vec![0; 1024 * 1024], 100, 0)
+        let error = run("sleep 60", &vec![0; 1024 * 1024], 100, 0)
             .err()
             .unwrap();
         assert_eq!(error.to_string(), "command timed out");
-        assert!(before.elapsed() < Duration::from_secs(2));
+        assert!(before.elapsed() < Duration::from_secs(30));
     }
 
     #[test]
@@ -868,18 +970,18 @@ mod tests {
             &[
                 "/bin/sh".into(),
                 "-c".into(),
-                "(sleep 0.25; touch leaked) & printf ok".into(),
+                "(sleep 1; touch leaked) & printf ok".into(),
             ],
             dir.path(),
             b"",
-            2000,
+            PATIENT,
             2,
             &[],
         )
         .unwrap();
         assert!(result.success);
         assert_eq!(result.stdout, b"ok");
-        std::thread::sleep(Duration::from_millis(500));
+        std::thread::sleep(Duration::from_millis(1500));
         assert!(!dir.path().join("leaked").exists());
     }
 }

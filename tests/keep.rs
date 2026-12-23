@@ -90,6 +90,8 @@ def replace(*args):
     return swap(*args)
 
 spool.update(fetch=github, mac_replace=replace, APPLICATIONS=root / "Applications")
+# This engine is not optimized, so it is larger than a release may be.
+spool["MIB"] *= 4
 spool["Keeper"].BRIEF = 1
 report = spool["main"]()
 print(json.dumps(report))
@@ -166,11 +168,37 @@ fn sign(path: &Path) {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn release_engine() -> &'static Path {
+    static ENGINE: OnceLock<PathBuf> = OnceLock::new();
+    ENGINE.get_or_init(|| {
+        // A development build can be larger than the installer's CLI asset limit.
+        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("release-engine");
+        let stripped = Command::new("strip")
+            .arg("-o")
+            .arg(&path)
+            .arg(env!("CARGO_BIN_EXE_spool"))
+            .output()
+            .unwrap();
+        assert!(
+            stripped.status.success(),
+            "{}",
+            String::from_utf8_lossy(&stripped.stderr)
+        );
+        path
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn release_engine() -> &'static Path {
+    Path::new(env!("CARGO_BIN_EXE_spool"))
+}
+
 /// This engine as the next release would have it.
 fn next_engine() -> &'static Path {
     static ENGINE: OnceLock<PathBuf> = OnceLock::new();
     ENGINE.get_or_init(|| {
-        let mut data = fs::read(env!("CARGO_BIN_EXE_spool")).unwrap();
+        let mut data = fs::read(release_engine()).unwrap();
         let (old, new) = (OLD.as_bytes(), newer());
         for at in 0..data.len() - old.len() {
             if &data[at..at + old.len()] == old {
@@ -186,6 +214,18 @@ fn next_engine() -> &'static Path {
 }
 
 struct Computer(tempfile::TempDir);
+
+#[cfg(target_os = "macos")]
+impl Drop for Computer {
+    fn drop(&mut self) {
+        // macOS looks through a new app while that starts. If the app goes away
+        // meanwhile, the service that looks can crash, and if that happens often, no
+        // program starts any more. These apps are too large to leave them here.
+        if self.app().exists() {
+            sleep(Duration::from_secs(3));
+        }
+    }
+}
 
 impl Computer {
     fn new() -> Self {
@@ -217,7 +257,7 @@ impl Computer {
             fs::write(&path, text.replace("ROOT", root)).unwrap();
             fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
         }
-        computer.publish(OLD, Path::new(env!("CARGO_BIN_EXE_spool")));
+        computer.publish(OLD, release_engine());
         computer
     }
 
@@ -240,7 +280,16 @@ impl Computer {
     fn tool(&self, home: &str) -> PathBuf {
         let path = self.path(home).join(".local/bin/spool");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::copy(env!("CARGO_BIN_EXE_spool"), &path).unwrap();
+        // Another test that starts a program meanwhile would inherit a copy that this
+        // process still writes, and Linux starts no program that is open for writing.
+        let mut copy = Command::new("cp");
+        assert!(
+            copy.arg(release_engine())
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
         path
     }
 
@@ -613,6 +662,25 @@ fn any_command_brings_the_next_release_and_nobody_waits_for_it() {
     fs::remove_file(computer.path("asked")).unwrap();
     status();
     wait("the next pass", || computer.path("asked").exists());
+}
+
+#[test]
+fn a_pool_from_a_newer_spool_says_so_and_does_not_hold_the_update_up() {
+    let computer = Computer::new();
+    let tool = computer.tool("home");
+    computer.factory(None);
+    let path = computer.path("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    pool["from_later"] = json!({});
+    fs::write(&path, pool.to_string()).unwrap();
+    computer.release();
+    let said = computer.run(&tool, &["--pool", "pool.json", "status"]);
+    let said = String::from_utf8(said.stderr).unwrap();
+    let why = format!("Spool {OLD} does not know `from_later` in line 1.");
+    assert!(said.contains(&why), "{said}");
+    assert!(said.contains("with `spool upkeep self update`"), "{said}");
+    computer.json(&tool, &["--pool", "pool.json", "upkeep", "self", "update"]);
+    assert_eq!(version(&tool), newer());
 }
 
 #[test]

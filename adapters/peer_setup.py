@@ -41,7 +41,9 @@ def digest(data):
 
 
 def owned(info):
-    require(info.st_uid == os.geteuid() and not info.st_mode & 0o7022)
+    # On a folder, setgid only picks the group of new entries. It lets nobody write.
+    refused = 0o5022 if stat.S_ISDIR(info.st_mode) else 0o7022
+    require(info.st_uid == os.geteuid() and not info.st_mode & refused)
 
 
 def identity(info):
@@ -143,7 +145,10 @@ def publish(folder, name, payload, previous, guard):
         # A later writer can replace either name. Never clean up its entry.
         item = lookup(folder, stage)
         if item and stamp(item) == cleanup:
-            os.unlink(stage, dir_fd=folder)
+            try:
+                os.unlink(stage, dir_fd=folder)
+            except FileNotFoundError:
+                pass
 
 
 def works():
@@ -184,8 +189,15 @@ def setup(worker_sha256, expected, payload_hex):
             require(info.st_mode & 0o500 == 0o500)
             return fd
 
+        # A symlink in any part would name a different folder.
         require(lookup(None, home) is not None)
-        root = directory(home)
+        parent = os.open("/", os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+        handles.callback(os.close, parent)
+        parts = home.split("/")
+        for part in parts[1:-1]:
+            parent = os.open(part, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW, dir_fd=parent)
+            handles.callback(os.close, parent)
+        root = directory(parts[-1], parent)
         initial = lookup(root, FOLDER)
         if initial is None:
             if not install:
@@ -222,10 +234,12 @@ def setup(worker_sha256, expected, payload_hex):
         guard()
         old = digest(previous[1]) if previous else None
         sha256, older, fence_hex = FENCE or (None, (), "")
-        fence = read(folder, BESIDE)
-        beside = digest(fence[1]) if fence else None
-        # One that a person changed stays as it is.
-        stale = beside != sha256 and (beside is None or beside in older)
+        stale = False
+        if install or old == worker_sha256:
+            fence = read(folder, BESIDE)
+            beside = digest(fence[1]) if fence else None
+            # One that a person changed stays as it is.
+            stale = beside != sha256 and (beside is None or beside in older)
         if not install:
             status = "missing" if not old else "current" if old == worker_sha256 else "different"
             if status == "current" and stale:

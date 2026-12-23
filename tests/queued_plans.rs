@@ -559,6 +559,28 @@ fn nobody_is_asked_again_for_the_uncertain_child_of_a_closed_plan() {
 }
 
 #[test]
+fn a_damaged_registration_cannot_resume_a_begun_child() {
+    let d = Shift::losing();
+    d.run(&["work", "--all-in"]);
+    fs::write(
+        d.root().join(".spool/queue/registered/fix.json"),
+        "{\"id\":",
+    )
+    .unwrap();
+    d.time_is_up();
+    fs::write(d.root().join("fix/found"), "").unwrap();
+    let report = d.run(&["work", "--all-in"]);
+    assert_eq!(report["plans"]["fix"]["status"], "invalid");
+    assert_eq!(report["counts"], json!({"cancelled":1}));
+    let job = &report["jobs"][0];
+    assert_eq!(
+        (&job["reason"], &job["units"]),
+        (&json!("plan_closed"), &json!(1))
+    );
+    assert_eq!(d.calls(), 1);
+}
+
+#[test]
 fn the_paused_child_of_a_cancelled_plan_does_not_go_on_with_new_capacity() {
     let d = Shift::losing();
     let worker = d.root().join("fix/worker.py");
@@ -650,4 +672,77 @@ sys.exit(75)
         fs::read_to_string(d.root().join("calls")).unwrap(),
         "primary\ncall\ncall\n"
     );
+}
+
+#[test]
+fn completed_plans_leave_the_open_index_so_work_scans_only_active_plans() {
+    let plans: Vec<String> = (0..11).map(|i| format!("p{i}")).collect();
+    let refs: Vec<&str> = plans.iter().map(String::as_str).collect();
+    let d = Shift::new(&refs);
+    for id in &refs {
+        d.enqueue(id, false);
+    }
+    for id in &refs[..10] {
+        assert_eq!(d.run(&["cancel-plan", id])["status"], "cancelled");
+    }
+    let open_count = || {
+        fs::read_dir(d.root().join(".spool/queue/registered/open-v2"))
+            .unwrap()
+            .count()
+    };
+    assert_eq!(open_count(), 1);
+    let report = d.run(&["work"]);
+    verified(&report, "p10");
+    assert_eq!(open_count(), 0);
+    assert_eq!(d.calls(), 2);
+}
+
+#[test]
+fn the_first_indexed_registration_keeps_earlier_plans_open() {
+    let d = Shift::new(&["old", "new"]);
+    d.enqueue("old", false);
+    // A queue from before the index has registrations but no open directory.
+    fs::remove_dir_all(d.root().join(".spool/queue/registered/open-v2")).unwrap();
+    d.enqueue("new", false);
+    let report = d.run(&["work", "--all-in"]);
+    verified(&report, "old");
+    verified(&report, "new");
+    assert_eq!(d.calls(), 4);
+}
+
+#[test]
+fn a_partial_index_from_an_earlier_build_cannot_hide_a_plan() {
+    let d = Shift::new(&["old", "new"]);
+    d.enqueue("old", false);
+    d.enqueue("new", false);
+    // The faulty build listed only the plan that made it create the index.
+    let registered = d.root().join(".spool/queue/registered");
+    for index in ["open", "open-v2"] {
+        let _ = fs::remove_dir_all(registered.join(index));
+    }
+    fs::create_dir(registered.join("open")).unwrap();
+    fs::write(registered.join("open/new"), "").unwrap();
+    let report = d.run(&["work", "--all-in"]);
+    verified(&report, "old");
+    verified(&report, "new");
+    assert_eq!(d.calls(), 4);
+}
+
+#[test]
+fn work_retracts_the_blocked_child_of_a_damaged_registration() {
+    let d = Shift::blocked();
+    let file = d.root().join(".spool/queue/registered/fix.json");
+    fs::write(&file, "{\"id\":").unwrap();
+    // The child still lacks permission, so it never reaches a claim.
+    let report = d.run(&["work"]);
+    assert_eq!(report["plans"]["fix"]["status"], "invalid");
+    assert_eq!(report["counts"], json!({"cancelled":1}));
+    // The damaged file is kept as it was found.
+    assert_eq!(fs::read_to_string(file).unwrap(), "{\"id\":");
+    assert!(
+        !d.root()
+            .join(".spool/queue/registered/open-v2/fix")
+            .exists()
+    );
+    d.remains_cancelled("invalid");
 }

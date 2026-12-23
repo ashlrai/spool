@@ -148,6 +148,7 @@ struct Report {
     verified: usize,
     restored: usize,
     held: usize,
+    historical_held: usize,
     omitted: usize,
     units: u64,
     results: Vec<Value>,
@@ -164,9 +165,12 @@ impl Report {
             _ => {
                 self.held += 1;
                 // Bound historical hold details independently of new work.
-                if !new && self.held > 32 {
-                    self.omitted += 1;
-                    return;
+                if !new {
+                    self.historical_held += 1;
+                    if self.historical_held > 32 {
+                        self.omitted += 1;
+                        return;
+                    }
                 }
             }
         }
@@ -351,9 +355,6 @@ pub(super) fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     );
     selected.sort_by_key(|(id, m)| (m.at, *id));
     let eligible = selected.len();
-    let mut active = pool.clone();
-    crate::models::attach(&mut active, state)?;
-    let pool = &active;
     Policy::configured(pool, &[], &opts.rolling_return)?;
     let dir = state::directory(state, pool, false)?;
     respond::exists(&state.join("runs"))?;

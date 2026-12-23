@@ -24,7 +24,7 @@ const CHANGELOG: &str = include_str!("../CHANGELOG.md");
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Where to read about the commands that have no page of their name.
-const ELSEWHERE: [(&str, &str); 19] = [
+const ELSEWHERE: [(&str, &str); 18] = [
     ("start", "up init access factories"),
     ("releases", "changelog"),
     ("three-macs", "compute peer"),
@@ -44,9 +44,8 @@ const ELSEWHERE: [(&str, &str); 19] = [
         "protocol",
         "run plan patch resume settle status doctor schema experiment cycle",
     ),
-    ("assistants", "docs"),
+    ("assistants", "docs community"),
     ("team", "mcp teammates"),
-    ("hosted", "community"),
 ];
 
 #[derive(clap::Args)]
@@ -253,7 +252,7 @@ fn away(text: &str, page: &str) -> String {
 }
 
 /// Writes the end of each link anew. What stands in backquotes has none.
-fn relink(text: &str, end: impl Fn(&mut String, &str)) -> String {
+pub(crate) fn relink(text: &str, end: impl Fn(&mut String, &str)) -> String {
     let mut out = String::new();
     // Every second part is code. A fence is, too: it has three of them.
     for (at, mut part) in text.split('`').enumerate() {
@@ -639,22 +638,26 @@ fn releases() -> Vec<Release> {
 }
 
 /// Versions in their order, which is not that of their letters.
-fn number(version: &str) -> Vec<u32> {
-    let numbers = version.trim_start_matches('v').split('.');
-    numbers.filter_map(|number| number.parse().ok()).collect()
+fn number(version: &str) -> Option<Vec<u32>> {
+    let numbers = version.strip_prefix('v').unwrap_or(version).split('.');
+    numbers.map(|number| number.parse().ok()).collect()
 }
 
 /// What is new in the version asked for, or since the one that worked here
 /// before. If nobody knows that one, what is new in the last.
 pub fn changes(options: &Changes, json: bool) -> Result<Value> {
     let mut all = releases();
-    let before = Versions::load().before;
+    let (last, unreadable) = Versions::load();
+    let before = last.before;
     let mut shown = match &options.version {
         Some(version) => {
             let names: Vec<_> = all.iter().map(|one| one.version).collect();
-            let at = names
-                .iter()
-                .position(|name| number(name) == number(version));
+            let wanted = number(version);
+            let at = wanted.and_then(|wanted| {
+                names
+                    .iter()
+                    .position(|name| number(name).as_ref() == Some(&wanted))
+            });
             let at = at.with_context(|| {
                 format!(
                     "the changelog has no {version}. It has {}",
@@ -666,9 +669,12 @@ pub fn changes(options: &Changes, json: bool) -> Result<Value> {
         }
         None if options.all => all.len(),
         None => {
-            let known = before.as_deref().map(number);
-            let newer =
-                |one: &&Release| known.as_ref().is_some_and(|old| number(one.version) > *old);
+            let known = before.as_deref().and_then(number);
+            let newer = |one: &&Release| {
+                known
+                    .as_ref()
+                    .is_some_and(|old| number(one.version).is_some_and(|one| one > *old))
+            };
             all.iter().take_while(newer).count()
         }
     };
@@ -678,6 +684,12 @@ pub fn changes(options: &Changes, json: bool) -> Result<Value> {
     for one in &all {
         text += &format!("## v{} ({})\n\n{}\n\n", one.version, one.date, one.text);
     }
+    if let Some(file) = &unreadable {
+        text += &format!(
+            "spool cannot read {}, so nobody knows which version worked here before.\n",
+            file.display(),
+        );
+    }
     if older > 0 {
         text += "Every version: `spool changelog --all`\n";
     }
@@ -685,8 +697,8 @@ pub fn changes(options: &Changes, json: bool) -> Result<Value> {
         .iter()
         .map(|one| json!({"version": one.version, "date": one.date, "text": one.text}))
         .collect();
-    let answer =
-        json!({"version": 1, "now": VERSION, "before": before, "releases": rows, "older": older});
+    let answer = json!({"version": 1, "now": VERSION, "before": before, "releases": rows, "older": older,
+            "unreadable": unreadable});
     Ok(say(answer, page(text), json))
 }
 
@@ -702,18 +714,26 @@ impl Versions {
         Ok(home()?.join("version.json"))
     }
 
-    fn load() -> Self {
-        let last: Self = Self::file()
-            .and_then(|file| read(&file))
-            .unwrap_or_default();
+    /// What the file says, and its path if it is there but cannot be read. Then
+    /// nobody knows which version worked here before, and `spool changelog` says so.
+    fn load() -> (Self, Option<PathBuf>) {
+        let file = Self::file().ok();
+        let said = file.as_ref().and_then(|file| read::<Self>(file).ok());
+        // No file is a first start. One that is there and cannot be read
+        // lost the version that worked here.
+        let unreadable = file.filter(|file| file.exists() && said.is_none());
+        let last = said.unwrap_or_default();
         if last.now == VERSION {
-            return last;
+            return (last, unreadable);
         }
         let before = Some(last.now).filter(|version| !version.is_empty());
-        Self {
-            now: VERSION.into(),
-            before,
-        }
+        (
+            Self {
+                now: VERSION.into(),
+                before,
+            },
+            unreadable,
+        )
     }
 }
 
@@ -723,7 +743,7 @@ pub(crate) fn seen() {
     if let Ok(file) = Versions::file()
         && read::<Versions>(&file).map_or(true, |last| last.now != VERSION)
     {
-        let _ = save(&file, &Versions::load());
+        let _ = save(&file, &Versions::load().0);
     }
 }
 
@@ -1047,7 +1067,7 @@ A long first cell
             "a head is like `## v0.1.10 (2026-12-23)`"
         );
         for pair in all.windows(2) {
-            let [new, old] = [&pair[0], &pair[1]].map(|one| number(one.version));
+            let [new, old] = [&pair[0], &pair[1]].map(|one| number(one.version).unwrap());
             assert!(new > old && pair[0].date >= pair[1].date, "{new:?} {old:?}");
         }
         for one in all {

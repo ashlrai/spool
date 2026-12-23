@@ -101,20 +101,18 @@ mod spec {
         pub probe: bool,
         pub capabilities: Vec<String>,
         pub windows: Vec<String>,
-        pub follow: Option<Follow>,
+    }
+
+    impl Resource {
+        pub fn argument(&self, after: impl Fn(&str) -> bool) -> Option<&str> {
+            let at = self.command.iter().position(|a| after(a))?;
+            self.command.get(at + 1).map(String::as_str)
+        }
     }
 
     #[derive(Serialize)]
     pub struct Target {
         pub provider: String,
-    }
-
-    pub struct Follow {
-        pub active: Option<Active>,
-    }
-
-    pub struct Active {
-        pub model: String,
     }
 
     pub fn hash(_: &Pool) -> anyhow::Result<String> {
@@ -951,7 +949,6 @@ fn upkeep_is_disabled_until_an_exact_valid_policy_is_saved_and_can_be_revoked() 
         &["upkeep", "configure", "--spool-cli", "--host", PEER],
         "invalid or empty",
     );
-    p.reject(&["upkeep", "configure", "--qualify"], "--models");
     p.reject(&["upkeep", "configure", "--spool-desktop"], "--spool-cli");
     p.reject(&["upkeep", "configure", "--source"], "--spool-desktop");
     p.reject(
@@ -1230,11 +1227,90 @@ fn maintenance_leaves_an_app_alone_that_waits_for_its_restart() {
     let mut said = software(p.now);
     let mut row = said["tools"]["codex"].take();
     row["detail"] = json!("restart_to_update");
+    row["manager"] = json!("app");
     said["tools"] = json!({"grok-bot":row});
     p.stub("ssh", &said);
     let done = p.ok(&["upkeep", "maintain"]);
     let machine = &done["last"]["updates"][PEER];
     assert_eq!(machine, &json!({"status":"checked","actions":[]}));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_app_here_restarts_for_its_update_or_a_person_hears_why_not() {
+    let p = Pool::new();
+    p.ok(&["upkeep", "configure", "--tool", "grok-bot"]);
+    let says = |state: &str, detail: &str, current: &str, since: u64| {
+        p.stub(
+            "python3",
+            &json!({"version":1,"platform":"macos","observed_at":p.now,"tools":{
+            "grok-bot":{"state":state,"detail":detail,"manager":"app","current":current,
+                "available":"1.1.0","since":since}}}),
+        );
+    };
+    let calls = || {
+        let path = p.root().join("calls");
+        let text = fs::read_to_string(&path).unwrap_or_default();
+        let _ = fs::remove_file(path);
+        let words = |line: &str| {
+            line.split("--apply")
+                .nth(1)
+                .map(|rest| rest.trim().to_owned())
+        };
+        text.lines().filter_map(words).collect::<Vec<_>>()
+    };
+    let pass = || {
+        let _ = fs::remove_file(p.state().join("software-restarted"));
+        p.ok(&["upkeep", "maintain", "--if-due"]);
+        calls()
+    };
+    let asks = || {
+        let entries = p.ok(&["inbox"])["entries"].take();
+        let mut entries = entries.as_array().unwrap().clone();
+        entries.retain(|entry| entry["kind"] == "restart");
+        entries
+    };
+    let plain = "--expect-current 1.0.0 --expect-available 1.1.0 --tool grok-bot";
+    says("available", "restart_to_update", "1.0.0", p.now - 7200);
+    assert_eq!(pass(), [""; 0], "the first pass only looks");
+    says("available", "busy_inside", "1.0.0", p.now - 7200);
+    assert_eq!(pass(), [plain], "between two passes, too");
+    p.ok(&["upkeep", "maintain", "--if-due"]);
+    assert_eq!(calls(), [""; 0], "each five minutes is enough");
+    assert_eq!(asks(), [json!(null); 0]);
+
+    // It does not end. Nobody asks it again, but a person can.
+    says("failed", "app_stays_open", "1.0.0", p.now - 7200);
+    assert_eq!(pass(), [plain]);
+    says("available", "restart_to_update", "1.0.0", p.now - 7200);
+    p.ok(&["upkeep", "check", "--tool", "grok-bot"]);
+    assert_eq!(pass(), [""; 0]);
+    let [entry] = &asks()[..] else {
+        panic!("no entry")
+    };
+    assert_eq!(
+        entry["ask"],
+        "Restart Grok Bot, so that its update to 1.1.0 goes in."
+    );
+    assert!(entry["why"].as_str().unwrap().contains("without success"));
+    says("updated", "verified", "1.1.0", p.now);
+    p.ok(&["inbox", "answer", "restart-grok-bot-1.1.0", "restart"]);
+    let now = "--expect-current 1.0.0 --expect-available 1.1.0 --now --tool grok-bot";
+    assert_eq!(calls(), [now]);
+    assert_eq!(asks(), [json!(null); 0]);
+
+    // The next one waits for a day.
+    let later = |since| {
+        p.stub(
+            "python3",
+            &json!({"version":1,"platform":"macos","observed_at":p.now,"tools":{
+            "grok-bot":{"state":"available","detail":"restart_to_update","manager":"app",
+                "current":"1.1.0","available":"1.2.0","since":since}}}),
+        );
+        p.ok(&["upkeep", "check", "--tool", "grok-bot"]);
+        asks().len()
+    };
+    assert_eq!((later(p.now - DAY + 600), later(p.now - DAY)), (0, 1));
 }
 
 #[cfg(unix)]
@@ -1962,7 +2038,10 @@ fn shop(p: &Pool) {
     for name in ["sh", "cat", "grep", "touch", "sleep"] {
         let to = p.root().join("bin").join(name);
         let _ = fs::remove_file(&to);
-        std::os::unix::fs::symlink(format!("/bin/{name}"), &to).unwrap();
+        // A Mac keeps some of them in the second folder.
+        let from = ["/bin", "/usr/bin"].map(|dir| Path::new(dir).join(name));
+        let from = from.iter().find(|path| path.exists()).unwrap();
+        std::os::unix::fs::symlink(from, &to).unwrap();
     }
     for (id, priority) in [("first", "2"), ("second", "1")] {
         let dir = p.root().join(id);

@@ -115,8 +115,7 @@ def number(n, low=0, high=2**63 - 1):
 
 
 def plain(text):
-    return (isinstance(text, str) and 0 < len(text.encode("utf8")) <= 4096 and text.strip()
-            and all(c in "\t\r\n" or (ord(c) >= 32 and not 127 <= ord(c) <= 159) for c in text))
+    return visible(text) and 0 < len(text.encode("utf8")) <= 4096 and bool(text.strip())
 
 
 def tools(contribute, proposal=None):
@@ -181,8 +180,8 @@ def arguments(name, fields, actor, proposal=None):
             require(number(value, 1))
         else:
             require(matches(value, FIELDS[key]["pattern"]))
-            if key == "query":
-                require(len(value) <= 128)
+        if "maxLength" in FIELDS[key]:
+            require(len(value) <= FIELDS[key]["maxLength"])
     if op in PUBLIC:
         require(len(fields) < 2)
         return [op, *("--find=" + value if key == "find" else value for key, value in fields.items())], b""

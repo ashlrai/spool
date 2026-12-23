@@ -75,6 +75,7 @@ One job, with everything needed to do it and to judge it:
 | `budget` | Units this job may spend in all. A call costs one unless the pool says more |
 | `attempts` | How often to try, 1 to 8. One without it. An attempt in which nobody gave a usable answer counts too |
 | `allow_resources` | Only these workers may do it |
+| `public` | With `true`, an account that [shares its traffic](providers.md#an-account-that-shares-its-traffic) may see the files. GitHub has to say too that everybody can read the repository |
 | `requires` | Only workers with these `capabilities` may do it |
 | `guards` | Up to 32 more checks. All have to pass, and no agent sees their output |
 
@@ -93,7 +94,7 @@ Who can do the work, and whose account pays. `spool init`
 ```json
 {
   "version": 1,
-  "groups": {"laptop": {"billing": "local", "slots": 1, "limit": 20}},
+  "groups": {"laptop": {"billing": "local", "slots": 1}},
   "resources": {
     "small": {"group": "laptop", "command": ["/opt/tools/my-worker"], "units": 1, "context_bytes": 32768}
   },
@@ -104,21 +105,25 @@ Who can do the work, and whose account pays. `spool init`
 
 - A **group** is one account. `billing` is `local`, `subscription`, `credit` or
   `api`. `slots` says how many calls may run at once and `limit` how many units
-  it may spend in all. The limit does not start over with a new week. `windows`
-  names the [limits that do](usage.md#limits-of-your-own). `expires_at` ends it. With
+  it may spend in all. It does not start over with a new week. Left out, only the provider
+  sets one. `windows` names the [limits that start over](usage.md#limits-of-your-own).
+  `expires_at` ends it. With
   `"spare": false`, a local model gets jobs [like a plan](all-in.md#models-of-your-own).
+  `"shared": true` marks an account whose [maker keeps what it
+  gets](providers.md#an-account-that-shares-its-traffic).
 - A **resource** is one worker. It gets `PATH`, [a temp folder of its
   own](storage.md#what-no-longer-piles-up) and the variables that `env` lists by name. All
   others are withheld. `host` runs it on [another computer](three-macs.md). `apps`
   lists the [Mac apps](hands.md) it may use.
-  `disabled` switches it off. `spool pool --off WORKER` only gives it no new calls,
-  until `spool pool --on WORKER`. A call that already runs finishes, and the file
-  stays as it is.
+  `disabled` switches it off. `spool pool --off WORKER` only gives it no new jobs,
+  until `spool pool --on WORKER`. A call that already runs finishes, the leader may
+  still ask it, and the file stays as it is.
 - An **action** is a way to do a job: one writer, and up to 16 `readers` that look
   first, at the same time, and tell the writer what they found. `max_attempts`
   lowers the attempts of the mission.
 - `check_inside` puts every check in [a sandbox](sandbox.md). `storage` names the folders in
-  which Spool [may delete caches](storage.md#let-more-go).
+  which Spool [may delete caches](storage.md#let-more-go). `checks` names the computers that
+  [may run checks](checks.md#use-another-computer) for this one.
 
 Everything but `local` needs your permission on each command: `--allow
 subscription`, `credit`, `api` or `ssh`. [`--all-in`](all-in.md) stands for all of
@@ -129,7 +134,7 @@ until `pool.json` changes. `--planner` asks the program under `planner` in the p
 which reads `family` and `goal` and answers `{"action": "ID"}`. None of these goes
 with `--all-in`. Otherwise Spool takes the plan whose limit starts over first,
 then the default, then the cheapest. A [local model](all-in.md#models-of-your-own) only
-gets small jobs and what no plan can take. A choice you made is never replaced.
+gets what no plan can take. A choice you made is never replaced.
 
 ## Settle an uncertain call
 
@@ -140,7 +145,9 @@ else to do the same work.
 
 That ends by itself: on this computer when the agent has ended, and elsewhere a minute
 after the time that the call had. This is `timeout_ms`, or the `--timeout` of the worker
-if that is longer. `until` in `spool status RUN` is that moment, in seconds since 1970.
+if that is longer. If the shift is gone and every worker of the call said `ends`, the
+next shift ends a leftover `ssh` and the place comes back a minute later. `until` in
+`spool status RUN` is that moment, in seconds since 1970.
 The units of the call stay spent.
 
 To free the account sooner, look at the computer and at the provider and end the
@@ -240,6 +247,9 @@ follow](live.md#follow-a-call-step-by-step). Other lines are ignored.
 - `failed`, `tokens`, `undone` and `digest` are optional. `undone` marks an edit that
   put back what was there. `digest` is up to 16 hex digits and tells apart commands
   with the same `target`.
+- `ends` in the first line says that the worker ends its agent within a minute once
+  nobody reads its output any more. Spool then frees the account of a cancelled job
+  sooner. Leave it out if the agent can go on alone.
 
 One more line tells what the call has used so far, with a row for each model. Print it
 again when there is more. The last one counts, also if the call is stopped.
@@ -286,7 +296,8 @@ in full. Each part is optional, and a later line adds to the ones before it.
 - `model` and `effort` are the maker's own words. Leave out what you only expect.
 
 Spool reads `--model` and `--effort` from the command itself. What was said comes first,
-then the command, then the settings, then what the tool's own list has as the default.
+then the command, then the settings, then what the tool's own list has as the default,
+then the default that the maker documents. A model whose maker names no default has none.
 The record of a call keeps `model`, `effort` and `fast`. Under `uses`, `spool status` has
 the words for people beside the exact ID.
 
@@ -366,4 +377,4 @@ the new folder. `spool cycle` runs several such rounds and then uses the winner 
 work. Both spend units on every action, and neither takes `--all-in`. Use jobs that
 nobody has seen, and keep variants of one job on the same side.
 
-[How Spool is judged](design.md) tells what such results prove.
+[How Spool is judged](design.md#is-it-getting-better) tells what such results prove.

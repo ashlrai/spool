@@ -75,6 +75,12 @@ else:
         deadline = time.monotonic() + 60
         while (root / "hold").exists() and time.monotonic() < deadline:
             time.sleep(0.02)
+    asks = root / "asks"
+    if "answer.json" in request["files"] and asks.exists() and not request["feedback"]:
+        # A leader that looks something up first.
+        ask = json.dumps({"ask": json.loads(asks.read_text(encoding="utf-8"))})
+        print(json.dumps({"brief": "", "edits": {"answer.json": ask}}))
+        sys.exit(0)
     says, told = root / "says", 0
     while says.exists() and os.environ.get("LC_SPOOL_TEXT") == "1":
         # A test writes here what the model says next, and at last "done".
@@ -92,6 +98,8 @@ else:
         }
         if (root / "answer.md").exists():
             reply["answer"] = (root / "answer.md").read_text(encoding="utf-8")
+        if (root / "steps").exists():
+            reply["do"] = json.loads((root / "steps").read_text(encoding="utf-8"))
         changes = {"answer.json": json.dumps(reply)}
     elif (root / "wrong-first").exists() and not request["feedback"]:
         changes = {"value.txt": "wrong\n"}

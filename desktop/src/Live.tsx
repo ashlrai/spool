@@ -2,9 +2,10 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { AppWindow, ArrowRight, Check, CircleSlash, Coffee, MessageSquarePlus, MessageSquareText, Pause, Radio, Unplug, X } from 'lucide-react'
 import { absolute, count, duration, jobName, runJob, runName, time, usd, workerName } from './model'
 import { useLasting } from './lasting'
+import { Slide } from './motion'
 import type { AtWork } from './inventory'
 import { short, spent } from './Spend'
-import { openTrace } from './Trace'
+import { openTrace, traceSays } from './Trace'
 import { AgentLabel, Empty, JobName, useWidth, WorkerLabel } from './ui'
 import './live.css'
 import { useSeconds, type App } from './useSpool'
@@ -105,7 +106,7 @@ export const doing=(call?:Pick<ActivityCall,'role'>|null)=>!call?'checks':call.r
 function NowCall({app,run,worker,call,since,took,children}:{app:App;run:Pick<ActivityRun,'run'|'job'>;worker:string;call?:Pick<ActivityCall,'role'|'step'>&Partial<ActivityCall>;since:number;took:string;children?:React.ReactNode}){
   const id=runJob(run.run), name=jobName(id), attempt=call&&call.step>1?', attempt '+call.step:''
   const does=[children||call?.role!=='writer'?doing(call):'',sum(call)].filter(Boolean).join(', ')
-  return <><button className="nowCall" title={id+attempt} aria-label={[workerName(worker),name+attempt,does,took].filter(Boolean).join(', ')+'. Show its steps'}
+  return <><button className="nowCall" title={id+attempt} aria-label={[workerName(worker),name+attempt,does,took].filter(Boolean).join(', ')+'. '+traceSays(app,run.run)}
       onClick={()=>openTrace(app,run.run,call&&{worker,step:call.step,start:since})}>
       {children}<span className="nowJob"><JobName id={id}/>{does&&<small>{does}</small>}</span><time>{took}</time></button>
     {run.job&&<button className="iconButton" title="Steer with a note" aria-label={'Steer '+name} onClick={()=>{
@@ -132,8 +133,8 @@ export function WorkingNow({app,all}:{app:App;all:AtWork}){
   const places=used.filter(at=>at>app.now-120).length
   return <section aria-label="Working now"><div className="sectionHead"><h2>Working now</h2>{all.length>FEW&&<span className="secondary">{FEW} of {all.length}</span>}<span className="push"/>
       <button className="link" aria-label="View all in Live" onClick={()=>app.navigate('live')}>View all</button></div>
-      <ul className="nowList">{open.map(({key,row,job,since})=><li key={key}><NowCall app={app} run={{run:job.run,job:job.id}} worker={row.worker!} call={job.calling} since={since} took={duration(app.now-since)}><AgentLabel id={row.worker!}/></NowCall></li>)}
-        {Array.from({length:Math.max(0,places-open.length)},(_,i)=><li key={i} aria-hidden/>)}</ul>
+      <Slide as="ul" className="nowList">{open.map(({key,row,job,since})=><li key={key}><NowCall app={app} run={{run:job.run,job:job.away?null:job.id}} worker={row.worker!} call={job.calling} since={since} took={duration(app.now-since)}><AgentLabel id={row.worker!}/></NowCall></li>)}
+        {Array.from({length:Math.max(0,places-open.length)},(_,i)=><li key={i} aria-hidden/>)}</Slide>
       {!places&&<p className="caption">No agent has a call right now.</p>}
       {data&&<Hands app={app} data={data}/>}</section>
 }
@@ -143,7 +144,6 @@ function Lanes({app,data,minutes}:{app:App;data:Activity;minutes:number}){
   const [plot,width]=useWidth<HTMLDivElement>(600,20)
   const kept=useRef(new Map<string,number>()).current
   const {lanes,height}=useMemo(()=>arrange(data,now,minutes*480/width,kept),[data,now,minutes,width,kept])
-  const [tip,setTip]=useState<{item:Item;x:number;y:number}>()
   const [stop,setStop]=useState('')
   const x=(at:number)=>Math.min(100,Math.max(0,(at-start)/(minutes*60)*100))
   const every=60*(steps.find(m=>m/minutes*width>=64)??minutes)
@@ -152,10 +152,6 @@ function Lanes({app,data,minutes}:{app:App;data:Activity;minutes:number}){
   // half a label on the left and keep clear of Now.
   const zone=new Date().getTimezoneOffset()*60
   for(let t=Math.ceil((start-zone)/every)*every+zone;t<now;t+=every)if(x(t)*width>2600&&x(t)*width<(width-64)*100)ticks.push(t)
-  const hover=(item:Item,el:HTMLElement)=>{
-    const box=plot.current!.getBoundingClientRect(), mark=el.getBoundingClientRect()
-    setTip({item,x:Math.min(box.width-120,Math.max(120,mark.left+mark.width/2-box.left)),y:mark.top-box.top+4})
-  }
   // A line joins the two calls when a run moves to another writer.
   const bars=lanes.flatMap(l=>l.items.map(item=>({item,top:l.top+PAD+item.row*ROW})))
   const moves=data.runs.flatMap(run=>{
@@ -180,7 +176,7 @@ function Lanes({app,data,minutes}:{app:App;data:Activity;minutes:number}){
     <div className="laneHead"><div className="laneTimes">{ticks.map(t=><time key={t} style={{left:x(t)+'%'}}>{time(t)}</time>)}<time className="nowTime">Now</time></div></div>
     <div className="laneBody">{lanes.slice(1).map(l=><i className="rule" key={l.worker} style={{top:l.top}}/>)}
     <div className="laneNames">{lanes.map(l=><div key={l.worker} style={{height:l.height}} title={workerName(l.worker)}><WorkerLabel id={l.worker}/></div>)}</div>
-    <div className="lanePlot" ref={plot} style={{height}} role="group" aria-label={'Calls of '+inLast(minutes)+'. The arrow keys move between them.'} onKeyDown={keys} onPointerLeave={()=>setTip(undefined)}>
+    <div className="lanePlot" ref={plot} style={{height}} role="group" aria-label={'Calls of '+inLast(minutes)+'. The arrow keys move between them.'} onKeyDown={keys}>
       {ticks.map(t=><i className="tick" key={t} style={{left:x(t)+'%'}}/>)}
       <svg viewBox={'0 0 100 '+height} preserveAspectRatio="none" aria-hidden>{moves.map(m=>
         <path key={m.key} d={m.path} vectorEffect="non-scaling-stroke"/>)}</svg>
@@ -189,15 +185,12 @@ function Lanes({app,data,minutes}:{app:App;data:Activity;minutes:number}){
         return <button key={key} className={'call '+item.kind} tabIndex={i===at?0:-1}
           style={{...(item.end==null?{right:0}:{left:'min('+from+'%, 100% - 6px)'}),width:'max(6px, calc('+(to-from)+'% - 2px))',top}}
           aria-label={workerName(item.worker)+', '+nameOf(item.run)+', '+kinds[item.kind].label}
-          onPointerEnter={e=>hover(item,e.currentTarget)} onFocus={e=>{setStop(key);hover(item,e.currentTarget)}} onBlur={()=>setTip(undefined)}
+          title={[(item.end==null?clock(now-item.start):took(item))+' '+kinds[item.kind].label,
+            workerName(item.worker)+(item.role==='reader'?' reviewing ':' writing ')+nameOf(item.run)+', attempt '+item.step,
+            time(item.start)+(item.notes>0?', with '+(item.notes===1?'your note':item.notes+' notes'):''),spent([item])].filter(Boolean).join('\n')}
+          onFocus={()=>setStop(key)}
           onClick={()=>openTrace(app,item.run.run,item)}><span>{item.notes>0&&<MessageSquareText size={12}/>}</span></button>
       })}
-      {tip&&<div className="callTip" role="tooltip" style={{left:tip.x,top:tip.y}}>
-        <b>{tip.item.end==null?clock(now-tip.item.start):took(tip.item)}</b> {kinds[tip.item.kind].label}
-        <span>{workerName(tip.item.worker)} {tip.item.role==='reader'?'reviewing':'writing'} {nameOf(tip.item.run)}, attempt {tip.item.step}</span>
-        <span>{time(tip.item.start)}{tip.item.notes>0&&', with '+(tip.item.notes===1?'your note':tip.item.notes+' notes')}</span>
-        {spent([tip.item])&&<span>{spent([tip.item])}</span>}
-      </div>}
     </div>
     <ul className="laneNow" aria-label="Working now">{open.map(({item,top})=><li key={keyOf(item)} style={{top}}><NowCall app={app} run={item.run} worker={item.worker} call={item} since={item.start} took={clock(now-item.start)}/></li>)}</ul></div>
   </div>

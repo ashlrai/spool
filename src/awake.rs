@@ -34,7 +34,7 @@ const MAX_HOSTS: usize = 32;
 // Mac on battery with its lid closed still sleeps. No program can prevent that.
 // A login banner may end without a newline, so the script starts a new line.
 // Each start sets its own tag, so text from anywhere else cannot be an answer.
-const HOLD: &str = r#"echo; k="echo spool$tag held; read -r word || sleep ${linger:-0}"; if command -v systemd-inhibit >/dev/null 2>&1; then for w in :handle-lid-switch ""; do systemd-inhibit --what=idle:sleep$w --who=Spool --why=Working --mode=block /bin/sh -c "$k" && exit; done; echo spool$tag refused; elif [ -x /usr/bin/caffeinate ]; then exec /usr/bin/caffeinate -i -m -s /bin/sh -c "$k"; else echo spool$tag unsupported; fi"#;
+const HOLD: &str = r#"echo; k="echo spool$tag held; read -r word || sleep ${linger:-0}"; if command -v systemd-inhibit >/dev/null 2>&1; then for w in :handle-lid-switch ""; do systemd-inhibit --what=idle:sleep$w --who=Spool --why=Working --mode=block /bin/sh -c "$k"; s=$?; if [ $s -gt 128 ]; then echo spool$tag killed; exit $s; fi; [ $s -eq 0 ] && exit $s; done; echo spool$tag refused; elif [ -x /usr/bin/caffeinate ]; then exec /usr/bin/caffeinate -i -m -s /bin/sh -c "$k"; else echo spool$tag unsupported; fi"#;
 
 // How long a holder gets to hear the word before Spool kills it.
 const GRACE: Duration = Duration::from_secs(1);
@@ -87,6 +87,9 @@ impl Report {
 fn advice(state: &str) -> Option<&'static str> {
     match state {
         "refused" | "unsupported" => Some("Turn off automatic sleep on each such computer."),
+        "killed" => Some(
+            "Check what ended the sleep lock, or turn off automatic sleep on each such computer.",
+        ),
         "unreachable" => Some("Spool keeps trying. Check its power and ssh login."),
         _ => None,
     }
@@ -210,11 +213,11 @@ fn watch(
         let first = loop {
             let wait = GRACE.min(deadline.saturating_duration_since(Instant::now()));
             let reply = lines.recv_timeout(wait);
-            if reply != Err(RecvTimeoutError::Timeout)
-                || Instant::now() >= deadline
-                || !running(slot)
-            {
+            if reply != Err(RecvTimeoutError::Timeout) || Instant::now() >= deadline {
                 break reply;
+            }
+            if !running(slot) {
+                break lines.try_recv().map_err(|_| RecvTimeoutError::Disconnected);
             }
         };
         if first.as_deref() == Ok("held") {
@@ -278,7 +281,14 @@ fn start(host: Option<&str>, stop: &AtomicBool, slot: &Slot) -> Option<Receiver<
         Some(alias) => {
             let mut argv = transport::ssh(alias);
             // Notice a peer that lost power within about a minute.
-            let options = ["-oServerAliveInterval=15", "-oServerAliveCountMax=4"];
+            // It lasts all shift, so it lends the peer no key, display or port.
+            let options = [
+                "-oServerAliveInterval=15",
+                "-oServerAliveCountMax=4",
+                "-oForwardAgent=no",
+                "-oForwardX11=no",
+                "-oClearAllForwardings=yes",
+            ];
             argv.splice(1..1, options.map(String::from));
             argv.push(format!("/bin/sh -c 'linger=600; {hold}'"));
             transport::holder(&argv, &transport::SSH_ENV.map(String::from)).ok()?
@@ -304,14 +314,11 @@ fn start(host: Option<&str>, stop: &AtomicBool, slot: &Slot) -> Option<Receiver<
         let own = format!("spool{tag} ");
         let mut said = BufReader::new(stdout.take(64 * 1024 + tag.len() as u64));
         let mut lines = said.by_ref().split(b'\n').map_while(Result::ok);
-        let word = lines.find_map(
-            |line| match line.trim_ascii().strip_prefix(own.as_bytes())? {
-                b"held" => Some("held"),
-                b"refused" => Some("refused"),
-                b"unsupported" => Some("unsupported"),
-                _ => None,
-            },
-        );
+        let word = lines.find_map(|line| {
+            let answer = line.trim_ascii().strip_prefix(own.as_bytes())?;
+            let words = ["held", "killed", "refused", "unsupported"];
+            words.into_iter().find(|word| word.as_bytes() == answer)
+        });
         if word.is_some_and(|word| send.send(word).is_ok()) {
             // From here on only its end matters, and that has no limit.
             let mut rest = said.into_inner().into_inner();

@@ -66,7 +66,7 @@ test('a call opens from Live step by step, and grows while it runs',async({page,
   await expect(page.getByRole('tooltip')).toContainText('Testing python3 unittest')
   await expect(page.getByRole('tooltip')).toContainText(/From .+ to .+ of the call/)
   await dialog.getByRole('button',{name:'Close'}).first().hover()
-  await expect(page.getByRole('tooltip')).toHaveCount(0)
+  await expect(page.getByRole('tooltip')).toHaveText('Close')
   await first.locator('..').locator('..').locator('summary').focus()
   await page.keyboard.press('Tab')
   await page.keyboard.press('End')
@@ -109,6 +109,7 @@ test('a call that ended without an answer says why',async({page,native})=>{
   native.cli('queue','add','mission.json','--id','crashed-job')
   const {token}=await native.trust()
   await native.invoke({token,request:{op:'work',jobs:1,seconds:0}})
+  expect(native.cli('queue','status','crashed-job').status).toBe('held')
   await native.load(page)
   await visit(page,'Queue')
   await page.locator('table.jobs button',{hasText:'crashed-job'}).click()
@@ -116,9 +117,7 @@ test('a call that ended without an answer says why',async({page,native})=>{
   await dialog.getByRole('button',{name:'Trace'}).click()
   const calls=dialog.locator('.traceCall summary')
   await expect(calls.first()).toContainText('Ended without an answer: exit code 3')
-  // The next attempt did the job.
-  await expect(calls).toHaveCount(2)
-  await expect(calls.last()).not.toContainText('Ended without an answer')
+  await expect(calls).toHaveCount(1)
 })
 
 test('a trace tells the tokens and the cost of each call and of all of them',async({page,native})=>{

@@ -606,7 +606,10 @@ exit 1
     assert_eq!(report["work"][0]["status"], "verified");
     let ledger: Value =
         serde_json::from_slice(&fs::read(root.join(".spool/capacity.json")).unwrap()).unwrap();
-    assert_eq!(ledger, json!({"spent":{"cpu":8},"pending":{}}));
+    assert_eq!(
+        (&ledger["spent"], &ledger["pending"]),
+        (&json!({"cpu":8}), &json!({}))
+    );
     let rows = fs::read_to_string(root.join("rounds/round-1/train.jsonl")).unwrap();
     assert!(!rows.contains("Handle the empty case."));
 }
@@ -720,4 +723,145 @@ else:
             assert_eq!(balances["windows"]["provider"]["remaining"], 2);
         }
     }
+}
+
+#[test]
+fn task_errors_name_the_mission_file() {
+    let disabled = tempfile::tempdir().unwrap();
+    let out = run(disabled.path(), true, 4, false);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("incomplete panel for train.json"), "{err}");
+
+    let duplicate = tempfile::tempdir().unwrap();
+    let out = run(duplicate.path(), false, 4, true);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("repeated source snapshot across experiment: test.json"),
+        "{err}"
+    );
+}
+
+#[test]
+fn mission_paths_cannot_escape_their_specification_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    assert!(!run(root, false, 3, false).status.success());
+    let mut pool: Value =
+        serde_json::from_slice(&fs::read(root.join("pool.json")).unwrap()).unwrap();
+    pool["groups"]["cpu"]["limit"] = json!(20);
+    fs::write(root.join("pool.json"), pool.to_string()).unwrap();
+    fs::create_dir(root.join("nested")).unwrap();
+    let spec = json!({
+        "train": ["../train.json"],
+        "test": ["../test.json"],
+        "minimum_per_family": 1
+    });
+    fs::write(root.join("nested/spec.json"), spec.to_string()).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .args(["experiment", "nested/spec.json", "--out", "escape"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("escapes its specification directory"), "{err}");
+    assert!(!root.join("escape").exists());
+    assert!(!root.join(".spool/capacity.json").exists());
+}
+
+#[test]
+fn a_cycle_with_invalid_work_runs_no_checks() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    // Too little quota, so this only writes the files.
+    assert!(!run(root, false, 3, false).status.success());
+    let log = root.join("checks");
+    let script = format!("echo x >> '{}'; grep -qx pass answer", log.display());
+    for name in ["train.json", "test.json"] {
+        let mut mission: Value =
+            serde_json::from_slice(&fs::read(root.join(name)).unwrap()).unwrap();
+        mission["verify"] = json!(["sh", "-c", script]);
+        fs::write(root.join(name), mission.to_string()).unwrap();
+    }
+    fs::create_dir(root.join("work")).unwrap();
+    fs::write(root.join("work/answer"), "x".repeat(9000)).unwrap();
+    let mut work: Value =
+        serde_json::from_slice(&fs::read(root.join("train.json")).unwrap()).unwrap();
+    work["root"] = json!("work");
+    fs::write(root.join("work.json"), work.to_string()).unwrap();
+    let cycle = json!({"version":1,"rounds":["spec.json"],"work":["work.json"]});
+    fs::write(root.join("cycle.json"), cycle.to_string()).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .args(["cycle", "cycle.json", "--out", "rounds"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("no action can take work work.json"), "{err}");
+    assert!(!log.exists());
+    assert!(!root.join("rounds").exists());
+}
+
+#[test]
+fn a_cycle_refused_for_quota_runs_no_checks() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    // Too little quota, so this only writes the files.
+    assert!(!run(root, false, 3, false).status.success());
+    let log = root.join("checks");
+    let script = format!("echo x >> '{}'; grep -qx pass answer", log.display());
+    let save = |name: &str, v: Value| fs::write(root.join(name), v.to_string()).unwrap();
+    let template: Value =
+        serde_json::from_slice(&fs::read(root.join("train.json")).unwrap()).unwrap();
+    for name in ["train.json", "test.json"] {
+        let mut mission: Value =
+            serde_json::from_slice(&fs::read(root.join(name)).unwrap()).unwrap();
+        mission["verify"] = json!(["sh", "-c", script]);
+        save(name, mission);
+    }
+    let mut rounds = vec!["spec.json".to_string()];
+    for i in 1..5 {
+        for split in ["train", "test"] {
+            let dir_name = format!("r{i}-{split}");
+            fs::create_dir(root.join(&dir_name)).unwrap();
+            fs::write(root.join(&dir_name).join("answer"), &dir_name).unwrap();
+            let mut mission = template.clone();
+            mission["root"] = json!(dir_name);
+            mission["verify"] = json!(["sh", "-c", script]);
+            save(&format!("{dir_name}.json"), mission);
+        }
+        let spec_name = format!("round-{i}.json");
+        save(
+            &spec_name,
+            json!({
+                "train":[format!("r{i}-train.json")],
+                "test":[format!("r{i}-test.json")],
+                "minimum_per_family":1
+            }),
+        );
+        rounds.push(spec_name);
+    }
+    fs::create_dir(root.join("work")).unwrap();
+    fs::write(root.join("work/answer"), "work").unwrap();
+    let mut work = template;
+    work["root"] = json!("work");
+    save("work.json", work);
+    save(
+        "cycle.json",
+        json!({"version":1,"rounds":rounds,"work":["work.json"]}),
+    );
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .args(["cycle", "cycle.json", "--out", "rounds"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("insufficient panel quota"), "{err}");
+    let checks = fs::read_to_string(&log).unwrap_or_default();
+    assert_eq!(checks.lines().count(), 0);
+    assert!(!root.join("rounds").exists());
 }

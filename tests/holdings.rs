@@ -65,6 +65,8 @@ fn status_and_usage_name_the_same_accounts_and_a_name_changes_no_fingerprint() {
     let models = account.remove("models").unwrap();
     assert_eq!(models[0]["ways"], json!([{"worker":"writer","usual":true}]));
     assert_eq!(status["accounts"], before["accounts"]);
+    let unknown = json!({"says":"What a job takes of Claude's week is not known yet."});
+    assert_eq!(status["accounts"][0]["cost"], unknown);
     assert_eq!(status["accounts"][0]["workers"], json!(["writer"]));
 
     pool["groups"]["claude"]["name"] = json!("Claude at work");
@@ -105,6 +107,26 @@ fn what_was_in_the_way_of_duet_is_said_until_its_page_is_read() {
     let (sha, limits) = credit();
     assert_eq!(limits[1]["name"], "Weekly credit");
     assert_eq!(limits[1]["help"], "Google Chrome is closed.");
+    // Elsewhere Chrome's extension reads it.
+    let waits = || {
+        let entries = spool(root, &["inbox"], &Value::Null).unwrap()["entries"].take();
+        let mut entries = entries.as_array().unwrap().clone().into_iter();
+        entries.find(|entry| entry["kind"] == "page")
+    };
+    let mac = cfg!(target_os = "macos");
+    let entry = waits();
+    assert_eq!(entry.is_some(), mac);
+    if let Some(entry) = entry {
+        assert_eq!(entry["why"], "Google Chrome is closed.");
+        let answers = entry["answers"].as_array().unwrap();
+        let labels: Vec<_> = answers.iter().map(|a| a["label"].clone()).collect();
+        assert_eq!(
+            labels,
+            ["Read it now", "See what it needs", "Do without it"]
+        );
+        let run = json!(["offers", "--refresh", "--open-usage"]);
+        assert_eq!(answers[0]["run"], run);
+    }
 
     let page = json!({"version":1,"observed_at":now(),"remaining_bps":5400,"reset_at":reset,
         "boost_until":null,"weekly_expires_at":null,"holiday_weekly":false,"duet":{
@@ -116,9 +138,28 @@ fn what_was_in_the_way_of_duet_is_said_until_its_page_is_read() {
         (&limits[1]["percent_left"], &limits[1]["help"]),
         (&json!(87.0), &Value::Null)
     );
-    assert_eq!(limits[0]["note"], "Its 24 hours start with the first use.");
-    let kept: Value = serde_json::from_slice(&fs::read(&ledger).unwrap()).unwrap();
+    assert_eq!(limits[0]["note"], "Its time starts with the first use.");
+    let mut kept: Value = serde_json::from_slice(&fs::read(&ledger).unwrap()).unwrap();
     assert!(kept["claude_page"].is_null());
+
+    // A person is asked once a day. Spool reads it once an hour where it may.
+    let mut read = |hours: u64| {
+        let read = &mut kept["usage"]["duet-week"];
+        read["observation"]["observed_at"] = json!(now() - hours * 3600);
+        read["last_at"] = read["observation"]["observed_at"].clone();
+        fs::write(&ledger, kept.to_string()).unwrap();
+    };
+    assert!(waits().is_none());
+    read(23);
+    assert!(waits().is_none());
+    read(25);
+    assert_eq!(waits().is_some(), mac);
+    let book = root.join(".spool/inbox.json");
+    fs::write(book, json!({"always":["page"]}).to_string()).unwrap();
+    assert!(waits().is_none(), "Spool does it by itself");
+    let kinds = spool(root, &["inbox", "always"], &Value::Null).unwrap();
+    let kinds = kinds["always"].as_array().unwrap();
+    assert_eq!(kinds.iter().any(|kind| kind["kind"] == "page"), mac);
 }
 
 #[test]
@@ -142,4 +183,64 @@ fn a_plan_without_its_key_says_which_one_until_the_vault_has_it() {
     let made_up = json!(1234567890123456u64);
     spool(root, &["vault", "set", key, "--for", "api.z.ai"], &made_up).unwrap();
     assert_eq!(says(), [json!("off"), Value::Null, json!("turn_on")]);
+}
+
+#[test]
+fn a_duet_day_reset_before_its_reading_does_not_panic() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("pool.json"), pool().to_string()).unwrap();
+    let (at, future) = (now(), now() + 900);
+    let day = json!({"remaining_bps":10000,"reset_at":future});
+    let reading = json!({"version":1,"observed_at":at,"windows":{"duet-day":day}});
+    spool(root, &["observe"], &reading).unwrap();
+    let ledger = root.join(".spool/capacity.json");
+    let text = fs::read_to_string(&ledger).unwrap();
+    let future = future.to_string();
+    assert!(text.contains(&future));
+    fs::write(&ledger, text.replace(&future, &(at - 60).to_string())).unwrap();
+    let usage = spool(root, &["usage"], &Value::Null).unwrap();
+    let duet = usage["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "Claude Duet")
+        .unwrap();
+    let day = duet["limits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "duet-day")
+        .unwrap();
+    assert_eq!(day["state"], "started_over");
+}
+
+#[test]
+fn offers_are_named_only_to_those_who_have_an_account_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("pool.json"), pool().to_string()).unwrap();
+    let more = || spool(root, &["offers"], &Value::Null).unwrap()["more"].clone();
+    let before = more();
+    let rows = before.as_array().unwrap();
+    assert!(!rows.is_empty() && rows.iter().all(|row| row["from"] == "Anthropic"));
+    // It is a plan, so nothing is said about paid calls.
+    assert!(rows.iter().all(|row| row["part"] != "You pay for an API"));
+    // What this computer saw of the first page counts, and only for that one.
+    let look = json!({"looked_at":now(),"read_at":now(),"gone":["$100"]});
+    let page = rows[0]["page"].as_str().unwrap();
+    fs::create_dir_all(root.join(".spool")).unwrap();
+    fs::write(
+        root.join(".spool/offer-pages.json"),
+        json!({page:look}).to_string(),
+    )
+    .unwrap();
+    let mut after = more();
+    assert_eq!(after[0]["gone"], json!(["$100"]));
+    assert_eq!(
+        (&after[0]["read_at"], &after[0]["old"]),
+        (&look["read_at"], &json!(false))
+    );
+    after[0] = before[0].clone();
+    assert_eq!(after, before);
 }

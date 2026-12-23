@@ -1283,3 +1283,52 @@ fn a_scoped_recovery_error_names_the_missing_collector() {
     }
     assert!(!f.dir.path().join("polls").exists());
 }
+
+#[test]
+fn usage_table_escapes_without_allocating_per_character() {
+    let f = Fixture::new();
+    let mut sample = f.sample.clone();
+    sample["windows"] = json!({"account": f.sample["windows"]["account"]});
+    f.cli(&["observe"], &sample.to_string(), 0);
+    let output = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(f.dir.path())
+        .args(["usage", "--table"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let source = include_str!("../src/report.rs");
+    let escape_fn = source
+        .split("fn escape(")
+        .nth(1)
+        .unwrap()
+        .split("\n}\n")
+        .next()
+        .unwrap();
+    assert_eq!(escape_fn.matches(".to_string()").count(), 0, "{escape_fn}");
+}
+
+#[test]
+fn usage_table_escapes_bidi_and_line_separators_in_collector_reasons() {
+    let mut f = Fixture::new();
+    let script = r#"
+import json, sys
+print(json.dumps({"version": 1, "reason": "bad\u202ereason\u2028forged"}))
+sys.exit(1)
+"#;
+    f.pool["collectors"]["provider"]["command"] = json!(["python3", "-I", "-S", "-c", script]);
+    f.usage(); // Writes pool.json.
+    let output = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(f.dir.path())
+        .args(["usage", "--refresh", "--table"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stdout} {stderr}");
+    assert!(!stdout.contains('\u{202e}'), "{stdout:?}");
+    assert!(!stdout.contains('\u{2028}'), "{stdout:?}");
+    assert!(
+        stdout.contains(r"bad\u{202e}reason\u{2028}forged"),
+        "{stdout:?}"
+    );
+}

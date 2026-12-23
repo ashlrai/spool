@@ -2,16 +2,56 @@
 //! verification attempt. Keep completed work and move only the unfinished
 //! part of the same attempt. A call whose agent may still work never gets here.
 use super::*;
+use serde_json::Value;
 use std::collections::BTreeSet;
 
+const LOST_WORKERS: usize = 3;
+
+fn lost_call(event: &Value) -> bool {
+    (event["event"] == "worker_stopped" && event["detail"]["stage"] != "signed_out")
+        || (event["event"] == "unknown" && event["detail"]["elapsed_ms"].is_u64())
+}
+
+fn lost_workers(rec: &Record, step: u8) -> usize {
+    let mut workers = BTreeSet::new();
+    let mut reader_answered = false;
+    for e in rec.events.iter().rev() {
+        let detail = &e["detail"];
+        match e["event"].as_str() {
+            // A reader reply does not erase a loss in the same parallel dispatch.
+            Some("reply") if detail["role"] == "reader" => reader_answered = true,
+            Some("dispatch") if reader_answered => break,
+            Some(
+                "reply" | "asked" | "edit_rejected" | "proposal_rejected" | "worker_recovered",
+            ) => {
+                break;
+            }
+            _ => {}
+        }
+        if detail["step"] == step
+            && lost_call(e)
+            && let Some(worker) = detail["worker"].as_str()
+        {
+            workers.insert(worker);
+        }
+    }
+    workers.len()
+}
+
 /// How many calls of a worker in this attempt ended without a usable answer, and
-/// how many nobody heard from.
+/// how many may still have been working after the call broke off.
 fn misses(rec: &Record, key: &str, step: u8, role: &str) -> (usize, usize) {
     let (mut ended, mut lost) = (0, 0);
-    for event in &rec.events {
+    let mut recovered = false;
+    for event in rec.events.iter().rev() {
+        recovered |= event["event"] == "worker_recovered";
         let d = &event["detail"];
         let reads = d["role"] == "reader";
-        if d["step"] != step || d["worker"] != key || reads != (role == "reader") {
+        if d["step"] != step
+            || d["worker"] != key
+            || reads != (role == "reader")
+            || (recovered && lost_call(event))
+        {
             continue;
         }
         match event["event"].as_str() {
@@ -35,14 +75,17 @@ pub(super) fn out(rec: &Record, key: &str, step: u8, role: &str) -> bool {
 }
 
 // The mission and pool are pinned, so a route the plan did not exclude can
-// only lose its authority when a resume omits a permission.
+// only lose its authority when a resume omits a permission. A queued job can
+// come to a new pool, but never to a shift with other permissions.
 fn was_planned(rec: &Record, name: &str) -> bool {
-    rec.events.iter().any(|e| {
-        e["event"] == "plan"
-            && e["detail"]["excluded"]
-                .as_object()
-                .is_some_and(|excluded| !excluded.contains_key(name))
-    })
+    let moved = rec.events.iter().any(|e| e["event"] == "pool_changed");
+    !moved
+        && rec.events.iter().any(|e| {
+            e["event"] == "plan"
+                && e["detail"]["excluded"]
+                    .as_object()
+                    .is_some_and(|excluded| !excluded.contains_key(name))
+        })
 }
 
 fn saved_writer(rec: &Record, step: u8) -> Result<Option<(&str, &Reply)>> {
@@ -103,9 +146,27 @@ fn repeated_snapshot(rec: &Record, step: u8) -> Result<Option<RepeatedSnapshot<'
 }
 
 impl Engine<'_> {
+    fn hold_for_worker(&self, attempt: Attempt, rec: &mut Record) -> Result<()> {
+        let answers = Ledger::load(self.state)?.calls.answers;
+        rec.status = "held".into();
+        rec.event(
+            attempt.dir,
+            "held",
+            json!({"step":attempt.step,"reason":"lost_calls","answers":answers}),
+        )
+    }
+
+    pub(super) fn too_many_lost(&self, attempt: Attempt, rec: &mut Record) -> Result<bool> {
+        let hold = lost_workers(rec, attempt.step) >= LOST_WORKERS;
+        if hold {
+            self.hold_for_worker(attempt, rec)?;
+        }
+        Ok(hold)
+    }
+
     /// Whether a writer could take a call if only nobody else kept it busy.
     fn busy(&self, writer: &[String]) -> Result<bool> {
-        let mut ledger = Ledger::load(self.state)?;
+        let mut ledger = self.books()?;
         let full = ledger.clone().stage_at(self.pool, writer, now()).is_err();
         ledger.pending.clear();
         Ok(full && ledger.stage_at(self.pool, writer, now()).is_ok())
@@ -145,6 +206,9 @@ impl Engine<'_> {
     }
 
     pub(super) fn attempt(&self, attempt: Attempt, rec: &mut Record) -> Result<Option<Reply>> {
+        if self.too_many_lost(attempt, rec)? {
+            return Ok(None);
+        }
         // Whoever was lost is asked last, so first come all writers that can do
         // without a lost reader.
         let readers = &self.pool.actions[&rec.action].readers;
@@ -276,7 +340,7 @@ impl Engine<'_> {
                 }
                 // Skip known unfunded alternatives before probing. The real
                 // reservation still checks the whole team at one fresh instant.
-                let mut projected = Ledger::load(self.state)?;
+                let mut projected = self.books()?;
                 let at = now();
                 let readers_fit = !flexible
                     || (missing.iter().all(|id| self.allowed(id).is_ok())
@@ -347,6 +411,7 @@ impl Engine<'_> {
                     complete
                 } else {
                     flexible
+                        && !ledger.given.contains(&pool.resources[&action.writer].group)
                         && action.accepts_reviews_from(initial)
                         && (action.readers.is_empty() || complete)
                         && step <= action.attempts(self.mission)
@@ -374,6 +439,12 @@ impl Engine<'_> {
                 e["event"] == "dispatch" && d["role"] == "writer" && d["workers"][0] == key
             })
         };
+        let active = self.permissions.all_in.then(|| ledger.occupancy(true));
+        let route = Routing {
+            ledger: &ledger,
+            active: active.as_ref(),
+            at,
+        };
         routes.sort_by_cached_key(|(id, a)| {
             let key = &a.writer;
             let resource = &pool.resources[key];
@@ -399,10 +470,7 @@ impl Engine<'_> {
                 !(best == Some(id.as_str()) && cost(key) <= cost(&initial.writer)
                     || unproven && a.readers.is_empty() && !self.paid(a) && !tried(key)),
                 *id != &rec.action,
-                self.early(a, &ledger),
-                pace.spend_by.is_none(),
-                pace.spend_by.unwrap_or(u64::MAX),
-                !included,
+                self.priority(a, route),
                 cost(key),
                 std::cmp::Reverse(included.then_some((pace.next_hour, pace.expiring_windows))),
             )
@@ -490,7 +558,7 @@ impl Engine<'_> {
             // Outside of a queue nobody would bring it back.
             if spare(action)
                 && attempt.queue.is_some()
-                && (plan_busy || self.crowded(action, now()))
+                && (plan_busy || self.crowded(action, &self.ledger(now())?))
             {
                 pending.push(vec![key]);
                 continue;
@@ -505,11 +573,7 @@ impl Engine<'_> {
             });
             let (paid, until) = (rec.units, Instant::now() + attempt.patience(rec, key));
             loop {
-                if !flexible
-                    || Ledger::load(self.state)?
-                        .stage_at(pool, keys, now())
-                        .is_ok()
-                {
+                if !flexible || self.books()?.stage_at(pool, keys, now()).is_ok() {
                     let handoff = handoff.clone();
                     let how = Dispatch::Writer { handoff };
                     let input = (&request[..], &delivery);
@@ -574,22 +638,35 @@ impl Engine<'_> {
         };
         // Re-read after this attempt's charges. A failed dispatch still
         // consumes its account's cumulative limit and any one-time grant.
-        let ledger = Ledger::load(self.state)?;
+        let ledger = self.books()?;
         let mut idle = ledger.clone();
         idle.pending.clear();
         let at = now();
         let (mut later, mut busy) = (false, false);
+        let mut waiting_for = Vec::new();
         for keys in &pending {
-            later |= ledger.can_recover(pool, keys, at)?;
+            let recovers = ledger.can_recover(pool, keys, at)?;
+            later |= recovers;
             let keys: Vec<_> = keys.iter().map(|&key| key.to_owned()).collect();
-            busy |= ledger.clone().stage_at(pool, &keys, at).is_err()
+            let occupied = ledger.clone().stage_at(pool, &keys, at).is_err()
                 && idle.clone().stage_at(pool, &keys, at).is_ok();
+            busy |= occupied;
+            if recovers || occupied {
+                waiting_for.push(keys);
+            }
         }
         let mut detail = json!({"step":step});
         // A worker that is only busy is worth waiting for. One that is off, resting
         // or out of reach can stay so for days, so only the last attempt waits for
         // it. The others go on, and the next one may ask everybody again.
-        let more = had_rejection && step < initial.attempts(self.mission) && !busy;
+        let answered = rec.events.iter().any(|e| {
+            e["detail"]["step"] == step
+                && matches!(
+                    e["event"].as_str(),
+                    Some("edit_rejected" | "proposal_rejected")
+                )
+        });
+        let more = answered && step < initial.attempts(self.mission) && !busy && !self.leads();
         if later && !more {
             rec.status = "paused".into();
             if !rec
@@ -598,8 +675,13 @@ impl Engine<'_> {
                 .is_some_and(|e| e["event"] == "paused" && e["detail"]["reason"].is_null())
             {
                 detail["completed_readers"] = json!(briefs.len());
+                detail["waiting_for"] = json!(waiting_for);
                 rec.event(dir, "paused", detail)?;
             }
+            return Ok(None);
+        }
+        if !answered && lost_workers(rec, step) > 0 {
+            self.hold_for_worker(attempt, rec)?;
             return Ok(None);
         }
         let failure = if more || rejected_all {

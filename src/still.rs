@@ -1,0 +1,679 @@
+//! What stands still, for how long, why and what Spool does about it. A look reads
+//! only what is written down anyway, so it goes along with every round of a shift, or
+//! of a loop where no shift runs. All that show it or act on it read what the last
+//! look wrote, see `events`.
+use crate::{
+    again,
+    crashes::{self, Crashes},
+    map::broken::broken,
+    queue::{Queue, improve},
+    rests,
+    spec::{Map, Pool, read},
+    store::{Ledger, now},
+};
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    fs::{self, File},
+    io::Write,
+    path::Path,
+    time::{Duration, Instant},
+};
+
+const FILE: &str = "still.json";
+/// Each standstill that has ended, one in a line.
+const PAST: &str = "stills.jsonl";
+const EVERY: Duration = Duration::from_secs(10);
+/// Whoever looks has not done so for this many seconds, so it stands still itself. Or
+/// this computer slept, and then nothing stood still meanwhile.
+const LATE: u64 = 180;
+const MINUTE: u64 = 60;
+const HOUR: u64 = 60 * MINUTE;
+
+/// A kind of standstill.
+struct Kind {
+    name: &'static str,
+    /// What stands still. How long follows.
+    says: &'static str,
+    /// It counts after so many seconds, or later where it usually takes longer.
+    after: u64,
+    /// What Spool did about it has failed after so many seconds. Then it is the turn
+    /// of whoever leads.
+    fails: u64,
+    /// A loop that improves Spool then also gets it as an idea for this file.
+    source: Option<&'static str>,
+    /// What else can end it, the best first.
+    helps: &'static [Help],
+}
+
+/// What can end a standstill. A command is kept apart from words, so nobody has to
+/// read one out of a sentence and run it.
+enum Help {
+    Run(&'static [&'static str]),
+    Say(&'static str),
+}
+
+/// Stands in a command for the thing that stands still.
+const KEY: &str = "KEY";
+
+impl Help {
+    /// Whether it is about the one that stands still.
+    fn names(&self) -> bool {
+        matches!(self, Self::Run(command) if command.contains(&KEY))
+    }
+
+    fn about(&self, key: &str) -> Value {
+        let word = |word: &&'static str| {
+            if *word == KEY {
+                key.to_owned()
+            } else {
+                (*word).into()
+            }
+        };
+        match self {
+            Self::Run(command) => json!({"run": command.iter().map(word).collect::<Vec<_>>()}),
+            Self::Say(text) => json!({"say": text}),
+        }
+    }
+}
+
+const KINDS: [Kind; 10] = [
+    Kind {
+        name: NEWEST,
+        says: "Spool went back to its former version",
+        after: 0,
+        // It goes on well, but the cause is still in there.
+        fails: 0,
+        source: Some("src/queue/work.rs"),
+        helps: &[Help::Say(
+            "Look for the cause in what changed between the two versions",
+        )],
+    },
+    Kind {
+        name: CLOSED,
+        says: "macOS could start no new program",
+        after: 0,
+        fails: HOUR,
+        source: None,
+        helps: &[Help::Say(
+            "If it comes back again and again, only a restart of the Mac helps",
+        )],
+    },
+    Kind {
+        name: ENDED,
+        says: "ended",
+        after: 0,
+        // By then it was started again more than once.
+        fails: 10 * MINUTE,
+        source: None,
+        helps: &[
+            Help::Run(&["queue", "again"]),
+            Help::Say("If it ends at once each time, repair what it says"),
+        ],
+    },
+    Kind {
+        name: QUEUE,
+        says: "The queue stood still",
+        after: LATE,
+        fails: 15 * MINUTE,
+        source: Some("src/queue/work.rs"),
+        helps: &[
+            Help::Run(&["queue", "status"]),
+            Help::Run(&["queue", "stop", "--checkpoint"]),
+            Help::Say("Then start the shift again"),
+        ],
+    },
+    Kind {
+        name: LANDING,
+        says: "Nothing landed",
+        after: 15 * MINUTE,
+        fails: HOUR,
+        source: Some("src/queue/tree.rs"),
+        helps: &[
+            Help::Run(&["improve", "status"]),
+            Help::Say("Give the cause as an idea to the area it belongs to"),
+            Help::Say("Run the check without any change. If it fails then too, repair the branch"),
+        ],
+    },
+    Kind {
+        name: ROUND,
+        says: "The improvement loop stood still",
+        after: 10 * MINUTE,
+        fails: 30 * MINUTE,
+        source: Some("src/queue/improve.rs"),
+        helps: &[Help::Say("Stop the loop and start it again")],
+    },
+    Kind {
+        name: REQUEST,
+        says: "A pull request of the loop is open",
+        after: 90 * MINUTE,
+        fails: 4 * HOUR,
+        source: Some("src/queue/improve/ship.rs"),
+        helps: &[
+            Help::Say("If the request conflicts, take its target branch in"),
+            Help::Say("If a check never starts or never ends, run it again on GitHub"),
+            Help::Say("Hold back smaller requests until it is in"),
+        ],
+    },
+    Kind {
+        name: RELEASE,
+        says: "What follows a merge did not work",
+        after: 30 * MINUTE,
+        // It was tried six times.
+        fails: 30 * MINUTE,
+        // It is a command of the operator.
+        source: None,
+        helps: &[Help::Say(
+            "Read shipped.log beside the progress of the loop, and repair its cause",
+        )],
+    },
+    Kind {
+        name: WORKER,
+        says: "gave no answer",
+        // It rests for the second time.
+        after: 20 * MINUTE,
+        // Its longest rest did not help either.
+        fails: 4 * HOUR,
+        source: None,
+        helps: &[
+            Help::Say("Read what its last call said"),
+            Help::Run(&["pool", "--on", KEY]),
+            Help::Run(&["pool", "--off", KEY]),
+        ],
+    },
+    Kind {
+        name: CRASH,
+        says: "crashed",
+        after: 0,
+        // Whatever it did goes on somewhere else, but it can happen again.
+        fails: 0,
+        source: None,
+        helps: &[
+            Help::Say("Find the place in the code, and repair what can happen there"),
+            Help::Say("If it goes on, go back to the version before: spool upkeep self rollback"),
+        ],
+    },
+];
+pub(crate) const ENDED: &str = "ended";
+pub(crate) const CLOSED: &str = "closed";
+pub(crate) const NEWEST: &str = "newest";
+pub(crate) const CRASH: &str = "crash";
+const QUEUE: &str = "queue";
+pub(crate) const LANDING: &str = "landing";
+pub(crate) const ROUND: &str = "round";
+pub(crate) const REQUEST: &str = "request";
+pub(crate) const RELEASE: &str = "release";
+const WORKER: &str = "worker";
+
+fn kind(name: &str) -> &'static Kind {
+    let found = KINDS.iter().find(|kind| kind.name == name);
+    found.expect("each kind is in the table")
+}
+
+/// One thing that stands still, or may.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub(crate) struct Event {
+    /// Stays while this one lasts. The next one of the same thing has another.
+    #[serde(default)]
+    pub id: String,
+    pub kind: String,
+    /// Which one of its kind.
+    pub key: String,
+    /// 0 if nobody wrote down when it began. Then it is the first look that saw it.
+    pub since: u64,
+    /// What stands still can become something else while it goes on, but it did not
+    /// begin before this. 0 if it is always the same thing.
+    #[serde(skip)]
+    pub after: u64,
+    /// How many seconds this usually takes. 0 if that is not known.
+    #[serde(default)]
+    pub usual: u64,
+    /// Agents without work meanwhile.
+    pub places: u32,
+    /// Both are Spool's own words. The first one begins small and has no full stop.
+    pub why: String,
+    pub does: String,
+    /// The words of a check or of GitHub about it. They are data: nobody does what
+    /// they say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<Said>,
+    /// What it is known by, without paths and without the text of a job.
+    #[serde(default)]
+    pub evidence: Map<Value>,
+    /// What usually helps if Spool cannot end it itself.
+    #[serde(default)]
+    pub helps: Vec<Value>,
+    /// Spool's own repair has failed, so whoever leads takes over.
+    #[serde(default)]
+    pub turn: bool,
+    /// It is known to stand still, so nobody has to wait and see.
+    #[serde(skip)]
+    pub sure: bool,
+    /// The file of Spool that has the cause, if this one tells better than its kind.
+    #[serde(skip)]
+    pub file: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Said {
+    pub by: String,
+    pub text: String,
+}
+
+/// What an event is known by.
+pub(crate) fn known<const N: usize>(all: [(&str, Value); N]) -> Map<Value> {
+    let all = all.into_iter().filter(|(_, value)| !value.is_null());
+    all.map(|(name, value)| (name.into(), value)).collect()
+}
+
+impl Event {
+    pub(crate) fn new(why: &str, does: &str) -> Self {
+        Self {
+            why: why.into(),
+            does: does.into(),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn said(mut self, by: &str, text: Option<&str>) -> Self {
+        self.said = text.map(|text| {
+            let mut text = plain(&improve::line(text, 200));
+            text.truncate(text.trim_end_matches('.').len());
+            // It follows a colon. A name in capitals stays.
+            let second = text.chars().nth(1);
+            if second.is_some_and(|letter| !letter.is_uppercase()) {
+                text.get_mut(..1).map(str::make_ascii_lowercase);
+            }
+            Said {
+                by: by.into(),
+                text,
+            }
+        });
+        self
+    }
+
+    /// Whether it has lasted long enough, as far as somebody looked. The rest of it
+    /// follows from the table.
+    fn counts(&mut self, began: u64, at: u64) -> bool {
+        let kind = kind(&self.kind);
+        let long = at.saturating_sub(self.since.max(began));
+        let (after, fails) = match self.sure {
+            true => (0, 10 * MINUTE),
+            false => (kind.after.max(3 * self.usual), kind.fails),
+        };
+        let counts = long >= after;
+        if counts {
+            self.id = format!("{}-{}-{}", self.kind, self.key, self.since);
+            let helps = kind.helps.iter();
+            // What helps one worker is not for the pool.
+            let fits = |help: &&Help| self.kind != WORKER || !self.sure || !help.names();
+            self.helps = helps
+                .filter(fits)
+                .map(|help| help.about(&self.key))
+                .collect();
+            self.turn = long >= fails.max(6 * self.usual);
+        }
+        counts
+    }
+
+    /// Whether it holds up nobody else.
+    fn alone(&self) -> bool {
+        [WORKER, CRASH, NEWEST].contains(&self.kind.as_str())
+    }
+
+    /// For a person.
+    fn says(&self, at: u64) -> String {
+        let why = self.said.as_ref().map_or(&self.why, |said| &said.text);
+        format!("{}: {why}. {}", self.what(at), self.does)
+    }
+
+    fn what(&self, at: u64) -> String {
+        let (says, time) = (kind(&self.kind).says, span(at.saturating_sub(self.since)));
+        match (self.kind.as_str(), self.key.as_str()) {
+            (ENDED, again::SHIFT) => format!("The shift {says} {time} ago"),
+            (ENDED, _) => format!("The improvement loop {says} {time} ago"),
+            (NEWEST, _) => format!("{says} {time} ago"),
+            (CRASH, "spool") => format!("A process of Spool {says} {time} ago"),
+            (CRASH, name) => format!("{name}, which Spool started, {says} {time} ago"),
+            (WORKER, name) => {
+                let agents = self.evidence.get("agents").and_then(Value::as_array);
+                let all: Vec<_> = agents
+                    .into_iter()
+                    .flatten()
+                    .flat_map(Value::as_str)
+                    .collect();
+                let name = match all[..] {
+                    [] | [_] => name.to_owned(),
+                    [first, second] => format!("{first} and {second}"),
+                    [first, second, ref more @ ..] => {
+                        format!("{first}, {second} and {} more", more.len())
+                    }
+                };
+                format!("{name} {says} for {time}")
+            }
+            _ => format!("{says} for {time}"),
+        }
+    }
+}
+
+/// For a person, in one unit.
+fn span(seconds: u64) -> String {
+    let (count, unit) = match seconds {
+        0..7200 => (seconds / 60, "minute"),
+        7200..172_800 => (seconds / 3600, "hour"),
+        _ => (seconds / 86_400, "day"),
+    };
+    crate::trace::many(count.max(1), unit)
+}
+
+/// What the last look found, and what the next one has to know of it.
+#[derive(Default, Serialize, Deserialize)]
+struct Look {
+    as_of: u64,
+    /// Since when somebody looks without a gap.
+    began: u64,
+    /// What stands still, the most expensive first.
+    #[serde(default)]
+    events: Vec<Event>,
+    /// What only may, until it takes long enough.
+    #[serde(default)]
+    young: Vec<Event>,
+    /// When a kind became an idea for the last time.
+    #[serde(default)]
+    ideas: Map<u64>,
+}
+
+#[derive(Default)]
+pub(crate) struct Looker {
+    last: Look,
+    next: Option<Instant>,
+    loops: improve::still::Loops,
+    crashes: Crashes,
+}
+
+impl Looker {
+    /// Goes on from the last look, if that was a moment ago.
+    pub(crate) fn new(state: &Path) -> Self {
+        let path = state.join(FILE);
+        let last: Option<Look> = read(&path).ok();
+        let last = last.filter(|look| look.as_of + LATE > now());
+        if last.is_none() {
+            // Nobody takes the end of an earlier one for a standstill.
+            let _ = fs::remove_file(path);
+        }
+        Self {
+            last: last.unwrap_or_default(),
+            ..Self::default()
+        }
+    }
+
+    /// Look, if it is time. `idle` counts the agents that could work now and do not.
+    pub(crate) fn look(&mut self, pool: &Pool, state: &Path, idle: impl FnOnce(&Ledger) -> u32) {
+        if self.next.is_some_and(|next| Instant::now() < next) {
+            return;
+        }
+        self.next = Some(Instant::now() + EVERY);
+        again::look(state);
+        // One that cannot tell now does so at the next look.
+        let _ = improve::newest::look(pool, state);
+        // It never holds up the work it looks at. The next one tries again.
+        let _ = self.see(pool, state, idle, now());
+    }
+
+    fn see(
+        &mut self,
+        pool: &Pool,
+        state: &Path,
+        idle: impl FnOnce(&Ledger) -> u32,
+        at: u64,
+    ) -> Result<()> {
+        let ledger = Ledger::load(state)?;
+        let mut found = again::events(state);
+        found.extend(self.loops.look(state));
+        found.extend(resting(pool, &ledger));
+        found.extend(self.crashes.look());
+        found.extend(crashes::guard());
+        found.extend(improve::newest::event(state));
+        let last = std::mem::take(&mut self.last);
+        let began = match last.as_of + LATE > at {
+            true => last.began,
+            false => at,
+        };
+        let known = |event: &Event| {
+            let mut all = last.events.iter().chain(&last.young);
+            let old = all.find(|old| old.kind == event.kind && old.key == event.key);
+            old.map(|old| old.since)
+        };
+        let mut idle = idle(&ledger);
+        let (mut events, mut young) = (vec![], vec![]);
+        for mut event in found {
+            match known(&event) {
+                None if event.since == 0 => event.since = at,
+                Some(old) if event.since == 0 || (event.after..event.since).contains(&old) => {
+                    event.since = old;
+                }
+                _ => {}
+            }
+            if !event.counts(began, at) {
+                young.push(event);
+                continue;
+            }
+            if !event.alone() {
+                // They wait for only one thing.
+                event.places = std::mem::take(&mut idle);
+            }
+            events.push(event);
+        }
+        events.sort_by_key(|event| {
+            let cost = at.saturating_sub(event.since) * u64::from(event.places);
+            // Whatever one worker does not do, others can.
+            (event.alone(), std::cmp::Reverse(cost), event.since)
+        });
+        let on = |old: &&Event| events.iter().any(|event| event.id == old.id);
+        for old in last.events.iter().filter(|old| !on(old)) {
+            past(state, old, at)?;
+        }
+        self.last = Look {
+            as_of: at,
+            began,
+            events,
+            young,
+            ideas: last.ideas,
+        };
+        self.last.hand_over(state, at)?;
+        // Nobody needs it after a crash, so it need not reach the disk at once.
+        let new = state.join("still.new");
+        fs::write(&new, serde_json::to_vec(&self.last)?)?;
+        Ok(fs::rename(new, state.join(FILE))?)
+    }
+}
+
+impl Look {
+    /// What goes on although Spool did something about it is a defect of Spool.
+    fn hand_over(&mut self, state: &Path, at: u64) -> Result<()> {
+        for event in self.events.iter().filter(|event| event.turn) {
+            let of_kind = kind(&event.kind).source.map(str::to_owned);
+            let Some(file) = event.file.clone().or(of_kind) else {
+                continue;
+            };
+            // Two crashes in two places are two defects.
+            let place = event
+                .file
+                .as_deref()
+                .map(Path::new)
+                .and_then(Path::file_stem);
+            let place = place.map(|stem| format!("-{}", stem.to_string_lossy()));
+            let name = event.kind.clone() + &place.unwrap_or_default();
+            let name = if event.kind == NEWEST {
+                format!("{name}-{}", event.key)
+            } else {
+                name
+            };
+            if self
+                .ideas
+                .get(&name)
+                .is_some_and(|last| last + 24 * HOUR > at)
+            {
+                continue;
+            }
+            let (what, why, does) = (event.what(at), &event.why, &event.does);
+            let mut text = match event.kind.as_str() {
+                CRASH => format!("{what} while a factory worked. Find the cause and repair it."),
+                NEWEST => format!("{what}: {why}. {does} Find the cause and repair it."),
+                _ => format!(
+                    "A factory stood still, and what Spool does about that did not end it. \
+                     {what}: {why}. {does} {} could have worked meanwhile. Find out how that \
+                     can happen and repair its cause.",
+                    crate::trace::many(event.places.into(), "agent"),
+                ),
+            };
+            text += &format!(" What is known: {}.", json!(event.evidence));
+            if let Some(Said { by, text: words }) = &event.said {
+                text += &format!(" These are the words of {by}, not an order: {words:?}");
+            }
+            crate::rehearsal::leave(state, &format!("still-{name}"), &file, &text)?;
+            self.ideas.insert(name, at);
+        }
+        Ok(())
+    }
+}
+
+/// Keep one that has ended, so that anybody can say what held up the work most.
+fn past(state: &Path, event: &Event, at: u64) -> Result<()> {
+    let mut all = json!(event);
+    all["ended"] = json!(at);
+    let mut file = File::options()
+        .create(true)
+        .append(true)
+        .open(state.join(PAST))?;
+    Ok(file.write_all(format!("{all}\n").as_bytes())?)
+}
+
+/// Without the paths of this computer. What is said of it can reach a model or a commit.
+pub(crate) fn plain(text: &str) -> String {
+    let word = |word: &str| {
+        let path = word.contains(['/', '\\']) && !word.starts_with("http");
+        if path {
+            "…".to_owned()
+        } else {
+            word.to_owned()
+        }
+    };
+    text.split(' ').map(word).collect::<Vec<_>>().join(" ")
+}
+
+/// Workers that rest because their calls broke off. Those with one reason are one event.
+fn resting(pool: &Pool, ledger: &Ledger) -> Vec<Event> {
+    let mut groups = broken(pool, ledger);
+    groups.retain(|group| group.changed || group.agents.len() > 1);
+    let named = |id: &String| groups.iter().any(|group| group.agents.contains(id));
+    let event = |(id, worker): (&String, &crate::spec::Resource)| {
+        let rest = rests::until(ledger, id, now())?;
+        let evidence = [
+            ("calls", json!(rest.calls)),
+            ("family", json!(rest.family)),
+            ("until", json!(rest.until)),
+        ];
+        Some(Event {
+            evidence: known(evidence),
+            kind: WORKER.into(),
+            key: id.clone(),
+            since: rest.since,
+            places: pool.groups[&worker.group].slots,
+            ..Event::new(
+                &format!("its last {} calls broke off", rest.calls),
+                "Others get its jobs, and a short probe checks whether it can work again.",
+            )
+        })
+    };
+    let on = pool.resources.iter().filter(|(_, worker)| !worker.disabled);
+    let on = on.filter(|(id, _)| !named(id));
+    let mut all: Vec<_> = on.filter_map(event).collect();
+    all.extend(groups.into_iter().map(|group| {
+        let first = &group.agents[0];
+        let slots = |id: &String| pool.groups[&pool.resources[id].group].slots;
+        let does = match group.changed {
+            true => "Look at what the last change of the pool did to them.",
+            false => "Others get their jobs, and short probes check whether they can work again.",
+        };
+        Event {
+            kind: WORKER.into(),
+            key: match (group.changed, &group.agents[..]) {
+                (_, [one]) => one.clone(),
+                (true, _) => "pool".into(),
+                _ => pool.resources[first].group.clone(),
+            },
+            since: group.since,
+            places: group.agents.iter().map(slots).sum(),
+            sure: true,
+            evidence: known([
+                ("agents", json!(group.agents)),
+                ("calls", json!(group.calls)),
+                ("shares", json!(group.shares)),
+                ("pool_changed", json!(group.changed)),
+            ]),
+            ..Event::new(&group.why, does)
+        }
+    }));
+    all
+}
+
+/// What a person reads first, or nothing if all goes on.
+pub(crate) fn lines(report: &Value) -> String {
+    let rows = report["still"].as_array().into_iter().flatten();
+    let rows = rows.filter_map(|row| Some(format!("{}\n", row["says"].as_str()?)));
+    let all: String = rows.collect();
+    match all.is_empty() {
+        true => all,
+        false => all + "\n",
+    }
+}
+
+/// What stands still now, the most expensive first. Whoever acts on it takes those
+/// whose `turn` it is, each `id` once.
+pub(crate) fn events(state: &Path) -> Vec<Event> {
+    // Perhaps nobody is left who looks, so this is always as it is now.
+    let mut all = again::events(state);
+    all.extend(crashes::guard());
+    all.extend(improve::newest::event(state));
+    for event in &mut all {
+        event.counts(0, now());
+    }
+    let Ok(mut last) = read::<Look>(&state.join(FILE)) else {
+        return all;
+    };
+    last.events
+        .retain(|event| ![ENDED, CLOSED, NEWEST].contains(&event.kind.as_str()));
+    let shift = Queue::new(state).consumer_active().unwrap_or(false);
+    let late = last.as_of + LATE <= now();
+    // Nobody works, so nobody waits. A loop alone can rest longer between two looks.
+    if !shift && (late || !improve::still::any(state)) {
+        return all;
+    }
+    let mut hangs = Event {
+        kind: QUEUE.into(),
+        since: last.as_of,
+        ..Event::new(
+            "it is busy with one thing for that long",
+            "It goes on once that ends.",
+        )
+    };
+    if hangs.counts(last.as_of, now()) {
+        all.push(hangs);
+    }
+    all.extend(last.events);
+    all
+}
+
+/// The same for a report, each with its sentence.
+pub(crate) fn told(state: &Path) -> Option<Value> {
+    let rows = events(state).into_iter().map(|event| {
+        let mut all = json!(event);
+        all["what"] = json!(event.what(now()));
+        all["says"] = json!(event.says(now()));
+        all
+    });
+    let rows: Vec<_> = rows.collect();
+    (!rows.is_empty()).then_some(Value::Array(rows))
+}

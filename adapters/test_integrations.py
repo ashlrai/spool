@@ -417,6 +417,17 @@ class Integrations(unittest.TestCase):
         self.assertEqual(cli.call_count, 1)
         self.assertEqual(cli.call_args[0][2]["PATH"], os.defpath)
 
+    def test_cli_never_receives_relative_or_empty_path_entries(self):
+        fixed = os.path.abspath(os.sep)
+        path = os.pathsep.join([fixed, ".", "bin", ""])
+        with (
+            patch.dict(os.environ, {"HOME": fixed, "PATH": path}),
+            patch("integrations.run_cli", return_value=b"not a supported command") as cli,
+        ):
+            result = scan.scan("codex", "/binary", ["codex_plugins"], 1)
+        self.assertEqual(result["codex_plugins"], scan.source("unsupported"))
+        self.assertEqual(cli.call_args[0][2]["PATH"], fixed)
+
     def test_cli_scratch_files_stay_in_the_private_directory(self):
         captured = {}
 
@@ -506,6 +517,14 @@ class Integrations(unittest.TestCase):
             with self.assertRaises(ValueError):
                 scan.run_cli(command, cwd, {}, time.monotonic() - 1)
 
+    def test_timed_out_cli_is_killed_without_grace_period(self):
+        with tempfile.TemporaryDirectory() as cwd:
+            command = [sys.executable, "-I", "-S", "-c", "import time; time.sleep(30)"]
+            started = scan.time.monotonic()
+            with self.assertRaises(FutureTimeout):
+                scan.run_cli(command, cwd, {}, started + 0.05)
+            self.assertLess(scan.time.monotonic() - started, 0.4)
+
     @unittest.skipIf(os.name == "nt", "process groups and named pipes are Unix only")
     def test_helpers_left_by_a_finished_cli_are_stopped(self):
         program = (
@@ -548,6 +567,22 @@ class Integrations(unittest.TestCase):
         ):
             self.assertIsNone(scan.executable("codex"))
             find.assert_called_once_with("codex.exe")
+
+    def test_windows_node_sdks_check_default_npm_appdata_prefix(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            binary = root / "nodejs" / "node.exe"
+            appdata = root / "AppData" / "Roaming"
+            package = appdata / "npm" / "node_modules" / "@openai" / "codex-sdk"
+            package.mkdir(parents=True)
+            (package / "package.json").write_text(PRIVATE)
+            with (
+                patch("integrations.executable", return_value=str(binary)),
+                patch("integrations.WINDOWS", True),
+                patch.dict(os.environ, {"APPDATA": str(appdata)}),
+                patch("builtins.open", side_effect=AssertionError),
+            ):
+                self.assertEqual(scan.node_sdks(), scan.sdks(["codex"]))
 
 
 FAKE = (

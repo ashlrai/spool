@@ -16,13 +16,13 @@ test('five places hold every page, and each old number key still leads to its pa
   await native.trust(true)
   await native.load(page)
   await expect.poll(()=>places(page)).toEqual(['Home','Live','Work','Resources','Insights'])
-  for(const [place,names] of [['Work',['Queue','Changes']],['Resources',['Everything','Usage','Models','Compute','Connections']],['Insights',['Analytics','Spend','Improve']]] as const){
+  for(const [place,names] of [['Work',['Queue','Changes']],['Resources',['Everything','Usage','Compute','Connections']],['Insights',['Analytics','Spend','Improve']]] as const){
     await go(page,place)
     await expect.poll(()=>tabs(page)).toEqual(names)
     await expect(page.locator('.tabs [aria-current=page]')).toHaveText(names[0])
   }
   for(const [key,place,name] of [['1','Home','All at rest'],['2','Live','Live'],['3','Work','Queue'],['4','Resources','Everything'],['5','Resources','Usage'],['6','Work','Changes'],
-    ['7','Insights','Analytics'],['8','Resources','Compute'],['9','Resources','Models'],['0','Resources','Connections']]){
+    ['7','Insights','Analytics'],['8','Resources','Compute'],['9','Resources','Connections']]){
     await page.keyboard.press('Control+'+key)
     await expect(page.getByRole('heading',{level:1,name,exact:true})).toBeAttached()
     await expect(rail(page).locator('.navList [aria-current=page]')).toHaveAccessibleName(place)
@@ -33,9 +33,9 @@ test('five places hold every page, and each old number key still leads to its pa
     await expect(page.getByRole('heading',{level:1,name,exact:true})).toBeAttached()
   }
   await visit(page,'Routes')
-  await expect.poll(()=>tabs(page)).toEqual(['Everything','Usage','Models','Compute','Connections','Routes','Shared memory','Network'])
+  await expect.poll(()=>tabs(page)).toEqual(['Everything','Usage','Compute','Connections','Routes','Shared memory','Network'])
   await page.getByRole('button',{name:'Usage',exact:true}).click()
-  await expect.poll(()=>tabs(page)).toEqual(['Everything','Usage','Models','Compute','Connections'])
+  await expect.poll(()=>tabs(page)).toEqual(['Everything','Usage','Compute','Connections'])
 })
 
 test('a screen reader hears which result of the search the arrow keys are on',async({page,native})=>{
@@ -65,7 +65,7 @@ test('an arrangement saved by the older version moves to the places and their ta
   await expect(page.locator('html')).toHaveAttribute('data-accent','walnut')
   await expect(page.locator('main .view h2').first()).toHaveText('Recent work')
   await go(page,'Resources')
-  await expect.poll(()=>tabs(page)).toEqual(['Usage','Everything','Models','Connections'])
+  await expect.poll(()=>tabs(page)).toEqual(['Usage','Everything','Connections'])
   await go(page,'Work')
   await expect.poll(()=>tabs(page)).toEqual(['Changes','Queue'])
   // A hidden page still opens from the search and shows where it lives.
@@ -74,7 +74,7 @@ test('an arrangement saved by the older version moves to the places and their ta
   await page.reload()
   await expect.poll(()=>places(page)).toEqual(['Home','Resources','Work'])
   await go(page,'Resources')
-  await expect.poll(()=>tabs(page)).toEqual(['Usage','Everything','Models','Connections'])
+  await expect.poll(()=>tabs(page)).toEqual(['Usage','Everything','Connections'])
 })
 
 for(const [version,order] of [['0.1.5',every.filter(p=>p!=='improve')],['the last build',every]] as const)
@@ -87,5 +87,5 @@ for(const [version,order] of [['0.1.5',every.filter(p=>p!=='improve')],['the las
     await go(page,'Insights')
     await expect.poll(()=>tabs(page)).toEqual(['Analytics','Spend','Improve'])
     await go(page,'Resources')
-    await expect.poll(()=>tabs(page)).toEqual(['Everything','Usage','Models','Compute','Connections'])
+    await expect.poll(()=>tabs(page)).toEqual(['Everything','Usage','Compute','Connections'])
   })

@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react'
-import { ArrowRight, Boxes, Check, ChevronRight, FolderOpen, Layers3, Pencil, X } from 'lucide-react'
+import { Boxes, Check, ChevronRight, FolderOpen, Layers3, Pencil, X } from 'lucide-react'
 import { count, displayName, elapsed, meterName, workerName } from './model'
 import { Dot, IconButton, Mark, Modal, RadioItem, Spin } from './ui'
+import { UpdateFor } from './Renewal'
 import { Wordmark } from './Spools'
 import type { App } from './useSpool'
-import type { Barred, Changed, FactoryRow } from './types'
+import type { Barred, Changed, FactoryRow, Page } from './types'
 
 const called=(id:string)=>meterName(id)===id?workerName(id):meterName(id)
-const parts:Record<string,string>={windows:'plans',collectors:'how usage is read',model_sources:'where new models come from',
+const parts:Record<string,string>={windows:'plans',collectors:'how usage is read',
   groups:'accounts',resources:'settings of agents',actions:'routes',default:'the usual route',planner:'who may plan',
   check_inside:'where checks run',storage:'what Spool may clean up'}
 const kinds:[keyof Changed,string,(id:string)=>string][]=[['added','New agents',called],['removed','No longer there',called],
@@ -19,6 +20,19 @@ export function differences(changed:Changed){
     const all=changed[kind]
     return all?[title+': '+all.slice(0,most).map(name).join(', ')+(all.length>most?' and '+(all.length-most)+' more':'')+'.']:[]
   }).join(' ')||'Spool does not know what is different, so look at the file first.'
+}
+
+/** Where the cause of a standstill can be seen. */
+const cause:Record<string,[Page,string]>={queue:['queue','See the queue'],worker:['agents','See the agent']}
+/** What stands still in this factory, the most expensive first, and nothing at all while all goes on. */
+export function Standstill({app}:{app:App}){
+  const rows=app.snapshot!.still??[]
+  return rows.length>0&&<div className="notice warn still" role="status">{rows.map(({id,kind,key,what,says},i)=>{
+    const [page,label]=cause[kind]??['improve','See the loop']
+    return <div key={id}><p>{i?what:<b>{what}</b>}{says.slice(what.length)}</p>
+      {/* No page tells more of a crash or of macOS. */}
+      {kind==='ended'?<button className="link" disabled={app.pendingOp} onClick={()=>app.control('again')}>Start it now</button>:
+        kind!=='crash'&&kind!=='closed'&&<button className="link" onClick={()=>app.navigate(page,kind==='worker'?key:undefined)}>{label}</button>}</div>})}</div>
 }
 
 /** What keeps Spool from a factory, and what a person can do about it. */
@@ -53,7 +67,8 @@ export function Notices({app}:{app:App}){
   return <div className="notices">
     {barred&&<div className="notice warn" role="status"><p><b>{reason(barred)[0]}.</b> {reason(barred)[1]}</p>
       <PrivacySettings app={app}/><IconButton icon={X} text="Dismiss" run={app.forgetBarred}/></div>}
-    {readError&&<button className="noticeRow warn" onClick={app.choose}>{readError} Choose pool <ArrowRight size={15}/></button>}
+    {readError&&<button className="noticeRow warn" onClick={app.choose}>{readError} Choose pool<ChevronRight size={16}/></button>}
+    <UpdateFor app={app} why={readError}/>
     {changed&&<div className="notice warn" role="status">
       <p title={session?.file}><b>The pool file changed since you allowed it, so you can only look for now.</b> {differences(changed)}</p>
       <button className="btn" disabled={app.pendingOp} onClick={app.allow}>Allow this version</button></div>}
@@ -78,7 +93,7 @@ function doing({state,running,waiting,finished_at}:FactoryRow,now:number){
 function Row({app,row,rename}:{app:App;row:FactoryRow;rename:()=>void}){
   const name=displayName(row),Icon=row.open?Check:ChevronRight
   return <div className="radioItem factoryRow">
-    <Layers3 size={21}/>
+    <Layers3 size={20}/>
     <button title={row.pool} aria-current={row.open||undefined} disabled={app.pendingOp} onClick={()=>row.open?app.close():app.openFactory(row.id)}>
       <strong>{name}</strong><small><Dot tone={row.state==='working'?'good':/^(resting|unread)$/.test(row.state)?'dim':'warn'}/>{doing(row,app.now)}</small><small>{place(row.pool)}</small></button>
     <span><Icon size={16}/><IconButton icon={Pencil} text={'Rename '+name} run={rename}/></span>

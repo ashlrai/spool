@@ -25,8 +25,16 @@ pub struct Factory {
     #[serde(default)]
     pub anthropic_model: String,
     pub all_in: bool,
-    #[serde(default)]
-    pub follow_models: bool,
+}
+
+/// Where leftovers go, and how much of them.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Yes {
+    pub projects: Vec<String>,
+    pub most: u8,
+    pub open: u8,
+    pub accounts: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -34,8 +42,6 @@ pub struct Factory {
 pub struct Maintenance {
     pub fleet: bool,
     pub tools: Vec<String>,
-    pub models: bool,
-    pub qualify: bool,
     pub integrations: bool,
     #[serde(default)]
     pub cleanup: bool,
@@ -84,6 +90,34 @@ pub struct Pick {
 pub struct Message {
     pub role: String,
     pub text: String,
+    /// Whether it was made from what others wrote.
+    #[serde(default)]
+    pub quoted: bool,
+}
+
+/// The window names a page, never an address.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Page {
+    Glm,
+    Openai,
+    Anthropic,
+    OpenaiCredit,
+    AnthropicCredit,
+}
+
+impl Page {
+    pub fn url(self) -> &'static str {
+        match self {
+            Self::Glm => "https://z.ai/manage-apikey/apikey-list",
+            Self::Openai => "https://platform.openai.com/api-keys",
+            Self::Anthropic => "https://platform.claude.com/keys/api-keys",
+            Self::OpenaiCredit => {
+                "https://platform.openai.com/settings/organization/billing/credit-grants"
+            }
+            Self::AnthropicCredit => "https://platform.claude.com/spending/billing",
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -91,6 +125,7 @@ pub struct Message {
 pub enum Control {
     Pause,
     Resume,
+    Again,
     Checkpoint,
     Drain,
     Cancel,
@@ -172,10 +207,38 @@ pub enum Request {
         #[serde(default)]
         since: u64,
     },
+    /// Show where a provider hands out a key, or says what is left of a credit.
+    OpenPage {
+        page: Page,
+    },
+    /// Show the page of an offer that `spool offers` names.
+    OpenOffer {
+        name: String,
+    },
+    /// What a person read on the billing page of an organization, in dollars.
+    Credit {
+        window: String,
+        left: f64,
+        of: f64,
+        ends: Option<String>,
+        monthly: bool,
+        next: Option<f64>,
+        blocked_until: Option<String>,
+        because: Option<String>,
+    },
     /// Open the page of System Settings that says what Spool may read.
     PrivacySettings {},
+    /// How large the window draws everything, in percent.
+    TextSize {
+        #[allow(dead_code)] // The desktop_test harness has no window.
+        percent: u16,
+    },
     /// Whether Spool shows in the menu bar. Without `on` it only asks.
     MenuBar {
+        on: Option<bool>,
+    },
+    /// Whether the companion stands on the desktop. Without `on` it only asks.
+    Companion {
         on: Option<bool>,
     },
     /// End, and open again where the page and the window stand now. `seen` says
@@ -195,6 +258,14 @@ pub enum Request {
     Switch {
         worker: String,
         on: bool,
+    },
+    MayUse {
+        accounts: Vec<String>,
+        how: String,
+    },
+    /// Without a yes it ends.
+    Leftovers {
+        yes: Option<Yes>,
     },
     Analytics {
         days: u16,
@@ -501,12 +572,7 @@ pub enum Request {
         #[serde(default)]
         free: bool,
     },
-    Models {
-        refresh: bool,
-        qualify: bool,
-        resource: Option<String>,
-        expect_model: Option<String>,
-    },
+    Models,
     Upkeep {
         refresh: bool,
     },
@@ -527,6 +593,11 @@ pub enum Request {
     },
     ResumeLead {
         id: String,
+    },
+    LeadStep {
+        id: String,
+        n: u8,
+        undo: bool,
     },
     Work {
         jobs: u8,

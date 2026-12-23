@@ -287,7 +287,12 @@ fn pinned_checker_matches_the_command_however_its_path_is_written() {
     };
     let plain = preview("check.py", "check.py");
     assert_eq!(plain["state"], "finding");
-    for (pin, arg) in [("check.py", "./check.py"), ("./check.py", "check.py")] {
+    for (pin, arg) in [
+        ("check.py", "./check.py"),
+        ("./check.py", "check.py"),
+        ("check.py", "src/../check.py"),
+        ("src/../check.py", "check.py"),
+    ] {
         let got = preview(pin, arg);
         assert_eq!(got["state"], "finding", "{pin} {arg}");
         assert_eq!(got["job"], plain["job"], "{pin} {arg}");
@@ -601,6 +606,56 @@ fn stale_submit_tells_caller_to_preview_again() {
         error.contains("changed since preview") && error.contains("without --submit"),
         "{error}"
     );
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
+fn source_edited_during_preview_says_nothing_was_queued() {
+    let r = Repo::new();
+    r.write(
+        "check script.py",
+        r#"
+import pathlib, sys
+root = pathlib.Path(__file__).parent
+mark = root / "mark"
+print("PRIVATE_FAILURE")
+if mark.exists():
+    (root / "src/quota.py").write_text("changed during checking\n")
+else:
+    mark.touch()
+sys.exit(1)
+"#,
+    );
+    let refused = r.repair(&[], 2);
+    let error = refused["error"].as_str().unwrap();
+    assert!(error.contains("during preview, nothing queued"), "{error}");
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
+fn repair_pin_outside_root_is_refused_before_checking() {
+    let r = Repo::new();
+    let outside = r.0.path().join("outside.txt");
+    fs::write(&outside, "PRIVATE_OUTSIDE").unwrap();
+    for pin in ["../outside.txt", outside.to_str().unwrap()] {
+        let refused = r.repair(&["--pin", pin], 2);
+        let error = refused["error"].as_str().unwrap();
+        assert!(
+            error.contains("inside the repair root") && error.contains(&format!("{pin:?}")),
+            "{error}"
+        );
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside, r.root().join("escape.txt")).unwrap();
+        let refused = r.repair(&["--pin", "escape.txt"], 2);
+        let error = refused["error"].as_str().unwrap();
+        assert!(
+            error.contains("inside the repair root") && error.contains("escape.txt"),
+            "{error}"
+        );
+    }
     assert!(!r.root().join("count").exists());
     assert!(!r.root().join(".spool").exists());
 }

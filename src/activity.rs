@@ -5,7 +5,7 @@ use crate::{
     hands,
     models::name,
     prices::{Bill, Used},
-    show,
+    queue, show,
     spec::Map,
     store::{Record, now, record_head, spread},
     trace,
@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use std::{
     cmp::Reverse,
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
 
@@ -32,9 +32,12 @@ pub struct Options {
     /// List every call of that time, not only open ones and the last 20 that ended.
     #[arg(long)]
     pub(crate) all: bool,
+    /// Print one picture of right now, in characters.
+    #[arg(long, conflicts_with = "all")]
+    pub(crate) still: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 pub(crate) struct Call {
     /// Which event of the record sent it. Its steps are kept by this number.
     #[serde(skip)]
@@ -54,6 +57,8 @@ pub(crate) struct Call {
     pub(crate) end: Option<u64>,
     pub(crate) elapsed_ms: Option<u64>,
     pub(crate) outcome: &'static str,
+    #[serde(skip)]
+    pub(crate) cancelled: bool,
     /// Why it ended without an answer, in Spool's own words.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) why: Option<String>,
@@ -120,11 +125,13 @@ fn outcome(kind: &str) -> Option<&'static str> {
 fn why(kind: &str, detail: &Value) -> Option<String> {
     let words = match (detail["stage"].as_str(), kind) {
         (None, _) => detail["why"].as_str()?,
+        (Some("dropped"), _) => "its job was cancelled",
         // Its agent may still work.
         (Some("deadline"), "unknown") => "it did not answer in time",
         (Some("transport"), "unknown") => "the connection to it broke",
         (Some(_), "unknown") => "its answer could not be read",
         (Some("deadline"), _) => "it ran out of time",
+        (Some("silent"), _) => "it showed no step",
         (Some("setup"), _) => "its setup command failed",
         (Some("signed_out"), _) => "nobody is signed in to it",
         (Some("no_answer"), _) => "its model ended without a word",
@@ -164,6 +171,7 @@ pub(crate) fn calls(record: &Record, dir: &Path, alive: bool) -> (Vec<Call>, Vec
                 .find(|c| c.end.is_none() && detail["worker"] == c.worker)
             {
                 call.outcome = outcome;
+                call.cancelled = detail["stage"] == "dropped";
                 call.why = why(kind, detail);
                 if let Some(uses) = uses(detail) {
                     call.uses = Some(uses);
@@ -185,6 +193,10 @@ pub(crate) fn calls(record: &Record, dir: &Path, alive: bool) -> (Vec<Call>, Vec
         }
         match kind {
             "dispatch" => {
+                for call in calls[open..].iter_mut().filter(|c| c.end.is_none()) {
+                    call.outcome = "lost";
+                    call.end = Some(call.start);
+                }
                 open = calls.len();
                 for worker in detail["workers"].as_array().into_iter().flatten() {
                     let id = worker.as_str().unwrap_or("");
@@ -206,6 +218,7 @@ pub(crate) fn calls(record: &Record, dir: &Path, alive: bool) -> (Vec<Call>, Vec
                         end: None,
                         elapsed_ms: None,
                         outcome: "working",
+                        cancelled: false,
                         why: None,
                         notes: detail["notes"].as_array().map_or(0, Vec::len),
                     });
@@ -273,30 +286,68 @@ pub(crate) fn scan<T: Send>(
     most: usize,
     read: impl Fn(&Path, Record, bool) -> T + Sync,
 ) -> Result<(Vec<T>, usize, bool)> {
-    let floor = SystemTime::UNIX_EPOCH + Duration::from_secs(since);
-    // The longest time that a job gives a call.
-    let hour = Duration::from_secs(3600);
+    Ok(scan_dirs(&run_dirs(state)?, since, most, read))
+}
+
+pub(crate) fn run_dirs(state: &Path) -> Result<Vec<PathBuf>> {
     let runs = state.join("runs");
     let mut dirs = Vec::new();
     if runs.try_exists()? {
         for entry in fs::read_dir(&runs)? {
             dirs.push(entry?.path());
+            crate::io_counts::entry(false, true);
         }
     }
-    let found = spread(&dirs, |dir| {
-        let path = dir.join("record.json");
-        // Leftover files and half-made runs are not worth an error here.
-        let meta = path.symlink_metadata().ok().filter(|m| m.is_file())?;
-        let modified = meta.modified().ok()?;
-        // Nothing is written while an agent works, so ask who still does.
-        (modified >= floor || modified + hour >= floor && alive(dir)).then_some((
-            Reverse(modified),
-            path,
-            meta.len(),
-        ))
-    });
+    Ok(dirs)
+}
+
+fn record_paths(
+    dirs: &[PathBuf],
+    since: u64,
+    include_live: bool,
+) -> Vec<(Reverse<SystemTime>, PathBuf, u64)> {
+    let floor = SystemTime::UNIX_EPOCH + Duration::from_secs(since);
+    // The longest time that a job gives a call.
+    let hour = Duration::from_secs(3600);
+    let found =
+        spread(dirs, |dir| {
+            let path = dir.join("record.json");
+            // Leftover files and half-made runs are not worth an error here.
+            let meta = path.symlink_metadata().ok().filter(|m| m.is_file())?;
+            let modified = meta.modified().ok()?;
+            // Nothing is written while an agent works, so ask who still does.
+            (modified >= floor || include_live && modified + hour >= floor && alive(dir))
+                .then_some((Reverse(modified), path, meta.len()))
+        });
     let mut found: Vec<_> = found.into_iter().flatten().collect();
     found.sort_unstable();
+    found
+}
+
+pub(crate) fn select_recent<T>(
+    dirs: &[PathBuf],
+    since: u64,
+    most: usize,
+    mut select: impl FnMut(&Path, Record, SystemTime) -> Option<T>,
+) -> Vec<T> {
+    record_paths(dirs, since, false)
+        .into_iter()
+        .filter(|(_, _, size)| *size <= MAX_BODY)
+        .filter_map(|(Reverse(modified), path, _)| {
+            let record = record_head(&path, MAX_BODY).ok()?;
+            select(path.parent()?, record, modified)
+        })
+        .take(most)
+        .collect()
+}
+
+pub(crate) fn scan_dirs<T: Send>(
+    dirs: &[PathBuf],
+    since: u64,
+    most: usize,
+    read: impl Fn(&Path, Record, bool) -> T + Sync,
+) -> (Vec<T>, usize, bool) {
+    let found = record_paths(dirs, since, true);
     let mut truncated = found.len() > most;
     let mut unreadable = 0;
     let mut left = MAX_SCAN;
@@ -322,7 +373,7 @@ pub(crate) fn scan<T: Send>(
     });
     let rows: Vec<_> = rows.into_iter().flatten().collect();
     unreadable += paths.len() - rows.len();
-    Ok((rows, unreadable, truncated))
+    (rows, unreadable, truncated)
 }
 
 pub fn run(state: &Path, options: &Options) -> Result<Value> {
@@ -346,6 +397,39 @@ pub fn run(state: &Path, options: &Options) -> Result<Value> {
             run: record.id,
         }
     })?;
+    // A session on a maker's own computer has no run here. It is one call.
+    let away = queue::improve::away(state).into_iter();
+    rows.extend(
+        away.filter(|a| a.end.is_none() || a.at() >= since)
+            .map(|a| {
+                let mark = |at| Mark {
+                    at,
+                    kind: "passed",
+                    step: 1,
+                    worker: None,
+                    from: None,
+                };
+                Run {
+                    run: a.job,
+                    job: None,
+                    status: a.status.into(),
+                    units: a.units,
+                    marks: a.passed.into_iter().map(mark).collect(),
+                    calls: vec![Call {
+                        way: a.worker.clone(),
+                        worker: a.worker,
+                        role: "writer".into(),
+                        step: 1,
+                        start: a.start,
+                        end: a.end,
+                        elapsed_ms: a.end.map(|end| (end - a.start) * 1000).filter(|ms| *ms > 0),
+                        outcome: a.outcome,
+                        ..Call::default()
+                    }],
+                    hands: None,
+                }
+            }),
+    );
     let mut report = json!({
         "version":1, "as_of":as_of, "since":since,
         "unreadable":unreadable, "truncated":truncated
@@ -559,7 +643,17 @@ mod tests {
         let _checks = save("checks", "running", call(3).into());
         save("both", "verified", (4..=7).flat_map(call).collect());
         save("late", "verified", (8..=26).flat_map(call).collect());
-        let show = |all| run(state.path(), &Options { minutes: 15, all }).unwrap();
+        let show = |all| {
+            run(
+                state.path(),
+                &Options {
+                    minutes: 15,
+                    all,
+                    still: false,
+                },
+            )
+            .unwrap()
+        };
         let calls = |report: &Value| {
             let runs = report["runs"].as_array().unwrap().iter();
             let mut runs: Vec<_> = runs
@@ -613,6 +707,7 @@ mod tests {
         for (stage, words) in [
             ("signed_out", "nobody is signed in to it"),
             ("no_answer", "its model ended without a word"),
+            ("silent", "it showed no step"),
         ] {
             let detail = json!({"step":1,"worker":"a","elapsed_ms":9500,"stage":stage});
             events[1] = json!({"event":"worker_stopped","at":20,"detail":detail});
@@ -637,6 +732,7 @@ mod tests {
         let options = Options {
             minutes: 15,
             all: false,
+            still: false,
         };
         let shown = || run(state.path(), &options).unwrap()["runs"].clone();
         let lock = fs::File::create(dir.join("lock")).unwrap();

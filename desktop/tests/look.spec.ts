@@ -1,6 +1,6 @@
 import { type Page } from '@playwright/test'
 import { expect, home, test, visit } from './app'
-import { demo } from './demo'
+import { demo, stuck } from './demo'
 import { headline, jobName, jobNumber, jobSays, jobTitle, nextStatus, revisionId, toReview, waits } from '../src/model'
 import type { Job, Operation, Reading, Snapshot, Worker } from '../src/types'
 
@@ -57,7 +57,7 @@ const beads=(page:Page)=>home(page).getByRole('button')
 const beside=(page:Page)=>page.getByRole('list',{name:'Agents beside it'}).getByRole('button')
 /** Whether a bead is somewhere else after some steps. */
 const moves=(page:Page)=>page.evaluate(async()=>{
-  const at=()=>[...document.querySelectorAll<HTMLElement>('.bead')].map(b=>b.style.transform).join(),before=at()
+  const at=()=>[...document.querySelectorAll<HTMLElement>('.bead')].map(b=>b.style.translate).join(),before=at()
   await new Promise(done=>setTimeout(done,400))
   return at()!==before
 })
@@ -133,11 +133,72 @@ test('the loop moves only while agents work and somebody can see it',async({page
   await expect.poll(()=>moves(page)).toBe(false)
 })
 
+test('Home begins with what stands still, and a press leads to where its cause is',async({page})=>{
+  await boot(page,s=>{s.still=[...stuck]})
+  const line=page.getByRole('main').getByRole('status').first()
+  // It is the first thing on the page, in the words of the engine, the most expensive one first.
+  await expect(page.locator('.view>*').first()).toHaveText(stuck[0].says+'See the loop'+stuck[1].says+'See the agent')
+  await expect(line.locator('b')).toHaveText('Nothing landed for 40 minutes')
+  await line.getByRole('button',{name:'See the loop'}).click()
+  await expect(page.getByRole('heading',{level:1,name:'Improve'})).toBeAttached()
+})
+
+test('an agent that gives no answer leads to it',async({page})=>{
+  await boot(page,s=>{s.still=[{...stuck[1],key:'grok'}]})
+  await page.getByRole('main').getByRole('button',{name:'See the agent'}).click()
+  await expect(page.getByRole('searchbox').first()).toHaveValue('grok')
+})
+
+test('a shift that ended without being told to starts again with one press',async({page})=>{
+  const what='The shift ended 4 minutes ago',says=what+': nobody told it to, and it left no word. Nothing runs that could start it again. spool queue again does.'
+  const {snapshot,asked}=await boot(page,s=>{s.still=[{id:'ended-queue-1',kind:'ended',key:'queue',since:now-240,places:0,what,says}]})
+  const line=page.getByRole('main').getByRole('status').first()
+  await expect(line).toHaveText(says+'Start it now')
+  snapshot.still=undefined
+  await line.getByRole('button',{name:'Start it now'}).click()
+  await expect(page.getByText('It goes on with the options and the time it had.')).toBeVisible()
+  expect(asked.filter(r=>r.op==='control')).toEqual([{op:'control',action:'again'}])
+  await expect(page.locator('.still')).toHaveCount(0)
+})
+
+test('a job can be cancelled while its agent works, and says so until that has ended',async({page})=>{
+  const {snapshot,asked}=await boot(page)
+  await visit(page,'Work')
+  const row=page.getByRole('row').filter({hasText:'first'}).getByRole('button').first(),sheet=page.getByRole('dialog')
+  await row.click()
+  snapshot.queue.jobs[0].cancels=true
+  await sheet.getByRole('button',{name:'Cancel job'}).click()
+  await expect(sheet).toHaveCount(0)
+  expect(asked.filter(r=>r.op==='control')).toEqual([{op:'control',action:'cancel',id:'first'}])
+  await row.click()
+  await expect(sheet.locator('.hint')).toHaveText('It is cancelled once its agent has ended.')
+  await expect(sheet.getByRole('button',{name:'Cancel job'})).toHaveCount(0)
+})
 test('the loop stands still once the queue has stopped',async({page})=>{
   await page.emulateMedia({reducedMotion:'no-preference'})
   await boot(page,s=>{s.queue.consumer_active=false})
   await expect(beads(page)).toHaveCount(3)
   expect(await moves(page)).toBe(false)
+})
+
+test('a session in the cloud goes on without the queue, and one that has nothing to do waits for no one',async({page})=>{
+  await page.emulateMedia({reducedMotion:'no-preference'})
+  const away={...job('improve-main-mean-1','cloud'),run:'improve-main-mean-1',pool_sha256:undefined,away:{id:41,title:'mean: Find one real defect',status:'A session works on it.'}} as unknown as Job
+  const {snapshot}=await boot(page,s=>{
+    s.workers.cloud=agent('cloud',{target:{kind:'hosted_session',provider:'claude'}} as Partial<Worker>)
+    Object.assign(s.queue,{counts:{},jobs:[],away:[away],consumer_active:false})
+  })
+  await expect(beads(page)).toHaveCount(1)
+  expect(await moves(page)).toBe(true)
+  await beads(page).click()
+  // Its maker may not have said yet where it is.
+  await expect(page.getByRole('dialog',{name:'Improve mean 1'})).toContainText('A session works on it.')
+  await expect(page.getByRole('dialog').getByRole('button')).toHaveText([''])
+  await page.keyboard.press('Escape')
+  snapshot.queue.away=[]
+  await page.getByRole('button',{name:'Refresh usage and probes'}).click()
+  await expect(page.getByRole('heading',{name:'All at rest',level:1})).toBeVisible()
+  await expect(page.getByText('4 agents on 1 computer and 1 agent in the cloud. 4 ready, 1 not checked.')).toBeVisible()
 })
 
 test('without an agent Home says once how to start',async({page})=>{
@@ -180,12 +241,28 @@ test('jobs that can be told apart are a bead each, and more are one bead for eac
   await expect(beads(page)).toHaveText(['3','3','2'])
   await next(jobs(7))
   await expect(beads(page)).toHaveCount(7)
+  // A number of any length has room beside its mark.
+  await next(jobs(24,['claude']))
+  await expect(beads(page)).toHaveText(['24'])
+  expect(await beads(page).evaluate(b=>{
+    const words=document.createRange();words.selectNodeContents(b)
+    const {left,right}=words.getBoundingClientRect(),r=b.getBoundingClientRect();return Math.min(left-r.left,r.right-right)
+  })).toBeGreaterThanOrEqual(4)
   // Where even the marks are too many, the last bead counts the rest.
   const many=Array.from({length:14},(_,i)=>'server-'+i)
   for(const id of many)s.workers[id]=agent(id)
   await next(jobs(14,many))
   await expect(beads(page)).toHaveCount(11)
-  await page.getByRole('button',{name:'+4',exact:true}).click()
+  // It grows where it is under the pointer, and does not leave its place.
+  await page.emulateMedia({reducedMotion:'no-preference'})
+  const rest=page.getByRole('button',{name:'+4',exact:true}),middle=()=>rest.evaluate(b=>{const r=b.getBoundingClientRect();return r.x+r.width/2})
+  const was=await middle()
+  await rest.hover()
+  await expect(rest).toHaveCSS('scale','1.1')
+  expect(Math.abs(await middle()-was)).toBeLessThan(3)
+  await page.emulateMedia({reducedMotion:'reduce'})
+  await expect(rest).toHaveCSS('scale','none')
+  await rest.click()
   await expect(page.getByRole('heading',{name:'Live',exact:true,level:1})).toBeVisible()
 })
 
@@ -250,10 +327,8 @@ test('only a worker goes by its model, and a tool or a member of the team by its
   await demo(page)
   // This factory has a worker called codex, and one called devin.
   const main=page.locator('main'),models=/GPT|SWE|Gemini 4|GLM 5|Grok 4/
-  await visit(page,'Models')
+  await visit(page,'Connections')
   await expect(page.getByRole('button',{name:'Devin and Grok'})).toBeVisible()
-  const offered=main.locator('.modelSources summary .inlineName')
-  await expect(offered).toHaveText(['Codex','Claude','Codex','Antigravity','Claude','GLM','Grok'])
   for(const view of ['Network','Shared memory']){
     await visit(page,view)
     if(view==='Shared memory')await main.getByRole('button',{name:/^Members/}).click()
@@ -438,15 +513,19 @@ test('only jobs that changed come again, and all of them when some are missing',
   expect(since()).toBe(now-60)
 })
 
-test('the letters and the text face come with the app, and figures stand in columns',async({page})=>{
+test('the app is drawn with the letters it brings, and figures stand in columns',async({page})=>{
   await boot(page)
   const drawn=await page.evaluate(async()=>{
     await document.fonts.ready
     const width=(font:string,text:string)=>{const c=document.createElement('canvas').getContext('2d')!;c.font=font;return c.measureText(text).width}
-    return {loaded:[...document.fonts].map(f=>f.family.replaceAll('"','')+' '+f.status).sort(),
+    const own=[document.querySelector('h1,.lead')!,document.querySelector('.railLink span')!].map(el=>{
+      const {fontFamily:all,fontWeight:weight}=getComputedStyle(el),at=(face:string)=>width(`${weight} 100px ${face}`,'Resources and Insights')
+      return at(all)!==at(all.split(',').slice(1).filter(name=>!name.includes('Hanken')).join())
+    })
+    return {own,loaded:[...document.fonts].map(f=>f.family.replaceAll('"','')+' '+f.status).sort(),
       figures:['100px Spool','430 100px "Hanken Grotesk"','650 100px "Hanken Grotesk"'].map(font=>new Set([...'0123456789'].map(n=>Math.round(width(font,n)))).size)}
   })
-  expect(drawn).toEqual({loaded:['Hanken Grotesk loaded','Spool loaded'],figures:[1,1,1]})
+  expect(drawn).toEqual({own:[true,true],loaded:['Hanken Grotesk loaded','Spool loaded'],figures:[1,1,1]})
   const face=(name:string)=>page.getByRole('heading',{name,exact:true}).last().evaluate(el=>getComputedStyle(el).fontFamily.split(',')[0].replaceAll('"',''))
   expect(await face('3 at work')).toBe('Spool')
   expect(await face('Recent work')).toBe('Hanken Grotesk')
@@ -458,12 +537,94 @@ test('the letters and the text face come with the app, and figures stand in colu
   expect(await face('Codex')).toBe('Hanken Grotesk')
 })
 
-test('the dye in the sidebar is where you are',async({page})=>{
+test('a number shows which way it changed, and a press gives way',async({page})=>{
+  const {snapshot:s}=await boot(page)
+  await page.emulateMedia({reducedMotion:'no-preference'})
+  const work=page.getByRole('navigation',{name:'Factory'}).getByRole('button',{name:'Work',exact:true})
+  const next=async(n:number)=>{s.queue.counts.queued=n;await page.getByRole('button',{name:'Refresh usage and probes'}).click();await expect(work.locator('.badge')).toHaveText(n+' waiting')}
+  await next(3)
+  // It was not there before, so it only appears.
+  await expect(work.locator('.count')).toHaveClass('count')
+  await next(5)
+  await expect(work.locator('.count')).toHaveClass('count up')
+  await next(4)
+  await expect(work.locator('.count')).toHaveClass('count down')
+  // One more at work: the headline says so, and a bead grows into its place.
+  const [most]=s.queue.jobs,beads=page.locator('.bead'),n=await beads.count()
+  s.queue.jobs=[...s.queue.jobs,{...most,id:'one-more',run:'q-one-more',writer:'grok',calling:{...most.calling!,workers:['grok']}}]
+  await page.getByRole('button',{name:'Refresh usage and probes'}).click()
+  await expect(page.getByRole('heading',{level:1}).locator('.count')).toHaveClass('count up')
+  await expect(beads).toHaveCount(n+1)
+  await expect(beads.last()).toHaveCSS('animation-name','beadIn')
+  const button=page.getByRole('button',{name:'New job'}).first()
+  await button.hover();await page.mouse.down()
+  await expect(button).toHaveCSS('scale','0.94')
+  await page.mouse.up()
+})
+
+test('rows slide to a new place and a new one arrives, but not for whoever asked for less motion',async({page})=>{
+  const done=(id:string,ago:number)=>({...job(id,'grok',false),status:'verified',updated_at:now-ago*60})
+  const {snapshot:s}=await boot(page,s=>{s.queue.jobs=[done('old',9),done('older',12)]})
+  // What moved, and from where: the row of a job, or a panel by its name.
+  await page.evaluate(()=>{
+    const moved:string[][]=[],animate=Element.prototype.animate
+    Object.assign(window,{moved})
+    Element.prototype.animate=function(frames,time){
+      if(this.matches('tr,li'))moved.push([this.querySelector('.jobName,span')!.textContent!,(frames as Keyframe[])[0].opacity===0?'new':String((frames as Keyframe[])[0].translate)])
+      return animate.call(this,frames,time)}
+  })
+  const moved=()=>page.evaluate(()=>(window as unknown as {moved:string[][]}).moved.splice(0))
+  const rows=page.getByRole('table',{name:'Recent work'}).getByRole('row')
+  const add=async(id:string,ago:number)=>{
+    s.queue.jobs=[...s.queue.jobs,done(id,ago)]
+    await page.getByRole('button',{name:'Refresh usage and probes'}).click()
+    await expect(rows.first()).toContainText(id)
+  }
+  await expect(rows).toHaveCount(2)
+  await add('first',5)
+  expect(await moved()).toEqual([])
+  await page.emulateMedia({reducedMotion:'no-preference'})
+  await add('second',1)
+  const [fresh,...others]=await moved()
+  expect(fresh).toEqual(['second','new'])
+  expect(others.map(([id,from])=>[id,/^0px -\d/.test(from)])).toEqual([['first',true],['old',true],['older',true]])
+  // The same for what a person puts into another order.
+  await page.getByRole('button',{name:'Customize'}).click()
+  await moved()
+  await page.getByRole('button',{name:'Move Live down'}).click()
+  const [first,second,...more]=await moved()
+  expect([first[0],second[0],more]).toEqual(['Work','Live',[]])
+  expect([parseFloat(first[1].split(' ')[1])>0,parseFloat(second[1].split(' ')[1])<0]).toEqual([true,true])
+})
+
+test('the text has four sizes, which the window draws, the settings offer and the keys change',async({page})=>{
+  const {asked}=await boot(page),sizes=()=>asked.flatMap(r=>r.op==='textSize'?[r.percent]:[])
+  await page.keyboard.press('Control+,')
+  const size=page.getByRole('dialog').getByRole('group',{name:'Text size'})
+  await expect(size.getByRole('button',{name:'Normal',exact:true})).toHaveAttribute('aria-pressed','true')
+  // The window has that size when it opens.
+  expect(sizes()).toEqual([])
+  await size.getByRole('button',{name:'Large',exact:true}).click()
+  await expect.poll(sizes).toEqual([115])
+  await page.keyboard.press('Escape')
+  // It ends at the last one.
+  for(const key of ['=','=','-'])await page.keyboard.press('Control+'+key)
+  await expect.poll(sizes).toEqual([115,135,115])
+  await page.keyboard.press('Control+=')
+  await page.keyboard.press('Control+,')
+  await expect(size.getByRole('button',{name:'Very large'})).toHaveAttribute('aria-pressed','true')
+  // It is asked for again as soon as the app opens.
+  asked.length=0
+  await page.reload()
+  await expect.poll(sizes).toEqual([135])
+})
+
+test('the place you are in opens into the page',async({page})=>{
   await boot(page)
   const off=()=>page.locator('.navList').evaluate(list=>{
-    const dye=getComputedStyle(list,'::after'),here=list.querySelector('[aria-current] svg')!.getBoundingClientRect(),box=list.getBoundingClientRect()
-    return Math.max(Math.abs(box.top+parseFloat(dye.top)+new DOMMatrix(dye.transform).m42+parseFloat(dye.height)/2-here.top-here.height/2),
-      Math.abs(box.left+parseFloat(dye.left)+parseFloat(dye.width)/2-here.left-here.width/2))
+    const plate=getComputedStyle(list,'::after'),here=list.querySelector('[aria-current] svg')!.getBoundingClientRect(),box=list.getBoundingClientRect(),page=document.querySelector('.workbench')!.getBoundingClientRect()
+    return Math.max(Math.abs(box.top+parseFloat(plate.top)+new DOMMatrix(plate.transform).m42+parseFloat(plate.height)/2-here.top-here.height/2),
+      Math.abs(box.right-page.left),plate.backgroundColor===getComputedStyle(document.body).backgroundColor?0:99)
   })
   for(const density of ['roomy','compact']){
     await page.locator('html').evaluate((el,density)=>{el.dataset.density=density},density)

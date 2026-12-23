@@ -28,7 +28,8 @@ runpy.run_path(sys.argv[0], run_name="__main__")
 `)
   for(const [id,...args] of [['claude','claude'],['fable','claude','--model','fable'],['codex','codex']]){
     const {command}=pool.resources[id]
-    pool.resources[id].command=[...command.slice(0,3),own,...args]
+    // A leader with this much room can look something up first.
+    Object.assign(pool.resources[id],{command:[...command.slice(0,3),own,...args],context_bytes:131072})
   }
   offers(root,'gpt-6.3-astra','gpt-6.2-astra','gpt-6.2-sol','gpt-6.1-terra','gpt-6-astra','gpt-6-luna')
   writeFileSync(join(root,'pool.json'),JSON.stringify(pool))
@@ -155,6 +156,59 @@ test('an answer can be read while it grows, and stays where it is when it is don
   await expect(page.getByRole('dialog',{name:'Leader chat'}).locator('.thought')).toHaveText('Looking at the queue.')
 })
 
+test('what the leader looks up stands above its answer, from the moment it knows',async({page,native})=>{
+  writeFileSync(join(native.root,'asks'),JSON.stringify(['jobs --failed --since 1h','account:codex']))
+  const say=await asking(page,native),turn=panel(page).locator('.turn'),up=turn.getByText(/^Looked up: /)
+  await expect(up).toHaveText(/^Looked up: Jobs .*failed.*, .*Codex/)
+  await expect(turn.locator('.turnMeta').getByRole('status')).toBeVisible()
+  const before=await up.boundingBox(),said=await up.textContent()
+  say({text:start+'The local'},'done')
+  await answered(page,1)
+  expect(await up.boundingBox()).toEqual(before)
+  await expect(up).toHaveText(said!)
+  await expect(turn.locator('.turnMeta').last()).toContainText('Checked')
+  await page.reload()
+  await expect(up).toHaveText(said!)
+})
+
+test('what the leader does stands below its answer with the reason, and a person can take it back',async({page,native})=>{
+  const say=await asking(page,native),turn=panel(page).locator('.turn'),step=(says:string)=>turn.locator('.deeds li').filter({hasText:says})
+  const paused=()=>(native.cli('queue','status') as {paused:boolean}).paused
+  native.cli('queue','add','mission.json','--id','old')
+  // Somebody worked on it, so it cannot be put back.
+  mkdirSync(join(native.root,'.spool','runs','q-old'),{recursive:true})
+  writeFileSync(join(native.root,'steps'),JSON.stringify([
+    {do:'pause',why:'The checks on main are red.'},{do:'off',to:'agy',why:'It fails each call.'},
+    {do:'cancel',to:'old',why:'A newer job does the same.'},{do:'on',to:'nobody',why:'It made that up.'}]))
+  say({text:start+'The local'},'done')
+  await answered(page,1)
+  await expect(turn.locator('.deeds li')).toHaveCount(4)
+  await expect(step('Paused the queue')).toContainText('The checks on main are red.')
+  // An agent has its name for people here.
+  await expect(step('Turned Antigravity off')).toBeVisible()
+  await expect(step('Turn nobody on')).toContainText('That did not work: there is no agent nobody')
+  expect(paused()).toBe(true)
+  await turn.getByRole('button',{name:'Undo: Paused the queue'}).click()
+  await expect(step('Pause the queue').or(step('Paused the queue'))).toContainText('You took this back.')
+  expect(paused()).toBe(false)
+  // What nobody can take back waits, and stands on the home page as well.
+  await expect(step('Cancel old')).toContainText('It cannot be put back.')
+  await expect(page.getByRole('heading',{name:'Cancel old?'})).toBeVisible()
+  await turn.getByRole('button',{name:'Cancel old'}).click()
+  await expect(step('Cancelled old')).toBeVisible()
+  await expect(page.getByRole('heading',{name:'Cancel old?'})).toHaveCount(0)
+  await page.reload()
+  await expect(step('Cancelled old')).toBeVisible()
+  // It says what it does. One more button for the same would be one too many.
+  await expect(turn.getByRole('button',{name:'Open the queue'})).toHaveCount(0)
+  // Dragging the leader away marks nothing of what it said, also where the pointer runs ahead of it.
+  const head=(await panel(page).getByRole('heading',{name:'Leader'}).boundingBox())!
+  await page.mouse.move(head.x+20,head.y+10);await page.mouse.down()
+  for(const y of [300,page.viewportSize()!.height-30])await page.mouse.move(600,y,{steps:4})
+  expect(await page.evaluate(()=>String(getSelection()))).toBe('')
+  await page.mouse.up()
+})
+
 test('a long answer is read from its start, and who scrolls away stays there',async({page,native})=>{
   const say=await asking(page,native),thread=panel(page).locator('.thread'),lines=(n:number)=>Array.from({length:n},(_,i)=>'Line '+i+'.\\\\n\\\\n').join('')
   const at=()=>thread.evaluate(e=>e.scrollTop),top=()=>panel(page).locator('.question').evaluate(e=>Math.round(e.getBoundingClientRect().top-e.closest('.thread')!.getBoundingClientRect().top))
@@ -257,13 +311,49 @@ test('Auto names who would answer now, and that is who answers',async({page,nati
   await page.keyboard.press('Enter')
   await answered(page,1)
   await expect(panel(page).locator('.speaker')).toContainText('Fable 5.2')
-  // One that works has room for no more questions than its slots.
+  // Jobs keep all of them busy, and one gets no jobs at all. The leader has a place of its own.
   const s=await native.invoke<Snapshot>({token,request:{op:'snapshot',refresh:false}})
   for(const id of ['fable','claude','agy'])s.workers[id].blocked='no free slots'
+  Object.assign(s.workers.fable,{off:true,blocked:'fable is turned off'})
   await checked(page)
   await answer(page,'snapshot',s)
-  await expect(line.locator('summary')).toHaveText(/^Nobody can answer now\. Data on/)
-  await expect(line).toContainText(/Fable 5\.2: (Its slot is|All \d slots are) in use\./)
+  await expect(line.locator('summary')).toHaveText(/^Fable 5\.2 answers\. Then Opus 5\.6\. Data on/)
+  // Only when nothing is left anywhere, nobody does. Then it says who is back first.
+  const pause=(id:string,hours:number)=>{const w=s.workers[id];w.leader_blocked=w.blocked=`group ${w.group} paused until later`;s.groups[w.group].paused_until=s.as_of+hours*3600+60}
+  pause('fable',4);pause('claude',4);pause('agy',2)
+  await answer(page,'snapshot',s)
+  await expect(line.locator('summary')).toHaveText(/^Local model answers\. Data on/)
+  pause('local',5)
+  await answer(page,'snapshot',s)
+  await expect(line.locator('summary')).toHaveText(/^Spool answers from the map\. Antigravity is back in 2h\./)
+  await expect(line).toContainText('Opus 5.6: used up, back in 4h.')
+})
+
+test('Spool answers from the map when no model can answer',async({page,native})=>{
+  withModels(native.root)
+  const file=join(native.root,'pool.json'),pool=JSON.parse(readFileSync(file,'utf8'))
+  delete pool.groups.workstation.spare
+  Object.assign(pool.groups.workstation,{billing:'subscription',windows:['codex-primary']})
+  writeFileSync(file,JSON.stringify(pool))
+  writeFileSync(join(native.root,'left.json'),JSON.stringify(Object.fromEntries(Object.keys(pool.windows).map(key=>[key,0]))))
+  const {token}=await native.trust(true)
+  native.cli('queue','add','mission.json','--id','waiting')
+  await native.invoke({token,request:{op:'snapshot',refresh:true}})
+  await native.load(page)
+  await expect(panel(page).locator('summary')).toContainText('Spool answers from the map.')
+  await box(page).fill('What waits?')
+  await box(page).press('Enter')
+  const turn=panel(page).locator('.turn').last()
+  await expect(turn.locator('.speaker')).toContainText('Spool')
+  await expect(turn.locator('.answer')).toContainText('job:waiting — queued')
+  await expect(turn.locator('.turnMeta')).toHaveText('From the map, no model called')
+  await expect(turn.getByRole('button',{name:'How it went'})).toHaveCount(0)
+  await page.reload()
+  await expect(turn.locator('.answer')).toContainText('job:waiting — queued')
+  if(process.env.SPOOL_PICTURES)for(const theme of ['light','dark']){
+    await page.evaluate(theme=>{document.documentElement.dataset.theme=theme},theme)
+    await panel(page).screenshot({path:join(process.env.SPOOL_PICTURES,'leader-map-'+theme+'.png')})
+  }
 })
 
 test('who cannot answer says why and when, and leads to what helps',async({page,native})=>{
@@ -286,7 +376,9 @@ test('who cannot answer says why and when, and leads to what helps',async({page,
   await answer(page,'snapshot',s)
   await who(page).click()
   await expect(row(page,'Fable 5.2, used up, back in 3d')).toBeVisible()
-  await named(list(page).getByRole('group',{name:'Cannot answer now'}).getByRole('option'),['Codex subscription, used up, back in 3h','Antigravity, turned off'])
+  await named(list(page).getByRole('group',{name:'Cannot answer now'}).getByRole('option'),['Codex subscription, used up, back in 3h'])
+  // It gets no jobs, and still answers the leader's questions.
+  await expect(list(page).getByRole('group',{name:'Antigravity'}).getByRole('option').first()).toBeVisible()
   await page.keyboard.press('Escape')
   s.workers.claude.signed_out=true
   of('claude').state='signed_out'

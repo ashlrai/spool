@@ -93,8 +93,7 @@ fn candidates<'a>(
         return None;
     }
     let task = Task::load(queue, peer.clone()).ok()?;
-    let actions = task.candidates(pool, permissions).ok()?;
-    (!actions.is_empty()).then_some(actions)
+    task.candidates(pool, permissions).ok()
 }
 
 fn head_options<'a>(
@@ -175,21 +174,29 @@ impl Lookahead<'_> {
             return Ok(());
         }
         // A damaged job is held at its turn, so the one behind it is next.
-        // The same goes for a job that has only used-up plans.
+        // The same goes for a job with no usable plan in this shift.
         let mut peers = self
             .entries
             .iter()
             .take(MAX_PEERS)
-            .skip_while(|peer| Task::load(queue, (*peer).clone()).is_err())
-            .map(|peer| candidates(queue, peer, pool, engine.permissions, ledger))
-            .skip_while(|actions| {
-                actions.as_ref().is_some_and(|all| {
-                    all.iter().all(|a| {
-                        let costs = pace::costs(pool, ledger, at, a);
-                        costs.iter().any(|(_, left, cost)| left < cost)
-                    })
-                })
-            });
+            .map(|peer| {
+                (
+                    peer,
+                    candidates(queue, peer, pool, engine.permissions, ledger),
+                )
+            })
+            .skip_while(|(peer, actions)| match actions {
+                Some(all) => !all.iter().any(|a| {
+                    let costs = pace::costs(pool, ledger, at, a);
+                    let keys = || a.readers.iter().chain([&a.writer]);
+                    !costs.iter().any(|(_, left, cost)| left < cost)
+                        && (!engine.permissions.live
+                            || keys().all(|id| choice.observations.contains_key(id)))
+                        && health::require(&choice.observations, engine.permissions, keys()).is_ok()
+                }),
+                None => Task::load(queue, (*peer).clone()).is_err(),
+            })
+            .map(|(_, actions)| actions);
         let Some(first) = peers.next() else {
             return Ok(());
         };

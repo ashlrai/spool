@@ -60,13 +60,10 @@ def integer(text):
 
 
 def decode(raw):
-    def invalid():
-        raise ValueError()
-
     return decode_object(
         raw,
         MAX_BYTES,
-        invalid,
+        lambda: require(False),
         empty=True,
         parse_int=integer,
         parse_float=Decimal,
@@ -204,7 +201,10 @@ def codex_inventory(data, now):
     return report
 
 
-def agy_groups(data):
+_ALL = object()
+
+
+def agy_groups(data, wanted=_ALL):
     require(data["status"] == "SUCCESS" and "error" not in data)
     require(type(data["num_turns"]) is int and data["num_turns"] == 0)
     command = data["command"]
@@ -213,18 +213,20 @@ def agy_groups(data):
     require(isinstance(groups, list))
     # Select by exact name only after ruling out ambiguous labels.
     names = set()
+    matches = []
     for group in groups:
         name = group["name"]
         require(isinstance(name, str))
         folded = name.casefold()
         require(folded not in names)
         names.add(folded)
-    return groups
+        if name == wanted:
+            matches.append(group)
+    return groups if wanted is _ALL else matches
 
 
 def agy_limits(data, group):
-    groups = agy_groups(data)
-    (selected,) = [item for item in groups if item["name"] == group]
+    (selected,) = agy_groups(data, group)
     require(selected.get("disabled", False) is False)
     buckets = selected["buckets"]
     require(isinstance(buckets, list))
@@ -393,18 +395,25 @@ def read_codex(child):
         # the settings of its user, so it takes the default of this list. The
         # limits count without it.
         with suppress(Exception):
+            found = {}
             # Spool's worker always goes to OpenAI, whatever the settings name.
             for place, row in enumerate(ask("model/list", 3, {"modelProvider": "openai"})["data"]):
+                model = row["model"]
+                effort = row["defaultReasoningEffort"]
+                require(isinstance(model, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}", model))
+                require(isinstance(effort, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}", effort))
                 fast = row.get("defaultServiceTier") in ("fast", "priority")
-                uses = {"model": row["model"], "effort": row["defaultReasoningEffort"], "fast": fast, "place": place}
+                uses = {"model": model, "effort": effort, "fast": fast, "place": place}
                 levels = [level["reasoningEffort"] for level in row.get("supportedReasoningEfforts") or ()]
+                require(all(isinstance(level, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}", level) for level in levels))
                 # Ultra is max with helpers, and Spool's worker lets Codex start none.
                 # Persistent works on for hours.
                 uses["efforts"] = [level for level in levels if level not in ("ultra", "persistent")]
                 uses["faster"] = not fast and any(tier["id"] == "priority" for tier in row.get("serviceTiers") or ())
-                models[row["model"]] = uses
+                found[model] = uses
                 if row["isDefault"] is True:
-                    models["default"] = uses
+                    found["default"] = uses
+            models = found
     return limits, models
 
 
@@ -450,10 +459,8 @@ def stop(child):
         return True
 
     for sig in (signal.SIGTERM, signal.SIGKILL):
-        try:
+        with suppress(subprocess.TimeoutExpired):
             child.wait(timeout=0.5)
-        except subprocess.TimeoutExpired:
-            pass
         if not group_exists():
             return
         with suppress(ProcessLookupError, PermissionError):
@@ -480,8 +487,10 @@ def fetch(provider, timeout):
         # The lookup tries the current folder first, which may be untrusted.
         require(os.path.isabs(binary) and binary.lower().endswith(".exe"))
         command[0] = binary
-        env["HOME"] = env["HOME"] or os.environ["USERPROFILE"]
-        env.update(SYSTEMROOT=os.environ["SYSTEMROOT"], USERPROFILE=env["HOME"])
+        env["HOME"] = env["HOME"] or os.environ.get("USERPROFILE")
+        env.update(SYSTEMROOT=os.environ.get("SYSTEMROOT"), USERPROFILE=env["HOME"])
+    if not env["HOME"]:
+        raise Reason("HOME is not set. Set HOME so the CLI can find your sign-in.")
     require(all(env.values()))
     with tempfile.TemporaryDirectory(prefix="spool-usage-") as cwd:
         try:
@@ -560,8 +569,7 @@ def main():
     args = parser.parse_args()
     require(not args.limit_id or (args.provider == "codex" and len(args.limit_id) == 1))
     require(not args.inventory or args.provider in ("codex", "agy"))
-    if args.inventory and args.provider == "codex":
-        require(args.limit_id is None or args.limit_id == ["codex"])
+    require(not args.inventory or args.limit_id in (None, ["codex"]))
     require((args.group is not None) == (args.provider == "agy" and not args.inventory))
     require(not args.group or len(args.group) == 1)
     require(args.timeout is None or (args.fetch and 1 <= args.timeout <= 30))

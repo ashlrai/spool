@@ -103,14 +103,47 @@ fn advisory_check_needs_no_pool_or_worker() {
         r#"{"lockfileVersion":3,"packages":{"":{"name":"project"},"node_modules/local":{"link":true}}}"#,
     )
     .unwrap();
-    let run = || {
+    let run = |options: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_spool"))
             .current_dir(root.path())
             .args(["news", "advisories", "package-lock.json"])
+            .args(options)
             .output()
             .unwrap()
     };
-    let out = run();
+    let out = run(&[]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+        json!({"version":1,"source":"osv","checked":0,"skipped":1,"findings":[]})
+    );
+    let with_fixes = run(&["--fixes"]);
+    assert!(with_fixes.status.success());
+    assert_eq!(with_fixes.stdout, out.stdout);
+    assert!(!root.path().join(".spool").exists());
+    fs::write(root.path().join("package-lock.json"), "{}").unwrap();
+    let out = run(&[]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("version 2 or 3"));
+}
+
+#[test]
+fn bundler_lockfiles_need_no_project_code_or_pool() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("gems.locked"),
+        "PATH\n  remote: .\n  specs:\n    local (1.0.0)\n\nDEPENDENCIES\n  local!\n",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root.path())
+        .args(["news", "advisories", "gems.locked", "--fixes"])
+        .output()
+        .unwrap();
     assert!(
         out.status.success(),
         "{}",
@@ -121,10 +154,151 @@ fn advisory_check_needs_no_pool_or_worker() {
         json!({"version":1,"source":"osv","checked":0,"skipped":1,"findings":[]})
     );
     assert!(!root.path().join(".spool").exists());
-    fs::write(root.path().join("package-lock.json"), "{}").unwrap();
-    let out = run();
+}
+
+#[test]
+fn cargo_lockfiles_need_no_project_code_or_pool() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("Cargo.lock"),
+        "version = 3\n\n[[package]]\nname = \"local\"\nversion = \"1.0.0\"\n",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root.path())
+        .args(["news", "advisories", "Cargo.lock", "--fixes"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+        json!({"version":1,"source":"osv","checked":0,"skipped":1,"findings":[]})
+    );
+    assert!(!root.path().join(".spool").exists());
+}
+
+#[test]
+fn pipenv_lockfiles_need_no_project_code_or_pool() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("Pipfile.lock"),
+        r#"{
+            "_meta":{"pipfile-spec":6,"sources":[{"name":"pypi","url":"https://pypi.org/simple","verify_ssl":true}]},
+            "default":{"local":{"path":"."}},"develop":{}
+        }"#,
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root.path())
+        .args(["news", "advisories", "Pipfile.lock", "--fixes"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+        json!({"version":1,"source":"osv","checked":0,"skipped":1,"findings":[]})
+    );
+    assert!(!root.path().join(".spool").exists());
+}
+
+#[test]
+#[cfg(unix)]
+fn npm_repair_needs_no_pool_and_rejects_invalid_versions_offline() {
+    let root = tempfile::tempdir().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root.path())
+        .args(["news", "repair", ".", "example", "OSV-fixture", "^1.0.0"])
+        .output()
+        .unwrap();
     assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("version 2 or 3"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("expected an npm package"));
+    assert!(!root.path().join(".spool").exists());
+}
+
+#[test]
+#[cfg(unix)]
+fn npm_batch_repair_needs_no_pool_or_network_when_there_are_no_pins() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("package.json"), "{}").unwrap();
+    fs::write(
+        root.path().join("package-lock.json"),
+        r#"{"lockfileVersion":3,"packages":{}}"#,
+    )
+    .unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &["add", "package.json", "package-lock.json"],
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-qm",
+            "Fixture",
+        ],
+    ] {
+        assert!(
+            Command::new("git")
+                .current_dir(root.path())
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root.path())
+        .args(["news", "repair", ".", "--all"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+        json!({"version":1,"source":"osv","checked":0,"skipped":0,"tested_repairs":0,"repairs":[]})
+    );
+    assert!(!root.path().join(".spool").exists());
+}
+
+#[test]
+fn go_module_files_need_no_project_code_or_pool() {
+    let root = tempfile::tempdir().unwrap();
+    for (name, content) in [
+        (
+            "go.mod",
+            "module example.org/project\nrequire example.org/local v1.0.0\nreplace example.org/local => ./local\n",
+        ),
+        ("go.sum", "example.org/local v1.0.0/go.mod h1:example=\n"),
+    ] {
+        fs::write(root.path().join(name), content).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(root.path())
+            .args(["news", "advisories", name, "--fixes"])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+            json!({"version":1,"source":"osv","checked":0,"skipped":1,"findings":[]})
+        );
+    }
+    assert!(!root.path().join(".spool").exists());
 }
 
 #[test]
@@ -589,8 +763,26 @@ fn maintenance_pins_the_approved_mission_and_readers() {
     assert_eq!(policy["news_readers"], json!(["solo"]));
     assert_eq!(policy["improve"]["sha256"].as_str().unwrap().len(), 64);
     // Older policies keep the same fields and digest.
-    let plain = f.json(&["upkeep", "configure", "--models"])["policy"].clone();
+    let plain = f.json(&["upkeep", "configure", "--integrations"])["policy"].clone();
     assert!(plain.get("news").is_none() && plain.get("improve").is_none());
+}
+
+/// An earlier version could also look after models. Nothing does that any more.
+#[test]
+fn an_approval_for_models_alone_counts_as_none_and_others_stay_valid() {
+    let f = Factory::new();
+    let args = ["upkeep", "configure", "--integrations"];
+    let mut policy = f.json(&args)["policy"].clone();
+    let sha = policy["pool_sha256"].as_str().unwrap();
+    let path = f.root().join(format!(".spool/upkeep-policy-{sha}.json"));
+    for (integrations, approved) in [(true, true), (false, false)] {
+        policy["models"] = json!(true);
+        policy["qualify"] = json!(true);
+        policy["integrations"] = json!(integrations);
+        fs::write(&path, policy.to_string()).unwrap();
+        let status = f.json(&["upkeep", "status"]);
+        assert_eq!(!status["policy"].is_null(), approved, "{status}");
+    }
 }
 
 #[cfg(unix)]
@@ -882,6 +1074,21 @@ fn two_long_entries_share_one_reading() {
     assert_eq!(f.asked().len() - before, 1);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_long_entry_is_kept_only_as_large_as_a_reading_can_use() {
+    let f = Factory::new();
+    let oversized = 200_000;
+    let mut page: Value = serde_json::from_str(&changelog(&[("a", "v1")])).unwrap();
+    page["sources"]["ollama"]["entries"][0]["text"] = json!("x".repeat(oversized));
+    serve_changelog(f.root(), &page.to_string());
+    check_news(&f);
+    let news = saved_news(&f);
+    let kept = news["entries"]["a"]["text"].as_str().unwrap().len();
+    assert_eq!(kept, 17_800);
+    assert!(kept * 10 <= oversized);
+}
+
 #[test]
 fn an_unknown_finding_says_which_id_and_where_to_look() {
     let f = Factory::new();
@@ -890,4 +1097,51 @@ fn an_unknown_finding_says_which_id_and_where_to_look() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("finding not found: missing"), "{err}");
     assert!(err.contains("spool news status"), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fetched_link_that_is_not_https_is_dropped() {
+    for bad in [
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "http://github.com/ollama/ollama/releases",
+        "https://github.com/ollama/ollama/releases next",
+        "https://github.com/ollama/ollama/releases\u{200b}",
+    ] {
+        let f = Factory::new();
+        let mut page: Value = serde_json::from_str(&changelog(&[("a", "v1")])).unwrap();
+        page["sources"]["ollama"]["url"] = json!(bad);
+        page["sources"]["ollama"]["entries"][0]["url"] = json!(bad);
+        serve_changelog(f.root(), &page.to_string());
+        let view = check_news(&f);
+        let rows = view["sources"].as_array().unwrap();
+        let ollama = rows.iter().find(|s| s["id"] == "ollama").unwrap();
+        assert_eq!(ollama["url"], "", "{bad}");
+        assert_eq!(ollama["latest"]["url"], "", "{bad}");
+        let news = saved_news(&f);
+        assert_eq!(news["entries"]["a"]["url"], "", "{bad}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_software_check_reports_why_it_failed() {
+    let f = Factory::new();
+    serve_changelog(f.root(), "not json");
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(f.root())
+        .env("PATH", f.root())
+        .args(["upkeep", "check", "--tool", "claude"])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    let checked: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let local = &checked["machines"]["local"];
+    assert_eq!(local["scan_failed"], true, "{checked}");
+    assert!(
+        local["detail"].as_str().is_some_and(|d| !d.is_empty()),
+        "{checked}"
+    );
 }

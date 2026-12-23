@@ -4,10 +4,11 @@
 use crate::{
     holdings, integrations, meter,
     prices::{Used, cost, day},
+    quota::month,
     report::countdown,
     show::{plain, usd},
     spec::{Pool, Resource},
-    store::{LONGEST, change, now},
+    store::{LONGEST, Ledger, change, now},
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -18,18 +19,27 @@ use std::path::Path;
 /// for, unless its command says otherwise. See `api_request` in `adapters/worker.py`.
 const INSTRUCTIONS: u64 = 16_384;
 const ANSWER: u64 = 4_096;
+/// The same for Claude Code. After an answer that is too long it asks up to three times
+/// for the rest, and each time it sends all of it again.
+const CODE_ANSWER: u64 = 32_768;
+const CODE_CALLS: u64 = 4;
+const DAY: u64 = 86_400;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct Credit {
     /// In millionths of a dollar, without what calls cost since somebody said it.
     left: u64,
     of: u64,
-    pub(crate) ends_at: u64,
+    /// Nobody knows it if nothing is left.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ends_at: Option<u64>,
     said_at: u64,
     /// Whether the next one comes when this one ends.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     monthly: bool,
+    /// How much that one is, if it is not as much as this one was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    next: Option<u64>,
     /// Until when its provider refuses every call, and why.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     blocked: Option<(u64, String)>,
@@ -42,22 +52,29 @@ pub(crate) struct Credit {
 }
 
 /// The most that a call can cost: all the text that it may have, of which each token is
-/// at least one byte, and the longest answer. Only calls of an API have such an end.
+/// at least one byte, and the longest answer. An agent with tools has no such end.
 fn most(r: &Resource, at: u64) -> Result<u64> {
-    let bound = matches!(
-        integrations::adapter(r, ""),
-        ("api", Some("openai" | "anthropic"))
-    );
-    ensure!(bound, "nothing bounds what a call of this worker costs");
-    let answer = r.argument(|a| a == "--max-tokens");
+    let (answer, calls) = match integrations::adapter(r, "") {
+        ("api", Some("openai" | "anthropic")) => (ANSWER, 1),
+        ("cli", Some("claude-console")) => (CODE_ANSWER, CODE_CALLS),
+        _ => bail!("nothing bounds what a call of this worker costs"),
+    };
+    let said = r.argument(|a| a == "--max-tokens");
+    let answer = said.map_or(Ok(answer), str::parse)?;
+    let input = Some(r.input_limit() as u64 + INSTRUCTIONS + (calls - 1) * answer);
+    // Claude Code keeps what it sends in the cache, which costs more.
+    let kept = input.filter(|_| calls > 1);
     let used = Used {
         model: r.argument(|a| a == "--model").map(str::to_owned),
-        input: Some(r.input_limit() as u64 + INSTRUCTIONS),
-        output: Some(answer.map_or(Ok(ANSWER), str::parse)?),
+        input: input.filter(|_| kept.is_none()),
+        written: kept,
+        written_long: kept,
+        output: Some(answer),
         requests: Some(1),
         ..Used::default()
     };
-    cost(&used, at).map_err(anyhow::Error::msg)
+    let one = cost(&used, at).map_err(anyhow::Error::msg)?;
+    Ok(calls * one)
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -70,9 +87,24 @@ impl Credit {
         (*until > at).then_some(*until)
     }
 
+    /// How much the next one is and when it comes, if there is one.
+    pub(crate) fn next(&self) -> Option<(u64, u64)> {
+        let comes = self.ends_at.filter(|_| self.monthly)?;
+        Some((self.next.unwrap_or(self.of), comes))
+    }
+
     /// Of ten thousand.
     pub(crate) fn share(&self) -> u16 {
-        (u128::from(self.left) * 10_000 / u128::from(self.of.max(1))) as u16
+        self.part(self.left)
+    }
+
+    /// The same with what calls hold that still run. Most of that comes back.
+    pub(crate) fn unspent(&self) -> u16 {
+        self.part(self.left + self.held)
+    }
+
+    fn part(&self, n: u64) -> u16 {
+        (u128::from(n) * 10_000 / u128::from(self.of.max(1))).min(10_000) as u16
     }
 
     /// Takes the most that the next call can cost. What it did not need comes back.
@@ -80,7 +112,8 @@ impl Credit {
         if let Some(until) = self.blocked_until(at) {
             bail!("{id} is blocked for another {}", countdown(until - at));
         }
-        ensure!(at + LONGEST < self.ends_at, "{id} ends before a call would");
+        let lasts = self.ends_at.is_none_or(|end| at + LONGEST < end);
+        ensure!(lasts, "{id} ends before a call would");
         let most = most(r, at)?;
         let left = self.left.checked_sub(most);
         self.left = left.with_context(|| format!("{id} may not cover another call"))?;
@@ -105,6 +138,7 @@ impl Credit {
         json!({
             "left_micro_usd":self.left,"of_micro_usd":self.of,"said_at":self.said_at,
             "counted":self.counted,"monthly":self.monthly,
+            "next_micro_usd":self.next().map(|(next, _)| next),
             "blocked_until":blocked.map(|(until, _)| until),"blocked_by":blocked.map(|(_, why)| why),
         })
     }
@@ -146,23 +180,31 @@ pub struct Options {
     /// The organization, such as `anthropic` or `openai`, or the window in the pool.
     account: String,
     /// What is left, in dollars.
-    #[arg(long, value_name = "DOLLARS", value_parser = dollars, allow_hyphen_values = true)]
-    left: u64,
+    #[arg(long, value_name = "DOLLARS", value_parser = dollars, allow_hyphen_values = true,
+        required_unless_present = "came")]
+    left: Option<u64>,
     /// How much it was at first.
     #[arg(long, value_name = "DOLLARS", value_parser = dollars)]
     of: Option<u64>,
-    /// Its last day, or a UNIX time. Spool uses it until that day begins in UTC.
+    /// Its last day, or a UNIX time. Spool uses it until that day begins in UTC. It may be
+    /// missing if nothing is left.
     #[arg(long, value_name = "DAY", value_parser = moment)]
-    ends: u64,
+    ends: Option<u64>,
     /// The next one comes when this one ends.
     #[arg(long)]
     monthly: bool,
+    /// How much the next one is, if it is not as much as this one was.
+    #[arg(long, value_name = "DOLLARS", value_parser = dollars, requires = "monthly")]
+    next: Option<u64>,
     /// The provider refuses every call until then.
     #[arg(long, value_name = "DAY", value_parser = moment)]
     blocked_until: Option<u64>,
     /// What blocks it, in a few words.
     #[arg(long, value_name = "WORDS", requires = "blocked_until")]
     because: Option<String>,
+    /// The next monthly credit is there, as much as was expected and for another 30 days.
+    #[arg(long, conflicts_with_all = ["left", "of", "ends", "monthly", "blocked_until"])]
+    came: bool,
 }
 
 pub fn run(options: Options, pool: &Pool, state: &Path) -> Result<Value> {
@@ -172,8 +214,10 @@ pub fn run(options: Options, pool: &Pool, state: &Path) -> Result<Value> {
         of,
         ends,
         monthly,
+        next,
         blocked_until,
         because,
+        came,
     } = options;
     let credits = pool.windows.keys().filter(|id| {
         meter::is_observed(pool, id) && !meter::collected(pool, id) && holdings::is_credit(pool, id)
@@ -189,9 +233,28 @@ pub fn run(options: Options, pool: &Pool, state: &Path) -> Result<Value> {
                 all.join(", ")
             ),
         })?;
-    let (at, of) = (now(), of.unwrap_or(left));
+    let at = now();
+    let (left, of, ends, monthly) = if came {
+        let ledger = Ledger::load(state)?;
+        let last = ledger.usage.credit(id);
+        let (next, comes) = last
+            .and_then(Credit::next)
+            .context("no next one is known")?;
+        let over = last.is_some_and(|last| last.left == 0) || comes <= at;
+        ensure!(over, "the last one is not used up. Enter what is left");
+        (next, Some(next), Some(comes + 30 * DAY), true)
+    } else {
+        (left.context("--left is missing")?, of, ends, monthly)
+    };
+    let of = of.unwrap_or(left);
     ensure!(of > 0 && left <= of, "--left cannot be more than --of");
-    ensure!(ends > at, "it has ended");
+    ensure!(ends.is_some() || left == 0, "--ends is missing");
+    // Its page may say no end of what is used up. The next one then comes with the next month.
+    let ends = match ends {
+        None if monthly => Some(month(at)?.1),
+        ends => ends,
+    };
+    ensure!(ends.is_none_or(|end| end > at), "it has ended");
     let because = because.map(|text| plain(&text)).unwrap_or_default();
     ensure!(
         because.chars().count() <= 120,
@@ -203,17 +266,26 @@ pub fn run(options: Options, pool: &Pool, state: &Path) -> Result<Value> {
         ends_at: ends,
         said_at: at,
         monthly,
+        next,
         blocked: blocked_until.map(|until| (until, because)),
         held: 0,
         counted: false,
     };
     let mut text = format!(
-        "{}: {} of {} left, ends in {}.",
+        "{}: {} of {} left",
         holdings::called(pool, id),
         usd(left),
         usd(of),
-        countdown(ends - at)
     );
+    let end = ends.map(|end| countdown(end - at));
+    text += &match end {
+        Some(end) if left > 0 => format!(", ends in {end}."),
+        Some(end) if monthly => format!(
+            ". The next one is {} and comes in {end}.",
+            usd(next.unwrap_or(of))
+        ),
+        _ => ".".into(),
+    };
     if let Some(until) = credit.blocked_until(at) {
         text += &format!(" Blocked for another {}.", countdown(until - at));
     }
@@ -239,9 +311,10 @@ mod tests {
         let entered = |left, said_at| Credit {
             left,
             of: 9_000_000,
-            ends_at: 1_800_000_000,
+            ends_at: Some(1_800_000_000),
             said_at,
             monthly: false,
+            next: None,
             blocked: None,
             held: 0,
             counted: false,
@@ -260,8 +333,19 @@ mod tests {
         credit.settle(&r, at + 9, Some(1000));
         assert_eq!(credit.left, 3_998_000);
 
+        // Claude Code can send all of it four times, each time with what it has said so far.
         let mut cli = r;
-        cli.command[2] = "codex".into();
+        let words = [
+            "claude",
+            "--console",
+            "/made/up",
+            "--model",
+            "claude-sonnet-5-6",
+        ];
+        cli.command.splice(2..5, words.map(str::to_owned));
+        let one = (8192 + INSTRUCTIONS + 3 * 1000) * 4 + 1000 * 10;
+        assert_eq!(super::most(&cli, at).unwrap(), 4 * one);
+        cli.command.truncate(3);
         let why = credit.take("it", &cli, at).unwrap_err().to_string();
         assert!(why.starts_with("nothing bounds"), "{why}");
     }

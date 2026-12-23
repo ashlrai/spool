@@ -1,4 +1,4 @@
-import { Bot, Cpu, MessageSquare, Monitor, Search } from 'lucide-react'
+import { Bot, Cpu, MessageSquare, Monitor, Search, UserRound } from 'lucide-react'
 import { brandKey, brandTones } from './catalog'
 import './marks.css'
 
@@ -10,11 +10,12 @@ export function Brand({ id, size = 22 }: { id: string; size?: number }) {
   const side = Number.isFinite(size) && size > 0 ? size : 22
   if (!key) {
     const Icon = id === 'search' ? Search
-      : /^(?:instinct|imessage)\b/i.test(id) ? MessageSquare
+      : id.startsWith('@') ? UserRound
+      : /^imessage\b/i.test(id) ? MessageSquare
       : /^(?:nvidia[ -])?noca\b/i.test(id) ? Monitor
       : /^(?:local|here|mini|studio|peer|loopback|openai-compatible|nvidia)\b/i.test(id) ? Cpu
       : Bot
-    return <Icon className="spoolBrand" size={side} aria-hidden="true" focusable="false" />
+    return <Icon className="spoolBrand" size={side} style={{width:side,height:side}} aria-hidden="true" focusable="false" />
   }
 
   return (

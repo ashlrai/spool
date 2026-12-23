@@ -390,6 +390,34 @@ fn a_receipt_survives_a_clock_that_steps_back_after_the_claim() {
 }
 
 #[test]
+fn a_claim_survives_a_clock_that_steps_back_after_sending() {
+    let s = Workspace::new();
+    s.input(
+        "team send --from operator --to room --id work",
+        json!({"text":"PRIVATE_HANDOFF"}),
+        true,
+    );
+    let status = s.ok("bus status");
+    let state =
+        s.0.path()
+            .join(".spool/team")
+            .join(status["pool_sha256"].as_str().unwrap())
+            .join("state.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    let sent = now() + 20;
+    saved["messages"]["work"]["at"] = json!(sent);
+    fs::write(&state, saved.to_string()).unwrap();
+    let preview = s.ok("bus preview --id work");
+    let args = format!("--id work --expect {}", preview["expect"].as_str().unwrap());
+    assert_eq!(s.ok(&format!("bus claim {args}")), preview);
+    let pending = s.ok("bus pending --id work");
+    assert!(pending["submitted"].as_u64().unwrap() >= sent);
+    let row = s.ok("bus status")["deliveries"][0].clone();
+    assert_eq!(row["state"], "submitted");
+    assert!(row["at"].as_u64().unwrap() >= sent);
+}
+
+#[test]
 fn relay_says_when_an_outdated_approval_was_already_relayed() {
     let s = Workspace::new();
     let (scope, source) = s.relay_source();
@@ -1120,6 +1148,50 @@ fn an_answer_older_than_an_unconfirmed_post_does_not_stop_the_reading() {
     msg["sender_sha256"] = json!(sender);
     s.input(&format!("bus deliver {args}"), msg, true);
     assert_eq!(s.ok("team inbox --agent operator")["total"], 2);
+}
+
+#[test]
+fn an_unconfirmed_echo_stops_reading_with_reconcile_required() {
+    let s = Workspace::new();
+    let root_args = s.message("root");
+    let root = s.ok("bus pending --id root")["submitted"].clone();
+    let mut msg = route();
+    msg["external_id"] = json!(format!("{root}.000001"));
+    msg["text"] = json!("PRIVATE_HANDOFF");
+    s.input(&format!("bus deliver {root_args}"), msg.clone(), true);
+    msg["thread"] = msg["external_id"].clone();
+    msg["external_id"] = json!(format!("{root}.000002"));
+    msg["text"] = json!("PRIVATE_INBOUND");
+    let inbound = s.input(&format!("bus receive {root_args}"), msg.clone(), true);
+    s.input(
+        &format!(
+            "team send --from operator --to room --id answer --reply-to {}",
+            inbound["id"].as_str().unwrap()
+        ),
+        json!({"text":"PRIVATE_RESPONSE"}),
+        true,
+    );
+    let preview = s.ok("bus preview --id answer");
+    s.ok(&format!(
+        "bus claim --id answer --expect {}",
+        preview["expect"].as_str().unwrap()
+    ));
+    msg["external_id"] = json!(format!("{root}.000003"));
+    msg["text"] = json!("PRIVATE_RESPONSE");
+    let file = s.0.path().join("echo.json");
+    fs::write(&file, msg.to_string()).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(s.0.path())
+        .args(format!("bus receive {root_args}").split_ascii_whitespace())
+        .stdin(fs::File::open(&file).unwrap())
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("reconcile_required"), "{stderr}");
+    assert!(stderr.contains("answer"), "{stderr}");
+    assert_eq!(s.ok("team inbox --agent operator")["total"], 1);
 }
 
 #[test]

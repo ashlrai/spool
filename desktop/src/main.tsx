@@ -1,7 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useRef, type CSSProperties } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Activity, ArrowRight, Boxes, ChartNoAxesCombined, ChevronDown, ChevronsUpDown, CircleCheck, CircleHelp, FolderOpen, GitFork, House, Layers3, ListTodo, Moon, PanelLeft, PanelRight, Play, Plus, RefreshCw, Search, Settings2, SlidersHorizontal, Smartphone, Square, Sun, X, type LucideIcon } from 'lucide-react'
-import { displayName, elapsed, failing, nextStatus, running, views } from './model'
+import { Boxes, ChevronDown, ChevronsUpDown, CircleCheck, CircleHelp, FolderOpen, GitFork, Layers3, Moon, PanelLeft, PanelRight, Play, Plus, RefreshCw, Search, Settings2, SlidersHorizontal, Smartphone, Square, Sun, X, type LucideIcon, ChevronRight } from 'lucide-react'
+import { countAtWork, displayName, elapsed, failing, nextStatus, running, views } from './model'
 import type { Page, Sheet } from './types'
 import { useSpool, type App } from './useSpool'
 import { Wordmark } from './Spools'
@@ -14,13 +14,16 @@ import { Improve } from './Improve'
 import { Sheets } from './Sheets'
 import { BarredPage, Notices } from './Factories'
 import { Customize } from './Customize'
-import { numbered, placeOf, places, tabsOf, useLayout, type LayoutState, type Place } from './layout'
+import { numbered, textSizes, placeOf, places, railRange, tabsOf, useLayout, type Layout, type LayoutState, type Place } from './layout'
+import { Resize } from './Resize'
 import { Mode } from './Mode'
-import { asks } from './Inbox'
+import { asks, want } from './Inbox'
 import { useLasting, stood } from './lasting'
+import { Tips } from './Tip'
+import { Count, useLeaving } from './motion'
 import { Pool } from './Pool'
-import { RenewalLine } from './Renewal'
-import { Dot, IconButton, Kbd, Mark, Spin, Workers } from './ui'
+import { shortcut, Dot, IconButton, Kbd, Mark, placeIcons, Spin, Workers } from './ui'
+import { RenewalLine, UpdateFor } from './Renewal'
 import './style.css'
 // These views change the base, so they come after it.
 import './access-matrix.css'
@@ -29,18 +32,16 @@ import './bus.css'
 import './compute.css'
 import './connections.css'
 import './factories.css'
-import './models.css'
 import './proposals.css'
 import './providers.css'
 import './team.css'
 import './Updates.css'
 
-const placeIcons:Record<Place,LucideIcon>={home:House,live:Activity,work:ListTodo,resources:Boxes,insights:ChartNoAxesCombined}
 function Navigation({app,state,customize}:{app:App;state:LayoutState;customize:()=>void}){
   const {nav}=state.layout,here=placeOf(app.page),s=app.snapshot,q=s?.queue,updates=s?.updates??0
   // A hidden place opened from search still shows where you are.
   const shown=nav.order.filter(id=>!nav.hidden.includes(id)||id===here)
-  const counts:Partial<Record<Place,[number,string]>>={home:[asks(app).length,' for you to answer'],live:[q?.counts.running??0,' at work'],work:[q?.counts.queued??0,' queued']}
+  const counts:Partial<Record<Place,[number,string]>>={home:[asks(app).length,'for you'],live:[s?countAtWork(s):0,'at work'],work:[q?.counts.queued??0,'waiting']}
   const tools:[string,LucideIcon,()=>void][]=[
     ['Switch theme',app.theme==='light'?Moon:Sun,()=>app.setTheme(app.theme==='light'?state.layout.night:'light')],
     ['Phone',Smartphone,()=>{if(app.requireTrust())app.open({type:'phone'})}],
@@ -54,14 +55,14 @@ function Navigation({app,state,customize}:{app:App;state:LayoutState;customize:(
     <button className="railLink command" aria-label="Search and commands" title="Search and commands" onClick={()=>app.open({type:'command'})}><Search size={17}/><span>Search</span><Kbd command>K</Kbd></button>
     <div className="navList" style={{'--at':shown.indexOf(here!)} as CSSProperties}>
       {shown.map(id=>{const Icon=placeIcons[id],[n,what]=counts[id]??[0,''];return <button className="railLink" key={id} onClick={()=>app.navigate(tabsOf(state.layout,id)[0])}
-        aria-label={places[id]} aria-current={here===id?'page':undefined} title={n?places[id]+', '+n+what:places[id]}>
-        <Icon size={17}/><span>{places[id]}</span>{n>0&&<span className="badge">{n}</span>}
+        aria-label={places[id]} aria-current={here===id?'page':undefined} title={n?places[id]+'\n'+n+' '+what:places[id]}>
+        <Icon size={17}/><span>{places[id]}</span>{n>0&&<span className={'badge'+(id==='home'?' asks':'')}><b><Count n={n}/></b><span> {what}</span></span>}
       </button>})}
     </div>
     <Pool app={app} state={state}/>
     <div className="push"/>
     <div className="railTools">{tools.map(([name,Icon,run],i)=>
-      <button key={i} className="iconButton" id={i===2?'customize':undefined} aria-label={name} title={name} onClick={run}><Icon size={17}/>{i===3&&updates>0&&<Dot tone="blue"/>}</button>)}</div>
+      <button key={i} className="iconButton" id={i===2?'customize':undefined} aria-label={name} title={name} aria-keyshortcuts={i===3?shortcut(','):undefined} onClick={run}><Icon size={17}/>{i===3&&updates>0&&<Dot tone="blue"/>}</button>)}</div>
     <Mode app={app}/>
   </nav>
 }
@@ -75,7 +76,7 @@ function Topbar({app,state,leader}:{app:App;state:LayoutState;leader:()=>void}){
   const s=app.snapshot,place=placeOf(app.page)
   const active=app.working||!!s&&running(s)
   return <header className="topbar">
-    <span className="railToggle"><IconButton icon={PanelLeft} text={state.mini?'Expand sidebar':'Collapse sidebar'} run={state.toggleRail}/></span>
+    <span className="railToggle"><IconButton icon={PanelLeft} text={state.mini?'Expand sidebar':'Collapse sidebar'} keys="B" run={state.toggleRail}/></span>
     <h2>{place?places[place]:views[app.page]}</h2>
     {s&&<span className="systemState" title={'Ledger checked '+elapsed(s.as_of,app.now)}>
       <Dot tone={failing(s)?'bad':active?'good':s.queue.paused?'warn':'dim'}/>{nextStatus(s)}{app.now-s.as_of>60&&', read '+elapsed(s.as_of,app.now)}</span>}
@@ -84,9 +85,9 @@ function Topbar({app,state,leader}:{app:App;state:LayoutState;leader:()=>void}){
     <button className="btn" disabled={!s} onClick={()=>{if(app.requireTrust())app.open({type:'work'})}}>
       {active?<Square size={13}/>:<Play size={14}/>}{active?'Stop':s?.queue.paused?'Resume':'Run queue'}<ChevronDown size={13}/>
     </button>
-    <button className="btn primary" disabled={!s} onClick={()=>{if(app.requireTrust())app.open({type:'add'})}}><Plus size={16}/>New job</button>
+    <button className="btn primary" title="New job" aria-keyshortcuts={shortcut('N')} disabled={!s} onClick={()=>{if(app.requireTrust())app.open({type:'add'})}}><Plus size={16}/>New job</button>
     <span className="divider"/>
-    <IconButton icon={PanelRight} text={app.panel?'Hide leader':'Show leader'} active={app.panel} run={leader}/>
+    <IconButton icon={PanelRight} text={app.panel?'Hide leader':'Show leader'} keys="L" active={app.panel} run={leader}/>
   </header>
 }
 
@@ -98,8 +99,8 @@ function Welcome({app}:{app:App}){
       <div className="welcomeCopy"><h1>Bring your agents<br/>to the same queue.</h1>
         <p>Connect your accounts and computers. Give them a task, a budget and a test to pass.</p></div>
       <div className="welcomeOptions">
-        <button onClick={()=>app.open({type:'factory'})}><Boxes/><strong>Create a factory</strong><p>Start with local models or connected subscriptions.</p><ArrowRight size={17}/></button>
-        <button onClick={()=>app.navigate('community')}><GitFork/><strong>Join the project</strong><p>Pick a public scheduling challenge and contribute a test case.</p><ArrowRight size={17}/></button>
+        <button onClick={()=>app.open({type:'factory'})}><Boxes/><strong>Create a factory</strong><p>Start with local models or connected subscriptions.</p><ChevronRight size={16}/></button>
+        <button onClick={()=>app.navigate('community')}><GitFork/><strong>Join the project</strong><p>Pick a public scheduling challenge and contribute a test case.</p><ChevronRight size={16}/></button>
       </div>
       <div className="welcomeActions"><button className="btn primary" disabled={app.pendingOp||!challenge} onClick={()=>challenge&&app.practice(challenge.id)}><Play size={15}/>Try offline</button>
         <button className="btn" onClick={app.choose} disabled={app.pendingOp}><FolderOpen size={16}/>Open pool</button></div>
@@ -117,7 +118,7 @@ function Content({app,state,left,customize}:{app:App;state:LayoutState;left:numb
     case 'memory':case 'network':return <Together app={app}/>
     case 'queue':return <Work key="queue" app={app}/>
     case 'usage':return <UsageView key={app.session?.token} app={app}/>
-    case 'analytics':case 'spend':case 'compute':case 'integrations':case 'models':case 'updates':
+    case 'analytics':case 'spend':case 'compute':case 'integrations':case 'updates':
       return <FleetView key={app.session!.token+app.page} app={app}/>
     case 'changes':return <Work key="changes" app={app} changes/>
     case 'improve':return <Improve key={app.session!.token} app={app}/>
@@ -151,11 +152,14 @@ function useLeft(now:number){
   },[])
   return seen&&now-seen>BREAK?seen:left
 }
+/** How large both sides are and where the leader floats, as far as this person chose it. */
+const placed=({leader,wide,tall,low,spot}:Layout)=>({...wide&&{'--wide':wide+'px'},...leader&&{'--leader':leader+'px'},...tall&&{'--tall':tall+'px'},...low&&{'--low':low+'px'},...spot&&{'--x':spot[0]+'px','--y':spot[1]+'px'}}) as CSSProperties
 function Desktop(){
   const app=useSpool()
   const state=useLayout(),left=useLeft(app.now)
   const [editing,setEditing]=useLasting('customize',false)
   const customize=()=>setEditing(true)
+  const [sheet,leaves]=useLeaving(app.sheet)
   const stopEditing=()=>{setEditing(false);document.getElementById('customize')?.focus()}
   // In a small window it lies over the page, so the focus goes into it and back to its button.
   const showLeader=()=>leaderPart(app,'leader-message')?.focus()
@@ -168,23 +172,28 @@ function Desktop(){
       const key=e.key.toLowerCase()
       if(e.key==='Escape'&&!app.sheet&&window.innerWidth<1140&&app.panel)hideLeader()
       if(!(e.ctrlKey||e.metaKey)||e.altKey||app.sheet||!app.session)return
-      if(key==='k'){e.preventDefault();app.open({type:'command'})}
+      if(/^[-+=]$/.test(key)){
+        e.preventDefault()
+        const next=textSizes[textSizes.findIndex(([size])=>size===app.textSize)+(key==='-'?-1:1)]
+        if(next)app.setTextSize(next[0])
+      }
+      else if(key==='k'){e.preventDefault();app.open({type:'command'})}
       else if(key==='l'){e.preventDefault();showLeader()}
       else if(key==='j'){e.preventDefault();whoAnswers(app)}
       else if(key==='b'){e.preventDefault();state.toggleRail()}
       else if(key==='n'){e.preventDefault();if(app.requireTrust())app.open({type:'add'})}
       else if(key===','){e.preventDefault();app.open({type:'access'})}
       else if(key==='r'){e.preventDefault();void app.pull(true)}
-      else if(/^[0-9]$/.test(key)){e.preventDefault();app.navigate(numbered[(Number(key)||10)-1])}
+      else if(numbered[Number(key)-1]){e.preventDefault();app.navigate(numbered[Number(key)-1])}
     }
     window.addEventListener('keydown',keyboard);return()=>window.removeEventListener('keydown',keyboard)
   },[app,state])
   // A row of the item in the menu bar opens its place here.
   useEffect(()=>{
     function go(e:Event){
-      const {page,sheet,factory}=(e as CustomEvent<{page?:Page;sheet?:Sheet;factory?:string}>).detail
+      const {page,sheet,factory,ask}=(e as CustomEvent<{page?:Page;sheet?:Sheet;factory?:string;ask?:string}>).detail
       if(factory)void app.openFactory(factory)
-      else if(page)app.navigate(page)
+      else if(page){app.navigate(page);if(ask)want(ask)}
       else if(sheet&&(sheet.type!=='job'||app.requireTrust()))app.open(sheet)
     }
     window.addEventListener('spool-open',go);return()=>window.removeEventListener('spool-open',go)
@@ -193,9 +202,11 @@ function Desktop(){
   return <Workers.Provider value={app.snapshot?.workers??{}}>
     {app.loading?<Spin text="Opening Spool…"/>:!app.session&&app.barred?<BarredPage app={app}/>:!app.session?
       app.page==='community'?<main className="publicView"><button className="link" onClick={()=>app.navigate('overview')}>← Back to Spool</button><Community app={app}/></main>:<Welcome app={app}/>:
-      <div className={'shell'+(app.panel?' showLeader':'')+(state.mini?' mini':'')+(state.layout.side==='left'?' leaderLeft':'')}
-        style={state.layout.leader?{'--leader':state.layout.leader+'px'} as CSSProperties:undefined}>
+      <div className={'shell'+(app.panel?' showLeader':'')+(state.mini?' mini':'')+({right:'',left:' leaderLeft',bottom:' leaderBottom',float:' leaderFloat'})[state.layout.side]}
+        style={placed(state.layout)}>
         <Navigation app={app} state={state} customize={customize}/>
+        <Resize name="Resize sidebar" of=".rail" variable="--wide" range={railRange} most={.3} usual={210} width={state.layout.wide} grows={1}
+          save={wide=>state.change({wide})} folded={state.mini} fold={away=>state.change({rail:away?'mini':'open'})}/>
         <div className="workbench"><Topbar app={app} state={state} leader={app.panel?hideLeader:showLeader}/>
           <Notices app={app}/>
           <Tabs app={app} state={state}/>
@@ -204,10 +215,10 @@ function Desktop(){
         {app.panel&&<><button className="panelBackdrop" aria-label="Dismiss leader" onClick={hideLeader}/><Leader key={app.session.token} app={app} state={state} close={hideLeader}/></>}
         {editing&&<Customize app={app} state={state} close={stopEditing}/>}
       </div>}
-    {app.sheet&&<Sheets key={app.sheet.type} app={app} sheet={app.sheet}/>}
+    {sheet&&<div className={leaves?'leaving':undefined}><Sheets key={sheet.type} app={app} sheet={sheet}/></div>}
     {message&&!app.sheet&&<div className={'toast '+(app.error?'toastError':'')} role={app.error?'alert':'status'}>
       {app.error?<CircleHelp size={18}/>:<CircleCheck size={18}/>}<span>{message}</span>
-      <IconButton icon={X} text="Dismiss" run={()=>app.tell('')}/></div>}
+      <UpdateFor app={app} why={app.error}/><IconButton icon={X} text="Dismiss" run={()=>app.tell('')}/></div>}
   </Workers.Provider>
 }
 
@@ -215,4 +226,4 @@ createRoot(document.getElementById('root')!,{onUncaughtError:error=>{
   console.error(error)
   // What an older version kept may not fit this one. A reload starts without it.
   if(stood)location.reload()
-}}).render(<Desktop/>)
+}}).render(<><Desktop/><Tips/></>)

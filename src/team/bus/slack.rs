@@ -156,11 +156,6 @@ enum Receipt {
         more: bool,
         after: Value,
     },
-    Delivered {
-        version: u8,
-        pool_sha256: String,
-        id: String,
-    },
 }
 
 fn delivered(pool: &Pool, state: &Path, scope: &str, id: &str) -> bool {
@@ -260,14 +255,6 @@ fn accepted(
                     })
         }
         (
-            Action::Post(_) | Action::Reconcile { .. },
-            Receipt::Delivered {
-                version: 1,
-                pool_sha256,
-                id,
-            },
-        ) => pool_sha256 == scope && *id == opts.id && delivered(pool, state, scope, id),
-        (
             Action::Replies {
                 after: prior,
                 replay: requested,
@@ -283,10 +270,9 @@ fn accepted(
             // A normal scan saves its position. Another scan may already have
             // moved it further, but it can never be behind this receipt.
             let next = order(after.as_str());
-            let committed = *replay
-                || next.is_none()
-                || delivery::thread(pool, state, &opts.id)
-                    .is_ok_and(|t| order(t["after"].as_str()) >= next);
+            let committed = delivered(pool, state, scope, &opts.id)
+                && delivery::thread(pool, state, &opts.id)
+                    .is_ok_and(|t| *replay || order(t["after"].as_str()) >= next);
             if !committed || imported > matched || *replay != (*requested || prior.is_some()) {
                 false
             } else if *matched == 0 {
@@ -353,17 +339,28 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
     }
     let _lease = crate::upkeep::using_tools(&state)?;
     // A claimed message can never be posted again, nor checked for a first
-    // post. Do not start an interpreter only to learn that from the same ledger.
+    // post. A pending check requires an unresolved attempt, and a reconcile
+    // requires an attempt. Do not start an interpreter only to learn that
+    // from the same ledger.
     let unclaimed_only = matches!(
         opts.action,
         Action::Post(_) | Action::Check { pending: false, .. }
     );
-    if unclaimed_only
-        && load(pool, &state)
+    let held = if unclaimed_only {
+        load(pool, &state)
             .ok()
             .flatten()
             .is_some_and(|t| t.bus.outgoing(&opts.id))
-    {
+    } else if matches!(opts.action, Action::Reconcile { .. }) {
+        load(pool, &state)
+            .ok()
+            .flatten()
+            .is_some_and(|t| !t.bus.outgoing(&opts.id))
+    } else {
+        matches!(opts.action, Action::Check { pending: true, .. })
+            && delivery::pending(pool, &state, &opts.id).is_err()
+    };
+    if held {
         return Ok(hold("local_hold"));
     }
     let was_delivered =
@@ -371,18 +368,18 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
     let result = invoke(path, scope, &opts.id, &args, &token)
         .and_then(|out| accepted(pool, &state, &opts, scope, out))
         .unwrap_or_else(|| hold("unavailable"));
-    // The adapter can stop or report unavailable after recording the receipt
-    // but before printing it. The ledger, not the lost output, proves this
-    // delivery.
+    // The ledger, not the adapter's output, proves a new delivery, even if the
+    // adapter stops or reports unavailable after recording it.
     if result["state"] == "unavailable"
         && matches!(opts.action, Action::Post(_) | Action::Reconcile { .. })
         && !was_delivered
         && delivered(pool, &state, scope, &opts.id)
     {
-        return Ok(json!(Receipt::Delivered {
-            version: 1,
-            pool_sha256: scope.to_owned(),
-            id: opts.id,
+        return Ok(json!({
+            "state": "delivered",
+            "version": 1,
+            "pool_sha256": scope,
+            "id": opts.id,
         }));
     }
     Ok(result)

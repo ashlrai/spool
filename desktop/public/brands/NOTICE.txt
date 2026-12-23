@@ -34,6 +34,7 @@ icons display in black or white according to the application theme.
   claude.svg              icons/claude-color.svg
   cline.svg               icons/cline.svg
   cloudflare.svg          icons/cloudflare-color.svg
+  codebuddy.svg           icons/codebuddy.svg
   codex.svg               icons/codex-color.svg
   cursor.svg              icons/cursor.svg
   deepseek.svg            icons/deepseek-color.svg
@@ -65,6 +66,7 @@ icons display in black or white according to the application theme.
   muse.svg                icons/muse-color.svg
   notion.svg              icons/notion.svg
   ollama.svg              icons/ollama.svg
+  openclaw.svg            icons/openclaw-color.svg
   openai.svg              icons/openai.svg
   opencode.svg            icons/opencode.svg
   openhands.svg           icons/openhands.svg
@@ -195,11 +197,31 @@ are licensed under Apache-2.0, https://www.apache.org/licenses/LICENSE-2.0
   continue.svg            extensions/intellij/src/main/resources/META-INF/pluginIcon.svg
                           https://github.com/continuedev/continue/tree/5522c6f44ca0ac3528b37244818fbfa39b5af470
 
+From the makers themselves
+
+The shapes are unmodified and scaled to a common size. Each belongs to
+its maker, and those in one color follow the application theme.
+
+  ibm-bob.svg             bob.svg, which IBM gave to the ACP registry
+  poolside.svg            poolside.svg, which Poolside gave to the ACP registry
+  qoder.svg               qoder.svg, which Qoder gave to the ACP registry
+  stakpak.svg             stakpak.svg, which Stakpak gave to the ACP registry
+                          https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json
+  conductor.svg           conductor-letter.svg, https://www.conductor.build/brandkit
+  crush.svg               internal/cmd/stats/heartbit.svg
+                          https://github.com/charmbracelet/crush/tree/77c07a8fe96bb502f9aee59514075cfc1f48688a
+  emdash.svg              https://emdash.sh/icon.svg
+  t3code.svg              apps/mobile/assets/widget/T3Mark.svg
+                          https://github.com/pingdotgg/t3code/tree/c1810b1ca0942f4b180041f06304dfb3dd1a951d
+
 Drawn after the owner's own icon
 
   chatgpt-dot.svg         After the icon of a dot in the ChatGPT app. Owned by OpenAI.
   claude-duet.svg         After the icon of the Claude Duet app. Owned by Anthropic.
   devin.svg               Traced from the application icon of Devin Desktop 3.17.27
+  devin-bot.svg           After a bot in the picture of Devin Bots. Owned by Cognition.
+  paradev.svg             After the icon of https://paradev.com/, in one color. Owned by Paradev.
+  instinct.svg            Traced from the figure on https://instinct.com/. Owned by Instinct.
 
 Brand references
 
@@ -228,8 +250,7 @@ https://docs.devin.ai/desktop/models
 https://one.google.com/about/google-ai-plans/
 https://codelabs.developers.google.com/getting-started-google-antigravity
 
-NVIDIA NOCA and Instinct use generic interface symbols. This bundle
-does not redistribute NVIDIA or Instinct artwork.
+NVIDIA NOCA uses a generic interface symbol. This bundle does not
+redistribute NVIDIA artwork.
 https://docs.nvidia.com/noca/docs/overview
 https://www.nvidia.com/en-us/about-nvidia/legal-info/logo-brand-usage/
-https://instinct.com/terms

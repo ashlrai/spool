@@ -123,7 +123,7 @@ impl Window {
     }
 }
 
-fn month(at: u64) -> Result<(u64, u64)> {
+pub(crate) fn month(at: u64) -> Result<(u64, u64)> {
     // Gregorian month lengths repeat every 400 years (97 leap years).
     // Bound the walk independently of timestamp, time zone and libc time_t.
     const DAY: u64 = 86_400;
@@ -202,7 +202,6 @@ pub(crate) fn estimates(pool: &Pool, id: &str) -> bool {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Counter {
     window: Window,
     last_at: u64,
@@ -220,7 +219,6 @@ struct Counter {
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Observation {
     observed_at: u64,
     reset_at: u64,
@@ -249,6 +247,12 @@ struct Observation {
 #[serde(transparent)]
 pub struct Usage(Map<Counter>);
 
+impl Usage {
+    pub(crate) fn credited(&self) -> bool {
+        self.0.values().any(|counter| counter.credit.is_some())
+    }
+}
+
 struct Balance {
     used: u64,
     remaining: u64,
@@ -258,6 +262,17 @@ struct Balance {
 }
 
 impl Counter {
+    fn released(&self, at: u64) -> bool {
+        let Window::Rolling { seconds, .. } = self.window else {
+            return false;
+        };
+        !self.events.is_empty()
+            && self
+                .events
+                .iter()
+                .all(|&(time, _)| time.checked_add(seconds).is_some_and(|end| end <= at))
+    }
+
     /// Brings `used` in line with a credit that has changed.
     fn follow(&mut self, at: u64) {
         let limit = self.window.limit();
@@ -274,7 +289,7 @@ impl Usage {
         self.0.is_empty()
     }
 
-    fn credit(&self, id: &str) -> Option<&Credit> {
+    pub(crate) fn credit(&self, id: &str) -> Option<&Credit> {
         self.0.get(id)?.credit.as_ref()
     }
 
@@ -282,7 +297,7 @@ impl Usage {
     pub(crate) fn counted(&self) -> impl Iterator<Item = (String, Level)> {
         self.0.iter().filter_map(|(id, c)| {
             if let Some(credit) = &c.credit {
-                let level = Level::new(c.last_at, credit.share().into(), credit.ends_at);
+                let level = Level::new(c.last_at, credit.unspent().into(), credit.ends_at?);
                 return Some((id.clone(), level));
             }
             let (_, end) = c.window.period(c.last_at).ok()?;
@@ -321,8 +336,9 @@ impl Usage {
     fn prior(&self, id: &str, window: Window, at: u64) -> Result<Option<&Counter>> {
         let prior = self.0.get(id);
         if let Some(counter) = prior {
+            let obsolete = matches!(window, Window::Rolling { .. }) && counter.released(at);
             ensure!(
-                counter.window.clock() == window.clock(),
+                obsolete || counter.window.clock() == window.clock(),
                 "window {id} schedule changed; restore {} in the pool to keep its usage",
                 json!(counter.window.with_limit(window.limit()))
             );
@@ -367,7 +383,7 @@ impl Usage {
         for id in self.windows(pool, key)? {
             if let Some(counter) = self.0.get_mut(id)
                 && let Some(credit) = &mut counter.credit
-                && at < credit.ends_at
+                && credit.ends_at.is_none_or(|end| at < end)
             {
                 credit.settle(&pool.resources[key], sent, cost);
                 counter.follow(at);
@@ -389,13 +405,13 @@ impl Usage {
         } = window
         {
             if let Some(credit) = prior.and_then(|c| c.credit.as_ref()) {
-                let expired = at >= credit.ends_at;
+                let expired = credit.ends_at.is_some_and(|end| at >= end);
                 let blocked = credit.blocked_until(at);
                 let open = !expired && blocked.is_none();
                 return Ok(Balance {
                     used,
                     remaining: if open { window.limit() - used } else { 0 },
-                    reset_at: blocked.or(Some(credit.ends_at)),
+                    reset_at: blocked.or(credit.ends_at),
                     expired,
                     prune: 0,
                 });
@@ -423,6 +439,7 @@ impl Usage {
                 "invalid rolling deadline for {id}"
             );
             if let Some(counter) = prior {
+                let released = counter.released(at);
                 let mut last = None;
                 let mut total = 0u64;
                 for &(time, units) in &counter.events {
@@ -435,7 +452,7 @@ impl Usage {
                     let release = time
                         .checked_add(seconds)
                         .context("rolling deadline overflow")?;
-                    if release <= at {
+                    if released || release <= at {
                         used = used.checked_sub(units).context("invalid rolling total")?;
                         prune += 1;
                     } else {
@@ -490,6 +507,35 @@ impl Usage {
 
     pub fn charge(&mut self, pool: &Pool, key: &str, at: u64) -> Result<()> {
         let ids = self.windows(pool, key)?;
+        self.charge_windows(pool, key, at, ids)
+    }
+
+    /// Trial debits initially borrow the live balances and copy only touched limits.
+    pub(crate) fn charge_from(
+        &mut self,
+        live: &Self,
+        pool: &Pool,
+        key: &str,
+        at: u64,
+    ) -> Result<()> {
+        let ids = self.windows(pool, key)?;
+        for id in &ids {
+            if let Some(counter) = live.0.get(*id) {
+                self.0
+                    .entry((*id).clone())
+                    .or_insert_with(|| counter.clone());
+            }
+        }
+        self.charge_windows(pool, key, at, ids)
+    }
+
+    fn charge_windows(
+        &mut self,
+        pool: &Pool,
+        key: &str,
+        at: u64,
+        ids: BTreeSet<&String>,
+    ) -> Result<()> {
         let units = u64::from(pool.resources[key].units);
         // Validate the entire intersection before mutating anything. Rejection
         // cannot consume a second allowance or forget a historical debit.
@@ -592,8 +638,13 @@ impl Usage {
     }
 
     pub fn report(&self, pool: &Pool, at: u64) -> Value {
+        self.report_with(pool, at, None)
+    }
+
+    pub(crate) fn report_with(&self, pool: &Pool, at: u64, trial: Option<&Self>) -> Value {
         let mut report = serde_json::Map::new();
         for (id, &window) in &pool.windows {
+            let usage = trial.filter(|u| u.0.contains_key(id)).unwrap_or(self);
             let mut row = json!(window);
             let expires_at = if let Window::Expires { expires_at, .. } = window {
                 Some(expires_at)
@@ -601,13 +652,13 @@ impl Usage {
                 None
             };
             row["expires_at"] = json!(expires_at);
-            let observation = self.0.get(id).and_then(|c| c.observation);
+            let observation = usage.0.get(id).and_then(|c| c.observation);
             if let Window::Observed {
                 max_age_seconds, ..
             } = window
             {
                 row["observed_at"] = json!(observation.map(|o| o.observed_at));
-                if let Some(receipt) = self
+                if let Some(receipt) = usage
                     .0
                     .get(id)
                     .and_then(|c| c.grant.as_ref())
@@ -632,14 +683,14 @@ impl Usage {
             if let Window::Observed { estimate, .. } = &mut read {
                 *estimate = false;
             }
-            match self.balance(id, read, at) {
+            match usage.balance(id, read, at) {
                 Ok(b) => {
                     row["used"] = json!(b.used);
                     row["remaining"] = json!(b.remaining);
                     row["reset_at"] = json!(b.reset_at);
                     row["expired"] = json!(b.expired);
                     row["error"] = Value::Null;
-                    if let Some(credit) = self.credit(id) {
+                    if let Some(credit) = usage.credit(id) {
                         row["credit"] = credit.report(at);
                         row["observed_remaining_bps"] = json!(credit.share());
                         row["valid_until"] = json!(credit.ends_at);

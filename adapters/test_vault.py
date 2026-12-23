@@ -30,6 +30,17 @@ class Service(BaseHTTPRequestHandler):
         pass
 
     def answer(self):
+        if self.path == "/hangup":
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.close_connection = True
+            return
+        if self.path == "/full":
+            self.send_response(429)
+            self.send_header("Retry-After", "60")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            self.close_connection = True
+            return
         if self.path == "/slow":
             self.send_response(200)
             self.send_header("Transfer-Encoding", "chunked")
@@ -194,6 +205,23 @@ class VaultTests(unittest.TestCase):
         # The key went nowhere, so it was not used.
         self.assertFalse(self.mark.exists())
 
+    def test_conflicting_body_lengths_are_refused(self):
+        with socket.create_connection(("127.0.0.1", self.door.server_address[1]), 10) as conn:
+            req = (
+                f"POST /{self.host}/v1/x HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{self.door.server_address[1]}\r\n"
+                "Content-Length: 4\r\n"
+                "Content-Length: 8\r\n"
+                f"Authorization: {TICKET}\r\n\r\n"
+                "body"
+            )
+            conn.sendall(req.encode())
+            conn.shutdown(socket.SHUT_WR)
+            reply = http.client.HTTPResponse(conn)
+            reply.begin()
+            self.assertEqual((reply.status, b"Content-Length" in reply.read()), (400, True))
+        self.assertFalse(self.mark.exists())
+
     def test_a_negative_chunk_size_is_refused(self):
         with socket.create_connection(("127.0.0.1", self.door.server_address[1]), 10) as conn:
             req = (
@@ -258,6 +286,25 @@ class VaultTests(unittest.TestCase):
         self.assertEqual((reply.status, reply.read()), (200, b""))
         self.assertIsNone(reply.headers["X-Hop"])
         self.assertEqual(reply.headers["X-Kept"], "2")
+
+    def test_request_headers_named_in_any_connection_header_go_no_further(self):
+        with socket.create_connection(("127.0.0.1", self.door.server_address[1]), 10) as conn:
+            req = (
+                f"GET /{self.host}/v1/x HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{self.door.server_address[1]}\r\n"
+                "Connection: keep-alive\r\n"
+                "Connection: X-Hop\r\n"
+                "X-Hop: 1\r\n"
+                "X-Kept: 2\r\n"
+                f"Authorization: {TICKET}\r\n\r\n"
+            )
+            conn.sendall(req.encode())
+            reply = http.client.HTTPResponse(conn)
+            reply.begin()
+            self.assertEqual(reply.status, 200)
+            reply.read()
+        self.assertNotIn("x-hop", self.service.seen)
+        self.assertEqual(self.service.seen["x-kept"], "2")
 
     def test_an_answer_that_was_cut_short_does_not_look_whole(self):
         reply = self.ask(f"/{self.host}/short", Authorization=TICKET)
@@ -330,6 +377,34 @@ class VaultTests(unittest.TestCase):
         # An earlier test may have loaded them already.
         self.assertLessEqual(load.call_count, 1)
 
+    def test_key_encodings_are_built_once_for_the_keys(self):
+        n = 0
+        real = vault.forms
+
+        def wrap(secret):
+            nonlocal n
+            n += 1
+            return real(secret)
+
+        vault.table.cache_clear()
+        with patch.object(vault, "forms", wrap):
+            for _ in range(10):
+                reply = self.ask(Authorization=TICKET)
+                self.assertEqual(reply.status, 200)
+                reply.read()
+        self.assertEqual(n, 2)
+
+    def test_an_answer_given_before_the_upload_ended_is_passed_on(self):
+        class HungUp(http.client.HTTPConnection):
+            def send(self, data):
+                if data.startswith(b"abcd"):
+                    raise BrokenPipeError
+                super().send(data)
+
+        with patch.object(vault, "connect", lambda host: HungUp(host, timeout=10)):
+            reply = self.ask(f"/{self.host}/full", "POST", b"abcd" * 50000, Authorization=TICKET)
+        self.assertEqual((reply.status, reply.headers["Retry-After"]), (429, "60"))
+
     def test_a_service_that_is_down_says_so_without_details(self):
         with patch.object(vault, "connect", side_effect=OSError(SECRET)):
             reply = self.ask(Authorization=TICKET)
@@ -341,6 +416,10 @@ class VaultTests(unittest.TestCase):
             with patch.object(vault, "connect", there):
                 reply = self.ask(Authorization=TICKET)
             self.assertEqual((reply.status, b"took too long" in reply.read()), (504, True))
+
+    def test_a_service_that_hangs_up_without_an_answer_is_not_called_unreachable(self):
+        reply = self.ask(f"/{self.host}/hangup", "POST", b"work", Authorization=TICKET)
+        self.assertEqual((reply.status, b"may still have acted" in reply.read()), (502, True))
 
     def test_an_unknown_host_names_the_hosts_that_are_allowed(self):
         reply = self.ask("/evil.example/", Authorization=TICKET)

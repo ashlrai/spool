@@ -100,6 +100,7 @@ class HandsTests(unittest.TestCase):
 
     def gone(self, name):
         """The process whose number is in this file ended."""
+        together.outside(self, "ps")
         pid = (self.home / name).read_text().strip()
         for _ in range(50):
             state = subprocess.run(["ps", "-o", "stat=", "-p", pid], capture_output=True, text=True).stdout.strip()
@@ -373,6 +374,7 @@ pathlib.Path('new.py').write_text('x')
         self.work("pathlib.Path('sum.py').write_text('x')", options=("--setup", setup), env=given)
         env = dict(line.split("=", 1) for line in (self.home / "env").read_text().splitlines())
         self.assertNotIn("hunter2", env.values())
+        self.assertNotIn("hunter2", self.seen["env"].values())
         self.assertNotIn("paid", env.values())
         self.assertEqual((env["SPOOL_PROJECT"], env["SPOOL_KEYS"], env["RUSTFLAGS"]), (str(self.repo), "2", "-g"))
         self.assertEqual(env["TMPDIR"], self.seen["env"]["TMPDIR"])
@@ -394,6 +396,7 @@ pathlib.Path('new.py').write_text('x')
         # The whole call has a limit too.
         for limit in ("--setup-timeout", "--timeout"):
             with self.subTest(limit):
+                (self.home / "helper").unlink(missing_ok=True)
                 # On a busy computer the time can be up before setup has begun.
                 for seconds in (1, 5, 25):
                     done = self.start("pass", options=("--setup", hang, limit, str(seconds)), env={"LC_SPOOL_TRACE": "1"})
@@ -402,7 +405,6 @@ pathlib.Path('new.py').write_text('x')
                 step = self.stopped(done, "setup took too long")
                 self.assertLess(step["end"] - step["at"], seconds * 1000 + 4000)
                 self.assertTrue(self.gone("shell") and self.gone("helper"))
-                (self.home / "helper").unlink()
 
     def test_nothing_setup_started_outlives_it(self):
         leave = """pwd > "$HOME/pwd"; sh -c 'trap "" TERM HUP; sleep 1; echo late > sum.py; sleep 60' & echo $! > "$HOME/helper" """

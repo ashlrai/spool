@@ -5,6 +5,7 @@ import { createInterface } from 'node:readline'
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createServer, type AddressInfo } from 'node:net'
+import { runInNewContext } from 'node:vm'
 import { soon } from './app'
 import { createFleet, dieDuringCall, engine, nativeBridge, neighbour, test } from './native'
 import { ask, hopeless, kinds, minute, older, several } from './waiting'
@@ -23,9 +24,11 @@ async function serve(root:string,...flags:string[]){
 }
 // For a picture of WebKit, Playwright adds a style. The page's policy refuses it
 // and says so. That happens on every close, so the errors are read before it.
-async function phone(browser:Browser,scheme:'light'|'dark'='light'){
+/** Safari's private windows forget what a page keeps for its worker on a reload. `lasting` is not one. */
+async function phone(browser:Browser,scheme:'light'|'dark'='light',lasting=false){
   const {defaultBrowserType:_,...iphone}=devices['iPhone 15']
-  const context=await browser.newContext({...iphone,colorScheme:scheme,reducedMotion:'reduce',bypassCSP:!!process.env.SPOOL_TEST_SHOTS})
+  const options={...iphone,colorScheme:scheme,reducedMotion:'reduce',bypassCSP:!!process.env.SPOOL_TEST_SHOTS} as const
+  const context=await(lasting?browser.browserType().launchPersistentContext('',options):browser.newContext(options))
   const page=await context.newPage()
   await page.clock.install()
   const errors:string[]=[]
@@ -297,6 +300,23 @@ test('a phone pairs from a link, steers a running job and stops the shift',async
   await close();await server.stop()
 })
 
+test('the first page begins with what stands still, and says nothing of it while all goes on',async({browser,native})=>{
+  createFleet(native.root)
+  const server=await serve(native.root),{page,close}=await phone(browser)
+  await paired(page,server.address,native)
+  await expect(page.getByRole('heading',{name:'Nothing running'})).toBeVisible()
+  await expect(page.locator('main .notice')).toHaveCount(0)
+  const says='Nothing landed for 40 minutes: a change failed a check with the others. Spool set that change aside and goes on with the others.'
+  await page.route('**/api/state',async route=>{
+    const response=await route.fetch(),all=await response.json()
+    expect(all.still).toEqual([])
+    await route.fulfill({response,json:{...all,still:[{id:'landing-main-1',kind:'landing',since:minute,what:'Nothing landed for 40 minutes',says}]}})
+  })
+  await soon(page,expect=>expect(page.locator('main>*').first()).toHaveText(says))
+  await shot(page,'phone-still')
+  await close();await server.stop()
+})
+
 test('the first page says that another factory works while this one rests',async({browser,native})=>{
   createFleet(native.root)
   const server=await serve(native.root),{page,close}=await phone(browser)
@@ -343,18 +363,25 @@ test('the page begins with what waits, and a tap or words answer it',async({brow
   await sheet.getByRole('textbox').fill('8080 is')
   await sheet.getByRole('button',{name:'Send'}).click()
   await expect(sheet).toHaveCount(0)
-  await expect(inbox).toHaveText('Nothing needs you.')
+  await expect(inbox).toHaveText('Your answer went to the agent.Nothing needs you.')
   await expect(page.getByRole('navigation').getByRole('button',{name:'Inbox'})).toHaveText('Inbox')
   expect(port()).toBe('8080 is')
 
   // One answer for all of a kind, and none at all from then on.
   fail('first','second')
-  await soon(page,expect=>expect(title).toHaveText('Let this failed job go?'))
+  await soon(page,expect=>expect(title).toHaveText('No agent could finish 2 jobs. Try again?'))
+  await expect(inbox.locator('.way').nth(1)).toHaveText(/^Drop themNothing is lost, since no change was made\./)
   await page.clock.runFor(600)
-  await button('“Let it go” for all 2').click()
-  await expect(inbox).toHaveText('Nothing needs you.')
+  await button('Drop them').click()
+  await expect(inbox.getByText('Nothing needs you.')).toBeVisible()
+  // One press is one line, and one Undo for both.
+  await inbox.getByText('You dropped 2 jobs.').getByRole('button',{name:'Undo'}).click()
+  await expect(title).toHaveText('No agent could finish 2 jobs. Try again?')
+  await page.clock.runFor(600)
+  await button('Drop them').click()
+  await expect(inbox.getByRole('button',{name:'Undo'})).toHaveCount(1)
   fail('third')
-  await soon(page,expect=>expect(title).toHaveText('Let this failed job go?'))
+  await soon(page,expect=>expect(title).toHaveText('No agent could finish “Third”. Try again?'))
   await inbox.getByRole('checkbox',{name:'From now on, let failed jobs go.'}).click()
   await button('Spool does 1 thing by itself').click()
   const kind=page.getByRole('dialog',{name:'What Spool does by itself'}).getByRole('checkbox',{name:'Let failed jobs go.'})
@@ -362,7 +389,7 @@ test('the page begins with what waits, and a tap or words answer it',async({brow
   await kind.click()
   await expect(kind).not.toBeChecked()
   await shut(page)
-  await expect(inbox).toHaveText('Nothing needs you.')
+  await expect(inbox.getByText('Nothing needs you.')).toBeVisible()
 
   // Whoever looks elsewhere hears of a new one once. Whoever was away for long begins with it.
   await tab(page,'Now')
@@ -414,19 +441,20 @@ test('what only the computer can do says so, and what cannot be taken back asks 
   await expect(inbox).toContainText('Only at your computer: “Sign in”.')
   await expect(button('Sign in')).toHaveCount(0)
   await pictures('full')
-  await pick('Try this job again?')
-  await button('Cancel it').click()
+  await pick('The check of 3 jobs broke. Try again?')
+  const three='held-parser-errors,held-date-format,held-retry-logic'
+  await button('Cancel them').click()
   expect(sent).toEqual([])
-  await button('Tap again to cancel this job').click()
-  await expect.poll(()=>sent).toEqual([{id:'held-parser-errors',answer:'cancel'}])
-  await button('“Try again” for all 3').click()
-  await expect.poll(()=>sent[1]).toEqual({id:'held-parser-errors,held-date-format,held-retry-logic',answer:'retry'})
+  await button('Tap again to cancel all 3').click()
+  await expect.poll(()=>sent).toEqual([{id:three,answer:'cancel'}])
+  await button('Try again').click()
+  await expect.poll(()=>sent[1]).toEqual({id:three,answer:'retry'})
   await pictures('same')
   await pick('Should the export keep the old column names?')
   await pictures('asked')
-  await pick('Leave this pull request closed?')
+  await pick('Leave pull request 41 closed?')
   await expect(inbox.getByRole('link',{name:'Open it'})).toHaveAttribute('href','https://example.test/pull/41')
-  await pick('Let this failed job go?')
+  await pick('No agent could finish “Dark colors”. Try again?')
   await button('See what happened').click()
   await expect(page.getByRole('dialog',{name:'dark-colors'})).toBeVisible()
   await shut(page)
@@ -434,7 +462,16 @@ test('what only the computer can do says so, and what cannot be taken back asks 
   // While an answer is carried out there is nothing to tap. Then it says how that went.
   list.entries=[{...several[0],doing:{says:'Checking…',since:0}}]
   await soon(page,expect=>expect(inbox.getByRole('status')).toHaveText('Checking…'))
-  await expect(inbox.getByRole('button')).toHaveCount(0)
+  await expect(inbox.getByRole('region',{name:'Needs you'}).getByRole('button')).toHaveCount(0)
+  // A sign-in with a code goes on where its page is.
+  list.entries=[{...several[0],doing:{says:'Enter AB12-CD34 on https://example.test/device and Spool goes on when you are done.',since:0}}]
+  await soon(page,expect=>expect(inbox.getByRole('status')).toHaveText('Enter AB12-CD34 on example.test and Spool goes on when you are done.'))
+  const there=inbox.getByRole('link',{name:'Open the page'})
+  await expect(there).toHaveAttribute('href','https://example.test/device')
+  // It looks like the buttons in its place.
+  await expect(there).toHaveCSS('text-decoration-line','none')
+  await expect(there).toHaveCSS('justify-content','center')
+  await pictures('code')
   list.entries=[{...several[0],failed:'it still does not work'}]
   await soon(page,expect=>expect(inbox.getByRole('alert')).toHaveText('That did not work: it still does not work'))
   await expect(button('I signed in')).toBeVisible()
@@ -525,7 +562,7 @@ test('the whole page is used with a keyboard, and a refresh never takes the focu
   }
   await expect(page.getByRole('main',{name:'Inbox'})).toBeFocused()
   await expect(asks(page)).toHaveText('Start the agents?')
-  expect(await walk(6)).toEqual(['Start them','Not now','Inbox\n1','Now','Jobs','Usage'])
+  expect(await walk(7)).toEqual(['Start them','Not now','Tell me when something waits','Inbox\n1','Now','Jobs','Usage'])
 
   // A tab keeps the focus when it is pressed. In a long list no job hides behind the tabs.
   await page.getByRole('button',{name:'Jobs',exact:true}).press('Enter')
@@ -656,7 +693,7 @@ test('a job that needs the person can be put back, and what came of it outlives 
   const server=await serve(native.root)
   const {page,close}=await phone(browser)
   await paired(page,server.address,native)
-  await expect(asks(page)).toHaveText('Put back a file that changed.')
+  await expect(asks(page)).toHaveText(/^Put back a file that “.+” needs\.$/)
   // What was so before the page opened is no news.
   expect(await page.locator('.toasts').innerText()).toBe('')
   await tab(page,'Jobs')
@@ -937,7 +974,7 @@ test('usage lists every plan and computer by maker, and says why a reading is mi
   await expect(row('Claude weekly')).toContainText('28% leftResets in 1d')
   await expect(row('OpenAI Plan of the whole team')).toContainText('No reading yetSpool reads it when agents work')
   await expect(row('GLM weekly')).toContainText('No reading yetIt needs a usage reader')
-  await expect(row('Grok')).toContainText('400 of 400 leftSpool’s own limitNothing reads the plan itself yet.')
+  await expect(row('Grok')).toContainText('400 of 400 leftYour limit for SpoolNothing reads the plan itself yet.')
   await expect(row('Devin, Air')).toContainText('No limit set')
   await expect(row('Main computer')).toContainText('9 agents')
   await expect(row('studio-in-the-back-room')).toContainText('1 agentNot checked yet.')
@@ -1062,6 +1099,21 @@ test('the loop says what it released last and what waits, and can be paused',asy
   await close();await server.stop()
 })
 
+test('a session in the cloud is at work like an agent on a computer',async({browser,native})=>{
+  createFleet(native.root)
+  const home=join(native.root,'.spool','improve','main'),at=Math.floor(Date.now()/1000)-60
+  mkdirSync(home,{recursive:true})
+  writeFileSync(join(home,'progress.json'),JSON.stringify({serial:2,granted:4,areas:{},log:[],tracker:{issues:{},offers:{before:[],resting:{},jobs:{
+    41:{job:'improve-main-mean-1',area:'mean',angle:'defect',source:'',at,title:'mean: Find one real defect',heard:0,pulls:{},withdrawn:false,judged:0,
+      session:{worker:'claude',units:1,at,looked:at,id:'session_1',waits:false,over:false}}}}}}))
+  const server=await serve(native.root)
+  const {page,close}=await phone(browser)
+  await paired(page,server.address,native)
+  await expect(page.getByRole('heading',{name:'1 agent working'})).toBeVisible()
+  await expect(page.getByLabel('Working now')).toContainText('ClaudeWriting improve-main-mean-1')
+  await close();await server.stop()
+})
+
 test('every page fits a small and a large phone in light and dark, whatever it has to show',async({browser,native})=>{
   test.setTimeout(120_000)
   const name='Atlas, the importer and everything else that belongs to it',root=join(native.root,name),job='rework-the-importer-so-that-one-broken-row-never-stops-all-of-the-others',held='read-the-last-line-of-a-table-that-ends-without-a-newline'
@@ -1094,7 +1146,7 @@ test('every page fits a small and a large phone in light and dark, whatever it h
 
       await page.evaluate(()=>localStorage.clear())
       await paired(page,some.address,full)
-      await expect(asks(page)).toHaveText('Put back a file that changed.')
+      await expect(asks(page)).toHaveText(/^Put back a file that “.+” needs\.$/)
       await fits(page,'inbox',scheme)
       await tab(page,'Now')
       await expect(page.locator('main')).toContainText('2 waiting')
@@ -1157,6 +1209,121 @@ test('every page fits a small and a large phone in light and dark, whatever it h
     await soon(page,expect=>expect(page.getByRole('heading',{name:'Nothing running'})).toBeVisible())
     await close()
   }finally{await some.stop();await none.stop();await full.close()}
+})
+
+/** What a browser with a push service has. It is asked for by a tap, and tells no other page. */
+const browserPush=()=>{
+  const told=()=>(window as unknown as {asked:string[]}).asked
+  Object.assign(window,{asked:[],PushManager:class{},Notification:{permission:'default'}})
+  const at=()=>{const endpoint=localStorage.getItem('test.at');return endpoint&&{endpoint,async unsubscribe(){told().push('unsubscribed');localStorage.removeItem('test.at')}}}
+  const pushManager={getSubscription:async()=>at(),async subscribe({applicationServerKey}:{applicationServerKey:string}){
+    told().push(applicationServerKey)
+    if(localStorage.getItem('test.no')){Object.assign(window.Notification,{permission:'denied'});throw Object.assign(Error('no'),{name:'NotAllowedError'})}
+    localStorage.setItem('test.at','https://web.push.apple.com/one')
+    return at()}}
+  Object.defineProperty(navigator,'serviceWorker',{value:{register:async(file:string)=>{told().push(file);return {pushManager,getNotifications:async()=>[]}}}})
+}
+test('a phone is told while its page is closed, once the person wants that, and no longer after',async({browser,native})=>{
+  createFleet(native.root)
+  const stub=join(native.root,'push.py'),pushed=join(native.root,'pushed')
+  writeFileSync(stub,`import json, sys
+asked = json.load(sys.stdin)
+with open("pushed", "a") as log:
+    print(*asked["to"].values(), file=log)
+print(json.dumps(dict(key="KEY", to={name: "sent" for name in asked["to"]})))
+`)
+  native.cli('ask','Which color?','--from','claude')
+  const server=await serve(native.root,'--push-adapter',stub)
+  const at=()=>JSON.parse(readFileSync(join(native.root,'.spool','remote.json'),'utf8')).devices.map((d:{push?:string})=>d.push)
+  try{
+    const {page,close}=await phone(browser,'light',true)
+    await page.addInitScript(browserPush)
+    await paired(page,server.address,native)
+    await tab(page,'Inbox')
+    const open=()=>page.getByRole('button',{name:'Tell me when something waits'}).click(),box=(name:string)=>page.getByRole('dialog').getByRole('checkbox',{name})
+    await open()
+    await expect(box('Tell me on this phone')).not.toBeChecked()
+    await expect(box('Quiet hours')).toHaveCount(0)
+    // Nothing asked the browser or left the computer before this tap.
+    expect(await page.evaluate(()=>(window as unknown as {asked:string[]}).asked)).toEqual(['/worker.js'])
+    expect(at()).toEqual([undefined])
+    await box('Tell me on this phone').click()
+    await expect(box('Tell me on this phone')).toBeChecked()
+    expect(at()).toEqual(['https://web.push.apple.com/one'])
+    expect(readFileSync(pushed,'utf8').trim().split('\n').at(-1)).toBe('https://web.push.apple.com/one')
+    await box('Only what a job waits for').click()
+    await expect(box('Only what a job waits for')).toBeChecked()
+    await box('Quiet hours').click()
+    await page.getByLabel('to',{exact:true}).fill('08:30')
+    await page.clock.fastForward(1000)
+    await expect.poll(()=>native.cli('inbox','tell')).toMatchObject({about:'stops',quiet:'22:00-08:30'})
+    for(const scheme of ['light','dark'] as const){
+      await page.emulateMedia({colorScheme:scheme})
+      await fits(page,'tell',scheme)
+    }
+    await shut(page)
+    await expect(page.getByRole('button',{name:'You are told on this phone'})).toBeVisible()
+
+    // A browser can give the phone another address. What wakes up has the key of this phone.
+    await page.evaluate(()=>localStorage.setItem('test.at','https://web.push.apple.com/two'))
+    await page.reload()
+    await expect.poll(at).toEqual(['https://web.push.apple.com/two'])
+    expect(await page.evaluate(async()=>(await (await caches.open('spool')).match('/device'))!.text())).toBe(await page.evaluate(()=>localStorage.getItem('spool.device')))
+    await tab(page,'Inbox')
+    await page.getByRole('button',{name:'You are told on this phone'}).click()
+    await box('Tell me on this phone').click()
+    await expect(box('Tell me on this phone')).not.toBeChecked()
+    expect(at()).toEqual([undefined])
+    expect(await page.evaluate(async()=>[(window as unknown as {asked:string[]}).asked.at(-1),await (await caches.open('spool')).match('/device')])).toEqual(['unsubscribed',undefined])
+
+    // Who says no to the browser is told how to change that.
+    await page.evaluate(()=>localStorage.setItem('test.no','1'))
+    await box('Tell me on this phone').click()
+    await expect(page.getByRole('dialog')).toContainText('Allow notifications for Spool in its settings.')
+    expect(at()).toEqual([undefined])
+    await close()
+
+    // In Safari itself an iPhone has none of it.
+    const other=await phone(browser)
+    await other.page.addInitScript(()=>{delete (window as {PushManager?:unknown}).PushManager;Object.defineProperty(navigator,'standalone',{value:false})})
+    await paired(other.page,server.address,native)
+    await tab(other.page,'Inbox')
+    await other.page.getByRole('button',{name:'Tell me when something waits'}).click()
+    await expect(other.page.getByRole('dialog')).toContainText('Add to Home Screen')
+    await fits(other.page,'tell-safari','light')
+    await other.close()
+  }finally{await server.stop()}
+})
+
+test('what wakes on the phone shows what waits, and something even without a line',async()=>{
+  const shown:Record<string,unknown>[]=[],asked:unknown[]=[],did:unknown[]=[],self:Record<string,(e:unknown)=>void>={}
+  let line=true,answers=true
+  const notice={title:'2 things need you',body:'2 questions.',count:2,ids:'a,b',answer:{id:'yourself',label:'You decide, all 2'}}
+  const fetch=async(path:string,{method,headers,body}:RequestInit)=>{
+    if(!line)throw Error('No line')
+    asked.push([method,path,(headers as Record<string,string>).authorization,body])
+    return path==='/api/notice'?Response.json(notice):Response.json({},{status:answers?200:409})
+  }
+  const worker=readFileSync(join('..','src','remote','page','worker.js'),'utf8')
+  runInNewContext(worker,{self,fetch,AbortSignal,navigator:{setAppBadge:async(n?:number)=>{did.push(n);throw Error('Not allowed')}},
+    caches:{open:async()=>({match:async()=>new Response('KEY')})},
+    registration:{showNotification:async(title:string,options:object)=>{shown.push({title,...options})}},
+    clients:{matchAll:async()=>[],openWindow:async(url:string)=>{did.push(url)}}})
+  const wake=async(name:string,event={})=>{let done:unknown;self[name]({waitUntil:(p:unknown)=>{done=p},...event});await done}
+  const tap=(action:string)=>wake('onnotificationclick',{action,notification:{data:'a,b',close:()=>did.push('closed')}})
+  await wake('onpush')
+  expect(shown).toMatchObject([{title:'2 things need you',body:'2 questions.',tag:'inbox',data:'a,b',actions:[{action:'yourself',title:'You decide, all 2'}]}])
+  expect(asked).toEqual([['GET','/api/notice','Bearer KEY',undefined]])
+  await tap('yourself')
+  expect(asked[1]).toEqual(['POST','/api/inbox','Bearer KEY','{"id":"a,b","answer":"yourself"}'])
+  expect(did).toEqual([2,'closed'])
+  // The page says what went wrong, and a tap on the text opens it too.
+  answers=false
+  await tap('yourself');await tap('')
+  expect(did.slice(2)).toEqual(['closed','/','closed','/'])
+  line=false
+  await wake('onpush')
+  expect(shown[1]).toMatchObject({title:'Something needs you',body:'Open Spool to see it.',actions:[]})
 })
 
 test('the desktop turns phone access on, connects it, pairs a phone and turns it off',async({page,browser,native})=>{

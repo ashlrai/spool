@@ -6,8 +6,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs;
 use std::{
+    collections::BTreeMap,
     fs::File,
     path::{Path, PathBuf},
+    sync::{
+        RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -64,36 +69,32 @@ pub(crate) fn spread<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Syn
     done.into_iter().flat_map(|(_, rows)| rows).collect()
 }
 
-/// This person's own Spool folder, shared by every project. Private, like all
-/// that Spool writes.
-pub(crate) fn home() -> Result<PathBuf> {
+fn user_dir(xdg: &str, win: &str, fallback: &str) -> Result<PathBuf> {
     use std::env::var_os;
-    let base = if let Some(dir) = var_os("XDG_CONFIG_HOME") {
+    let base = if let Some(dir) = var_os(xdg) {
         PathBuf::from(dir)
     } else if cfg!(windows) {
-        PathBuf::from(var_os("APPDATA").context("APPDATA is not set")?)
+        PathBuf::from(var_os(win).with_context(|| format!("{win} is not set"))?)
     } else {
-        PathBuf::from(var_os("HOME").context("HOME is not set")?).join(".config")
+        PathBuf::from(var_os("HOME").context("HOME is not set")?).join(fallback)
     };
     Ok(base.join("spool"))
 }
 
+/// This person's own Spool folder, shared by every project. Private, like all
+/// that Spool writes.
+pub(crate) fn home() -> Result<PathBuf> {
+    user_dir("XDG_CONFIG_HOME", "APPDATA", ".config")
+}
+
 /// Where Spool keeps what it can make again, for every project of this person.
 pub(crate) fn cache() -> Result<PathBuf> {
-    use std::env::var_os;
-    let base = if let Some(dir) = var_os("XDG_CACHE_HOME") {
-        PathBuf::from(dir)
-    } else if cfg!(windows) {
-        PathBuf::from(var_os("LOCALAPPDATA").context("LOCALAPPDATA is not set")?)
+    let fallback = if cfg!(target_os = "macos") {
+        "Library/Caches"
     } else {
-        let home = PathBuf::from(var_os("HOME").context("HOME is not set")?);
-        home.join(if cfg!(target_os = "macos") {
-            "Library/Caches"
-        } else {
-            ".cache"
-        })
+        ".cache"
     };
-    Ok(base.join("spool"))
+    user_dir("XDG_CACHE_HOME", "LOCALAPPDATA", fallback)
 }
 
 pub fn save<T: Serialize>(path: &Path, value: &T) -> Result<()> {
@@ -103,6 +104,7 @@ pub fn save<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     let raw = serde_json::to_vec_pretty(value)?;
     let mut temp = tempfile::NamedTempFile::new_in(dir)?;
     std::io::Write::write_all(&mut temp, &raw)?;
+    crate::io_counts::written(raw.len());
     replace(temp, path)?;
     sync_directory(dir)
 }
@@ -188,7 +190,10 @@ pub(crate) fn lock_file(path: &Path) -> std::io::Result<File> {
 pub fn lock(path: &Path) -> Result<File> {
     let f = lock_file(path)?;
     match patiently(|| f.try_lock()) {
-        Ok(()) => Ok(f),
+        Ok(()) => {
+            crate::io_counts::locked();
+            Ok(f)
+        }
         Err(fs::TryLockError::WouldBlock) => bail!(BUSY),
         Err(e) => Err(e.into()),
     }
@@ -198,6 +203,7 @@ pub fn lock(path: &Path) -> Result<File> {
 pub(crate) fn wait(path: &Path) -> Result<File> {
     let f = lock_file(path)?;
     f.lock()?;
+    crate::io_counts::locked();
     Ok(f)
 }
 
@@ -208,7 +214,9 @@ pub(crate) fn held(path: &Path) -> bool {
 
 /// Hold a lock file together with other readers.
 pub fn share(f: &File) -> Result<(), fs::TryLockError> {
-    patiently(|| f.try_lock_shared())
+    patiently(|| f.try_lock_shared())?;
+    crate::io_counts::locked();
+    Ok(())
 }
 
 /// A program being started holds a copy of every descriptor until it runs, so a
@@ -230,6 +238,37 @@ pub fn run_dir(state: &Path, id: &str) -> Result<PathBuf> {
     Ok(state.join("runs").join(id))
 }
 
+static LOCAL_RUNS: RwLock<BTreeMap<PathBuf, usize>> = RwLock::new(BTreeMap::new());
+
+pub(crate) struct RunLock {
+    dir: PathBuf,
+    _file: File,
+}
+
+pub(crate) fn lock_run(dir: &Path) -> Result<RunLock> {
+    let file = lock(&dir.join("lock"))?;
+    let dir = dir.to_owned();
+    *LOCAL_RUNS
+        .write()
+        .expect("local runs")
+        .entry(dir.clone())
+        .or_default() += 1;
+    Ok(RunLock { dir, _file: file })
+}
+
+impl Drop for RunLock {
+    fn drop(&mut self) {
+        // Forget the run before dropping its lock. A concurrent read can probe
+        // the file in this gap, but cannot mistake an unlocked run for a live one.
+        let mut runs = LOCAL_RUNS.write().expect("local runs");
+        let count = runs.get_mut(&self.dir).expect("registered run");
+        *count -= 1;
+        if *count == 0 {
+            runs.remove(&self.dir);
+        }
+    }
+}
+
 /// The folder of a run that has started.
 pub fn past_run(state: &Path, id: &str) -> Result<PathBuf> {
     let dir = run_dir(state, id)?;
@@ -237,8 +276,13 @@ pub fn past_run(state: &Path, id: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 
+/// Another version of Spool can work with the same ledger. So none of its types may
+/// refuse a field that it does not know. `keep` saves those for the other one.
 #[derive(Default, Serialize, Deserialize, Clone)]
 pub struct Ledger {
+    #[cfg(test)]
+    #[serde(skip)]
+    pub(crate) _clone_counter: CloneCounter,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude_offer: Option<crate::offers::Evidence>,
     /// Why the last try did not read the credit of Claude Duet. Only for people to read.
@@ -261,6 +305,11 @@ pub struct Ledger {
     /// Workers the operator turned off. A call that already runs finishes.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub off: std::collections::BTreeSet<String>,
+    /// How much of each account Spool may use, if that is not everything.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub uses: crate::share::Choices,
+    #[serde(skip)]
+    pub lost: crate::share::Lost,
     /// Which model each worker last said it works with. Only for people to read,
     /// like what the tools list as their models.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
@@ -279,19 +328,37 @@ pub struct Ledger {
     /// Workers whose last calls broke off. See `rests`.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub rests: Map<crate::rests::Rest>,
+    #[serde(default, skip_serializing_if = "crate::rests::Calls::is_empty")]
+    pub calls: crate::rests::Calls,
     /// Computers without room on their disk. Only a running shift knows them.
     #[serde(skip)]
     pub full: std::collections::BTreeSet<String>,
+    /// Computers that have no room for more work at this moment.
+    #[serde(skip)]
+    pub crowded: std::collections::BTreeSet<String>,
     /// Accounts whose plan is used up before it starts over anyway. Others go first, or
     /// what they have left would be lost.
     #[serde(skip)]
     pub early: std::collections::BTreeSet<String>,
+    /// Accounts whose credit gave its share of the last 24 hours. They get nothing new for
+    /// now, or it would be gone long before it ends.
+    #[serde(skip)]
+    pub given: std::collections::BTreeSet<String>,
     /// What providers just said, also what the rest of this does not count. It goes
     /// into the history of each window.
     #[serde(skip)]
     pub heard: Vec<(String, crate::leftover::Level)>,
+    /// The leader asks, and a person waits for it. It never waits for a job, and an
+    /// agent that gets no jobs may still answer.
+    #[serde(skip)]
+    pub first: bool,
     pub spent: Map<u64>,
     pub pending: Map<Reservation>,
+    /// Sessions on a maker's own computers by the job they do, with their
+    /// account and until when they hold its place. They go on for hours, and
+    /// nothing here waits for them as it does for a call.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub sessions: Map<(String, u64)>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -328,6 +395,27 @@ pub struct Reservation {
     /// Up to version 0.1.8 this was not written down.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<u64>,
+    /// Whether the leader asks. It takes no place away from the jobs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub first: bool,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static LEDGER_CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static RESERVATION_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct CloneCounter;
+
+#[cfg(test)]
+impl Clone for CloneCounter {
+    fn clone(&self) -> Self {
+        LEDGER_CLONES.set(LEDGER_CLONES.get() + 1);
+        Self
+    }
 }
 
 /// A month and some days. A provider that names a later time is not believed.
@@ -335,6 +423,8 @@ const LONGEST_LIMIT: u64 = 35 * 24 * 3600;
 
 /// No call takes longer, and this leaves a minute for its last words.
 pub(crate) const LONGEST: u64 = 3660;
+/// How long a worker may take to end all that it started, in seconds.
+pub(crate) const LAST_WORDS: u64 = 60;
 
 impl Reservation {
     /// When its agents have stopped, whatever happened to them.
@@ -348,7 +438,12 @@ impl Reservation {
         let Ok(dir) = run_dir(state, run) else {
             return true;
         };
-        let works = crate::activity::alive(&dir);
+        let local = LOCAL_RUNS.read().expect("local runs").contains_key(&dir);
+        let works = local || {
+            #[cfg(test)]
+            LIVENESS_PROBES.set(LIVENESS_PROBES.get() + 1);
+            crate::activity::alive(&dir)
+        };
         let late = self.until.is_some_and(|end| end <= now());
         if works != late {
             return works;
@@ -391,6 +486,11 @@ impl Reservation {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static LIVENESS_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Only these windows wait for a collector. A failed poll says nothing about
 /// a local cap that the operator has since put in the place of one.
 fn observed(pool: &Pool, id: &str) -> bool {
@@ -403,6 +503,49 @@ fn observed(pool: &Pool, id: &str) -> bool {
 fn workers(call: &Value) -> impl Iterator<Item = &str> {
     let ids = call["detail"]["workers"].as_array().into_iter().flatten();
     ids.filter_map(Value::as_str)
+}
+
+/// A call on another computer whose shift is gone, and whose workers end once
+/// the connection does. The `ssh` here can live on after a SIGKILL, so whoever
+/// first sees the call ends that group, then gives the worker a minute.
+fn left(state: &Path, ledger: &mut Ledger) {
+    let runs: Vec<String> = ledger.pending.keys().cloned().collect();
+    for run in runs {
+        let Ok(dir) = run_dir(state, &run) else {
+            continue;
+        };
+        if crate::activity::alive(&dir) {
+            continue;
+        }
+        let Ok(rec) = own_record(&dir, &run) else {
+            continue;
+        };
+        let Some(call) = rec.open_end() else {
+            continue;
+        };
+        let ids: Vec<&str> = workers(&rec.events[call]).collect();
+        if ids.is_empty() {
+            continue;
+        }
+        let steps = |id: &str| crate::trace::path(&dir, call, id);
+        // A `.group` file is the agent on this computer. Elsewhere the agent is
+        // not that group, and a missing `.group` is how a remote call is known.
+        if ids
+            .iter()
+            .any(|id| steps(id).with_extension("group").exists())
+        {
+            continue;
+        }
+        if !ids.iter().all(|id| crate::trace::ends(&steps(id))) {
+            continue;
+        }
+        for id in &ids {
+            crate::transport::end(&steps(id).with_extension("link"));
+        }
+        if let Some(pending) = ledger.pending.get_mut(&run) {
+            pending.until = pending.until.map(|until| until.min(now() + LAST_WORDS));
+        }
+    }
 }
 
 /// A time for a person. No countdown, because a job that waits keeps this text.
@@ -480,7 +623,16 @@ impl Ledger {
     }
 
     pub fn balances(&self, pool: &Pool, at: u64) -> Value {
-        let mut rows = self.usage.report(pool, at);
+        self.balances_with(pool, at, None)
+    }
+
+    pub(crate) fn balances_with(
+        &self,
+        pool: &Pool,
+        at: u64,
+        trial: Option<&crate::quota::Usage>,
+    ) -> Value {
+        let mut rows = self.usage.report_with(pool, at, trial);
         if let Some(offer) = &self.claude_offer {
             for id in ["claude-week", "claude-short", "fable"] {
                 if pool.windows.contains_key(id)
@@ -488,6 +640,12 @@ impl Ledger {
                 {
                     rows[id]["benefit_until"] = json!(end);
                 }
+            }
+        }
+        for id in pool.windows.keys() {
+            let kept = self.kept(pool, id, at);
+            if kept > 0 {
+                rows[id]["kept"] = json!(kept);
             }
         }
         for key in &self.unavailable {
@@ -524,15 +682,65 @@ impl Ledger {
         rows
     }
     pub fn load(state: &Path) -> Result<Self> {
-        let path = state.join("capacity.json");
-        if !path.try_exists()? {
-            return Ok(Self::default());
+        loop {
+            match Self::look(state) {
+                Err(err) if waits(state, &err) => {}
+                done => return done,
+            }
         }
-        let mut ledger: Self = read(&path)?;
+    }
+
+    fn look(state: &Path) -> Result<Self> {
+        let path = state.join(LEDGER);
+        let mut ledger = if path.try_exists()? {
+            read(&path)?
+        } else {
+            Self::default()
+        };
+        ledger.lost.state = Some(state.to_owned());
         // An agent that nobody hears from again gives its place back once it has
         // ended.
         ledger.pending.retain(|run, call| call.holds(state, run));
+        ledger.sessions.retain(|_, (_, until)| *until > now());
         Ok(ledger)
+    }
+
+    /// Whether another version wrote something that this one does not know.
+    pub fn newer(state: &Path) -> bool {
+        let known = || {
+            let all: Value = read(&state.join(LEDGER)).ok()?;
+            let known = json!(Self::deserialize(&all).ok()?);
+            Some(keep(&all, &known, &mut known.clone()))
+        };
+        known().unwrap_or(false)
+    }
+
+    fn save(&self, state: &Path) -> Result<()> {
+        let path = state.join(LEDGER);
+        if path.try_exists()? {
+            let raw = fs::read(&path)?;
+            crate::io_counts::read(raw.len());
+            let before: Self = serde_json::from_slice(&raw)?;
+            if serde_json::to_vec_pretty(&before)? != raw {
+                let mut new = json!(self);
+                keep(&serde_json::from_slice(&raw)?, &json!(before), &mut new);
+                return save(&path, &new);
+            }
+        }
+        save(&path, self)
+    }
+
+    fn reservations(&self) -> impl Iterator<Item = &Reservation> {
+        self.pending.values().inspect(|_| {
+            #[cfg(test)]
+            RESERVATION_VISITS.set(RESERVATION_VISITS.get() + 1);
+        })
+    }
+
+    /// The account of each place that is taken.
+    pub fn taken(&self) -> impl Iterator<Item = &String> {
+        let calls = self.reservations().flat_map(|call| &call.groups);
+        calls.chain(self.sessions.values().map(|(group, _)| group))
     }
 
     /// Check only permanent limits on an unfinished route. Renewable meters,
@@ -566,68 +774,224 @@ impl Ledger {
         Ok(true)
     }
 
-    pub fn stage_at(&mut self, pool: &Pool, keys: &[String], at: u64) -> Result<Vec<String>> {
-        let mut active = Map::<u32>::new();
-        for key in self.pending.values().flat_map(|p| &p.groups) {
-            *active.entry(key.clone()).or_default() += 1;
+    /// How many places of this account stand in the way of who asks. The leader has one of
+    /// its own, but not on a computer of one's own, which has room for so many models only.
+    pub(crate) fn busy(&self, pool: &Pool, group: &str) -> usize {
+        let leads =
+            |p: &&Reservation| p.first && !self.first && p.groups.iter().any(|g| g == group);
+        let beside = match pool.groups[group].billing.as_str() {
+            "local" => 0,
+            _ => self.pending.values().filter(leads).count(),
+        };
+        self.taken().filter(|g| *g == group).count() - beside
+    }
+
+    pub(crate) fn occupancy(&self, reservations: bool) -> Occupancy {
+        let mut active = Occupancy::default();
+        for (group, _) in self.sessions.values() {
+            *active.all.entry(group.clone()).or_default() += 1;
         }
-        let others = active.clone();
+        if reservations {
+            for call in self.reservations() {
+                for group in &call.groups {
+                    *active.all.entry(group.clone()).or_default() += 1;
+                }
+                if call.first && !self.first {
+                    for group in call
+                        .groups
+                        .iter()
+                        .collect::<std::collections::BTreeSet<_>>()
+                    {
+                        *active.beside.entry(group.clone()).or_default() += 1;
+                    }
+                }
+            }
+        }
+        active
+    }
+
+    pub fn stage_at(&mut self, pool: &Pool, keys: &[String], at: u64) -> Result<Vec<String>> {
+        let others = self.occupancy(true);
+        let mut staged = std::collections::BTreeMap::new();
         let mut groups = vec![];
         for key in keys {
             let r = &pool.resources[key];
-            let g = &pool.groups[&r.group];
-            ensure!(!self.off.contains(key), "{key} is turned off");
-            if let Some(why) = crate::rehearsal::outgrown(self, pool, key) {
-                anyhow::bail!(why);
-            }
-            ensure!(
-                crate::sign_ins::may(self, pool, key, at),
-                "nobody is signed in for {key}"
-            );
-            if let Some(rest) = crate::rests::until(self, key, at) {
-                let (calls, until) = (rest.calls, clock(rest.until, at));
-                anyhow::bail!("{key} rests until {until}, its last {calls} calls broke off");
-            }
-            ensure!(
-                r.computer().is_none_or(|host| !self.full.contains(host)),
-                "the disk is full where {key} works"
-            );
-            ensure!(
-                g.expires_at.is_none_or(|expiry| expiry > at),
-                "expired group {}",
-                r.group
-            );
-            if let Some(until) = self.paused_until(&r.group, at) {
-                anyhow::bail!("group {} paused until {}", r.group, clock(until, at));
-            }
-            ensure!(
-                !pool.waits(key, &others),
-                "another model works on the computer of {key}"
-            );
-            let count = active.entry(r.group.clone()).or_default();
-            ensure!(*count < g.slots, "no free slots in {}", r.group);
+            let count = staged.entry(&r.group).or_insert(0u32);
+            let active = others.busy(&r.group, &pool.groups[&r.group]) + *count;
+            let used = self.spent.get(&r.group).copied().unwrap_or(0);
+            self.check_stage(pool, key, at, &others, (active, used), None)?;
+            self.charge(pool, key, at)?;
             *count += 1;
-            let used = self.spent.entry(r.group.clone()).or_default();
-            ensure!(
-                g.limit.saturating_sub(*used) >= u64::from(r.units),
-                "quota exhausted in {}",
-                r.group
-            );
-            for id in pool.limits(r) {
-                ensure!(
-                    !self.unavailable.contains(id)
-                        || !observed(pool, id)
-                        || crate::quota::estimates(pool, id)
-                            && self.failures.get(id).is_none_or(|f| !f.disabled),
-                    "collector unavailable for {id}"
-                );
-            }
-            self.usage.charge(pool, key, at)?;
-            *used += u64::from(r.units);
+            self.spent
+                .insert(r.group.clone(), used + u64::from(r.units));
             groups.push(r.group.clone());
         }
         Ok(groups)
     }
+
+    fn check_stage(
+        &self,
+        pool: &Pool,
+        key: &str,
+        at: u64,
+        others: &Occupancy,
+        (active, used): (u32, u64),
+        trial: Option<&crate::quota::Usage>,
+    ) -> Result<()> {
+        let r = &pool.resources[key];
+        let g = &pool.groups[&r.group];
+        ensure!(self.first || !self.off.contains(key), "{key} is turned off");
+        self.may_use(pool, key, at, trial)?;
+        if let Some(why) = crate::rehearsal::outgrown(self, pool, key) {
+            anyhow::bail!(why);
+        }
+        ensure!(
+            crate::sign_ins::may(self, pool, key, at),
+            "nobody is signed in for {key}"
+        );
+        if let Some(rest) = crate::rests::until(self, key, at) {
+            let (calls, until) = (rest.calls, clock(rest.until, at));
+            anyhow::bail!("{key} rests until {until}, its last {calls} calls broke off");
+        }
+        ensure!(
+            r.computer().is_none_or(|host| !self.full.contains(host)),
+            "the disk is full where {key} works"
+        );
+        ensure!(
+            g.expires_at.is_none_or(|expiry| expiry > at),
+            "expired group {}",
+            r.group
+        );
+        if let Some(until) = self.paused_until(&r.group, at) {
+            anyhow::bail!("group {} paused until {}", r.group, clock(until, at));
+        }
+        ensure!(
+            !self.given.contains(&r.group),
+            "the credit of {} gave its share for today",
+            r.group
+        );
+        ensure!(
+            !pool.waits(key, &others.all),
+            "another model works on the computer of {key}"
+        );
+        let places = g.slots + u32::from(self.first && g.billing != "local");
+        ensure!(active < places, "no free slots in {}", r.group);
+        ensure!(
+            g.limit.saturating_sub(used) >= u64::from(r.units),
+            "quota exhausted in {}",
+            r.group
+        );
+        for id in pool.limits(r) {
+            ensure!(
+                !self.unavailable.contains(id)
+                    || !observed(pool, id)
+                    || crate::quota::estimates(pool, id)
+                        && self.failures.get(id).is_none_or(|f| !f.disabled),
+                "collector unavailable for {id}"
+            );
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Occupancy {
+    all: Map<u32>,
+    beside: Map<u32>,
+}
+
+impl Occupancy {
+    pub(crate) fn busy(&self, id: &str, group: &Group) -> u32 {
+        let total = self.all.get(id).copied().unwrap_or(0);
+        match group.billing.as_str() {
+            "local" => total,
+            _ => total - self.beside.get(id).copied().unwrap_or(0),
+        }
+    }
+}
+
+/// A candidate pays for readers and writer, but their slots are never held together.
+#[derive(Default)]
+pub(crate) struct Staging {
+    spent: Map<u64>,
+    usage: crate::quota::Usage,
+}
+
+impl Staging {
+    pub(crate) fn stage(
+        &mut self,
+        ledger: &Ledger,
+        pool: &Pool,
+        keys: &[String],
+        at: u64,
+        others: &Occupancy,
+    ) -> Result<()> {
+        let mut staged = std::collections::BTreeMap::new();
+        for key in keys {
+            let r = &pool.resources[key];
+            let count = staged.entry(&r.group).or_insert(0u32);
+            let active = others.busy(&r.group, &pool.groups[&r.group]) + *count;
+            let used = self
+                .spent
+                .entry(r.group.clone())
+                .or_insert_with(|| ledger.spent.get(&r.group).copied().unwrap_or(0));
+            ledger.check_stage(pool, key, at, others, (active, *used), Some(&self.usage))?;
+            self.usage.charge_from(&ledger.usage, pool, key, at)?;
+            ledger.check_kept(&self.usage, pool, key, at)?;
+            *count += 1;
+            *used += u64::from(r.units);
+        }
+        Ok(())
+    }
+}
+
+const LEDGER: &str = "capacity.json";
+
+/// Put into `new` what stands in `all` and not in `known`, which is as much of it as
+/// this version understands. True if that is more than an empty field.
+fn keep(all: &Value, known: &Value, new: &mut Value) -> bool {
+    let (Some(all), Some(new)) = (all.as_object(), new.as_object_mut()) else {
+        return false;
+    };
+    let mut found = false;
+    for (key, value) in all {
+        if known.get(key).is_some() {
+            found |= new
+                .get_mut(key)
+                .is_some_and(|new| keep(value, &known[key], new));
+        } else {
+            // A known field without anything in it is not written, either.
+            found |= ![json!(null), json!(false), json!(0), json!([]), json!({})].contains(value);
+            new.entry(key).or_insert_with(|| value.clone());
+        }
+    }
+    found
+}
+
+/// Until when this process waits for a ledger that it cannot read.
+static PATIENT: AtomicU64 = AtomicU64::new(0);
+
+/// A shift goes on with what it has until then. One file that another version wrote
+/// would otherwise end it, with all the calls that it waits for.
+pub(crate) fn patient(seconds: u64) {
+    PATIENT.fetch_max(now().saturating_add(seconds), Ordering::AcqRel);
+}
+
+fn waits(state: &Path, err: &anyhow::Error) -> bool {
+    static SAID: AtomicU64 = AtomicU64::new(0);
+    let queue = state.join("queue");
+    if now() >= PATIENT.load(Ordering::Acquire)
+        || crate::queue::ENDED.load(Ordering::Acquire) > 0
+        || queue.join("stop").exists()
+    {
+        return false;
+    }
+    // Every thread comes here every few seconds.
+    if SAID.fetch_max(now() + 60, Ordering::AcqRel) < now() {
+        eprintln!("spool: {err:#}. Everything waits here until that works again");
+    }
+    std::thread::sleep(Duration::from_secs(2));
+    true
 }
 
 pub fn change(state: &Path, f: impl FnOnce(&mut Ledger) -> Result<()>) -> Result<()> {
@@ -647,28 +1011,51 @@ pub(crate) fn change_authorized(
         .create(true)
         .truncate(false)
         .open(state.join("capacity.lock"))?;
-    let _sharing = if let Some(check) = authorize {
-        // Team before capacity. Do not block an operator revoking sharing
-        // while the ledger is busy. Wait alone, then recheck in order.
-        loop {
-            let sharing = check()?;
-            match guard.try_lock() {
-                Ok(()) => break Some(sharing),
-                Err(fs::TryLockError::WouldBlock) => {
-                    drop(sharing);
-                    guard.lock()?;
-                    guard.unlock()?;
+    let (_sharing, mut ledger) = loop {
+        let sharing = if let Some(check) = authorize {
+            // Team before capacity. Do not block an operator revoking sharing
+            // while the ledger is busy. Wait alone, then recheck in order.
+            loop {
+                let sharing = check()?;
+                match guard.try_lock() {
+                    Ok(()) => break Some(sharing),
+                    Err(fs::TryLockError::WouldBlock) => {
+                        drop(sharing);
+                        guard.lock()?;
+                        guard.unlock()?;
+                    }
+                    Err(fs::TryLockError::Error(e)) => return Err(e.into()),
                 }
-                Err(fs::TryLockError::Error(e)) => return Err(e.into()),
+            }
+        } else {
+            guard.lock()?;
+            None
+        };
+        match Ledger::look(state) {
+            Ok(ledger) => break (sharing, ledger),
+            Err(err) => {
+                // Whoever can repair it needs the lock.
+                guard.unlock()?;
+                drop(sharing);
+                if !waits(state, &err) {
+                    return Err(err);
+                }
             }
         }
-    } else {
-        guard.lock()?;
-        None
     };
-    let mut ledger = Ledger::load(state)?;
+    crate::io_counts::locked();
+    left(state, &mut ledger);
+    let known = ledger.usage.credited();
     f(&mut ledger)?;
-    save(&state.join("capacity.json"), &ledger)?;
+    // A shift of 0.1.12 or older refuses the whole file for one new field, and ends.
+    // It leaves no `worker.json`.
+    let queue = crate::queue::Queue::new(state);
+    ensure!(
+        known || !ledger.usage.credited() || queue.speaks() || !queue.consumer_active()?,
+        "the shift that runs here is from another version of Spool, and what this writes could \
+         end it. Stop it with `spool queue stop`, start it again with this version, then repeat this"
+    );
+    ledger.save(state)?;
     // Work can go on without knowing how it was before.
     let _ = crate::leftover::keep(state, &ledger);
     Ok(())
@@ -703,6 +1090,9 @@ pub struct Record {
     // checkpoint, separate from metadata-only trace events.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub hint_ids: std::collections::BTreeMap<u8, Vec<String>>,
+    /// What the map told a leader after each round. A resumed one reads the same.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub looked: std::collections::BTreeMap<u8, Value>,
 }
 
 /// A record up to its replies. They are most of it and come after all that a
@@ -723,9 +1113,11 @@ pub(crate) fn record_head<T: serde::de::DeserializeOwned>(path: &Path, most: u64
             && let head = [&raw[..from + at], b"\"replies\": {}}"].concat()
             && let Ok(record) = serde_json::from_slice(&head)
         {
+            crate::io_counts::read(end);
             return Ok(record);
         }
         if got == 0 {
+            crate::io_counts::read(end);
             ensure!(end as u64 <= most, "run is too large");
             return Ok(serde_json::from_slice(&raw[..end])?);
         }
@@ -846,7 +1238,11 @@ impl Record {
 
     pub fn event(&mut self, dir: &Path, kind: &str, detail: Value) -> Result<()> {
         self.note(kind, detail);
-        save(&dir.join("record.json"), self)
+        save(&dir.join("record.json"), self)?;
+        if !self.open() {
+            crate::trace::remember_finished(dir, self);
+        }
+        Ok(())
     }
 
     /// An event that is saved together with the next one.
@@ -858,7 +1254,23 @@ impl Record {
 
     /// Whether something can still become of it.
     pub(crate) fn open(&self) -> bool {
-        matches!(self.status.as_str(), "running" | "paused" | "uncertain")
+        matches!(
+            self.status.as_str(),
+            "running" | "paused" | "uncertain" | "held"
+        )
+    }
+
+    pub(crate) fn worker_recovered(&self, ledger: &Ledger) -> bool {
+        self.events
+            .iter()
+            .rev()
+            .find(|e| e["event"] != "pool_changed")
+            .is_some_and(|e| {
+                e["event"] == "held"
+                    && e["detail"]["answers"]
+                        .as_u64()
+                        .is_some_and(|n| ledger.calls.answers > n)
+            })
     }
 
     /// What became of it, given whether a Spool works on it.
@@ -960,7 +1372,12 @@ pub fn tree_hash(dir: &Path) -> Result<String> {
 /// The record in the folder of a run. In a copied folder it names another run,
 /// whose reservation is not covered by the lock of this one.
 fn own_record(dir: &Path, id: &str) -> Result<Record> {
-    let rec: Record = read(&dir.join("record.json"))?;
+    let path = dir.join("record.json");
+    ensure!(
+        path.symlink_metadata()?.is_file(),
+        "the record of {id} is not a regular file"
+    );
+    let rec: Record = read(&path)?;
     ensure!(rec.id == id, "the record of {id} belongs to another run");
     Ok(rec)
 }
@@ -1154,6 +1571,47 @@ mod tests {
     }
 
     #[test]
+    fn capacity_liveness_at_scale() -> Result<()> {
+        for total in [10, 100, 1_000] {
+            let state = tempfile::tempdir()?;
+            let state = state.path();
+            let call = || Reservation {
+                groups: vec!["account".into()],
+                step: 1,
+                role: "writer".into(),
+                total_units: 1,
+                until: Some(now() + LONGEST),
+                first: false,
+            };
+            let mut ledger = Ledger::default();
+            let mut guards = vec![];
+            for n in 0..=total {
+                let id = format!("run-{n}");
+                let dir = run_dir(state, &id)?;
+                fs::create_dir_all(&dir)?;
+                guards.push(lock_run(&dir)?);
+                if n != total {
+                    ledger.pending.insert(id, call());
+                }
+            }
+            ledger.save(state)?;
+            LIVENESS_PROBES.set(0);
+            let id = format!("run-{total}");
+            change(state, |ledger| {
+                assert_eq!(ledger.pending.len(), total);
+                ledger.pending.insert(id.clone(), call());
+                Ok(())
+            })?;
+            let reserve = LIVENESS_PROBES.replace(0);
+            release(state, &id)?;
+            let settle = LIVENESS_PROBES.get();
+            println!("{total} pending reservations: reserve={reserve}, settle={settle}");
+            assert_eq!((reserve, settle), (0, 0));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_call_keeps_its_place_as_long_as_its_agent_may_work() -> Result<()> {
         let state = tempfile::tempdir()?;
         let state = state.path();
@@ -1176,6 +1634,38 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn a_dropped_run_lock_goes_through_recovery_on_the_next_load() -> Result<()> {
+        let state = tempfile::tempdir()?;
+        let state = state.path();
+        let dir = called(state, now(), Some(1));
+        let waits = lock_run(&dir)?;
+        LIVENESS_PROBES.set(0);
+        assert!(Ledger::load(state)?.pending.contains_key("job"));
+        assert_eq!(LIVENESS_PROBES.get(), 0);
+        drop(waits);
+        assert!(!Ledger::load(state)?.pending.contains_key("job"));
+        assert_eq!(LIVENESS_PROBES.get(), 1);
+        assert_eq!(Ledger::load(state)?.spent["account"], 1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_session_elsewhere_has_a_place_until_its_time_is_up() -> Result<()> {
+        let (p, state) = (pool(), tempfile::tempdir()?);
+        let path = state.path().join("capacity.json");
+        for (until, free) in [(now() + 60, false), (now(), true)] {
+            let sessions = json!({"job":["account", until]});
+            save(&path, &json!({"spent":{},"pending":{},"sessions":sessions}))?;
+            let mut ledger = Ledger::load(state.path())?;
+            let report = crate::meter::usage(&p, state.path(), false, &[], &[], &[])?;
+            assert_eq!(report["groups"]["account"]["active"], u8::from(!free));
+            let mut fits = |id: &str| ledger.stage_at(&p, &[id.into()], now()).is_ok();
+            assert_eq!((fits("alias"), fits("backup")), (free, true));
+        }
+        Ok(())
+    }
+
     fn pool() -> Pool {
         let pool: Pool = serde_json::from_value(json!({
             "version":1,"default":"solo",
@@ -1191,6 +1681,74 @@ mod tests {
         })).unwrap();
         pool.validate().unwrap();
         pool
+    }
+
+    #[test]
+    fn occupancy_matches_busy_for_leader_reservations() {
+        let pool = pool();
+        for first in [false, true] {
+            let mut ledger = Ledger {
+                first,
+                ..Ledger::default()
+            };
+            ledger.pending.insert(
+                "leader".into(),
+                Reservation {
+                    groups: vec!["account".into(), "account".into(), "other".into()],
+                    step: 1,
+                    role: "readers".into(),
+                    total_units: 3,
+                    until: None,
+                    first: true,
+                },
+            );
+            ledger
+                .sessions
+                .insert("session".into(), ("account".into(), 10));
+            let occupancy = ledger.occupancy(true);
+            for (id, group) in &pool.groups {
+                assert_eq!(occupancy.busy(id, group) as usize, ledger.busy(&pool, id));
+            }
+        }
+    }
+
+    #[test]
+    fn a_leader_has_a_place_beside_the_jobs_and_takes_none_from_them() {
+        let (pool, call) = (pool(), |first| Reservation {
+            groups: vec!["account".into(), "other".into()],
+            step: 1,
+            role: "writer".into(),
+            total_units: 1,
+            until: None,
+            first,
+        });
+        let fits = |running: &[bool], first: bool, key: &str| {
+            let mut ledger = Ledger {
+                first,
+                ..Ledger::default()
+            };
+            for (n, first) in running.iter().enumerate() {
+                ledger.pending.insert(n.to_string(), call(*first));
+            }
+            ledger.off.insert("alias".into());
+            ledger.stage_at(&pool, &[key.to_owned()], 1).is_ok()
+        };
+        // It never waits for a job, also where jobs get no work. One question at a time.
+        assert!(fits(&[false], true, "alias"));
+        assert!(!fits(&[], false, "alias"));
+        assert!(!fits(&[false, true], true, "alias"));
+        // A job finds its place free, although the leader works there.
+        let mut roomy = pool.clone();
+        roomy.resources.get_mut("primary").unwrap().windows.clear();
+        let mut ledger = Ledger::default();
+        ledger.pending.insert("lead".into(), call(true));
+        let keys = ["primary".to_owned()];
+        assert!(ledger.clone().stage_at(&roomy, &keys, 1).is_ok());
+        ledger.pending.insert("job".into(), call(false));
+        assert!(ledger.stage_at(&roomy, &keys, 1).is_err());
+        // A computer of one's own only has room for so many models.
+        assert!(!fits(&[false], true, "backup"));
+        assert!(!fits(&[true], false, "backup"));
     }
 
     #[test]

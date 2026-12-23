@@ -19,10 +19,10 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "release"))
 import changelog  # noqa: E402
-from spool_release import PLATFORMS, REPO, ReleaseError, api, check_versions, names, require, run  # noqa: E402
+from spool_release import PLATFORMS, REPO, ReleaseError, api, app_name, asset_names, check_versions, names, require, run  # noqa: E402
 
-# Two files per system, the source, the checksums and the provenance.
-ASSETS = 2 * len(PLATFORMS) + 3
+# What the build of each system leaves, the source, the checksums and the provenance.
+ASSETS = sum(len(asset_names("v0.0.0", target)) for target in PLATFORMS) + 3
 VERSIONED = ("Cargo.toml", "Cargo.lock", "desktop/src-tauri/Cargo.toml", "desktop/src-tauri/Cargo.lock",
              "desktop/src-tauri/tauri.conf.json", "desktop/package.json", "desktop/package-lock.json",
              "docs/releases.md")
@@ -173,6 +173,7 @@ def commit(message, files, change):
 
 def checksums(tag):
     """SHA-256 of every file of a public release, from its SHA256SUMS."""
+    require(re.fullmatch(r"v\d+\.\d+\.\d+", tag), f"Unexpected release tag: {tag}.")
     text = run("gh", "release", "download", tag, "--repo", REPO, "--pattern", "SHA256SUMS",
                "--output", "-", timeout=120)
     found = {}
@@ -185,6 +186,8 @@ def checksums(tag):
 
 def formula_text(tag, sums):
     """The Homebrew formula for this release, with a checksum for each system."""
+    require(re.fullmatch(r"v\d+\.\d+\.\d+", tag), f"Unexpected release tag: {tag}.")
+
     def chunk(system):
         rows = []
         for os_name, cpu, target in BREW:
@@ -247,6 +250,10 @@ def website(release):
     apps = {target: files.get(names(release["tag_name"], target)[1]) for target in PLATFORMS}
     if None in apps.values():
         return None  # Somebody made it by hand.
+    # People get the disk image of a Mac app. The zip is for updates.
+    images = {target: files.get(app["name"].replace(".app.zip", ".dmg")) for target, app in apps.items()}
+    if None not in images.values():
+        apps = images
     text = json.dumps({
         "version": release["tag_name"][1:],
         "date": release["published_at"][:10],
@@ -374,7 +381,7 @@ def notes(tag, before, release):
     # Without an entry somebody tagged it by hand.
     first, _, rest = (text or f"[What changed]({changelog.SOURCE}/compare/{before}...{tag})").partition("\n\n")
     files = f"https://github.com/{REPO}/releases/download/{tag}"
-    rows = "\n".join(f"| {system} | [{app}]({files}/{names(tag, target)[1]}) | [spool]({files}/{names(tag, target)[0]}) |"
+    rows = "\n".join(f"| {system} | [{app}]({files}/{app_name(tag, target)}) | [spool]({files}/{names(tag, target)[0]}) |"
                      for target, (system, app) in SYSTEMS.items())
     docs = f"https://github.com/{REPO}/blob/{tag}/docs"
     return f"""Spool turns the coding agents, models and computers you already have into one team. {first}
@@ -494,7 +501,8 @@ def publish(given, every=0):
     if release and not release["draft"]:
         return say(f"{tag} was published by another run.")
     require(release, f"Expected a draft of {tag}.")
-    require(len(release["assets"]) == ASSETS, f"{tag} has {len(release['assets'])} files instead of {ASSETS}.")
+    require(len(release["assets"]) == ASSETS,
+            f"{tag} has {len(release['assets'])} files instead of {ASSETS}. Delete the draft and run this again.")
     subprocess.run(["gh", "release", "edit", tag, "--repo", REPO, "--draft=false", "--latest", "--notes-file", "-"],
                    input=notes(tag, before, release).encode(), cwd=ROOT, check=True, stdout=subprocess.DEVNULL, timeout=120)
     say(f"Published https://github.com/{REPO}/releases/tag/{tag}")

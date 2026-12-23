@@ -1,0 +1,429 @@
+//! What Spool says when something stands still, and what it leaves to its own loop.
+//! The state of a loop is made up in the shape that a real one had.
+use serde_json::{Value, json};
+use std::{
+    fs::{self, File},
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+const MINUTE: u64 = 60;
+
+fn now() -> u64 {
+    let time = SystemTime::now().duration_since(UNIX_EPOCH);
+    time.unwrap().as_secs()
+}
+
+/// A factory whose loop runs, as far as anybody can tell from its files.
+struct Factory {
+    dir: tempfile::TempDir,
+    _runs: File,
+}
+
+impl Factory {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let group = json!({"billing":"local","spare":false,"slots":8,"limit":100});
+        let worker =
+            |group: &str| json!({"group":group,"units":1,"context_bytes":8192,"command":["true"]});
+        let pool = json!({"version":1,"default":"a","groups":{"a":group,"b":group},
+            "resources":{"a":worker("a"),"b":worker("b")},
+            "actions":{"a":{"writer":"a"},"b":{"writer":"b"}}});
+        fs::write(root.join("pool.json"), pool.to_string()).unwrap();
+        fs::create_dir_all(root.join(".spool/improve/main")).unwrap();
+        let runs = File::create(root.join(".spool/improve/main/lock")).unwrap();
+        runs.lock().unwrap();
+        Self { dir, _runs: runs }
+    }
+
+    fn state(&self) -> std::path::PathBuf {
+        self.dir.path().join(".spool")
+    }
+
+    /// Somebody has looked for that long already.
+    fn looked(&self, minutes: u64) {
+        let look = json!({"as_of":now(),"began":now() - minutes * MINUTE,"events":[]});
+        fs::write(self.state().join("still.json"), look.to_string()).unwrap();
+    }
+
+    fn loop_is(&self, log: &[Value], more: Value) {
+        let mut progress = json!({"serial":1,"granted":0,"areas":{},"log":log});
+        let all = progress.as_object_mut().unwrap();
+        all.extend(more.as_object().unwrap().clone());
+        let path = self.state().join("improve/main/progress.json");
+        fs::write(path, progress.to_string()).unwrap();
+    }
+
+    fn cli(&self, args: &[&str]) -> std::process::Output {
+        let mut spool = Command::new(env!("CARGO_BIN_EXE_spool"));
+        let spool = spool.current_dir(self.dir.path()).args(args);
+        spool.env("HOME", self.dir.path()).output().unwrap()
+    }
+
+    /// What a short shift finds.
+    fn finds(&self) -> Vec<Value> {
+        let written = || {
+            fs::metadata(self.state().join("still.json"))
+                .and_then(|m| m.modified())
+                .ok()
+        };
+        let before = written();
+        let mut shift = Command::new(env!("CARGO_BIN_EXE_spool"));
+        shift
+            .current_dir(self.dir.path())
+            .env("HOME", self.dir.path());
+        shift
+            .args(["queue", "work", "--for-seconds", "60"])
+            .stdout(Stdio::null());
+        let mut shift = shift.spawn().unwrap();
+        while written().is_none() || written() == before {
+            assert!(shift.try_wait().unwrap().is_none(), "the shift ended");
+            thread::sleep(Duration::from_millis(20));
+        }
+        let found = self.status(&["queue", "status"])["still"].clone();
+        let whole = self.status(&["status"])["still"].clone();
+        self.cli(&["queue", "stop"]);
+        assert!(shift.wait().unwrap().success());
+        assert_eq!(whole, found);
+        found.as_array().cloned().unwrap_or_default()
+    }
+
+    fn status(&self, args: &[&str]) -> Value {
+        serde_json::from_slice(&self.cli(args).stdout).unwrap()
+    }
+}
+
+/// So many changes that came to a state so many minutes ago.
+fn changes(state: &str, count: usize, minutes: u64) -> Vec<Value> {
+    let change = |n| {
+        json!({"job":format!("improve-main-{state}-{minutes}-{n}"),"area":"a","angle":"defect",
+            "state":state,"at":now() - minutes * MINUTE})
+    };
+    (0..count).map(change).collect()
+}
+
+fn says(row: &Value) -> &str {
+    row["says"].as_str().unwrap()
+}
+
+#[test]
+fn changes_that_wait_while_nothing_lands_are_the_first_line_with_the_reason() {
+    let factory = Factory::new();
+    // Something landed every other minute. Then one change failed a check, and 43
+    // others waited for it for more than an hour, with 16 agents idle.
+    let mut log: Vec<_> = (70..90)
+        .flat_map(|at| changes("landed", 2, 2 * at - 66))
+        .collect();
+    log.extend(changes("landing", 43, 73));
+    factory.looked(300);
+    factory.loop_is(&log, json!({}));
+    let found = factory.finds();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0]["kind"], "landing");
+    assert_eq!(found[0]["places"], 16);
+    assert!(
+        says(&found[0]).starts_with("Nothing landed for 73 minutes: "),
+        "{}",
+        found[0]
+    );
+    let first = &found[0];
+    assert_eq!(
+        (&first["turn"], &first["said"]),
+        (&json!(true), &Value::Null)
+    );
+    assert_eq!(first["evidence"]["waiting"], 43);
+    // It was the formatter, and that change is out. The others wait less long, but
+    // nothing has landed since, so it is still the same standstill.
+    let mut broke = changes("broke", 1, 1);
+    broke[0]["why"] = json!("These checks failed with it: style in /home/somebody/project");
+    log.truncate(40);
+    log.extend(changes("landing", 42, 50));
+    log.extend(broke.clone());
+    factory.loop_is(&log, json!({}));
+    let next = &factory.finds()[0];
+    assert_eq!(next["id"], first["id"]);
+    assert_eq!(
+        says(next),
+        "Nothing landed for 73 minutes: these checks failed with it: style in …. Spool set \
+         that change aside and goes on with the others."
+    );
+    assert_eq!(next["what"], "Nothing landed for 73 minutes");
+    // Whoever acts on it can tell Spool's words from those of others, and a command
+    // from a sentence.
+    assert_eq!(next["why"], "a change failed a check with the others");
+    let said = json!({"by":"a check","text":"these checks failed with it: style in …"});
+    assert_eq!(next["said"], said);
+    assert_eq!(next["evidence"]["job"], broke[0]["job"]);
+    assert_eq!(next["helps"][0], json!({"run":["improve","status"]}));
+    assert!(next["helps"][1]["say"].is_string());
+    // Something landed. Now anybody can say how long it took.
+    assert!(!factory.state().join("stills.jsonl").exists());
+    log.extend(changes("landed", 9, 0));
+    factory.loop_is(&log, json!({}));
+    assert_eq!(factory.finds(), [] as [Value; 0]);
+    let past = fs::read_to_string(factory.state().join("stills.jsonl")).unwrap();
+    let past: Value = serde_json::from_str(&past).unwrap();
+    assert_eq!(past["id"], first["id"]);
+    assert!(past["ended"].as_u64().unwrap() >= first["since"].as_u64().unwrap() + 73 * MINUTE);
+}
+
+#[test]
+fn a_loop_that_usually_lands_seldom_may_take_longer() {
+    let factory = Factory::new();
+    let mut log: Vec<_> = (1..9).flat_map(|n| changes("landed", 3, 30 * n)).collect();
+    log.extend(changes("landing", 2, 30));
+    factory.looked(300);
+    factory.loop_is(&log, json!({}));
+    assert_eq!(factory.finds(), [] as [Value; 0]);
+}
+
+#[test]
+fn a_loop_that_hangs_is_noticed_from_outside_and_becomes_a_defect_once() {
+    let factory = Factory::new();
+    let progress = factory.state().join("improve/main/progress.json");
+    let hangs = |minutes: u64| {
+        factory.loop_is(&[], json!({}));
+        let file = File::options().write(true).open(&progress).unwrap();
+        let then = SystemTime::now() - Duration::from_secs(minutes * MINUTE);
+        file.set_modified(then).unwrap();
+    };
+    let defect = factory.state().join("defects/still-round.json");
+    // Nobody looked before, or this computer slept. So it can have been busy.
+    hangs(75);
+    assert_eq!(factory.finds(), [] as [Value; 0]);
+    factory.looked(300);
+    hangs(20);
+    let found = factory.finds();
+    assert!(says(&found[0]).starts_with("The improvement loop stood still for 20 minutes: "));
+    assert!(!defect.exists());
+    // Spool could not end it.
+    hangs(75);
+    factory.finds();
+    let idea: (String, String) = serde_json::from_slice(&fs::read(&defect).unwrap()).unwrap();
+    assert_eq!(idea.0, "src/queue/improve.rs");
+    assert!(idea.1.contains("stood still for 75 minutes") && idea.1.contains("16 agents"));
+    assert_eq!(factory.finds()[0]["turn"], true);
+    // The loop took it. The same goes on, and that is no new idea.
+    fs::remove_file(&defect).unwrap();
+    factory.finds();
+    assert!(!defect.exists());
+}
+
+#[test]
+fn a_request_that_stays_open_and_a_release_that_fails_say_so() {
+    let factory = Factory::new();
+    let delivery = |stage: &str, more: Value| {
+        let mut all = json!({"stage":stage,"at":now(),"commit":"","merged":1,"number":162});
+        all.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        json!({"delivery":all})
+    };
+    let since = |kind: &str, key: &str, minutes: u64| {
+        let row = json!({"kind":kind,"key":key,"since":now() - minutes * MINUTE,"places":0,"why":"","does":""});
+        let look = json!({"as_of":now(),"began":now() - 600 * MINUTE,"events":[],"young":[row]});
+        fs::write(factory.state().join("still.json"), look.to_string()).unwrap();
+    };
+    // It is sent again and again, because `main` moves. That is still the same request.
+    since("request", "main-162", 100);
+    factory.loop_is(
+        &[],
+        delivery(
+            "checking",
+            json!({"why":"What failed on GitHub runs once more"}),
+        ),
+    );
+    assert_eq!(
+        says(&factory.finds()[0]),
+        "A pull request of the loop is open for 100 minutes: what failed on GitHub runs once \
+         more. Spool merges it once its checks pass."
+    );
+    since("request", "main-161", 100);
+    assert_eq!(factory.finds(), [] as [Value; 0]);
+    since("release", "main", 45);
+    let failed = json!({"then":"abc","why":"the follow-up failed: see /home/somebody/shipped.log"});
+    factory.loop_is(&[], delivery("idle", failed));
+    assert_eq!(
+        says(&factory.finds()[0]),
+        "What follows a merge did not work for 45 minutes: the command in `then` failed. Spool \
+         runs it again every five minutes."
+    );
+}
+
+#[test]
+fn agents_that_fail_since_the_pool_changed_are_one_event_at_once() {
+    let factory = Factory::new();
+    let since = now() - 5 * MINUTE;
+    let rest = json!({"calls":3,"since":since,"family":"fix","others":false,"lately":[3,900]});
+    let calls = json!({"pool":"new","before":"old","changed_at":since,"answered":{}});
+    let ledger = json!({"spent":{},"pending":{},"rests":{"a":rest,"b":rest},"calls":calls});
+    fs::write(factory.state().join("capacity.json"), ledger.to_string()).unwrap();
+    let found = factory.finds();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(
+        says(&found[0]),
+        "a and b gave no answer for 5 minutes: all 6 calls since the pool changed broke off \
+         within 1 second. Look at what the last change of the pool did to them."
+    );
+    assert_eq!(
+        (&found[0]["key"], &found[0]["turn"]),
+        (&json!("pool"), &json!(false))
+    );
+    // What helps one worker is no command for the pool.
+    let helps = found[0]["helps"].as_array().unwrap();
+    assert!(helps.iter().all(|help| help["run"].is_null()));
+}
+
+#[test]
+fn a_shift_that_hangs_itself_is_noticed_by_whoever_asks() {
+    let factory = Factory::new();
+    fs::create_dir_all(factory.state().join("queue")).unwrap();
+    let shift = File::create(factory.state().join("queue/worker.lock")).unwrap();
+    let look = |minutes: u64| {
+        let at = now() - minutes * MINUTE;
+        let look = json!({"as_of":at,"began":at,"events":[]});
+        fs::write(factory.state().join("still.json"), look.to_string()).unwrap();
+        factory.status(&["queue", "status"])["still"].clone()
+    };
+    // It has ended, so nobody looks and nothing stands still.
+    assert_eq!(look(12), Value::Null);
+    shift.lock().unwrap();
+    assert!(says(&look(12)[0]).starts_with("The queue stood still for 12 minutes: "));
+    assert_eq!(look(1), Value::Null);
+}
+
+#[test]
+fn a_person_reads_it_before_everything_else() {
+    let factory = Factory::new();
+    fs::create_dir_all(factory.state().join("queue")).unwrap();
+    let shift = File::create(factory.state().join("queue/worker.lock")).unwrap();
+    shift.lock().unwrap();
+    let row = json!({"kind":"landing","key":"main","since":now() - 40 * MINUTE,"places":3,
+        "why":"a check fails","does":"Spool set it aside."});
+    let look = json!({"as_of":now(),"began":now() - 600 * MINUTE,"events":[row]});
+    fs::write(factory.state().join("still.json"), look.to_string()).unwrap();
+    let table = String::from_utf8(factory.cli(&["status", "--table"]).stdout).unwrap();
+    let first = "Nothing landed for 40 minutes: a check fails. Spool set it aside.\n\nSpool  ·";
+    assert!(table.starts_with(first), "{table}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_crash_that_the_system_wrote_down_is_told_and_becomes_a_defect_once() {
+    let factory = Factory::new();
+    let reports = factory.dir.path().join("Library/Logs/DiagnosticReports");
+    fs::create_dir_all(&reports).unwrap();
+    let crash = |name: &str, program: &str, seconds: i64| {
+        let frame = |symbol: &str| json!({"symbol":symbol});
+        let data = json!({"procName":program, "parentProc":"launchd",
+            "procPath":"/Users/somebody/spool", "exception":{"signal":"SIGSEGV"},
+            "faultingThread":0, "threads":[{"frames":[frame("_platform_memmove"),
+                frame("_RNvNtCscHMvH7jFKnv_5spool5queue4work")]}]});
+        let path = reports.join(name);
+        fs::write(&path, format!("{}\n{data}", json!({"app_name":program}))).unwrap();
+        let file = File::options().write(true).open(path).unwrap();
+        let by = Duration::from_secs(seconds.unsigned_abs());
+        let now = SystemTime::now();
+        file.set_modified(if seconds < 0 { now - by } else { now + by })
+            .unwrap();
+    };
+    // One from before the shift is no news, and neither is that of a stranger.
+    crash("old.ips", "spool", -600);
+    crash("other.ips", "Mail", 5);
+    assert_eq!(factory.finds(), [] as [Value; 0]);
+    crash("new.ips", "spool", 5);
+    let found = factory.finds();
+    let says = says(&found[0]);
+    let line = " ago: SIGSEGV at spool::queue::work. Spool goes on without it.";
+    assert!(
+        says.starts_with("A process of Spool crashed ") && says.ends_with(line),
+        "{says}"
+    );
+    assert_eq!((found.len(), &found[0]["turn"]), (1, &json!(true)));
+    let defect = factory.state().join("defects/still-crash-queue.json");
+    let idea: (String, String) = serde_json::from_slice(&fs::read(&defect).unwrap()).unwrap();
+    assert_eq!(idea.0, "src/queue.rs");
+    assert!(
+        idea.1.contains("SIGSEGV") && !idea.1.contains("somebody"),
+        "{}",
+        idea.1
+    );
+    fs::remove_file(&defect).unwrap();
+    factory.finds();
+    assert!(!defect.exists());
+}
+
+#[test]
+fn nothing_new_starts_while_macos_cannot_look_at_new_programs() {
+    // It crashed twice within nine seconds and was held back. Every new program hung, and
+    // after some minutes macOS ended the session, with all that worked in it.
+    let factory = Factory::new();
+    let root = factory.dir.path();
+    fs::write(root.join("code"), "old").unwrap();
+    let mission = json!({"version":1,"root":".","files":["code"],"writable":["code"],
+        "family":"test","goal":"repair","timeout_ms":9000,"budget":1,"attempts":1,
+        "verify":["false"]});
+    fs::write(root.join("m.json"), mission.to_string()).unwrap();
+    assert!(
+        factory
+            .cli(&["queue", "add", "m.json", "--id", "next"])
+            .status
+            .success()
+    );
+    let reports = root.join("reports");
+    fs::create_dir(&reports).unwrap();
+    let data = json!({"procName":"syspolicyd","procLaunch":"2026-12-23 02:07:49.9 -0500",
+        "captureTime":"2026-12-23 02:07:58.6 -0500","throttleTimeout":15});
+    let path = reports.join("syspolicyd-2026-12-23-020759.ips");
+    fs::write(&path, format!("{{}}\n{data}")).unwrap();
+    // It is back 67 seconds after that crash, which is 10 seconds from now.
+    let file = File::options().write(true).open(path).unwrap();
+    file.set_modified(SystemTime::now() - Duration::from_secs(57))
+        .unwrap();
+
+    let spool = |args: &[&str]| {
+        let mut spool = Command::new(env!("CARGO_BIN_EXE_spool"));
+        spool.current_dir(root).args(args);
+        spool.env("HOME", root).env("SPOOL_TEST_REPORTS", &reports);
+        spool
+    };
+    // A check starts programs as well, whoever asked for it.
+    let app = root.join("app");
+    fs::create_dir(&app).unwrap();
+    let ran = root.join("ran");
+    let checks = json!({"version":1,"groups":[{"id":"one","run":["touch",ran],"needs":["*"]}]});
+    fs::write(app.join("checks.json"), checks.to_string()).unwrap();
+    let init = Command::new("git").arg("-C").arg(&app).arg("init").output();
+    assert!(init.unwrap().status.success());
+    let mut check = spool(&["check"]);
+    let check = check.current_dir(&app).stdin(Stdio::null());
+    let mut check = check.stdout(Stdio::null()).spawn().unwrap();
+    let status = || {
+        let out = spool(&["queue", "status"]).output().unwrap();
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let mut shift = spool(&["queue", "work", "--for-seconds", "60"]);
+    let mut shift = shift.stdout(Stdio::null()).spawn().unwrap();
+    thread::sleep(Duration::from_secs(3));
+    let now = status();
+    assert_eq!(now["consumer_active"], true);
+    assert_eq!(now["jobs"][0]["status"], "queued");
+    assert!(!ran.exists());
+    assert_eq!(
+        says(&now["still"][0]),
+        "macOS could start no new program for 1 minute: the part of macOS that looks at each \
+         of them has crashed. What runs goes on, and Spool starts nothing new for 1 minute."
+    );
+    // Nobody has to do anything for it to go on.
+    let end = SystemTime::now() + Duration::from_secs(40);
+    while status()["jobs"][0]["status"] == "queued" {
+        assert!(SystemTime::now() < end, "it goes on");
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert!(status()["still"].is_null());
+    assert!(check.wait().unwrap().success() && ran.exists());
+    factory.cli(&["queue", "stop"]);
+    assert!(shift.wait().unwrap().success());
+}

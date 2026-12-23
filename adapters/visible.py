@@ -293,13 +293,31 @@ class _ReadFailed(ValueError):
     pass
 
 
+class _UnsupportedPlatform(ValueError):
+    pass
+
+
+def _problem(error, target, fallback):
+    if isinstance(error, _UnsupportedPlatform):
+        return "Reading the browser directly is only supported on macOS."
+    if isinstance(error, _ReadFailed):
+        return (f"The browser read failed. Open the {target} in the front tab, allow "
+                "Automation and JavaScript from Apple Events, and retry.")
+    if isinstance(error, subprocess.TimeoutExpired):
+        return ("The browser did not answer in time. Check for a macOS permission prompt "
+                "or a hung browser and retry.")
+    return fallback
+
+
 def require(ok):
     if not ok:
         raise ValueError()
 
 
 def _read(browser, script, url, limit, *extra):
-    require(sys.platform == "darwin" and browser in ("chrome", "safari"))
+    if sys.platform != "darwin":
+        raise _UnsupportedPlatform()
+    require(browser in ("chrome", "safari"))
     argv = ["/usr/bin/osascript", "-l", "JavaScript", "-e", script, browser, url, *extra]
     with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin"}) as process:
@@ -348,10 +366,12 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
             require(isinstance(row, list) and len(row) == width)
             require(all(isinstance(s, str) and s.isprintable() and len(s) <= 256 for s in row))
             if source == "claude":
-                require(row[0] in _LABELS and row[1] and row[2].startswith("Resets "))
+                require(row[0] in _LABELS and row[2].startswith("Resets "))
+                require(re.fullmatch(r"[0-9]{1,3}(\.[0-9]{1,9})?%( used| remaining)?", row[1]))
         return rows
-    except Exception:
-        raise ValueError("No matching visible usage dashboard.") from None
+    except Exception as error:
+        message = _problem(error, "usage dashboard", "No matching visible usage dashboard.")
+        raise ValueError(message) from None
 
 
 def remaining(value, args):
@@ -414,14 +434,9 @@ def main(argv):
     except _ExpiredReset:
         problem = ("The reset time has passed. Set --reset-at to a future Unix timestamp "
                    "and retry.")
-    except _ReadFailed:
-        problem = ("The browser read failed. Open the --url page in the front tab, allow "
-                   "Automation and JavaScript from Apple Events, and retry.")
-    except subprocess.TimeoutExpired:
-        problem = ("The browser did not answer in time. Check for a macOS permission prompt "
-                   "or a hung browser and retry.")
-    except Exception:
-        problem = "No observation. Check the focused usage page, label and options."
+    except Exception as error:
+        problem = _problem(error, "--url page",
+                           "No observation. Check the focused usage page, label and options.")
     print(problem, file=sys.stderr)
     return 1
 

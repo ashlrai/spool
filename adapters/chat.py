@@ -218,31 +218,42 @@ class Discord:
             raise Trouble("refused")
         return data
 
+    @staticmethod
+    def channel(value):
+        text = str(value)
+        if not re.fullmatch(r"[0-9]{1,20}", text):
+            raise ValueError("bad channel")
+        return text
+
     def open(self):
         app = self.api("GET", "/applications/@me")
         say(event="invite", link="https://discord.com/oauth2/authorize?" + urlencode(
             dict(client_id=app["id"], scope="bot", permissions=0)))
         me = self.api("GET", "/users/@me")
-        self.room = self.api("POST", "/users/@me/channels", {"recipient_id": self.person})["id"]
+        self.room = self.channel(
+            self.api("POST", "/users/@me/channels", {"recipient_id": self.person})["id"]
+        )
         return dict(name=me["username"], link="https://discord.com/channels/@me/" + self.room,
                     chat=self.room)
 
     def read(self):
-        rows = self.api("GET", f"/channels/{self.room}/messages?after={self.after}&limit=50")
+        room = self.channel(self.room)
+        rows = self.api("GET", f"/channels/{room}/messages?after={self.after}&limit=50")
         for m in sorted(rows, key=lambda m: int(m["id"])):
             self.after = max(self.after, int(m["id"]))
             if m["author"]["id"] == self.person and m.get("content"):
-                yield dict(id=m["id"], sender=self.person, chat=self.room,
+                yield dict(id=m["id"], sender=self.person, chat=room,
                            at=((int(m["id"]) >> 22) + self.epoch) // 1000,
                            text=m["content"], cursor=str(self.after))
 
     def send(self, chat, text, _reply):
+        room = self.channel(chat)
         post_pieces(text, 1900, lambda part: self.api(
-            "POST", f"/channels/{chat}/messages",
+            "POST", f"/channels/{room}/messages",
             dict(content=part, allowed_mentions={"parse": []}, flags=4)))
 
     def typing(self, chat):
-        self.api("POST", f"/channels/{chat}/typing", {})
+        self.api("POST", f"/channels/{self.channel(chat)}/typing", {})
 
 
 class Slack:
@@ -412,7 +423,9 @@ class Email:
                                     timeout=20)
             box.login(self.me, self.secret)
             # Read only: a note to Spool must not change what is unread.
-            box.select("INBOX", readonly=True)
+            if box.select("INBOX", readonly=True)[0] != "OK":
+                self.leave(box)
+                raise Trouble("offline")
             return box
         except imaplib.IMAP4.error as e:
             if box:
@@ -467,7 +480,7 @@ class Email:
             # everything already in it is in the past.
             self.after = max(0, nxt - 1)
         self.validity = validity
-        return changed
+        return changed, nxt
 
     def fetch(self, box, uid):
         try:
@@ -483,11 +496,16 @@ class Email:
         try:
             # Store the generation even when nothing new arrived, or a later
             # rebuild looks like a cursor that never had one.
-            if self.sync(box):
+            changed, nxt = self.sync(box)
+            if changed:
                 yield dict(event="cursor", cursor=self.position())
-            _, found = box.uid(
+            if not changed and nxt <= self.after + 1:
+                return
+            status, found = box.uid(
                 "SEARCH", None, "UID", f"{self.after + 1}:*", "TO", f'"{self.tagged}"'
             )
+            if status != "OK":
+                raise Trouble("offline")
             for uid in sorted(int(n) for n in (found[0] or b"").split()):
                 if uid <= self.after:
                     continue
@@ -641,6 +659,7 @@ def deliver(link, row, ended):
 def serve(setup):
     link = SERVICES[setup["service"]](setup)
     outbox, ended = queue.Queue(), threading.Event()
+    opened = threading.Event()
 
     def listen():
         for line in sys.stdin:
@@ -651,7 +670,7 @@ def serve(setup):
                 # this would keep polling with nobody left to hear it.
                 continue
             # A stored cursor must not wait behind a reply that is still sending.
-            if "ack" in row:
+            if "ack" in row and opened.is_set():
                 deliver(link, row, ended)
             else:
                 outbox.put(row)
@@ -665,20 +684,25 @@ def serve(setup):
     def post():
         # Its own thread, so a reply never waits for the next poll to end.
         while (row := outbox.get()) is not None:
+            # Nothing is asked of a service before it has opened.
+            opened.wait()
             deliver(link, row, ended)
 
-    ready = False
-    while not ended.is_set():
+    if not setup.get("check"):
+        poster = threading.Thread(target=post, daemon=True)
+        poster.start()
+        threading.Thread(target=listen, daemon=True).start()
+    tried = False
+    # Input that ends early still gets one attempt to open and deliver it.
+    while not (tried and ended.is_set()):
         try:
-            if not ready:
+            tried = True
+            if not opened.is_set():
                 about = link.open()
                 say(event="ready", **about)
                 if setup.get("check"):
                     return
-                poster = threading.Thread(target=post, daemon=True)
-                poster.start()
-                threading.Thread(target=listen, daemon=True).start()
-                ready = True
+                opened.set()
             for row in link.read():
                 if row.get("event") == "cursor":
                     say(event="cursor", cursor=row["cursor"])
@@ -695,6 +719,8 @@ def serve(setup):
             if setup.get("check"):
                 return
             ended.wait(30)
+    if opened.is_set():
+        poster.join(10)
 
 
 def main():

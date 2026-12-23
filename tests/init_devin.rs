@@ -88,12 +88,12 @@ fn included_worker_keeps_paid_windows_visible_without_spending_them() {
         assert!(argv.contains(&json!("--decline-events")));
         assert!(argv.contains(&json!("--replace")));
         assert_eq!(r["group"], "devin-included");
-        assert!(r["windows"].is_null() && r["follow"].is_null());
+        assert!(r["windows"].is_null());
         let included = &pool["groups"]["devin-included"];
         assert!(included["windows"].is_null());
         assert_eq!(included["billing"], "subscription");
         assert_eq!(included["slots"], 1);
-        assert_eq!(included["limit"], u32::MAX);
+        assert!(included["limit"].is_null());
         assert_eq!(pool["groups"]["devin"]["windows"], windows);
         let kit = tmp.path().join("kit");
         let providers = invoke(&kit, &["providers"], 0);
@@ -156,7 +156,6 @@ fn explicit_model_stays_on_its_own_meter_and_requires_observation() {
         assert!(argv.windows(2).any(|p| p == ["--model", uid]));
         assert!(!argv.contains(&json!("--devin-included")));
         assert!(!argv.contains(&json!("--decline-events")));
-        assert!(r["follow"].is_null());
         assert_eq!(r["group"], "devin");
         assert!(pool["groups"]["devin-included"].is_null());
         let reason = invoke(
@@ -235,15 +234,8 @@ fn invalid_flags_and_unusable_workspaces_leave_no_kit() {
     ] {
         reject(&[&setup[..], &["--devin-model", uid]].concat());
     }
-    let follow = [&setup[..], &["--follow-models"]].concat();
-    reject(&[&setup[..], &["--devin-preview", "glm-5.3"]].concat());
-    reject(
-        &[
-            &follow[..],
-            &["--devin-preview", "glm-5.3", "--devin-model", "glm-5.3"],
-        ]
-        .concat(),
-    );
+    let both = ["--devin-preview", "glm-5.3", "--devin-model", "glm-5.3"];
+    reject(&[&setup[..], &both].concat());
     for uid in [
         "",
         "glm..5",
@@ -257,7 +249,7 @@ fn invalid_flags_and_unusable_workspaces_leave_no_kit() {
         "swe-2-1-high",
         "swe-2-1-max-lightning",
     ] {
-        reject(&[&follow[..], &["--devin-preview", uid]].concat());
+        reject(&[&setup[..], &["--devin-preview", uid]].concat());
     }
     assert!(fs::read_dir(&empty).unwrap().next().is_none());
 }
@@ -385,6 +377,17 @@ fn a_link_to_a_missing_folder_is_reported_as_already_there() {
 }
 
 #[test]
+fn a_file_with_a_trailing_slash_is_reported_as_already_there() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::write(root.join("kit"), "taken").unwrap();
+    let err = invoke(root, &["init", "kit/"], 2);
+    let text = err.as_str().unwrap();
+    assert!(text.contains("is already there. Delete it"), "{text}");
+    assert_eq!(fs::read_to_string(root.join("kit")).unwrap(), "taken");
+}
+
+#[test]
 fn a_port_does_not_make_a_cloud_model_local() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
@@ -428,6 +431,31 @@ fn a_pinned_model_cannot_be_a_name_that_moves() {
         ("glm", "GLM-latest"),
     ] {
         let err = connect(id, model, 2);
+        let text = err.as_str().unwrap();
+        assert!(text.contains("pin an exact model"), "{model}: {text}");
+        assert!(!root.join("kit").exists());
+    }
+    let empty = root.join("trusted");
+    fs::create_dir(&empty).unwrap();
+    let workspace = empty.to_str().unwrap();
+    for model in ["latest", "glm-latest", "swe-auto", "swe-default"] {
+        let err = invoke(
+            root,
+            &[
+                "init",
+                "kit",
+                "--track",
+                "devin-pro",
+                "--all-in",
+                "--connect",
+                "devin",
+                "--devin-workspace",
+                workspace,
+                "--devin-model",
+                model,
+            ],
+            2,
+        );
         let text = err.as_str().unwrap();
         assert!(text.contains("pin an exact model"), "{model}: {text}");
         assert!(!root.join("kit").exists());
@@ -522,7 +550,7 @@ else:
 
 #[cfg(unix)]
 #[test]
-fn a_first_job_without_an_answer_ends_and_frees_the_account() {
+fn a_first_job_without_an_answer_waits_and_frees_the_account() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path();
     let kit = home.join("kit");
@@ -530,151 +558,118 @@ fn a_first_job_without_an_answer_ends_and_frees_the_account() {
     install_devin_double(home);
     fs::write(home.join("broken"), "").unwrap();
     let run = ["run", "mission.json", "--live", "--all-in", "--id", "first"];
-    assert_eq!(invoke(&kit, &run, 1)["status"], "failed");
+    assert_eq!(invoke(&kit, &run, 1)["status"], "held");
     assert_eq!(invoke(&kit, &["usage"], 0)["pending"], json!({}));
 }
 
 #[cfg(unix)]
 #[test]
-fn signed_in_high_channel_qualifies_solo_and_stops_when_price_changes() {
+fn a_family_moves_to_the_newest_model_that_is_still_free() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path();
     let kit = home.join("kit");
-    let pool = starter(home, "devin-max", &["--follow-models"]);
-    assert_eq!(
-        pool["resources"]["devin"]["follow"],
-        json!({"source":"devin","channel":"swe-high","prefix":"swe-"})
-    );
-    assert_eq!(pool["model_sources"]["devin"]["command"][4], "--channels");
+    starter(home, "devin-max", &[]);
     install_devin_double(home);
-    let loaded = invoke(&kit, &["models", "--refresh"], 0);
-    assert_eq!(
-        loaded["tracks"]["devin"]["candidate"], "swe-2-2-high",
-        "{loaded}"
-    );
-    assert!(loaded["tracks"]["devin"]["model"].is_null());
-    let good = invoke(&kit, &["models", "--qualify", "--all-in", "--live"], 0);
-    assert_eq!(good["checks"]["devin"]["status"], "verified", "{good}");
-    assert_eq!(good["tracks"]["devin"]["model"], "swe-2-2-high", "{good}");
-    let run = |id, expected| {
-        invoke(
-            &kit,
-            &["run", "mission.json", "--live", "--all-in", "--id", id],
-            expected,
-        )
+    let run = |id| {
+        let run = ["run", "mission.json", "--live", "--all-in", "--id", id];
+        invoke(&kit, &run, 0)["status"].clone()
     };
-    assert_eq!(run("approved", 0)["status"], "verified");
+    assert_eq!(run("newest"), "verified");
     fs::write(home.join("changed"), "").unwrap();
-    let denied = run("changed", 1);
-    assert_eq!(denied["status"], "failed");
-    assert_eq!(invoke(&kit, &["usage"], 0)["pending"], json!({}));
-    let events = invoke(&kit, &["trace", "changed"], 0);
-    assert!(
-        events
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|e| e["event"] == "dispatch_declined")
-    );
+    assert_eq!(run("changed"), "verified");
     assert_eq!(
         fs::read_to_string(home.join("calls")).unwrap(),
-        "swe-2-2-high\nswe-2-2-high\n"
+        "swe-2-2-high\nswe-2-1-high\n"
     );
-    let next = invoke(&kit, &["models", "--refresh"], 0);
-    assert_eq!(next["tracks"]["devin"]["candidate"], "swe-2-1-high");
-    assert!(next["tracks"]["devin"]["model"].is_null());
 }
 
 #[cfg(unix)]
 #[test]
-fn preview_is_exact_and_a_failed_refresh_cannot_retain_a_paid_variant() {
+fn a_preview_is_exact_and_declined_once_it_costs_something() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path();
     let kit = home.join("kit");
-    let pool = starter(
-        home,
-        "devin-max",
-        &["--follow-models", "--devin-preview", "glm-5.3"],
-    );
+    let pool = starter(home, "devin-max", &["--devin-preview", "glm-5.3"]);
     let worker = &pool["resources"]["devin"];
     assert_eq!(worker["group"], "devin-included");
-    assert_eq!(
-        worker["follow"],
-        json!({"source":"devin","channel":"preview","prefix":"glm-5.3"})
-    );
     let command = worker["command"].as_array().unwrap();
-    assert!(
-        command
-            .windows(2)
-            .any(|p| p == ["--devin-preview", "glm-5.3"])
-    );
-    assert!(command.windows(2).any(|p| p == ["--model", "glm-5.3"]));
+    for pair in [["--devin-preview", "glm-5.3"], ["--model", "glm-5.3"]] {
+        assert!(command.windows(2).any(|p| p == pair), "{pair:?}");
+    }
     assert!(command.contains(&json!("--decline-events")));
-    let source = pool["model_sources"]["devin"]["command"]
-        .as_array()
-        .unwrap();
-    assert_eq!(&source[4..], ["--channels", "--devin-preview", "glm-5.3"]);
     install_devin_double(home);
-    let refresh = || invoke(&kit, &["models", "--refresh"], 0);
-    let before = refresh();
-    assert_eq!(before["tracks"]["devin"]["candidate"], "glm-5.3");
-    assert!(before["tracks"]["devin"]["model"].is_null());
+    let run = |id, code| {
+        let run = ["run", "mission.json", "--live", "--all-in", "--id", id];
+        invoke(&kit, &run, code)["status"].clone()
+    };
+    assert_eq!(run("included", 0), "verified");
+    // The newer 5.4 remains free. It is never allowed to substitute for the pin.
+    fs::write(home.join("changed"), "").unwrap();
+    assert_eq!(run("withdrawn", 1), "failed");
+    assert_eq!(invoke(&kit, &["usage"], 0)["pending"], json!({}));
+    let events = invoke(&kit, &["trace", "withdrawn"], 0);
+    let declined = |e: &Value| e["event"] == "dispatch_declined";
+    assert!(events.as_array().unwrap().iter().any(declined));
+    let calls = fs::read_to_string(home.join("calls")).unwrap();
+    assert_eq!(calls, "glm-5.3\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_removed_subdirectory_does_not_block_script_renewal() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    starter(home, "devin-max", &[]);
+    install_devin_double(home);
+    let kit = home.join("kit");
+    let reader = kit.join("claude-usage/read.mjs");
+    fs::create_dir(reader.parent().unwrap()).unwrap();
+    fs::write(&reader, include_bytes!("../adapters/claude-usage/read.mjs")).unwrap();
+    invoke(
+        &kit,
+        &["run", "mission.json", "--live", "--all-in", "--id", "first"],
+        0,
+    );
+    fs::remove_dir_all(reader.parent().unwrap()).unwrap();
     invoke(
         &kit,
         &[
-            "models",
-            "--qualify",
-            "--resource",
-            "devin",
-            "--expect-model",
-            "glm-5.4",
+            "run",
+            "mission.json",
             "--live",
             "--all-in",
-        ],
-        2,
-    );
-    assert!(!home.join("calls").exists());
-    let qualified = invoke(
-        &kit,
-        &[
-            "models",
-            "--qualify",
-            "--resource",
-            "devin",
-            "--expect-model",
-            "glm-5.3",
-            "--live",
-            "--all-in",
+            "--id",
+            "second",
         ],
         0,
     );
     assert_eq!(
-        qualified["tracks"]["devin"]["model"], "glm-5.3",
-        "{qualified}"
+        fs::read(&reader).unwrap(),
+        include_bytes!("../adapters/claude-usage/read.mjs")
     );
-    let run = |id, code| {
-        invoke(
-            &kit,
-            &["run", "mission.json", "--live", "--all-in", "--id", id],
-            code,
-        )
-    };
-    assert_eq!(run("included", 0)["status"], "verified");
-    // The newer 5.4 remains free. It is never allowed to substitute for the pin.
-    fs::write(home.join("changed"), "").unwrap();
-    assert_eq!(run("withdrawn", 1)["status"], "failed");
-    let lost = refresh();
-    assert!(lost["tracks"]["devin"]["candidate"].is_null());
-    assert!(lost["tracks"]["devin"]["model"].is_null());
-    assert_eq!(lost["sources"]["devin"]["failed"], true);
-    fs::remove_file(home.join("changed")).unwrap();
-    assert_eq!(refresh()["tracks"]["devin"]["candidate"], "glm-5.3");
-    fs::write(home.join("invalid"), "").unwrap();
-    let malformed = refresh();
-    assert!(malformed["tracks"]["devin"]["model"].is_null());
-    assert!(malformed["tracks"]["devin"]["candidate"].is_null());
+}
+
+#[cfg(unix)]
+#[test]
+fn removing_all_scripts_still_renews_a_noted_pool() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    starter(home, "devin-max", &[]);
+    install_devin_double(home);
+    let kit = home.join("kit");
+    let notes: Value =
+        serde_json::from_slice(&fs::read(kit.join(".scripts.json")).unwrap()).unwrap();
+    for name in notes.as_object().unwrap().keys() {
+        fs::remove_file(kit.join(name)).unwrap();
+    }
+    let out = invoke(
+        &kit,
+        &["run", "mission.json", "--live", "--all-in", "--id", "first"],
+        0,
+    );
+    assert_eq!(out["status"], "verified");
     assert_eq!(
-        fs::read_to_string(home.join("calls")).unwrap(),
-        "glm-5.3\nglm-5.3\n"
+        fs::read(kit.join("worker.py")).unwrap(),
+        include_bytes!("../adapters/worker.py")
     );
 }

@@ -224,7 +224,9 @@ impl Packet {
             .ok()
             .context("could not read community case file")?;
         ensure!(input.len() as u64 <= LIMIT, "case exceeds 4096 bytes");
-        let submitted: Self = object(&input).context("expected a community case object")?;
+        // Some editors start a UTF-8 file with a byte order mark.
+        let body = input.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&input);
+        let submitted: Self = object(body).context("expected a community case object")?;
         ensure!(submitted.version == 1, "expected case version 1");
         let c = challenge(&submitted.challenge)?;
         let actual = Self::checked(c, submitted.values)?;
@@ -338,11 +340,14 @@ fn export(job: String, pool: &Path, mission: Option<PathBuf>) -> Result<Packet> 
 
 fn verify(c: Challenge, expected: &str) -> Result<Value> {
     ensure!(contract(c)? == expected, "community challenge changed");
+    let path = filename(c);
+    ensure!(
+        !fs::symlink_metadata(&path)?.file_type().is_symlink(),
+        "expected a regular case file"
+    );
     // One byte over the limit is enough for `numbers` to refuse the file.
     let mut data = Vec::new();
-    fs::File::open(filename(c))?
-        .take(129)
-        .read_to_end(&mut data)?;
+    fs::File::open(&path)?.take(129).read_to_end(&mut data)?;
     let valid = if let Some(values) = numbers(&data) {
         c.replay(values)?.is_some()
     } else {
@@ -386,8 +391,11 @@ struct Prepared {
 
 /// Whether nobody but the stand-in below works here.
 pub(crate) fn practice(pool: &Pool) -> bool {
-    let mut commands = pool.resources.values().map(|r| r.command.get(1..3));
-    commands.all(|command| command.is_some_and(|c| c == ["community", "search"]))
+    pool.resources.values().all(|r| {
+        r.command
+            .get(1..3)
+            .is_some_and(|c| c == ["community", "search"])
+    })
 }
 
 fn prepare(
@@ -513,7 +521,11 @@ fn check_out(out: &Option<PathBuf>) -> Result<()> {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(_) => bail!(OUTPUT_FAILED),
         }
-        ensure!(folder(path).is_dir(), OUTPUT_FAILED);
+        // A trailing separator names a directory, so no file can be saved there.
+        ensure!(
+            !path.to_string_lossy().ends_with(std::path::is_separator) && folder(path).is_dir(),
+            OUTPUT_FAILED
+        );
     }
     Ok(())
 }

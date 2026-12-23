@@ -51,11 +51,11 @@ function readDashboard(source, account, labels, offers) {
         rendered(b) && !b.disabled && b.getAttribute("aria-disabled") !== "true" &&
         (text(b) === "Reset for free" || b.getAttribute("aria-label") === "Reset for free Weekly reset"));
       const matches = item[0].innerText.split(/\r?\n/).map(clean).filter(s =>
-        /^Expires [A-Za-z]{3} [0-9]{1,2}, [0-9]{1,2}:[0-9]{2} [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?$/.test(s));
+        /^Expires [A-Za-z]{3} [0-9]{1,2}, (?:0?[1-9]|1[0-2]):[0-5][0-9] [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?$/.test(s));
       if (controls.length === 1 && matches.length === 1) weekly_reset = matches[0].slice(8);
     }
     if (promos.length) {
-      const match = /(?:^| )As a holiday gift, you get up to 2x usage until ([A-Za-z]{3} [0-9]{1,2}, [0-9]{1,2}(?::[0-9]{2})? [AP]M PT), plus a limit reset to use by ([A-Za-z]{3} [0-9]{1,2}, [0-9]{1,2}:[0-9]{2} [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?)\./.exec(text(promos[0]));
+      const match = /(?:^| )As a holiday gift, you get up to 2x usage until ([A-Za-z]{3} [0-9]{1,2}, (?:0?[1-9]|1[0-2])(?::[0-5][0-9])? [AP]M PT), plus a limit reset to use by ([A-Za-z]{3} [0-9]{1,2}, (?:0?[1-9]|1[0-2]):[0-5][0-9] [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?)\./.exec(text(promos[0]));
       if (match) [, boost_until, claim_by] = match;
     }
     return { rows, weekly_reset, boost_until, claim_by };
@@ -63,10 +63,10 @@ function readDashboard(source, account, labels, offers) {
 
   function usage() {
     const requested = labels;
-    if (offers) labels = [...new Set([...labels, "This week"])];
-    if ((account != null && account !== "") || !labels.length ||
-        labels.length > names.length || new Set(labels).size !== labels.length ||
-        !labels.every(label => names.includes(label))) return null;
+    if ((account != null && account !== "") || (!offers && !requested.length) ||
+        requested.length > names.length || new Set(requested).size !== requested.length ||
+        !requested.every(label => names.includes(label))) return null;
+    if (offers) labels = [...new Set([...requested, "This week"])];
     // Never examine chat text, including on /new. Start only at an open dialog.
     const matches = [...document.querySelectorAll(dialog)].filter(d =>
       rendered(d) && [...d.querySelectorAll('h1,h2,h3,h4,h5,h6,[role="heading"]')].some(h =>
@@ -170,7 +170,7 @@ function readDashboard(source, account, labels, offers) {
     const rows = [];
     const deadlines = new Set();
     let positive = false;
-    const date = /^[A-Z][a-z]{2} \d{1,2}, \d{4}(?:, \d{1,2}:\d\d [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?)?$/;
+    const date = /^[A-Z][a-z]{2} \d{1,2}, \d{4}(?:, (?:0?[1-9]|1[0-2]):[0-5]\d [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?)?$/;
     for (const body of table.tBodies) {
       for (const tr of body.rows) {
         const cells = [...tr.cells];
@@ -182,6 +182,8 @@ function readDashboard(source, account, labels, offers) {
         if (!row.every(valid) || row.some(v => /^(?:loading(?:\.\.\.|…)?|\.\.\.|…)$/i.test(v)) ||
             rows.some(old => row.every((v, i) => old[i] === v))) return null;
         if (openai && !["Active", "Expired", "Inactive"].includes(row[1])) return null;
+        // A row that gives no work still reaches the host. Keep other page text out of it.
+        if (openai && (!date.test(row[0]) || !(date.test(row[3]) || /^[-–—]$/.test(row[3])))) return null;
         const left = openai ? balance(row[2], " / ") : balance(row[1], " of ");
         if (left === null) return null;
         if (!openai || row[1] === "Active") {

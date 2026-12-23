@@ -22,7 +22,9 @@ pub(crate) struct Focused {
 
 impl Focus {
     fn read_lock(pool: &Pool, state: &Path) -> Result<File> {
-        let path = state::directory(state, pool, false)?.join("team.lock");
+        let dir = state::directory(state, pool, false)?;
+        ensure!(dir.is_dir(), "team is not initialized for this pool");
+        let path = dir.join("team.lock");
         let meta = path
             .symlink_metadata()
             .context("cannot read team.lock, restore it in the team folder and retry")?;
@@ -62,7 +64,7 @@ impl Focus {
             self.pool_sha256 == hash(pool)?,
             "pool changed, review the selected team message again"
         );
-        let (_guard, team, selected) = self.select(pool, state, writers, true)?;
+        let (_guard, team, selected) = self.select(pool, state, writers, true, true)?;
         let packet = team.leader_packet(query, now(), 6144, context::Audience::FocusedLeader)?;
         Ok((selected, packet))
     }
@@ -75,7 +77,7 @@ impl Focus {
         saved: &Focused,
         fresh: bool,
     ) -> Result<File> {
-        let (guard, _, focused) = self.select(pool, state, writers, fresh)?;
+        let (guard, _, focused) = self.select(pool, state, writers, fresh, false)?;
         ensure!(focused == *saved, "selected team message changed");
         Ok(guard)
     }
@@ -87,6 +89,7 @@ impl Focus {
         state: &Path,
         writers: &[String],
         fresh: bool,
+        confirm: bool,
     ) -> Result<(File, Team, Focused)> {
         let guard = Self::read_lock(pool, state)?;
         let team = get(pool, state)?;
@@ -102,12 +105,6 @@ impl Focus {
             .messages
             .get(&self.id)
             .context("unknown focus message")?;
-        ensure!(
-            msg.acknowledged_at.is_none(),
-            "message {} was already acknowledged, select a pending one or ask {} to resend",
-            self.id,
-            msg.from
-        );
         ensure!(
             msg.relay.is_none() && digest(msg.text.as_bytes()) == self.sha256,
             "review a pending local message"
@@ -163,10 +160,16 @@ impl Focus {
             ));
             current = row.reply_to.as_ref();
         }
-        // Confirming a receipt rereads its saved run, so do it only for a
-        // reply that passed every other check.
-        if let (OPERATOR, Some(receipt), Some(parent)) =
-            (msg.to.as_str(), &msg.receipt, &msg.reply_to)
+        ensure!(
+            msg.acknowledged_at.is_none(),
+            "message {} was already acknowledged, select a pending one or ask {} to resend",
+            self.id,
+            msg.from
+        );
+        // Confirming a receipt rereads its saved run, so do it only once on
+        // freeze for a reply that passed every other check.
+        if let (true, OPERATOR, Some(receipt), Some(parent)) =
+            (confirm, msg.to.as_str(), &msg.receipt, &msg.reply_to)
         {
             let worker = author.worker.as_deref().context("unbound worker reply")?;
             receipt.confirm(pool, state, &team.messages[parent], worker, msg)?;

@@ -20,6 +20,11 @@ const PATH: &str = "spool-home/worker.py";
 // to one of them leaves these lists alone.
 // Locally modified, unrecognized and custom-path adapters remain untouched.
 const PREVIOUS: &[&str] = &[
+    "864dfadcbb51524f10caa19dfbff1501072679f93ab239632cf03a6c4765c121", // v0.1.16
+    "da949e3f390c3c531eb046723d63e4bafd5e2279de2268a434916f8e658da3db", // v0.1.15
+    "18ce5b5538cc45b87c2d61562f26b23244c298c3c2ec4f7add219753e5a8fcb5", // v0.1.14
+    "8952d7f5fd6f06ef1abab308e2c33b3d1a2817ba6a1adeb91afa3887cdc6f5ff", // v0.1.13
+    "e3c128aae9b66c7e99252ad1115ac2038b84334cbee1355fcfa48ec1d197bf63", // v0.1.12
     "c1b4bc46d040a6cc91a49b313184193b9cf99e9dfef8abb4df08df32ca012df8", // 59abb8f
     "2c9bd2f37a72238133a164f4e605d3c19985517c3d1bc6a51e419023b8de0fe8", // 24c98b5b
     "d8d0638685d5130001c2c0050323e4a9600b339c72c0bcb139b0188d4efff9c2", // a7725b2
@@ -68,6 +73,7 @@ const PREVIOUS: &[&str] = &[
 
 /// The same for adapters/fence.py, which goes with the worker.
 const PREVIOUS_FENCES: &[&str] = &[
+    "65d6e3af9d21ca88d4f07e7fa7b7467fc9970d923e3ab455e6bfdbac79a934c4", // v0.1.12
     "5606660c0abab36b9cff7809a5aeecc4364d75e5e274f3c3719308b4213ef5c6", // bbfd027
     "8e13f3449c7e1e80a19779500f33c2df623efdded34407cddd64088495e2d497", // 2e2b001
     "3a792ba469142395abecf118ca4db5b4d2abf0116a6d282209520d1d08538c09", // 000b0cc
@@ -229,7 +235,8 @@ impl<'a> Report<'a> {
         let mut found = self.review()? == expect;
         self.status = "update";
         // The worker can be the one of today, and only its fence older.
-        for old in PREVIOUS {
+        let own = self.worker_sha256.clone();
+        for old in std::iter::once(own.as_str()).chain(PREVIOUS.iter().copied()) {
             if found {
                 break;
             }
@@ -242,7 +249,13 @@ impl<'a> Report<'a> {
 
     fn inspect(&mut self, result: Result<Receipt>) -> Result<()> {
         self.held("unavailable");
-        let Ok(row) = result else { return Ok(()) };
+        let row = match result {
+            Ok(row) => row,
+            Err(error) => {
+                eprintln!("spool: no usable answer from {}: {error:#}", self.host);
+                return Ok(());
+            }
+        };
         if row.version != 1 || row.backup_sha256.is_some() {
             return Ok(());
         }
@@ -307,7 +320,13 @@ fn process(
     mut invoke: impl FnMut(&Report, bool) -> Result<Receipt>,
 ) -> Result<Value> {
     let mut report = Report::plan(pool, opts)?;
-    if report.workers.is_empty() || (!opts.check && !opts.install) {
+    if report.workers.is_empty() {
+        if opts.install {
+            report.held("changed");
+        }
+        return Ok(json!(report));
+    }
+    if !opts.check && !opts.install {
         return Ok(json!(report));
     }
     if let Some(expect) = opts.expect.as_deref()

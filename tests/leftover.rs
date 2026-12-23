@@ -164,6 +164,34 @@ fn a_limit_that_spool_counts_itself_has_a_history_too() {
 }
 
 #[test]
+fn people_and_agents_hear_what_a_job_takes() {
+    let plan = Plan::new();
+    plan.day(60, 5000, now() + 2 * DAY);
+    plan.read(5000, now() + 2 * DAY, true);
+    // For twenty hours one job after the other, each for nearly half an hour.
+    let job = |way: &str, n: u64| {
+        let job = json!({"job":format!("{way}-{n}"),"family":"fix","way":way,
+            "at":now() - n * HOUR / 2,"ms":29 * 60_000,"passed":true});
+        format!("{job}\n")
+    };
+    let lines: String = (0..40).map(|n| job("opus", n)).collect();
+    fs::create_dir_all(plan.0.path().join(".spool/queue")).unwrap();
+    plan.write(".spool/queue/results.jsonl", &(lines + &job("local", 1)));
+    let share = "A job takes at most about 0.30% of Claude's week, from 40 jobs.";
+    let time = "A job keeps the computer busy for about 29 min, from 1 job.";
+    for command in ["usage", "status"] {
+        let accounts = &plan.cli(&[command])["accounts"];
+        assert_eq!(accounts[0]["cost"]["says"], share, "{accounts:#}");
+        assert_eq!(accounts[0]["cost"]["percent_per_job"], 0.3);
+        assert_eq!(accounts[1]["cost"]["says"], time);
+    }
+    let table = plan.text(&["usage", "--table"], "UTC0", true);
+    let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let told = format!("Claude subscription {share} This computer {time}");
+    assert!(words(&table).ends_with(&told), "{table}");
+}
+
+#[test]
 fn people_and_agents_hear_what_would_expire() {
     let plan = Plan::new();
     // Six in the evening in London, and eleven five hours further east.
@@ -197,6 +225,7 @@ fn people_and_agents_hear_what_would_expire() {
     assert!(first.ends_with(" at 6 PM."), "{table}");
     assert!(rest.starts_with("Window "), "{table}");
     assert!(rest.contains("\nclaude-week   At this pace "), "{table}");
+    assert!(!rest.contains("not known"), "{table}");
     let table = plan.text(&["usage", "--table"], "EAST-5", true);
     assert!(
         table.lines().next().unwrap().ends_with(" at 11 PM."),
@@ -280,6 +309,57 @@ fn what_would_be_lost_goes_before_what_is_used_up_early_anyway() {
     assert_eq!(first(LASTS, None).0, "opus");
     // If both are used up, the next reset decides again. This computer comes last.
     assert_eq!(first(GONE, Some((3000, 200, 4))).0, "opus");
+}
+
+#[test]
+fn a_person_says_how_much_of_each_plan_is_used() {
+    // Opus would keep a quarter of its week, and grok is used up early.
+    let plan = two_plans(LASTS, Some(GONE));
+    let mut n = 0;
+    let mut takes = || {
+        let writer = plan.cli(&["plan", "mission.json", "--all-in"])["action"].clone();
+        // A queue keeps to the same.
+        n += 1;
+        let id = format!("job-{n}");
+        plan.cli(&["queue", "add", "mission.json", "--id", &id]);
+        let work = plan.cli(&["queue", "work", "--all-in"]);
+        let jobs = work["jobs"].as_array().unwrap();
+        let job = jobs.iter().find(|job| job["id"] == *id).unwrap();
+        assert_eq!(job["writer"], writer, "{work}");
+        plan.write("code", "broken");
+        writer
+    };
+    assert_eq!(takes(), "opus");
+    let told = plan.cli(&["pool", "--use", "leftover", "--until", "6h"]);
+    assert_eq!(told["may_use"]["how"], "leftover");
+    assert!(told["may_use"]["until"].as_u64().unwrap() > now() + 5 * HOUR);
+    assert!(told["accounts"]["claude"]["lost_until"].is_u64(), "{told}");
+    assert!(told["accounts"]["grok"]["lost_until"].is_null(), "{told}");
+    assert!(
+        told["accounts"]["machine"].is_null(),
+        "a model of one's own"
+    );
+    let line = told["accounts"]["grok"]["says"].as_str().unwrap();
+    assert!(
+        line.starts_with("Only what would be lost, nothing now, until "),
+        "{line}"
+    );
+    assert_eq!(takes(), "opus");
+    // Half of the week is gone, so a share of less than that gives nothing.
+    plan.cli(&["pool", "--use", "claude=40"]);
+    assert_eq!(takes(), "local");
+    plan.cli(&["pool", "--use", "claude=60%,grok=90"]);
+    assert_eq!(takes(), "opus");
+    let table = plan.text(&["usage", "--table"], "UTC0", true);
+    for line in ["Up to 60%.", "Up to 90%."] {
+        assert!(table.contains(&format!("Spool may use: {line}")), "{table}");
+    }
+    plan.cli(&["pool", "--use", "claude=40"]);
+    assert_eq!(takes(), "grok");
+    plan.cli(&["pool", "--use", "all,claude=pool,grok=pool"]);
+    let table = plan.text(&["usage", "--table"], "UTC0", true);
+    assert!(!table.contains("Spool may use"), "{table}");
+    assert_eq!(takes(), "opus");
 }
 
 #[test]

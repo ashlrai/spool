@@ -24,6 +24,7 @@ pub struct Experiment {
 }
 
 struct Task {
+    path: PathBuf,
     mission: Mission,
     files: Map<String>,
     verifier: Map<String>,
@@ -84,29 +85,53 @@ impl Score {
     }
 }
 
+fn contained(base: &Path, path: &Path) -> Result<PathBuf> {
+    let joined = base.join(path);
+    let resolved = joined
+        .canonicalize()
+        .with_context(|| format!("resolve {}", joined.display()))?;
+    let root = base
+        .join(".")
+        .canonicalize()
+        .with_context(|| format!("resolve {}", base.display()))?;
+    ensure!(
+        resolved.starts_with(root),
+        "{} escapes its specification directory",
+        path.display()
+    );
+    Ok(resolved)
+}
+
+fn load_task(path: &Path, label: PathBuf) -> Result<Task> {
+    let mission: Mission = read(path)?;
+    let dir = path.parent().unwrap();
+    let files = mission.snapshot(dir)?;
+    let verifier = mission.verifier(dir)?;
+    let id = hash(&files)?;
+    Ok(Task {
+        path: label,
+        mission,
+        files,
+        verifier,
+        id,
+    })
+}
+
 fn load(base: &Path, paths: &[PathBuf], seen: &mut BTreeSet<String>) -> Result<Vec<Task>> {
     paths
         .iter()
         .map(|p| {
-            let path = base.join(p);
-            let mission: Mission = read(&path)?;
-            let files = mission.snapshot(path.parent().unwrap())?;
-            let verifier = mission.verifier(path.parent().unwrap())?;
+            let task = load_task(&contained(base, p)?, p.clone())?;
             // Keep the path-sensitive ID for audit, but compare multisets of
             // contents to catch renames and reorderings between splits.
-            let id = hash(&files)?;
-            let mut contents: Vec<_> = files.values().map(|v| digest(v.as_bytes())).collect();
+            let mut contents: Vec<_> = task.files.values().map(|v| digest(v.as_bytes())).collect();
             contents.sort_unstable();
             ensure!(
                 seen.insert(hash(&contents)?),
-                "repeated source snapshot across experiment"
+                "repeated source snapshot across experiment: {}",
+                p.display()
             );
-            Ok(Task {
-                mission,
-                files,
-                verifier,
-                id,
-            })
+            Ok(task)
         })
         .collect()
 }
@@ -204,7 +229,7 @@ fn check_failing(
     ensure!(
         !engine(pool, state, permissions, task).check(&task.files)?,
         "task {} already passes",
-        task.id
+        task.path.display()
     );
     Ok(())
 }
@@ -222,11 +247,12 @@ fn check_panel(
         live: false,
         allow: permissions.allow.clone(),
     };
-    let choice = engine(pool, state, &offline, task).choose(Some(&pool.default), None, false)?;
+    let choice =
+        engine(pool, state, &offline, task).preview(Some(&pool.default), None, false, None)?;
     ensure!(
         choice.excluded.is_empty(),
         "incomplete panel for {}: {:?}",
-        task.id,
+        task.path.display(),
         choice.excluded
     );
     Ok(())
@@ -249,39 +275,38 @@ fn check_work(
     ensure!(
         pool.actions
             .keys()
-            .any(|name| e.choose(Some(name), None, false).is_ok()),
+            .any(|name| e.preview(Some(name), None, false, None).is_ok()),
         "no action can take work {}",
-        task.id
+        task.path.display()
     );
     Ok(())
 }
 
-// A campaign must be able to start every arm. Check grants and context
-// without launching workers. Project every permitted attempt on the panel.
-// A snapshot cannot guarantee future capacity, health or brief sizes.
-fn preflight(
-    pool: &Pool,
-    state: &Path,
-    permissions: &crate::Permissions,
-    base: &Policy,
-    train: &[Task],
-    test: &[Task],
-    checked: bool,
-) -> Result<usize> {
+fn resolve_base(pool: &Pool, incumbent: Option<Policy>) -> Result<Policy> {
+    let pool_sha256 = hash(pool)?;
+    let base = incumbent.unwrap_or(Policy {
+        version: 1,
+        pool_sha256: pool_sha256.clone(),
+        routes: Map::new(),
+    });
+    ensure!(
+        base.version == 1 && base.pool_sha256 == pool_sha256,
+        "wrong incumbent revision"
+    );
     ensure!(
         base.routes.values().all(|a| pool.actions.contains_key(a)),
         "unknown incumbent action"
     );
-    // Validate every panel member before contacting even one worker.
-    for task in train.iter().chain(test) {
-        check_panel(pool, state, permissions, task)?;
-    }
-    let peak = pool
-        .actions
-        .values()
-        .map(|a| a.readers.len().max(1))
-        .max()
-        .unwrap_or(1);
+    Ok(base)
+}
+
+fn check_quota(
+    pool: &Pool,
+    state: &Path,
+    base: &Policy,
+    train: &[Task],
+    test: &[Task],
+) -> Result<()> {
     let mut ledger = Ledger::load(state)?;
     // Use one instant throughout the projection. A rollover while calculating
     // costs must not erase debits from earlier arms of this same panel.
@@ -305,7 +330,32 @@ fn preflight(
             .unwrap_or(&pool.default);
         project(&pool.actions[name], task)?;
     }
-    check_challenger(pool, &ledger, base, test, at)?;
+    check_challenger(pool, &ledger, base, test, at)
+}
+
+// A campaign must be able to start every arm. Check grants and context
+// without launching workers. Project every permitted attempt on the panel.
+// A snapshot cannot guarantee future capacity, health or brief sizes.
+fn preflight(
+    pool: &Pool,
+    state: &Path,
+    permissions: &crate::Permissions,
+    base: &Policy,
+    train: &[Task],
+    test: &[Task],
+    checked: bool,
+) -> Result<usize> {
+    // Validate every panel member before contacting even one worker.
+    for task in train.iter().chain(test) {
+        check_panel(pool, state, permissions, task)?;
+    }
+    let peak = pool
+        .actions
+        .values()
+        .map(|a| a.readers.len().max(1))
+        .max()
+        .unwrap_or(1);
+    check_quota(pool, state, base, train, test)?;
     // Checks can be slow, so run them only once the whole panel fits.
     if !checked {
         for task in train.iter().chain(test) {
@@ -399,16 +449,7 @@ fn trial(
     checked: bool,
 ) -> Result<Value> {
     let start = Instant::now();
-    let pool_sha256 = hash(pool)?;
-    let base = incumbent.unwrap_or(Policy {
-        version: 1,
-        pool_sha256: pool_sha256.clone(),
-        routes: Map::new(),
-    });
-    ensure!(
-        base.version == 1 && base.pool_sha256 == pool_sha256,
-        "wrong incumbent revision"
-    );
+    let base = resolve_base(pool, incumbent)?;
     let Round { train, test, floor } = round;
     let peak = preflight(pool, state, permissions, &base, &train, &test, checked)?;
     fs::create_dir(out).context("use a fresh experiment output directory")?;
@@ -623,15 +664,8 @@ pub fn up(dir: &Path, model: Option<&str>, port: Option<u16>, probe: bool) -> Re
     ] {
         let task: Value = serde_json::from_str(text)?;
         let path = write_task(&root, &task, live)?;
-        let m: Mission = read(&path)?;
-        let e = Engine {
-            mission: &m,
-            pool: &pool,
-            state: &state,
-            permissions: &permissions,
-            files: m.snapshot(path.parent().unwrap())?,
-            verifier: m.verifier(path.parent().unwrap())?,
-        };
+        let loaded = load_task(&path, path.clone())?;
+        let e = engine(&pool, &state, &permissions, &loaded);
         for (field, expected) in [("reference", true), ("mutant", false), ("source", false)] {
             let files = Map::from([("solution.py".into(), task[field].as_str().unwrap().into())]);
             ensure!(e.check(&files)? == expected, "demo check failed on {field}");
@@ -655,15 +689,8 @@ pub fn up(dir: &Path, model: Option<&str>, port: Option<u16>, probe: bool) -> Re
         "cases":[{"args":[[]],"expected":0},{"args":[[3,8,5]],"expected":8},{"args":[[-1,5,9]],"expected":9}]}),
         live,
     )?;
-    let mission: Mission = read(&next)?;
-    let e = Engine {
-        mission: &mission,
-        pool: &pool,
-        state: &state,
-        permissions: &permissions,
-        files: mission.snapshot(next.parent().unwrap())?,
-        verifier: mission.verifier(next.parent().unwrap())?,
-    };
+    let loaded = load_task(&next, next.clone())?;
+    let e = engine(&pool, &state, &permissions, &loaded);
     let r = e.execute("next", Some(e.choose(None, Some(&active), false)?))?;
     ensure!(
         report["active_sha256"] == r.policy_sha256,
@@ -757,10 +784,9 @@ pub fn cycle(
     let mut rounds = Vec::new();
     let mut seen = BTreeSet::new();
     for name in &spec.rounds {
-        let round = load_round(pool, &parent.join(name), &mut seen)?;
+        let round = load_round(pool, &contained(parent, name)?, &mut seen)?;
         for task in round.train.iter().chain(&round.test) {
             check_panel(pool, state, permissions, task)?;
-            check_failing(pool, state, permissions, task)?;
         }
         rounds.push(round);
     }
@@ -768,8 +794,15 @@ pub fn cycle(
     for task in &work {
         check_work(pool, state, permissions, task)?;
     }
+    let base = resolve_base(pool, incumbent)?;
+    check_quota(pool, state, &base, &rounds[0].train, &rounds[0].test)?;
+    for round in &rounds {
+        for task in round.train.iter().chain(&round.test) {
+            check_failing(pool, state, permissions, task)?;
+        }
+    }
     fs::create_dir(out).context("use a fresh cycle output directory")?;
-    let mut active = incumbent;
+    let mut active = Some(base);
     let mut history = vec![];
     for (index, tasks) in rounds.into_iter().enumerate() {
         let round = out.join(format!("round-{}", index + 1));

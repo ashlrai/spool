@@ -5,7 +5,7 @@ import { useLasting } from './lasting'
 import { Bars, type Bar } from './Bars'
 import { count, elapsed, formatNum } from './model'
 import { Phrase } from './Reading'
-import type { Operation } from './types'
+import type { Issue, Operation } from './types'
 import { useReport, type Report } from './useReport'
 import type { App } from './useSpool'
 import { Empty, MetricBar, Spin, useMore, WorkerLabel } from './ui'
@@ -15,7 +15,7 @@ type Change={job:string;area:string;angle:string;at:number;state:string;title?:s
 type Area={id:string;landed:number;closed:number;resting:boolean;missing?:string|null}
 type Worker={id:string;landed:number;closed:number}
 type Delivery={stage?:string;commit?:string;number?:number;url?:string;why?:string;merged?:number;then?:string;due?:string[];released?:string;waits?:string[];last?:{titles:string[];at:number}}
-type Issues={why?:string|null;open:{id:number;title:string;status:string}[]}
+type Issues={why?:string|null;open:Issue[]}
 type Loop=Report&{
   as_of:number;paused:boolean;running:boolean;waiting:number;noted?:string;branch?:string|null
   landed:number;refused:number;nothing:number;broke:number;overtaken:number;granted_units:number;lines:number
@@ -54,7 +54,7 @@ function lately({landings,landed}:Loop,now:number):[number,string,string]{
 /** How all tries ended so far. */
 function ends(row:Loop){
   const all=tries(row), list=([[row.refused,row.refused===1?'was refused':'were refused'],[row.nothing,row.nothing===1?'failed its own test':'failed their own test'],
-    [row.broke,'broke another check'],[row.overtaken,'no longer fit what landed before']] as [number,string][]).filter(([n])=>n>0).map(([n,text])=>formatNum(n)+' '+text)
+    [row.broke,'broke another check'],[row.overtaken,(row.overtaken===1?'was':'were')+' overtaken by another change or a new pool']] as [number,string][]).filter(([n])=>n>0).map(([n,text])=>formatNum(n)+' '+text)
   const last=list.pop(), {found,repaired}=row.faults??{found:0,repaired:0}
   return Math.round(row.landed*100/all)+'% of all tries landed: '+formatNum(row.landed)+' of '+formatNum(all)+'.'+(last?' '+(list.length?list.join(', ')+' and ':'')+last+'.':'')
     +(found?' Reviews found '+count(found,'fault')+' in what landed. Repaired or taken back so far: '+formatNum(repaired)+'.':'')
@@ -207,8 +207,12 @@ export function Improve({app}:{app:App}){
       {shown.refusals.length>0&&<Changes label="Refused" says="The reason goes into the next request, so that the same idea does not come back." rows={shown.refusals} now={app.now} refused/>}
       {shown.issues&&<section aria-label="Issues"><div className="sectionHead"><h2>Issues</h2><span className="secondary">{shown.issues.open.length}</span></div>
         {shown.issues.why&&<p className="caption warnText">{shown.issues.why}</p>}
-        {shown.issues.open.length>0&&<div className="tableWrap"><table aria-label="Issues"><thead><tr><th>Issue</th><th>Title</th><th>State</th></tr></thead>
-          <tbody>{shown.issues.open.map(item=><tr key={item.id}><td>{'#'+item.id}</td><td title={item.title}>{item.title}</td><td>{item.status}</td></tr>)}</tbody></table></div>}
+        {shown.issues.open.length>0&&<ul className="imList imIssues">{shown.issues.open.map(item=><li key={item.id}><details>
+          <summary><ChevronRight size={16}/><b title={item.title}>{item.title}</b><span title={item.status}>{item.status}</span>
+            <span>{item.by&&<WorkerLabel id={item.by}/>}</span><span>#{item.id}</span></summary>
+          <p>{item.status}</p>
+          <small><Phrase app={app} text={[item.session&&'[Session]('+item.session+')',item.pull&&'[Pull request '+item.pull.split('/').pop()+']('+item.pull+')'].filter(Boolean).join(' ')}/></small>
+        </details></li>)}</ul>}
       </section>}
     </>}
     {shown&&<form className="imForm" onSubmit={send}>

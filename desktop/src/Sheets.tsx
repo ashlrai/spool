@@ -1,23 +1,28 @@
 import { useEffect, useState } from 'react'
-import { ArrowRight, Check, ChevronRight, Clipboard, Copy, Download, FileDiff, GitFork, ListTodo, Play, Search, Settings2 } from 'lucide-react'
+import { Check, ChevronRight, Clipboard, Copy, Download, FileDiff, GitFork, Layers3, ListOrdered, ListTodo, MessageSquareText, Play, Plus, RefreshCw, Search, Settings2, Smartphone, type LucideIcon } from 'lucide-react'
 import { Brand } from './brands'
 import { inventory, isCredit, kinds, linksOf, nodeStates, ownLimit, readAt, ties, why } from './inventory'
 import { numbered, placeOf, places } from './layout'
-import { absolute, count, currentJobs, duration, elapsed, formatNum, jobSays, jobsOf, jobTitle, lastUsed, meterName, modelName, named, otherCapabilities, outdated, percent, plain, pretty, readingValid, recent, runName, running, shortId, targetLabel, targetReady, tones, until, views, waits, workerName, workerState } from './model'
+import { absolute, allWork, count, currentJobs, duration, elapsed, formatNum, jobSays, jobsOf, jobTitle, lastUsed, meterName, modelName, named, otherCapabilities, outdated, percent, plain, pretty, readingValid, recent, runName, running, shortId, targetLabel, targetReady, tones, until, views, waits, workerName, workerState } from './model'
 import { hostIn, hostName, loginOf } from './names'
+import { ConnectSheet, CreditSheet } from './Connect'
+import { OfferSheet } from './Offers'
 import { KeySheet } from './Keys'
 import { RowMark } from './Resources'
 import { AddJob, LeaderOrder, NewFactory, Review, Settings, SetupGuide, WorkControls } from './Factory'
 import { SwitchFactory } from './Factories'
 import { leaderPart, whoAnswers } from './Leader'
-import { CheckRow, Detail, Dot, Empty, Host, JobName, Kbd, Modal, Spin, State, Status, Switch, WorkerLabel, WorkerMark, WorkerNames, ResourceName, patchTone } from './ui'
+import { CheckRow, Detail, Dot, Empty, Host, JobName, Kbd, MeterName, Modal, Spin, State, Status, Switch, WorkerLabel, WorkerMark, WorkerNames, ResourceName, patchTone, placeIcons } from './ui'
 import { PhoneAccess } from './Phone'
 import { Alone } from './Inbox'
 import { NoteBar, NoteList, ReviseBar, takesNotes, useNotes } from './Notes'
 import { TraceView } from './Trace'
 import { Markdown } from './Reading'
 import type { App } from './useSpool'
-import type { Case, Challenge, Details, Job, Page, Sheet, TopologyReport } from './types'
+import { LeftoversForm } from './Leftovers'
+import type { Case, Challenge, Details, Issue, Job, Page, Sheet, TopologyReport } from './types'
+import type { Did } from './types'
+import { useReport, type Report } from './useReport'
 
 function Ties({app,id,report}:{app:App;id:string;report?:TopologyReport|null}){
   const s=app.snapshot!,links=report?linksOf(report).get(id)??[]:[]
@@ -30,7 +35,7 @@ function NodeDetail({app,id,report}:{app:App;id:string;report:TopologyReport}){
   const node=report.nodes.find(n=>n.id===id),row=inventory(app.snapshot!,report).find(r=>r.node?.id===id)
   if(!node)return null
   const host=row?.kind==='computer',mode=row?.mode??'idle',{remaining_bps:left,reset_at:end,observed_at:seen}=node
-  const facts=[left!=null&&node.state!=='stale'&&percent(left/100)+' left',end&&(node.kind==='account'?'Ends in ':'Resets in ')+until(end,app.now),seen&&'Seen '+elapsed(seen,app.now).toLowerCase()].filter(Boolean)
+  const facts=[...node.evidence.map(line=>line.replace(/ · /g,', ').replace(/\.$/,'').replace(/^./,c=>c.toUpperCase())),left!=null&&node.state!=='stale'&&percent(left/100)+' left',end&&(node.kind==='account'?'Ends in ':'Resets in ')+until(end,app.now),seen&&'Seen '+elapsed(seen,app.now).toLowerCase()].filter(Boolean)
   return <Modal app={app} own title={row?.name??node.label}>
     <div className="body">
       <div className="between"><span className="inlineName">{row?<RowMark row={row}/>:<Brand id={node.provider||node.label} size={20}/>}{row?kinds[row.kind]:pretty(node.kind)}{row?.host&&' on '+hostIn(row.host)}</span>
@@ -40,16 +45,37 @@ function NodeDetail({app,id,report}:{app:App;id:string;report:TopologyReport}){
         host&&!seen?<p className="hint">Its load has not been read. Turn on Monitor connected computers in Settings to see it here.</p>:
         node.state==='stale'?<p className="hint">This reading is old. Choose Check now before you rely on it.</p>:
         node.state==='documented'&&<p className="hint">The provider documents this. Nothing here shows that it is set up.</p>}
-      {node.evidence.length>0&&<ul className="evidence">{node.evidence.map(line=><li key={line}>{line.replace(/ · /g,', ')}</li>)}</ul>}
-      {facts.length>0&&<p className="caption">{facts.join('. ')}.</p>}
+      {facts.length>0&&<p>{facts.join('. ')}.</p>}
       <Ties app={app} id={id} report={report}/>
     </div>
     <div className="modalActions"><button className="btn" onClick={()=>app.navigate(host?'compute':'integrations')}>{host?'Open compute':'Open connections'}</button></div>
   </Modal>
 }
+/** Spool opens a terminal for it where it can. Everywhere else a person types the command. */
 function SignIn({app,provider,host}:{app:App;provider?:string|null;host?:string|null}){
-  const [copied,setCopied]=useState(false),command=loginOf(provider,host)
+  const [copied,setCopied]=useState(false),[tried,setTried]=useState<{says?:string;failed?:string}>({}),command=loginOf(provider,host)
+  const e=app.snapshot?.inbox?.entries.find(e=>e.kind==='signin'&&e.provider===provider&&e.host===(host??'local')),press=e?.answers.find(a=>a.id==='signin')
+  if(e&&press){
+    const doing=tried.says??e.doing?.says,failed=tried.failed??e.failed
+    const open=async()=>{
+      let failed
+      setTried({says:press.doing})
+      try{await app.call({op:'answer',ids:e.id,answer:press.id})}catch(e){failed=e instanceof Error?e.message:String(e)}
+      await app.pull();setTried({failed})
+    }
+    return <>{failed&&!doing&&<p className="hint warn" role="alert">That did not work: {failed}</p>}
+      <p className="hint" role="status">{doing??<>{e.why} <button className="link" onClick={()=>app.requireTrust()&&void open()}>{press.label}</button></>}</p></>
+  }
   return <p className="hint">Sign in again in a terminal on {hostIn(hostName(host))}, then choose Check now. {command&&<><code>{command}</code> <button className="link" onClick={async()=>setCopied(await app.copy(command))}>{copied?'Copied':'Copy'}</button></>}</p>
+}
+/** With which model this agent does which kind of work, and what it tries beside that. */
+function LatestWork({app,id}:{app:App;id:string}){
+  const {data}=useReport<Report&{work:Did[]}>(app,{op:'models'})
+  const rows=data?.work.filter(r=>r.worker===id&&r.state!=='left')??[]
+  const say=(r:Did)=>(r.model??'Model not known')+': '+formatNum(r.succeeded)+' of '+formatNum(r.jobs)+' went well, about '+duration(r.usual_ms/1000)+' each'
+  return rows.length>0&&<div className="formSection"><h3>Latest work</h3>{[...new Set(rows.map(r=>r.kind))].map(kind=>
+    <Detail key={kind} label={kind.startsWith('improve-')?'Improve .'+kind.slice(8)+' files':pretty(kind)}>
+      {rows.filter(r=>r.kind===kind).map(r=><div key={r.model}>{r.state==='tried'&&'Tries '}{say(r)}</div>)}</Detail>)}</div>
 }
 function AgentDetail({app,id,report}:{app:App;id:string;report?:TopologyReport|null}){
   const s=app.snapshot!, w=s.workers[id]
@@ -59,28 +85,31 @@ function AgentDetail({app,id,report}:{app:App;id:string;report?:TopologyReport|n
   // The route of an agent alone, with its own name, says nothing new.
   const routes=Object.entries(s.actions).filter(([name,a])=>(a.readers.length||name!==id)&&(a.writer===id||a.readers.includes(id)))
   const row=inventory(s,null).find(r=>r.worker===id)!,g=s.groups[w.group],near=Object.keys(s.workers).filter(k=>k!==id&&s.workers[k].group===w.group)
-  const capabilities=otherCapabilities(w),[reason,help]=why(s,id,w),own=ownLimit(g),now=jobsOf(s,id)
+  const capabilities=otherCapabilities(w),[reason,help]=why(s,id,w),own=ownLimit(s,w.group),now=jobsOf(s,id)
+  const offers=s.accounts?.find(a=>a.workers.includes(id))?.models?.map(m=>m.name)??[]
   return <Modal app={app} own title={workerName(id)}>
     <div className="body">
-      <div className="between"><span className="inlineName"><WorkerMark id={id} of="account" size={22}/>{kinds[row.kind]} on {hostIn(row.host!)}</span><span className="inlineName"><State id={id} s={s}/><Switch name={workerName(id)} on={!w.off} run={on=>void app.turn(id,on)}/></span></div>
-      {w.off?<p className="hint">Turned off on this computer. It finishes what it is doing and gets no new work.</p>:
+      <div className="between"><span className="inlineName"><WorkerMark id={id} of="account" size={20}/>{kinds[row.kind]} {w.target?.kind==='hosted_session'?'in the cloud':'on '+hostIn(row.host!)}</span><span className="inlineName"><State id={id} s={s}/><Switch name={workerName(id)} on={!w.off} run={on=>void app.turn(id,on)}/></span></div>
+      {w.off?<p className="hint">Turned off on this computer. It finishes what it is doing and gets no new jobs. The leader may still ask it.</p>:
         row.mode==='signin'?<SignIn app={app} provider={w.provider} host={w.peer}/>:reason&&<p className="hint">{reason}. {help}</p>}
       {now.length>0&&<Detail label="Works on"><span className="resourceNames">{now.map(j=><button className="link" key={j.id} title={j.id} onClick={()=>{if(app.requireTrust())app.open({type:'job',id:j.id})}}><JobName id={j.id}/></button>)}</span></Detail>}
       {w.target&&<><Detail label="Launch host"><Host name={w.peer}/></Detail><Detail label="Execution target">{targetLabel(w.target)}</Detail></>}
-      {w.target?.accelerator&&<Detail label="Hardware request">{w.target.accelerator} · {targetReady(s,w)?'Matched by probe':'Unconfirmed'}</Detail>}
-      {(w.model||w.channel)&&<Detail label="Model">{w.model?<code title={w.model}>{modelName(w.model)}</code>:'None has passed a check yet'}{w.channel&&(w.channel==='default'?', follows the default model':', follows '+w.channel)}</Detail>}
+      {w.target?.accelerator&&<Detail label="Hardware request">{w.target.accelerator}, {targetReady(s,w)?'matched by probe':'unconfirmed'}</Detail>}
+      {(w.uses?.words??w.model)&&<Detail label="Model"><span title={w.uses?.model??w.model??undefined}>{w.uses?.words??modelName(w.model!)}</span></Detail>}
+      {offers.length>1&&<Detail label="Its account offers">{offers.slice(0,8).join(', ')}{offers.length>8&&' and '+(offers.length-8)+' more'}</Detail>}
       {w.windows.length>0&&<Detail label="Allowances"><span className="resourceNames">{w.windows.map(k=>{
         const r=s.windows[k],used=r?lastUsed(r,app.now):null,end=r?.reset_at??r?.expires_at,old=used!==null&&!readingValid(r,app.now)
-        return <ResourceName key={k} id={k}>{meterName(k)}{used===null?', no reading':', '+percent(100-used)+' left'+(old?', '+readAt(r,app.now).toLowerCase():'')+(end&&end>app.now?(isCredit(k,r)?', ends in ':', resets in ')+until(end,app.now):'')}</ResourceName>})}</span></Detail>}
-      {own&&<Detail label="Spool’s own limit">{own.text} left</Detail>}
+        return <MeterName key={k} id={k} s={s}>{meterName(k)}{used===null?', no reading':', '+percent(100-used)+' left'+(old?', '+readAt(r,app.now).toLowerCase():'')+(end&&end>app.now?(isCredit(k,r)?', ends in ':', resets in ')+until(end,app.now):'')}</MeterName>})}</span></Detail>}
+      {own&&<Detail label="Your limit for Spool">{own.text} left</Detail>}
       {near.length>0&&<Detail label="Shares limits with"><WorkerNames ids={near}/></Detail>}
       {jobs.length>0&&<Detail label="Jobs">{formatNum(jobs.filter(j=>j.status==='verified').length)} verified of {formatNum(jobs.length)}</Detail>}
+      <LatestWork app={app} id={id}/>
       {routes.length>0&&<div className="formSection"><h3>Routes</h3>
         {routes.map(([name,a])=><div className="routeSummary" key={name}><b>{name}</b>
           <span className="resourceNames">{a.readers.length>0&&<><WorkerNames ids={a.readers}/> → </>}<WorkerLabel id={a.writer}/></span>
-          {s.eligible_actions[name]&&<Check size={15} className="good" aria-label="Can start now"/>}</div>)}
+          {s.eligible_actions[name]&&<Check size={16} className="good" aria-label="Can start now"/>}</div>)}
       </div>}
-      <details className="record"><summary><ChevronRight size={13}/>Details</summary>
+      <details className="record"><summary><ChevronRight size={16}/>Details</summary>
         <Detail label="Group"><ResourceName id={w.group}>{w.group}, {pretty(w.billing).toLowerCase()}</ResourceName></Detail>
         {!!capabilities.length&&<Detail label="Capabilities">{capabilities.join(', ')}</Detail>}
         <Detail label="Context">{formatNum(w.context_bytes)} bytes per request</Detail>
@@ -93,7 +122,7 @@ function AgentDetail({app,id,report}:{app:App;id:string;report?:TopologyReport|n
       <Ties app={app} id={'worker:'+id} report={report}/>
     </div>
     <div className="modalActions"><button className="btn" onClick={()=>app.navigate('usage')}>Show usage</button>
-      <button className="btn primary" onClick={()=>app.navigate('queue',id)}>View work <ArrowRight size={15}/></button></div>
+      <button className="btn primary" onClick={()=>app.navigate('queue',id)}>View work</button></div>
   </Modal>
 }
 
@@ -144,13 +173,13 @@ function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:st
         <button aria-pressed={tab==='details'} onClick={()=>setTab('details')}>Mission</button>
         {(takesNotes(j)||!!j.notes)&&<button aria-pressed={tab==='notes'} onClick={()=>setTab('notes')}>Notes{!!j.notes&&<span>{j.notes}</span>}</button>}
         <button disabled={!j.binding} aria-pressed={tab==='trace'} onClick={()=>setTab('trace')}>Trace</button>
-        {j.status==='verified'&&<button aria-pressed={tab==='diff'} onClick={()=>setTab('diff')}><FileDiff size={14}/>Patch</button>}
+        {j.status==='verified'&&<button aria-pressed={tab==='diff'} onClick={()=>setTab('diff')}><FileDiff size={16}/>Patch</button>}
       </div>
       {says&&<p className="hint">{says}{j.pending&&(outdated(s,j)||j.status==='uncertain'&&!j.until)&&<> Once its agent has stopped, <code>spool settle {j.run} --workers-stopped</code> gives it up.</>}</p>}
       {failure?<div className="errorBox">{failure}</div>:!loaded?<Spin text="Reading the job…"/>:
       tab==='notes'?<NoteList app={app} job={j} notes={notes} failure={noteFailure}/>:tab==='diff'?<Diff patch={patch!}/>:tab==='trace'?<TraceView app={app} run={j.run} live={j.status==='running'} focus={focus}/>:details&&<>
         <div className="statement"><Markdown app={app} text={details.goal} title="Goal"/></div>
-        <Detail label="Job ID"><code>{j.id}</code></Detail>
+        {jobTitle(j.id)!==j.id&&<Detail label="Job ID"><code>{j.id}</code></Detail>}
         {j.revises&&<Detail label="Revises"><code>{j.revises}</code></Detail>}
         <Detail label="Kind of work">{details.family}</Detail>
         <Detail label="May change">{details.writable.join(', ')}</Detail>
@@ -166,14 +195,29 @@ function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:st
     <div className="modalActions">
       {j.status==='verified'&&community&&<button className="btn" onClick={()=>app.perform(async()=>{
         const item=await call<Case>({op:'export',id:j.id});app.open({type:'case',item,job:j.id})
-      })}><GitFork size={15}/>Public case</button>}
-      {j.status==='verified'&&<button className="btn primary" disabled={app.pendingOp} onClick={save}><Download size={15}/>Save patch</button>}
+      })}><GitFork size={16}/>Public case</button>}
+      {j.status==='verified'&&<button className="btn primary" disabled={app.pendingOp} onClick={save}><Download size={16}/>Save patch</button>}
       {j.status==='held'&&!j.pending&&<button className="btn" onClick={()=>app.control('retry',j.id)}>Try again</button>}
-      {[...waits,'held'].includes(j.status)&&!j.pending&&<button className="btn" onClick={()=>app.control('cancel',j.id)}>Cancel job</button>}
+      {!j.cancels&&(j.status==='running'||[...waits,'held'].includes(j.status)&&!j.pending)&&<button className="btn" onClick={()=>app.control('cancel',j.id)}>Cancel job</button>}
       {j.status!=='verified'&&<button className="btn" onClick={app.close}>Close</button>}
       {!running(s)&&!outdated(s,j)&&waits.includes(j.status)&&
         <button className="btn primary" onClick={()=>app.open({type:'work'})}>{s.queue.paused?'Allow new work':'Run queue'}</button>}
     </div>
+  </Modal>
+}
+
+/** A job that a session does on its maker's computers. What Spool knows of it is on GitHub. */
+function SessionSheet({app,job:j,issue}:{app:App;job:Job;issue:Issue}){
+  const {calling:c}=j,[copied,setCopied]=useState('')
+  return <Modal app={app} own title={jobTitle(j.id)}>
+    <div className="body">
+      <div className="jobMeta"><Status state={j.status}/><WorkerLabel id={j.writer}/><span>{c?'writing, '+duration(app.now-c.at):elapsed(j.updated_at,app.now)}</span></div>
+      <p className="hint">{issue.status}</p>
+      <Detail label={'Issue '+issue.id}>{issue.title}</Detail>
+    </div>
+    <div className="modalActions">{([['session',issue.session],['pull request',issue.pull]] as const).map(([what,url])=>url&&
+      <button className="btn" key={what} onClick={async()=>{if(await app.copy(url))setCopied(what)}}>
+        {copied===what?<Check size={14} aria-label="Copied"/>:<Copy size={14}/>}Copy link to {what}</button>)}</div>
   </Modal>
 }
 
@@ -192,7 +236,7 @@ function ChallengeDetail({app,challenge:c}:{app:App;challenge:Challenge}){
       <p className="statement">{c.description}</p>
       <div className="hint">{c.goal}</div>
       <p>Anyone can solve this prompt. Copy it to a teammate or use a connected worker. The result must pass a local replay.</p>
-      <button className="btn" onClick={async()=>setCopied(await app.copy(c.prompt||c.goal))}><Clipboard size={15}/>{copied?'Prompt copied':'Copy prompt'}</button>
+      <button className="btn" onClick={async()=>setCopied(await app.copy(c.prompt||c.goal))}><Clipboard size={16}/>{copied?'Prompt copied':'Copy prompt'}</button>
       {c.status==='open'&&connected&&<div className="formSection">
         <h3>Route through this factory</h3>
         <div className="choiceGrid">{agents.map(id=><CheckRow key={id} title={<WorkerLabel id={id}/>} checked={resources.includes(id)}
@@ -201,7 +245,7 @@ function ChallengeDetail({app,challenge:c}:{app:App;challenge:Challenge}){
       </div>}
       {c.status==='covered'&&<p className="good">This build already includes a checked example. Replay it offline or choose an open challenge.</p>}
     </div>
-    <div className="modalActions"><button className="btn" disabled={app.pendingOp} onClick={demo}><Play size={14}/>Run local example</button>
+    <div className="modalActions"><button className="btn" disabled={app.pendingOp} onClick={demo}><Play size={16}/>Run local example</button>
       {c.status==='open'&&connected?
         <button className="btn primary" disabled={!resources.length||!Number.isInteger(budget)||budget<1||budget>1000||app.pendingOp} onClick={()=>app.preview({op:'prepare',challenge:c.id,resources,budget})}>Preview mission</button>:
         !app.session?<button className="btn primary" onClick={()=>app.practice(c.id)}>Try offline</button>:
@@ -224,7 +268,7 @@ function CaseDetail({app,item,job}:{app:App;item:Case;job?:string}){
   })
   return <Modal app={app} title="Verified contribution" wide>
     <div className="body">
-      <div className="miniHeader good"><Check size={18}/><b>{item.challenge}</b> · {evidence.change}</div>
+      <div className="miniHeader good"><Check size={16}/><b>{item.challenge}</b><span>{evidence.change}</span></div>
       <div className="tableWrap"><table><thead><tr><th>{evidence.counts?'Result':'Call allocation'}</th><th>{first}</th><th>{second}</th>{evidence.shared_units&&<th>Shared units</th>}</tr></thead>
         <tbody>{(['before','after'] as const).map((side,i)=><tr key={side}><td>{pretty(side)}</td><td>{evidence[side][0]}</td><td>{evidence[side][1]}</td>{evidence.shared_units&&<td>{evidence.shared_units[i]}</td>}</tr>)}</tbody></table></div>
       <p>The four values <code>[{item.values.join(', ')}]</code> and their replay evidence stay on this device until you share them.</p>
@@ -234,14 +278,14 @@ function CaseDetail({app,item,job}:{app:App;item:Case;job?:string}){
     </div>
     <div className="modalActions">
       {saved&&<span className="secondary" role="status">{saved}</span>}
-      <button className="btn" onClick={async()=>setCopied(await app.copy(JSON.stringify(item,null,2)))}><Copy size={15}/>{copied?'Copied':'Copy case'}</button>
+      <button className="btn" onClick={async()=>setCopied(await app.copy(JSON.stringify(item,null,2)))}><Copy size={16}/>{copied?'Copied':'Copy case'}</button>
       <button className="btn" disabled={app.pendingOp} onClick={()=>save('json')}>Save JSON</button>
       {status==='open'&&<button className="btn primary" disabled={app.pendingOp} onClick={()=>save('patch')}>Save contribution patch</button>}
     </div>
   </Modal>
 }
 
-type Command={name:string;note?:string;also?:string;key:string;worker?:string;job?:boolean;run:()=>void}
+type Command={name:string;note?:string;also?:string;key:string;icon?:LucideIcon;worker?:string;run:()=>void}
 // What these pages were called before, or hold, so older words still find them.
 const before:Partial<Record<Page,string>>={overview:'overview fleet topology map',queue:'work queue jobs',changes:'patches',agents:'agents workers accounts keys',integrations:'integrations sign-ins',memory:'agents team',network:'agents',spend:'costs money tokens prices',community:'challenges'}
 function CommandMenu({app}:{app:App}){
@@ -249,17 +293,17 @@ function CommandMenu({app}:{app:App}){
   const [index,setIndex]=useState(0)
   const list=[...(Object.keys(views) as Page[]).map(page=>{
       const place=placeOf(page),at=numbered.indexOf(page)
-      return {name:views[page],note:place&&places[place]!==views[page]?places[place]:'',also:before[page],key:at<0?'':String((at+1)%10),run:()=>app.navigate(page)}}),
-    {name:'New job',key:'N',run:()=>{if(app.requireTrust())app.open({type:'add'})}},
-    {name:'Settings',key:',',run:()=>app.open({type:'access'})},
-    {name:'Switch factory',key:'',run:()=>app.open({type:'switch'})},
-    {name:'Phone access',key:'',run:()=>{if(app.requireTrust())app.open({type:'phone'})}},
-    {name:'Leader order',key:'',run:()=>app.open({type:'route'})},
-    {name:'Refresh usage and probes',key:'R',run:()=>{app.close();void app.pull(true)}},
-    {name:'Message the leader',key:'L',run:()=>{app.close();leaderPart(app,'leader-message')?.focus()}},
-    {name:'Choose who answers',key:'J',run:()=>{app.close();whoAnswers(app)}},
-    ...Object.keys(app.snapshot?.workers??{}).map(id=>({worker:id,name:workerName(id)+' · '+id,key:'',run:()=>app.open({type:'agent',id})})),
-    ...recent(app.snapshot?.queue.jobs??[]).map(j=>({job:true,name:jobTitle(j.id),note:[shortId(j.id),pretty(j.status).toLowerCase()].filter(x=>x!==jobTitle(j.id)).join(', '),key:'',run:()=>{if(app.requireTrust())app.open({type:'job',id:j.id})}}))
+      return {name:views[page],icon:place?placeIcons[place]:page==='updates'?RefreshCw:GitFork,note:place&&places[place]!==views[page]?places[place]:'',also:before[page],key:at<0?'':String((at+1)%10),run:()=>app.navigate(page)}}),
+    {name:'New job',icon:Plus,key:'N',run:()=>{if(app.requireTrust())app.open({type:'add'})}},
+    {name:'Settings',icon:Settings2,key:',',run:()=>app.open({type:'access'})},
+    {name:'Switch factory',icon:Layers3,key:'',run:()=>app.open({type:'switch'})},
+    {name:'Phone access',icon:Smartphone,key:'',run:()=>{if(app.requireTrust())app.open({type:'phone'})}},
+    {name:'Leader order',icon:ListOrdered,key:'',run:()=>app.open({type:'route'})},
+    {name:'Refresh usage and probes',icon:RefreshCw,key:'R',run:()=>{app.close();void app.pull(true)}},
+    {name:'Message the leader',icon:MessageSquareText,key:'L',run:()=>{app.close();leaderPart(app,'leader-message')?.focus()}},
+    {name:'Choose who answers',icon:ListOrdered,key:'J',run:()=>{app.close();whoAnswers(app)}},
+    ...Object.keys(app.snapshot?.workers??{}).map(id=>({worker:id,name:workerName(id),note:id,key:'',run:()=>app.open({type:'agent',id})})),
+    ...recent(app.snapshot?allWork(app.snapshot):[]).map(j=>({icon:ListTodo,name:jobTitle(j.id),note:[shortId(j.id),pretty(j.status).toLowerCase()].filter(x=>x!==jobTitle(j.id)).join(', '),key:'',run:()=>{if(app.requireTrust())app.open({type:'job',id:j.id})}}))
   ].filter((a:Command)=>{const text=[a.name,a.note,a.also].join(' ').toLowerCase();return value.toLowerCase().split(/\s+/).every(word=>text.includes(word))}).slice(0,60) as Command[]
   return <Modal app={app} title="Search and commands">
     <div className="body">
@@ -273,8 +317,8 @@ function CommandMenu({app}:{app:App}){
             document.getElementById('option-'+next)?.scrollIntoView({block:'nearest'})
           }
         }}/></label>
-      <div className="commands" id="commands" role="listbox" aria-label="Results">{list.map((item,i)=><button type="button" role="option" aria-selected={index===i} tabIndex={-1} key={i} id={'option-'+i} className={index===i?'focused':''} onMouseMove={()=>setIndex(i)} onClick={item.run}>
-        {item.worker?<WorkerMark id={item.worker} of="model" size={20}/>:item.name==='Settings'?<Settings2 size={16}/>:item.job?<ListTodo size={16}/>:<ArrowRight size={16}/>}<span title={item.name}>{item.name}</span>{item.note&&<small>{item.note}</small>}
+      <div className="commands" id="commands" role="listbox" aria-label="Results">{list.map(({icon:Icon,...item},i)=><button type="button" role="option" aria-selected={index===i} tabIndex={-1} key={i} id={'option-'+i} className={index===i?'focused':''} onMouseMove={()=>setIndex(i)} onClick={item.run}>
+        {item.worker?<WorkerMark id={item.worker} of="model" size={20}/>:Icon&&<Icon size={16}/>}<span title={item.name}>{item.name}</span>{item.note&&<small>{item.note}</small>}
         {item.key&&<Kbd command>{item.key}</Kbd>}</button>)}</div>
       {!list.length&&<Empty title="No matches" body="Try a worker name or job ID."/>}
     </div>
@@ -287,9 +331,13 @@ export function Sheets({app,sheet}:{app:App;sheet:Sheet}){
     case 'switch':return <SwitchFactory app={app}/>
     case 'access':return <Settings app={app}/>
     case 'route':return <LeaderOrder app={app}/>
+    case 'leftovers':return <LeftoversForm app={app}/>
     case 'phone':return <PhoneAccess app={app}/>
     case 'add':return <AddJob app={app}/>
     case 'setup':return <SetupGuide app={app} setup={sheet.setup}/>
+    case 'connect':return <ConnectSheet key={sheet.account.id} app={app} {...sheet}/>
+    case 'offer':return <OfferSheet app={app} {...sheet}/>
+    case 'credit':return <CreditSheet app={app} {...sheet}/>
     case 'keys':return <KeySheet app={app} {...sheet}/>
     case 'work':return <WorkControls app={app}/>
     case 'alone':return <Alone app={app}/>
@@ -301,8 +349,8 @@ export function Sheets({app,sheet}:{app:App;sheet:Sheet}){
     case 'command':return <CommandMenu app={app}/>
     case 'trace':return <Modal app={app} own title={runName(sheet.run)} wide><div className="body"><TraceView app={app} run={sheet.run} focus={sheet.call}/></div></Modal>
     case 'job':{
-      const job=app.snapshot?.queue.jobs.find(j=>j.id===sheet.id)
-      return job?<JobSheet app={app} job={job} diff={!!sheet.diff} focus={sheet.call}/>:<Modal app={app} title="Missing job"><p className="body">This job is missing from the latest queue receipt.</p></Modal>
+      const job=app.snapshot&&allWork(app.snapshot).find(j=>j.id===sheet.id)
+      return job?.away?<SessionSheet app={app} job={job} issue={job.away}/>:job?<JobSheet app={app} job={job} diff={!!sheet.diff} focus={sheet.call}/>:<Modal app={app} title="Missing job"><p className="body">This job is missing from the latest queue receipt.</p></Modal>
     }
   }
 }

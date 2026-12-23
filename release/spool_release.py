@@ -1,6 +1,7 @@
 """Build and verify Spool release assets. Only 'draft' can create a GitHub draft."""
 
 import argparse
+import contextlib
 import gzip
 import hashlib
 import io
@@ -211,10 +212,15 @@ def compressed_name(tag, target):
     return None
 
 
+def app_name(tag, target):
+    """The app as a person downloads it. An installed app updates itself from the archive in `names`."""
+    desktop = names(tag, target)[1]
+    return desktop.removesuffix(".app.zip") + ".dmg" if desktop.endswith(".app.zip") else desktop
+
+
 def asset_names(tag, target):
-    cli, desktop = names(tag, target)
-    compressed = compressed_name(tag, target)
-    return (cli, desktop, compressed) if compressed else (cli, desktop)
+    more = {app_name(tag, target), compressed_name(tag, target)} - {None}
+    return *names(tag, target), *sorted(more - set(names(tag, target)))
 
 
 def source_name(tag):
@@ -372,6 +378,47 @@ def sign(env, desktop, engine, target=None):
     shutil.copy2(app / "Contents/MacOS/spool", engine)
 
 
+def check_icon(package):
+    """Tauri goes on without an icon it can't compile, and macOS 26 then shows an older one."""
+    with zipfile.ZipFile(package) as app:
+        require("Spool.app/Contents/Resources/Assets.car" in app.namelist(),
+                "The Mac app lacks its icon for macOS 26. The build needs Xcode 26 or later.")
+
+
+@contextlib.contextmanager
+def mounted(image, where, *more):
+    run("/usr/bin/hdiutil", "attach", "-quiet", "-nobrowse", "-noautoopen", "-mountpoint", where, *more, image, timeout=300)
+    try:
+        yield where
+    finally:
+        run("/usr/bin/hdiutil", "detach", "-quiet", "-force", where)
+
+
+def disk_image(package, image):
+    """Put the app of this archive on a disk that opens as a window: the app, the Applications folder and
+    a picture. brand/window.py draws and arranges it, because a runner has no Finder to do that."""
+    look = ROOT / "desktop/src-tauri"
+    with tempfile.TemporaryDirectory(prefix="spool-image-") as temp:
+        disk, draft, seen = (Path(temp) / name for name in ("disk", "draft.dmg", "seen"))
+        run("/usr/bin/ditto", "-x", "-k", package, disk)
+        (disk / "Applications").symlink_to("/Applications")
+        (disk / ".background").mkdir()
+        for source, name in (("dmg/window.png", ".background/window.png"), ("dmg/DS_Store", ".DS_Store"),
+                             ("icons/icon.icns", ".VolumeIcon.icns")):
+            shutil.copyfile(look / source, disk / name)
+        # `makehybrid` would do without mounting, but it writes on every file, and the signature forbids that.
+        run("/usr/bin/hdiutil", "create", "-quiet", "-volname", "Spool", "-srcfolder", disk, "-fs", "HFS+",
+            "-format", "UDRW", draft, timeout=300)
+        with mounted(draft, seen):
+            # This bit of the Finder flags says that the disk has an icon of its own.
+            run("/usr/bin/xattr", "-wx", "com.apple.FinderInfo", "00" * 8 + "04" + "00" * 23, seen)
+        run("/usr/bin/hdiutil", "convert", "-quiet", draft, "-format", "ULFO", "-o", image, timeout=300)
+        # What people open has to be the app that was checked.
+        with mounted(image, seen, "-readonly"):
+            run("/usr/bin/diff", "-r", disk / "Spool.app", seen / "Spool.app", timeout=300)
+            run("/usr/bin/codesign", "--verify", "--deep", "--strict", seen / "Spool.app", timeout=300)
+
+
 def stage(tag, target, native, engine, output):
     host = rust_host()
     require(host == target or intel_cross(target, host), f"Expected Rust host {target}.")
@@ -393,8 +440,12 @@ def stage(tag, target, native, engine, output):
         checksum = digest(installer)
         require((package / "SHA256SUMS").read_text(encoding="utf-8") == f"{checksum}  {installer.name}\n",
                 "Package changed after the bundled engine smoke test.")
+        if kind == "app":
+            check_icon(installer)
         shutil.copyfile(installer, output / desktop)
         require(digest(output / desktop) == checksum, "Staged installer digest changed.")
+        if kind == "app":
+            disk_image(output / desktop, output / app_name(tag, target))
     require(digest(binary) == original, "Standalone CLI changed after architecture verification.")
     require(run(binary, "--version") == f"spool {version_for(tag)}", "Standalone CLI version mismatch.")
     run(sys.executable, "-I", "-S", "-O", ROOT / "tests/platform_smoke.py", binary, timeout=300)
@@ -405,9 +456,11 @@ def stage(tag, target, native, engine, output):
         with packed.open("wb") as stream:
             with gzip.GzipFile(fileobj=stream, mode="wb", filename="", mtime=0, compresslevel=1) as archive:
                 with binary.open("rb") as source:
-                    shutil.copyfileobj(source, archive)
-        require(hashlib.sha256(gzip.decompress(packed.read_bytes())).hexdigest() == original,
-                "Compressed standalone CLI changed while staging.")
+                    # Windows' default copy buffer is 1 MiB; keep this bounded everywhere.
+                    shutil.copyfileobj(source, archive, 64 * 1024)
+        with gzip.open(packed, "rb") as stream:
+            require(hashlib.file_digest(stream, "sha256").hexdigest() == original,
+                    "Compressed standalone CLI changed while staging.")
     print(f"Checked {cli} and {desktop}")
 
 
@@ -518,12 +571,9 @@ def draft(tag, sha, target):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="op", required=True)
-    commands.add_parser("gate")
-    commands.add_parser("extract")
-    commands.add_parser("sign")
+    for name in ("gate", "extract", "sign", "assemble", "draft"):
+        commands.add_parser(name)
     commands.add_parser("stage").add_argument("target", choices=PLATFORMS)
-    commands.add_parser("assemble")
-    commands.add_parser("draft")
     args = parser.parse_args()
     trial = not os.environ["SPOOL_RELEASE_TAG"]
     require(not trial or args.op in ("gate", "extract", "sign", "stage"), "A trial releases nothing.")

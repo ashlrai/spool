@@ -238,6 +238,18 @@ class DesktopTests(unittest.TestCase):
         self.child.wait.return_value = 1
         self.assertIn("panel", failure())
 
+    def test_missing_developer_tool_binaries_are_named(self):
+        for step in (self.tools, self.launch):
+            step.side_effect = FileNotFoundError(PRIVATE)
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(desktop.main(["devin"]), 1)
+            step.side_effect = None
+            self.assertEqual(out.getvalue(), "")
+            self.assertIn("xcode-select --install", err.getvalue())
+            self.assertNotIn("panel", err.getvalue())
+            self.assertNotIn(PRIVATE, err.getvalue())
+
     def test_reader_timeout_is_named(self):
         for step in (self.tools, self.child.wait):
             step.side_effect = subprocess.TimeoutExpired(PRIVATE, 15)
@@ -263,6 +275,27 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(out.getvalue(), "")
             self.assertIn("needs macOS and desktop.swift", err.getvalue())
             self.assertNotIn("panel", err.getvalue())
+        self.tools.assert_not_called()
+        self.launch.assert_not_called()
+
+    def test_symlinked_helper_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "other.swift"
+            target.write_text('print("[]")\n')
+            link = Path(tmp) / "desktop.swift"
+            link.symlink_to(target)
+            with patch("desktop.HELPER", link):
+                self.display([WEEK])
+        self.tools.assert_not_called()
+        self.launch.assert_not_called()
+
+    def test_help_flags_print_usage_without_launching(self):
+        for argv in (["--help"], ["-h"], ["devin", "--help"], ["devin", "-h"]):
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(desktop.main(argv), 0)
+            self.assertEqual(out.getvalue(), desktop.__doc__ + "\n")
+            self.assertEqual(err.getvalue(), "")
         self.tools.assert_not_called()
         self.launch.assert_not_called()
 
@@ -346,6 +379,18 @@ class IncludedTests(unittest.TestCase):
                 self.read(dict(example, observed_at=observed), plan, error=message)
         general = "No reading. Check the plan and fresh included limits against --demo."
         self.read(dict(example, observed_at=str(NOW)), plan, error=general)
+
+    def test_reset_since_reading_is_named(self):
+        message = "No reading. A limit reset after it was read. Read the balance again."
+        general = "No reading. Check the plan and fresh included limits against --demo."
+
+        def reading(reset):
+            week = dict(remaining_bps=0, reset_at=reset)
+            return dict(version=1, plan="max", observed_at=NOW - 10, included=dict(weekly=week))
+
+        for reset in (NOW - 10, NOW - 5, NOW):
+            self.read(reading(reset), "max", error=message)
+        self.read(reading(NOW - 11), "max", error=general)
 
     def test_offline_modes_never_load_panel_arithmetic(self):
         script = (

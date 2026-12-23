@@ -48,6 +48,11 @@ closer. The mark, the letters and the colors are in
 | Weight | 430. A name and what you press 550, a head 630. |
 | Contrast | 4.5 to 1, for soft text too. From 24 px, 3 to 1. |
 | Line | At most 72 letters. |
+| Texts in one line | Never touch: 4 px between them, or a space. No dot between two facts: a comma, a column or room. |
+| Icons, marks | An icon 16 px, a mark 20, or 24 beside a dialog's name. In small text both 12 or 16. |
+| Tips | Write a `title`, `src/Tip.tsx` draws it. The first line is the name, each further line a fact, `NN% left` gets a bar, `aria-keyshortcuts` shows its key. For more than words, spread `useTip`. Never build another one. |
+| Movement | All of it is in `src/motion.css` and `src/motion.tsx`. `--fast` for an answer, `--move` for what goes somewhere, `--slow` for what opens. A list in `Slide` moves its rows to their new places, and `Count` shows which way a number went. No other time, no movement without a cause, and none with reduced motion. |
+| Text size | A person chooses 90, 100, 115 or 135%, and the window enlarges everything. The smallest window then has 585 px, and nothing may be cut in it. |
 | Distance | 4, 8, 12, 16, 24, 32, 48 or 64 px. 1 or 2 may correct what the eye sees. |
 | To press | At least 28 px high. 44 on a phone. |
 | To try | 900 px wide and very wide, a phone of 320, text at 200%, only the keyboard, light, dim and dark. |

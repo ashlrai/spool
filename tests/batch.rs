@@ -14,6 +14,10 @@ from pathlib import Path
 import json, sys, time
 root = Path(__file__).parent
 name, group = sys.argv[1:3]
+if "--probe" in sys.argv:
+    (root / "probed").touch()
+    print(json.dumps(dict(version=1, state="available", evidence="worker_ready")))
+    sys.exit(0)
 req = json.load(sys.stdin)
 with (root / "calls").open("a") as out:
     print(name, req["role"], file=out)
@@ -44,6 +48,10 @@ if req["goal"] in ("uncertain", "pause-lost") and req["role"] == "writer" and no
     active.rmdir()
     print('{"version":1,"status":"uncertain","stage":"transport"}')
     sys.exit(70)
+if req["goal"] == "lost" and not (root / "found").exists():
+    active.rmdir()
+    print('{"version":1,"status":"worker_stopped","stage":"deadline"}')
+    sys.exit(68)
 if req["goal"].startswith("pause") and req["role"] == "writer":
     assert req["briefs"] == ["reviewed"]
 edits = {}
@@ -272,6 +280,27 @@ fn plan_projects_parallel_waves_without_writing_state_or_starting_workers() {
     }
     assert!(!batch.root().join(".spool").exists());
     assert!(!batch.root().join("calls").exists());
+}
+
+#[test]
+fn planning_a_batch_does_not_probe_a_worker_whose_rest_expired() {
+    let batch = Batch::new(&[("first", "a")]);
+    let path = batch.root().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    pool["resources"]["a"]["probe"] = json!(true);
+    fs::write(path, pool.to_string()).unwrap();
+    let state = batch.root().join(".spool");
+    fs::create_dir(&state).unwrap();
+    let capacity = state.join("capacity.json");
+    let ledger = json!({"spent":{},"pending":{},"rests":{
+        "a":{"calls":3,"since":1,"family":"repair","others":false,"until":1,"seconds":600}
+    }});
+    fs::write(&capacity, ledger.to_string()).unwrap();
+
+    let preview = batch.run(&["--plan"], 1);
+    assert_eq!(preview["status"], "blocked");
+    assert!(!batch.root().join("probed").exists());
+    assert_eq!(fs::read_to_string(&capacity).unwrap(), ledger.to_string());
 }
 
 #[test]
@@ -526,6 +555,43 @@ fn uncertain_successor_is_never_replayed_on_wait_or_resume() {
 }
 
 #[test]
+fn a_held_batch_job_resumes_after_a_worker_answers() {
+    let mut batch = Batch::new(&[("lost", "a"), ("recovery", "b")]);
+    batch.jobs.pop();
+    let first = batch.run(&[], 1);
+    assert_eq!(first["jobs"][0]["status"], "held");
+    fs::write(batch.root().join("found"), "").unwrap();
+    assert_eq!(batch.run(&["--resume"], 1), first);
+    assert_eq!(batch.calls(), "a writer\n");
+
+    let recovery = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(batch.root())
+        .args([
+            "run",
+            "queue/recovery/m.json",
+            "--id",
+            "recovery",
+            "--action",
+            "b",
+        ])
+        .output()
+        .unwrap();
+    assert!(recovery.status.success(), "{recovery:?}");
+    let done = batch.run(&["--resume"], 0);
+    assert_eq!(done["jobs"][0]["status"], "verified");
+    assert_eq!(done["units"], 2);
+    assert_eq!(batch.calls(), "a writer\nb writer\na writer\n");
+}
+
+#[test]
+fn a_held_job_is_not_a_successful_batch() {
+    let batch = Batch::new(&[("lost", "a")]);
+    let result = batch.run(&[], 1);
+    assert_eq!(result["status"], "held");
+    assert_eq!(result["jobs"][0]["status"], "held");
+}
+
+#[test]
 fn resume_checks_inputs_and_verified_bytes_without_duplicate_dispatch() {
     let mut batch = Batch::new(&[("one", "a"), ("two", "b")]);
     let first = batch.run(&[], 0);
@@ -595,6 +661,24 @@ fn resume_never_rewrites_an_unchanged_manifest() {
     batch.run(&[], 0);
     // Trailing whitespace is valid JSON, but any rewrite would drop it.
     let path = batch.root().join(".spool/batches/tasks/manifest.json");
+    let marked = fs::read_to_string(&path).unwrap() + "\n\n";
+    let mut rewrites = 0;
+    for _ in 0..3 {
+        fs::write(&path, &marked).unwrap();
+        let done = batch.run(&["--resume"], 0);
+        assert_eq!(done["status"], "verified");
+        rewrites += usize::from(fs::read_to_string(&path).unwrap() != marked);
+    }
+    assert_eq!(rewrites, 0);
+    assert_eq!(batch.calls(), "a writer\n");
+}
+
+#[test]
+fn resume_never_rewrites_an_unchanged_report() {
+    let batch = Batch::new(&[("one", "a")]);
+    batch.run(&[], 0);
+    // Trailing whitespace is valid JSON, but any rewrite would drop it.
+    let path = batch.root().join(".spool/batches/tasks/report.json");
     let marked = fs::read_to_string(&path).unwrap() + "\n\n";
     let mut rewrites = 0;
     for _ in 0..3 {
@@ -693,6 +777,31 @@ fn missions_outside_the_batch_folder_are_refused() {
     }
     fs::remove_file(&inside).unwrap();
     fs::rename(&outside, &inside).unwrap();
+    assert_eq!(batch.run(&[], 0)["status"], "verified");
+    assert_eq!(batch.calls(), "a writer\n");
+}
+
+#[test]
+#[cfg(unix)]
+fn mission_roots_outside_the_batch_folder_are_refused() {
+    let batch = Batch::new(&[("one", "a")]);
+    let outside = batch.root().join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("code"), "broken-outside").unwrap();
+    let link = batch.root().join("queue/one/link");
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    let path = batch.root().join("queue/one/m.json");
+    let mut mission: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    // A parent path, an absolute path and a linked root all escape.
+    for root in [json!("../../outside"), json!(&outside), json!("link")] {
+        mission["root"] = root;
+        fs::write(&path, mission.to_string()).unwrap();
+        batch.run(&[], 2);
+        assert!(!batch.root().join(".spool").exists());
+        assert!(!batch.root().join("calls").exists());
+    }
+    mission["root"] = json!(".");
+    fs::write(&path, mission.to_string()).unwrap();
     assert_eq!(batch.run(&[], 0)["status"], "verified");
     assert_eq!(batch.calls(), "a writer\n");
 }
@@ -854,6 +963,26 @@ fn resources_outside_a_mission_never_cause_polls_or_waits() {
     // With the grant a reading could matter, so it is polled once.
     batch.run(&["--resume", "--refresh", "--allow", "credit"], 1);
     assert_eq!(fs::read_to_string(polls).unwrap(), "polled\n");
+    assert!(!batch.root().join("calls").exists());
+}
+
+#[test]
+fn actions_over_a_mission_budget_never_cause_polls_or_waits() {
+    let batch = Batch::with_passive_window(&[("overbudget", "team")]);
+    let path = batch.root().join("queue/overbudget/m.json");
+    let mut m: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    m["budget"] = json!(1);
+    fs::write(path, m.to_string()).unwrap();
+    let polls = batch.root().join("polls");
+    // The team action costs two units, so waiting cannot fund it.
+    let start = Instant::now();
+    let result = batch.run(&["--refresh", "--wait-seconds", "20"], 1);
+    assert!(
+        start.elapsed() < Duration::from_secs(10),
+        "waited for an action over the mission budget"
+    );
+    assert_eq!(result["status"], "blocked");
+    assert!(!polls.exists());
     assert!(!batch.root().join("calls").exists());
 }
 

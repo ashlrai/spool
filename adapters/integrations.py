@@ -58,17 +58,10 @@ twilio typescript-lsp vercel vscode webflow zapier zoom
 ALIASES = {label: label for label in LABELS}
 ALIASES.update(
     {
-        "googlecalendar": "google-calendar",
         "gcal": "google-calendar",
-        "googlecontacts": "google-contacts",
         "googlemail": "gmail",
         "google-mail": "gmail",
-        "googledocs": "google-docs",
-        "googledrive": "google-drive",
         "gdrive": "google-drive",
-        "googlesheets": "google-sheets",
-        "googleslides": "google-slides",
-        "googleworkspace": "google-workspace",
         "hugging-face": "huggingface",
         "postgresql": "postgres",
         "openai-developer-docs": "openai-docs",
@@ -85,6 +78,10 @@ ALIASES.update(
         "phantom-secrets-mcp": "phantom-secrets",
         "lexicon-mcp": "lexicon",
     }
+)
+ALIASES.update(
+    ("google" + name, "google-" + name)
+    for name in "calendar contacts docs drive sheets slides workspace".split()
 )
 PYTHON = {
     "anthropic": "anthropic",
@@ -264,6 +261,10 @@ def node_sdks():
         return source("missing")
     # Never run npm, evaluate package.json or crawl a project tree.
     roots = {Path(path).parent for path in (binary, os.path.realpath(binary))}
+    if WINDOWS:
+        appdata = os.environ.get("APPDATA")
+        if appdata and os.path.isabs(appdata):
+            roots.add(Path(appdata) / "npm")
     prefix = "node_modules" if WINDOWS else "lib/node_modules"
     return sdks(
         label
@@ -374,7 +375,7 @@ def run_cli(command, cwd, env, deadline, found=None):
                 os.killpg(child.pid, signal.SIGKILL)
         return job.result(timeout=max(0, deadline - time.monotonic()))
     finally:
-        if child.poll() is None:
+        if job.done() and child.poll() is None:
             with suppress(subprocess.TimeoutExpired):
                 child.wait(timeout=0.5)
         if not WINDOWS:
@@ -397,7 +398,11 @@ def scan(cli, binary, keys, deadline):
             os.environ.get("USERPROFILE") if WINDOWS else None
         )
         require(home and os.path.isabs(home))
-        env = {"HOME": home, "PATH": os.environ.get("PATH", os.defpath)}
+        # Relative or empty entries resolve against the scratch directory below.
+        path = os.environ.get("PATH")
+        if path is not None:
+            path = os.pathsep.join(p for p in path.split(os.pathsep) if os.path.isabs(p))
+        env = {"HOME": home, "PATH": os.defpath if path is None else path}
         if WINDOWS:
             env.update(USERPROFILE=home, SYSTEMROOT=os.environ["SYSTEMROOT"])
         with tempfile.TemporaryDirectory(prefix="spool-integrations-") as cwd:

@@ -17,7 +17,7 @@ type Tool = {
 type Machine = {observed_at:number; platform:string; tools:Record<string,Tool>; scan_failed?:false}
 type Inventory = Machine|{scan_failed:true; previous?:Machine|null}|null
 type Policy = {
-  hosts:string[]; tools:string[]; models:boolean; qualify:boolean; integrations:boolean; cleanup?:boolean
+  hosts:string[]; tools:string[]; integrations:boolean; cleanup?:boolean
   news?:boolean; news_readers?:string[]; improve?:{with:{mission:string}}
   spool_cli:boolean; spool_desktop:boolean; source:boolean; interval_hours:number
 }
@@ -64,8 +64,8 @@ function State({state,text}:{state:string;text?:string}){
 function hostsOf(report:Report){return ['local',...Object.keys(report.machines).filter(h=>h!=='local').sort()]}
 function prior(item:Inventory){return item?.scan_failed?item.previous:item}
 function scopeSummary(p:Policy){
-  return [p.tools.length?count(p.tools.length,'tool'):'',p.models?p.qualify?'Model checks':'Model catalog':'',
-    p.news?p.improve?'Changelogs and improvements':p.news_readers?.length?'Changelog reading':'Changelogs':'',p.integrations?'Integrations':'',p.cleanup?'Cleanup':'',p.spool_cli?'Your own builds':''].filter(Boolean).join(' · ')
+  return [p.tools.length?count(p.tools.length,'tool'):'',
+    p.news?p.improve?'Changelogs and improvements':p.news_readers?.length?'Changelog reading':'Changelogs':'',p.integrations?'Integrations':'',p.cleanup?'Cleanup':'',p.spool_cli?'Your own builds':''].filter(Boolean).join(', ')
 }
 function interval(hours:number){return hours===1?'Every hour':'Every '+hours+' hours'}
 
@@ -75,7 +75,7 @@ function draftFor(report:Report,allIn:boolean):Maintenance{
   const p=report.policy, hosts=hostsOf(report)
   const fleet=allIn&&hosts.length>1&&hosts.length===p?.hosts.length&&hosts.every(h=>p.hosts.includes(h))
   const spoolDesktop=report.source_supported&&!!p?.spool_desktop
-  return {fleet,tools:p?.tools??[],intervalHours:p?.interval_hours??6,models:!!p?.models,qualify:allIn&&!!p?.qualify,
+  return {fleet,tools:p?.tools??[],intervalHours:p?.interval_hours??6,
     integrations:!!p?.integrations,cleanup:!!p?.cleanup,news:!!p?.news,newsReaders:p?.news_readers??[],keepImprove:!!p?.improve,spoolCli:!!p?.spool_cli,spoolDesktop,source:spoolDesktop&&!!p?.source}
 }
 
@@ -85,7 +85,7 @@ function Editor({app,report,allIn,busy,cancel,save}:{app:App;report:Report;allIn
   const hosts=hostsOf(report)
   const targets=draft.fleet?hosts:['local']
   const detected=report.tools.filter(id=>targets.some(h=>prior(report.machines[h])?.tools[id]?.current))
-  const enabled=draft.tools.length>0||draft.models||draft.integrations||draft.spoolCli||draft.cleanup||draft.news
+  const enabled=draft.tools.length>0||draft.integrations||draft.spoolCli||draft.cleanup||draft.news
   const differentHosts=report.policy&&(targets.length!==report.policy.hosts.length||targets.some(h=>!report.policy!.hosts.includes(h)))
   return <div className="upEditor">
     <div className="upSchedule">
@@ -93,15 +93,11 @@ function Editor({app,report,allIn,busy,cancel,save}:{app:App;report:Report;allIn
         {Array.from({length:24},(_,i)=><option key={i} value={i+1}>{interval(i+1)}</option>)}
       </select></label>
       <CheckRow title="Include connected machines" disabled={!allIn||hosts.length<2} checked={draft.fleet}
-        detail={!allIn?'Requires all-in access.':hosts.length<2?'No remote machines configured.':hosts.slice(1).join(' · ')} onChange={fleet=>patch({fleet})}/>
+        detail={!allIn?'Requires all-in access.':hosts.length<2?'No remote machines configured.':hosts.slice(1).join(', ')} onChange={fleet=>patch({fleet})}/>
     </div>
     <div className="upChoices">
       <div className="upGroup">
         <h3>On approved machines</h3>
-        <CheckRow title="Model catalog" detail="Refresh provider catalogs and release notes." checked={draft.models}
-          onChange={models=>patch({models,qualify:models&&draft.qualify})}/>
-        <CheckRow title="Qualify new models" detail={allIn?'Run verified repairs using live provider capacity.':'Requires all-in access and the model catalog.'}
-          disabled={!allIn||!draft.models} checked={draft.qualify} onChange={qualify=>patch({qualify})}/>
         <CheckRow title="Changelogs" detail="Follow the official changelogs of the tools your workers use." checked={!!draft.news}
           onChange={news=>patch({news,newsReaders:news?draft.newsReaders:[]})}/>
         {draft.news&&<Reader app={app} value={draft.newsReaders??[]} set={newsReaders=>patch({newsReaders})}/>}
@@ -126,7 +122,7 @@ function Editor({app,report,allIn,busy,cancel,save}:{app:App;report:Report;allIn
           <button className="link" disabled={!draft.tools.length} onClick={()=>patch({tools:[]})}>Clear</button>
         </div>
       </div>
-      <p className="caption">Spool can update selected tools wherever they’re installed on the approved machines. Missing tools stay uninstalled.</p>
+      <p className="caption">Spool can update selected tools wherever they’re installed on the approved machines. Missing tools stay uninstalled.{prior(report.machines.local)?.platform==='macos'&&' An app on this Mac that has its update ready restarts once nobody is here and nothing works in it.'}</p>
       <div className="upToolPicker">{report.tools.map(id=><label key={id}>
         <input type="checkbox" checked={draft.tools.includes(id)} onChange={e=>patch({tools:e.target.checked?[...draft.tools,id]:draft.tools.filter(t=>t!==id)})}/>
         <ToolName id={id}/>
@@ -134,7 +130,7 @@ function Editor({app,report,allIn,busy,cancel,save}:{app:App;report:Report;allIn
     </div>
     <div className="upFooter">
       <div>
-        <b>{targets.map(hostName).join(' · ')}</b>
+        <b>{targets.map(hostName).join(', ')}</b>
         {differentHosts&&<p className="warn">This replaces the machine list in the saved policy.</p>}
         <p>{enabled?'Approval enables recurring maintenance while Spool is open.':'Choose at least one task or tool to continue.'}</p>
       </div>
@@ -158,7 +154,7 @@ function Receipt({last}:{last:Last}){
   if(!total)return null
   const issues=[...actions,...storage].filter(row=>!['observed','updated','current'].includes(row.status)).length
   return <details className="upReceipts">
-    <summary><History size={14}/>Last run · {count(total,'result')}{issues>0&&<span className="warn">{issues} to review</span>}<ChevronDown size={14}/></summary>
+    <summary><History size={14}/>Last run, {count(total,'result')}{issues>0&&<span className="warn">{issues} to review</span>}<ChevronDown size={14}/></summary>
     {storage.map(({host,status,text})=><div className="upLine" key={host+'/storage'}>
       <span className="inlineName"><Host name={host==='local'?null:host}/>Storage</span>
       <State state={status} text={text}/>
@@ -186,7 +182,7 @@ function Schedule({app,report,now,allIn,busy,running,onSave,onRun}:Administratio
         p?<State state="held" text="Review required"/>:<State state="missing" text="Off"/>}
     </div>
     {p?<div className="upFacts">
-      <div><small>Scope</small><b>{scopeSummary(p)}</b><small>{p.hosts.map(hostName).join(' · ')}</small></div>
+      <div><small>Scope</small><b>{scopeSummary(p)}</b><small>{p.hosts.map(hostName).join(', ')}</small></div>
       <div><small>Frequency</small><b>{interval(p.interval_hours)}</b></div>
       <div><small>Last run</small><b title={last?absolute(last.at):undefined}>{last?elapsed(last.at,now):'Never'}</b></div>
       <div><small>{last?.retry?'Next retry':'Next run'}</small>
@@ -194,7 +190,7 @@ function Schedule({app,report,now,allIn,busy,running,onSave,onRun}:Administratio
       </div>
     </div>:<p>Choose the tools and machines Spool can maintain when the factory is idle.</p>}
     {p&&!active&&<p className="upAttention">Saved, but not yet allowed on this computer. Review the scope to let it run here.</p>}
-    {active&&<p className="caption">Runs while Spool is open and the factory is idle.{p.qualify?' Model qualification uses live provider capacity.':''}</p>}
+    {active&&<p className="caption">Runs while Spool is open and the factory is idle.</p>}
     {last?.retry&&<p className="upAttention">Part of the last run was unavailable. Spool schedules another attempt after 15 minutes.</p>}
     {last&&<Receipt last={last}/>}
     {view==='edit'?<Editor app={app} report={report} allIn={allIn} busy={busy} cancel={close} save={onSave}/>:
@@ -231,12 +227,21 @@ const advice:Record<string,string>={
   use_app_updater:'Update in the app',use_vendor_updater:'Use the vendor updater',version_not_reported:'Version not reported',
   process_running:'Quit and check again',process_state_unavailable:'Could not check activity',plan_changed:'Check versions again',
   managed_installation:'Managed installation',recovery_required:'Review the previous update',unsupported_package:'Package unsupported',
-  unsupported_platform:'Platform unsupported',release_unavailable:'Release check unavailable',inventory:'Check for updates',
+  app_stays_open:'It did not end when asked',restart_brought_nothing:'Its own updater did nothing',
+  signature_mismatch:'Somebody else signed it, so it stays closed',unsupported_platform:'Platform unsupported',release_unavailable:'Release check unavailable',inventory:'Check for updates',
 }
+// Why it was no good moment for a restart, or what came of it.
+const moments:Record<string,string>={
+  person_at_work:'until nobody is at this computer',app_in_front:'until it is not in front',busy_inside:'something works in it',
+  asked_from_inside:'something works in it',used_elsewhere:'an agent uses it',
+}
+const isApp=(tool:Tool)=>['app','homebrew-cask'].includes(tool.manager)
+/** It has its update ready. */
+const restarts=(tool:Tool)=>isApp(tool)&&tool.state==='available'&&tool.detail!=='newer_release'
 /** What a person wants to know beside the state. */
 function hint(tool:Tool,now:number){
-  const waits=tool.since?now-tool.since:0,app=['app','homebrew-cask'].includes(tool.manager)
-  if(tool.detail==='restart_to_update')return 'For '+duration(waits)
+  const waits=tool.since?now-tool.since:0,app=isApp(tool)
+  if(restarts(tool))return 'For '+duration(waits)+(moments[tool.detail]?', '+moments[tool.detail]:'')
   if(app&&tool.state==='running'&&waits>=86400)return 'Not downloaded for '+duration(waits)
   return advice[tool.detail]??(shows(tool,'Review')?pretty(tool.detail):null)
 }
@@ -257,7 +262,7 @@ function ToolInventory({report,now}:Data){
   return <section className="upInventory">
     <div className="sectionHead">
       <h2>Provider software</h2>
-      {seen&&<span className="secondary" title={absolute(seen)}>Last scan · {elapsed(seen,now)}</span>}
+      {seen&&<span className="secondary" title={absolute(seen)}>Last scan, {elapsed(seen,now)}</span>}
     </div>
     <div className="upMachines" role="group" aria-label="Machines">
       {hosts.map(h=><button key={h} aria-pressed={h===host} onClick={()=>select(h)}>
@@ -287,10 +292,10 @@ function ToolInventory({report,now}:Data){
               const extra=tool&&hint(tool,now)
               const checked=tool?.observed_at
               return <tr key={id}>
-                <td><ToolName id={id}/><small>{tool&&(managers[tool.manager]??tool.manager)}</small></td>
+                <td><div className="upSoftware"><ToolName id={id}/><small title={tool?(managers[tool.manager]??tool.manager):undefined}>{tool&&(managers[tool.manager]??tool.manager)}</small></div></td>
                 <td className="upInstalled">{tool?.current??'—'}</td>
                 <td className="upTarget"><ArrowRight size={13} aria-hidden/><span className={state==='available'?'blue':''}>{tool?.available??'—'}</span></td>
-                <td className="upStatus">{tool?<State state={state} text={tool.detail==='restart_to_update'?'Waits for a restart':undefined}/>:<span className="secondary">Not checked</span>}
+                <td className="upStatus">{tool?<State state={state} text={restarts(tool)?'Waits for a restart':undefined}/>:<span className="secondary">Not checked</span>}
                   {extra&&<small>{extra}</small>}</td>
                 <td className="upScope"><span className={selected&&report.authorized?'good':'secondary'}>
                   {selected?report.authorized?'Approved':'Selected':'Excluded'}</span>

@@ -12,7 +12,7 @@
       "id": "lint",
       "run": ["cargo", "clippy", "--all-targets", "--locked", "--", "-D", "warnings"],
       "fix": ["cargo", "clippy", "--all-targets", "--locked", "--fix", "--allow-dirty", "--allow-staged"],
-      "needs": ["Cargo.*", "src/**", "tests/*.rs", "tests/support/**", "tests/team_work/**", "tests/rust.py", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "desktop/public/**", "desktop/src/markdown.mjs", "docs/*.md", "CHANGELOG.md"],
+      "needs": ["Cargo.*", "src/**", "tests/*.rs", "tests/characters/*", "tests/support/**", "tests/team_work/**", "tests/rust.py", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "desktop/public/**", "desktop/src/markdown.mjs", "docs/*.md", "CHANGELOG.md"],
       "keep": ["target"],
       "cores": 6
     },
@@ -27,7 +27,7 @@
       "id": "engine",
       "each": "tests/{name}.rs",
       "run": ["python3", "-B", "tests/rust.py", "run", "{name}"],
-      "needs": ["Cargo.*", "src/**", "tests/*.rs", "tests/support/**", "tests/team_work/**", "tests/rust.py", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "desktop/public/**", "desktop/src/markdown.mjs", "docs/*.md", "CHANGELOG.md"],
+      "needs": ["Cargo.*", "src/**", "tests/*.rs", "tests/characters/*", "tests/support/**", "tests/team_work/**", "tests/rust.py", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "desktop/public/**", "desktop/src/markdown.mjs", "docs/*.md", "CHANGELOG.md"],
       "first": ["python3", "-B", "tests/rust.py", "build"],
       "keep": ["target"],
       "cores": 3
@@ -86,6 +86,11 @@
       "needs": ["adapters/**", "examples/**", "brand/**", "release/**", "!release/test_*"]
     },
     {
+      "id": "archive",
+      "run": ["python3", "-B", "tests/archive.py"],
+      "needs": ["tests/archive.py", "release/source_build.py", "desktop/src/**", "desktop/public/**"]
+    },
+    {
       "id": "installer",
       "each": "release/test_{name}.py",
       "run": ["python3", "-I", "-S", "-O", "-m", "unittest", "discover", "-s", "release", "-p", "test_{name}.py"],
@@ -125,12 +130,12 @@
     {
       "id": "site",
       "run": ["python3", "-B", "-m", "unittest", "discover", "-s", "brand"],
-      "needs": ["site/**", "brand/*.py", "brand/spool-wordmark.svg", "docs/**", "adapters/agents.json", "desktop/public/brands/**", "desktop/public/fonts/**", "desktop/src/Loop.tsx", "desktop/src/markdown.mjs", "skills/spool/**", "release/newcomer.py", "*.md"]
+      "needs": ["site/**", "brand/**", "desktop/src-tauri/icons/**", "desktop/src-tauri/dmg/**", "desktop/src-tauri/tauri.macos.conf.json", "desktop/public/spool.svg", "docs/**", "adapters/agents.json", "desktop/public/brands/**", "desktop/public/fonts/**", "desktop/src/fonts.css", "desktop/src/Loop.tsx", "desktop/src/markdown.mjs", "skills/spool/**", "release/newcomer.py", "*.md"]
     },
     {
       "id": "page",
       "run": ["node", "--test", "site/page.test.mjs"],
-      "needs": ["site/**", "docs/**", "adapters/agents.json", "desktop/public/brands/**", "desktop/src/markdown.mjs", "desktop/public/fonts/*.woff2", "desktop/package.json", "skills/spool/**", "README.md", "CHANGELOG.md"],
+      "needs": ["site/**", "docs/**", "adapters/agents.json", "desktop/public/brands/**", "desktop/src/markdown.mjs", "desktop/src/fonts.css", "desktop/package.json", "skills/spool/**", "README.md", "CHANGELOG.md"],
       "from": "types",
       "env": ["SPOOL_TEST_CHROME"],
       "cores": 2

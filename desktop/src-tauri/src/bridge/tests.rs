@@ -1,5 +1,6 @@
 use super::*;
 use crate::{requests::CaseFormat, session::keep};
+use sha2::{Digest, Sha256};
 use std::fs;
 
 fn request(data: Value) -> Request {
@@ -1266,6 +1267,46 @@ fn a_changed_preview_cannot_publish_and_an_untrusted_pool_cannot_execute() -> Re
 }
 
 #[test]
+fn a_person_enters_what_is_left_of_a_credit() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    rewrite(&ws.file, |pool| {
+        pool["windows"]["openai-grant"] =
+            json!({"kind":"observed","limit":10000,"max_age_seconds":300});
+    })?;
+    let mut ws = Workspace::open(&ws.file)?;
+    ws.configure(all_in())?;
+    app.select(ws.clone())?;
+    let enter = |because: &str| {
+        let data = json!({"op":"credit","window":"openai-grant","left":-0.5,"of":300,
+            "ends":"2030-02-01","monthly":true,"next":400,"blockedUntil":"2030-01-01","because":because});
+        app.handle(&ws.token, request(data))
+    };
+    let empty = json!({"op":"credit","window":"openai-grant","left":0,"of":300,"monthly":false});
+    app.handle(&ws.token, request(empty))?;
+    // No word of a person becomes an option.
+    enter("--monthly")?;
+    let snapshot = app.handle(&ws.token, request(json!({"op":"snapshot","refresh":false})))?;
+    let credit = &snapshot["windows"]["openai-grant"]["credit"];
+    assert_eq!(
+        (
+            &credit["left_micro_usd"],
+            &credit["of_micro_usd"],
+            &credit["next_micro_usd"],
+            &credit["blocked_by"]
+        ),
+        (
+            &json!(0),
+            &json!(300_000_000),
+            &json!(400_000_000),
+            &json!("--monthly")
+        )
+    );
+    Ok(())
+}
+
+#[test]
 fn a_person_sets_how_many_cores_checks_and_builds_may_use() -> Result<()> {
     let root = tempfile::tempdir()?;
     let app = setup(root.path())?;
@@ -1314,10 +1355,21 @@ esac"#,
     start(r#"{"status":"running","error":null}"#)?;
     let asked = fs::read_to_string(root.path().join("asked"))?;
     let (_, line) = asked.trim().split_once("pool.json ").unwrap();
+    let (line, allowed) = line.split_once(" --allowed-pool ").unwrap();
     assert_eq!(
         line,
         "service start queue work --jobs 2 --for-seconds 0 --live --learn"
     );
+    // `Source::allowed` in the engine reads this file.
+    let allowed: Value = serde_json::from_slice(&fs::read(allowed)?)?;
+    let version = [
+        ws.file.as_os_str().as_encoded_bytes(),
+        &[0],
+        &fs::read(&ws.file)?,
+    ];
+    let token = format!("{:x}", Sha256::digest(version.concat()));
+    assert_eq!(allowed["workspace"]["token"], token);
+    assert_eq!(allowed["workspace"]["access"]["trusted"], true);
     let failed = start(r#"{"status":"failed","error":"no space left"}"#);
     assert!(failed.unwrap_err().to_string().contains("no space left"));
     Ok(())
@@ -1382,8 +1434,8 @@ fn maintenance_approved_again_from_the_inbox_goes_on_in_the_app() -> Result<()> 
     app.handle(
         &ws.token,
         request(
-            json!({"op":"maintenance","policy":{"fleet":false,"tools":[],"models":true,
-            "qualify":false,"integrations":false,"spoolCli":false,"spoolDesktop":false,
+            json!({"op":"maintenance","policy":{"fleet":false,"tools":[],
+            "integrations":true,"spoolCli":false,"spoolDesktop":false,
             "source":false,"intervalHours":24}}),
         ),
     )?;

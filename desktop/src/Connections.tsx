@@ -1,12 +1,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import {
-  ArrowUpRight, Cable, ChevronDown, ChevronRight, CircleAlert, CodeXml,
-  Download, Layers3, Plug, Puzzle, RefreshCw, Search, X, type LucideIcon,
-} from 'lucide-react'
+import { Cable, ChevronDown, ChevronRight, CircleAlert, CodeXml, Download, Layers3, Plug, Puzzle, RefreshCw, Search, X, type LucideIcon } from 'lucide-react'
 import { useLasting } from './lasting'
 import { Brand, brandKey } from './brands'
 import { hostName, nameOf } from './names'
-import { absolute, count, elapsed, pretty } from './model'
+import { readable } from './MacAccess'
+import { absolute, count, elapsed, pretty, ownName } from './model'
+import { Providers, type ProviderReport } from './Providers'
 import type { Snapshot } from './types'
 import { Detail, Dot, Empty, Host, IconButton, State, WorkerLabel, openDialog } from './ui'
 import { useReport } from './useReport'
@@ -235,7 +234,7 @@ function Inspector({row,rows,snapshot,select,close,onWorker}:InspectorProps) {
     onKeyDown={e=>e.stopPropagation()} onCancel={e=>{e.preventDefault();close()}}
     onClick={e=>{if(e.target===e.currentTarget)close()}}>
     <div className="modalContent">
-      <div className="modalTitle"><h2 className="cnSheetTitle"><ProductMark row={row} size={25}/><span>{row.name}</span></h2>
+      <div className="modalTitle"><h2 className="cnSheetTitle"><ProductMark row={row} size={24}/><span>{row.name}</span></h2>
         <IconButton text="Close" icon={X} run={close}/>
       </div>
       <div className="body" ref={body}>
@@ -250,7 +249,7 @@ function Inspector({row,rows,snapshot,select,close,onWorker}:InspectorProps) {
           <h3>Agents on this computer</h3>
           <p className="caption">What an agent may use depends on its own settings.</p>
           {here.map(id=><button key={id} onClick={()=>leave(()=>onWorker(id))}>
-            <WorkerLabel id={id}/><State id={id} s={snapshot}/><ArrowUpRight size={15}/>
+            <WorkerLabel id={id}/><State id={id} s={snapshot}/>
           </button>)}
         </section>}
         {related.length>0&&<section className="cnRelated">
@@ -266,8 +265,11 @@ function Inspector({row,rows,snapshot,select,close,onWorker}:InspectorProps) {
 }
 
 export function Connections({app,data,snapshot,busy,onRefresh,onWorker,onUpdates}:Props & {app:App}) {
-  const [tab,setTab]=useLasting<'tools'|'access'>('connections.tab','tools')
+  const [tab,setTab]=useLasting<'tools'|'access'|'models'>('connections.tab','tools')
   const [filters,setFilters]=useLasting<Filters>('connections.filters',initial)
+  // These two tell their own tools what they offer, and what it costs.
+  const makers=['devin','grok'].filter(id=>[...Object.values(snapshot.workers),...Object.values(snapshot.disabled_workers)].some(w=>w.provider===id))
+  const lists=useReport<ProviderReport>(app,tab==='models'?{op:'providers',refresh:false}:null)
   const access=useReport<AccessReport>(app,tab==='access'?{op:'accessReport',refresh:false}:null,30000)
   const nodes=useMemo(()=>data?inventory(data):[],[data])
   const read=nodes.some(n=>n.connectors||n.issues.length), tools=tab==='tools'
@@ -277,7 +279,7 @@ export function Connections({app,data,snapshot,busy,onRefresh,onWorker,onUpdates
   const filtered=!!(filters.host||filters.query||filters.status!=='all'), found=lines(all.filter(row=>matches(row,filters)))
   const check=(name:string,busy:boolean,run:()=>void,title:string)=><button className="btn" onClick={run} disabled={busy} aria-busy={busy} title={title}>
     <RefreshCw size={16} className={busy?'spin':''}/>{busy?'Checking…':name}</button>
-  const signIns=!tools&&signInsAnswer(app,access.data)
+  const signIns=tab==='access'&&signInsAnswer(app,access.data)
   return <div className="view connections">
     <h1>Connections</h1>
     <div className="intro">
@@ -288,7 +290,8 @@ export function Connections({app,data,snapshot,busy,onRefresh,onWorker,onUpdates
       </div>:signIns&&<div><p className="lead">{signIns.lead}</p><p>{signIns.text}</p></div>}
       <div className="cnActions">
         {tools&&<button className="btn" onClick={onUpdates}><Download size={16}/>Updates</button>}
-        {tools?check('Check tools',busy,onRefresh,starts):
+        {tools?check('Check tools',busy,onRefresh,starts):tab==='models'?
+          check('Check models',lists.busy,()=>void lists.load({op:'providers',refresh:true,cloud:false}),'Asks which models there are. No model runs.'):
           check('Check sign-ins',access.busy,()=>void access.load({op:'accessReport',refresh:true}),
             'Antigravity may contact Google to answer. No model runs, and no sign-in leaves its computer.')}
       </div>
@@ -296,14 +299,15 @@ export function Connections({app,data,snapshot,busy,onRefresh,onWorker,onUpdates
     <div className="filterRow">
       <div className="segmented" role="group" aria-label="Views of connections">
         <button aria-pressed={tools} onClick={()=>setTab('tools')}>Tools</button>
-        <button aria-pressed={!tools} onClick={()=>setTab('access')}>Sign-ins</button>
+        <button aria-pressed={tab==='access'} onClick={()=>setTab('access')}>Sign-ins</button>
+        {makers.length>0&&<button aria-pressed={tab==='models'} onClick={()=>setTab('models')}>{makers.map(ownName).join(' and ')}</button>}
       </div>
       {tools&&read&&<>
         <span role="status" className="secondary">{filtered&&count(found.length,'result')}</span>
         {filtered&&<button className="link" onClick={()=>setFilters(initial)}>Clear filters</button>}
         <span className="push"/>
         <label className="search"><Search size={16}/>
-          <input type="search" placeholder="Filter tools" aria-label="Filter tools" value={filters.query} onChange={e=>change({query:e.target.value})}/>
+          <input type="search" placeholder="Filter" aria-label="Filter tools" value={filters.query} onChange={e=>change({query:e.target.value})}/>
         </label>
         {nodes.length>1&&<select aria-label="Computer" value={filters.host} onChange={e=>change({host:e.target.value})}>
           <option value="">Any computer</option>
@@ -314,7 +318,12 @@ export function Connections({app,data,snapshot,busy,onRefresh,onWorker,onUpdates
         </select>
       </>}
     </div>
-    {!tools?<AccessMatrix app={app} report={access}/>:
+    {tab==='access'?<AccessMatrix app={app} report={access}/>:tab==='models'?<>
+      {lists.error&&<div className="fleetError" role="alert">{lists.error}</div>}
+      <Providers data={lists.data} snapshot={snapshot} busy={lists.busy} allIn={!!app.session?.access.allIn}
+        onCloud={()=>void lists.load({op:'providers',refresh:true,cloud:true})} onWorker={onWorker} onSettings={()=>app.open({type:'access'})}
+        onGrok={readable(app).grok?()=>app.navigate('usage','Grok'):undefined} onCopy={app.copy}/>
+    </>:
       read?<Listings nodes={nodes} snapshot={snapshot} found={found} filtered={filtered} onWorker={onWorker}/>:
         <Empty icon={Plug} title={busy?'Checking…':'No tools were read yet'} body={'Check tools lists the apps, plugins and MCP servers your agents can use. Program versions are on Updates. '+starts}/>}
   </div>

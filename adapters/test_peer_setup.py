@@ -15,6 +15,7 @@ import unittest
 from unittest.mock import patch
 
 import peer_setup as peer
+import together
 
 OLD = b"raise RuntimeError('never execute the prior worker')\n"
 NEW = b"raise RuntimeError('never execute the new worker')\n"
@@ -92,6 +93,20 @@ class PeerSetupTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
             self.assertEqual(path.stat().st_nlink, 1)
 
+    def test_a_different_worker_does_not_read_the_fence(self):
+        self.prior()
+        self.fence(b"old fence", b"old fence")
+        original = peer.read
+        reads = []
+
+        def count(fd, name):
+            reads.append(name)
+            return original(fd, name)
+
+        with patch.object(peer, "read", count):
+            self.call("different", current=BEFORE)
+        self.assertEqual(reads, ["worker.py", f".worker-{BEFORE}.bak"])
+
     def fence(self, data=b"", *older):
         new = b"new fence"
         pin = hashlib.sha256(new).hexdigest(), [hashlib.sha256(old).hexdigest() for old in (new, *older)], new.hex()
@@ -135,6 +150,7 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(self.worker.read_bytes(), OLD)
         self.assertEqual(list(self.folder.iterdir()), [self.worker])
         # The real answer comes from the list of processes.
+        together.outside(self, "ps")
         name = f"spool-home/worker-{os.getpid()}.py"
         with patch.object(peer, "WORKER", name.rpartition("/")[2]), patch.dict(os.environ, {"PATH": os.defpath}):
             self.assertFalse(self.works())
@@ -167,6 +183,22 @@ class PeerSetupTests(unittest.TestCase):
             self.call("current", current=AFTER)
         self.assertEqual(self.worker.read_bytes(), NEW)
 
+    def test_a_symlink_in_home_cannot_name_another_folder(self):
+        outside = self.home / "outside"
+        place = outside / "place"
+        outside.mkdir()
+        place.mkdir()
+        os.chmod(outside, 0o700)
+        os.chmod(place, 0o700)
+        via = self.home / "via"
+        via.symlink_to(outside)
+        with patch.dict(os.environ, {"HOME": str(via / "place")}):
+            self.call("unsafe")
+            self.call("unsafe", "absent", PAYLOAD)
+        self.assertEqual(list(place.iterdir()), [])
+        self.assertEqual(set(outside.iterdir()), {place})
+        self.assertFalse((self.home / "spool-home").exists())
+
     def test_directory_guards_and_lock(self):
         import fcntl
         self.folder.symlink_to(self.home)
@@ -188,6 +220,17 @@ class PeerSetupTests(unittest.TestCase):
         finally:
             os.close(fd)
         self.assertFalse(self.worker.exists())
+
+    def test_folders_that_pass_on_their_group_can_be_used(self):
+        together.outside(self, "A program that runs as its owner")
+        # The bit can only be set for a group that this account is in.
+        os.chown(self.home, -1, os.getegid())
+        self.home.chmod(0o2700)
+        self.call("installed", "absent", PAYLOAD, current=AFTER)
+        self.folder.chmod(0o2700)
+        self.call("current", current=AFTER)
+        self.folder.chmod(0o2770)
+        self.call("unsafe")
 
     def test_brief_lock_overlap_is_waited_out(self):
         import fcntl
@@ -226,6 +269,7 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(list(self.folder.iterdir()), [self.worker])
 
     def test_special_files_links_permissions_and_sizes(self):
+        together.outside(self, "A program that runs as its owner")
         self.prior()
         for mode in (0o620, 0o602, 0o4600, 0o200):
             self.worker.chmod(mode)
@@ -446,3 +490,17 @@ class PeerSetupTests(unittest.TestCase):
             self.call("unsafe", BEFORE, PAYLOAD)
         self.assertEqual(self.worker.read_bytes(), OLD)
         self.assertEqual(list(self.folder.iterdir()), [self.worker])
+
+    def test_already_removed_stage_file_does_not_fail_cleanup(self):
+        self.prior()
+        original = os.unlink
+
+        def vanished(path, *, dir_fd=None):
+            original(path, dir_fd=dir_fd)
+            raise FileNotFoundError(path)
+
+        with patch.object(os, "unlink", vanished):
+            self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        self.assertEqual(self.worker.read_bytes(), NEW)
+        self.assertEqual(self.backup.read_bytes(), OLD)
+        self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})

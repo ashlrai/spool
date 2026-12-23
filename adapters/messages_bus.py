@@ -41,6 +41,11 @@ def unique(items):
     return obj
 
 
+def run(cmd, env=None, timeout=10, **opts):
+    env = {"PATH": "/usr/bin:/bin"} if env is None else env
+    return subprocess.run(cmd, stderr=subprocess.DEVNULL, cwd="/", env=env, timeout=timeout, **opts)
+
+
 def packet(args, action, reviewed=None):
     check(action in ("preview", "claim"))
     cmd = [str(args.spool), "--pool", str(args.pool), "bus", "--expect-pool",
@@ -48,8 +53,7 @@ def packet(args, action, reviewed=None):
     if action == "claim":
         cmd.extend(["--expect", args.expect])
     try:
-        completed = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                   stderr=subprocess.DEVNULL, cwd="/", env={}, timeout=10, check=False)
+        completed = run(cmd, env={}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
     except (OSError, subprocess.TimeoutExpired):
         raise Hold("engine_unavailable") from None
     check(completed.returncode == 0, "local_hold")
@@ -60,7 +64,7 @@ def packet(args, action, reviewed=None):
         raise Hold("invalid_packet") from None
     if reviewed is not None:
         # The reviewed packet already passed every check below.
-        check(row == reviewed)
+        check(row == reviewed and type(row["version"]) is int)
         return reviewed
     check(isinstance(row, dict) and row.keys() == FIELDS and type(row["version"]) is int
           and row["version"] == 1)
@@ -81,12 +85,22 @@ def available(name):
         return False
     # A missing Shortcut must not consume the only claim.
     try:
-        listed = subprocess.run([SHORTCUTS, "list"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, cwd="/", env={"PATH": "/usr/bin:/bin"},
-                                timeout=10, check=False)
+        listed = run([SHORTCUTS, "list"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
     except (OSError, subprocess.TimeoutExpired):
         return False
-    return listed.returncode == 0 and name.encode("utf-8") in listed.stdout.splitlines()
+    if listed.returncode != 0:
+        return False
+    needle = name.encode("utf-8")
+    out = listed.stdout
+    start = 0
+    while True:
+        pos = out.find(needle, start)
+        if pos == -1:
+            return False
+        end = pos + len(needle)
+        if (pos == 0 or out[pos - 1] in (10, 13)) and (end == len(out) or out[end] in (10, 13)):
+            return True
+        start = pos + 1
 
 
 def bridge(args):
@@ -114,10 +128,8 @@ def bridge(args):
 
     result = {"state": "submitted", "id": args.id, "shortcut": "uncertain"}
     try:
-        run = subprocess.run([SHORTCUTS, "run", name], input=claimed["text"].encode("utf-8"),
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                             cwd="/", env={"PATH": "/usr/bin:/bin"}, timeout=60, check=False)
-        if run.returncode == 0:
+        if run([SHORTCUTS, "run", name], input=claimed["text"].encode("utf-8"),
+               stdout=subprocess.DEVNULL, timeout=60).returncode == 0:
             return 0, dict(result, shortcut="completed")
     except (Exception, KeyboardInterrupt):
         pass
@@ -132,7 +144,8 @@ def main(argv=None):
     parser.add_argument("--id", required=True, help="queued operator message ID")
     parser.add_argument("--target", required=True, help="pinned local alias, never a contact address")
     commands = parser.add_subparsers(dest="action", required=True)
-    commands.add_parser("preview", help="display private text and the exact Shortcut name locally")
+    commands.add_parser("preview", allow_abbrev=False,
+                        help="display private text and the exact Shortcut name locally")
     submit = commands.add_parser("submit", allow_abbrev=False, help="release exactly one reviewed body")
     submit.add_argument("--expect", required=True, help="digest from preview")
     submit.add_argument("--confirm", required=True, help="repeat the exact reviewed local alias")
@@ -150,7 +163,16 @@ def main(argv=None):
                               "and its target as --confirm.")
     except (Exception, KeyboardInterrupt):
         code, result = 2, {"state": "unavailable", "check_local_receipt": True}
-    print(json.dumps(result))
+    try:
+        print(json.dumps(result), flush=True)
+    except OSError:
+        code = 2
+        try:
+            sys.stdout.close()  # Otherwise exit flushes the broken pipe again.
+        except OSError:
+            pass
+        print("Output closed before the result was written (state: %s). Check the local receipt."
+              % result["state"], file=sys.stderr)
     return code
 
 

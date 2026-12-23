@@ -71,7 +71,9 @@ fn every_agent_of_the_table_is_connected_with_one_command() {
         let pool = desk.pool();
         let worker = &pool["resources"][id];
         assert_eq!(worker["disabled"], false);
-        assert_eq!(pool["groups"][id]["limit"], 20);
+        // Nobody was asked who pays, so it is not part of what all-in may use.
+        assert_eq!(pool["groups"][id]["billing"], "api", "{said}");
+        assert!(pool["groups"][id]["limit"].is_null());
         let words: Vec<_> = worker["command"].as_array().unwrap()[3..]
             .iter()
             .map(|word| word.as_str().unwrap())
@@ -98,7 +100,8 @@ fn every_agent_of_the_table_is_connected_with_one_command() {
         // Every view calls it by its own name, with its own mark.
         let (_, said) = desk.spool("--pool new/pool.json status --json");
         let status: Value = serde_json::from_str(&said).expect(&said);
-        let account = &status["accounts"][0];
+        let mut accounts = status["accounts"].as_array().unwrap().iter();
+        let account = accounts.find(|a| a["workers"] == json!([id])).expect(&said);
         for part in ["name", "mark"] {
             assert_eq!(account[part], agent[part], "{id}");
         }
@@ -113,11 +116,36 @@ fn an_agent_joins_a_factory_that_is_already_there() {
         &[".pi", ".config/goose", ".local/share/goose"],
     );
     assert!(desk.spool("init new").0);
-    let add = "--pool new/pool.json pool --connect pi,goose --project repo";
+    // What a person set, also where no job depends on it.
+    let mut before = desk.pool();
+    let own = before["default"].as_str().unwrap().to_owned();
+    let own = before["actions"][&own]["writer"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let own = before["resources"][&own]["group"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    before["groups"][&own]["name"] = json!("Desk");
+    before["groups"][&own]["limit"] = json!(7);
+    fs::write(desk.0.path().join("new/pool.json"), before.to_string()).unwrap();
+    let add = "--pool new/pool.json pool --connect pi,goose --project repo --may-cost-money";
     let (done, said) = desk.spool(add);
     assert!(done, "{said}");
-    assert!(said.contains("Pi, Goose may make 20 calls each"), "{said}");
+    assert!(
+        said.contains("Work goes to Pi, Goose until its provider"),
+        "{said}"
+    );
     let pool = desk.pool();
+    for (part, old) in before.as_object().unwrap() {
+        for (id, entry) in old.as_object().into_iter().flatten() {
+            assert_eq!(&pool[part][id], entry, "{part}/{id}");
+        }
+    }
+    let group = &pool["groups"]["pi"];
+    assert_eq!(group["billing"], "subscription");
+    assert!(group["limit"].is_null(), "{group}");
     let text = pool["resources"]["goose"]["command"].to_string();
     // It gets the folders that are there, of all that the table names.
     assert!(text.contains(r#""--keep","~/.config/goose","--keep","~/.local/share/goose","--""#));
@@ -131,7 +159,7 @@ fn metas_plan_is_read_where_somebody_asks_for_it() {
     let folder = ".config/muse";
     let new = Desk::new(&["muse"], &[folder]);
     let (done, said) = new.spool("init new --track muse --connect muse --project repo");
-    assert!(done && !said.contains("20 calls"), "{said}");
+    assert!(done && !said.contains("--allow api"), "{said}");
     assert!(said.contains("Work goes to Muse Code only while"), "{said}");
     let there = Desk::new(&["muse"], &[folder]);
     assert!(there.spool("init new").0);

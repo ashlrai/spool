@@ -5,6 +5,7 @@ use crate::{
     models::{name, pick},
     pace, queue, report, show, sign_ins,
     spec::{Map, Pool},
+    still,
     store::{Ledger, now},
     teammates, upkeep,
 };
@@ -162,9 +163,9 @@ impl Options {
 
 pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let p = &opts.permissions;
-    // A worker turned off, or in a group that spent its limit, stays blocked
-    // whatever its probe would say. So does one with an exhausted window,
-    // unless the collectors are about to read it again.
+    // A worker turned off, or in a group with no free slots or remaining
+    // units, stays blocked whatever its probe would say. So does one with an
+    // exhausted window, unless the collectors are about to read it again.
     let (off, usage) = if p.live {
         let ledger = Ledger::load(state)?;
         let usage = meter::snapshot(pool, &ledger, now(), Default::default())?;
@@ -178,9 +179,14 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         p,
         pool.resources.keys().filter(|key| {
             let r = &pool.resources[*key];
-            let mut windows = pool.groups[&r.group].windows.iter().chain(&r.windows);
+            let g = &pool.groups[&r.group];
+            let group = &usage["groups"][&r.group];
+            let mut windows = g.windows.iter().chain(&r.windows);
             !off.contains(*key)
-                && usage["groups"][&r.group]["remaining"] != 0
+                && group["remaining"]
+                    .as_u64()
+                    .is_some_and(|left| left >= r.units as u64)
+                && group["active"].as_u64().unwrap_or(0) < g.slots as u64
                 && (opts.refresh
                     || windows.all(|id| usage["windows"][id]["observed_remaining_bps"] != 0))
         }),
@@ -212,6 +218,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let mut available = Map::new();
     let mut disabled = Map::new();
     let signed_out = sign_ins::needed(pool, &ledger);
+    let team = teammates::view(pool, state, at);
     let mut accounts = holdings::list(
         pool,
         &ledger,
@@ -219,7 +226,9 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         &signed_out,
         &doctor["resources"],
         &crate::vault::has,
+        &team,
     );
+    crate::cost::add(pool, state, at, &mut accounts);
     pick::offer(pool, &ledger, &mut accounts);
     let mut uses = name::fleet(pool, &ledger);
     // A model on a computer of one's own has none.
@@ -240,12 +249,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         let thinks = provider.is_some() && r.target.is_none();
         let uses = uses.remove(key).filter(|u| thinks || !u["model"].is_null());
         let tool = r.tool();
-        let model = r
-            .follow
-            .as_ref()
-            .and_then(|t| t.active.as_ref())
-            .map(|a| a.model.as_str())
-            .or_else(|| r.argument(|a| a == "--model"));
+        let model = r.argument(|a| a == "--model");
         let mut seen = std::collections::BTreeSet::new();
         let windows: Vec<_> = g
             .windows
@@ -272,12 +276,12 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         workers.insert(
             key.clone(),
             json!({
-                "group":r.group,"billing":row["billing"],"state":state,"blocked":row["blocked"],
+                "group":r.group,"billing":row["billing"],"state":state,"blocked":row["blocked"],"leader_blocked":row["leader_blocked"],
                 "observation":row["observation"],"funding":row["funding"],"windows":windows,"remote":r.host.is_some(),
                 "peer":r.host,"target":r.target,"capabilities":r.capabilities,"slot_limit":g.slots,
                 "probe":r.probe,"context_bytes":r.input_limit(),"units":r.units,
                 "kind":kind,"provider":provider,"tool":tool,"model":model,"uses":uses,
-                "account":account(&r.group),"channel":r.follow.as_ref().map(|t| &t.channel),
+                "account":account(&r.group),
                 "off":ledger.off.contains(key),"signed_out":signed_out.contains(key)
             }),
         );
@@ -315,17 +319,22 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let mut snapshot = json!({
         "version":1,"as_of":at,"pool_sha256":usage["pool_sha256"],"status":usage["status"],
         "live":p.live,"all_in":p.all_in,"refreshed":opts.refresh,"dispatched":false,
-        "collectors":usage["collectors"],"accounts":accounts,
+        "collectors":usage["collectors"],"accounts":accounts,"may_use":ledger.for_all(at),"leftovers":crate::contribute::told(pool, state),
         "windows":usage["windows"],"groups":usage["groups"],
         "recovery_windows":crate::quota::recovery::Policy::supported_windows(pool),
-        "model_sources":pool.model_sources.keys().collect::<Vec<_>>(),
         "leftover":usage["leftover"],
         "pending_reservations":ledger.pending.len(),"workers":workers,"disabled_workers":disabled,
         "actions":pool.actions,"eligible_actions":actions,"mix":mix,"next":next,"message":message,
-        "updates":upkeep::tools::waiting(state, pool),"teammates":teammates::view(pool, state, at),
+        "updates":upkeep::tools::waiting(state, pool),"teammates":team,
     });
     if let Some(failed) = usage.get("failed") {
         snapshot["failed"] = failed.clone();
+    }
+    if Ledger::newer(state) {
+        snapshot["newer"] = json!(true);
+    }
+    if let Some(still) = still::told(state) {
+        snapshot["still"] = still;
     }
     snapshot["queue"] = queue;
     // The inbox also needs jobs that nobody asked for here.
@@ -374,7 +383,8 @@ pub fn table(data: &Value) -> String {
     } else {
         "stopped"
     };
-    let mut out = format!(
+    let mut out = still::lines(data);
+    out += &format!(
         "Spool  ·  {}  ·  consumer {active}  ·  {mode}\n{}\n\nThis pool    {}",
         data["next"].as_str().unwrap().replace('_', " "),
         data["message"].as_str().unwrap(),
@@ -386,6 +396,10 @@ pub fn table(data: &Value) -> String {
         0 => {}
         1 => out += "\nInbox        1 waits for you, see spool inbox",
         n => out += &format!("\nInbox        {n} wait for you, see spool inbox"),
+    }
+    if data["newer"] == true {
+        out +=
+            "\nRecords      written by a newer Spool. What this one does not know stays as it is";
     }
     if q["all_counts"] != q["counts"] {
         let all = &q["all_counts"];

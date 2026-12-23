@@ -13,7 +13,10 @@ use std::{
     fs::{self, File},
     io::{IsTerminal, stderr, stdin, stdout},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
     thread,
     time::Duration,
 };
@@ -32,9 +35,18 @@ thread_local!(static MINE: Cell<usize> = const { Cell::new(0) });
 /// priority for each. A `shift` goes on by itself. For other `work` somebody
 /// can wait, and then a terminal shows it. A computer for CI does nothing else.
 pub(crate) fn begin(shift: bool, work: bool) {
-    let given = std::env::var(GIVEN).ok().and_then(|n| n.parse().ok());
+    let given = std::env::var(GIVEN)
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .filter(|&n| n > 0);
     let terminal = || stdin().is_terminal() || stdout().is_terminal() || stderr().is_terminal();
-    let watched = || terminal() || std::env::var_os("CI").is_some();
+    let ci = || {
+        std::env::var("CI").is_ok_and(|value| {
+            let value = value.trim();
+            !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
+        })
+    };
+    let watched = || terminal() || ci();
     if given.is_none() && (shift || work && !watched()) {
         give_way();
     } else {
@@ -133,12 +145,64 @@ pub(crate) fn take(cores: Option<usize>) -> Turn {
             // Without a place for the locks, the work still has to be done.
             locks = turn.unwrap_or_default();
         }
+        while crate::crashes::closed() {
+            thread::sleep(Duration::from_secs(1));
+        }
         MINE.set(cores.clamp(1, jobs()));
     }
     Turn {
         before,
         _cores: locks,
     }
+}
+
+/// Wait like `take`, for work that another computer may do meanwhile. None when
+/// it did.
+pub(crate) fn take_unless(cores: usize, gone: impl Fn() -> bool) -> Option<Turn> {
+    if MINE.get() > 0 || OWN.load(Ordering::Relaxed) > 0 {
+        return Some(take(Some(cores)));
+    }
+    // It keeps its place in the line. If it comes for nobody, it is given back at once.
+    let (tell, told) = mpsc::channel();
+    thread::spawn(move || {
+        let turn = folder().and_then(|dir| wait(&dir, cores, allowed, short));
+        while crate::crashes::closed() {
+            thread::sleep(Duration::from_secs(1));
+        }
+        let _ = tell.send(turn.unwrap_or_default());
+    });
+    let locks = loop {
+        match told.recv_timeout(Duration::from_millis(100)) {
+            Err(mpsc::RecvTimeoutError::Timeout) if gone() => return None,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            other => break other.unwrap_or_default(),
+        }
+    };
+    MINE.set(cores.clamp(1, jobs()));
+    Some(Turn {
+        before: 0,
+        _cores: locks,
+    })
+}
+
+/// Whether this computer has no room for more work: some of it waits for cores, or
+/// more programs want to run than there are cores. A program with cores of its own
+/// does not ask for the others.
+pub(crate) fn crowded() -> bool {
+    if OWN.load(Ordering::Relaxed) > 0 {
+        return false;
+    }
+    if taken("door") {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        let mut load = [0.0];
+        // SAFETY: there is room for the one number that is asked for.
+        unsafe { libc::getloadavg(load.as_mut_ptr(), 1) == 1 && load[0] > all() as f64 }
+    }
+    #[cfg(not(unix))]
+    false
 }
 
 /// What a program hears that starts in a turn, so that it takes no other one.
@@ -234,7 +298,12 @@ fn used() -> usize {
 pub(crate) fn report() -> Value {
     let allowed = allowed();
     json!({"cores_in_use":used(),"cores_allowed":allowed,"cores_left":all() - allowed,
-        "work_waits":taken("door")})
+        "work_waits":waits()})
+}
+
+/// Whether a check or a build already waits here because all of them are in use.
+pub(crate) fn waits() -> bool {
+    taken("door")
 }
 
 /// For whoever starts a check that shares the cores, before it can go on.
@@ -249,7 +318,7 @@ pub(crate) fn others() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{atomic::AtomicBool, mpsc};
+    use std::sync::atomic::AtomicBool;
 
     #[test]
     fn work_waits_for_cores_in_the_order_it_came_and_never_for_all_of_them() {
