@@ -159,25 +159,29 @@ textarea{resize:vertical}
 .railLink.command{color:var(--soft);min-height:36px;margin-bottom:12px}
 /* Only what stands between the places and the tools gives way in a low window. */
 .rail>*{flex-shrink:0}
-/* The places are beads on one thread. The bead with the dye is where you are. It
-   goes along the thread, behind the others, when that changes. */
-.navList{--row:36px;--gap:4px;position:relative;isolation:isolate;display:flex;flex-direction:column;gap:var(--gap)}
-.navList::before,.navList::after{content:"";position:absolute;z-index:-1;pointer-events:none}
-.navList::before{left:calc(18px - var(--thread-width)/2);top:18px;bottom:18px;width:var(--thread-width);background:var(--thread-used)}
-.navList::after{left:4px;top:calc(var(--row)/2 - 14px);width:28px;height:28px;border-radius:50%;background:var(--solid);transform:translateY(calc((var(--row) + var(--gap))*var(--at)));transition:transform .3s cubic-bezier(.3,.7,.2,1)}
-.navList:not(:has([aria-current]))::after{opacity:0}
-.navList .railLink{min-height:var(--row)}
-.navList .railLink::before{content:"";width:28px;height:28px;border-radius:50%;background:var(--bead)}
-.navList .railLink::before,.navList .railLink>svg{grid-area:1/1}
+/* The place you are in opens into the page: its plate has the page's color and no
+   edge toward it. It goes along the page's side when that changes. */
+.navList{--row:36px;--turn:8px;position:relative;isolation:isolate;display:flex;flex-direction:column;margin-right:-12px;padding-right:12px}
+.navList::before,.navList::after{content:"";position:absolute;z-index:-1;right:0;pointer-events:none;transform:translateY(calc(var(--row)*var(--at)));transition:transform var(--slow) var(--ease)}
+.navList::after{left:0;top:0;height:var(--row);border-radius:18px 0 0 18px;background:var(--paper)}
+/* The two round corners between the plate and the page. */
+.navList::before{width:var(--turn);top:calc(0px - var(--turn));height:calc(var(--row) + 2*var(--turn));
+  --turned:transparent calc(var(--turn) - .5px),var(--paper) var(--turn);
+  background:radial-gradient(circle at 0 0,var(--turned)) top/100% var(--turn) no-repeat,radial-gradient(circle at 0 100%,var(--turned)) bottom/100% var(--turn) no-repeat}
+.navList:not(:has([aria-current]))::before,.navList:not(:has([aria-current]))::after{opacity:0}
+.navList .railLink{grid-template-columns:28px max-content minmax(0,1fr);min-height:var(--row);font-size:16px;line-height:24px;color:var(--ink)}
 .navList .railLink svg{color:var(--soft)}
 .navList .railLink:hover,.navList .railLink:hover svg{color:var(--brand)}
-.navList .railLink[aria-current=page]{color:var(--ink);font-weight:630}
-.navList .railLink[aria-current=page]::before{background:none}
-.navList .railLink[aria-current=page] svg{color:#fff}
+.navList .railLink[aria-current=page],.navList .railLink[aria-current=page] :is(svg,.badge,b){color:var(--brand)}
+.navList .railLink[aria-current=page]{font-weight:630}
+/* Where there is no room for its word, a number stands alone. */
+.navList .badge{justify-self:end;height:24px;overflow:hidden;text-align:right}
+.navList .badge b{font-weight:630;color:var(--ink)}
+.navList .badge.asks b{color:var(--brand)}
 .rail .push{flex:1 0 12px}
 /* In a usual window every account of the pool is in sight, so the places stand closer. */
 @media(max-height:920px){
-  .navList{--row:32px;--gap:0px}
+  .navList{--row:32px}
   .workspace,.railLink.command{min-height:32px}
   .railLink.command{margin-bottom:8px}
   .rail .push{flex-basis:4px}
@@ -188,7 +192,7 @@ textarea{resize:vertical}
 .railTools{display:flex;justify-content:space-between;padding:0 4px}
 .railTools button{position:relative}
 .railTools .dot{position:absolute;right:4px;top:4px;box-shadow:0 0 0 2px var(--bg)}
-.badge{font-size:12px;color:var(--soft);font-weight:550;margin-left:auto}
+.badge{font-size:12px;color:var(--soft);font-weight:430}
 .connection{padding:8px 0 12px}
 .workbench{min-width:0;display:flex;flex-direction:column;overflow:hidden;background:var(--paper)}
 /* The line under the bar shows only once something has gone beneath it: a strip of
@@ -304,7 +308,8 @@ tr:has(.rowButton):hover td{background-color:var(--float)}
 .mini .rail .brand{padding:0;justify-content:center}.mini :is(.workspace,.railLink,.modeButton){grid-template-columns:28px;padding:0 4px}
 .mini .rail .brand strong,.mini .railLink span,.mini .railLink kbd,.mini .workspace b,.mini .workspace svg:last-child,.mini .modeButton span,.mini .modeButton svg{display:none}
 .mini .modeButton .dot{width:8px;height:8px}
-.mini .railLink{position:relative}.mini .railLink .badge{display:block;position:absolute;top:0;right:-3px;min-width:16px;padding:0 4px;border-radius:8px;text-align:center;font-size:12px;line-height:16px;color:var(--brand);background:var(--tint)}
+.mini .navList{--turn:6px}.mini .railLink{position:relative}
+.mini .navList .badge{display:block;position:absolute;top:0;left:22px;height:16px;min-width:16px;padding:0 4px;border-radius:8px;text-align:center;line-height:16px;background:var(--tint)}.mini .navList .badge b{color:var(--brand)}
 .mini .railTools{flex-direction:column;align-items:center}
 @media(max-width:1139px){.shell.showLeader{grid-template-columns:var(--rail) minmax(0,1fr)}}
 @container(max-width:720px){.intro{align-items:flex-start}.view{gap:24px}}

@@ -92,9 +92,9 @@ export function Loop({app,agents,all}:{app:App;agents:Row[];all:AtWork}){
         <path className="loopBack" mask={`url(#${mask})`} d={BEHIND}/><path className="loopFront" d={FRONT}/></svg>
       {beads.map(([key,[{row,job},...others]])=>{
         if(others.length){
-          const what=[...new Set([row,...others.map(o=>o.row)])].map(r=>r.name).join(', ')+': '+(others.length+1)+' jobs'
-          return <button key={key} className="bead" data-seat={by.get(key)} style={place} title={what} aria-label={what+'. Show them in Live'} onClick={()=>app.navigate('live')}>
-            <WorkerMark id={row.worker!} of="model" size={Math.round(size*.46)}/>{others.length+1}</button>
+          const n=others.length+1,what=[...new Set([row,...others.map(o=>o.row)])].map(r=>r.name).join(', ')+': '+n+' jobs'
+          return <button key={key} className={'bead'+(n>9?' wide':'')} data-seat={by.get(key)} style={n>9?{minWidth:size,height:size}:place} title={what} aria-label={what+'. Show them in Live'} onClick={()=>app.navigate('live')}>
+            <WorkerMark id={row.worker!} of="model" size={Math.round(size*.46)}/>{n}</button>
         }
         const what=row.name+', '+jobName(job.id)+(job.calling?job.calling.role==='reader'?', reviewing':'':', running checks')
         return <button key={key} className="bead" data-seat={by.get(key)} style={place} title={what+'\n'+job.id} aria-label={what+'. '+traceSays(app,job.run)}
