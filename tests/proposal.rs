@@ -217,6 +217,26 @@ fn a_portable_change_is_verified_once_and_exports_the_exact_diff() {
 }
 
 #[test]
+fn a_writable_file_cannot_be_the_verifier_program() {
+    let t = Lab::new();
+    t.write("check.sh", "exit 1\n");
+    let mut mission: Value =
+        serde_json::from_slice(&fs::read(t.path("mission.json")).unwrap()).unwrap();
+    mission["files"] = json!(["slot.txt", "expected.txt", "check.sh"]);
+    mission["writable"] = json!(["slot.txt", "check.sh"]);
+    mission["verify"] = json!(["./check.sh"]);
+    t.write("mission.json", mission.to_string());
+    let err = t.proposal(OFFER, None, 2);
+    let text = err.as_str().unwrap();
+    assert!(
+        text.contains("a writable file cannot be the verifier program"),
+        "{text}"
+    );
+    assert!(t.get(&["list"])["proposals"].as_array().unwrap().is_empty());
+    t.clean();
+}
+
+#[test]
 fn a_changed_verification_receipt_cannot_label_a_new_review_verified() {
     let t = Lab::new();
     let review = t.stage("CASE_CORRECT\n");
