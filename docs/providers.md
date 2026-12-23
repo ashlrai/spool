@@ -246,6 +246,20 @@ Claude Code can work for an organization at Anthropic without a key that you cop
 in once more, with a folder of its own, so that your plan stays as it is:
 
 ```sh
+spool init spool-home --connect claude-console --anthropic-model claude-sonnet-5-6
+cd spool-home
+spool access --sign-in claude-console
+```
+
+For an existing factory, use `spool pool --connect claude-console --anthropic-model
+claude-sonnet-5-6` instead of `spool init`. Both commands create a new
+`.spool/claude-console` folder and refuse to take over one already there. They do
+not sign in or contact Anthropic. Pin a model that your organization can use.
+Once signed in, [enter what is left of the credit](usage.md#credits-that-expire).
+
+To set up a worker by hand instead:
+
+```sh
 CLAUDE_CONFIG_DIR=~/.claude-organization ANTHROPIC_CONFIG_DIR=~/.claude-organization claude auth login --console
 ```
 

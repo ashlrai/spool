@@ -361,6 +361,21 @@ fn a_sign_in_with_a_code_shows_it_until_somebody_entered_it() {
 }
 
 #[test]
+fn a_console_sign_in_can_use_a_factory_path_with_spaces_and_apostrophes() {
+    let mut place = Place::new();
+    let folder = place.root().join("person's factory").join("console");
+    let worker = place.pool["resources"]["openai"]["command"][3].clone();
+    place.pool["resources"]["openai"]["command"] =
+        json!(["python3", "-I", "-S", worker, "claude", "--console", folder]);
+    fs::write(place.root().join("says"), r#"{"loggedIn":true}"#).unwrap();
+    let said = place.cli(&["access", "--sign-in", "claude-console"]);
+    assert_eq!(said["tool"], "claude-console", "{said}");
+    let folders = fs::read_to_string(place.root().join("folders")).unwrap();
+    let folder = folder.display();
+    assert_eq!(folders.trim(), format!("{folder} {folder}"));
+}
+
+#[test]
 fn a_sign_in_elsewhere_and_one_of_an_organization_open_with_their_own_command() {
     let mut place = Place::new();
     let worker = place.pool["resources"]["openai"]["command"][3].clone();
