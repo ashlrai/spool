@@ -97,7 +97,9 @@ def computer_use():
     if MAC:
         roots = [Path("/Applications")]
         try:
-            roots.append(Path.home() / "Applications")
+            home = Path.home()
+            if home.is_absolute():
+                roots.append(home / "Applications")
         except RuntimeError:
             pass
 

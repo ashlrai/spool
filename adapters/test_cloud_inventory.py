@@ -622,6 +622,19 @@ class InventoryTests(unittest.TestCase):
                                        time.monotonic() + 5), "ok")
         self.assertEqual(seen["argv"], [str(self.root / "codex"), "--version"])
 
+    def test_mac_computer_use_ignores_relative_home(self):
+        checked = []
+
+        def is_file(file):
+            checked.append(file)
+            return False
+
+        with patch.object(cloud, "MAC", True), patch.object(cloud, "WINDOWS", False), \
+                patch.object(Path, "home", return_value=Path("relative")), \
+                patch.object(Path, "is_file", is_file):
+            self.assertFalse(cloud.computer_use()["chatgpt_desktop"])
+        self.assertFalse(any("relative" in str(file) for file in checked))
+
 
 if __name__ == "__main__":
     unittest.main()
