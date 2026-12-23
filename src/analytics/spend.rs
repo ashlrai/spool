@@ -2,7 +2,7 @@
 //! a plan includes, credits and money paid with a key each have a sum of their own.
 use super::{Call, DAY, row};
 use crate::{
-    models::name::key,
+    models::name::{key, noted},
     prices::{Used, cost},
     queue::improve::closed,
     show::usd,
@@ -24,13 +24,38 @@ fn add(to: &mut Sums, from: &Sums) {
     }
 }
 
-/// How much of the input came from the cache.
-fn share(sums: &mut Sums) {
+/// How a call ends that brought nothing.
+const LOST: [&str; 3] = ["failed_check", "bad_answer", "no_answer"];
+/// Who pays for a call.
+const PAID: [&str; 3] = ["included_micro_usd", "credit_micro_usd", "paid_micro_usd"];
+
+/// Counts a call once however many of its models have no price. True if one has none.
+fn settle(call: &mut Sums) -> bool {
+    let priced = PAID.iter().any(|name| call.contains_key(name));
+    let unpriced = call.get_mut("unpriced_calls").map(|n| *n = 1).is_some();
+    if unpriced && !priced && call.contains_key("finished") {
+        call.insert("unpriced_finished", 1);
+    }
+    unpriced
+}
+
+/// What only a whole row can say: how much of the input came from the cache, and what
+/// each job that passed took, with the tries that failed. That is at API prices,
+/// whoever paid.
+fn finish(sums: &mut Sums) {
     let part = |name| sums.get(name).copied().unwrap_or_default();
     let all = part("input_tokens") + part("cached_tokens") + part("written_tokens");
     let share = (part("cached_tokens") * 10_000).checked_div(all);
     if let Some(share) = share.filter(|_| sums.contains_key("cached_tokens")) {
         sums.insert("from_cache_bps", share);
+    }
+    // A job without a price would make the others look cheaper.
+    let unpriced = sums.remove("unpriced_finished").unwrap_or_default();
+    let money: Vec<_> = PAID.iter().filter_map(|name| sums.get(name)).collect();
+    let finished = sums.get("finished").map(|n| n - unpriced);
+    if let Some(finished) = finished.filter(|n| *n > 0 && !money.is_empty()) {
+        let all: u64 = money.into_iter().sum();
+        sums.insert("per_finished_micro_usd", all / finished);
     }
 }
 
@@ -47,18 +72,14 @@ fn each(mut sums: Sums, name: &'static str) -> Option<Sums> {
 
 /// An estimate and money that was paid are never one number.
 fn money(sums: &Sums) -> String {
-    let said = [
-        (
-            "included_micro_usd",
-            "about ",
-            " at API prices, included in your plans",
-        ),
-        ("credit_micro_usd", "about ", " from credits"),
-        ("paid_micro_usd", "", " paid with keys"),
+    let words = [
+        ("about ", " at API prices, included in your plans"),
+        ("about ", " from credits"),
+        ("", " paid with keys"),
     ];
+    let said = PAID.iter().zip(words);
     let said = said
-        .into_iter()
-        .filter_map(|(name, about, how)| Some(format!("{about}{}{how}", usd(*sums.get(name)?))));
+        .filter_map(|(name, (about, how))| Some(format!("{about}{}{how}", usd(*sums.get(name)?))));
     said.collect::<Vec<_>>().join("; ")
 }
 
@@ -144,7 +165,11 @@ impl Spend {
                 let parts = parts.into_iter().filter_map(|(name, n)| Some((name, n?)));
                 let mut parts: Sums = parts.collect();
                 match price {
-                    Ok(money) => parts.extend(money),
+                    Ok(money) => {
+                        parts.extend(money);
+                        let lost = money.filter(|_| LOST.contains(&outcome));
+                        parts.extend(lost.map(|(_, n)| ("lost_micro_usd", n)));
+                    }
                     Err(why) => {
                         parts.insert("unpriced_calls", 1);
                         if let Some(row) = row(&mut self.unpriced, why, full) {
@@ -161,14 +186,14 @@ impl Spend {
                     let effort = effort.filter(|e| own && identifier(e).is_ok());
                     let model = model.strip_suffix("[1m]").unwrap_or(&model).to_owned();
                     if let Some(row) = row(&mut self.models, (model, effort, used.fast), full) {
-                        add(row, &base);
-                        add(row, &parts);
+                        let mut own = base.clone();
+                        add(&mut own, &parts);
+                        settle(&mut own);
+                        add(row, &own);
                     }
                 }
             }
-            if let Some(n) = whole.get_mut("unpriced_calls") {
-                (*n, gap) = (1, true);
-            }
+            gap |= settle(&mut whole);
             for (table, key) in [
                 (&mut self.accounts, call.route.group.as_ref()),
                 (&mut self.jobs, call.family.as_ref()),
@@ -214,7 +239,7 @@ impl Spend {
 
     pub(super) fn report(mut self, state: &Path, all: bool) -> Value {
         let mut lost = Sums::new();
-        for outcome in ["failed_check", "bad_answer", "no_answer"] {
+        for outcome in LOST {
             add(
                 &mut lost,
                 self.outcomes.get(outcome).unwrap_or(&Sums::new()),
@@ -236,7 +261,7 @@ impl Spend {
         let rows = tables.into_iter().flat_map(|table| table.values_mut());
         let rows = rows.chain(self.models.values_mut());
         let rows = rows.chain(self.days.values_mut());
-        rows.chain([&mut self.total]).for_each(share);
+        rows.chain([&mut self.total]).for_each(finish);
         let landed = self.landed(state);
         let mut models: Vec<_> = self.models.into_iter().collect();
         models.sort_by_key(|(_, sums)| Reverse(sums.get("tokens").copied()));
@@ -245,6 +270,10 @@ impl Spend {
             row["model"] = json!(model);
             row["effort"] = json!(effort);
             row["fast"] = json!(fast.then_some(true));
+            // One name for people, and the exact ID for a program.
+            let names = noted(&row).unwrap_or_default();
+            row["name"] = names["words"].clone();
+            row["mark"] = names["mark"].clone();
             row
         });
         let finished = self.known.into_iter();
