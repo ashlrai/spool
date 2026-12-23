@@ -121,10 +121,10 @@ fn known(mut book: Book, state: &Path) -> Book {
             aliases = (!canonical.is_empty()).then(|| book.entry(canonical).or_default());
         } else if listing && !line.contains(": ") && !line.ends_with(':') {
             let alias = value(line);
-            if !alias.is_empty() {
-                if let Some(aliases) = &mut aliases {
-                    aliases.insert(alias);
-                }
+            if !alias.is_empty()
+                && let Some(aliases) = &mut aliases
+            {
+                aliases.insert(alias);
             }
             continue;
         }
