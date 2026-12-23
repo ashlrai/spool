@@ -282,6 +282,10 @@ pub struct Ledger {
     /// what they have left would be lost.
     #[serde(skip)]
     pub early: std::collections::BTreeSet<String>,
+    /// Accounts whose credit gave its share of the last 24 hours. They get nothing new for
+    /// now, or it would be gone long before it ends.
+    #[serde(skip)]
+    pub given: std::collections::BTreeSet<String>,
     /// What providers just said, also what the rest of this does not count. It goes
     /// into the history of each window.
     #[serde(skip)]
@@ -596,6 +600,11 @@ impl Ledger {
             if let Some(until) = self.paused_until(&r.group, at) {
                 anyhow::bail!("group {} paused until {}", r.group, clock(until, at));
             }
+            ensure!(
+                !self.given.contains(&r.group),
+                "the credit of {} gave its share for today",
+                r.group
+            );
             ensure!(
                 !pool.waits(key, &others),
                 "another model works on the computer of {key}"
