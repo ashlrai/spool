@@ -90,6 +90,8 @@ def replace(*args):
     return swap(*args)
 
 spool.update(fetch=github, mac_replace=replace, APPLICATIONS=root / "Applications")
+# This engine is not optimized, so it is larger than a release may be.
+spool["MIB"] *= 4
 spool["Keeper"].BRIEF = 1
 report = spool["main"]()
 print(json.dumps(report))
