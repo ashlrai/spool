@@ -196,6 +196,20 @@ class InventoryTests(unittest.TestCase):
         with self.assertRaises(cloud.Invalid):
             cloud.run("never",["--help"],self.root,time.monotonic()+5,profile=self.root)
 
+    def test_environment_resolves_the_home_folder_once(self):
+        reads = []
+        home = self.root / "home"
+
+        class Folder:
+            def __str__(self):
+                reads.append(1)
+                return str(home)
+
+        env = cloud.environment(Folder())
+        self.assertEqual(len(reads), 1)
+        self.assertEqual(env["HOME"], str(home))
+        self.assertEqual(env["CLAUDE_CONFIG_DIR"], str(home))
+
     def test_bounded_subprocess_reader_and_invalid_arguments(self):
         together.outside(self, "Another one")
         for code, errors in [("print('x'*10000)",cloud.Invalid), ("import sys;sys.exit(4)",OSError),

@@ -98,7 +98,8 @@ def computer_use():
 
 
 def environment(folder):
-    clean = {key: str(folder) for key in (
+    home = str(folder)
+    clean = {key: home for key in (
         "HOME", "USERPROFILE", "TMPDIR", "TMP", "TEMP", "APPDATA", "LOCALAPPDATA",
         "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR",
     )}
