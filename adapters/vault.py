@@ -87,7 +87,7 @@ class Scrub:
     def __init__(self, keys, extra=()):
         entries = table(tuple((k["name"], k["secret"]) for k in keys))
         if extra:
-            more = [(form, f"[{k['name']}]".encode()) for k in extra for form in forms(k["secret"].encode())]
+            more = table(tuple((k["name"], k["secret"]) for k in extra))
             entries = tuple(sorted((*entries, *more), key=lambda item: len(item[0]), reverse=True))
         self.keys = entries
         self.rest = b""

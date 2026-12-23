@@ -501,6 +501,25 @@ class VaultTests(unittest.TestCase):
                 reply.read()
         self.assertEqual(n, 7)
 
+    def test_repeated_basic_auth_reuses_cached_key_encodings(self):
+        n = 0
+        real = vault.forms
+
+        def wrap(secret):
+            nonlocal n
+            n += 1
+            return real(secret)
+
+        vault.table.cache_clear()
+        pair = base64.b64encode(f"git:{TICKET}".encode()).decode()
+        with patch.object(vault, "forms", wrap):
+            for _ in range(10):
+                reply = self.ask(Authorization=f"Basic {pair}")
+                self.assertEqual(reply.status, 200)
+                self.assertEqual(reply.headers["X-Echo"], "Basic [KEY]")
+                reply.read()
+        self.assertEqual(n, 3)
+
     def test_one_scrubber_cleans_an_answers_headers_and_body(self):
         n = 0
         real = vault.Scrub
