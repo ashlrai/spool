@@ -185,7 +185,7 @@ def mcp(row):
     state = row.get("runtimeStatus")
     # OAuth or bearer-token presence alone does not attest to a valid login.
     auth = "signed_out" if row.get("authStatus") == "notLoggedIn" else "unknown"
-    reachable = {"connected": True, "failed": False}.get(state)
+    reachable = {"connected": True, "failed": False}.get(state) if isinstance(state, str) else None
     # The tool list may be cached, including while offline.
     tools = len(row["tools"]) if row.get("toolsError") is None else None
     return item(
