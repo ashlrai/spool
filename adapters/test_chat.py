@@ -333,6 +333,13 @@ class ChatTests(unittest.TestCase):
         reply.replace_header("To", box.tagged)
         self.assertIsNone(box.parse(bytes(reply)))
 
+    def test_mail_replies_only_go_to_the_owner(self):
+        box = chat.Email(EMAIL)
+        with patch.object(box, "outgoing") as outgoing:
+            with self.assertRaises(ValueError):
+                box.send("other@example.com", "hi", "")
+        outgoing.assert_not_called()
+
     def test_only_new_words_count_in_a_reply(self):
         fresh = chat.Email.fresh
         for mark in ("-----Original Message-----", "-------- Original message --------"):

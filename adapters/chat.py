@@ -681,6 +681,8 @@ class Email:
         return m
 
     def send(self, chat, text, reply):
+        if not isinstance(chat, str) or chat.lower() != self.me:
+            raise ValueError("bad recipient")
         letter, server = self.letter(chat, text, reply), self.outgoing()
         try:
             server.send_message(letter)
