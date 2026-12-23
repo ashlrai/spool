@@ -146,7 +146,6 @@ function inventory(rows) {
   for (const row of rows) {
     const { value, resolvedModel } = row;
     check(typeof value === "string");
-    if (!byValue.has(value)) byValue.set(value, row);
     const key = value.replace(/\[1m\]$/, "");
     const alias = order.includes(key);
     if (!alias && !exact.test(key)) continue;
@@ -158,6 +157,7 @@ function inventory(rows) {
       check(!aliases.has(key) || aliases.get(key) === id);
       aliases.set(key, id);
     }
+    if (!byValue.has(key)) byValue.set(key, row);
     ids.add(id);
   }
   check(ids.size > 0);
