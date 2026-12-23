@@ -47,14 +47,10 @@ def check(ok, why="invalid_receipt"):
 
 
 def decode(body):
-    def invalid():
-        raise Hold("invalid_receipt")
-
     try:
-        result = decode_object(body, LIMIT, invalid, empty=True, parse_constant=False)
+        return decode_object(body, LIMIT, lambda: check(False), empty=True, parse_constant=False)
     except (UnicodeDecodeError, ValueError):
         raise Hold("invalid_receipt")
-    return result
 
 
 def service_time(header):
