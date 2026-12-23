@@ -25,6 +25,14 @@ pub fn hosts(pool: &Pool) -> BTreeSet<String> {
         .collect()
 }
 
+/// The enabled peers that may run checks.
+pub(crate) fn checkers(pool: &Pool) -> Vec<String> {
+    let enabled = hosts(pool);
+    let mut named = pool.checks.clone();
+    named.retain(|host| enabled.contains(host));
+    named
+}
+
 /// The coordinator and every enabled peer.
 pub fn machines(pool: &Pool) -> Vec<String> {
     std::iter::once(LOCAL.to_owned())

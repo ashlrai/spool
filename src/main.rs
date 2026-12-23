@@ -379,6 +379,9 @@ enum Command {
     CheckReading,
     #[command(hide = true)]
     CheckVerdict,
+    /// Runs checks for the Spool on another computer, which starts it over SSH.
+    #[command(hide = true)]
+    Away,
     /// Read the log of one run, or see where recent time was spent.
     Trace(trace::Options),
     /// Give up an unclear run after its workers have stopped.
@@ -426,7 +429,8 @@ fn app(cli: Cli) -> Result<Value> {
         return news::check_reading();
     }
     let cmd = match cmd {
-        Command::Check(options) => return checks::run(options),
+        Command::Check(options) => return checks::run(options, &cli.pool),
+        Command::Away => return checks::serve(),
         Command::Vault { action } => return vault::run(action),
         Command::Account { action } => return accounts::run(action),
         Command::As(options) => return accounts::act(options),

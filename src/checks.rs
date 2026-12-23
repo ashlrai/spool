@@ -21,7 +21,9 @@ use std::{
     time::{Instant, SystemTime},
 };
 
+mod away;
 mod draft;
+pub(crate) use away::serve;
 
 pub(crate) const FILE: &str = "checks.json";
 const DAY: u64 = 86_400;
@@ -69,6 +71,10 @@ pub struct Options {
     /// watches in a terminal take turns with the other Spool programs here.
     #[arg(long, value_parser = clap::value_parser!(u16).range(1..=256))]
     jobs: Option<u16>,
+    /// Leave all that the computers under `checks` in the pool can do to them, also
+    /// when there is room here. Needs `--pool`.
+    #[arg(long)]
+    away: bool,
     /// Where passes, logs and build output are kept.
     #[arg(long)]
     memory: Option<PathBuf>,
@@ -96,6 +102,14 @@ pub(crate) struct Choice<'a> {
     /// out what waits for a shared build and what is known to take long. Whose
     /// time is up does not count, and it is not started the next time.
     pub(crate) until: Option<Instant>,
+    /// Other computers that may do some of it, by their SSH alias.
+    pub(crate) hosts: &'a [String],
+    /// They get all they can do, however long that takes.
+    pub(crate) away: bool,
+    /// Hears how each check and build went, on a computer that does it for another.
+    pub(crate) hear: Option<&'a (dyn Fn(Value) + Sync)>,
+    /// A failure needs no second try, because the other computer makes its own.
+    pub(crate) once: bool,
 }
 
 /// `checks.json`, at the top of the repository.
@@ -344,6 +358,25 @@ impl Source<'_> {
         Ok(files)
     }
 
+    /// Which of these contents are not here.
+    fn missing(&self, ids: &BTreeSet<&str>) -> Result<Vec<String>> {
+        let asked = Vec::from_iter(ids.iter().copied()).join("\n") + "\n";
+        let said = self.git(&["cat-file", "--batch-check"], asked.as_bytes(), 64 << 20)?;
+        let said = String::from_utf8(said)?;
+        let missing = said.lines().filter_map(|row| row.strip_suffix(" missing"));
+        Ok(missing.map(str::to_owned).collect())
+    }
+
+    /// Contents on their way to another computer, as Git sends them.
+    fn pack(&self, ids: &[String]) -> Result<Vec<u8>> {
+        let asked = ids.join("\n") + "\n";
+        self.git(&["pack-objects", "-q", "--stdout"], asked.as_bytes(), 2 << 30)
+    }
+
+    fn unpack(&self, pack: &[u8]) -> Result<()> {
+        self.git(&["unpack-objects", "-q"], pack, 1 << 16).map(drop)
+    }
+
     fn contents(&self, ids: BTreeSet<&str>) -> Result<BTreeMap<String, Vec<u8>>> {
         if ids.is_empty() {
             return Ok(BTreeMap::new());
@@ -550,6 +583,8 @@ struct Outcome {
     id: String,
     seconds: f64,
     passed: bool,
+    /// With everything the group allows.
+    wide: bool,
     /// It was stopped, because its time was up.
     late: bool,
     /// What the first try said, when there was a second.
@@ -651,8 +686,14 @@ fn link(there: &Path, here: &Path) -> Result<()> {
 
 impl Room<'_> {
     fn key(&self, check: &Check, files: &Files) -> Result<String> {
+        self.key_of(&self.tools, check, files)
+    }
+
+    /// The name of a pass that was earned with these tools, here or on another
+    /// computer with the same system.
+    fn key_of(&self, tools: &[String], check: &Check, files: &Files) -> Result<String> {
         let place = (std::env::consts::OS, std::env::consts::ARCH);
-        let (tools, run, group) = (&self.tools, &check.run, check.group);
+        let (run, group) = (&check.run, check.group);
         let (first, env) = (&group.first, &group.env);
         let own = hash(&("check-v1", place, tools, run, first, env, files))?;
         match (check.build, &check.base) {
@@ -723,6 +764,12 @@ impl Room<'_> {
             3600,
             dir,
         )
+    }
+
+    /// How much disk a group's build takes, as far as this computer knows.
+    fn size(&self, group: &Group) -> u64 {
+        let known = self.memory.join("built").join(&group.id).join("0.size");
+        read(&known).unwrap_or(3 << 30)
     }
 
     /// Where its group was built, or in a fresh folder with a few files and what
@@ -1015,6 +1062,22 @@ impl Task<'_, '_> {
     }
 }
 
+/// What each tool says about its version, or what to do about those that do not work.
+fn versions(tools: &[Vec<String>], at: &Path) -> Result<Vec<String>, BTreeSet<String>> {
+    let (mut said, mut missing) = (vec![], BTreeSet::new());
+    for tool in tools {
+        match transport::invoke(tool, at, &[], 30_000, 1 << 16, &[]) {
+            Ok(out) if out.success => said.push(String::from_utf8_lossy(&out.stdout).into_owned()),
+            _ => _ = missing.insert(lacks(tool)),
+        }
+    }
+    if missing.is_empty() {
+        Ok(said)
+    } else {
+        Err(missing)
+    }
+}
+
 /// Is there a program of this name? One with a folder in it may be built first.
 fn found(program: &str) -> bool {
     let name = format!("{program}{}", std::env::consts::EXE_SUFFIX);
@@ -1075,6 +1138,14 @@ struct Board<'a, 'b> {
     /// Nothing new starts, because one failure was enough.
     over: bool,
     error: Option<anyhow::Error>,
+    away: away::Away<'a, 'b>,
+}
+
+impl Board<'_, '_> {
+    fn finished(&self) -> bool {
+        let still = self.running > 0 || !self.open.is_empty() || self.away.works();
+        self.error.is_some() || !still
+    }
 }
 
 /// Every pass this repository still needs, with nothing repeated.
@@ -1086,8 +1157,6 @@ pub(crate) fn run_all(
     jobs: usize,
     choice: Choice,
 ) -> Result<Value> {
-    let start = Instant::now();
-    let jobs = jobs.max(1);
     for dir in ["passed", "logs", "objects"] {
         fs::create_dir_all(memory.join(dir))?;
     }
@@ -1096,7 +1165,7 @@ pub(crate) fn run_all(
     let tree = source.tree(commit)?;
     let files = source.files(&tree)?;
     let own;
-    let plan = Plan::parse(match plan {
+    let plan = match plan {
         Some(plan) => plan,
         None => {
             let how = match commit {
@@ -1110,12 +1179,28 @@ pub(crate) fn run_all(
             own = source.contents(BTreeSet::from([id.as_str()]))?;
             &own[id]
         }
-    })?;
+    };
+    run_on(source, &files, plan, jobs, choice)
+}
+
+/// The same for files that need no repository, only their contents.
+fn run_on(
+    source: Source,
+    files: &Files,
+    text: &[u8],
+    jobs: usize,
+    choice: Choice,
+) -> Result<Value> {
+    let start = Instant::now();
+    let jobs = jobs.max(1);
+    let memory = source.memory;
+    let plan = Plan::parse(text)?;
     let Choice {
         only,
         except,
         quick,
         until,
+        hear,
         ..
     } = choice;
     let light = until.is_some();
@@ -1135,15 +1220,11 @@ pub(crate) fn run_all(
             && !except.contains(&g.id)
             && !(light && (g.from.is_some() || !g.first.is_empty()))
     });
-    let (mut tools, mut missing) = (vec![], BTreeSet::new());
-    for tool in &plan.tools {
-        match transport::invoke(tool, &source.repo, &[], 30_000, 1 << 16, &[]) {
-            Ok(out) if out.success => {
-                tools.push(String::from_utf8_lossy(&out.stdout).into_owned());
-            }
-            _ => _ = missing.insert(lacks(tool)),
-        }
-    }
+    let mut missing = BTreeSet::new();
+    let tools = versions(&plan.tools, &source.repo).unwrap_or_else(|lacking| {
+        missing = lacking;
+        vec![]
+    });
     if !choice.list {
         let first = chosen.iter().filter_map(|g| Some(&plan.builder(g)?.first));
         let runs = first.chain(chosen.iter().map(|g| &g.run));
@@ -1160,7 +1241,7 @@ pub(crate) fn run_all(
     let habits_at = memory.join("habits.json");
     // They only save time. Damaged ones are learned again.
     let habits: Map<Habit> = read(&habits_at).unwrap_or_default();
-    let mut checks = plan_checks(&room, &plan, &chosen, &files, &habits)?;
+    let mut checks = plan_checks(&room, &plan, &chosen, files, &habits)?;
     for id in only.iter().chain(except).filter(|id| id.contains('/')) {
         let known = quick || checks.iter().any(|c| c.id == *id);
         ensure!(known, "no check {id}");
@@ -1186,8 +1267,21 @@ pub(crate) fn run_all(
         let short = |c: &Check| habits.get(&c.id).is_none_or(|h| h.seconds < c.limit as f64);
         checks.retain(short);
     }
+    let hosts = if light { &[] } else { choice.hosts };
+    let peers = away::peers(memory, hosts);
+    for check in checks.iter_mut().filter(|c| !c.known) {
+        for tools in peers.iter().filter_map(|p| p.tools()) {
+            let key = room.key_of(tools, check, &check.files)?;
+            check.known |= room.pass(&key).exists();
+        }
+    }
     if choice.again {
         checks.iter_mut().for_each(|c| c.known = false);
+    }
+    for check in checks.iter().filter(|c| c.known) {
+        if let Some(hear) = hear {
+            hear(json!({"id":check.id,"passed":true,"wide":check.all.is_none()}));
+        }
     }
     let time = |id: &str| habits.get(id).map_or(f64::MAX, |h| h.seconds);
     let saved: f64 = checks
@@ -1221,8 +1315,12 @@ pub(crate) fn run_all(
             open.push(Task::Build(group, own));
         }
     }
+    // By itself, a build that nobody waits for has no result to bring back.
+    let whole = checks.iter().all(|c| wanted(c));
+    let peers = if whole { peers } else { vec![] };
     let board = Mutex::new(Board {
         open,
+        away: away::Away::new(peers, &habits, jobs, choice.away),
         ..Board::default()
     });
     let changed = Condvar::new();
@@ -1267,12 +1365,27 @@ pub(crate) fn run_all(
             id: check.id.clone(),
             seconds,
             passed,
+            wide,
             late,
             first: None,
             log: room.log(&check.id),
         })
     };
+    let loan = away::Loan {
+        board: &board,
+        changed: &changed,
+        room: &room,
+        habits: &habits,
+        checks: &checks,
+        text,
+        plan: &plan,
+        choice,
+    };
     std::thread::scope(|scope| {
+        for n in 0..hosts.len() {
+            let loan = &loan;
+            scope.spawn(move || loan.lend(n));
+        }
         for _ in 0..jobs {
             scope.spawn(|| {
                 loop {
@@ -1281,7 +1394,7 @@ pub(crate) fn run_all(
                         if until.is_some_and(|end| Instant::now() >= end) {
                             b.open.clear();
                         }
-                        if b.error.is_some() || (b.open.is_empty() && b.running == 0) {
+                        if b.finished() {
                             return;
                         }
                         let free = jobs - b.busy;
@@ -1289,23 +1402,34 @@ pub(crate) fn run_all(
                         // Where one failure is enough, its second try is next.
                         let hold = quick && b.open.iter().any(again);
                         let fits = |t: &Task| t.cores(jobs) <= free && (!hold || again(t));
+                        let here = |t: &Task| fits(t) && !b.away.leaves(t);
                         // The last that fits. Alone, anything fits.
-                        if let Some(n) = b.open.iter().rposition(fits) {
+                        if let Some(n) = b.open.iter().rposition(here) {
                             break b.open.remove(n);
                         }
-                        b = changed.wait(b).expect("checks");
+                        // With nothing else to do, what another computer is late with.
+                        if let Some(task) = b.away.back(fits) {
+                            break task;
+                        }
+                        b = b.away.wait(&changed, b);
                     };
                     let cores = task.cores(jobs);
                     b.running += 1;
                     b.busy += cores;
                     // So many are no coincidence.
                     let many = b.failed > 8 && matches!(&task, Task::Again(_, _, o) if !o.late);
-                    drop(b);
                     // A look has no time to wait for the work of others.
-                    let _turn = (!many && !light).then(|| cores::take(Some(cores)));
+                    let (task, _turn) = if many || light {
+                        drop(b);
+                        (task, None)
+                    } else if let Some((task, turn)) = loan.turn(b, task, cores) {
+                        (task, Some(turn))
+                    } else {
+                        continue;
+                    };
                     let done: Result<(Vec<Outcome>, Vec<Task>)> = match task {
                         Task::Check(check, kept) => one(check, kept.as_deref()).map(|o| {
-                            if o.passed {
+                            if o.passed || choice.once {
                                 (vec![o], vec![])
                             } else if light && o.late {
                                 (vec![], vec![])
@@ -1339,6 +1463,7 @@ pub(crate) fn run_all(
                                 let seconds = began.elapsed().as_secs();
                                 let row = json!({"id":group.id,"seconds":seconds});
                                 builds.lock().expect("builds").push(row);
+                                loan.built(group, began.elapsed().as_secs_f64());
                                 let kept = Arc::new(kept);
                                 let own = own.iter().filter(|c| wanted(c));
                                 let next = own.map(|c| Task::Check(c, Some(kept.clone())));
@@ -1352,6 +1477,7 @@ pub(crate) fn run_all(
                                     id,
                                     seconds,
                                     passed: false,
+                                    wide: false,
                                     late: false,
                                     first: None,
                                 }],
@@ -1364,7 +1490,8 @@ pub(crate) fn run_all(
                     b.busy -= cores;
                     match done {
                         Ok((outcomes, next)) => {
-                            b.over |= quick && outcomes.iter().any(|o| !o.passed);
+                            outcomes.iter().for_each(|o| loan.tell(o));
+                            let over = quick && outcomes.iter().any(|o| !o.passed);
                             b.done.extend(outcomes);
                             for task in next {
                                 // The first in the list comes last.
@@ -1374,8 +1501,8 @@ pub(crate) fn run_all(
                                 let at = if again { 0 } else { b.open.len() };
                                 b.open.insert(at, task);
                             }
-                            if b.over {
-                                b.open.retain(|t| matches!(t, Task::Again(..)));
+                            if over || b.over {
+                                b.end();
                             }
                         }
                         Err(error) => b.error = Some(error),
@@ -1391,6 +1518,10 @@ pub(crate) fn run_all(
         return Err(error);
     }
     let mut outcomes = board.done;
+    let elsewhere = board.away.report()?;
+    if !elsewhere.is_empty() {
+        out["elsewhere"] = json!(elsewhere);
+    }
     save(&habits_at, &habits.into_inner().expect("habits"))?;
     for item in fs::read_dir(memory.join("passed"))?.filter_map(|e| e.ok()) {
         let age = item.metadata()?.modified()?.elapsed().unwrap_or_default();
@@ -1400,7 +1531,8 @@ pub(crate) fn run_all(
     }
     // A kept build nobody uses belongs to an older plan, or to a repository
     // that is gone. In Spool's own folder, those of all others lie beside it.
-    let beside = memory.parent().filter(|at| at.ends_with("spool/checks"));
+    let ours = |at: &&Path| at.ends_with("spool/checks") || at.ends_with(away::FOLDER);
+    let beside = memory.parent().filter(ours);
     let memories = match beside {
         Some(at) => fs::read_dir(at)?.flatten().map(|e| e.path()).collect(),
         None => vec![memory.clone()],
@@ -1537,7 +1669,7 @@ pub(crate) fn home(repo: &Path) -> Result<PathBuf> {
     Ok(cache)
 }
 
-pub fn run(opts: Options) -> Result<Value> {
+pub fn run(opts: Options, pool: &Path) -> Result<Value> {
     let top = transport::project_command(&opts.repo, &["rev-parse", "--show-toplevel"])?;
     let top = transport::run(top, &[], 10_000, 1 << 16)?;
     ensure!(top.success, "not inside a Git repository");
@@ -1557,7 +1689,19 @@ pub fn run(opts: Options) -> Result<Value> {
     if let Some(said) = cores::others().filter(|_| !opts.list) {
         eprintln!("{said}");
     }
+    // A pool that only lies in the folder can belong to a project of somebody else.
+    let named = pool != Path::new("pool.json");
+    ensure!(named || !opts.away, "name the pool with --pool");
+    let hosts = if named {
+        let pool: crate::spec::Pool = read(pool)?;
+        pool.validate()?;
+        crate::fleet::checkers(&pool)
+    } else {
+        vec![]
+    };
     let choice = Choice {
+        hosts: &hosts,
+        away: opts.away,
         again: opts.all,
         list: opts.list,
         only: &opts.only,

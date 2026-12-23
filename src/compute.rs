@@ -8,6 +8,7 @@ use crate::{
     spec::{Map, Pool, hash, read, unique_map},
     storage::Disk,
     store::{lock, now, save},
+    transport,
 };
 use anyhow::{Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
@@ -20,6 +21,8 @@ use std::{
 const SAMPLE: &[u8] = include_bytes!("../adapters/compute.py");
 const HISTORY: usize = 30;
 const FRESH: u64 = 45;
+/// Disk that work for another computer leaves free.
+const SPARE: u64 = 5 << 30;
 
 #[derive(clap::Args)]
 pub struct Options {
@@ -99,8 +102,31 @@ pub(crate) struct Sample {
     model_servers: Vec<Server>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     on_battery: Option<bool>,
+    /// Since when nobody used the keyboard or the mouse, where the system tells.
+    // Only true at that moment, so no history keeps it.
+    #[serde(default, skip_serializing)]
+    idle_seconds: Option<u64>,
 }
 impl Sample {
+    /// Why this computer has no room for the work of another one, which needs so
+    /// many bytes of disk. Work that has begun ends only for a person, or before
+    /// memory or disk run out.
+    pub(crate) fn refuses(&self, bytes: u64, begun: bool) -> Option<&'static str> {
+        let quiet = if begun { 60 } else { 300 };
+        let short = |p: Pressure| p == Pressure::Critical || !begun && p == Pressure::Elevated;
+        if self.idle_seconds.is_some_and(|idle| idle < quiet) {
+            Some("somebody is using it")
+        } else if self.on_battery == Some(true) {
+            Some("it runs on its battery")
+        } else if short(self.memory_pressure) {
+            Some("its memory is short")
+        } else if self.disk_available_bytes.or(self.disk_free_bytes)? < bytes + SPARE {
+            Some("its disk has no room")
+        } else {
+            let busy = self.cpu_busy_bps.is_some_and(|busy| busy > 5000);
+            (busy && !begun).then_some("it is busy")
+        }
+    }
     pub(crate) fn valid(&self) -> bool {
         let pair = |used: Option<u64>, total: Option<u64>| {
             used.is_none_or(|n| total.is_some_and(|t| n <= t))
@@ -357,6 +383,15 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     }
     Ok(report)
 }
+/// This computer at this moment, for a Spool without a pool.
+pub(crate) fn here() -> Option<Sample> {
+    let argv = [transport::PYTHON, "-I", "-S", "-"].map(str::to_owned);
+    let script = transport::with_runtime_bytes(SAMPLE);
+    let (at, env) = (std::env::temp_dir(), ["HOME".to_owned()]);
+    let out = transport::invoke(&argv, &at, &script, 12_000, 1 << 19, &env).ok()?;
+    transport::object::<Sample>(&out.stdout).filter(Sample::valid)
+}
+
 /// A new sample of each computer, with the time when it arrived.
 type Readings = Map<(Option<Sample>, u64)>;
 fn measure(pool: &Pool, hosts: &[String]) -> Readings {
