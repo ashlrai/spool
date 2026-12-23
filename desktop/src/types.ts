@@ -76,7 +76,7 @@ export type Worker = WorkerInfo & {
 export type Issue = {id:number;title:string;status:string;by?:string|null;session?:string|null;pull?:string|null}
 export type Job = {
   id:string; run:string; priority:number; status:string; action:string|null; writer:string|null; handoffs:number; units:number; submitted_ns:number; updated_at:number; pending:boolean;
-  binding:string|null; candidate_sha256:string|null; evidence_recorded:boolean; learned:boolean; reason:string|null; why?:string|null; pool_sha256:string; notes?:number; revises?:string
+  binding:string|null; candidate_sha256:string|null; evidence_recorded:boolean; learned:boolean; reason:string|null; why?:string|null; pool_sha256:string; plan?:string; grant_sha256?:string; team_sha256?:string; notes?:number; revises?:string
   /** When the agent of a call that broke off has ended at the latest. */
   until?:number|null
   /** Somebody cancelled it while its agent worked. */
@@ -168,7 +168,7 @@ export type Draft = Details & {id:string;token:string;file:string;poolHash:strin
 export type Challenge = {id:string;title:string;description:string;goal:string;status:'open'|'covered';prompt?:string}
 export type Catalog = {open:number;covered:number;challenges:Challenge[]}
 export type Case = {challenge:string; values:number[]; case_sha256:string;evidence:{before:[number,number];after:[number,number];change:string;counts?:[string,string];shared_units?:[number,number]}}
-export type Control = 'pause'|'resume'|'drain'|'checkpoint'|'retry'|'cancel'|'handsStop'|'handsResume'
+export type Control = 'pause'|'resume'|'again'|'drain'|'checkpoint'|'retry'|'cancel'|'handsStop'|'handsResume'
 export type Action = 'status'|'queue'|'agents'|'usage'|'changes'|'refresh'|'none'|'pause'|'resume'|'checkpoint'|'drain'
 export type LeadFocus = {id:string;revision:number;sha256:string;poolSha256:string}
 export type Turn = {id:string;uses?:Omit<Uses,'from'>;focus?:{id:string;from:string};message:string;answer:string|null;at:number;action:Action|null;writer:string|null;units:number;elapsed_ms?:number|null;bills?:Pick<ActivityCall,'tokens'|'micro_usd'|'billing'>[]|null;looked?:string[]|null;steps?:Deed[];quoted?:boolean;handoffs:number;status:string;resume:{allIn:boolean;live:boolean}|null}

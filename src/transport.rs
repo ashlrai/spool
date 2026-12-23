@@ -637,7 +637,8 @@ fn supervise(mut command: Command, input: &[u8], timeout_ms: u64, limit: usize) 
 struct End {
     /// The file that says so. It can come at any moment.
     wish: PathBuf,
-    /// Whether the worker itself runs on this computer.
+    /// Whether the worker itself runs on this computer. Windows ends it either way.
+    #[cfg_attr(not(unix), allow(dead_code))]
     here: bool,
 }
 

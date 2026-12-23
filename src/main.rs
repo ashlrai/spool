@@ -1,6 +1,7 @@
 mod access;
 mod accounts;
 mod activity;
+mod again;
 mod agents;
 mod analytics;
 mod awake;
@@ -44,6 +45,7 @@ mod numbers;
 mod odd;
 mod offers;
 mod outcomes;
+mod outside;
 mod overview;
 mod pace;
 mod patch;
@@ -172,6 +174,8 @@ enum Command {
     Team(team::Options),
     /// See the agents that work on their own, and their last sign.
     Teammates(teammates::Options),
+    /// See the sessions you have with agents outside Spool.
+    Outside(outside::Options),
     /// Connect an MCP client to the team of this factory.
     Mcp(mcp::Options),
     /// Let agents use the apps you list, in the background.
@@ -525,6 +529,9 @@ fn app(cli: Cli) -> Result<Value> {
     if let Command::Browser { command } = cmd {
         return browser::run(command, &cli.pool);
     }
+    if let Command::Outside(options) = cmd {
+        return outside::run(&options);
+    }
     if let Command::Mcp(options) = cmd {
         return mcp::run(&cli.pool, options);
     }
@@ -665,6 +672,7 @@ fn app(cli: Cli) -> Result<Value> {
         let report = queue::run(command, state, &path)?;
         if let Some(rest) = report.get("goes_on") {
             drop(lease);
+            again::pause();
             return upkeep::go_on(&path, &serde_json::from_value::<Vec<_>>(rest.clone())?);
         }
         return Ok(report);
@@ -1138,7 +1146,9 @@ fn serve() -> std::process::ExitCode {
         _ => None,
     };
     let text = text.or(person.then_some(show::text));
-    match app(cli) {
+    let result = app(cli);
+    again::end(&result);
+    match result {
         Ok(result) => {
             if !result.is_null() {
                 // Make all of it first. Printed piece by piece, a long report
