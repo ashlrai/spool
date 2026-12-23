@@ -3,6 +3,7 @@ mod refresh;
 
 use crate::{
     cores, feedback, hands, health,
+    inbox::Question,
     models::{
         name,
         pick::{self, Pick},
@@ -136,7 +137,8 @@ fn with_extra<T>(
     build: impl Fn(Extra) -> Result<T>,
 ) -> Result<(T, Delivery)> {
     let ids = |notes: &[Note]| notes.iter().map(|note| note.id).collect();
-    let patch = mission.revision.is_some();
+    let earlier = mission.revision.as_ref();
+    let patch = earlier.is_some_and(|revision| !revision.patch.is_empty());
     let mut extra = Extra { notes, patch };
     loop {
         match build(extra) {
@@ -182,8 +184,13 @@ fn goal<'a>(mission: &'a Mission, last_time: &str, extra: Extra) -> Cow<'a, str>
     Cow::Owned(goal)
 }
 
+const UNCHANGED: &str = "it changes nothing, or a file it may not change";
+
 enum Outcome {
-    Reply(Reply),
+    /// What it did, and maybe a question with what it wrote before that.
+    Reply(Reply, Option<(Question, String)>),
+    /// It did nothing yet, because it needs a person first.
+    Asked(Question),
     /// Its limit is reached, and maybe until when.
     QuotaPaused(Option<u64>),
     /// It ended without an answer, and how. Another agent can go on.
@@ -197,9 +204,10 @@ impl Outcome {
     /// proposal does not, because it can be the tool that asks to sign in.
     fn signed_in(&self) -> Option<bool> {
         match self {
-            Self::Reply(_) | Self::QuotaPaused(_) | Self::Rejected("edit_rejected", _) => {
-                Some(true)
-            }
+            Self::Reply(..)
+            | Self::Asked(_)
+            | Self::QuotaPaused(_)
+            | Self::Rejected("edit_rejected", _) => Some(true),
             Self::Rejected(_, Some(("stage", stage))) if stage == "signed_out" => Some(false),
             _ => None,
         }
@@ -1171,6 +1179,8 @@ impl Engine<'_> {
         let Some(mut reply) = crate::transport::object::<Reply>(&out.stdout) else {
             return unusable("it is not in the format of a reply");
         };
+        let found = Question::find(id, &reply.brief);
+        let question = found.map(|(question, before)| (question, compact(before.into())));
         reply.brief = compact(reply.brief);
         let allowed = |path: &String| self.mission.writable.contains(path);
         if role == "reader" {
@@ -1178,9 +1188,12 @@ impl Engine<'_> {
                 return unusable("a reader sends a brief and no change");
             }
         } else if reply.edits.is_empty() || !reply.edits.keys().all(allowed) {
-            return unusable("it changes nothing, or a file it may not change");
+            return match question {
+                Some((question, _)) if reply.edits.is_empty() => Ok(Outcome::Asked(question)),
+                _ => unusable(UNCHANGED),
+            };
         }
-        Ok(Outcome::Reply(reply))
+        Ok(Outcome::Reply(reply, question))
     }
 
     /// How many seconds these workers may take. One elsewhere can still be of
@@ -1382,7 +1395,8 @@ impl Engine<'_> {
                 .map(|h| h.join().expect("worker thread"))
                 .collect::<Vec<_>>()
         });
-        let mut lost = None;
+        let (mut lost, mut asked) = (None, false);
+        let job = queue.and(run.strip_prefix("q-")).map(str::to_owned);
         let (mut told, mut unexplained) = (vec![], vec![]);
         let ledger = Ledger::load(self.state)?;
         for ((id, key), (result, elapsed_ms, said)) in ids.iter().zip(keys).zip(results) {
@@ -1395,6 +1409,20 @@ impl Engine<'_> {
                 detail
             };
             match result {
+                Outcome::Asked(question) => {
+                    // Waiting makes no sense if nothing is left for the next call.
+                    let left = rec.units + units <= u64::from(self.mission.budget);
+                    let put = job.as_deref().map(|job| question.of(self.state, job, left));
+                    asked = matches!(put, Some(Ok(true)));
+                    let mut detail = json!({"worker":key,"step":step,"role":role});
+                    let kind = if asked {
+                        "asked"
+                    } else {
+                        detail["why"] = json!(UNCHANGED);
+                        "proposal_rejected"
+                    };
+                    rec.event(dir, kind, used(detail))?;
+                }
                 Outcome::Rejected(kind, how) => {
                     // No usable proposal, including a confirmed preflight stop.
                     // Keep the local attempt charge without pausing an account.
@@ -1417,7 +1445,14 @@ impl Engine<'_> {
                         used(json!({"worker":key,"step":step,"role":role})),
                     )?;
                 }
-                Outcome::Reply(reply) => {
+                Outcome::Reply(mut reply, question) => {
+                    if let (Some((question, before)), Some(job)) = (question, job.as_deref()) {
+                        // The work goes on without the answer, and without the question.
+                        let _ = question.of(self.state, job, false);
+                        if !before.is_empty() {
+                            reply.brief = before;
+                        }
+                    }
                     let detail = json!({"worker":key,"step":step,"role":role,"tokens":reply.tokens,"elapsed_ms":elapsed_ms,"brief_bytes":reply.brief.len(),"reply_sha256":hash(&reply)?});
                     rec.replies.insert(id.clone(), reply);
                     rec.event(dir, "reply", used(detail))?;
@@ -1453,6 +1488,12 @@ impl Engine<'_> {
             Ok(())
         })?;
         sign_ins::look(self.pool, self.state, unexplained.into_iter());
+        if asked {
+            rec.status = "paused".into();
+            let why = json!({"step":step,"role":role,"reason":"asked"});
+            rec.event(dir, "paused", why)?;
+            return Ok(None);
+        }
         if (role == "reader" || ids.iter().all(|id| !rec.replies.contains_key(id)))
             && !attempt.checkpoint_requested()?
         {

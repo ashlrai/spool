@@ -345,7 +345,7 @@ fn a_job_that_cannot_start_any_more_says_no_longer_what_it_waited_for() {
         "Nobody can take this job now.\n  quick: quick is turned off\n  slow: slow is turned off";
     assert_eq!(
         (&job["reason"], &job["why"]),
-        (&json!("no_eligible_route"), &json!(nobody))
+        (&json!("no_agent_allowed"), &json!(nobody))
     );
     // The list has no room for that, so it says where to read it.
     assert_eq!(

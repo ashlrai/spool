@@ -7,7 +7,7 @@ use crate::{
     Permissions,
     awake::Awake,
     engine::{self, Choice, Desk, Engine, Running, Waits, workers},
-    factories, health, meter,
+    factories, health, inbox, meter,
     models::pick,
     outcomes,
     report::countdown,
@@ -159,13 +159,8 @@ impl Task {
 
     // The mission limits who may write or review, whatever a saved plan says.
     fn permits(&self, pool: &Pool, action: &Action) -> bool {
-        let m = &self.mission;
         let mut keys = action.readers.iter().chain([&action.writer]);
-        keys.all(|key| {
-            let r = &pool.resources[key];
-            (m.allow_resources.is_empty() || m.allow_resources.contains(key))
-                && m.requires.iter().all(|need| r.capabilities.contains(need))
-        })
+        keys.all(|key| self.mission.permits(key, &pool.resources[key]))
     }
 
     // Static candidates for meters, placement hints and leftover plans. None
@@ -300,24 +295,24 @@ fn reconcile(e: &mut Entry, engine: &Engine, options: &Options, ok: bool) -> Res
     e.units = rec.units;
     rec.check_candidate(&dir)?;
     e.candidate_sha256 = rec.candidate_sha256.clone();
+    let last = rec.events.last().filter(|event| event["event"] == "paused");
+    let stopped = last.and_then(|event| event["detail"]["reason"].as_str());
+    let stopped = stopped.unwrap_or_default();
     let status = match rec.status.as_str() {
         "verified" => Status::Verified,
         "failed" => Status::Failed,
         "already_passing" => Status::AlreadyPassing,
         "uncertain" => Status::Uncertain,
         "abandoned" => Status::Abandoned,
+        // It goes on when a person has answered its agent.
+        "paused" if ok && stopped == "asked" => Status::Held,
         "paused" if ok => Status::Paused,
         _ => Status::Held,
     };
     let reason = match status {
+        Status::Held if stopped == "asked" => Some("asked"),
         Status::Held => Some("execution_error"),
-        Status::Paused
-            if rec.events.last().is_some_and(|event| {
-                event["event"] == "paused" && event["detail"]["reason"] == "checkpoint_requested"
-            }) =>
-        {
-            Some("checkpoint_requested")
-        }
+        Status::Paused if stopped == "checkpoint_requested" => Some("checkpoint_requested"),
         Status::Paused => Some("waiting_for_capacity"),
         Status::Uncertain => Some("unconfirmed_dispatch"),
         Status::Verified | Status::Failed => revise::reason(rec),
@@ -575,12 +570,17 @@ fn prepare(
             roomy.pending.clear();
             if let Err(nobody) = choose(&roomy) {
                 roomy.full.clear();
+                let may = |id: &String| !ledger.off.contains(id) && engine.allowed(id).is_ok();
+                let mut teams = pool.actions.values();
                 let reason = if !ledger.full.is_empty() && choose(&roomy).is_ok() {
                     "disk_full"
                 } else if signed_out(&engine, ledger) {
                     "signed_out"
-                } else {
+                } else if teams.any(|a| may(&a.writer) && a.readers.iter().all(may)) {
                     "no_eligible_route"
+                } else {
+                    // Time changes nothing about that, only a person.
+                    "no_agent_allowed"
                 };
                 queue.defer(e, Status::Blocked, reason, Some(nobody.to_string()))?;
             } else {
@@ -865,6 +865,12 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         } else {
             None
         };
+        if opts.for_seconds == 0 {
+            // What it needs a person for stays in the list.
+            let _ = inbox::by_itself(pool, queue.state, pool_path);
+        } else {
+            scope.spawn(|| inbox::follow(pool, queue.state, pool_path, &signals.cancelled));
+        }
         let cancel = Cancel(&signals.cancelled);
         let report = consume(queue, pool, pool_path, opts, end, &signals, meters);
         drop(cancel);

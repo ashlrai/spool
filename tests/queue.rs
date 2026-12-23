@@ -2886,7 +2886,7 @@ fn a_comment_is_never_left_out_so_a_job_waits_for_an_agent_with_room() {
 }
 
 #[test]
-fn only_a_verified_job_can_be_sent_back_and_only_under_a_free_id() {
+fn only_a_job_that_ended_can_be_sent_back_and_only_under_a_free_id() {
     let q = Queue::new();
     q.add("good", &["a"], 0);
     q.json(&["work"]);
@@ -2896,11 +2896,10 @@ fn only_a_verified_job_can_be_sent_back_and_only_under_a_free_id() {
         let said = sent["error"].as_str().unwrap();
         assert!(said.contains(why), "{said}");
     };
-    let verified = "only a verified job";
-    refused("bad", "bad-b", "PRIVATE_COMMENT", verified);
+    let ended = "only a verified or failed job";
+    refused("bad", "bad-b", "PRIVATE_COMMENT", ended);
     q.json(&["work"]);
     q.status("bad", "failed", 1);
-    refused("bad", "bad-b", "PRIVATE_COMMENT", verified);
     refused(
         "missing",
         "next",
@@ -2958,9 +2957,26 @@ fn a_job_that_cannot_be_sent_back_says_its_status_and_what_to_do() {
         }
     };
     refused(["bad is queued", "`spool queue note bad`"]);
+    q.json(&["cancel", "bad"]);
+    refused(["bad is cancelled", "again under a new ID"]);
+}
+
+#[test]
+fn a_job_that_failed_is_tried_again_with_what_the_operator_says() {
+    let q = Queue::new();
+    q.add("bad", &["a"], 0);
     q.json(&["work"]);
     q.status("bad", "failed", 1);
-    refused(["bad is failed", "again under a new ID"]);
+    // It left no change to start from, and nobody is told of one.
+    let sent = q.revise("bad", "bad-b", "PRIVATE_COMMENT", 0);
+    assert_eq!(sent["revises"], "bad");
+    q.json(&["work"]);
+    q.status("bad-b", "failed", 1);
+    let run = fs::read_to_string(q.root().join(".spool/runs/q-bad-b/record.json")).unwrap();
+    assert!(!run.contains("earlier_patch"), "{run}");
+    let again = q.revise("bad-b", "bad-c", "PRIVATE_COMMENT", 2);
+    let said = again["error"].as_str().unwrap();
+    assert!(said.contains("`spool queue revise bad --id NEW`"), "{said}");
 }
 
 #[test]

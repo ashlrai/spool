@@ -186,7 +186,7 @@ pub(crate) fn ways(pool: &Pool, ledger: &Ledger) -> Map<String> {
 /// all its calls in this job, and whether the job ended well with its change. Who
 /// was asked only later had the help of that check, and a job with a note or an
 /// earlier change that of the operator, so neither counts. A quota pause, a
-/// declined call and one whose end is unknown say nothing about an agent.
+/// question, a declined call and one whose end is unknown say nothing about an agent.
 fn needed(rec: &Record) -> Vec<(&str, u64, bool)> {
     let mut found: Vec<(&str, u64, bool)> = vec![];
     let (mut step, mut action) = (None, rec.action.as_str());
@@ -202,7 +202,7 @@ fn needed(rec: &Record) -> Vec<(&str, u64, bool)> {
                 }
                 calls = true;
             }
-            "quota_paused" | "dispatch_declined" | "unknown" => calls = false,
+            "quota_paused" | "dispatch_declined" | "unknown" | "asked" => calls = false,
             "joined" if std::mem::take(&mut calls) => {
                 let ms = d["elapsed_ms"].as_u64().unwrap_or(0);
                 match found.iter_mut().find(|(id, ..)| *id == action) {
@@ -642,6 +642,9 @@ mod tests {
             dispatch(1, "writer"),
             event("quota_paused", 1, json!({"worker":"x"})),
             joined(1000),
+            dispatch(1, "writer"),
+            event("asked", 1, json!({"worker":"x"})),
+            joined(500),
             dispatch(1, "writer"),
             stopped(),
             joined(7000),
