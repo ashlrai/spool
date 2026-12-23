@@ -131,7 +131,7 @@ fn every_account_and_limit_has_the_name_people_know() {
             "Antigravity | Subscription | Antigravity | Google | antigravity | 5 hours, Weekly",
             "Grok subscription | Subscription | Grok Build | xAI | grok | Weekly",
             "Devin | Subscription | Devin | Cognition | devin | Daily, Weekly",
-            "GLM Lite | Subscription | Claude Code | Z.ai | zai | 5 hours, Weekly",
+            "GLM Lite subscription | Subscription | Claude Code | Z.ai | zai | 5 hours, Weekly",
             "Claude Duet | Persistent agent | - | Anthropic | claude-duet | 24-hour credit, Weekly credit",
             "Anthropic organization | API credit | - | Anthropic | anthropic | Credit",
             "OpenAI organization | API credit | - | OpenAI | openai | Credit",
@@ -367,6 +367,33 @@ fn a_credit_that_somebody_entered_shows_its_dollars() {
     assert_eq!(over["limits"][0]["state"], "ended");
     let note = over["limits"][0]["note"].as_str().unwrap();
     assert!(note.starts_with("The next one has come."), "{note}");
+    assert_eq!(
+        (&over["fix"], &over["limits"][0]["monthly"]),
+        (&json!("credit"), &json!(true))
+    );
+    // Of one with nothing left the page may not say when it ends.
+    let empty = json!({"left":0,"of":200_000_000,"said_at":NOW});
+    for at in [NOW + 600, NOW + 400 * DAY] {
+        // A key would not help now.
+        let gone = row(&p, empty.clone(), at, false);
+        let limit = &gone["limits"][0];
+        assert_eq!(
+            [&gone["state"], &gone["fix"], &limit["ends_at"]],
+            [&json!("used_up"), &json!("credit"), &Value::Null]
+        );
+        let note = limit["note"].as_str().unwrap();
+        assert!(note.starts_with("When the next credit comes"), "{note}");
+    }
+    let mut again = credit.clone();
+    (again["left"], again["next"]) = (json!(0), json!(400_000_000));
+    let gone = row(&p, again.clone(), NOW + 600, false);
+    let limit = &gone["limits"][0];
+    assert_eq!(
+        [&limit["next_dollars"], &limit["next_at"], &limit["ends_at"]],
+        [&json!(400.0), &json!(end), &Value::Null]
+    );
+    let come = row(&p, again, end, false);
+    assert_eq!([&come["state"], &come["fix"]], ["ended", "credit"]);
 
     let group = json!({"billing":"credit","slots":1,"limit":u32::MAX,"windows":[window]});
     p.groups
@@ -441,7 +468,7 @@ fn the_credit_of_duet_is_an_account_of_its_own() {
         (&day["percent_left"], &day["resets_at"]),
         (&json!(100.0), &Value::Null)
     );
-    assert_eq!(day["note"], "Its 24 hours start with the first use.");
+    assert_eq!(day["note"], "Its time starts with the first use.");
     assert!(day["lasts_until_reset"].is_null());
     assert_eq!(one(&list, "Claude Duet")["state"], "ready");
     // They have not started over when that reading gets old.
@@ -732,7 +759,7 @@ fn what_was_never_read_comes_last_and_says_what_helps() {
     let others = [
         "Kimi Code | unread | program | -",
         "Claude Duet | unread | offers | -",
-        "OpenAI organization | unread | page | -",
+        "OpenAI organization | unread | credit | -",
     ];
     assert_eq!(
         rows(&[]),
@@ -743,14 +770,14 @@ fn what_was_never_read_comes_last_and_says_what_helps() {
                 "This computer | unchecked | - | -",
             ][..],
             &unread,
-            &["GLM Lite | needs_key | key | ZAI_CODING_PLAN_KEY"],
+            &["GLM Lite subscription | needs_key | key | ZAI_CODING_PLAN_KEY"],
             &others,
         ]
         .concat()
     );
     let ready = rows(&["ANTHROPIC_API_KEY", "ZAI_CODING_PLAN_KEY"]);
     assert_eq!(ready[1], "Anthropic organization | ready | - | -");
-    assert_eq!(ready[5], "GLM Lite | off | turn_on | -");
+    assert_eq!(ready[5], "GLM Lite subscription | off | turn_on | -");
     let list = accounts(&p, &l, NOW);
     let last = |name| &one(&list, name)["never_read"];
     assert_eq!(last("Grok subscription"), true);

@@ -327,6 +327,7 @@ print(json.dumps(%r))
         self.reject({}, *AGY, "--fetch", why=NO_READING)
 
     def test_fetch_orphaned_pipe_holders_are_killed(self):
+        together.outside(self, "ps")
         home = self.fake_cli(
             "agy",
             """

@@ -24,7 +24,7 @@
 .cnSheetTitle{display:flex;align-items:center;min-width:0;gap:8px}
 .cnSheet .cnExplanation{padding:12px 0;border-top:1px solid var(--rule)}
 .cnSheet .cnRelated h3{margin-bottom:8px}
-.cnRelated>button{width:100%;gap:8px;padding:8px;color:var(--soft)}
+.cnRelated>button{width:100%;gap:8px;min-height:32px;padding:4px 0;color:var(--soft)}
 .cnRelated>button>span:first-child{margin-right:auto;text-align:left;color:var(--ink);overflow-wrap:anywhere}
 .cnRelated small{display:block}
 .cnSheet .between .inlineName{overflow-wrap:anywhere}

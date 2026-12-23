@@ -20,6 +20,7 @@ const PATH: &str = "spool-home/worker.py";
 // to one of them leaves these lists alone.
 // Locally modified, unrecognized and custom-path adapters remain untouched.
 const PREVIOUS: &[&str] = &[
+    "e3c128aae9b66c7e99252ad1115ac2038b84334cbee1355fcfa48ec1d197bf63", // v0.1.12
     "c1b4bc46d040a6cc91a49b313184193b9cf99e9dfef8abb4df08df32ca012df8", // 59abb8f
     "2c9bd2f37a72238133a164f4e605d3c19985517c3d1bc6a51e419023b8de0fe8", // 24c98b5b
     "d8d0638685d5130001c2c0050323e4a9600b339c72c0bcb139b0188d4efff9c2", // a7725b2
@@ -68,6 +69,7 @@ const PREVIOUS: &[&str] = &[
 
 /// The same for adapters/fence.py, which goes with the worker.
 const PREVIOUS_FENCES: &[&str] = &[
+    "65d6e3af9d21ca88d4f07e7fa7b7467fc9970d923e3ab455e6bfdbac79a934c4", // v0.1.12
     "5606660c0abab36b9cff7809a5aeecc4364d75e5e274f3c3719308b4213ef5c6", // bbfd027
     "8e13f3449c7e1e80a19779500f33c2df623efdded34407cddd64088495e2d497", // 2e2b001
     "3a792ba469142395abecf118ca4db5b4d2abf0116a6d282209520d1d08538c09", // 000b0cc

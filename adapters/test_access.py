@@ -14,6 +14,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import access
+import together
 
 
 VERSIONS = {
@@ -359,6 +360,7 @@ class Readiness(unittest.TestCase):
 
     @unittest.skipIf(access.WINDOWS, "POSIX fake executable")
     def test_stdin_reader_runs_synthetic_commands_and_never_forwards_identity_or_rows(self):
+        together.outside(self, "Another one")
         for tool, version in VERSIONS.items():
             group = STATUS[tool][0]
             if tool == "grok":

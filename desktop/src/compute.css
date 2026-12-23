@@ -55,6 +55,7 @@
 .storageMachine small{display:block;margin-top:4px}
 .storageMachine .inlineName{font-weight:550;color:var(--ink)}
 .storageMachine table{margin-top:8px;white-space:normal}
+.storageMachine table~table{margin-top:24px}
 .storageMachine :is(th,td){height:auto;padding:4px 12px 4px 0;background:none}
 .storageMachine :is(th,td):not(:first-child){text-align:right;white-space:nowrap}
 .storageMachine :is(th,td):last-child{padding-right:0}
