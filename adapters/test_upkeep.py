@@ -485,6 +485,15 @@ class UpkeepTests(unittest.TestCase):
                 order.write_text(json.dumps(other))
                 self.assertEqual(self.cli("--tool", "grok-bot")["grok-bot"]["state"], "installed", other)
 
+    def test_shipit_state_property_list_is_read(self):
+        bot = self.bundle(u.MAC_APPS / "Grok Bot.app", "grok-bot", "1.14.0")
+        order = self.home / "Library/Caches/com.anysphere.sand.ShipIt/ShipItState.plist"
+        new = self.bundle(order.parent / "update.x1/Grok Bot.app", "grok-bot", "1.15.0")
+        said = {"targetBundleURL": bot.as_uri() + "/", "updateBundleURL": new.as_uri() + "/"}
+        order.write_bytes(plistlib.dumps(said))
+        os.utime(order, (1000, 1000))
+        self.assertEqual(u.downloaded(u.mac_app("grok-bot")), ("1.15.0", 1000))
+
     def test_an_app_restarts_for_its_update_only_while_nothing_works_in_it(self):
         bot = self.bundle(u.MAC_APPS / "Grok Bot.app", "grok-bot", "1.14.0")
         order = self.home / "Library/Caches/com.anysphere.sand.ShipIt/ShipItState.plist"

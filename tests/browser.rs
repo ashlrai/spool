@@ -345,6 +345,23 @@ fn prepare_refuses_a_linked_profile_and_does_not_quote_it() {
 }
 
 #[test]
+fn prepare_names_a_missing_profile() {
+    let f = Reader::new();
+    let out = f
+        .command(Path::new(env!("CARGO_BIN_EXE_spool")))
+        .args(["browser", "prepare", "missing.json", "--out", READER])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty());
+    let body: Value = serde_json::from_slice(&out.stderr).unwrap();
+    let error = body["error"].as_str().unwrap();
+    assert!(error.contains("No browser profile at"), "{error}");
+    assert!(error.contains("missing.json"), "{error}");
+    assert!(!f.root.join(READER).exists());
+}
+
+#[test]
 fn status_is_a_private_read_only_check_and_never_guesses_extension_state() {
     let f = Reader::new();
     let status = || f.cli(&["browser", "status"], 0);
