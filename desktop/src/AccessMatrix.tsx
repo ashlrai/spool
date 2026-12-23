@@ -9,13 +9,15 @@ import { Dot, Empty, IconButton, Spin, useWidth } from './ui'
 import type { useReport } from './useReport'
 import type { App } from './useSpool'
 
-type SignIn={state:'signed_in'|'signed_out'|'unknown'|'missing';evidence:'status'|'unsupported'|'unavailable'|'missing';workers:string[]}
+type SignIn={state:'signed_in'|'signed_out'|'unknown'|'missing';evidence:'status'|'unsupported'|'unavailable'|'missing';ends_at?:number;workers:string[]}
 type HostReport={scan_failed:boolean;fresh:boolean;observed_at?:number;platform?:string;providers:Record<string,SignIn>}
 export type AccessReport={version:1;pool_sha256:string;as_of:number;machines:Record<string,HostReport>}
 
+type Outcome={name:string;tone:string;detail:string;works?:boolean}
+
 const systems=new Map([['linux','Linux'],['macos','macOS'],['windows','Windows']])
 const status={
-  yes:{name:'Signed in',tone:'good',detail:'The tool says that it is signed in.'},
+  yes:{name:'Signed in',tone:'good',detail:'The tool says that it is signed in.',works:true},
   no:{name:'Signed out',tone:'warn',detail:'The tool says that it is not signed in.'},
   missing:{name:'Not found',tone:'dim',detail:'Spool did not find it on this computer.'},
   unsupported:{name:'Unknown',tone:'dim',detail:'It is installed, but cannot tell whether it is signed in. Check with the provider.'},
@@ -26,14 +28,19 @@ const status={
 }
 
 // Match src/access.rs between 30-second metadata reads, including wake from sleep.
-function result(host:HostReport,service:Service,now:number){
+function result(host:HostReport,service:Service,now:number):Outcome{
   const entry=host.providers[service.id]
   if(host.scan_failed)return status.failed
   if(!host.observed_at)return status.unchecked
   if(!host.fresh||host.observed_at>now||now-host.observed_at>=900)return status.stale
   if(!entry)return status.unknown
   if(service.source&&entry.evidence==='status'){
-    if(entry.state==='signed_in')return status.yes
+    if(entry.state==='signed_in'){
+      if(!entry.ends_at||entry.ends_at-now>7*86400)return status.yes
+      const day=new Date(entry.ends_at*1000).toLocaleDateString([],{month:'short',day:'numeric'})
+      const [name,from]=entry.ends_at>now?['Ends '+day,'from '+day+' on. Sign in again before that.']:['Ends soon','at any time now. Sign in again.']
+      return {name,tone:'warn',detail:'It is signed in, but that can end '+from,works:true}
+    }
     if(entry.state==='signed_out')return status.no
   }
   if(entry.evidence==='missing'&&entry.state==='missing')return status.missing
@@ -43,7 +50,7 @@ function result(host:HostReport,service:Service,now:number){
 function linkedWorkers(hosts:[string,HostReport][],service:Service,s:Snapshot,now:number){
   return hosts.flatMap(([host,m])=>{
     const entry=m.providers[service.id]
-    if(result(m,service,now)!==status.yes)return []
+    if(!result(m,service,now).works)return []
     return [...new Set(entry.workers)].flatMap(id=>{
       if(!Object.hasOwn(s.workers,id))return []
       const w=s.workers[id]
@@ -118,10 +125,10 @@ function SignIns({app,report:{data,error,busy}}:Props){
   const routes=error?[]:linkedWorkers(machines,service,app.snapshot!,app.now)
   const alternatives=routes.filter(route=>route.host!==current?.[0])
   const other=alternatives.find(r=>r.state==='Ready')??alternatives[0]
-  const command=(outcome===status.yes||outcome===status.no)&&service.source
+  const command=(outcome?.works||outcome===status.no)&&service.source
   // A sign-in can suggest a local tracking profile. It never identifies
   // a plan, authorizes spending or turns a peer login into a local one.
-  const starter=current?.[0]==='local'&&outcome===status.yes&&!error&&!app.readError&&!busy&&
+  const starter=current?.[0]==='local'&&outcome.works&&!error&&!app.readError&&!busy&&
     !routes.length&&current[1].providers[service.id]?.workers.length===0&&
     service.id!=='grok'&&service.id!=='gemini'?service.id:null
 
@@ -178,7 +185,7 @@ function SignIns({app,report:{data,error,busy}}:Props){
           </div>
           <div>
             <h3>Agents with this sign-in</h3>
-            {other&&outcome!==status.yes&&<p className="amAlternative">
+            {other&&!outcome.works&&<p className="amAlternative">
               <Brand id={service.mark} size={19}/>
               <span>Already signed in on <b>{other.host==='local'?'this computer':other.host}</b>. That may be enough.</span>
             </p>}
@@ -193,7 +200,7 @@ function SignIns({app,report:{data,error,busy}}:Props){
                   onClick={()=>app.open({type:'factory',starter})}>
                   <Brand id={service.mark} size={19}/>Create factory with {service.label}<ArrowUpRight size={14}/>
                 </button>
-              </div>:<p>{outcome===status.yes?'No agent here uses it.':'None is known to be signed in.'}</p>}
+              </div>:<p>{outcome.works?'No agent here uses it.':'None is known to be signed in.'}</p>}
           </div>
         </div>
         {!fleet&&<p className="caption">Without all-in, only this computer is asked.</p>}
