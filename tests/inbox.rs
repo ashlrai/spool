@@ -1270,6 +1270,43 @@ fn the_improvement_loop_brings_what_it_cannot_do_itself() {
 
     progress(sent(json!({})), json!("`unit` fails without any change"));
     assert_eq!(f.entry("loop")["answers"][0]["open"], "improve");
+
+    // Two changes that did not help are no reason to ask yet, three are.
+    let slow = |tries: usize| {
+        let one = json!({"part":"sending","what":"waiting for the pull request before it","area":"a",
+            "at":now(),"before":2_400_000,"job":"improve-main-a-1","over":now(),"landed":true,"after":2_400_000});
+        f.write(
+            ".spool/improve/main/progress.json",
+            &json!({"serial":1,"granted":1,"areas":{},"log":[],"delivery":sent(json!({})),
+                "longest":{"tries":vec![one; tries]}}),
+        );
+    };
+    slow(2);
+    assert_eq!(f.kinds(), [""; 0]);
+    slow(3);
+    let entry = f.entry("slow");
+    assert_eq!(entry["answers"][0]["open"], "analytics");
+    let why = entry["why"].as_str().unwrap();
+    assert!(
+        why.starts_with("40 min of the way of a change is waiting for"),
+        "{why}"
+    );
+    assert!(
+        why.ends_with("Three changes of the loop did not make that shorter."),
+        "{why}"
+    );
+
+    // So is a longest part that no area of the loop owns.
+    f.write(
+        ".spool/improve/main/progress.json",
+        &json!({"serial":1,"granted":1,"areas":{},"log":[],"delivery":sent(json!({})),
+            "longest":{"nobody":["idea", "waiting for its turn", 900_000]}}),
+    );
+    let why = f.entry("slow")["why"].as_str().unwrap().to_owned();
+    assert_eq!(
+        why,
+        "15 min of the way of a change is waiting for its turn. No area of the loop owns it."
+    );
 }
 
 #[test]
