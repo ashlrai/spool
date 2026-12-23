@@ -1,7 +1,7 @@
 //! One operator view. Probe first, then take a single capacity snapshot for
 //! the queue, workers, coupled actions and next-hour estimates.
 use crate::{
-    Permissions, access, health, integrations, leftover, meter, pace, queue, report, show,
+    Permissions, access, health, integrations, meter, pace, queue, report, show,
     spec::{Map, Pool},
     store::{Ledger, now},
     upkeep,
@@ -184,7 +184,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let ledger = Ledger::load(state)?;
     let at = now();
     let mut usage = meter::snapshot(pool, &ledger, at, collectors)?;
-    leftover::add_report(pool, state, &mut usage);
+    crate::leftover::add_report(pool, state, &mut usage);
     let doctor = health::diagnose(pool, p, &probes, &ledger, at)?;
     let queue = queue::activity(
         state,
