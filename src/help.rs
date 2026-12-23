@@ -214,7 +214,13 @@ pub fn parse() -> Result<Cli, ExitCode> {
 }
 
 fn answer(wrong: &Value) -> String {
-    let said = |key: &str| wrong[key].as_str();
+    // A pasted word can hold codes that steer the terminal.
+    let safe = |c: char| match c {
+        '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => '\u{fffd}',
+        _ if c.is_control() => '\u{fffd}',
+        _ => c,
+    };
+    let said = |key: &str| Some(wrong[key].as_str()?.chars().map(safe).collect::<String>());
     let mut text = format!("spool: {}", said("error").unwrap_or_default());
     if let Some(near) = said("closest") {
         text += &format!(". The closest is {near}.");
