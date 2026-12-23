@@ -83,7 +83,7 @@ fn included_worker_keeps_paid_windows_visible_without_spending_them() {
         let pool = starter(tmp.path(), plan, &["--replace"]);
         let r = &pool["resources"]["devin"];
         let argv = r["command"].as_array().unwrap();
-        assert!(argv.windows(2).any(|p| p == ["--model", "swe-2-1-high"]));
+        assert!(argv.windows(2).any(|p| p == ["--model", "swe-high"]));
         assert!(argv.contains(&json!("--devin-included")));
         assert!(argv.contains(&json!("--decline-events")));
         assert!(argv.contains(&json!("--replace")));

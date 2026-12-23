@@ -335,7 +335,7 @@ class AdapterTests(unittest.TestCase):
                 (self.home / "called").unlink()
         # What a tool does not know, or could read as more than one word, never reaches it.
         for name, *extra in [
-            ("agy", "--model", "gemini-test", "--effort", "high"),
+            ("agy", "--model", "gemini-4-test", "--effort", "high"),
             ("claude", "--fast"),
             ("codex", "--effort", 'high" x="'),
             ("codex", "--effort", ""),
@@ -475,7 +475,7 @@ assert "command(*)" in cfg["permissions"]["deny"]
 assert "GEMINI_API_KEY" not in os.environ
 Path.home().joinpath("init").touch()
 print(json.dumps(dict(event="init",conversation_id="c",init=dict(
-    cwd=os.getcwd(), model="gemini-test", permission_mode="auto"))), flush=True)
+    cwd=os.getcwd(), model="gemini-4-test", permission_mode="auto"))), flush=True)
 if sys.stdin.readline():
     Path.home().joinpath("leaked").touch()
 """)
@@ -484,11 +484,36 @@ if sys.stdin.readline():
             self.expect_failure(self.invoke("agy", "--allow-remote", *flag))
         self.assertFalse((self.home / "init").exists())
         self.observe("subscription", "available", "cli_present",
-                     "agy", "--allow-remote", "--model", "gemini-test")
+                     "agy", "--allow-remote", "--model", "gemini-4-test")
         self.assertFalse((self.home / "init").exists())
-        self.expect_failure(self.invoke("agy", "--allow-remote", "--model", "gemini-test"))
+        self.expect_failure(self.invoke("agy", "--allow-remote", "--model", "gemini-4-test"))
         self.assertTrue((self.home / "init").exists())
         self.assertFalse((self.home / "leaked").exists())
+
+    def test_agy_takes_the_newest_model_of_a_family(self):
+        self.fake_cli("agy", """
+import json, os, sys
+from pathlib import Path
+if sys.argv[1:] == ["models"]:
+    print("Models\\n  gemini-neon-high\\tOld\\n  gemini-4-neon-high\\tNeon (High)\\n  gemini-4-neon-low\\tNeon (Low)\\n"
+          "  gemini-5-neon-orchestrator\\tNot this\\n  gemini-10-helium-low\\tHelium (Low)\\nclaude-neon-99\\tOther")
+    sys.exit()
+Path.home().joinpath("asked").write_text(sys.argv[sys.argv.index("--model") + 1])
+""")
+        self.env["LC_SPOOL_TRACE"] = "1"
+        for name, newest in [
+            ("gemini-neon", "gemini-4-neon-high"),
+            ("gemini-neon-low", "gemini-4-neon-low"),
+            ("gemini-low", "gemini-10-helium-low"),
+            ("gemini-neon-high", "gemini-neon-high"),
+            ("gemini-9-any", "gemini-9-any"),
+        ]:
+            said = self.invoke("agy", "--allow-remote", "--model", name).stderr
+            self.assertEqual((self.home / "asked").read_text(), newest)
+            self.assertIn(json.dumps({"from": "tool", "model": newest}, separators=(",", ":")).encode(), said)
+        (self.home / "asked").unlink()
+        self.expect_failure(self.invoke("agy", "--allow-remote", "--model", "gemini-pro"))
+        self.assertFalse((self.home / "asked").exists())
 
     def test_agy_accepts_only_one_clean_turn_for_the_acknowledged_session(self):
         import io
@@ -527,7 +552,7 @@ if sys.stdin.readline():
 import json, os, sys
 print(json.dumps(dict(event="redraw")), flush=True)
 print(json.dumps(dict(event="init",conversation_id="c",init=dict(
-    cwd=os.getcwd(), model="gemini-test", permission_mode="strict"))), flush=True)
+    cwd=os.getcwd(), model="gemini-4-test", permission_mode="strict"))), flush=True)
 prompt = json.loads(sys.stdin.readline())["message"]["content"]
 assert '"replacements":' in prompt and '"edits":' not in prompt
 for kind in ["user_input", "agent_response"]:
@@ -538,7 +563,7 @@ print(json.dumps(dict(event="result", result=dict(
     response=%r, usage=dict(total_tokens=11)))))
 """ % json.dumps(REPLACEMENT))
         self.expect_ok(
-            self.invoke("agy", "--allow-remote", "--model", "gemini-test", "--replace"),
+            self.invoke("agy", "--allow-remote", "--model", "gemini-4-test", "--replace"),
             tokens=11,
         )
 
