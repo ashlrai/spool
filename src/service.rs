@@ -314,6 +314,17 @@ pub(crate) fn kept_queue(state: &Path, stops: u64) -> Option<Value> {
     Some(json!({"error":kept.failure()}))
 }
 
+/// Whether somebody still has to stop this, also if nothing runs at the moment.
+pub(crate) fn knows(state: &Path, name: &str) -> bool {
+    load(state).is_ok_and(|book| book.commands.contains_key(name))
+}
+
+/// Whether this is started again and again until somebody stops it.
+pub(crate) fn keeps(state: &Path, name: &str) -> bool {
+    held(&state.join(LIFE))
+        && load(state).is_ok_and(|book| book.commands.get(name).is_some_and(|kept| !kept.stopped))
+}
+
 /// What is started again and again without success: its name, why it failed,
 /// and whether it is the queue.
 pub(crate) fn failing(state: &Path) -> Vec<(String, String, bool)> {
@@ -482,7 +493,7 @@ fn stop(name: Option<&str>, entry: &Entry, state: &Path) -> Result<Value> {
     if let Some(name) = name
         && !book.commands.contains_key(name)
     {
-        let names: Vec<_> = book.commands.into_keys().collect();
+        let names: Vec<_> = book.wanted().map(|(id, _)| id.as_str()).collect();
         let names = match names.join(", ") {
             none if none.is_empty() => "Nothing is".into(),
             names => format!("This is: {names}"),

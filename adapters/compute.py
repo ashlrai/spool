@@ -12,11 +12,14 @@ import shutil
 import subprocess
 from pathlib import Path
 import sys
+import threading
 import time
 
 SAMPLE_SECONDS = 0.25
 GIB = 1024**3
 UINT, U64, SIZE = c.c_uint32, c.c_uint64, c.c_size_t
+
+PROBE_ENV = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}
 
 # Programs that keep models in memory for others, by how their command starts.
 SERVERS = {"ollama": "Ollama", "omlx": "oMLX", "llama-server": "llama-server", "mlx_lm": "MLX LM",
@@ -142,15 +145,24 @@ def model_servers(programs):
 def running():
     # Memory in KiB, and the time as [days-][hours:]minutes:seconds.
     command = ["ps", "-A", "-o", "rss=", "-o", "time=", "-o", "args="]
-    out = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                         stderr=subprocess.DEVNULL, timeout=5, check=True).stdout
-    for line in out.decode("utf-8", "replace").splitlines():
-        memory, clock, command = (line.split(None, 2) + ["", ""])[:3]
-        days, _, clock = clock.rpartition("-")
-        seconds = 0
-        for part in clock.split(":"):
-            seconds = seconds * 60 + float(part)
-        yield int(memory) * 1024, int(days or 0) * 86400 + seconds, command
+    # Every command line of the computer can be long. Never hold them all.
+    with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, env=PROBE_ENV) as ps:
+        timer = threading.Timer(5, ps.kill)
+        timer.start()
+        try:
+            for line in ps.stdout:
+                text = line.decode("utf-8", "replace").rstrip("\r\n")
+                memory, clock, command = (text.split(None, 2) + ["", ""])[:3]
+                days, _, clock = clock.rpartition("-")
+                seconds = 0
+                for part in clock.split(":"):
+                    seconds = seconds * 60 + float(part)
+                yield int(memory) * 1024, int(days or 0) * 86400 + seconds, command
+        finally:
+            timer.cancel()
+    if ps.returncode:
+        raise subprocess.CalledProcessError(ps.returncode, "ps")
 
 
 def proc(name):
@@ -326,7 +338,7 @@ class Mac:
         """Seconds since somebody used the keyboard or the mouse, also when asked over SSH."""
         argv = ["ioreg", "-c", "IOHIDSystem", "-d", "4", "-r"]
         said = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                              timeout=5).stdout
+                              timeout=5, env=PROBE_ENV).stdout
         return min(map(int, re.findall(rb'"HIDIdleTime" = (\d+)', said))) // 10**9
 
 
@@ -354,10 +366,8 @@ class MemoryStatus(c.Structure):
 
 
 def windows_memory(stats, pagefiles):
-    total = pages(stats.physical, stats.page_size)
-    available = pages(stats.available, stats.page_size)
-    limit = pages(stats.limit, stats.page_size)
-    used = pages(stats.committed, stats.page_size)
+    total, available, limit, used = (pages(count, stats.page_size) for count in
+                                     (stats.physical, stats.available, stats.limit, stats.committed))
     signal = memory_signal(total, available)
     if limit and used is not None:
         signal = strongest(signal, memory_signal(limit, max(0, limit - used)))
@@ -365,9 +375,9 @@ def windows_memory(stats, pagefiles):
     # remaining observations if the pair is temporarily inconsistent.
     if used is not None and (limit is None or used > limit):
         used = None
+    swap_total, swap_used = (pages(count, stats.page_size) for count in pagefiles or (None, None))
     return dict(ram_total_bytes=total, ram_available_bytes=available,
-                swap_total_bytes=pages(pagefiles[0], stats.page_size) if pagefiles else None,
-                swap_used_bytes=pages(pagefiles[1], stats.page_size) if pagefiles else None,
+                swap_total_bytes=swap_total, swap_used_bytes=swap_used,
                 commit_limit_bytes=limit, commit_used_bytes=used, memory_pressure=signal)
 
 

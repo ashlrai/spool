@@ -146,6 +146,34 @@ class SlackTests(unittest.TestCase):
                 with self.assertRaisesRegex(bus.Hold, "channel_not_approved"):
                     bus.connected(TOKEN, ROUTE["workspace"], ROUTE["target"])
 
+    def test_pending_external_team_lists_block_posting_job_text(self):
+        packet = dict(ROUTE, text=BODY, expect="2" * 64)
+        base = {"id": ROUTE["target"], "is_member": True, "is_archived": False,
+                "is_ext_shared": False, "is_pending_ext_shared": False}
+        local = SimpleNamespace(call=lambda action, msg, digest=None, data=None, **kwargs: packet)
+        for extra in ({}, {"pending_shared": []}, {"pending_connected_team_ids": []}):
+            channel = dict(base, **extra)
+            with self.subTest(extra=tuple(sorted(extra))), \
+                    patch.object(bus, "identity", return_value=USER), \
+                    patch.object(bus, "api", return_value={"channel": channel}):
+                self.assertEqual(bus.connected(TOKEN, ROUTE["workspace"], ROUTE["target"]), USER)
+        for key in ("pending_shared", "pending_connected_team_ids"):
+            channel = dict(base, **{key: ["T9999999999"]})
+            calls = []
+
+            def service(token, method, params, channel=channel, calls=calls):
+                calls.append((method, params))
+                if method == "auth.test":
+                    return {"team_id": ROUTE["workspace"], "user_id": USER}
+                self.assertEqual(method, "conversations.info")
+                return {"channel": channel}
+
+            with self.subTest(key=key), patch.object(bus, "api", side_effect=service):
+                with self.assertRaisesRegex(bus.Hold, "channel_not_approved"):
+                    bus.publish(local, TOKEN, "issue", packet["expect"], USER)
+                self.assertEqual([item[0] for item in calls], ["auth.test", "conversations.info"])
+                self.assertNotIn(BODY, json.dumps([item[1] for item in calls]))
+
     def test_malformed_json_or_utf8_bodies_hold_as_invalid_receipt(self):
         for body in (b"", b"<html>error</html>", b'{"ok":', b"\xff"):
             with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):

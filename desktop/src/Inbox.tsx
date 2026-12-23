@@ -4,6 +4,7 @@ import { helpFor } from './accounts'
 import { Brand } from './brands'
 import { differences } from './Factories'
 import { absolute, count, duration, elapsed, named, workerName } from './model'
+import { Slide } from './motion'
 import { nameOf, services } from './names'
 import { CheckRow, JobName, Kbd, Mark, Modal, useMore, WorkerMark } from './ui'
 import type { Entry, Told } from './types'
@@ -149,7 +150,12 @@ export function Tell({app}:{app:App}){
 }
 /** What an answer brought about some minutes ago. */
 function News({app}:{app:App}){
-  return <>{app.snapshot?.inbox?.done.map(n=><p key={n.id} className="ibNews"><Check size={15}/>{n.says}</p>)}</>
+  const undo=(id:string)=>{
+    if(!app.requireTrust())return
+    void app.call({op:'answer',ids:id,answer:'undo'}).then(()=>app.pull())
+  }
+  return <>{app.snapshot?.inbox?.done.map(n=><p key={n.id} className="ibNews"><Check size={15}/>{n.says}
+    {n.undo&&<button className="link" onClick={()=>undo(n.id)}>Undo</button>}</p>)}</>
 }
 /** For a page on which nothing waits. */
 export function Calm({app}:{app:App}){
@@ -218,9 +224,9 @@ export function Inbox({app,first=false,children}:{app:App;first?:boolean;childre
   if(first)return ask
   return <><div className="intro hero asking">{ask}<div>{children}</div></div>
     {left>0&&<section className="ibMore" aria-label="Also waits"><div className="sectionHead"><h2>{left} more</h2><button className="link" onClick={next}>Next<span aria-hidden><Kbd>N</Kbd></span></button></div>
-      {rest.length>0&&<><div className="tableWrap"><table className="results asks"><tbody>{rest.slice(0,shown).map(([x,...others])=><tr key={x.id} onClick={()=>pick(x.id)}>
-        <td>{about(app,x,20)[0]??<Mark size={20}/>}</td><td><button className="rowButton">{parts(app,x)[0]}</button></td>
+      {rest.length>0&&<><div className="tableWrap"><table className="results asks"><Slide as="tbody">{rest.slice(0,shown).map(([x,...others])=><tr key={x.id} onClick={()=>pick(x.id)}>
+        <td>{about(app,x,20)[0]??<Mark size={20}/>}</td><td><button className="rowButton" title={parts(app,x)[0]}>{parts(app,x)[0]}</button></td>
         <td>{others.length?others.length+1+' of them':x.job?<JobName id={x.job}/>:about(app,x,20)[1]}</td><td>{x.waiting>1&&count(x.waiting,'job')}</td>
-        <td title={absolute(x.since??null)}>{x.since&&elapsed(x.since,app.now)}</td></tr>)}</tbody></table></div>{more(rest.length)}</>}</section>}
+        <td title={absolute(x.since??null)}>{x.since&&elapsed(x.since,app.now)}</td></tr>)}</Slide></table></div>{more(rest.length)}</>}</section>}
     <Own app={app} offer={left>0}/></>
 }

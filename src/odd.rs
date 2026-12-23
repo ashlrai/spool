@@ -113,6 +113,7 @@ fn word(text: &[u8], at: usize) -> Range<usize> {
 /// that makes it panic, or never come back, is named. A text that comes up again
 /// keeps its first answer and is not read again.
 pub(crate) fn each(valid: Vec<String>, mut read: impl FnMut(&[u8]) -> bool + Send + 'static) {
+    assert!(!valid.is_empty(), "need at least one valid example");
     let given = Arc::new(Mutex::new(Vec::new()));
     let (done, end) = mpsc::channel();
     let now = given.clone();
@@ -124,10 +125,9 @@ pub(crate) fn each(valid: Vec<String>, mut read: impl FnMut(&[u8]) -> bool + Sen
                 read(text)
             })
         };
-        assert!(
-            valid.iter().all(|text| give(text.clone().into())),
-            "an example is no longer valid"
-        );
+        if !valid.iter().all(|text| give(text.clone().into())) {
+            return done.send(None);
+        }
         let mut odd = Odd::new(5);
         // An example that came out unchanged says nothing about odd text.
         let new = |text: &Vec<u8>| valid.iter().all(|example| example.as_bytes() != text);
@@ -138,14 +138,18 @@ pub(crate) fn each(valid: Vec<String>, mut read: impl FnMut(&[u8]) -> bool + Sen
             .iter()
             .filter(|(text, took)| **took && new(text))
             .count();
-        done.send(took)
+        done.send(Some(took))
     });
-    let took = end.recv_timeout(PATIENCE).unwrap_or_else(|_| {
+    let last = || {
         let given = given.lock().unwrap().clone();
         let shown = given.len().min(SHOWN);
         let start = given[..shown].escape_ascii();
-        panic!("no answer to {start} ({shown} of {} bytes)", given.len())
-    });
+        format!("{start} ({shown} of {} bytes)", given.len())
+    };
+    let took = end
+        .recv_timeout(PATIENCE)
+        .unwrap_or_else(|_| panic!("no answer to {}", last()))
+        .unwrap_or_else(|| panic!("an example is no longer valid: {}", last()));
     // What is always turned away at the door tests only the door.
     assert!(took > MANY / 100, "took only {took}");
 }

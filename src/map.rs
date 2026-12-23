@@ -406,8 +406,8 @@ impl<'a> Asker<'a> {
         if kind == Some("change")
             || matches!(own.len(), 40 | 64) && own.bytes().all(|b| b.is_ascii_hexdigit())
         {
-            self.world.changes();
-        } else if kind == Some("decision") {
+            self.world.changes()?;
+        } else if kind == Some("decision") || kind.is_none() && read::decision_id(own).is_some() {
             self.world.decisions()?;
         }
         let is = |t: &&Thing| {
@@ -443,7 +443,7 @@ impl<'a> Asker<'a> {
 
     fn named(&mut self, id: &str) -> Result<()> {
         if id.starts_with("job:") {
-            self.world.changes();
+            self.world.changes()?;
             self.world.decisions()?;
             self.world.history_links(id);
         } else if id.starts_with("change:") {
@@ -523,7 +523,7 @@ impl<'a> Asker<'a> {
             says += &format!("{changed} in the last {time}");
         }
         match kind.one {
-            "change" => self.world.changes(),
+            "change" => self.world.changes()?,
             "decision" => self.world.decisions()?,
             _ => {}
         }
@@ -601,13 +601,9 @@ impl<'a> Asker<'a> {
 
     /// The shortest way from one to another: a thing, a word, the next thing and so on.
     fn path(&self, from: &[String], to: &[String]) -> Vec<String> {
-        let work = |id: &str| {
-            matches!(
-                id.split_once(':').map(|(kind, _)| kind),
-                Some("job" | "change" | "decision")
-            )
-        };
-        let work_only = from.iter().all(|id| work(id)) && to.iter().all(|id| work(id));
+        let all = |ids: &[String], prefix: &str| ids.iter().all(|id| id.starts_with(prefix));
+        let no_agents = all(from, "change:") && all(to, "decision:")
+            || all(from, "decision:") && all(to, "change:");
         let mut came = BTreeMap::<&str, (&str, &str)>::new();
         let mut next: Vec<&str> = from.iter().map(String::as_str).collect();
         let mut seen: BTreeSet<&str> = next.iter().copied().collect();
@@ -625,7 +621,7 @@ impl<'a> Asker<'a> {
             let mut found = vec![];
             for id in next {
                 for (word, other) in self.world.find(id).map_or(&[][..], |t| &t.links) {
-                    if work_only && !work(other) {
+                    if no_agents && other.starts_with("agent:") {
                         continue;
                     }
                     if seen.insert(other) {

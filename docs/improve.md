@@ -219,6 +219,48 @@ It uses `git` and [`gh`](https://cli.github.com) as you, or as the
 owner. Spool gives the workers no sign-in for GitHub, but one that uses its own
 tools [can read what you can](providers.md#let-an-agent-use-its-own-tools).
 
+## Run the Spool that this loop improves
+
+For a loop that improves Spool itself, add `"newest": {}` beside `ship`, which it
+needs. Without `newest`, the factory keeps running the program it started with.
+These are the defaults:
+
+```json
+"newest": {
+  "every_hours": 6,
+  "build": ["cargo", "build", "--release", "--locked", "--bin", "spool"],
+  "program": "target/release/spool"
+}
+```
+
+The loop builds a commit from the branch named in `ship` after its checks pass,
+when the program's source has changed. The build runs in a clean copy beside the
+loop's other work. `program` is the path to what the build makes, inside that
+copy. If the file is the same as the one running, nothing restarts.
+
+First the new program reads a copy of the factory's state and runs a job with a
+made-up agent in its own folder. The former program must still be able to read
+the state the new one writes. No job that could still be worked on is copied.
+Then the shift lets its calls end and changes programs. The loop keeps running
+the former program until the shift has had a good hour; then the loop follows.
+The first half hour after each change does not count, so calls can begin again.
+
+Spool goes back if the new program ends unexpectedly during the trial in the
+factory, or if far fewer changes land or far more calls fail. An hour with fewer
+than half as many landings counts against the version only if at least four
+landed before. Half or more calls failing counts only if fewer than half failed
+before. If something else could account for a bad hour, such as a
+paused queue, plans that are used up or a GitHub standstill, the next hour counts
+instead. A commit that Spool went back from is not tried again.
+
+`spool improve status` shows which commit runs, when the shift and loop changed,
+and the landed changes, calls and failed calls in the hours before and after.
+Going back also appears in `spool status` and becomes an idea for the loop.
+
+Only this factory changes programs. It does not replace an installed Spool or
+send the build to other computers. The switch does nothing on Windows or when
+automatic updates are turned off with `spool upkeep`.
+
 ## Take work from issues
 
 Name a label in `improve.json`, and every open issue that has it becomes an idea, ahead
@@ -263,6 +305,29 @@ changed files only, and mostly by the same agent. Under **Trial**, `spool improv
 says how many passed in each half. The trial ends by itself once the difference is clear,
 or after 150 second tries in each half, and all go on with what was better. If you take the
 setting out, there is no second half anymore.
+
+## Shorten what takes the longest
+
+The loop measures [what a change waits for](analytics.md#see-what-a-change-waits-for)
+from the idea to its branch. Say which area has the code for a part, and once a day the
+longest part becomes the next job of that area:
+
+```json
+"owns": ["sending", "repair"]
+```
+
+The request has the numbers and the three jobs that waited longest. A part that takes
+twice as long as the day before, and a tenth of the way or more, does not wait for the
+next day. With fewer than ten changes in a day the loop chooses nothing.
+
+A day after the change landed its number stands beside the old one, and only then the
+same part can get another. If several areas own a part, they take turns. Once three
+changes in a row did not make it a tenth shorter, the loop goes on with the next part
+and your [inbox](inbox.md) has an entry: it may need another computer, a bigger plan or
+a bigger goal. After a month the part gets another chance.
+
+`spool analytics` says after its first sentence what is done about the longest part.
+If no area owns it, it says that.
 
 ## Checks
 

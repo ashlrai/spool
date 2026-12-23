@@ -378,6 +378,12 @@ impl Engine<'_> {
                 e["event"] == "dispatch" && d["role"] == "writer" && d["workers"][0] == key
             })
         };
+        let active = self.permissions.all_in.then(|| ledger.occupancy(true));
+        let route = Routing {
+            ledger: &ledger,
+            active: active.as_ref(),
+            at,
+        };
         routes.sort_by_cached_key(|(id, a)| {
             let key = &a.writer;
             let resource = &pool.resources[key];
@@ -403,7 +409,7 @@ impl Engine<'_> {
                 !(best == Some(id.as_str()) && cost(key) <= cost(&initial.writer)
                     || unproven && a.readers.is_empty() && !self.paid(a) && !tried(key)),
                 *id != &rec.action,
-                self.priority(a, &ledger, at),
+                self.priority(a, route),
                 cost(key),
                 std::cmp::Reverse(included.then_some((pace.next_hour, pace.expiring_windows))),
             )

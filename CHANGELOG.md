@@ -3,6 +3,45 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.16 (2026-12-23)
+
+What changed since v0.1.13, in the words of those who did it.
+
+### Changed
+
+- `Let rows slide to their new places`
+- `Let the loop that improves Spool run its own newest version`
+- `Bring Updates, pool marks and proposal spacing in line with the design rules`
+- `Give what a plan would lose to an open project every week, after one yes`
+- `Fix map job paths, bare decision lookup, and recorded links`
+- `Make the longest part of the way the loop's next job (Part of #388)`
+- `Let a person choose how large the text is`
+- `Compile for Windows again, and before a change lands`
+- `Scan Go modules for known vulnerabilities`
+- `Say how much of each plan Spool may use, in one choice`
+- `Start again what ended without being told to, and wait while macOS cannot start programs`
+- `Find the agent sessions that a person has outside Spool`
+- `Wait for what a Linux window still writes`
+- `Take an edit of the pool up while the queue runs`
+- `Add change and decision nodes and queries to spool map`
+- `Keep the shape of a link that is the first answer on the phone`
+- `Call a local model by the name people know, and give Ollama its mark`
+- `Let things in the app answer a hand`
+- `Show the offers that fit in Usage`
+- `Go on with the Claude Code before, when Spool does not understand a new one`
+- `Let a test of the wait for updates take its locks itself`
+- `Show what agents elsewhere do beside the agents here`
+- `Say which pictures may show a real factory`
+- `Give the phone its own story, and load less before the first picture`
+- `Let each check that failed on GitHub name its own change`
+- `Verify package.json test script and Makefile test target in spool contribute`
+- `Let a check find the other computers by itself`
+- `Let one order weigh plan, computer and time`
+- `Strip Linux debug binary in keep release fixture (#361)`
+- `Show Meta Muse and Devin Bot as themselves on the website`
+
+[Every change](https://github.com/ashlrai/spool/compare/v0.1.13...v0.1.16)
+
 ## v0.1.15 (2026-12-23)
 
 What changed since v0.1.13, in the words of those who did it.

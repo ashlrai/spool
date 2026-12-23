@@ -262,6 +262,17 @@ struct Balance {
 }
 
 impl Counter {
+    fn released(&self, at: u64) -> bool {
+        let Window::Rolling { seconds, .. } = self.window else {
+            return false;
+        };
+        !self.events.is_empty()
+            && self
+                .events
+                .iter()
+                .all(|&(time, _)| time.checked_add(seconds).is_some_and(|end| end <= at))
+    }
+
     /// Brings `used` in line with a credit that has changed.
     fn follow(&mut self, at: u64) {
         let limit = self.window.limit();
@@ -325,8 +336,9 @@ impl Usage {
     fn prior(&self, id: &str, window: Window, at: u64) -> Result<Option<&Counter>> {
         let prior = self.0.get(id);
         if let Some(counter) = prior {
+            let obsolete = matches!(window, Window::Rolling { .. }) && counter.released(at);
             ensure!(
-                counter.window.clock() == window.clock(),
+                obsolete || counter.window.clock() == window.clock(),
                 "window {id} schedule changed; restore {} in the pool to keep its usage",
                 json!(counter.window.with_limit(window.limit()))
             );
@@ -427,6 +439,7 @@ impl Usage {
                 "invalid rolling deadline for {id}"
             );
             if let Some(counter) = prior {
+                let released = counter.released(at);
                 let mut last = None;
                 let mut total = 0u64;
                 for &(time, units) in &counter.events {
@@ -439,7 +452,7 @@ impl Usage {
                     let release = time
                         .checked_add(seconds)
                         .context("rolling deadline overflow")?;
-                    if release <= at {
+                    if released || release <= at {
                         used = used.checked_sub(units).context("invalid rolling total")?;
                         prune += 1;
                     } else {
@@ -494,6 +507,35 @@ impl Usage {
 
     pub fn charge(&mut self, pool: &Pool, key: &str, at: u64) -> Result<()> {
         let ids = self.windows(pool, key)?;
+        self.charge_windows(pool, key, at, ids)
+    }
+
+    /// Trial debits initially borrow the live balances and copy only touched limits.
+    pub(crate) fn charge_from(
+        &mut self,
+        live: &Self,
+        pool: &Pool,
+        key: &str,
+        at: u64,
+    ) -> Result<()> {
+        let ids = self.windows(pool, key)?;
+        for id in &ids {
+            if let Some(counter) = live.0.get(*id) {
+                self.0
+                    .entry((*id).clone())
+                    .or_insert_with(|| counter.clone());
+            }
+        }
+        self.charge_windows(pool, key, at, ids)
+    }
+
+    fn charge_windows(
+        &mut self,
+        pool: &Pool,
+        key: &str,
+        at: u64,
+        ids: BTreeSet<&String>,
+    ) -> Result<()> {
         let units = u64::from(pool.resources[key].units);
         // Validate the entire intersection before mutating anything. Rejection
         // cannot consume a second allowance or forget a historical debit.

@@ -30,7 +30,7 @@ In the app, the same looks like this:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/inbox-dark.svg">
-  <img src="images/inbox.svg" alt="A question in large letters: Should the export keep the old column names? Below it stands what the agent would do, that its job waits, and who asks. The buttons say Keep both, Only the new ones, You decide and Say something else.">
+  <img src="images/inbox.svg" alt="A question in large letters: Should the export keep the old column names? Below it stands what the agent would do, that its job waits, and who asks. The buttons say Keep both, Only the new ones, You decide and Say something else. Below them, From now on can leave such questions to Spool.">
 </picture>
 
 What is too late within an hour comes first, then what most jobs wait for. A thing that
@@ -43,6 +43,11 @@ is settled in another way goes from the list by itself.
 | Your [phone](phone.md) | It is the first page while something waits |
 | A [chat app](chat.md#when-something-waits-for-you) | `inbox` says how much waits and of what kind, never what is asked |
 | A terminal | `spool inbox`, and `spool inbox answer ID` with the number of an answer, its name or your own words |
+
+For five minutes after an answer, the list says what was done. Where that can be taken
+back, **Undo** stands beside it, and `spool inbox answer ID undo` does the same. One Undo
+takes back all that one press answered. An answer to an agent, a sign-in, a message that
+was sent and money have none.
 
 Several of one kind can get the same answer at once. The app and the phone offer that
 below the first of them. In a terminal, put commas between the IDs.
@@ -68,7 +73,7 @@ below the first of them. In a terminal, put commas between the IDs.
 | [Other apps](hands.md) that this Mac does not let agents use | Allow it in System Settings, or do without it |
 | A message or a change from a [teammate](team.md) | Answer it, or read the change |
 | A message of yours to a [channel](bus.md) | Read and send it, or do not send it |
-| The [improvement loop](improve.md) | Leave a pull request closed, or look at why a release or a check fails |
+| The [improvement loop](improve.md) | Leave a pull request closed, look at why a release or a check fails, or at what [keeps changes waiting](improve.md#shorten-what-takes-the-longest) |
 | [Updates](integrations.md) that you approved, and that something has changed since | Approve them again |
 | A [new version of Spool](releases.md#keep-spool-up-to-date) about which macOS asks you something | Install it while you are at the computer |
 | An app of an agent that [waits for a restart](integrations.md#keep-tools-up-to-date) for a day | Restart it |

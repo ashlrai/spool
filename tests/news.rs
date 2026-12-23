@@ -735,8 +735,26 @@ fn maintenance_pins_the_approved_mission_and_readers() {
     assert_eq!(policy["news_readers"], json!(["solo"]));
     assert_eq!(policy["improve"]["sha256"].as_str().unwrap().len(), 64);
     // Older policies keep the same fields and digest.
-    let plain = f.json(&["upkeep", "configure", "--models"])["policy"].clone();
+    let plain = f.json(&["upkeep", "configure", "--integrations"])["policy"].clone();
     assert!(plain.get("news").is_none() && plain.get("improve").is_none());
+}
+
+/// An earlier version could also look after models. Nothing does that any more.
+#[test]
+fn an_approval_for_models_alone_counts_as_none_and_others_stay_valid() {
+    let f = Factory::new();
+    let args = ["upkeep", "configure", "--integrations"];
+    let mut policy = f.json(&args)["policy"].clone();
+    let sha = policy["pool_sha256"].as_str().unwrap();
+    let path = f.root().join(format!(".spool/upkeep-policy-{sha}.json"));
+    for (integrations, approved) in [(true, true), (false, false)] {
+        policy["models"] = json!(true);
+        policy["qualify"] = json!(true);
+        policy["integrations"] = json!(integrations);
+        fs::write(&path, policy.to_string()).unwrap();
+        let status = f.json(&["upkeep", "status"]);
+        assert_eq!(!status["policy"].is_null(), approved, "{status}");
+    }
 }
 
 #[cfg(unix)]
@@ -1026,6 +1044,21 @@ fn two_long_entries_share_one_reading() {
     assert_eq!(read["read"]["entries"], json!(2), "{read}");
     assert_eq!(read["unread"], json!(0), "{read}");
     assert_eq!(f.asked().len() - before, 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_long_entry_is_kept_only_as_large_as_a_reading_can_use() {
+    let f = Factory::new();
+    let oversized = 200_000;
+    let mut page: Value = serde_json::from_str(&changelog(&[("a", "v1")])).unwrap();
+    page["sources"]["ollama"]["entries"][0]["text"] = json!("x".repeat(oversized));
+    serve_changelog(f.root(), &page.to_string());
+    check_news(&f);
+    let news = saved_news(&f);
+    let kept = news["entries"]["a"]["text"].as_str().unwrap().len();
+    assert_eq!(kept, 17_800);
+    assert!(kept * 10 <= oversized);
 }
 
 #[test]

@@ -399,6 +399,7 @@ impl Bridge {
             | Request::Companion { .. }
             | Request::PrivacySettings {}
             | Request::OpenPage { .. }
+            | Request::TextSize { .. }
             | Request::Restart { .. }
             | Request::Resumed {}
             | Request::UpdateItself { .. }
@@ -425,6 +426,8 @@ impl Bridge {
                 ensure!(dialog::page(url), "Open {url} yourself");
                 return Ok(Value::Null);
             }
+            // The window does it, see main.rs. Without one there is nothing to enlarge.
+            Request::TextSize { .. } => return Ok(Value::Null),
             Request::MenuBar { on } => return self.switch_menu_bar(on),
             Request::Companion { on } => return self.switch_companion(on),
             Request::Factories {}
@@ -1094,43 +1097,7 @@ impl Bridge {
                 }
                 call(&args)
             }
-            Request::Models {
-                refresh,
-                qualify,
-                resource,
-                expect_model,
-            } => {
-                let mut args = vec!["models"];
-                if refresh || qualify {
-                    ws.trusted()?;
-                }
-                if refresh {
-                    if !ws.access.all_in {
-                        args.push("--local-only")
-                    }
-                    args.extend(["--refresh", "--releases"])
-                }
-                if qualify {
-                    ensure!(
-                        ws.access.all_in && resource.is_some() && expect_model.is_some(),
-                        "Review one candidate in an all-in factory"
-                    );
-                    ws.flags(&mut args);
-                    args.extend(["--qualify", "--live"]);
-                }
-                if let Some(id) = resource.as_ref() {
-                    ensure!(qualify, "Choose a model check before selecting a worker");
-                    args.extend(["--resource", identifier(id)?]);
-                }
-                if let Some(model) = expect_model.as_deref() {
-                    ensure!(
-                        qualify && !model.starts_with('-') && model.len() <= 128,
-                        "Select a model candidate"
-                    );
-                    args.extend(["--expect-model", model]);
-                }
-                call(&args)
-            }
+            Request::Models => call(&["models"]),
             Request::Upkeep { refresh } => {
                 ws.trusted()?;
                 let mut args = vec!["upkeep", "status"];
@@ -1165,8 +1132,8 @@ impl Bridge {
                 if let Some(p) = policy {
                     ensure!((1..=24).contains(&p.interval_hours), "Choose 1–24 hours");
                     ensure!(
-                        ws.access.all_in || (!p.fleet && !p.qualify),
-                        "Remote updates and model qualification need all-in access"
+                        ws.access.all_in || !p.fleet,
+                        "Updates on other computers need all-in access"
                     );
                     let interval = p.interval_hours.to_string();
                     let mut args = vec!["upkeep", "configure", "--interval-hours", &interval];
@@ -1186,8 +1153,6 @@ impl Bridge {
                     for (enabled, flag) in [
                         (p.fleet, "--fleet"),
                         (p.news, "--news"),
-                        (p.models, "--models"),
-                        (p.qualify, "--qualify"),
                         (p.integrations, "--integrations"),
                         (p.cleanup, "--cleanup"),
                         (p.spool_cli, "--spool-cli"),
@@ -1270,6 +1235,27 @@ impl Bridge {
                 ws.trusted()?;
                 let turn = if on { "--on" } else { "--off" };
                 call(&["pool", turn, identifier(&worker)?])
+            }
+            Request::Leftovers { yes: None } => {
+                ws.trusted()?;
+                call(&["contribute", "--stop"])
+            }
+            Request::Leftovers { yes: Some(yes) } => {
+                ws.trusted()?;
+                ensure!(!yes.projects.is_empty(), "Name a project");
+                for project in &yes.projects {
+                    // The engine checks the rest. This only keeps it from being an option.
+                    ensure!(!project.starts_with('-'), "Name a project like OWNER/REPO");
+                }
+                for id in &yes.accounts {
+                    identifier(id)?;
+                }
+                let (accounts, most) = (yes.accounts.join(","), yes.most.to_string());
+                let open = yes.open.to_string();
+                let mut args = vec!["contribute", "--weekly", "--yes", "--accounts", &accounts];
+                args.extend(["--most", &most, "--max-open-prs", &open]);
+                args.extend(yes.projects.iter().map(String::as_str));
+                call(&args)
             }
             Request::MayUse { accounts, how } => {
                 ws.trusted()?;

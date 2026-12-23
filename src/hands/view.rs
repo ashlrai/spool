@@ -527,6 +527,9 @@ impl View {
     }
 
     fn add_menu(&mut self, mut part: Part, path: &str) {
+        if part.foreign {
+            return;
+        }
         let kids = std::mem::take(&mut part.kids);
         if part.role == "Menu" {
             return kids.into_iter().for_each(|k| self.add_menu(k, path));
@@ -677,7 +680,7 @@ impl View {
 
     /// The one control an agent means, if it is here and can be used.
     pub fn target(&self, target: &str) -> Result<Option<&Line>> {
-        let name = quote(target, 80);
+        let name = || quote(target, 80);
         let last = format!(" > {target}");
         let means = |l: &&Line| match target.starts_with('@') {
             true => l.reference == target,
@@ -693,7 +696,8 @@ impl View {
             _ => {
                 let lines: Vec<_> = found.iter().take(10).map(|l| l.text.trim()).collect();
                 bail!(
-                    "{name} fits {} controls. Use a reference, such as these:\n{}",
+                    "{} fits {} controls. Use a reference, such as these:\n{}",
+                    name(),
                     found.len(),
                     list(&lines, "", "")
                 )
@@ -701,13 +705,19 @@ impl View {
         };
         ensure!(
             !line.part.secret(),
-            "{name} is a password field. Only a person fills it in."
+            "{} is a password field. Only a person fills it in.",
+            name()
         );
-        ensure!(!line.part.disabled, "{name} is disabled right now.");
-        ensure!(line.part.usable(), "{name} can't be pressed or filled in.");
+        ensure!(!line.part.disabled, "{} is disabled right now.", name());
+        ensure!(
+            line.part.usable(),
+            "{} can't be pressed or filled in.",
+            name()
+        );
         ensure!(
             !self.cut || target.starts_with('@'),
-            "Not all of the app was read, so more may be called {name}. Use a reference."
+            "Not all of the app was read, so more may be called {}. Use a reference.",
+            name()
         );
         Ok(Some(line))
     }

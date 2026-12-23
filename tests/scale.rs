@@ -173,6 +173,43 @@ impl Factory {
 }
 
 #[test]
+fn another_process_keeps_its_slot_only_while_its_run_holds_it() {
+    let factory = Factory::new();
+    let pool_path = factory.root().join("fleet.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&pool_path).unwrap()).unwrap();
+    pool["groups"]["local"]["slots"] = json!(1);
+    fs::write(pool_path, pool.to_string()).unwrap();
+
+    factory.add("first");
+    assert_eq!(factory.measured_work().0["counts"]["verified"], 1);
+    let capacity = factory.root().join(".spool/capacity.json");
+    let mut ledger: Value = serde_json::from_slice(&fs::read(&capacity).unwrap()).unwrap();
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    ledger["pending"]["q-first"] = json!({
+        "groups":["local"],"step":1,"role":"writer","total_units":1,"until":now + 3600
+    });
+    fs::write(&capacity, ledger.to_string()).unwrap();
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(factory.runs().join("q-first/lock"))
+        .unwrap();
+    lock.lock().unwrap();
+
+    factory.add("next");
+    assert_eq!(factory.measured_work().0["finished"], 0);
+    drop(lock);
+    let (work, _) = factory.measured_work();
+    assert_eq!(work["counts"]["verified"], 2, "{work}");
+    let ledger: Value = serde_json::from_slice(&fs::read(capacity).unwrap()).unwrap();
+    assert_eq!(ledger["pending"], json!({}));
+    assert_eq!(ledger["spent"]["local"], 2);
+}
+
+#[test]
 fn dispatch_with_results_and_pool_at_scale() {
     for (source, seed, max_copies) in [
         (

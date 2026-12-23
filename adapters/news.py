@@ -834,7 +834,10 @@ def main(names):
             report = {"error": "cannot complete the npm repair"}
         print(json.dumps(report))
         return 0
-    if len(names) == 2 and names[0] in ("--advisories", "--advisory-fixes"):
+    if names and names[0] in ("--advisories", "--advisory-fixes"):
+        if len(names) != 2:
+            print(f"{names[0]} takes one npm lockfile path, such as package-lock.json.", file=sys.stderr)
+            return 2
         try:
             report = advisories(names[1], fixes=names[0] == "--advisory-fixes")
         except ValueError as error:

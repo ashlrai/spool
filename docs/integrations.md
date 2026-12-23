@@ -122,8 +122,6 @@ and so does `spool upkeep disable`.
 A pass can do more. Each `configure` replaces the one before, so name everything you want
 in one command:
 
-- `--models` reads which models your accounts offer. With it, `--qualify` gives each new
-  one a small job with a known answer, which [uses your plan](providers.md#follow-new-models).
 - `--news` follows the [change logs](news.md).
 - `--cleanup` [frees disk space](storage.md), as a shift does.
 - `--spool-cli` lets releases replace a Spool that you

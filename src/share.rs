@@ -5,6 +5,7 @@
 use crate::{
     holdings::called,
     leftover,
+    quota::Usage,
     spec::{Map, Pool},
     store::Ledger,
 };
@@ -213,6 +214,21 @@ impl Ledger {
         }
         let mut usage = self.usage.clone();
         usage.charge(pool, worker, at)?;
+        self.check_kept(&usage, pool, worker, at)?;
+        self.usage = usage;
+        Ok(())
+    }
+
+    pub(crate) fn check_kept(
+        &self,
+        usage: &Usage,
+        pool: &Pool,
+        worker: &str,
+        at: u64,
+    ) -> Result<()> {
+        if self.uses.is_empty() {
+            return Ok(());
+        }
         for id in pool.limits(&pool.resources[worker]) {
             let kept = self.kept(pool, id, at);
             ensure!(
@@ -222,7 +238,6 @@ impl Ledger {
                 called(pool, id)
             );
         }
-        self.usage = usage;
         Ok(())
     }
 

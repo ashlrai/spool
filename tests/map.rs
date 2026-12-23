@@ -297,6 +297,8 @@ fn changed(f: &Factory) {
     };
     let mut original = fault(a);
     original["commit"] = json!("a".repeat(40));
+    let mut offer = fault("improve-main-usage-2");
+    offer["pull"] = json!(42);
     let repair = |job: &str, state: &str, area: &str, angle: &str, target: &str| {
         json!({"job":job,"state":state,"at":at,"area":area,"angle":angle,"repairs":target,
             "by":"poor","judged_by":"PRIVATE"})
@@ -306,7 +308,7 @@ fn changed(f: &Factory) {
         ".spool/improve/main/progress.json",
         &json!({
             "serial":8,"granted":0,"areas":{},"log":[original,
-                fault("improve-main-usage-2"), fault("improve-main-usage-3"),
+                offer, fault("improve-main-usage-3"),
                 repair("improve-main-tests-4","refused","tests","PRIVATE","improve-main-usage-2"),
                 repair("improve-main-tests-5","landed","tests","defect",a),
                 repair("undo-main-usage-6","landed","usage","undo","improve-main-usage-3"),
@@ -322,10 +324,13 @@ fn the_change_and_decision_questions_have_recorded_answers() {
     let f = Factory::new();
     let a = "improve-main-usage-1";
     f.add(a, "good");
+    f.add("other-job", "good");
+    f.ask(&["queue", "work", "--allow", "subscription"]);
     changed(&f);
     fs::create_dir_all(f.root().join(".spool/leader")).unwrap();
+    let at = now();
     let row = |id, n, action, to, state| {
-        json!({"id":id,"n":n,"at":now(),"do":action,"to":to,"state":state,
+        json!({"id":id,"n":n,"at":at,"do":action,"to":to,"state":state,
             "quoted":true,"text":"PRIVATE","why":"PRIVATE","expect":"PRIVATE","says":"PRIVATE",
             "failed":"PRIVATE"})
     };
@@ -392,6 +397,7 @@ fn the_change_and_decision_questions_have_recorded_answers() {
     let original = &got[0]["things"][0];
     assert_eq!(original["state"], "landed");
     assert_eq!(original["outcome"], "repaired");
+    assert_eq!(linked(original, "brought by"), ["job:improve-main-usage-1"]);
     assert_eq!(linked(original, "written by"), ["agent:good"]);
     assert_eq!(linked(original, "judged by"), ["agent:poor"]);
     assert_eq!(
@@ -413,6 +419,28 @@ fn the_change_and_decision_questions_have_recorded_answers() {
     assert_eq!(step["said"]["why"], SECRET);
     assert!(step["why"].is_null());
     assert_eq!(step["failed"], SECRET);
+    assert_eq!(f.map(&["turn.1"])["things"], decision["things"]);
+    let offer = &got[3]["things"][0];
+    assert_eq!(offer["pull"], 42);
+    assert!(linked(offer, "brought by").is_empty(), "{offer}");
+    let jobs = f.map(&["job:improve-main-usage-1", "job:other-job"]);
+    assert_eq!(
+        jobs["path"],
+        json!([
+            "job:improve-main-usage-1",
+            "done by",
+            "agent:good",
+            "did",
+            "job:other-job"
+        ])
+    );
+    let batch = f.told(&[
+        "change:improve-main-usage-1 decision:turn.1",
+        "job:improve-main-usage-1",
+    ]);
+    let after_path = &batch["answers"][1]["things"][0];
+    assert_eq!(after_path["id"], "job:improve-main-usage-1");
+    assert_eq!(after_path["calls"][0]["agent"], "agent:good", "{batch}");
     let told = f.told(&["decisions", "decision:turn.1", "changes"]);
     assert!(!told.to_string().contains(SECRET), "{told}");
 }
