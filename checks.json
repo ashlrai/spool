@@ -64,7 +64,10 @@
       "needs": [
         "Cargo.*",
         "src/**",
-        "tests/**",
+        "tests/*.rs",
+        "tests/support/**",
+        "tests/team_work/**",
+        "tests/rust.py",
         "adapters/**",
         "!adapters/test_*",
         "brand/**",
@@ -108,7 +111,10 @@
       "needs": [
         "Cargo.*",
         "src/**",
-        "tests/**",
+        "tests/*.rs",
+        "tests/support/**",
+        "tests/team_work/**",
+        "tests/rust.py",
         "adapters/**",
         "!adapters/test_*",
         "brand/**",
