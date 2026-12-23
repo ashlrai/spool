@@ -50,15 +50,13 @@ function release(id) {
 
 function waitForTab(id, ms) {
   return new Promise(resolve => {
-    const timer = setTimeout(() => {
-      waiting.delete(id);
-      resolve();
-    }, ms);
-    waiting.set(id, () => {
+    const done = () => {
       clearTimeout(timer);
       waiting.delete(id);
-      resolve();
-    });
+      resolve(null);
+    };
+    const timer = setTimeout(done, ms);
+    waiting.set(id, done);
   });
 }
 
@@ -71,9 +69,8 @@ chrome.tabs.onUpdated.addListener((id, change, tab) => {
   const state = owned.get(id);
   if (!state) return;
   const loading = !state.loaded;
-  if ("groupId" in change || "pinned" in change || "mutedInfo" in change) owned.delete(id);
-  else inspect(state, tab);
-  if (owned.get(id) !== state || (loading && state.loaded)) wake(id);
+  if ("groupId" in change || "pinned" in change || "mutedInfo" in change || !inspect(state, tab)) release(id);
+  else if (loading && state.loaded) wake(id);
 });
 
 async function current(state) {
@@ -124,25 +121,19 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
       // that a reset in between cannot move old usage into the next window.
       const observed_at = Math.floor(Date.now() / 1000);
       const page = state.url;
-      const cancel = waitForTab(tab.id, deadline - Date.now()).then(() => null);
-      let result;
+      let result = null;
       try {
         result = await Promise.race([
+          waitForTab(tab.id, deadline - Date.now()),
           Promise.resolve(chrome.scripting.executeScript({
             target, func: readDashboard, args: offers ? [source, account, labels, true] : [source, account, labels],
           })).catch(() => null),
-          cancel,
         ]);
-      } catch {
-        result = null;
-      } finally {
+      } catch {} finally {
         wake(tab.id);
       }
       if (ticket !== generation || !await current(state) || ticket !== generation) return null;
-      if (!state.loaded || state.url !== page) {
-        if (Date.now() >= deadline) return null;
-        continue;
-      }
+      if (!state.loaded || state.url !== page) continue;
       if (!result) return null;
       const entry = result[0];
       if (result.length !== 1 || entry?.frameId !== 0 || typeof entry.documentId !== "string" || !entry.documentId ||
