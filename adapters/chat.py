@@ -496,6 +496,7 @@ class Email:
 
     def open(self):
         self.leave(self.inbox())
+        self.box = None
         server = self.outgoing()
         try:
             server.quit()

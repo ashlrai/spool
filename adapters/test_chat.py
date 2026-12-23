@@ -805,6 +805,38 @@ class ChatTests(unittest.TestCase):
             self.assertEqual(list(box.read()), [])
         self.assertEqual(counts, dict(opens=2, logins=2, selects=22, logouts=1))
 
+    def test_mail_open_clears_the_cached_imap_connection_after_logout(self):
+        class FakeIMAP:
+            def __init__(self):
+                self.logged_out = False
+                self.selects = 0
+
+            def login(self, *_):
+                return ("OK", [b"logged in"])
+
+            def select(self, *_args, **_kwargs):
+                self.selects += 1
+                if self.logged_out:
+                    raise AssertionError("selected a logged-out connection")
+                return ("OK", [b"1"])
+
+            def logout(self):
+                self.logged_out = True
+
+        class FakeSMTP:
+            def quit(self):
+                pass
+
+        first, second = FakeIMAP(), FakeIMAP()
+        box = chat.Email(EMAIL)
+        with patch.object(chat.imaplib, "IMAP4_SSL", side_effect=[first, second]), \
+             patch.object(box, "outgoing", return_value=FakeSMTP()):
+            box.open()
+            self.assertIsNone(box.box)
+            self.assertIs(box.inbox(), second)
+        self.assertTrue(first.logged_out)
+        self.assertEqual(first.selects, 1)
+
 
 if __name__ == "__main__":
     unittest.main()
