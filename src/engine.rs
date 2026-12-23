@@ -387,12 +387,9 @@ impl Engine<'_> {
     ) -> Result<Vec<u8>> {
         let limit = self.pool.resources[writer].input_limit();
         let mut request = self.request("writer", briefs, &feedback.writer, extra)?;
-        // A structured retry can drop previous edits while retaining every
-        // approved hint. Never cut a JSON string to meet a byte ceiling.
-        if request.len() > limit
-            && !self.mission.verify_hints.is_empty()
-            && feedback.writer != feedback.reader
-        {
+        // A retry can drop previous edits while retaining every approved hint.
+        // Never cut a JSON string to meet a byte ceiling.
+        if request.len() > limit && feedback.writer != feedback.reader {
             request = self.request("writer", briefs, &feedback.reader, extra)?;
         }
         ensure!(request.len() <= limit, "handoff exceeds {writer} context");
