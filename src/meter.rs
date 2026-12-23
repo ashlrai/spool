@@ -29,6 +29,8 @@ const MAX_BYTES: usize = 65_536;
 const LIMIT: Duration = Duration::from_secs(45);
 /// How many sources read at the same time.
 const READERS: usize = 4;
+/// How long one look at a tool's own screen has to do.
+const SCREEN: u64 = 600;
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -40,6 +42,9 @@ pub struct Collector {
     #[schemars(length(min = 1))]
     #[schemars(extend("uniqueItems" = true))]
     windows: Vec<String>,
+    /// How long one answer has to do, for a source that takes its time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    every_seconds: Option<u64>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -383,8 +388,20 @@ type Polled = Result<u64, String>;
 
 // Snapshot just before launching this command. Commit as soon as it finishes
 // so a slow peer cannot keep a failed window spendable or age out a reading.
-fn poll(pool: &Pool, state: &Path, collector: &Collector, policy: &Policy) -> Result<Polled> {
+fn poll(
+    pool: &Pool,
+    state: &Path,
+    name: &str,
+    collector: &Collector,
+    policy: &Policy,
+) -> Result<Polled> {
     let before = Ledger::load(state)?;
+    let last = before.asked.get(name).zip(collector.every_seconds);
+    if let Some(((at, why), every)) = last
+        && now() < at.saturating_add(every)
+    {
+        return Ok(why.clone().map_or(Ok(*at), Err));
+    }
     let answer = std::panic::catch_unwind(|| fetch(collector, LIMIT))
         .unwrap_or_else(|_| Err(anyhow::anyhow!("reading it broke off").into()));
     let mut polled = Ok(0);
@@ -412,6 +429,10 @@ fn poll(pool: &Pool, state: &Path, collector: &Collector, policy: &Policy) -> Re
                 .map_err(|e| format!("{e:#}")),
             Err(missed) => Err(missed.why),
         };
+        if collector.every_seconds.is_some() {
+            let last = (at, polled.as_ref().err().cloned());
+            ledger.asked.insert(name.to_owned(), last);
+        }
         if polled.is_ok() {
             if complete {
                 for id in &collector.windows {
@@ -471,7 +492,7 @@ pub(crate) fn claude(pool: &Pool, state: &Path, rolling: bool) -> Result<bool> {
     } else {
         Policy::default()
     };
-    Ok(poll(pool, state, c, &policy)?.is_ok())
+    Ok(poll(pool, state, "claude", c, &policy)?.is_ok())
 }
 
 pub(crate) struct GrantReview<'a> {
@@ -621,7 +642,7 @@ fn collect(
         thread::scope(|scope| -> Result<()> {
             let threads: Vec<_> = chunk
                 .iter()
-                .map(|&(id, c)| (id, scope.spawn(move || poll(pool, state, c, policy))))
+                .map(|&(id, c)| (id, scope.spawn(move || poll(pool, state, id, c, policy))))
                 .collect();
             for (id, reader) in threads {
                 outcomes.insert(id.clone(), join(reader)?);
@@ -735,12 +756,18 @@ pub fn configure(pool: &mut Pool, script: &Path, names: &[String]) -> Result<()>
         let provider = match source.as_str() {
             "codex-dual" => "codex",
             "claude-web" | "claude-cli" | "claude-cli-dual" => "claude",
-            "devin-pro" | "devin-max" => "devin",
+            "devin-pro" | "devin-max" | "devin-max-cli" => "devin",
+            "grok-cli" => "grok",
             other => other,
         };
         ensure!(
             seen.insert(provider),
             "choose a single tracking profile per provider"
+        );
+        let screen = matches!(source.as_str(), "grok-cli" | "devin-max-cli");
+        ensure!(
+            !screen || cfg!(unix),
+            "{source} needs macOS or Linux, see docs/usage.md"
         );
         let mut command = vec![crate::transport::PYTHON.into(), "-I".into()];
         let mut env = vec!["HOME".into()];
@@ -753,11 +780,22 @@ pub fn configure(pool: &mut Pool, script: &Path, names: &[String]) -> Result<()>
                     .into(),
             );
             env = vec!["ZAI_CODING_PLAN_KEY".into()];
+        } else if screen {
+            let reader = script.with_file_name("screen_usage.py");
+            command.push(reader.to_str().context("expected UTF-8 path")?.into());
+            command.push(provider.to_owned());
+            let mut workers = pool.resources.values().filter(|r| r.group == provider);
+            let folder = workers.find_map(|r| r.argument(|a| a == "--devin-workspace"));
+            if let Some(folder) = folder.filter(|f| !f.starts_with("/REPLACE/")) {
+                command.extend(["--folder".into(), folder.into()]);
+            }
         } else {
             command.push(script.to_str().context("expected UTF-8 path")?.into());
             command.push(provider.to_owned());
         }
-        command.push("--fetch".into());
+        if !screen {
+            command.push("--fetch".into());
+        }
         let mut windows = vec![];
         let mut map = |source: &str, id: &str| {
             windows.push(id.to_owned());
@@ -765,7 +803,9 @@ pub fn configure(pool: &mut Pool, script: &Path, names: &[String]) -> Result<()>
                 id.to_owned(),
                 Window::Observed {
                     limit: 100,
-                    max_age_seconds: 300,
+                    max_age_seconds: if screen { 3 * SCREEN } else { 300 },
+                    // Devin can charge for what goes beyond the week.
+                    estimate: source == "grok-cli",
                 },
             );
             command.extend(["--map".into(), format!("{source}={id}")]);
@@ -800,7 +840,7 @@ pub fn configure(pool: &mut Pool, script: &Path, names: &[String]) -> Result<()>
                 map("daily", "devin-pro-day");
                 map("weekly", "devin-pro-week");
             }
-            "devin" if source == "devin-max" => map("weekly", "devin-max-week"),
+            "devin" => map("weekly", "devin-max-week"),
             // Other passive meters use the dashboard bridge. Dedicated
             // product quotas must not constrain unrelated general workers.
             "grok" => map("weekly", "grok-week"),
@@ -833,13 +873,14 @@ pub fn configure(pool: &mut Pool, script: &Path, names: &[String]) -> Result<()>
                 windows.push("fable".into());
             }
         }
-        if claude_cli || matches!(provider, "codex" | "agy" | "glm") {
+        if claude_cli || screen || matches!(provider, "codex" | "agy" | "glm") {
             pool.collectors.insert(
                 provider.into(),
                 Collector {
                     command,
                     env,
                     windows,
+                    every_seconds: screen.then_some(SCREEN),
                 },
             );
         }

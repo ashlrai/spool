@@ -33,7 +33,7 @@ impl Factory {
         let tracked = |id: &str| self.track.iter().any(|s| s == id);
         let claude = tracked("claude-cli") || tracked("claude-cli-dual");
         ensure!(
-            !(tracked("devin-pro") && tracked("devin-max")),
+            self.track.iter().filter(|s| s.starts_with("devin-")).count() < 2,
             "Choose one Devin profile"
         );
         for worker in &self.connect {
@@ -42,8 +42,9 @@ impl Factory {
                 "claude" => claude || tracked("claude-web") || tracked("claude"),
                 "opus" => claude,
                 "fable" => claude && tracked("fable"),
-                "devin" => tracked("devin-pro") || tracked("devin-max"),
-                "agy" | "grok" | "glm" | "openai" | "anthropic" => tracked(worker),
+                "devin" => self.track.iter().any(|s| s.starts_with("devin-")),
+                "grok" => tracked("grok") || tracked("grok-cli"),
+                "agy" | "glm" | "openai" | "anthropic" => tracked(worker),
                 _ => false,
             };
             ensure!(monitored, "Each worker needs a compatible usage profile");
@@ -250,8 +251,8 @@ mod tests {
             "claude-cli-dual",
             "fable",
             "glm",
-            "grok",
-            "devin-max",
+            "grok-cli",
+            "devin-max-cli",
             "openai",
             "anthropic"
         ]);
