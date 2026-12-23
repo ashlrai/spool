@@ -282,10 +282,15 @@ fn recurring_repairs_open_one_tested_pr_per_new_advisory_within_the_hour() {
         String::from_utf8_lossy(&seeded.stderr)
     );
     f.commit("Five repair fixtures");
-    let baseline = f.git(&["rev-parse", "main"]);
+    let original = f.git(&["rev-parse", "main"]);
     let origin = root.join("remote.git");
     f.git(&["clone", "-q", "--bare", ".", origin.to_str().unwrap()]);
     f.git(&["remote", "add", "origin", origin.to_str().unwrap()]);
+    f.git(&["clone", "-q", ".", "../upstream"]);
+    fs::write(root.join("upstream/merged.txt"), "An upstream change\n").unwrap();
+    f.git(&["-C", "../upstream", "add", "merged.txt"]);
+    f.git(&["-C", "../upstream", "commit", "-qm", "An upstream change"]);
+    let baseline = f.git(&["-C", "../upstream", "rev-parse", "HEAD"]);
     let mut program = json!({"budget":1,"areas":[]});
     for (ecosystem, files, test) in cases {
         program["areas"].as_array_mut().unwrap().push(json!({
@@ -367,7 +372,20 @@ fn recurring_repairs_open_one_tested_pr_per_new_advisory_within_the_hour() {
         assert!(bound < 3600.0, "{ecosystem}: {bound:.3} s");
     }
     assert_eq!(remote(&["rev-parse", "main"]), baseline);
-    assert_eq!(f.git(&["rev-parse", "main"]), baseline);
+    assert_eq!(f.git(&["rev-parse", "main"]), original);
+
+    let go_queries = fs::read(root.join("go.queries")).unwrap();
+    fs::write(root.join("stop-after-npm"), env!("CARGO_BIN_EXE_spool")).unwrap();
+    let stopped = f.json(&["improve", "run", "improve.json"]);
+    assert_eq!(stopped["status"], "stopped", "{stopped}");
+    let delivered = root.join("delivery-after-stop").exists();
+    let scanned = fs::read(root.join("go.queries")).unwrap() != go_queries;
+    assert!(
+        !delivered && !scanned,
+        "after stop: delivery={delivered}, next scan={scanned}"
+    );
+    fs::remove_file(root.join("stop-after-npm")).unwrap();
+    fs::remove_file(root.join("stop-sent")).unwrap();
 
     for (ecosystem, _, _) in cases.into_iter().skip(1) {
         let settings = program.as_object_mut().unwrap();
@@ -375,6 +393,18 @@ fn recurring_repairs_open_one_tested_pr_per_new_advisory_within_the_hour() {
         settings.remove(&format!("{ecosystem}_repair_prs"));
     }
     f.program(program);
+
+    fs::write(root.join("stop-after-npm"), env!("CARGO_BIN_EXE_spool")).unwrap();
+    let stopped = f.json(&["improve", "run", "improve.json"]);
+    let report = &stopped["repairs"];
+    assert_eq!(stopped["status"], "stopped", "{stopped}");
+    assert_eq!(report["status"], "stopped", "{report}");
+    assert_eq!(report["repairs"][0]["status"], "tested", "{report}");
+    assert_eq!(report["proposals"], json!([]), "{report}");
+    assert!(report.get("ecosystems").is_none(), "{report}");
+    fs::remove_file(root.join("stop-after-npm")).unwrap();
+    fs::remove_file(root.join("stop-sent")).unwrap();
+
     let warned = f.run(&[
         "improve",
         "run",
@@ -389,6 +419,26 @@ fn recurring_repairs_open_one_tested_pr_per_new_advisory_within_the_hour() {
     assert!(
         stderr.contains("the one-hour target is not guaranteed"),
         "{stderr}"
+    );
+
+    f.json(&["queue", "pause"]);
+    let queries = fs::read(root.join("npm.queries")).unwrap();
+    let began = std::time::Instant::now();
+    let paused = f.json(&[
+        "improve",
+        "run",
+        "improve.json",
+        "--for-seconds",
+        "3",
+        "--interval-seconds",
+        "1",
+    ]);
+    assert!(paused.get("repairs").is_none(), "{paused}");
+    assert_eq!(fs::read(root.join("npm.queries")).unwrap(), queries);
+    assert!(
+        began.elapsed() >= std::time::Duration::from_secs(3),
+        "the paused loop exited early after {:?}: {paused}",
+        began.elapsed()
     );
 }
 

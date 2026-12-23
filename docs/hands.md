@@ -83,6 +83,8 @@ data and never an instruction.
 **Live** in the desktop app names the apps in use. **Stop using apps** ends it
 at once for all your agents, in every project, and so does `spool hands stop`.
 It stays that way until you allow it again there or with `spool hands resume`.
+Hands discards a read or picture if it notices the stop before returning it.
+This does not undo an action that the app already received.
 
 To stop Hands on one enabled SSH peer, run `spool hands stop --host ALIAS`.
 The peer needs the current Spool CLI at `~/.local/bin/spool`, but no pool of its

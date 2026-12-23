@@ -144,7 +144,7 @@ pub(crate) fn run(path: &Path) -> Result<Value> {
 
 fn prepare(path: &Path, scan: impl Fn(&Path, Ecosystem) -> Result<Value>) -> Result<Value> {
     let (program, repo) = Program::project(path)?;
-    pass(&program, &repo, scan)
+    pass(&program, &repo, None, &|| Ok(false), scan)
 }
 
 pub(super) fn enabled(program: &Program) -> bool {
@@ -156,16 +156,53 @@ pub(super) fn enabled(program: &Program) -> bool {
 pub(super) fn pass(
     program: &Program,
     repo: &Path,
+    checkout: Option<&Tree>,
+    stopped: &dyn Fn() -> Result<bool>,
     scan: impl Fn(&Path, Ecosystem) -> Result<Value>,
 ) -> Result<Value> {
     let mut reports = Vec::new();
     for ecosystem in ECOSYSTEMS {
         let (area, into) = ecosystem.settings(program);
         if let Some(area) = area {
-            let report = scan(repo, ecosystem)
-                .and_then(|report| finish(repo, ecosystem, area, into, report));
+            if stopped()? {
+                break;
+            }
+            let scan = |dir: &Path| {
+                if stopped()? {
+                    Ok(json!({"status":"stopped","repairs":[]}))
+                } else {
+                    scan(dir, ecosystem)
+                }
+            };
+            let report = match checkout.zip(into) {
+                Some((tree, target)) => scan_target(tree, repo, target, scan),
+                None => scan(repo),
+            }
+            .and_then(|report| finish(repo, ecosystem, area, into, report, stopped));
             reports.push((ecosystem.name(), report));
         }
+    }
+    if stopped()? {
+        let single = ECOSYSTEMS
+            .iter()
+            .filter(|eco| eco.settings(program).0.is_some())
+            .count()
+            == 1;
+        let mut report = if single {
+            let mut report = reports.pop().map_or_else(
+                || json!({"version":1,"proposed":0}),
+                |(_, result)| scan_report(result),
+            );
+            let fields = report.as_object_mut().context("invalid repair report")?;
+            for key in ["repairs", "proposals"] {
+                fields.entry(key).or_insert_with(|| json!([]));
+            }
+            report
+        } else {
+            combine(reports)
+        };
+        report["status"] = json!("stopped");
+        return Ok(report);
     }
     match reports.len() {
         0 => Ok(json!({"version": 1, "status": "disabled", "proposed": 0, "proposals": []})),
@@ -174,14 +211,27 @@ pub(super) fn pass(
     }
 }
 
+fn scan_target(
+    tree: &Tree,
+    repo: &Path,
+    target: &str,
+    scan: impl FnOnce(&Path) -> Result<Value>,
+) -> Result<Value> {
+    let ship = ship::Ship::repair_prs(target);
+    let hub = ship::Hub::new(&ship, tree, repo);
+    hub.fetch_target()?;
+    let tip = tree.text(&["rev-parse", "--verify", &hub.there()])?;
+    Tree::detached(repo, &tip, |scan_tree| scan(&scan_tree.dir))
+}
+
+fn scan_report(result: Result<Value>) -> Value {
+    result.unwrap_or_else(|error| json!({"status":"error","reason":format!("{error:#}")}))
+}
+
 fn combine(reports: Vec<(&str, Result<Value>)>) -> Value {
     let reports = reports
         .into_iter()
-        .map(|(name, result)| {
-            let report = result
-                .unwrap_or_else(|error| json!({"status":"error","reason":format!("{error:#}")}));
-            (name.to_owned(), report)
-        })
+        .map(|(name, result)| (name.to_owned(), scan_report(result)))
         .collect::<serde_json::Map<_, _>>();
     let sum = |key| {
         reports
@@ -206,8 +256,13 @@ fn finish(
     area: &str,
     into: Option<&str>,
     mut report: Value,
+    stopped: &dyn Fn() -> Result<bool>,
 ) -> Result<Value> {
-    let proposals = propose(repo, ecosystem, area, into, &report)?;
+    let proposals = if stopped()? {
+        vec![]
+    } else {
+        propose(repo, ecosystem, area, into, &report, stopped)?
+    };
     let proposed = proposals
         .iter()
         .filter(|row| row["status"] == "proposed")
@@ -241,6 +296,7 @@ fn propose(
     area: &str,
     into: Option<&str>,
     report: &Value,
+    stopped: &dyn Fn() -> Result<bool>,
 ) -> Result<Vec<Value>> {
     let repairs = report["repairs"]
         .as_array()
@@ -261,8 +317,12 @@ fn propose(
         let ship = into.map(ship::Ship::repair_prs);
         let hub = ship.as_ref().map(|ship| ship::Hub::new(ship, tree, repo));
         let forge = hub.as_ref().map(|hub| hub.repair_repo(base)).transpose()?;
-        Ok(repairs
-            .map(|repair| {
+        let mut proposals = Vec::new();
+        for repair in repairs {
+            if stopped()? {
+                break;
+            }
+            proposals.push(
                 proposal(
                     tree,
                     base,
@@ -270,15 +330,17 @@ fn propose(
                     area,
                     repair,
                     hub.as_ref().zip(forge.as_deref()),
+                    stopped,
                 )
                 .unwrap_or_else(|error| {
                     json!({
                         "area":area, "package":repair["package"], "version":repair["version"],
                         "status":"failed", "reason":format!("{error:#}")
                     })
-                })
-            })
-            .collect())
+                }),
+            );
+        }
+        Ok(proposals)
     })
 }
 
@@ -289,6 +351,7 @@ fn proposal(
     area: &str,
     repair: &Value,
     delivery: Option<(&ship::Hub<'_>, &str)>,
+    stopped: &dyn Fn() -> Result<bool>,
 ) -> Result<Value> {
     let name = ecosystem.name();
     let field = |key: &str| {
@@ -366,6 +429,9 @@ fn proposal(
         );
         let cause = hash(&(hub.target(), package, version))?;
         let head = format!("spool/{name}-repair-prs/{cause}");
+        if stopped()? {
+            return Ok(row);
+        }
         row["delivery"] = hub.offer_repair(repo, name, &head, &on, &title, &body)?;
         row["delivery"]["branch"] = json!(head);
     }
