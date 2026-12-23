@@ -89,7 +89,7 @@ test('Live names the app that agents use, and one press stops them all',async({p
   await live(page).click()
   const work=native.invoke({token,request:{op:'work',jobs:1,seconds:0}})
   await expect(page.getByLabel('Working now').getByRole('listitem')).toContainText('held-job',{timeout:20_000})
-  const line=page.locator('.handsNow'), state=join(native.root,'.spool')
+  const line=page.locator('.markLine'), state=join(native.root,'.spool')
   const stop=join(native.root,'..','config','spool','hands.stop')
   await expect(line).toHaveCount(0)
   const [run]=readdirSync(join(state,'runs'))
@@ -151,7 +151,7 @@ test('forty agents at work stand in the timeline, each beside its own bar',async
   labels.forEach((y,i)=>expect(Math.abs(y-bars[i]),'call '+i).toBeLessThan(3))
   // What has ended covers none of them.
   expect(bars).not.toContain(short)
-  await expect(page.locator('.handsNow')).toContainText('with Demo and Numbers.')
+  await expect(page.locator('.markLine')).toContainText('with Demo and Numbers.')
   // A reading that fails leaves the last one in its place.
   await answer(page,'activity','The runs could not be read.',true)
   await expect(page.getByRole('alert')).toHaveText('The runs could not be read. Spool keeps trying. Below is the last reading.',{timeout:15_000})
