@@ -467,7 +467,12 @@ impl Producer<'_> {
             && target.is_some()
             && !blocked
             && !self.admission(deadline)?;
-        if !checked && history.pending.is_none() && !blocked && !held {
+        if !checked
+            && history.pending.is_none()
+            && (opts.patch || target.is_some())
+            && !blocked
+            && !held
+        {
             let Some(passing) = classify(&files)? else {
                 return Ok(deferred());
             };
