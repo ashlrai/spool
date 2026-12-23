@@ -722,6 +722,7 @@ class DevinCommandTests(unittest.TestCase):
             self.assertTrue(entries)
             self.assertTrue(all(entry and Path(entry).is_absolute() for entry in entries))
             self.assertIn(str(self.home), entries)
+            self.assertEqual(entries[0], str(self.home))
 
     def test_inventory_rejects_missing_or_relative_systemroot_on_windows(self):
         for bad in ({}, {"SYSTEMROOT": ""}, {"SYSTEMROOT": "relative"}):
