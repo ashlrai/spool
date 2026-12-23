@@ -475,6 +475,20 @@ class InventoryTests(unittest.TestCase):
             with patch.dict(os.environ, SystemRoot=bad), patch.object(cloud, "WINDOWS", True):
                 self.assertNotIn("SystemRoot", cloud.environment(self.root))
 
+    def test_unreadable_windows_exe_does_not_hide_cmd_shim_in_same_folder(self):
+        shim = self.root / "codex.cmd"
+        shim.write_bytes(b"never execute")
+        shim.chmod(0o700)
+        real = Path.is_file
+
+        def is_file(file):
+            if file == self.root / "codex.exe":
+                raise PermissionError(13, "Permission denied")
+            return real(file)
+
+        with patch.object(cloud, "WINDOWS", True), patch.object(Path, "is_file", is_file):
+            self.assertEqual(cloud.executable("codex"), shim)
+
 
 if __name__ == "__main__":
     unittest.main()

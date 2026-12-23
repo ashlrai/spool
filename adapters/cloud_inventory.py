@@ -58,13 +58,13 @@ def require(ok):
 def executable(name):
     suffixes = (".exe", ".cmd") if WINDOWS else ("",)
     for parent in SEARCH:
-        try:
-            for suffix in suffixes:
+        for suffix in suffixes:
+            try:
                 candidate = parent / (name + suffix)
                 if candidate.is_file() and os.access(candidate, os.X_OK):
                     return candidate
-        except OSError:
-            continue  # An unreadable PATH folder must not hide later ones.
+            except OSError:
+                continue  # An unreadable PATH entry must not hide later ones.
     return None
 
 
