@@ -128,8 +128,9 @@ fn pid(path: &Path) -> i32 {
         {
             return pid;
         }
+        // In a sandbox a Mac looks for make anew, and that alone can take ten seconds.
         assert!(
-            began.elapsed() < Duration::from_secs(10),
+            began.elapsed() < Duration::from_secs(60),
             "missing {}",
             path.display()
         );
