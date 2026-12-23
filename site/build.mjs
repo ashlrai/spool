@@ -196,7 +196,8 @@ const graph = nodes => JSON.stringify({ '@context': 'https://schema.org', '@grap
    another one did a job. */
 const table = JSON.parse(read('adapters/agents.json')), others = JSON.parse(read('adapters/works.json'))
 const agents = table.filter(({ program }, i, all) => program && i === all.findIndex(one => one.program === program))
-const alone = table.filter(({ kind }) => kind === 'persistent')
+// One that is a coding agent, too, is shown once, there.
+const alone = table.filter(({ kind, name }) => kind === 'persistent' && !agents.some(one => one.name === name))
 const done = rows => rows.filter(({ kind, tried }) => !kind || tried).length
 const works = [
   ['Coding agents', `Spool starts them on your computer, gives each one a job and checks what comes back. ${done(agents)} of these have finished jobs here. The others start the way their makers document.`,
