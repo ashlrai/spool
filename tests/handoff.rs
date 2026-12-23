@@ -14,6 +14,8 @@ key = sys.argv[1]
 data = json.load(sys.stdin)
 with (root/'calls').open('a') as out:
     out.write(key + '\n')
+with (root/'requests').open('a') as out:
+    print(json.dumps(dict(worker=key, feedback=data["feedback"])), file=out)
 if key in ('review', 'long') and not (root/key).exists():
     brief = "PRIVATE_REVIEW" if key == 'review' else 'PRIVATE_LONG' + '"☃' * 300
     if (root/'fresh').exists() and json.loads(data["feedback"])["stage"] == "retry":
@@ -763,7 +765,10 @@ fn model_text_and_unstructured_exit_are_never_receipts() {
         fs::write(f.dir.path().join("primary"), mode).unwrap();
         let out = f.run(1);
         let (kind, why) = match mode.split(':').nth(1).unwrap_or(mode) {
-            "0" | "text" | "forged" => ("proposal_rejected", "it is not in the format of a reply"),
+            "0" | "text" | "forged" => (
+                "proposal_rejected",
+                "The answer is not in the format of a reply.",
+            ),
             "lost" => ("worker_stopped", "exit code 75"),
             "unconfirmed" => ("worker_stopped", "exit code 65"),
             code => ("worker_stopped", &*format!("exit code {code}")),
@@ -805,7 +810,7 @@ fn an_uncertain_receipt_with_unknown_words_is_uncertain_without_them() {
 }
 
 fn event(f: &Fixture, id: &str, kind: &str) -> Value {
-    f.invoke(&["trace", id], 0)
+    f.invoke(&["trace", id, "--json"], 0)
         .lines()
         .map(|line| serde_json::from_str::<Value>(line).unwrap())
         .find(|e| e["event"] == kind)
@@ -1154,6 +1159,15 @@ fn terminal_rejections_use_a_different_writer_without_pausing_the_account() {
         assert_eq!(usage["pending"], json!({}));
         assert!(usage["groups"]["first"]["paused_until"].is_null());
         assert!(f.invoke(&["trace", "live"], 0).contains(kind));
+        if kind == "proposal_rejected" {
+            let why = event(&f, "live", kind)["why"].as_str().unwrap().to_owned();
+            assert_eq!(why, "The worker did not return a usable proposal.");
+            let requests = fs::read_to_string(f.dir.path().join("requests")).unwrap();
+            let next: Value = serde_json::from_str(requests.lines().last().unwrap()).unwrap();
+            assert_eq!(next["worker"], "backup");
+            let feedback: Value = serde_json::from_str(next["feedback"].as_str().unwrap()).unwrap();
+            assert_eq!(feedback["proposal_rejections"], json!([why]));
+        }
         assert_eq!(f.resume(0)["units"], 3);
         assert_eq!(f.calls(), "review\nprimary\nbackup\n");
     }
