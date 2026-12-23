@@ -1048,11 +1048,28 @@ impl Server {
             row["trouble"] = json!(ship["why"].is_string());
             row
         });
+        // Only Spool's own words. Those of a check can name private files.
+        let still = report["still"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|event| {
+                let mut row = pick(event, &["id", "kind", "since", "what"]);
+                let says = |key: &str| event[key].as_str().unwrap_or_default();
+                row["says"] = json!(format!(
+                    "{}: {}. {}",
+                    says("what"),
+                    says("why"),
+                    says("does")
+                ));
+                row
+            });
+        let still: Vec<_> = still.collect();
         let (name, elsewhere) = factories::beside(&self.pool);
         Ok(json!({
             "version":1, "as_of":report["as_of"], "name":name, "elsewhere":elsewhere,
             "queue":pick(queue, &["counts","units","paused","stopping","consumer_active","awake","storage"]),
-            "inbox":inbox::away(&self.state, &report["inbox"], reviewed),
+            "still":still, "inbox":inbox::away(&self.state, &report["inbox"], reviewed),
             "jobs":jobs, "allowances":allowances, "runs":live["runs"],
             "workers":rows("workers", &["group","billing","kind","provider","windows","peer","signed_out"]),
             "groups":rows("groups", &["limit","remaining","expires_at","paused_until"]),

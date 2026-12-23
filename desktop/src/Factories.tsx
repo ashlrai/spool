@@ -3,7 +3,7 @@ import { ArrowRight, Boxes, Check, ChevronRight, FolderOpen, Layers3, Pencil, X 
 import { count, displayName, elapsed, meterName, workerName } from './model'
 import { Dot, IconButton, Modal, RadioItem, Spin } from './ui'
 import type { App } from './useSpool'
-import type { Changed, FactoryRow } from './types'
+import type { Changed, FactoryRow, Page } from './types'
 
 const called=(id:string)=>meterName(id)===id?workerName(id):meterName(id)
 const parts:Record<string,string>={windows:'plans',collectors:'how usage is read',model_sources:'where new models come from',
@@ -24,12 +24,11 @@ export function differences(changed:Changed){
 const cause:Record<string,[Page,string]>={queue:['queue','See the queue'],worker:['agents','See the agent']}
 /** What stands still in this factory, the most expensive first, and nothing at all while all goes on. */
 export function Standstill({app}:{app:App}){
-  const [first,...rest]=app.snapshot!.still??[]
-  if(!first)return null
-  const [page,label]=cause[first.kind]??['improve','See the loop']
-  return <div className="notice warn" role="status">
-    <p><b>{first.what}</b>{first.says.slice(first.what.length)}{rest.map(row=><Fragment key={row.id}><br/>{row.says}</Fragment>)}</p>
-    <button className="link" onClick={()=>app.navigate(page,first.kind==='worker'?first.key:undefined)}>{label}</button></div>
+  const rows=app.snapshot!.still??[]
+  return rows.length>0&&<div className="notice warn still" role="status">{rows.map(({id,kind,key,what,says},i)=>{
+    const [page,label]=cause[kind]??['improve','See the loop']
+    return <div key={id}><p>{i?what:<b>{what}</b>}{says.slice(what.length)}</p>
+      <button className="link" onClick={()=>app.navigate(page,kind==='worker'?key:undefined)}>{label}</button></div>})}</div>
 }
 
 /** Lines above every page: what is wrong with this factory, and which other one works while it rests. */

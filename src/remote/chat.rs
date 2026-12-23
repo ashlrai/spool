@@ -37,6 +37,8 @@ const RETRY: Duration = Duration::from_secs(20);
 const STOP: Duration = Duration::from_secs(2);
 /// Message ids already handled. Old enough to leave this window can act once more.
 const SEEN: usize = 256;
+/// Everything has stood still for so many seconds. Then a person hears it once.
+const LONG: u64 = 1800;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, ValueEnum, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -683,7 +685,19 @@ fn disks(state: &Value) -> impl Iterator<Item = (&str, &str, &str)> {
     })
 }
 
+/// What stands still, the most expensive first.
+fn stands(state: &Value) -> impl Iterator<Item = &Value> {
+    state["still"].as_array().into_iter().flatten()
+}
+
+fn said<'a>(row: &'a Value, key: &str) -> &'a str {
+    row[key].as_str().unwrap_or_default()
+}
+
 fn status_text(state: &Value) -> String {
+    let still: String = stands(state)
+        .map(|row| format!("{}\n\n", said(row, "says")))
+        .collect();
     let open: Vec<_> = state["runs"]
         .as_array()
         .into_iter()
@@ -727,7 +741,7 @@ fn status_text(state: &Value) -> String {
     }
     let trouble = count(state, "held") + count(state, "failed");
     format!(
-        "{text}\n\n{}",
+        "{still}{text}\n\n{}",
         totals(count(state, "verified"), trouble, waiting(state))
     )
 }
@@ -1123,6 +1137,7 @@ fn herald(server: &Weak<Server>, lines: &Lines) {
     let mut told = Instant::now().checked_sub(RETRY);
     let mut trouble: Vec<(String, String)> = Vec::new();
     let mut full: BTreeSet<String> = BTreeSet::new();
+    let mut still: BTreeSet<String> = BTreeSet::new();
     let mut looked = Instant::now();
     while let Some(server) = server.upgrade() {
         // Look at once when a shift has started or ended, and until there is
@@ -1162,6 +1177,15 @@ fn herald(server: &Weak<Server>, lines: &Lines) {
                 let new = held.iter().filter(|d| !full.contains(d.0));
                 let mut news: Vec<_> = new.map(|d| d.2.to_owned()).collect();
                 full = held.iter().map(|d| d.0.to_owned()).collect();
+                // And one for each long standstill. One agent that rests is none.
+                let long = |row: &&Value| {
+                    let since = row["since"].as_u64().unwrap_or(u64::MAX);
+                    row["kind"] != "worker" && since.saturating_add(LONG) <= now()
+                };
+                let rows: Vec<_> = stands(&state).filter(long).collect();
+                let new = rows.iter().filter(|row| !still.contains(said(row, "id")));
+                news.extend(new.map(|row| said(row, "says").to_owned()));
+                still = rows.iter().map(|row| said(row, "id").to_owned()).collect();
                 if !trouble.is_empty() && (!working || told.is_none_or(|t| t.elapsed() >= RETRY)) {
                     let named: Vec<_> = trouble
                         .iter()

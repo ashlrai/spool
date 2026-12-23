@@ -260,6 +260,10 @@ aside and goes on with the others.
 | An agent whose calls only break off | 20 minutes | 4 hours |
 | The shift | 3 minutes | 15 minutes |
 
+Home in the app and the first page on your phone begin with it too. If it lasts longer
+than 30 minutes, a [linked chat](chat.md) gets one message. The phone and the chat get
+only Spool's own words, because those of a check can name private files.
+
 A loop that usually lands less often gets three times as long as usual. Nothing counts
 while this computer sleeps, or from before the shift began. When all goes on, you see
 nothing.

@@ -389,6 +389,7 @@ function drawNow() {
   // Once Spool cannot help itself, it is in the inbox.
   const disks = !data.inbox.entries.some(e => e.kind === 'disk') && Object.values(q.storage ?? {}).map(hold => hold.words).join(' ')
   return [
+    data.still?.length > 0 && h('p.notice', { key: 'still' }, data.still.map(row => row.says).join(' ')),
     h('section.hero', h('h1', title), h('p', facts), controls()),
     data.elsewhere && h('p.soft', { key: 'elsewhere' }, data.elsewhere + ' Open it in Spool on your computer.'),
     disks && h('p.notice', { key: 'disks' }, disks),
