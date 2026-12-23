@@ -1639,6 +1639,8 @@ elif argv[0] == "api" and verb.startswith("repos/"):
     runs = root / "runs"
     started = json.loads((root / "ci").read_text()) != []
     print(runs.read_text() if runs.exists() else json.dumps([["1", "completed"]] if started else []))
+elif argv[0] == "api" and "isInMergeQueue" in argv[-3]:
+    print(json.dumps(dict(isInMergeQueue=now["queued"], autoMergeRequest=None)))
 elif argv[0] == "api":
     said = issues.read_text()
     if not said.startswith("["):
@@ -1675,6 +1677,8 @@ elif verb == "edit":
     now.update(title=argv[argv.index("--title") + 1], body=sys.stdin.read())
 elif verb == "close":
     now.update(state="CLOSED", said=argv[argv.index("--comment") + 1])
+elif verb == "merge" and (root / "queue").exists():
+    now.update(queued=True)
 elif verb == "merge":
     head = argv[argv.index("--match-head-commit") + 1]
     assert head == git("rev-parse", "spool/improve")
@@ -1964,6 +1968,16 @@ fn what_the_logs_on_github_point_at_is_left_out_at_once() {
     f.turns(2);
     f.until("merged", json!(2));
     assert_eq!(f.called("\"create\""), 3);
+}
+
+#[cfg(unix)]
+#[test]
+fn whoever_wrote_the_line_that_a_log_names_is_left_out_at_once() {
+    // As a compiler says it. No word of it is new in that file.
+    let f = four_go_out("c", "error: no plain number here\n  --> .\\c.py:2:12");
+    let done = f.until("merged", json!(1));
+    assert_eq!((f.tried(), f.called("rerun")), (2, 0));
+    assert_eq!(count(&done), [3, 1, 0]);
 }
 
 /// The log on GitHub points at a change that has nothing to do with it.
@@ -2706,6 +2720,36 @@ fn a_release_has_only_what_a_judge_has_read_and_what_is_repaired() {
     assert_eq!(done["delivery"]["waits"], json!([]));
     let released = fs::read_to_string(f.root().join("released")).unwrap();
     assert_eq!(released.trim(), merged);
+}
+
+#[cfg(unix)]
+#[test]
+fn what_a_merge_queue_gives_back_is_checked_with_what_landed_before_it() {
+    let f = on_github();
+    f.program(json!({"ship":{"every_minutes":0}}));
+    f.ci("SUCCESS");
+    fs::write(f.root().join("queue"), "").unwrap();
+    f.turns(2);
+    f.until("queued", json!(true));
+    // It waits there, and is put in only once.
+    let done = f.pass();
+    assert_eq!(done["delivery"]["why"], "In GitHub's merge queue");
+    assert_eq!((f.tried(), f.called("\"merge\"")), (1, 1));
+
+    // Something else landed first, and the two do not go together.
+    f.git(&["worktree", "add", "-q", "-b", "other", "../other"]);
+    fs::write(f.root().join("other/more.py"), "").unwrap();
+    f.git(&["-C", "../other", "add", "."]);
+    f.git(&["-C", "../other", "commit", "-qm", "By somebody else"]);
+    f.git(&["push", "-q", "origin", "other:main"]);
+    let mut back = f.request();
+    back["queued"] = json!(false);
+    fs::write(f.root().join("request"), back.to_string()).unwrap();
+    fs::remove_file(f.root().join("queue")).unwrap();
+    let done = f.until("merged", json!(1));
+    assert_eq!(done["delivery"]["queued"], Value::Null);
+    assert_eq!((f.tried(), f.called("\"merge\"")), (2, 2));
+    f.git(&["show", "spool/improve:more.py"]);
 }
 
 #[cfg(unix)]
@@ -3659,4 +3703,15 @@ fn in_flight_writing_reserves_its_judging_budget() {
     let done = f.round();
     assert_eq!(done["landed"], 1);
     assert!(done["granted_units"].as_u64().unwrap() <= 6);
+}
+
+#[test]
+fn one_call_is_set_aside_for_all_that_is_judged_after_it_landed() {
+    for (when, open) in [("before", 2), ("after", 3)] {
+        let f = four_parts("import a, b, c, d");
+        let program = fs::read(f.root().join("improve.json")).unwrap();
+        let areas = serde_json::from_slice::<Value>(&program).unwrap()["areas"].take();
+        f.program(json!({"areas":areas,"backlog":4,"budget":10,"judge":when}));
+        assert_eq!(f.pass()["open"].as_array().unwrap().len(), open, "{when}");
+    }
 }

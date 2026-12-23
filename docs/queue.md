@@ -231,6 +231,17 @@ What only you can change is also in [your inbox](inbox.md), with a button for ea
 | `interrupted` | `queue work` ended in the middle | Start it again |
 | `queued`, but `queue work` answers `pool_changed` under **Skipped** | You edited the pool after adding the job | Restart a running `queue work` and add the job with a new ID. `spool queue cancel ID` drops the old one |
 
+## When an agent hangs or only fails
+
+Once an agent did five jobs of a kind well, Spool knows how long it takes. A call that
+takes about five times as long ends, but not before nine minutes, and somebody else goes
+on with the job. The `timeout_ms` of the job stays the limit for every call.
+
+If three calls of an agent in a row break off, while others do the same kind of job, it
+rests for ten minutes. Then it gets one job. An answer ends the rest, and one more
+failure doubles it, up to two hours. `spool status` says until when it rests, and
+`spool pool --on ID` ends that at once.
+
 ## Keep computers awake
 
 While `queue work` runs, even if it only waits, Spool keeps this computer awake, and

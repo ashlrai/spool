@@ -63,6 +63,9 @@ test('what plans include and what was paid are never one number, and what brough
   await expect(page.getByTitle('Opus 5.6 high (claude-opus-5-6)')).toBeVisible()
   await page.getByRole('button',{name:'Jobs',exact:true}).click()
   await expect(rows(page,'Jobs')).toHaveText(/^Model qualification/)
+  // The number stands beside its bar.
+  const [bar,number]=await page.locator('.barCell').first().locator('>*').evaluateAll(all=>all.map(e=>e.getBoundingClientRect()))
+  expect(number.left).toBeGreaterThan(bar.right)
   await page.getByRole('button',{name:'Accounts',exact:true}).click()
   await expect(rows(page,'Accounts').first()).toContainText('lab')
   await expect(page.locator('main')).toContainText('3 of 30 calls have no price and are in no average. The tool told nothing (2). The tool told only a total (1).')

@@ -170,7 +170,7 @@ test('what only a person can do is one press away and waits until it is done',as
   await expect(button(page,'See what happened')).toBeVisible()
   await pick('Approve the maintenance again?')
   await button(page,'Look at it').click()
-  await expect(title(page)).toHaveText('Updates')
+  await expect(title(page)).toHaveText('This is a build of your own')
   await place(page,'Home').click()
   await expect(title(page)).toHaveText('Sign in to Codex on this computer.')
 })
