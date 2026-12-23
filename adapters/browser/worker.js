@@ -24,17 +24,16 @@ function inspect(state, tab) {
   const redirected = redirects.includes(tab.pendingUrl) ? tab.pendingUrl : tab.url;
   const allowRedirect = state.source === "claude" && !state.sampled && redirects.includes(redirected) &&
     (state.url === pages.claude || (state.url === redirects[0] && redirected === redirects[1]));
-  const redirect = allowRedirect && (tab.url === redirected || tab.pendingUrl === redirected);
+  const matches = url => url === state.url || (allowRedirect && url === redirected);
   if (tab.id !== state.id || tab.windowId !== state.windowId || tab.active !== false ||
       tab.highlighted || tab.discarded || tab.pinned || tab.frozen ||
-      (tab.pendingUrl && tab.pendingUrl !== state.url && !(allowRedirect && tab.pendingUrl === redirected)) ||
-      (!blank && tab.url !== state.url && !(allowRedirect && tab.url === redirected)) ||
-      (state.loaded && !redirect && (tab.status !== "complete" || tab.pendingUrl || !tab.url))) {
+      (tab.pendingUrl && !matches(tab.pendingUrl)) || (!blank && !matches(tab.url)) ||
+      (state.loaded && !allowRedirect && (tab.status !== "complete" || tab.pendingUrl || !tab.url))) {
     owned.delete(state.id);
     return false;
   }
   if (!blank) state.committed = true;
-  if (redirect && tab.url === redirected) state.url = tab.url;
+  if (matches(tab.url)) state.url = tab.url;
   state.loaded = tab.status === "complete" && tab.url === state.url && !tab.pendingUrl;
   return true;
 }
