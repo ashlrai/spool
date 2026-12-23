@@ -1210,6 +1210,7 @@ fn consume(
                         queue.replace(&slot.entry, &receipt, None, None)?,
                         "job changed during execution"
                     );
+                    let receipt = queue.dropped(receipt)?;
                     // Notify only after the receipt exposing the free slot is durable.
                     signals.released.store(true, Ordering::Release);
                     let peer_finished = releases > slot.releases_at_start;
@@ -1357,6 +1358,11 @@ fn consume(
                     // left it at running.
                     if e.binding.is_some() && calls.pending.contains_key(&e.run) {
                         queue.defer(&e, Status::Uncertain, "unconfirmed_dispatch", None)?;
+                        continue;
+                    }
+                    if e.binding.is_some() && queue.wish(&e.run).is_some_and(|w| w.exists()) {
+                        e.set(Status::Paused, None);
+                        queue.dropped(e)?;
                         continue;
                     }
                     if e.binding.is_some() && (other.is_some() || e.status == Status::Running) {

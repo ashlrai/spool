@@ -9,6 +9,7 @@ use std::sync::{
     OnceLock,
     atomic::{AtomicBool, Ordering},
 };
+use std::time::Duration;
 
 #[cfg(unix)]
 mod unix;
@@ -289,8 +290,8 @@ pub fn worker(
     if let Some(hands) = hands {
         command.env("SPOOL_APPS", hands);
     }
-    let Some(ear) = ear else {
-        return watch(command, input, timeout_ms, limit, None);
+    let Some(mut ear) = ear else {
+        return watch(command, input, timeout_ms, limit, None, None);
     };
     let (told, tells) = {
         let _turn = turn();
@@ -304,8 +305,9 @@ pub fn worker(
     if let Some(folder) = note.as_ref().and_then(|note| note.parent()) {
         std::fs::create_dir_all(folder)?;
     }
+    let end = ear.wish.take().map(|wish| End { wish, here });
     let all_read = crate::trace::record(told, ear, crate::trace::secrets(r));
-    let out = watch(command, input, timeout_ms, limit, note.as_deref());
+    let out = watch(command, input, timeout_ms, limit, note.as_deref(), end);
     // Its last steps may still be in the pipe. A program it left behind can
     // hold the pipe open, so do not wait for long.
     let _ = all_read.recv_timeout(std::time::Duration::from_secs(1));
@@ -628,7 +630,27 @@ fn supervise(mut command: Command, input: &[u8], timeout_ms: u64, limit: usize) 
     if let Some(folder) = &folder {
         folder.lend(&mut command)?;
     }
-    watch(command, input, timeout_ms, limit, None)
+    watch(command, input, timeout_ms, limit, None, None)
+}
+
+/// Somebody can want a call to end before its time.
+struct End {
+    /// The file that says so. It can come at any moment.
+    wish: PathBuf,
+    /// Whether the worker itself runs on this computer.
+    here: bool,
+}
+
+impl End {
+    const TOLD: &'static str = "somebody ended this call";
+    const EVERY: Duration = Duration::from_millis(500);
+    /// A worker asks its agent first and then ends all that it started.
+    #[cfg(unix)]
+    const PATIENCE: Duration = Duration::from_secs(20);
+
+    fn wanted(&self) -> bool {
+        self.wish.exists()
+    }
 }
 
 /// The caller has already lent the command a folder. `note` is the file that
@@ -639,6 +661,7 @@ fn watch(
     timeout_ms: u64,
     limit: usize,
     note: Option<&Path>,
+    end: Option<End>,
 ) -> Result<Output> {
     let started = |id: u32| {
         // Without this note, whoever goes on after a crash only waits longer.
@@ -648,11 +671,11 @@ fn watch(
     };
     #[cfg(unix)]
     {
-        unix::run(command, input, timeout_ms, limit, started)
+        unix::run(command, input, timeout_ms, limit, started, end)
     }
     #[cfg(windows)]
     {
-        windows::run(command, input, timeout_ms, limit, started)
+        windows::run(command, input, timeout_ms, limit, started, end)
     }
 }
 
