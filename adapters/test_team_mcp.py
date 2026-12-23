@@ -279,6 +279,14 @@ print(json.dumps(packet))
         self.assertNotIn("PRIVATE", str(replies))
         self.native.call.assert_not_called()
 
+    def test_protocol_version_rejects_non_ascii_digits(self):
+        bad = request(1, "server/discover")
+        bad["params"]["_meta"] = {**META, m.NAMESPACE + "protocolVersion": "٢٠٢٦-٠٧-٢٨"}
+        [reply] = self.exchange(bad)
+        self.assertEqual(reply["error"]["code"], -32602)
+        self.assertNotIn("data", reply["error"])
+        self.native.call.assert_not_called()
+
     def test_untrusted_frames_and_notification_cannot_dispatch(self):
         notify = call(1, "inbox")
         del notify["id"]

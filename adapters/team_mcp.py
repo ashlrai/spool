@@ -490,7 +490,7 @@ class Server:
         version = meta.get(NAMESPACE + "protocolVersion")
         modern = NAMESPACE + "protocolVersion" in meta
         if modern:
-            if not matches(version, r"\d{4}-\d{2}-\d{2}"):
+            if not matches(version, r"[0-9]{4}-[0-9]{2}-[0-9]{2}"):
                 return invalid
             if version != VERSION:
                 return error(idx, -32022, "Unsupported protocol version",
