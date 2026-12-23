@@ -245,7 +245,11 @@ impl Campaign {
             profile.version == 1
                 && (1..=4096).contains(&profile.max_jobs)
                 && (1..=64).contains(&profile.backlog),
-            "expected discovery v1, 1–4096 jobs and backlog 1–64"
+            "discovery profile {} has version {}, max_jobs {} and backlog {}; set version to 1, max_jobs to 1–4096 and backlog to 1–64",
+            path.display(),
+            profile.version,
+            profile.max_jobs,
+            profile.backlog
         );
         let mut templates = Vec::new();
         let mut targets = Vec::new();
