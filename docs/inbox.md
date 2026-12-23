@@ -55,6 +55,8 @@ below the first of them. In a terminal, put commas between the IDs.
 | A sign-in that ended, or a key that was refused | Sign in or replace the key, or do without those agents. **Sign in** [opens a terminal](providers.md#see-who-is-signed-in) for it |
 | A monthly [credit](usage.md#credits-that-expire) that is over | The next one is there, or not yet. Or enter what its page says |
 | A sign-in that ends within a week | Sign in again before it does, or later |
+| A [free reset](usage.md#use-a-free-claude-reset) of a plan that ends within two days, or while the plan is used up | Use it on its page, or let it go. Whoever lets Spool use resets is not asked |
+| A credit that ends within a week, and that no agent can use because its key is missing | Connect it, or let it end |
 | A full disk | See [what takes the space](storage.md) |
 | [Other apps](hands.md) that this Mac does not let agents use | Allow it in System Settings, or do without it |
 | A message or a change from a [teammate](team.md) | Answer it, or read the change |
@@ -67,7 +69,7 @@ below the first of them. In a terminal, put commas between the IDs.
 | A pool file that changed | Allow the new version |
 
 What needs nobody is not in there. A change that passed its checks waits in **Changes**,
-and a plan that is used up starts over by itself.
+and a plan that is used up starts over by itself. Only what ends for good is there, once.
 
 ## Let Spool do it from now on
 
