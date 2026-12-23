@@ -221,7 +221,8 @@ def lacks(args):
     ready = {
         "claude": os.environ.get(CLAUDE_KEY) and re.fullmatch(r"trig_[\w-]{1,120}", args.routine or ""),
         "codex": re.fullmatch(r"asenvcfg_[\w-]{1,112}", args.environment or ""),
-        "devin": os.environ.get(DEVIN_KEY) and args.organization and args.most_acus,
+        "devin": (os.environ.get(DEVIN_KEY) and re.fullmatch(r"[\w-]{1,128}", args.organization or "")
+                  and (args.most_acus or 0) > 0),
         "grok": os.environ.get(GROK_KEY),
     }
     return None if ready[maker] else "settings_missing"

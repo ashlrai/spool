@@ -217,7 +217,10 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(said, dict(version=1, state="started", id="devin-1", url="https://app.devin.ai/sessions/1"))
         self.assertEqual(self.asked, [("POST", self.PLACE, dict(
             prompt=TASK, title="tree: Repair it", repos=["ashlrai/spool"], tags=["spool"], max_acu_limit=5))])
-        self.assertEqual(self.say(*self.DEVIN[:3], "start")["state"], "refused")
+        for bad in (self.DEVIN[:3], ["devin", "--organization", "org-1", "--most-acus", "-1"],
+                    ["devin", "--organization", "../other", "--most-acus", "5"]):
+            self.assertEqual(self.say(*bad, "--probe")["evidence"], "settings_missing")
+            self.assertEqual(self.say(*bad, "start")["state"], "refused")
         self.assertEqual(len(self.asked), 1)
 
     def test_devin_is_looked_at_and_stopped(self):
