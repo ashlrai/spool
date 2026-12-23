@@ -96,9 +96,10 @@ test('one switch in the settings turns it off, for every factory',async({page})=
 })
 
 test('the fleet map shows what the person does with an account beside what Spool may do with it',async({page})=>{
-  const [claude,codex]=beside.sessions,own=page.locator('.tpMap .tpYou'),card=(name:string)=>page.locator('.tpSpot').filter({has:page.locator('b',{hasText:name})}).first()
+  const [claude,codex]=beside.sessions,own=page.locator('.tpMap .tpYou')
+  const card=(name:string)=>page.locator('.tpSpot').filter({has:page.locator('b',{hasText:name})}).first()
+  await page.setViewportSize({width:1280,height:1400})
   await demo(page,{outside:{...beside,sessions:[claude,{...codex,seen:claude.seen,working:true,agents:2}]}})
-  await visit(page,'Connections')
   // Spool cannot use Codex now, and the person works there all the same. Both can be read.
   await expect(card('Codex')).toContainText('You work here')
   await expect(card('Codex')).toContainText(/2 agents, jobs [a-z]/)
@@ -111,7 +112,6 @@ test('the fleet map shows what the person does with an account beside what Spool
 
 test('a session without a sign of life leaves the account on the map as it is',async({page})=>{
   await demo(page,{outside:beside})
-  await visit(page,'Connections')
   await expect(page.locator('.tpSpot').filter({hasText:'and you'})).not.toHaveCount(0)
   await expect(page.locator('.tpMap .tpYou')).toHaveCount(0)
   await expect(page.locator('.tpSpot').filter({hasText:'You work here'})).toHaveCount(0)
