@@ -77,7 +77,8 @@ test('one key answers and one goes on, but not while somebody types and not twic
   await native.load(page)
   await expect(title(page)).toHaveText('Which name?')
   await page.clock.pauseAt(Date.now()+minute*1000)
-  const press=async(key:string)=>{await page.clock.runFor(500);await page.keyboard.press(key)}
+  // A key counts once the page has drawn that somebody could read the question.
+  const press=async(key:string)=>{await page.clock.runFor(500);await expect(page.locator('.inbox.fresh')).toHaveCount(0);await page.keyboard.press(key)}
   await press('n');await expect(title(page)).toHaveText('Which color?')
   await press('n');await expect(title(page)).toHaveText('Which size?')
   await press('n');await expect(title(page)).toHaveText('Which name?')

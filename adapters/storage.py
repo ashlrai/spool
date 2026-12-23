@@ -34,7 +34,11 @@ else:
 GIVEN = {name: globals().get(name) for name in ("WORK", "TEMP", "CACHES", "OLLAMA")}
 # Where the system keeps what may be thrown away. TMPDIR can lead anywhere.
 # The number is _CS_DARWIN_USER_TEMP_DIR, the temp folder of one user of a Mac.
-TEMPS = [os.confstr(65537), "/tmp"] if MAC else ["/tmp", "/var/tmp"]
+# In a sandbox nobody tells it.
+TEMPS = ["/tmp"] if MAC else ["/tmp", "/var/tmp"]
+if MAC:
+    with contextlib.suppress(OSError):
+        TEMPS.insert(0, os.confstr(65537))
 # The home of Ollama where Linux runs it as a service.
 SERVICE = "/usr/share/ollama"
 USER = getattr(os, "getuid", int)()
