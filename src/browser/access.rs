@@ -120,14 +120,17 @@ fn check(
         "{} is a folder, not a pool file. Pass the pool file with --pool",
         path.display()
     );
-    if meta.is_file() {
-        fs::File::open(path).with_context(|| {
-            format!(
-                "Cannot open the pool file at {}. Check its permissions and links",
-                path.display()
-            )
-        })?;
-    }
+    ensure!(
+        meta.is_file(),
+        "{} is not a regular file. Pass the pool file with --pool",
+        path.display()
+    );
+    fs::File::open(path).with_context(|| {
+        format!(
+            "Cannot open the pool file at {}. Check its permissions and links",
+            path.display()
+        )
+    })?;
     // Parser errors can quote private pool values. Name only the file.
     let pool = read::<Pool>(path).ok().with_context(|| {
         format!(
