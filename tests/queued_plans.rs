@@ -771,7 +771,14 @@ fn registration_explains_how_to_recover_from_an_unrecorded_job() {
     fs::create_dir_all(d.root().join(".spool/queue/jobs/seq-fix-1")).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_spool"))
         .current_dir(d.root())
-        .args(["queue", "advance", "fix/plan.json", "--id", "fix", "--enqueue"])
+        .args([
+            "queue",
+            "advance",
+            "fix/plan.json",
+            "--id",
+            "fix",
+            "--enqueue",
+        ])
         .output()
         .unwrap();
     let error = String::from_utf8(out.stderr).unwrap();
