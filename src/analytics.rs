@@ -194,7 +194,7 @@ impl Receipt {
     // Validate each run before mutating any aggregates. A dispatch accounts
     // for each worker once. Only the matching writer's joined reply can own
     // the subsequent check, including a same-step retry after a quota stop.
-    fn calls(&self, id: &str, pool: Option<&Pool>) -> Result<Vec<Call>> {
+    fn calls(&self, id: &str, pool: &Pool, revision: &str) -> Result<Vec<Call>> {
         ensure!(self.id == id && digest(&self.pool_sha256));
         ensure!(matches!(
             self.status.as_str(),
@@ -227,7 +227,7 @@ impl Receipt {
                         .filter(|s| digest(s))
                         .context("pool")?;
                     pool_was = Some(sha);
-                    active = (*sha == self.pool_sha256).then_some(()).and(pool);
+                    active = (sha == revision).then_some(pool);
                 }
                 "handoff" => {
                     ensure!(batch.is_none() && writer.is_none() && transfer.is_none());
@@ -653,8 +653,7 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
             let dir = runs.join(id);
             ensure!(dir.symlink_metadata()?.is_dir());
             let receipt: Receipt = record_head(&dir.join("record.json"), MAX_BODY)?;
-            let current = (receipt.pool_sha256 == revision).then_some(pool);
-            let mut calls = receipt.calls(id, current)?;
+            let mut calls = receipt.calls(id, pool, &revision)?;
             calls.retain(|c| (since..=as_of).contains(&c.at));
             if report.workload.calls + report.lead.calls + calls.len() as u64 > MAX_CALLS {
                 return Ok(None);

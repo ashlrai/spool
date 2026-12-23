@@ -1145,6 +1145,56 @@ fn pool_changed_splits_previous_and_current_pool_totals() {
 }
 
 #[test]
+fn pool_changed_away_from_current_keeps_earlier_dispatches_current() {
+    let p = Fleet::new();
+    let old = "b".repeat(64);
+    let id = "left_current_pool";
+    let mut rec = record(
+        id,
+        &old,
+        p.now,
+        vec![
+            (
+                "dispatch",
+                json!({"step":1,"role":"writer","workers":["a"],"units":1}),
+            ),
+            (
+                "quota_paused",
+                json!({"step":1,"role":"writer","worker":"a"}),
+            ),
+            ("joined", json!({"step":1,"role":"writer","elapsed_ms":10})),
+            ("pool_changed", json!({"pool_sha256":old})),
+            (
+                "dispatch",
+                json!({"step":2,"role":"writer","workers":["a"],"units":7,
+                    "groups":{"a":"after_move"},"worker_units":{"a":7}}),
+            ),
+            (
+                "reply",
+                json!({"step":2,"role":"writer","worker":"a","tokens":4,"model":"vendor/a:1"}),
+            ),
+            ("joined", json!({"step":2,"role":"writer","elapsed_ms":20})),
+            (
+                "check",
+                json!({"step":2,"changed":true,"passed":true,"snapshot_sha256":"2".repeat(64)}),
+            ),
+        ],
+    );
+    rec["events"][0]["detail"]["pool_sha256"] = json!(p.current);
+    p.save(id, &rec);
+    let r = p.analytics(&[]);
+    assert_eq!(r["coverage"]["unreadable"], 0);
+    assert_eq!(r["current"]["calls"], 1);
+    assert_eq!(r["current"]["units"], 1);
+    assert_eq!(r["current"]["previous_calls"], 0);
+    assert_eq!(r["previous"]["calls"], 1);
+    assert_eq!(r["previous"]["units"], 7);
+    assert_eq!(r["previous"]["previous_calls"], 1);
+    assert_eq!(r["groups"]["local"]["previous_calls"], 0);
+    assert_eq!(r["groups"]["after_move"]["previous_calls"], 1);
+}
+
+#[test]
 fn truncated_report_says_what_happened_and_how_to_narrow_it() {
     let p = Fleet::new();
     let old = "d".repeat(64);
