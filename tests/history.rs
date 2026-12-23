@@ -195,6 +195,27 @@ fn a_large_pool_opens_the_receipt_of_a_finished_job_only_once() {
     let dir = tempfile::tempdir().unwrap();
     let factory = factory(dir.path(), "300");
     let copies = factory.join(".spool/queue/receipts.copy");
+    // A receipt saved in the last two seconds is left out of the copies. The six
+    // jobs this factory ran itself are that new, and filling it may already have
+    // written copies without them. Age those receipts and drop the copies so the
+    // first list stores every job.
+    let old = SystemTime::now() - Duration::from_secs(3);
+    for job in fs::read_dir(factory.join(".spool/queue/jobs")).unwrap() {
+        let receipt = job.unwrap().path().join("receipt.json");
+        let saved = receipt.metadata().unwrap().modified().unwrap();
+        if !saved
+            .elapsed()
+            .is_ok_and(|age| age > Duration::from_secs(2))
+        {
+            File::options()
+                .write(true)
+                .open(&receipt)
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+    }
+    let _ = fs::remove_file(&copies);
     let receipt = |n: usize| factory.join(format!(".spool/queue/jobs/job-{n:05}/receipt.json"));
     let list = || report(&factory, "queue status --all")["jobs"].take();
     let first = list();
