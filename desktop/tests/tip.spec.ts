@@ -100,7 +100,8 @@ test('the keyboard opens a tip and Escape closes it, a press closes it, and its 
 })
 
 test('what comes to lie under a resting pointer says nothing until the hand moves',async({page})=>{
-  await beside(page,`<button class="btn" id="before" onclick="this.outerHTML='<button class=btn id=after title=Another>New</button>'">Old</button>`)
+  await beside(page,`<button class="btn" id="before">Old</button>`)
+  await page.locator('#before').evaluate(b=>b.addEventListener('click',()=>{b.outerHTML='<button class="btn" id="after" title="Another">New</button>'}))
   await page.locator('#before').click()
   await expect(page.locator('#after')).toBeVisible()
   await page.waitForTimeout(700)
