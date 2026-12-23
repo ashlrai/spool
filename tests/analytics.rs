@@ -1382,3 +1382,24 @@ fn truncated_one_day_report_does_not_tell_you_to_narrow_days() {
         "{says}"
     );
 }
+
+#[test]
+fn skips_opening_empty_or_aliased_receipts_before_reading() {
+    let p = Fleet::new();
+    for i in 0..20 {
+        let path = p.save(&format!("empty_{i}"), &json!({}));
+        fs::write(path.join("record.json"), b"").unwrap();
+    }
+    #[cfg(unix)]
+    {
+        let aliased = p.save("aliased", &one("aliased", &p.current, p.now));
+        fs::hard_link(aliased.join("record.json"), aliased.join("other.json")).unwrap();
+    }
+    p.save("good", &one("good", &p.current, p.now));
+    let r = p.analytics(&[]);
+    let expected_unreadable = if cfg!(unix) { 21 } else { 20 };
+    assert_eq!(r["coverage"]["unreadable"], expected_unreadable);
+    assert_eq!(r["coverage"]["records"], 1);
+    assert_eq!(r["coverage"]["reads"], 1);
+    assert_eq!(r["workload"]["calls"], 1);
+}

@@ -625,7 +625,9 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
         if saved < floor {
             return Ok(None);
         }
-        ensure!(meta.len() <= MAX_BODY);
+        ensure!((2..=MAX_BODY).contains(&meta.len()));
+        #[cfg(unix)]
+        ensure!(std::os::unix::fs::MetadataExt::nlink(&meta) == 1);
         Ok(Some((std::cmp::Reverse(saved), id)))
     });
     let mut records = Vec::new();
