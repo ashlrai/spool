@@ -1058,6 +1058,29 @@ print(json.dumps(%r))
             stderr.strip(), b"No observation. Writing to standard output failed."
         )
 
+    def test_closed_stdout_is_quiet_when_a_fetch_refuses(self):
+        # A refusal, such as a late CLI's, can meet a reader that stopped waiting.
+        process = subprocess.Popen(
+            [sys.executable, "-I", "-B", "-S", FILTER, "agy", "--group", "Gemini Models",
+             "--map", "5h=short", "--fetch"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=self.env,
+        )
+        process.stdout.close()
+        try:
+            code = process.wait(timeout=5)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+        stderr = process.stderr.read()
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            stderr.strip(), b"No observation. Writing to standard output failed."
+        )
+
 
 def load_tests(loader, tests, pattern):
     return together.suite(tests)

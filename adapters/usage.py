@@ -39,8 +39,21 @@ class Reason(Exception):
     it never holds anything that a provider sent."""
 
 
+def emit(text):
+    """Write the one line of output. A reader that stopped waiting, as Spool
+    may after a late CLI, gets neither shutdown noise nor another exit code."""
+    try:
+        print(text, flush=True)
+    except OSError:
+        with suppress(OSError):
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(devnull, sys.stdout.fileno())
+            os.close(devnull)
+        sys.exit("No observation. Writing to standard output failed.")
+
+
 def refuse(reason, code=1):
-    print(json.dumps({"version": 1, "reason": str(reason)}))
+    emit(json.dumps({"version": 1, "reason": str(reason)}))
     return code
 
 
@@ -598,14 +611,7 @@ def main():
             result["models"] = {args.provider: models}
     wire = json.dumps(result, separators=(",", ":"))
     require(len(wire) + 1 <= 65536)
-    try:
-        print(wire, flush=True)
-    except OSError:
-        with suppress(OSError):
-            devnull = os.open(os.devnull, os.O_WRONLY)
-            os.dup2(devnull, sys.stdout.fileno())
-            os.close(devnull)
-        sys.exit("No observation. Writing to standard output failed.")
+    emit(wire)
 
 
 if __name__ == "__main__":
