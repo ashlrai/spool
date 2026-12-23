@@ -560,9 +560,14 @@ impl Room<'_> {
     ) -> Result<bool> {
         let (log, began) = (&self.log(id), Instant::now());
         let file = File::create(log)?;
-        let command = transport::command(argv, dir, env)?;
+        // A shell gives it back the person's umask. Rust could do that only in a
+        // copy of this process, which macOS may kill while others run beside it.
         #[cfg(unix)]
-        let command = crate::own_umask(command);
+        let argv = &{
+            let start = format!("umask {:o} && exec \"$0\" \"$@\"", crate::umask());
+            [&["/bin/sh".into(), "-c".into(), start], argv].concat()
+        };
+        let command = transport::command(argv, dir, env)?;
         // Too slow counts as a failure of the check, not of Spool.
         let out = transport::run_logged(command, limit * 1000, file);
         // For whoever watches. The report follows on stdout.
