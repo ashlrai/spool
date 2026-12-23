@@ -82,10 +82,7 @@ def decode(raw):
     def invalid(_):
         raise Refused("unsupported_format")
 
-    try:
-        return json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique, parse_constant=invalid)
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        raise Refused("unsupported_format")
+    return json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique, parse_constant=invalid)
 
 
 def safe_text(text):
@@ -125,21 +122,18 @@ def archive_member(raw, name, limit):
             and "\\" not in name and ":" not in name and name.isprintable(), "invalid_member")
     # Cap directory entries before constructing Python ZipInfo objects.
     require(raw.count(b"PK\x01\x02") <= 4096, "archive_size")
-    try:
-        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
-            item = only([entry for entry in archive.infolist() if entry.filename == name], "select_one_member")
-            require(item.orig_filename == name and not item.is_dir()
-                    and stat.S_IFMT(item.external_attr >> 16) in (0, stat.S_IFREG)
-                    and not (item.external_attr & 0x10)
-                    and not item.flag_bits & 1 and item.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED),
-                    "unsupported_member")
-            require(0 < item.file_size <= limit and 0 < item.compress_size <= ARCHIVE_LIMIT, "source_size")
-            with archive.open(item) as stream:
-                data = stream.read(limit + 1)
-            require(len(data) == item.file_size, "source_size")
-            return data
-    except zipfile.BadZipFile:
-        raise Refused("unsupported_format")
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+        item = only([entry for entry in archive.infolist() if entry.filename == name], "select_one_member")
+        require(item.orig_filename == name and not item.is_dir()
+                and stat.S_IFMT(item.external_attr >> 16) in (0, stat.S_IFREG)
+                and not (item.external_attr & 0x10)
+                and not item.flag_bits & 1 and item.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED),
+                "unsupported_member")
+        require(0 < item.file_size <= limit and 0 < item.compress_size <= ARCHIVE_LIMIT, "source_size")
+        with archive.open(item) as stream:
+            data = stream.read(limit + 1)
+        require(len(data) == item.file_size, "source_size")
+        return data
 
 
 def read_source(args):
@@ -241,10 +235,7 @@ def selected_text(args, raw):
         source = args.source
         if source == "project":
             source += "-" + Path(args.input).stem.lower()
-        try:
-            text = raw.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            raise Refused("unsupported_format")
+        text = raw.decode("utf-8-sig")
     lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     if args.lines is not None:
         bounds = re.fullmatch(r"([1-9][0-9]{0,5})-([1-9][0-9]{0,5})", args.lines)

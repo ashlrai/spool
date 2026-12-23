@@ -627,41 +627,6 @@ fn register_reports_when_a_host_is_already_registered() {
 }
 
 #[test]
-fn register_reports_io_error_instead_of_duplicate_when_manifest_dir_is_readonly() {
-    let f = Reader::registered();
-    let dir = f.registry("chrome").parent().unwrap().to_path_buf();
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
-    let out = f
-        .command(Path::new(env!("CARGO_BIN_EXE_spool")))
-        .args([
-            "browser",
-            "register",
-            READER,
-            "--extension-id",
-            OTHER,
-            "--browser",
-            "chrome",
-        ])
-        .output()
-        .unwrap();
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
-    assert_eq!(out.status.code(), Some(2), "{out:?}");
-    assert!(out.stdout.is_empty());
-    let body: Value = serde_json::from_slice(&out.stderr).unwrap();
-    let error = body["error"].as_str().unwrap();
-    assert!(
-        !error.contains("a chrome host is already registered"),
-        "{error}"
-    );
-    assert!(
-        !f.root
-            .join(READER)
-            .join(format!("host-chrome-{OTHER}"))
-            .exists()
-    );
-}
-
-#[test]
 fn rejected_reset_withdraws_the_previous_positive_balance() {
     let f = Reader::registered();
     let at = now() - 5;

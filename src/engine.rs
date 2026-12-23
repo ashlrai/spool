@@ -357,6 +357,10 @@ pub(crate) fn called(pool: &Pool, id: &str, ledger: &Ledger) -> String {
     title.unwrap_or(id).to_owned()
 }
 
+fn goes_before(who: &str, early: &str) -> String {
+    format!("{who} goes first because the plan of {early} is used up before its reset anyway.")
+}
+
 /// The pool as the plan of a run has it, so that a resume asks the same models. One
 /// that can no longer be asked is left out, and its worker goes on as the pool says.
 pub(crate) fn planned<'a>(
@@ -564,9 +568,8 @@ impl Engine<'_> {
         };
         let included = self.included(action);
         let all_in = self.permissions.all_in;
-        let early = |key: &String| ledger.early.contains(&self.pool.resources[key].group);
         let rank = match deadline {
-            _ if all_in && workers(action).any(early) => 2,
+            _ if self.early(action, ledger) => 2,
             Some(_) => 0,
             None if all_in && included => 1,
             None => 3,
@@ -574,8 +577,20 @@ impl Engine<'_> {
         (rank, deadline.unwrap_or(u64::MAX), all_in && !included)
     }
 
+    /// Whether it needs a plan that is used up before its reset anyway. Only known when
+    /// all plans are to be used up.
+    fn early(&self, action: &Action, ledger: &Ledger) -> bool {
+        workers(action).any(|key| ledger.early.contains(&self.pool.resources[key].group))
+    }
+
+    /// Whether a job that nobody waits for is in good hands there: it draws on a plan or a
+    /// credit that is there anyway, and does this kind of work well enough.
+    pub(crate) fn suits(&self, id: &str, costs: &Costs) -> bool {
+        self.included(&self.pool.actions[id]) && costs.mostly_good(id)
+    }
+
     /// Whether it draws on a plan or a credit that is there anyway.
-    pub(crate) fn included(&self, action: &Action) -> bool {
+    fn included(&self, action: &Action) -> bool {
         let plan = |key: &String| matches!(billing(self.pool, key), "subscription" | "credit");
         workers(action).any(plan)
     }
@@ -672,9 +687,7 @@ impl Engine<'_> {
         let spare = spare(next);
         let (id, next) = (who, called(self.pool, next, ledger));
         if rank < 2 && next_rank == 2 {
-            format!(
-                "{id} goes first because the plan of {next} is used up before its reset anyway."
-            )
+            goes_before(&id, &next)
         } else if end != next_end && !spare {
             format!("{id} goes first because its allowance resets soonest.")
         } else if extra != next_extra || spare {
@@ -709,10 +722,14 @@ impl Engine<'_> {
     /// each good result of this kind of job goes after the others. Among the
     /// rest the usual order decides. While nobody had one, whoever failed least
     /// goes first.
+    ///
+    /// If the quick ones are all used up before their reset anyway, a job that nobody
+    /// waits for goes to one that would have something left, and they can do more later.
     pub(crate) fn rank_queue_choice(
         &self,
         choice: &mut Choice,
         costs: &Costs,
+        unhurried: bool,
         ledger: &Ledger,
         at: u64,
     ) -> Result<()> {
@@ -725,7 +742,18 @@ impl Engine<'_> {
         let free: Vec<_> = free.collect();
         let best = free.iter().map(|id| costs.ms[*id]).min().unwrap_or(0);
         let most = if costs.unproven() { best } else { best * SLOW };
-        let slow: Vec<_> = free.into_iter().filter(|id| costs.ms[*id] > most).collect();
+        let early = |id: &String| self.early(&pool.actions[id], ledger);
+        let (mut slow, quick): (Vec<_>, Vec<_>) =
+            free.into_iter().partition(|id| costs.ms[*id] > most);
+        if unhurried && quick.iter().all(|id| early(id)) {
+            let saves = |id: &String| !early(id) && self.suits(id, costs);
+            if saves(&choice.action) {
+                let who = called(pool, &choice.action, ledger);
+                choice.why = goes_before(&who, &called(pool, quick[0], ledger));
+                return Ok(());
+            }
+            slow.retain(|id| !saves(id));
+        }
         let Some(slowest) = slow.iter().max_by_key(|id| (costs.ms[**id], **id)) else {
             return Ok(());
         };
