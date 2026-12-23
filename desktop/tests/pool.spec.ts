@@ -530,6 +530,9 @@ test('the pool closes to the one fact that matters, shows one line for each acco
   await expect(account('OpenAI Dot')).toContainText(/ ago$/)
   await expect(pool.locator('.poolMore')).toContainText('more below')
   expect(await fits()).toEqual([])
+  // It scrolls only once the window has no more height to give.
+  const end=await box(pool)
+  expect((await box(rail.locator('.railTools'))).y-end.y-end.height).toBeLessThanOrEqual(16)
   await shot(page,'every-limit')
   await page.reload()
   await expect(more).toHaveCount(0)
