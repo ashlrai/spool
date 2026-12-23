@@ -446,6 +446,15 @@ class VisibleTests(unittest.TestCase):
         self.read.return_value = b"\n"
         self.observe()
 
+    def test_osascript_launch_error_reports_browser_read_failure(self):
+        self.spawn.side_effect = OSError("missing")
+        self.observe(error=READ_FAILED)
+        with self.assertRaisesRegex(
+                ValueError,
+                "^The browser read failed\\. Open the usage dashboard in the front tab, "
+                "allow Automation and JavaScript from Apple Events, and retry\\.$"):
+            visible.capture_dashboard("safari", "claude")
+
     def test_dashboard_shapes_and_scoped_programs(self):
         examples = {
             "anthropic": [["Sample", "$0.08", "Test", "Jan 1, 2032", "Jan 1, 2031"]],

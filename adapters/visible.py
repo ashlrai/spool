@@ -333,23 +333,26 @@ def _read(browser, script, url, limit, *extra):
         raise _UnsupportedPlatform()
     require(browser in ("chrome", "safari"))
     argv = ["/usr/bin/osascript", "-l", "JavaScript", "-e", script, browser, url, *extra]
-    with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin"}) as process:
-        # A legitimate result fits in a single tiny pipe write. A producer
-        # filling the pipe is terminated by the same deadline as a hung one.
-        try:
-            if process.wait(timeout=5) != 0:
-                raise _ReadFailed()
-        except subprocess.TimeoutExpired:
-            process.kill()
-            raise
-        data = b""
-        stream = process.stdout.fileno()
-        while len(data) <= limit:
-            chunk = os.read(stream, limit + 1 - len(data))
-            if not chunk:
-                break
-            data += chunk
+    try:
+        with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin"}) as process:
+            # A legitimate result fits in a single tiny pipe write. A producer
+            # filling the pipe is terminated by the same deadline as a hung one.
+            try:
+                if process.wait(timeout=5) != 0:
+                    raise _ReadFailed()
+            except subprocess.TimeoutExpired:
+                process.kill()
+                raise
+            data = b""
+            stream = process.stdout.fileno()
+            while len(data) <= limit:
+                chunk = os.read(stream, limit + 1 - len(data))
+                if not chunk:
+                    break
+                data += chunk
+    except OSError:
+        raise _ReadFailed() from None
     require(len(data) <= limit and data.endswith(b"\n") and data.count(b"\n") == 1)
     return data[:-1].decode("utf-8")
 
