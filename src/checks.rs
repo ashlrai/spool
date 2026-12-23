@@ -24,7 +24,7 @@ use std::{
 
 mod away;
 mod draft;
-pub(crate) use away::serve;
+pub(crate) use away::{elsewhere, serve};
 
 pub(crate) const FILE: &str = "checks.json";
 const DAY: u64 = 86_400;
@@ -367,6 +367,28 @@ impl Source<'_> {
         Ok(missing.map(str::to_owned).collect())
     }
 
+    /// These files of a commit with others in place of some of them. Each has its
+    /// name in the project and the place where it lies now.
+    pub(crate) fn with(&self, files: &Files, own: &BTreeMap<String, PathBuf>) -> Result<Files> {
+        fs::create_dir_all(self.memory.join("objects"))?;
+        let mut paths = String::new();
+        for (name, at) in own {
+            ensure!(source_path(name), "unsupported file name: {name}");
+            let at = transport::for_git(at);
+            paths += at.to_str().context("expected a UTF-8 path")?;
+            paths.push('\n');
+        }
+        let args = ["hash-object", "-w", "--no-filters", "--stdin-paths"];
+        let ids = String::from_utf8(self.git(&args, paths.as_bytes(), 1 << 20)?)?;
+        ensure!(ids.lines().count() == own.len(), "unsupported file name");
+        let mut all = files.clone();
+        for (name, id) in own.keys().zip(ids.lines()) {
+            let file = all.entry(name.clone());
+            file.or_insert((String::new(), "100644".into())).0 = id.into();
+        }
+        Ok(all)
+    }
+
     /// Contents on their way to another computer, as Git sends them.
     fn pack(&self, ids: &[String]) -> Result<Vec<u8>> {
         if ids.is_empty() {
@@ -410,13 +432,7 @@ impl Source<'_> {
 
     /// Make a folder hold exactly these files. Files already right are left
     /// alone, so a build tool sees only what really changed.
-    fn lay(
-        &self,
-        dir: &Path,
-        was: &Files,
-        files: &Files,
-        own: &BTreeMap<String, Vec<u8>>,
-    ) -> Result<()> {
+    fn lay(&self, dir: &Path, was: &Files, files: &Files) -> Result<()> {
         for path in was.keys().filter(|p| !files.contains_key(*p)) {
             let _ = fs::remove_file(dir.join(path));
         }
@@ -424,14 +440,13 @@ impl Source<'_> {
             .iter()
             .filter(|(path, id)| was.get(*path) != Some(id))
             .collect();
-        let stored = changed.iter().filter(|(path, _)| !own.contains_key(*path));
-        let bodies = self.contents(stored.map(|(_, id)| id.0.as_str()).collect())?;
+        let bodies = self.contents(changed.iter().map(|(_, id)| id.0.as_str()).collect())?;
         for (path, (id, mode)) in changed {
             ensure!(source_path(path), "unsupported file name: {path}");
             let to = dir.join(path);
             fs::create_dir_all(to.parent().context("missing parent")?)?;
             let _ = fs::remove_file(&to);
-            let body = own.get(path).unwrap_or_else(|| &bodies[id]);
+            let body = &bodies[id];
             #[cfg(unix)]
             if mode == "120000" {
                 use std::os::unix::ffi::OsStrExt;
@@ -776,7 +791,7 @@ impl Room<'_> {
     /// How much disk a group's build takes, as far as this computer knows.
     fn size(&self, group: &Group) -> u64 {
         let known = self.memory.join("built").join(&group.id).join("0.size");
-        read(&known).unwrap_or(3 << 30)
+        read(&known).unwrap_or(away::BUILD)
     }
 
     /// Where its group was built, or in a fresh folder with a few files and what
@@ -790,8 +805,7 @@ impl Room<'_> {
         let dir = crate::storage::Folder::new()?;
         // Without links on the way, as a real checkout would be.
         let path = dir.path().canonicalize()?;
-        self.source
-            .lay(&path, &Files::new(), files, &BTreeMap::new())?;
+        self.source.lay(&path, &Files::new(), files)?;
         if let (Some(kept), Some(build)) = (kept, check.build) {
             for name in build.keep.iter().filter(|n| kept.dir.join(n).exists()) {
                 link(&kept.dir.join(name), &path.join(name))?;
@@ -924,29 +938,14 @@ impl Kept {
         Ok(fs::remove_dir_all(dir)?)
     }
 
-    /// Hold these files, with the caller's own in place of some of them.
-    pub(crate) fn lay(
-        &mut self,
-        source: &Source,
-        files: &Files,
-        own: &BTreeMap<String, Vec<u8>>,
-    ) -> Result<()> {
+    pub(crate) fn lay(&mut self, source: &Source, files: &Files) -> Result<()> {
         // Interrupted halfway, the folder is laid out again from nothing.
         let _ = fs::remove_file(&self.list);
-        let mut now = files.clone();
-        for (path, body) in own {
-            ensure!(source_path(path), "unsupported file name: {path}");
-            let mode = files
-                .get(path)
-                .map_or_else(|| "100644".into(), |f| f.1.clone());
-            // Never mistaken for one of Git's own names.
-            now.insert(path.clone(), (format!("own-{}", hash(body)?), mode));
-        }
-        source.lay(&self.dir, &self.was, &now, own)?;
-        let stamps = now.keys().map(|p| (p, stamp(&self.dir.join(p))));
+        source.lay(&self.dir, &self.was, files)?;
+        let stamps = files.keys().map(|p| (p, stamp(&self.dir.join(p))));
         let laid: BTreeMap<_, _> = stamps.collect();
-        save(&self.list, &(&now, laid))?;
-        self.was = now;
+        save(&self.list, &(files, laid))?;
+        self.was = files.clone();
         Ok(())
     }
 
@@ -1469,7 +1468,7 @@ fn run_on(
                                 files.extend(check.base.as_ref().unwrap_or(&check.files).clone());
                             }
                             let mut kept = Kept::take(memory, &group.id, &group.keep)?;
-                            kept.lay(&room.source, &files, &BTreeMap::new())?;
+                            kept.lay(&room.source, &files)?;
                             if room.first(group, &kept.dir, &own)? {
                                 let seconds = began.elapsed().as_secs();
                                 let row = json!({"id":group.id,"seconds":seconds});

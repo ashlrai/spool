@@ -203,6 +203,10 @@ fn stopped() -> bool {
     STOPPED.load(Ordering::Relaxed)
 }
 
+pub(crate) fn lent() -> impl Iterator<Item = (&'static str, &'static PathBuf)> {
+    LENT.get().into_iter().flatten().map(|(k, v)| (*k, v))
+}
+
 /// Give all programs from now on these variables, such as another home folder.
 pub(crate) fn lend(variables: Vec<(&'static str, PathBuf)>) {
     let _ = LENT.set(variables);
@@ -585,7 +589,7 @@ pub(crate) fn command(argv: &[String], cwd: &Path, pass_env: &[String]) -> Resul
             command.env(key, value);
         }
     }
-    command.envs(LENT.get().into_iter().flatten().map(|(k, v)| (k, v)));
+    command.envs(lent());
     Ok(command)
 }
 
