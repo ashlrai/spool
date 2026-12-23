@@ -19,7 +19,13 @@ Handoffs  0
 Writer    claude
 ```
 
-The app, your [phone](phone.md) and a [chat](chat.md) have the same leader.
+The app, your [phone](phone.md) and a [chat](chat.md) have the same leader. In the app it
+stands beside every page:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/leader-dark.svg">
+  <img src="images/leader.svg" width="400" alt="Somebody asks: What should run next? Opus 5.6 answers that nine jobs wait, most of them for Claude Opus, and that Grok and Qwen have room for the small ones.">
+</picture>
 
 **Action** names a place to go: `status`, `queue`, `agents`, `usage`, `changes`,
 `refresh`, `pause`, `resume`, `checkpoint`, `drain` or `none`. `verified` only means
