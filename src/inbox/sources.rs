@@ -530,6 +530,7 @@ impl<'a> See<'a> {
     /// One entry for all workers of a tool, or of a key, on a computer.
     fn sign_ins(&self) -> Vec<Entry> {
         let ledger = Ledger::load(self.state).unwrap_or_default();
+        let keys = crate::vault::names();
         let mut out = BTreeMap::<_, Vec<_>>::new();
         for id in sign_ins::needed(self.pool, &ledger) {
             // Those that are off need no sign-in.
@@ -547,7 +548,29 @@ impl<'a> See<'a> {
             let ended = ledger.signed_out[host][tool];
             let check = ["access", "--refresh", "--host", host];
             let key = holdings::key_from(tool).filter(|_| !sign_ins::signs_in(tool));
-            let (name, place) = (key.unwrap_or(topology::title(tool)), on(host));
+            let (name, place) = (
+                key.map_or(topology::title(tool), |(_, maker)| maker),
+                on(host),
+            );
+            let replacement = sign_ins::vault_key(self.pool, host, tool)
+                .filter(|name| keys.iter().any(|kept| kept == name));
+            let account = replacement.and_then(|_| {
+                self.data["accounts"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|row| {
+                        row["workers"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .any(|worker| {
+                                worker
+                                    .as_str()
+                                    .is_some_and(|id| ids.iter().any(|found| found == id))
+                            })
+                    })
+            });
             // Only some tools can say that somebody is signed in.
             let done = if ended.told {
                 format!("{name} works again on {place}.")
@@ -557,7 +580,11 @@ impl<'a> See<'a> {
             let (ask, why, label) = if key.is_some() {
                 (
                     format!("Replace the key of {name} on {place}."),
-                    "It was refused, so its agents cannot work.",
+                    if replacement.is_some() {
+                        "The provider refused the key in Spool's vault, so its agents cannot work."
+                    } else {
+                        "The provider refused the key. Replace it where the tool gets it, outside Spool's vault."
+                    },
                     "I replaced it",
                 )
             } else {
@@ -569,7 +596,15 @@ impl<'a> See<'a> {
             };
             let mut answers =
                 Vec::from_iter(key.is_none().then(|| sign_in(tool, host, done.clone())));
-            answers.push(Answer::new("done", label, &check).slow("Checking…", done));
+            if let Some(key) = replacement {
+                answers.push(Answer::open(
+                    "Enter the new key",
+                    "key",
+                    &["vault", "set", "--replace", key],
+                ));
+            } else {
+                answers.push(Answer::new("done", label, &check).slow("Checking…", done));
+            }
             let off = ["pool", "--off", &ids.join(",")];
             answers.push(Answer::new("off", "Do without it", &off));
             Entry {
@@ -579,6 +614,10 @@ impl<'a> See<'a> {
                 answers,
                 provider: Some(tool.into()),
                 host: Some(host.into()),
+                account: account
+                    .and_then(|row| row["id"].as_str())
+                    .map(str::to_owned),
+                key: replacement.map(str::to_owned),
                 ..Entry::new("signin", &format!("{tool}-{host}"), ask, why)
             }
         };
