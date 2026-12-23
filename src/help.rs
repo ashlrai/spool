@@ -1,8 +1,9 @@
 //! How people and agents find the right command: help in groups, an example
 //! for every command, and answers to mistakes that say what to type instead.
 use crate::spec::{Pool, read};
-use crate::{Cli, Permissions, factories, models, overview, service, show};
+use crate::{Cli, Permissions, docs, factories, models, overview, service, show};
 use anyhow::Result;
+use clap::builder::styling::{Style, Styles};
 use clap::error::{ContextKind, ErrorKind};
 use clap::{Command, CommandFactory, FromArgMatches};
 use serde_json::{Value, json};
@@ -17,7 +18,7 @@ use std::{
 /// What people want to do, and the commands for it. What is used most comes
 /// first. Clap has one heading for all commands.
 const GROUPS: [(&str, &str); 9] = [
-    ("Start", "up init access doctor"),
+    ("Start", "up init docs access doctor"),
     ("Work", "queue service run plan patch batch resume settle"),
     ("Watch", "status activity factories trace analytics remote"),
     ("Talk", "lead team words"),
@@ -27,7 +28,7 @@ const GROUPS: [(&str, &str); 9] = [
     ),
     (
         "Improve",
-        "improve check prove news upkeep experiment cycle community",
+        "improve check prove news upkeep changelog experiment cycle community",
     ),
     ("Keys and accounts", "vault account as"),
     ("Computers", "compute storage peer"),
@@ -52,12 +53,17 @@ fn examples(path: &str) -> Vec<&'static str> {
     EXAMPLES.lines().filter(fits).collect()
 }
 
+/// How a heading looks in a terminal, and a word to type.
+pub fn styles() -> (Style, Style) {
+    let styles = Styles::styled();
+    (*styles.get_header(), *styles.get_literal())
+}
+
 /// The command line with groups and examples. Making it takes longer than
 /// most commands do, so it waits until somebody needs help.
 fn helpful(person: bool) -> Command {
     let cmd = Cli::command();
-    let styles = cmd.get_styles();
-    let (head, bold) = (*styles.get_header(), *styles.get_literal());
+    let (head, bold) = styles();
     let cmd = each(cmd, "spool", &|cmd, path| {
         let more = cmd.get_after_help().map(|text| format!("{text}\n\n"));
         let more = more.unwrap_or_default();
@@ -87,7 +93,9 @@ fn helpful(person: bool) -> Command {
     ))
     .after_help(
         "spool COMMAND --help shows examples and options.\n\
-         In a pipe the answer is JSON. Exit code 0 means the command worked, \
+         spool docs --find WORDS shows how to do something.\n\
+         In a pipe the answer is JSON, from docs and changelog Markdown.\n\
+         Exit code 0 means the command worked, \
          1 that its run failed or has to wait, and 2 an error.",
     )
 }
@@ -102,6 +110,55 @@ fn all<'a>(cmd: &'a Command, path: &str) -> Vec<(String, &'a Command)> {
             [(path, sub)].into_iter().chain(below)
         })
         .collect()
+}
+
+/// A command for those who look for one.
+pub struct One {
+    pub path: String,
+    pub about: String,
+    pub example: &'static str,
+    /// All else its help has to say.
+    pub more: String,
+}
+
+pub fn every() -> Vec<One> {
+    let root = Cli::command();
+    let one = |(path, cmd): (String, &Command)| {
+        let mut more = examples(&path).join(" ");
+        for arg in cmd.get_arguments() {
+            let help = arg.get_help().cloned().unwrap_or_default();
+            more += &format!(" {} {help}", arg.get_id());
+        }
+        One {
+            about: cmd.get_about().cloned().unwrap_or_default().to_string(),
+            example: examples(&path).first().copied().unwrap_or_default(),
+            more,
+            path,
+        }
+    };
+    all(&root, "spool").into_iter().map(one).collect()
+}
+
+/// The command that was typed, without what belongs to it.
+fn typed(args: &[OsString]) -> String {
+    let (mut cmd, mut path) = (&Cli::command(), "spool".to_owned());
+    for name in args.iter().skip(1).filter_map(|arg| arg.to_str()) {
+        if let Some(sub) = cmd.find_subcommand(name) {
+            path = format!("{path} {name}");
+            cmd = sub;
+        }
+    }
+    path
+}
+
+/// What to type to read about it.
+fn page(command: &str) -> Option<String> {
+    Some(format!("spool docs {}", docs::about(command)?))
+}
+
+/// The page for whoever ran into an error.
+pub fn after_error() -> Option<String> {
+    page(&typed(&env::args_os().collect::<Vec<_>>()))
 }
 
 /// The command a word stands for although none is called that: one that is
@@ -180,7 +237,7 @@ fn mistake(err: &clap::Error, args: &[OsString]) -> Value {
     let example = lines.iter().find(|line| line.contains(about));
     json!({
         "error": error, "closest": near, "example": example.or(lines.first()),
-        "help": format!("{path} --help"),
+        "help": format!("{path} --help"), "docs": page(&path),
     })
 }
 
@@ -208,7 +265,11 @@ fn understand(args: &[OsString], person: bool) -> Result<Cli, ExitCode> {
         Err(err) => err,
     };
     if let DisplayHelp | DisplayVersion | DisplayHelpOnMissingArgumentOrSubcommand = err.kind() {
-        let text = err.render().ansi().to_string();
+        let mut text = err.render().ansi().to_string();
+        if let Some(page) = page(&typed(args)).filter(|_| err.kind() != DisplayVersion) {
+            let head = styles().0;
+            text += &format!("\n{head}Read more:{head:#}\n  {page}\n");
+        }
         let text = if person { show::wrap(&text) } else { text };
         // This leaves the colors out where nobody would see them.
         let _ = Command::new("spool").override_help(text).print_help();
@@ -240,7 +301,8 @@ fn answer(wrong: &Value) -> String {
     if let Some(example) = said("example") {
         text += &format!("\n\n  {example}\n");
     }
-    text + &format!("\nMore with {}", said("help").unwrap_or_default())
+    text += &format!("\nMore with {}", said("help").unwrap_or_default());
+    text + &said("docs").map_or(String::new(), |page| format!(" and {page}"))
 }
 
 /// What `spool` alone says: what it is, and what to do next in this folder.
@@ -317,6 +379,9 @@ const EXAMPLES: &str = r#"spool up
 spool up trial --model qwen3:4b
 spool init factory --all-in --track claude-cli,codex --connect claude,codex
 spool init factory --model qwen3:4b
+spool docs
+spool docs queue
+spool docs --find "use two accounts"
 spool access
 spool access --refresh --fleet
 spool doctor --all-in
@@ -472,6 +537,9 @@ spool upkeep apply --tool codex --expect-current 1.2.0 --expect-available 1.3.0
 spool upkeep maintain --if-due
 spool upkeep disable
 spool upkeep self check --kind cli
+spool changelog
+spool changelog 0.1.9
+spool changelog --all
 spool experiment experiment.json --out results
 spool cycle cycle.json --out results
 spool community list
@@ -583,6 +651,7 @@ mod tests {
         let whole = [
             "context",
             "feed",
+            "find",
             "hint",
             "improve-test",
             "pin",
@@ -655,7 +724,7 @@ mod tests {
         assert_eq!(
             ask("spool config"),
             json!({"error": "there is no command config", "closest": null,
-                "example": null, "help": "spool --help"})
+                "example": null, "help": "spool --help", "docs": null})
         );
     }
 }
