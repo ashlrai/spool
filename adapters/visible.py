@@ -186,8 +186,8 @@ _BUTTONS = r"""
 _METERS = r"""
     const labels = ALLOWED_LABELS;
     const dialogs = Array.from(document.querySelectorAll('[role="dialog"]')).filter(d =>
-        visible(d) && Array.from(d.querySelectorAll('h1,h2,h3,h4,h5,h6,[role="heading"]'))
-            .some(h => visible(h) && h.closest('[role="dialog"]') === d && text(h) === 'Usage'));
+        Array.from(d.querySelectorAll('h1,h2,h3,h4,h5,h6,[role="heading"]'))
+            .some(h => text(h) === 'Usage' && h.closest('[role="dialog"]') === d && visible(h)) && visible(d));
     if (dialogs.length !== 1) return '';
     const dialog = dialogs[0];
     if (dialog.closest('[aria-busy="true"]') || dialog.querySelector('[aria-busy="true"]')) return '';
