@@ -136,6 +136,26 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.freed("--free", 0, hours=1), {"checks"})
         self.assertEqual(list(self.checks.iterdir()), [])
 
+    def test_only_the_first_entry_decides_whether_a_folder_is_empty(self):
+        objects = self.root / "clones/app/.git/objects"
+        objects.mkdir(parents=True)
+        cache = self.cache(objects)
+        shutil.rmtree(self.root / "clones/app")
+        for n in range(3):
+            (self.root / f"clones/other{n}").mkdir()
+        scanned = []
+
+        def entries(path):
+            def reading():
+                for n in range(3):
+                    scanned.append(1)
+                    yield object()
+            return contextlib.closing(reading())
+
+        with patch.object(storage.os, "scandir", entries):
+            self.assertTrue(storage.gone(str(cache), cache.name))
+        self.assertEqual(scanned, [1])
+
     def test_a_check_cache_stays_unless_its_repository_is_known_to_be_gone(self):
         (self.root / "clones/other").mkdir(parents=True)
         (self.root / "disk").mkdir()
