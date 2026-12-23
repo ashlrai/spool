@@ -448,6 +448,18 @@ class UpkeepTests(unittest.TestCase):
             u.ensure_stopped(self.claude, self.root)
         self.assertEqual(path.call_count, 0)
 
+    def test_ensure_stopped_matches_paths_with_repeated_separators(self):
+        for image in (
+            str(self.claude.path.parent) + os.sep * 2 + self.claude.path.name,
+            str(self.home) + os.sep * 2 + os.path.join(".local", "share", "claude", "versions", "2.1.126"),
+        ):
+            with (
+                self.subTest(image=image),
+                patch.object(u, "process_images", return_value=[image]),
+                self.assertRaisesRegex(u.Refusal, "process_running"),
+            ):
+                u.ensure_stopped(self.claude, self.root)
+
     @unittest.skipIf(os.name == "nt", "macOS app and native symlink layouts")
     def test_claude_single_binary_and_new_signed_bundle_layout(self):
         versions = self.home / ".local/share/claude/versions"

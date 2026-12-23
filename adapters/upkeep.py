@@ -686,14 +686,13 @@ def ensure_stopped(install, cwd, scan=None):
     images = (scan or process_images)(cwd)
     require(images, "process_state_unavailable")
     for image in images:
-        norm = os.path.normcase(image.strip())
+        norm = os.path.normcase(os.path.normpath(image.strip()))
         # When only a process title is available, err on the side of waiting.
         # A complete path outside these roots belongs to a separate install.
         if os.path.isabs(norm):
-            trimmed = norm.rstrip(sep) or sep
-            busy = trimmed in exact or trimmed.startswith(prefixes)
+            busy = norm in exact or norm.startswith(prefixes)
         else:
-            busy = norm.rstrip(sep).rsplit(sep, 1)[-1] in aliases
+            busy = norm.rsplit(sep, 1)[-1] in aliases
         if shipit and shipit in norm and shipit in norm.split(sep):
             busy = True
         require(not busy, "process_running")
