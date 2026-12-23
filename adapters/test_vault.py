@@ -600,6 +600,14 @@ class VaultTests(unittest.TestCase):
         self.assertIn("KEY", error)
         self.assertIn(self.host, error)
 
+    def test_an_unexpected_host_header_names_the_expected_values(self):
+        port = self.door.server_address[1]
+        reply = self.ask(Host="evil.example", Authorization=TICKET)
+        error = json.loads(reply.read())["error"]
+        self.assertEqual(reply.status, 400)
+        self.assertIn(f"127.0.0.1:{port}", error)
+        self.assertIn(f"localhost:{port}", error)
+
     def test_it_ends_with_the_program_that_started_it(self):
         path = Path(vault.__file__)
         with subprocess.Popen(

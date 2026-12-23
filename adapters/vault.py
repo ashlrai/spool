@@ -218,7 +218,7 @@ class Door(BaseHTTPRequestHandler):
         port = self.server.server_address[1]
         hosts = self.headers.get_all("Host", ())
         if len(hosts) != 1 or hosts[0] not in (f"127.0.0.1:{port}", f"localhost:{port}"):
-            raise Refused(400, "unexpected Host header")
+            raise Refused(400, f"send one Host header set to 127.0.0.1:{port} or localhost:{port}")
         if "websocket" in self.headers.get("Upgrade", "").lower():
             raise Refused(501, "WebSockets are not supported")
         # A query may follow the host at once, as in a rewritten Location.
