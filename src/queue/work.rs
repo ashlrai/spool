@@ -603,7 +603,15 @@ fn prepare(
             let more = history.took_over((pool, &picked), &choice.action, ledger, family, at);
             choice.why += &more.unwrap_or_default();
             let desk = &mut cache.desk;
-            if let Some(waits) = engine.worth_waiting(&choice, &costs, ledger, at, desk)? {
+            // Nobody waits for what the improvement loop writes, but a place of a plan that
+            // stays empty is lost.
+            let at_once = e.priority == 0
+                && family.split('-').next() == Some("improve")
+                && engine.included(&pool.actions[&choice.action])
+                && costs.mostly_good(&choice.action);
+            if !at_once
+                && let Some(waits) = engine.worth_waiting(&choice, &costs, ledger, at, desk)?
+            {
                 let mut next = e.clone();
                 next.set(Status::Queued, None);
                 next.why = Some(waits.why.clone());

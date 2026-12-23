@@ -470,8 +470,7 @@ impl Engine<'_> {
         } else {
             self.deadline(action, ledger, at)
         };
-        let plan = |key: &String| matches!(billing(self.pool, key), "subscription" | "credit");
-        let included = workers(action).any(plan);
+        let included = self.included(action);
         let all_in = self.permissions.all_in;
         let early = |key: &String| ledger.early.contains(&self.pool.resources[key].group);
         let rank = match deadline {
@@ -481,6 +480,12 @@ impl Engine<'_> {
             None => 3,
         };
         (rank, deadline.unwrap_or(u64::MAX), all_in && !included)
+    }
+
+    /// Whether it draws on a plan or a credit that is there anyway.
+    pub(crate) fn included(&self, action: &Action) -> bool {
+        let plan = |key: &String| matches!(billing(self.pool, key), "subscription" | "credit");
+        workers(action).any(plan)
     }
 
     pub(crate) fn paid(&self, action: &Action) -> bool {
