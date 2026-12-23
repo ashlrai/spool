@@ -1,0 +1,1167 @@
+//! What waits for a person, and what an answer does. Every agent is an offline
+//! test double.
+#[path = "support/worker.rs"]
+mod worker;
+
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::Write,
+    path::Path,
+    process::{Command, Output, Stdio},
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+/// It says what a test put into `says` for it, one line for each call, and
+/// otherwise makes the right change.
+const WORKER: &str = r#"
+import json, os, sys, time
+from pathlib import Path
+root, name = Path(__file__).parent, sys.argv[1]
+request = json.load(sys.stdin)
+with (root/'calls').open('a', encoding='utf-8') as log:
+    log.write(json.dumps(dict(name=name, goal=request['goal'], worker=os.environ.get('SPOOL_WORKER'))) + '\n')
+end = time.monotonic() + 15
+while (root/'hold').exists() and time.monotonic() < end:
+    time.sleep(0.02)
+says = root/'says'
+lines = says.read_text(encoding='utf-8').splitlines() if says.exists() else []
+if lines:
+    says.write_text('\n'.join(lines[1:]), encoding='utf-8')
+if lines and lines[0] == 'lost':
+    print('{"version":1,"status":"uncertain","stage":"transport"}')
+    sys.exit(70)
+print(lines[0] if lines else json.dumps(dict(brief='edit', edits={'code':'fixed'})))
+"#;
+
+const QUESTION: &str = "I looked at both.\n\n**Ask the operator:** Which name should it get?\n\
+    I would take quiet.\n- quiet\n- silent";
+
+fn now() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.unwrap().as_secs()
+}
+
+struct Factory(tempfile::TempDir);
+
+impl Factory {
+    /// One account with one slot for each name. The first is the default. One
+    /// called `paid` costs money for each call.
+    fn new(names: &[&str]) -> Self {
+        let factory = Self(tempfile::tempdir().unwrap());
+        let script = factory.root().join("stand-in.py");
+        fs::write(&script, WORKER).unwrap();
+        fs::write(factory.root().join("code"), "broken").unwrap();
+        let (mut groups, mut resources, mut actions) = (json!({}), json!({}), json!({}));
+        for name in names {
+            let billing = if *name == "paid" {
+                "api"
+            } else {
+                "subscription"
+            };
+            groups[name] = json!({"billing":billing,"limit":30,"slots":1});
+            resources[name] = json!({"command":worker::command(&script, &[name]),"group":name,
+                "units":1,"context_bytes":8192});
+            actions[name] = json!({"writer":name});
+        }
+        let pool = json!({"version":1,"default":names[0],"groups":groups,
+            "resources":resources,"actions":actions});
+        factory.write("pool.json", &pool);
+        factory
+    }
+
+    fn root(&self) -> &Path {
+        self.0.path()
+    }
+
+    fn read(&self, file: &str) -> Value {
+        serde_json::from_slice(&fs::read(self.root().join(file)).unwrap()).unwrap()
+    }
+
+    fn write(&self, file: &str, data: &Value) {
+        let path = self.root().join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, data.to_string()).unwrap();
+    }
+
+    fn change(&self, file: &str, change: impl FnOnce(&mut Value)) {
+        let mut data = self.read(file);
+        change(&mut data);
+        self.write(file, &data);
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
+        // These tests can run inside of a worker themselves.
+        command.current_dir(self.root()).args(args);
+        command.env_remove("SPOOL_WORKER");
+        command
+    }
+
+    fn told(&self, mut command: Command, data: &Value) -> Output {
+        command.stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut child = command.stderr(Stdio::piped()).spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let _ = stdin.write_all(data.to_string().as_bytes());
+        drop(stdin);
+        child.wait_with_output().unwrap()
+    }
+
+    fn json(&self, args: &[&str]) -> Value {
+        let out = self.command(args).output().unwrap();
+        assert!(out.status.success(), "{args:?} {out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+
+    /// The same with private words on stdin.
+    fn say(&self, args: &[&str], text: &str) -> Value {
+        let out = self.told(self.command(args), &json!({"text":text}));
+        assert!(out.status.success(), "{args:?} {out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+
+    fn refused(&self, args: &[&str]) -> String {
+        why(&self.command(args).output().unwrap())
+    }
+
+    fn add(&self, id: &str, more: Value) {
+        let mut mission = json!({"version":1,"family":"fix","goal":id,"root":".",
+            "files":["code"],"writable":["code"],"timeout_ms":20000,"budget":2,
+            "verify":["sh","-c","grep -qx fixed code"]});
+        for (key, value) in more.as_object().into_iter().flatten() {
+            mission[key] = value.clone();
+        }
+        self.write("m.json", &mission);
+        self.json(&["queue", "add", "m.json", "--id", id]);
+    }
+
+    /// What the next calls say.
+    fn says(&self, replies: &[Value]) {
+        let lines: Vec<_> = replies.iter().map(Value::to_string).collect();
+        fs::write(self.root().join("says"), lines.join("\n")).unwrap();
+    }
+
+    fn work(&self) {
+        self.json(&["queue", "work", "--allow", "subscription"]);
+    }
+
+    fn job(&self, id: &str) -> Value {
+        self.json(&["queue", "status", id])
+    }
+
+    /// As if this had become of it.
+    fn became(&self, id: &str, status: &str, reason: &str) {
+        self.change(&format!(".spool/queue/jobs/{id}/receipt.json"), |receipt| {
+            receipt["status"] = json!(status);
+            receipt["reason"] = json!(reason);
+        });
+    }
+
+    fn calls(&self) -> Vec<Value> {
+        let log = fs::read_to_string(self.root().join("calls")).unwrap_or_default();
+        log.lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    fn inbox(&self) -> Vec<Value> {
+        self.json(&["inbox"])["entries"].as_array().unwrap().clone()
+    }
+
+    fn kinds(&self) -> Vec<String> {
+        let kind = |entry: &Value| entry["kind"].as_str().unwrap().to_owned();
+        self.inbox().iter().map(kind).collect()
+    }
+
+    /// The only entry of this kind.
+    fn entry(&self, kind: &str) -> Value {
+        let mut all = self.inbox();
+        all.retain(|entry| entry["kind"] == kind);
+        assert_eq!(all.len(), 1, "{kind}: {all:?}");
+        all.remove(0)
+    }
+
+    fn answer(&self, entry: &Value, answer: &str) -> Value {
+        self.json(&["inbox", "answer", entry["id"].as_str().unwrap(), answer])
+    }
+
+    /// Work until the test is done, as long as a shift would.
+    fn shift(&self) -> Shift<'_> {
+        let args = [
+            "queue",
+            "work",
+            "--allow",
+            "subscription",
+            "--for-seconds",
+            "60",
+        ];
+        let child = self.command(&args).stdout(Stdio::null()).spawn().unwrap();
+        self.until("a shift", || {
+            self.json(&["status"])["queue"]["consumer_active"] == true
+        });
+        Shift(self, child)
+    }
+
+    fn until(&self, what: &str, done: impl Fn() -> bool) {
+        let end = Instant::now() + Duration::from_secs(15);
+        while !done() {
+            assert!(Instant::now() < end, "no {what}: {:?}", self.inbox());
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+struct Shift<'a>(&'a Factory, std::process::Child);
+
+impl Drop for Shift<'_> {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(self.0.root().join("hold"));
+        let _ = self.0.command(&["queue", "stop"]).output();
+        let _ = self.1.wait();
+    }
+}
+
+fn why(out: &Output) -> String {
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let error: Value = serde_json::from_slice(&out.stderr).unwrap();
+    error["error"].as_str().unwrap().into()
+}
+
+/// What can be answered, by the names of the answers.
+fn answers(entry: &Value) -> Vec<&str> {
+    let all = entry["answers"].as_array().unwrap().iter();
+    all.map(|a| a["id"].as_str().unwrap()).collect()
+}
+
+fn labels(entry: &Value) -> Vec<&str> {
+    let all = entry["answers"].as_array().unwrap().iter();
+    all.map(|a| a["label"].as_str().unwrap()).collect()
+}
+
+#[test]
+fn a_job_asks_waits_and_goes_on_with_the_answer() {
+    let f = Factory::new(&["a"]);
+    f.add("name", json!({}));
+    f.says(&[json!({"brief":QUESTION,"edits":{}})]);
+    f.work();
+    let job = f.job("name");
+    assert_eq!(
+        (&job["status"], &job["reason"], &job["units"]),
+        (&json!("held"), &json!("asked"), &json!(1))
+    );
+    // There is nothing to try again. It is about the answer.
+    assert_eq!(f.kinds(), ["question"]);
+    let entry = f.entry("question");
+    assert_eq!(
+        entry["ask"],
+        "Which name should it get?\nI would take quiet."
+    );
+    assert_eq!(entry["why"], "Its job waits for your answer.");
+    assert_eq!(
+        (&entry["from"], &entry["job"], &entry["waiting"]),
+        (&json!("a"), &json!("name"), &json!(1))
+    );
+    assert_eq!(labels(&entry), ["quiet", "silent", "You decide"]);
+    assert_eq!(entry["text"]["label"], "Say something else");
+
+    f.answer(&entry, "2");
+    assert_eq!(f.job("name")["status"], "queued");
+    f.work();
+    assert_eq!(f.job("name")["status"], "verified");
+    assert_eq!(f.kinds(), [""; 0]);
+    let calls = f.calls();
+    assert_eq!(calls.len(), 2);
+    let goal = calls[1]["goal"].as_str().unwrap();
+    let told = "An agent asked: Which name should it get?\n  I would take quiet.\n  \
+        The operator answers: silent";
+    assert!(goal.contains(told), "{goal}");
+}
+
+#[test]
+fn a_question_beside_a_change_stops_nothing() {
+    let f = Factory::new(&["a"]);
+    f.add("name", json!({}));
+    f.says(&[json!({"brief":QUESTION,"edits":{"code":"fixed"}})]);
+    f.work();
+    assert_eq!(f.job("name")["status"], "verified");
+    // What it did becomes the text of a commit, so the question is no part of it.
+    let record = f.read(".spool/runs/q-name/record.json");
+    let brief = &record["replies"]["1-writer-a"]["brief"];
+    assert_eq!(brief, "I looked at both.");
+    let entry = f.entry("question");
+    assert_eq!(entry["waiting"], 0);
+    assert_eq!(labels(&entry), ["quiet", "silent", "Leave it as it is"]);
+    // Its job is over, so another one does what the answer says.
+    let id = entry["id"].as_str().unwrap();
+    f.say(&["inbox", "answer", id], "Neither. Take calm.");
+    let again = f.job("name-r2");
+    assert_eq!(
+        (&again["status"], &again["revises"]),
+        (&json!("queued"), &json!("name"))
+    );
+    f.says(&[json!({"brief":"edit","edits":{"code":"fixed\n"}})]);
+    f.work();
+    let calls = f.calls();
+    let goal = calls[1]["goal"].as_str().unwrap();
+    assert!(
+        goal.contains("The operator answers: Neither. Take calm."),
+        "{goal}"
+    );
+}
+
+#[test]
+fn no_job_waits_for_an_answer_that_it_could_not_use() {
+    let f = Factory::new(&["a"]);
+    f.add("name", json!({"budget":1}));
+    f.says(&[json!({"brief":QUESTION,"edits":{}})]);
+    f.work();
+    // Its last call is gone, so it failed. The answer makes a new job.
+    assert_eq!(f.job("name")["status"], "failed");
+    assert_eq!(f.kinds(), ["question"]);
+    let entry = f.entry("question");
+    assert_eq!(entry["waiting"], 0);
+    f.answer(&entry, "quiet");
+    assert_eq!(f.job("name-r2")["status"], "queued");
+    f.work();
+    assert_eq!(f.job("name-r2")["status"], "verified");
+    let calls = f.calls();
+    let goal = calls[1]["goal"].as_str().unwrap();
+    let told = "An earlier job with this goal failed. The operator says what to do differently.";
+    assert!(goal.contains(told), "{goal}");
+}
+
+#[test]
+fn another_way_to_settle_a_question_takes_it_away() {
+    let f = Factory::new(&["a"]);
+    for id in ["one", "two", "three"] {
+        f.add(id, json!({}));
+        f.says(&[json!({"brief":QUESTION,"edits":{}})]);
+        f.work();
+    }
+    assert_eq!(f.kinds(), ["question"; 3]);
+    f.json(&["queue", "note", "one", "Take calm"]);
+    f.json(&["queue", "retry", "two"]);
+    f.json(&["queue", "cancel", "three"]);
+    assert_eq!(f.kinds(), ["start"]);
+    assert_eq!(f.job("one")["status"], "queued");
+}
+
+#[test]
+fn an_agent_cannot_answer_for_a_person() {
+    let f = Factory::new(&["a"]);
+    f.add("name", json!({}));
+    f.says(&[json!({"brief":QUESTION,"edits":{}})]);
+    f.work();
+    // Whatever a worker starts has this too.
+    assert_eq!(f.calls()[0]["worker"], "1");
+    let id = f.entry("question")["id"].as_str().unwrap().to_owned();
+    let inside = |args: &[&str]| {
+        let mut command = f.command(args);
+        why(&command.env("SPOOL_WORKER", "1").output().unwrap())
+    };
+    let never = "an agent cannot answer for a person";
+    assert_eq!(inside(&["inbox", "answer", &id, "1"]), never);
+    assert_eq!(inside(&["inbox", "always", "question"]), never);
+    // Its own question goes out with what it says.
+    let instead = "end your answer with a line that starts with \"Ask the operator:\" instead";
+    assert_eq!(inside(&["ask", "May I?"]), instead);
+    assert_eq!(f.kinds(), ["question"]);
+}
+
+#[test]
+fn anybody_can_ask_and_the_same_command_brings_the_answer() {
+    let f = Factory::new(&["a"]);
+    let ask = [
+        "ask",
+        "Which name?",
+        "--choice",
+        "quiet",
+        "--choice",
+        "silent",
+        "--from",
+        "builder",
+    ];
+    let asked = f.json(&ask);
+    assert_eq!(asked["answer"], json!(null));
+    assert_eq!(f.json(&ask)["id"], asked["id"], "asked once");
+    let entry = f.entry("question");
+    assert_eq!(
+        (&entry["id"], &entry["from"], &entry["ask"]),
+        (&asked["id"], &json!("builder"), &json!("Which name?"))
+    );
+    assert_eq!(entry["waiting"], 0);
+    f.answer(&entry, "SILENT");
+    assert_eq!(f.kinds(), [""; 0]);
+    assert_eq!(f.json(&ask)["answer"], "silent");
+    let id = entry["id"].as_str().unwrap();
+    assert_eq!(
+        f.refused(&["inbox", "answer", id, "1"]),
+        "this is settled already"
+    );
+
+    // Private words need not be in the list of processes.
+    f.say(&["ask"], "May I use the network?");
+    let entry = f.entry("question");
+    assert_eq!(entry["from"], "agent");
+    f.say(&["inbox", "answer", entry["id"].as_str().unwrap()], "No.");
+    assert_eq!(f.say(&["ask"], "May I use the network?")["answer"], "No.");
+
+    // Nobody can fill the list.
+    for question in ["1?", "2?", "3?"] {
+        f.json(&["ask", question]);
+    }
+    assert!(
+        f.refused(&["ask", "4?"])
+            .starts_with("3 of your questions wait")
+    );
+    f.json(&["ask", "4?", "--from", "builder"]);
+    let long = "x".repeat(801);
+    assert!(f.refused(&["ask", &long]).contains("1 to 800 bytes"));
+    let five = ["--choice", "a"].repeat(5);
+    let five = [&["ask", "Which?"][..], &five].concat();
+    assert!(f.refused(&five).contains("4 choices"));
+}
+
+#[test]
+fn what_most_jobs_wait_for_comes_first_and_an_answer_lets_them_go_on() {
+    let f = Factory::new(&["a", "b", "paid"]);
+    f.json(&["pool", "--off", "b"]);
+    f.add("name", json!({}));
+    f.says(&[json!({"brief":QUESTION,"edits":{}})]);
+    f.work();
+    for id in ["one", "two"] {
+        f.add(id, json!({"allow_resources":["b"]}));
+    }
+    f.add("dear", json!({"allow_resources":["paid"]}));
+    f.add("odd", json!({"requires":["a-large-screen"]}));
+    let shift = f.shift();
+    f.until("rest", || f.kinds().len() == 4);
+    let all = f.inbox();
+    let about: Vec<_> = all.iter().map(|e| (&e["kind"], &e["waiting"])).collect();
+    assert_eq!(about[0], (&json!("off"), &json!(2)));
+    assert!(about[1..].iter().all(|(_, waiting)| **waiting == 1));
+
+    let nobody = f.entry("nobody");
+    assert_eq!(
+        (&nobody["job"], labels(&nobody)),
+        (&json!("odd"), vec!["Connect an account", "Cancel it"])
+    );
+    f.answer(&nobody, "cancel");
+    assert_eq!(f.job("odd")["status"], "cancelled");
+    // Who may spend money is chosen where the agents start.
+    let allow = f.entry("allow");
+    assert_eq!(allow["answers"][0]["open"], "work");
+    let only = f.refused(&["inbox", "answer", allow["id"].as_str().unwrap(), "1"]);
+    assert_eq!(only, "only you can do this. `spool inbox` says where");
+
+    let off = f.entry("off");
+    assert_eq!(labels(&off), ["Turn on b", "Not now"]);
+    f.answer(&off, "1");
+    f.until("work of b", || {
+        ["one", "two"]
+            .iter()
+            .all(|id| f.job(id)["status"] == "verified")
+    });
+    drop(shift);
+    // Nobody works any more, so it is one question for all that is left.
+    f.answer(&f.entry("question"), "quiet");
+    let start = f.entry("start");
+    assert_eq!(start["waiting"], 2);
+    assert_eq!(f.kinds(), ["start"]);
+    f.answer(&start, "go");
+    assert_eq!(f.kinds(), [""; 0]);
+}
+
+#[test]
+fn a_job_that_broke_off_is_tried_again_or_cancelled() {
+    let f = Factory::new(&["a"]);
+    for id in ["one", "two", "three"] {
+        f.add(id, json!({}));
+        f.became(id, "held", "execution_error");
+    }
+    assert_eq!(f.kinds(), ["held"; 3]);
+    // One answer for several of a kind. What is settled meanwhile is no reason to fail.
+    f.json(&["queue", "cancel", "three"]);
+    let done = f.json(&["inbox", "answer", "held-one,held-two,held-three", "retry"]);
+    assert_eq!(done["answered"], json!(["held-one", "held-two"]));
+    assert_eq!(f.job("one")["status"], "queued");
+    f.became("one", "held", "execution_error");
+    f.answer(&f.entry("held"), "Cancel it");
+    assert_eq!(f.job("one")["status"], "cancelled");
+
+    // A file that its check reads is not what it was.
+    let check = f.root().join("check");
+    fs::write(&check, "strict").unwrap();
+    f.add("four", json!({"verify_files":["check"]}));
+    fs::write(&check, "lax").unwrap();
+    f.work();
+    let entry = f.entry("changed");
+    assert_eq!(labels(&entry), ["I put it back", "Cancel it"]);
+    fs::write(&check, "strict").unwrap();
+    f.answer(&entry, "retry");
+    f.work();
+    assert_eq!(f.job("four")["status"], "verified");
+}
+
+#[test]
+fn a_kind_can_be_left_to_spool_and_taken_back() {
+    let f = Factory::new(&["a"]);
+    let on = |list: &Value, kind: &str| {
+        let rows = list["always"].as_array().unwrap();
+        rows.iter().find(|row| row["kind"] == kind).unwrap()["on"] == true
+    };
+    assert!(!on(&f.json(&["inbox", "always"]), "held"));
+    f.add("one", json!({}));
+    f.became("one", "held", "execution_error");
+    // All of it that waits is done at once.
+    assert!(on(&f.json(&["inbox", "always", "held"]), "held"));
+    assert_eq!(f.job("one")["status"], "queued");
+    // Then a shift does it.
+    f.became("one", "held", "execution_error");
+    assert_eq!(f.kinds(), [""; 0]);
+    f.change(".spool/inbox.json", |book| {
+        book["tries"]["held-one"] = json!([1, 1]);
+    });
+    f.work();
+    assert_eq!(f.job("one")["status"], "verified");
+
+    // One that breaks off again and again needs a person after all.
+    f.add("two", json!({}));
+    f.became("two", "held", "execution_error");
+    f.change(".spool/inbox.json", |book| {
+        book["tries"]["held-two"] = json!([2, now()]);
+    });
+    f.work();
+    assert_eq!(f.job("two")["status"], "held", "too soon");
+    f.change(".spool/inbox.json", |book| {
+        book["tries"]["held-two"] = json!([3, now()]);
+    });
+    let entry = f.entry("held");
+    let why = entry["why"].as_str().unwrap();
+    assert!(why.ends_with("Spool tried 3 times by itself."), "{why}");
+    f.answer(&entry, "retry");
+    f.became("two", "held", "execution_error");
+    assert_eq!(f.kinds(), [""; 0], "Spool has its tries again");
+    assert!(!on(&f.json(&["inbox", "always", "held", "--off"]), "held"));
+    assert_eq!(f.kinds(), ["held"]);
+
+    // What only goes does not come back once a person wants to be asked again.
+    f.answer(&f.entry("held"), "cancel");
+    let fail = |id: &str| {
+        f.add(id, json!({"budget":1}));
+        f.says(&[json!({"brief":"edit","edits":{"code":"wrong"}})]);
+        f.work();
+        assert_eq!(f.job(id)["status"], "failed");
+    };
+    f.json(&["inbox", "always", "failed"]);
+    fail("three");
+    assert_eq!(f.kinds(), [""; 0]);
+    f.json(&["inbox", "always", "failed", "--off"]);
+    assert_eq!(f.kinds(), [""; 0]);
+    fail("four");
+    assert_eq!(f.entry("failed")["job"], "four");
+
+    // Money, sign-ins and what others may do stay with a person.
+    for kind in [
+        "signin", "allow", "off", "policy", "outbox", "proposal", "start",
+    ] {
+        let why = f.refused(&["inbox", "always", kind]);
+        assert!(
+            why.starts_with("Spool can answer only these by itself: held, "),
+            "{why}"
+        );
+    }
+}
+
+#[test]
+fn agents_decide_their_own_questions_once_a_person_says_so() {
+    let f = Factory::new(&["a"]);
+    f.json(&["inbox", "always", "question"]);
+    let asked = f.json(&["ask", "Which name?", "--from", "builder"]);
+    let told = "Decide this yourself, within what you may already do, and say how you decided.";
+    assert_eq!(asked["answer"], told);
+    f.add("name", json!({}));
+    f.says(&[json!({"brief":QUESTION,"edits":{}})]);
+    let shift = f.shift();
+    f.until("work", || f.calls().len() == 1);
+    drop(shift);
+    assert_eq!(f.job("name")["reason"], "asked");
+    assert_eq!(f.kinds(), [""; 0]);
+    // The next shift begins with it.
+    f.work();
+    assert_eq!(f.job("name")["status"], "verified");
+    assert!(f.calls()[1]["goal"].as_str().unwrap().contains(told));
+}
+
+#[test]
+fn a_job_that_failed_is_let_go_or_done_again_with_new_words() {
+    let f = Factory::new(&["a"]);
+    let wrong = json!({"brief":"edit","edits":{"code":"wrong"}});
+    for id in ["one", "two"] {
+        f.add(id, json!({"budget":1}));
+        f.says(std::slice::from_ref(&wrong));
+        f.work();
+        assert_eq!(f.job(id)["status"], "failed");
+    }
+    assert_eq!(f.kinds(), ["failed"; 2]);
+    // The app gets no job again that is over. It still hears what waits.
+    let few = f.json(&["status", "--jobs", "--since", &u64::MAX.to_string()]);
+    assert_eq!(few["queue"]["jobs"], json!([]));
+    assert_eq!(few["inbox"], f.json(&["status", "--jobs"])["inbox"]);
+    assert_eq!(few["inbox"]["entries"].as_array().unwrap().len(), 2);
+    f.json(&["inbox", "answer", "failed-one", "go"]);
+    let entry = f.entry("failed");
+    assert_eq!(entry["job"], "two");
+    assert_eq!(labels(&entry), ["Let it go", "See what happened"]);
+    // Nothing has to be read before it, so the words can come from anywhere.
+    let id = entry["id"].as_str().unwrap();
+    f.say(&["inbox", "answer", id], "Write fixed.");
+    assert_eq!(f.kinds(), ["start"]);
+    f.work();
+    let calls = f.calls();
+    let goal = calls.last().unwrap()["goal"].as_str().unwrap();
+    assert!(
+        goal.contains("what to do differently.\n- Write fixed."),
+        "{goal}"
+    );
+
+    // It is a change that was sent back, so somebody wants to see it.
+    let entry = f.entry("review");
+    assert_eq!(entry["job"], "two-r2");
+    assert_eq!(labels(&entry), ["It is good", "See the change"]);
+    let id = entry["id"].as_str().unwrap();
+    f.say(&["inbox", "answer", id], "End it with a new line.");
+    f.says(&[wrong.clone(), wrong]);
+    f.work();
+    // A failed one goes back to where it came from. Its own change is no start.
+    let entry = f.entry("failed");
+    assert_eq!(
+        entry["text"]["run"],
+        json!(["queue", "revise", "two-r2", "--id", "two-r4"])
+    );
+    f.answer(&entry, "1");
+    assert_eq!(f.kinds(), [""; 0]);
+    // After a week nobody comes back to it.
+    f.add("three", json!({"budget":1}));
+    f.says(&[json!({"brief":"edit","edits":{"code":"wrong"}})]);
+    f.work();
+    assert_eq!(f.kinds(), ["failed"]);
+    f.change(".spool/queue/jobs/three/receipt.json", |receipt| {
+        receipt["updated_at"] = json!(now() - 8 * 24 * 3600);
+    });
+    assert_eq!(f.kinds(), [""; 0]);
+}
+
+#[test]
+fn a_call_that_broke_off_asks_whether_its_agent_stopped() {
+    let f = Factory::new(&["a"]);
+    f.add("name", json!({"timeout_ms":600_000}));
+    fs::write(f.root().join("says"), "lost").unwrap();
+    f.work();
+    assert_eq!(f.job("name")["status"], "uncertain");
+    let entry = f.entry("unclear");
+    assert_eq!(answers(&entry), ["stopped"]);
+    // Somebody away from the computer cannot know that.
+    assert_eq!(entry["answers"][0]["away"], false);
+    f.answer(&entry, "stopped");
+    assert_eq!(f.kinds(), [""; 0]);
+    assert_eq!(f.job("name")["status"], "abandoned");
+}
+
+#[test]
+fn what_stopped_the_queue_itself_is_there_too() {
+    let f = Factory::new(&["a"]);
+    assert_eq!(f.kinds(), [""; 0]);
+    f.json(&["queue", "pause"]);
+    assert_eq!(f.kinds(), [""; 0], "nothing waits for it");
+    for id in ["one", "two"] {
+        f.add(id, json!({}));
+    }
+    let entry = f.entry("paused");
+    assert_eq!((&entry["waiting"], f.kinds().len()), (&json!(2), 1));
+    f.answer(&entry, "resume");
+    assert_eq!(f.kinds(), ["start"]);
+
+    // Nobody takes what was added for another pool.
+    f.change("pool.json", |pool| pool["groups"]["a"]["limit"] = json!(29));
+    assert_eq!(f.kinds(), ["stale"; 2]);
+    f.json(&["inbox", "answer", "stale-one,stale-two", "cancel"]);
+    assert_eq!(f.job("two")["status"], "cancelled");
+
+    fs::write(f.root().join(".spool/queue/jobs/two/receipt.json"), "{").unwrap();
+    let entry = f.entry("unreadable");
+    assert_eq!(entry["ask"], "Look at a job that nobody can read.");
+    f.answer(&entry, "go");
+    assert_eq!(f.kinds(), [""; 0]);
+    fs::write(f.root().join(".spool/queue/jobs/one/receipt.json"), "{").unwrap();
+    assert_eq!(
+        f.entry("unreadable")["ask"],
+        "Look at 2 jobs that nobody can read."
+    );
+}
+
+#[test]
+fn what_is_kept_going_needs_nobody_until_it_fails() {
+    let f = Factory::new(&["a"]);
+    f.add("one", json!({}));
+    let kept = |word: &str, error: Option<&str>, since: Option<u64>| json!({"args":[word, "work"],"ended_at":now(),"error":error,"since":since});
+    let record = |commands: Value| {
+        let book = json!({"version":1,"program":"spool","commands":commands});
+        f.write(".spool/service.json", &book);
+    };
+    record(json!({"queue":kept("queue", None, None)}));
+    assert_eq!(f.kinds(), ["start"], "nothing looks after it");
+    let life = fs::File::create(f.root().join(".spool/service.lock")).unwrap();
+    life.lock().unwrap();
+    // The next shift begins by itself.
+    assert_eq!(f.kinds(), [""; 0]);
+
+    let broken = Some("port 1 is in use");
+    record(json!({"queue":kept("queue", broken, None),"page":kept("remote", broken, None)}));
+    let inbox = f.inbox();
+    let asked: Vec<_> = inbox.iter().map(|e| (&e["ask"], &e["waiting"])).collect();
+    let row = |what: &str| json!(format!("Look at why {what} cannot run."));
+    assert_eq!(
+        asked,
+        [(&row("the queue"), &json!(1)), (&row("page"), &json!(0))]
+    );
+    assert_eq!(answers(&inbox[0]), ["open", "stop"]);
+    assert!(
+        inbox[1]["why"]
+            .as_str()
+            .unwrap()
+            .ends_with("port 1 is in use")
+    );
+    // It does not go for the moment of each new try, but once one of them works.
+    record(json!({"queue":kept("queue", broken, Some(now()))}));
+    assert_eq!(f.kinds(), ["failing"]);
+    record(json!({"queue":kept("queue", broken, Some(now() - 61))}));
+    assert_eq!(f.kinds(), [""; 0]);
+}
+
+#[test]
+fn a_full_disk_waits_for_a_person_only_once_spool_cannot_help() {
+    let f = Factory::new(&["a"]);
+    f.add("one", json!({}));
+    fs::write(f.root().join("hold"), "").unwrap();
+    let shift = f.shift();
+    f.until("call", || f.calls().len() == 1);
+    let disk = |status: &str| {
+        let words = "The disk of this computer has 1.1 GB left.";
+        f.write(
+            ".spool/queue/storage.json",
+            &json!({"local":{"status":status,"words":words}}),
+        );
+    };
+    disk("cleaning");
+    assert_eq!(f.kinds(), [""; 0]);
+    disk("full");
+    let entry = f.entry("disk");
+    assert_eq!(entry["ask"], "Make room on the disk of this computer.");
+    assert_eq!(entry["why"], "The disk of this computer has 1.1 GB left.");
+    assert_eq!(entry["answers"][0]["open"], "disk");
+    drop(shift);
+}
+
+/// The sign-in or key of this ended a day ago. `told` if the tool itself says so.
+fn signed_out(f: &Factory, tool: &str, told: bool) {
+    let since = now() - 24 * 3600;
+    let ended = json!({"since":since,"again":now() + 3600,"told":told});
+    // Where nobody worked yet, there is no ledger.
+    if !f.root().join(".spool/capacity.json").exists() {
+        f.json(&["pool", "--off", "a"]);
+        f.json(&["pool", "--on", "a"]);
+    }
+    f.change(".spool/capacity.json", |ledger| {
+        ledger["signed_out"] = json!({"local":{tool:ended}});
+    });
+}
+
+#[test]
+fn a_tool_without_a_sign_in_is_one_entry_for_all_its_agents() {
+    let f = Factory::new(&["a", "b", "c"]);
+    f.change("pool.json", |pool| {
+        for name in ["b", "c"] {
+            pool["resources"][name]["command"] = json!(["python3", "worker.py", "claude"]);
+        }
+    });
+    f.add("one", json!({"allow_resources":["b"]}));
+    f.became("one", "blocked", "no_eligible_route");
+    signed_out(&f, "claude", true);
+    let entry = f.entry("signin");
+    assert_eq!(entry["id"], "signin-claude-local");
+    assert_eq!(entry["ask"], "Sign in to Claude Code on this computer.");
+    assert_eq!(
+        (&entry["provider"], &entry["host"], &entry["waiting"]),
+        (&json!("claude"), &json!("local"), &json!(1))
+    );
+    assert_eq!(answers(&entry), ["open", "done", "off"]);
+    // The tool is asked again, and only that takes the entry away.
+    assert_eq!(
+        entry["answers"][1]["run"],
+        json!(["access", "--refresh", "--host", "local"])
+    );
+    f.answer(&entry, "off");
+    let workers = f.json(&["status"])["workers"].clone();
+    assert_eq!(
+        (&workers["b"]["off"], &workers["c"]["off"]),
+        (&json!(true), &json!(true))
+    );
+    assert!(!f.kinds().contains(&"signin".into()));
+}
+
+#[test]
+fn a_key_that_was_refused_is_replaced_and_no_answer_claims_that_it_works() {
+    let f = Factory::new(&["a", "b"]);
+    f.change("pool.json", |pool| {
+        pool["resources"]["b"]["command"] = json!(["python3", "worker.py", "openai"]);
+    });
+    signed_out(&f, "openai", false);
+    let entry = f.entry("signin");
+    assert_eq!(entry["ask"], "Replace the key of OpenAI on this computer.");
+    assert_eq!(answers(&entry), ["done", "off"]);
+    let done = &entry["answers"][0];
+    assert_eq!(
+        (&done["label"], &done["done"]),
+        (
+            &json!("I replaced it"),
+            &json!("The next call shows whether OpenAI works on this computer.")
+        )
+    );
+}
+
+/// A stand-in for the tool itself. It answers while no file `wait` is there.
+#[cfg(unix)]
+#[test]
+fn an_answer_that_takes_a_while_says_how_it_goes() {
+    let f = Factory::new(&["a", "b"]);
+    f.change("pool.json", |pool| {
+        pool["resources"]["b"]["command"] = json!(["python3", "worker.py", "claude"]);
+    });
+    signed_out(&f, "claude", true);
+    let tools = f.root().join("tools");
+    fs::create_dir(&tools).unwrap();
+    let python = "import sys; print(sys.executable)";
+    let python = Command::new("python3")
+        .args(["-c", python])
+        .output()
+        .unwrap();
+    let python = String::from_utf8(python.stdout).unwrap();
+    std::os::unix::fs::symlink(python.trim(), tools.join("python3")).unwrap();
+    let tool = |status: &str| {
+        let script = format!(
+            r#"#!/bin/sh
+case "$*" in
+--version) echo '2.0.0 (Claude Code)' ;;
+--help) printf 'Usage: claude [options]\nCommands:\n  auth  Sign in\n' ;;
+'auth --help') printf 'Usage: claude auth\nCommands:\n  status  Show it\n' ;;
+*) while [ -e "{}/wait" ]; do sleep 0.05; done
+  {status} ;;
+esac
+"#,
+            f.root().display()
+        );
+        fs::write(tools.join("claude"), script).unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        fs::set_permissions(tools.join("claude"), mode).unwrap();
+    };
+    // Nothing of the person who runs the tests is asked.
+    let answer = || {
+        let mut command = f.command(&["inbox", "answer", "signin-claude-local", "done"]);
+        command.env("PATH", format!("{}:/usr/bin:/bin", tools.display()));
+        command.env("HOME", f.root());
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        command
+    };
+
+    tool(r#"echo '{"loggedIn":false,"authMethod":"none"}'; exit 1"#);
+    let still = why(&answer().output().unwrap());
+    assert_eq!(still, "it still does not work");
+    assert_eq!(f.entry("signin")["failed"], still);
+    // From before this sign-in ended, it would say nothing.
+    f.change(".spool/inbox.json", |book| {
+        book["runs"]["signin-claude-local"][2] = json!(now() - 48 * 3600);
+    });
+    assert_eq!(f.entry("signin")["failed"], Value::Null);
+
+    tool(r#"echo '{"loggedIn":true,"authMethod":"claude.ai"}'"#);
+    fs::write(f.root().join("wait"), "").unwrap();
+    let asking = answer().spawn().unwrap();
+    f.until("sign of it", || {
+        f.entry("signin")["doing"]["says"] == "Checking…"
+    });
+    // Pressed twice, it happens once.
+    assert_eq!(
+        why(&answer().output().unwrap()),
+        "somebody does this already"
+    );
+    fs::remove_file(f.root().join("wait")).unwrap();
+    assert!(asking.wait_with_output().unwrap().status.success());
+    let inbox = f.json(&["inbox"]);
+    assert_eq!(inbox["entries"], json!([]));
+    assert_eq!(
+        (&inbox["done"][0]["id"], &inbox["done"][0]["says"]),
+        (
+            &json!("signin-claude-local"),
+            &json!("Claude Code works again on this computer.")
+        )
+    );
+}
+
+/// A team with one teammate from outside, and one behind a Slack channel.
+fn team(f: &Factory) {
+    f.json(&["team", "init", "--share-all"]);
+    let packet = json!({"version":1,"agents":[
+        {"id":"room","role":"agent","channel":"slack","provider":"slack"},
+        {"id":"builder","role":"agent","channel":"desktop","provider":"example"}
+    ]});
+    f.write("agents.json", &packet);
+    let expect = f.json(&["team", "import", "agents.json"])["preview_sha256"].clone();
+    let expect = expect.as_str().unwrap();
+    f.json(&["team", "import", "agents.json", "--expect", expect]);
+}
+
+#[test]
+fn a_teammate_asks_by_a_message_and_gets_the_answer_as_one() {
+    let f = Factory::new(&["a"]);
+    team(&f);
+    let send = |id, text| {
+        let to = [
+            "team", "send", "--from", "builder", "--to", "operator", "--id", id,
+        ];
+        f.say(&to, text)
+    };
+    send("note", "I moved the tests.");
+    let entry = f.entry("message");
+    assert_eq!(
+        (&entry["from"], &entry["ask"]),
+        (&json!("builder"), &json!("I moved the tests."))
+    );
+    f.answer(&entry, "done");
+    assert_eq!(f.kinds(), [""; 0]);
+
+    send("ask", QUESTION);
+    let entry = f.entry("question");
+    assert_eq!(labels(&entry), ["quiet", "silent", "You decide"]);
+    f.answer(&entry, "quiet");
+    assert_eq!(f.kinds(), [""; 0]);
+    let run = &entry["text"]["run"];
+    assert_eq!(
+        (&run[5], &run[9]),
+        (&json!("builder"), &json!("ask")),
+        "{run}"
+    );
+    let id = run[7].as_str().unwrap();
+    let reply = f.json(&["team", "read", "--kind", "message", "--id", id]);
+    assert_eq!(reply["text"], "quiet");
+    // An answer needs none, unless it asks for more.
+    let reply = |id, text| {
+        let to = ["--from", "builder", "--to", "operator", "--id", id];
+        let to = [&["team", "send"][..], &to, &["--reply-to", "answer"]].concat();
+        f.say(&to, text)
+    };
+    let send = ["--from", "operator", "--to", "builder", "--id", "answer"];
+    f.say(&[&["team", "send"][..], &send].concat(), "Go on.");
+    reply("fine", "I do.");
+    assert_eq!(f.kinds(), [""; 0]);
+    reply("more", "Ask the operator: With tests?");
+    assert_eq!(f.entry("question")["ask"], "With tests?");
+}
+
+#[test]
+fn what_leaves_this_computer_or_comes_from_outside_is_read_first() {
+    let f = Factory::new(&["a"]);
+    team(&f);
+    let route = json!({"transport":"slack","workspace":"T0000000000","target":"C0000000000"});
+    let bind = f.told(f.command(&["bus", "bind", "--agent", "room"]), &route);
+    assert!(bind.status.success(), "{bind:?}");
+    let send = ["--from", "operator", "--to", "room", "--id", "hello"];
+    f.say(&[&["team", "send"][..], &send].concat(), "We are live.");
+    let entry = f.entry("outbox");
+    assert_eq!(entry["ask"], "Send your message to room?");
+    assert_eq!(answers(&entry), ["open", "go"]);
+    f.answer(&entry, "go");
+    assert_eq!(f.kinds(), [""; 0]);
+
+    f.write(
+        "m.json",
+        &json!({"version":1,"family":"fix","goal":"fix","root":".","files":["code"],
+            "writable":["code"],"timeout_ms":5000,"budget":1,"verify":["grep","-qx","fixed","code"]}),
+    );
+    let offer = ["m.json", "--id", "sample", "--agent", "builder"];
+    let offer = [&["team", "proposal", "offer"][..], &offer].concat();
+    let expect = f.json(&offer)["offer_sha256"].clone();
+    f.json(&[&offer[..], &["--expect", expect.as_str().unwrap()]].concat());
+    let from = ["--id", "sample", "--agent", "builder"];
+    let request = f.json(&[&["team", "proposal", "request"][..], &from].concat());
+    let change = json!({"version":1,"request_sha256":request["request_sha256"],
+        "edits":{"code":"fixed"}});
+    f.write("change.json", &change);
+    assert_eq!(f.kinds(), [""; 0]);
+    let submit = [
+        &["team", "proposal", "submit"][..],
+        &from,
+        &["--file", "change.json"],
+    ];
+    f.json(&submit.concat());
+    let entry = f.entry("proposal");
+    assert_eq!(
+        (&entry["from"], &entry["answers"][0]["open"]),
+        (&json!("builder"), &json!("proposal"))
+    );
+    // Nobody can answer for having read it.
+    assert_eq!(answers(&entry), ["open"]);
+}
+
+#[test]
+fn the_improvement_loop_brings_what_it_cannot_do_itself() {
+    let f = Factory::new(&["a"]);
+    let progress = |delivery: Value, trouble: Value| {
+        f.write(
+            ".spool/improve/main/progress.json",
+            &json!({"serial":1,"granted":1,"areas":{},"log":[],"trouble":trouble,
+                "delivery":delivery}),
+        );
+    };
+    let sent = |more: Value| {
+        let mut delivery = json!({"stage":"idle","at":now(),"commit":"c0ffee","merged":0});
+        for (key, value) in more.as_object().unwrap() {
+            delivery[key] = value.clone();
+        }
+        delivery
+    };
+    let why = "Closed on GitHub without merging.";
+    let link = "https://example.invalid/pull/7";
+    let closed = json!({"stage":"closed","number":7,"url":link,"why":why});
+    progress(sent(closed), json!(null));
+    let entry = f.entry("closed");
+    assert_eq!(entry["id"], "closed-main-7");
+    // The page is on the web, so it opens on a phone too.
+    assert_eq!(
+        (&entry["answers"][1]["open"], &entry["answers"][1]["away"]),
+        (&json!(link), &json!(true))
+    );
+    f.answer(&entry, "go");
+    assert_eq!(f.kinds(), [""; 0]);
+
+    // While its checks run or agents repair them, nobody has to do anything.
+    for stage in ["checking", "failing"] {
+        progress(
+            sent(json!({"stage":stage,"number":8,"why":"unit failed"})),
+            json!(null),
+        );
+        assert_eq!(f.kinds(), [""; 0]);
+    }
+    progress(
+        sent(json!({"why":"no access","then":"c0ffee"})),
+        json!(null),
+    );
+    let entry = f.entry("release");
+    assert_eq!(entry["ask"], "Look at why a release failed.");
+    f.answer(&entry, "go");
+    // Another one can fail as well.
+    progress(sent(json!({"why":"no access","then":"decaf"})), json!(null));
+    assert_eq!(f.kinds(), ["release"]);
+
+    progress(sent(json!({})), json!("`unit` fails without any change"));
+    assert_eq!(f.entry("loop")["answers"][0]["open"], "improve");
+}
+
+#[test]
+fn an_idea_answers_the_question_of_a_job_that_the_loop_made() {
+    let f = Factory::new(&["a"]);
+    let track = json!({"source":"","next":0,"tried":0,"asked_at":0});
+    f.write(
+        ".spool/improve/main/progress.json",
+        &json!({"serial":1,"granted":1,"areas":{"names":track},"log":[]}),
+    );
+    f.add("improve-main-names-1", json!({"budget":1}));
+    f.says(&[json!({"brief":QUESTION,"edits":{}})]);
+    f.work();
+    // It never waits, and the loop does not come back to a job that failed.
+    assert_eq!(f.job("improve-main-names-1")["status"], "failed");
+    let entry = f.entry("question");
+    assert_eq!((&entry["waiting"], f.kinds().len()), (&json!(0), 1));
+    f.answer(&entry, "quiet");
+    let loops = f.read(".spool/improve/main/progress.json");
+    let idea = fs::read_dir(f.root().join(".spool/improve/main")).unwrap();
+    let idea = idea.flatten().filter(|file| file.path().is_dir());
+    let ideas: Vec<_> = idea
+        .flat_map(|dir| fs::read_dir(dir.path()).unwrap().flatten())
+        .map(|file| fs::read_to_string(file.path()).unwrap())
+        .collect();
+    let told =
+        "An agent asked: Which name should it get? I would take quiet. The operator answers: quiet";
+    assert!(
+        ideas.iter().any(|idea| idea.contains(told)),
+        "{loops} {ideas:?}"
+    );
+}
+
+#[test]
+fn what_a_person_approved_for_an_earlier_pool_is_approved_again() {
+    let f = Factory::new(&["a"]);
+    let approve = ["upkeep", "configure", "--host", "local", "--cleanup"];
+    f.json(&[&approve[..], &["--interval-hours", "12"]].concat());
+    assert_eq!(f.kinds(), [""; 0]);
+    f.change("pool.json", |pool| pool["groups"]["a"]["limit"] = json!(29));
+    let entry = f.entry("policy");
+    assert_eq!(
+        entry["why"],
+        "You approved it for an earlier version of the pool: cleaning up."
+    );
+    assert_eq!(answers(&entry), ["approve", "open", "go"]);
+    f.answer(&entry, "approve");
+    assert_eq!(f.kinds(), [""; 0]);
+    let policy = f.json(&["upkeep", "status"])["policy"].clone();
+    assert_eq!(
+        (&policy["cleanup"], &policy["interval_hours"]),
+        (&json!(true), &json!(12))
+    );
+    // Turned off, it does not come back with the next change.
+    f.json(&["upkeep", "disable"]);
+    f.change("pool.json", |pool| pool["groups"]["a"]["limit"] = json!(28));
+    assert_eq!(f.kinds(), [""; 0]);
+}
+
+#[test]
+fn a_script_that_a_person_changed_can_stay_theirs() {
+    let f = Factory::new(&["a"]);
+    f.write(".scripts.json", &json!({}));
+    fs::write(f.root().join("usage.py"), "print('mine')\n").unwrap();
+    let entry = f.entry("script");
+    assert_eq!(entry["ask"], "Keep your own usage.py?");
+    f.answer(&entry, "1");
+    assert_eq!(f.kinds(), [""; 0]);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_mac_that_forbids_other_apps_says_so_where_agents_may_use_some() {
+    let f = Factory::new(&["a"]);
+    let state = f.json(&["hands", "status"]);
+    let ready = state["macos"] == "ready";
+    assert_eq!(f.kinds(), [""; 0], "nobody here uses apps");
+    f.change("pool.json", |pool| {
+        pool["resources"]["a"]["apps"] = json!(["Example.app"]);
+    });
+    assert_eq!(f.kinds().contains(&"mac".into()), !ready, "{state}");
+}
+
+#[test]
+fn the_status_has_the_list_and_a_person_can_read_it() {
+    let f = Factory::new(&["a"]);
+    let status = f.json(&["status"]);
+    assert_eq!(status["inbox"]["entries"], json!([]));
+    assert!(!f.root().join(".spool").exists(), "looking changes nothing");
+    f.json(&["ask", "Which name?", "--choice", "quiet"]);
+    let status = f.json(&["status"]);
+    assert_eq!(status["inbox"]["entries"], json!(f.inbox()));
+    let table = f.command(&["status", "--table"]).output().unwrap();
+    let table = String::from_utf8(table.stdout).unwrap();
+    assert!(
+        table.contains("1 waits for you, see spool inbox"),
+        "{table}"
+    );
+}

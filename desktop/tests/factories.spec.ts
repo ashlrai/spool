@@ -7,8 +7,10 @@ import type { Changed, FactoryRow, Workspace } from '../src/types'
 
 const button=(page:Page,name:string)=>page.getByRole('button',{name,exact:true})
 const rail=(page:Page)=>page.getByRole('navigation',{name:'Factory'}).getByRole('button',{name:'Switch factory'})
-const look=/You can only look at this factory until you trust its pool file/
+const look='Do you trust the pool file of this factory?'
+/** Above every page but Home, which asks about it instead. */
 const changes=(page:Page)=>page.locator('.notice.warn p')
+const asks=(page:Page)=>page.getByRole('region',{name:'Needs you'})
 async function shot(page:Page,name:string){
   const dir=process.env.SPOOL_TEST_SHOTS
   if(!dir)return
@@ -52,7 +54,7 @@ test('every page says that another factory works, until it is dismissed or opene
   await button(page,'Open it').click()
   await expect(rail(page)).toContainText('night')
   await expect(page.getByText(/is working: /)).toHaveCount(0)
-  await expect(page.getByText(look)).toBeVisible()
+  await expect(asks(page)).toContainText(look)
 
   // Its row in the menu bar opens it as well.
   await rail(page).click()
@@ -92,12 +94,12 @@ test('one press opens each factory with the access that it was given',async({pag
   await row('Evening shift').click()
   await expect(dialog).toHaveCount(0)
   await expect(rail(page)).toContainText('Evening shift')
-  await expect(page.getByText(look)).toBeVisible()
+  await expect(asks(page)).toContainText(look)
   await shot(page,'not-allowed')
-  await page.getByText(look).click()
+  await button(page,'Review access').click()
   await page.getByText('Trust this pool').click()
   await button(page,'Save access').click()
-  await expect(page.getByText(look)).toHaveCount(0)
+  await expect(asks(page)).toHaveCount(0)
 
   // Back and forth, nobody is asked again.
   for(const [name,mode] of [['Atlas','All-in'],['Evening shift','Local only']]){
@@ -105,7 +107,7 @@ test('one press opens each factory with the access that it was given',async({pag
     await row(name).click()
     await expect(rail(page)).toContainText(name)
     await expect(button(page,'Spending mode: '+mode)).toBeVisible()
-    await expect(page.getByText(look)).toHaveCount(0)
+    await expect(asks(page)).toHaveCount(0)
   }
   // The name is the person's own. The pool file knows nothing of it.
   expect(readFileSync(join(native.root,'..','build','pool.json'),'utf8')).not.toContain('Evening')
@@ -145,12 +147,15 @@ test('a changed pool file stays open to look at and needs one answer',async({pag
   await button(page,'Home').click()
   await expect(home(page)).toBeAttached()
   await expect(page.getByRole('row',{name:/^tidy-the-parser.*Verified/})).toBeVisible()
+  await expect(asks(page).getByRole('heading')).toHaveText('Allow the new version of your pool file?')
+  await expect(asks(page)).toContainText('so you can only look for now. New agents: Grok. No longer there: Claude Fable.')
+  await expect(line).toHaveCount(0)
   await expect(page.getByText(look)).toHaveCount(0)
   await button(page,'Run queue').click()
   await expect(page.getByRole('dialog',{name:'Factory settings'})).toBeVisible()
   await page.keyboard.press('Escape')
   await button(page,'Allow this version').click()
-  await expect(line).toHaveCount(0)
+  await expect(asks(page)).toHaveCount(0)
   await expect(button(page,'Spending mode: All-in')).toBeVisible()
 
   // A file that is being written says what is wrong, and then goes on by itself.
@@ -159,7 +164,7 @@ test('a changed pool file stays open to look at and needs one answer',async({pag
   await rail(page).click()
   await expect(page.getByRole('dialog').getByRole('button',{name:/^Atlas/})).toContainText('Its pool file cannot be read')
   writeFileSync(file,text)
-  await soon(page,expect=>expect(line).toContainText('New agents: Claude Fable. No longer there: Grok.'))
+  await soon(page,expect=>expect(asks(page)).toContainText('New agents: Claude Fable. No longer there: Grok.'))
 })
 
 test('a long list of changes ends with a number, and what nobody knows is said',async({page,native})=>{
@@ -167,10 +172,10 @@ test('a long list of changes ends with a number, and what nobody knows is said',
   let changed:Changed={other:Array.from({length:10},(_,n)=>'part-'+n)}
   await native.load(page,async(request,said)=>request.op==='bootstrap'?{...said as Workspace,changed}:
     request.op==='factories'?(said as FactoryRow[]).map(row=>({...row,state:'working',running:null,waiting:null})):said)
-  await expect(changes(page)).toHaveText(/Also different: part-0, .*, part-7 and 2 more\.$/)
+  await expect(asks(page)).toContainText(/Also different: part-0, .*, part-7 and 2 more\./)
   changed={}
   await page.reload()
-  await expect(changes(page)).toHaveText(/Spool does not know what is different, so look at the file first\.$/)
+  await expect(asks(page)).toContainText('Spool does not know what is different, so look at the file first.')
   await rail(page).click()
   await expect(page.getByRole('dialog').getByRole('button',{name:/^Atlas/})).toContainText('Working, but its pool file cannot be read')
 })

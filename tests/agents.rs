@@ -95,6 +95,14 @@ fn every_agent_of_the_table_is_connected_with_one_command() {
                 .filter_map(Value::as_str),
         );
         assert_eq!(words, wanted);
+        // Every view calls it by its own name, with its own mark.
+        let (_, said) = desk.spool("--pool new/pool.json status --json");
+        let status: Value = serde_json::from_str(&said).expect(&said);
+        let account = &status["accounts"][0];
+        for part in ["name", "mark"] {
+            assert_eq!(account[part], agent[part], "{id}");
+        }
+        assert_eq!(status["workers"][id]["provider"], id);
     }
 }
 

@@ -1,9 +1,10 @@
-.proposals{display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
-.proposals>.tmControls .caption{margin-top:5px}
-.proposals>.tmControls .iconButton{height:32px;width:32px}
+.proposals{display:grid;grid-template-columns:minmax(0,1fr);gap:16px}
+.proposals>.link{justify-self:start}
 .proposalRow{display:grid;grid-template-columns:minmax(0,1fr) minmax(128px,auto) minmax(153px,auto);
-  gap:14px;align-items:center;padding:14px 16px;font-size:13px}
-.proposalRow .tmControls .iconButton{width:30px;height:30px}
+  gap:12px;align-items:center;padding:12px 0;border-bottom:1px solid var(--rule)}
+.proposalRow .tmIdentity{font-size:12px;color:var(--soft);font-weight:430}
+.proposalRow .tmControls{justify-content:flex-end}
+.proposalDialog .btn.bad{color:var(--bad)}
 .proposalSave{flex-shrink:0;padding:10px 22px;border-top:1px solid var(--rule);color:var(--soft);font-size:12.5px;
   font-variant-numeric:tabular-nums;line-height:1.5}
 .proposalIdentity{flex-wrap:wrap;gap:6px 12px;font-size:13px;overflow-wrap:anywhere}

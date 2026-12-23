@@ -7,7 +7,7 @@ export type TopologyNode = {
 export type TopologyEdge = {from:string; to:string; relation:string}
 export type TopologyReport = {version:1; as_of:number; pool_sha256:string; nodes:TopologyNode[]; edges:TopologyEdge[]}
 
-export type Page = 'overview'|'live'|'queue'|'changes'|'agents'|'usage'|'models'|'compute'|'integrations'|'routes'|'memory'|'network'|'analytics'|'improve'|'updates'|'community'
+export type Page = 'overview'|'live'|'queue'|'changes'|'agents'|'usage'|'models'|'compute'|'integrations'|'routes'|'memory'|'network'|'analytics'|'spend'|'improve'|'updates'|'community'
 export type Access = {trusted:boolean; allIn:boolean; autoRefresh:boolean; monitorCompute?:boolean; monitorOffers?:boolean; redeemFree?:boolean; rolling:string[]}
 export type GrantSource = 'anthropic'|'openai'
 export type Workspace = {name:string; file:string; token:string; access: Access; maintenance?:string|null;
@@ -66,6 +66,12 @@ export type Job = {
   calling?:{workers:string[];role:string;step:number;at:number}
 }
 export type Counts = Record<string,number|undefined>
+/** What a person can answer. `open` is a page here or a link, where they do it themselves. */
+export type Answer = {id:string;label:string;run?:string[];says?:string;doing?:string;done?:string;open?:string;away:boolean}
+/** Something that waits for a person. `src/inbox.rs` says what each part means. */
+export type Entry = {id:string;kind:string;ask:string;why:string;from?:string;job?:string;account?:string;provider?:string;host?:string
+  waiting:number;since?:number;due?:number;doing?:{says:string;since:number};failed?:string;answers:Answer[];text?:{label:string;run?:string[]}}
+export type Inbox = {entries:Entry[];done:{id:string;says:string;at:number}[];always:{kind:string;says:string;on:boolean}[]}
 export type Snapshot = {
   as_of:number; all_in:boolean; pool_sha256:string; live:boolean; status:string; message:string; next:string; pending_reservations:number; updates?:number;
   accounts?:Account[]; model_sources:string[]; recovery_windows:string[]; windows:Record<string,Reading>; collectors:Record<string,boolean>; groups:Record<string,{active:number;slots:number;used:number;limit:number;billing:string;windows:string[];expires_at:number|null;paused_until:number|null}>;
@@ -73,13 +79,18 @@ export type Snapshot = {
   actions:Record<string,{readers:string[];writer:string}>; eligible_actions:Record<string,Grant>;
   mix:{calls:Record<string,number>};
   queue:{counts:Counts; all_counts:Counts; units:number; consumer_active:boolean; stopping:boolean; paused:boolean; other_pool_pending:number; unreadable:number; ready_plans:number; last_verified_at:number|null; jobs:Job[]; awake?:Awake
+    /** Jobs that ended longer ago than the ten thousand that are listed. */
+    older?:number
     // Starts again after each shift, until somebody stops it. The last one can have failed.
-    kept?:{error:string|null}|null
-    // Computers whose disk holds new jobs back.
-    storage?:Record<string,{status:'cleaning'|'full';words:string}>}
+    kept?:{error:string|null}|null}
+  inbox?:Inbox
   // Another factory that works while this one rests.
   elsewhere?:FactoryRow|null
+  teammates?:Record<string,Teammate>
 }
+/** An agent with a computer of its own. Its state comes only from what it left, and `seen` says what that was. */
+export type Teammate = {kind:string;state:'working'|'waits'|'free'|'unseen';seen_at?:number;seen?:string;url?:string
+  asks?:string;open:{number:number;title:string;url:string}[];checked_at?:number;failed?:string}
 export type PhonePolicy = {start:boolean;leaders:string[]}
 export type PhoneStatus = {policy:PhonePolicy|null;running:boolean;error:string|null;address:string|null;pairing_expires_at:number|null
   devices:{id:string;name:string;login:string|null;chat:boolean;paired_at:number;seen_at:number}[]}
@@ -101,7 +112,9 @@ export type Awake = {here:string;hosts:Record<string,string>}
 export type ActivityCall = {worker:string;role:string;step:number;start:number;end:number|null;elapsed_ms:number|null;notes:number
   outcome:'working'|'replied'|'quota'|'declined'|'rejected'|'stopped'|'lost';why?:string
   /** What it worked with, once it ended. */
-  uses?:string}
+  uses?:string
+  /** What its tool told until now, in millionths of a dollar at API prices, and who pays: a plan, a credit or a key. */
+  tokens?:number|null;micro_usd?:number;billing?:string}
 export type ActivityMark = {at:number;kind:'passed'|'failed'|'handoff'|'paused';step:number;worker?:string;from?:string}
 export type ActivityRun = {run:string;job:string|null;status:string;units:number;calls:ActivityCall[];marks:ActivityMark[]
   hands?:{app:string;at:number;actions:number}}
@@ -112,7 +125,7 @@ export type Notes = {job:string;open:boolean;notes:Note[];remaining:number;max_b
 export type StepKind = 'thinking'|'replying'|'reading'|'searching'|'editing'|'command'|'testing'|'waiting'
 // Times are milliseconds from the start of the call.
 export type Step = {n:number;kind:StepKind;at:number;end:number|null;target?:string;failed?:boolean;undone?:boolean;tokens?:number}
-export type TraceCall = ActivityCall & {tokens:number|null;steps:Step[]|null;truncated:boolean}
+export type TraceCall = ActivityCall & {steps:Step[]|null;truncated:boolean}
 export type Trace = {event:string; at:number; seq:number; run:string; detail:Record<string,unknown>; calls?:TraceCall[]}
 export type TimeSplit = Partial<Record<StepKind,number>>
 export type TraceSummary = {pool_sha256:string;as_of:number;since:number;runs:number;unreadable:number;truncated:boolean
@@ -133,7 +146,7 @@ export type StarterProvider = 'codex'|'claude'|'devin'|'agy'
 export type Setup = {workspace:Workspace;enabled:string[];tracking:boolean;steps:{id:string;why:string;command:string;contacts:string[]}[]}
 export type Factory = {name:string;model:string;port:number|null;peers:string[];track:string[];connect:string[];glmModel:string;devinModel?:string;openaiModel?:string;anthropicModel?:string;allIn:boolean;followModels?:boolean}
 export type Sheet =
-  | {type:'access'|'work'|'add'|'command'|'route'|'phone'|'switch'}
+  | {type:'access'|'work'|'add'|'command'|'route'|'phone'|'switch'|'alone'}
   | {type:'factory';starter?:StarterProvider}
   | {type:'agent'; id:string; report?:TopologyReport|null}
   | {type:'node'; id:string; report:TopologyReport}
@@ -155,7 +168,7 @@ export type Operation =
   | {op:'bootstrap'|'catalog'|'choose'|'history'|'chooseMission'|'firstMission'|'checkCase'|'allow'|'factories'}
   | {op:'openFactory'|'dismissFactory';id:string}
   | {op:'nameFactory';id:string;name:string}
-  | {op:'snapshot';refresh:boolean}
+  | {op:'snapshot';refresh:boolean;since?:number}
   | {op:'menuBar';on?:boolean}
   | {op:'switch';worker:string;on:boolean}
   | {op:'analytics';days:number}
@@ -229,6 +242,8 @@ export type Operation =
   | {op:'revise';id:string;newId:string;text:string}
   | {op:'trace';run:string}
   | {op:'describe'|'notes'|'export'|'patch'|'resumeLead';id:string}
+  | {op:'answer';ids:string;answer?:string;text?:string}
+  | {op:'always';kind:string;on:boolean}
   | {op:'save';kind:'patch'|'contribution'|'contributionPatch';id:string}
   | {op:'saveCheckedCase';caseSha256:string;format:'json'|'patch'}
   | {op:'lead';id:string;focus?:LeadFocus;message:string;resources:string[];pick?:Asked['pick'];history:{role:string;text:string}[]}

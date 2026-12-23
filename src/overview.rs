@@ -1,12 +1,12 @@
 //! One operator view. Probe first, then take a single capacity snapshot for
 //! the queue, workers, coupled actions and next-hour estimates.
 use crate::{
-    Permissions, health, holdings, integrations, meter,
+    Permissions, health, holdings, inbox, integrations, meter,
     models::{name, pick},
     pace, queue, report, show, sign_ins,
     spec::{Map, Pool},
     store::{Ledger, now},
-    upkeep,
+    teammates, upkeep,
 };
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -21,6 +21,9 @@ pub struct Options {
     /// Include the queue's job receipts in the same JSON snapshot.
     #[arg(long, conflicts_with = "table")]
     pub jobs: bool,
+    /// Of the jobs that are over, include only those that changed at this Unix time or later.
+    #[arg(long, requires = "jobs", value_name = "SECONDS", default_value_t = 0)]
+    pub since: u64,
     /// Show a compact operator view instead of JSON.
     #[arg(long)]
     pub table: bool,
@@ -61,7 +64,7 @@ fn guidance(
     if q["unreadable"] != 0 || count(q, "held") > 0 {
         (
             "review",
-            "Inspect held or unreadable jobs with spool queue status before retrying.",
+            "Something waits for you. See what with spool inbox.",
         )
     } else if q["stopping"] == true {
         ("stopping", "The consumer is draining its current claims.")
@@ -142,6 +145,7 @@ impl Options {
         Self {
             id: None,
             jobs: true,
+            since: 0,
             table: false,
             refresh: false,
             recover_window: vec![],
@@ -184,16 +188,20 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         &opts.rolling_return,
         &[],
     )?;
+    if opts.refresh {
+        // What went wrong there is said with each of them.
+        let _ = teammates::look(pool, state);
+    }
     let ledger = Ledger::load(state)?;
     let at = now();
     let mut usage = meter::snapshot(pool, &ledger, at, collectors)?;
     crate::leftover::add_report(pool, state, &mut usage);
     let doctor = health::diagnose(pool, p, &probes, &ledger, at)?;
-    let queue = queue::activity(
+    let (queue, asking) = queue::activity(
         state,
         &ledger,
         usage["pool_sha256"].as_str().unwrap(),
-        opts.jobs,
+        opts.jobs.then_some(opts.since),
     )?;
     let mut workers = Map::new();
     let mut available = Map::new();
@@ -309,13 +317,22 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         "leftover":usage["leftover"],
         "pending_reservations":ledger.pending.len(),"workers":workers,"disabled_workers":disabled,
         "actions":pool.actions,"eligible_actions":actions,"mix":mix,"next":next,"message":message,
-        "updates":upkeep::tools::waiting(state, pool),
+        "updates":upkeep::tools::waiting(state, pool),"teammates":teammates::view(pool, state, at),
     });
     if let Some(failed) = usage.get("failed") {
         snapshot["failed"] = failed.clone();
     }
     snapshot["queue"] = queue;
-    if !opts.jobs {
+    // The inbox also needs jobs that nobody asked for here.
+    let jobs = snapshot["queue"]["jobs"].as_array_mut().expect("jobs");
+    let listed = jobs.len();
+    jobs.extend(asking);
+    snapshot["inbox"] = inbox::list(pool, state, &snapshot);
+    let jobs = &mut snapshot["queue"]["jobs"];
+    if opts.jobs {
+        jobs.as_array_mut().expect("jobs").truncate(listed);
+    } else {
+        drop(jobs.take());
         show::trim(&mut snapshot);
     }
     Ok(snapshot)
@@ -360,6 +377,11 @@ pub fn table(data: &Value) -> String {
             .map(|(count, state)| format!("{count} {state}"))
             .join("   "),
     );
+    match data["inbox"]["entries"].as_array().map_or(0, Vec::len) {
+        0 => {}
+        1 => out += "\nInbox        1 waits for you, see spool inbox",
+        n => out += &format!("\nInbox        {n} wait for you, see spool inbox"),
+    }
     if q["all_counts"] != q["counts"] {
         let all = &q["all_counts"];
         out += &format!(

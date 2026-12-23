@@ -62,7 +62,8 @@ While the answer of an agent is checked, that agent already works on the next jo
 agents have work as long as jobs wait. By default they work on as many jobs at once as
 your pool has places, the `slots` of all accounts together. `--jobs 3` allows fewer. As
 many jobs again can be checked meanwhile. If more of them wait for your computer, nothing
-new begins, because another answer would only wait too.
+new begins, because another answer would only wait too. With `--jobs 1` there is one job
+at a time, and the next begins when its check is over.
 
 Whoever can write to the queue decides which programs run as checks and which files
 leave this computer. Keep the pool to yourself. Read [what all-in may
@@ -164,6 +165,9 @@ Each agent also gets the earlier change and your comment. The first job and its 
 as they are, and **Revises** on the new job names it. In the app, [write below the
 patch](../desktop/README.md#send-a-patch-back).
 
+A job that failed takes a comment, too. It left no change, so the agents of the new job
+get its goal and what you wrote.
+
 A comment takes 2,000 bytes. It is private, and you can give it on standard input like a
 note. When the new job has ended, it can have one of these reasons:
 
@@ -209,15 +213,19 @@ name the pool with `--pool`.
 
 ## When a job does not get done
 
+What only you can change is also in [your inbox](inbox.md), with a button for each answer.
+
 | Status | What it means | What to do |
 | --- | --- | --- |
 | `already_passing` | The check passed before anyone started | Write a check that fails without the change |
-| `blocked` with `no_eligible_route` | Nobody may or can take it | `spool queue status ID` gives the reason of each worker. Repair that. If you edited `pool.json`, add the job with a new ID. Otherwise do the same as for `paused` |
+| `blocked` with `no_agent_allowed` | Who could take it is off, not in the pool, or not allowed in this shift | Turn one on with `spool pool --on WORKER`, or start `queue work` with more permissions |
+| `blocked` with `no_eligible_route` | Nobody can take it | `spool queue status ID` gives the reason of each worker. Repair that. If you edited `pool.json`, add the job with a new ID. Otherwise do the same as for `paused` |
 | `blocked` with `disk_full` | The computers that could take it have no space left | [See what takes the space](storage.md). It goes on by itself once there is room |
 | `blocked` with `signed_out` | An agent that could take it is signed out | Sign in to it there, then run `spool access --refresh`. A running queue also finds out by itself, after about ten minutes |
 | `paused` | It waits for capacity | With `--for-seconds` it goes on by itself. Otherwise start `queue work` again later |
-| `failed` | No attempt passed the check, or the budget is used up | Read `spool trace q-ID`, then write a better goal or a larger budget |
+| `failed` | No attempt passed the check, or the budget is used up | Read `spool trace q-ID`. [Say what should change](#send-a-patch-back), or add it again with a larger budget |
 | `held` | The check itself broke, or a file changed | Repair that, then `spool queue retry ID` |
+| `held` with `asked` | Its agent has a question | [Answer it](inbox.md) |
 | `uncertain` | A call broke off, and its agent may still work | The same as for `paused`. It goes on once [that agent has ended](protocol.md#settle-an-uncertain-call) |
 | `interrupted` | `queue work` ended in the middle | Start it again |
 | `queued`, but `queue work` answers `pool_changed` under **Skipped** | You edited the pool after adding the job | Restart a running `queue work` and add the job with a new ID. `spool queue cancel ID` drops the old one |
@@ -273,6 +281,7 @@ decides who gets the next one:
   failure costs extra, because somebody has to do the job again. Whoever needs more than
   twice as long as the best goes after the others. An agent without such a job counts
   like the best, to get a chance. So does one with a failure among fewer than five jobs.
+  Until somebody did such a job well, whoever failed least goes first.
 - **A job can wait for a busy agent** that should still deliver before the free one. If
   that agent takes much longer than usual, the free one gets the job after all. What a
   [loop of improvements](improve.md) writes does not wait for a quicker one, because
@@ -280,6 +289,7 @@ decides who gets the next one:
   lately finished jobs of this kind went well.
 - **What failed its check goes to the best.** In all-in mode, whoever does best at such
   jobs alone gets the next attempt, if a call costs no more than one of the first agent.
+  While nobody is known to be good at them, somebody who had no attempt at this job gets it.
 - **An agent goes on with the model that did best.** This holds for one whose command names
   no exact model: none at all, or a family such as `opus` or `gemini-neon`. It keeps to the
   models and efforts that its tool lists. One in `pool.json` such as `gpt-6.2-sol` stays.

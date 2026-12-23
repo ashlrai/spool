@@ -11,13 +11,13 @@ const names = new Map(Object.entries({
   'claude-agent':'Claude Agent', 'openai-agents':'OpenAI Agents', 'vercel-ai':'Vercel AI',
   mcp:'MCP', xai:'xAI', 'gemini-cli':'Gemini CLI', lms:'LM Studio CLI', 'lm-studio':'LM Studio',
   'claude-duet':'Claude Duet', duet:'Claude Duet', dot:'OpenAI Dot', 'claude-desktop':'Claude', chatgpt:'ChatGPT', 'codex-app':'Codex',
-  'grok-bot':'Grok Bot', 'devin-desktop':'Devin', 'cursor-cli':'Cursor', 'claude':'Claude',
+  'grok-bot':'Grok Bot', 'devin-desktop':'Devin', 'claude':'Claude',
   'grok':'Grok', 'agy':'Antigravity', 'codex':'Codex', 'ollama':'Ollama', 'devin':'Devin',
   'openai':'OpenAI', 'anthropic':'Anthropic', 'glm':'GLM', 'aws':'AWS', 'huggingface':'Hugging Face',
   'typescript-lsp':'TypeScript LSP', 'coderabbit':'CodeRabbit', 'postgres':'PostgreSQL',
   openrouter:'OpenRouter', deepseek:'DeepSeek', groq:'Groq', imessage:'iMessage', nvidia:'NVIDIA',
   'phantom-secrets':'Phantom Secrets', 'phantom-review':'Phantom Review', 'linkedin':'LinkedIn',
-  'kiro-cli':'Kiro', ...connectable,
+  ...connectable,
   'ashlr-ao':'Ashlr AO', 'ashlr-stack':'Ashlr Stack', 'mongodb':'MongoDB', 'vscode':'VS Code',
 }))
 export const nameOf = (id:string) => names.get(id) ?? pretty(id)

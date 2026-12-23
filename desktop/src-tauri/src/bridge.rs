@@ -29,6 +29,8 @@ pub mod glance;
 #[path = "bridge/grok.rs"]
 mod grok;
 use grok::Meter;
+#[path = "bridge/inbox.rs"]
+mod inbox;
 #[path = "bridge/keys.rs"]
 mod keys;
 #[path = "bridge/mission.rs"]
@@ -378,7 +380,7 @@ impl Bridge {
             }
             // Polling a cached snapshot never launches a worker. Keep it
             // available while a native folder choice is open.
-            Request::Snapshot { refresh: false }
+            Request::Snapshot { refresh: false, .. }
             | Request::Catalog {}
             | Request::Demo { .. }
             | Request::CheckCase {}
@@ -653,6 +655,12 @@ impl Bridge {
             Request::Notes { id } => {
                 ws.trusted()?;
                 call(&["queue", "notes", identifier(&id)?])
+            }
+            Request::Answer { ids, answer, text } => self.answer(ws, ids, answer, text),
+            Request::Always { kind, on } => {
+                ws.trusted()?;
+                let args = ["inbox", "always", identifier(&kind)?, "--off"];
+                call(&args[..if on { 3 } else { 4 }])
             }
             Request::Revise { id, new_id, text } => {
                 ws.trusted()?;
@@ -1155,8 +1163,9 @@ impl Bridge {
                 self.select(ws)
             }
             Request::Allow {} => self.allow(ws),
-            Request::Snapshot { refresh } => {
-                let mut args = vec!["status", "--jobs"];
+            Request::Snapshot { refresh, since } => {
+                let since = since.to_string();
+                let mut args = vec!["status", "--jobs", "--since", &since];
                 ws.flags(&mut args);
                 let _lock;
                 if refresh {

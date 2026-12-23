@@ -3,6 +3,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Each request once more, compiled together with those that land before it.
+  merge_group:
 permissions:
   contents: read
 concurrency:
@@ -13,9 +15,9 @@ env:
   CARGO_TERM_COLOR: never
 
 # `checks.json` lists every check, here and on your own computer. `plan` asks
-# Spool which Linux/Interface shards still have unpassed checks, checks Windows
-# cache hits, and skips Linux/Interface/Windows on `main` when a green same-repo
-# PR already verified the exact tree. Only the needed runners start.
+# Spool which Linux/Interface shards still have unpassed checks, and skips them on
+# `main` when a green same-repo PR already verified the exact tree. Only the needed
+# runners start.
 jobs:
   plan:
     name: Plan
@@ -248,8 +250,9 @@ jobs:
             ${{ runner.temp }}/checks/habits.json
           key: passed-${{ matrix.name }}-${{ github.sha }}-${{ github.run_attempt }}
 
-  # The organization gets five Macs at once, for everybody's requests. So they check
-  # what is on `main`: a release needs them green, and a red one becomes a job.
+  # The organization gets sixty computers at once, five of them Macs, for everybody's
+  # requests. So Macs and Windows check what is on `main`: a release needs them green,
+  # and a red one becomes a job. In 250 runs, Windows alone found seven faults.
   mac:
     name: ${{ matrix.name }}
     needs: [plan]

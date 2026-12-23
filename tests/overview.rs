@@ -820,7 +820,7 @@ fn a_worker_is_described_by_its_tool_and_model() {
     assert_eq!(is("cpu"), (json!("worker"), json!(null)));
     // Without an adapter of its own, the program after `--` says it, if Spool knows that one.
     for (program, known) in [
-        ("/opt/bin/cursor-agent", json!("cursor-cli")),
+        ("/opt/bin/cursor-agent", json!("cursor")),
         ("goose", json!("goose")),
         ("PRIVATE_PROGRAM", json!(null)),
     ] {

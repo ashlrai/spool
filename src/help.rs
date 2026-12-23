@@ -20,8 +20,11 @@ use std::{
 const GROUPS: [(&str, &str); 9] = [
     ("Start", "up init docs access doctor"),
     ("Work", "queue service run plan patch batch resume settle"),
-    ("Watch", "status activity factories trace analytics remote"),
-    ("Talk", "lead team words"),
+    (
+        "Watch",
+        "status inbox activity factories trace analytics remote",
+    ),
+    ("Talk", "lead team teammates ask words"),
     (
         "Resources",
         "usage credit pool providers models integrations offers topology browser hands",
@@ -431,6 +434,11 @@ spool settle first --workers-stopped
 spool status
 spool status --all-in --refresh
 spool status first
+spool inbox
+spool inbox answer held-first 1
+spool inbox answer question-0a1b2c3d4e5f "Keep the old name"
+spool inbox always held
+spool inbox always held --off
 spool activity
 spool activity --minutes 60
 spool factories
@@ -468,6 +476,8 @@ spool team sharing local --revision 1
 spool team add-client --id desk --revision 1
 spool team sync --grok-bot
 spool team --expect-pool=DIGEST promote --id ask --mission mission.json --revision 1
+spool teammates
+spool teammates --refresh
 spool team proposal offer mission.json --agent desk --id slots
 spool team proposal list
 spool team proposal review --id slots
@@ -476,6 +486,7 @@ spool team proposal submit --agent desk --id slots --file return.json
 spool team proposal verify --id slots --expect DIGEST
 spool team proposal patch --id slots --expect DIGEST
 spool team proposal close --id slots --expect DIGEST
+spool ask "Which name should the option get? I would take quiet." --choice quiet --choice silent
 spool words
 spool words add Ashlr.AI --heard "ashley ai"
 spool words fix "ask ashley ai about it"
@@ -655,6 +666,7 @@ mod tests {
 
         // A comma can be part of a sentence or the name of a file.
         let whole = [
+            "choice",
             "context",
             "feed",
             "find",

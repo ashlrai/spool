@@ -3,6 +3,7 @@ mod refresh;
 
 use crate::{
     cores, credit, feedback, hands, health,
+    inbox::Question,
     models::{
         name,
         pick::{self, Pick},
@@ -136,7 +137,8 @@ fn with_extra<T>(
     build: impl Fn(Extra) -> Result<T>,
 ) -> Result<(T, Delivery)> {
     let ids = |notes: &[Note]| notes.iter().map(|note| note.id).collect();
-    let patch = mission.revision.is_some();
+    let earlier = mission.revision.as_ref();
+    let patch = earlier.is_some_and(|revision| !revision.patch.is_empty());
     let mut extra = Extra { notes, patch };
     loop {
         match build(extra) {
@@ -182,8 +184,13 @@ fn goal<'a>(mission: &'a Mission, last_time: &str, extra: Extra) -> Cow<'a, str>
     Cow::Owned(goal)
 }
 
+const UNCHANGED: &str = "it changes nothing, or a file it may not change";
+
 enum Outcome {
-    Reply(Reply),
+    /// What it did, and maybe a question with what it wrote before that.
+    Reply(Reply, Option<(Question, String)>),
+    /// It did nothing yet, because it needs a person first.
+    Asked(Question),
     /// Its limit is reached, and maybe until when.
     QuotaPaused(Option<u64>),
     /// It ended without an answer, and how. Another agent can go on.
@@ -197,9 +204,10 @@ impl Outcome {
     /// proposal does not, because it can be the tool that asks to sign in.
     fn signed_in(&self) -> Option<bool> {
         match self {
-            Self::Reply(_) | Self::QuotaPaused(_) | Self::Rejected("edit_rejected", _) => {
-                Some(true)
-            }
+            Self::Reply(..)
+            | Self::Asked(_)
+            | Self::QuotaPaused(_)
+            | Self::Rejected("edit_rejected", _) => Some(true),
             Self::Rejected(_, Some(("stage", stage))) if stage == "signed_out" => Some(false),
             _ => None,
         }
@@ -324,6 +332,8 @@ pub struct Choice {
     /// Who does best at this kind of job alone. Each try after a failed check goes
     /// there first. Kept with the plan, so that a resume decides the same.
     pub best: Option<String>,
+    /// Nobody did this kind of job well yet, so such a try goes to who had none.
+    pub unproven: bool,
     pub next_reset: Option<u64>,
     pub pace: Option<pace::Pace>,
     pub action: String,
@@ -345,6 +355,10 @@ pub(crate) fn called(pool: &Pool, id: &str, ledger: &Ledger) -> String {
     let known = action.readers.is_empty() && row["exact"] == true;
     let title = row["title"].as_str().filter(|_| known);
     title.unwrap_or(id).to_owned()
+}
+
+fn goes_before(who: &str, early: &str) -> String {
+    format!("{who} goes first because the plan of {early} is used up before its reset anyway.")
 }
 
 /// The pool as the plan of a run has it, so that a resume asks the same models. One
@@ -554,9 +568,8 @@ impl Engine<'_> {
         };
         let included = self.included(action);
         let all_in = self.permissions.all_in;
-        let early = |key: &String| ledger.early.contains(&self.pool.resources[key].group);
         let rank = match deadline {
-            _ if all_in && workers(action).any(early) => 2,
+            _ if self.early(action, ledger) => 2,
             Some(_) => 0,
             None if all_in && included => 1,
             None => 3,
@@ -564,8 +577,20 @@ impl Engine<'_> {
         (rank, deadline.unwrap_or(u64::MAX), all_in && !included)
     }
 
+    /// Whether it needs a plan that is used up before its reset anyway. Only known when
+    /// all plans are to be used up.
+    fn early(&self, action: &Action, ledger: &Ledger) -> bool {
+        workers(action).any(|key| ledger.early.contains(&self.pool.resources[key].group))
+    }
+
+    /// Whether a job that nobody waits for is in good hands there: it draws on a plan or a
+    /// credit that is there anyway, and does this kind of work well enough.
+    pub(crate) fn suits(&self, id: &str, costs: &Costs) -> bool {
+        self.included(&self.pool.actions[id]) && costs.mostly_good(id)
+    }
+
     /// Whether it draws on a plan or a credit that is there anyway.
-    pub(crate) fn included(&self, action: &Action) -> bool {
+    fn included(&self, action: &Action) -> bool {
         let plan = |key: &String| matches!(billing(self.pool, key), "subscription" | "credit");
         workers(action).any(plan)
     }
@@ -662,9 +687,7 @@ impl Engine<'_> {
         let spare = spare(next);
         let (id, next) = (who, called(self.pool, next, ledger));
         if rank < 2 && next_rank == 2 {
-            format!(
-                "{id} goes first because the plan of {next} is used up before its reset anyway."
-            )
+            goes_before(&id, &next)
         } else if end != next_end && !spare {
             format!("{id} goes first because its allowance resets soonest.")
         } else if extra != next_extra || spare {
@@ -697,11 +720,16 @@ impl Engine<'_> {
 
     /// An action that lately needed more than twice as long as the best for
     /// each good result of this kind of job goes after the others. Among the
-    /// rest the usual order decides.
+    /// rest the usual order decides. While nobody had one, whoever failed least
+    /// goes first.
+    ///
+    /// If the quick ones are all used up before their reset anyway, a job that nobody
+    /// waits for goes to one that would have something left, and they can do more later.
     pub(crate) fn rank_queue_choice(
         &self,
         choice: &mut Choice,
         costs: &Costs,
+        unhurried: bool,
         ledger: &Ledger,
         at: u64,
     ) -> Result<()> {
@@ -713,10 +741,19 @@ impl Engine<'_> {
         let free = pool.actions.keys().filter(|id| !out.contains_key(*id));
         let free: Vec<_> = free.collect();
         let best = free.iter().map(|id| costs.ms[*id]).min().unwrap_or(0);
-        let slow: Vec<_> = free
-            .into_iter()
-            .filter(|id| costs.ms[*id] > best * SLOW)
-            .collect();
+        let most = if costs.unproven() { best } else { best * SLOW };
+        let early = |id: &String| self.early(&pool.actions[id], ledger);
+        let (mut slow, quick): (Vec<_>, Vec<_>) =
+            free.into_iter().partition(|id| costs.ms[*id] > most);
+        if unhurried && quick.iter().all(|id| early(id)) {
+            let saves = |id: &String| !early(id) && self.suits(id, costs);
+            if saves(&choice.action) {
+                let who = called(pool, &choice.action, ledger);
+                choice.why = goes_before(&who, &called(pool, quick[0], ledger));
+                return Ok(());
+            }
+            slow.retain(|id| !saves(id));
+        }
         let Some(slowest) = slow.iter().max_by_key(|id| (costs.ms[**id], **id)) else {
             return Ok(());
         };
@@ -1071,6 +1108,7 @@ impl Engine<'_> {
             placement: None,
             learning: None,
             best: None,
+            unproven: false,
             next_reset: self.deadline(&pool.actions[&name], ledger, at),
             pace: self
                 .permissions
@@ -1171,6 +1209,8 @@ impl Engine<'_> {
         let Some(mut reply) = crate::transport::object::<Reply>(&out.stdout) else {
             return unusable("it is not in the format of a reply");
         };
+        let found = Question::find(id, &reply.brief);
+        let question = found.map(|(question, before)| (question, compact(before.into())));
         reply.brief = compact(reply.brief);
         let allowed = |path: &String| self.mission.writable.contains(path);
         if role == "reader" {
@@ -1178,9 +1218,12 @@ impl Engine<'_> {
                 return unusable("a reader sends a brief and no change");
             }
         } else if reply.edits.is_empty() || !reply.edits.keys().all(allowed) {
-            return unusable("it changes nothing, or a file it may not change");
+            return match question {
+                Some((question, _)) if reply.edits.is_empty() => Ok(Outcome::Asked(question)),
+                _ => unusable(UNCHANGED),
+            };
         }
-        Ok(Outcome::Reply(reply))
+        Ok(Outcome::Reply(reply, question))
     }
 
     /// How many seconds these workers may take. One elsewhere can still be of
@@ -1383,7 +1426,8 @@ impl Engine<'_> {
                 .map(|h| h.join().expect("worker thread"))
                 .collect::<Vec<_>>()
         });
-        let mut lost = None;
+        let (mut lost, mut asked) = (None, false);
+        let job = queue.and(run.strip_prefix("q-")).map(str::to_owned);
         let (mut told, mut unexplained, mut costs) = (vec![], vec![], vec![]);
         let ledger = Ledger::load(self.state)?;
         for ((id, key), (result, elapsed_ms, said)) in ids.iter().zip(keys).zip(results) {
@@ -1396,6 +1440,20 @@ impl Engine<'_> {
                 detail
             };
             match result {
+                Outcome::Asked(question) => {
+                    // Waiting makes no sense if nothing is left for the next call.
+                    let left = rec.units + units <= u64::from(self.mission.budget);
+                    let put = job.as_deref().map(|job| question.of(self.state, job, left));
+                    asked = matches!(put, Some(Ok(true)));
+                    let mut detail = json!({"worker":key,"step":step,"role":role});
+                    let kind = if asked {
+                        "asked"
+                    } else {
+                        detail["why"] = json!(UNCHANGED);
+                        "proposal_rejected"
+                    };
+                    rec.event(dir, kind, used(detail))?;
+                }
                 Outcome::Rejected(kind, how) => {
                     // No usable proposal, including a confirmed preflight stop.
                     // Keep the local attempt charge without pausing an account.
@@ -1418,7 +1476,14 @@ impl Engine<'_> {
                         used(json!({"worker":key,"step":step,"role":role})),
                     )?;
                 }
-                Outcome::Reply(reply) => {
+                Outcome::Reply(mut reply, question) => {
+                    if let (Some((question, before)), Some(job)) = (question, job.as_deref()) {
+                        // The work goes on without the answer, and without the question.
+                        let _ = question.of(self.state, job, false);
+                        if !before.is_empty() {
+                            reply.brief = before;
+                        }
+                    }
                     let detail = json!({"worker":key,"step":step,"role":role,"tokens":reply.tokens,"elapsed_ms":elapsed_ms,"brief_bytes":reply.brief.len(),"reply_sha256":hash(&reply)?});
                     rec.replies.insert(id.clone(), reply);
                     rec.event(dir, "reply", used(detail))?;
@@ -1458,6 +1523,12 @@ impl Engine<'_> {
             Ok(())
         })?;
         sign_ins::look(self.pool, self.state, unexplained.into_iter());
+        if asked {
+            rec.status = "paused".into();
+            let why = json!({"step":step,"role":role,"reason":"asked"});
+            rec.event(dir, "paused", why)?;
+            return Ok(None);
+        }
         if (role == "reader" || ids.iter().all(|id| !rec.replies.contains_key(id)))
             && !attempt.checkpoint_requested()?
         {
@@ -1665,6 +1736,9 @@ impl Engine<'_> {
         }
         if let Some(best) = c.best {
             plan["best"] = json!(best);
+        }
+        if c.unproven {
+            plan["unproven"] = json!(true);
         }
         let workers = self.pool.resources.iter();
         let picks: Map<_> = workers

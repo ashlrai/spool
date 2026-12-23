@@ -7,12 +7,13 @@ use crate::{
     Permissions,
     awake::Awake,
     engine::{self, Choice, Desk, Engine, Running, Waits, workers},
-    factories, health, meter,
+    factories, health, inbox, meter,
     models::pick,
     outcomes,
     report::countdown,
     sign_ins,
     storage::Keeper,
+    teammates,
 };
 use std::{
     collections::BTreeSet,
@@ -28,7 +29,7 @@ use std::{
 #[derive(clap::Args)]
 pub struct Options {
     /// How many jobs agents work on at once, by default as many as the pool has places. As
-    /// many again can be checked meanwhile.
+    /// many again can be checked meanwhile. With 1, each job waits for the end of the last.
     #[arg(long,value_parser=clap::value_parser!(u8).range(1..))]
     jobs: Option<u8>,
     /// Accept arrivals and reconsider blocked work for this long, then drain in-flight jobs.
@@ -159,13 +160,8 @@ impl Task {
 
     // The mission limits who may write or review, whatever a saved plan says.
     fn permits(&self, pool: &Pool, action: &Action) -> bool {
-        let m = &self.mission;
         let mut keys = action.readers.iter().chain([&action.writer]);
-        keys.all(|key| {
-            let r = &pool.resources[key];
-            (m.allow_resources.is_empty() || m.allow_resources.contains(key))
-                && m.requires.iter().all(|need| r.capabilities.contains(need))
-        })
+        keys.all(|key| self.mission.permits(key, &pool.resources[key]))
     }
 
     // Static candidates for meters, placement hints and leftover plans. None
@@ -300,24 +296,24 @@ fn reconcile(e: &mut Entry, engine: &Engine, options: &Options, ok: bool) -> Res
     e.units = rec.units;
     rec.check_candidate(&dir)?;
     e.candidate_sha256 = rec.candidate_sha256.clone();
+    let last = rec.events.last().filter(|event| event["event"] == "paused");
+    let stopped = last.and_then(|event| event["detail"]["reason"].as_str());
+    let stopped = stopped.unwrap_or_default();
     let status = match rec.status.as_str() {
         "verified" => Status::Verified,
         "failed" => Status::Failed,
         "already_passing" => Status::AlreadyPassing,
         "uncertain" => Status::Uncertain,
         "abandoned" => Status::Abandoned,
+        // It goes on when a person has answered its agent.
+        "paused" if ok && stopped == "asked" => Status::Held,
         "paused" if ok => Status::Paused,
         _ => Status::Held,
     };
     let reason = match status {
+        Status::Held if stopped == "asked" => Some("asked"),
         Status::Held => Some("execution_error"),
-        Status::Paused
-            if rec.events.last().is_some_and(|event| {
-                event["event"] == "paused" && event["detail"]["reason"] == "checkpoint_requested"
-            }) =>
-        {
-            Some("checkpoint_requested")
-        }
+        Status::Paused if stopped == "checkpoint_requested" => Some("checkpoint_requested"),
         Status::Paused => Some("waiting_for_capacity"),
         Status::Uncertain => Some("unconfirmed_dispatch"),
         Status::Verified | Status::Failed => revise::reason(rec),
@@ -575,12 +571,17 @@ fn prepare(
             roomy.pending.clear();
             if let Err(nobody) = choose(&roomy) {
                 roomy.full.clear();
+                let may = |id: &String| !ledger.off.contains(id) && engine.allowed(id).is_ok();
+                let mut teams = pool.actions.values();
                 let reason = if !ledger.full.is_empty() && choose(&roomy).is_ok() {
                     "disk_full"
                 } else if signed_out(&engine, ledger) {
                     "signed_out"
-                } else {
+                } else if teams.any(|a| may(&a.writer) && a.readers.iter().all(may)) {
                     "no_eligible_route"
+                } else {
+                    // Time changes nothing about that, only a person.
+                    "no_agent_allowed"
                 };
                 queue.defer(e, Status::Blocked, reason, Some(nobody.to_string()))?;
             } else {
@@ -597,9 +598,12 @@ fn prepare(
         };
         let (history, desk) = (&cache.history, &mut cache.desk);
         let known = |pool| history.costs(&outcomes::ways(pool, ledger), family, at);
+        choice.unproven = opts.learn && known(&picked).is_none_or(|costs| costs.unproven());
         // Nobody waits for a job without a priority, so it may try something new. A judge
         // has one: every verdict it gives counts as good, which says nothing about it.
         let open = if e.priority == 0 { &open[..] } else { &[] };
+        // What the improvement loop writes can wait for a slower agent as well.
+        let unhurried = e.priority == 0 && family.split('-').next() == Some("improve");
         let mut waits = None;
         if let Some((action, pool, why)) =
             history.untried(&engine, open, &choice.excluded, ledger, &e.id, at)
@@ -613,16 +617,14 @@ fn prepare(
         } else {
             let costs = known(&picked);
             if let Some(costs) = &costs {
-                engine.rank_queue_choice(&mut choice, costs, ledger, at)?;
+                engine.rank_queue_choice(&mut choice, costs, unhurried, ledger, at)?;
                 choice.best = engine.best(costs);
-                let more = history.took_over((pool, &picked), &choice.action, ledger, family, at);
-                choice.why += &more.unwrap_or_default();
-                // Nobody waits for what the improvement loop writes, but a place of a plan
-                // that stays empty is lost.
-                let at_once = e.priority == 0
-                    && family.split('-').next() == Some("improve")
-                    && engine.included(&pool.actions[&choice.action])
-                    && costs.mostly_good(&choice.action);
+            }
+            let more = history.took_over((pool, &picked), &choice.action, ledger, family, at);
+            choice.why += &more.unwrap_or_default();
+            if let Some(costs) = &costs {
+                // A place of a plan that stays empty is lost.
+                let at_once = unhurried && engine.suits(&choice.action, costs);
                 if !at_once {
                     waits = engine.worth_waiting(&choice, costs, ledger, at, desk)?;
                 }
@@ -839,6 +841,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
     }
     let awake = Awake::shift(pool, &opts.permissions, queue.dir.join("awake.json"));
     let _sign_ins = sign_ins::follow(pool, &opts.permissions, queue.state);
+    let _teammates = teammates::follow(pool, queue.state);
     let file = queue.dir.join("storage.json");
     let signals = Signals {
         disks: Keeper::shift(pool, &opts.permissions, queue.state, file),
@@ -865,6 +868,12 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         } else {
             None
         };
+        if opts.for_seconds == 0 {
+            // What it needs a person for stays in the list.
+            let _ = inbox::by_itself(pool, queue.state, pool_path);
+        } else {
+            scope.spawn(|| inbox::follow(pool, queue.state, pool_path, &signals.cancelled));
+        }
         let cancel = Cancel(&signals.cancelled);
         let report = consume(queue, pool, pool_path, opts, end, &signals, meters);
         drop(cancel);
@@ -976,14 +985,16 @@ fn consume(
     let most = opts.jobs.map_or_else(places, usize::from);
     // A job that is only checked needs no agent. If as many of them wait here as agents
     // work, this computer is what holds up the rest, and more answers would not help.
+    // Who asks for one at a time wants each to know how the last one went.
+    let all = if opts.jobs == Some(1) { 1 } else { 2 * most };
     let room = |active: &[Slot]| {
         let checking = queue.checking.lock().expect("runs between calls");
         let checked = |slot: &&Slot| checking.contains(&slot.entry.run);
         let checked = active.iter().filter(checked).count();
         most.saturating_sub(active.len() - checked)
-            .min(2 * most - active.len())
+            .min(all - active.len())
     };
-    let (sender, notices) = mpsc::sync_channel(2 * most + MAX_PRODUCERS);
+    let (sender, notices) = mpsc::sync_channel(all + MAX_PRODUCERS);
     thread::scope(|scope| -> Result<()> {
         let mut active: Vec<Slot> = Vec::new();
         let mut producers: Vec<(String, thread::ScopedJoinHandle<'_, Result<()>>)> = vec![];
@@ -1191,7 +1202,11 @@ fn consume(
                     let mut seen = BTreeSet::new();
                     let mut observed = Ledger::load(queue.state)?;
                     let mut actual = hash(&observed)?;
-                    let early = crate::leftover::early(pool, queue.state, &observed, now());
+                    let early = if opts.permissions.all_in {
+                        crate::leftover::early(pool, queue.state, &observed, now())
+                    } else {
+                        BTreeSet::new()
+                    };
                     let project = |observed: &Ledger, slots: &[Slot<'_>]| {
                         let mut ledger = observed.clone();
                         for slot in slots {

@@ -708,7 +708,7 @@ fn what_was_never_read_comes_last_and_says_what_helps() {
         "Grok subscription | unread | page | -",
     ];
     let others = [
-        "Kimi | unread | program | -",
+        "Kimi Code | unread | program | -",
         "Claude Duet | unread | offers | -",
         "OpenAI organization | unread | page | -",
     ];
