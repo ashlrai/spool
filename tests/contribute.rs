@@ -508,7 +508,7 @@ fn spool_itself_is_checked_with_spool_check() {
 #[test]
 fn detected_checks_run_in_manifest_order_unless_overridden() {
     let python = &["python3", "-m", "pytest"][..];
-    let make = ("Makefile", "", "make test", &["make", "test"][..]);
+    let make = ("Makefile", "test:\n", "make test", &["make", "test"][..]);
     let manifests = [
         (
             "Cargo.toml",
@@ -517,7 +517,12 @@ fn detected_checks_run_in_manifest_order_unless_overridden() {
             &["cargo", "test", "--locked"][..],
         ),
         ("go.mod", "", "go test", &["go", "test", "./..."][..]),
-        ("package.json", "", "npm test", &["npm", "test"][..]),
+        (
+            "package.json",
+            r#"{"scripts":{"test":"node --test"}}"#,
+            "npm test",
+            &["npm", "test"][..],
+        ),
         (
             "pyproject.toml",
             "[tool.pytest.ini_options]\n",
@@ -539,12 +544,36 @@ fn detected_checks_run_in_manifest_order_unless_overridden() {
     ];
     let packaging_and_make = [make, packaging];
     let packaging_alone = [packaging];
+    let lint_only = [
+        packaging,
+        (
+            "Makefile",
+            "# test: lint\ntest := lint\ntest ::= lint\ntest += a:b\ntest ?= a:b\nlint:\n\ttest: lint\n",
+            "",
+            &[][..],
+        ),
+    ];
+    let package = |content| ("package.json", content, "", &[][..]);
+    let tooling = [packaging, package(r#"{"scripts":{"lint":"eslint ."}}"#)];
+    let npm_placeholder = [
+        ("Makefile", "check test::\n", make.2, make.3),
+        package(r#"{"scripts":{"test":"echo Error: no test specified && exit 1"}}"#),
+    ];
+    let broken_json = [make, package("{")];
+    let empty_script = [make, package(r#"{"scripts":{"test":"  "}}"#)];
+    let non_string_script = [make, package(r#"{"scripts":{"test":true}}"#)];
     let cases = (0..manifests.len())
         .map(|index| (&manifests[index..], false))
         .chain([
             (&pytest_ini[..], false),
             (&packaging_and_make[..], false),
             (&packaging_alone[..], false),
+            (&lint_only[..], false),
+            (&tooling[..], false),
+            (&npm_placeholder[..], false),
+            (&broken_json[..], false),
+            (&empty_script[..], false),
+            (&non_string_script[..], false),
             (&manifests[..], true),
         ]);
     for (project, override_check) in cases {
