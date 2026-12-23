@@ -1096,6 +1096,52 @@ fn rejects_malformed_pool_digests_in_plan_and_pool_changed_events() {
 }
 
 #[test]
+fn pool_digest_errors_keep_their_original_order() {
+    let p = Fleet::new();
+    let mut empty = one("empty", &p.current, p.now);
+    empty["events"] = json!([]);
+    p.save("empty", &empty);
+    let mut bad_plan = one("bad_first", &p.current, p.now);
+    bad_plan["events"][0]["detail"]["pool_sha256"] = json!("bad");
+    p.save("bad_first", &bad_plan);
+    let mut later = record(
+        "later",
+        &p.current,
+        p.now,
+        vec![
+            (
+                "dispatch",
+                json!({"step":1,"role":"writer","workers":["a"],"units":1}),
+            ),
+            ("reply", json!({"step":1,"role":"writer","worker":"a"})),
+            ("joined", json!({"step":1,"role":"writer"})),
+            ("pool_changed", json!({"pool_sha256":"e".repeat(64)})),
+            ("note", json!({})),
+        ],
+    );
+    let last = later["events"].as_array().unwrap().len() - 1;
+    later["events"][last]["seq"] = json!(99);
+    p.save("later", &later);
+    let r = p.analytics(&[]);
+    assert_eq!(r["coverage"]["unreadable"], 3);
+    assert_eq!(r["coverage"]["records"], 0);
+    let source = fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/analytics.rs"
+    ))
+    .unwrap();
+    let ordered = [
+        "self.events.first().context(\"plan\")",
+        "pool_was.detail.pool_sha256.as_ref() == Some(&self.pool_sha256)",
+        "for (seq, event) in self.events.iter().enumerate()",
+        "ensure!(d.pool_sha256.as_deref().is_some_and(digest));",
+        "verified == (self.status == \"verified\")",
+    ]
+    .map(|needle| source.find(needle).unwrap());
+    assert!(ordered.windows(2).all(|pair| pair[0] < pair[1]));
+}
+
+#[test]
 fn pool_changed_splits_previous_and_current_pool_totals() {
     let p = Fleet::new();
     let old = "b".repeat(64);
