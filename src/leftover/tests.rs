@@ -525,7 +525,10 @@ fn times_read_the_way_people_say_them() {
     assert_eq!(span(20 * MINUTE), "less than an hour");
     // No clock on earth is further than 14 hours from UTC, or off by less than a quarter.
     let away = wall(NOW).abs_diff(NOW);
-    assert!(away <= 14 * HOUR && away % (15 * MINUTE) == 0, "{away}");
+    assert!(
+        away <= 14 * HOUR && away.is_multiple_of(15 * MINUTE),
+        "{away}"
+    );
 }
 
 #[test]
