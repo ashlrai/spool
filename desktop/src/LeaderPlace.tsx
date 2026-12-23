@@ -42,7 +42,7 @@ export function Resize({state}:{state:LayoutState}){
   }
   const flat=side==='bottom',[least,most]=flat?lowRange:leaderRange
   return <div className={'leaderSize'+(moving?' moving':'')} role="separator" aria-orientation={flat?'horizontal':'vertical'} aria-label="Resize leader" tabIndex={0}
-    aria-valuemin={least} aria-valuemax={most} aria-valuenow={(flat?low:leader)??undefined} title="Drag to resize. Double-click to reset."
+    aria-valuemin={least} aria-valuemax={most} aria-valuenow={(flat?low:leader)??(flat?320:324)} title="Drag to resize. Double-click to reset."
     onPointerDown={drag} onDoubleClick={()=>state.change({leader:null,tall:null,low:null})} onKeyDown={e=>{
       const x=e.key==='ArrowLeft'?-16:e.key==='ArrowRight'?16:0,y=e.key==='ArrowUp'?-16:e.key==='ArrowDown'?16:0
       if(flat?y:x||side==='float'&&y){e.preventDefault();state.change(larger(box().getBoundingClientRect(),x,y))}

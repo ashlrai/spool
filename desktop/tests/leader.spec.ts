@@ -313,12 +313,14 @@ test('Auto names who would answer now, and that is who answers',async({page,nati
   await answer(page,'snapshot',s)
   await expect(line.locator('summary')).toHaveText(/^Fable 5\.2 answers\. Then Opus 5\.6\. Data on/)
   // Only when nothing is left anywhere, nobody does. Then it says who is back first.
-  for(const id of ['fable','claude','agy'])s.workers[id].leader_blocked=s.workers[id].blocked='group paused until later'
-  s.groups[s.workers.claude.group].paused_until=s.as_of+2*3600+60
-  s.groups[s.workers.agy.group].paused_until=s.as_of+3600+60
+  const pause=(id:string,hours:number)=>{const w=s.workers[id];w.leader_blocked=w.blocked=`group ${w.group} paused until later`;s.groups[w.group].paused_until=s.as_of+hours*3600+60}
+  pause('fable',4);pause('claude',4);pause('agy',2)
   await answer(page,'snapshot',s)
-  await expect(line.locator('summary')).toHaveText(/^Nobody can answer now\. .*Gemini.* is back in 1h\. Data on/)
-  await expect(line).toContainText('Opus 5.6: used up, back in 2h.')
+  await expect(line.locator('summary')).toHaveText(/^Local model answers\. Data on/)
+  pause('local',5)
+  await answer(page,'snapshot',s)
+  await expect(line.locator('summary')).toHaveText(/^Nobody can answer now\. Antigravity is back in 2h\. Data on/)
+  await expect(line).toContainText('Opus 5.6: used up, back in 4h.')
 })
 
 test('who cannot answer says why and when, and leads to what helps',async({page,native})=>{
