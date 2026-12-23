@@ -662,6 +662,9 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
             let current = (receipt.pool_sha256 == revision).then_some(pool);
             let mut calls = receipt.calls(id, current)?;
             calls.retain(|c| (since..=as_of).contains(&c.at));
+            if report.workload.calls + report.lead.calls + calls.len() as u64 > MAX_CALLS {
+                return Ok(None);
+            }
             // The marker only decides where calls in the window are counted.
             let lead = !calls.is_empty()
                 && match dir.join("lead.json").symlink_metadata() {
@@ -671,13 +674,17 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
                         true
                     }
                 };
-            Ok((calls, lead))
+            Ok(Some((calls, lead)))
         })();
         match row {
-            Ok((calls, lead)) => {
+            Ok(Some((calls, lead))) => {
                 if !report.include(calls, lead) {
                     break;
                 }
+            }
+            Ok(None) => {
+                report.coverage.truncated = true;
+                break;
             }
             Err(_) => report.coverage.unreadable += 1,
         }

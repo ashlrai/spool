@@ -1256,3 +1256,52 @@ fn unreadable_receipts_are_reported_in_says() {
         "{says}"
     );
 }
+
+#[test]
+fn does_not_look_up_leader_for_a_record_dropped_at_the_call_limit() {
+    let p = Fleet::new();
+    let old = "d".repeat(64);
+    let workers: Vec<String> = (0..16).map(|i| format!("w{i}")).collect();
+    let mut events = Vec::with_capacity(1250 * 18 + 3);
+    for _ in 0..1250 {
+        events.push((
+            "dispatch",
+            json!({"step":1,"role":"reader","workers":workers,"units":16}),
+        ));
+        for w in &workers {
+            events.push(("quota_paused", json!({"step":1,"role":"reader","worker":w})));
+        }
+        events.push(("joined", json!({"step":1,"role":"reader"})));
+    }
+    events.push((
+        "dispatch",
+        json!({"step":1,"role":"writer","workers":["w0"],"units":1}),
+    ));
+    events.push((
+        "quota_paused",
+        json!({"step":1,"role":"writer","worker":"w0"}),
+    ));
+    events.push(("joined", json!({"step":1,"role":"writer"})));
+    let stamp = |path: &PathBuf, at: u64| {
+        let file = fs::File::options()
+            .write(true)
+            .open(path.join("record.json"))
+            .unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(at))
+            .unwrap();
+    };
+    for i in 0..7 {
+        let id = format!("r{i}");
+        let path = p.save(&id, &record(&id, &old, p.now, events.clone()));
+        stamp(&path, p.now - i);
+        if i >= 4 {
+            fs::create_dir(path.join("lead.json")).unwrap();
+        }
+    }
+    let r = p.analytics(&[]);
+    assert_eq!(r["coverage"]["unreadable"], 0);
+    assert_eq!(r["coverage"]["truncated"], true);
+    assert_eq!(r["workload"]["calls"], 80_004);
+    assert_eq!(r["coverage"]["records"], 4);
+    assert_eq!(r["coverage"]["reads"], 5);
+}
