@@ -1118,3 +1118,48 @@ fn repeated_public_mcp_calls_reuse_cached_output_until_the_binary_changes() {
     assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 2);
     s.finish();
 }
+
+#[test]
+fn proposal_mcp_rejects_spool_state_paths_before_calling_cli() {
+    let mut f = Fixture::new();
+    f.init(true);
+    let folder = f.pool.parent().unwrap();
+    let source = folder.join("input");
+    fs::create_dir_all(source.join("src")).unwrap();
+    fs::write(source.join("src/value.txt"), "old\n").unwrap();
+    let mission = json!({
+        "version":1,"family":"example","goal":"Return the new value.","root":"input",
+        "files":["src/value.txt"],"writable":["src/value.txt"],
+        "verify":["PRIVATE_VERIFIER_NEVER_RUN"],"budget":1,"timeout_ms":2000
+    });
+    fs::write(folder.join("task.json"), mission.to_string()).unwrap();
+    let mut offer = vec![
+        "team",
+        "--expect-pool",
+        &f.scope,
+        "proposal",
+        "offer",
+        "task.json",
+        "--agent",
+        "alice",
+        "--id",
+        "repair",
+    ];
+    let preview = f.get(&offer);
+    offer.extend(["--expect", preview["offer_sha256"].as_str().unwrap()]);
+    f.get(&offer);
+    let mut writer = f.server(&["--proposal", "repair", "--contribute", "--structured"]);
+    let packet = writer.proposal(1, "request", json!({}))["result"]["structuredContent"].clone();
+    let digest = packet["request_sha256"].as_str().unwrap();
+    for (id, path) in [(2, ".spool/team.json"), (3, "sub/.SPOOL/state")] {
+        let result = writer.proposal(
+            id,
+            "submit",
+            json!({"request_sha256":digest,"edits":{(path):"bad"}}),
+        );
+        assert_eq!(result["result"]["isError"], true, "{result}");
+        let advice = result["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(advice.contains("Invalid arguments"), "{advice}");
+    }
+    writer.finish();
+}
