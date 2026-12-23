@@ -270,10 +270,9 @@ fn accepted(
             // A normal scan saves its position. Another scan may already have
             // moved it further, but it can never be behind this receipt.
             let next = order(after.as_str());
-            let committed = *replay
-                || next.is_none()
-                || delivery::thread(pool, state, &opts.id)
-                    .is_ok_and(|t| order(t["after"].as_str()) >= next);
+            let committed = delivered(pool, state, scope, &opts.id)
+                && delivery::thread(pool, state, &opts.id)
+                    .is_ok_and(|t| *replay || order(t["after"].as_str()) >= next);
             if !committed || imported > matched || *replay != (*requested || prior.is_some()) {
                 false
             } else if *matched == 0 {

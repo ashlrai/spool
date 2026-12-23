@@ -361,6 +361,9 @@ if mode == 'uncommitted':
 if mode == 'fake_delivered':
     print(json.dumps(dict(version=1, pool_sha256=sys.argv[6], id=sys.argv[8], state='delivered')))
     sys.exit()
+if mode == 'fake_checked':
+    print(json.dumps(dict(state='checked', matched=0, imported=0, replay='--replay' in sys.argv, more=False, after=None)))
+    sys.exit()
 old_run = subprocess.run
 def local(argv, **kw):
     assert argv[:6] == [sys.argv[2], '--pool', sys.argv[4], 'bus', '--expect-pool', sys.argv[6]]
@@ -952,5 +955,16 @@ sys.exit(code)
         );
         assert_eq!(f.call(&reconcile, "fake_delivered", 1), hold("unavailable"));
         assert_eq!(f.attempts(), 1);
+    }
+
+    #[test]
+    fn a_reply_receipt_requires_a_delivered_thread_in_the_local_ledger() {
+        let f = Fixture::simulated();
+        assert_eq!(f.call("replies", "fake_checked", 1), hold("unavailable"));
+        assert_eq!(
+            f.call("replies --replay", "fake_checked", 1),
+            hold("unavailable")
+        );
+        f.unclaimed();
     }
 }
