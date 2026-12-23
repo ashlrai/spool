@@ -7,7 +7,7 @@
 .modeMenu .link{align-self:flex-start;padding:8px 12px}
 
 .leaderSize{position:absolute;top:0;bottom:0;left:-4px;width:8px;cursor:col-resize;touch-action:none;z-index:2;border-radius:0}
-.leaderSize::after{content:"";position:absolute;top:0;bottom:0;left:3px;width:2px;background:transparent;transition:background-color .14s}
+.leaderSize::after{content:"";position:absolute;top:0;bottom:0;left:3px;width:2px;background:transparent;transition:background-color var(--fast)}
 .leaderSize:hover::after,.leaderSize:focus-visible::after,.leaderSize.moving::after{background:var(--brand)}
 .shell.showLeader.leaderLeft{grid-template-columns:var(--rail) min(var(--leader),44vw) minmax(0,1fr)}
 .leaderLeft .workbench{order:2}

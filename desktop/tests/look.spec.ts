@@ -469,6 +469,24 @@ test('the app is drawn with the letters it brings, and figures stand in columns'
   expect(await face('Codex')).toBe('Hanken Grotesk')
 })
 
+test('a number shows which way it changed, and a press gives way',async({page})=>{
+  const {snapshot:s}=await boot(page)
+  await page.emulateMedia({reducedMotion:'no-preference'})
+  const work=page.getByRole('navigation',{name:'Factory'}).getByRole('button',{name:'Work',exact:true})
+  const next=async(n:number)=>{s.queue.counts.queued=n;await page.getByRole('button',{name:'Refresh usage and probes'}).click();await expect(work.locator('.badge')).toHaveText(n+' waiting')}
+  await next(3)
+  // It was not there before, so it only appears.
+  await expect(work.locator('.count')).toHaveClass('count')
+  await next(5)
+  await expect(work.locator('.count')).toHaveClass('count up')
+  await next(4)
+  await expect(work.locator('.count')).toHaveClass('count down')
+  const button=page.getByRole('button',{name:'New job'}).first()
+  await button.hover();await page.mouse.down()
+  await expect(button).toHaveCSS('scale','0.94')
+  await page.mouse.up()
+})
+
 test('the place you are in opens into the page',async({page})=>{
   await boot(page)
   const off=()=>page.locator('.navList').evaluate(list=>{

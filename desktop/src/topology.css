@@ -13,8 +13,8 @@
 .tpSpot.tpFade{border-color:var(--rule)}
 .tpSpool{position:absolute;left:0;width:58px;transform:translateY(-19px);flex-direction:column;gap:4px;border-radius:10px}
 .tpSpot{position:absolute;transform:translateY(-50%);height:48px;justify-content:flex-start;gap:8px;padding:0 12px;text-align:left;color:var(--soft);
-  background:var(--paper);border:1px solid var(--edge);border-radius:10px;transition:border-color .14s}
-.tpMap path,.tpSpot>*{transition:opacity .14s}
+  background:var(--paper);border:1px solid var(--edge);border-radius:10px;transition:border-color var(--fast)}
+.tpMap path,.tpSpot>*{transition:opacity var(--fast)}
 .tpSpot:hover{border-color:var(--link-strong)}
 .tpSpot:focus-visible{outline-offset:1px}
 .tpSpot>span{display:flex;flex-direction:column;min-width:0;flex:1;line-height:1.35}
