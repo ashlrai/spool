@@ -221,7 +221,11 @@ impl Receipt {
             let d = &event.detail;
             match event.event.as_str() {
                 "pool_changed" | "plan" if event.event == "pool_changed" || seq == 0 => {
-                    let sha = d.pool_sha256.as_deref().filter(|s| digest(s)).context("pool")?;
+                    let sha = d
+                        .pool_sha256
+                        .as_deref()
+                        .filter(|s| digest(s))
+                        .context("pool")?;
                     pool_was = Some(sha);
                     active = (*sha == self.pool_sha256).then_some(()).and(pool);
                 }
