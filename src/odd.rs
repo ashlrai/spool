@@ -113,6 +113,7 @@ fn word(text: &[u8], at: usize) -> Range<usize> {
 /// that makes it panic, or never come back, is named. A text that comes up again
 /// keeps its first answer and is not read again.
 pub(crate) fn each(valid: Vec<String>, mut read: impl FnMut(&[u8]) -> bool + Send + 'static) {
+    assert!(!valid.is_empty(), "need at least one valid example");
     let given = Arc::new(Mutex::new(Vec::new()));
     let (done, end) = mpsc::channel();
     let now = given.clone();

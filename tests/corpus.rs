@@ -149,6 +149,18 @@ fn odd_text_that_comes_up_again_is_not_read_again() {
 }
 
 #[test]
+fn empty_examples_are_refused() {
+    let failed = std::panic::catch_unwind(|| odd::each(Vec::new(), |_| true));
+    let error = failed.expect_err("empty examples were accepted");
+    let message = error
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| error.downcast_ref::<String>().map(String::as_str))
+        .unwrap();
+    assert!(message.contains("at least one valid example"), "{message}");
+}
+
+#[test]
 fn second_team_gets_only_missing_cases_and_cannot_replace_the_corpus() {
     let dir = fixture();
     let root = dir.path();
