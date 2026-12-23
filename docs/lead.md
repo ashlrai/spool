@@ -35,7 +35,8 @@ stops after three minutes, or sooner if the worker has less time.
 ## Choose a model
 
 In the app, press the name below your message or ⌘J. **Auto** asks the first in your
-order that can answer. Or choose one model of an account, how hard it thinks and, where
+order that can answer now, so not one whose plan is used up. The line below the field names
+it and the next one, and its details say why others are passed over. Or choose one model of an account, how hard it thinks and, where
 its tool has one, the fast mode. Then nobody else gets the question. Who cannot answer
 now stands at the end, with the reason and, where it is known, when that ends.
 
@@ -54,6 +55,21 @@ printf '%s\n' '{"version": 1, "message": "Plan the next release."}' |
 Spool takes only what the tool lists for this account, and otherwise says what there
 is. `spool status --json` has it all under `accounts`, in `models`. A model with a limit
 of its own, such as Fable, counts on that limit too.
+
+## See it work
+
+You see who answers, since when, what it does right now and what it thinks, and then the
+answer while it is written. Below the finished one stand how long it took, its tokens and
+[what they cost](analytics.md#see-what-it-costs) at API prices. **How it went** has each
+step and all that it thought.
+
+Claude Code, Grok and [agents that speak the Agent Client
+Protocol](providers.md#use-any-other-agent) tell their thoughts and words as they come,
+Antigravity only its words. Codex tells each thought once it is whole. From others, and on
+Windows from all but Antigravity, the answer comes in one piece.
+
+In a terminal, `spool trace lead-1` has both for each call, as `thought` and `text`, also
+while it works.
 
 ## Keep a conversation
 
@@ -85,7 +101,7 @@ nobody. A question that had to wait for capacity goes on with `spool lead --id I
 
 Unless your notes say them, it sees no code, goals, commands, paths or host names.
 Names of workers and accounts are in it, so choose workers that may know them.
-Questions and answers stay in `.spool/runs`.
+Questions, answers and what the leader thought stay in `.spool/runs`.
 
 ## Ask about a teammate's message
 

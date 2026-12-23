@@ -11,6 +11,7 @@ use crate::{
         pick::{self, Pick},
     },
     overview,
+    prices::{Used, cost},
     spec::{Action, InputSizes, Map, Mission, Pool, hash, identifier},
     store::{Ledger, Record, lock, now, run_dir, save},
     team::{Focus, Focused},
@@ -503,6 +504,21 @@ pub(crate) fn so_far(said: &str) -> Option<String> {
     within(&file, "answer").filter(|answer| !answer.is_empty())
 }
 
+/// How many tokens its calls used, and what that costs at API prices. A cost that
+/// leaves out a part without a price would be wrong, so then there is none.
+fn spent(record: &Record) -> (Option<u64>, Option<u64>) {
+    let (mut tokens, mut micros) = (None, Some(0));
+    for event in &record.events {
+        let used = event["detail"]["used"].clone();
+        for row in serde_json::from_value::<Vec<Used>>(used).unwrap_or_default() {
+            *tokens.get_or_insert(0) += row.tokens();
+            let price = event["at"].as_u64().and_then(|at| cost(&row, at).ok());
+            micros = micros.zip(price).map(|(sum, more)| sum + more);
+        }
+    }
+    (tokens, micros.filter(|_| tokens.is_some()))
+}
+
 fn receipt(record: &Record, dir: &Path, mut files: Map<String>) -> Result<Value> {
     let result = if record.status == "verified" {
         record.check_candidate(dir)?;
@@ -536,18 +552,22 @@ fn receipt(record: &Record, dir: &Path, mut files: Map<String>) -> Result<Value>
     }
     // Several calls when one handed over to the next.
     let (calls, _) = crate::activity::trace(record, false);
-    out["elapsed_ms"] = json!(
-        calls
-            .iter()
-            .filter_map(|c| c.elapsed_ms)
-            .reduce(u64::saturating_add)
-    );
-    out["tokens"] = json!(
-        calls
-            .iter()
-            .filter_map(|c| c.tokens)
-            .reduce(u64::saturating_add)
-    );
+    let sum = |part: fn(&crate::activity::Call) -> Option<u64>| {
+        let known = calls.iter().filter_map(part);
+        known.reduce(u64::saturating_add)
+    };
+    let (tokens, cost) = spent(record);
+    let billing = |e: &Value| e["detail"]["billing"].get(writer?).cloned();
+    for (name, known) in [
+        ("elapsed_ms", json!(sum(|call| call.elapsed_ms))),
+        ("tokens", json!(tokens.or_else(|| sum(|call| call.tokens)))),
+        ("micro_usd", json!(cost)),
+        ("billing", json!(record.events.iter().find_map(billing))),
+    ] {
+        if !known.is_null() {
+            out[name] = known;
+        }
+    }
     Ok(out)
 }
 

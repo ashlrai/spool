@@ -224,7 +224,7 @@ test('the leader says who gets a message, and all that goes with it, before it i
   await native.trust(true)
   await native.load(page)
   const leader=page.getByRole('complementary',{name:'Leader'}), note=leader.locator('.disclosure summary'), rest=leader.getByText('No code, goals')
-  await expect(note).toHaveText(/^Goes to .+ or its stand-ins, with data on your fleet and any notes you share with a team\. Details$/)
+  await expect(note).toHaveText(/^.+ answers\. Then .+\. Data on your fleet and any notes you share with a team go along\. Details$/)
   await expect(rest).toBeHidden()
   await note.focus()
   await page.keyboard.press('Enter')
@@ -305,7 +305,8 @@ test('lists and empty boxes look the same on every system',async({page,native})=
 
 test('names, states and boxes line up with the words around them, whatever their icon',async({page,native})=>{
   createFleet(native.root)
-  native.cli('queue','add','mission.json','--id','waiting-job')
+  native.cli('queue','add','mission.json','--id','done-job')
+  native.cli('queue','work')
   await native.trust(true)
   await native.load(page)
   // How far apart the middles, or the left edges, of these elements are.
@@ -319,8 +320,8 @@ test('names, states and boxes line up with the words around them, whatever their
   expect(await apart(names)).toBeLessThan(1)
   expect(await apart(page.locator('.workspace b,.railLink>span:not(.badge)'),true)).toBeLessThan(1)
   await visit(page,'Queue')
-  expect(await apart(page.locator('.intro').locator('p,.btn'))).toBeLessThan(1)
-  expect(await apart(page.locator('.jobs tbody').locator('.rowButton,.status'))).toBeLessThan(.4)
+  expect(await apart(page.locator('.intro').locator('.lead,.btn'))).toBeLessThan(1)
+  expect(await apart(page.getByRole('table',{name:'Done'}).locator('.rowButton,.status'))).toBeLessThan(.4)
   await button(page,'Settings').click()
   await expect(page.getByLabel('Trust this pool')).toBeVisible()
   for(const row of await page.locator('.checkRow').all())expect(await apart(row.locator('input,b'))).toBeLessThan(2)

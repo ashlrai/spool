@@ -7,7 +7,7 @@ import { useSeconds, type App } from './useSpool'
 import type { ActivityCall, Step, StepKind, TimeSplit, Trace, TraceCall } from './types'
 
 // In the order of every bar. Kinds that belong together share a hue.
-const kinds:Record<StepKind,{label:string;icon:LucideIcon}>={
+export const kinds:Record<StepKind,{label:string;icon:LucideIcon}>={
   thinking:{label:'Thinking',icon:Brain},replying:{label:'Replying',icon:MessageSquareText},
   reading:{label:'Reading',icon:FileText},searching:{label:'Searching',icon:Search},editing:{label:'Editing',icon:Pencil},
   command:{label:'Running',icon:SquareTerminal},testing:{label:'Testing',icon:FlaskConical},waiting:{label:'Waiting',icon:Hourglass},
@@ -147,6 +147,7 @@ function Call({c,steps,total,first,alone}:{c:TraceCall;steps:Shown[];total:numbe
     <summary><ChevronRight size={13}/><WorkerLabel id={c.worker}/><span>{c.role==='reader'?'Reviewing':'Writing'}{c.notes>0&&(c.notes===1?' with your note':' with '+c.notes+' notes')}</span>
       {how&&<span className={c.outcome==='working'?'blue':'warn'} title={now||undefined}>{how}</span>}
       <span className="push"/>{!alone&&<Split time={split(steps,total)} total={total}/>}<time>{ms(total)}</time></summary>
+    {open&&c.thought&&<p className="thought">{c.thought.replace(/\*\*/g,'')}</p>}
     {open&&(steps.length?<Steps steps={steps} total={total}/>:<p className="caption">{c.outcome==='working'?'No steps yet.':'This worker did not tell its steps, so only the whole call was timed.'}</p>)}
     {open&&c.truncated&&<p className="caption">This call had more steps than Spool keeps.</p>}
   </details>

@@ -101,8 +101,7 @@ const reasons:[RegExp,string,string?][]=[
   [/probe_failed|invalid_probe/,'The last check failed','Choose Check now to try again.'],
 ]
 /** Why a worker gets no work now: in a few words, and what helps. */
-export function why(s:Snapshot,id:string,w:Worker):[string?,string?]{
-  const state=workerState(s,id,w)
+export function why(s:Snapshot,id:string,w:Worker,state=workerState(s,id,w)):[string?,string?]{
   if(state==='Working'||state==='Ready'||state==='Off')return []
   if(state==='Busy')return [w.slot_limit===1?'Its slot is in use':'All '+w.slot_limit+' slots are in use','It takes more when a call ends.']
   if(state==='Needs sign-in')return [signIn(w.provider,w.peer)]
@@ -157,7 +156,7 @@ function found(s:Snapshot,report:TopologyReport):Row[]{
   const home=(n:TopologyNode,deep=true):string|null=>{
     const all=links.get(n.id)!,host=all.find(l=>l.node.kind==='host')
     const parent=deep&&all.find(l=>l.relation==='exposes'&&!l.out)
-    return host?host.node.label:parent?home(parent.node,false):null
+    return host?hostName(host.node.label):parent?home(parent.node,false):null
   }
   return report.nodes.flatMap((node):Row[]=>{
     const {surface,provider=''}=node,tied=links.get(node.id)!,hosted=node.id.startsWith('computer:agent:')
@@ -188,7 +187,7 @@ function computers(s:Snapshot,report:TopologyReport|null):Row[]{
     const [mode,state]:[Mode,string]=here.some(([k,w])=>workerState(s,k,w)==='Working')?['working','Working']:
       id==='local'?['ready','Ready']:nodeStates[node?.state??'']??['idle','Not checked']
     const [load,threads]=node?.evidence.find(line=>line.includes('CPU'))?.split(' · ')??[]
-    return {key:'host:'+id,name:node?.label??hostName(id),kind:'computer',owner:'computers',mark:'',tool:'',host:null,mode,state,why:node&&noteOf(node,null,s.as_of),node,
+    return {key:'host:'+id,name:hostName(node?.label??id),kind:'computer',owner:'computers',mark:'',tool:'',host:null,mode,state,why:node&&noteOf(node,null,s.as_of),node,
       detail:here.length===1?'1 agent':here.length+' agents',left:load?{share:null,text:load,title:threads,at:null}:undefined,words:[]}
   })
 }

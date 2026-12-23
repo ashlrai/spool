@@ -89,7 +89,7 @@ test('Live names the app that agents use, and one press stops them all',async({p
   await live(page).click()
   const work=native.invoke({token,request:{op:'work',jobs:1,seconds:0}})
   await expect(page.getByLabel('Working now').getByRole('listitem')).toContainText('held-job',{timeout:20_000})
-  const line=page.locator('.handsNow'), state=join(native.root,'.spool')
+  const line=page.locator('.markLine'), state=join(native.root,'.spool')
   const stop=join(native.root,'..','config','spool','hands.stop')
   await expect(line).toHaveCount(0)
   const [run]=readdirSync(join(state,'runs'))
@@ -151,7 +151,7 @@ test('forty agents at work stand in the timeline, each beside its own bar',async
   labels.forEach((y,i)=>expect(Math.abs(y-bars[i]),'call '+i).toBeLessThan(3))
   // What has ended covers none of them.
   expect(bars).not.toContain(short)
-  await expect(page.locator('.handsNow')).toContainText('with Demo and Numbers.')
+  await expect(page.locator('.markLine')).toContainText('with Demo and Numbers.')
   // A reading that fails leaves the last one in its place.
   await answer(page,'activity','The runs could not be read.',true)
   await expect(page.getByRole('alert')).toHaveText('The runs could not be read. Spool keeps trying. Below is the last reading.',{timeout:15_000})
@@ -193,8 +193,7 @@ test('Home lists the six longest calls, keeps their places for a while and leads
   const work=native.invoke({token,request:{op:'work',jobs:1,seconds:0}})
   const calls=async(open:number)=>{
     const s=await native.invoke<Snapshot>({token,request:{op:'snapshot',refresh:false}})
-    // A true answer may still be on its way, and the page keeps the newer one.
-    await answer(page,'snapshot',{...s,as_of:now()+9,queue:{...s.queue,consumer_active:true,jobs:Array.from({length:open},(_,i)=>
+    await answer(page,'snapshot',{...s,queue:{...s.queue,consumer_active:true,jobs:Array.from({length:open},(_,i)=>
       ({...s.queue.jobs[0],id:'job-'+i,run:'q-job-'+i,status:'running',calling:{workers:['local'],role:'writer',step:1,at:now()-100-i*60}}))}})
   }
   await calls(9)

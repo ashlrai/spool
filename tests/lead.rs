@@ -62,6 +62,8 @@ if mode == 'talk':
         while not (root/'go').exists():
             time.sleep(.02)
         tell(text=said[said.index('approved'):])
+        rows = [dict(model='claude-opus-5-6', input=1000, output=2000), dict(model=(root/'go').read_text() or None, output=5)]
+        tell(used=[row for row in rows if row['model']])
 if mode == 'malformed':
     body.update(command='PRIVATE_COMMAND')
 print(json.dumps(dict(brief='PRIVATE_BRIEF', edits={'answer.json':json.dumps(body)})))
@@ -183,10 +185,11 @@ impl Fixture {
 fn ordered_solo_writer_sees_frozen_fleet_and_private_conversation_only() {
     let f = Fixture::new();
     let result = f.cli(LEAD, TURN, 0);
+    assert!(result["elapsed_ms"].is_u64());
     assert_eq!(
         result,
         json!({"version":1,"status":"verified","id":"turn","writer":"primary",
-        "units":1,"handoffs":0,"answer":"The approved reply.","action":"pause"})
+        "elapsed_ms":result["elapsed_ms"],"units":1,"handoffs":0,"answer":"The approved reply.","action":"pause","billing":"subscription"})
     );
     let request = f.read("primary.input");
     let raw = request.to_string();
@@ -745,6 +748,27 @@ fn unauthorized_or_impossible_writers_cannot_trigger_polling() {
         assert_eq!(f.cli(&args, TURN, 0)["writer"], "local");
         assert!(!f.calls().contains("meter"), "unexpected poll for {reason}");
         assert!(!f.calls().contains("next"));
+    }
+}
+
+#[test]
+fn who_cannot_answer_is_passed_over_without_a_call() {
+    for reason in ["used up", "turned off", "signed out"] {
+        let mut f = Fixture::new();
+        match reason {
+            "used up" => {
+                f.pool["groups"]["paid"]["windows"] = json!(["week"]);
+                f.pool["groups"]["grant"]["windows"] = json!([]);
+                f.write("remaining", "0");
+            }
+            "turned off" => f.pool["resources"]["primary"]["disabled"] = json!(true),
+            "signed out" => f.write("primary.offline", ""),
+            _ => unreachable!(),
+        }
+        let result = f.cli(LEAD, TURN, 0);
+        assert_eq!(result["writer"], "next", "{reason}");
+        assert_eq!(json!([result["units"], result["handoffs"]]), json!([1, 0]));
+        assert!(!f.dir.path().join("primary.input").exists(), "{reason}");
     }
 }
 
@@ -2590,6 +2614,26 @@ fn what_the_leader_thinks_and_says_can_be_followed_while_it_works() {
     assert_eq!(seen["thought"], "Is it [LEAD_TEST_KEY] safe?");
     assert_eq!(seen["steps"][0]["kind"], "thinking");
     f.write("go", "");
-    assert!(asked.wait().unwrap().success());
+    let done = asked.wait_with_output().unwrap();
+    assert!(done.status.success());
     assert_eq!(call().unwrap()["text"], "The approved reply.");
+    let costs = |receipt: &Value| {
+        assert!(receipt["elapsed_ms"].as_u64().unwrap() > 0);
+        assert_eq!(receipt["billing"], "subscription");
+        (receipt["tokens"].clone(), receipt["micro_usd"].clone())
+    };
+    let receipt: Value = serde_json::from_slice(&done.stdout).unwrap();
+    assert_eq!(costs(&receipt), (json!(3000), json!(44_000)));
+    // The app reads it from the history. A sum without a part of it is no cost.
+    f.write("go", "someone-elses-model");
+    let next: Vec<_> = LEAD.iter().map(|s| s.replace("turn", "later")).collect();
+    let mut next = spool(&next.iter().map(String::as_str).collect::<Vec<_>>());
+    let mut next = next.stdin(Stdio::piped()).spawn().unwrap();
+    let mut input = next.stdin.take().unwrap();
+    input.write_all(TURN.as_bytes()).unwrap();
+    drop(input);
+    assert!(next.wait().unwrap().success());
+    let history = f.cli(&["lead", "--history"], "", 0);
+    assert_eq!(costs(&history["turns"][0]), (json!(3005), Value::Null));
+    assert_eq!(costs(&history["turns"][1]), (json!(3000), json!(44_000)));
 }

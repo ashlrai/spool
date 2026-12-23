@@ -36,9 +36,11 @@ Devin, model servers and programs that print only text say nothing until they an
 you see one step, waiting. A worker of your own can [tell its steps
 too](protocol.md#tell-what-a-call-is-doing).
 
-Spool keeps the kind of a step, its times and the name of a file or program. After some
-programs, such as `git` and `cargo`, it also keeps up to two plain words, as in `cargo
-test`. It never keeps other arguments, what was said or what is in a file.
+Spool keeps the kind of a step, its times and the name of a file or program, and how many
+tokens of which model the call used. After some programs, such as `git` and `cargo`, it
+also keeps up to two plain words, as in `cargo test`. It never keeps other arguments, what
+was said or what is in a file. Only of a question to the [leader](lead.md#see-it-work) it
+keeps what the model says and thinks.
 
 What it adds up to is under [Where the time goes](analytics.md#see-where-the-time-goes).
 

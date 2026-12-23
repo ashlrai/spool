@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { type Locator, type Page } from '@playwright/test'
 import { expect } from './app'
@@ -45,8 +45,28 @@ function offers(root:string,...gpt:string[]){
 }
 const asked=(root:string)=>readFileSync(join(root,'asked'),'utf8').split('\n').filter(line=>line.includes('--model')&&!line.includes('--probe'))
 
-// The list starts a live check by itself. The folder of a test can only go when that has ended.
-test.afterEach(({page})=>expect(page.getByRole('button',{name:'Refresh usage and probes',includeHidden:true})).toBeEnabled())
+/** The list starts a live check by itself. The folder of a test can only go when that has ended. */
+const checked=(page:Page)=>expect(page.getByRole('button',{name:'Refresh usage and probes',includeHidden:true})).toBeEnabled()
+test.afterEach(({page})=>checked(page))
+
+test('what is typed right after a shortcut goes where it leads',async({page,native})=>{
+  withModels(native.root)
+  await native.trust(true)
+  await native.load(page)
+  await expect(who(page)).toBeVisible()
+  const leads=async(key:string,to:string)=>{
+    await page.getByRole('button',{name:'Close leader'}).click()
+    // Before the next frame, as with somebody who types fast on a busy computer.
+    expect(await page.evaluate(async key=>{
+      window.dispatchEvent(new KeyboardEvent('keydown',{key,ctrlKey:true}))
+      await null
+      return document.activeElement?.getAttribute('aria-label')
+    },key)).toBe(to)
+  }
+  await leads('j','Find a model or an account')
+  await page.keyboard.press('Escape')
+  await leads('l','Message the leader')
+})
 
 test('a message goes to the model, the effort and the speed that a person chose',async({page,native})=>{
   withModels(native.root)
@@ -65,6 +85,7 @@ test('a message goes to the model, the effort and the speed that a person chose'
   await expect(panel(page).locator('.disclosure')).toContainText('Nobody else gets it')
   await page.keyboard.type('Is anything stuck?')
   await page.keyboard.press('Enter')
+  await answered(page,1)
   await expect(panel(page).locator('.speaker')).toContainText('Opus 5.6max')
   expect(asked(native.root)).toEqual(['claude --model opus --effort max'])
   // An effort is chosen with the arrows too, and fast mode comes after the last one.
@@ -78,6 +99,7 @@ test('a message goes to the model, the effort and the speed that a person chose'
   await page.keyboard.press('Enter')
   await page.keyboard.type('And now?')
   await page.keyboard.press('Enter')
+  await answered(page,2)
   await expect(panel(page).locator('.speaker').last()).toContainText('GPT-6.3-Astramedium, fast')
   expect(asked(native.root)[1]).toBe('codex --model gpt-6.3-astra --effort medium --fast')
   // Both are on top now, and the choice is still there after a restart.
@@ -85,6 +107,66 @@ test('a message goes to the model, the effort and the speed that a person chose'
   await expect(who(page)).toHaveAccessibleName('Who answers: GPT-6.3-Astra, medium, fast')
   await who(page).click()
   await named(list(page).getByRole('group',{name:'Last used'}).getByRole('option'),['GPT-6.3-Astra, medium, fast, chosen','Opus 5.6, max'])
+})
+
+/** So many questions have their whole answer. */
+const answered=(page:Page,n:number)=>expect(panel(page).locator('.turnMeta').filter({hasText:'Checked'})).toHaveCount(n)
+
+/** A question to Opus, whose words come when the test says so. */
+async function asking(page:Page,native:{root:string;trust:(allIn:boolean)=>Promise<unknown>;load:(page:Page)=>Promise<void>}){
+  const says=join(native.root,'says')
+  withModels(native.root)
+  writeFileSync(says,'')
+  await native.trust(true)
+  await native.load(page)
+  await expect(who(page)).toBeVisible()
+  await page.keyboard.press('ControlOrMeta+j')
+  await expect(row(page,'Opus 5.6')).toBeVisible()
+  await page.keyboard.type('opus max')
+  await page.keyboard.press('Enter')
+  await page.keyboard.type('Is anything stuck?')
+  await page.keyboard.press('Enter')
+  return (...lines:(object|string)[])=>appendFileSync(says,lines.map(line=>(typeof line==='string'?line:JSON.stringify(line))+'\n').join(''))
+}
+const start='{"brief":"","edits":{"answer.json":"{\\"answer\\":\\"'
+
+test('an answer can be read while it grows, and stays where it is when it is done',async({page,native})=>{
+  writeFileSync(join(native.root,'answer.md'),'Nothing is **stuck**.')
+  const say=await asking(page,native),turn=panel(page).locator('.turn'),does=turn.locator('.turnMeta').getByRole('status')
+  await expect(does).toHaveText('Waiting for the first word')
+  await expect(turn.locator('.question')).toHaveText('Is anything stuck?')
+  await expect(turn.locator('.speaker')).toContainText(/^Opus 5\.6max\d+ s$/)
+  say({n:1,kind:'thinking',at:0},{thought:'**Looking** at '},{thought:'the queue.'})
+  await expect(does).toHaveText('Thinking')
+  await expect(turn.locator('.thought')).toHaveText('Looking at the queue.')
+  say({n:1,kind:'thinking',at:0,end:900},{n:2,kind:'replying',at:900},{text:start+'Nothing is **stu'})
+  await expect(turn.locator('.answer')).toContainText('Nothing is')
+  await expect(does).toHaveText('Replying')
+  await expect(turn.locator('.thought')).toHaveCount(0)
+  const places=()=>Promise.all(['.question','.speaker b','.answer','.turnMeta'].map(async part=>(await turn.locator(part).boundingBox())!.y))
+  const before=await places()
+  say({text:'ck**.\\"'},{used:[{model:'claude-opus-5-6',input:1000,output:2000}]},'done')
+  await expect(turn.locator('.turnMeta')).toContainText(/^Checked, .+, 3,000 tokens, about \$0\.\d\d$/)
+  await expect(turn.locator('.answer strong')).toHaveText('stuck')
+  expect(await places()).toEqual(before)
+  await turn.getByRole('button',{name:'How it went'}).click()
+  await expect(page.getByRole('dialog',{name:'Leader chat'}).locator('.thought')).toHaveText('Looking at the queue.')
+})
+
+test('a long answer is read from its start, and who scrolls away stays there',async({page,native})=>{
+  const say=await asking(page,native),thread=panel(page).locator('.thread'),lines=(n:number)=>Array.from({length:n},(_,i)=>'Line '+i+'.\\\\n\\\\n').join('')
+  const at=()=>thread.evaluate(e=>e.scrollTop),top=()=>panel(page).locator('.question').evaluate(e=>Math.round(e.getBoundingClientRect().top-e.closest('.thread')!.getBoundingClientRect().top))
+  say({text:start+lines(8)})
+  await expect(thread).toContainText('Line 7.')
+  say({text:lines(40)})
+  await expect(thread).toContainText('Line 39.')
+  expect(await top()).toBe(16)
+  await thread.evaluate(e=>e.scrollTo(0,300))
+  say({text:'The end.'})
+  await expect(thread).toContainText('The end.')
+  expect(await at()).toBe(300)
+  say('done')
+  await expect(thread).toContainText('Checked')
 })
 
 test('a mouse finds each effort too, and older models wait behind one line',async({page,native})=>{
@@ -143,6 +225,7 @@ test('a model that its tool has no more gives way to its successor, and a new on
   await page.keyboard.press('Escape')
   await page.keyboard.type('Is anything stuck?')
   await page.keyboard.press('Enter')
+  await answered(page,1)
   await expect(panel(page).locator('.speaker')).toContainText('GPT-6.4-Astrahigh')
   expect(asked(native.root)).toEqual(['codex --model gpt-6.4-astra --effort high'])
   // Once is enough.
@@ -151,6 +234,34 @@ test('a model that its tool has no more gives way to its successor, and a new on
   await check('gpt-6.4-astra')
   await expect(panel(page)).toContainText('GPT-6.1 Terra is no longer offered, so Spool picks.')
   await expect(who(page)).toHaveAccessibleName('Who answers: Auto')
+})
+
+test('Auto names who would answer now, and that is who answers',async({page,native})=>{
+  withModels(native.root)
+  const {token}=await native.trust(true),line=panel(page).locator('.disclosure'),refresh=page.getByRole('button',{name:'Refresh usage and probes'})
+  await native.load(page)
+  await refresh.click()
+  await expect(line.locator('summary')).toHaveText(/^GPT-6\.3-Astra answers\. Then Fable 5\.2\. Data on/)
+  // As soon as its limit is used up, the next one is named, with what holds the first one.
+  writeFileSync(join(native.root,'left.json'),'{"codex-primary":0}')
+  await refresh.click()
+  await expect(line.locator('summary')).toHaveText(/^Fable 5\.2 answers\. Then Opus 5\.6\. Data on/)
+  await line.locator('summary').click()
+  await expect(line).toContainText(/GPT-6\.3-Astra: used up, back in \dd\./)
+  await who(page).click()
+  await expect(row(page,/^Auto/)).toContainText('Fable 5.2 answers now')
+  await page.keyboard.press('Escape')
+  await box(page).fill('Is anything stuck?')
+  await page.keyboard.press('Enter')
+  await answered(page,1)
+  await expect(panel(page).locator('.speaker')).toContainText('Fable 5.2')
+  // One that works has room for no more questions than its slots.
+  const s=await native.invoke<Snapshot>({token,request:{op:'snapshot',refresh:false}})
+  for(const id of ['fable','claude','agy'])s.workers[id].blocked='no free slots'
+  await checked(page)
+  await answer(page,'snapshot',s)
+  await expect(line.locator('summary')).toHaveText(/^Nobody can answer now\. Data on/)
+  await expect(line).toContainText(/Fable 5\.2: (Its slot is|All \d slots are) in use\./)
 })
 
 test('who cannot answer says why and when, and leads to what helps',async({page,native})=>{
@@ -168,14 +279,15 @@ test('who cannot answer says why and when, and leads to what helps',async({page,
   Object.assign(fable,{state:'used_up',percent_left:0,resets_at:s.as_of+3*86400+60})
   s.workers.agy.off=true
   Object.assign(of('codex').limits[0],{state:'used_up',percent_left:0,resets_at:s.as_of+3*3600+60})
-  await answer(page,'snapshot',{...s,as_of:s.as_of+1})
+  await checked(page)
+  await answer(page,'snapshot',s)
   await who(page).click()
   await expect(row(page,'Fable 5.2, used up, back in 3d')).toBeVisible()
   await named(list(page).getByRole('group',{name:'Cannot answer now'}).getByRole('option'),['Codex subscription, used up, back in 3h','Antigravity, turned off'])
   await page.keyboard.press('Escape')
   s.workers.claude.signed_out=true
   of('claude').state='signed_out'
-  await answer(page,'snapshot',{...s,as_of:s.as_of+2})
+  await answer(page,'snapshot',s)
   await expect(panel(page)).toContainText('Opus 5.6 cannot answer now: signed out.')
   await who(page).click()
   await expect(row(page,'Claude subscription, signed out')).toBeVisible()
