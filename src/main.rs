@@ -254,8 +254,8 @@ enum Command {
         /// Git repository it works in, in a copy of it.
         #[arg(long, requires = "connect", value_name = "PATH")]
         project: Option<PathBuf>,
-        /// Read what is left of its plan, and give it work only then.
-        #[arg(long, requires = "connect", value_parser = ["muse"])]
+        /// Read what is left of its plan, and give it work only then. Repeat for more.
+        #[arg(long, requires = "connect", value_delimiter = ',', value_parser = ["muse"])]
         track: Vec<String>,
     },
     /// See which workers can take work now, and why others cannot.
