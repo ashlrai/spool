@@ -15,8 +15,12 @@ use std::{
 const WORKER: &str = r#"
 import json, sys, time
 from pathlib import Path
-json.load(sys.stdin)
 here = Path(__file__).parent
+if '--probe' in sys.argv:
+    assert not sys.stdin.read()
+    print(json.dumps(dict(version=1, state='available', evidence='worker_ready')))
+    sys.exit(0)
+json.load(sys.stdin)
 (here/'asked').touch()
 end = time.monotonic() + 15
 while (here/'hold').exists() and time.monotonic() < end:
@@ -211,6 +215,7 @@ fn agents_that_break_together_say_what_changed_and_what_only_they_share() {
     let mut f = Factory::new();
     let mut pool: Value =
         serde_json::from_slice(&fs::read(f.root().join("pool.json")).unwrap()).unwrap();
+    pool["resources"]["poor"]["probe"] = json!(true);
     let mut late = pool["resources"]["poor"].clone();
     let args = late["command"].as_array_mut().unwrap();
     *args.last_mut().unwrap() = json!("medium");
@@ -249,7 +254,7 @@ fn agents_that_break_together_say_what_changed_and_what_only_they_share() {
     // It is the first thing in short, and what a model gets to know too.
     assert_eq!(f.map(&[])["things"][0]["id"], fault["id"]);
     assert_eq!(f.told(&["faults"])["answers"][0]["things"][0]["why"], why);
-    // Whoever answers again is no fault any more. Both rest, so wake them first.
+    // A worker that passes its probe is no fault any more. Both rest, so wake them first.
     fs::remove_file(f.root().join("broken")).unwrap();
     let file = f.root().join(".spool/capacity.json");
     let mut ledger: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
@@ -285,6 +290,174 @@ fn linked(thing: &Value, word: &str) -> Vec<String> {
     let links = thing["links"].as_array().unwrap().iter();
     let links = links.filter(|l| l[0] == word);
     links.map(|l| l[1].as_str().unwrap().to_owned()).collect()
+}
+
+fn changed(f: &Factory) {
+    let at = now();
+    let a = "improve-main-usage-1";
+    let fault = |job: &str| {
+        json!({"job":job,"state":"landed","at":at-172800,
+        "area":"PRIVATE","angle":"defect","title":"PRIVATE","why":"PRIVATE","fault":"PRIVATE",
+        "by":"good","judged_by":"poor"})
+    };
+    let mut original = fault(a);
+    original["commit"] = json!("a".repeat(40));
+    let mut offer = fault("improve-main-usage-2");
+    offer["pull"] = json!(42);
+    let repair = |job: &str, state: &str, area: &str, angle: &str, target: &str| {
+        json!({"job":job,"state":state,"at":at,"area":area,"angle":angle,"repairs":target,
+            "by":"poor","judged_by":"PRIVATE"})
+    };
+    fs::create_dir_all(f.root().join(".spool/improve/main")).unwrap();
+    f.write(
+        ".spool/improve/main/progress.json",
+        &json!({
+            "serial":8,"granted":0,"areas":{},"log":[original,
+                offer, fault("improve-main-usage-3"),
+                repair("improve-main-tests-4","refused","tests","PRIVATE","improve-main-usage-2"),
+                repair("improve-main-tests-5","landed","tests","defect",a),
+                repair("undo-main-usage-6","landed","usage","undo","improve-main-usage-3"),
+                repair("improve-main-tests-7","overtaken","tests","defect","improve-main-usage-2"),
+                repair("PRIVATE","landed","tests","defect","improve-main-usage-2"),
+            ],
+        }),
+    );
+}
+
+#[test]
+fn the_change_and_decision_questions_have_recorded_answers() {
+    let f = Factory::new();
+    let a = "improve-main-usage-1";
+    f.add(a, "good");
+    f.add("other-job", "good");
+    f.ask(&["queue", "work", "--allow", "subscription"]);
+    changed(&f);
+    fs::create_dir_all(f.root().join(".spool/leader")).unwrap();
+    let at = now();
+    let row = |id, n, action, to, state| {
+        json!({"id":id,"n":n,"at":at,"do":action,"to":to,"state":state,
+            "quoted":true,"text":"PRIVATE","why":"PRIVATE","expect":"PRIVATE","says":"PRIVATE",
+            "failed":"PRIVATE"})
+    };
+    let rows = [
+        row("turn.1", 1, "note", a, "began"),
+        row("turn.1", 1, "note", a, "done"),
+        row("turn.2", 2, "off", "good", "done"),
+        row("turn.3", 3, "PRIVATE", "PRIVATE", "failed"),
+    ];
+    fs::write(
+        f.root().join(".spool/leader/decisions.jsonl"),
+        rows.map(|r| r.to_string()).join("\n") + "\nnot a receipt\n",
+    )
+    .unwrap();
+    let examples = include_str!("../docs/map.md")
+        .split("## Ask about changes and decisions")
+        .nth(1)
+        .unwrap()
+        .split("## The words")
+        .next()
+        .unwrap();
+    let commands = examples.lines().filter_map(|line| {
+        let (_, words) = line.split_once("`spool map ")?;
+        Some(
+            words
+                .split_once('`')?
+                .0
+                .split_whitespace()
+                .collect::<Vec<_>>(),
+        )
+    });
+    let got: Vec<_> = commands.map(|cmd| f.map(&cmd)).collect();
+    let expected = [
+        vec!["change:improve-main-usage-1"],
+        vec!["change:improve-main-usage-1"],
+        vec!["change:improve-main-usage-3"],
+        vec!["change:improve-main-usage-2"],
+        vec!["change:improve-main-tests-5", "change:undo-main-usage-6"],
+        vec![
+            "change:improve-main-usage-1",
+            "change:improve-main-usage-2",
+            "change:improve-main-usage-3",
+        ],
+        vec!["change:improve-main-tests-4"],
+        vec!["change:improve-main-tests-7"],
+        vec![
+            "change:undo-main-usage-6",
+            "change:improve-main-usage-1",
+            "change:improve-main-usage-2",
+            "change:improve-main-usage-3",
+        ],
+        vec!["job:improve-main-usage-1"],
+        vec!["decision:turn.1", "decision:turn.2", "decision:turn.3"],
+        vec![
+            "change:improve-main-usage-1",
+            "job:improve-main-usage-1",
+            "decision:turn.1",
+        ],
+    ];
+    assert_eq!(got.len(), expected.len());
+    for (answer, want) in got.iter().zip(expected) {
+        assert_eq!(ids(answer), want, "{answer}");
+    }
+    let original = &got[0]["things"][0];
+    assert_eq!(original["state"], "landed");
+    assert_eq!(original["outcome"], "repaired");
+    assert_eq!(linked(original, "brought by"), ["job:improve-main-usage-1"]);
+    assert_eq!(linked(original, "written by"), ["agent:good"]);
+    assert_eq!(linked(original, "judged by"), ["agent:poor"]);
+    assert_eq!(
+        linked(original, "repaired by"),
+        ["change:improve-main-tests-5"]
+    );
+    assert_eq!(
+        linked(&got[9]["things"][0], "brought"),
+        ["change:improve-main-usage-1"]
+    );
+    assert_eq!(got[10]["things"][0]["state"], "done");
+    assert_eq!(f.map(&[&"a".repeat(40)])["things"][0], *original);
+    let unrelated = f.map(&["change:improve-main-usage-1", "decision:turn.2"]);
+    assert!(unrelated["path"].is_null(), "{unrelated}");
+    let unrelated = f.map(&["decision:turn.2", "change:improve-main-usage-1"]);
+    assert!(unrelated["path"].is_null(), "{unrelated}");
+    let decision = f.map(&["decision:turn.1"]);
+    let step = &decision["things"][0];
+    assert_eq!(step["said"]["why"], SECRET);
+    assert!(step["why"].is_null());
+    assert_eq!(step["failed"], SECRET);
+    assert_eq!(f.map(&["turn.1"])["things"], decision["things"]);
+    let offer = &got[3]["things"][0];
+    assert_eq!(offer["pull"], 42);
+    assert!(linked(offer, "brought by").is_empty(), "{offer}");
+    let jobs = f.map(&["job:improve-main-usage-1", "job:other-job"]);
+    assert_eq!(
+        jobs["path"],
+        json!([
+            "job:improve-main-usage-1",
+            "done by",
+            "agent:good",
+            "did",
+            "job:other-job"
+        ])
+    );
+    let batch = f.told(&[
+        "change:improve-main-usage-1 decision:turn.1",
+        "job:improve-main-usage-1",
+    ]);
+    let after_path = &batch["answers"][1]["things"][0];
+    assert_eq!(after_path["id"], "job:improve-main-usage-1");
+    assert_eq!(after_path["calls"][0]["agent"], "agent:good", "{batch}");
+    let told = f.told(&["decisions", "decision:turn.1", "changes"]);
+    assert!(!told.to_string().contains(SECRET), "{told}");
+}
+
+#[test]
+fn no_history_lists_nothing_and_an_unknown_name_has_no_answer() {
+    let f = Factory::new();
+    assert!(ids(&f.map(&["changes"])).is_empty());
+    assert!(ids(&f.map(&["decisions"])).is_empty());
+    let answer = f.told(&["change:absent", "decision:turn.1"]);
+    assert_eq!(answer["answers"][0]["nearest"], "changes");
+    assert_eq!(answer["answers"][1]["nearest"], "decisions");
 }
 
 #[test]
@@ -461,7 +634,7 @@ fn records(dir: &Path, out: &mut Vec<PathBuf>) {
 
 /// The last ones are about the other computer, by the name that a model knows or by
 /// one that is nearly its own.
-const QUESTIONS: [&str; 17] = [
+const QUESTIONS: [&str; 20] = [
     "",
     "accounts",
     "limits",
@@ -479,6 +652,9 @@ const QUESTIONS: [&str; 17] = [
     "agents --on computer:peer-d673",
     "agent:far computer:peer-d673",
     "den-mak",
+    "changes",
+    "change:improve-main-usage-1",
+    "decisions",
 ];
 
 /// What the answers say about each kind of record.
@@ -492,6 +668,7 @@ const KNOWN: [&str; 4] = [
 #[test]
 fn a_secret_in_any_field_of_any_record_never_reaches_a_model() {
     let f = Factory::new().worked();
+    changed(&f);
     let whole = f.told(&QUESTIONS);
     let text = whole.to_string();
     for known in KNOWN {

@@ -281,6 +281,12 @@ fn spool_sends_a_piece_of_work_once_and_keeps_what_was_said() {
     );
     assert_eq!(scripts(&place).matches("tell application").count(), 4);
     let all = place.run(&["teammates", "--talk", "dot"]).unwrap()["lines"].take();
+    assert!(
+        all.as_array()
+            .unwrap()
+            .iter()
+            .all(|line| line["project"] == "acme/app")
+    );
     let lines = all.as_array().unwrap().iter();
     let lines: Vec<_> = lines
         .map(|l| (l["issue"].clone(), l["sent"].clone()))

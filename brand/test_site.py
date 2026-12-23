@@ -153,7 +153,7 @@ class Page(HTMLParser):
 
 PAGES = {page.address: page for page in map(Page, sorted(OUT.rglob("*.html")))}
 HOME = PAGES["/"]
-LISTED = {address: page for address, page in PAGES.items() if address != "/404"}
+LISTED = {address: page for address, page in PAGES.items() if address not in ("/404", "/look")}
 
 
 class Site(unittest.TestCase):
@@ -454,10 +454,11 @@ class Site(unittest.TestCase):
         config = json.loads((SITE / "vercel.json").read_text())
         accept = "text/markdown, text/html, */*"
 
-        def answer(path):
+        def answer(path, accept=accept, asks=()):
             for route in config["routes"]:
                 found = re.fullmatch(route["src"], path)
-                if found and all(re.fullmatch(part["value"], accept) for part in route.get("has", [])):
+                if found and all(part["key"] in asks if part["type"] == "query" else re.fullmatch(part["value"], accept)
+                                 for part in route.get("has", [])):
                     if "status" in route:
                         return route["headers"]["Location"]
                     path = route["dest"].replace("$1", found[1] if found.groups() else "")
@@ -468,10 +469,19 @@ class Site(unittest.TestCase):
             for path in (address, page.link("alternate")):
                 self.assertIn({"key": "Vary", "value": "Accept"}, [
                     header for rule in config["headers"] if re.fullmatch(rule["source"], path) for header in rule["headers"]])
+        # The first page can say what a browser does with it. That is the same page and one more script.
+        self.assertEqual((answer("/", "text/html", {"look"}), answer("/", "text/html")), ("/look", "/"))
+        look = re.sub(r'<meta name="robots" content="noindex">\s*<script src="/look\.\w+\.js"></script>\s*', "", PAGES["/look"].source)
+        self.assertEqual(look, HOME.source)
         for path in ("/about", "/contact", "/privacy"):
             self.assertIn(answer(path), PAGES)
         for path in ("/logos.svg", "/install.sh", "/llms.txt", "/.well-known/agent-skills/index.json"):
             self.assertEqual(answer(path), path)
+        # What has its content in its name never changes. Outside of brackets Vercel reads these signs in its own way.
+        for name in ("site.0123abcd.js", "docs.0123abcd.css"):
+            self.assertIn("immutable", str([rule["headers"] for rule in config["headers"] if re.fullmatch(rule["source"], f"/{name}")]))
+        for rule in config["headers"]:
+            self.assertNotRegex(re.sub(r"\([^()]*\)", "", rule["source"]), r"[][{}*+?]")
         # Vercel skips a build when this command succeeds.
         for before, skips in (("HEAD~1", False), ("HEAD", True), ("", False)):
             done = subprocess.run(["sh", "-c", config["ignoreCommand"]], cwd=REPO / "site", stderr=subprocess.DEVNULL,
@@ -523,6 +533,7 @@ class Site(unittest.TestCase):
             for mark, name, how in found:
                 self.assertTrue((OUT / "marks" / mark).is_file(), name)
         self.assertEqual(len(set(re.findall('/marks/([^"]+)', parts[0][2]))), len(programs), "two agents have the same mark")
+        self.assertIn("Meta Muse", parts[1][2])
         known = {row["program"] for row in table if row.get("program") and ("kind" not in row or "tried" in row)}
         for part, count in zip(parts, (len(known), sum("tried" in row for row in alone))):
             self.assertIn(f" {count} of these have ", part[1])
@@ -547,9 +558,16 @@ class Site(unittest.TestCase):
             self.assertTrue({newcomer.UNIX[0], newcomer.WINDOWS[0]} <= set(lines) <= tried, (name, lines))
 
     def test_it_loads_at_once(self):
-        first = ["index.html", "site.css", "site.js", "logos.svg", "spool.woff2", "mark.svg"]
+        # Script and styles have their content in their name. So no page gets those of another version.
+        files = re.findall(r'(?:src|href)="/([\w.]+\.(?:js|css))"', HOME.source)
+        self.assertEqual(files, [name.replace(".", f".{hashlib.sha256((SITE / name).read_bytes()).hexdigest()[:8]}.")
+                                 for name in ("site.css", "site.js", "story.js")])
+        # The story comes after the first picture. The page is whole without it.
+        self.assertIn(f'<script src="/{files[2]}" defer fetchpriority="low"></script>\n  </main>', HOME.source)
+        self.assertNotIn("/story.", (OUT / "docs.html").read_text())
+        first = ["index.html", *files[:2], "spool.woff2", "mark.svg"]
         systems = ["systems/macos.svg", "systems/windows.svg", "systems/linux.svg"]
-        for names, most in ((first, 64_000), (systems, 4_500)):
+        for names, most in ((first, 32_000), (systems, 4_500), ([files[2], "logos.svg"], 48_000)):
             self.assertLess(sum(len(gzip.compress((OUT / name).read_bytes())) for name in names), most)
 
     def test_the_app_has_the_same_letters_and_the_same_loop(self):

@@ -1,8 +1,9 @@
 // Measures every view against the rules in desktop/DESIGN.md, light and dark, in a narrow and a wide window.
 import type { Page } from '@playwright/test'
 import { expect, test, visit } from './app'
-import { calm, demo, offered } from './demo'
+import { calm, demo, keeps, offered, stuck } from './demo'
 import { views } from '../src/model'
+import type { Snapshot } from '../src/types'
 
 const rules={
   size:'Text is 12, 13, 16 or 22 px, and from 28 where a page gives its answer. Spool\'s letters start at 22.',
@@ -25,13 +26,9 @@ type Breaks=Record<string,{rule:Rule;where:string;say:string}>
 // How often a view breaks a rule today. A number may only go down: whoever repairs something writes the lower one here.
 // A new view begins with what the parts it uses still break.
 const today:Record<string,Partial<Record<Rule,number>>>={
-  // What the pool at the left and the list of who answers are drawn with.
-  Frame:{icon:1}, Account:{icon:1}, 'Choose who answers':{icon:1},
-  Models:{size:2, weight:2, distance:9, press:1},
-  Updates:{size:9, weight:1, distance:25, apart:4},
 }
 /** What the factory says otherwise in a view. */
-const others:Record<string,Record<string,unknown>>={Welcome:{bootstrap:null},'Nothing waits':calm,'Choose who answers':{snapshot:offered},
+const others:Record<string,Record<string,unknown>>={Welcome:{bootstrap:null},Leftovers:keeps,'Nothing waits':calm,'Stands still':{snapshot:{...calm.snapshot as Snapshot,still:stuck}},'Choose who answers':{snapshot:offered},
   'Folder not read':{bootstrap:{barred:{id:'a'.repeat(16),name:'workshop',folder:'Documents',denied:true}}}}
 
 /** A folder for a picture of every view, so before and after can be compared. */
@@ -45,7 +42,10 @@ const all:[name:string,part:string,open:(page:Page)=>Promise<void>][]=[
   ['Frame','.rail,.topbar,.tabs,.leader',page=>visit(page,'Everything')],
   ...Object.values(views).map(name=>[name,'main',(page:Page)=>visit(page,name)] as typeof all[number]),
   ['Nothing waits','main',page=>visit(page,'Home')],
+  ['Stands still','main',page=>visit(page,'Home')],
   ['Sign-ins','main',then('Connections','Sign-ins')],
+  ['Offers','main',then('Usage','Offers')],
+  ['Offer',dialog,async page=>{await visit(page,'Usage');await press(page,'Offers');await press(page,/^Credits with/)}],
   ['Mailbox','main',then('Shared memory',/^Local mailbox/)],
   ['Members','main',then('Shared memory',/^Members/)],
   ...['New job','Settings','Phone access','Switch factory','Leader order','Choose who answers'].map(name=>[name,dialog,(page:Page)=>visit(page,name)] as typeof all[number]),
@@ -54,10 +54,12 @@ const all:[name:string,part:string,open:(page:Page)=>Promise<void>][]=[
   ['By itself',dialog,then('Home',/by itself$/)],
   ['Queue controls',dialog,page=>press(page,'Stop')],
   ['Job',dialog,page=>visit(page,'fix-the-rounding')],
+  ['Session',dialog,page=>visit(page,'invoices 387')],
   ['Notes',dialog,then('fix-the-rounding',/^Notes/)],
   ['Trace',dialog,then('fix-the-rounding','Trace')],
   ['Patch',dialog,then('fix-the-rounding','Patch')],
   ['Tool',dialog,then('Everything','Ollama')],
+  ['Leftovers',dialog,then('Usage','Give them to a project')],
   ['New key',dialog,then('Everything','Add a key or an account')],
   ['New factory',dialog,then('Switch factory',/^Create a factory/)],
   ['Challenge',dialog,then('Contribute',/^An empty list/)],
@@ -94,7 +96,7 @@ for(const [name,part,open] of all)test(name,async({page})=>{
   const found:Breaks={}
   for(const width of [1440,900]){
     // So tall that all of a view is in it.
-    await page.setViewportSize({width,height:2600})
+    await page.setViewportSize({width,height:3200})
     await (width===1440?demo(page,others[name]):page.reload())
     await open(page)
     Object.assign(found,await measureView(page,part))
@@ -116,6 +118,20 @@ for(const [name,part,open] of all)test(name,async({page})=>{
   }).join('. ')
   if(short)console.log(`${name} breaks ${short}`)
   if(report.length)throw Error(`${name} breaks ${short}\n${name} is further from desktop/DESIGN.md than before. Repair what is new, or as much of the old.\n`+report.join('\n'))
+})
+
+// The smallest window with very large text has this much room. The fleet map scrolls in its own box.
+test('nothing is cut or touches in the least room there can be',async({page})=>{
+  await page.setViewportSize({width:1440,height:2600})
+  await demo(page)
+  await page.setViewportSize({width:585,height:2600})
+  const found:string[]=[]
+  for(const [name,part,open] of all.filter(([name])=>['Home','Live','Queue','Changes','Everything','Usage','Models','Analytics','Spend','Settings'].includes(name))){
+    await page.reload()
+    await open(page)
+    found.push(...Object.values(await measureView(page,part)).filter(b=>/cut|apart/.test(b.rule)&&!/\.tp/.test(b.where)).map(b=>`${name}: ${b.where} ${b.say}`))
+  }
+  expect(found).toEqual([])
 })
 
 test('view measurements dismiss incidental navigation tips',async({page})=>{
@@ -148,7 +164,7 @@ test('a mark says what the name beside it names: an account and its limits their
     [/^Codex subscription/,'codex'],[/^GPT-/,'openai'],[/^Antigravity/,'antigravity'],[/^Gemini \d/,'gemini']]
   await demo(page)
   const seen=new Set<string>()
-  for(const view of ['Home','Live','Work','Everything','Usage','Analytics','Spend','opus','Settings']){
+  for(const view of ['Home','Live','Queue','Changes','Everything','Usage','Analytics','Spend','opus','Settings']){
     await page.keyboard.press('Escape')
     await visit(page,view)
     await expect(page.locator('main img[data-brand]').first()).toBeVisible()
@@ -259,18 +275,20 @@ async function look(part:string):Promise<Breaks>{
   })
 
   for(const {e,says,at} of texts){
+    let right=at.right
     for(let a:Element|null=e;a&&a!==document.body;a=a.parentElement){
       const s=css(a), box=a.getBoundingClientRect()
       if(/auto|scroll/.test(s.overflow))break
       if(s.overflow==='visible'||at.right<=box.right+1&&at.bottom<=box.bottom+2)continue
       if(!e.closest('[title]')&&!a.querySelector('[title]'))note('cut',e,'is cut and has no title',says)
+      right=box.right
       break
     }
     // What lets a press through is never found at its own place.
     const x=at.left+Math.min(at.width/2,20), y=at.top+at.height/2, front=css(e).pointerEvents==='none'?[]:document.elementsFromPoint(x,y)
     const cover=front.slice(0,Math.max(0,front.findIndex(h=>h.contains(e)||e.contains(h)))).find(h=>rgb(css(h).backgroundColor)[3]>.1)
     if(cover)note('cut',e,'is behind '+where(cover),says)
-    if(at.right>innerWidth+1)note('cut',e,'leaves the window',says)
+    if(right>innerWidth+1)note('cut',e,'leaves the window',says)
   }
   for(const e of allEls)if(/auto|scroll/.test(css(e).overflowX)&&e.scrollWidth>e.clientWidth+1&&!e.matches('pre,textarea,input,.diff'))note('cut',e,`scrolls sideways by ${e.scrollWidth-e.clientWidth} px in ${innerWidth}`)
 

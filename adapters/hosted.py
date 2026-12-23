@@ -50,8 +50,12 @@ def codex_log(job):
     return Path(job["folder"], job["job"] + ".jsonl")
 
 
-def codex_events(path):
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+def codex_events(path, most=None):
+    with path.open("rb") as log:
+        if most:
+            log.seek(max(0, os.fstat(log.fileno()).st_size - most))
+        text = log.read().decode("utf-8", "replace")
+    for line in text.splitlines():
         try:
             event = json.loads(line)
         except ValueError:
@@ -92,7 +96,8 @@ def codex_start(args, job):
 
 
 def codex_look(args, job):
-    said = {event.get("type") for event in codex_events(codex_log(job))}
+    # How a turn ended is said last, so a long log need not be read again at every look.
+    said = {event.get("type") for event in codex_events(codex_log(job), 1 << 16)}
     return dict(state="ended" if said & {"turn.completed", "turn.failed"} else "working")
 
 
@@ -246,13 +251,12 @@ def answer(args):
             return dict(state="unclear", why=f"{args.maker} did not say whether it started a session. "
                                              f"Look for one at {PAGES[args.maker]}.")
     try:
-        if args.action == "look":
-            return act(args, job) if act else dict(state="unknown")
         if act:
-            act(args, job)
-        return dict(state="stopped" if act else "by_hand")
+            said = act(args, job)
+            return said if args.action == "look" else dict(state="stopped")
     except Exception:
-        return dict(state="unknown" if args.action == "look" else "by_hand")
+        pass
+    return dict(state="unknown" if args.action == "look" else "by_hand")
 
 
 def main():

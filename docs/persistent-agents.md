@@ -72,8 +72,8 @@ first and one at a time, while [the queue works](queue.md):
   every check and somebody else has to merge it.
 - It never gets an issue that somebody took in the last day, or one that was edited after
   the label was set.
-- If [the loop](improve.md) takes jobs from issues too, give this agent a label of its own.
-  Otherwise both can begin the same one.
+- [The loop](improve.md) sees a handed-over issue as taken by that agent in the same
+  project until Spool hands it back or the agent finishes it.
 
 This does the same once, without a queue. **It can send a message to each agent with a label:**
 
@@ -89,8 +89,8 @@ spool teammates --go-on
 | [OpenAI Dot](https://learn.chatgpt.com/docs/dots) | Install its GitHub plugin, connect it, and allow what it asks for the first time | [#118](https://github.com/ashlrai/spool/pull/118) |
 | [Instinct](https://instinct.com/) | Give it a GitHub token for this repository that may write contents, pull requests and issues | [#181](https://github.com/ashlrai/spool/pull/181) |
 | [Grok Bot](https://docs.grok.com/grok-bot/overview) | Sign it in to GitHub on its own computer |  |
-| [Devin Bot](https://docs.devin.ai/work-with-devin/bots) | Give Devin's GitHub app this repository, with permission to write contents, pull requests and issues |  |
-| [Muse](https://about.fb.com/news/2026/09/the-biggest-news-from-connect-2026/) | Connect GitHub under Connectors in its settings. Meta does not say if it may open pull requests |  |
+| [Devin Bot](https://docs.devin.ai/work-with-devin/bots) | Give Devin's GitHub app this repository, with permission to write contents, pull requests and issues | [#294](https://github.com/ashlrai/spool/pull/294) |
+| [Meta Muse](https://about.fb.com/news/2026/09/the-biggest-news-from-connect-2026/) | Connect GitHub under Connectors in its settings. Meta does not say if it may open pull requests |  |
 | [OpenClaw](https://docs.openclaw.ai/) | Sign `gh` in on the computer where it runs. It brings a skill for GitHub |  |
 
 Where the last column is empty, no change in this repository says that it comes from that

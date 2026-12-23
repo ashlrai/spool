@@ -105,6 +105,15 @@ test("background billing tabs yield only normalized cells from the intended tabl
   }
 });
 
+test("OpenAI billing reads the grant table, not the used bar or the blocked-until notice", () => {
+  const used = element("div", { role: "progressbar", "aria-label": "Usage",
+    "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": "65",
+    "aria-valuetext": "$13.00 / $20.00 used" }, [], "$13.00 / $20.00 used");
+  const blocked = element("p", {}, [], "Calls are blocked until Jan 19, 2031");
+  assert.deepEqual(run("openai", [button(), used, blocked, table()]), [credit]);
+  assert.equal(run("openai", [button(), used, blocked]), null);
+});
+
 test("billing requires one rendered exact organization button", () => {
   for (const buttons of [[], [button(org.toUpperCase())], [button(), button()],
     [element("form", {}, [button()])], [element("div", { inert: "" }, [button()])]]) {
@@ -294,4 +303,14 @@ test("reject credit and reset clocks that are not a 12-hour time", () => {
   const offer = run("claude", [p], opts).offer;
   assert.equal(offer.weekly_reset, "");
   assert.equal(offer.boost_until, "");
+});
+
+test("an old OpenAI grant row carries only dates or a dash to the host", () => {
+  for (const state of ["Expired", "Inactive"]) {
+    const old = ["Oct 1, 2030", state, "$0 / $10", "—"];
+    assert.deepEqual(run("openai", [button(), table([old, credit])]), [old, credit]);
+    for (const bad of [old.with(0, "private note"), old.with(3, "private note")]) {
+      assert.equal(run("openai", [button(), table([bad, credit])]), null);
+    }
+  }
 });

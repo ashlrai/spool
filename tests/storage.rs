@@ -585,6 +585,29 @@ fn a_check_leaves_nothing_in_the_temp_folder_and_a_killed_run_can_be_told() {
 }
 
 #[test]
+fn room_that_is_only_available_does_not_start_jobs_until_it_is_free() {
+    let place = Place::new();
+    place.stand_ins();
+    let disk = json!({"left":500 * GIB,"free":GIB,"frees":0});
+    place.write("disk-local.json", disk.to_string());
+    place.disk("studio", 500, 0);
+    place.add("mine", "here");
+    let done = place.work(&[]).wait_with_output().unwrap();
+    assert!(done.status.success(), "{done:?}");
+    assert_eq!(place.job("mine"), (json!("blocked"), json!("disk_full")));
+    let told = fs::read_to_string(place.path("pool/.spool/queue/storage.json")).unwrap();
+    let told: Value = serde_json::from_str(&told).unwrap();
+    assert_eq!(told["local"]["status"], "full");
+    assert!(
+        told["local"]["words"]
+            .as_str()
+            .unwrap()
+            .contains("until it has 2.1 GB."),
+        "{told}"
+    );
+}
+
+#[test]
 fn a_full_disk_waits_until_space_is_free_and_not_only_available() {
     let place = Place::new();
     place.stand_ins();
@@ -719,6 +742,33 @@ fn a_full_disk_stays_cleaning_when_another_sweep_is_already_at_work() {
     until("block", || place.job("mine").1 == "disk_full");
     let told = fs::read_to_string(place.path("pool/.spool/queue/storage.json")).unwrap();
     let told: Value = serde_json::from_str(&told).unwrap();
+    assert_eq!(told["local"]["status"], "cleaning", "{told}");
+    place.json("pool", &["queue", "stop"]);
+    assert!(shift.wait().unwrap().success());
+}
+
+#[test]
+fn a_full_disk_keeps_to_the_next_sweep_while_another_is_at_work() {
+    let place = Place::new();
+    place.stand_ins();
+    let disk = json!({"left":GIB,"frees":0,"busy":true,"checks":0,"leftovers":0});
+    place.write("disk-local.json", disk.to_string());
+    place.disk("studio", 500, 0);
+    place.add("mine", "here");
+    let mut shift = place.work(&["--for-seconds", "120"]);
+    let sweeps = || {
+        place
+            .sweeps()
+            .iter()
+            .filter(|line| line.starts_with("local "))
+            .count()
+    };
+    until("sweep", || sweeps() == 1);
+    // The disk is read every minute, but the next sweep is due in five.
+    thread::sleep(Duration::from_secs(65));
+    assert_eq!(sweeps(), 1, "{:?}", place.sweeps());
+    let text = fs::read_to_string(place.path("pool/.spool/queue/storage.json")).unwrap();
+    let told: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(told["local"]["status"], "cleaning", "{told}");
     place.json("pool", &["queue", "stop"]);
     assert!(shift.wait().unwrap().success());

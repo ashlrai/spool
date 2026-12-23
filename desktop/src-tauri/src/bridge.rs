@@ -396,8 +396,10 @@ impl Bridge {
             | Request::NameFactory { .. }
             | Request::DismissFactory { .. }
             | Request::MenuBar { .. }
+            | Request::Companion { .. }
             | Request::PrivacySettings {}
             | Request::OpenPage { .. }
+            | Request::TextSize { .. }
             | Request::Restart { .. }
             | Request::Resumed {}
             | Request::UpdateItself { .. }
@@ -424,7 +426,10 @@ impl Bridge {
                 ensure!(dialog::page(url), "Open {url} yourself");
                 return Ok(Value::Null);
             }
+            // The window does it, see main.rs. Without one there is nothing to enlarge.
+            Request::TextSize { .. } => return Ok(Value::Null),
             Request::MenuBar { on } => return self.switch_menu_bar(on),
+            Request::Companion { on } => return self.switch_companion(on),
             Request::Factories {}
             | Request::OpenFactory { .. }
             | Request::NameFactory { .. }
@@ -1065,6 +1070,16 @@ impl Bridge {
                     .context("Already checking usage access")?;
                 usage_access::check(&pool_sha256, request.as_deref(), call)
             }
+            Request::OpenOffer { name } => {
+                ws.trusted()?;
+                let known = call(&["offers"])?;
+                let mut offers = known["more"].as_array().into_iter().flatten();
+                let page = offers.find(|offer| offer["name"] == *name);
+                let url = page.and_then(|offer| offer["page"].as_str());
+                let url = url.context("This offer has ended, or does not fit your accounts")?;
+                ensure!(dialog::page(url), "Open {url} yourself");
+                Ok(Value::Null)
+            }
             Request::Offers {
                 refresh,
                 open_usage,
@@ -1082,43 +1097,7 @@ impl Bridge {
                 }
                 call(&args)
             }
-            Request::Models {
-                refresh,
-                qualify,
-                resource,
-                expect_model,
-            } => {
-                let mut args = vec!["models"];
-                if refresh || qualify {
-                    ws.trusted()?;
-                }
-                if refresh {
-                    if !ws.access.all_in {
-                        args.push("--local-only")
-                    }
-                    args.extend(["--refresh", "--releases"])
-                }
-                if qualify {
-                    ensure!(
-                        ws.access.all_in && resource.is_some() && expect_model.is_some(),
-                        "Review one candidate in an all-in factory"
-                    );
-                    ws.flags(&mut args);
-                    args.extend(["--qualify", "--live"]);
-                }
-                if let Some(id) = resource.as_ref() {
-                    ensure!(qualify, "Choose a model check before selecting a worker");
-                    args.extend(["--resource", identifier(id)?]);
-                }
-                if let Some(model) = expect_model.as_deref() {
-                    ensure!(
-                        qualify && !model.starts_with('-') && model.len() <= 128,
-                        "Select a model candidate"
-                    );
-                    args.extend(["--expect-model", model]);
-                }
-                call(&args)
-            }
+            Request::Models => call(&["models"]),
             Request::Upkeep { refresh } => {
                 ws.trusted()?;
                 let mut args = vec!["upkeep", "status"];
@@ -1153,8 +1132,8 @@ impl Bridge {
                 if let Some(p) = policy {
                     ensure!((1..=24).contains(&p.interval_hours), "Choose 1–24 hours");
                     ensure!(
-                        ws.access.all_in || (!p.fleet && !p.qualify),
-                        "Remote updates and model qualification need all-in access"
+                        ws.access.all_in || !p.fleet,
+                        "Updates on other computers need all-in access"
                     );
                     let interval = p.interval_hours.to_string();
                     let mut args = vec!["upkeep", "configure", "--interval-hours", &interval];
@@ -1174,8 +1153,6 @@ impl Bridge {
                     for (enabled, flag) in [
                         (p.fleet, "--fleet"),
                         (p.news, "--news"),
-                        (p.models, "--models"),
-                        (p.qualify, "--qualify"),
                         (p.integrations, "--integrations"),
                         (p.cleanup, "--cleanup"),
                         (p.spool_cli, "--spool-cli"),
@@ -1258,6 +1235,36 @@ impl Bridge {
                 ws.trusted()?;
                 let turn = if on { "--on" } else { "--off" };
                 call(&["pool", turn, identifier(&worker)?])
+            }
+            Request::Leftovers { yes: None } => {
+                ws.trusted()?;
+                call(&["contribute", "--stop"])
+            }
+            Request::Leftovers { yes: Some(yes) } => {
+                ws.trusted()?;
+                ensure!(!yes.projects.is_empty(), "Name a project");
+                for project in &yes.projects {
+                    // The engine checks the rest. This only keeps it from being an option.
+                    ensure!(!project.starts_with('-'), "Name a project like OWNER/REPO");
+                }
+                for id in &yes.accounts {
+                    identifier(id)?;
+                }
+                let (accounts, most) = (yes.accounts.join(","), yes.most.to_string());
+                let open = yes.open.to_string();
+                let mut args = vec!["contribute", "--weekly", "--yes", "--accounts", &accounts];
+                args.extend(["--most", &most, "--max-open-prs", &open]);
+                args.extend(yes.projects.iter().map(String::as_str));
+                call(&args)
+            }
+            Request::MayUse { accounts, how } => {
+                ws.trusted()?;
+                identifier(&how)?;
+                let all = accounts
+                    .iter()
+                    .map(|id| Ok(format!("{}={how}", identifier(id)?)));
+                let all = all.collect::<Result<Vec<_>>>()?.join(",");
+                call(&["pool", "--use", if all.is_empty() { &how } else { &all }])
             }
             Request::History {} => {
                 ws.trusted()?;
@@ -1354,6 +1361,7 @@ impl Bridge {
                 );
                 let count = jobs.to_string();
                 let duration = seconds.to_string();
+                let allowed = self.access(&ws.file);
                 let mut args = vec![
                     "queue",
                     "work",
@@ -1363,11 +1371,16 @@ impl Bridge {
                     &duration,
                     "--live",
                     "--learn",
+                    "--allowed-pool",
+                    path_str(&allowed)?,
                 ];
                 ws.flags(&mut args);
                 ws.rolling(&mut args);
                 if keep {
                     args.splice(..0, ["service", "start"]);
+                } else {
+                    // This app can end before the shift does.
+                    args.extend(["--background", "--wait"]);
                 }
                 let report = call(&args)?;
                 if keep && let Some(error) = report["error"].as_str() {
@@ -1381,6 +1394,7 @@ impl Bridge {
                 match action {
                     Control::Pause => call(&["queue", "pause"]),
                     Control::Resume => call(&["queue", "resume"]),
+                    Control::Again => call(&["queue", "again"]),
                     Control::Checkpoint => call(&["queue", "stop", "--checkpoint"]),
                     Control::Drain => call(&["queue", "stop"]),
                     Control::Cancel => call(&["queue", "cancel", job()?]),

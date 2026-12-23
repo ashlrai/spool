@@ -176,7 +176,11 @@ fn rotate(feeds: &mut [Prepared<'_>]) -> Result<()> {
                 let index = feed.items.len();
                 let known_clean = feed.scanner.clean.get(&index).cloned();
                 let known_error = feed.scanner.check_errors.get(&index).cloned();
-                let mut item = feed.scanner.inspect(&feed.template, index, &mut feed.cap)?;
+                let mut item = match feed.scanner.inspect(&feed.template, index, &mut feed.cap) {
+                    Ok(item) => item,
+                    Err(_) if !feed.scanner.opts.plan && source_missing(&feed.template) => break,
+                    Err(error) => return Err(error),
+                };
                 item["target"] = json!(index + 1);
                 let queued = item["state"] == "queued";
                 let failed = item["state"] == "check_error";
@@ -264,7 +268,50 @@ pub(in crate::queue) fn follow(
         }
         for feed in feeds.iter_mut().filter(|feed| feed.ready) {
             let scanner = &feed.scanner;
-            let mut result = scanner.finish(&feed.template, std::mem::take(&mut feed.items))?;
+            let mut result = match scanner.finish(&feed.template, std::mem::take(&mut feed.items)) {
+                Ok(result) => result,
+                Err(_) if !scanner.opts.plan && source_missing(&feed.template) => {
+                    let status = scanner.controls()?.unwrap_or("check_error");
+                    let id = &scanner.opts.id;
+                    if let Some(result) = results.get_mut(id) {
+                        result["status"] = json!(status);
+                        result["jobs"] = json!(feed.cap.jobs);
+                        result["granted_units"] = json!(feed.cap.granted);
+                        result["added"] = json!(scanner.added);
+                    } else {
+                        results.insert(
+                            id.clone(),
+                            json!({
+                                "version": 1,
+                                "id": id,
+                                "profile_sha256": scanner.pin,
+                                "status": status,
+                                "granted_units": feed.cap.granted,
+                                "jobs": feed.cap.jobs,
+                                "added": scanner.added,
+                                "counts": {},
+                                "items": [],
+                                "passes": feed.passes,
+                            }),
+                        );
+                    }
+                    active.update(
+                        original,
+                        Progress {
+                            id: id.clone(),
+                            status: status.into(),
+                            counts: Map::new(),
+                            jobs: feed.cap.jobs,
+                            granted_units: feed.cap.granted,
+                            passes: feed.passes,
+                            updated_at: now(),
+                        },
+                    );
+                    feed.ready = false;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             feed.passes += 1;
             result["passes"] = json!(feed.passes);
             let row = Progress {

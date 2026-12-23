@@ -173,6 +173,43 @@ impl Factory {
 }
 
 #[test]
+fn another_process_keeps_its_slot_only_while_its_run_holds_it() {
+    let factory = Factory::new();
+    let pool_path = factory.root().join("fleet.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&pool_path).unwrap()).unwrap();
+    pool["groups"]["local"]["slots"] = json!(1);
+    fs::write(pool_path, pool.to_string()).unwrap();
+
+    factory.add("first");
+    assert_eq!(factory.measured_work().0["counts"]["verified"], 1);
+    let capacity = factory.root().join(".spool/capacity.json");
+    let mut ledger: Value = serde_json::from_slice(&fs::read(&capacity).unwrap()).unwrap();
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    ledger["pending"]["q-first"] = json!({
+        "groups":["local"],"step":1,"role":"writer","total_units":1,"until":now + 3600
+    });
+    fs::write(&capacity, ledger.to_string()).unwrap();
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(factory.runs().join("q-first/lock"))
+        .unwrap();
+    lock.lock().unwrap();
+
+    factory.add("next");
+    assert_eq!(factory.measured_work().0["finished"], 0);
+    drop(lock);
+    let (work, _) = factory.measured_work();
+    assert_eq!(work["counts"]["verified"], 2, "{work}");
+    let ledger: Value = serde_json::from_slice(&fs::read(capacity).unwrap()).unwrap();
+    assert_eq!(ledger["pending"], json!({}));
+    assert_eq!(ledger["spent"]["local"], 2);
+}
+
+#[test]
 fn dispatch_with_results_and_pool_at_scale() {
     for (source, seed, max_copies) in [
         (
@@ -212,21 +249,21 @@ fn dispatch_with_results_and_pool_at_scale() {
 }
 
 #[test]
-fn replacing_the_pool_between_claims_stops_the_worker() {
+fn replacing_the_pool_between_claims_stops_no_work() {
     let factory = Factory::new();
     for id in ["first", "second"] {
         factory.add(id);
     }
     fs::write(factory.root().join("change-pool"), "").unwrap();
-    let out = factory
-        .command(&["work", "--live", "--jobs", "1"])
-        .output()
-        .unwrap();
-    assert!(!out.status.success());
-    let error = String::from_utf8_lossy(&out.stderr);
-    assert!(error.contains("pool changed, restart the queue"), "{error}");
-    assert_eq!(factory.run(&["status", "first"])["status"], "verified");
-    assert_eq!(factory.run(&["status", "second"])["status"], "queued");
+    factory.run(&["work", "--live", "--jobs", "1"]);
+    let (first, second) = (
+        factory.run(&["status", "first"]),
+        factory.run(&["status", "second"]),
+    );
+    for job in [&first, &second] {
+        assert_eq!(job["status"], "verified");
+    }
+    assert_ne!(first["pool_sha256"], second["pool_sha256"]);
 }
 
 #[test]

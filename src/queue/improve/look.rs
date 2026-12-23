@@ -247,7 +247,7 @@ pub fn hear(p: &mut Round) -> Result<bool> {
     let out: BTreeSet<_> = out.filter_map(|c| c.judge.clone()).collect();
     let mut moved = false;
     for job in out {
-        let Some(ended) = p.over(&job)? else {
+        let Some(ended) = p.over(&job, false)? else {
             continue;
         };
         moved = true;

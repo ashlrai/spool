@@ -82,6 +82,8 @@ struct Project<'a> {
     /// What each way to install packages read. The next check that needs the same
     /// ones gets a copy.
     installed: BTreeMap<Vec<String>, Installed>,
+    /// Install commands that already failed, so later checks do not run them again.
+    failed_first: BTreeMap<(Vec<String>, Vec<String>), (String, String)>,
 }
 
 #[derive(Clone)]
@@ -310,8 +312,11 @@ fn manifest(program: &str) -> &'static str {
 
 /// Code of a Python project itself, as far as a name can tell.
 fn code(path: &str) -> bool {
-    let other = "test doc example setup.py noxfile __init__.py";
-    path.ends_with(".py") && !other.split(' ').any(|w| path.contains(w))
+    let other = "test tests testing testdata unittests conftest doctest doc docs example examples \
+        noxfile";
+    let mut words = path.split(|c: char| !c.is_ascii_alphanumeric());
+    let own = !path.ends_with("setup.py") && !path.ends_with("__init__.py");
+    path.ends_with(".py") && own && !words.any(|w| one_of(w, other))
 }
 
 impl Script {
@@ -370,6 +375,7 @@ impl<'a> Project<'a> {
             left: vec![],
             install: vec![],
             installed: BTreeMap::new(),
+            failed_first: BTreeMap::new(),
         }
     }
 
@@ -651,6 +657,10 @@ impl<'a> Project<'a> {
         }
         let line = group.run.join(" ");
         eprintln!("Trying {line}");
+        let fail_key = (!group.first.is_empty()).then(|| (group.first.clone(), group.env.clone()));
+        if let Some(failed) = fail_key.as_ref().and_then(|k| self.failed_first.get(k)) {
+            return Ok(Some(failed.clone()));
+        }
         let mut kept = Kept::take(room.memory, &group.id, &[])?;
         // From nothing, or what an earlier try built would not be opened again.
         Kept::clear(&kept.dir, Path::new(""), &Files::new(), &[])?;
@@ -710,11 +720,14 @@ impl<'a> Project<'a> {
         } else {
             draft.note = BLIND;
         }
-        // Only a build is used again, and only one of the same.
-        if !passed || !group.built() || others.iter().any(|d| d.group.shares(group)) {
-            let _ = Kept::remove(&kept.dir);
-        }
-        if !passed {
+        // As an empty target does, or a test of an installed copy.
+        let python = starts(&line, "python3 -m pytest") || starts(&line, "python3 -m unittest");
+        let start = |p: &String| makes(p) || p == manifest(&group.run[0]);
+        let own = |p: &String| match python {
+            true => code(p),
+            false => !p.starts_with('.') && !start(p),
+        };
+        let drop = if !passed {
             let log = fs::read(room.log(&if built { name } else { first(group) }))?;
             let said = String::from_utf8_lossy(&log);
             let git = said.to_lowercase().contains("not a git repository");
@@ -723,24 +736,26 @@ impl<'a> Project<'a> {
                 false if built => "It fails here, even with every file".into(),
                 false => format!("{} fails here", group.first.join(" ")),
             };
-            return Ok(Some((why, end(&said))));
-        }
-        // As an empty target does, or a test of an installed copy.
-        let python = starts(&line, "python3 -m pytest") || starts(&line, "python3 -m unittest");
-        let start = |p: &String| makes(p) || p == manifest(&group.run[0]);
-        let own = |p: &String| match python {
-            true => code(p),
-            false => !p.starts_with('.') && !start(p),
+            let drop = (why, end(&said));
+            if !built && let Some(key) = fail_key {
+                self.failed_first.insert(key, drop.clone());
+            }
+            Some(drop)
+        } else if reads && files.keys().any(own) && !seen.iter().any(own) {
+            Some((
+                "It passes without opening any of the code here".into(),
+                String::new(),
+            ))
+        } else {
+            None
         };
-        if reads && files.keys().any(own) && !seen.iter().any(own) {
-            // No plan will use what it built.
+        // Only a build of a kept check is used again, and only one of the same.
+        if drop.is_some() || !group.built() || others.iter().any(|d| d.group.shares(group)) {
             let _ = Kept::remove(&kept.dir);
-            let why = "It passes without opening any of the code here";
-            return Ok(Some((why.into(), String::new())));
         }
         // With room for a slower computer.
         group.seconds = ((draft.seconds * 5.0) as u64).clamp(seconds(), 7200);
-        Ok(None)
+        Ok(drop)
     }
 }
 

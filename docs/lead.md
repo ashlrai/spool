@@ -39,6 +39,12 @@ costs one call and one more each time it [looks something up](#it-looks-things-u
 `--budget` limits what it may cost with all handoffs. A call
 stops after ten minutes, or sooner if the worker has less time.
 
+If no agent can answer a new question in Auto, Spool replies locally
+from the [map](map.md), without a model call. The reply lists work that is
+running, waiting or stuck, or shows the kind of thing named in the question,
+such as accounts. In the app it is labeled **Spool**; at the command line its
+status is `map`. It takes no steps and is not sent to a model in later turns.
+
 It does not wait for your jobs. Beside them it has a place of its own on every plan, and
 an agent that you [switched off](providers.md) for jobs still answers. So you can keep
 one plan for your questions. On a computer of your own it takes its turn like a job. To
@@ -165,6 +171,22 @@ nobody. A question that had to wait for capacity goes on with `spool lead --id I
 Unless your notes say them, it sees no code, goals, commands, paths or host names.
 Names of workers and accounts are in it, so choose workers that may know them.
 Questions, answers and what the leader thought stay in `.spool/runs`.
+
+## When the loop fails for one reason
+
+A job of the [improvement loop](improve.md) that comes to nothing keeps why. The next
+request of that part names the reason, so the same attempt is not made blindly.
+
+When several fail for one reason, the leader hears of it in a turn of its own. That
+turn is a one-file mission like a question to the leader, but its family is `repeats`.
+The family `leader` keeps a place for a person who waits, and nobody waits here.
+
+It takes only agents that are on and that the failed job's mission permits. Plans
+first, then paid calls, own computers last.
+
+What it reads is only Spool's own facts: the job, the agent, the reason, and how many
+failed that way. No text of agents or checks. Its steps stay offers. An agent's
+process still answers nothing: `SPOOL_WORKER` cannot take a step.
 
 ## When it asks you
 
