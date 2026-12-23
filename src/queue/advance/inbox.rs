@@ -97,7 +97,7 @@ impl Ticket {
 }
 
 pub(super) fn authorized(p: &Producer) -> Result<bool> {
-    if !p.opts.enqueue && !path(p.queue, &p.opts.id)?.try_exists()? {
+    if !p.opts.enqueue && path(p.queue, &p.opts.id)?.symlink_metadata().is_err() {
         return Ok(true);
     }
     let t = ticket(p.queue, &p.opts.id)?;
@@ -122,7 +122,7 @@ pub(super) fn register(p: &Producer) -> Result<Value> {
         result["duplicate"] = json!(duplicate);
         Ok(result)
     };
-    if dest.try_exists()? {
+    if dest.symlink_metadata().is_ok() {
         return reply(&ticket(q, id)?, true);
     }
     // Serialize the transition from manual production to automatic work.
@@ -151,7 +151,7 @@ pub(super) fn register(p: &Producer) -> Result<Value> {
     };
     p.unchanged()?;
     let _edit = q.edit()?;
-    if dest.try_exists()? {
+    if dest.symlink_metadata().is_ok() {
         return reply(&ticket(q, id)?, true);
     }
     // A manual producer may have crashed after publishing its next job
@@ -182,7 +182,7 @@ pub(in crate::queue) fn cancel(q: &Queue, id: &str) -> Result<Value> {
     let mut t = match ticket(q, id) {
         Ok(t) => t,
         // A damaged registration publishes nothing, but a begun child could go on.
-        Err(_) if path(q, id)?.try_exists()? => {
+        Err(_) if path(q, id)?.symlink_metadata().is_ok() => {
             if cancel_children(q, id, 32)? {
                 close_open(q, id)?;
             }

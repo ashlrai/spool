@@ -746,3 +746,21 @@ fn work_retracts_the_blocked_child_of_a_damaged_registration() {
     );
     d.remains_cancelled("invalid");
 }
+
+#[test]
+fn cancelling_a_plan_with_a_dangling_symlink_registration_retracts_its_child() {
+    let d = Shift::blocked();
+    let file = d.root().join(".spool/queue/registered/fix.json");
+    fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink("missing", &file).unwrap();
+    assert_eq!(d.run(&["cancel-plan", "fix"])["status"], "invalid");
+    assert_eq!(d.run(&["status", "seq-fix-1"])["status"], "cancelled");
+    // The damaged entry is kept as it was found.
+    assert!(file.symlink_metadata().unwrap().file_type().is_symlink());
+    assert!(
+        !d.root()
+            .join(".spool/queue/registered/open-v2/fix")
+            .exists()
+    );
+    d.remains_cancelled("invalid");
+}
