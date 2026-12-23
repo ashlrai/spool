@@ -679,3 +679,27 @@ fn persisted_clean_verdicts_after_the_first_target_are_shared_across_feeds() {
     assert_eq!(d.checks("b"), 1);
     assert_eq!(d.checks("c"), 1);
 }
+
+#[test]
+fn symlinked_discovery_dir_names_the_path_and_the_way_forward() {
+    let d = Fixture::new();
+    d.profile("one", &["a"], 2);
+    let outside = d.0.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    let queue = d.0.path().join(".spool/queue");
+    fs::create_dir_all(&queue).unwrap();
+    std::os::unix::fs::symlink(&outside, queue.join("discovery")).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(d.0.path())
+        .args(["queue", "work", "--feed", "a=one"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains(
+            "discovery is not a directory; remove it or replace it with a real directory"
+        ),
+        "{stderr}"
+    );
+}

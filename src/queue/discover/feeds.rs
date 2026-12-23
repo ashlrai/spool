@@ -92,7 +92,7 @@ pub(in crate::queue) fn prepare<'a>(
     match dir.symlink_metadata() {
         Ok(meta) => ensure!(
             meta.is_dir(),
-            "discovery directory {} is not a directory",
+            "discovery directory {} is not a directory; remove it or replace it with a real directory",
             dir.display()
         ),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
