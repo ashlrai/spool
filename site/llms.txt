@@ -135,4 +135,5 @@ An installed Spool has these pages for its own version: spool docs --find "use t
 ## Optional
 
 - [Changelog](https://spool.ashlr.ai/changelog.md): What is new in each version, also as a [feed](https://spool.ashlr.ai/changelog.atom).
+- [What is proven](https://spool.ashlr.ai/numbers.md): How many changes of Spool had passed a check before they landed, and how to count that yourself, also for your own project.
 - [Every page in one file](https://spool.ashlr.ai/llms-full.txt): {{size}}.

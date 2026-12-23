@@ -15,6 +15,13 @@ source, for macOS, Linux and Windows.
 You can [install it](#install), [get the app](https://spool.ashlr.ai/#get),
 [read the docs](docs) or [talk to us on Discord](https://discord.gg/rtBcPuDJxG).
 
+<a href="https://spool.ashlr.ai/numbers">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ashlrai/spool/numbers/numbers-dark.svg">
+  <img src="https://raw.githubusercontent.com/ashlrai/spool/numbers/numbers.svg" alt="How many changes of Spool are verified, and since when. The page behind this picture says how to count them yourself.">
+</picture>
+</a>
+
 ## What it is made of
 
 | Piece | What it does | See it | Code |
