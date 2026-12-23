@@ -654,6 +654,7 @@ impl<'a> Project<'a> {
         &mut self,
         room: &Room,
         others: &[Draft],
+        base: &mut Option<Kept>,
         draft: &mut Draft,
     ) -> Result<Option<(String, String)>> {
         let (files, group) = (self.files, &mut draft.group);
@@ -668,10 +669,21 @@ impl<'a> Project<'a> {
         if let Some(failed) = fail_key.as_ref().and_then(|k| self.failed_first.get(k)) {
             return Ok(Some(failed.clone()));
         }
+        let base = match base {
+            Some(base) => base,
+            None => {
+                let mut staged = Kept::take(room.memory, "spool-draft-base", &[])?;
+                Kept::clear(&staged.dir, Path::new(""), &Files::new(), &[])?;
+                staged.was = Files::new();
+                staged.lay(&room.source, files)?;
+                base.insert(staged)
+            }
+        };
         let mut kept = Kept::take(room.memory, &group.id, &[])?;
         // From nothing, or what an earlier try built would not be opened again.
         Kept::clear(&kept.dir, Path::new(""), &Files::new(), &[])?;
-        kept.was = Files::new();
+        copy_tree(&base.dir, &kept.dir)?;
+        kept.was = files.clone();
         kept.lay(&room.source, files)?;
         let [reads, lists] = notes(&kept.dir)?;
         let folders = folders(files).into_iter().map(str::to_owned);
@@ -776,6 +788,36 @@ impl<'a> Project<'a> {
         group.seconds = ((draft.seconds * 5.0) as u64).clamp(seconds(), 7200);
         Ok(drop)
     }
+}
+
+struct Base(Option<Kept>);
+
+impl Drop for Base {
+    fn drop(&mut self) {
+        if let Some(kept) = &self.0 {
+            let _ = Kept::remove(&kept.dir);
+        }
+    }
+}
+
+fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+    fs::create_dir_all(to)?;
+    for item in fs::read_dir(from)? {
+        let item = item?;
+        let (src, dst) = (item.path(), to.join(item.file_name()));
+        let kind = item.file_type()?;
+        if kind.is_dir() {
+            copy_tree(&src, &dst)?;
+        } else if kind.is_symlink() {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(fs::read_link(&src)?, &dst)?;
+            #[cfg(not(unix))]
+            fs::copy(&src, &dst)?;
+        } else {
+            fs::copy(&src, &dst)?;
+        }
+    }
+    Ok(())
 }
 
 /// What is here and not in the project, without what is inside of it.
@@ -964,14 +1006,16 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
         }
     }
     let mut drafts = vec![];
+    let mut base = Base(None);
     for mut draft in found {
-        match project.attempt(&room, &drafts, &mut draft)? {
+        match project.attempt(&room, &drafts, &mut base.0, &mut draft)? {
             None => drafts.push(draft),
             Some((why, end)) => {
                 project.leave(&draft.group.run.join(" "), &draft.from, &why, &end);
             }
         }
     }
+    drop(base);
 
     // Now without the rest. A pass counts from here on.
     let mut out = json!({"version":1,"file":FILE});

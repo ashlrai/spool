@@ -829,6 +829,33 @@ fn a_first_plan_tries_a_failing_install_once() {
 }
 
 #[test]
+fn a_first_plan_reads_the_repository_once_across_all_checks() {
+    let makefile: String = (0..20)
+        .map(|n| format!("test-{n}:\n\tcat a.txt && exit 1\n"))
+        .collect();
+    let repo = Repo::plain(&[("Makefile", &makefile), ("a.txt", "1\n")]);
+    let git = Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap();
+    let git = String::from_utf8(git.stdout).unwrap();
+    let calls = repo.0.path().join("calls");
+    let text = format!(
+        "#!/bin/sh\necho \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
+        calls.display(),
+        git.trim()
+    );
+    repo.program("git", &text);
+    let (ok, said) = repo.check(&["--write"]);
+    assert!(ok && said["status"] == "nothing found", "{said}");
+    assert_eq!(said["left_out"].as_array().unwrap().len(), 20, "{said}");
+    let calls = fs::read_to_string(&calls).unwrap();
+    let reads = calls.lines().filter(|l| l.contains("cat-file")).count();
+    // Once for known files, and once to stage the repository for all checks.
+    assert_eq!(reads, 2, "{calls}");
+}
+
+#[test]
 fn only_a_build_can_be_used_by_another_group() {
     let group = |id| json!({"id":id,"run":["true"],"needs":["*"]});
     for (field, value) in [("keep", json!(["out"])), ("from", json!("gone"))] {
