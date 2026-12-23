@@ -81,8 +81,14 @@ def adapter(root, args):
         news.repair_command = fixture.commands
         news.osv_json = osv
         code = news.main(names)
+        stop = root / "stop-after-npm"
+        if key == "npm" and stop.exists():
+            subprocess.run([stop.read_text(), "queue", "stop"], cwd=root, check=True, stdout=subprocess.DEVNULL)
+            (root / "stop-sent").touch()
         if key == "rubygems" and stamp is None:
             assert all((root / f"{name}.queries").read_text() == "0\n" for name in CASES)
+            subprocess.run(["git", "-C", root / "upstream", "push", "-q", root / "remote.git", "HEAD:main"],
+                           check=True)
             publication.write_text(str(time.time_ns()))
         return code
     finally:
@@ -90,6 +96,8 @@ def adapter(root, args):
 
 
 def forge(root, args):
+    if (root / "stop-sent").exists():
+        (root / "delivery-after-stop").touch()
     if args[:2] == ["repo", "view"]:
         print(json.dumps({"url": FORGE}))
         return
