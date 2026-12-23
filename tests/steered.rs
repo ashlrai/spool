@@ -422,3 +422,134 @@ fn one_switch_turns_it_off() {
     assert_eq!(home.cli(&["--on"])["on"], true);
     assert_eq!(home.only()["id"], ID);
 }
+
+/// The tools are stand-ins that write down how they were called and give an answer.
+#[cfg(unix)]
+mod brief {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn tool(home: &Home, name: &str, says: &str) {
+        let path = home.path(&format!("bin/{name}"));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let root = home.0.path().display();
+        let text = format!(
+            "#!/bin/sh\nfor part in \"$@\"; do echo \"[$part]\"; done > '{root}/called'\ncat > '{root}/heard'\n{says}\n"
+        );
+        fs::write(&path, text).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn brief(home: &Home, id: &str) -> (bool, Value) {
+        let mut command = home.command(&["--brief", id]);
+        let path = format!("{}:/usr/bin:/bin", home.path("bin").display());
+        let out = command.env("PATH", path).output().unwrap();
+        let said = if out.status.success() {
+            &out.stdout
+        } else {
+            &out.stderr
+        };
+        (out.status.success(), serde_json::from_slice(said).unwrap())
+    }
+
+    fn called(home: &Home) -> Vec<String> {
+        let text = fs::read_to_string(home.path("called")).unwrap();
+        text.lines().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn a_copy_of_the_session_sums_it_up_and_the_session_stays_as_it_is() {
+        let home = Home::new();
+        home.claude(ID, json!({"status":"busy"}));
+        let path = format!(".claude/projects/-work-shop/{ID}.jsonl");
+        home.put(&path, &[human(now() - MINUTE)], 30);
+        let before = (
+            fs::read(home.path(&path)).unwrap(),
+            fs::metadata(home.path(&path)).unwrap().modified().unwrap(),
+        );
+        tool(
+            &home,
+            "claude",
+            r#"echo '{"result":" The cart is **done**.\n","is_error":false}'"#,
+        );
+        let (good, said) = brief(&home, ID);
+        assert!(good, "{said}");
+        assert_eq!(
+            (&said["brief"], &said["cut"]),
+            (&json!("The cart is **done**."), &json!(false))
+        );
+        assert_eq!(
+            (&said["tool"], &said["id"]),
+            (&json!("Claude Code"), &json!(ID))
+        );
+        let called = called(&home);
+        let at = called.iter().position(|part| part == "[--resume]").unwrap();
+        assert_eq!(called[at + 1], format!("[{ID}]"));
+        // Without the first of these it would write into the session that is at work.
+        for part in [
+            "[--fork-session]",
+            "[--no-session-persistence]",
+            "[--restricted]",
+            "[]",
+        ] {
+            assert!(called.iter().any(|one| one == part), "{part} in {called:?}");
+        }
+        assert!(
+            fs::read_to_string(home.path("heard"))
+                .unwrap()
+                .contains("another agent")
+        );
+        let after = (
+            fs::read(home.path(&path)).unwrap(),
+            fs::metadata(home.path(&path)).unwrap().modified().unwrap(),
+        );
+        assert_eq!(before, after);
+    }
+
+    #[test]
+    fn codex_makes_a_copy_that_it_does_not_keep() {
+        let home = Home::new();
+        let first =
+            json!({"type":"session_meta","payload":{"id":"a1","cwd":"/work/shop","source":"cli"}});
+        home.put(".codex/sessions/2026/12/01/rollout-a1.jsonl", &[first], 5);
+        // A long answer is cut where a message to the leader ends, between two letters.
+        tool(
+            &home,
+            "codex",
+            "while [ \"$1\" != --output-last-message ]; do shift; done\nfor i in 1 2 3 4 5; do printf 'é%.0s' $(seq 1000); done > \"$2\"",
+        );
+        let (good, said) = brief(&home, "a1");
+        assert!(good, "{said}");
+        assert_eq!(
+            (said["brief"].as_str().unwrap().len(), &said["cut"]),
+            (7600, &json!(true))
+        );
+        let called = called(&home);
+        for part in ["[fork]", "[--ephemeral]", "[read-only]", "[a1]"] {
+            assert!(called.iter().any(|one| one == part), "{part} in {called:?}");
+        }
+    }
+
+    #[test]
+    fn what_cannot_go_on_here_says_what_works_instead() {
+        let home = Home::new();
+        home.claude(ID, json!({}));
+        tool(
+            &home,
+            "claude",
+            r#"echo '{"result":"You have hit your limit","is_error":true}'"#,
+        );
+        let (good, said) = brief(&home, ID);
+        let words = said["error"].as_str().unwrap();
+        assert!(
+            !good && words.contains("no summary") && words.contains("Tell the leader"),
+            "{said}"
+        );
+        // Only a session that is shown can be asked, so not one of another program.
+        let (good, said) = brief(&home, "22222222-2222-4333-8444-555555555555");
+        assert!(
+            !good && said["error"].as_str().unwrap().contains("spool outside"),
+            "{said}"
+        );
+    }
+}
