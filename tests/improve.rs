@@ -27,6 +27,10 @@ print(json.dumps(dict(n=1, kind="testing", at=0, end=65000, target="cargo test")
 kind = next((k for k in ("verdict", "area", "faults", "answer") if k + ".json" in request["files"]), "change")
 with (root / "asked").open("a") as log:
     print(json.dumps(dict(request, by=name, kind=kind)), file=log)
+if kind == "verdict" and (root / "reject-verdict").exists():
+    (root / "reject-verdict").unlink()
+    print(json.dumps(dict(version=1, status="proposal_rejected")))
+    sys.exit(66)
 answer = json.loads((root / kind).read_text())
 away = root / "away"
 if kind in ("faults", "verdict") and away.exists():
@@ -527,6 +531,32 @@ fn a_review_that_ends_without_a_verdict_is_asked_for_once_more() {
     f.program(json!({"budget":4}));
     f.verdict("land", "Fine.");
     assert_eq!(f.round()["refused"], 1);
+}
+
+#[test]
+fn a_rejected_review_says_why_to_the_next_reviewer() {
+    let f = Factory::new();
+    fs::write(f.root().join("reject-verdict"), "").unwrap();
+    let done = f.round();
+    assert_eq!(done["landed"], 1);
+    let job = done["recent"][0]["judge"].as_str().unwrap();
+    let trace = f
+        .spool(&["trace", &format!("q-{job}"), "--json"])
+        .output()
+        .unwrap();
+    assert!(trace.status.success(), "{trace:?}");
+    let trace = String::from_utf8(trace.stdout).unwrap();
+    let rejection = trace
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|event| event["event"] == "proposal_rejected")
+        .unwrap();
+    let why = rejection["detail"]["why"].as_str().unwrap();
+    assert_eq!(why, "The worker did not return a usable proposal.");
+    let asked = f.asked(true);
+    assert_eq!(asked.len(), 2);
+    let feedback: Value = serde_json::from_str(asked[1]["feedback"].as_str().unwrap()).unwrap();
+    assert_eq!(feedback["proposal_rejections"], json!([why]));
 }
 
 /// The changes in a call that reads what landed.

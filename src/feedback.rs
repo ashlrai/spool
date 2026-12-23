@@ -94,12 +94,29 @@ pub struct Feedback {
     pub writer: String,
 }
 
+fn proposal_rejections(rec: &Record, step: u8) -> Vec<&str> {
+    let mut seen = BTreeSet::new();
+    rec.events
+        .iter()
+        .rev()
+        .filter(|event| event["event"] == "proposal_rejected")
+        .filter(|event| {
+            event["detail"]["step"]
+                .as_u64()
+                .is_some_and(|n| n == u64::from(step) || n == u64::from(step.saturating_sub(1)))
+        })
+        .filter_map(|event| event["detail"]["why"].as_str())
+        .filter(|reason| !reason.trim().is_empty() && seen.insert(*reason))
+        .collect()
+}
+
 impl Feedback {
     /// `last` is the latest proposal that was checked, and its attempt.
     pub fn for_attempt(
         m: &Mission,
         files: &Map<String>,
         rec: &Record,
+        step: u8,
         last: Option<(u8, &Reply)>,
     ) -> Result<Self> {
         // A saved reply skips the check of a fresh one. Its edits must still
@@ -114,8 +131,16 @@ impl Feedback {
             rec.replies.iter().all(allowed),
             "invalid proposal checkpoint"
         );
+        let rejections = proposal_rejections(rec, step);
+        let plain = || {
+            if rejections.is_empty() {
+                String::new()
+            } else {
+                format!("Previous proposal rejected. {} ", rejections.join(" "))
+            }
+        };
         if !rec.looked.is_empty() {
-            let told = crate::lead::told(m, rec);
+            let told = plain() + &crate::lead::told(m, rec);
             return Ok(Self {
                 reader: told.clone(),
                 writer: told,
@@ -126,9 +151,12 @@ impl Feedback {
         if m.verify_hints.is_empty() {
             // Keep v1 writer feedback and old input digests compatible.
             // A reader has no need for another worker's full proposed files.
+            let plain = plain();
             return Ok(if let Some(edits) = previous {
                 let say = |what: &str| {
-                    format!("Previous proposal failed. Try a different edit. Previous edits{what}")
+                    format!(
+                        "{plain}Previous proposal failed. Try a different edit. Previous edits{what}"
+                    )
                 };
                 // Never cut. A part would look like the whole edit or all the files.
                 let fits = |what: String| Some(say(&what)).filter(|text| text.len() <= LIMIT);
@@ -146,14 +174,18 @@ impl Feedback {
                     )
                 });
                 Self {
-                    reader: "Previous proposal failed. Try a different approach.".into(),
+                    reader: format!("{plain}Previous proposal failed. Try a different approach."),
                     writer,
                 }
             } else {
-                Self::default()
+                let told = plain.trim_end().to_string();
+                Self {
+                    reader: told.clone(),
+                    writer: told,
+                }
             });
         }
-        if prior == 0 && ids.is_empty() {
+        if prior == 0 && ids.is_empty() && rejections.is_empty() {
             return Ok(Self::default());
         }
         // Validate persisted IDs against the hash-bound mission on resume.
@@ -171,6 +203,9 @@ impl Feedback {
             "version":1, "stage":if prior == 0 {"baseline"} else {"retry"},
             "hints": hints(ids)?,
         });
+        if !rejections.is_empty() {
+            message["proposal_rejections"] = json!(rejections);
+        }
         // The engine does not check files again that it already turned down.
         let repeated = prior > 0
             && rec.events.iter().any(|e| {
@@ -184,7 +219,7 @@ impl Feedback {
                 "The previous proposal was not checked because it repeats a version \
                  that was already turned down. Try a different approach."
             );
-        } else if ids.is_empty() {
+        } else if prior > 0 && ids.is_empty() {
             message["message"] = json!(
                 "The checks rejected the previous proposal without naming a cause. \
                  Try a different approach."
