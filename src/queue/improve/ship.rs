@@ -568,7 +568,7 @@ impl<'a> Hub<'a> {
     }
 
     /// Whether GitHub will still merge this request by itself.
-    fn queued(&self, number: &str) -> Result<bool> {
+    pub fn queued(&self, number: &str) -> Result<bool> {
         const ASK: &str = "query=query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){isInMergeQueue autoMergeRequest{enabledAt}}}}";
         let number = format!("number={number}");
         let argv = [

@@ -26,7 +26,6 @@ const CODE_CALLS: u64 = 4;
 const DAY: u64 = 86_400;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct Credit {
     /// In millionths of a dollar, without what calls cost since somebody said it.
     left: u64,

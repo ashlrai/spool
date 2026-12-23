@@ -41,14 +41,17 @@ export function toolOf(id:string,w:WorkerInfo&Partial<Worker>){
 /** A credit is gone when its window ends. A plan starts over. */
 export const isCredit=(id:string,r:Reading)=>!r.reset_at||!!r.grant_check||id.endsWith('-grant')
 export const readAt=(r:Reading,now:number)=>r.observed_at?'Read '+elapsed(r.observed_at,now).toLowerCase():'Counted by Spool'
-/** What a group may still use by Spool's own count, or nothing where it sets no limit. */
-export function ownLimit(g:Snapshot['groups'][string]|undefined){
+/** What a group may still use of the limit that a person set for Spool. Where the limit of its maker is
+    known, this one counts only once it holds all work back. */
+export function ownLimit(s:Snapshot,id:string){
+  const g=s.groups[id]
   // The largest number the engine can hold stands for no limit.
   if(!g||g.limit>=4294967295||g.limit<=0)return undefined
-  const left=Math.max(0,g.limit-g.used)
+  const left=Math.max(0,g.limit-g.used),known=(w:string)=>!!s.windows[w]&&lastUsed(s.windows[w],s.as_of)!==null
+  if(left&&Object.values(s.workers).some(w=>w.group===id&&w.windows.some(known)))return undefined
   return {share:left*100/g.limit,text:formatNum(left)+' of '+formatNum(g.limit)}
 }
-/** The tightest reading of what a worker draws from, or else the last one. Without any, Spool's own limit. */
+/** The tightest reading of what a worker draws from, or else the last one. Without any, the limit a person set. */
 function leftOf(s:Snapshot,w:WorkerInfo):Left|undefined{
   // An old reading that ran past its end says nothing about what comes next.
   if(w.windows.some(id=>s.windows[id]?.expired&&!s.windows[id].error))return {share:0,text:'0%',at:null,title:'Its credit has ended'}
@@ -58,8 +61,8 @@ function leftOf(s:Snapshot,w:WorkerInfo):Left|undefined{
   }).sort((a,b)=>Number(!!a.old)-Number(!!b.old)||a.left-b.left)
   if(read)return {share:read.left,text:about(read.left),exact:percent(read.left),at:read.old?null:read.at,ends:read.ends,old:read.old,title:meterName(read.id)}
   if(w.windows.length)return {share:null,text:'No reading yet',at:null,old:'Never read'}
-  const g=s.groups[w.group],own=ownLimit(g)
-  return own&&{...own,own:true,at:g.expires_at,ends:true,title:'Spool’s own limit'}
+  const own=ownLimit(s,w.group)
+  return own&&{...own,own:true,at:s.groups[w.group].expires_at,ends:true,title:'Your limit for Spool'}
 }
 
 function workers(s:Snapshot):Row[]{
@@ -81,7 +84,7 @@ const reasons:[RegExp,string,string?][]=[
   [/^disabled by provider/,'Waits for another limit'],
   [/^no eligible grant/,'No credit to use now'],
   [/^quota exhausted in window|paused until/,'Its allowance is used up'],
-  [/^quota exhausted/,'Spool’s own limit is used up','That limit does not start over. The pool file sets it.'],
+  [/^quota exhausted/,'Your limit for Spool is used up','That limit does not start over. The pool file sets it.'],
   [/^expired/,'Its credit has ended'],
   [/disk is full/,'Its disk is full','Compute shows what can go.'],
   [/rests until/,'Its last calls broke off','It rests for a while. Then one job tries it again.'],
