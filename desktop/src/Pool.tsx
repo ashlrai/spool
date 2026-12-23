@@ -78,7 +78,7 @@ export function Pool({app,state}:{app:App;state:LayoutState}){
       {!shown.length&&!mini&&<p>{ids.length?'All accounts are hidden.':<>No account is connected yet. <button className="link" onClick={()=>app.navigate('integrations')}>Connect one</button></>}</p>}
     </div>
     {/* The arrow keys reach every row, so this is for a pointer. */}
-    {more.below+more.above>0&&<button className="poolMore" tabIndex={-1} onClick={()=>list.current!.scrollBy({top:(more.below?1:-1)*list.current!.clientHeight,behavior:'smooth'})}>
+    {more.below+more.above>0&&<button className="poolMore" tabIndex={-1} onClick={()=>list.current!.scrollBy(0,(more.below?1:-1)*list.current!.clientHeight)}>
       {more.below?<ChevronDown size={14}/>:<ChevronUp size={14}/>}{mini?more.below||more.above:more.below?more.below+' more below':more.above+' more above'}</button>}
   </section>
 }

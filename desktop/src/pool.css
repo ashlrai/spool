@@ -8,7 +8,7 @@
 .poolHead .iconButton{width:28px;height:28px}
 /* Where it finds no room for all of it, its bar stays in sight. It has a place of its own
    beside the rows, so it moves nothing. */
-.poolList{flex:0 1 auto;min-height:0;overflow:hidden scroll;overscroll-behavior:contain;scroll-padding-top:16px;scrollbar-width:auto;scrollbar-color:auto}
+.poolList{scroll-behavior:smooth;flex:0 1 auto;min-height:0;overflow:hidden scroll;overscroll-behavior:contain;scroll-padding-top:16px;scrollbar-width:auto;scrollbar-color:auto}
 .poolList::-webkit-scrollbar{width:4px}
 .poolList::-webkit-scrollbar-thumb{border-radius:2px;background:var(--edge)}
 .poolList section+section{margin-top:8px}
