@@ -1555,6 +1555,24 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(hashed.call_count, 1)
         self.assertEqual(sorted(place["state"] for place in report["places"]), ["current", "own"])
 
+    def test_look_reports_staged_packaged_desktop_updates(self):
+        self.kind, self.target = "desktop", updater.WIN
+        folder = self.home / ".local/share/spool/bin"
+        folder.mkdir(parents=True)
+        for name in ("spool.exe", "spool-desktop.exe"):
+            binary = folder / name
+            binary.write_bytes(native_binary(self.target, b"spool 1.0.0\n"))
+            binary.chmod(0o700)
+        self.release("v1.1.0")
+        self.assertEqual(self.app("1.0.0").run("stage", self.tag)["status"], "manual")
+        keeper = updater.Keeper(self.home, self.target)
+        with patch.object(updater, "worker_active", return_value=False), \
+             patch.object(keeper, "works", return_value=False):
+            report = keeper.look("1.1.0")
+        self.assertEqual(len(report["places"]), 1)
+        self.assertEqual(report["places"][0]["kind"], "desktop")
+        self.assertTrue(report["places"][0]["staged"])
+
     def test_parcel_notes_keep_the_same_plain_text_limits_as_release_notes(self):
         keeper = updater.Keeper(self.home, self.target)
         updater.tree(self.home, keeper.base, create=True)

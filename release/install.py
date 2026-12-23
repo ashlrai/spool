@@ -1456,7 +1456,8 @@ class Keeper:
             found = here(kind, path, self.target)
             if found is None:
                 continue
-            app = Installer(self.home, kind, self.target, found, path)
+            packaged = kind == "desktop" and self.target not in MAC_CPU
+            app = Installer(self.home, kind, self.target, found, None if packaged else path)
             with contextlib.suppress(Stop):
                 app.load()
             old = self.data["places"].get(str(path), {})
