@@ -229,6 +229,20 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual(self.invoke(["cloud"])["state"], "invalid_response")
         client.getresponse.return_value.read.assert_not_called()
 
+    def test_identity_content_encoding_is_case_insensitive(self):
+        client = self.reply(200, [{"id": MODEL}])
+
+        def header(name, default=""):
+            if name == "Content-Encoding":
+                return "Identity"
+            if name == "Content-Type":
+                return "application/json"
+            return default
+
+        client.getresponse.return_value.getheader.side_effect = header
+        result = self.invoke(["cloud"])
+        self.assertEqual((result["state"], result["models"]), ("ok", [MODEL]))
+
     def test_whitespace_around_the_build_key_is_not_part_of_it(self):
         os.environ[grok.KEY] = " " + PRIVATE + "\r\n"
         client = self.reply(200, [{"id": MODEL}])

@@ -350,7 +350,8 @@ def exchange(path):
             if response.status != 200:
                 codes = {401: "unauthorized", 403: "forbidden", 429: "rate_limited"}
                 raise Problem(codes.get(response.status, "failed"))
-            require(response.getheader("Content-Encoding", "identity") == "identity")
+            content_encoding = response.getheader("Content-Encoding", "identity")
+            require(content_encoding.strip().lower() == "identity")
             content_type = response.getheader("Content-Type", "")
             require("," not in content_type)
             require(content_type.split(";")[0].strip().lower() == "application/json")
