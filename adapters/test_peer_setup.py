@@ -649,3 +649,10 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(fence.read_bytes(), b"new fence")
         self.assertEqual(self.worker.read_bytes(), NEW)
         self.assertEqual(set(self.folder.iterdir()), {self.worker, fence})
+
+    def test_malformed_fence_never_creates_directories(self):
+        for bad in ((AFTER, (), OLD.hex()), (AFTER, (), "xyz"), (AFTER, (), ""),
+                    (AFTER.upper(), (), PAYLOAD), (AFTER, (), PAYLOAD.upper())):
+            with patch.object(peer, "FENCE", bad):
+                self.call("unsafe", "absent", PAYLOAD)
+        self.assertEqual(list(self.home.iterdir()), [])

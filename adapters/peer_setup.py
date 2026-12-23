@@ -173,11 +173,17 @@ def setup(worker_sha256, expected, payload_hex):
     import fcntl
 
     install = expected is not None or payload_hex is not None
+    sha256, older, fence_hex = FENCE or (None, (), "")
     if install:
         require(expected == "absent" or (isinstance(expected, str) and DIGEST.fullmatch(expected)))
         require(isinstance(payload_hex, str) and 0 < len(payload_hex) <= LIMIT * 2)
         payload = bytes.fromhex(payload_hex)
         require(payload.hex() == payload_hex and digest(payload) == worker_sha256)
+        if sha256:
+            require(isinstance(sha256, str) and DIGEST.fullmatch(sha256))
+            require(isinstance(fence_hex, str) and 0 < len(fence_hex) <= LIMIT * 2)
+            fence_data = bytes.fromhex(fence_hex)
+            require(fence_data.hex() == fence_hex and digest(fence_data) == sha256)
 
     # A login record may end HOME with a slash. It names the same folder.
     home = os.environ.get("HOME", "").rstrip("/")
@@ -247,7 +253,6 @@ def setup(worker_sha256, expected, payload_hex):
         previous = read(folder, WORKER)
         guard()
         old = digest(previous[1]) if previous else None
-        sha256, older, fence_hex = FENCE or (None, (), "")
         stale = False
         if sha256 and (install or old == worker_sha256):
             fence = read(folder, BESIDE)
@@ -289,9 +294,7 @@ def setup(worker_sha256, expected, payload_hex):
             os.fsync(root)
         if stale:
             # First, so that a new worker never meets an old one.
-            data = bytes.fromhex(fence_hex)
-            require(digest(data) == sha256)
-            publish(folder, BESIDE, data, fence, guard)
+            publish(folder, BESIDE, fence_data, fence, guard)
         if old == worker_sha256:
             return "upgraded", old, old
         if previous:
