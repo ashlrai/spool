@@ -107,7 +107,8 @@ class Agents:
 
 def steps(ref, agents):
     """Each step of the branch, oldest first, with the changes it brought. A merge is no change."""
-    lists = "%x00".join(f"%(trailers:key={key},valueonly,unfold,separator=%x01)" for key in ("Co-Authored-By", "Written-By", "Spool-Job"))
+    lists = "%x00".join(f"%(trailers:key={key},valueonly,unfold,separator=%x01)" for key in ("Co-Authored-By", "Written-By"))
+    loop = set(git("rev-list", "--grep=^Spool-Job: ", ref).split())
     commits = {}
     for row in git("log", f"--format=%H%x00%P%x00%at%x00%ct%x00%an <%ae>%x00{lists}", ref).split("\n"):
         name, parents, *rest = row.split("\0")
@@ -124,12 +125,12 @@ def steps(ref, agents):
             if name in seen:
                 continue
             seen.add(name)
-            parents, written, _, author, thanked, workers, job = commits[name]
+            parents, written, _, author, thanked, workers = commits[name]
             todo += parents
             if len(parents) < 2:
                 who = {agents.signed(one) for one in [author, *thanked.split("\1")]} | {
                     agents.worker(one) for one in workers.split("\1") if one}
-                brought.append({"written": int(written), "loop": bool(job), "agents": who - {None}})
+                brought.append({"written": int(written), "loop": name in loop, "agents": who - {None}})
         yield {"commit": step, "landed": landed, "merge": len(commits[step][0]) > 1, "changes": brought}
 
 

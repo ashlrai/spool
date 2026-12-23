@@ -233,7 +233,7 @@ enum Command {
     },
     /// Lend your agents to an open project that has jobs for them.
     Contribute(contribute::Options),
-    /// Count what a project on GitHub has proven, who wrote it and who likes it.
+    /// Count what a project on GitHub has proven, and who wrote it.
     Numbers(numbers::Options),
     /// Print the JSON Schema of a pool, a mission or another file.
     Schema {

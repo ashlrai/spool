@@ -680,6 +680,7 @@ mod tests {
         // A comma can be part of a sentence or the name of a file.
         let whole = [
             "ask",
+            "check",
             "choice",
             "context",
             "feed",

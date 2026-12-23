@@ -40,7 +40,7 @@ class Project:
         self.change("2026-01-01T10:00:00Z", "Go on", who="Bob <bob@example.com>")
         self.merges = [
             self.merge("2026-01-02T12:00:00Z", [
-                ("2026-01-02T11:00:00Z", "Fix\n\nSpool-Job: fix-1\nWritten-By: opus-high"),
+                ("2026-01-02T11:00:00Z", "Fix\n\nSpool-Job: fix-1\nWritten-By: opus-high\n"),
                 ("2026-01-02T09:00:00Z", "Test\n\nCo-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>\nCo-Authored-By: Bob <bob@example.com>")]),
             self.merge("2026-01-03T12:00:00Z", [("2026-01-03T11:00:00Z", "Late", "Cursor Agent <cursoragent@cursor.com>")]),
             # Somebody squashed this one. GitHub's own address of a robot has a number in front.
