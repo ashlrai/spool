@@ -336,7 +336,13 @@ class SourceBuild:
             build = directory(parent, name)
             target = base / name
             info = os.fstat(build)
-            cls.check(os.path.samestat(info, target.lstat()), "unsafe_dependency_cache")
+            try:
+                same = os.path.samestat(info, target.lstat())
+            except OSError:
+                same = False
+            if not same:
+                shutil.rmtree(name, ignore_errors=True, dir_fd=parent)
+                raise SourceError("unsafe_dependency_cache")
             try:
                 lease = os.open(".spool-build.json", os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                                 0o600, dir_fd=build)

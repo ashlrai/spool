@@ -581,6 +581,20 @@ class SourceTests(unittest.TestCase):
                 failed.assert_called_once()
                 self.assertEqual(list(cache.iterdir()), [])
 
+    @unittest.skipUnless(os.name == "posix" and sys.version_info >= (3, 11), "macOS source build")
+    def test_a_moved_target_parent_is_reported_as_unsafe_and_leaves_nothing(self):
+        self.prepare_targets()
+        Builder.unpack(self.source, TAG, SHA, self.output)
+        cache = self.root / "Library/Application Support/Spool/build-cache/v1"
+        other = self.root / "other"
+        other.mkdir()
+        for effect in (FileNotFoundError("moved"), [other.lstat()]):
+            with self.subTest(effect=effect), patch.object(Path, "lstat", side_effect=effect), \
+                    self.assertRaisesRegex(Stop, "unsafe_dependency_cache"):
+                with Builder.targets(self.root, self.output, {"sha": SHA, "tag": TAG}):
+                    pass
+            self.assertEqual(list(cache.iterdir()), [])
+
     @unittest.skipUnless(sys.platform == "darwin" and sys.version_info >= (3, 11), "macOS source build")
     def test_what_a_killed_build_leaves_goes_after_some_hours(self):
         import subprocess
