@@ -171,6 +171,9 @@ pub struct Program {
     /// Area allowed to propose tested repairs to the root npm pins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     npm_repairs: Option<String>,
+    /// Branch on origin to open tested npm repair pull requests against.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    npm_repair_prs: Option<String>,
     /// Workers who may judge a change. Always on another account than its writer.
     #[serde(default)]
     judges: Vec<String>,
@@ -297,6 +300,23 @@ impl Program {
                     .iter()
                     .all(|file| area.files.iter().any(|name| name == file)),
                 "npm repair area {id} must allow package.json and package-lock.json"
+            );
+        }
+        if let Some(into) = &p.npm_repair_prs {
+            ensure!(
+                p.npm_repairs.is_some(),
+                "`npm_repair_prs` needs `npm_repairs`"
+            );
+            ensure!(
+                !into.starts_with('-')
+                    && transport::project_git(
+                        &repo,
+                        &["check-ref-format", &format!("refs/heads/{into}")],
+                        &[],
+                        None
+                    )?
+                    .success,
+                "`npm_repair_prs` must name a branch"
             );
         }
         Ok((p, repo))

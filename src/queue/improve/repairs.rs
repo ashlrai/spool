@@ -12,7 +12,7 @@ fn prepare(path: &Path, scan: impl FnOnce(&Path) -> Result<Value>) -> Result<Val
         return Ok(json!({"version": 1, "status": "disabled", "proposed": 0, "proposals": []}));
     };
     let mut report = scan(&repo)?;
-    let proposals = propose(&repo, &area, &report)?;
+    let proposals = propose(&repo, &area, program.npm_repair_prs.as_deref(), &report)?;
     let proposed = proposals
         .iter()
         .filter(|row| row["status"] == "proposed")
@@ -25,11 +25,19 @@ fn prepare(path: &Path, scan: impl FnOnce(&Path) -> Result<Value>) -> Result<Val
         }
     }
     report["proposed"] = json!(proposed);
+    if program.npm_repair_prs.is_some() {
+        report["opened"] = json!(
+            proposals
+                .iter()
+                .filter(|row| row["delivery"]["status"] == "opened")
+                .count()
+        );
+    }
     report["proposals"] = json!(proposals);
     Ok(report)
 }
 
-fn propose(repo: &Path, area: &str, report: &Value) -> Result<Vec<Value>> {
+fn propose(repo: &Path, area: &str, into: Option<&str>, report: &Value) -> Result<Vec<Value>> {
     let repairs = report["repairs"]
         .as_array()
         .context("missing npm repairs")?;
@@ -48,13 +56,22 @@ fn propose(repo: &Path, area: &str, report: &Value) -> Result<Vec<Value>> {
         "invalid npm repair baseline"
     );
     Tree::detached(repo, base, |tree| {
+        let ship = into.map(ship::Ship::repair_prs);
+        let hub = ship.as_ref().map(|ship| ship::Hub::new(ship, tree, repo));
+        let forge = hub.as_ref().map(|hub| hub.repair_repo(base)).transpose()?;
         repairs
-            .map(|repair| proposal(tree, base, area, repair))
+            .map(|repair| proposal(tree, base, area, repair, hub.as_ref().zip(forge.as_deref())))
             .collect()
     })
 }
 
-fn proposal(tree: &Tree, base: &str, area: &str, repair: &Value) -> Result<Value> {
+fn proposal(
+    tree: &Tree,
+    base: &str,
+    area: &str,
+    repair: &Value,
+    delivery: Option<(&ship::Hub<'_>, &str)>,
+) -> Result<Value> {
     let field = |key: &str| {
         repair[key]
             .as_str()
@@ -70,12 +87,13 @@ fn proposal(tree: &Tree, base: &str, area: &str, repair: &Value) -> Result<Value
         tree.git(&["show-ref", "--verify", "--quiet", &reference], &[])
             .map(|out| out.success)
     };
-    if exists()? {
+    let known = exists()?;
+    if known && delivery.is_none() {
         row["status"] = json!("already_proposed");
         return Ok(row);
     }
     let title = format!("Repair npm {package} from {version} to {fixed}");
-    let change = (patch.as_bytes().to_vec(), title);
+    let change = (patch.as_bytes().to_vec(), title.clone());
     let commit = tree
         .stack(base, &[change], false)?
         .pop()
@@ -85,10 +103,11 @@ fn proposal(tree: &Tree, base: &str, area: &str, repair: &Value) -> Result<Value
         tree.files(&commit)?.as_slice() == FILES,
         "npm repair changed files outside its area"
     );
-    if tree
-        .git(&["update-ref", &reference, &commit, ""], &[])?
-        .success
-    {
+    let created = !known
+        && tree
+            .git(&["update-ref", &reference, &commit, ""], &[])?
+            .success;
+    if created {
         row["status"] = json!("proposed");
         row["commit"] = json!(commit);
     } else if exists()? {
@@ -96,12 +115,214 @@ fn proposal(tree: &Tree, base: &str, area: &str, repair: &Value) -> Result<Value
     } else {
         bail!("cannot create npm repair proposal {branch}");
     }
+    if let Some((hub, repo)) = delivery {
+        let on = tree.text(&["rev-parse", "--verify", &reference])?;
+        if on != commit {
+            let expected = tree.text(&["rev-parse", &format!("{commit}^{{tree}}")])?;
+            ensure!(
+                tree.text(&["rev-list", "--parents", "-n", "1", &on])? == format!("{on} {base}")
+                    && tree.text(&["rev-parse", &format!("{on}^{{tree}}")])? == expected,
+                "local repair branch {branch} no longer holds just the tested repair"
+            );
+        }
+        let ids = repair["advisories"]
+            .as_array()
+            .context("missing npm advisories")?;
+        let ids: Vec<&str> = ids
+            .iter()
+            .map(|id| id.as_str().context("invalid advisory ID"))
+            .collect::<Result<_>>()?;
+        ensure!(
+            !ids.is_empty() && repair["test_exit"] == 0,
+            "missing repair test evidence"
+        );
+        let body = format!(
+            "OSV advisories: {}\n\nFixed version: `{fixed}` (was `{version}`).\n\nTest: `npm test` passed (exit 0) on the isolated repair.\n\nReachability: unknown. The project pins the affected version; this does not show that it calls the vulnerable code.",
+            ids.iter()
+                .map(|id| format!("`{id}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        let cause = hash(&(package, version))?;
+        let head = format!("spool/npm-repair-prs/{cause}");
+        row["delivery"] = hub.offer_repair(repo, &head, &on, &title, &body)?;
+        row["delivery"]["branch"] = json!(head);
+    }
     Ok(row)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn opt_in_opens_two_repair_pulls_on_a_local_forge() -> Result<()> {
+        use std::{env, os::unix::fs::PermissionsExt, process::Command};
+
+        let key = "SPOOL_REPAIR_FORGE_FIXTURE";
+        let Some(root) = env::var_os(key) else {
+            let room = tempfile::tempdir()?;
+            let root = room.path().canonicalize()?;
+            fs::write(
+                root.join("gh"),
+                r#"#!/bin/sh
+set -eu
+cd "$HOME"
+case "$1 $2" in
+  'repo view') echo '{"url":"https://github.example/fixture/project"}';;
+  'pr list'|'pr create')
+    op=$2
+    shift 2
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --head) branch=$2;;
+        --base) test "$2" = main;;
+        --repo) test "$2" = github.example/fixture/project;;
+      esac
+      shift 2
+    done
+    id=${branch##*/}
+    if [ "$op" = list ]; then
+      if [ -f "$id.body" ]; then
+        echo '[{"number":7,"url":"https://github.example/fixture/project/pull/7","isCrossRepository":false}]'
+      else
+        echo '[]'
+      fi
+    else
+      git --git-dir=remote.git show-ref --quiet --verify "refs/heads/$branch"
+      test ! -f "$id.body"
+      cat > "$id.body"
+      echo 'https://github.example/fixture/project/pull/7'
+    fi;;
+  *) exit 1;;
+esac
+"#,
+            )?;
+            fs::set_permissions(root.join("gh"), fs::Permissions::from_mode(0o755))?;
+            let dirs = std::iter::once(root.clone()).chain(
+                env::split_paths(&env::var_os("PATH").unwrap_or_default()).collect::<Vec<_>>(),
+            );
+            let out = Command::new(env::current_exe()?)
+                .args([
+                    "opt_in_opens_two_repair_pulls_on_a_local_forge",
+                    "--nocapture",
+                ])
+                .env(key, &root)
+                .env("PATH", env::join_paths(dirs)?)
+                .env("HOME", &root)
+                .env("XDG_CONFIG_HOME", &root)
+                .output()?;
+            ensure!(
+                out.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return Ok(());
+        };
+        let root = PathBuf::from(root);
+        let git = |args: &[&str]| -> Result<String> {
+            let out = transport::project_git(&root, args, &[], None)?;
+            ensure!(out.success, "git {args:?} failed");
+            Ok(String::from_utf8(out.stdout)?)
+        };
+        git(&["init", "-q", "-b", "main"])?;
+        let patch = |text: &str, generate: bool| -> Result<String> {
+            for file in FILES {
+                fs::write(root.join(file), text)?;
+            }
+            if generate {
+                git(&[
+                    "diff",
+                    "--binary",
+                    "HEAD",
+                    "--",
+                    "package.json",
+                    "package-lock.json",
+                ])
+            } else {
+                Ok(String::new())
+            }
+        };
+        patch("a 1.0.0\nb 1.0.0\n", false)?;
+        git(&["add", "--", "package.json", "package-lock.json"])?;
+        git(&["commit", "-qm", "Fixture"])?;
+        git(&["clone", "-q", "--bare", ".", "remote.git"])?;
+        git(&[
+            "remote",
+            "add",
+            "origin",
+            root.join("remote.git").to_str().unwrap(),
+        ])?;
+        let base = git(&["rev-parse", "HEAD"])?.trim().to_owned();
+        let first = patch("a 1.0.1\nb 1.0.0\n", true)?;
+        let second = patch("a 1.0.0\nb 1.0.1\n", true)?;
+        let scan = |_: &Path| {
+            Ok(json!({"base":base,"repairs":[
+                {"status":"tested","package":"a","version":"1.0.0","fixed":"1.0.1","patch":first,"advisories":["OSV-a","GHSA-a"],"test_exit":0},
+                {"status":"tested","package":"b","version":"1.0.0","fixed":"1.0.1","patch":second,"advisories":["OSV-b"],"test_exit":0},
+                {"status":"tests_failed","package":"c"}
+            ]}))
+        };
+        let program = root.join("improve.json");
+        let mut config = json!({"version":1,"repo":".","budget":1,"npm_repairs":"deps","ship":{},"areas":[{
+            "id":"deps", "files":FILES, "tests":["test.js"], "test":["npm","test"]
+        }]});
+        let branch_count = || {
+            git(&[
+                "ls-remote",
+                "--heads",
+                "origin",
+                "refs/heads/spool/npm-repair-prs/*",
+            ])
+            .map(|text| text.lines().count())
+        };
+        save(&program, &config)?;
+        assert_eq!(prepare(&program, scan)?["proposed"], 2);
+        assert_eq!(branch_count()?, 0);
+        config["npm_repair_prs"] = json!("main");
+        save(&program, &config)?;
+        let report = prepare(&program, scan)?;
+        assert_eq!(report["opened"], 2);
+        assert_eq!(branch_count()?, 2);
+        for (row, advisory) in report["proposals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(["OSV-a", "OSV-b"])
+        {
+            let branch = row["delivery"]["branch"].as_str().unwrap();
+            let local = git(&["rev-parse", row["branch"].as_str().unwrap()])?;
+            assert!(git(&["ls-remote", "--heads", "origin", branch])?.starts_with(local.trim()));
+            let body = fs::read_to_string(
+                root.join(format!("{}.body", branch.rsplit('/').next().unwrap())),
+            )?;
+            for evidence in [
+                advisory,
+                "Fixed version: `1.0.1`",
+                "`npm test` passed (exit 0)",
+                "Reachability: unknown",
+            ] {
+                assert!(body.contains(evidence), "{body}");
+            }
+        }
+        assert_eq!(prepare(&program, scan)?["opened"], 0);
+        assert_eq!(branch_count()?, 2);
+        assert!(git(&["ls-remote", "--heads", "origin", "main"])?.starts_with(&base));
+        git(&["commit", "--allow-empty", "-qm", "New baseline"])?;
+        git(&["push", "-q", "origin", "main"])?;
+        let newer = git(&["rev-parse", "HEAD"])?.trim().to_owned();
+        let updated = prepare(&program, |repo| {
+            let mut report = scan(repo)?;
+            report["base"] = json!(newer);
+            Ok(report)
+        })?;
+        assert_eq!(updated["proposed"], 2);
+        assert_eq!(updated["opened"], 0);
+        assert_eq!(branch_count()?, 2);
+        Ok(())
+    }
 
     #[test]
     fn only_opted_in_tested_pins_get_one_independent_local_proposal_each() -> Result<()> {
