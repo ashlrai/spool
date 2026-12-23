@@ -90,24 +90,22 @@ pub(crate) fn with_runtime_bytes(script: &[u8]) -> Vec<u8> {
 
 // Do not look in the caller's working directory, honor shell aliases, or
 // resolve an implicit Windows command extension such as .cmd or .bat.
-pub(crate) fn isolated_python(script: &str) -> Option<Command> {
+pub(crate) fn program(name: &str) -> Option<std::path::PathBuf> {
     use std::env;
-    let name = format!("{}{}", PYTHON, env::consts::EXE_SUFFIX);
-    for dir in env::split_paths(&env::var_os("PATH")?).filter(|d| d.is_absolute()) {
-        let Ok(bin) = dir.join(&name).canonicalize() else {
-            continue;
-        };
-        if !runs(&bin) {
-            continue;
-        }
-        let mut cmd = Command::new(bin);
-        cmd.args(["-I", "-S", "-B", "-X", "utf8", "-c", script])
-            .env_clear();
-        #[cfg(windows)]
-        cmd.env("SystemRoot", env::var_os("SystemRoot")?);
-        return Some(cmd);
-    }
-    None
+    let name = format!("{name}{}", env::consts::EXE_SUFFIX);
+    env::split_paths(&env::var_os("PATH")?)
+        .filter(|dir| dir.is_absolute())
+        .filter_map(|dir| dir.join(&name).canonicalize().ok())
+        .find(|file| runs(file))
+}
+
+pub(crate) fn isolated_python(script: &str) -> Option<Command> {
+    let mut cmd = Command::new(program(PYTHON)?);
+    cmd.args(["-I", "-S", "-B", "-X", "utf8", "-c", script])
+        .env_clear();
+    #[cfg(windows)]
+    cmd.env("SystemRoot", std::env::var_os("SystemRoot")?);
+    Some(cmd)
 }
 
 fn runs(file: &Path) -> bool {

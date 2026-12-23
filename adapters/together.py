@@ -5,8 +5,10 @@ was the waiting.
 """
 
 from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -22,8 +24,22 @@ func fatalError(_ why: String) -> Never {
 """
 
 
+@lru_cache(None)
+def fenced():
+    """Whether this Mac runs the tests in a sandbox. No second one starts there."""
+    nested = ["/usr/bin/sandbox-exec", "-p", "(version 1) (allow default)", "true"]
+    return sys.platform == "darwin" and subprocess.run(nested, capture_output=True).returncode != 0
+
+
+def outside(test, needs):
+    """Leave a test out in a sandbox that keeps from it what it needs."""
+    if fenced():
+        test.skipTest(needs + " does not work in a sandbox")
+
+
 def swift(test, define, source, *flags, data=b""):
     """What the cases print that `source` runs on a helper written in Swift."""
+    outside(test, "The cache of Swift")
     options = dict(cwd="/", env={"PATH": "/usr/bin:/bin"}, capture_output=True)
     if subprocess.run(["/usr/bin/xcode-select", "--print-path"], timeout=2, **options).returncode:
         test.skipTest("No selected Apple developer tools")
