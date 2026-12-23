@@ -602,9 +602,7 @@ fn a_source_removed_during_a_check_defers_only_its_own_feed() {
     d.profile("one", &["slow"], 2);
     d.profile("two", &["b"], 2);
     thread::scope(|scope| {
-        let handle = scope.spawn(|| {
-            d.queue(&["work", "--feed", "gone=one", "--feed", "good=two"])
-        });
+        let handle = scope.spawn(|| d.queue(&["work", "--feed", "gone=one", "--feed", "good=two"]));
         d.wait(|_| d.exists("ready"));
         fs::remove_file(d.0.path().join("slow")).unwrap();
         d.write("release", "");
