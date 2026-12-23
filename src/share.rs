@@ -116,10 +116,7 @@ pub fn choose(
         let id = &order.account;
         if id != POOL && !pool.groups.contains_key(id) {
             let all: Vec<_> = pool.groups.keys().map(String::as_str).collect();
-            bail!(
-                "this pool has no account {id}. It has {}",
-                all.join(", ")
-            );
+            bail!("this pool has no account {id}. It has {}", all.join(", "));
         }
         match order.way {
             // It is what holds when nobody chose anything.

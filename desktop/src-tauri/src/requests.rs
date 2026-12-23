@@ -236,6 +236,10 @@ pub enum Request {
         worker: String,
         on: bool,
     },
+    MayUse {
+        accounts: Vec<String>,
+        how: String,
+    },
     Analytics {
         days: u16,
     },

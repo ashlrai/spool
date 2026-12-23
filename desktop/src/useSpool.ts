@@ -322,6 +322,11 @@ export function useSpool(){
     try{await call({op:'switch',worker:id,on})}finally{await pull()}
     tell(workerName(id)+(on?' is on. It can get work again.':' is off. It gets no new work.'))
   })
+  /** Without accounts it is for the whole pool. */
+  const mayUse=(accounts:string[],how:string)=>perform(async()=>{
+    if(!requireTrust())return
+    try{await call({op:'mayUse',accounts,how})}finally{await pull()}
+  })
   async function work(jobs:number,duration:number,keep:boolean){
     if(!requireTrust()||workingRef.current)return
     setError('');close();setWorking(true);workingRef.current=true
@@ -365,6 +370,6 @@ export function useSpool(){
   return {session,loading,barred:barred?.of,forgetBarred:()=>setBarred(null),catalog,snapshot,history,page,panel,setPanel,theme,setTheme,notice,error,readError,now,
     sheet,open,close,refreshing,working,pendingOp,leaders,pending,sending,query,setQuery,navigate,
     /** When the last live check began. */
-    checked:()=>lastLive.current,call,report,tell,pull,pullHistory,perform,requireTrust,choose,openFactory,nameFactory,dismissFactory,allow,practice,create,settings,configureMaintenance,monitorUsage,preview,submit,control,turn,work,saveRouting,leadFirst,ask,copy,...renewal}
+    checked:()=>lastLive.current,call,report,tell,pull,pullHistory,perform,requireTrust,choose,openFactory,nameFactory,dismissFactory,allow,practice,create,settings,configureMaintenance,monitorUsage,preview,submit,control,turn,mayUse,work,saveRouting,leadFirst,ask,copy,...renewal}
 }
 export type App=ReturnType<typeof useSpool>

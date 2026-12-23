@@ -504,6 +504,8 @@ spool credit anthropic --left 180 --of 200 --ends 2030-01-20 --monthly
 spool pool
 spool pool --off codex
 spool pool --on codex
+spool pool --use 80%
+spool pool --use claude=leftover
 spool pool --connect opencode --project /absolute/path/to/repository
 spool providers
 spool providers --refresh --fleet

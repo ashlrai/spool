@@ -824,9 +824,15 @@ fn app(cli: Cli) -> Result<Value> {
                 })?;
             }
             let (l, at) = (Ledger::load(state)?, now());
-            let uses: Map<_> = pool.groups.keys().filter_map(|id| Some((id, l.told(&pool, id, at)?))).collect();
+            let uses: Map<_> = pool
+                .groups
+                .keys()
+                .filter_map(|id| Some((id.clone(), l.told(&pool, id, at)?)))
+                .collect();
             if chose {
-                let rows = uses.iter().map(|(id, told)| format!("{id}  {}", told["says"].as_str().unwrap_or("")));
+                let rows = uses
+                    .iter()
+                    .map(|(id, told)| format!("{id}  {}", told["says"].as_str().unwrap_or("")));
                 let rows = rows.collect::<Vec<_>>().join("\n");
                 return Ok(json!({"version":1,"may_use":l.for_all(at),"accounts":uses,
                     "summary":format!("How much Spool may use of each account, from its next call on:\n{rows}")}));

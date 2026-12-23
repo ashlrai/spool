@@ -48,3 +48,16 @@
 @keyframes threadRun {from {stroke-dashoffset:var(--at)} to {stroke-dashoffset:calc(var(--at) - 595px)}}
 @media (prefers-reduced-motion:reduce) {.wordmark .run {display:none}}
 @media(prefers-reduced-motion:reduce){}
+
+.shares>div {display:grid;grid-template-columns:20px minmax(120px,240px) 220px minmax(0,1fr);align-items:center;gap:4px 12px;min-height:48px;padding:4px 0;border-bottom:1px solid var(--line)}
+.shares b {font-weight:550;overflow-wrap:anywhere}
+.shares>div>span,.percent span {font-size:12px;color:var(--soft)}
+.percent {display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px}
+.percent label {display:flex;align-items:center;gap:8px;white-space:nowrap}
+.percent input {width:48px;padding:4px 8px;text-align:right}
+.modeMenu .percent {padding:0 12px 8px 40px}
+@media(max-width:700px){
+  .shares>div {grid-template-columns:20px minmax(0,1fr);padding:12px 0}
+  .shares>div>:is(select,form,span) {grid-column:2}
+  .shares select,.percent input {min-height:44px}
+}

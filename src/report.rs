@@ -306,7 +306,10 @@ pub fn table(report: &Value) -> String {
     for (name, says) in chosen {
         write!(uses, "\n{name:width$}  Spool may use: {says}.").unwrap();
     }
-    for lines in [sentences, uses, takes].iter().filter(|lines| !lines.is_empty()) {
+    for lines in [sentences, uses, takes]
+        .iter()
+        .filter(|lines| !lines.is_empty())
+    {
         write!(text, "\n{}", show::wrap(lines).trim_end()).unwrap();
     }
     if let Some(pace) = report.get("pace").filter(|p| p.is_object()) {

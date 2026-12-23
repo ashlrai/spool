@@ -108,10 +108,7 @@ impl Source<'_> {
                     _ => row["reset_at"].as_u64(),
                 };
                 let (left, kept) = (row["remaining"].as_u64(), row["kept"].as_u64());
-                (
-                    left.unwrap_or(0).saturating_sub(kept.unwrap_or(0)),
-                    end,
-                )
+                (left.unwrap_or(0).saturating_sub(kept.unwrap_or(0)), end)
             }
             Self::Live(l) if !l.unavailable.contains(id) => (
                 (l.usage.remaining(pool, id, at).unwrap_or(0)).saturating_sub(l.kept(pool, id, at)),
