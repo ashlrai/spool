@@ -523,8 +523,7 @@ fn check_out(out: &Option<PathBuf>) -> Result<()> {
         }
         // A trailing separator names a directory, so no file can be saved there.
         ensure!(
-            !path.to_string_lossy().ends_with(std::path::is_separator)
-                && folder(path).is_dir(),
+            !path.to_string_lossy().ends_with(std::path::is_separator) && folder(path).is_dir(),
             OUTPUT_FAILED
         );
     }
