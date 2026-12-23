@@ -128,6 +128,14 @@ impl Factory {
         })
     }
 
+    fn shift_changes(&self) {
+        self.until("changed", || {
+            let record = self.record();
+            let to = PathBuf::from(record["to"].as_str().unwrap_or_default());
+            record["stage"] == "shift" && self.run()[0] == to
+        });
+    }
+
     fn until(&self, what: &str, done: impl Fn() -> bool) {
         let start = Instant::now();
         while !done() {
@@ -157,9 +165,7 @@ fn the_shift_changes_first_then_the_loop_and_both_go_back_together() {
     let mut record = f.record();
     record["looked"] = json!(1);
     f.write(&record);
-    f.until("changed", || {
-        f.run()[0] != old && f.record()["stage"] == "shift"
-    });
+    f.shift_changes();
     let new = PathBuf::from(f.record()["to"].as_str().unwrap());
     assert_eq!(f.run(), [new.clone(), old.clone()]);
 
@@ -196,9 +202,7 @@ fn whoever_takes_it_out_of_the_program_gets_the_former_version_back() {
     f.checks("Linux\tsuccess\n");
     let mut shift = f.start(&["queue", "work"]);
     let mut improve = f.start_loop();
-    f.until("changed", || {
-        f.run()[0] != old && f.record()["stage"] == "shift"
-    });
+    f.shift_changes();
     let path = f.root().join("improve.json");
     let mut program: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     program.as_object_mut().unwrap().remove("newest");
@@ -225,9 +229,7 @@ fn a_new_version_that_ends_gives_its_place_back_and_one_that_cannot_read_gets_no
     f.checks("Linux\tsuccess\n");
     let mut shift = f.start(&["queue", "work"]);
     let mut improve = f.start_loop();
-    f.until("changed", || {
-        f.run()[0] != old && f.record()["stage"] == "shift"
-    });
+    f.shift_changes();
     let _ = shift.kill();
     let _ = shift.wait();
     f.until("went back", || f.run() == [old.clone(), old.clone()]);
