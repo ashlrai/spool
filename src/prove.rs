@@ -1,15 +1,14 @@
 //! Evidence for open-ended work. "Use this new feature" has no failing check
 //! to start from, so the change must bring one: a test that fails without it.
 //! "Say this in less code" is measured instead.
-use crate::{checks, cores, spec::Map, storage::Folder};
+use crate::{checks, cores, spec::Map, storage::Folder, transport};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Component, Path, PathBuf},
-    process::{Child, Command, Stdio},
-    time::{Duration, Instant},
+    process::Command,
 };
 
 #[derive(clap::Args)]
@@ -108,72 +107,28 @@ fn copy(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-#[cfg(unix)]
-fn stop_tree(child: &mut Child) {
-    let process_group = format!("-{}", child.id());
-    let _ = Command::new("kill")
-        .args(["-s", "KILL", "--", process_group.as_str()])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-}
-
-#[cfg(windows)]
-fn stop_tree(child: &mut Child) {
-    let pid = child.id().to_string();
-    let _ = Command::new("taskkill")
-        .args(["/T", "/F", "/PID", pid.as_str()])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-}
-
-#[cfg(not(any(unix, windows)))]
-fn stop_tree(_: &mut Child) {}
-
-fn stop(child: &mut Child) {
-    stop_tree(child);
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
 fn passes(command: &[String], dir: &Path, seconds: Option<u64>) -> Result<bool> {
-    // Output could carry text from the change.
+    // Output could carry text from the change. The shared runner already stops
+    // the whole process group, including what a finished test left behind.
     let mut run = Command::new(&command[0]);
     run.args(&command[1..])
         .current_dir(dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
         .envs(cores::given());
-    #[cfg(unix)]
-    if seconds.is_some() {
-        use std::os::unix::process::CommandExt;
-        run.process_group(0);
-    }
-    let mut child = run
-        .spawn()
-        .with_context(|| format!("cannot run {}", command[0]))?;
-    let Some(seconds) = seconds else {
-        return Ok(child
-            .wait()
-            .with_context(|| format!("cannot run {}", command[0]))?
-            .success());
-    };
-    let end = Instant::now() + Duration::from_secs(seconds);
-    loop {
-        if let Some(status) = child.try_wait()? {
-            // What it left running could reach into the next run or another job.
-            stop_tree(&mut child);
-            return Ok(status.success());
+    // Without --seconds a proof waits until the test ends. A week is longer
+    // than any check this command is asked to run.
+    let timeout_ms = seconds.unwrap_or(7 * 24 * 3600).saturating_mul(1000);
+    let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    let log = fs::File::options().write(true).open(null)?;
+    match transport::run_logged(run, timeout_ms, log) {
+        Ok(success) => Ok(success),
+        Err(err)
+            if err
+                .chain()
+                .any(|cause| cause.to_string() == "command timed out") =>
+        {
+            Ok(false)
         }
-        if Instant::now() >= end {
-            stop(&mut child);
-            return Ok(false);
-        }
-        std::thread::sleep(Duration::from_millis(10));
+        Err(err) => Err(err),
     }
 }
 
