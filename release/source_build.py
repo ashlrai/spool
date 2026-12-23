@@ -146,8 +146,6 @@ class SourceBuild:
     def copy_cache(cls, source, dest, checksum=None, algorithm="sha256"):
         # Missing cross-platform optional dependencies are fine. npm ci and
         # cargo metadata must resolve the actual host with networking disabled.
-        if not source.exists():
-            return
         try:
             info = source.stat()
         except FileNotFoundError:

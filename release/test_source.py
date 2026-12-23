@@ -200,6 +200,24 @@ class SourceTests(unittest.TestCase):
             Builder.copy_cache(cached, self.output / "cached.tar")
         self.assertFalse((self.output / "cached.tar").exists())
 
+    def test_copy_cache_stats_each_source_file_once(self):
+        home = self.root / "operator"
+        home.mkdir()
+        cached = home / "cached.tar"
+        cached.write_bytes(b"cache")
+        stat_fn, calls = os.stat, 0
+
+        def count_stat(path, *args, **kwargs):
+            nonlocal calls
+            if isinstance(path, (str, os.PathLike)) and Path(path) == cached:
+                calls += 1
+            return stat_fn(path, *args, **kwargs)
+
+        with patch("os.stat", side_effect=count_stat), patch("shutil.copyfile"):
+            Builder.copy_cache(cached, self.output / "cached.tar")
+            Builder.copy_cache(home / "missing.tar", self.output / "missing.tar")
+        self.assertEqual(calls, 1)
+
     def test_only_pinned_integrity_matched_npm_content_moves_into_the_fresh_profile(self):
         home = self.root / "operator"
         data = b"pinned"
