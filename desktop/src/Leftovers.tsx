@@ -10,9 +10,14 @@ const project=/^[A-Za-z0-9][A-Za-z0-9-]*\/(?!\.{1,2}$)[A-Za-z0-9_.-]+$/
 const states:Record<string,string>={open:'Open',landed:'Landed',closed:'Closed'}
 const named=(s:Snapshot,group:string)=>(s.accounts??[]).find(a=>a.groups.includes(group))?.name??group
 
+/** What is paid for each use never takes part, and a model of one's own loses nothing. */
+const giving=(s:Snapshot|null)=>(s?.accounts??[]).filter(a=>a.may_use&&a.workers.length&&a.kind!=='API key')
+
 /** What a plan would lose goes to the queue first, and then where its person said. */
 export function Leftovers({app,s}:{app:App;s:Snapshot}){
   const all=s.leftovers,yes=all?.yes,took=Object.entries(all?.took??{}).filter(([,percent])=>percent>0)
+  // Whoever has no plan has nothing to give. A yes can always be taken back.
+  if(!yes&&!giving(s).length)return null
   return <section className="leftovers"><div className="sectionHead"><h2>Where leftovers go</h2>
       {yes?<button className="btn" disabled={app.pendingOp} onClick={()=>app.leftovers()}>Stop</button>:
         <button className="btn" onClick={()=>app.open({type:'leftovers'})}>Give them to a project</button>}</div>
@@ -29,8 +34,7 @@ export function Leftovers({app,s}:{app:App;s:Snapshot}){
 
 /** All that will happen in this person's name is said before the yes. */
 export function LeftoversForm({app}:{app:App}){
-  // What is paid for each use never takes part.
-  const accounts=(app.snapshot?.accounts??[]).filter(a=>a.may_use&&a.workers.length&&a.kind!=='API key')
+  const accounts=giving(app.snapshot)
   const [text,setText]=useState(SPOOL),[most,setMost]=useState('50'),[open,setOpen]=useState('3'),[off,setOff]=useState(accounts.filter(a=>a.kind!=='Subscription').map(a=>a.id))
   const projects=text.split(/[\s,]+/).filter(Boolean),wrong=projects.find(p=>!project.test(p)),chosen=accounts.filter(a=>!off.includes(a.id))
   return <Modal app={app} title="Give leftovers to a project"><form onSubmit={e=>{e.preventDefault()
