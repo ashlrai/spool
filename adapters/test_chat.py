@@ -743,6 +743,23 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(shut.asked, 0)
         self.assertEqual(wire.sent, [("discord.com", "POST", "/api/v10/x", None, {})])
 
+    def test_closing_stdin_with_queued_input_stops_when_open_fails(self):
+        class Fake:
+            def open(self):
+                raise chat.Trouble("offline", 30)
+
+            def send(self, *_):
+                raise AssertionError("sent before open")
+
+        link, left = Fake(), chat.threading.Event()
+        lines = b'{"service": "fake"}\n{"chat": "1", "text": "hi"}\n'
+        with patch.dict(chat.SERVICES, fake=lambda _setup: link), \
+             patch.object(chat.sys, "stdin", io.TextIOWrapper(io.BytesIO(lines), "utf-8")), \
+             patch.object(chat.os, "_exit", lambda _code: left.set()), \
+             patch.object(chat, "say"):
+            chat.main()
+            self.assertTrue(left.wait(1))
+
 
 if __name__ == "__main__":
     unittest.main()

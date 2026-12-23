@@ -699,7 +699,7 @@ def deliver(link, row, ended):
 def serve(setup):
     link = SERVICES[setup["service"]](setup)
     outbox, ended = queue.Queue(), threading.Event()
-    opened = threading.Event()
+    opened, failed = threading.Event(), False
 
     def listen():
         for line in sys.stdin:
@@ -710,7 +710,7 @@ def serve(setup):
                 # this would keep polling with nobody left to hear it.
                 continue
             # A stored cursor must not wait behind a reply that is still sending.
-            if "ack" in row and opened.is_set():
+            if "ack" in row and opened.is_set() and not failed:
                 deliver(link, row, ended)
             else:
                 outbox.put(row)
@@ -726,6 +726,8 @@ def serve(setup):
         while (row := outbox.get()) is not None:
             # Nothing is asked of a service before it has opened.
             opened.wait()
+            if failed:
+                return
             deliver(link, row, ended)
 
     if not setup.get("check"):
@@ -734,32 +736,37 @@ def serve(setup):
         threading.Thread(target=listen, daemon=True).start()
     tried = False
     # Input that ends early still gets one attempt to open and deliver it.
-    while not (tried and ended.is_set()):
-        try:
-            tried = True
-            if not opened.is_set():
-                about = link.open()
-                say(event="ready", **about)
+    try:
+        while not (tried and ended.is_set()):
+            try:
+                tried = True
+                if not opened.is_set():
+                    about = link.open()
+                    say(event="ready", **about)
+                    if setup.get("check"):
+                        return
+                    opened.set()
+                for row in link.read():
+                    if row.get("event") == "cursor":
+                        say(event="cursor", cursor=row["cursor"])
+                    else:
+                        say(event="message", **dict(row, text=row["text"][:TEXT]))
+                ended.wait(link.pause)
+            except Trouble as e:
+                say(event="trouble", state=str(e))
+                if setup.get("check") or str(e) in ("bad_secret", "bad_person"):
+                    return
+                ended.wait(e.wait)
+            except STRANGE:
+                say(event="trouble", state="unexpected_reply")
                 if setup.get("check"):
                     return
-                opened.set()
-            for row in link.read():
-                if row.get("event") == "cursor":
-                    say(event="cursor", cursor=row["cursor"])
-                else:
-                    say(event="message", **dict(row, text=row["text"][:TEXT]))
-            ended.wait(link.pause)
-        except Trouble as e:
-            say(event="trouble", state=str(e))
-            if setup.get("check") or str(e) in ("bad_secret", "bad_person"):
-                return
-            ended.wait(e.wait)
-        except STRANGE:
-            say(event="trouble", state="unexpected_reply")
-            if setup.get("check"):
-                return
-            ended.wait(30)
-    if opened.is_set():
+                ended.wait(30)
+    finally:
+        if not opened.is_set():
+            failed = True
+            opened.set()
+    if not failed:
         poster.join(10)
 
 
