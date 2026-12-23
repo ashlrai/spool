@@ -365,7 +365,10 @@ fn padded_given_cores_keeps_priority_and_does_not_wait() {
         }
         thread::sleep(Duration::from_millis(20));
     };
-    assert!(done, "check with padded SPOOL_CORES waited for shared cores");
+    assert!(
+        done,
+        "check with padded SPOOL_CORES waited for shared cores"
+    );
     assert_eq!(end(child)["ran"], 2);
     let log = place.log();
     let start = log.iter().filter(|line| line.starts_with("check"));
