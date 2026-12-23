@@ -865,8 +865,10 @@ mod tests {
                 "gpt-6.3-astra":{"model":"gpt-6.3-astra","effort":"high","efforts":["high"]}}},
             "claude":{"at":1,"models":{"opus":{"model":"claude-opus-5-6"}}},
         });
-        let mut ledger = Ledger::default();
-        ledger.listed = serde_json::from_value(listed).unwrap();
+        let ledger = Ledger {
+            listed: serde_json::from_value(listed).unwrap(),
+            ..Default::default()
+        };
         (pool, ledger)
     }
 
