@@ -1035,6 +1035,46 @@ fn prepare_below_a_dangling_symlink_refuses_before_reading_the_pool() {
     assert!(!root.join("PRIVATE missing").exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn prepare_below_a_readonly_directory_refuses_before_reading_the_pool() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let id = open(root);
+    let readonly = root.join("PRIVATE readonly");
+    fs::create_dir(&readonly).unwrap();
+    fs::set_permissions(&readonly, fs::Permissions::from_mode(0o555)).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
+    support::like_anyone(&mut command);
+    // The pool is absent, so a report about the parent proves it was never read.
+    let out = command
+        .current_dir(root)
+        .args([
+            "--pool",
+            "PRIVATE missing-pool.json",
+            "community",
+            "prepare",
+            id.as_str(),
+            "PRIVATE readonly/work",
+            "--resource",
+            "search",
+        ])
+        .output()
+        .unwrap();
+    fs::set_permissions(&readonly, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty());
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(!stderr.contains("PRIVATE") && !stderr.contains(root.to_string_lossy().as_ref()));
+    let reply: Value = serde_json::from_str(&stderr).unwrap();
+    assert_eq!(
+        reply["error"],
+        "cannot create the parent directory. Choose another path for the challenge."
+    );
+    assert!(!readonly.join("work").exists());
+}
+
 #[test]
 fn demo_constructs_a_changed_file_example_directly() {
     let tmp = tempfile::tempdir().unwrap();
