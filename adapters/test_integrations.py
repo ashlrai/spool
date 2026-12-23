@@ -168,6 +168,17 @@ class Integrations(unittest.TestCase):
                 self.assertEqual(scan.python_sdks(), scan.sdks(["anthropic", "mcp"]))
             self.assertEqual(glob.call_count, 1)
 
+    def test_python_sdks_match_mixed_case_dist_info_names(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "OpenAI-1.2.3.dist-info").mkdir()
+            (root / "Google_GenAI-0.1.dist-info").mkdir()
+            with (
+                patch("integrations.sysconfig.get_path", return_value=temp),
+                patch("integrations.site.getusersitepackages", return_value=temp),
+            ):
+                self.assertEqual(scan.python_sdks(), scan.sdks(["openai", "gemini"]))
+
     def test_codex_refresh_uses_only_installed_and_status_methods(self):
         child = wire(
             response(2, apps=[APP, dict(APP, runtimeName=PRIVATE)]),
@@ -222,7 +233,7 @@ class Integrations(unittest.TestCase):
         self.assertEqual(set(requests[0]["params"]), {"clientInfo"})
         self.assertEqual(requests[2]["params"], {"forceRefresh": True})
         self.assertEqual(requests[3]["params"], {})
-        self.assertEqual(requests[4]["params"], {"detail": "toolsAndAuthOnly", "limit": 16})
+        self.assertEqual(requests[4]["params"], {"detail": "toolsAndAuthOnly", "limit": 160})
         self.assertEqual(requests[5]["params"], dict(requests[4]["params"], cursor=PRIVATE))
 
     def test_unknown_and_ambiguous_labels_stay_anonymous(self):
@@ -272,13 +283,37 @@ class Integrations(unittest.TestCase):
             scan.mcp(dict(SERVER, tools={})), scan.item("slack", tools=0, reachable=True)
         )
 
+    def test_non_string_runtime_status_does_not_crash_mcp_parsing(self):
+        for status in ({"state": "connected"}, ["connected"]):
+            self.assertEqual(
+                scan.mcp(dict(SERVER, runtimeStatus=status)),
+                scan.item("slack", tools=1),
+            )
+
+    def test_failed_tool_lookup_does_not_discard_the_mcp_catalog(self):
+        row = dict(SERVER, toolsError=PRIVATE)
+        del row["tools"]
+        child = wire(
+            response(2, apps=[]),
+            response(3, marketplaces=[]),
+            page(4, row),
+        )
+        found = {}
+        scan.server(child, found)
+        self.safe(found)
+        self.assertEqual(
+            found["codex_mcp"],
+            {"state": "ok", "items": [scan.item("slack", reachable=True)], "other": 0},
+        )
+
     def test_mcp_repeated_cursor_bad_pages_and_failed_method_never_publish_partial_data(self):
         for frames in [
             [page(4, SERVER, cursor="same"), page(5, SERVER, cursor="same")],
             [page(4, SERVER, cursor=PRIVATE)],
             [page(4, SERVER, cursor="")],
             [response(4, data=[SERVER])],
-            [page(4, *([SERVER] * 17))],
+            [page(4, *([SERVER] * 161))],
+            [page(4, "slack")],
             [page(4, dict(SERVER, tools=[]))],
             [page(4, SERVER, cursor="z" * 4097)],
             [page(5, SERVER)],
@@ -305,6 +340,35 @@ class Integrations(unittest.TestCase):
         self.assertEqual(list(found), ["codex_apps", "codex_plugins"])
         requests = list(map(json.loads, child.stdin.getvalue().splitlines()))
         self.assertEqual([r["method"] for r in requests].count("mcpServerStatus/list"), 1)
+
+    def test_mcp_listing_stops_once_rows_exceed_the_limit(self):
+        full = [SERVER] * 160
+        pages = [page(i + 4, *full, cursor=str(i)) for i in range(8)]
+        pages.append(page(12, *full))
+        child = wire(response(2, apps=[APP]), response(3, marketplaces=[]), *pages)
+        found = {}
+        with self.assertRaises(ValueError):
+            scan.server(child, found)
+        self.assertEqual(list(found), ["codex_apps", "codex_plugins"])
+        requests = list(map(json.loads, child.stdin.getvalue().splitlines()))
+        self.assertEqual([r["method"] for r in requests].count("mcpServerStatus/list"), 7)
+
+    def test_mcp_status_reads_a_large_catalog_in_one_call(self):
+        rows = [dict(SERVER, name="n" + str(i)) for i in range(160)]
+        child = wire(
+            response(2, apps=[]),
+            response(3, marketplaces=[]),
+            page(4, *rows),
+        )
+        found = {}
+        scan.server(child, found)
+        self.safe(found)
+        requests = list(map(json.loads, child.stdin.getvalue().splitlines()))
+        listed = [r["method"] for r in requests].count("mcpServerStatus/list")
+        self.assertEqual(listed, 1)
+        self.assertEqual(len(rows) // listed, 160)
+        self.assertEqual(requests[4]["params"], {"detail": "toolsAndAuthOnly", "limit": 160})
+        self.assertEqual(found["codex_mcp"], {"state": "ok", "items": [], "other": 160})
 
     def test_apps_unsupported_preserves_a_working_mcp_probe(self):
         child = wire(
@@ -392,6 +456,32 @@ class Integrations(unittest.TestCase):
         self.assertNotIn(PRIVATE, err.getvalue())
         self.assertEqual(out.getvalue(), "")
 
+    @patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)})
+    def test_working_claude_starts_twice_and_only_failures_ask_for_options(self):
+        plugins = json.dumps([{"id": "canva@" + PRIVATE, "enabled": True}]).encode()
+        for failure, options, state, starts in [
+            (False, b"  --json   Print\n", "ok", 2),
+            (True, b"  --all   List every scope\n", "unsupported", 3),
+            (True, b"  --json   Print\n", "failed", 3),
+        ]:
+
+            def fake_run(command, cwd, env, deadline, found=None):
+                args = command[1:]
+                if args == ["--help"]:
+                    return b"Commands:\n  plugin   Manage plugins\n"
+                self.assertEqual(args[:2], ["plugin", "list"])
+                if args[2:] == ["--help"]:
+                    return b"Options:\n" + options
+                if failure:
+                    raise ValueError(PRIVATE)
+                return plugins
+
+            with patch("integrations.run_cli", side_effect=fake_run) as cli:
+                result = scan.scan("claude", "/binary", ["claude_plugins"], 1)
+            self.assertEqual(result["claude_plugins"]["state"], state)
+            self.assertEqual(cli.call_count, starts)
+            self.assertNotIn(PRIVATE, json.dumps(result))
+
     def test_refresh_without_home_uses_the_account_home(self):
         home = os.path.abspath(os.sep)
         with (
@@ -405,6 +495,17 @@ class Integrations(unittest.TestCase):
         self.assertEqual(cli.call_count, 1)
         if os.name != "nt":
             self.assertEqual(cli.call_args[0][2]["HOME"], home)
+
+    @unittest.skipIf(os.name == "nt", "pwd is Unix only")
+    def test_refresh_with_empty_home_uses_the_account_home(self):
+        with (
+            patch.dict(os.environ, {"HOME": ""}),
+            patch("integrations.run_cli", return_value=b"not a supported command") as cli,
+        ):
+            result = scan.scan("codex", "/binary", ["codex_plugins"], 1)
+        self.assertEqual(result["codex_plugins"], scan.source("unsupported"))
+        self.assertEqual(cli.call_count, 1)
+        self.assertTrue(os.path.isabs(cli.call_args[0][2]["HOME"]))
 
     def test_refresh_without_path_uses_the_system_default(self):
         with (
@@ -427,6 +528,17 @@ class Integrations(unittest.TestCase):
             result = scan.scan("codex", "/binary", ["codex_plugins"], 1)
         self.assertEqual(result["codex_plugins"], scan.source("unsupported"))
         self.assertEqual(cli.call_args[0][2]["PATH"], fixed)
+
+    def test_cli_falls_back_to_default_path_when_no_absolute_entries_remain(self):
+        fixed = os.path.abspath(os.sep)
+        for path in ("", os.pathsep.join([".", "bin", ""])):
+            with (
+                patch.dict(os.environ, {"HOME": fixed, "PATH": path}),
+                patch("integrations.run_cli", return_value=b"not a supported command") as cli,
+            ):
+                result = scan.scan("codex", "/binary", ["codex_plugins"], 1)
+            self.assertEqual(result["codex_plugins"], scan.source("unsupported"))
+            self.assertEqual(cli.call_args[0][2]["PATH"], os.defpath)
 
     def test_cli_scratch_files_stay_in_the_private_directory(self):
         captured = {}
@@ -524,6 +636,28 @@ class Integrations(unittest.TestCase):
             with self.assertRaises(FutureTimeout):
                 scan.run_cli(command, cwd, {}, started + 0.05)
             self.assertLess(scan.time.monotonic() - started, 0.4)
+
+    def test_failed_cli_read_is_killed_without_grace_period(self):
+        program = "import time; print('z' * 1000, flush=True); time.sleep(30)"
+        with tempfile.TemporaryDirectory() as cwd, patch("integrations.LIMIT", 64):
+            command = [sys.executable, "-I", "-S", "-c", program]
+            started = scan.time.monotonic()
+            with self.assertRaises(ValueError):
+                scan.run_cli(command, cwd, {}, started + 5)
+            self.assertLess(scan.time.monotonic() - started, 0.4)
+
+    @unittest.skipIf(os.name == "nt", "process groups are Unix only")
+    def test_closed_output_does_not_wait_for_a_lingering_cli(self):
+        program = (
+            "import os, time; time.sleep(0.2); print('done', flush=True); "
+            "os.close(1); time.sleep(8)"
+        )
+        with tempfile.TemporaryDirectory() as cwd:
+            command = [sys.executable, "-I", "-S", "-c", program]
+            started = scan.time.monotonic()
+            with self.assertRaises(FutureTimeout):
+                scan.run_cli(command, cwd, {}, started + 12)
+            self.assertLess(scan.time.monotonic() - started, 4)
 
     @unittest.skipIf(os.name == "nt", "process groups and named pipes are Unix only")
     def test_helpers_left_by_a_finished_cli_are_stopped(self):

@@ -25,7 +25,7 @@ const SCOPES: [(&str, &str, &str); 2] = [
 ];
 
 fn fresh(at: u64, stamp: u64) -> bool {
-    at.checked_sub(stamp).is_some_and(|s| s < 86400)
+    stamp <= at.saturating_add(300) && at.saturating_sub(stamp) < 86400
 }
 
 fn brand(tool: &str) -> &str {

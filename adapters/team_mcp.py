@@ -446,6 +446,8 @@ class Server:
                         "Spool timed out. Try again." if isinstance(problem, Slow) else "Check access and pool.")
                 if "page" in fields and not isinstance(problem, Slow):
                     message = "There is no such page. Leave out `page` to list them all."
+                if "version" in fields and not isinstance(problem, Slow):
+                    message = "There is no such version. Leave out `version` to read the changelog."
                 if "revision" in fields:
                     # Only the inbox pins a revision. A stale one cannot succeed.
                     message += " If the inbox moved on, start again without offset or revision."
@@ -468,6 +470,9 @@ class Server:
                 or not isinstance(frame.get("method"), str)
                 or frame.keys() - {"jsonrpc", "id", "method", "params"}):
             # Let the client settle its call, but never answer for one still running.
+            if (isinstance(frame, dict) and frame.get("jsonrpc") == "2.0"
+                    and isinstance(frame.get("method"), str) and "id" not in frame):
+                return None
             idx = frame.get("id") if isinstance(frame, dict) and "method" in frame else None
             known = valid_id(idx) and idx not in self.pending
             return error(idx if known else None, -32600, "Invalid request")

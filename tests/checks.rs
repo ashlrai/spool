@@ -610,6 +610,25 @@ fn a_second_try_uses_the_build_that_is_there() {
 }
 
 #[test]
+fn a_build_reads_files_the_check_is_not_said_to_need() {
+    let repo = Repo::new(
+        json!([{"id":"b","run":["cmp","-s","lock","out/built"],"needs":["app"],
+            "first":["sh","-c","mkdir -p out && cat lock > out/built"],
+            "first_needs":["lock"],"keep":["out"]}]),
+        &[("app", "\n"), ("lock", "1\n")],
+    );
+    let (ok, said) = repo.check(&[]);
+    assert!(ok, "{said}");
+    assert_eq!(repo.check(&[]).1["ran"], 0);
+    // The lock is not in `needs`, but the build is made from it.
+    repo.write("lock", "2\n");
+    let (ok, said) = repo.check(&[]);
+    assert!(ok && said["ran"] == 1, "{said}");
+    repo.write("lock", "1\n");
+    assert_eq!(repo.check(&[]).1["ran"], 0);
+}
+
+#[test]
 fn a_group_uses_what_another_one_built_and_sees_only_its_own_files() {
     let repo = Repo::new(
         json!([{"id":"own","each":"{name}.test","run":["sh","{name}.test"],"keep":["out"],
@@ -795,7 +814,8 @@ fn a_proof_reuses_the_checks_install_without_sharing_test_writes() {
         "npm",
         &format!(
             "#!/bin/sh\ncase $* in\n\
-             ci) echo x >> '{}'; rm -rf node_modules; mkdir node_modules; touch node_modules/item ;;\n\
+             ci) echo x >> '{}'; rm -rf node_modules; mkdir node_modules; touch node_modules/item;\n\
+                 printf '%s' \"$NODE_ENV\" > node_modules/mode ;;\n\
              test) exec sh test.sh ;;\n\
              *) exit 1 ;;\nesac\n",
             count.display()
@@ -818,15 +838,18 @@ fn a_proof_reuses_the_checks_install_without_sharing_test_writes() {
         format!(
             "pwd >> '{}'\n\
              test -f node_modules/item && test ! -e node_modules/dirty || exit 0\n\
+             test \"$(cat node_modules/mode)\" = \"$NODE_ENV\" || exit 0\n\
              touch node_modules/dirty\n\
              grep -qx after code\n",
             places.display()
         ),
     )
     .unwrap();
-    let prove = || {
-        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+    let prove = |production: bool| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
+        command
             .current_dir(&work)
+            .env_clear()
             .env("PATH", repo.path())
             .env("XDG_CACHE_HOME", repo.0.path().join("cache"))
             .args(["prove", "--project"])
@@ -842,14 +865,16 @@ fn a_proof_reuses_the_checks_install_without_sharing_test_writes() {
                 "sh",
                 "-c",
                 "npm ci && npm test",
-            ])
-            .output()
-            .unwrap();
+            ]);
+        if production {
+            command.env("NODE_ENV", "production");
+        }
+        let out = command.output().unwrap();
         assert!(out.status.success(), "{out:?}");
         let said: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(said["status"], "proven", "{said}");
     };
-    prove();
+    prove(false);
     if cfg!(target_os = "macos") {
         assert_eq!(installs(&repo), 0);
         let places = fs::read_to_string(&places).unwrap();
@@ -860,8 +885,11 @@ fn a_proof_reuses_the_checks_install_without_sharing_test_writes() {
         assert_eq!(installs(&repo), 2);
     }
 
+    prove(true);
+    assert_eq!(installs(&repo), 2);
+
     fs::write(work.join("package-lock.json"), "{\"changed\":true}\n").unwrap();
-    prove();
+    prove(false);
     assert_eq!(installs(&repo), 2);
 }
 
@@ -930,24 +958,24 @@ signals = Path({signals:?}).resolve()
 held = signals / "held"
 failed = signals / "failed"
 twice = signals / "twice"
-deadline = time.monotonic() + 30
+retried = signals / "retried"
 
 def wait_for(marker):
     while not marker.exists():
-        if time.monotonic() >= deadline:
-            sys.exit(f"missing {{marker}}")
         time.sleep(0.02)
 
-if Path.cwd().is_relative_to(signals / "cache"):
-    if sys.argv[1] == "holder":
+if sys.argv[1] == "holder":
+    if not twice.exists():
         held.touch()
         wait_for(twice)
         held.unlink()
-    else:
-        wait_for(held if not twice.exists() else twice)
-        if held.exists():
-            (twice if failed.exists() else failed).touch()
-            sys.exit("shared resource busy")
+elif not twice.exists():
+    wait_for(held)
+    (twice if failed.exists() else failed).touch()
+    sys.exit("shared resource busy")
+else:
+    assert not held.exists()
+    retried.touch()
 assert Path("code.txt").read_text().strip() == "hello"
 "#,
             signals = repo.0.path().to_str().unwrap(),
@@ -955,6 +983,7 @@ assert Path("code.txt").read_text().strip() == "hello"
     );
     let (ok, said) = repo.check(&["--write", "--jobs", "2"]);
     assert!(repo.0.path().join("twice").exists(), "{said}");
+    assert!(repo.0.path().join("retried").exists(), "{said}");
     assert!(
         ok && ids(&said) == ["make-test-holder", "make-test-waiter"],
         "{said}"
@@ -1435,6 +1464,26 @@ fn a_first_plan_names_a_broken_package_and_still_finds_the_rest() {
 }
 
 #[test]
+fn a_first_plan_names_a_package_whose_scripts_field_is_not_an_object() {
+    let repo = Repo::plain(&[
+        ("package.json", "{\"scripts\":[\"cat a\"]}\n"),
+        ("Makefile", "test:\n\tcat a\n"),
+        ("a", "\n"),
+    ]);
+    let (ok, said) = repo.check(&["--write", "--list"]);
+    assert!(ok && ids(&said) == ["make-test"], "{said}");
+    assert!(left(&said, "package.json").contains("`scripts` is not a JSON object"));
+}
+
+#[test]
+fn a_first_plan_keeps_valid_scripts_when_one_is_not_a_string() {
+    let package = json!({"scripts":{"test":"cat a","note":["not a string"],"empty":null}});
+    let repo = Repo::plain(&[("package.json", &package.to_string()), ("a", "\n")]);
+    let (ok, said) = repo.check(&["--write", "--list"]);
+    assert!(ok && ids(&said) == ["npm-test"], "{said}");
+}
+
+#[test]
 fn a_first_plan_leaves_out_what_watches_by_its_short_option() {
     // For npm the same option names a workspace.
     let package = json!({"scripts":{"test":"tsc -w","check":"npm run tsc -w web"}});
@@ -1449,6 +1498,21 @@ fn a_first_plan_leaves_out_what_watches_by_its_short_option() {
     assert!(ok && ids(&said) == ["npm-check"], "{said}");
     for run in ["npm run test", "npx mocha -w"] {
         assert_eq!(left(&said, run), "It never ends");
+    }
+}
+
+#[test]
+fn a_first_plan_leaves_out_what_writes_snapshots_again_by_its_short_option() {
+    // By it Mocha only names a style, so that one stays.
+    let repo = Repo::plain(&[(
+        ".github/workflows/ci.yml",
+        "steps:\n  - run: |\n      npx jest -u\n      npx vitest run -u\n      \
+             bun test -u\n      npx mocha -u tdd\n",
+    )]);
+    let (ok, said) = repo.check(&["--write", "--list"]);
+    assert!(ok && ids(&said) == ["mocha"], "{said}");
+    for run in ["npx jest -u", "npx vitest run -u", "bun test -u"] {
+        assert_eq!(left(&said, run), "It can change files");
     }
 }
 
@@ -1594,6 +1658,69 @@ fn a_first_plan_knows_code_whose_name_only_contains_the_word_test() {
     );
     let Some(said) = drafted(&repo) else { return };
     assert_eq!(ids(&said), ["pytest"]);
+}
+
+#[test]
+fn a_first_plan_list_shows_the_prepared_pytest_command() {
+    let repo = Repo::plain(&[
+        ("pyproject.toml", "[tool.pytest.ini_options]\n"),
+        ("src/words/__init__.py", ""),
+    ]);
+    let (ok, said) = repo.check(&["--write", "--list"]);
+    assert!(ok, "{said}");
+    assert_eq!(
+        said["checks"][0]["runs"],
+        "python3 -m pytest -o pythonpath=src"
+    );
+}
+
+#[test]
+fn a_first_plan_list_works_when_a_plan_is_already_there() {
+    let repo = Repo::new(
+        json!([{"id":"old","run":["true"],"needs":["a"]}]),
+        &[("Makefile", "test:\n\tcat a\n"), ("a", "\n")],
+    );
+    let before = fs::read(repo.root().join("checks.json")).unwrap();
+    let (ok, said) = repo.check(&["--write", "--list"]);
+    assert!(ok && said["status"] == "listed", "{said}");
+    assert_eq!(ids(&said), ["make-test"]);
+    assert_eq!(fs::read(repo.root().join("checks.json")).unwrap(), before);
+}
+
+#[test]
+fn a_first_plan_ignores_workflow_install_flags_with_values() {
+    let package = json!({"scripts":{"test":"cat a.js"},"devDependencies":{"tool":"1"}});
+    let repo = Repo::plain(&[
+        ("package.json", &package.to_string()),
+        ("package-lock.json", "{}\n"),
+        ("a.js", "\n"),
+        (
+            ".github/workflows/ci.yml",
+            "steps:\n  - run: npm ci --prefix=../outside\n  - run: npm install --global=true\n",
+        ),
+    ]);
+    let (ok, said) = repo.check(&["--write", "--list"]);
+    assert!(ok, "{said}");
+    assert_eq!(said["checks"][0]["first"], "npm ci");
+}
+
+#[test]
+fn a_first_plan_prepares_node_packages_for_direct_js_tools() {
+    let package = json!({"devDependencies":{"eslint":"1"}});
+    let repo = Repo::plain(&[
+        ("package.json", &package.to_string()),
+        ("package-lock.json", "{}\n"),
+        ("pyproject.toml", "[tool.pytest.ini_options]\n"),
+        (
+            ".github/workflows/ci.yml",
+            "steps:\n  - run: |\n      eslint .\n      vitest run\n",
+        ),
+    ]);
+    let (ok, said) = repo.check(&["--write", "--list"]);
+    assert!(ok, "{said}");
+    assert_eq!(ids(&said), ["eslint", "vitest-run", "pytest"]);
+    assert_eq!(said["checks"][0]["first"], "npm ci");
+    assert_eq!(said["checks"][1]["first"], "npm ci");
 }
 
 fn holding(repo: &Repo) {

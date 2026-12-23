@@ -2,7 +2,7 @@
 //! Only the projected item crosses the worker boundary. Checksums and
 //! the team revision belong to the private checkpoint.
 use super::*;
-use std::{collections::BTreeSet, fs::File};
+use std::fs::File;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -129,25 +129,12 @@ impl Focus {
         // A local draft in reply to an external message is still part of
         // that external thread. An MCP answer to a reviewed relay is the
         // exception. It carries a warning, never the forwarded body.
-        let mut seen = BTreeSet::new();
         let mut chain = Vec::new();
         let mut current = Some(&self.id);
         let mut external_copy = false;
         let queue = crate::queue::Queue::new(state);
         while let Some(id) = current {
             let row = &team.messages[id];
-            ensure!(
-                seen.insert(id)
-                    && !id.starts_with("inbound-")
-                    && !team.bus.outgoing(id)
-                    && !team.promoted.contains_key(id)
-                    && !queue.has_job(&promote::job_id(&team.pool_sha256, id))?,
-                "cannot focus an external thread or linked job"
-            );
-            if row.relay.is_some() {
-                ensure!(mcp && msg.to == OPERATOR, "invalid relay reply");
-                external_copy = true;
-            }
             // Parent acknowledgments can advance without changing authorship.
             chain.push((
                 id,
@@ -158,6 +145,20 @@ impl Focus {
                 &row.receipt,
                 &row.relay,
             ));
+            ensure!(
+                chain[..chain.len() - 1]
+                    .iter()
+                    .all(|(prev, ..)| *prev != id)
+                    && !id.starts_with("inbound-")
+                    && !team.bus.outgoing(id)
+                    && !team.promoted.contains_key(id)
+                    && !queue.has_job(&promote::job_id(&team.pool_sha256, id))?,
+                "cannot focus an external thread or linked job"
+            );
+            if row.relay.is_some() {
+                ensure!(mcp && msg.to == OPERATOR, "invalid relay reply");
+                external_copy = true;
+            }
             current = row.reply_to.as_ref();
         }
         ensure!(

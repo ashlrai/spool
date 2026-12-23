@@ -17,6 +17,7 @@ export type ComputeSample = {
   disk_free_bytes?:Value; disk_available_bytes?:Value; disk_total_bytes?:Value; disk_pressure?:Pressure|null
   swap_total_bytes:Value; swap_used_bytes:Value; swap_in_bytes_per_sec:Value; swap_out_bytes_per_sec:Value
   commit_limit_bytes:Value; commit_used_bytes:Value; memory_pressure:Pressure; pressure:Pressure
+  model?:string|null; processor?:string|null; spool?:string|null
 }
 type Forecast = {bytes_per_hour:number; full_at:number|null}|null
 type Machine = {sample:ComputeSample|null; scan_failed:boolean; fresh:boolean; workers:string[]; trend:ComputeSample[]; disk_forecast?:Forecast

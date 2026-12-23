@@ -808,6 +808,33 @@ fn an_unreadable_connector_inventory_is_read_once_for_each_machine() {
     assert_eq!(count, 2);
 }
 
+fn connector_labels() -> Vec<&'static str> {
+    let script = include_str!("../adapters/integrations.py");
+    let (_, rest) = script.split_once("LABELS = \"\"\"").unwrap();
+    let (ids, _) = rest.split_once("\"\"\"").unwrap();
+    let mut names = ids.split_ascii_whitespace().collect::<Vec<_>>();
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
+#[test]
+fn one_allowlist_reading_checks_every_connector_name() {
+    let names = connector_labels();
+    assert!(!names.is_empty(), "the adapter published no names");
+    let goal = names.len().max(10);
+    for step in 0..goal {
+        let name = names[step % names.len()];
+        assert!(catalog::known_connector(name), "{name}");
+    }
+    assert!(goal >= 10, "{goal}");
+    assert!(!catalog::known_connector("my-private-project"));
+    assert_eq!(
+        catalog::LABEL_PARSES.load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+}
+
 #[test]
 fn disk_forecast_never_compares_free_with_available_bytes() {
     let p = Pool::new();
@@ -1416,6 +1443,33 @@ fn a_cloud_list_outside_the_reading_window_keeps_the_saved_models() {
     assert_eq!(fresh["machines"]["local"]["devin"], known["devin"]);
 }
 
+#[cfg(unix)]
+#[test]
+fn an_older_account_reading_keeps_the_newer_saved_answer() {
+    let p = Pool::new();
+    let known = providers(p.now + 10);
+    write(&p.cache("providers", PEER), known.to_string());
+    let refresh = ["providers", "--host", PEER, "--refresh"];
+    let mut older = known["devin"].clone();
+    older["observed_at"] = json!(p.now + 5);
+    older["plan"] = json!("max");
+    p.stub("ssh", &older);
+    assert_eq!(
+        p.ok(&refresh)["machines"][PEER],
+        json!({"scan_failed":true})
+    );
+    assert_eq!(
+        p.ok(&["providers", "--host", PEER])["machines"][PEER],
+        known
+    );
+    let mut current = known["devin"].clone();
+    current["plan"] = json!("max");
+    p.stub("ssh", &current);
+    let fresh = p.ok(&refresh);
+    assert_eq!(fresh["machines"][PEER]["devin"], current);
+    assert_eq!(fresh["machines"][PEER]["grok"], known["grok"]);
+}
+
 fn client_caps(time: u64) -> Value {
     let absent = json!({"state":"missing","cli_version":null,"local":false,"cloud":false,"evidence":[],"active_local":null});
     json!({"version":1,"observed_at":time,"computer_use":{"freefall":true,"noca":false,"chatgpt_desktop":true},
@@ -1580,6 +1634,11 @@ fn a_capability_reading_from_the_future_keeps_the_saved_one() {
     let map = p.ok(&refresh);
     assert!(!failed(&map));
     assert_eq!(node(&map, &host)["observed_at"], p.now + 10);
+    assert_eq!(node(&map, &host)["state"], "observed");
+    assert_eq!(
+        node(&map, &format!("tool:{PEER}:codex"))["state"],
+        "detected"
+    );
 }
 
 fn sign_ins(at: u64) -> Value {
@@ -2201,4 +2260,17 @@ fn cached_inventory_never_follows_a_symlink_to_another_file() {
     assert_eq!(local["scan_failed"], true);
     assert_eq!(local["fresh"], false);
     assert_eq!(local["providers"]["devin"]["state"], "unknown");
+}
+
+#[cfg(unix)]
+#[test]
+fn machine_history_never_follows_a_symlink_to_another_file() {
+    let p = Pool::new();
+    let target = p.root().join("outside.json");
+    let history = json!({"machines":{"local":{"trend":[sample(p.now)],"scan_failed":false}}});
+    write(&target, history.to_string());
+    let path = p.cache("compute", "local");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+    p.reject(&["compute"], "invalid machine history");
 }

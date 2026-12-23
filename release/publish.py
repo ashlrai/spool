@@ -196,33 +196,27 @@ def formula_text(tag, sums):
             name = names(tag, target)[0]
             require(name in sums, f"{tag} has no checksum for {name}.")
             url = f"https://github.com/{REPO}/releases/download/{tag}/{name}"
-            rows.append(
-                f"    on_{cpu} do\n"
-                f'      url "{url}"\n'
-                f'      sha256 "{sums[name]}"\n'
-                f"    end"
-            )
+            rows.append(f'    on_{cpu} do\n      url "{url}"\n      sha256 "{sums[name]}"\n    end')
         return f"  on_{system} do\n" + "\n".join(rows) + "\n  end"
 
-    return (
-        "class Spool < Formula\n"
-        '  desc "Turns the coding agents, models and computers you have into one team"\n'
-        f'  homepage "https://github.com/{REPO}"\n'
-        '  license "MIT"\n'
-        "\n"
-        f"{chunk('macos')}\n"
-        "\n"
-        f"{chunk('linux')}\n"
-        "\n"
-        "  def install\n"
-        '    bin.install Dir["spool-v*"].fetch(0) => "spool"\n'
-        "  end\n"
-        "\n"
-        "  test do\n"
-        '    assert_match version.to_s, shell_output("#{bin}/spool --version")\n'
-        "  end\n"
-        "end\n"
-    )
+    return f"""class Spool < Formula
+  desc "Turns the coding agents, models and computers you have into one team"
+  homepage "https://github.com/{REPO}"
+  license "MIT"
+
+{chunk('macos')}
+
+{chunk('linux')}
+
+  def install
+    bin.install Dir["spool-v*"].fetch(0) => "spool"
+  end
+
+  test do
+    assert_match version.to_s, shell_output("#{{bin}}/spool --version")
+  end
+end
+"""
 
 
 def formula(release):
@@ -282,16 +276,40 @@ def merged(since):
         text = re.split(r"<!--|\U0001f916|^(?:Reviewed by |Spool-Job: |Co-Authored-By: )", text, flags=re.M)[0]
         return {"commit": sha[:8], "title": title, "text": " ".join(text.split())[:most]}
 
+    fields = run("git", "log", "-z", "--format=%H%x00%P%x00%an%x00%s%x00%b", f"{since}..HEAD").split("\0")
+    commits = list(zip(*[iter(fields)] * 5))
+    if not commits:
+        return [], []
+    by_sha = {row[0]: row for row in commits}
+    parents = {parent for row in commits for parent in row[1].split()}
+    cur = next(row[0] for row in commits if row[0] not in parents)
+    chain = []
+    while cur in by_sha:
+        chain.append(cur)
+        first = by_sha[cur][1].split()
+        cur = first[0] if first else None
+    owner = {}
+    for sha in reversed(chain):
+        stack = [sha]
+        while stack:
+            node = stack.pop()
+            if node in owner or node not in by_sha:
+                continue
+            owner[node] = sha
+            stack.extend(by_sha[node][1].split())
+    buckets = {sha: [] for sha in chain}
+    for row in commits:
+        if " " not in row[1] and not row[3].startswith("Spool v"):
+            buckets[owner[row[0]]].append(row)
     sent, own = [], []
-    for sha in run("git", "rev-list", "--first-parent", f"{since}..HEAD").split():
-        fields = run("git", "log", "-z", "--no-merges", "--format=%H%x00%an%x00%s%x00%b", f"{sha}^..{sha}").split("\0")
-        inside = [row for row in zip(*[iter(fields)] * 4) if not row[2].startswith("Spool v")]
-        others = [row for row in inside if row[1] != "Spool"]
-        own += [change(row[0], row[2], row[3], 120) for row in inside if row[1] == "Spool"]
+    for sha in chain:
+        inside = buckets[sha]
+        others = [row for row in inside if row[2] != "Spool"]
+        own += [change(row[0], row[3], row[4], 120) for row in inside if row[2] == "Spool"]
         if others and sha in told:
             # Its commits are the way there. Its own words say what came of it.
-            others = [(sha, "", told[sha]["title"], told[sha]["body"])]
-        sent += [change(row[0], row[2], row[3], 1500) for row in others]
+            others = [(sha, "", "", told[sha]["title"], told[sha]["body"])]
+        sent += [change(row[0], row[3], row[4], 1500) for row in others]
     return sent, own
 
 

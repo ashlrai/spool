@@ -126,6 +126,24 @@ for changed in others {
 }
 simulate([tab,tab] + Array(repeating:busy,count:64) + [tab,tab])
 
+// A lookup can fail once after a read without ending the refresh.
+var lookups = 0
+let recovered = try? refreshed(selected:{
+    lookups += 1
+    if lookups == 4 { throw PanelError.unavailable }
+    return tab
+}, prior:{ url in
+    precondition(url == route)
+    return old
+}, reload:{ target in
+    precondition(target == tab)
+    return true
+}, read:{ url in
+    precondition(url == route)
+    return fresh
+}, pause:{ true })
+precondition(recovered == fresh.data)
+
 func opening(_ timeline: [UsageTab?], _ pages: [Screen?], expected: Screen? = nil) {
     var offset = 0, samples = 0
     let value = try? opened(target:others[2], lookup:{
@@ -153,6 +171,22 @@ for (flags,site) in [(["--reload"],"Claude"),(["--grok","--reload"],"Grok"),
     precondition(message.hasPrefix("No unique \(site) Usage panel. Run `spool browser access`, then "))
     precondition(message.hasSuffix("not minimized.\n"))
 }
+do {
+    _ = try PanelAction(["--bad"])
+    preconditionFailure("Expected invalid arguments error")
+} catch let error as PanelError {
+    precondition(error == .arguments)
+    let message = panelFailure(["--bad"], error)
+    precondition(message.contains("Invalid arguments") && message.contains("--reload"))
+} catch {
+    preconditionFailure("Unexpected error")
+}
+precondition(panelFailure(["--reload"], PanelError.accessibility).contains("--request accessibility"))
+precondition(panelFailure(["--reload"], PanelError.automation).contains("--request automation"))
+precondition(panelFailure(["--reload"], PanelError.chromeNotRunning).contains("Google Chrome is not running"))
+precondition(panelFailure(["--behind","--reload"], PanelError.chromeActive).contains("--behind"))
+precondition(panelFailure(["--grok","--reload"], PanelError.pageMissing).contains("https://grok.com/dashboard/usage"))
+precondition(panelFailure(["--grant","anthropic","--reload"], PanelError.accountMismatch).contains("https://platform.claude.com/spending/billing"))
 print("ok")
 """
 
@@ -178,6 +212,15 @@ for invalid in [
     String(repeating:" ",count:2048) + #"{"account":"Example Plan"}"#
 ] { precondition(account(invalid) == nil) }
 precondition((try? panelAccount(Data([0xff]))) == nil)
+do {
+    _ = try panelAccount(Data(#"{"account":"\x"}"#.utf8))
+    preconditionFailure("Expected account input error")
+} catch let error as PanelError {
+    precondition(error == .accountInput)
+    precondition(panelFailure(["--grok","--reload"], error).contains("browser.json"))
+} catch {
+    preconditionFailure("Unexpected error")
+}
 
 precondition((try? PanelAction(["--grok","--reload"])) == .grok(open:false))
 precondition((try? PanelAction(["--grok","--open","--reload"])) == .grok(open:true))
@@ -259,6 +302,16 @@ let captured = try result().unwrap()
 let expected = [["weekly","1% used",line]]
 precondition(captured == expected)
 precondition(result() == expected && result("Other") == nil)
+do {
+    _ = try grokRows(area,account:"Other",field:{ $0.field($1) },descend:{ $0.items })
+    preconditionFailure("Expected account mismatch")
+} catch let error as PanelError {
+    precondition(error == .accountMismatch)
+    let message = panelFailure(["--grok","--reload"], error)
+    precondition(message.contains("browser.json") && message.contains(url) && !message.contains("Other"))
+} catch {
+    preconditionFailure("Unexpected error")
+}
 button.fields["AXRole"] = "AXButton"
 nav.fields["AXRole"] = "AXLandmarkNavigation"
 panel.fields["AXRole"] = "AXLandmarkRegion"
@@ -282,7 +335,7 @@ invalid(bar,"AXSubrole",["AXProgressIndicator",nil])
 invalid(bar,"AXDescription",["Used",nil])
 invalid(bar,"AXValue",["1","2% used",nil])
 invalid(bar,"AXValueDescription",["1","2% used",nil])
-for node in [area,main,panel,bar] { invalid(node,kAXElementBusyAttribute,["busy"]) }
+for node in [area,main,nav,button,panel,bar,reset] { invalid(node,kAXElementBusyAttribute,["busy"]) }
 invalid(reset,"AXValue",["Resets today",line+" extra","Resets Dec 28, 2026 (PT)",
                          "Resets Dec 0, 2026 (UTC)","Resets Xxx 2, 2026 (UTC)",nil])
 for (parent,node) in [(nav,button),(main,panel),(panel,bar),(panel,reset),(panel,credits),
@@ -405,6 +458,16 @@ func capture(_ name: String = label) -> [[String]]? {
 }
 let expected = [first,prior]
 precondition(capture() == expected && capture("Other") == nil)
+do {
+    _ = try grantRows(area,site:site,account:"Other",field:{ $0.field($1) },list:{ $0.nodes($1) })
+    preconditionFailure("Expected account mismatch")
+} catch let error as PanelError {
+    precondition(error == .accountMismatch)
+    let message = panelFailure(flags+["--reload"], error)
+    precondition(message.contains("browser.json") && message.contains(url) && !message.contains("Other"))
+} catch {
+    preconditionFailure("Unexpected error")
+}
 button.fields["AXDescription"] = nil
 precondition(capture() == expected)
 func invalid(_ node: Node, _ key: String, _ values: [String?]) {
@@ -449,16 +512,23 @@ if openAI {
     invalid(info,"AXDescription",["Filters",nil])
     invalid(info,"AXRole",["AXButton"])
 }
-for node in [main,table,active,money,money.items[0]] { invalid(node,kAXElementBusyAttribute,["busy"]) }
+for node in [area,main,button,table,active,money,money.items[0]] { invalid(node,kAXElementBusyAttribute,["busy"]) }
 precondition(grantField(kCFBooleanTrue,kAXElementBusyAttribute) == "busy")
 precondition(grantField(kCFBooleanFalse,kAXElementBusyAttribute) == nil)
+let prev = Node("AXButton")
+prev.fields["AXDescription"] = " Prev "
 for extra in [table,button,Node("AXButton",[],"Next page"),Node("AXLink",[],"Show more"),
               Node("AXLandmarkNavigation",[],"Pagination"),Node("AXPopUpButton",[],"Filters"),
-              Node("AXButton",[],"Show 5 more"),Node("AXDialog")] {
+              Node("AXButton",[],"Show 5 more"),Node("AXButton",[]," Next "),
+              Node("AXButton",[],"Next\npage"),Node("AXLink",[],"Show  5\u{00A0}more"),
+              Node("AXLandmarkNavigation",[],"\tPage  2\n"),prev,Node("AXDialog")] {
     main.items.append(extra)
     precondition(capture() == nil)
     main.items.removeLast()
 }
+main.items.append(Node("AXButton",[]," Export  CSV "))
+precondition(capture() == expected)
+main.items.removeLast()
 for extra in [Node("AXTextField"),Node("AXButton"),Node("AXProgressIndicator"),leaf("extra")] {
     active.items[0].items.append(extra)
     precondition(capture() == nil)
@@ -484,6 +554,12 @@ for bad in [[headers], [headers,active,active], [headers,active,row(Array(prior.
 }
 table.items = complete
 precondition(capture() == expected)
+let sameEnd = row(openAI ? ["Jan 2, 2030","Active","$1.00 / $2.00","Feb 1, 2030"] :
+                           ["Extra","$1.00 of $2.00","API","Feb 1, 2030","Jan 2, 2030"])
+table.items.append(sameEnd)
+precondition(capture() == nil)
+table.items.removeLast()
+precondition(capture() == expected)
 let result = try panelData(try capture().unwrap())
 precondition((try? panelData([[String(repeating:"a",count:8192)]])) == nil)
 FileHandle.standardOutput.write(result)
@@ -493,8 +569,9 @@ FileHandle.standardOutput.write(result)
 # Elements of made-up processes are only keys here. These three functions replace
 # the ones that ask macOS, so no permission, app or window is involved.
 CLAUDE_FIXTURE = r"""
-var fields = [AXUIElement:[String:Any]](), page = AXUIElementCreateApplication(900_000)
-var reads = [AXUIElement:Int](), pressed = [AXUIElement](), modal = page
+var fields = [AXUIElement:[String:Any]](), page = AXUIElementCreateApplication(900_000), extraPages = [AXUIElement]()
+var reads = [AXUIElement:Int](), childReads = [AXUIElement:Int](), valueReads = [AXUIElement:Int](), pressed = [AXUIElement](), modal = page
+var attrReads = 0, areaCalls = 0
 func press(_ b: AXUIElement, _ area: AXUIElement) throws {
     pressed.append(b)
     if pressed.count > 1 { return }
@@ -503,10 +580,13 @@ func press(_ b: AXUIElement, _ area: AXUIElement) throws {
     fields[modal]!["AXParent"] = area
 }
 func attr(_ node: AXUIElement, _ key: String) -> CFTypeRef? {
+    attrReads += 1
     if key == "AXRole" { reads[node,default:0] += 1 }
+    if key == "AXChildren" { childReads[node,default:0] += 1 }
+    if key == "AXValue" { valueReads[node,default:0] += 1 }
     return fields[node]?[key] as CFTypeRef?
 }
-func areas(_ site: UsageSite = .claude) throws -> [AXUIElement] { [page] }
+func areas(_ site: UsageSite = .claude) throws -> [AXUIElement] { areaCalls += 1; return [page] + extraPages }
 
 func node(_ role: String, _ values: [String:Any] = [:], _ items: [AXUIElement] = []) -> AXUIElement {
     let me = AXUIElementCreateApplication(900_001 + pid_t(fields.count))
@@ -517,6 +597,12 @@ func node(_ role: String, _ values: [String:Any] = [:], _ items: [AXUIElement] =
 func card(_ name: String, _ used: String, _ reset: String) -> AXUIElement {
     let bar = node("AXLevelIndicator",["AXSubrole":"AXMeter","AXDescription":name,"AXValueDescription":used])
     return node("AXGroup",[:],[bar] + [name,used,reset].map { node("AXStaticText",["AXValue":$0]) })
+}
+func deepCard(_ name: String, _ used: String, _ reset: String) -> AXUIElement {
+    let bar = node("AXLevelIndicator",["AXSubrole":"AXMeter","AXDescription":name,"AXValueDescription":used])
+    var box = node("AXGroup",[:],[bar] + [name,used].map { node("AXStaticText",["AXValue":$0]) })
+    for _ in 0..<4 { box = node("AXGroup",[:],[box]) }
+    return node("AXGroup",[:],[box,node("AXStaticText",["AXValue":reset])])
 }
 func rows(_ cards: [[String]], _ others: [AXUIElement] = []) -> [[String]]? {
     let dialog = node("AXGroup",["AXSubrole":"AXApplicationDialog"],[
@@ -529,9 +615,23 @@ let week = ["This week","70% used","Resets Friday 6:00 PM"]
 let credit = ["Claude Duet credit","$3.48 / $15 USD used","Resets Fri 6:00 PM"]
 let day = ["24-hour limit","$3.21 / $20 USD used","Resets at 9:08 AM"]
 precondition(rows([day,credit,week]) == [week,credit,day])
+childReads = [:]
+valueReads = [:]
+let deepWeek = deepCard(week[0],week[1],week[2])
+let deepCredit = deepCard(credit[0],credit[1],credit[2])
+precondition(rows([],[deepWeek,deepCredit]) == [week,credit])
+precondition(childReads.values.reduce(0){ $0+max(0,$1-2) } == 0)
+precondition(valueReads.count == 6 && valueReads.values.allSatisfy { $0 == 1 })
 // Duet can show no reset before its first use. Never lend it another meter's.
 let unused = [day[0],"$0 / $20 USD used",""]
 precondition(rows([unused,credit,week]) == [week,credit,unused])
+let nestedUnused = node("AXGroup",[:],[node("AXGroup",[:],[card(unused[0],unused[1],unused[2])])])
+valueReads = [:]
+precondition(rows([],[node("AXGroup",[:],[deepWeek,nestedUnused])]) == [week,unused])
+precondition(valueReads.count == 6 && valueReads.values.allSatisfy { $0 == 1 })
+let crowded = node("AXGroup",[:],[node("AXGroup",[:],[card(week[0],week[1],"")]),
+                                  node("AXLevelIndicator"),node("AXStaticText",["AXValue":week[2]])])
+precondition(rows([],[crowded]) == nil)
 precondition(rows([week,[credit[0],"Unlimited",credit[2]]]) == [week,[credit[0],"",credit[2]]])
 for bad in [["This week","70% used",""],["This week","70%",week[2]],["This week","",week[2]]] {
     precondition(rows([bad,credit,day]) == nil)
@@ -558,6 +658,17 @@ for _ in 0..<24 { spare.append(node("AXStaticText",["AXValue":"Spare"])) }
 reads = [:]
 precondition(rows([week],[note]+spare) == [week])
 precondition(reads[note] == 2 && spare.allSatisfy { reads[$0] == 2 })
+// Another permitted Claude tab after Usage must not clear its snapshot.
+let blank = node("AXWebArea",["AXURL":URL(string:"https://claude.ai/new")!])
+let other = node("AXGroup",["AXSubrole":"AXApplicationDialog"],[node("AXHeading",["AXTitle":"Settings"])])
+let settings = node("AXWebArea",["AXURL":URL(string:"https://claude.ai/new")!],[other])
+for sibling in [blank,settings] {
+    precondition(permitted(sibling))
+    extraPages = [sibling]
+    reads = [:]
+    precondition((try? View())?.rows == [week] && reads[note] == 2)
+}
+extraPages = []
 // A page that says it is loading can show 0% before the real number.
 fields = [:]
 _ = rows([week])
@@ -578,12 +689,14 @@ for (zone,label) in [("America/New_York","Dec 25, 2:59 AM EST"),("Europe/Berlin"
     precondition(shows(label,end,in:place) && !shows(label,end+60,in:place))
     let reset = node("AXButton",["AXDescription":"Reset for free Weekly reset","AXEnabled":true])
     let offer = node("AXGroup",["AXSubrole":"AXApplicationGroup","AXDescription":"Weekly reset"],
-                     [reset] + ["Weekly reset","Expires "+label].map { node("AXStaticText",["AXValue":$0]) })
+                     [node("AXGroup",[:],[reset])] + ["Weekly reset","Expires "+label].map { node("AXStaticText",["AXValue":$0]) })
     let banner = node("AXGroup",["AXSubrole":"AXApplicationGroup","AXDescription":"2x usage and a free reset"],[
-        node("AXStaticText",["AXValue":"As a holiday gift, you get up to 2x usage until Jan 3, 4 PM PT, plus a limit reset to use by "+label+"."])])
+        node("AXGroup",[:],[node("AXStaticText",["AXValue":"As a holiday gift, you get up to 2x usage until Jan 3, 4 PM PT, plus a limit reset to use by "+label+"."])])])
     precondition(rows([week],[offer,banner]) == [week])
+    childReads = [:]
     let view = try View()
-    precondition(view.expiration == label && view.deadline == label && view.buttons == [reset])
+    precondition(view.expiration == label && view.boost == "Jan 3, 4 PM PT" && view.deadline == label && view.buttons == [reset])
+    precondition(childReads.values.reduce(0){ $0+max(0,$1-2) } == 0)
 }
 // Confirm a free reset only if everything in its confirmation was read.
 let deadline = Int(Date().timeIntervalSince1970) + 86400
@@ -591,13 +704,13 @@ let format = DateFormatter()
 format.locale = Locale(identifier:"en_US_POSIX")
 format.dateFormat = "MMM d, h:mm a z"
 let expires = "Expires " + format.string(from:Date(timeIntervalSince1970:TimeInterval(deadline)))
-func confirms(_ extra: [AXUIElement]) -> Bool {
+func confirms(_ extra: [AXUIElement], _ title: String = "") -> Bool {
     let reset = node("AXButton",["AXDescription":"Reset for free Weekly reset","AXEnabled":true])
     let offer = node("AXGroup",["AXSubrole":"AXApplicationGroup","AXDescription":"Weekly reset"],
                      [reset] + ["Weekly reset",expires].map { node("AXStaticText",["AXValue":$0]) })
     precondition(rows([["This week","100% used",week[2]]],[offer]) != nil)
     let confirm = node("AXButton",["AXTitle":"Reset for free"])
-    modal = node("AXGroup",["AXSubrole":"AXApplicationAlertDialog"],
+    modal = node("AXGroup",["AXSubrole":"AXApplicationAlertDialog","AXTitle":title],
                  [node("AXStaticText",["AXValue":"Use your weekly reset?"]),confirm] + extra)
     pressed = []
     let done = (try? redeem(View(),deadline:deadline,remaining:0)) != nil
@@ -609,6 +722,99 @@ for kind in ["AXRadioGroup","AXPopUpButton","AXTable"] {
     precondition(!confirms([node(kind,[:],[node("AXRadioButton",["AXTitle":"Pay $5"])])]))
 }
 precondition(!confirms([node("AXGroup",["AXSubrole":"AXSheet"])]))
+// A charge named outside the prose still stops the confirmation.
+precondition(!confirms([],"Buy extra usage"))
+for kind in ["AXImage","AXGroup"] {
+    precondition(!confirms([node(kind,["AXDescription":"You will be charged $5"])]))
+}
+// Children inside headings, images, buttons and static text must be read too.
+for kind in ["AXHeading","AXImage","AXStaticText"] {
+    precondition(!confirms([node(kind,[:],[node("AXStaticText",["AXValue":"Pay $5"])])]))
+}
+precondition(!confirms([node("AXButton",["AXTitle":"Cancel"],[node("AXStaticText",["AXValue":"Pay $5"])])]))
+precondition(!confirms([node("AXHeading",[:],[node("AXRadioGroup",[:],[node("AXRadioButton",["AXTitle":"Pay $5"])])])]))
+precondition(!confirms([node("AXHeading",[:],[node("AXGroup",["AXSubrole":"AXSheet"])])]))
+precondition(confirms([node("AXHeading",[:],[node("AXStaticText",["AXValue":"Confirm reset"])]),
+                       node("AXButton",["AXTitle":"Cancel"],[node("AXStaticText",["AXValue":"Cancel"])])]))
+// Refresh polling skips walking an unchanged document before Chrome swaps it.
+func claudePage(_ used: String, _ count: Int) -> AXUIElement {
+    let extra = (0..<count).map { _ in node("AXStaticText",["AXValue":"Spare"]) }
+    let dialog = node("AXGroup",["AXSubrole":"AXApplicationDialog"],[
+        node("AXHeading",["AXTitle":"Usage"]),
+        node("AXGroup",[:],[card("This week",used,week[2])])] + extra)
+    let main = node("AXGroup",["AXSubrole":"AXLandmarkMain"],[dialog])
+    return node("AXWebArea",["AXURL":URL(string:UsageSite.claude.urls[0])!],[main])
+}
+let claudeURL = UsageSite.claude.urls[0]
+let staleClaude = claudePage("70% used", 40)
+let freshClaude = claudePage("80% used", 40)
+let claudeTab = try UsageTab(window:"21",tab:"31",url:claudeURL,loading:false)
+page = staleClaude
+extraPages = []
+var priorArea: AXUIElement?
+var poll = 0, staleReads = 0, staleRoleReads = 0
+let refreshedClaude = try refreshed(selected:{ claudeTab }, prior:{ url in
+    let old = try usage(at:url)
+    priorArea = old.area
+    return Render(area:old.area,panel:old.panel)
+}, reload:{ _ in
+    attrReads = 0
+    reads = [:]
+    return true
+}, read:{ url in
+    defer { poll += 1 }
+    if poll == 10 {
+        staleReads = attrReads
+        staleRoleReads = reads.values.reduce(0, +)
+        page = freshClaude
+    }
+    guard let view = try? View(at:url,replacing:priorArea), let data = try? panelData(view.payload()) else { return nil }
+    return Render(area:view.area,panel:view.panel,data:data)
+}, pause:{ poll < 16 })
+precondition(poll == 12 && staleRoleReads == 0 && staleReads == 10)
+precondition(String(data:refreshedClaude,encoding:.utf8)?.contains("80% used") == true)
+let siblingBlank = node("AXWebArea",["AXURL":URL(string:"https://claude.ai/new")!])
+page = staleClaude
+extraPages = [siblingBlank]
+precondition((try? usage(at:nil,replacing:staleClaude)) == nil)
+extraPages = []
+func grokPage(_ used: String, _ count: Int) -> AXUIElement {
+    let extra = (0..<count).map { _ in node("AXStaticText",["AXValue":"Note"]) }
+    let account = node("AXPopUpButton",["AXTitle":"Example Plan"])
+    let nav = node("AXGroup",["AXSubrole":"AXLandmarkNavigation"],[account])
+    let bar = node("AXLevelIndicator",["AXSubrole":"AXMeter","AXDescription":"Weekly included usage",
+                                       "AXValue":used,"AXValueDescription":used])
+    let reset = node("AXStaticText",["AXValue":"Resets Dec 28, 2026 (UTC)"])
+    let panel = node("AXGroup",["AXSubrole":"AXLandmarkRegion","AXDescription":"Weekly included usage"],[bar,reset])
+    let main = node("AXGroup",["AXSubrole":"AXLandmarkMain"],[panel] + extra)
+    return node("AXWebArea",["AXURL":URL(string:UsageSite.grok.urls[0])!],[nav,main])
+}
+let staleGrok = grokPage("1% used", 40)
+let freshGrok = grokPage("2% used", 40)
+let grokTab = try UsageTab(window:"22",tab:"37",url:UsageSite.grok.urls[0],loading:false,site:.grok)
+page = staleGrok
+priorArea = nil
+poll = 0
+var staleGrokReads = 0, staleGrokAreas = 0
+let refreshedGrok = try refreshed(selected:{ grokTab }, prior:{ _ in
+    let old = try accountReading(.grok,"Example Plan")
+    priorArea = old.area
+    return old
+}, reload:{ _ in
+    attrReads = 0
+    areaCalls = 0
+    return true
+}, read:{ _ in
+    defer { poll += 1 }
+    if poll == 10 {
+        staleGrokReads = attrReads
+        staleGrokAreas = areaCalls
+        page = freshGrok
+    }
+    return try? accountReading(.grok,"Example Plan",replacing:priorArea)
+}, pause:{ poll < 16 })
+precondition(poll == 12 && staleGrokReads == 0 && staleGrokAreas == 10)
+precondition(String(data:refreshedGrok,encoding:.utf8) == #"[["weekly","2% used","Resets Dec 28, 2026 (UTC)"]]"#)
 _ = rows([week,credit,unused])
 FileHandle.standardOutput.write(try panelData(View().payload()))
 """

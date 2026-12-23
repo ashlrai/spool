@@ -1286,7 +1286,10 @@ fn answer(top: &Path, heard: &Receiver<Heard>) -> Result<()> {
     // A group has a time once its build was finished.
     let habits: Map<Habit> = read(&memory.join("habits.json")).unwrap_or_default();
     let groups = habits.keys().filter_map(|id| id.split(['/', ':']).next());
-    let built = |id: &&str| memory.join("built").join(id).join("0.json").exists();
+    let built = |&id: &&str| {
+        let name = if id == prove::KEPT { PROOF_BUILD } else { id };
+        memory.join("built").join(name).join("0.json").exists()
+    };
     say(&serde_json::to_value(Hello {
         cores: cores::all(),
         tools: tools.clone(),

@@ -918,15 +918,22 @@ fn starting_the_same_command_again_leaves_the_sign_in_entry_in_place() {
     let place = Place::new();
     place.start("usage --watch 60");
     let entry = place.entries()[0].clone();
+    let record = place.at(".spool/service.json");
+    let stamp = |path: &Path| fs::metadata(path).unwrap().modified().unwrap();
     let mut inode = fs::metadata(&entry).unwrap().ino();
-    let mut replacements = 0;
+    let mut written = stamp(&record);
+    let (mut replacements, mut writes) = (0, 0);
     for _ in 0..2 {
         place.start("usage --watch 60");
         let now = fs::metadata(&entry).unwrap().ino();
         replacements += usize::from(now != inode);
         inode = now;
+        // The same again changes nothing, so the record is not written either.
+        let at = stamp(&record);
+        writes += usize::from(at != written);
+        written = at;
     }
-    assert_eq!(replacements, 0);
+    assert_eq!((replacements, writes), (0, 0));
     place.end();
 }
 
@@ -1002,4 +1009,79 @@ fn a_yes_to_other_projects_is_kept_going_until_it_is_taken_back() {
             .unwrap()
             .contains("spool contribute --weekly")
     );
+}
+
+#[test]
+fn a_failed_command_says_how_to_try_again_now() {
+    let place = Place::new();
+    let out = place.run(&["service", "start", "improve", "run", "missing.json"]);
+    assert_eq!(out.status.code(), Some(1));
+    let row: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let hint = "To try now: spool service start --name improve improve run missing.json";
+    assert!(says(&row, "summary", hint), "{row}");
+    let status = place.status();
+    assert!(says(&status, "summary", hint), "{status}");
+    place.end();
+}
+
+#[test]
+fn upkeep_does_not_take_flags_from_positional_arguments() {
+    let place = Place::new();
+    let out = place.run(&[
+        "service",
+        "start",
+        "improve",
+        "run",
+        "--for-seconds",
+        "1",
+        "--",
+        "--all-in",
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    place.update();
+    place.until("an upkeep", || !place.calls(" upkeep ").is_empty());
+    let args = &place.calls(" upkeep ")[0][4];
+    assert!(!args.contains("--all-in"), "{args}");
+    place.end();
+}
+
+#[test]
+fn stopping_one_command_does_not_report_another_as_finishing() {
+    let place = Place::new();
+    place.hold();
+    place.start("queue work --live");
+    place.start("remote serve --port 0");
+    place.until("worker", || place.at("started").exists());
+
+    place.json(&["service", "stop", "queue"]);
+    let answer = place.json(&["service", "stop", "remote"]);
+    assert_eq!(answer["stopped"], json!(["remote"]));
+    assert_eq!(answer["finishing"], json!(["remote"]));
+
+    fs::remove_file(place.at("hold")).unwrap();
+    place.until("end of the queue", || place.kept().is_empty());
+    place.end();
+}
+
+#[test]
+fn upkeep_logs_plain_errors_when_it_fails() {
+    let place = Place::new();
+    place.start("queue work --live --for-seconds 1");
+    let broken = r#"#!/bin/sh
+here=${0%/*}
+case "$*" in
+*" upkeep "*) echo "disk full" >&2; exit 1;;
+esac
+exec "$here/real" "$@"
+"#;
+    let new = place.tools().join("broken");
+    executable(&new, broken);
+    fs::rename(new, place.program()).unwrap();
+    let before = place.events("upkeep").len();
+    place.until("two more upkeeps", || {
+        place.events("upkeep").len() >= before + 2
+    });
+    let last = place.events("upkeep").pop().unwrap();
+    assert!(says(&last, "error", "disk full"), "{last}");
+    place.end();
 }

@@ -23,8 +23,8 @@ a program that ends with a code of your choice first, such as sh -c "exit 7".
 import argparse
 from contextlib import suppress
 import ctypes
+import heapq
 import json
-import math
 import os
 from pathlib import Path
 import re
@@ -35,6 +35,7 @@ import socket
 import subprocess
 import sys
 import time
+import weakref
 
 # The last rule that fits counts. Whoever cannot write here can ask a program
 # outside to do it, so mounting, preferences, other apps, their sockets and
@@ -108,9 +109,10 @@ def end_the_rest(name, *starters):
     select.kqueue().control(events, 1)
     ask = ctypes.CDLL(None).sandbox_check
     ask.argtypes = ctypes.c_int, ctypes.c_char_p, ctypes.c_int
+    own, other = ctypes.c_char_p(name.encode()), ctypes.c_char_p((name + "-").encode())
 
     def refused(pid, service):  # 2 asks about a service, 1 << 30 keeps it out of the system's log.
-        return ask(pid, b"mach-lookup", 2 | 1 << 30, ctypes.c_char_p(service.encode()))
+        return ask(pid, b"mach-lookup", 2 | 1 << 30, service)
 
     while True:
         listed = []
@@ -120,7 +122,7 @@ def end_the_rest(name, *starters):
             time.sleep(0.1)
             continue
         # Another fence may refuse everything. Only this one tells the two names apart.
-        inside = [pid for pid in map(int, listed) if refused(pid, name) and not refused(pid, name + "-")]
+        inside = [pid for pid in map(int, listed) if refused(pid, own) > 0 and refused(pid, other) == 0]
         for pid in inside:
             with suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGKILL)
@@ -180,11 +182,11 @@ def on_linux(folders, program, local=False):
     for folder, held in folders.items():
         os.set_inheritable(held, local)
         binds += ("--bind-fd", str(held), folder) if local else ("--bind", folder, folder)
-    if os.path.exists("/run/docker.sock"):
+    if not local and os.path.exists("/run/docker.sock"):
         hidden += ["--ro-bind", "/dev/null", "/run/docker.sock"]
     return [
         shutil.which("bwrap"), "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", *hidden,
-        *binds, "--unshare-pid", "--die-with-parent", "--new-session", "--json-status-fd", str(ours), "--", *program,
+        *binds, "--unshare-ipc", "--unshare-pid", "--die-with-parent", "--new-session", "--json-status-fd", str(ours), "--", *program,
     ]
 
 
@@ -231,12 +233,12 @@ class Call:
 
     def stop(self):
         os.kill(self.pid, signal.SIGKILL)
-        self.ends = math.inf
+        self.ends = float("inf")
 
     def result(self):
         os.close(self.output)
         code = os.waitstatus_to_exitcode(os.waitpid(self.pid, 0)[1])
-        text, late = f"Exit code {code if code >= 0 else 128 - code}.", self.ends == math.inf
+        text, late = f"Exit code {code if code >= 0 else 128 - code}.", self.ends == float("inf")
         if late:
             text = f"Stopped after {self.seconds:g} seconds, with all that it started."
         if self.size > KEPT:
@@ -246,18 +248,22 @@ class Call:
 
 def serve(folders, room):
     """Give an agent the tool until its input ends. Commands start in the room."""
-    calls, rest = [], b""
+    calls, by_id, rest, cancelled = set(), {}, b"", object()
+    deadlines = []
 
     def say(request, **more):
         print(json.dumps({"jsonrpc": "2.0", "id": request, **more}), flush=True)
 
+    def slot(request):
+        return (type(request), request) if isinstance(request, (str, int, float)) else None
+
     def take(frame):
-        method, given = frame.get("method"), frame.get("params") or {}
+        method, given = frame.get("method"), frame.get("params")
+        given = given if isinstance(given, dict) else {}
         if method == "notifications/cancelled":
-            for call in calls:
-                if call.request == given.get("requestId"):
-                    call.request = None
-                    call.stop()
+            for call in by_id.pop(slot(given.get("requestId")), ()):
+                call.request = cancelled
+                call.stop()
         if "id" not in frame:
             return
         if method == "initialize":
@@ -273,9 +279,16 @@ def serve(folders, room):
             words = words if isinstance(words, dict) else {}  # Or the agent would wait for an answer to this call.
             command, seconds = words.get("command"), words.get("seconds", 120)
             text = "Follow the schema of the tool."
-            if given.get("name") == "run" and isinstance(command, str) and type(seconds) in (int, float) and 1 <= seconds <= LONGEST:
+            if "name" in given and given["name"] != "run":
+                text = f'Unknown tool {given["name"]!r}. Call "run" instead.'
+            elif given.get("name") == "run" and isinstance(command, str) and type(seconds) in (int, float) and 1 <= seconds <= LONGEST:
                 try:
-                    calls.append(Call(frame["id"], folders, room, command, seconds))
+                    call = Call(frame["id"], folders, room, command, seconds)
+                    calls.add(call)
+                    reference = weakref.ref(call)
+                    heapq.heappush(deadlines, (call.ends, id(reference), reference))
+                    if key := slot(call.request):
+                        by_id.setdefault(key, set()).add(call)
                     return
                 except OSError as error:  # No process or open file is left. The other calls go on.
                     text = f"The command did not start: {error}"
@@ -288,16 +301,27 @@ def serve(folders, room):
     with suppress(BrokenPipeError, KeyboardInterrupt):  # The agent is gone.
         while True:
             now = time.monotonic()
-            for call in calls:
-                if call.ends <= now:
+            while deadlines:
+                ends, _, reference = deadlines[0]
+                call = reference()
+                if call in calls:
+                    if ends > now:
+                        break
                     call.stop()
-            wait = min([call.ends - now for call in calls] + [3600])
+                heapq.heappop(deadlines)
+            wait = min(deadlines[0][0] - now if deadlines else 3600, 3600)
             ready = select.select([0, *calls], [], [], wait)[0]
-            for call in [call for call in calls if call in ready and not call.read()]:
-                calls.remove(call)
-                result = call.result()
-                if call.request is not None:
-                    say(call.request, result=result)
+            for call in ready:
+                if call != 0 and not call.read():
+                    calls.remove(call)
+                    request = call.request
+                    if group := by_id.get(key := slot(request)):
+                        group.discard(call)
+                        if not group:
+                            del by_id[key]
+                    result = call.result()
+                    if request is not cancelled:
+                        say(request, result=result)
             if 0 in ready:
                 said = os.read(0, 1 << 16)
                 if not said:
@@ -328,6 +352,8 @@ def main():
         parser.exit(69, "Install bubblewrap. Its program bwrap keeps this one inside its folders.\n")
     if not all(map(os.path.exists, args.write)):
         parser.exit(69, "A folder to write in is missing.\n")
+    if not all(map(os.path.isdir, args.write)):
+        parser.exit(69, "A path to write in is not a folder. Name a folder instead.\n")
     # Held once for all calls of a server. An agent could put a link in their place later.
     # An outer folder goes first. After one inside it, it would undo the rules of that one.
     given = [os.path.realpath(folder) for folder in args.write]

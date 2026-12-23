@@ -154,14 +154,17 @@ def publish(folder, name, payload, previous, guard):
 def works():
     """Whether an agent is at work here. It reads its files as it goes."""
     name = os.fsencode(f"{FOLDER}/{WORKER}")
-    if sys.platform != "linux":
-        return name in subprocess.run(["ps", "-ax", "-o", "args="], stdin=subprocess.DEVNULL,
-                                      capture_output=True, timeout=20, check=True).stdout
-    # A small Linux has no ps.
-    for number in filter(str.isdecimal, os.listdir("/proc")):
-        with suppress(OSError), open(f"/proc/{number}/cmdline", "rb") as called:
-            if name in called.read():
-                return True
+    try:
+        if sys.platform != "linux":
+            return name in subprocess.run(["/bin/ps", "-ax", "-o", "args="], stdin=subprocess.DEVNULL,
+                                          capture_output=True, timeout=20, check=True).stdout
+        # A small Linux has no ps.
+        for number in filter(str.isdecimal, os.listdir("/proc")):
+            with suppress(OSError), open(f"/proc/{number}/cmdline", "rb") as called:
+                if name in called.read():
+                    return True
+    except FileNotFoundError:
+        raise ValueError()
     return False
 
 
@@ -170,11 +173,17 @@ def setup(worker_sha256, expected, payload_hex):
     import fcntl
 
     install = expected is not None or payload_hex is not None
+    sha256, older, fence_hex = FENCE or (None, (), "")
     if install:
         require(expected == "absent" or (isinstance(expected, str) and DIGEST.fullmatch(expected)))
         require(isinstance(payload_hex, str) and 0 < len(payload_hex) <= LIMIT * 2)
         payload = bytes.fromhex(payload_hex)
         require(payload.hex() == payload_hex and digest(payload) == worker_sha256)
+        if sha256:
+            require(isinstance(sha256, str) and DIGEST.fullmatch(sha256))
+            require(isinstance(fence_hex, str) and 0 < len(fence_hex) <= LIMIT * 2)
+            fence_data = bytes.fromhex(fence_hex)
+            require(fence_data.hex() == fence_hex and digest(fence_data) == sha256)
 
     # A login record may end HOME with a slash. It names the same folder.
     home = os.environ.get("HOME", "").rstrip("/")
@@ -191,11 +200,12 @@ def setup(worker_sha256, expected, payload_hex):
 
         # A symlink in any part would name a different folder.
         require(lookup(None, home) is not None)
-        parent = os.open("/", os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+        flags = os.O_DIRECTORY | getattr(os, "O_PATH", os.O_RDONLY) | os.O_NOFOLLOW
+        parent = os.open("/", flags)
         handles.callback(os.close, parent)
         parts = home.split("/")
         for part in parts[1:-1]:
-            parent = os.open(part, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW, dir_fd=parent)
+            parent = os.open(part, flags, dir_fd=parent)
             handles.callback(os.close, parent)
         root = directory(parts[-1], parent)
         initial = lookup(root, FOLDER)
@@ -204,6 +214,8 @@ def setup(worker_sha256, expected, payload_hex):
                 require(os.access(".", os.W_OK, dir_fd=root))
                 return "missing", None, None
             unchanged(expected == "absent")
+            if works():
+                return "busy", None, None
             os.mkdir(FOLDER, mode=0o700, dir_fd=root)
         folder = directory(FOLDER, root)
         if initial is not None:
@@ -233,9 +245,8 @@ def setup(worker_sha256, expected, payload_hex):
         previous = read(folder, WORKER)
         guard()
         old = digest(previous[1]) if previous else None
-        sha256, older, fence_hex = FENCE or (None, (), "")
         stale = False
-        if install or old == worker_sha256:
+        if sha256 and (install or old == worker_sha256):
             fence = read(folder, BESIDE)
             beside = digest(fence[1]) if fence else None
             # One that a person changed stays as it is.
@@ -248,26 +259,37 @@ def setup(worker_sha256, expected, payload_hex):
             require(status == "current" or os.access(".", os.W_OK, dir_fd=folder))
             if status == "different":
                 saved = read(folder, f".worker-{old}.bak")
-                if saved is not None and saved[1] != previous[1]:
-                    # Never offer a write that would collide with another backup.
-                    return "unsafe", None, None
+                # Never offer a write that would collide with another backup.
+                require(saved is None or saved[1] == previous[1])
             return status, old, None
 
         unchanged(expected == (old or "absent") and (stale or old != worker_sha256))
         if works():
             return "busy", None, None
-        if stale:
-            # First, so that a new worker never meets an old one.
-            data = bytes.fromhex(fence_hex)
-            require(digest(data) == sha256)
-            publish(folder, BESIDE, data, fence, guard)
-        if old == worker_sha256:
-            return "upgraded", old, old
-        if previous:
+        def prune(match):
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    if match(entry.name):
+                        with suppress(OSError):
+                            if entry.is_file(follow_symlinks=False):
+                                os.unlink(entry.name, dir_fd=folder)
+
+        # A killed install leaves its stage file. Nobody else holds the lock.
+        prune(lambda name: name.startswith(".worker-stage-"))
+        if previous and old != worker_sha256:
             backup_name = f".worker-{old}.bak"
             # An interrupted upgrade leaves a valid backup. Reuse only an exact copy.
             saved = read(folder, backup_name)
             unchanged(saved is None or saved[1] == previous[1])
+        if not previous:
+            # A crash must not lose a new folder, even one left by an earlier attempt.
+            os.fsync(root)
+        if stale:
+            # First, so that a new worker never meets an old one.
+            publish(folder, BESIDE, fence_data, fence, guard)
+        if old == worker_sha256:
+            return "upgraded", old, old
+        if previous:
             if saved is None or saved[0][2] & 0o077:
                 # Other accounts must not read the old worker through a loose copy.
                 backup = publish(folder, backup_name, previous[1], saved, guard)
@@ -275,10 +297,10 @@ def setup(worker_sha256, expected, payload_hex):
                 backup = saved
                 # The earlier attempt may have stopped before syncing its backup.
                 os.fsync(folder)
-        else:
-            # A crash must not lose a new folder, even one left by an earlier attempt.
-            os.fsync(root)
         publish(folder, WORKER, payload, previous, guard)
+        if previous:
+            prune(lambda name: name != backup_name and name.startswith(".worker-")
+                  and name.endswith(".bak") and DIGEST.fullmatch(name[8:-4]))
         return "upgraded" if old else "installed", worker_sha256, old
 
 

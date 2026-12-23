@@ -12,6 +12,7 @@ const alarmName = "spool-usage";
 const marker = source => "paused." + source;
 const paused = "paused. Check sign-in, then toggle off and on.";
 const owned = new Map();
+const waiting = new Map();
 let generation = 0;
 let polling = null;
 let settings = Promise.resolve(true);
@@ -19,36 +20,60 @@ let settings = Promise.resolve(true);
 // Losing ownership is permanent, even if the tab becomes inactive again.
 function inspect(state, tab) {
   if (owned.get(state.id) !== state) return false;
-  const blank = !state.committed && (!tab.url || tab.url === "about:blank") && tab.pendingUrl === state.url;
   const redirects = ["https://claude.ai/new", "https://claude.ai/new#settings/usage"];
   const redirected = redirects.includes(tab.pendingUrl) ? tab.pendingUrl : tab.url;
   const allowRedirect = state.source === "claude" && !state.sampled && redirects.includes(redirected) &&
     (state.url === pages.claude || (state.url === redirects[0] && redirected === redirects[1]));
-  const redirect = allowRedirect && (tab.url === redirected || tab.pendingUrl === redirected);
+  const matches = url => url === state.url || (allowRedirect && url === redirected);
+  const blank = !state.committed && (!tab.url || tab.url === "about:blank") && matches(tab.pendingUrl);
   if (tab.id !== state.id || tab.windowId !== state.windowId || tab.active !== false ||
       tab.highlighted || tab.discarded || tab.pinned || tab.frozen ||
-      (tab.pendingUrl && tab.pendingUrl !== state.url && !(allowRedirect && tab.pendingUrl === redirected)) ||
-      (!blank && tab.url !== state.url && !(allowRedirect && tab.url === redirected)) ||
-      (state.loaded && !redirect && (tab.status !== "complete" || tab.pendingUrl || !tab.url))) {
+      (tab.pendingUrl && !matches(tab.pendingUrl)) || (!blank && !matches(tab.url)) ||
+      (state.loaded && !allowRedirect && (tab.status !== "complete" || tab.pendingUrl || !tab.url))) {
     owned.delete(state.id);
     return false;
   }
   if (!blank) state.committed = true;
-  if (redirect && tab.url === redirected) state.url = tab.url;
+  if (matches(tab.url)) state.url = tab.url;
   state.loaded = tab.status === "complete" && tab.url === state.url && !tab.pendingUrl;
   return true;
 }
 
-chrome.tabs.onActivated.addListener(({ tabId }) => owned.delete(tabId));
-chrome.tabs.onRemoved.addListener(id => owned.delete(id));
-chrome.tabs.onMoved.addListener(id => owned.delete(id));
-chrome.tabs.onDetached.addListener(id => owned.delete(id));
-chrome.tabs.onReplaced.addListener((_, oldId) => owned.delete(oldId));
+function wake(id) {
+  waiting.get(id)?.();
+}
+
+function release(id) {
+  owned.delete(id);
+  wake(id);
+}
+
+function waitForTab(id, ms) {
+  return new Promise(resolve => {
+    const timer = setTimeout(() => {
+      waiting.delete(id);
+      resolve();
+    }, ms);
+    waiting.set(id, () => {
+      clearTimeout(timer);
+      waiting.delete(id);
+      resolve();
+    });
+  });
+}
+
+chrome.tabs.onActivated.addListener(({ tabId }) => release(tabId));
+chrome.tabs.onRemoved.addListener(id => release(id));
+chrome.tabs.onMoved.addListener(id => release(id));
+chrome.tabs.onDetached.addListener(id => release(id));
+chrome.tabs.onReplaced.addListener((_, oldId) => release(oldId));
 chrome.tabs.onUpdated.addListener((id, change, tab) => {
   const state = owned.get(id);
   if (!state) return;
+  const loading = !state.loaded;
   if ("groupId" in change || "pinned" in change || "mutedInfo" in change) owned.delete(id);
   else inspect(state, tab);
+  if (owned.get(id) !== state || (loading && state.loaded)) wake(id);
 });
 
 async function current(state) {
@@ -70,29 +95,49 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
   if (!Object.hasOwn(pages, source)) return null;
   const url = pages[source];
   const origins = [new URL(url).origin + "/*"];
-  if (!await chrome.permissions.contains({ origins }) || generation !== ticket) return null;
+  if (!await chrome.permissions.contains({ origins })) {
+    lease.denied = true;
+    return null;
+  }
+  if (generation !== ticket) return null;
   const tab = await chrome.tabs.create({ url, active: false });
   lease.id = tab.id;
   const state = { id: tab.id, windowId: tab.windowId, source, url };
   owned.set(tab.id, state);
   try {
     if (!inspect(state, tab)) return null;
-    let previous, documentId;
+    let previous, documentId, waits = 0;
     const deadline = Date.now() + 15000;
     for (let attempt = 0; attempt < 24; attempt++) {
-      if (attempt) await new Promise(resolve => setTimeout(resolve, 500));
-      if (ticket !== generation || !await current(state) || ticket !== generation ||
-          Date.now() >= deadline) return null;
+      if (attempt) {
+        const left = deadline - Date.now();
+        if (left <= 0) return null;
+        await waitForTab(tab.id, Math.min(left, state.loaded ? 500 : ++waits === 1 ? 5000 : 1000));
+      }
+      if (ticket !== generation) return null;
+      if ((attempt || state.loaded) && !await current(state)) return null;
+      if (ticket !== generation || Date.now() >= deadline) return null;
       if (!state.loaded) continue;
       const target = documentId ? { tabId: tab.id, documentIds: [documentId] } :
         { tabId: tab.id, frameIds: [0] };
       // A busy computer can need seconds for a look. Date it from before, so
       // that a reset in between cannot move old usage into the next window.
       const observed_at = Math.floor(Date.now() / 1000);
-      const result = await bounded(chrome.scripting.executeScript({
-        target, func: readDashboard, args: offers ? [source, account, labels, true] : [source, account, labels],
-      }), deadline - Date.now());
-      if (ticket !== generation || !await current(state) || !state.loaded) return null;
+      const page = state.url;
+      let result;
+      try {
+        result = await bounded(chrome.scripting.executeScript({
+          target, func: readDashboard, args: offers ? [source, account, labels, true] : [source, account, labels],
+        }), deadline - Date.now());
+      } catch {
+        result = null;
+      }
+      if (ticket !== generation || !await current(state) || ticket !== generation) return null;
+      if (!state.loaded || state.url !== page) {
+        if (Date.now() >= deadline) return null;
+        continue;
+      }
+      if (!result) return null;
       const entry = result[0];
       if (result.length !== 1 || entry?.frameId !== 0 || typeof entry.documentId !== "string" || !entry.documentId ||
           (documentId && entry.documentId !== documentId)) {
@@ -160,6 +205,7 @@ async function sample(profile, ticket) {
   try {
     const reply = await bounded(chrome.runtime.sendNativeMessage("ai.ashlr.spool", payload), 10000);
     if (open) return paused;
+    if (lease.denied) return "dashboard unavailable. Site access is off. Allow it in chrome://extensions.";
     if (!reading) return "dashboard unavailable";
     return reply?.ok === true ? "accepted" : "reading rejected";
   } catch {
@@ -193,6 +239,7 @@ function configure(toggle) {
   // A click invalidates in-flight reads synchronously, before touching storage.
   // A start or update of Chrome joins the read that an overdue alarm began.
   const ticket = toggle ? ++generation : generation;
+  if (toggle) for (const done of [...waiting.values()]) done();
   settings = settings.then(async () => {
     const stored = await chrome.storage.local.get("enabled");
     const enabled = toggle ? stored.enabled !== true : stored.enabled === true;

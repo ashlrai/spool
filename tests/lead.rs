@@ -1145,6 +1145,28 @@ fn history_rejects_a_dangling_runs_symlink() {
 }
 
 #[test]
+#[cfg(unix)]
+fn history_reports_a_symlinked_turn_directory_as_unreadable() {
+    let f = Fixture::new();
+    f.cli(LEAD, TURN, 0);
+    let calls = f.calls();
+    let run = f.dir.path().join(".spool/runs/turn");
+    let outside = f.dir.path().join("outside-turn");
+    fs::rename(&run, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &run).unwrap();
+    assert_eq!(
+        f.cli(TEXT, "", 0),
+        json!({"version":1,"turns":[],"unreadable":1})
+    );
+    fs::remove_file(&run).unwrap();
+    fs::rename(&outside, &run).unwrap();
+    let restored = f.cli(HISTORY, "", 0);
+    assert_eq!(restored["unreadable"], 0);
+    assert_eq!(restored["turns"][0]["id"], "turn");
+    assert_eq!(f.calls(), calls);
+}
+
+#[test]
 fn history_reports_a_locked_uncertain_turn_as_running() {
     let f = Fixture::new();
     f.write("primary", "lost");
@@ -2047,6 +2069,70 @@ if mode == 'stop':"#;
         } else {
             assert_eq!(result["status"], "verified");
         }
+    });
+    let inbox = f.cli(&["team", "inbox", "--agent", "operator"], "", 0);
+    assert_eq!(inbox["total"], 1);
+    assert_eq!(inbox["messages"][0]["reply_to"], "busy");
+    assert_eq!(f.calls().lines().filter(|k| *k == "primary").count(), 1);
+}
+
+#[test]
+fn a_waiting_reply_reads_a_busy_mailbox_once() {
+    use std::{thread, time::Duration};
+    let f = Fixture::new();
+    let init = f.cli(&["team", "init", "--share-all"], "", 0);
+    let scope = init["pool_sha256"].as_str().unwrap();
+    let mailbox = format!(".spool/team/{}/state.json", scope);
+    let team_lock = f
+        .dir
+        .path()
+        .join(format!(".spool/team/{}/team.lock", scope));
+    f.send("busy", "operator", "primary", None, "A busy mailbox.");
+    let code = r#"for _ in range(1000):
+    if (root/'release').exists():
+        break
+    time.sleep(0.01)
+if mode == 'stop':"#;
+    f.write(
+        "PRIVATE_COMMAND.py",
+        &WORKER.replace("if mode == 'stop':", code),
+    );
+    let wait = |ready: &dyn Fn() -> bool| {
+        for _ in 0..1000 {
+            if ready() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("worker made no progress");
+    };
+    let root = f.dir.path();
+    thread::scope(|s| {
+        let args = ["team", "respond", "--id", "busy", "--live", "--all-in"];
+        let f = &f;
+        let turn = s.spawn(move || f.cli(&args, "", 0));
+        wait(&|| root.join("primary.input").exists());
+        let held = fs::File::options()
+            .read(true)
+            .write(true)
+            .open(&team_lock)
+            .unwrap();
+        held.try_lock().unwrap();
+        f.write("release", "");
+        wait(&|| {
+            fs::read_dir(root.join(".spool/runs"))
+                .unwrap()
+                .flatten()
+                .any(|run| run.path().join("lead-completion.json").exists())
+        });
+        thread::sleep(Duration::from_millis(500));
+        let saved = fs::read_to_string(root.join(&mailbox)).unwrap();
+        f.write(&mailbox, "{");
+        thread::sleep(Duration::from_millis(250));
+        f.write(&mailbox, &saved);
+        drop(held);
+        let result = turn.join().unwrap();
+        assert_eq!(result["status"], "verified");
     });
     let inbox = f.cli(&["team", "inbox", "--agent", "operator"], "", 0);
     assert_eq!(inbox["total"], 1);
@@ -3127,6 +3213,19 @@ fn resume_explains_what_to_do_when_a_leader_receipt_changed() {
     let err = f.cli(RESUME, "", 2);
     let message = err["error"].as_str().unwrap();
     assert!(message.contains("leader receipt changed"), "{message}");
+    assert!(message.contains("under a new --id"), "{message}");
+    assert_eq!(f.calls(), calls);
+}
+
+#[test]
+fn resume_explains_what_to_do_when_a_leader_checkpoint_is_corrupt() {
+    let f = Fixture::new();
+    f.cli(LEAD, TURN, 0);
+    let calls = f.calls();
+    f.write(".spool/runs/turn/lead-completion.json", "{");
+    let err = f.cli(RESUME, "", 2);
+    let message = err["error"].as_str().unwrap();
+    assert!(message.contains("invalid leader checkpoint"), "{message}");
     assert!(message.contains("under a new --id"), "{message}");
     assert_eq!(f.calls(), calls);
 }

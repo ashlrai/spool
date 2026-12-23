@@ -147,6 +147,25 @@ fn reconcile_required(id: &str) -> Value {
 }
 
 #[test]
+fn an_invalid_preview_digest_explains_where_to_find_it() {
+    let f = Fixture::setup();
+    let output = f
+        .slack(&format!("post --sender {SENDER} --expect invalid"))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("expect from bus preview --id"), "{error}");
+    // Following the message gets past this check.
+    let preview = f.get("bus preview --id handoff");
+    let expect = preview["expect"].as_str().unwrap();
+    let next = f.slack(&format!("post --sender {SENDER} --expect {expect}"));
+    assert_eq!(receipt(next, 1), hold("missing_oauth"));
+    f.unclaimed();
+}
+
+#[test]
 fn command_and_review_must_be_exact_even_before_a_token_is_present() {
     let f = Fixture::setup();
     for action in [
@@ -424,7 +443,11 @@ def api(auth, method, params):
             return dict(messages=[older],has_more=True)
         if mode=='batch':
             return dict(messages=[other,sent])
-        if mode=='other':
+        if mode=='other' or mode.startswith('other:'):
+            _, _, submitted = mode.partition(':')
+            if submitted:
+                seconds = max(int(stamp.split('.')[0]), int(submitted))
+                other['ts'] = f'{seconds}.100002'
             return dict(messages=[other],has_more=True)
         if mode=='author_missing':
             del sent['user']
@@ -745,8 +768,10 @@ sys.exit(code)
         let replay = format!("replies --after {}", prior["after"].as_str().unwrap());
         assert_eq!(f.call(&replay, "ok", 0)["imported"], 0);
         // We cannot infer the author of the unbound attempt. A new service
-        // ID with the same body remains ambiguous even with a known author.
-        assert_eq!(f.call(&replay, "other", 1), reconcile_required("another"));
+        // ID at or after the claim remains ambiguous even with a known author.
+        let pending = f.get("bus pending --id another");
+        let other = format!("other:{}", pending["submitted"].as_u64().unwrap());
+        assert_eq!(f.call(&replay, &other, 1), reconcile_required("another"));
         assert_eq!(f.get("bus thread --id handoff"), saved);
         assert_eq!(
             f.get("team inbox --agent operator")["messages"],

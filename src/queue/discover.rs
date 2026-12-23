@@ -478,6 +478,13 @@ enum Detection {
     Finding(Vec<String>),
 }
 
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CleanCache {
+    pin: String,
+    clean: std::collections::BTreeMap<usize, String>,
+}
+
 struct Scanner<'a> {
     q: &'a Queue<'a>,
     pool: &'a Pool,
@@ -493,6 +500,47 @@ struct Scanner<'a> {
 }
 
 impl Scanner<'_> {
+    fn clean_cache_path(&self) -> PathBuf {
+        self.q
+            .dir
+            .join("discovery-clean")
+            .join(format!("{}.json", self.opts.id))
+    }
+
+    fn load_clean(&mut self) -> Result<()> {
+        if self.opts.plan || !self.clean.is_empty() {
+            return Ok(());
+        }
+        let path = self.clean_cache_path();
+        if !path.try_exists()? {
+            return Ok(());
+        }
+        if let Ok(cache) = read::<CleanCache>(&path)
+            && cache.pin == self.pin
+        {
+            self.clean = cache.clean;
+        }
+        Ok(())
+    }
+
+    fn save_clean(&self) -> Result<()> {
+        if self.opts.plan {
+            return Ok(());
+        }
+        let path = self.clean_cache_path();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+        let bytes = serde_json::to_vec(&CleanCache {
+            pin: self.pin.clone(),
+            clean: self.clean.clone(),
+        })?;
+        std::fs::write(&tmp, bytes)?;
+        std::fs::rename(&tmp, &path)?;
+        Ok(())
+    }
+
     fn reload(&self) -> Result<Campaign> {
         let pool: Pool = read(self.pool_path)?;
         let t = Campaign::load(&self.opts.profile, &pool)?;
@@ -566,6 +614,7 @@ impl Scanner<'_> {
             return Ok(row);
         }
         let target = &t.targets[index];
+        self.load_clean()?;
         if self.clean.get(&index) == Some(&job) {
             return Ok(json!({"state":"clean"}));
         }
@@ -585,6 +634,7 @@ impl Scanner<'_> {
         let ids = match self.detect(&s) {
             Ok(Detection::Clean) => {
                 self.clean.insert(index, job);
+                self.save_clean()?;
                 return Ok(json!({"state":"clean"}));
             }
             Ok(Detection::Interrupted(reason)) => return Ok(json!({"state":reason})),

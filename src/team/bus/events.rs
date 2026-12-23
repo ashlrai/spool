@@ -29,7 +29,7 @@ pub(in crate::team) struct Before {
     roster: Option<u64>,
     routes: BTreeSet<String>,
     deliveries: Map<bool>,
-    devices: Map<String>,
+    devices: Map<(u64, bool, String)>,
     proposals: Map<&'static str>,
 }
 fn signatures<T: Serialize>(data: &Map<T>) -> Result<Map<String>> {
@@ -37,8 +37,12 @@ fn signatures<T: Serialize>(data: &Map<T>) -> Result<Map<String>> {
         .map(|(key, value)| Ok((key.clone(), hash(value)?)))
         .collect()
 }
+fn snapshot<T, U>(data: &Map<T>, f: impl Fn(&T) -> U) -> Map<U> {
+    data.iter().map(|(id, v)| (id.clone(), f(v))).collect()
+}
 impl Before {
     pub(in crate::team) fn new(team: &Team) -> Result<Self> {
+        let at = now();
         Ok(Self {
             share: (team.revision != 0).then_some(team.share_all),
             agents: if team.revision == 0 {
@@ -46,30 +50,18 @@ impl Before {
             } else {
                 signatures(&team.agents)?
             },
-            memories: team
-                .memories
-                .iter()
-                .map(|(id, n)| (id.clone(), n.revision))
-                .collect(),
-            messages: team
-                .messages
-                .iter()
-                .map(|(id, m)| (id.clone(), m.acknowledged_at.is_some()))
-                .collect(),
+            memories: snapshot(&team.memories, |n| n.revision),
+            messages: snapshot(&team.messages, |m| m.acknowledged_at.is_some()),
             roster: team.roster.as_ref().map(|r| r.observed_at),
             routes: team.bus.routes.keys().cloned().collect(),
-            deliveries: team
+            deliveries: snapshot(&team.bus.deliveries, |d| d.delivered.is_some()),
+            devices: team
                 .bus
-                .deliveries
+                .devices
                 .iter()
-                .map(|(id, d)| (id.clone(), d.delivered.is_some()))
-                .collect(),
-            devices: signatures(&team.bus.devices)?,
-            proposals: team
-                .proposals
-                .iter()
-                .map(|(id, p)| (id.clone(), p.event()))
-                .collect(),
+                .map(|(id, d)| Ok((id.clone(), d.event_state(at)?)))
+                .collect::<Result<_>>()?,
+            proposals: snapshot(&team.proposals, |p| p.event()),
         })
     }
     pub(in crate::team) fn record(self, team: &mut Team) -> Result<()> {
@@ -176,8 +168,17 @@ impl Before {
                 )?;
             }
         }
+        // A live telemetry refresh on an already-observed computer updates
+        // metrics without flooding the timeline with repeated observations.
         for (id, d) in &bus.devices {
-            if self.devices.get(id) != Some(&hash(d)?) {
+            let (observed_at, _, sig) = d.event_state(at)?;
+            let changed = match self.devices.get(id) {
+                None => true,
+                Some((old_at, old_fresh, old_sig)) => {
+                    *old_sig != sig || (observed_at != *old_at && !*old_fresh)
+                }
+            };
+            if changed {
                 emit(
                     if d.platform.is_some() {
                         "device_observed"

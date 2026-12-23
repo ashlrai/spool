@@ -35,7 +35,7 @@ impl Budget {
 struct Writer<'a> {
     id: &'a str,
     group: &'a str,
-    windows: Map<u64>,
+    windows: BTreeSet<&'a str>,
     units: u64,
     deadline: u64,
     target: u64,
@@ -130,11 +130,10 @@ pub(super) fn project(pool: &Pool, data: &Value, workers: &Map<Pace>, at: u64) -
         {
             continue;
         }
-        let (_, windows) = demand(pool, &[], id);
         writers.push(Writer {
             id,
             group: &r.group,
-            windows,
+            windows: pool.limits(r).map(String::as_str).collect(),
             units: u64::from(r.units),
             deadline,
             target,
@@ -154,8 +153,8 @@ pub(super) fn project(pool: &Pool, data: &Value, workers: &Map<Pace>, at: u64) -
     let mut window_costs = BTreeMap::new();
     for writer in &writers {
         include(&mut group_costs, writer.group, writer.units);
-        for (key, &units) in &writer.windows {
-            include(&mut window_costs, key, units);
+        for &key in &writer.windows {
+            include(&mut window_costs, key, writer.units);
         }
     }
     let last = last_use(pool, data, workers, at);
@@ -181,16 +180,17 @@ pub(super) fn project(pool: &Pool, data: &Value, workers: &Map<Pace>, at: u64) -
     let mut calls = BTreeMap::new();
     for writer in &writers {
         let group = groups.get_mut(writer.group).unwrap();
-        let left = writer.windows.keys().fold(group.remaining(), |n, id| {
-            n.min(windows[id.as_str()].remaining())
-        });
+        let left = writer
+            .windows
+            .iter()
+            .fold(group.remaining(), |n, &id| n.min(windows[id].remaining()));
         // Divide before multiplying. The debit fits in every residual
         // balance even when an allowance contains u64::MAX units.
         let count = writer.target.min(left / writer.units);
         let debit = count * writer.units;
         group.planned += debit;
-        for id in writer.windows.keys() {
-            windows.get_mut(id.as_str()).unwrap().planned += debit;
+        for &id in &writer.windows {
+            windows.get_mut(id).unwrap().planned += debit;
         }
         calls.insert(writer.id, count);
     }

@@ -49,14 +49,60 @@ pub struct Options {
 }
 
 impl Options {
-    fn mission(mut self, pool: &Pool) -> Result<Mission> {
+    fn mission(mut self, pool: &Pool, state: Option<&Path>) -> Result<Mission> {
+        fn resolve(root: &PathBuf, state: Option<&Path>, name: &str) -> Result<String> {
+            let path = root
+                .join(name)
+                .canonicalize()
+                .with_context(|| format!("invalid repair file {name:?}"))?;
+            ensure!(
+                path.starts_with(root),
+                "keep repair files inside the repair root: {name:?}"
+            );
+            ensure!(
+                !state.is_some_and(|dir| path.starts_with(dir)),
+                "keep repair files outside the queue directory: {name:?}"
+            );
+            let rel = path
+                .strip_prefix(root)
+                .ok()
+                .and_then(|item| item.to_str())
+                .context("expected a UTF-8 path")?;
+            ensure!(!rel.is_empty(), "invalid repair file {name:?}");
+            Ok(rel.replace('\\', "/"))
+        }
         let root = self
             .root
             .canonicalize()
             .with_context(|| format!("invalid repair root {:?}", self.root))?;
+        // Spellings that resolve to one source must share one repair.
+        for names in [&mut self.write, &mut self.context] {
+            for name in names {
+                let resolved = resolve(&root, state, name)?;
+                *name = resolved;
+            }
+        }
         // Option order has no meaning and must not fund the same repair twice.
         for names in [&mut self.write, &mut self.context, &mut self.resource] {
             names.sort();
+        }
+        let mut seen = BTreeSet::new();
+        for name in &self.write {
+            ensure!(
+                seen.insert(name),
+                "duplicate --write file {name:?}; list each writable file once"
+            );
+        }
+        let mut context = BTreeSet::new();
+        for name in &self.context {
+            ensure!(
+                !seen.contains(name),
+                "file {name:?} is listed in both --write and --context; remove it from --context"
+            );
+            ensure!(
+                context.insert(name),
+                "duplicate --context file {name:?}; list each context file once"
+            );
         }
         let mut resources = BTreeSet::new();
         for key in &self.resource {
@@ -113,6 +159,10 @@ impl Options {
             ensure!(
                 file.starts_with(&root),
                 "keep checker pins inside the repair root: {name:?}"
+            );
+            ensure!(
+                !state.is_some_and(|dir| file.starts_with(dir)),
+                "keep checker pins outside the queue directory: {name:?}"
             );
             ensure!(
                 !files
@@ -195,7 +245,8 @@ pub(in crate::queue) fn run(
     mut opts: Options,
 ) -> Result<Value> {
     let submit = opts.submit.take();
-    let mission = opts.mission(pool)?;
+    let state = q.dir.canonicalize().ok();
+    let mission = opts.mission(pool, state.as_deref())?;
     let campaign = Campaign::repair(&mission, pool)?;
     let job = campaign.repair_job()?;
     ensure!(
@@ -209,10 +260,29 @@ pub(in crate::queue) fn run(
         "pinned_files":mission.verify_files.len(), "pool_sha256":campaign.pool_sha256,
     });
     let id = format!("repair-{}", &job[5..]);
+    if submit.is_some() {
+        let state = if q.stopping()? && q.consumer_active()? {
+            Some("stopped")
+        } else if q.paused()? || q.holding()? {
+            Some("paused")
+        } else {
+            None
+        };
+        if let Some(state) = state {
+            let granted = if q.path(&job).try_exists()? {
+                let e = q.get(&job)?;
+                let grant = Grant::load(&q.path(&job).join("grant.json"), &e)?;
+                if grant.id == id { grant.units } else { 0 }
+            } else {
+                0
+            };
+            report["state"] = json!(state);
+            report["granted_units"] = json!(granted);
+            return Ok(report);
+        }
+    }
     // A known job needs only its own receipt, not a scan of the whole queue.
-    if q.path(&job).try_exists()?
-        && (submit.is_none() || !(q.paused()? || q.holding()? || q.stopping()?))
-    {
+    if q.path(&job).try_exists()? && (submit.is_none() || !q.stopping()?) {
         let e = q.get(&job)?;
         ensure!(
             e.identity == campaign.snapshot(0)?.identity,

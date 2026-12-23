@@ -162,6 +162,20 @@ pub(super) fn assigned<'a>(team: &'a Team, id: &str, agent: &str) -> Result<&'a 
     Ok(offer)
 }
 
+fn ensure_ready(status: Status, ready: &[Status]) -> Result<()> {
+    if ready.contains(&status) {
+        return Ok(());
+    }
+    anyhow::bail!(match status {
+        Status::Offered => "no answer submitted yet; submit an answer first",
+        Status::Submitted => "this proposal is not verified yet; review and verify it first",
+        Status::Checking => "a check is in progress; wait, or close this proposal if it stopped",
+        Status::Verified => "this proposal is already verified; take the patch with proposal patch",
+        Status::Failed => "this proposal already failed; close it and use a new ID for another try",
+        Status::Closed => "proposal closed",
+    })
+}
+
 pub(super) struct Hub<'a> {
     pub pool: &'a Pool,
     pub state: &'a Path,
@@ -220,10 +234,10 @@ impl Hub<'_> {
                 < 16,
             "close an earlier proposal before sharing another"
         );
-        let (offer, pin) = Offer::create(self.pool, &before, path, target)?;
+        let (offer, pin, packet) = Offer::create(self.pool, &before, path, target)?;
         let Some(expected) = expect else {
             return Ok(
-                json!({"pool_sha256":before.pool_sha256,"offer_sha256":pin,"request":offer.packet()}),
+                json!({"pool_sha256":before.pool_sha256,"offer_sha256":pin,"request":packet}),
             );
         };
         ensure!(pin == expected, "packet changed, review the current offer");
@@ -271,7 +285,7 @@ impl Hub<'_> {
                     p.submission
                         .as_ref()
                         .is_some_and(|first| first.edits == sub.edits),
-                    "a different proposal already exists"
+                    "the first answer counts; close this proposal and use a new ID for a different answer"
                 );
             } else {
                 ensure!(p.status == Status::Offered, "proposal already claimed");
@@ -282,7 +296,7 @@ impl Hub<'_> {
             }
             let row = if mcp {
                 json!({"version":1,"agent":agent,"id":id,"request_sha256":p.request_sha256,
-                       "submission_sha256":p.submission_sha256,"status":"submitted","replayed":replayed})
+                       "submission_sha256":p.submission_sha256,"status":p.status,"replayed":replayed})
             } else {
                 p.row(id)?
             };
@@ -301,14 +315,7 @@ impl Hub<'_> {
         let original = get(self.pool, self.state)?;
         let p = original.proposals.get(id).context("unknown proposal")?;
         let offer = assigned(&original, id, &p.agent)?;
-        ensure!(
-            p.status != Status::Checking,
-            "a check is in progress; wait, or close this proposal if it stopped"
-        );
-        ensure!(
-            ready.contains(&p.status),
-            "no submission ready for this step"
-        );
+        ensure_ready(p.status, ready)?;
         ensure!(
             expected.is_none() || p.review_sha256.as_deref() == expected,
             "a verified, current proposal is required"
@@ -347,10 +354,17 @@ impl Hub<'_> {
     // The team lock guards atomic transitions, never long-running commands.
     // A separate lease permits closing an interrupted claim only after its
     // verifier process has given up this exact proposal's lock.
+    fn lease_path(&self, id: &str) -> Result<PathBuf> {
+        let root = state::directory(self.state, self.pool, false)?;
+        Ok(root.join(format!("code-{}.lock", digest(id.as_bytes()))))
+    }
+
     fn lease(&self, id: &str) -> Result<fs::File> {
         ensure!(key(id), "invalid proposal ID");
-        let root = state::directory(self.state, self.pool, false)?;
-        let file = root.join(format!("code-{}.lock", digest(id.as_bytes())));
+        let team = get(self.pool, self.state)?;
+        let p = team.proposals.get(id).context("unknown proposal")?;
+        ensure!(p.status != Status::Closed, "proposal closed");
+        let file = self.lease_path(id)?;
         if let Ok(meta) = file.symlink_metadata() {
             ensure!(meta.is_file(), "invalid proposal lock")
         }
@@ -358,13 +372,15 @@ impl Hub<'_> {
     }
 
     pub(super) fn verify(&self, id: &str, expected: &str) -> Result<Value> {
-        let _tools = crate::upkeep::using_tools(self.state)?;
-        let _lease = self.lease(id)?;
+        ensure!(pin(expected), "review required or already attempted");
+        ensure!(key(id), "invalid proposal ID");
         let (before, review) = self.inspect(id, &[Status::Submitted], None)?;
         ensure!(
             review.digest() == expected,
             "review required or already attempted"
         );
+        let _tools = crate::upkeep::using_tools(self.state)?;
+        let _lease = self.lease(id)?;
         // A proposal has one attempt. A broken sandbox must not use it up.
         crate::sandbox::prove(self.pool)?;
         self.update(|t| {
@@ -416,8 +432,20 @@ impl Hub<'_> {
     }
 
     pub(super) fn close(&self, id: &str, expected: &str) -> Result<Value> {
-        let _lease = self.lease(id)?;
-        self.update(|team| {
+        ensure!(
+            pin(expected),
+            "proposal changed, review the latest state before closing"
+        );
+        ensure!(key(id), "invalid proposal ID");
+        let team = get(self.pool, self.state)?;
+        let p = team.proposals.get(id).context("unknown proposal")?;
+        ensure!(p.status != Status::Closed, "proposal closed");
+        ensure!(
+            p.row(id)?["close_sha256"] == expected,
+            "proposal changed, review the latest state before closing"
+        );
+        let lease = self.lease(id)?;
+        let row = self.update(|team| {
             let p = team.proposals.get_mut(id).context("unknown proposal")?;
             ensure!(
                 p.status != Status::Closed && p.row(id)?["close_sha256"] == expected,
@@ -425,6 +453,11 @@ impl Hub<'_> {
             );
             p.close();
             Ok((true, p.row(id)?))
-        })
+        })?;
+        drop(lease);
+        if let Ok(path) = self.lease_path(id) {
+            let _ = fs::remove_file(path);
+        }
+        Ok(row)
     }
 }

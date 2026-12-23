@@ -91,7 +91,8 @@ class Readiness(unittest.TestCase):
     def test_a_sign_in_tells_from_when_on_it_can_end(self):
         said = '{"loggedIn":true,"loginExpiresAt":%s}'
         # The maker asks for a new one three days before the last moment.
-        self.assertEqual(access.classify("claude", 0, said % '"2027-01-07T13:58:05.095Z"'), {**IN, "ends_at": 1799071085})
+        for stamp in ('"2027-01-07T13:58:05.095Z"', '"2027-01-07T13:58:05Z"'):
+            self.assertEqual(access.classify("claude", 0, said % stamp), {**IN, "ends_at": 1799071085})
         for unknown in ("null", '"soon"', "7", '"2027-01-07"'):
             self.assertEqual(access.classify("claude", 0, said % unknown), IN)
 
@@ -171,6 +172,67 @@ class Readiness(unittest.TestCase):
         for wrong in (page.replace("  SETUP\n", "  EXAMPLES\n"), page.replace("USAGE", "ABOUT")):
             with patch.object(access, "run", side_effect=[(0, VERSIONS["devin"]), (0, wrong)]):
                 self.assertEqual(access.inspect("devin", 100), UNSUPPORTED)
+
+    def test_only_devin_help_is_scanned_for_capital_headings(self):
+        text = "Usage: codex [OPTIONS]\nCommands:\n  login  Sign in"
+        substitutions = []
+        real = access.re.sub
+
+        def substitute(pattern, repl, string, count=0, flags=0):
+            substitutions.append(pattern)
+            return real(pattern, repl, string, count=count, flags=flags)
+
+        with patch.object(access, "WINDOWS", False), \
+                patch.object(access.re, "sub", side_effect=substitute):
+            self.assertTrue(access.advertised(text, "codex", "login"))
+        self.assertEqual(len(substitutions), 0)
+
+    def test_advertised_scans_a_help_section_in_one_pass(self):
+        lines = ["Usage: codex [OPTIONS]", "Commands:",
+                 *[f"  cmd{i}  Command {i}" for i in range(40)], "  login  Sign in"]
+        matches = []
+        real = access.re.match
+
+        def match(pattern, string, flags=0):
+            matches.append(pattern)
+            return real(pattern, string, flags=flags)
+
+        with patch.object(access.re, "match", side_effect=match):
+            self.assertTrue(access.advertised("\n".join(lines), "codex", "login"))
+        self.assertEqual(len(matches), 0)
+
+    def test_advertised_matches_command_names_literally(self):
+        text = "Usage: codex [OPTIONS]\nCommands:\n  login  Sign in"
+        self.assertFalse(access.advertised(text, "codex", "log.n"))
+        self.assertFalse(access.advertised(text, "codex", ".*"))
+
+    def test_devin_status_scans_extra_lines_together(self):
+        lines = ["Logged in (via Devin).", "  Failed to fetch from server: Connection failed",
+                 *[f"  Detail {i}: ok" for i in range(40)]]
+        searches = []
+        real = access.re.search
+
+        def search(pattern, string, flags=0):
+            searches.append(pattern)
+            return real(pattern, string, flags=flags)
+
+        with patch.object(access.re, "search", side_effect=search):
+            self.assertEqual(access.classify("devin", 0, "\n".join(lines)), IN)
+        self.assertEqual(len(searches), 2)
+
+    def test_devin_status_strips_log_warnings_in_one_pass(self):
+        lines = ["Warning: could not open log file PRIVATE: Operation not permitted (os error 1).",
+                 "Logged in (via Devin).", *[f"  Detail {i}: ok" for i in range(40)]]
+        fullmatches = []
+        real = access.re.fullmatch
+
+        def fullmatch(pattern, string, flags=0):
+            fullmatches.append(pattern)
+            return real(pattern, string, flags=flags)
+
+        with patch.object(access.re, "fullmatch", side_effect=fullmatch):
+            self.assertEqual(access.classify("devin", 0, "\n".join(lines)), IN)
+        self.assertEqual(len(fullmatches), 0)
 
     def test_each_probe_starts_in_an_empty_folder(self):
         self.stub("codex")
@@ -268,6 +330,31 @@ class Readiness(unittest.TestCase):
                     access.run(self.root, tool, args, folder, time.monotonic()+2)
             start.assert_not_called()
 
+    def test_status_environment_rejects_a_relative_working_folder(self):
+        with self.assertRaises(access.Unavailable):
+            access.environment(Path("relative"), True)
+
+    @unittest.skipIf(access.WINDOWS, "POSIX identity")
+    def test_a_uid_that_no_passwd_entry_names_still_probes(self):
+        import pwd
+        fake = Mock(returncode=0, stdout=io.BytesIO(b'{"loggedIn":true}'))
+        fake.wait.return_value = 0
+        # A container or CI runner can start under a UID that no passwd entry names.
+        with patch.object(pwd, "getpwuid", side_effect=KeyError("getpwuid(): uid not found: 1")), \
+                patch.object(access.subprocess, "Popen", return_value=fake) as start:
+            self.assertEqual(access.run(self.root, "claude", ("auth", "status"), self.root, time.monotonic()+2),
+                             (0, '{"loggedIn":true}'))
+        self.assertEqual([start.call_args.kwargs["env"][key] for key in ("USER", "LOGNAME")], [str(os.geteuid())] * 2)
+
+    def test_executable_rejects_paths_outside_search_directories(self):
+        outside = self.root.parent / "outside-probe"
+        with patch.object(os.path, "isfile", return_value=True) as is_file:
+            for bad in (str(outside), "../codex", "sub/codex", ""):
+                with self.assertRaises(access.Unavailable):
+                    access.executable(bad)
+            self.assertEqual(access.observe([str(outside)])["providers"], {str(outside): UNKNOWN})
+            is_file.assert_not_called()
+
     def test_unreadable_path_entry_does_not_hide_later_executables(self):
         blocked = self.root / "blocked"
         exe = self.stub("codex")
@@ -339,6 +426,19 @@ class Readiness(unittest.TestCase):
                          (0, "Logged in (via Devin).")]
                 with patch.object(access, "run", side_effect=steps):
                     self.assertEqual(access.inspect("devin", 100), expected)
+            steps = [(0, VERSIONS["devin"]),
+                     (0, "  USAGE\n      devin.exe [--flags] [command]\n\n  SETUP\n      auth  Sign in"),
+                     (0, "  USAGE\n      devin.exe auth <command>\n\n  COMMANDS\n      status  Show status"),
+                     (0, "Logged in (via Devin).")]
+            with patch.object(access, "run", side_effect=steps):
+                self.assertEqual(access.inspect("devin", 100), told("devin", IN))
+            self.stub("agy")
+            steps = [(0, VERSIONS["agy"]),
+                     (0, "Usage of agy.exe:\nAvailable subcommands:\n  login  Sign in"),
+                     (0, "Usage: agy.exe login [flags]\nFlags:\n  --status  Check"),
+                     (0, "Signed in as PRIVATE")]
+            with patch.object(access, "run", side_effect=steps):
+                self.assertEqual(access.inspect("agy", 100), told("agy", IN))
 
     def test_bounded_output_and_deadline_before_launch(self):
         fake = Mock(returncode=0, stdout=io.BytesIO(b"PRIVATE" * 10000))
@@ -350,6 +450,15 @@ class Readiness(unittest.TestCase):
                 access.run(self.root, "claude", ("auth", "status"), self.root, time.monotonic()+2)
             self.assertEqual(start.call_args.kwargs["stdin"], subprocess.DEVNULL)
             self.assertEqual(start.call_args.kwargs["stderr"], subprocess.STDOUT)
+
+    def test_run_closes_stdout_when_reader_thread_cannot_start(self):
+        fake = Mock(returncode=0, stdout=io.BytesIO(b"Not logged in"))
+        thread = Mock(start=Mock(side_effect=RuntimeError("can't start new thread")))
+        with patch.object(access.subprocess, "Popen", return_value=fake), \
+                patch.object(access, "Thread", return_value=thread):
+            with self.assertRaises(RuntimeError):
+                access.run(self.root, "codex", ("login", "status"), self.root, time.monotonic()+2)
+        self.assertTrue(fake.stdout.closed)
 
     def test_crlf_help_from_agy_is_still_advertised(self):
         fake = Mock(returncode=0, stdout=io.BytesIO(
@@ -365,6 +474,9 @@ class Readiness(unittest.TestCase):
         self.assertEqual(proc.returncode, 2)
         self.assertEqual(proc.stdout, b"")
         self.assertIn(b"takes names of programs", proc.stderr)
+        for name in access.COMMANDS:
+            self.assertIn(name.encode("ascii"), proc.stderr)
+        self.assertIn(b"none to check all", proc.stderr)
         self.assertNotIn(b"PRIVATE", proc.stderr)
 
     @unittest.skipIf(access.WINDOWS, "POSIX fake executable")

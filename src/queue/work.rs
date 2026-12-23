@@ -4,7 +4,7 @@ mod along;
 mod edited;
 mod placement;
 
-use super::*;
+use super::{finishing::Finishing, *};
 use crate::{
     Permissions,
     awake::Awake,
@@ -28,7 +28,7 @@ use std::{
     io::IsTerminal,
     sync::{
         Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     },
     thread,
@@ -878,25 +878,59 @@ struct Signals<'a> {
     released: AtomicBool,
     /// An edit puts another one here.
     pool: Mutex<&'a Pool>,
+    /// The lock of the queue, until a new shift may have it.
+    consumer: Mutex<Option<File>>,
+    /// How many threads look for work or answers beside the scheduler.
+    looks: AtomicUsize,
+}
+
+impl Signals<'_> {
+    /// Whether no other shift may have the queue yet.
+    fn reigns(&self) -> bool {
+        self.consumer.lock().expect("lock of the queue").is_some()
+    }
+
+    /// Count a thread for as long as it has this.
+    fn looks(&self) -> Looks<'_> {
+        self.looks.fetch_add(1, Ordering::AcqRel);
+        Looks(&self.looks)
+    }
+}
+
+struct Looks<'a>(&'a AtomicUsize);
+impl Drop for Looks<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 /// What goes on beside the work for as long as a shift has the same pool.
 struct Beside {
     awake: Awake,
     disks: Keeper,
-    _asks: [mpsc::Sender<()>; 2],
+    _asks: Vec<mpsc::Sender<()>>,
 }
 
 impl Beside {
     fn new(queue: &Queue, pool: &Pool, opts: &Options) -> Self {
         let (p, state) = (&opts.permissions, queue.state);
         Self {
-            awake: Awake::shift(pool, p, queue.dir.join("awake.json")),
+            awake: Awake::shift(pool, p, Some(queue.dir.join("awake.json"))),
             disks: Keeper::shift(pool, p, state, queue.dir.join("storage.json")),
-            _asks: [
+            _asks: vec![
                 sign_ins::follow(pool, p, state),
                 teammates::follow(pool, state),
             ],
+        }
+    }
+
+    /// For a shift that only finishes its jobs. Its computers stay awake, and all else is up
+    /// to the next one.
+    fn quiet(pool: &Pool, opts: &Options) -> Self {
+        Self {
+            awake: Awake::shift(pool, &opts.permissions, None),
+            disks: Keeper::default(),
+            _asks: vec![],
         }
     }
 }
@@ -918,12 +952,13 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         let _edit = queue.edit()?;
         let guard = lock(&queue.dir.join("worker.lock"))?;
         queue.init_active()?;
+        queue.forget_dead_shifts();
         if queue.stopping()? {
             fs::remove_file(queue.dir.join("stop"))?;
         }
         let stops = queue.stop_generation()?;
         if opts.stops_before.is_some_and(|before| before != stops) {
-            queue.drain(false)?;
+            queue.drain(false, false)?;
         }
         let progress = queue.dir.join("discovery-active.json");
         if progress.try_exists()? {
@@ -948,10 +983,12 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         );
     }
     let beside = Beside::new(queue, pool, opts);
-    let signals = Signals {
+    let signals = &Signals {
         cancelled: AtomicBool::new(false),
         released: AtomicBool::new(false),
         pool: Mutex::new(pool),
+        consumer: Mutex::new(Some(consumer)),
+        looks: AtomicUsize::new(0),
     };
     let began = Instant::now();
     let end = began + Duration::from_secs(opts.for_seconds);
@@ -959,13 +996,16 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
     let (report, mut results) = thread::scope(|scope| -> Result<_> {
         // A one-shot drain sees one full pass before admitting any work.
         // During a shift the verifier and scheduler make progress independently.
-        let scan = || discover::follow(feeds, &signals.released, true, opts.campaign.as_deref());
+        let scan =
+            move || discover::follow(feeds, &signals.released, true, opts.campaign.as_deref());
         let mut scanned = Map::new();
         let background = if opts.for_seconds == 0 {
             scanned = scan()?;
             None
         } else if opts.discover.is_some() || !opts.feed.is_empty() {
-            Some(scope.spawn(|| {
+            let looks = signals.looks();
+            Some(scope.spawn(move || {
+                let _looks = looks;
                 let outcome = scan();
                 if outcome.is_err() {
                     signals.cancelled.store(true, Ordering::Release);
@@ -980,12 +1020,15 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
             // What it needs a person for stays in the list.
             let _ = inbox::by_itself(pool, queue.state, pool_path);
         } else {
-            scope
-                .spawn(|| inbox::follow(&signals.pool, queue.state, pool_path, &signals.cancelled));
+            let looks = signals.looks();
+            scope.spawn(move || {
+                let _looks = looks;
+                inbox::follow(&signals.pool, queue.state, pool_path, &signals.cancelled);
+            });
         }
         let cancel = Cancel(&signals.cancelled);
-        let report = consume(queue, source, opts, end, &signals, beside);
-        if opts.for_seconds == 0 {
+        let report = consume(queue, source, opts, end, signals, beside);
+        if opts.for_seconds == 0 && signals.reigns() {
             // Questions asked in this pass are answered before the command returns.
             // Held jobs stay as consume left them; the next pass retries those.
             let _ = inbox::answer_asks_now(pool, queue.state, pool_path);
@@ -998,8 +1041,11 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         }
         Ok((report?, scanned))
     })?;
-    let _ = fs::remove_file(speaks);
-    drop(consumer);
+    // After a hand-over the file is the next shift's.
+    if let Some(consumer) = signals.consumer.lock().expect("lock of the queue").take() {
+        let _ = fs::remove_file(speaks);
+        drop(consumer);
+    }
     let mut summary = queue.summary(false)?;
     summary["skipped"] = json!(report.skipped);
     if report.skipped.values().any(|why| why == "pool_changed") {
@@ -1166,6 +1212,10 @@ fn look(
     }))
 }
 
+fn names<'a>(active: &'a [Slot]) -> BTreeSet<&'a str> {
+    active.iter().map(|slot| slot.entry.id.as_str()).collect()
+}
+
 fn take_tools(state: &Path) -> Result<Option<File>> {
     match upkeep::existing_lease(state)? {
         Some(file) => Ok(Some(file)),
@@ -1187,6 +1237,8 @@ fn consume(
     let mut pool = *signals.pool.lock().expect("pool of the shift");
     let began = Instant::now();
     let (mut stopping, mut pause) = (false, false);
+    // Set once a new shift may have the queue.
+    let mut finishing: Option<Finishing> = None;
     // Held together with other shifts, and let go while new jobs wait for an update.
     let mut tools = take_tools(queue.state)?;
     let mut digest = hash(pool)?;
@@ -1269,6 +1321,9 @@ fn consume(
                         "job changed during execution"
                     );
                     let receipt = queue.dropped(receipt)?;
+                    if let Some(finishing) = &finishing {
+                        finishing.keep(&names(&active))?;
+                    }
                     // Notify only after the receipt exposing the free slot is durable.
                     signals.released.store(true, Ordering::Release);
                     let peer_finished = releases > slot.releases_at_start;
@@ -1315,7 +1370,7 @@ fn consume(
                 // Say so where everyone looks, unless somebody deleted it all.
                 if queue.dir.exists() {
                     let _edit = queue.edit()?;
-                    queue.drain(false)?;
+                    queue.drain(false, false)?;
                 }
             }
             let ends = cancelled.load(Ordering::Acquire)
@@ -1329,6 +1384,22 @@ fn consume(
             stopping = stopping || ends || pause;
             if stopping && active.is_empty() {
                 break;
+            }
+            if finishing.is_some() {
+                ready.extend(notices.recv_timeout(Duration::from_millis(500)));
+                continue;
+            }
+            if stopping && queue.hand_over_requested()? {
+                // What looks for work or answers questions would do it twice.
+                cancelled.store(true, Ordering::Release);
+                if producers.is_empty() && signals.looks.load(Ordering::Acquire) == 0 {
+                    beside = Beside::quiet(pool, opts);
+                    crate::again::leave();
+                    let _edit = queue.edit()?;
+                    finishing = Some(Finishing::new(queue, &names(&active))?);
+                    drop(signals.consumer.lock().expect("lock of the queue").take());
+                    continue;
+                }
             }
             let holding = queue.holding()?;
             if holding && active.is_empty() && producers.is_empty() {
@@ -1418,6 +1489,8 @@ fn consume(
                 // Skip incompatible work before any provider account is polled.
                 let mut jobs = Vec::new();
                 let calls = Ledger::load(queue.state)?;
+                // Before the receipts, so that one which is not here any more is final.
+                let elsewhere = queue.finishing();
                 let entries = queue.active_entries()?;
                 let ids: BTreeSet<_> = entries.iter().map(|e| e.id.as_str()).collect();
                 meter_keys.retain(|id, _| ids.contains(id.as_str()));
@@ -1433,6 +1506,7 @@ fn consume(
                         continue;
                     }
                     if (!timed && paused.contains(&e.id))
+                        || elsewhere.contains(&e.id)
                         || active.iter().any(|a| a.entry.id == e.id)
                         // A child receipt can appear before the plan has
                         // acknowledged it. Avoid caching a blocked result

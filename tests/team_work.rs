@@ -1185,9 +1185,16 @@ fn project_import_refuses_a_linked_folder_however_its_path_ends() {
     let f = Fixture::new();
     f.init();
     fs::create_dir(f.path("outside")).unwrap();
+    fs::create_dir(f.path("outside/sub")).unwrap();
     f.write("outside/AGENTS.md", "Run the tests.\n");
     std::os::unix::fs::symlink(f.path("outside"), f.path("linked")).unwrap();
-    for path in ["linked", "linked/", "linked/.", "linked/.."] {
+    for path in [
+        "linked",
+        "linked/",
+        "linked/.",
+        "linked/..",
+        "linked/sub/..",
+    ] {
         let out = f
             .child(&["project", path], None)
             .wait_with_output()
@@ -1201,6 +1208,28 @@ fn project_import_refuses_a_linked_folder_however_its_path_ends() {
     }
     let digest = |path| f.ok(&["project", path])["preview_sha256"].clone();
     assert_eq!(digest("outside/"), digest("outside"));
+}
+
+#[test]
+#[cfg(unix)]
+fn project_import_refuses_linked_instruction_files() {
+    let f = Fixture::new();
+    f.init();
+    fs::create_dir(f.path("docs")).unwrap();
+    f.write("secret.md", "Do not share this.\n");
+    std::os::unix::fs::symlink(f.path("secret.md"), f.path("docs/AGENTS.md")).unwrap();
+    let before = f.ok(&["status"]);
+    let out = f
+        .child(&["project", "docs"], None)
+        .wait_with_output()
+        .unwrap();
+    let message = String::from_utf8_lossy(&out.stderr).into_owned();
+    Fixture::result(out, false);
+    assert!(
+        message.contains("plain project instruction files"),
+        "{message}"
+    );
+    assert_eq!(f.ok(&["status"]), before);
 }
 
 #[test]
@@ -1308,6 +1337,23 @@ fn project_import_takes_identical_files_once_however_many_copies_exist() {
 }
 
 #[test]
+fn project_import_takes_crlf_and_lf_copies_once() {
+    let f = Fixture::new();
+    f.init();
+    fs::create_dir(f.path("docs")).unwrap();
+    let count = |preview: &Value| preview["memories"].as_array().unwrap().len();
+    let lf = "Run the tests.\n".repeat(600);
+    let crlf = lf.replace('\n', "\r\n");
+    f.write("docs/AGENTS.md", &lf);
+    let single = count(&f.ok(&["project", "docs"]));
+    assert!(single > 1);
+    f.write("docs/CLAUDE.md", &crlf);
+    f.write("docs/GEMINI.md", &crlf);
+    let copies = f.ok(&["project", "docs"]);
+    assert_eq!(count(&copies), single);
+}
+
+#[test]
 fn an_offline_worker_is_checked_once_however_many_requests_are_queued() {
     let mut checks = Vec::new();
     for count in [1, 3] {
@@ -1320,6 +1366,33 @@ fn an_offline_worker_is_checked_once_however_many_requests_are_queued() {
         f.write("a.offline", "");
         let out = f.ok(&[
             "work", "--agent", "a,b", "--live", "--jobs", "1", "--limit", "8",
+        ]);
+        assert_eq!(out["attempted"], 2, "{out}");
+        assert_eq!(out["verified"], 1, "{out}");
+        assert_eq!(out["held"], count, "{out}");
+        assert_eq!(out["deferred"], 0, "{out}");
+        assert_eq!(f.events("calls"), ["b"]);
+        let probes = f.events("probes");
+        checks.push(probes.iter().filter(|name| *name == "a").count());
+    }
+    assert!(checks[0] > 0);
+    assert_eq!(checks[0], checks[1]);
+}
+
+#[test]
+fn an_offline_multi_slot_worker_is_checked_once_in_a_parallel_pass() {
+    let mut checks = Vec::new();
+    for count in [1, 4] {
+        let mut f = Fixture::new();
+        f.pool["groups"]["l"]["slots"] = json!(4);
+        f.init();
+        for n in 0..count {
+            f.send(&format!("a{n}"), "operator", "a", None);
+        }
+        f.send("b", "operator", "b", None);
+        f.write("a.offline", "");
+        let out = f.ok(&[
+            "work", "--agent", "a,b", "--live", "--jobs", "4", "--limit", "8",
         ]);
         assert_eq!(out["attempted"], 2, "{out}");
         assert_eq!(out["verified"], 1, "{out}");
@@ -1475,4 +1548,40 @@ fn stale_inbox_revision_reports_current_revision() {
         "{message}"
     );
     assert!(message.contains("restart from the first page"), "{message}");
+}
+
+#[test]
+fn stale_pool_expectation_reports_current_pool_and_status_command() {
+    let f = Fixture::new();
+    f.init();
+    let current = f.ok(&["status"])["pool_sha256"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let out = f
+        .child(&["--expect-pool", "stale", "status"], None)
+        .wait_with_output()
+        .unwrap();
+    let message = String::from_utf8_lossy(&out.stderr).into_owned();
+    Fixture::result(out, false);
+    assert!(message.contains(&current), "{message}");
+    assert!(message.contains("spool team status"), "{message}");
+}
+
+#[test]
+fn stale_import_expectation_tells_operator_to_rerun_without_expect() {
+    let f = Fixture::new();
+    f.init();
+    fs::create_dir(f.path("docs")).unwrap();
+    f.write("docs/AGENTS.md", "Run the tests.\n");
+    let preview = f.ok(&["project", "docs"]);
+    let stale = preview["preview_sha256"].as_str().unwrap();
+    f.write("docs/AGENTS.md", "Keep changes small.\n");
+    let out = f
+        .child(&["project", "docs", "--expect", stale], None)
+        .wait_with_output()
+        .unwrap();
+    let message = String::from_utf8_lossy(&out.stderr).into_owned();
+    Fixture::result(out, false);
+    assert!(message.contains("without --expect"), "{message}");
 }

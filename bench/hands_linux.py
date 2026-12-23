@@ -3,6 +3,10 @@
 import sys
 
 
+DRAG_TARGET = "application/x-spool-shop-order"
+DRAG_ORDER = b"sample-order"
+
+
 def toolkit():
     import gi
 
@@ -35,6 +39,8 @@ class Shop:
         self.status = gtk.Label(label="No order")
         content.pack_start(self.status, False, False, 0)
 
+        content.pack_start(self.drag_area(), False, False, 0)
+
         scroll = gtk.ScrolledWindow()
         self.items = gtk.ListBox()
         self.items.get_accessible().set_name("Items")
@@ -50,6 +56,43 @@ class Shop:
         self.dialog = None
         self.second = None
         self.window.connect("destroy", self.close_children)
+
+    def drag_area(self):
+        from gi.repository import Gdk
+
+        gtk = self.gtk
+        area = gtk.Box(spacing=8)
+        self.drag_source = gtk.EventBox()
+        self.drag_source.add(gtk.Label(label="Sample order", margin=4))
+        self.drop_target = gtk.EventBox()
+        self.drop_target.add(gtk.Label(label="Drop here", margin=4))
+        area.pack_start(self.drag_source, True, True, 0)
+        area.pack_start(self.drop_target, True, True, 0)
+        targets = [gtk.TargetEntry.new(DRAG_TARGET, gtk.TargetFlags.SAME_APP, 0)]
+        self.drag_source.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, targets, Gdk.DragAction.COPY)
+        self.drop_target.drag_dest_set(
+            gtk.DestDefaults.MOTION | gtk.DestDefaults.HIGHLIGHT, targets, Gdk.DragAction.COPY
+        )
+        self.drag_source.connect("drag-data-get", self.drag_order)
+        self.drop_target.connect("drag-drop", self.request_order)
+        self.drop_target.connect("drag-data-received", self.receive_order)
+        return area
+
+    def drag_order(self, _source, _context, data, _info, _time):
+        data.set(data.get_target(), 8, DRAG_ORDER)
+
+    def request_order(self, widget, context, _x, _y, time):
+        target = widget.drag_dest_find_target(context)
+        if target is None:
+            return False
+        widget.drag_get_data(context, target, time)
+        return True
+
+    def receive_order(self, _target, context, _x, _y, data, _info, time):
+        accepted = data.get_data() == DRAG_ORDER
+        if accepted:
+            self.set_status("Sample order dropped")
+        self.gtk.drag_finish(context, accepted, False, time)
 
     def add_order(self, _button):
         if self.dialog is not None:

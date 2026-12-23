@@ -1232,3 +1232,26 @@ sys.exit(1)
         "{stdout:?}"
     );
 }
+
+#[test]
+fn usage_snapshot_builds_collected_window_set_once() {
+    let f = Fixture::new();
+    let usage = f.usage();
+    assert_eq!(usage["windows"]["account"]["reads"], true);
+    assert_eq!(usage["windows"]["day"]["reads"], true);
+    assert_eq!(usage["windows"]["other"]["reads"], false);
+    assert_eq!(usage["windows"]["month"]["reads"], false);
+    let source = include_str!("../src/meter.rs");
+    let snapshot_fn = source
+        .split("pub(crate) fn snapshot(")
+        .nth(1)
+        .unwrap()
+        .split("\n}\n")
+        .next()
+        .unwrap();
+    assert_eq!(
+        snapshot_fn.matches("collected(pool,").count(),
+        0,
+        "{snapshot_fn}"
+    );
+}

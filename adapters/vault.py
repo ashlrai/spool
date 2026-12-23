@@ -17,6 +17,7 @@ from http.server import BaseHTTPRequestHandler
 import json
 from pathlib import Path
 import re
+import select
 import socket
 import socketserver
 import ssl
@@ -65,23 +66,30 @@ def connect(host, timeout=600):
 
 def forms(secret):
     """The key itself, and the encodings a careless program often prints."""
+    pct = lambda fmt: "".join(chr(b) if chr(b).isalnum() or chr(b) in "-_.~" else fmt % b for b in secret).encode()
     found = {secret, secret.hex().encode(), secret.hex().upper().encode(),
              base64.b64encode(secret), base64.b64encode(secret).rstrip(b"="),
-             "".join(chr(b) if chr(b).isalnum() or chr(b) in "-_.~" else f"%{b:02X}" for b in secret).encode()}
+             pct("%%%02X"), pct("%%%02x")}
     return [form for form in found if len(form) >= 6]
 
 
 @functools.cache
 def table(pairs):
     """Every encoding of these keys. A reply used to rebuild this for each header."""
-    return tuple((form, f"[{name}]".encode()) for name, secret in pairs for form in forms(secret.encode()))
+    entries = [(form, f"[{name}]".encode()) for name, secret in pairs for form in forms(secret.encode())]
+    entries.sort(key=lambda item: len(item[0]), reverse=True)
+    return tuple(entries)
 
 
 class Scrub:
     """Replace keys in a stream. Only an ending that may start a key waits."""
 
-    def __init__(self, keys):
-        self.keys = table(tuple((k["name"], k["secret"]) for k in keys))
+    def __init__(self, keys, extra=()):
+        entries = table(tuple((k["name"], k["secret"]) for k in keys))
+        if extra:
+            more = [(form, f"[{k['name']}]".encode()) for k in extra for form in forms(k["secret"].encode())]
+            entries = tuple(sorted((*entries, *more), key=lambda item: len(item[0]), reverse=True))
+        self.keys = entries
         self.rest = b""
 
     def feed(self, data, last=False):
@@ -105,7 +113,9 @@ def unlock(keys, host, headers):
         for k in keys:
             if k["ticket"] in text:
                 if host not in k["hosts"]:
-                    raise Refused(403, f"{k['name']} may not go to {host}")
+                    allowed = ", ".join(sorted(k["hosts"]))
+                    why = f"{k['name']} may only go to {allowed}, not {host}" if allowed else f"{k['name']} has no allowed hosts"
+                    raise Refused(403, why)
                 text = text.replace(k["ticket"], k["secret"])
                 used.append(k)
         return text
@@ -221,14 +231,14 @@ class Door(BaseHTTPRequestHandler):
         kept = [(n, v) for n, v in self.headers.items() if n.lower() not in drop]
         # Some clients send letters outside ASCII as they are.
         path = "/" + re.sub(r"[^\x00-\x7f]", lambda c: f"%{ord(c[0]):02X}", rest)
-        chunked = "chunked" in self.headers.get("Transfer-Encoding", "").lower()
+        chunked = any("chunked" in v.lower() for v in self.headers.get_all("Transfer-Encoding", ()))
         lengths = self.headers.get_all("Content-Length", ())
         if len(set(lengths)) > 1 or any(not re.fullmatch(r"[0-9]+", v) for v in lengths):
             raise Refused(400, "the Content-Length header is not valid")
-        length = lengths[0] if lengths else None
         # This notes the key as used, so every other refusal comes first.
         headers, pairs = unlock(self.keys, host, kept)
-        upstream = connect(host)
+        upstream = self.server.borrow(host)
+        keep = False
         try:
             upstream.putrequest(self.command, path, skip_host=True)
             upstream.putheader("Host", host)
@@ -236,8 +246,8 @@ class Door(BaseHTTPRequestHandler):
                 upstream.putheader(name, value)
             if chunked:
                 upstream.putheader("Transfer-Encoding", "chunked")
-            elif length:
-                upstream.putheader("Content-Length", str(int(length)))
+            elif lengths:
+                upstream.putheader("Content-Length", str(int(lengths[0])))
             upstream.endheaders()
             gone = False
 
@@ -257,20 +267,35 @@ class Door(BaseHTTPRequestHandler):
                 send(b"0\r\n\r\n")
             try:
                 answer = upstream.getresponse()
-            except (ConnectionError, http.client.HTTPException):
+            except (ConnectionError, ssl.SSLEOFError, http.client.HTTPException):
                 # It was reached, so asking again could repeat work.
                 raise Refused(502, "the service gave no answer, and may still have acted on the request") from None
             # A service may quote any key it knows, not only the one it was sent.
-            self.back(answer, host, [*self.keys, *pairs])
+            self.back(answer, host, pairs)
+            keep = not gone and not answer.will_close and answer.isclosed()
         finally:
-            upstream.close()
+            if keep:
+                self.server.give_back(host, upstream)
+            else:
+                upstream.close()
 
-    def back(self, answer, host, secret):
-        clean = lambda text: Scrub(secret).feed(text.encode("latin-1", "replace"), True).decode("latin-1")
+    def back(self, answer, host, extra=()):
         empty = self.command == "HEAD" or answer.status in (204, 304)
+        lengths = answer.headers.get_all("Content-Length", ())
+        codings = answer.headers.get_all("Transfer-Encoding", ())
+        if (
+            len(set(lengths)) > 1
+            or any(not re.fullmatch(r"[0-9]+", v) for v in lengths)
+            or len(codings) > 1
+            or (lengths and codings)
+            or any(v.strip().lower() != "chunked" for v in codings)
+        ):
+            raise Refused(502, "the service sent an answer whose length was not clear")
         # Some services compress without being asked, and a key would pass unseen.
         if not empty and (answer.getheader("Content-Encoding") or "identity").strip().lower() != "identity":
             raise Refused(502, "the service sent a compressed answer, where a key could not be seen")
+        scrub = Scrub(self.keys, extra) if extra else Scrub(self.keys)
+        clean = lambda text: scrub.feed(text.encode("latin-1", "replace"), True).decode("latin-1")
         stream = not empty and self.request_version != "HTTP/1.0"
         drop = HOP | {n.strip().lower() for n in answer.getheader("Connection", "").split(",")}
         self.started = True
@@ -292,8 +317,8 @@ class Door(BaseHTTPRequestHandler):
             self.close_connection = True
         self.end_headers()
         if empty:
+            answer.read()
             return
-        scrub = Scrub(secret)
         while True:
             data = answer.read1(CHUNK)
             if not data and answer.length:
@@ -318,6 +343,43 @@ class Server(socketserver.ThreadingTCPServer):
     # Agents ask many things at once. The usual five in line turns some away.
     request_queue_size = 512
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.pool = {}
+        self.pool_lock = threading.Lock()
+
+    def borrow(self, host):
+        with self.pool_lock:
+            idle = self.pool.get(host)
+            while idle:
+                conn = idle.pop()
+                if conn.sock is not None:
+                    try:
+                        ready, _, _ = select.select([conn.sock], [], [], 0)
+                    except (OSError, TypeError, ValueError):
+                        ready = True
+                    if not ready:
+                        return conn
+                conn.close()
+        return connect(host)
+
+    def give_back(self, host, conn):
+        if conn.sock is not None:
+            with self.pool_lock:
+                idle = self.pool.setdefault(host, [])
+                if len(idle) < 16:
+                    idle.append(conn)
+                    return
+        conn.close()
+
+    def server_close(self):
+        with self.pool_lock:
+            for idle in self.pool.values():
+                for conn in idle:
+                    conn.close()
+            self.pool.clear()
+        super().server_close()
+
     def handle_error(self, *_):
         pass
 
@@ -327,7 +389,24 @@ def serve(keys):
 
 
 def main():
-    server = serve(json.loads(sys.stdin.readline())["keys"])
+    try:
+        keys = json.loads(sys.stdin.readline())["keys"]
+        if not isinstance(keys, list) or any(
+            not isinstance(key, dict)
+            or any(not isinstance(key.get(field), str) for field in ("name", "secret", "ticket", "mark"))
+            or not isinstance(key.get("hosts"), list)
+            or any(not isinstance(host, str) for host in key["hosts"])
+            for key in keys
+        ):
+            raise TypeError
+    except (json.JSONDecodeError, KeyError, TypeError):
+        print(
+            "Spool vault: expected one line of JSON with a keys list; "
+            "each key needs name, secret, ticket, hosts and mark",
+            file=sys.stderr,
+        )
+        raise SystemExit(1) from None
+    server = serve(keys)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print(server.server_address[1], flush=True)
     sys.stdin.read()

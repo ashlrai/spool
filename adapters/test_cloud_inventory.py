@@ -210,6 +210,35 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(env["HOME"], str(home))
         self.assertEqual(env["CLAUDE_CONFIG_DIR"], str(home))
 
+    def test_repeated_child_environments_render_the_search_path_once(self):
+        renders = []
+
+        class Entry:
+            def __str__(self):
+                renders.append(1)
+                return "/spool-bin"
+
+        with patch.object(cloud, "SEARCH", (Entry(),)):
+            for _ in range(16):
+                env = cloud.environment(self.root)
+        self.assertEqual(len(renders), 1)
+        self.assertEqual(env["PATH"], "/spool-bin")
+
+    def test_repeated_child_environments_validate_systemroot_once(self):
+        validations = []
+        fullmatch = cloud.re.fullmatch
+
+        def match(pattern, text):
+            validations.append((pattern, text))
+            return fullmatch(pattern, text)
+
+        with patch.dict(os.environ, SystemRoot=str(self.root)), \
+                patch.object(cloud, "WINDOWS", True), \
+                patch.object(cloud.re, "fullmatch", match):
+            for _ in range(16):
+                cloud.environment(self.root)
+        self.assertEqual(len(validations), 1)
+
     def test_bounded_subprocess_reader_and_invalid_arguments(self):
         together.outside(self, "Another one")
         for code, errors in [("print('x'*10000)",cloud.Invalid), ("import sys;sys.exit(4)",OSError),
@@ -434,6 +463,192 @@ class InventoryTests(unittest.TestCase):
             self.assertEqual(flags, {"cloud"})
             with self.assertRaises(cloud.Invalid):
                 cloud.help_fields("Usage: other.exe [OPTIONS]\n", "codex")
+
+    def test_windows_timeout_ignores_untrusted_systemroot(self):
+        real = subprocess.Popen
+        for bad in ("", "relative", r"\\evil\share"):
+            started = []
+
+            def popen(*args, **kw):
+                started.append(real(*args, **kw))
+                return started[-1]
+
+            with patch.dict(os.environ, SystemRoot=bad), \
+                    patch.object(cloud, "WINDOWS", True), patch.object(cloud, "MAC", False), \
+                    patch.object(subprocess, "CREATE_NO_WINDOW", 0, create=True), \
+                    patch.object(subprocess, "Popen", popen), \
+                    patch.object(subprocess, "run", return_value=None) as kill:
+                with self.assertRaises((TimeoutError, FutureTimeout)):
+                    cloud.run(sys.executable, ["-I", "-S", "-c", "import time;time.sleep(10)"],
+                              self.root, time.monotonic() + 0.2)
+            child, = started
+            self.assertNotEqual(child.wait(timeout=5), 0)
+            self.assertEqual(kill.call_args[0][0][0], str(Path(r"C:\Windows") / "System32/taskkill.exe"))
+
+    def test_windows_environment_ignores_untrusted_systemroot(self):
+        for bad in ("", "relative", r"\\evil\share"):
+            with patch.dict(os.environ, SystemRoot=bad), patch.object(cloud, "WINDOWS", True):
+                self.assertNotIn("SystemRoot", cloud.environment(self.root))
+
+    def test_unreadable_windows_exe_does_not_hide_cmd_shim_in_same_folder(self):
+        shim = self.root / "codex.cmd"
+        shim.write_bytes(b"never execute")
+        shim.chmod(0o700)
+        real = Path.is_file
+
+        def is_file(file):
+            if file == self.root / "codex.exe":
+                raise PermissionError(13, "Permission denied")
+            return real(file)
+
+        with patch.object(cloud, "WINDOWS", True), patch.object(Path, "is_file", is_file):
+            self.assertEqual(cloud.executable("codex"), shim)
+
+    def test_mac_freefall_on_path_skips_app_bundle_checks(self):
+        path = self.root / "freefall"
+        path.write_bytes(b"never execute")
+        path.chmod(0o700)
+        checked = []
+        real = Path.is_file
+
+        def is_file(file):
+            checked.append(file)
+            return real(file)
+
+        with patch.object(cloud, "MAC", True), patch.object(cloud, "WINDOWS", False), \
+                patch.object(Path, "is_file", is_file):
+            self.assertTrue(cloud.computer_use()["freefall"])
+        self.assertFalse(any("Freefall.app" in str(file) for file in checked))
+
+    def test_repeated_macos_runs_check_sandbox_exec_once(self):
+        checks = []
+
+        class FakeStream:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, n):
+                return b"ok"
+
+        class FakeChild:
+            pid = 42
+            returncode = 0
+            stdout = FakeStream()
+
+            def wait(self, timeout=None):
+                return 0
+
+        def is_file(path):
+            checks.append(path)
+            return path.as_posix() == "/usr/bin/sandbox-exec"
+
+        with patch.object(cloud, "MAC", True), patch.object(cloud, "WINDOWS", False), \
+                patch.object(Path, "is_file", is_file), \
+                patch.object(os, "killpg", create=True), \
+                patch.object(cloud.signal, "SIGKILL", 9, create=True), \
+                patch.object(subprocess, "Popen", return_value=FakeChild()):
+            for _ in range(4):
+                self.assertEqual(cloud.run(self.root / "codex", ["--version"], self.root,
+                                           time.monotonic() + 5), "ok")
+        self.assertEqual(checks, [Path("/usr/bin/sandbox-exec")])
+
+    def test_help_commands_are_normalized_to_lowercase(self):
+        _, commands = cloud.help_fields(
+            "Usage: codex [OPTIONS]\nCommands:\n  Exec  Run\n  CLOUD  Cloud\n",
+            "codex",
+        )
+        self.assertEqual(commands, {"exec", "cloud"})
+
+    def test_command_rows_with_positional_arguments_are_commands(self):
+        text = "Usage: codex\nCommands:\n  exec <prompt>   Run\n  help [command]  Help"
+        _, commands = cloud.help_fields(text, "codex")
+        self.assertEqual(commands, {"exec", "help"})
+        row = self.inspect("codex", "Commands:\n  exec <prompt>   Run non-interactively", {
+            ("exec", "--help"): "Usage: codex exec [OPTIONS]\n      --json",
+        })
+        self.assertEqual(row["evidence"], ["codex_exec", "codex_json"])
+        self.assertIn(("exec", "--help"), self.calls)
+
+    def test_windows_computer_use_ignores_unc_localappdata(self):
+        checked = []
+        real = Path.is_file
+
+        def is_file(file):
+            checked.append(file)
+            return real(file)
+
+        for bad in (r"\\evil\share", "//evil/share"):
+            with patch.dict(os.environ, LOCALAPPDATA=bad), \
+                    patch.object(cloud, "MAC", False), patch.object(cloud, "WINDOWS", True), \
+                    patch.object(Path, "is_file", is_file):
+                self.assertFalse(cloud.computer_use()["chatgpt_desktop"])
+        self.assertFalse(any("evil" in str(file) for file in checked))
+
+    def test_executable_checks_duplicate_path_entries_once(self):
+        missing = self.root / "missing"
+        checked = []
+
+        def is_file(file):
+            checked.append(file)
+            return False
+
+        with patch.object(cloud, "SEARCH", (missing,) * 16), \
+                patch.object(cloud, "WINDOWS", False), patch.object(Path, "is_file", is_file):
+            self.assertIsNone(cloud.executable("codex"))
+        self.assertEqual(checked, [missing / "codex"])
+
+    def test_unreadable_sandbox_exec_does_not_fail_macos_run(self):
+        seen = {}
+
+        class FakeStream:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, n):
+                return b"ok"
+
+        class FakeChild:
+            pid = 42
+            returncode = 0
+            stdout = FakeStream()
+
+            def wait(self, timeout=None):
+                return 0
+
+        def popen(argv, **kw):
+            seen["argv"] = argv
+            return FakeChild()
+
+        def is_file(path):
+            raise PermissionError(13, "Permission denied")
+
+        with patch.object(cloud, "MAC", True), patch.object(cloud, "WINDOWS", False), \
+                patch.object(Path, "is_file", is_file), \
+                patch.object(os, "killpg", create=True), \
+                patch.object(cloud.signal, "SIGKILL", 9, create=True), \
+                patch.object(subprocess, "Popen", side_effect=popen):
+            self.assertEqual(cloud.run(self.root / "codex", ["--version"], self.root,
+                                       time.monotonic() + 5), "ok")
+        self.assertEqual(seen["argv"], [str(self.root / "codex"), "--version"])
+
+    def test_mac_computer_use_ignores_relative_home(self):
+        checked = []
+
+        def is_file(file):
+            checked.append(file)
+            return False
+
+        with patch.object(cloud, "MAC", True), patch.object(cloud, "WINDOWS", False), \
+                patch.object(Path, "home", return_value=Path("relative")), \
+                patch.object(Path, "is_file", is_file):
+            self.assertFalse(cloud.computer_use()["chatgpt_desktop"])
+        self.assertFalse(any("relative" in str(file) for file in checked))
 
 
 if __name__ == "__main__":

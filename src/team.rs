@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 use state::{Agent, Memory, Message, Team, edit, key, load, text_ok};
 use std::{
     collections::BTreeSet,
+    fs,
     io::{self, Read},
     path::{Path, PathBuf},
 };
@@ -176,6 +177,14 @@ fn message() -> Result<String> {
     ensure!(text_ok(&data.text), "expected 1–4096 bytes of plain text");
     Ok(data.text)
 }
+fn plain_instructions(root: &Path) -> Result<()> {
+    for name in ["AGENTS.md", "CLAUDE.md", "GEMINI.md"] {
+        let linked = fs::symlink_metadata(root.join(name))
+            .is_ok_and(|metadata| metadata.file_type().is_symlink());
+        ensure!(!linked, "expected plain project instruction files");
+    }
+    Ok(())
+}
 fn get(pool: &Pool, state: &Path) -> Result<Team> {
     load(pool, state)?.context("initialize the team first")
 }
@@ -193,7 +202,8 @@ pub fn run(pool: &Pool, state: &Path, opts: Options, path: &Path) -> Result<Valu
     let scope = hash(pool)?;
     ensure!(
         opts.expect_pool.as_ref().is_none_or(|s| s == &scope),
-        "pool changed, review the connected team"
+        "pool changed (now {}); run `spool team status` to review the connected team",
+        scope
     );
     match opts.command {
         Action::Proposal(command) => proposal::run(pool, state, path, command),
@@ -254,6 +264,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options, path: &Path) -> Result<Valu
             sources::apply(pool, state, sources::read_export(&path)?, expect)
         }
         Action::Project { root, expect } => {
+            plain_instructions(&root)?;
             sources::apply(pool, state, sources::project(&root)?, expect)
         }
         Action::Brief {
@@ -369,14 +380,20 @@ pub(crate) fn mail(pool: &Pool, state: &Path) -> Result<Value> {
     let Some(team) = load(pool, state)? else {
         return Ok(Value::Null);
     };
-    let sent = team.messages.values().filter(|m| m.from == OPERATOR);
-    let answered: BTreeSet<_> = sent.filter_map(|m| m.reply_to.as_ref()).collect();
+    let answered: BTreeSet<_> = team
+        .messages
+        .values()
+        .filter(|m| m.from == OPERATOR)
+        .filter_map(|m| m.reply_to.as_ref())
+        .collect();
     let waits = |(id, m): &(&String, &Message)| {
         m.to == OPERATOR && m.acknowledged_at.is_none() && !answered.contains(id)
     };
     let message = |(id, m): (_, &Message)| json!({"id":id,"from":m.from,"at":m.at,"text":m.text,"reply":m.reply_to.is_some()});
-    let proposed = team.proposals.iter();
-    let proposed = proposed.filter(|(_, p)| p.event() == "proposal_submitted");
+    let proposed = team
+        .proposals
+        .iter()
+        .filter(|(_, p)| p.event() == "proposal_submitted");
     Ok(json!({
         "messages":team.messages.iter().filter(waits).map(message).collect::<Vec<_>>(),
         "proposals":proposed.map(|(id, p)| json!({"id":id,"from":p.agent,"at":p.created_at}))

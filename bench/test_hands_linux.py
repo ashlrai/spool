@@ -7,7 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import hands_linux
 
@@ -84,6 +84,32 @@ class ShopTests(unittest.TestCase):
         shop.details.clicked()
         self.assertIsNot(shop.second, second)
         self.assertEqual(shop.second.get_child().get_text(), "Selected Item 60")
+
+    def test_drag_source_and_drop_target_copy_only_the_sample_order(self):
+        from gi.repository import Gdk
+
+        shop = self.shop
+        target = Gdk.Atom.intern("application/x-spool-shop-order", False)
+        self.assertTrue(shop.drag_source.drag_source_get_target_list().find(target)[0])
+        self.assertTrue(shop.drop_target.drag_dest_get_target_list().find(target)[0])
+        data = Mock()
+        data.get_target.return_value = target
+        shop.drag_order(shop.drag_source, None, data, 0, 0)
+        data.set.assert_called_once_with(target, 8, b"sample-order")
+        drop = Mock()
+        context = object()
+        drop.drag_dest_find_target.return_value = None
+        self.assertFalse(shop.request_order(drop, context, 0, 0, 17))
+        drop.drag_get_data.assert_not_called()
+        drop.drag_dest_find_target.return_value = target
+        self.assertTrue(shop.request_order(drop, context, 0, 0, 17))
+        drop.drag_get_data.assert_called_once_with(context, target, 17)
+        for payload, accepted in [(b"", False), (b"other-order", False), (b"sample-order", True)]:
+            with self.subTest(payload=payload), patch.object(self.gtk, "drag_finish") as finish:
+                data.get_data.return_value = payload
+                shop.receive_order(shop.drop_target, context, 0, 0, data, 0, 17)
+                finish.assert_called_once_with(context, accepted, False, 17)
+                self.assertEqual(shop.status.get_text(), "Sample order dropped" if accepted else "No order")
 
 
 def children(node):

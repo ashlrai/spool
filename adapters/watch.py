@@ -27,6 +27,8 @@ REFUSALS = {
     "missing": "restore it or correct its path, then restart watch",
     "invalid": "correct its JSON or version, then restart watch",
     "trusted_input_changed": "review or revert the change, then restart watch",
+    "invalid_reply": "point --spool at a compatible spool executable, then restart watch",
+    "not_executable": "make it executable or point --spool at a spool executable, then restart watch",
 }
 
 
@@ -42,6 +44,13 @@ def locate(path, kind):
         return path.resolve(strict=True)
     except FileNotFoundError:
         raise Refused("missing", kind) from None
+
+
+def contained(parent, name, kind):
+    candidate = parent / name
+    require(candidate.resolve().is_relative_to(parent))
+    require((found := locate(candidate, kind)).is_relative_to(parent))
+    return candidate, found
 
 
 def event(name, **fields):
@@ -94,6 +103,8 @@ class Pins:
         if path in self.files:
             return self.files[path][0]
         target = locate(path, kind)
+        if not target.is_file():
+            raise Refused("missing", kind)
         self.files[path] = (target, *fingerprint(target), kind)
         return target
 
@@ -112,70 +123,98 @@ class Pins:
                     self.files[path] = (target, now, digest, kind)
             except (OSError, ValueError, RuntimeError):
                 raise Refused("trusted_input_changed", kind) from None
+            if kind == "spool" and not os.access(target, os.X_OK):
+                raise Refused("not_executable", "spool")
 
 
 class Mission:
-    def __init__(self, path, pins):
+    def __init__(self, path, pins, seen):
         self.path = pins.pin(path, "mission")
+        before = pins.files[path][1]
+        fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(fd)
+            require(stat.S_ISREG(info.st_mode) and (info.st_dev, info.st_ino) == before[:2])
+            raw = stream.read(MAX + 1)
+        require(stamp(self.path) == before)
         try:
-            require(self.path.stat().st_size <= MAX)
-            spec = decode(self.path.read_bytes())
+            require(len(raw) <= MAX)
+            spec = decode(raw)
+            files, checks = spec["files"], spec.get("verify_files", [])
+            require(isinstance(spec["root"], str) and isinstance(files, list))
+            require(isinstance(checks, list) and 1 <= len(files) <= 512)
+            require(all(isinstance(p, str) for p in files + checks))
         except (ValueError, KeyError, TypeError):
             raise Refused("invalid", "mission") from None
-        root = self.path.parent / spec["root"]
-        require(root.resolve().is_relative_to(self.path.parent))
-        self.root = pins.roots[root] = locate(root, "source_root")
-        require(self.root.is_relative_to(self.path.parent))
+        root, self.root = contained(self.path.parent, spec["root"], "source_root")
+        parts = self.root.relative_to(self.path.parent).parts
+        if any(part.lower() == ".git" for part in parts):
+            raise Refused("invalid", "mission")
+        pins.roots[root] = self.root
         if not self.root.is_dir():
             raise Refused("missing", "source_root")
-        checks = spec.get("verify_files", [])
-        require(isinstance(checks, list))
         for check in checks:
-            check_path = self.path.parent / check
-            require(check_path.resolve().is_relative_to(self.path.parent))
-            target = locate(check_path, "verify_file")
-            require(target.is_relative_to(self.path.parent))
-            pins.pin(check_path, "verify_file")
-        files = spec["files"]
-        require(isinstance(files, list) and 1 <= len(files) <= 512)
+            # Pin the named path; contained() already checked its resolved target.
+            pins.pin(contained(self.path.parent, check, "verify_file")[0], "verify_file")
         self.sources = []
+        self.dirs = []
+        seen_dirs = {self.root}
         for name in files:
-            require(all(p.lower() not in ("", ".", "..", ".git") for p in name.split("/")))
-            self.sources.append(self.root / name)
-        self.definition = self.last_error = None
+            if not all(p.lower() not in ("", ".", "..", ".git") for p in name.split("/")):
+                raise Refused("invalid", "mission")
+            path = self.root / name
+            self.sources.append(path)
+            parent = path.parent
+            chain = []
+            while parent not in seen_dirs:
+                seen_dirs.add(parent)
+                chain.append(parent)
+                parent = parent.parent
+            self.dirs.extend(reversed(chain))
+        self.definition = self.last_error = self.settled = None
         # One digest per accepted snapshot. Returning to old content needs no queue calls.
         self.sent = set()
         self.cache = pins.cache
-        self.previous = self.sample()
+        self.previous = self.sample(seen)
 
-    def sample(self):
+    def sample(self, seen):
         """Only source files can be transiently absent during an editor save."""
         try:
+            for folder in self.dirs:
+                key = ("dir", folder)
+                if key not in seen:
+                    require(stat.S_ISDIR(folder.lstat().st_mode))
+                    seen[key] = True
             marks = []
             remaining = MAX
             for path in self.sources:
-                require(path.resolve(strict=True) == path)
-                mark = stamp(path)
-                remaining -= mark[2]
+                if path not in seen:
+                    mark = stamp(path)
+                    require(mark[2] <= remaining)
+                    if path not in self.cache or self.cache[path][0] != mark:
+                        self.cache[path] = fingerprint(path)
+                    seen[path] = self.cache[path]
+                entry = seen[path]
+                remaining -= entry[0][2]
                 require(remaining >= 0)
-                if path not in self.cache or self.cache[path][0] != mark:
-                    self.cache[path] = fingerprint(path)
-                marks.append(self.cache[path])
+                marks.append(entry)
             return marks
         except (OSError, ValueError, RuntimeError):
             return None
 
-    def poll(self, app, pins, index):
-        current = self.sample()
+    def poll(self, app, pins, index, seen):
+        current = self.sample(seen)
         previous, self.previous = self.previous, current
         if current is None or (app.once and current != previous):
             return "unstable", 1
+        if current != previous or current == self.settled:
+            return None, 0
         contents = hashlib.sha256(b"".join(digest for _, digest in current)).digest()
-        if current != previous or contents in self.sent:
+        if contents in self.sent:
+            self.settled = current
             return None, 0
 
         def queue(action, *args):
-            pins.check()
             try:
                 result = subprocess.run(
                     [app.spool, "queue", action, self.path, "--pool", app.pool, *args],
@@ -194,12 +233,16 @@ class Mission:
                     raise
                 return None, os.EX_TEMPFAIL
             finally:
+                seen.clear()
                 pins.check()
             if result.returncode:
                 return None, result.returncode if result.returncode > 0 else 128 - result.returncode
-            require(len(result.stdout) <= 65536)
-            data = decode(result.stdout)
-            require(all(re.fullmatch("[0-9a-f]{64}", data[k]) for k in FIELDS))
+            try:
+                require(len(result.stdout) <= 65536)
+                data = decode(result.stdout)
+                require(all(re.fullmatch("[0-9a-f]{64}", data[k]) for k in FIELDS))
+            except (ValueError, KeyError, TypeError):
+                raise Refused("invalid_reply", "spool") from None
             return data, 0
 
         data, code = queue("inspect")
@@ -212,7 +255,7 @@ class Mission:
             raise Refused("trusted_input_changed", "mission")
         pins.pool_hash, self.definition = pool, definition
         # Rust hashed content, so a touch during inspection is not a change.
-        after = self.sample()
+        after = self.sample({})
         if after is None or [digest for _, digest in after] != [digest for _, digest in current]:
             self.previous = None
             return "unstable", 1
@@ -232,9 +275,13 @@ class Mission:
         )
         if code:
             return "add_failed", code
-        require(receipt["id"] == job and all(receipt[k] == data[k] for k in FIELDS))
-        require(receipt["accepted"] is True and type(receipt["duplicate"]) is bool)
+        try:
+            require(receipt["id"] == job and all(receipt[k] == data[k] for k in FIELDS))
+            require(receipt["accepted"] is True and type(receipt["duplicate"]) is bool)
+        except (ValueError, KeyError, TypeError):
+            raise Refused("invalid_reply", "spool") from None
         self.sent.add(contents)
+        self.settled = current
         event("duplicate" if receipt["duplicate"] else "queued", mission=index, id=job)
         return None, 0
 
@@ -263,14 +310,19 @@ def main():
         cli.error("interval")
     pins = Pins()
     app.spool, app.pool = pins.pin(app.spool, "spool"), pins.pin(app.pool, "pool")
-    missions = [Mission(path, pins) for path in app.mission]
-    require(len({m.path for m in missions}) == len(missions))
+    if not os.access(app.spool, os.X_OK):
+        raise Refused("not_executable", "spool")
+    seen = {}
+    missions = [Mission(path, pins, seen) for path in app.mission]
+    if len({m.path for m in missions}) != len(missions):
+        cli.error("mission")
     while True:
         time.sleep(app.interval)
         pins.check()
         failure = 0
+        seen = {}
         for index, mission in enumerate(missions, 1):
-            name, code = mission.poll(app, pins, index)
+            name, code = mission.poll(app, pins, index, seen)
             if code and mission.last_error != (name, code):
                 event(name, mission=index, code=code)
             mission.last_error = (name, code)

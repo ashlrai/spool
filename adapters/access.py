@@ -21,15 +21,16 @@ MAC = sys.platform == "darwin"
 SSH = "SSH_CONNECTION" in os.environ
 PLATFORM = "windows" if WINDOWS else "macos" if MAC else "linux"
 DEADLINE = 12
+NAME = r"[a-z][a-z0-9-]{0,31}"
 VERSION = r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}"
 # Those that have a command which tells it and asks no model.
 COMMANDS = {
-    "codex": ("login", rf"codex-cli {VERSION}"),
-    "claude": ("auth", rf"{VERSION} \(Claude Code\)"),
-    "devin": ("auth", rf"devin {VERSION}(?: \([0-9a-f]{{5,40}}\))?"),
-    "agy": ("login", VERSION),
+    "codex": (("login", "status"), rf"codex-cli {VERSION}"),
+    "claude": (("auth", "status"), rf"{VERSION} \(Claude Code\)"),
+    "devin": (("auth", "status"), rf"devin {VERSION}(?: \([0-9a-f]{{5,40}}\))?"),
+    "agy": (("login", "--status"), VERSION),
     # The first line of its list of models tells it, and asks no model.
-    "grok": ("models", rf"grok {VERSION}(?: \([0-9a-f]{{5,40}}\))?(?: \[[a-z]+\])?"),
+    "grok": (("models",), rf"grok {VERSION}(?: \([0-9a-f]{{5,40}}\))?(?: \[[a-z]+\])?"),
 }
 # Nested shells often repeat PATH entries. Every provider would search them again.
 SEARCH = tuple(dict.fromkeys(p for p in map(Path, os.environ.get("PATH", "").split(os.pathsep))
@@ -51,6 +52,7 @@ def result(state="unknown", evidence="unavailable"):
 
 def executable(name):
     # No relative paths, command interpreters or Windows script shims.
+    require(isinstance(name, str) and re.fullmatch(NAME, name))
     for parent in SEARCH:
         candidate = parent / (name + ".exe" if WINDOWS else name)
         # Path.is_file can raise on an unreadable PATH entry and end the search.
@@ -82,7 +84,7 @@ def environment(folder, status):
     # Identity and help probes use an empty home. Only the exact documented
     # status command can see the host's default profile via the official CLI.
     home = Path.home() if status else folder
-    require(home.is_absolute())
+    require(folder.is_absolute() and home.is_absolute())
     env = dict(PATH=os.pathsep.join(map(str, SEARCH)), HOME=str(home), USERPROFILE=str(home),
                TMPDIR=str(folder), TMP=str(folder), TEMP=str(folder), LANG="C", CI="true",
                DISABLE_AUTOUPDATER="1", DISABLE_UPDATES="1", DISABLE_TELEMETRY="1",
@@ -97,19 +99,19 @@ def environment(folder, status):
         # An env-cleared Claude process can report a false sign-out when
         # USER is missing. Recover the OS identity, never a provider account.
         import pwd
-        user = pwd.getpwuid(os.geteuid()).pw_name
+        try:
+            user = pwd.getpwuid(os.geteuid()).pw_name
+        except KeyError:
+            # A UID that no passwd entry names, as in a container, keeps its number.
+            user = str(os.geteuid())
         env.update(USER=user, LOGNAME=user)
     return env
 
 
-def status_args(tool):
-    group = COMMANDS[tool][0]
-    return (group,) if tool == "grok" else (group, "--status" if tool == "agy" else "status")
-
-
 def run(exe, tool, args, folder, deadline):
-    group = COMMANDS[tool][0]
-    status = args == status_args(tool)
+    status_args = COMMANDS[tool][0]
+    group = status_args[0]
+    status = args == status_args
     require(status or args in (("--version",), ("--help",), (group, "--help")))
     until = min(deadline, time.monotonic() + (5 if status else 3))
     require(until > time.monotonic())
@@ -146,17 +148,12 @@ def run(exe, tool, args, folder, deadline):
         return code, re.sub(r"\x1b\[[0-9;]*m", "", body.decode("utf8")).replace("\r\n", "\n").replace("\r", "\n").strip()
     except Exception:
         if child.returncode is None:
-            try:
-                if WINDOWS:
-                    child.kill()
-                else:
-                    os.killpg(child.pid, signal.SIGKILL)
-            except OSError:
-                pass
-            try:
+            with suppress(OSError):
+                child.kill() if WINDOWS else os.killpg(child.pid, signal.SIGKILL)
+            with suppress(OSError, subprocess.TimeoutExpired):
                 child.wait(timeout=0.25)
-            except (OSError, subprocess.TimeoutExpired):
-                pass
+        with suppress(OSError):
+            child.stdout.close()
         raise
 
 
@@ -198,42 +195,45 @@ def classify(tool, code, text):
         # Devin can exit successfully even when it reports no login.
         require(tool == "devin")
         # The macOS profile intentionally prevents writes to local CLI logs.
-        lines = [line for line in text.splitlines() if not re.fullmatch(
-            r"warning: could not open log file .+operation not permitted \(os error 1\).+", line, re.I)]
+        lines = re.sub(
+            r"(?im)^warning: could not open log file .+operation not permitted \(os error 1\).+(?:\n|$)",
+            "", text).splitlines()
         require(lines)
         first, *rest = lines
         signed_in = first in ("Logged in (via Devin).", "Logged in (via Windsurf).") or bool(
             re.fullmatch(r"(?:Logged in|Authenticated)(?: as .{1,512})?\.?", first))
         require((signed_in and code == 0) or first in ("Not logged in.", "Not logged in"))
-        for line in rest:
-            require(not re.search(r"\b(?:logged in|authenticated|signed in|invalid|expired|revoked|unauthorized|forbidden)\b", line, re.I))
+        if rest:
+            body = "\n".join(rest)
+            require(not re.search(r"\b(?:logged in|authenticated|signed in|invalid|expired|revoked|unauthorized|forbidden)\b", body, re.I))
             # A local login is independent of Devin's optional server lookup.
             # With network disabled the CLI still identifies its login method.
-            if signed_in and re.search(r"failed to fetch from server\W+connection failed\b", line, re.I):
-                continue
+            if signed_in:
+                body = re.sub(r"(?im)^.*failed to fetch from server[^\w\n]+connection failed\b.*$", "", body)
             require(not re.search(r"\b(?:failed|error|denied|unavailable|timeout|locked|offline|unable)\b"
-                                  r"|could not|timed out", line, re.I))
+                                  r"|could not|timed out", body, re.I))
     out = result("signed_in" if signed_in else "signed_out", "status")
     if tool == "claude" and signed_in:
         # Work does not extend it. Its maker asks for a new one three days before the last moment.
         with suppress(KeyError, TypeError, ValueError):
-            last = datetime.strptime(data["loginExpiresAt"], "%Y-%m-%dT%H:%M:%S.%f%z")
+            raw = data["loginExpiresAt"]
+            last = datetime.strptime(raw, "%Y-%m-%dT%H:%M:%S.%f%z" if "." in raw else "%Y-%m-%dT%H:%M:%S%z")
             out["ends_at"] = max(0, int(last.timestamp()) - 3 * 86400)
     return out
 
 
 def advertised(text, usage, name=None):
+    # Devin writes a heading in capitals since 3000.18, indented and without a colon.
+    if usage.split()[0] == "devin":
+        text = re.sub(r"(?m)^ *([A-Z]+)$", r"\1:", text)
     if WINDOWS:
         # Native builds can name themselves after the launched .exe file.
-        text = re.sub(r"(?im)^(usage:\s*[a-z]+)\.exe\b", r"\1", text)
-    # Devin writes a heading in capitals since 3000.18, indented and without a colon.
-    text = re.sub(r"(?m)^ *([A-Z]+)$", r"\1:", text)
+        text = re.sub(r"(?im)^(usage(?::\s*| of )[a-z]+)\.exe\b", r"\1", text)
     agy_root = usage == "agy" and text.startswith("Usage of agy:\n")
     if not agy_root and not re.search(r"(?im)^usage:\s*" + re.escape(usage) + r"(?:[ \t]|$)", text):
         return False
     if name is None:
         return True
-    section = False
     headings = {"commands:", "subcommands:"}
     if usage == "devin":
         headings.add("setup:")
@@ -241,12 +241,11 @@ def advertised(text, usage, name=None):
         headings.add("available subcommands:")
     if usage == "agy login":
         headings = {"flags:"}
-    for line in text.splitlines():
-        if line and not line[0].isspace():
-            section = line.lower() in headings
-        if section and re.match(r"^[ \t]{1,6}" + name + r"(?:\s{2,}|\s+\[options\]|$)", line, re.I):
-            return True
-    return False
+    heading = "|".join(map(re.escape, headings))
+    return bool(re.search(
+        rf"(?im)^(?:{heading})(?:\n(?:[^\S\n].*)?)*\n[ \t]{{1,6}}{re.escape(name)}(?:[^\S\n]{{2,}}|[^\S\n]+\[options\]|$)",
+        text,
+    ))
 
 
 def inspect(tool, deadline):
@@ -255,7 +254,8 @@ def inspect(tool, deadline):
         return result("missing", "missing")
     if tool not in COMMANDS:
         return result(evidence="unsupported")
-    group, version = COMMANDS[tool]
+    args, version = COMMANDS[tool]
+    group = args[0]
     with tempfile.TemporaryDirectory() as temporary:
         # Each command gets its own folder, so no probe sees another's files.
         identity = exe.stat()
@@ -272,7 +272,6 @@ def inspect(tool, deadline):
         # Some CLIs treat an unknown subcommand as a model prompt.
         if not advertised(command("--help")[1], tool, group):
             return result(evidence="unsupported")
-        args = status_args(tool)
         if not advertised(command(group, "--help")[1], f"{tool} {group}", *args[1:]):
             return result(evidence="unsupported")
         return {**classify(tool, *command(*args)), "version": re.search(VERSION, said).group()}
@@ -291,8 +290,9 @@ def observe(names=COMMANDS):
 
 
 if __name__ == "__main__":
-    if not all(re.fullmatch(r"[a-z][a-z0-9-]{0,31}", name) for name in sys.argv[1:]):
-        print("access.py takes names of programs, such as codex. It prints the sign-in status of each as JSON.",
-              file=sys.stderr)
+    if not all(re.fullmatch(NAME, name) for name in sys.argv[1:]):
+        names = ", ".join(COMMANDS)
+        print(f"access.py takes names of programs ({names}), or none to check all. "
+              "It prints the sign-in status of each as JSON.", file=sys.stderr)
         raise SystemExit(2)
     print(json.dumps(observe(sys.argv[1:] or COMMANDS), separators=(",", ":")))

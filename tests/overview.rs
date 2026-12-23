@@ -24,11 +24,27 @@ elif name in ("verify","guard"):
         sys.exit(1)
 elif "--probe" in sys.argv:
     (root / (name + ".probe")).touch()
+    if (root / "probe-width").exists():
+        # Each waits for all the others. Rounds of fewer never get there.
+        want = int((root / "probe-width").read_text())
+        done = root / ("width-" + str(want))
+        marker = root / (name + ".wide")
+        marker.touch()
+        # Before Spool stops a probe, which would leave its marker to the next round.
+        end = time.monotonic() + 4
+        while not done.exists() and time.monotonic() < end:
+            if len(list(root.glob("*.wide"))) >= want:
+                done.touch()
+            time.sleep(0.01)
+        marker.unlink()
     if name == "main" and (root / "probe-cost").exists():
         left = int((root / "remaining").read_text()) - 100
         (root / "remaining").write_text(str(left))
     evidence = "PRIVATE_DIAGNOSTIC" if (root / (name + ".invalid")).exists() else "worker_ready"
-    print(json.dumps(dict(version=1,state="available",evidence=evidence)))
+    reply = dict(version=1,state="available",evidence=evidence)
+    if (root / (name + ".billing")).exists():
+        reply["billing_class"] = (root / (name + ".billing")).read_text().strip()
+    print(json.dumps(reply))
 else:
     req = json.load(sys.stdin)
     with (root / "dispatch").open("a",encoding="utf-8") as out:
@@ -928,6 +944,23 @@ fn doctor_never_probes_workers_whose_saved_window_is_exhausted() {
 }
 
 #[test]
+fn doctor_never_probes_a_worker_that_is_turned_off() {
+    let f = Fleet::new();
+    f.cli(&["pool", "--off", "cpu"]);
+    let report = f.cli(&["doctor", "--live"]);
+    assert!(!f.root().join("cpu.probe").exists());
+    let worker = &report["resources"]["cpu"];
+    assert_eq!(worker["blocked"], "cpu is turned off");
+    assert!(worker["observation"].is_null());
+    // Turning the worker back on makes the probe useful again.
+    f.cli(&["pool", "--on", "cpu"]);
+    let report = f.cli(&["doctor", "--live"]);
+    assert!(f.root().join("cpu.probe").exists());
+    assert!(report["resources"]["cpu"]["blocked"].is_null());
+    assert!(report["resources"]["cpu"]["observation"].is_object());
+}
+
+#[test]
 fn live_status_never_probes_workers_whose_group_has_spent_its_limit() {
     let mut f = Fleet::new();
     f.pool["groups"]["shared"]["billing"] = json!("local");
@@ -1056,4 +1089,43 @@ fn a_call_that_broke_off_waits_for_its_agent_and_then_for_the_queue() {
     let view = f.cli(&["status"]);
     assert_eq!(view["next"], "start_consumer");
     assert_eq!(view["queue"]["counts"], json!({"uncertain":1}));
+}
+
+#[test]
+fn live_status_overlaps_forty_probes_in_one_round() {
+    let mut f = Fleet::new();
+    let template = f.pool["resources"]["cpu"].clone();
+    let mut resources = json!({});
+    let mut actions = json!({});
+    for i in 0..40 {
+        let id = format!("w{i:02}");
+        let mut worker = template.clone();
+        let mut command = worker["command"].as_array().unwrap().clone();
+        command[4] = json!(id.clone());
+        worker["command"] = json!(command);
+        resources[id.as_str()] = worker;
+        actions[id.as_str()] = json!({"writer":id.clone()});
+    }
+    f.pool["default"] = json!("w00");
+    f.pool["resources"] = resources;
+    f.pool["actions"] = actions;
+    f.write("probe-width", "40");
+    let view = f.cli(&["status", "--live"]);
+    assert_eq!(view["workers"].as_object().unwrap().len(), 40);
+    assert_eq!(view["workers"]["w39"]["state"], "ready");
+    assert!(f.root().join("width-40").exists());
+}
+
+#[test]
+fn billing_mismatch_probe_tells_the_operator_to_check_pool_json() {
+    let f = Fleet::new();
+    f.write("cpu.billing", "api");
+    let view = f.cli(&["status", "--live"]);
+    let cpu = &view["workers"]["cpu"];
+    assert_eq!(cpu["state"], "blocked");
+    assert_eq!(cpu["observation"]["evidence"], "billing_mismatch");
+    assert_eq!(
+        cpu["blocked"],
+        "probe unknown: cpu (billing_mismatch). Check its group billing in pool.json."
+    );
 }

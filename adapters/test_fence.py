@@ -71,6 +71,16 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(end.exception.code, 69)
         self.assertIn("Install bubblewrap", said.getvalue())
 
+    def test_a_file_cannot_be_a_folder_to_write_in(self):
+        with tempfile.NamedTemporaryFile() as item:
+            said = io.StringIO()
+            with patch("sys.platform", "linux"), patch("shutil.which", return_value="/usr/bin/bwrap"), \
+                    patch("sys.argv", ["fence.py", "--write", item.name, "--", "true"]), \
+                    redirect_stderr(said), self.assertRaises(SystemExit) as end:
+                fence.main()
+        self.assertEqual(end.exception.code, 69)
+        self.assertIn("not a folder", said.getvalue())
+
     def test_an_outer_folder_goes_before_one_inside_it(self):
         with tempfile.TemporaryDirectory() as place:
             outer = os.path.realpath(place)
@@ -109,6 +119,25 @@ class CommandTests(unittest.TestCase):
             fence.end_the_rest("fence", 1)
         kill.assert_called_once_with(7, signal.SIGKILL)
 
+    def test_end_the_rest_encodes_the_fence_names_once(self):
+        pids = b"\n".join(str(pid).encode() for pid in range(1, 21))
+        listings = [Mock(stdout=pids), Mock(stdout=b"1\n")]
+        with patch("fence.select"), patch("ctypes.CDLL") as library, patch("ctypes.c_char_p", wraps=ctypes.c_char_p) as char_p, \
+                patch("subprocess.run", side_effect=listings), patch("os.kill"):
+            library.return_value.sandbox_check.side_effect = (
+                lambda pid, operation, kind, service: pid == 7 and service.value == b"fence")
+            fence.end_the_rest("fence", 1)
+        self.assertEqual(char_p.call_count, 2)
+
+    def test_end_the_rest_ignores_sandbox_check_errors(self):
+        listings = [Mock(stdout=b" 7\n"), Mock(stdout=b" 1\n")]
+        with patch("fence.select"), patch("ctypes.CDLL") as library, \
+                patch("subprocess.run", side_effect=listings), patch("os.kill") as kill:
+            library.return_value.sandbox_check.side_effect = (
+                lambda pid, operation, kind, service: -1 if pid == 7 and service.value == b"fence" else 0)
+            fence.end_the_rest("fence", 1)
+        kill.assert_not_called()
+
     def test_it_takes_a_program_or_serves_a_folder(self):
         for words in [], ["--write", "."], ["--serve"], ["--write", ".", "--serve", "--", "true"]:
             with self.subTest(words), patch("sys.argv", ["fence.py", *words]), redirect_stderr(io.StringIO()), \
@@ -120,7 +149,7 @@ class CommandTests(unittest.TestCase):
         a, b = held = [os.open(os.path.dirname(__file__), os.O_RDONLY) for _ in "ab"]
         self.addCleanup(lambda: [os.close(one) for one in held])
         for local, hidden, binds in (
-            (False, "/run/user", "--bind /tmp/a /tmp/a --bind /b /b"),
+            (False, "/run/user --ro-bind /dev/null /run/docker.sock", "--bind /tmp/a /tmp/a --bind /b /b"),
             (True, "/run", f"--unshare-net --bind-fd {a} /tmp/a --bind-fd {b} /b"),
         ):
             with self.subTest(local=local), patch("shutil.which", return_value="/usr/bin/bwrap"), patch("os.path.exists", return_value=True), \
@@ -132,8 +161,8 @@ class CommandTests(unittest.TestCase):
                 # A later place covers an earlier one.
                 self.assertEqual(" ".join(argv), (
                     f"/usr/bin/bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs {hidden}"
-                    f" --ro-bind /dev/null /run/docker.sock {binds}"
-                    f" --unshare-pid --die-with-parent --new-session --json-status-fd {ours} -- tool --flag"))
+                    f" {binds}"
+                    f" --unshare-ipc --unshare-pid --die-with-parent --new-session --json-status-fd {ours} -- tool --flag"))
                 self.assertEqual([os.get_inheritable(one) for one in held], [local, local])
 
     def test_a_command_that_cannot_start_does_not_end_the_server(self):
@@ -163,6 +192,17 @@ class CommandTests(unittest.TestCase):
                 self.assertEqual(json.loads(said.getvalue()), {"jsonrpc": "2.0", "id": 1, "result": {
                     "content": [{"type": "text", "text": "Follow the schema of the tool."}], "isError": True}})
 
+    def test_a_call_without_an_object_for_its_params_is_answered(self):
+        for given in "true", ["true"], 7:
+            line = json.dumps(dict(id=1, method="tools/call", params=given)).encode() + b"\n"
+            said = io.StringIO()
+            with self.subTest(given), patch("select.select", return_value=([0], [], [])), \
+                    patch("os.read", side_effect=[line, b""]), redirect_stdout(said):
+                fence.serve({}, 0)
+            with self.subTest(given):
+                self.assertEqual(json.loads(said.getvalue()), {"jsonrpc": "2.0", "id": 1, "result": {
+                    "content": [{"type": "text", "text": "Follow the schema of the tool."}], "isError": True}})
+
     def test_a_call_with_true_for_its_seconds_follows_the_schema(self):
         call = dict(id=1, method="tools/call", params=dict(name="run", arguments=dict(command="true", seconds=True)))
         line = json.dumps(call).encode() + b"\n"
@@ -174,6 +214,144 @@ class CommandTests(unittest.TestCase):
         fork.assert_not_called()
         self.assertEqual(json.loads(said.getvalue()), {"jsonrpc": "2.0", "id": 1, "result": {
             "content": [{"type": "text", "text": "Follow the schema of the tool."}], "isError": True}})
+
+    def test_a_call_to_an_unknown_tool_names_the_run_tool(self):
+        call = dict(id=1, method="tools/call", params=dict(name="bash", arguments=dict(command="true")))
+        line = json.dumps(call).encode() + b"\n"
+        said = io.StringIO()
+        with patch("select.select", return_value=([0], [], [])), patch("os.read", side_effect=[line, b""]), \
+                redirect_stdout(said):
+            fence.serve({}, 0)
+        self.assertEqual(json.loads(said.getvalue()), {"jsonrpc": "2.0", "id": 1, "result": {
+            "content": [{"type": "text", "text": 'Unknown tool \'bash\'. Call "run" instead.'}], "isError": True}})
+
+    def test_cancelling_with_true_does_not_stop_call_one(self):
+        call = dict(id=1, method="tools/call", params=dict(name="run", arguments=dict(command="true")))
+        cancel = dict(method="notifications/cancelled", params=dict(requestId=True))
+        lines = b"".join(json.dumps(frame).encode() + b"\n" for frame in (call, cancel))
+        running = Mock(request=1, ends=float("inf"), read=Mock(return_value=b""), result=Mock(return_value={"ok": True}))
+        said = io.StringIO()
+        with patch("fence.Call", return_value=running), \
+                patch("select.select", side_effect=[([0], [], []), ([running], [], []), ([0], [], [])]), \
+                patch("os.read", side_effect=[lines, b""]), redirect_stdout(said):
+            fence.serve({}, 0)
+        running.stop.assert_not_called()
+        self.assertEqual(json.loads(said.getvalue()), {"jsonrpc": "2.0", "id": 1, "result": {"ok": True}})
+
+    def test_a_call_with_null_id_is_answered(self):
+        call = dict(id=None, method="tools/call", params=dict(name="run", arguments=dict(command="true")))
+        line = json.dumps(call).encode() + b"\n"
+        running = Mock(request=None, ends=float("inf"), read=Mock(return_value=b""), result=Mock(return_value={"ok": True}))
+        said = io.StringIO()
+        with patch("fence.Call", return_value=running), \
+                patch("select.select", side_effect=[([0], [], []), ([running], [], []), ([0], [], [])]), \
+                patch("os.read", side_effect=[line, b""]), redirect_stdout(said):
+            fence.serve({}, 0)
+        self.assertEqual(json.loads(said.getvalue()), {"jsonrpc": "2.0", "id": None, "result": {"ok": True}})
+
+    def test_finishing_calls_does_not_scan_all_running_calls(self):
+        checks = 0
+
+        class Tracked:
+            def __init__(self, request):
+                self.request, self.ends = request, float("inf")
+
+            def read(self):
+                return b""
+
+            def result(self):
+                return {"ok": True}
+
+            def __hash__(self):
+                return id(self)
+
+            def __eq__(self, other):
+                nonlocal checks
+                checks += 1
+                return self is other
+
+        running = [Tracked(number) for number in range(100)]
+        lines = b"".join(
+            json.dumps(dict(id=number, method="tools/call", params=dict(name="run", arguments=dict(command="true")))).encode() + b"\n"
+            for number in range(100)
+        )
+        ready = [([0], [], []), *[([call], [], []) for call in reversed(running)], ([0], [], [])]
+        with patch("fence.Call", side_effect=running), patch("select.select", side_effect=ready), \
+                patch("os.read", side_effect=[lines, b""]), redirect_stdout(io.StringIO()):
+            fence.serve({}, 0)
+        self.assertLess(checks, 500)
+
+    def test_cancelling_calls_does_not_scan_all_running_calls(self):
+        reads = 0
+
+        class Tracked:
+            def __init__(self, request):
+                self._request, self.ends, self.stopped = request, float("inf"), False
+
+            @property
+            def request(self):
+                nonlocal reads
+                reads += 1
+                return self._request
+
+            @request.setter
+            def request(self, value):
+                self._request = value
+
+            def read(self):
+                return b""
+
+            def stop(self):
+                self.stopped = True
+
+            def result(self):
+                return {"ok": True}
+
+        running = [Tracked(number) for number in range(100)]
+        frames = [
+            *(dict(id=number, method="tools/call", params=dict(name="run", arguments=dict(command="true"))) for number in range(100)),
+            *(dict(method="notifications/cancelled", params=dict(requestId=number)) for number in range(100)),
+        ]
+        lines = b"".join(json.dumps(frame).encode() + b"\n" for frame in frames)
+        ready = [([0], [], []), *[([call], [], []) for call in running], ([0], [], [])]
+        with patch("fence.Call", side_effect=running), patch("select.select", side_effect=ready), \
+                patch("os.read", side_effect=[lines, b""]), redirect_stdout(io.StringIO()):
+            fence.serve({}, 0)
+        self.assertTrue(all(call.stopped for call in running))
+        self.assertLess(reads, 500)
+
+    def test_waiting_for_timeouts_does_not_scan_all_running_calls(self):
+        reads = 0
+
+        class Tracked:
+            def __init__(self, request):
+                self.request, self._ends = request, float("inf")
+
+            @property
+            def ends(self):
+                nonlocal reads
+                reads += 1
+                return self._ends
+
+            def read(self):
+                return b""
+
+            def stop(self):
+                pass
+
+            def result(self):
+                return {"ok": True}
+
+        running = [Tracked(number) for number in range(100)]
+        lines = b"".join(
+            json.dumps(dict(id=number, method="tools/call", params=dict(name="run", arguments=dict(command="true")))).encode() + b"\n"
+            for number in range(100)
+        )
+        ready = [([0], [], []), *[([call], [], []) for call in running], ([0], [], [])]
+        with patch("fence.Call", side_effect=running), patch("select.select", side_effect=ready), \
+                patch("os.read", side_effect=[lines, b""]), redirect_stdout(io.StringIO()):
+            fence.serve({}, 0)
+        self.assertLess(reads, 500)
 
     def test_macos_has_to_list_the_servers_that_are_there(self):
         nothing = subprocess.CompletedProcess([], 0, b",state,\nlaunchd.1,,\nudp4 *:5353<->*:*,,\n")

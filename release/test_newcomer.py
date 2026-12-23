@@ -99,7 +99,7 @@ class IssueTests(unittest.TestCase):
         shown = newcomer.tail("first\n" + "x\n" * 999 + "last", 2000)
         self.assertLessEqual(len(shown.splitlines()), 20)
         self.assertTrue(shown.endswith("last"))
-        for log in ("@" * 9999, "@\n" * 9999):
+        for log in ("@" * 9999, "@\n" * 9999, "@@@@@@@@\n" * 9999):
             all_bad = {s: dict.fromkeys(newcomer.STEPS, log) for s in newcomer.SYSTEMS}
             self.assertLess(len(newcomer.describe(all_bad, LINK)), 65536)
 
@@ -121,9 +121,9 @@ class IssueTests(unittest.TestCase):
                 folder.mkdir()
                 (folder / "result.json").write_text(json.dumps(row), encoding="utf-8")
             newcomer.main(["report", room])
-        self.assertEqual([call[:3] for call in calls[2:]],
+        self.assertEqual([call[:3] for call in calls[1:]],
                          [("issues/3/comments", "--method", "POST"), ("issues/3", "--method", "PATCH")])
-        self.assertIn(LINK, calls[2][3])
+        self.assertIn(LINK, calls[1][3])
 
     def test_a_result_that_was_cut_short_does_not_silence_the_report(self):
         for cut in (0, 20):
@@ -143,6 +143,30 @@ class IssueTests(unittest.TestCase):
                     text = json.dumps(row)
                     (folder / "result.json").write_text(text[:cut] if row["system"] == FEDORA else text,
                                                         encoding="utf-8")
+                newcomer.main(["report", room])
+                ((route, issue),) = calls
+                self.assertEqual(route, "issues")
+                self.assertIn(f"### {FEDORA}\n\n{newcomer.STEPS['result']}", issue["body"])
+                self.assertEqual(issue["body"].count("### "), 1)
+                self.assertIn(f"Cannot read {Path(room) / FEDORA / 'result.json'}", log.getvalue())
+
+    def test_a_malformed_result_file_does_not_silence_the_report(self):
+        for bad in ("null", "[]", "{}", json.dumps({"system": FEDORA, "failed": ["demo"]})): 
+            calls, log = [], io.StringIO()
+
+            def github(route, *options, **more):
+                if "input" in more:
+                    calls.append((route, json.loads(more["input"])))
+                return ""
+
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as room, \
+                    patch.object(newcomer, "github", github), patch.dict(os.environ, GITHUB_RUN_ID="7"), \
+                    contextlib.redirect_stdout(log):
+                for row in results():
+                    folder = Path(room) / row["system"]
+                    folder.mkdir()
+                    text = bad if row["system"] == FEDORA else json.dumps(row)
+                    (folder / "result.json").write_text(text, encoding="utf-8")
                 newcomer.main(["report", room])
                 ((route, issue),) = calls
                 self.assertEqual(route, "issues")
@@ -237,6 +261,30 @@ class IssueTests(unittest.TestCase):
         self.assertEqual(read, 1)
         self.assertEqual(sent, [])
 
+    def test_comments_are_not_read_when_closing_issues(self):
+        old = newcomer.state({FEDORA: {"demo": ""}})
+        issues = [{"number": n, "body": f"<!-- newcomer {old} -->", "comments": 900} for n in (3, 4)]
+        comment_reads, sent = [], []
+
+        def github(route, *options, **more):
+            if "input" in more:
+                sent.append(route)
+                return ""
+            if route.startswith("issues?"):
+                return "\n".join(map(json.dumps, issues))
+            comment_reads.append(route)
+            return ""
+
+        with tempfile.TemporaryDirectory() as room, patch.object(newcomer, "github", github), \
+                patch.dict(os.environ, GITHUB_RUN_ID="7"), contextlib.redirect_stdout(io.StringIO()):
+            for row in results():
+                folder = Path(room) / row["system"]
+                folder.mkdir()
+                (folder / "result.json").write_text(json.dumps(row), encoding="utf-8")
+            newcomer.main(["report", room])
+        self.assertEqual(comment_reads, [])
+        self.assertEqual(sent, ["issues/3/comments", "issues/3", "issues/4/comments", "issues/4"])
+
     def test_pull_requests_are_not_read_as_issues(self):
         seen = []
 
@@ -314,6 +362,14 @@ class PersonTests(unittest.TestCase):
         issue = newcomer.describe({FEDORA: failed}, LINK)
         self.assertIn(newcomer.STEPS["result"], issue)
         self.assertIn("Is a directory", issue)
+
+    def test_a_missing_command_is_reported_instead_of_crashing(self):
+        with patch.object(newcomer.subprocess, "run",
+                          side_effect=FileNotFoundError(2, "No such file or directory", "gh")):
+            failed = self.tried()
+        self.assertEqual(list(failed), ["result"])
+        self.assertIn("Cannot get ready", failed["result"])
+        self.assertIn("No such file or directory", failed["result"])
 
     def test_an_installer_that_fails_or_never_came_ends_it(self):
         self.installer = "echo 'no room' >&2; exit 1"

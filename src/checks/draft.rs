@@ -282,7 +282,9 @@ fn unfit(run: &str) -> Option<&'static str> {
         .split(' ')
         .take(3)
         .any(|w| one_of(w, FORMAT));
+    // Jest, Vitest and Bun write snapshots again by `-u`. Mocha only names a style.
     if has("--fix --write --apply --in-place --update --updateSnapshot --install-types")
+        || has("-u --update-snapshots") && has("jest vitest bun")
         || formats && (has("-w -i") || !has(LOOK))
     {
         return Some(CHANGES);
@@ -328,7 +330,8 @@ fn manifest(program: &str) -> &'static str {
     match program {
         "cargo" => "Cargo.toml",
         "go" | "staticcheck" | "golangci-lint" => "go.mod",
-        "npm" | "npx" | "pnpm" | "yarn" | "bun" | "bunx" | "node" => "package.json",
+        "npm" | "npx" | "pnpm" | "yarn" | "bun" | "bunx" | "node" | "eslint" | "tsc"
+        | "prettier" | "vitest" | "jest" | "mocha" => "package.json",
         "make" => "Makefile",
         _ => "pyproject.toml",
     }
@@ -375,8 +378,12 @@ impl<'a> Project<'a> {
         let mut scripts = vec![];
         for (path, body) in &text {
             let all = if path.ends_with("package.json") {
-                let all = serde_json::from_value(json(body)["scripts"].clone());
-                Vec::from_iter(all.unwrap_or(BTreeMap::new()))
+                json(body)["scripts"]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+                    .collect()
             } else if makes(path) {
                 targets(body)
             } else if path.ends_with("sh") || body.starts_with("#!") {
@@ -533,6 +540,12 @@ impl<'a> Project<'a> {
         if self.has(node) && !self.package.is_object() {
             let why = "Its scripts are unknown, because it is not a JSON object";
             self.leave(node, node, why, "");
+        } else if self.has(node)
+            && !self.package["scripts"].is_null()
+            && !self.package["scripts"].is_object()
+        {
+            let why = "Its scripts are unknown, because `scripts` is not a JSON object";
+            self.leave(node, node, why, "");
         }
         let flows = self.text.iter().filter(|(p, _)| p.starts_with(".github/"));
         let flows: Vec<_> = flows.map(|(p, t)| (*p, steps(t))).collect();
@@ -548,13 +561,15 @@ impl<'a> Project<'a> {
                         };
                         self.take(found, &line, from);
                     }
-                    let run = words(&line).filter(|run| !apart && run[0] == self.manager());
-                    if let Some([_, verb, flags @ ..]) = run.as_deref()
+                    if let Some(run) = words(&line).filter(|run| !apart && run[0] == self.manager())
+                        && let [_, verb, flags @ ..] = run.as_slice()
                         && self.install.is_empty()
                         && one_of(verb, "ci install")
-                        && flags.iter().all(|f| f.starts_with("--") && f != "--global")
+                        && flags
+                            .iter()
+                            .all(|f| f.starts_with("--") && f != "--global" && !f.contains('='))
                     {
-                        self.install = argv(&line);
+                        self.install = run;
                     }
                 }
             }
@@ -955,7 +970,7 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
     let began = Instant::now();
     let at = repo.join(FILE);
     let free = fs::symlink_metadata(&at).is_err();
-    ensure!(free, "{FILE} is already here, and stays as it is");
+    ensure!(list || free, "{FILE} is already here, and stays as it is");
     for dir in ["passed", "logs", "objects"] {
         fs::create_dir_all(memory.join(dir))?;
     }
@@ -986,9 +1001,9 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
     let mut found = std::mem::take(&mut project.found);
     if list {
         let rows = found.iter_mut().map(|d| {
-            let mut row = json!({"id":d.group.id,"runs":d.group.run.join(" "),"from":d.from});
             // What it installs can run something too.
             project.prepare(&mut d.group);
+            let mut row = json!({"id":d.group.id,"runs":d.group.run.join(" "),"from":d.from});
             if !d.group.first.is_empty() {
                 row["first"] = json!(d.group.first.join(" "));
             }

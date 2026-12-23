@@ -955,7 +955,8 @@ class NpmRepairTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.root = Path(folder.name)
+        # A Mac keeps temporary folders behind a link.
+        self.root = Path(folder.name).resolve()
         self.manifest = self.root / "package.json"
         self.lock = self.root / "package-lock.json"
         self.manifest.write_text(json.dumps({
@@ -2027,6 +2028,11 @@ class NewsTests(unittest.TestCase):
         </feed>"""
         urls = [e["url"] for e in self.read("mlx", page)["entries"]]
         self.assertEqual(urls, ["https://github.com/ml-explore/mlx/releases"] * 2)
+
+    def test_a_link_with_an_explicit_port_falls_back_to_the_source_page(self):
+        page = '<feed><entry><title>v1</title><link href="https://github.com:8443/ml-explore/mlx/releases/tag/v1"/><content>a</content></entry></feed>'
+        row = self.read("mlx", page)["entries"][0]
+        self.assertEqual(row["url"], "https://github.com/ml-explore/mlx/releases")
 
     def test_a_link_cannot_leave_the_page_with_an_encoded_parent_folder(self):
         page = "https://github.com/ml-explore/mlx/releases"

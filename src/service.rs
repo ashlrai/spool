@@ -245,6 +245,12 @@ impl Kept {
             many => lines[0] += &format!(", started {many} times"),
         }
         lines.push(self.command());
+        if self.status(alive) == "failed" {
+            lines.push(format!(
+                "To try now: spool service start --name {name} {}",
+                self.order.args.join(" ")
+            ));
+        }
         if let Some(error) = self.failure() {
             let before = self.since.map_or("", |_| "Before that it failed: ");
             lines.push(format!("{before}{error}"));
@@ -308,7 +314,7 @@ pub(crate) fn alive(state: &Path) -> bool {
 /// For a queue that starts again after each shift, and with the reason if its
 /// last one failed. `stops` says how often somebody has stopped the queue.
 pub(crate) fn kept_queue(state: &Path, stops: u64) -> Option<Value> {
-    let book = held(&state.join(LIFE)).then(|| load(state).ok())??;
+    let book = alive(state).then(|| load(state).ok())??;
     let mut wanted = book.wanted();
     let (_, kept) = wanted.find(|(_, kept)| kept.is_queue() && !kept.halted(stops))?;
     Some(json!({"error":kept.failure()}))
@@ -321,15 +327,17 @@ pub(crate) fn knows(state: &Path, name: &str) -> bool {
 
 /// Whether this is started again and again until somebody stops it.
 pub(crate) fn keeps(state: &Path, name: &str) -> bool {
-    held(&state.join(LIFE))
+    alive(state)
         && load(state).is_ok_and(|book| book.commands.get(name).is_some_and(|kept| !kept.stopped))
 }
 
 /// What is started again and again without success: its name, why it failed,
 /// and whether it is the queue.
 pub(crate) fn failing(state: &Path) -> Vec<(String, String, bool)> {
-    let book = held(&state.join(LIFE)).then(|| load(state).ok());
-    let book = book.flatten().unwrap_or_default();
+    let book = alive(state)
+        .then(|| load(state).ok())
+        .flatten()
+        .unwrap_or_default();
     // One that only just started can fail as it did before.
     let bad = |kept: &Kept| kept.since.is_none_or(|at| now() < at + SOON);
     let bad = |(name, kept): (&String, &Kept)| {
@@ -389,15 +397,18 @@ fn start(name: &str, mut order: Order, entry: &Entry, state: &Path, pool: &Path)
     let alive = held(&life);
     // One that cannot be read has nothing left to keep.
     let mut book = load(state).unwrap_or_default();
-    book.program = absolute(env::current_exe()?)?;
+    let program = absolute(env::current_exe()?)?;
+    let moved = book.program != program;
+    book.program = program;
     let old = book.commands.remove(name);
     order.turn = old.as_ref().map_or(0, |old| old.order.turn);
     let runs = alive
         && old
             .as_ref()
             .is_some_and(|old| old.since.is_some() || old.after);
+    let again = matches!(&old, Some(same) if runs && !same.stopped && same.order == order);
     let kept = match old {
-        Some(same) if runs && !same.stopped && same.order == order => same,
+        Some(same) if again => same,
         // Whoever asks again does not want to wait either.
         _ => {
             order.turn += 1;
@@ -411,7 +422,10 @@ fn start(name: &str, mut order: Order, entry: &Entry, state: &Path, pool: &Path)
     book.commands.insert(name.into(), kept);
     // A supervisor that comes now waits for the record.
     entry.add(&book.program, pool, alive)?;
-    store(state, &mut book)?;
+    // The same again changes nothing, so nothing is written.
+    if !again || moved {
+        store(state, &mut book)?;
+    }
     // The next `start` has to find this one alive.
     let end = Instant::now() + Duration::from_secs(10);
     while !held(&life) && Instant::now() < end {
@@ -452,7 +466,7 @@ fn start(name: &str, mut order: Order, entry: &Entry, state: &Path, pool: &Path)
 }
 
 fn status(entry: &Entry, state: &Path) -> Value {
-    let (alive, known) = (held(&state.join(LIFE)), entry.known());
+    let (alive, known) = (alive(state), entry.known());
     let (book, error) = match load(state) {
         Ok(book) => (book, None),
         Err(err) => (Book::default(), Some(format!("{err:#}"))),
@@ -488,7 +502,7 @@ fn status(entry: &Entry, state: &Path) -> Value {
 
 fn stop(name: Option<&str>, entry: &Entry, state: &Path) -> Result<Value> {
     let _hold = hold(state)?;
-    let alive = held(&state.join(LIFE));
+    let alive = alive(state);
     let mut book = load(state).unwrap_or_default();
     if let Some(name) = name
         && !book.commands.contains_key(name)
@@ -502,7 +516,10 @@ fn stop(name: Option<&str>, entry: &Entry, state: &Path) -> Result<Value> {
     }
     let (mut stopped, mut finishing) = (vec![], vec![]);
     for (id, kept) in &mut book.commands {
-        if !kept.stopped && name.is_none_or(|name| name == id) {
+        if name.is_some_and(|name| name != id) {
+            continue;
+        }
+        if !kept.stopped {
             kept.stopped = true;
             stopped.push(id.clone());
         }
@@ -916,7 +933,13 @@ impl Keeper<'_> {
         command.args(["upkeep", "maintain", "--if-due"]);
         // It may use what the commands may use.
         for flag in ["--all-in", "--live"] {
-            if orders().any(|order| order.args.iter().any(|arg| arg == flag)) {
+            if orders().any(|order| {
+                order
+                    .args
+                    .iter()
+                    .take_while(|arg| *arg != "--")
+                    .any(|arg| arg == flag)
+            }) {
                 command.arg(flag);
             }
         }
@@ -925,7 +948,18 @@ impl Keeper<'_> {
         let (done, error) = match command.stdin(Stdio::null()).output() {
             Ok(out) => {
                 let told = |raw: &[u8]| serde_json::from_slice(raw).unwrap_or(Value::Null);
-                (told(&out.stdout), told(&out.stderr)["error"].take())
+                let mut error = told(&out.stderr)["error"].take();
+                if error.is_null() && !out.status.success() {
+                    let said = String::from_utf8_lossy(&out.stderr);
+                    let said = said.trim();
+                    let why = if said.is_empty() || out.status.code().is_none() {
+                        out.status.to_string()
+                    } else {
+                        said.chars().take(500).collect()
+                    };
+                    error = json!(why);
+                }
+                (told(&out.stdout), error)
             }
             Err(err) => (Value::Null, json!(err.to_string())),
         };

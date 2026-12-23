@@ -321,3 +321,17 @@ async function look(part:string):Promise<Breaks>{
   }
   return out
 }
+
+test('the fleet map shows the system and the model of each computer, also in the smallest window',async({page})=>{
+  await demo(page)
+  await page.setViewportSize({width:1372,height:877})
+  const map=page.getByRole('group',{name:/^Fleet map/})
+  await expect(map.getByRole('button',{name:/^This computer,/})).toContainText('MacBook Pro, M5 Max')
+  await expect(map.locator('[data-os=apple] img[data-brand=apple]')).toBeVisible()
+  await expect(map.locator('[data-os=windows] img[data-brand=windows]')).toBeVisible()
+  await expect(map.locator('[data-os=linux] img[data-brand=linux]')).toBeVisible()
+  const box=await map.getByRole('button',{name:/^This computer,/}).boundingBox()
+  expect(box?.height??0).toBeGreaterThanOrEqual(28)
+  await page.setViewportSize({width:585,height:800})
+  await expect(map.getByRole('button',{name:/^This computer,/})).toContainText('MacBook Pro, M5 Max')
+})

@@ -517,7 +517,7 @@ impl Snapshot {
         turn.fleet = fleet(&overview::cached(pool, state, &opts.permissions)?);
         // What it is told of the map and of its steps needs room, and so does each round.
         // A quote takes twice its room on the way.
-        let base = InputSizes::minimum(&turn.mission()?, &turn.files()?)?.writer;
+        let base = turn.encoded()?;
         let limits = ids.iter().map(|id| pool.resources[id].input_limit());
         let left = limits.min().unwrap_or(0).saturating_sub(base) / (2 * LEAST);
         rounds = rounds.min(left.try_into().unwrap_or(ROUNDS));
@@ -585,8 +585,12 @@ impl Snapshot {
         Ok(turn)
     }
 
+    fn encoded(&self) -> Result<usize> {
+        Ok(InputSizes::minimum(&self.mission()?, &self.files()?)?.writer)
+    }
+
     fn check_focus_size(&self, pool: &Pool) -> Result<()> {
-        let size = InputSizes::minimum(&self.mission()?, &self.files()?)?.writer;
+        let size = self.encoded()?;
         ensure!(
             self.resources
                 .iter()
@@ -620,11 +624,7 @@ impl Snapshot {
     fn fit_context(&mut self, pool: &Pool, context: Value) -> Result<()> {
         // Size the final wire request, including nested JSON escaping. Do
         // not crowd a previously eligible handoff worker out with memory.
-        let mission = self.mission()?;
-        let encoded = |turn: &Self| -> Result<usize> {
-            Ok(InputSizes::minimum(&mission, &turn.files()?)?.writer)
-        };
-        let base = encoded(self)?;
+        let base = self.encoded()?;
         let Some(limit) = self
             .resources
             .iter()
@@ -637,15 +637,14 @@ impl Snapshot {
         // What it asks the map needs room, too.
         let limit = limit.saturating_sub(usize::from(self.rounds) * 2 * LEAST);
         self.fleet["project_context"] = context;
-        while encoded(self)? > limit {
-            if shorter(&mut self.fleet["project_context"]) {
-                continue;
+        while self.encoded()? > limit {
+            if !shorter(&mut self.fleet["project_context"]) {
+                self.fleet
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("project_context");
+                break;
             }
-            self.fleet
-                .as_object_mut()
-                .unwrap()
-                .remove("project_context");
-            break;
         }
         Ok(())
     }
@@ -660,7 +659,7 @@ impl Snapshot {
             return Ok(());
         }
         // A fresh turn includes a cached fleet. The engine checks the final encoding again.
-        let minimum = InputSizes::minimum(&self.mission()?, &self.files()?)?.writer;
+        let minimum = self.encoded()?;
         let keys = self
             .resources
             .iter()
@@ -1260,41 +1259,29 @@ pub(crate) fn ask_agents(pool: &Pool, state: &Path, path: &Path) -> Result<Value
         // What it read was written by others, so every step but an answer stays an offer.
         acts::take((pool, state, path), &id, by, value.steps, true, true)?;
         for passed in value.pass {
-            let raw = open.iter().find(|(qid, _)| *qid == passed.to);
-            let ask = match raw {
-                Some((_, q)) if passed.ask == q.text() => {
-                    "This needs you. I would leave it as it is.".to_string()
-                }
-                _ => passed.ask,
+            let mut told = inbox::Passed {
+                ask: passed.ask,
+                why: passed.why,
+                choices: passed.choices,
             };
-            inbox::pass_on(
-                state,
-                &passed.to,
-                inbox::Passed {
-                    ask,
-                    why: passed.why,
-                    choices: passed.choices,
-                },
-            )?;
+            // It only repeated the agent, so a person first hears who asks and what about.
+            let raw = open.iter().find(|(qid, _)| *qid == passed.to);
+            if let Some((_, q)) = raw.filter(|(_, q)| told.ask == q.text()) {
+                let about = inbox::person_only(q.text()).unwrap_or("something you decide");
+                let theirs = inbox::theirs(q, about);
+                told.ask = theirs.ask;
+                told.why = format!("{} {}", theirs.why, told.why);
+            }
+            inbox::pass_on(state, &passed.to, told)?;
         }
         // A question about what only a person decides is never answered here.
         for (qid, question) in &open {
-            if inbox::person_only(question.text()) {
+            if let Some(about) = inbox::person_only(question.text()) {
                 let still = inbox::open_asks(state)?;
                 if still.iter().any(|(id, _)| id == qid) {
-                    inbox::pass_on(
-                        state,
-                        qid,
-                        inbox::Passed {
-                            ask: "This needs you: it is about money, an account, a key, somebody outside, the direction of the work, or what nobody can take back.".into(),
-                            why: value.answer.clone(),
-                            choices: vec![
-                                "Leave it as it is".into(),
-                                "Go on without that".into(),
-                                "Not now".into(),
-                            ],
-                        },
-                    )?;
+                    let mut told = inbox::theirs(question, about);
+                    told.why = format!("{} {}", told.why, value.answer);
+                    inbox::pass_on(state, qid, told)?;
                 }
             }
         }

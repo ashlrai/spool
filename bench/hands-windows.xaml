@@ -12,6 +12,12 @@
       </ComboBox>
       <Button x:Name="AddOrder" Content="Add order" Margin="0,8,0,0"/>
       <TextBlock x:Name="Status" Text="No order" Margin="0,8"/>
+      <UniformGrid Rows="1" Margin="0,0,0,8">
+        <Label x:Name="DragSource" Content="Sample order" Background="Transparent"
+               BorderBrush="Gray" BorderThickness="1"/>
+        <Label x:Name="DropTarget" Content="Drop here" Background="Transparent"
+               BorderBrush="Gray" BorderThickness="1" AllowDrop="True"/>
+      </UniformGrid>
       <Button x:Name="ShowDetails" Content="Show details" Margin="0,0,0,8"/>
     </StackPanel>
     <ListBox x:Name="Items" AutomationProperties.Name="Items"

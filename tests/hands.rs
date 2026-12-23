@@ -306,6 +306,39 @@ fn computer_only_status_needs_no_pool_and_reports_no_workers() {
 }
 
 #[test]
+fn hands_status_with_host_refuses_worker_run_and_folder_options() {
+    let project = Project::new();
+    for args in [
+        &[
+            "hands",
+            "--worker",
+            "maker",
+            "status",
+            "--host",
+            "desk.invalid",
+        ][..],
+        &["hands", "--run", "r1", "status", "--host", "desk.invalid"][..],
+        &["hands", "--in", ".", "status", "--host", "desk.invalid"][..],
+        &["hands", "--shared", ".", "status", "--host", "desk.invalid"][..],
+        &[
+            "hands",
+            "--through",
+            ".",
+            "status",
+            "--host",
+            "desk.invalid",
+        ][..],
+    ] {
+        let (code, _, why) = project.spool(args);
+        assert_ne!(code, 0, "{args:?}");
+        assert!(
+            why.contains("--host does not take worker, run or folder options"),
+            "{args:?}: {why}"
+        );
+    }
+}
+
+#[test]
 fn the_operator_can_stop_only_the_named_peer_without_a_peer_pool() {
     let project = Project::new();
     let root = project.path();
@@ -408,7 +441,10 @@ exec env -i "HOME=$PWD" "PATH=$PATH" /bin/sh -c "$1"
     assert_eq!(fs::read_to_string(marker).unwrap(), "existing marker");
     for reply in ["", r#"{"version":1,"stopped":false}"#] {
         fs::write(root.join("reply"), reply).unwrap();
-        denied(&stop, "Could not confirm that Hands stopped");
+        denied(
+            &stop,
+            "Could not confirm that Hands stopped on desk.invalid. Check it with spool hands status --host desk.invalid.",
+        );
     }
     fs::write(root.join("unavailable"), "").unwrap();
     denied(&stop, "Could not confirm that Hands stopped");
@@ -830,6 +866,46 @@ fn a_foreign_menu_hides_its_items() {
 }
 
 #[test]
+fn a_foreign_menu_title_is_not_shown() {
+    let foreign = view::Part {
+        role: "MenuBarItem".into(),
+        name: "Secret".into(),
+        foreign: true,
+        ..Default::default()
+    };
+    let own = view::Part {
+        role: "MenuBarItem".into(),
+        name: "File".into(),
+        ..Default::default()
+    };
+    let look = view::Look {
+        menus: vec![foreign, own],
+        ..Default::default()
+    };
+    let shown = view::View::new(look, 200).show(None);
+    assert!(!shown.contains("Secret"), "{shown}");
+    assert!(shown.contains("menus: \"File\"\n"), "{shown}");
+}
+
+#[test]
+fn menu_titles_are_quoted_only_when_shown() {
+    let menu = view::Part {
+        role: "MenuBarItem".into(),
+        name: "File".into(),
+        ..Default::default()
+    };
+    let look = view::Look {
+        menus: vec![menu],
+        ..Default::default()
+    };
+    team::proposal::CHECKS.with(|n| n.set(0));
+    let view = view::View::new(look, 200);
+    assert_eq!(team::proposal::CHECKS.with(|n| n.get()), 0);
+    assert!(view.show(None).contains("menus: \"File\"\n"));
+    assert_eq!(team::proposal::CHECKS.with(|n| n.get()), 4);
+}
+
+#[test]
 fn target_only_quotes_the_name_on_error() {
     let button = view::Part {
         role: "Button".into(),
@@ -876,13 +952,14 @@ final class Shop: NSObject, NSApplicationDelegate, NSTableViewDataSource, NSTabl
         let add = NSButton(title: "Add", target: self, action: #selector(sum))
         let show = NSButton(title: "Show details", target: self, action: #selector(showDetails))
         let review = NSButton(title: "Review", target: self, action: #selector(reviewOrder))
+        let load = NSButton(title: "Load preview", target: self, action: #selector(loadPreview(_:)))
         page.loadHTMLString("<button>Order</button>", baseURL: nil)
         page.heightAnchor.constraint(equalToConstant: 99).isActive = true
         menu.addItem(withTitle: "Drop", action: #selector(drop), keyEquivalent: "").target = self
         items.addTableColumn(NSTableColumn())
         (items.dataSource, items.delegate, items.menu) = (self, self, menu)
         window.styleMask = [.titled, .closable]
-        window.contentView = NSStackView(views: [name, secret, size, add, count, show, review, page, items])
+        window.contentView = NSStackView(views: [name, secret, size, add, count, show, review, load, page, items])
         window.title = "Shop"
         detailWindow.title = "Order details"
         detailWindow.isReleasedWhenClosed = false
@@ -903,6 +980,12 @@ final class Shop: NSObject, NSApplicationDelegate, NSTableViewDataSource, NSTabl
         alert.addButton(withTitle: "Cancel")
         alert.beginSheetModal(for: window) { response in
             if response == .alertFirstButtonReturn { self.sum() }
+        }
+    }
+    @objc func loadPreview(_ sender: NSButton) {
+        sender.isEnabled = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+            self.page.loadHTMLString("<button>Order</button><button>Preview ready</button>", baseURL: nil)
         }
     }
     func numberOfRows(in _: NSTableView) -> Int { 60 }
@@ -983,6 +1066,15 @@ fn a_real_app_is_read_and_used_out_of_sight() {
     assert!(done(&["see", "Demo", "Item 59"]).contains("row \"Item 59\""));
     // Another process draws the page, but it belongs to the app.
     assert!(done(&["wait", "Demo", "Order"]).contains("button \"Order\" @"));
+    let (code, _, why) = hands(&["wait", "Demo", "Preview ready", "--seconds", "1"]);
+    assert_ne!(code, 0);
+    assert!(
+        why.contains("The text did not appear within 1 seconds."),
+        "{why}"
+    );
+    done(&["press", "Demo", "Load preview"]);
+    let preview = done(&["wait", "Demo", "Preview ready"]);
+    assert!(preview.contains("button \"Preview ready\" @"), "{preview}");
     assert!(done(&["type", "Demo", "Name", "Ada"]).contains("= \"Ada\""));
     assert_eq!(
         done(&["press", "Demo", "Size"]),

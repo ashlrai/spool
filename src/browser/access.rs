@@ -147,7 +147,17 @@ fn check(
         "{} is not a regular file. Pass the pool file with --pool",
         path.display()
     );
-    fs::File::open(path).with_context(cannot_open)?;
+    ensure!(
+        meta.len() <= 1024 * 1024,
+        "{} is too large to be a pool file. Pass the pool file with --pool",
+        path.display()
+    );
+    let raw = fs::read(path).with_context(cannot_open)?;
+    ensure!(
+        !raw.iter().all(u8::is_ascii_whitespace),
+        "{} is empty. Write a pool file or pass one with --pool",
+        path.display()
+    );
     // Parser errors can quote private pool values. Name only the file.
     let pool = read::<Pool>(path).ok().with_context(|| {
         format!(

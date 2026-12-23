@@ -100,7 +100,8 @@ measure the ten-project target in #108.
 
 `hands_linux.py` opens a local GTK Shop with a size popup, a scrolling list
 of sixty items, a confirmation dialog and a second window that reflects the
-current status. It uses synthetic data and needs no account or network.
+current status. Drag **Sample order** onto **Drop here** to update the status.
+The fixture uses synthetic data and needs no account or network.
 Run it with `python3 -B bench/hands_linux.py` on X11 or Wayland. On Debian
 and Ubuntu the program needs `python3-gi` and `gir1.2-gtk-3.0`; use
 `/usr/bin/python3` if those packages are installed for the system Python.
@@ -143,12 +144,15 @@ of the Shop test app from `tests/hands.rs`:
 python3 -B bench/hands.py target/debug/spool /path/to/Demo.app
 ```
 
-The six jobs in `hands-shop.json` are smoke cases, not the twenty-job target.
+The nine jobs in `hands-shop.json` are smoke cases, not the twenty-job target.
 They check the empty order, the size popup, the embedded page, finding the
-last item beyond the short view, and adding and replacing an order summary.
+last item beyond the short view, adding and replacing an order summary,
+updating the details window, and cancelling and confirming in the sheet.
 The opt-in native test also checks that the Shop's second window shows
 updates from the main window, that cancelling in the Shop's confirmation
 sheet leaves the summary unchanged, and that confirming updates it.
+It also checks that Hands can wait for delayed page content loaded from
+local HTML, without a server.
 Run it on a Mac with Hands allowed:
 
 ```sh
@@ -171,6 +175,7 @@ the job, even if it was fast. The report does not include window text.
 
 The WPF Shop has a size popup, a scrolling list of sixty items, a modal
 confirmation window, and a second window that shows the current status.
+Drag **Sample order** onto **Drop here** to update the status.
 It uses only synthetic data. From the repository folder on Windows, launch
 it with the built-in Windows PowerShell:
 

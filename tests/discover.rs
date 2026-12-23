@@ -1027,3 +1027,20 @@ fn a_symlink_cannot_send_an_outside_file_to_a_job() {
     d.write(FIRST, &original);
     assert_eq!(d.run(SCAN)["counts"], json!({"queued":1}));
 }
+
+#[test]
+fn repeated_discovery_reuses_persisted_clean_results_until_input_changes() {
+    let d = Example::new();
+    d.single("src/clean.py");
+    d.prepend(
+        "check.py",
+        "with (root / 'checks').open('a') as log: print(sys.argv[1], file=log)",
+    );
+    for _ in 0..10 {
+        assert_eq!(d.run(SCAN)["counts"], json!({"clean":1}));
+    }
+    assert_eq!(d.read("checks").lines().count(), 1);
+    d.write("src/clean.py", &d.read(FIRST));
+    assert_eq!(d.run(SCAN)["counts"], json!({"queued":1}));
+    assert_eq!(d.read("checks").lines().count(), 3);
+}

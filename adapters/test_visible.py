@@ -62,8 +62,152 @@ function capture() {
 }
 const {styles, names} = capture();
 if (names.length !== 28 || names.includes("Grant 1") || names.includes("Grant 2")) process.exit(1);
-// 21 shared ancestors, 28 visible parents, and two checks per faded text.
-if (styles !== 53) process.exit(2);
+// 21 shared ancestors, 28 visible parents, and three checks in the faded branch.
+if (styles !== 52) process.exit(2);
+"""
+        self.node(harness, body)
+
+    def test_text_in_one_faded_branch_is_styled_once(self):
+        body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
+        harness = r"""
+function capture() {
+    let styles = 0, next = 0, current = null;
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
+    const root = {parentElement:null, opacity:"1", closest:()=>null};
+    const faded = {parentElement:root, opacity:"0", closest:()=>null};
+    const rect = {left:0, top:0, right:10, bottom:10, width:10, height:10};
+    const nodes = [];
+    for (let i = 0; i < 20; i++) {
+        const data = "Grant " + i + ": $" + i;
+        nodes.push({data, length:data.length, parentElement:faded});
+    }
+    const getComputedStyle = el => {
+        styles++;
+        return {visibility:"visible", opacity:el.opacity, color:"black"};
+    };
+    const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
+        createTreeWalker:()=>({nextNode:()=>current = nodes[next++]}),
+        createRange:()=>({selectNodeContents:()=>null, getClientRects:()=>[rect]}),
+        elementFromPoint:()=>current.parentElement};
+    const result = BODY;
+    return {styles, result};
+}
+const {styles, result} = capture();
+if (result !== "[]") process.exit(1);
+if (styles !== 1) process.exit(2);
+"""
+        self.node(harness, body)
+
+    def test_faded_branch_skips_hit_testing(self):
+        body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
+        harness = r"""
+function capture() {
+    let hits = 0, next = 0, current = null;
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
+    const root = {parentElement:null, opacity:"1", closest:()=>null};
+    const faded = {parentElement:root, opacity:"0", closest:()=>null};
+    const rect = {left:0, top:0, right:10, bottom:10, width:10, height:10};
+    const nodes = [{data:"Grant 0: $0", length:11, parentElement:root}];
+    for (let i = 1; i <= 20; i++) {
+        const data = "Grant " + i + ": $" + i;
+        nodes.push({data, length:data.length, parentElement:faded});
+    }
+    const getComputedStyle = el => ({visibility:"visible", opacity:el.opacity, color:"black"});
+    const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
+        createTreeWalker:()=>({nextNode:()=>current = nodes[next++]}),
+        createRange:()=>({selectNodeContents:()=>null, getClientRects:()=>[rect]}),
+        elementFromPoint:()=>{ hits++; return current.parentElement; }};
+    const result = BODY;
+    return {hits, result};
+}
+const {hits, result} = capture();
+if (result !== '[["Grant 0","$0"]]') process.exit(1);
+if (hits !== 1) process.exit(2);
+"""
+        self.node(harness, body)
+
+    def test_inert_text_is_ignored_during_visible_reads(self):
+        body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
+        harness = r"""
+function capture(inert) {
+    let next = 0, current = null;
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
+    const root = {parentElement:null, closest:()=>null};
+    const parent = {parentElement:root, closest:s => inert && s.includes("[inert]") ? {} : null};
+    const nodes = [{data:"Promotional credits: $5", length:23, parentElement:parent}];
+    const rect = {left:0, top:0, right:90, bottom:16, width:90, height:16};
+    const getComputedStyle = () => ({visibility:"visible", opacity:"1", color:"black"});
+    const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
+        createTreeWalker:()=>({nextNode:()=>current = nodes[next++]}),
+        createRange:()=>({selectNodeContents:()=>null, getClientRects:()=>[rect]}),
+        elementFromPoint:()=>current.parentElement};
+    const result = BODY;
+    return result;
+}
+if (capture(false) !== '[["Promotional credits","$5"]]') process.exit(1);
+if (capture(true) !== "[]") process.exit(2);
+"""
+        self.node(harness, body)
+
+    def test_text_with_a_transparent_fill_is_not_read(self):
+        body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
+        harness = r"""
+function capture(fill) {
+    let next = 0, current = null;
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
+    const root = {parentElement:null, closest:()=>null};
+    const nodes = [{data:"Promotional credits: $5", length:23, parentElement:root}];
+    const rect = {left:0, top:0, right:90, bottom:16, width:90, height:16};
+    const getComputedStyle = () => Object.assign(
+        {visibility:"visible", opacity:"1", color:"black"}, fill);
+    const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
+        createTreeWalker:()=>({nextNode:()=>current = nodes[next++]}),
+        createRange:()=>({selectNodeContents:()=>null, getClientRects:()=>[rect]}),
+        elementFromPoint:()=>current.parentElement};
+    const result = BODY;
+    return result;
+}
+const read = '[["Promotional credits","$5"]]';
+if (capture({}) !== read || capture({webkitTextFillColor:"red"}) !== read) process.exit(1);
+// Fully transparent text keeps its box and still passes hit testing.
+if (capture({color:"rgba(255, 255, 255, 0)"}) !== "[]") process.exit(2);
+if (capture({webkitTextFillColor:"rgba(0, 0, 0, 0)"}) !== "[]") process.exit(3);
+if (capture({color:"rgb(0, 0, 0)"}) !== read || capture({webkitTextFillColor:"rgb(255, 0, 0)"}) !== read) process.exit(4);
+"""
+        self.node(harness, body)
+
+    def test_capture_reuses_one_range_across_text_nodes(self):
+        body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
+        harness = r"""
+function capture() {
+    let ranges = 0, next = 0, current = null;
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
+    const root = {parentElement:null, closest:()=>null};
+    const rect = {left:0, top:0, right:10, bottom:10, width:10, height:10};
+    const nodes = [];
+    for (let i = 0; i < 20; i++) {
+        const data = "Grant " + i + ": $" + i;
+        nodes.push({data, length:data.length, parentElement:root});
+    }
+    const getComputedStyle = () => ({visibility:"visible", opacity:"1", color:"black"});
+    const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
+        createTreeWalker:()=>({nextNode:()=>current = nodes[next++]}),
+        createRange:()=>{
+            ranges++;
+            return {selectNodeContents:()=>null, getClientRects:()=>[rect]};
+        },
+        elementFromPoint:()=>current.parentElement};
+    const result = BODY;
+    return {ranges, count:JSON.parse(result).length};
+}
+const {ranges, count} = capture();
+if (count !== 20) process.exit(1);
+if (ranges !== 1) process.exit(2);
 """
         self.node(harness, body)
 
@@ -93,8 +237,8 @@ function capture() {
 }
 const {styles, names} = capture();
 if (names.length !== 28 || names.includes("Grant 1") || names.includes("Grant 2")) process.exit(1);
-// 21 shared ancestors, 28 visible cells, and two checks per faded cell.
-if (styles !== 53) process.exit(2);
+// 21 shared ancestors, 28 visible cells, and three checks in the faded branch.
+if (styles !== 52) process.exit(2);
 """
         self.node(harness, body)
 
@@ -184,9 +328,39 @@ for (const bad of [
   (_,r)=>r.hidden=true, (_,r)=>r.cells[1].hidden=true, (_,r)=>r.cells[2].rowSpan=2,
   t=>t.tHead.rows[0].cells[2].colSpan=2,
   (_,r)=>r.getAttribute=()=>"9", t=>t.getAttribute=()=>"7",
-  t=>t.closest=()=>true, t=>t.querySelector=()=>true, (_,r,c)=>c.value="Next page",
+  t=>t.closest=s=>s.includes("aria-busy"), t=>t.closest=s=>s.includes("form"),
+  t=>t.querySelector=s=>s.includes("form"), t=>t.querySelector=()=>true, (_,r,c)=>c.value="Next page",
   (_,r,c)=>{ c.value="Load more"; c.closest=s=>s.includes("table"); },
 ]) if (project(bad)!=="") process.exit(2);
+"""
+        self.node(harness, body)
+
+    def test_non_matching_tables_skip_visibility_checks(self):
+        body = visible._TABLE.replace("HEADERS", '["Received","State","Balance","Expires"]')
+        body = body.replace("ACCOUNT_CHECK", "")
+        harness = r"""
+function project() {
+    let checks = 0;
+    const cell = value => ({value, colSpan:1, rowSpan:1, querySelector:()=>null});
+    const makeTable = headers => ({
+        tHead:{rows:[{cells:headers.map(cell)}]},
+        tBodies:[{rows:[{cells:["Jan 1, 2031","Active","$4 / $10","Feb 1, 2031"].map(cell),
+            getAttribute:()=>null, querySelector:()=>null}]}],
+        closest:()=>null, querySelector:()=>null, getAttribute:()=>null
+    });
+    const visible = () => { checks++; return true; };
+    const text = item => item.value;
+    const rows = [], accounts = [], list = [];
+    for (let i = 0; i < 20; i++) list.push(makeTable(["Date", "Amount", "Status", "Notes"]));
+    list.push(makeTable(["Received", "State", "Balance", "Expires"]));
+    const document = {querySelectorAll:s => s === "table" ? list : []};
+    BODY
+    return {checks, count:rows.length};
+}
+const {checks, count} = project();
+if (count !== 1) process.exit(1);
+// 4 header cells, 1 table, 1 body row, and 4 body cells for the matching table only.
+if (checks !== 10) process.exit(2);
 """
         self.node(harness, body)
 
@@ -266,12 +440,33 @@ BODY
 function read(url, then) {
     address = url;
     moved = then;
-    try { return run(["safari", URLS]); } catch { return ""; }
+    return run(["safari", URLS]);
 }
 const chat = "https://claude.ai/new", usage = chat + "#settings/usage";
 for (const url of [chat, usage, "https://claude.ai/settings/usage"]) if (read(url) !== '[["This week"]]') process.exit(2);
-for (const url of [chat + "#settings", "https://claude.ai/chat/1"]) if (read(url)) process.exit(3);
-if (read(chat, usage)) process.exit(4);
+for (const url of [chat + "#settings", "https://claude.ai/chat/1"]) if (read(url) !== "") process.exit(3);
+if (read(chat, usage) !== "") process.exit(4);
+if (read(chat, "https://claude.ai/chat/1") !== "") process.exit(5);
+""".replace("URLS", json.dumps(visible._PROFILES["claude"][0]))
+        self.node(harness, visible._PROGRAMS["claude", False])
+
+    def test_frontmost_browser_without_windows_returns_empty(self):
+        harness = r"""
+const ObjC = {import() {}, unwrap:x => x};
+const $ = {NSWorkspace:{sharedWorkspace:{frontmostApplication:{bundleIdentifier:"com.apple.Safari"}}}};
+const Application = () => ({running:() => true, windows:[]});
+BODY
+if (run(["safari", URLS]) !== "") process.exit(1);
+""".replace("URLS", json.dumps(visible._PROFILES["claude"][0]))
+        self.node(harness, visible._PROGRAMS["claude", False])
+
+    def test_missing_frontmost_application_returns_empty(self):
+        harness = r"""
+const ObjC = {import() {}, unwrap:x => x};
+const $ = {NSWorkspace:{sharedWorkspace:{frontmostApplication:null}}};
+const Application = () => { process.exit(2); };
+BODY
+if (run(["safari", URLS]) !== "") process.exit(1);
 """.replace("URLS", json.dumps(visible._PROFILES["claude"][0]))
         self.node(harness, visible._PROGRAMS["claude", False])
 
@@ -377,6 +572,12 @@ class VisibleTests(unittest.TestCase):
         self.observe(error=EXPIRED_RESET)
         self.spawn.assert_not_called()
 
+    def test_out_of_range_reset_time_says_to_use_unix_seconds(self):
+        self.args[9] = str(RESET * 1000)
+        self.observe(error="The reset time is out of range. Set --reset-at to a future Unix "
+                           "timestamp in seconds and retry.\n")
+        self.spawn.assert_not_called()
+
     def test_non_macos_platform_reports_unsupported_os(self):
         self.mock("visible.sys.platform", "linux")
         self.observe(error="Reading the browser directly is only supported on macOS.\n")
@@ -414,6 +615,15 @@ class VisibleTests(unittest.TestCase):
         self.read.return_value = b"\n"
         self.observe()
 
+    def test_osascript_launch_error_reports_browser_read_failure(self):
+        self.spawn.side_effect = OSError("missing")
+        self.observe(error=READ_FAILED)
+        with self.assertRaisesRegex(
+                ValueError,
+                "^The browser read failed\\. Open the usage dashboard in the front tab, "
+                "allow Automation and JavaScript from Apple Events, and retry\\.$"):
+            visible.capture_dashboard("safari", "claude")
+
     def test_dashboard_shapes_and_scoped_programs(self):
         examples = {
             "anthropic": [["Sample", "$0.08", "Test", "Jan 1, 2032", "Jan 1, 2031"]],
@@ -444,10 +654,22 @@ class VisibleTests(unittest.TestCase):
         self.assertIn("querySelectorAll('button", first.args[0][4])
 
     def test_dashboard_rejects_unknown_scopes_before_reading(self):
-        for source, account in (("unknown", None), (URL, None), ("claude", "Sample"),
-                                ("openai", "  "), ("anthropic", "x" * 129)):
-            with self.assertRaises(ValueError):
-                visible.capture_dashboard("chrome", source, account)
+        cases = (
+            ("firefox", "claude", None, "^Unsupported browser\\. Use 'chrome' or 'safari'\\.$"),
+            ("chrome", "unknown", None,
+             "^Unsupported dashboard source\\. Use one of: anthropic, claude, openai\\.$"),
+            ("chrome", URL, None,
+             "^Unsupported dashboard source\\. Use one of: anthropic, claude, openai\\.$"),
+            ("chrome", "claude", "Sample",
+             "^Account matching is not supported for claude\\. Omit account and retry\\.$"),
+            ("chrome", "openai", "  ",
+             "^Invalid account name\\. Pass 1 to 128 printable characters\\.$"),
+            ("chrome", "anthropic", "x" * 129,
+             "^Invalid account name\\. Pass 1 to 128 printable characters\\.$"),
+        )
+        for browser, source, account, pattern in cases:
+            with self.assertRaisesRegex(ValueError, pattern):
+                visible.capture_dashboard(browser, source, account)
         self.spawn.assert_not_called()
 
     def test_dashboard_missing_or_malformed_data_is_private(self):
@@ -455,7 +677,10 @@ class VisibleTests(unittest.TestCase):
                     b'[["Other","0%","Resets later"]]\n', b'[["Fable","0%","?"]]\n',
                     b'[["Fable","0%","Resets soon"]]\n\n',
                     PRIVATE.encode() * 500 + b"\n", b'[["PRIVATE_BROWSER_DATA"]]\n',
-                    b'[["This week","PRIVATE_BROWSER_DATA","Resets later"]]\n'):
+                    b'[["This week","PRIVATE_BROWSER_DATA","Resets later"]]\n',
+                    b'[["This week","101% used","Resets later"]]\n',
+                    b'[["This week","100.5%","Resets later"]]\n',
+                    b'[["This week","05% used","Resets later"]]\n'):
             self.read.return_value = raw
             with self.assertRaisesRegex(ValueError, "^No matching visible usage dashboard.$"):
                 visible.capture_dashboard("safari", "claude")

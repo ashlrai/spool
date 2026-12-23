@@ -144,10 +144,7 @@ fn check(dir: &Path, state: &Path, seen: bool) -> Result<Vec<String>> {
         return Ok(vec![]);
     }
     let path = dir.join(NOTES);
-    let mut notes: Notes = match path.is_file() {
-        true => read(&path)?,
-        false => Notes::new(),
-    };
+    let mut notes: Notes = read(&path).unwrap_or_default();
     let (mut here, mut old, mut gone, mut changed) = (vec![], vec![], vec![], vec![]);
     let (mut ours, mut noted) = (!notes.is_empty(), true);
     for script in SCRIPTS {

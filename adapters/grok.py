@@ -56,7 +56,152 @@ def bounded(fn, seconds):
     return background(fn).result(timeout=max(0, seconds))
 
 
-def local_command(binary, args, cwd, env, deadline):
+def plan_step(byte, at):
+    # 4 waits for a boundary, 5 accepts the word, and 6 skips a longer token.
+    if 65 <= byte <= 90:
+        byte += 32
+    token = 48 <= byte <= 57 or 97 <= byte <= 122 or byte == 95
+    if at == 5:
+        return 5
+    if at == 4:
+        return 5 if not token else 6
+    if at == 6:
+        return 0 if not token else 6
+    if byte == b"plan"[at]:
+        return at + 1
+    return 6 if token else 0
+
+
+class UsageScan:
+    WORD = b"usage"
+
+    def __init__(self):
+        self.state = 0
+        self.at = 0
+        self.plan = 0
+        self.gap = False
+        self.found = False
+
+    def feed(self, chunk):
+        if self.found:
+            return
+        for byte in chunk:
+            if byte == 10:
+                if self.plan == 4:
+                    self.found = True
+                    return
+                self.state = 0
+                self.at = 0
+                self.plan = 0
+                self.gap = False
+                continue
+            if self.state == 5:
+                continue
+            if self.state == 0:
+                self.state = 1 if byte in b" \t" else 5
+            elif self.state == 1:
+                if byte in b" \t":
+                    pass
+                elif byte == self.WORD[0]:
+                    self.state = 2
+                    self.at = 1
+                else:
+                    self.state = 5
+            elif self.state == 2:
+                if byte == self.WORD[self.at]:
+                    self.at += 1
+                    if self.at == len(self.WORD):
+                        self.state = 3
+                        self.gap = False
+                else:
+                    self.state = 5
+            elif self.state == 3:
+                if byte in b" \t":
+                    self.gap = True
+                elif self.gap:
+                    self.state = 4
+                    self.plan = plan_step(byte, 0)
+                else:
+                    self.state = 5
+            else:
+                self.plan = plan_step(byte, self.plan)
+                if self.plan == 5:
+                    self.found = True
+                    return
+
+    def end(self):
+        return self.found or self.plan == 4
+
+    def done(self):
+        return self.found
+
+
+class JsonScan:
+    WORD = b"--json"
+
+    def __init__(self):
+        self.state = 0
+        self.at = 0
+        self.plan = 0
+        self.has_plan = False
+        self.found = False
+
+    def feed(self, chunk):
+        if self.found and self.has_plan:
+            return
+        for byte in chunk:
+            if not self.has_plan:
+                self.plan = plan_step(byte, self.plan)
+                self.has_plan = self.plan == 5
+                if self.found and self.has_plan:
+                    return
+            if byte == 10:
+                if self.state in (3, 4):
+                    self.found = True
+                    if self.has_plan:
+                        return
+                self.state = 0
+                self.at = 0
+                continue
+            if self.found or self.state == 5:
+                continue
+            if self.state == 0:
+                self.state = 1 if byte in b" \t" else 5
+            elif self.state == 1:
+                if byte in b" \t":
+                    pass
+                elif byte == self.WORD[0]:
+                    self.state = 2
+                    self.at = 1
+                else:
+                    self.state = 5
+            elif self.state == 2:
+                if byte == self.WORD[self.at]:
+                    self.at += 1
+                    if self.at == len(self.WORD):
+                        self.state = 3
+                else:
+                    self.state = 5
+            elif self.state == 3:
+                if byte in b" \t":
+                    self.found = True
+                    if self.has_plan:
+                        return
+                elif byte == 13:
+                    self.state = 4
+                else:
+                    self.state = 5
+            else:
+                self.state = 5
+
+    def end(self):
+        return (self.found or self.state in (3, 4)) and (self.has_plan or self.plan == 4)
+
+    def done(self):
+        return self.found and self.has_plan
+
+
+def local_process(binary, args, cwd, env, deadline, consume):
     require(time.monotonic() < deadline)
     child = subprocess.Popen(
         [binary, "--no-auto-update", *args],
@@ -70,14 +215,42 @@ def local_command(binary, args, cwd, env, deadline):
 
     def read():
         with child.stdout:
-            raw = child.stdout.read(128 * 1024 + 1)
-            require(len(raw) <= 128 * 1024 and child.wait(timeout=1) == 0)
-            return raw
+            # A matched probe stops the CLI; every other consume checks its exit.
+            return consume(child)
 
     try:
         return bounded(read, deadline - time.monotonic())
     finally:
         stop_child(child)
+
+
+def local_command(binary, args, cwd, env, deadline):
+    def consume(child):
+        raw = child.stdout.read(128 * 1024 + 1)
+        require(len(raw) <= 128 * 1024)
+        require(child.wait(timeout=1) == 0)
+        return raw
+
+    return local_process(binary, args, cwd, env, deadline, consume)
+
+
+def local_scan(binary, args, cwd, env, deadline, scan):
+    def consume(child):
+        left = 128 * 1024 + 1
+        while left:
+            chunk = child.stdout.read(min(4096, left))
+            if not chunk:
+                break
+            left -= len(chunk)
+            require(left)
+            scan.feed(chunk)
+            if scan.done():
+                # The matched line is the evidence. Stop the CLI there.
+                return True
+        require(child.wait(timeout=1) == 0)
+        return scan.end()
+
+    return local_process(binary, args, cwd, env, deadline, consume)
 
 
 def metadata():
@@ -98,25 +271,30 @@ def inventory(usage):
         used_percent=None,
         reset_at=None,
     )
+    def unavailable(reason):
+        info["cli"] = reason
+        if usage:
+            info["usage"] = reason
+        return info
+
     try:
-        path = os.pathsep.join(
+        entries = [
             entry
             for entry in os.environ.get("PATH", "").split(os.pathsep)
             if os.path.isabs(entry)
-        )
-        binary = shutil.which("grok.exe" if WINDOWS else "grok", path=path)
+        ]
+        name = "grok.exe" if WINDOWS else "grok"
+        candidates = (shutil.which(os.path.join(entry, name)) for entry in entries)
+        binary = next(filter(None, candidates), None)
         if not binary:
-            info["cli"] = "missing"
-            if usage:
-                info["usage"] = "missing"
-            return info
+            return unavailable("missing")
         require(os.path.isabs(binary))
         if WINDOWS:
             binary = os.path.realpath(binary)
             require(binary.lower().endswith(".exe"))
         deadline = time.monotonic() + 14
         with tempfile.TemporaryDirectory(prefix="spool-grok-") as cwd:
-            env = {"HOME": cwd, "PATH": path}
+            env = {"HOME": cwd, "PATH": os.pathsep.join(entries)}
             if WINDOWS:
                 env.update(USERPROFILE=cwd, SYSTEMROOT=os.environ["SYSTEMROOT"])
 
@@ -128,25 +306,19 @@ def inventory(usage):
                 run("--version").strip(),
             )
             if not version:
-                info["cli"] = "unsupported"
-                if usage:
-                    info["usage"] = "unsupported"
-                return info
+                return unavailable("unsupported")
             info.update(cli="ok", cli_version=version[1].decode("ascii"))
             if not usage:
                 return info
             # Never pass a session/turn id or treat generic token statistics
             # as the user's subscription balance.
-            if not re.search(rb"(?m)^[ \t]+usage[ \t]+[^\n]*plan", run("--help")):
-                info["usage"] = "unsupported"
-                return info
-            help_text = run("usage", "--help")
-            if (
-                not re.search(rb"(?m)^[ \t]+--json(?:[ \t]|\r?$)", help_text)
-                or b"plan" not in help_text
+            for args, scan in (
+                (("--help",), UsageScan),
+                (("usage", "--help"), JsonScan),
             ):
-                info["usage"] = "unsupported"
-                return info
+                if not local_scan(binary, args, cwd, env, deadline, scan()):
+                    info["usage"] = "unsupported"
+                    return info
             home = os.environ.get("HOME") or (os.environ.get("USERPROFILE") if WINDOWS else None)
             require(home and os.path.isabs(home))
             env["HOME"] = home
@@ -180,11 +352,11 @@ def exchange(path):
             if response.status != 200:
                 codes = {401: "unauthorized", 403: "forbidden", 429: "rate_limited"}
                 raise Problem(codes.get(response.status, "failed"))
-            require(response.getheader("Content-Encoding", "identity") == "identity")
-            require(
-                response.getheader("Content-Type", "").split(";")[0].strip().lower()
-                == "application/json"
-            )
+            content_encoding = response.getheader("Content-Encoding", "identity")
+            require(content_encoding.strip().lower() == "identity")
+            content_type = response.getheader("Content-Type", "")
+            require("," not in content_type)
+            require(content_type.split(";")[0].strip().lower() == "application/json")
             size = response.length
             require(size is None or 0 < size <= LIMIT)
             raw = response.read(LIMIT + 1)
@@ -202,18 +374,21 @@ def cloud():
         info["state"] = "missing"
         return info
     try:
-        rows = exchange("/v1/models")["items"]
+        payload = exchange("/v1/models")
+        require(isinstance(payload, dict))
+        rows = payload.get("items")
         require(isinstance(rows, list) and len(rows) <= 512)
         found = set()
         for row in rows:
-            model = row["id"]
+            require(isinstance(row, dict))
+            model = row.get("id")
             require(isinstance(model, str))
             if re.fullmatch(MODEL, model):
                 found.add(model)
         require(len(found) <= 128)
         info.update(state="ok", models=sorted(found))
     except Problem as exc:
-        if str(exc) in ("unauthorized", "forbidden", "rate_limited"):
+        if str(exc) in ("unauthorized", "forbidden", "rate_limited", "invalid_response"):
             info["state"] = str(exc)
     except Exception:
         pass

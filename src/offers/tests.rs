@@ -441,3 +441,15 @@ fn an_unmatched_reading_does_not_report_a_free_reset() {
     assert_eq!(e.state(100), "unmatched");
     assert_eq!(e.free_reset(&hash(&p).unwrap(), 100), None);
 }
+
+#[test]
+fn an_out_of_order_reading_explains_what_happened_and_what_to_do() {
+    let (p, mut l, mut view) = fixture();
+    l.claude_offer = Some(decide(&p, &mut l, &view, 100, true).unwrap());
+    view.observed_at = 90;
+    let error = decide(&p, &mut l, &view, 100, true).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Claude usage reading is older than the last saved one; take a new reading"
+    );
+}
