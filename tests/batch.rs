@@ -1216,3 +1216,47 @@ fn preflight_names_the_job_and_action_for_bad_or_policy_pinned_actions() {
     assert!(!batch.root().join(".spool").exists());
     assert!(!batch.root().join("calls").exists());
 }
+
+#[test]
+fn preflight_explains_invalid_batch_policy() {
+    let batch = Batch::new(&[("one", "")]);
+    fs::write(
+        batch.root().join("queue/jobs.json"),
+        json!({"version":1,"jobs":batch.jobs}).to_string(),
+    )
+    .unwrap();
+    let pool = batch.inspect("pool");
+    for (policy, expected) in [
+        (
+            json!({"version":2,"pool_sha256":pool["pool_sha256"],"routes":{"repair":"b"}}),
+            "unsupported batch policy version 2",
+        ),
+        (
+            json!({"version":1,"pool_sha256":"wrong","routes":{"repair":"b"}}),
+            "batch policy does not match the current pool",
+        ),
+        (
+            json!({"version":1,"pool_sha256":pool["pool_sha256"],"routes":{"repair":"missing"}}),
+            "batch policy routes family repair to unknown action missing",
+        ),
+    ] {
+        fs::write(batch.root().join("policy.json"), policy.to_string()).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(batch.root())
+            .args([
+                "batch",
+                "queue/jobs.json",
+                "--id",
+                "tasks",
+                "--policy",
+                "policy.json",
+            ])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{stderr}");
+        assert!(stderr.contains(expected), "{stderr}");
+        assert!(!batch.root().join(".spool").exists());
+        assert!(!batch.root().join("calls").exists());
+    }
+}
