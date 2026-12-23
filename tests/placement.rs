@@ -1035,6 +1035,25 @@ fn a_job_without_an_allowed_agent_does_not_hide_the_peer_behind_it() {
 }
 
 #[test]
+fn an_unprobed_peer_does_not_hide_who_covers_an_earlier_deadline() {
+    let mut f = wave();
+    f.pool["groups"]["a"]["expires_at"] = json!(4_102_444_800_u64);
+    f.pool["groups"]["b"]["expires_at"] = json!(4_102_445_100_u64);
+    let args = ["--jobs", "3", "--all-in", "--live"];
+    f.add("flex", &["a", "b"]);
+    f.add("unprobed", &["c"]);
+    f.add("narrow", &["a"]);
+    let report = f.work(&args);
+    assert_eq!(report["counts"], json!({"verified":3}));
+    for (id, writer) in [("flex", "b"), ("unprobed", "c"), ("narrow", "a")] {
+        let job = f.cli(&["queue", "status", id]);
+        assert_eq!(job["status"], "verified", "{id}");
+        assert_eq!(job["writer"], writer, "{id}");
+    }
+    assert_eq!(f.cli(&["usage"])["spent"], json!({"a":1,"b":1,"c":1}));
+}
+
+#[test]
 fn an_immediate_peer_can_cover_an_earlier_deadline() {
     for case in [
         "equal",

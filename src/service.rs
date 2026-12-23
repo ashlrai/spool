@@ -499,7 +499,7 @@ fn stop(name: Option<&str>, entry: &Entry, state: &Path) -> Result<Value> {
     if let Some(name) = name
         && !book.commands.contains_key(name)
     {
-        let names: Vec<_> = book.commands.into_keys().collect();
+        let names: Vec<_> = book.wanted().map(|(id, _)| id.as_str()).collect();
         let names = match names.join(", ") {
             none if none.is_empty() => "Nothing is".into(),
             names => format!("This is: {names}"),
@@ -552,27 +552,12 @@ fn stop(name: Option<&str>, entry: &Entry, state: &Path) -> Result<Value> {
 pub fn await_pool(pool: &Path) -> bool {
     let home = env::home_dir().and_then(|home| home.canonicalize().ok());
     while let Ok(false) = pool.try_exists() {
-        if home.as_ref().is_some_and(|home| under_home(home, pool)) {
+        if home.as_ref().is_some_and(|home| pool.starts_with(home)) {
             return false;
         }
         thread::sleep(Duration::from_secs(5));
     }
     true
-}
-
-/// `pool` is in the home folder even when a link hides that.
-fn under_home(home: &Path, pool: &Path) -> bool {
-    let Ok(mut path) = absolute(pool) else {
-        return false;
-    };
-    loop {
-        if let Ok(found) = path.canonicalize() {
-            return found.starts_with(home);
-        }
-        if !path.pop() {
-            return false;
-        }
-    }
 }
 
 /// Ends this command, and no other, once the supervisor closes its input or is

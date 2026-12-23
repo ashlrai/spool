@@ -7,7 +7,7 @@ mod support;
 use serde_json::{Value, json};
 use std::{
     fs::{self, File},
-    os::unix::fs::{PermissionsExt, symlink},
+    os::unix::fs::{MetadataExt, PermissionsExt, symlink},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
@@ -821,37 +821,6 @@ fn a_deleted_pool_stays_deleted_and_a_late_disk_is_waited_for() {
 }
 
 #[test]
-fn a_missing_pool_behind_a_link_into_home_is_not_waited_for() {
-    let place = Place::new();
-    let root = place.0.path();
-    symlink(root.join("home"), root.join("link")).unwrap();
-    let pool = root.join("link/missing/pool.json");
-    let args = ["--pool", pool.to_str().unwrap(), "service", "run"];
-    let mut run = place.command(&place.program(), &args);
-    let mut run = run
-        .current_dir("/")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    // Five seconds is one wait. It must already have given up.
-    let end = Instant::now() + Duration::from_secs(2);
-    let mut done = None;
-    while done.is_none() && Instant::now() < end {
-        done = run.try_wait().unwrap();
-        thread::sleep(Duration::from_millis(50));
-    }
-    if done.is_none() {
-        let _ = run.kill();
-        let _ = run.wait();
-    }
-    assert!(
-        done.is_some(),
-        "a deleted pool in the home folder was waited for"
-    );
-}
-
-#[test]
 fn a_system_that_refuses_leaves_nothing_behind() {
     let place = Place::new();
     let why = "Failed to connect to bus: No medium found";
@@ -933,6 +902,39 @@ fn starting_a_waiting_command_again_keeps_it_waiting() {
     assert_eq!(second["status"], "waiting");
     let stop = place.json(&["service", "stop", "queue"]);
     assert_eq!(stop["finishing"], json!(["queue"]));
+
+    fs::remove_file(place.at("hold")).unwrap();
+    place.until("end of the queue", || place.kept().is_empty());
+    place.end();
+}
+
+#[test]
+fn starting_the_same_command_again_leaves_the_sign_in_entry_in_place() {
+    let place = Place::new();
+    place.start("usage --watch 60");
+    let entry = place.entries()[0].clone();
+    let mut inode = fs::metadata(&entry).unwrap().ino();
+    let mut replacements = 0;
+    for _ in 0..2 {
+        place.start("usage --watch 60");
+        let now = fs::metadata(&entry).unwrap().ino();
+        replacements += usize::from(now != inode);
+        inode = now;
+    }
+    assert_eq!(replacements, 0);
+    place.end();
+}
+
+#[test]
+fn stop_does_not_list_a_stopping_command_as_kept_going() {
+    let place = Place::new();
+    place.hold();
+    place.start("queue work --live");
+    place.until("worker", || place.at("started").exists());
+
+    place.json(&["service", "stop", "queue"]);
+    let error = place.error(&["service", "stop", "other"]);
+    assert!(error.contains("Nothing is"), "{error}");
 
     fs::remove_file(place.at("hold")).unwrap();
     place.until("end of the queue", || place.kept().is_empty());

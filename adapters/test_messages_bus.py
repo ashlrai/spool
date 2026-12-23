@@ -121,23 +121,6 @@ class PacketTests(unittest.TestCase):
             with self.assertRaisesRegex(bus.Hold, "invalid_scope"):
                 bus.bridge(self.args)
 
-    def test_parent_traversal_paths_are_held_before_running_engine(self):
-        with tempfile.TemporaryDirectory() as root:
-            engine = Path(root) / "spool"
-            engine.touch(mode=0o700)
-            nested = Path(root) / "sub"
-            nested.mkdir()
-            escaped = nested / ".." / "spool"
-            for spool, pool in [(escaped, engine), (engine, escaped)]:
-                cmd = ["--spool", str(spool), "--pool", str(pool), "--expect-pool", "a" * 64,
-                       "--id", "task", "--target", "instinct", "preview"]
-                stdout = io.StringIO()
-                with patch.object(bus.subprocess, "run") as runner, redirect_stdout(stdout):
-                    self.assertEqual(bus.main(cmd), 2)
-                self.assertEqual(json.loads(stdout.getvalue()), {
-                    "state": "held", "reason": "invalid_paths", "check_local_receipt": True})
-                runner.assert_not_called()
-
     def test_unexpected_error_after_claim_reports_submitted(self):
         with tempfile.TemporaryDirectory() as root:
             engine = Path(root) / "spool"

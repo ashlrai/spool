@@ -446,8 +446,6 @@ class Server:
                         "Spool timed out. Try again." if isinstance(problem, Slow) else "Check access and pool.")
                 if "page" in fields and not isinstance(problem, Slow):
                     message = "There is no such page. Leave out `page` to list them all."
-                if "version" in fields and not isinstance(problem, Slow):
-                    message = "There is no such version. Leave out `version` to read the latest changes."
                 if "revision" in fields:
                     # Only the inbox pins a revision. A stale one cannot succeed.
                     message += " If the inbox moved on, start again without offset or revision."
@@ -560,13 +558,8 @@ class Server:
                     if packet is not None:
                         self.write(packet)
         finally:
-            with self.lock:
-                self.disconnected = True
-                for event in self.pending.values():
-                    event.set()
-            if worker.is_alive():
-                self.jobs.put(None)
-                worker.join()
+            self.jobs.put(None)
+            worker.join()
 
 
 class Options(argparse.ArgumentParser):
