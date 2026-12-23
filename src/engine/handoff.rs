@@ -177,7 +177,7 @@ impl Engine<'_> {
         for n in 1..step {
             last = saved_writer(rec, n)?.map(|(_, reply)| (n, reply)).or(last);
         }
-        let feedback = feedback::Feedback::for_attempt(self.mission, rec, last)?;
+        let feedback = feedback::Feedback::for_attempt(self.mission, &self.files, rec, last)?;
         let reader_id = |key: &str| format!("{step}-reader-{key}");
         let missing: Vec<_> = initial
             .readers
@@ -364,18 +364,10 @@ impl Engine<'_> {
         } else {
             None
         };
-        let learned = if step == 2 && flexible && initial.readers.is_empty() {
-            rec.events
-                .iter()
-                .find(|e| {
-                    e["event"] == "check"
-                        && e["detail"]["step"] == 1
-                        && e["detail"]["passed"] == false
-                })
-                .and_then(|e| e["detail"]["retry"]["action"].as_str())
-        } else {
-            None
-        };
+        // After a failed check it goes to whoever does best at this kind of job.
+        let plan = rec.events.first();
+        let best = plan.and_then(|plan| plan["detail"]["best"].as_str());
+        let best = best.filter(|_| initial.readers.is_empty());
         routes.sort_by_cached_key(|(id, a)| {
             let key = &a.writer;
             let resource = &pool.resources[key];
@@ -395,9 +387,10 @@ impl Engine<'_> {
                 });
             (
                 misses(rec, key, step, "writer").1 > 0,
-                !(learned == Some(id.as_str()) && cost(key) <= cost(&initial.writer)),
                 !fresh,
                 !alternative,
+                step == 1 && *id != &rec.action,
+                !(best == Some(id.as_str()) && cost(key) <= cost(&initial.writer)),
                 *id != &rec.action,
                 pace.spend_by.is_none(),
                 pace.spend_by.unwrap_or(u64::MAX),

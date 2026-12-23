@@ -47,6 +47,8 @@ next one.
   newer. The app has to work in Safari 15.4.
 - Every behavior has a test that fails without it. Tests use no network, no real
   account and nothing outside a temporary folder.
+- A page of the app follows [`desktop/DESIGN.md`](desktop/DESIGN.md), and a test
+  measures it.
 - Comments say why. Text is short and plain, in sentence case, without
   marketing words. Claim only what the code does.
 - No names, machines, private paths or keys in code, tests, docs or pictures.

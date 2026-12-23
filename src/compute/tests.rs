@@ -153,3 +153,12 @@ fn a_filling_disk_says_how_fast_and_when_it_is_full() {
     wrong.disk_available_bytes = Some(1 << 28);
     assert!(!wrong.valid());
 }
+
+#[test]
+fn a_person_says_how_many_cores_checks_may_use() {
+    assert_eq!(number("auto"), Ok(0));
+    assert_eq!(number("8"), Ok(8));
+    for wrong in ["0", "-1", "all", ""] {
+        assert_eq!(number(wrong), Err("use auto or a number of cores".into()));
+    }
+}
