@@ -266,13 +266,16 @@ def setup(worker_sha256, expected, payload_hex):
         unchanged(expected == (old or "absent") and (stale or old != worker_sha256))
         if works():
             return "busy", None, None
+        def prune(match):
+            for entry in os.listdir(folder):
+                if match(entry):
+                    info = lookup(folder, entry)
+                    if info and stat.S_ISREG(info.st_mode):
+                        with suppress(OSError):
+                            os.unlink(entry, dir_fd=folder)
+
         # A killed install leaves its stage file. Nobody else holds the lock.
-        for entry in os.listdir(folder):
-            if entry.startswith(".worker-stage-"):
-                info = lookup(folder, entry)
-                if info is not None and stat.S_ISREG(info.st_mode):
-                    with suppress(OSError):
-                        os.unlink(entry, dir_fd=folder)
+        prune(lambda name: name.startswith(".worker-stage-"))
         if previous and old != worker_sha256:
             backup_name = f".worker-{old}.bak"
             # An interrupted upgrade leaves a valid backup. Reuse only an exact copy.
@@ -298,13 +301,8 @@ def setup(worker_sha256, expected, payload_hex):
             os.fsync(root)
         publish(folder, WORKER, payload, previous, guard)
         if previous:
-            for entry in os.listdir(folder):
-                if (entry != backup_name and entry.startswith(".worker-")
-                        and entry.endswith(".bak") and DIGEST.fullmatch(entry[8:-4])):
-                    info = lookup(folder, entry)
-                    if info is not None and stat.S_ISREG(info.st_mode):
-                        with suppress(OSError):
-                            os.unlink(entry, dir_fd=folder)
+            prune(lambda name: name != backup_name and name.startswith(".worker-")
+                  and name.endswith(".bak") and DIGEST.fullmatch(name[8:-4]))
         return "upgraded" if old else "installed", worker_sha256, old
 
 
