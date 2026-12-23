@@ -13,7 +13,7 @@ charts, in **Insights → Analytics**.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/analytics-dark.webp">
-  <img src="images/analytics.webp" alt="The Analytics page of the app. It compares six workers by their calls, the jobs they brought through the check, the units and the time they took.">
+  <img src="images/analytics.webp" alt="The Analytics page of the app with a made-up factory. Two charts show how many jobs passed on each day and what one costs. Below them a table compares the agents.">
 </picture>
 
 | Part | What it holds |
