@@ -604,7 +604,10 @@ fn prepare(
         }
         let (at, family) = (now(), &task.mission.family);
         let open = pick::open(pool, ledger, at);
-        let picked = cache.history.picked(pool, &open, ledger, family, at);
+        // A judge has a priority, as has what a person puts first.
+        let ordinary = e.priority == 0 && e.units == 0 && e.identity.revises.is_none();
+        let history = &cache.history;
+        let picked = history.picked(pool, &open, ledger, family, (at, ordinary));
         let tried;
         let mut engine = Engine {
             state: queue.state,
