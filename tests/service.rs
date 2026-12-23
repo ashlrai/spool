@@ -996,3 +996,16 @@ fn a_yes_to_other_projects_is_kept_going_until_it_is_taken_back() {
             .contains("spool contribute --weekly")
     );
 }
+
+#[test]
+fn a_failed_command_says_how_to_try_again_now() {
+    let place = Place::new();
+    let out = place.run(&["service", "start", "improve", "run", "missing.json"]);
+    assert_eq!(out.status.code(), Some(1));
+    let row: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let hint = "To try now: spool service start --name improve improve run missing.json";
+    assert!(says(&row, "summary", hint), "{row}");
+    let status = place.status();
+    assert!(says(&status, "summary", hint), "{status}");
+    place.end();
+}

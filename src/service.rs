@@ -245,6 +245,12 @@ impl Kept {
             many => lines[0] += &format!(", started {many} times"),
         }
         lines.push(self.command());
+        if self.status(alive) == "failed" {
+            lines.push(format!(
+                "To try now: spool service start --name {name} {}",
+                self.order.args.join(" ")
+            ));
+        }
         if let Some(error) = self.failure() {
             let before = self.since.map_or("", |_| "Before that it failed: ");
             lines.push(format!("{before}{error}"));
