@@ -115,6 +115,7 @@ struct Call {
     outcome: Option<Outcome>,
     tokens: Option<u32>,
     elapsed: Option<u32>,
+    previous: bool,
     verified: bool,
 }
 
@@ -299,6 +300,7 @@ impl Receipt {
                             outcome: None,
                             tokens: None,
                             elapsed: None,
+                            previous: active.is_none(),
                             verified: false,
                         });
                     }
@@ -402,7 +404,7 @@ struct Stats {
 }
 
 impl Stats {
-    fn add(&mut self, serial: usize, c: &Call, previous: bool, overall: bool) {
+    fn add(&mut self, serial: usize, c: &Call, overall: bool) {
         if self.last[0] != serial {
             self.runs += 1;
             self.last[0] = serial;
@@ -429,7 +431,7 @@ impl Stats {
         self.quota_pauses += u64::from(c.outcome == Some(Outcome::Quota));
         self.rejected += u64::from(c.outcome == Some(Outcome::Rejected));
         self.uncertain += u64::from(c.outcome == Some(Outcome::Unknown));
-        self.previous_calls += u64::from(previous);
+        self.previous_calls += u64::from(c.previous);
         if let Some(tokens) = c.tokens {
             self.token_samples += 1;
             self.tokens += u64::from(tokens);
@@ -530,7 +532,7 @@ impl Report {
         }
     }
 
-    fn include(&mut self, calls: Vec<Call>, previous: bool, lead: bool) -> bool {
+    fn include(&mut self, calls: Vec<Call>, lead: bool) -> bool {
         let total = self.workload.calls + self.lead.calls;
         if total + calls.len() as u64 > MAX_CALLS {
             self.coverage.truncated = true;
@@ -541,22 +543,22 @@ impl Report {
         self.spend.add(&calls, &mut self.coverage.truncated);
         for c in &calls {
             if lead {
-                self.lead.add(serial, c, previous, true);
+                self.lead.add(serial, c, true);
                 continue;
             }
-            self.workload.add(serial, c, previous, true);
-            let revision = if previous {
+            self.workload.add(serial, c, true);
+            let revision = if c.previous {
                 &mut self.previous
             } else {
                 &mut self.current
             };
-            revision.add(serial, c, previous, true);
+            revision.add(serial, c, true);
             let day = ((c.at - self.since) / DAY) as usize;
-            self.trend[day].stats.add(serial, c, previous, true);
+            self.trend[day].stats.add(serial, c, true);
             self.coverage.ungrouped_calls += u64::from(c.route.group.is_none());
             self.coverage.unmodeled_calls += u64::from(c.route.model.is_none());
             self.coverage.unattributed_units += c.unsplit;
-            self.rows(&c.route, |s| s.add(serial, c, previous, false));
+            self.rows(&c.route, |s| s.add(serial, c, false));
             if let Some(source) = &c.source {
                 self.rows(source, |s| s.handoffs_out += 1);
             }
@@ -655,8 +657,8 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
         let dir = runs.join(id);
         ensure!(dir.symlink_metadata()?.is_dir());
         let receipt: Receipt = record_head(&dir.join("record.json"), MAX_BODY)?;
-        let previous = receipt.pool_sha256 != revision;
-        let mut calls = receipt.calls(id, (!previous).then_some(pool))?;
+        let current = (receipt.pool_sha256 == revision).then_some(pool);
+        let mut calls = receipt.calls(id, current)?;
         calls.retain(|c| (since..=as_of).contains(&c.at));
         // The marker only decides where calls in the window are counted.
         let lead = !calls.is_empty()
@@ -667,12 +669,12 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
                     true
                 }
             };
-        Ok((calls, previous, lead))
+        Ok((calls, lead))
     });
     for row in read {
         match row {
-            Ok((calls, previous, lead)) => {
-                if !report.include(calls, previous, lead) {
+            Ok((calls, lead)) => {
+                if !report.include(calls, lead) {
                     break;
                 }
             }
