@@ -326,8 +326,13 @@ the memory back. The samples of a shift tell. Spool stops no server but
 
 ## Learn from results
 
-Spool keeps how each job went, one line for each agent it asked. With `--learn`, this
-decides who gets the next one:
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/map-dark.svg">
+  <img src="images/map.svg" alt="A map of the factory that builds Spool. Threads lead from Spool to each computer, from there to accounts and tools such as Antigravity, Devin and Ollama, and on to the models they call. A light runs along each thread that works. A dashed one leads to an account whose limit is used up.">
+</picture>
+
+Each job goes to an agent, and that calls a model. Spool keeps how each went, one line for
+each agent it asked. With `--learn`, this decides who gets the next one:
 
 - **Who delivers sooner goes first.** Spool adds up the time of each agent's last 200
   jobs of this `family` within two weeks and divides it by those that went well. A
