@@ -727,3 +727,22 @@ fn a_partial_index_from_an_earlier_build_cannot_hide_a_plan() {
     verified(&report, "new");
     assert_eq!(d.calls(), 4);
 }
+
+#[test]
+fn work_retracts_the_blocked_child_of_a_damaged_registration() {
+    let d = Shift::blocked();
+    let file = d.root().join(".spool/queue/registered/fix.json");
+    fs::write(&file, "{\"id\":").unwrap();
+    // The child still lacks permission, so it never reaches a claim.
+    let report = d.run(&["work"]);
+    assert_eq!(report["plans"]["fix"]["status"], "invalid");
+    assert_eq!(report["counts"], json!({"cancelled":1}));
+    // The damaged file is kept as it was found.
+    assert_eq!(fs::read_to_string(file).unwrap(), "{\"id\":");
+    assert!(
+        !d.root()
+            .join(".spool/queue/registered/open-v2/fix")
+            .exists()
+    );
+    d.remains_cancelled("invalid");
+}

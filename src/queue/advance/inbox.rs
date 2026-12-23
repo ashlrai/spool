@@ -336,7 +336,13 @@ impl Inbox {
             if self.done.contains(&id) {
                 continue;
             }
-            let Ok(t) = ticket(q, &id) else { continue };
+            let Ok(t) = ticket(q, &id) else {
+                if path(q, &id)?.symlink_metadata().is_ok() {
+                    ready.push(id.clone());
+                    self.done.insert(id);
+                }
+                continue;
+            };
             if !matches!(
                 t.progress.status,
                 State::Queued | State::Waiting | State::Stopped
@@ -367,7 +373,17 @@ pub(in crate::queue) fn step(
     deadline: Option<Instant>,
     cancelled: &AtomicBool,
 ) -> Result<()> {
-    let mut t = ticket(q, id)?;
+    let mut t = match ticket(q, id) {
+        Ok(t) => t,
+        Err(_) if path(q, id)?.symlink_metadata().is_ok() => {
+            let _edit = q.edit()?;
+            if cancel_children(q, id, 32)? {
+                close_open(q, id)?;
+            }
+            return Ok(());
+        }
+        Err(e) => return Err(e),
+    };
     if t.closed() {
         let _edit = q.edit()?;
         if cancel_children(q, id, t.checks)? {
