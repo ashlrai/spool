@@ -333,7 +333,7 @@ function run([id, now]) {
     if ($.CGEventSourceSecondsSinceLastEventType(0, 0xFFFFFFFF) < 300) return 'person_at_work'
     if (!front.isNil() && ObjC.unwrap(front.bundleIdentifier) === id) return 'app_in_front'
   }
-  app.terminate
+  app.terminate()
   return String(app.processIdentifier)
 }"""
 

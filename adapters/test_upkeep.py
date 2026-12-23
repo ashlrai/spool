@@ -657,6 +657,13 @@ class UpkeepTests(unittest.TestCase):
             with patch.dict(os.environ, DISABLE_UPDATES="1"):
                 self.assertEqual(go("--now"), ("available", "updates_disabled"))
 
+    def test_restart_script_invokes_terminate(self):
+        self.assertIn("app.terminate()", u.QUIT)
+        self.assertLess(
+            u.QUIT.index("app.terminate()"),
+            u.QUIT.index("return String(app.processIdentifier)"),
+        )
+
     def test_quiet_checks_process_table_without_building_paths(self):
         bot = u.Install("grok-bot", "1.14.0", "app", u.MAC_APPS / "Grok Bot.app")
         main = str(bot.path / "Contents/MacOS/Grok Bot")
