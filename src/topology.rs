@@ -365,7 +365,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         .resources
         .keys()
         .filter(|id| !inventory["routes"][id].is_null());
-    let probes = health::inspect(pool, &opts.permissions, ids);
+    let probes = health::inspect(pool, state, &opts.permissions, ids);
     let at = now();
     let ledger = Ledger::load(state)?;
     let usage = meter::snapshot(pool, &ledger, at, Map::new())?;

@@ -435,43 +435,48 @@ impl<'a> See<'a> {
 
     fn sign_ins(&self) -> Vec<Entry> {
         let workers = &self.data["workers"];
-        let mut out = BTreeMap::<(String, String), (Vec<String>, Option<u64>)>::new();
+        // The last part says whether the tool told it when it was asked.
+        let mut tools = BTreeMap::<(String, String), (Vec<String>, u64, bool)>::new();
         for tool in access::signed_out(self.pool, self.state) {
             let key = (tool.tool.into(), tool.host);
-            out.insert(key, (tool.workers, Some(tool.at)));
+            tools.insert(key, (tool.workers, tool.at, true));
         }
-        // A probe can learn it, too.
-        for (id, row) in workers.as_object().into_iter().flatten() {
-            let probe = &row["observation"];
-            if probe["evidence"] == "signed_out" {
-                let host = row["peer"].as_str().unwrap_or(LOCAL);
-                let key = (said(row, "provider").into(), host.into());
-                let (ids, at) = out.entry(key).or_default();
-                *at = at.or(probe["checked_at"].as_u64());
-                if !ids.contains(id) {
-                    ids.push(id.clone());
-                }
+        // The check before a call can learn it, too.
+        for (id, at) in &self.book.signed_out {
+            let row = &workers[id];
+            let host = row["peer"].as_str().unwrap_or(LOCAL);
+            let tool = row["provider"].as_str().unwrap_or(id);
+            let key = (tool.into(), host.into());
+            let (ids, ..) = tools.entry(key).or_insert((vec![], *at, false));
+            if !ids.contains(id) {
+                ids.push(id.clone());
             }
         }
-        let entry = |((tool, host), (mut ids, at)): ((String, String), (Vec<String>, _))| {
+        let mut out = vec![];
+        for ((tool, host), (mut ids, at, asked)) in tools {
             // Those that are off need no sign-in.
             ids.retain(|id| workers[id]["off"] == false);
+            let Some(first) = ids.first() else { continue };
             let waits = self.stuck().iter().filter(|(_, mission)| {
                 let mut ids = ids.iter();
                 ids.any(|id| mission.permits(id, &self.pool.resources[id]))
             });
-            let check = ["access", "--refresh", "--host", &host];
+            let check: &[&str] = if asked {
+                &["access", "--refresh", "--host", &host]
+            } else {
+                &["doctor", "--all-in", "--live"]
+            };
             let (name, place) = (topology::title(&tool), on(&host));
-            (!ids.is_empty()).then(|| Entry {
+            out.push(Entry {
                 waiting: waits.count(),
-                since: at,
+                since: Some(at),
                 answers: vec![
-                    Answer::open("Sign in", "signin", &check),
-                    Answer::new("done", "I signed in", &check)
+                    Answer::open("Sign in", "signin", check),
+                    Answer::new("done", "I signed in", check)
                         .slow("Checking…", format!("{name} works again on {place}.")),
                     Answer::new("off", "Do without it", &["pool", "--off", &ids.join(",")]),
                 ],
-                provider: Some(tool.clone()),
+                provider: workers[first]["provider"].as_str().map(Into::into),
                 host: Some(host.clone()),
                 ..Entry::new(
                     "signin",
@@ -479,9 +484,9 @@ impl<'a> See<'a> {
                     format!("Sign in to {name} on {place}."),
                     "Nobody is signed in there, so its agents cannot work.",
                 )
-            })
-        };
-        out.into_iter().filter_map(entry).collect()
+            });
+        }
+        out
     }
 
     /// One entry for all jobs that the same would help.

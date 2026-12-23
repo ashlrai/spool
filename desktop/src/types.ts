@@ -58,9 +58,7 @@ export type Snapshot = {
   mix:{calls:Record<string,number>};
   queue:{counts:Counts; all_counts:Counts; units:number; consumer_active:boolean; stopping:boolean; paused:boolean; other_pool_pending:number; unreadable:number; ready_plans:number; last_verified_at:number|null; jobs:Job[]; awake?:Awake
     // Starts again after each shift, until somebody stops it. The last one can have failed.
-    kept?:{error:string|null}|null
-    // Computers whose disk holds new jobs back.
-    storage?:Record<string,{status:'cleaning'|'full';words:string}>}
+    kept?:{error:string|null}|null}
   inbox?:Inbox
   // Another factory that works while this one rests.
   elsewhere?:FactoryRow|null

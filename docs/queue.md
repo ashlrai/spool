@@ -162,6 +162,9 @@ Each agent also gets the earlier change and your comment. The first job and its 
 as they are, and **Revises** on the new job names it. In the app, [write below the
 patch](../desktop/README.md#send-a-patch-back).
 
+A job that failed can go back the same way. It left no change, so its agents get the goal
+and your comment.
+
 A comment takes 2,000 bytes. It is private, and you can give it on standard input like a
 note. When the new job has ended, it can have one of these reasons:
 
@@ -207,14 +210,18 @@ name the pool with `--pool`.
 
 ## When a job does not get done
 
+What only you can change is also in [your inbox](inbox.md), with a button for each answer.
+
 | Status | What it means | What to do |
 | --- | --- | --- |
 | `already_passing` | The check passed before anyone started | Write a check that fails without the change |
-| `blocked` with `no_eligible_route` | Nobody may or can take it | Ask for each worker's reason: `spool plan .spool/queue/jobs/ID/mission.json --all-in --live` |
+| `blocked` with `no_agent_allowed` | Who could take it is off, not in the pool, or not allowed in this shift | Turn one on with `spool pool --on WORKER`, or start `queue work` with more permissions |
+| `blocked` with `no_eligible_route` | Nobody can take it | Ask for each worker's reason: `spool plan .spool/queue/jobs/ID/mission.json --all-in --live` |
 | `blocked` with `disk_full` | The computers that could take it have no space left | [See what takes the space](storage.md). It goes on by itself once there is room |
 | `paused` | It waits for capacity | With `--for-seconds` it goes on by itself. Otherwise start `queue work` again later |
-| `failed` | No attempt passed the check, or the budget is used up | Read `spool trace q-ID`, then write a better goal or a larger budget |
+| `failed` | No attempt passed the check, or the budget is used up | Read `spool trace q-ID`. [Say what should change](#send-a-patch-back), or add it again with a larger budget |
 | `held` | The check itself broke, or a file changed | Repair that, then `spool queue retry ID` |
+| `held` with `asked` | Its agent has a question | [Answer it](inbox.md) |
 | `uncertain` | A call broke off, and its agent may still work | The same as for `paused`. It goes on once [that agent has ended](protocol.md#settle-an-uncertain-call) |
 | `interrupted` | `queue work` ended in the middle | Start it again |
 | `queued`, but `queue work` answers `pool_changed` under **Skipped** | You edited the pool after adding the job | Restart a running `queue work` and add the job with a new ID. `spool queue cancel ID` drops the old one |

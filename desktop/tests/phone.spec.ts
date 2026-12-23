@@ -126,7 +126,8 @@ const flaws=(page:Page)=>page.evaluate(()=>{
   if(tabs.some(top=>tabs.filter(other=>other===top).length===1))found.push('a tab has a row for itself')
   for(const e of top.querySelectorAll('*')){
     const style=getComputedStyle(e),box=e.getBoundingClientRect()
-    if(!box.width||!box.height||e.closest('svg'))continue
+    // What is only heard covers nothing.
+    if(!box.width||!box.height||e.closest('svg,.heard'))continue
     if(style.overflowX==='hidden'&&(e.scrollWidth>e.clientWidth||e.scrollHeight>e.clientHeight)||e.matches('input,textarea')&&(e.scrollWidth>e.clientWidth||e.scrollHeight>e.clientHeight))note('cut off',e)
     if(!e.closest('pre,.scroll')&&(box.left<0||box.right>innerWidth+.5))note('outside',e)
     if(e.matches('button,a,input,textarea')&&(box.height<44||box.width<44&&!e.closest('.prose')))note('hard to tap',e)
@@ -362,6 +363,14 @@ test('the page begins with what waits, and a tap or words answer it',async({brow
   await expect(page.getByRole('main',{name:'Now'})).toBeVisible()
   await page.clock.fastForward(6*minute*1000)
   await expect(title).toHaveText('Which size?')
+  // Who taps a tab before the first look comes in stays there.
+  let come=()=>{}
+  const slow=new Promise<void>(ok=>{come=ok})
+  await page.route('**/api/state',async route=>{await slow;await route.continue()})
+  await page.reload()
+  await tab(page,'Now')
+  come()
+  await expect(page.getByRole('main',{name:'Now'}).getByRole('heading',{level:1})).toHaveText('Nothing running')
   await close();await server.stop()
 })
 
@@ -567,7 +576,7 @@ test('the whole page is used with a keyboard, and a refresh never takes the focu
   await soon(page,expect=>expect(page.locator('header')).toContainText('What you see is'))
   for(const size of ['','200%']){
     await page.evaluate(size=>{document.documentElement.style.fontSize=size},size)
-    await page.getByRole('button',{name:'Now',exact:true}).focus()
+    await page.getByRole('button',{name:/^Inbox/}).focus()
     expect((await walk(11,next.replace('Tab','Shift+Tab'))).every(name=>name.startsWith('job-'))).toBe(true)
   }
   await close();await server.stop()

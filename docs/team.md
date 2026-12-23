@@ -101,7 +101,7 @@ nothing. The agent then has these tools:
 | --- | --- |
 | `spool_team_brief` | Read members and up to 12 notes that fit some words. `next_offset` gets more |
 | `spool_team_inbox` | Read its own open requests |
-| `spool_team_send` | Write to a member. Needs `--contribute` |
+| `spool_team_send` | Write to a member, or [ask you something](inbox.md#let-an-agent-ask). Needs `--contribute` |
 | `spool_team_remember` | Write a note, or change its own. Needs `--contribute` |
 | `spool_team_ack` | Mark a request as done. Needs `--contribute` |
 

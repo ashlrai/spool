@@ -59,7 +59,7 @@ below the first of them. In a terminal, put commas between the IDs.
 | A script of Spool that you changed | Keep yours |
 | A pool file that changed | Allow the new version |
 
-What needs nobody is not in there. A change that passed its checks waits in **Results**,
+What needs nobody is not in there. A change that passed its checks waits in **Changes**,
 and a plan that is used up starts over by itself.
 
 ## Let Spool do it from now on

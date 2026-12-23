@@ -124,7 +124,7 @@ test('changed input invalidates an approved preview and pool edits revoke trust'
   writeFileSync(pool,readFileSync(pool,'utf8').replace('"limit":100','"limit":200'))
   await page.keyboard.press('Escape')
   await page.reload()
-  await expect(page.getByText(/^The pool file changed since you allowed it/)).toBeVisible()
+  await expect(page.getByRole('heading',{name:'Allow the new version of your pool file?'})).toBeVisible()
   await page.getByRole('banner').getByRole('button',{name:'New job'}).click()
   await expect(page.getByRole('dialog',{name:'Factory settings'})).toBeVisible()
   expect(existsSync(join(native.root,'events'))).toBe(false)

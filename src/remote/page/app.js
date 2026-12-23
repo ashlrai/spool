@@ -227,7 +227,7 @@ async function look() {
     // Elapsed times follow the computer's clock, which may differ from this one.
     skew = next.as_of - Date.now() / 1000
     if (before) news(before)
-    // Whoever opens the page, or comes back to it, begins with what waits.
+    // Whoever opens the page, or comes back to it, begins with what waits, unless they tapped a tab already.
     const back = Date.now() - seen > 3e5
     seen = Date.now()
     if (tab === 'leader' && !data.can.leader) show('now')
@@ -287,7 +287,7 @@ function drawHead() {
 function draw() {
   drawHead()
   put(bar, Object.entries(tabs).filter(([id]) => id !== 'leader' || data?.can.leader).map(([id, label]) =>
-    h('button', { 'aria-current': id === tab && 'page', onclick() { if (tab !== id) show(id) } }, icon(id, 22), h('span', label),
+    h('button', { 'aria-current': id === tab && 'page', onclick() { seen = Date.now(); if (tab !== id) show(id) } }, icon(id, 22), h('span', label),
       id === 'inbox' && data?.inbox.entries.length > 0 && h('b', data.inbox.entries.length))))
   if (!data) put(view, h('p.empty', problem ? problem + '. Trying again.' : 'Reading your fleet…'))
   else if (tab !== 'leader') put(view, { inbox: drawInbox, now: drawNow, jobs: drawJobs, usage: drawUsage }[tab]())

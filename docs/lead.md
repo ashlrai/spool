@@ -64,6 +64,11 @@ Unless your notes say them, it sees no code, goals, commands, paths or host name
 Names of workers and accounts are in it, so choose workers that may know them.
 Questions and answers stay in `.spool/runs`.
 
+## When it asks you
+
+What only you can decide, the leader puts into [your inbox](inbox.md#let-an-agent-ask). It
+reads your answer the next time you ask it something.
+
 ## Ask about a teammate's message
 
 A teammate reports a failed test, and you want to know what to do. In the app, open

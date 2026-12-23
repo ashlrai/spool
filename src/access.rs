@@ -2,7 +2,7 @@
 //! cannot authorize a call or transfer a user's provider identity.
 use crate::{
     fleet::{self, LOCAL, Scope, Snapshot},
-    integrations,
+    inbox, integrations,
     spec::{Map, Pool, hash, unique_map},
     store::{lock, now, save},
 };
@@ -216,6 +216,9 @@ pub(crate) fn scan(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -
                 .as_ref()
                 .map(|v| json!(v.providers[p]))
                 .unwrap_or_else(|| json!({"state":"unknown","evidence":"unavailable"}));
+            if refresh && !failed && info["state"] == "signed_in" {
+                inbox::sign_ins(state, workers.iter().map(|id| (*id, true)));
+            }
             info["workers"] = json!(workers);
             out["providers"][p] = info;
         }

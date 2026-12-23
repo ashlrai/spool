@@ -749,6 +749,7 @@ impl Engine<'_> {
             candidates.iter().flat_map(|(_, a)| workers(a)).collect();
         let fresh = health::inspect(
             pool,
+            self.state,
             self.permissions,
             keys.iter().copied().filter(|id| !cache.contains_key(*id)),
         );
@@ -997,6 +998,7 @@ impl Engine<'_> {
         }
         let observations = health::inspect(
             self.pool,
+            self.state,
             self.permissions,
             required().filter(|id| !checked.contains_key(*id)),
         );

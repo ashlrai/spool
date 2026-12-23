@@ -54,7 +54,7 @@ test('every page says that another factory works, until it is dismissed or opene
   await button(page,'Open it').click()
   await expect(rail(page)).toContainText('night')
   await expect(page.getByText(/is working: /)).toHaveCount(0)
-  await expect(page.getByText(look)).toBeVisible()
+  await expect(asks(page)).toContainText(look)
 
   // Its row in the menu bar opens it as well.
   await rail(page).click()
@@ -94,12 +94,12 @@ test('one press opens each factory with the access that it was given',async({pag
   await row('Evening shift').click()
   await expect(dialog).toHaveCount(0)
   await expect(rail(page)).toContainText('Evening shift')
-  await expect(page.getByText(look)).toBeVisible()
+  await expect(asks(page)).toContainText(look)
   await shot(page,'not-allowed')
   await button(page,'Review access').click()
   await page.getByText('Trust this pool').click()
   await button(page,'Save access').click()
-  await expect(page.getByText(look)).toHaveCount(0)
+  await expect(asks(page)).toHaveCount(0)
 
   // Back and forth, nobody is asked again.
   for(const [name,mode] of [['Atlas','All-in'],['Evening shift','Local only']]){
@@ -107,7 +107,7 @@ test('one press opens each factory with the access that it was given',async({pag
     await row(name).click()
     await expect(rail(page)).toContainText(name)
     await expect(button(page,'Spending mode: '+mode)).toBeVisible()
-    await expect(page.getByText(look)).toHaveCount(0)
+    await expect(asks(page)).toHaveCount(0)
   }
   // The name is the person's own. The pool file knows nothing of it.
   expect(readFileSync(join(native.root,'..','build','pool.json'),'utf8')).not.toContain('Evening')

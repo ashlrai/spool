@@ -163,6 +163,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     };
     let probes = health::inspect(
         pool,
+        state,
         p,
         pool.resources.keys().filter(|key| {
             let r = &pool.resources[*key];

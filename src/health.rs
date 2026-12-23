@@ -1,7 +1,7 @@
 //! Short-lived observations are advisory until rechecked at reservation.
 //! Never carry readiness across runs or expose a worker's raw diagnostics.
 use crate::{
-    Permissions,
+    Permissions, inbox,
     spec::*,
     store::{Ledger, now},
     transport,
@@ -141,6 +141,12 @@ impl Observation {
         result
     }
 
+    /// Whether somebody is signed in, if this check could tell.
+    fn signed_in(&self) -> Option<bool> {
+        let out = self.evidence == "signed_out";
+        (out || self.state == "available").then_some(!out)
+    }
+
     fn require(&self, id: &str) -> Result<()> {
         ensure!(self.started.elapsed() < FRESH, "stale probe: {id}");
         ensure!(
@@ -154,8 +160,10 @@ impl Observation {
 }
 
 /// Only probe eligible resources, once per snapshot, with bounded parallelism.
+/// Who is signed out stays in the inbox. That lets nobody run or not run.
 pub fn inspect<'a>(
     pool: &Pool,
+    state: &Path,
     permissions: &Permissions,
     ids: impl Iterator<Item = &'a String>,
 ) -> Map<Observation> {
@@ -183,6 +191,8 @@ pub fn inspect<'a>(
             }
         });
     }
+    let told = |(id, seen): (_, &Observation)| Some((id, seen.signed_in()?));
+    inbox::sign_ins(state, reports.iter().filter_map(told));
     reports
 }
 
@@ -220,7 +230,7 @@ pub fn doctor(pool: &Pool, state: &Path, permissions: &Permissions) -> Result<Va
                 !windows[w]["error"].is_null() || left.is_none_or(|n| n as u128 >= r.units as u128)
             })
     });
-    let reports = inspect(pool, permissions, ids);
+    let reports = inspect(pool, state, permissions, ids);
     let ledger = Ledger::load(state)?;
     let mut report = diagnose(pool, permissions, &reports, &ledger, now())?;
     report["checks"] = json!({

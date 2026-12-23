@@ -400,12 +400,11 @@ test('a live check that fails by itself stays quiet, and one a person asked for 
   await expect(page.getByRole('alert')).toContainText('Connection lost')
 })
 
-test('a disk that holds jobs back is named on the first page',async({page,fixture})=>{
-  const words='The disk of this computer has 1.1 GB left, and cleaning did not help enough.'
-  fixture.snapshot.queue.storage={local:{status:'full',words}}
+test('a full disk waits for a person, one press from what takes its space',async({page,fixture})=>{
+  fixture.snapshot.inbox={done:[],always:[],entries:[{id:'disk-local',kind:'disk',host:'local',ask:'Make room on the disk of this computer.',waiting:2,
+    why:'The disk of this computer has 1.1 GB left, and cleaning did not help enough.',answers:[{id:'open',label:'See what takes the space',open:'disk',away:false}]}]}
   await page.goto('/')
-  await shot(page,'storage-full')
-  await page.getByRole('button',{name:words}).click()
+  await button(page,'See what takes the space').click()
   await expect(page.getByRole('heading',{name:'Compute',exact:true})).toBeVisible()
 })
 

@@ -120,6 +120,11 @@ ended or its time is up. Avoid resubmitting it under another ID, and settling
 it without independent confirmation.
 Report the ID, status, units, handoffs, verification and outstanding work.
 
+For what only the person can decide or do, use
+`spool --pool POOL ask "QUESTION" --choice A --choice B`. Say what you would do, and go on
+with something else. The same command prints the answer once there is one.
+`spool --pool POOL inbox` lists all that waits for the person. Never answer it for them.
+
 If asked to consult the leader, use
 `spool --pool POOL lead --id TURN --resource WORKER` with a question such as
 `{"version":1,"message":"Which jobs need attention?"}` on stdin. This sends

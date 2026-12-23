@@ -159,7 +159,8 @@ export function Inbox({app,first=false,children}:{app:App;first?:boolean;childre
     }
     window.addEventListener('keydown',key);return()=>window.removeEventListener('keydown',key)
   })
-  if(!e)return null
+  // Before the page is there, its question would only pass through the other place.
+  if(!e||!app.snapshot)return null
   const rest=groups.filter(g=>!g.includes(e)),left=order.length-1
   const ask=<section className={'inbox'+(first?' first':'')+(fresh?' fresh':'')} aria-label="Needs you" ref={section} tabIndex={-1}><News app={app}/>
     <Ask key={e.id} app={app} entry={e} same={groups.find(g=>g.includes(e))!} tried={tries[e.id]} give={give} small={first} draft={draft.current}/>
