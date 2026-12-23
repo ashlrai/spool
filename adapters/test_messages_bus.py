@@ -220,6 +220,23 @@ class PacketTests(unittest.TestCase):
                 self.assertEqual(len(calls), 3)
                 self.assertTrue(all("preview" in argv for argv in calls))
 
+    def test_unconfirmed_review_says_nothing_was_sent_and_how_to_submit(self):
+        with tempfile.TemporaryDirectory() as root:
+            engine = Path(root) / "spool"
+            engine.touch(mode=0o700)
+            cmd = ["--spool", str(engine), "--pool", str(engine), "--expect-pool", "a" * 64,
+                   "--id", "task", "--target", "instinct", "submit", "--expect", "b" * 64,
+                   "--confirm", "other"]
+            stdout = io.StringIO()
+            with patch.object(bus.subprocess, "run") as runner, redirect_stdout(stdout):
+                self.assertEqual(bus.main(cmd), 2)
+            result = json.loads(stdout.getvalue())
+            self.assertEqual(result["reason"], "review_required")
+            self.assertIn("sent nothing", result["next"])
+            self.assertIn("--expect", result["next"])
+            self.assertIn("--confirm", result["next"])
+            runner.assert_not_called()
+
     def test_confirmation_cannot_be_omitted_or_abbreviated(self):
         cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
                "a" * 64, "--id", "task", "--target", "instinct", "submit"]
