@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     fmt,
-    fs::{self, File},
+    fs::File,
     io::{self, ErrorKind},
     path::{Path, PathBuf},
     sync::{Mutex, mpsc, mpsc::Receiver},
@@ -70,7 +70,7 @@ fn read(pool: &Path) -> io::Result<()> {
     // A file that a person picks is open to the app at once, and its folder
     // with the jobs is not.
     #[cfg(target_os = "macos")]
-    fs::read_dir(file.parent().unwrap_or(&file))?;
+    std::fs::read_dir(file.parent().unwrap_or(&file))?;
     Ok(())
 }
 
