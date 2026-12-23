@@ -205,7 +205,7 @@ until you update.
 - **Watch.** Open the [app](../desktop/README.md), [Live](live.md) or your
   [phone](phone.md).
 - **Find it again.** `spool factories` lists the factories of this computer, the one
-  at work first, and starts nothing. The app
+  at work first, and starts nothing. With `--names` it looks into none of them. The app
   [switches between them](../desktop/README.md#switch-factory).
 - **Know the limits.** Read [what all-in may spend](all-in.md) before you connect
   an account that costs money.
