@@ -15,8 +15,8 @@ const WORKER: &[u8] = include_bytes!("../adapters/worker.py");
 const PATH: &str = "spool-home/worker.py";
 
 // Only versions published in this repository are eligible for replacement.
-// When adapters/worker.py changes, add the digest of the one in `main`.
-// `python3 tests/last_worker.py` tells which one is missing.
+// release/publish.py adds the worker of each release, so a change to
+// adapters/worker.py leaves this list alone.
 // Locally modified, unrecognized and custom-path adapters remain untouched.
 const PREVIOUS: &[&str] = &[
     "2c9bd2f37a72238133a164f4e605d3c19985517c3d1bc6a51e419023b8de0fe8", // 24c98b5

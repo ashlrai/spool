@@ -6,6 +6,7 @@ that does it.
 | You want to | Read |
 | --- | --- |
 | **Start** | [From nothing to a first proven change](start.md) · [Download and update](releases.md) · [Who makes it, and what it sends](about.md) |
+| **Guides** | [Claude Code and Codex together](claude-code-and-codex.md) · [Use up a weekly limit](weekly-limit.md) · [Work overnight](overnight.md) · [A strong or a cheap model](strong-or-cheap.md) |
 | **Connect what you have** | [Accounts and models](providers.md) · [Usage and limits](usage.md) · [Usage from web pages](browser.md) · [Several computers](three-macs.md) · [Mac apps](hands.md) · [Tools and their updates](integrations.md) |
 | **Run it** | [Jobs](queue.md) · [Jobs from failing checks](discovery.md) · [Changes that build on each other](advance.md) · [A project that improves itself](improve.md) · [Only the checks a change needs](checks.md) · [News about your tools](news.md) |
 | **Watch and steer it** | [What waits for you](inbox.md) · [Live view](live.md) · [Results](analytics.md) · [Phone](phone.md) · [Chat apps](chat.md) · [Leader](lead.md) |

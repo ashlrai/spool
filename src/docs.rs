@@ -937,6 +937,8 @@ mod tests {
             ("stop after eight hours", "queue"),
             ("delete a key", "vault"),
             ("the disk is full", "storage"),
+            ("work overnight", "overnight"),
+            ("claude and codex together", "claude-code-and-codex"),
         ] {
             let places = find(&parts(PAGES), &[], asked).0["places"].to_string();
             assert!(
