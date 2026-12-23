@@ -1,6 +1,7 @@
-import { Fragment, useCallback, useMemo, useState } from 'react'
+import { Fragment, useCallback, useMemo } from 'react'
 import { ArrowUpRight, BookOpen, Check, ClipboardCheck, FileDiff, Gauge, Hourglass, ListTodo, MessageSquareText, Plus, RefreshCw } from 'lucide-react'
 import { absolute, clock, count, currentJobs, duration, elapsed, ended, failing, formatNum, headline, jobName, jobSays, ownName, recent, running, toReview, views, waiting, waitingJobs, waits, workerName, type Wait } from './model'
+import { useLasting } from './lasting'
 import type { Account, Job, Page, Snapshot } from './types'
 import { roughly } from './accounts'
 import type { App } from './useSpool'
@@ -135,8 +136,8 @@ function queueSays(s:Snapshot):[string,string?]{
 }
 export function Work({app,changes=false}:{app:App;changes?:boolean}){
   const s=app.snapshot!, q=s.queue
-  const [filter,setFilter]=useState('All')
-  const [earlier,setEarlier]=useState(false)
+  const [filter,setFilter]=useLasting('queue.filter','All')
+  const [earlier,setEarlier]=useLasting('queue.earlier',false)
   const old=q.jobs.length-currentJobs(s).length
   // What needs a person is always here, also when it is of an earlier pool.
   const list=useMemo(()=>recent(s.queue.jobs.filter(j=>(earlier||j.pool_sha256===s.pool_sha256||toReview(s,j))&&(!changes||j.status==='verified'))),[s,earlier,changes])
@@ -158,6 +159,7 @@ export function Work({app,changes=false}:{app:App;changes?:boolean}){
       {!changes&&<button className="btn" onClick={()=>app.control(q.paused?'resume':'pause')}>{q.paused?'Allow new work':'Pause new work'}</button>}
     </div>
     {!changes&&q.unreadable>0&&<p className="errorBox">{count(q.unreadable,'job')} cannot be read. <code>spool queue status</code> says which.</p>}
+    {!!q.older&&<p className="hint">{count(q.older,'older job')} are not in this list. <code>spool queue status --all</code> shows them.</p>}
     {!changes&&plans>0&&<p className="hint warn">{count(plans,'plan')} of an earlier pool will not start. <code>spool queue status</code> says which.</p>}
     <div className="filterRow">
       {!changes&&<div className="segmented">{Object.entries(parts).map(([id,jobs])=>
@@ -225,7 +227,7 @@ export function Usage({app,children,show=true,showRefresh=true}:{app:App;childre
 }
 
 export function Community({app}:{app:App}){
-  const [all,setAll]=useState(false)
+  const [all,setAll]=useLasting('community.all',false)
   const catalog=app.catalog
   const challenges=catalog?.challenges.filter(c=>(all||c.status==='open')&&matches(app.query,c.title,c.description,c.id))??[]
   return <div className="view">
