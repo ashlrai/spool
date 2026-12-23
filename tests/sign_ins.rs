@@ -194,6 +194,77 @@ fn now() -> u64 {
 }
 
 #[test]
+fn idle_sign_in_checks_skip_a_shift_and_retry_failed_scans_only_after_an_hour() {
+    let mut place = Place::new();
+    place.pool["resources"]["grok"]["host"] = json!("peer");
+    let root = place.root();
+    fs::write(
+        root.join("bin/ssh"),
+        r#"#!/bin/sh
+[ "$1" = -T ] || exit 5
+echo scan >> "$HOME/scans"
+[ -f "$HOME/report" ] || exit 5
+cat "$HOME/report"
+"#,
+    )
+    .unwrap();
+    let counts = || {
+        fs::read_to_string(root.join("scans"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    let check = || place.cli(&["access", "--if-idle", "--host", "peer"])["checked"].clone();
+    let lock = |name: &str| {
+        let path = root.join(".spool").join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let file = fs::File::create(path).unwrap();
+        file.lock().unwrap();
+        file
+    };
+    let shift = lock("queue/worker.lock");
+    assert_eq!(check(), json!([]));
+    assert_eq!(counts(), 0);
+    drop(shift);
+
+    let checking = lock("sign-ins.lock");
+    assert_eq!(check(), json!([]));
+    assert_eq!(counts(), 0);
+    drop(checking);
+
+    assert_eq!(place.cli(&["access", "--if-idle"])["checked"], json!([]));
+    assert_eq!(counts(), 0);
+    assert_eq!(check(), json!(["peer"]));
+    assert_eq!(check(), json!([]));
+    assert_eq!(counts(), 1);
+    assert_eq!(
+        place.cli(&["access", "--host", "peer"])["machines"]["peer"]["scan_failed"],
+        true
+    );
+
+    let marker = fs::read_dir(root.join(".spool/inventory"))
+        .unwrap()
+        .map(|file| file.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "failed"))
+        .unwrap();
+    fs::File::open(marker)
+        .unwrap()
+        .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(now() - 3601))
+        .unwrap();
+    fs::write(
+        root.join("report"),
+        json!({"version":1,"observed_at":now(),"platform":"linux",
+        "providers":{"grok":{"state":"signed_out","evidence":"status"}}})
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(check(), json!(["peer"]));
+    assert_eq!(check(), json!([]));
+    assert_eq!(counts(), 2);
+    assert_eq!(place.ledger()["signed_out"]["peer"]["grok"]["told"], true);
+}
+
+#[test]
 fn a_call_that_ended_without_a_cause_asks_the_tool_and_waits_for_the_sign_in() {
     let mut place = Place::new();
     place.says("grok", STOPPED);

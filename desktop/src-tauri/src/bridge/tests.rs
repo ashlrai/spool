@@ -126,6 +126,43 @@ fn until(done: impl Fn() -> bool) {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn sign_in_monitor_respects_trust_readings_and_all_in() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut app = setup(root.path())?;
+    let mut ws = local_workspace(root.path(), &app)?;
+    wrap(
+        root.path(),
+        &mut app,
+        r#"if [ "$3" = access ]; then
+    printf '%s\n' "$@" > sign-ins
+    printf '{}\n'
+    exit 0
+fi"#,
+    )?;
+    let calls = root.path().join("sign-ins");
+    assert!(app.check_sign_ins(&ws.token)?.is_null());
+    assert!(!calls.exists());
+
+    ws.access.trusted = false;
+    app.select(ws.clone())?;
+    assert!(app.check_sign_ins(&ws.token).is_err());
+    assert!(!calls.exists());
+
+    ws.access.trusted = true;
+    ws.access.auto_refresh = true;
+    app.select(ws.clone())?;
+    app.check_sign_ins(&ws.token)?;
+    assert!(fs::read_to_string(&calls)?.ends_with("access\n--if-idle\n"));
+
+    ws.access.all_in = true;
+    app.select(ws.clone())?;
+    app.check_sign_ins(&ws.token)?;
+    assert!(fs::read_to_string(&calls)?.ends_with("access\n--if-idle\n--fleet\n"));
+    Ok(())
+}
+
 #[test]
 fn new_factory_reports_only_enabled_workers_and_leaves_the_previous_team_untouched() -> Result<()> {
     let root = tempfile::tempdir()?;

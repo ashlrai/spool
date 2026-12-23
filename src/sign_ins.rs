@@ -4,10 +4,12 @@
 use crate::{
     Permissions, access,
     fleet::LOCAL,
-    health, inbox, integrations, rehearsal,
+    health, inbox, integrations,
+    queue::Queue,
+    rehearsal,
     spec::{Map, Pool},
     storage::trial,
-    store::{Ledger, change, now},
+    store::{Ledger, change, lock_file, now},
     topology,
 };
 use anyhow::{Context, Result, ensure};
@@ -210,6 +212,12 @@ pub(crate) fn ask(pool: &Pool, state: &Path, hosts: &[String]) -> Map<Value> {
 
 /// What `spool access` answers.
 pub fn run(pool: &Pool, state: &Path, opts: access::Options) -> Result<Value> {
+    if opts.if_idle {
+        let mut hosts = opts.scope.select(pool)?;
+        hosts.retain(|host| monitors(pool, host));
+        let checked = poll(pool, state, &hosts, true)?;
+        return Ok(json!({"checked":checked}));
+    }
     let refresh = opts.refresh;
     if let Some(tool) = &opts.sign_in {
         let hosts = opts.scope.select(pool)?;
@@ -407,7 +415,11 @@ fn save_program(_: &Path, _: &str) -> Result<()> {
 pub(crate) fn look<'a>(pool: &Pool, state: &Path, ids: impl Iterator<Item = &'a String>) {
     let places = ids.filter_map(|id| place(pool, id));
     for (host, tool) in places.filter(|(_, tool)| TELL.contains(tool)) {
-        if access::asked(pool, state, host).is_none_or(|at| at + MINUTE <= now()) {
+        let due = || access::asked(pool, state, host).is_none_or(|at| at + MINUTE <= now());
+        if due()
+            && let Ok(Some(_guard)) = try_poll(state)
+            && due()
+        {
             ask(pool, state, &[host.to_owned()]);
         }
         edit(state, |all| {
@@ -417,6 +429,52 @@ pub(crate) fn look<'a>(pool: &Pool, state: &Path, ids: impl Iterator<Item = &'a 
             }
         });
     }
+}
+
+fn monitors(pool: &Pool, host: &str) -> bool {
+    let on = pool.resources.iter().filter(|(_, worker)| !worker.disabled);
+    let mut places = on.filter_map(|(id, _)| place(pool, id));
+    places.any(|(at, tool)| at == host && TELL.contains(&tool))
+}
+
+fn try_poll(state: &Path) -> Result<Option<fs::File>> {
+    fs::create_dir_all(state)?;
+    let file = lock_file(&state.join("sign-ins.lock"))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(error)) => Err(error.into()),
+    }
+}
+
+fn poll(pool: &Pool, state: &Path, hosts: &[String], idle: bool) -> Result<Vec<String>> {
+    if hosts.is_empty() {
+        return Ok(vec![]);
+    }
+    let Some(_guard) = try_poll(state)? else {
+        return Ok(vec![]);
+    };
+    // The shift can start without waiting for a scan already in flight.
+    // Its own automatic checks use the same lock and skip that turn.
+    if idle && Queue::new(state).consumer_active()? {
+        return Ok(vec![]);
+    }
+    let ledger = Ledger::load(state).unwrap_or_default();
+    let due: Vec<_> = hosts
+        .iter()
+        .filter(|host| {
+            if idle {
+                access::asked(pool, state, host).is_none_or(|at| at + HOUR <= now())
+            } else {
+                due(pool, state, &ledger, host)
+            }
+        })
+        .cloned()
+        .collect();
+    if !due.is_empty() {
+        ask(pool, state, &due);
+    }
+    Ok(due)
 }
 
 /// Whether to ask again. One that is signed out or not understood is asked often, so
@@ -435,25 +493,15 @@ pub(crate) fn follow(pool: &Pool, permissions: &Permissions, state: &Path) -> Se
     let (stop, stopped) = channel();
     let mut hosts = health::peers(pool, permissions);
     hosts.insert(LOCAL.into());
-    hosts.retain(|host| {
-        let on = pool.resources.iter().filter(|(_, worker)| !worker.disabled);
-        let mut places = on.filter_map(|(id, _)| place(pool, id));
-        places.any(|(at, tool)| at == host && TELL.contains(&tool))
-    });
+    hosts.retain(|host| monitors(pool, host));
     if hosts.is_empty() || trial(state) {
         return stop;
     }
     let (pool, state) = (pool.clone(), state.to_owned());
+    let hosts: Vec<_> = hosts.into_iter().collect();
     thread::spawn(move || {
         while stopped.recv_timeout(Duration::from_secs(MINUTE)) == Err(RecvTimeoutError::Timeout) {
-            let ledger = Ledger::load(&state).unwrap_or_default();
-            let due = hosts
-                .iter()
-                .filter(|host| due(&pool, &state, &ledger, host));
-            let due: Vec<_> = due.cloned().collect();
-            if !due.is_empty() {
-                ask(&pool, &state, &due);
-            }
+            let _ = poll(&pool, &state, &hosts, false);
         }
     });
     stop
