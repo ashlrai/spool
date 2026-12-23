@@ -177,13 +177,21 @@ def pull_request(links):
     return next((link for link in links if re.fullmatch(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+", link)), None)
 
 
+def session_url(maker, link):
+    hosts = {"claude": r"claude\.ai", "devin": r"app\.devin\.ai", "grok": r"(?:cursor|grok)\.com"}
+    if isinstance(link, str) and re.fullmatch(rf"https://{hosts[maker]}/[\x21-\x7e]*", link):
+        return link
+    return PAGES[maker]
+
+
 def claude_start(args, job):
     """`claude --cloud` starts nothing without somebody at the keyboard. A
     routine is its maker's way for a program. It keeps the repository, the model
     and the owner's word that it may do what comes in."""
     made = api(CLAUDE, CLAUDE_KEY, "POST", f"/v1/claude_code/routines/{args.routine}/fire", dict(text=job["task"]),
                {"anthropic-version": "2026-10-21", "anthropic-beta": "experimental-cc-routine-2026-04-01"})
-    return dict(state="started", id=identity(made["claude_code_session_id"]), url=made["claude_code_session_url"])
+    return dict(state="started", id=identity(made["claude_code_session_id"]),
+                url=session_url("claude", made.get("claude_code_session_url")))
 
 
 def devin(args, method, path="", body=None):
@@ -194,7 +202,7 @@ def devin_start(args, job):
     made = devin(args, "POST", body=dict(
         prompt=job["task"], title=job["title"], repos=[repository(job["remote"])], tags=["spool"],
         max_acu_limit=args.most_acus))
-    return dict(state="started", id=identity(made["session_id"]), url=made["url"])
+    return dict(state="started", id=identity(made["session_id"]), url=session_url("devin", made.get("url")))
 
 
 def devin_look(args, job):
@@ -222,7 +230,7 @@ def grok_start(args, job):
     if args.model:
         body["model"] = dict(id=args.model)
     made = grok("POST", "", body)["agent"]
-    return dict(state="started", id=identity(made["id"]), url=made["url"])
+    return dict(state="started", id=identity(made["id"]), url=session_url("grok", made.get("url")))
 
 
 def grok_run(job):

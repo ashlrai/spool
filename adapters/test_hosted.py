@@ -418,6 +418,19 @@ class ServiceTests(unittest.TestCase):
         self.assertIn("--routine", self.say("claude", "--routine", "main", "start")["why"])
         self.assertIn("--most-acus", self.say("devin", "--organization", "org-1", "start")["why"])
 
+    def test_untrusted_session_urls_fall_back_to_the_makers_page(self):
+        for maker, args, reply in [
+            ("claude", ["claude", "--routine", ROUTINE],
+             (200, dict(claude_code_session_id="session_1", claude_code_session_url="https://evil.example/s"))),
+            ("devin", self.DEVIN,
+             (200, dict(session_id="devin-1", url="javascript:alert(1)"))),
+            ("grok", ["grok"],
+             (201, dict(agent=dict(id="bc-1", url="https://cursor.com/agents/1\nfake")))),
+        ]:
+            with self.subTest(maker):
+                self.replies = [reply]
+                self.assertEqual(self.say(*args, "start")["url"], hosted.PAGES[maker])
+
 
 if __name__ == "__main__":
     unittest.main()
