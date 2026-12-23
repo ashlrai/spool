@@ -990,7 +990,7 @@ impl Server {
         if !self.options.leader.is_empty() {
             text += "Ask the leader anything in your own words, or send one of these:\n\n";
         }
-        text += "status: who is working on what\njobs: recent jobs\nusage: what is left and when it resets\nnews: what changed in the tools you use\n";
+        text += "status: who is working on what\njobs: recent jobs\nusage: what is left, and what the last 24 hours cost\nnews: what changed in the tools you use\n";
         if self.options.start {
             text += "run: work until the queue is empty\nrun 4h: work for four hours\n";
         }
@@ -1018,7 +1018,14 @@ impl Server {
         Ok(match order {
             Order::Help | Order::Ask => self.help(),
             Order::Status => status_text(&self.state_now()?),
-            Order::Usage => usage_text(&self.state_now()?),
+            Order::Usage => {
+                let (left, cost) = (usage_text(&self.state_now()?), self.cost()?);
+                if cost.is_empty() {
+                    left
+                } else {
+                    format!("{left}\n\nLast 24 hours\n{cost}")
+                }
+            }
             Order::News => news_text(&crate::news::brief(&self.state)?),
             Order::Jobs => jobs_text(&self.state_now()?),
             Order::Run(hours) => {

@@ -565,8 +565,8 @@ fn app(cli: Cli) -> Result<Value> {
         Command::Topology(opts) => opts.refresh,
         Command::Offers(opts) => opts.refresh,
         Command::Status(opts) => opts.online(),
-        Command::Lead(_)
-        | Command::Plan { .. }
+        Command::Lead(opts) => !opts.history,
+        Command::Plan { .. }
         | Command::Doctor { .. }
         | Command::Run { .. }
         | Command::Batch(_)
@@ -602,7 +602,7 @@ fn app(cli: Cli) -> Result<Value> {
             command: queue::Command::Advance(_)
                 | queue::Command::Discover(_)
                 | queue::Command::Repair(_)
-        } | Command::Lead(_)
+        } | Command::Lead(lead::Options { history: false, .. })
             | Command::Run { .. }
             | Command::Batch(_)
             | Command::Experiment { .. }
