@@ -366,3 +366,26 @@ print(json.dumps("#;
     assert_eq!(calls.matches("case-even.json").count(), 2);
     assert_eq!(calls.matches("case-odd.json").count(), 3);
 }
+
+#[test]
+fn an_interrupted_results_line_does_not_corrupt_the_next_outcome() {
+    let dir = fixture();
+    let root = dir.path();
+    let prepare = ["jobs", "--resource", "first", "--units", "1"];
+    corpus(root, "prepare", &prepare, 0);
+    let drive = [
+        "jobs", "--id", "one", "--backup", "next", "--submit", "--budget", "4",
+    ];
+    corpus(root, "drive", &drive, 1);
+    let results = root.join(".spool/queue/results.jsonl");
+    fs::write(&results, "{\"job\":\"cut\"").unwrap();
+    let mut cmd = Command::new(BIN);
+    cmd.args(["queue", "work", "--all-in", "--learn"]);
+    assert_eq!(read(cmd, root, 0)["counts"], json!({"verified":1,"failed":1}));
+    let text = fs::read_to_string(&results).unwrap();
+    let valid = text
+        .lines()
+        .filter(|line| serde_json::from_str::<Value>(line).is_ok())
+        .count();
+    assert_eq!(valid, 2, "{text}");
+}
