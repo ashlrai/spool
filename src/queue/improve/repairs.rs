@@ -26,6 +26,9 @@ fn prepare(path: &Path, scan: impl FnOnce(&Path) -> Result<Value>) -> Result<Val
     }
     report["proposed"] = json!(proposed);
     if program.npm_repair_prs.is_some() {
+        if proposals.iter().any(|row| row["status"] == "failed") {
+            report["status"] = json!("error");
+        }
         report["opened"] = json!(
             proposals
                 .iter()
@@ -375,6 +378,7 @@ esac
         assert_eq!(mixed["proposals"][0]["status"], "failed");
         assert_eq!(mixed["proposals"][0]["package"], "a");
         assert_eq!(mixed["opened"], 1);
+        assert_eq!(mixed["status"], "error");
         assert_eq!(branch_count()?, 5);
 
         git(&["push", "-q", "origin", "HEAD:retry"])?;
@@ -383,6 +387,7 @@ esac
         fs::write(root.join("retry.fail"), "")?;
         let failed = prepare(&program, against_other)?;
         assert_eq!(failed["opened"], 0);
+        assert_eq!(failed["status"], "error");
         assert_eq!(failed["proposals"][0]["reason"], "`gh pr` failed");
         assert_eq!(branch_count()?, 7);
         fs::remove_file(root.join("retry.fail"))?;
@@ -395,6 +400,7 @@ esac
             Ok(report)
         })?;
         assert_eq!(retry["opened"], 2, "{retry}");
+        assert_ne!(retry["status"], "error");
         assert_eq!(branch_count()?, 7);
         Ok(())
     }
