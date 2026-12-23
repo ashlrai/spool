@@ -69,7 +69,7 @@ export function nativeBridge(root:string,extra:Record<string,string>={}) {
   }
   async function trust(allIn=false) {
     const ws=await invoke<Workspace>({token:'',request:{op:'bootstrap'}})
-    return invoke<Workspace>({token:ws.token,request:{op:'settings',access:{trusted:true,allIn,autoRefresh:false,rolling:[]}}})
+    return invoke<Workspace>({token:ws.token,request:{op:'settings',access:{trusted:true,allIn,autoRefresh:false}}})
   }
   return {
     root,load,invoke,trust,

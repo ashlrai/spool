@@ -263,22 +263,11 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     let policy: Option<Policy> = options.policy.as_deref().map(read).transpose()?;
     if let Some(p) = &policy {
         ensure!(
-            p.version == 1,
-            "unsupported batch policy version {}",
-            p.version
+            p.version == 1
+                && p.pool_sha256 == hash(pool)?
+                && p.routes.values().all(|a| pool.actions.contains_key(a)),
+            "invalid batch policy"
         );
-        ensure!(
-            p.pool_sha256 == hash(pool)?,
-            "batch policy does not match the current pool"
-        );
-        for (family, action) in &p.routes {
-            ensure!(
-                pool.actions.contains_key(action),
-                "batch policy routes family {} to unknown action {}",
-                family,
-                action
-            );
-        }
     }
     let base = options.file.parent().unwrap();
     // A bare file name has an empty parent, which cannot be resolved.
@@ -380,7 +369,7 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     let dir = state.join("batches").join(&options.id);
     let path = dir.join("manifest.json");
     let _guard = if options.resume {
-        ensure!(dir.try_exists()?, "batch {} does not exist", options.id);
+        ensure!(dir.try_exists()?, "batch does not exist");
         Some(lock(&dir.join("lock"))?)
     } else {
         None
@@ -398,8 +387,7 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     } else {
         ensure!(
             options.resume || !dir.try_exists()?,
-            "batch {} exists, inspect runs or use --resume",
-            options.id
+            "batch exists, inspect runs or use --resume"
         );
         Manifest {
             binding,
@@ -560,15 +548,16 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
         } else {
             (vec![], vec![])
         };
-        if let Some(before) = before
-            && chosen.len() < usize::from(options.jobs)
-            && (!pending.is_empty() || !handoffs.is_empty())
-        {
-            projection = before;
-            crate::meter::refresh(pool, state)?;
-            refreshed = Some(Instant::now());
-            resuming = std::mem::take(&mut paused);
-            continue;
+        if let Some(before) = before {
+            if chosen.len() < usize::from(options.jobs)
+                && (!pending.is_empty() || !handoffs.is_empty())
+            {
+                projection = before;
+                crate::meter::refresh(pool, state)?;
+                refreshed = Some(Instant::now());
+                resuming = std::mem::take(&mut paused);
+                continue;
+            }
         }
         if chosen.is_empty() {
             // Waiting cannot help when no remaining or paused job has a granted

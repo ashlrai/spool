@@ -138,13 +138,15 @@ function efforts(row) {
 
 function inventory(rows) {
   check(Array.isArray(rows) && rows.length <= 256);
-  const places = new Map();
-  const seen = new Map();
+  const ids = new Set();
+  const aliases = new Map();
+  const byValue = new Map();
   const order = ["opus", "sonnet", "fable", "haiku", "default"];
   const exact = /^claude-(opus|sonnet|haiku|fable)-\d+(?:-\d+){0,3}$/;
   for (const row of rows) {
     const { value, resolvedModel } = row;
     check(typeof value === "string");
+    if (!byValue.has(value)) byValue.set(value, row);
     const key = value.replace(/\[1m\]$/, "");
     const alias = order.includes(key);
     if (!alias && !exact.test(key)) continue;
@@ -152,21 +154,30 @@ function inventory(rows) {
     const match = id.length <= 128 && exact.exec(id);
     if (!match) continue;
     check(alias ? (key === "default" || key === match[1]) : key === id);
-    const prev = seen.get(key);
-    if (prev) {
-      check(prev.model === id);
-      continue;
+    if (alias) {
+      check(!aliases.has(key) || aliases.get(key) === id);
+      aliases.set(key, id);
     }
-    if (!places.has(id)) places.set(id, places.size);
-    seen.set(key, { model: id, place: places.get(id), efforts: efforts(row) });
+    ids.add(id);
   }
-  check(places.size > 0);
+  check(ids.size > 0);
+  const short = new Map();
+  for (const name of order) {
+    const id = aliases.get(name);
+    if (!id) continue;
+    const names = short.get(id);
+    if (names) names.push(name);
+    else short.set(id, [name]);
+  }
   const models = {};
-  for (const id of places.keys()) {
-    for (const name of [...order, id]) {
-      const entry = seen.get(name);
-      if (entry?.model === id) models[name] = entry;
+  let place = 0;
+  for (const id of ids) {
+    const names = short.get(id) ?? [id];
+    if (!names.includes(id) && byValue.has(id)) names.push(id);
+    for (const name of names) {
+      models[name] = { model: id, place, efforts: efforts(byValue.get(name)) };
     }
+    place++;
   }
   return models;
 }

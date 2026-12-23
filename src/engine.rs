@@ -516,12 +516,26 @@ impl Engine<'_> {
             m.requires.iter().all(|need| r.capabilities.contains(need)),
             "capability missing: {id}"
         );
-        // What the operator said of an earlier change is not public, even if the files are.
         ensure!(
-            !self.pool.groups[&r.group].shared || m.public && m.revision.is_none(),
-            "{id} shares what it gets with its maker, and this job is not public"
+            !self.pool.groups[&r.group].shared || m.shareable(),
+            "{id} shares what it gets with its maker, and {}",
+            if m.source.closed() {
+                "GitHub does not say anymore that this repository is public"
+            } else {
+                "this job is not public"
+            }
         );
         Ok(())
+    }
+
+    /// Whether it may get this job now. For an account that is shared that is up to
+    /// GitHub, because a repository can become private while its jobs wait.
+    pub(crate) fn may_get(&self, id: &str) -> Result<()> {
+        self.allowed(id)?;
+        if self.pool.groups[&self.pool.resources[id].group].shared {
+            self.mission.shareable_now();
+        }
+        self.allowed(id)
     }
 
     fn request(
@@ -662,8 +676,8 @@ impl Engine<'_> {
         let mut ledger = self.books()?;
         ledger.crowded = crate::compute::History::all_crowded(self.state, self.pool, at);
         if self.permissions.all_in {
-            ledger.early = crate::leftover::early(self.pool, self.state, &ledger, at);
-            ledger.given = crate::leftover::given(self.pool, self.state, &ledger, at);
+            let standing = crate::leftover::standing(self.pool, self.state, &ledger, at);
+            (ledger.early, ledger.given) = (standing.early, standing.given);
         }
         Ok(ledger)
     }
@@ -1404,7 +1418,7 @@ impl Engine<'_> {
         }
         let mut units = 0;
         for key in keys {
-            self.allowed(key)?;
+            self.may_get(key)?;
             let r = &self.pool.resources[key];
             ensure!(
                 input.len() <= r.input_limit(),
@@ -1419,7 +1433,7 @@ impl Engine<'_> {
         // Recheck the writer before paying for readers and again at handoff.
         // Never wait for a process while holding the shared capacity lock.
         if let Some(writer) = projected_writer {
-            self.allowed(writer)?;
+            self.may_get(writer)?;
         }
         let required = || keys.iter().chain(projected_writer);
         // In a queue, somebody else can take the place right before this.
@@ -1649,6 +1663,8 @@ impl Engine<'_> {
                     // Keep the reservation charged. Record the group pause
                     // before joining so a crash can only leave a held call.
                     change(self.state, |l| {
+                        let group = &self.pool.resources[key].group;
+                        crate::extra::refused(l, self.pool, group, until, now());
                         l.pause_group(self.pool, key, until, now());
                         Ok(())
                     })?;
@@ -1689,6 +1705,10 @@ impl Engine<'_> {
         let hear = |l: &mut Ledger| {
             for (key, answered, ms, first) in heard {
                 rests::heard(l, &with, key, &self.mission.family, answered, ms);
+                if answered == Some(true) {
+                    let group = &self.pool.resources[key].group;
+                    crate::extra::worked(l, self.pool, group, now());
+                }
                 if let Some((worker, first_ms)) = first {
                     l.calls.first_step(key, worker, first_ms);
                 }
@@ -1719,11 +1739,12 @@ impl Engine<'_> {
             json!({"step":step,"role":role,"elapsed_ms":start.elapsed().as_millis()}),
         )?;
         change(self.state, |l| {
-            l.pending.remove(&rec.id);
             for (key, works) in told {
                 sign_ins::heard(l, self.pool, key, works);
             }
+            // This also asks how many calls ran at once, and this one is among them.
             hear(l);
+            l.pending.remove(&rec.id);
             for (key, cost) in costs {
                 l.usage.settle(self.pool, key, sent, cost, now())?;
             }

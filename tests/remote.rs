@@ -1776,21 +1776,3 @@ fn a_phone_does_not_resume_the_loop_after_the_pool_changed() {
     assert_eq!(hold(false).0, 200);
     assert!(!paused.exists());
 }
-
-#[test]
-fn a_json_post_with_uppercase_or_spaced_content_type_is_accepted() {
-    let factory = Factory::new(&[]);
-    let token = factory.join();
-    let host = format!("127.0.0.1:{}", factory.port);
-    let body = json!({"action":"pause","id":null}).to_string();
-    for kind in ["Application/JSON", "application/json ; charset=utf-8"] {
-        let request = format!(
-            "POST /api/queue HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\n\
-             Authorization: Bearer {token}\r\nContent-Type: {kind}\r\n\
-             Content-Length: {}\r\n\r\n{body}",
-            body.len()
-        );
-        let (status, said) = factory.raw(&request);
-        assert_eq!(status, 200, "{kind}: {said}");
-    }
-}

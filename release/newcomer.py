@@ -60,7 +60,10 @@ WINDOWS = ("irm https://spool.ashlr.ai/install.ps1 | iex",
 
 # A bare image lacks what the README asks for, Git and Python, and some lack what
 # the line itself needs, curl and certificates. The images with dnf have those two.
-PREPARE = ("if command -v apk; then apk add --no-cache ca-certificates curl git python3; "
+# The packages of Debian 11 have moved to Debian's archive.
+PREPARE = ("if grep -q bullseye /etc/os-release; then "
+           "sed -i s/deb.debian.org/archive.debian.org/ /etc/apt/sources.list; fi; "
+           "if command -v apk; then apk add --no-cache ca-certificates curl git python3; "
            "elif command -v dnf; then dnf -y install git python3; else apt-get update && "
            "apt-get install -y --no-install-recommends ca-certificates curl git python3; fi")
 

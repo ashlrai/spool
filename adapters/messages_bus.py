@@ -153,10 +153,6 @@ def main(argv=None):
         if str(reason) == "local_hold":
             result["next"] = ("The engine refused and this run sent nothing. To see why, run: spool --pool POOL "
                               "bus --expect-pool POOL_SHA256 preview --id ID")
-        if str(reason) == "engine_unavailable":
-            result["next"] = ("The engine could not be started or did not answer in time, so this run "
-                              "wrote no claim and sent nothing. Confirm that the trusted spool binary "
-                              "runs, then retry.")
         if str(reason) == "review_required":
             result["next"] = ("The reviewed values were not confirmed, so this run sent nothing. "
                               "Run preview again, then pass its expect digest as --expect "

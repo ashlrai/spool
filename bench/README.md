@@ -106,7 +106,9 @@ The six jobs in `hands-shop.json` are smoke cases, not the twenty-job target.
 They check the empty order, the size popup, the embedded page, finding the
 last item beyond the short view, and adding and replacing an order summary.
 The opt-in native test also checks that the Shop's second window shows
-updates from the main window. Run it on a Mac with Hands allowed:
+updates from the main window, that cancelling in the Shop's confirmation
+sheet leaves the summary unchanged, and that confirming updates it.
+Run it on a Mac with Hands allowed:
 
 ```sh
 cargo test --locked --test hands -- --ignored a_real_app_is_read_and_used_out_of_sight

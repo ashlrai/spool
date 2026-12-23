@@ -1386,7 +1386,7 @@ fn an_account_that_is_shared_gets_only_what_everybody_can_read() {
     assert!(fine, "{said}");
     assert_eq!(f.calls(), "job plan\njob open\n");
     assert!(ask(&["queue", "add", "m.json", "--id", "third"]).0);
-    f.json(&["queue", "work", "--allow", "subscription"]);
+    assert!(ask(&["queue", "work", "--allow", "subscription"]).0);
     assert_eq!(f.calls(), "job plan\njob open\njob open\n");
     // What the person says of a change is not public, even if the change is.
     let revise = ["queue", "revise", "third", "--id", "fourth"];
@@ -1397,4 +1397,114 @@ fn an_account_that_is_shared_gets_only_what_everybody_can_read() {
     assert!(asked.wait().unwrap().success());
     f.json(&["queue", "work", "--allow", "subscription"]);
     assert_eq!(f.calls(), "job plan\njob open\njob open\njob plan\n");
+}
+
+/// A repository can become private while its jobs wait.
+#[cfg(unix)]
+#[test]
+fn github_is_asked_again_before_a_shared_account_gets_a_waiting_job() {
+    use std::os::unix::fs::PermissionsExt;
+    let begin = |names: &[&str]| {
+        let f = Fleet::new(names);
+        let file = f.root().join("pool.json");
+        let mut pool: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        pool["groups"]["open"]["shared"] = json!(true);
+        fs::write(&file, pool.to_string()).unwrap();
+        let gh = f.root().join("bin/gh");
+        fs::create_dir(gh.parent().unwrap()).unwrap();
+        let script = "#!/bin/sh\necho \"$*\" >>\"$HOME/asked\"\ncat \"$HOME/visibility\"\n";
+        fs::write(&gh, script).unwrap();
+        fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+        let origin = "https://me:secret@github.com/acme/app";
+        for args in [&["init", "-q"][..], &["remote", "add", "origin", origin]] {
+            let out = Command::new("git")
+                .current_dir(f.root())
+                .args(args)
+                .output();
+            assert!(out.unwrap().status.success());
+        }
+        f
+    };
+    let says = |f: &Fleet, word: &str| fs::write(f.root().join("visibility"), word).unwrap();
+    // How often it was asked since the last time, always about the same repository.
+    let asked = |f: &Fleet| {
+        let file = f.root().join("asked");
+        let all = fs::read_to_string(&file).unwrap_or_default();
+        let _ = fs::remove_file(file);
+        let about = |line: &str| line.ends_with(" -- https://github.com/acme/app");
+        assert!(all.lines().all(about), "{all}");
+        all.lines().count()
+    };
+    let spool = |f: &Fleet, args: &[&str]| {
+        let path = format!(
+            "{}:{}",
+            f.root().join("bin").display(),
+            std::env::var("PATH").unwrap()
+        );
+        let mut command = f.command(args);
+        command.env("PATH", path).env("HOME", f.root());
+        command.env("XDG_CONFIG_HOME", f.root().join("config"));
+        let out = command.output().unwrap();
+        assert!(out.status.success(), "{args:?} {out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let add = |f: &Fleet, id: &str, more: Value| {
+        f.mission(id);
+        let file = f.root().join("m.json");
+        let mut mission: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        mission["public"] = json!(true);
+        for (key, value) in more.as_object().unwrap() {
+            mission[key] = value.clone();
+        }
+        fs::write(&file, mission.to_string()).unwrap();
+        says(f, "PUBLIC");
+        spool(f, &["queue", "add", "m.json", "--id", id]);
+        assert_eq!(asked(f), 1);
+    };
+    let work = ["queue", "work", "--allow", "subscription"];
+
+    let f = begin(&["open", "plan"]);
+    add(&f, "one", json!({}));
+    spool(&f, &work);
+    assert_eq!((f.calls().as_str(), asked(&f)), ("one open\n", 1));
+    // The usual first choice does not get it anymore. No answer means no, too.
+    for (id, word) in [("two", "PRIVATE"), ("three", "")] {
+        add(&f, id, json!({}));
+        says(&f, word);
+        spool(&f, &work);
+        assert!(
+            f.calls().ends_with(&format!("{id} plan\n")),
+            "{}",
+            f.calls()
+        );
+        assert_eq!(asked(&f), 1);
+    }
+    // Where nobody else may do it, it waits. A long shift asks once for each job.
+    let alone = json!({"allow_resources":["open"]});
+    add(&f, "four", alone.clone());
+    add(&f, "five", alone);
+    says(&f, "PRIVATE");
+    let before = f.calls();
+    spool(&f, &[&work[..], &["--for-seconds", "3"]].concat());
+    assert_eq!((f.calls(), asked(&f)), (before.clone(), 2));
+    let four = f.json(&["queue", "status", "four"]);
+    let why = four["why"].as_str().unwrap();
+    assert_eq!(four["status"], "blocked");
+    assert!(why.contains("GitHub does not say anymore"), "{four}");
+    says(&f, "PUBLIC");
+    spool(&f, &work);
+    assert_eq!(f.calls(), before + "four open\nfive open\n");
+
+    // The same for whoever goes on with a job that another agent began.
+    for (word, then, status) in [
+        ("PUBLIC", "job flaky\njob open\n", "verified"),
+        ("PRIVATE", "job flaky\n", "paused"),
+    ] {
+        let f = begin(&["flaky", "open"]);
+        add(&f, "job", json!({}));
+        says(&f, word);
+        spool(&f, &["queue", "work", "--all-in"]);
+        assert_eq!((f.calls().as_str(), asked(&f)), (then, 1));
+        assert_eq!(f.json(&["queue", "status", "job"])["status"], status);
+    }
 }

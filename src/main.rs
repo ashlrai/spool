@@ -18,6 +18,7 @@ mod crashes;
 mod credit;
 mod docs;
 mod engine;
+mod extra;
 mod factories;
 mod feedback;
 mod fleet;
@@ -348,12 +349,6 @@ enum Command {
         /// Poll only these collectors, retaining other readings. Repeat per source.
         #[arg(long, requires = "refresh", value_name = "NAME", value_delimiter = ',')]
         collector: Vec<String>,
-        /// Confirm one return per subscription period across two fresh polls. Repeat per window.
-        #[arg(long, requires = "refresh", value_name = "ID", value_delimiter = ',')]
-        recover_window: Vec<String>,
-        /// Confirm each return after exhaustion in the same subscription period. Repeat per window.
-        #[arg(long, requires = "refresh", value_name = "ID", value_delimiter = ',')]
-        rolling_return: Vec<String>,
     },
     /// Say what is left of a credit that ends, as its page shows it.
     Credit(credit::Options),
@@ -803,21 +798,12 @@ fn app(cli: Cli) -> Result<Value> {
         Command::Usage {
             refresh,
             collector,
-            recover_window,
-            rolling_return,
             watch,
             table,
             pace,
         } => {
             let snapshot = || -> Result<Value> {
-                let mut value = meter::usage(
-                    &pool,
-                    state,
-                    refresh,
-                    &recover_window,
-                    &rolling_return,
-                    &collector,
-                )?;
+                let mut value = meter::usage(&pool, state, refresh, &collector)?;
                 if pace {
                     pace::add_report(&pool, &mut value);
                 }

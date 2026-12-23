@@ -378,12 +378,8 @@ impl<'a> Project<'a> {
         let mut scripts = vec![];
         for (path, body) in &text {
             let all = if path.ends_with("package.json") {
-                json(body)["scripts"]
-                    .as_object()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
-                    .collect()
+                let all = serde_json::from_value(json(body)["scripts"].clone());
+                Vec::from_iter(all.unwrap_or(BTreeMap::new()))
             } else if makes(path) {
                 targets(body)
             } else if path.ends_with("sh") || body.starts_with("#!") {
@@ -539,12 +535,6 @@ impl<'a> Project<'a> {
         let node = "package.json";
         if self.has(node) && !self.package.is_object() {
             let why = "Its scripts are unknown, because it is not a JSON object";
-            self.leave(node, node, why, "");
-        } else if self.has(node)
-            && !self.package["scripts"].is_null()
-            && !self.package["scripts"].is_object()
-        {
-            let why = "Its scripts are unknown, because `scripts` is not a JSON object";
             self.leave(node, node, why, "");
         }
         let flows = self.text.iter().filter(|(p, _)| p.starts_with(".github/"));

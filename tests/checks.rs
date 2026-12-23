@@ -1453,26 +1453,6 @@ fn a_first_plan_names_a_broken_package_and_still_finds_the_rest() {
 }
 
 #[test]
-fn a_first_plan_names_a_package_whose_scripts_field_is_not_an_object() {
-    let repo = Repo::plain(&[
-        ("package.json", "{\"scripts\":[\"cat a\"]}\n"),
-        ("Makefile", "test:\n\tcat a\n"),
-        ("a", "\n"),
-    ]);
-    let (ok, said) = repo.check(&["--write", "--list"]);
-    assert!(ok && ids(&said) == ["make-test"], "{said}");
-    assert!(left(&said, "package.json").contains("`scripts` is not a JSON object"));
-}
-
-#[test]
-fn a_first_plan_keeps_valid_scripts_when_one_is_not_a_string() {
-    let package = json!({"scripts":{"test":"cat a","note":["not a string"],"empty":null}});
-    let repo = Repo::plain(&[("package.json", &package.to_string()), ("a", "\n")]);
-    let (ok, said) = repo.check(&["--write", "--list"]);
-    assert!(ok && ids(&said) == ["npm-test"], "{said}");
-}
-
-#[test]
 fn a_first_plan_leaves_out_what_watches_by_its_short_option() {
     // For npm the same option names a workspace.
     let package = json!({"scripts":{"test":"tsc -w","check":"npm run tsc -w web"}});

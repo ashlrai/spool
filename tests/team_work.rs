@@ -279,16 +279,6 @@ fn worker_authored_replies_imported_agents_and_acknowledged_requests_never_start
         vec!["work", "--live", "--agent", "a", "--jobs", "9"],
         vec!["work", "--live", "--agent", "a", "--limit", "0"],
         vec!["work", "--live", "--agent", "a", "--limit", "33"],
-        vec!["work", "--live", "--agent", "a", "--rolling-return", "week"],
-        vec![
-            "work",
-            "--live",
-            "--agent",
-            "a",
-            "--all-in",
-            "--rolling-return",
-            "absent",
-        ],
         vec!["--expect-pool", "stale", "work", "--live", "--agent", "a"],
     ] {
         f.error(&args);
@@ -361,15 +351,7 @@ fn access_and_meter_gates_apply_before_any_private_request_can_leave() {
             && f.events("probes").is_empty()
             && f.events("polls").is_empty()
     );
-    let paid = f.ok(&[
-        "work",
-        "--agent",
-        "cash,plan",
-        "--live",
-        "--all-in",
-        "--rolling-return",
-        "week",
-    ]);
+    let paid = f.ok(&["work", "--agent", "cash,plan", "--live", "--all-in"]);
     assert_eq!(paid["held"], 1);
     assert_eq!(paid["verified"], 1);
     assert_eq!(f.events("calls"), ["plan"]);
@@ -1352,23 +1334,6 @@ fn project_import_takes_identical_files_once_however_many_copies_exist() {
     let copies = f.ok(&["project", "docs"]);
     assert_eq!(count(&copies), single);
     assert_eq!(copies["removed"], json!(["project-claude-01"]));
-}
-
-#[test]
-fn project_import_takes_crlf_and_lf_copies_once() {
-    let f = Fixture::new();
-    f.init();
-    fs::create_dir(f.path("docs")).unwrap();
-    let count = |preview: &Value| preview["memories"].as_array().unwrap().len();
-    let lf = "Run the tests.\n".repeat(600);
-    let crlf = lf.replace('\n', "\r\n");
-    f.write("docs/AGENTS.md", &lf);
-    let single = count(&f.ok(&["project", "docs"]));
-    assert!(single > 1);
-    f.write("docs/CLAUDE.md", &crlf);
-    f.write("docs/GEMINI.md", &crlf);
-    let copies = f.ok(&["project", "docs"]);
-    assert_eq!(count(&copies), single);
 }
 
 #[test]

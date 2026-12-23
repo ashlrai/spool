@@ -1027,7 +1027,7 @@ impl Round<'_> {
     /// Whether an account that is shared may take part. Asked for each job, because a
     /// repository can become private at any time.
     fn public(&self) -> bool {
-        self.pool.groups.values().any(|g| g.shared) && crate::contribute::public(&self.tree.dir)
+        self.pool.groups.values().any(|g| g.shared) && Source::of(&self.tree.dir).public()
     }
 
     /// One request, with the test files it has to extend.
@@ -1060,6 +1060,7 @@ impl Round<'_> {
             last_time: String::new(),
             limits: Map::new(),
             revision: None,
+            source: Source::default(),
         };
         (mission, tests)
     }
@@ -1285,6 +1286,8 @@ impl Round<'_> {
             last_time: String::new(),
             limits: Map::new(),
             revision: None,
+            // Its files are the judge's own folder, but they come from the project.
+            source: Source::of(&self.tree.dir),
         };
         self.progress.granted += 2;
         self.save()?;

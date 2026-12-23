@@ -16,7 +16,9 @@ mod table;
 pub(crate) use table::look;
 
 const VALID: u64 = 900;
-const FINAL_WINDOW: u64 = 1800;
+/// So long before an offer ends it is taken with what is left of the week. Until then two
+/// readings have to agree while nothing runs on Claude, and some readings fail.
+const FINAL_WINDOW: u64 = 3600;
 const WEEK: &str = "claude-week";
 /// Written by each check that may take a free reset, so nobody is asked to.
 const OWN: &str = "resets-by-itself";
@@ -146,8 +148,6 @@ struct Claim {
     expires_at: u64,
     reset_at: u64,
     prior_bps: u16,
-    #[serde(default, deserialize_with = "unique_map")]
-    companions: Map<Reading>,
     status: String,
 }
 
@@ -189,39 +189,6 @@ impl Evidence {
             .chain(self.boost_until)
             .filter(|&end| end > at)
             .min()
-    }
-    // At most one recovery per covered meter for a claimed reset. The
-    // normal collector still requires two independent samples and withholds
-    // every known debit. A rendered success message cannot replenish it.
-    pub(crate) fn returned(
-        &self,
-        id: &str,
-        seen: u64,
-        bps: u16,
-        reset: u64,
-        previous: Option<u64>,
-        pool: &[u8; 32],
-    ) -> Option<u64> {
-        let c = self.claim.as_ref()?;
-        let (before, period) = match id {
-            WEEK => (c.prior_bps, c.reset_at),
-            "claude-short" | "fable" => {
-                let reading = c.companions.get(id)?;
-                (reading.remaining_bps, reading.reset_at)
-            }
-            _ => return None,
-        };
-        (matches!(c.status.as_str(), "submitted" | "observed")
-            && c.requested_at < seen
-            && seen <= c.requested_at.saturating_add(3600)
-            && previous.is_none_or(|t| t < c.requested_at)
-            && period == reset
-            && seen < period
-            && bps >= 9500
-            && bps > before
-            && self.pool_sha256
-                == format!("{:x}", sha2::digest::Output::<sha2::Sha256>::from(*pool)))
-        .then_some(c.requested_at)
     }
     fn state(&self, at: u64) -> &str {
         if let Some(c) = &self.claim
@@ -350,42 +317,6 @@ fn decide(pool: &Pool, l: &mut Ledger, p: &Panel, at: u64, native: bool) -> Resu
     })
 }
 
-// Some offers also cover the short and model-specific allowances. Record
-// each one's own baseline and reset time from the same collector sample.
-// Never infer a refill of one allowance from a change to a different one.
-#[cfg(test)]
-thread_local! {
-    static BALANCE_SCANS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-}
-
-fn companions(pool: &Pool, l: &Ledger, p: &Panel, at: u64) -> Map<Reading> {
-    if !p.holiday_weekly {
-        return Map::new();
-    }
-    #[cfg(test)]
-    BALANCE_SCANS.with(|n| n.set(n.get() + 1));
-    let rows = l.balances(pool, at);
-    ["claude-short", "fable"]
-        .into_iter()
-        .filter_map(|id| {
-            let row = &rows[id];
-            if !row["error"].is_null()
-                || row["observed_at"] != rows[WEEK]["observed_at"]
-                || !meter::collected_by(pool, "claude", id)
-            {
-                return None;
-            }
-            Some((
-                id.into(),
-                Reading {
-                    remaining_bps: row["observed_remaining_bps"].as_u64()?.try_into().ok()?,
-                    reset_at: row["reset_at"].as_u64()?,
-                },
-            ))
-        })
-        .collect()
-}
-
 fn swift(args: &[&str]) -> Result<Vec<u8>> {
     ensure!(
         cfg!(target_os = "macos"),
@@ -461,7 +392,6 @@ fn receipt(state: &Path, end: u64) -> std::path::PathBuf {
 // independent from the ledger so a crash between the two writes or a
 // subsequent change of pool cannot present an old control as a fresh grant.
 fn reserve(
-    pool: &Pool,
     ledger: &Ledger,
     state: &Path,
     p: &Panel,
@@ -480,7 +410,6 @@ fn reserve(
         expires_at: end,
         reset_at: p.reset_at,
         prior_bps: p.remaining_bps,
-        companions: Map::new(),
         status: "unconfirmed".into(),
     };
     let dir = path.parent().unwrap();
@@ -497,9 +426,6 @@ fn reserve(
     if old {
         claim.status = "review".into();
     } else {
-        // One balance pass grows with every sample. A receipt already on
-        // disk keeps the first baselines, so a repeat reserve must not scan.
-        claim.companions = companions(pool, ledger, p, at);
         save(&path, &claim)?;
     }
     e.claim = Some(claim);
@@ -533,7 +459,7 @@ pub fn run(pool: &Pool, state: &Path, options: Options) -> Result<Value> {
                 })?;
             }
             let parsed = parsed?;
-            updated = meter::claude(pool, state, options.redeem_free)?;
+            updated = meter::claude(pool, state)?;
             ensure!(
                 updated || !options.redeem_free,
                 "confirm a current Claude Code balance before a reset"
@@ -551,7 +477,7 @@ pub fn run(pool: &Pool, state: &Path, options: Options) -> Result<Value> {
                 ledger.claude_page = Some(Missed { at, why });
             }
             if options.refresh && options.redeem_free && options.all_in {
-                requested = reserve(pool, ledger, state, &p, &mut observed, at)?;
+                requested = reserve(ledger, state, &p, &mut observed, at)?;
             }
             ledger.claude_offer = Some(observed);
             Ok(())

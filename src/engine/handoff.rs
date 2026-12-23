@@ -325,7 +325,7 @@ impl Engine<'_> {
                         if !supports_mode(writer) {
                             continue;
                         }
-                        if self.allowed(writer).is_err() {
+                        if self.may_get(writer).is_err() {
                             // A direct resume can omit the original API grant.
                             // Keep the team recoverable without funding a review.
                             if writer == &initial.writer && team_fits(rec, writer) {
@@ -346,7 +346,7 @@ impl Engine<'_> {
                 let mut projected = self.books()?;
                 let at = now();
                 let readers_fit = !flexible
-                    || (missing.iter().all(|id| self.allowed(id).is_ok())
+                    || (missing.iter().all(|id| self.may_get(id).is_ok())
                         && projected.stage_at(pool, &missing, at).is_ok());
                 for &writer in &teams {
                     if !readers_fit {
@@ -507,7 +507,7 @@ impl Engine<'_> {
                 continue;
             }
             let feedback = retry_feedback(rec)?;
-            if let Err(error) = self.allowed(key) {
+            if let Err(error) = self.may_get(key) {
                 if flexible {
                     // Direct resume may be missing a previously granted API
                     // permission. Its absence is not evidence of context failure.

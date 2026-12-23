@@ -705,6 +705,7 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
         last_time: String::new(),
         limits: Map::new(),
         revision: None,
+        source: Default::default(),
     };
     let engine = Engine {
         pool,
@@ -716,12 +717,7 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
     };
     if permissions.all_in && !pool.collectors.is_empty() {
         let keys = by.iter().collect();
-        meter::QueueMeters::new(pool, &[], &[])?.refresh(
-            pool,
-            state,
-            &mut Ledger::load(state)?,
-            &keys,
-        )?;
+        meter::QueueMeters::default().refresh(pool, state, &mut Ledger::load(state)?, &keys)?;
     }
     let choice = lead::choose(&engine)?;
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();

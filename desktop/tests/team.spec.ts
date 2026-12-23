@@ -10,7 +10,7 @@ async function workspace(page:Page,mode:'off'|'private'|'team'='team',worker?:{b
   const now=Math.floor(Date.now()/1000)
   const snapshot:Snapshot={
     pool_sha256:hash,as_of:now,all_in:false,live:false,status:'ok',message:'',next:'',pending_reservations:0,
-    recovery_windows:[],windows:{},collectors:{},disabled_workers:{},mix:{calls:{}},
+    windows:{},collectors:{},disabled_workers:{},mix:{calls:{}},
     workers:{},actions:{},eligible_actions:{},groups:{},
     queue:{counts:{},all_counts:{},units:0,consumer_active:false,stopping:false,paused:false,
       other_pool_pending:0,unreadable:0,ready_plans:0,last_verified_at:null,jobs:[]},
@@ -60,7 +60,7 @@ async function workspace(page:Page,mode:'off'|'private'|'team'='team',worker?:{b
   await page.exposeFunction('copyFixture',(value:string)=>copies.push(value))
   await page.exposeFunction('teamFixture',(frame:{token:string;request:Operation})=>{
     const r=frame.request
-    if(r.op==='bootstrap')return {name:'Test',file:'/test/pool.json',token,access:{trusted:true,allIn:!!worker?.allIn,autoRefresh:false,rolling:[]}}
+    if(r.op==='bootstrap')return {name:'Test',file:'/test/pool.json',token,access:{trusted:true,allIn:!!worker?.allIn,autoRefresh:false}}
     if(r.op==='catalog')return {open:0,covered:0,challenges:[]}
     if(r.op==='outside')return {on:false,sessions:[]}
     if(frame.token!==token)errors.push('Wrong factory')

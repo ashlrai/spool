@@ -386,13 +386,6 @@ fn link(opts: Link, register: bool) -> Result<Value> {
     let origin = format!("chrome-extension://{id}/");
     let expected = manifest(&host, &origin);
     if register {
-        if path.symlink_metadata().is_ok() {
-            anyhow::bail!(
-                "a {} host is already registered; run `spool browser status --browser {}` to inspect or unregister it first",
-                opts.browser,
-                opts.browser
-            );
-        }
         let binding = load_binding(&dir)?;
         // A changed pool or reader is refused before starting Python.
         let files = binding.files(&read(&binding.pool)?)?;

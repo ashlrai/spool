@@ -104,10 +104,7 @@ class PacketTests(unittest.TestCase):
                             redirect_stdout(stdout):
                         self.assertEqual(bus.main(prefix + action), 2)
                     self.assertEqual(json.loads(stdout.getvalue()), {
-                        "state": "held", "reason": "engine_unavailable", "check_local_receipt": True,
-                        "next": ("The engine could not be started or did not answer in time, so this run "
-                                 "wrote no claim and sent nothing. Confirm that the trusted spool binary "
-                                 "runs, then retry.")})
+                        "state": "held", "reason": "engine_unavailable", "check_local_receipt": True})
                     self.assertEqual(runner.call_count, 1)
                     self.assertIn("preview", runner.call_args[0][0])
 

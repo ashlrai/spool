@@ -1,5 +1,5 @@
 use super::*;
-use crate::{quota::recovery::Policy, store::Reservation};
+use crate::store::Reservation;
 
 fn fixture() -> (Pool, Ledger, Panel) {
     let p:Pool=serde_json::from_value(json!({
@@ -65,7 +65,7 @@ fn claimed() -> (Pool, Ledger) {
     assert_eq!(e.state(131), "ready");
     let d = tempfile::tempdir().unwrap();
     assert_eq!(
-        reserve(&p, &l, d.path(), &view, &mut e, 131).unwrap(),
+        reserve(&l, d.path(), &view, &mut e, 131).unwrap(),
         Some(1200)
     );
     e.claim.as_mut().unwrap().status = "submitted".into();
@@ -74,11 +74,8 @@ fn claimed() -> (Pool, Ledger) {
 }
 
 fn poll(p: &Pool, l: &mut Ledger, id: &str, bps: u16, at: u64) -> u64 {
-    let before = l.clone();
     let end = l.balances(p, at)[id]["reset_at"].as_u64().unwrap();
     l.usage.observe(p, id, bps, end, at, at).unwrap();
-    let policy = Policy::configured(p, &[], &[id.into()]).unwrap();
-    policy.consider(id, &before, l, at);
     l.balances(p, at)[id]["remaining"].as_u64().unwrap()
 }
 
@@ -113,7 +110,9 @@ fn timing_avoids_wasting_a_natural_refill_and_avoids_full_or_expired_balances() 
     let (_, _, mut v) = fixture();
     assert!(v.due(100));
     v.weekly_expires_at = Some(5000);
-    assert!(!v.due(100));
+    assert!(!v.due(1399));
+    // From one hour before its end.
+    assert!(v.due(1400));
     v.remaining_bps = 0;
     assert!(v.due(100));
     v.reset_at = 350;
@@ -137,11 +136,7 @@ fn claim_requires_two_native_samples_idle_ledger_and_no_earlier_intent() {
     let d = tempfile::tempdir().unwrap();
     let mut e = decide(&p, &mut l, &v, 100, true).unwrap();
     assert_eq!(e.state(100), "confirming");
-    assert!(
-        reserve(&p, &l, d.path(), &v, &mut e, 100)
-            .unwrap()
-            .is_none()
-    );
+    assert!(reserve(&l, d.path(), &v, &mut e, 100).unwrap().is_none());
     l.claude_offer = Some(e);
     v.observed_at = 129;
     assert_eq!(
@@ -172,7 +167,7 @@ fn claim_requires_two_native_samples_idle_ledger_and_no_earlier_intent() {
     let mut ready = decide(&p, &mut l, &v, 131, true).unwrap();
     let mut interrupted = ready.clone();
     assert_eq!(
-        reserve(&p, &l, d.path(), &v, &mut ready, 131).unwrap(),
+        reserve(&l, d.path(), &v, &mut ready, 131).unwrap(),
         Some(1200)
     );
     let bytes = fs::read(receipt(d.path(), 1200)).unwrap();
@@ -181,7 +176,7 @@ fn claim_requires_two_native_samples_idle_ledger_and_no_earlier_intent() {
     assert_eq!(ready.hold("other", 132), None);
     assert_eq!(ready.hold("claude", 221), None);
     assert_eq!(
-        reserve(&p, &l, d.path(), &v, &mut interrupted, 132).unwrap(),
+        reserve(&l, d.path(), &v, &mut interrupted, 132).unwrap(),
         None
     );
     assert_eq!(interrupted.state(132), "review");
@@ -189,88 +184,15 @@ fn claim_requires_two_native_samples_idle_ledger_and_no_earlier_intent() {
 }
 
 #[test]
-fn repeat_reserve_scans_companion_balances_once() {
-    let (p, mut l, mut v) = fixture();
-    let d = tempfile::tempdir().unwrap();
-    let e = decide(&p, &mut l, &v, 100, true).unwrap();
-    l.claude_offer = Some(e);
-    v.observed_at = 131;
-    let ready = decide(&p, &mut l, &v, 131, true).unwrap();
-    BALANCE_SCANS.with(|n| n.set(0));
-    let mut first = ready.clone();
-    assert_eq!(
-        reserve(&p, &l, d.path(), &v, &mut first, 131).unwrap(),
-        Some(1200)
-    );
-    assert_eq!(BALANCE_SCANS.with(|n| n.get()), 1);
-    let mut second = ready;
-    assert_eq!(
-        reserve(&p, &l, d.path(), &v, &mut second, 132).unwrap(),
-        None
-    );
-    assert_eq!(BALANCE_SCANS.with(|n| n.get()), 1);
-}
-
-#[test]
-fn only_two_distinct_fresh_post_request_readings_can_restore_each_meter() {
+fn a_claimed_reset_counts_once_two_readings_agree() {
     let (p, mut l) = claimed();
-    l.cooldowns.insert("claude".into(), 12000);
     assert_eq!(poll(&p, &mut l, WEEK, 10000, 135), 20);
     assert_eq!(poll(&p, &mut l, WEEK, 9800, 160), 20);
-    assert_eq!(l.cooldowns.get("claude"), Some(&12000));
-    assert_eq!(poll(&p, &mut l, WEEK, 9900, 165), 98);
-    assert!(!l.cooldowns.contains_key("claude"));
-    assert_eq!(poll(&p, &mut l, WEEK, 10000, 170), 98);
-    assert_eq!(poll(&p, &mut l, WEEK, 10000, 210), 98);
+    assert_eq!(poll(&p, &mut l, WEEK, 9900, 165), 99);
     assert_eq!(poll(&p, &mut l, "fable", 10000, 215), 80);
     assert_eq!(poll(&p, &mut l, "fable", 9900, 245), 99);
     assert_eq!(poll(&p, &mut l, "claude-short", 9900, 250), 40);
-    assert_eq!(poll(&p, &mut l, "claude-short", 10000, 280), 99);
-}
-
-#[test]
-fn pre_request_samples_weak_signals_or_new_charges_never_lift_a_hold() {
-    let (p, mut l) = claimed();
-    // Simulate an ordinary rolling return pending prior to the claim.
-    let evidence = l.claude_offer.take();
-    assert_eq!(poll(&p, &mut l, WEEK, 0, 131), 0);
-    assert_eq!(poll(&p, &mut l, WEEK, 9900, 131), 0);
-    l.claude_offer = evidence;
-    l.cooldowns.insert("claude".into(), 12000);
-    assert_eq!(poll(&p, &mut l, WEEK, 10000, 162), 0);
-    assert_eq!(poll(&p, &mut l, WEEK, 9400, 170), 0);
-    assert_eq!(poll(&p, &mut l, WEEK, 10000, 200), 0);
-    assert_eq!(poll(&p, &mut l, WEEK, 9600, 230), 96);
-    let (p, mut l) = claimed();
-    assert_eq!(poll(&p, &mut l, WEEK, 10000, 140), 20);
-    l.usage.charge(&p, "writer", 155).unwrap();
-    l.cooldowns.insert("claude".into(), 12000);
-    assert_eq!(poll(&p, &mut l, WEEK, 10000, 171), 17);
-    assert_eq!(poll(&p, &mut l, WEEK, 10000, 201), 17);
-    assert_eq!(l.cooldowns.get("claude"), Some(&12000));
-}
-
-#[test]
-fn different_pool_and_unconfirmed_press_never_unlock_credit() {
-    let (mut p, mut l) = claimed();
-    let mut second = l.clone();
-    second
-        .claude_offer
-        .as_mut()
-        .unwrap()
-        .claim
-        .as_mut()
-        .unwrap()
-        .status = "unconfirmed".into();
-    assert_eq!(poll(&p, &mut second, WEEK, 10000, 140), 20);
-    assert_eq!(poll(&p, &mut second, WEEK, 10000, 170), 20);
-    p.groups.get_mut("claude").unwrap().limit += 1;
-    assert_eq!(poll(&p, &mut l, WEEK, 10000, 140), 20);
-    assert_eq!(poll(&p, &mut l, WEEK, 10000, 170), 20);
-    assert_eq!(
-        l.claude_offer.as_ref().unwrap().deadline(&p, WEEK, 170),
-        None
-    );
+    assert_eq!(poll(&p, &mut l, "claude-short", 10000, 280), 100);
 }
 
 #[test]
@@ -284,8 +206,6 @@ fn changed_pool_does_not_present_a_claimed_offer_as_fresh() {
     assert!(!e.unspent());
     assert_eq!(e.hold("claude", 140), Some(221));
     l.claude_offer = Some(e);
-    assert_eq!(poll(&p, &mut l, WEEK, 10000, 150), 20);
-    assert_eq!(poll(&p, &mut l, WEEK, 10000, 180), 20);
 }
 
 #[test]
@@ -301,7 +221,7 @@ fn a_claimed_offer_stays_spent_after_its_week_renews() {
     assert!(!e.unspent());
     assert_eq!(e.state(160), "submitted");
     let d = tempfile::tempdir().unwrap();
-    assert_eq!(reserve(&p, &l, d.path(), &view, &mut e, 160).unwrap(), None);
+    assert_eq!(reserve(&l, d.path(), &view, &mut e, 160).unwrap(), None);
     assert_eq!(e.claim.as_ref().unwrap().requested_at, 131);
     assert_eq!(e.hold("claude", 221), None);
     assert_eq!(e.state(1200), "stale");
@@ -448,7 +368,6 @@ fn a_reading_from_a_fast_clock_does_not_block_later_readings() {
         expires_at: 900,
         reset_at: 12000,
         prior_bps: 2000,
-        companions: Map::new(),
         status: "unconfirmed".into(),
     });
     l.claude_offer = Some(ahead);
@@ -482,8 +401,10 @@ fn an_unconfirmed_claim_cannot_be_promoted_to_observed_by_a_reading() {
     assert_eq!(e.state(140), "unconfirmed");
     assert_eq!(e.hold("claude", 140), Some(221));
     l.claude_offer = Some(e);
+    // What the account says counts by itself, once it said so twice.
     assert_eq!(poll(&p, &mut l, WEEK, 10000, 145), 20);
-    assert_eq!(poll(&p, &mut l, WEEK, 10000, 175), 20);
+    assert_eq!(poll(&p, &mut l, WEEK, 10000, 175), 100);
+    assert_eq!(l.claude_offer.unwrap().state(175), "unconfirmed");
 }
 
 #[test]

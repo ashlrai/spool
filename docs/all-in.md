@@ -155,5 +155,5 @@ can still share one limit, so never add them up.
 
 ## When a plan refills early
 
-Some plans give capacity back before the week is over. Tell Spool [which limits do
-that](usage.md#when-a-limit-comes-back-early) and it takes two readings before it goes on.
+Some plans give capacity back before the week is over. Spool [notices by
+itself](usage.md#when-a-limit-comes-back-early) and goes on once two readings agree.

@@ -104,7 +104,8 @@ Who can do the work, and whose account pays. `spool init`
 ```
 
 - A **group** is one account. `billing` is `local`, `subscription`, `credit` or
-  `api`. `slots` says how many calls may run at once and `limit` how many units
+  `api`. `slots` says how many calls may run at once, and
+  [sometimes one more](usage.md#more-at-once-before-it-is-lost), and `limit` how many units
   it may spend in all. It does not start over with a new week. Left out, only the provider
   sets one. `windows` names the [limits that start over](usage.md#limits-of-your-own).
   `expires_at` ends it. With

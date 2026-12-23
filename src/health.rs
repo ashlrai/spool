@@ -365,21 +365,16 @@ pub fn doctor(pool: &Pool, state: &Path, permissions: &Permissions) -> Result<Va
     // A damaged ledger must fail before any probe is spent. Load it again
     // afterwards to include reservations made while the probes ran.
     let ledger = Ledger::load(state)?;
-    // No answer can unblock a worker that is turned off, or whose group has no free slots, has
+    // No answer can unblock a worker whose group has no free slots, has
     // expired, or has too few units left. Never hand its secrets to a command after that.
-    let at = now();
-    let windows = json!(ledger.balances(pool, at));
+    let windows = json!(ledger.balances(pool, now()));
     let ids = pool.resources.keys().filter(|&id| {
         let r = &pool.resources[id];
         let g = &pool.groups[&r.group];
         let (busy, remaining) = room(&ledger, pool, &r.group);
-        let off = ledger
-            .clone()
-            .stage_at(pool, std::slice::from_ref(id), at)
-            .is_err_and(|e| e.to_string() == format!("{id} is turned off"));
-        !off && busy < g.slots as usize
+        busy < crate::extra::places(&ledger, pool, &r.group, now()) as usize
             && remaining as u128 >= r.units as u128
-            && g.expires_at.is_none_or(|t| t > at)
+            && g.expires_at.is_none_or(|t| t > now())
             && g.windows.iter().chain(&r.windows).all(|w| {
                 // A missing or stale reading proves nothing about what is left.
                 let left = windows[w]["remaining"].as_u64();
@@ -432,7 +427,7 @@ pub(crate) fn diagnose(
             json!({
                 "group":r.group, "billing":g.billing, "host":r.host,
                 "probe":r.probe, "blocked":blocked, "leader_blocked":leads,
-                "observation":reports.get(id), "free_slots":(g.slots as usize).saturating_sub(busy),
+                "observation":reports.get(id), "free_slots":(crate::extra::places(ledger,pool,&r.group,at) as usize).saturating_sub(busy),
                 "remaining_units":remaining,"expires_at":g.expires_at,
                 "funding":crate::pace::writer(pool,ledger,at,id),
                 "authentication":"unknown","provider_quota":"unknown","credit_balance":"unknown",
