@@ -522,3 +522,21 @@ fn an_interrupted_checkpoint_names_the_torn_write() {
     fs::write(&path, saved).unwrap();
     assert_eq!(d.advance()["job"], first["job"]);
 }
+
+#[test]
+fn missing_pending_job_names_the_job_id() {
+    let d = Example::new();
+    let first = d.advance();
+    assert_eq!(first["job"], "seq-fix-1");
+    fs::remove_dir_all(d.root().join(".spool/queue/jobs/seq-fix-1")).unwrap();
+    let out = d
+        .cmd(&["advance", "plan.json", "--id", "fix"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("missing pending job"), "{stderr}");
+    assert!(stderr.contains("seq-fix-1"), "{stderr}");
+    assert_eq!(d.run(&["status"])["jobs"], json!([]));
+}

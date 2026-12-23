@@ -386,7 +386,9 @@ impl Producer<'_> {
                 .next(history.passing())
                 .context("unexpected pending job")?;
             let job = suite.job(target, history.passing(), budget - spent, &files)?;
-            let e = queue.get(id)?;
+            let e = queue
+                .get(id)
+                .with_context(|| format!("missing pending job {id}"))?;
             ensure!(
                 job.identity == e.identity
                     && priority == e.priority
