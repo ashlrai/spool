@@ -125,13 +125,14 @@ def read_rows():
         **options,
     ) as child:
         try:
-            require(child.wait(timeout=15) == 0)
-        except subprocess.TimeoutExpired:
+            code = child.wait(timeout=15)
+        except BaseException:
             try:
                 os.killpg(child.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
             raise
+        require(code == 0)
         raw = os.read(child.stdout.fileno(), 513)
     if len(raw) > 512:
         raise HelperOutput()
