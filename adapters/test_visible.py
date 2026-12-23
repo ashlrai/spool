@@ -298,12 +298,13 @@ BODY
 function read(url, then) {
     address = url;
     moved = then;
-    try { return run(["safari", URLS]); } catch { return ""; }
+    return run(["safari", URLS]);
 }
 const chat = "https://claude.ai/new", usage = chat + "#settings/usage";
 for (const url of [chat, usage, "https://claude.ai/settings/usage"]) if (read(url) !== '[["This week"]]') process.exit(2);
-for (const url of [chat + "#settings", "https://claude.ai/chat/1"]) if (read(url)) process.exit(3);
-if (read(chat, usage)) process.exit(4);
+for (const url of [chat + "#settings", "https://claude.ai/chat/1"]) if (read(url) !== "") process.exit(3);
+if (read(chat, usage) !== "") process.exit(4);
+if (read(chat, "https://claude.ai/chat/1") !== "") process.exit(5);
 """.replace("URLS", json.dumps(visible._PROFILES["claude"][0]))
         self.node(harness, visible._PROGRAMS["claude", False])
 

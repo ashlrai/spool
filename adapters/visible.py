@@ -246,14 +246,15 @@ function run(argv) {
     function current() {
         const win = app.windows[0];
         const tab = chrome ? win.activeTab : win.currentTab, url = tab.url();
-        if (!foreground() || !urls.includes(url)) throw Error();
+        if (!foreground() || !urls.includes(url)) return null;
         return {tab:tab, url:url, window:win.id(), index:chrome ? tab.id() : tab.index()};
     }
     const before = current();
+    if (!before) return '';
     const text = chrome ? before.tab.execute({javascript:scripts[before.url]}) :
                           app.doJavaScript(scripts[before.url], {in:before.tab});
     const after = current();
-    if (before.url !== after.url || before.window !== after.window || before.index !== after.index ||
+    if (!after || before.url !== after.url || before.window !== after.window || before.index !== after.index ||
         typeof text !== 'string' || !text || text.length > 8192) return '';
     const data = JSON.parse(text);
     PROJECT_RESULT
