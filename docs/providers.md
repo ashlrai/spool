@@ -179,8 +179,8 @@ job if not. Two other ways:
 Its models sometimes think for minutes and end without a word. The worker then asks for
 the answer once more in the same session, so that the thinking is not lost.
 
-`spool providers --refresh` lists the models of your plan by price. Spool never
-starts Devin Cloud.
+`spool providers --refresh` lists the models of your plan by price. This worker never
+starts Devin Cloud. [Another one](hosted.md#devin) can.
 
 ### Grok Build
 

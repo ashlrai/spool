@@ -178,6 +178,7 @@
     "src/team/bus/delivery/pages.rs",
     "src/team/bus/relay.rs",
     "src/team/focus.rs",
+    "tests/archive.py",
     "tests/advance.rs",
     "tests/agents.rs",
     "tests/attacks.rs",

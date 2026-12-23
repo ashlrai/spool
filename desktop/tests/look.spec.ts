@@ -436,15 +436,19 @@ test('only jobs that changed come again, and all of them when some are missing',
   expect(since()).toBe(now-60)
 })
 
-test('the letters and the text face come with the app, and figures stand in columns',async({page})=>{
+test('the app is drawn with the letters it brings, and figures stand in columns',async({page})=>{
   await boot(page)
   const drawn=await page.evaluate(async()=>{
     await document.fonts.ready
     const width=(font:string,text:string)=>{const c=document.createElement('canvas').getContext('2d')!;c.font=font;return c.measureText(text).width}
-    return {loaded:[...document.fonts].map(f=>f.family.replaceAll('"','')+' '+f.status).sort(),
+    const own=[document.querySelector('h1,.lead')!,document.querySelector('.railLink span')!].map(el=>{
+      const {fontFamily:all,fontWeight:weight}=getComputedStyle(el),at=(face:string)=>width(`${weight} 100px ${face}`,'Resources and Insights')
+      return at(all)!==at(all.split(',').slice(1).filter(name=>!name.includes('Hanken')).join())
+    })
+    return {own,loaded:[...document.fonts].map(f=>f.family.replaceAll('"','')+' '+f.status).sort(),
       figures:['100px Spool','430 100px "Hanken Grotesk"','650 100px "Hanken Grotesk"'].map(font=>new Set([...'0123456789'].map(n=>Math.round(width(font,n)))).size)}
   })
-  expect(drawn).toEqual({loaded:['Hanken Grotesk loaded','Spool loaded'],figures:[1,1,1]})
+  expect(drawn).toEqual({own:[true,true],loaded:['Hanken Grotesk loaded','Spool loaded'],figures:[1,1,1]})
   const face=(name:string)=>page.getByRole('heading',{name,exact:true}).last().evaluate(el=>getComputedStyle(el).fontFamily.split(',')[0].replaceAll('"',''))
   expect(await face('3 at work')).toBe('Spool')
   expect(await face('Recent work')).toBe('Hanken Grotesk')

@@ -228,13 +228,19 @@ test('an app that has its update says that it waits for a restart, and since whe
   tools['grok-bot']={...row,state:'available',detail:'restart_to_update',since:now-2*3600-60}
   tools['claude-desktop']={...row,state:'running',detail:'process_running',since:now-3*day-60}
   tools.chatgpt={...row,state:'running',detail:'process_running',since:now-600}
-  fixture.tools.push('grok-bot','claude-desktop','chatgpt')
+  tools['claude-duet']={...row,state:'available',detail:'busy_inside',since:now-3600-60}
+  tools['devin-desktop']={...row,state:'failed',detail:'app_stays_open',since:now-3600}
+  fixture.tools.push('grok-bot','claude-desktop','chatgpt','claude-duet','devin-desktop')
   await page.goto('/')
   await visit(page,'Updates')
   const line=(name:string)=>page.getByRole('table').getByRole('row',{name})
   await expect(line('Grokbot')).toContainText(/1\.15\.0.*Waits for a restart.*For 2h 1m/)
   await expect(line('Claude Desktop')).toContainText('Not downloaded for 3d 0h')
   await expect(line('ChatGPT')).toContainText('Quit and check again')
+  await expect(line('Claude Duet')).toContainText(/Waits for a restart.*For 1h 1m, something works in it/)
+  await expect(line('Devin')).toContainText('It did not end when asked')
+  await line('Grokbot').scrollIntoViewIfNeeded()
+  await shot(page,'desk-updates-waiting')
 })
 
 test('changelogs are collected without a model, read by one worker and shown as short advice',async({page,fixture})=>{

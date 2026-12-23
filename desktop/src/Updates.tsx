@@ -122,7 +122,7 @@ function Editor({app,report,allIn,busy,cancel,save}:{app:App;report:Report;allIn
           <button className="link" disabled={!draft.tools.length} onClick={()=>patch({tools:[]})}>Clear</button>
         </div>
       </div>
-      <p className="caption">Spool can update selected tools wherever they’re installed on the approved machines. Missing tools stay uninstalled.</p>
+      <p className="caption">Spool can update selected tools wherever they’re installed on the approved machines. Missing tools stay uninstalled.{prior(report.machines.local)?.platform==='macos'&&' An app on this Mac that has its update ready restarts once nobody is here and nothing works in it.'}</p>
       <div className="upToolPicker">{report.tools.map(id=><label key={id}>
         <input type="checkbox" checked={draft.tools.includes(id)} onChange={e=>patch({tools:e.target.checked?[...draft.tools,id]:draft.tools.filter(t=>t!==id)})}/>
         <ToolName id={id}/>
@@ -227,12 +227,21 @@ const advice:Record<string,string>={
   use_app_updater:'Update in the app',use_vendor_updater:'Use the vendor updater',version_not_reported:'Version not reported',
   process_running:'Quit and check again',process_state_unavailable:'Could not check activity',plan_changed:'Check versions again',
   managed_installation:'Managed installation',recovery_required:'Review the previous update',unsupported_package:'Package unsupported',
-  unsupported_platform:'Platform unsupported',release_unavailable:'Release check unavailable',inventory:'Check for updates',
+  app_stays_open:'It did not end when asked',restart_brought_nothing:'Its own updater did nothing',
+  signature_mismatch:'Somebody else signed it, so it stays closed',unsupported_platform:'Platform unsupported',release_unavailable:'Release check unavailable',inventory:'Check for updates',
 }
+// Why it was no good moment for a restart, or what came of it.
+const moments:Record<string,string>={
+  person_at_work:'until nobody is at this computer',app_in_front:'until it is not in front',busy_inside:'something works in it',
+  asked_from_inside:'something works in it',used_elsewhere:'an agent uses it',
+}
+const isApp=(tool:Tool)=>['app','homebrew-cask'].includes(tool.manager)
+/** It has its update ready. */
+const restarts=(tool:Tool)=>isApp(tool)&&tool.state==='available'&&tool.detail!=='newer_release'
 /** What a person wants to know beside the state. */
 function hint(tool:Tool,now:number){
-  const waits=tool.since?now-tool.since:0,app=['app','homebrew-cask'].includes(tool.manager)
-  if(tool.detail==='restart_to_update')return 'For '+duration(waits)
+  const waits=tool.since?now-tool.since:0,app=isApp(tool)
+  if(restarts(tool))return 'For '+duration(waits)+(moments[tool.detail]?', '+moments[tool.detail]:'')
   if(app&&tool.state==='running'&&waits>=86400)return 'Not downloaded for '+duration(waits)
   return advice[tool.detail]??(shows(tool,'Review')?pretty(tool.detail):null)
 }
@@ -286,7 +295,7 @@ function ToolInventory({report,now}:Data){
                 <td><ToolName id={id}/><small>{tool&&(managers[tool.manager]??tool.manager)}</small></td>
                 <td className="upInstalled">{tool?.current??'—'}</td>
                 <td className="upTarget"><ArrowRight size={13} aria-hidden/><span className={state==='available'?'blue':''}>{tool?.available??'—'}</span></td>
-                <td className="upStatus">{tool?<State state={state} text={tool.detail==='restart_to_update'?'Waits for a restart':undefined}/>:<span className="secondary">Not checked</span>}
+                <td className="upStatus">{tool?<State state={state} text={restarts(tool)?'Waits for a restart':undefined}/>:<span className="secondary">Not checked</span>}
                   {extra&&<small>{extra}</small>}</td>
                 <td className="upScope"><span className={selected&&report.authorized?'good':'secondary'}>
                   {selected?report.authorized?'Approved':'Selected':'Excluded'}</span>

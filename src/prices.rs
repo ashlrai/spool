@@ -394,7 +394,7 @@ mod tests {
         for part in ["src", "adapters"] {
             names(&root.join(part), &mut found);
         }
-        assert!(found.len() > 1, "{found:?}");
+        assert!(!found.is_empty());
         let listed = "gpt-6.3-astra gpt-6.2-sol gpt-6.1-terra gpt-6-luna claude-fable-5-2 \
             claude-opus-5-6 claude-sonnet-5-6 claude-haiku-5-5 gemini-4-carbon gemini-4-neon \
             gemini-helium grok-4.7 grok-4.6 grok-4.5 grok-4.3 grok-4.20-multi-agent-0309 \

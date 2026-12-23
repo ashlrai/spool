@@ -59,8 +59,8 @@ spool upkeep apply --tool codex --expect-current 0.172.0 --expect-available 0.17
 
 Spool only updates a program that was installed in a way it knows: with npm, with Homebrew,
 with the maker's own updater, or, on a Mac, as an app whose signature it can check. It
-never installs a new program, asks for an administrator or closes an app. With
-`DISABLE_UPDATES=1` in its environment it updates none of them, and not itself.
+never installs a new program and never asks for an administrator. With `DISABLE_UPDATES=1`
+in its environment it updates none of them, and not itself.
 
 Every hour Spool looks by itself, on this computer and on those that your workers run on.
 The app does that for the others only with all-in access. The page **Updates** and `spool
@@ -70,10 +70,23 @@ On a Mac many apps fetch their update themselves and then ask you to restart the
 sees that such an update lies ready without looking at the screen. **Detail** is
 `restart_to_update` then, and the new version takes its place once you quit the app.
 
+If you [let it happen by itself](#let-it-happen-by-itself), Spool restarts such an app on
+this Mac in a quiet moment:
+
+- Nobody has used the Mac for 5 minutes, and the app is not in front.
+- Nothing in the app has started a program for 15 minutes. An agent at work starts some.
+- No program from outside uses it.
+
+It ends the app as **Quit** in its menu does and never forces it. Then it waits for the new
+version, checks that the same maker signed it and opens it again behind your windows. An app
+that waits for a day, or stays as it was, comes into your [inbox](inbox.md). **Restart it**
+there does not wait for a quiet moment, and neither does `spool upkeep apply --now`. On
+other computers you still quit the app yourself.
+
 | State | What to do |
 | --- | --- |
 | `current` | Nothing. |
-| `available` | Apply it, or quit the app if it waits for that. |
+| `available` | Apply it. An app that has it ready waits for a restart. |
 | `running` | Finish what you do in that program, then try again. |
 | `manual` | Update it the way you installed it. |
 | `blocked`, `unknown` | **Detail** says what stopped the check. |

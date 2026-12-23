@@ -182,12 +182,7 @@ impl Observation {
 
 /// How many calls of this group are in flight, and how many units it still has.
 fn room(ledger: &Ledger, pool: &Pool, group: &str) -> (usize, u64) {
-    let busy = ledger
-        .pending
-        .values()
-        .flat_map(|pending| &pending.groups)
-        .filter(|&name| name == group)
-        .count();
+    let busy = ledger.taken().filter(|&name| name == group).count();
     let spent = ledger.spent.get(group).copied().unwrap_or(0);
     (busy, pool.groups[group].limit.saturating_sub(spent))
 }
