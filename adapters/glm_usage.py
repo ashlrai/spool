@@ -252,6 +252,11 @@ def observe(argv):
                 "Standard input is a terminal, not a quota response. "
                 "Pipe in a fresh response or add --fetch."
             )
+        if os.path.isfile(sys.stdin.fileno()):
+            raise QuotaError(
+                "Standard input is a saved file, not a fresh quota response. "
+                "Pipe in a fresh response or add --fetch."
+            )
         raw = sys.stdin.buffer.read(MAX_BYTES + 1)
         if not raw:
             raise QuotaError(

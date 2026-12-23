@@ -6,6 +6,7 @@ import json
 import ssl
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -41,6 +42,7 @@ class GlmTests(unittest.TestCase):
         self.mock("glm_usage.time.time", return_value=NOW)
         self.stdin = self.mock("glm_usage.sys.stdin")
         self.stdin.isatty.return_value = False
+        self.stdin.fileno.return_value = -1  # Not a file.
         self.tls = self.mock("glm_usage.ssl.SSLContext")
         self.https = self.mock("glm_usage.http.client.HTTPSConnection")
         self.connection = self.https.return_value
@@ -478,6 +480,14 @@ class GlmTests(unittest.TestCase):
         for row in (dict(SHORT, number=1), dict(WEEK, number=2)):
             self.invoke(envelope(row), reason="unrecognized")
             self.invoke(envelope(row), "--summary", reason="unrecognized")
+
+    def test_saved_file_on_stdin_is_not_a_fresh_reading(self):
+        with tempfile.TemporaryFile() as saved:
+            self.stdin.fileno.return_value = saved.fileno()
+            for args in ((), ("--summary",), MAPS):
+                with self.subTest(args=args):
+                    self.invoke(envelope(SHORT, WEEK), *args, reason="saved file")
+        self.stdin.buffer.read.assert_not_called()
 
 
 if __name__ == "__main__":
