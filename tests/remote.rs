@@ -1423,3 +1423,19 @@ fn a_queue_action_without_a_job_never_logs_an_unvalidated_id() {
         "{log}"
     );
 }
+
+#[test]
+fn linking_an_unconnected_chat_service_names_the_add_command() {
+    let factory = Factory::new(&[]);
+    let out = factory
+        .command(&["remote", "chat", "link", "telegram"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        said.contains("Telegram is not connected yet.")
+            && said.contains("spool remote chat add telegram"),
+        "{said}"
+    );
+}
