@@ -73,10 +73,8 @@ for your other computers.
 | Devin CLI | `devin auth login` | `signed_in` or `signed_out` |
 | Antigravity | `agy login` | `signed_in` or `signed_out` |
 | Grok Build | `grok login` | `signed_in` or `signed_out` |
-| Gemini CLI | `gemini`, then `/auth` | `unknown` once it is installed |
-| Cursor, OpenCode, GitHub Copilot, Goose, Qwen Code, Kimi, Kiro, Cline, Droid, Pi, Aider | its own way | `unknown` once it is installed |
+| [Any other agent](#use-any-other-agent) | its own way | `unknown` once it is installed |
 
-Gemini CLI and those in the last row need [a worker added by hand](#use-any-other-agent).
 
 `missing` means the tool is not on the path. `unknown` means it gave no clear
 answer. A sign-in says nothing about the plan, its limits or its models.
@@ -88,6 +86,26 @@ Spool also asks by itself. It does so when a call ended and nobody knows why, an
 then while `queue work` runs. Where nobody is signed in, no more calls go until somebody
 has signed in, and the jobs that wait for it say so. A key that its provider refuses
 gets one more call after a minute, and then one each hour.
+
+## When a tool updates itself
+
+Agents update themselves, and a new version may write its answers in another way. So
+Spool tries each new version once, at the same time as it asks who is signed in. The
+installed tool does one made-up job in an empty home folder, and a stand-in on the same
+computer answers in place of its provider. That takes about a second. It needs no
+account, asks no model and costs nothing.
+
+If the worker cannot read the answer, the agent rests, and `spool usage` and the app say
+that its version answers in a way that this Spool does not understand. It is tried again
+every ten minutes while `queue work` runs, and after each `spool access --refresh`. It
+goes on by itself once a new version of the tool or of Spool fits. An
+[`improve`](improve.md) program with `adapters/worker.py` in one of its areas gets the
+defect as its next idea.
+
+This covers Claude Code, also with Z.ai, Codex and Grok Build, on macOS and Linux.
+Antigravity and Devin cannot be led to a stand-in. How a tool behaves on a whole project,
+at a limit or signed out is not tried. On a Mac the tool can reach nothing but the
+stand-in, and nothing can write into your home folder.
 
 People sign in themselves, on the computer that does the work. Spool copies no
 sign-in, opens no credential store and prints no account names.
@@ -138,7 +156,7 @@ worker asks the signed-in CLI whether that exact model is still free, and declin
 job if not. Two other ways:
 
 - `--devin-model UID` uses a model that counts against your plan. Spool then needs
-  [readings of its limits](usage.md#devin). On-demand credits can still be charged
+  [readings of its limits](usage.md#devin-from-another-source). On-demand credits can still be charged
   when a plan runs out, so check that setting with Devin.
 - `--devin-preview UID` with `--follow-models` tries another model for as long as
   it is free.
@@ -165,7 +183,8 @@ spool init my-pool --connect muse --project /absolute/path/to/repository
 It is started as `muse exec --json` in a copy of your project, inside Spool's fence and without
 its own sandbox, because macOS starts none inside another. Spool reads its steps, its model and
 its tokens, and tells apart that it is not signed in and that its plan is used up. Contributor
-mode is off for these calls, so Meta does not train on them. To choose a model, add
+mode is off for these calls, so Meta does not train on them. That mode would make them cost
+less of your plan. To choose a model, add
 `"--model", "muse-spark-1.3"` and `"--reasoning-effort", "high"` before `{prompt}` in
 `pool.json`.
 

@@ -260,6 +260,8 @@ pub fn worker(
     }
     // Its own folder also holds its temporary files, so it needs no second one.
     work.lend(&mut command)?;
+    // All it starts can tell that no person sits there.
+    command.env(crate::inbox::WORKER, "1");
     if let Some(hands) = hands {
         command.env("SPOOL_APPS", hands);
     }

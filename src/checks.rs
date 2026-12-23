@@ -629,6 +629,14 @@ struct Room<'a> {
 }
 
 /// The same folder or file in two places.
+fn unlink(here: &Path) -> Result<()> {
+    #[cfg(unix)]
+    fs::remove_file(here)?;
+    #[cfg(windows)]
+    fs::remove_dir(here)?;
+    Ok(())
+}
+
 fn link(there: &Path, here: &Path) -> Result<()> {
     fs::create_dir_all(here.parent().context("missing parent")?)?;
     #[cfg(unix)]
@@ -1462,19 +1470,49 @@ fn repair(repo: &Path, memory: &Path, wanted: impl Fn(&Group) -> bool) -> Result
     let can = plan.groups.iter().filter(|g| !g.fix.is_empty() && g.here());
     for g in can.filter(|g| wanted(g)) {
         let id = format!("{}: fix", g.id);
-        room.command(&id, &g.fix, &g.env, &[], g.seconds, repo)?;
+        // Without what the check keeps, it would build everything first. It waits
+        // for no turn, because more waits for it.
+        let kept = Kept::take(memory, &g.id, &g.keep)?;
+        let lent = g.keep.iter().filter(|name| !repo.join(name).exists());
+        let lent: Vec<_> = lent
+            .map(|name| (kept.dir.join(name), repo.join(name)))
+            .collect();
+        for (there, here) in &lent {
+            fs::create_dir_all(there)?;
+            link(there, here)?;
+        }
+        let done = room.command(&id, &g.fix, &g.env, &[], g.seconds, repo);
+        for (_, here) in &lent {
+            unlink(here)?;
+        }
+        done?;
     }
     Ok(())
 }
 
-/// Put these files in order before anything is checked. A project without
-/// checks has no say in it.
+/// Which of these checks can repair what they find.
+pub(crate) fn mends(repo: &Path, ids: &[String]) -> Result<Vec<String>> {
+    let Ok(plan) = fs::read(repo.join(FILE)) else {
+        return Ok(vec![]);
+    };
+    let groups = Plan::parse(&plan)?.groups.into_iter();
+    let can = groups.filter(|g| !g.fix.is_empty() && ids.contains(&g.id));
+    Ok(can.map(|g| g.id).collect())
+}
+
+/// Let these checks repair what they find.
+pub(crate) fn mend(repo: &Path, ids: &[String]) -> Result<()> {
+    repair(repo, &home(repo)?, |g| ids.contains(&g.id))
+}
+
+/// Put these files in order before anything is checked, with what needs no build
+/// for it. A project without checks has no say in it.
 pub(crate) fn tidy(repo: &Path, changed: &Files) -> Result<()> {
     if changed.is_empty() || !repo.join(FILE).is_file() {
         return Ok(());
     }
     repair(repo, &home(repo)?, |g| {
-        !select(changed, &g.needs).is_empty()
+        g.keep.is_empty() && !select(changed, &g.needs).is_empty()
     })
 }
 

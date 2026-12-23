@@ -150,8 +150,14 @@ class VerifiedCommentTests(unittest.TestCase):
         self.assertEqual(run(["success", "failure"], [other, mine]), [("PATCH", "7", None, ["agent ready"])])
         self.assertEqual(run(["success"], [other, mine]), [("PATCH", "7", "closed", None)])
         self.assertEqual(run(["success"], [other]), [])
+        # What the merge queue has already run is skipped on `main`.
+        self.assertEqual(run(["success", "skipped"], [mine]), [("PATCH", "7", "closed", None)])
         # A run that somebody stopped says nothing about `main`.
         self.assertEqual(run(["success", "cancelled"], [mine]), [])
+
+    def test_a_failure_in_the_merge_queue_is_told_on_the_request(self):
+        self.assertEqual(ci_verified.queued("refs/heads/gh-readonly-queue/main/pr-123-0a1b2c"), "123")
+        self.assertEqual(ci_verified.queued("refs/heads/main"), "")
 
     def test_windows_helpers_extract_failure_and_exact_command(self):
         excerpt = windows.failure_excerpt("compiling...\nrunning 2 tests\nFAIL: test_alpha\ndetails")
