@@ -246,7 +246,7 @@ class Call:
 
 def serve(folders, room):
     """Give an agent the tool until its input ends. Commands start in the room."""
-    calls, rest = [], b""
+    calls, rest = set(), b""
 
     def say(request, **more):
         print(json.dumps({"jsonrpc": "2.0", "id": request, **more}), flush=True)
@@ -276,7 +276,7 @@ def serve(folders, room):
             text = "Follow the schema of the tool."
             if given.get("name") == "run" and isinstance(command, str) and type(seconds) in (int, float) and 1 <= seconds <= LONGEST:
                 try:
-                    calls.append(Call(frame["id"], folders, room, command, seconds))
+                    calls.add(Call(frame["id"], folders, room, command, seconds))
                     return
                 except OSError as error:  # No process or open file is left. The other calls go on.
                     text = f"The command did not start: {error}"
@@ -294,11 +294,12 @@ def serve(folders, room):
                     call.stop()
             wait = min([call.ends - now for call in calls] + [3600])
             ready = select.select([0, *calls], [], [], wait)[0]
-            for call in [call for call in calls if call in ready and not call.read()]:
-                calls.remove(call)
-                result = call.result()
-                if call.request is not None:
-                    say(call.request, result=result)
+            for call in ready:
+                if call != 0 and not call.read():
+                    calls.remove(call)
+                    result = call.result()
+                    if call.request is not None:
+                        say(call.request, result=result)
             if 0 in ready:
                 said = os.read(0, 1 << 16)
                 if not said:

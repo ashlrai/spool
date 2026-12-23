@@ -208,6 +208,38 @@ class CommandTests(unittest.TestCase):
         running.stop.assert_not_called()
         self.assertEqual(json.loads(said.getvalue()), {"jsonrpc": "2.0", "id": 1, "result": {"ok": True}})
 
+    def test_finishing_calls_does_not_scan_all_running_calls(self):
+        checks = 0
+
+        class Tracked:
+            def __init__(self, request):
+                self.request, self.ends = request, float("inf")
+
+            def read(self):
+                return b""
+
+            def result(self):
+                return {"ok": True}
+
+            def __hash__(self):
+                return id(self)
+
+            def __eq__(self, other):
+                nonlocal checks
+                checks += 1
+                return self is other
+
+        running = [Tracked(number) for number in range(100)]
+        lines = b"".join(
+            json.dumps(dict(id=number, method="tools/call", params=dict(name="run", arguments=dict(command="true")))).encode() + b"\n"
+            for number in range(100)
+        )
+        ready = [([0], [], []), *[([call], [], []) for call in reversed(running)], ([0], [], [])]
+        with patch("fence.Call", side_effect=running), patch("select.select", side_effect=ready), \
+                patch("os.read", side_effect=[lines, b""]), redirect_stdout(io.StringIO()):
+            fence.serve({}, 0)
+        self.assertLess(checks, 500)
+
     def test_macos_has_to_list_the_servers_that_are_there(self):
         nothing = subprocess.CompletedProcess([], 0, b",state,\nlaunchd.1,,\nudp4 *:5353<->*:*,,\n")
         with patch("subprocess.run", return_value=nothing), patch("fence.aside"), self.assertRaises(OSError):
