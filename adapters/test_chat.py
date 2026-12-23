@@ -1005,6 +1005,25 @@ class ChatTests(unittest.TestCase):
             self.trouble("offline", chat.Email(EMAIL).inbox)
         self.assertEqual(mail.left, 1)
 
+    def test_a_busy_inbox_select_is_slow_down_and_not_a_bad_password(self):
+        class FakeIMAP:
+            left = 0
+
+            def login(self, *_):
+                return ("OK", [b"logged in"])
+
+            def select(self, *_args, **_kwargs):
+                raise chat.imaplib.IMAP4.error("[UNAVAILABLE] try later")
+
+            def logout(self):
+                self.left += 1
+
+        mail = FakeIMAP()
+        with patch.object(chat.imaplib, "IMAP4_SSL", return_value=mail):
+            trouble = self.trouble("slow_down", chat.Email(EMAIL).inbox)
+            self.assertEqual(trouble.wait, 30)
+        self.assertEqual(mail.left, 1)
+
 
 if __name__ == "__main__":
     unittest.main()
