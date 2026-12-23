@@ -217,6 +217,50 @@ print(commands[tuple(sys.argv[2:])])
             with self.assertRaises(grok.Problem):
                 grok.decode(raw)
 
+    def test_plan_prefix_does_not_launch_usage(self):
+        split = grok.UsageScan()
+        split.feed(b"  usage    plan")
+        split.feed(b"ning\n")
+        self.assertFalse(split.end())
+        owned = grok.UsageScan()
+        owned.feed(b"  usage    Print your plan's usage limit")
+        self.assertTrue(owned.end())
+        planted = grok.UsageScan()
+        planted.feed(b"  usage    preplan\n")
+        self.assertFalse(planted.end())
+        whole = grok.UsageScan()
+        whole.feed(b"  usage    Show the plan\n")
+        self.assertTrue(whole.end())
+        prefix = grok.JsonScan()
+        prefix.feed(b"  --json   Print planning JSON\n")
+        self.assertFalse(prefix.end())
+        exact = grok.JsonScan()
+        exact.feed(b"  --json   Print plan JSON\n")
+        self.assertTrue(exact.end())
+        payloads = {
+            ("--version",): b"grok 1.0.0",
+            ("--help",): b"  usage    Show planning\n",
+            ("usage", "--help"): b"  --json   Print plan JSON\n",
+            ("usage", "--json"): b"{}",
+        }
+        seen = []
+
+        def spawn(command, **kwargs):
+            seen.append(tuple(command[2:]))
+            child = Mock()
+            child.stdout = io.BytesIO(payloads[tuple(command[2:])])
+            child.wait.return_value = 0
+            return child
+
+        name = "grok.exe" if grok.WINDOWS else "grok"
+        with (
+            patch("grok.shutil.which", return_value=str(self.root / name)),
+            patch("grok.subprocess.Popen", side_effect=spawn),
+            patch("grok.stop_child"),
+        ):
+            self.assertEqual(self.invoke(["inventory", "--usage"])["usage"], "unsupported")
+        self.assertEqual(seen, [("--version",), ("--help",)])
+
 
 if __name__ == "__main__":
     unittest.main()

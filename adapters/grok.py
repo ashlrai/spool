@@ -57,11 +57,17 @@ def bounded(fn, seconds):
 
 
 def plan_step(byte, at):
+    # 4 waits for a boundary, 5 accepts the word, and 6 skips a longer token.
+    token = 48 <= byte <= 57 or 65 <= byte <= 90 or 97 <= byte <= 122 or byte == 95
+    if at == 5:
+        return 5
+    if at == 4:
+        return 5 if not token else 6
+    if at == 6:
+        return 0 if not token else 6
     if byte == b"plan"[at]:
-        at += 1
-    else:
-        at = 1 if byte == b"plan"[0] else 0
-    return at
+        return at + 1
+    return 6 if token else 0
 
 
 class UsageScan:
@@ -77,6 +83,8 @@ class UsageScan:
     def feed(self, chunk):
         for byte in chunk:
             if byte == 10:
+                if self.plan == 4:
+                    self.found = True
                 self.state = 0
                 self.at = 0
                 self.plan = 0
@@ -112,11 +120,11 @@ class UsageScan:
                     self.state = 5
             else:
                 self.plan = plan_step(byte, self.plan)
-                if self.plan == 4:
+                if self.plan == 5:
                     self.found = True
 
     def end(self):
-        return self.found
+        return self.found or self.plan == 4
 
 
 class JsonScan:
@@ -133,7 +141,7 @@ class JsonScan:
         for byte in chunk:
             if not self.has_plan:
                 self.plan = plan_step(byte, self.plan)
-                self.has_plan = self.plan == 4
+                self.has_plan = self.plan == 5
             if byte == 10:
                 if self.state in (3, 4):
                     self.found = True
@@ -170,7 +178,7 @@ class JsonScan:
                 self.state = 5
 
     def end(self):
-        return (self.found or self.state in (3, 4)) and self.has_plan
+        return (self.found or self.state in (3, 4)) and (self.has_plan or self.plan == 4)
 
 
 def local_process(binary, args, cwd, env, deadline, consume):
