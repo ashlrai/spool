@@ -189,6 +189,10 @@ impl Queue {
         assert_eq!(item["units"], units, "{item}");
     }
 
+    fn restore_active_marker(&self, id: &str) {
+        fs::write(self.root().join(".spool/queue/active").join(id), "").unwrap();
+    }
+
     fn note(&self, id: &str, text: &str, code: i32) -> Value {
         self.say(&["note", id], text, code)
     }
@@ -1911,6 +1915,7 @@ fn a_verified_change_whose_shift_died_before_the_receipt_is_not_cancelled() {
     receipt["units"] = json!(0);
     receipt["candidate_sha256"] = Value::Null;
     fs::write(&path, receipt.to_string()).unwrap();
+    q.restore_active_marker("done");
     q.invoke(&["cancel", "done"], 2);
     // The next shift records the result without another call.
     q.json(&["work"]);
@@ -1934,6 +1939,7 @@ fn a_run_that_ended_before_its_receipt_keeps_its_outcome() {
         receipt["status"] = json!("running");
         receipt["units"] = json!(0);
         fs::write(&path, receipt.to_string()).unwrap();
+        q.restore_active_marker(id);
         q.invoke(&["cancel", id], 2);
         // The next shift records the result without another call.
         q.json(&["work"]);
@@ -2332,6 +2338,7 @@ fn only_an_untouched_bound_plan_can_bridge_an_interrupted_claim() {
     assert_eq!(q.calls(), "before a\n");
     // A completed checkpoint is never treated as a fresh plan.
     fs::write(receipt, &unclaimed).unwrap();
+    q.restore_active_marker("before");
     q.json(&["work"]);
     q.status("before", "held", 0);
     assert_eq!(q.calls(), "before a\n");
@@ -2567,6 +2574,7 @@ fn a_note_is_refused_when_the_run_ended_before_its_receipt() {
     receipt["units"] = json!(0);
     receipt["candidate_sha256"] = Value::Null;
     fs::write(&path, receipt.to_string()).unwrap();
+    q.restore_active_marker("done");
     let refused = q.note("done", "PRIVATE_NOTE", 2);
     let said = refused["error"].as_str().unwrap();
     assert!(said.contains("no agent would read"), "{said}");
@@ -3155,6 +3163,7 @@ fn a_verified_change_without_its_receipt_says_how_to_send_it_back() {
     receipt["units"] = json!(0);
     receipt["candidate_sha256"] = Value::Null;
     fs::write(&path, receipt.to_string()).unwrap();
+    q.restore_active_marker("done");
     let sent = q.revise("done", "next", "PRIVATE_COMMENT", 2);
     let said = sent["error"].as_str().unwrap();
     assert!(said.contains("not recorded yet"), "{said}");

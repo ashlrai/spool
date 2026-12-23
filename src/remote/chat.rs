@@ -5,7 +5,12 @@
 use super::{
     Device, Pairing, Server, digest, edit, invite, load, now, picture, secret, short, spaced, tidy,
 };
-use crate::{spec, store::save, transport};
+use crate::{
+    inbox::{Said, tell},
+    spec,
+    store::save,
+    transport,
+};
 use anyhow::{Context, Result, bail, ensure};
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
@@ -366,7 +371,7 @@ pub(super) fn run(action: Action, state: &Path) -> Result<Value> {
 }
 
 /// One running adapter.
-struct Line {
+pub(super) struct Line {
     service: Service,
     input: Mutex<Option<ChildStdin>>,
     child: Mutex<Option<Child>>,
@@ -417,26 +422,25 @@ impl Line {
     }
 }
 
-type Lines = Arc<Mutex<BTreeMap<Service, Arc<Line>>>>;
+pub(super) type Lines = Arc<Mutex<BTreeMap<Service, Arc<Line>>>>;
 
 /// Follow the connected services for as long as the server runs, so one can
 /// be added or removed without starting over.
 pub(super) fn watch(server: &Arc<Server>) {
-    let lines = Lines::default();
-    let (weak, shared) = (Arc::downgrade(server), lines.clone());
-    thread::spawn(move || supervise(&weak, &shared));
-    let weak = Arc::downgrade(server);
-    thread::spawn(move || herald(&weak, &lines));
+    for follow in [supervise, herald] {
+        let server = Arc::downgrade(server);
+        thread::spawn(move || follow(&server));
+    }
 }
 
-fn supervise(server: &Weak<Server>, lines: &Lines) {
+fn supervise(server: &Weak<Server>) {
     let mut known: BTreeMap<Service, (String, Instant)> = BTreeMap::new();
     while let Some(server) = server.upgrade() {
         for service in Service::ALL {
             let raw = fs::read_to_string(service.file(&server.state, "json")).ok();
             let print = raw.as_deref().map(digest);
             let previous = {
-                let mut open = lines.lock().expect("chat lines");
+                let mut open = server.lines.lock().expect("chat lines");
                 let old = known.get(&service);
                 let same = old.map(|(p, _)| p) == print.as_ref();
                 let live = open
@@ -465,7 +469,8 @@ fn supervise(server: &Weak<Server>, lines: &Lines) {
                 .and_then(|settings| connect(&server, &settings));
             match started {
                 Ok(line) => {
-                    lines.lock().expect("chat lines").insert(service, line);
+                    let mut lines = server.lines.lock().expect("chat lines");
+                    lines.insert(service, line);
                 }
                 Err(_) => server.chat_state(service, "stopped"),
             }
@@ -568,6 +573,9 @@ enum Order {
     Usage,
     News,
     Jobs,
+    Inbox,
+    /// Give this answer to these entries.
+    Answer(String, String),
     Run(u8),
     Control(&'static str),
     Job(&'static str, String),
@@ -604,6 +612,7 @@ fn order(text: &str) -> Order {
         ["usage" | "limits"] => Order::Usage,
         ["news"] => Order::News,
         ["jobs" | "queue"] => Order::Jobs,
+        ["inbox"] => Order::Inbox,
         ["run" | "start"] => Order::Run(0),
         ["run" | "start", hours] | ["run" | "start", hours, "h" | "hour" | "hours"] => {
             let digits = hours.strip_suffix('h').unwrap_or(hours);
@@ -917,7 +926,8 @@ impl Server {
             line.send(&message.chat, &text, &message.id);
             return;
         }
-        let what = order(&self.spoken(&message.text));
+        let what = self.picked(&device, &message.text);
+        let what = what.unwrap_or_else(|| order(&self.spoken(&message.text)));
         if what != Order::Ask {
             // A person asking "status" means now, not up to a second ago.
             *self.cache.lock().expect("remote cache") = None;
@@ -1010,11 +1020,11 @@ impl Server {
         if !self.options.leader.is_empty() {
             text += "Ask the leader anything in your own words, or send one of these:\n\n";
         }
-        text += "status: who is working on what\njobs: recent jobs\nusage: what is left, and what the last 24 hours cost\nnews: what changed in the tools you use\n";
+        text += "status: who is working on what\njobs: recent jobs\ninbox: what waits for you\nusage: what is left, and what the last 24 hours cost\nnews: what changed in the tools you use\n";
         if self.options.start {
             text += "run: work until the queue is empty\nrun 4h: work for four hours\n";
         }
-        text + "pause, resume, stop\nnote JOB your message: steer a job\nretry JOB, cancel JOB\nmute, unmute: updates about finished work\nunlink: disconnect this chat"
+        text + "pause, resume, stop\nnote JOB your message: steer a job\nretry JOB, cancel JOB\nmute, unmute: news about finished work and what waits for you\nunlink: disconnect this chat"
     }
 
     fn state_now(&self) -> Result<Value> {
@@ -1048,6 +1058,12 @@ impl Server {
             }
             Order::News => news_text(&crate::news::brief(&self.state)?),
             Order::Jobs => jobs_text(&self.state_now()?),
+            Order::Inbox => self.asks(device, &tell::all(&self.inbox()?)),
+            Order::Answer(ids, answer) => {
+                self.settle(&ids, Said::Answer(answer), device)?;
+                *self.cache.lock().expect("remote cache") = None;
+                format!("Done\n\n{}", self.asks(device, &tell::all(&self.inbox()?)))
+            }
             Order::Run(hours) => {
                 self.start(hours, device)?;
                 if hours == 0 {
@@ -1120,6 +1136,10 @@ impl Server {
         let answer = turn["answer"]
             .as_str()
             .context("The leader could not answer")?;
+        // A number that follows is meant for the leader.
+        let mut numbers = self.numbers.lock().expect("chat numbers");
+        numbers.remove(&device.id);
+        drop(numbers);
         // The leader only suggests. The person's own word starts anything.
         let next = match turn["action"].as_str() {
             Some("queue") if self.options.start => "run",
@@ -1132,119 +1152,137 @@ impl Server {
     }
 }
 
-/// Tell linked chats when a shift ends or a job needs a person. Nothing is
-/// sent about work that was already over when the server started.
-fn herald(server: &Weak<Server>, lines: &Lines) {
-    let mut last: Option<(bool, BTreeMap<String, String>)> = None;
+/// Tell linked chats when a shift ends or everything stands still. Nothing is sent
+/// about work that was already over when the server started. What waits for the
+/// person is told with the phones.
+fn herald(server: &Weak<Server>) {
+    let mut last: Option<bool> = None;
     // Totals when nothing was last running, so a shift too short to be seen
     // working is still reported.
     let mut idle = (0, 0);
-    let mut told = Instant::now().checked_sub(RETRY);
-    let mut trouble: Vec<(String, String)> = Vec::new();
-    let mut full: BTreeSet<String> = BTreeSet::new();
     let mut still: BTreeSet<String> = BTreeSet::new();
     let mut looked = Instant::now();
     while let Some(server) = server.upgrade() {
         // Look at once when a shift has started or ended, and until there is
         // a first reading to compare with.
-        let worked = last.as_ref().map(|(worked, _)| *worked);
-        if worked.is_some() && looked.elapsed() < LOOK && server.working().ok() == worked {
+        if last.is_some() && looked.elapsed() < LOOK && server.working().ok() == last {
             drop(server);
             thread::sleep(GLANCE);
             continue;
         }
         looked = Instant::now();
-        let state = if lines.lock().expect("chat lines").is_empty() {
+        // What ends in quiet hours is told after them, all of it at once.
+        if last.is_some() && tell::silent(&server.state) {
+            drop(server);
+            thread::sleep(LOOK);
+            continue;
+        }
+        if server.lines.lock().expect("chat lines").is_empty() {
             last = None;
-            None
-        } else {
-            server.state_now().ok()
-        };
-        if let Some(state) = state {
+        } else if let Ok(state) = server.state_now() {
             let working = state["queue"]["consumer_active"] == true;
-            let jobs: BTreeMap<String, String> = state["jobs"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|j| Some((j["id"].as_str()?.into(), j["status"].as_str()?.into())))
-                .collect();
-            let bad = |s: &str| matches!(s, "held" | "failed");
             let failed = count(&state, "held") + count(&state, "failed");
             let verified = count(&state, "verified");
-            if let Some((worked, old)) = &last {
-                for (id, status) in &jobs {
-                    if bad(status) && old.get(id).is_some_and(|s| !bad(s)) {
-                        trouble.push((id.clone(), status.clone()));
-                    }
-                }
-                // One message for each disk that stays full, however long it does.
-                let held: Vec<_> = disks(&state).filter(|d| d.1 == "full").collect();
-                let new = held.iter().filter(|d| !full.contains(d.0));
-                let mut news: Vec<_> = new.map(|d| d.2.to_owned()).collect();
-                full = held.iter().map(|d| d.0.to_owned()).collect();
-                // And one for each long standstill. An agent that rests and a crash hold up nobody.
-                let long = |row: &&Value| {
-                    let since = row["since"].as_u64().unwrap_or(u64::MAX);
-                    !["worker", "crash"].contains(&said(row, "kind"))
-                        && since.saturating_add(LONG) <= now()
-                };
-                let rows: Vec<_> = stands(&state).filter(long).collect();
-                let new = rows.iter().filter(|row| !still.contains(said(row, "id")));
-                news.extend(new.map(|row| said(row, "says").to_owned()));
-                still = rows.iter().map(|row| said(row, "id").to_owned()).collect();
-                if !trouble.is_empty() && (!working || told.is_none_or(|t| t.elapsed() >= RETRY)) {
-                    let named: Vec<_> = trouble
-                        .iter()
-                        .take(6)
-                        .map(|(id, status)| format!("{id} ({status})"))
-                        .collect();
-                    let more = trouble.len().saturating_sub(named.len());
-                    let more = if more > 0 {
-                        format!(" and {more} more")
-                    } else {
-                        String::new()
-                    };
-                    let first = &trouble[0].0;
-                    news.push(format!(
-                        "Needs a look: {}{more}\nSend “note {first} …” to steer it, or “retry {first}”.",
-                        named.join(", ")
-                    ));
-                    trouble.clear();
-                }
-                if !working && (*worked || verified > idle.0 || failed > idle.1) {
-                    news.push(format!(
-                        "Work has stopped. {}",
-                        totals(
-                            verified.saturating_sub(idle.0),
-                            failed.saturating_sub(idle.1),
-                            waiting(&state),
-                        )
-                    ));
-                }
-                if !news.is_empty() {
-                    told = Some(Instant::now());
-                    server.tell(lines, &news.join("\n\n"));
-                }
+            // A long standstill is told once. An agent that rests and a crash hold up nobody.
+            let long = |row: &&Value| {
+                let since = row["since"].as_u64().unwrap_or(u64::MAX);
+                !["worker", "crash"].contains(&said(row, "kind"))
+                    && since.saturating_add(LONG) <= now()
+            };
+            let rows: Vec<_> = stands(&state).filter(long).collect();
+            let new = rows.iter().filter(|row| !still.contains(said(row, "id")));
+            let mut news: Vec<_> = new.map(|row| said(row, "says").to_owned()).collect();
+            still = rows.iter().map(|row| said(row, "id").to_owned()).collect();
+            if let Some(worked) = last
+                && !working
+                && (worked || verified > idle.0 || failed > idle.1)
+            {
+                let done = totals(
+                    verified.saturating_sub(idle.0),
+                    failed.saturating_sub(idle.1),
+                    waiting(&state),
+                );
+                news.push(format!("Work has stopped. {done}"));
+            }
+            if last.is_some() && !news.is_empty() {
+                server.tell(&news.join("\n\n"));
             }
             if last.is_none() || !working {
                 idle = (verified, failed);
             }
-            last = Some((working, jobs));
+            last = Some(working);
         }
         drop(server);
         thread::sleep(GLANCE);
     }
 }
 
+/// How much waits and of what kind. What is asked stays out of it, because the chat
+/// service keeps what it carries. An answer that needs no reading has a number.
+fn asked(notice: &Value) -> String {
+    let said = |row: &Value, key: &str| row[key].as_str().unwrap_or_default().to_owned();
+    let title = said(notice, "title");
+    if notice["count"] == 0 {
+        return title;
+    }
+    let answers = notice["answers"].as_array().into_iter().flatten();
+    let numbers = answers.enumerate();
+    let numbers: String = numbers
+        .map(|(n, answer)| format!("{}: {}\n", n + 1, said(answer, "label")))
+        .collect();
+    let (gap, how) = match numbers.is_empty() {
+        true => ("", "Read and answer it"),
+        false => ("\n", "Send a number, or read and answer it"),
+    };
+    let body = said(notice, "body");
+    format!("{title}\n{body}\n\n{numbers}{gap}{how} in Spool, on your computer or its phone page")
+}
+
 impl Server {
-    fn tell(&self, lines: &Lines, text: &str) {
+    /// What waits, for this chat. From now on a number means one of these answers.
+    pub(super) fn asks(&self, device: &Device, notice: &Value) -> String {
+        let answers = notice["answers"].as_array().cloned().unwrap_or_default();
+        let mut numbers = self.numbers.lock().expect("chat numbers");
+        numbers.insert(device.id.clone(), answers);
+        asked(notice)
+    }
+
+    /// The answer that a number or its words stand for in this chat.
+    fn picked(&self, device: &Device, text: &str) -> Option<Order> {
+        let text = text.trim().trim_end_matches(['.', '!', ')']).to_lowercase();
+        let numbers = self.numbers.lock().expect("chat numbers");
+        let answers = numbers.get(&device.id)?;
+        let words = |answer: &&Value| {
+            let label = answer["label"].as_str().unwrap_or_default().to_lowercase();
+            label.split(", all ").next() == Some(&text)
+        };
+        let number = text.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
+        let answer = match number {
+            Some(n) => answers.get(n)?,
+            None => answers.iter().find(words)?,
+        };
+        let part = |key: &str| answer[key].as_str().map(str::to_owned);
+        Some(Order::Answer(part("ids")?, part("id")?))
+    }
+
+    /// Whether the message is on its way to this chat.
+    pub(super) fn write_to(&self, device: &Device, text: &str) -> bool {
+        let lines = self.lines.lock().expect("chat lines");
+        let line = lines
+            .values()
+            .find(|line| line.service.owns(device) && !line.ended.load(Ordering::Acquire));
+        let (Some(line), Some(chat)) = (line.cloned(), &device.chat) else {
+            return false;
+        };
+        drop(lines);
+        line.send(chat, text, "");
+        true
+    }
+
+    fn tell(&self, text: &str) {
         let Ok(book) = load(&self.state) else { return };
-        let lines = lines.lock().expect("chat lines").clone();
         for device in book.devices.iter().filter(|d| !d.muted) {
-            let Some(chat) = &device.chat else { continue };
-            if let Some(line) = lines.values().find(|l| l.service.owns(device)) {
-                line.send(chat, text, "");
-            }
+            self.write_to(device, text);
         }
     }
 }

@@ -286,6 +286,7 @@ pub(crate) fn scan<T: Send>(
     if runs.try_exists()? {
         for entry in fs::read_dir(&runs)? {
             dirs.push(entry?.path());
+            crate::io_counts::entry(false, true);
         }
     }
     let found = spread(&dirs, |dir| {
