@@ -18,8 +18,8 @@ const workers:Record<string,Worker>={
   glm:agent('zai',['glm-week'],{signed_out:true}),qwen:agent('studio',[],{billing:'local',kind:'local_api',peer:'studio',model:'qwen-coder-30b'}),local:agent('cedar',[],{billing:'local',kind:'local_api',peer:'cedar',model:'gemma-12b'}),
 }
 const writers=['opus','grok','devin','agy','qwen','sonnet']
-const uses:Record<string,[name:string,more:string,mark:string]>={opus:['Opus 5.6','high','claude'],sonnet:['Sonnet 5.6','medium','claude'],codex:['GPT-5.6','high','openai'],grok:['Grok 5','','grok'],agy:['Gemini 4 Neon','low','gemini'],
-  devin:['SWE 2.1','max','devin'],glm:['GLM 5.2','','zai'],qwen:['Qwen Coder 30B','','qwen'],local:['Gemma 12B','','gemma']}
+const uses:Record<string,[name:string,more:string,mark:string]>={opus:['Opus 5.6','high','claude'],sonnet:['Sonnet 5.6','medium','claude'],codex:['GPT-6.3-Astra','medium','openai'],grok:['Grok 4.7','','grok'],agy:['Gemini 4 Neon','low','gemini'],
+  devin:['SWE 2.1','max','devin'],glm:['GLM 5.4','','zai'],qwen:['Qwen Coder 30B','','qwen'],local:['Gemma 12B','','gemma']}
 for(const [id,[name,more,mark]] of Object.entries(uses))workers[id].uses={name,more:more||null,words:(name+' '+more).trim(),title:(name+' '+more).trim(),exact:true,mark,model:'id-of-'+id,effort:more||null,fast:false,from:{model:'tool'}} satisfies Uses
 
 const windows={'claude-week':reading(5400,7*day,2*day+4000),'claude-short':reading(8100,5*hour,2*hour),'codex-primary':reading(0,7*day,3*day),'grok-week':reading(3100,7*day,4*day),
@@ -30,7 +30,10 @@ const accounts:Account[]=([['claude','Claude subscription','Anthropic','claude-c
   ['google','Antigravity','Google','antigravity',['agy'],[limit('google-short','5 hours',{tightest:true,runs_out_at:now+14*minute}),limit('google-week','Weekly')]],['cognition','Devin','Cognition','devin',['devin'],[limit('devin-pro-week','Weekly',{lasts_until_reset:true,tightest:true})]],
   ['zai','GLM Lite','Z.ai','zai',['glm'],[limit('glm-week','Weekly',{tightest:true})]],['studio','studio',undefined,'qwen',['qwen'],[]],['cedar','cedar',undefined,'gemma',['local'],[]]] as [string,string,string|undefined,string,string[],Limit[]][])
   .map(([id,name,maker,mark,workers,limits])=>({id,name,maker,mark,workers,limits,kind:maker?'Subscription':'Local model',state:id==='zai'?'signed_out':id==='openai'?'used_up':'ready',groups:[id]}))
-for(const a of accounts)if(a.maker)for(const id of a.workers)workers[id].account=a.name
+for(const a of accounts)if(a.maker)for(const id of a.workers)Object.assign(workers[id],{account:a.name,provider:{'claude-code':'claude',antigravity:'agy',zai:'glm'}[a.mark!]??a.mark})
+// Two that no agent works with: an old reading, and one that was never read.
+accounts.push({id:'claude-duet',name:'Claude Duet',kind:'Persistent agent',maker:'Anthropic',mark:'claude-duet',state:'old',groups:[],workers:[],limits:[{id:'duet-week',name:'Weekly credit',state:'old',percent_left:74,resets_at:now+2*day,read_at:now-21*hour,tightest:true}]},
+  {id:'openai',name:'OpenAI organization',kind:'API credit',maker:'OpenAI',mark:'openai',state:'unread',never_read:true,fix:'page',groups:[],workers:[],limits:[{id:'openai-grant',name:'Credit',state:'unread',tightest:true}]})
 
 const areas=['csv-import','date-parser','search','invoices','login','export','tax-rules','printer','undo','shortcuts','backup','calendar','attachments-of-old-messages','themes','units']
 const job=(i:number,status:string,ago:number,more:Partial<Job>={}):Job=>{
