@@ -333,6 +333,13 @@ class DevinCatalogTests(unittest.TestCase):
             payload(family("x", model(HIGH)), family("x", model(MAX))),
             '{"families":[],"families":[]}',
             '{"families":{}}',
+            "null",
+            "[]",
+            "{}",
+            '{"families":[null]}',
+            '{"families":[{"slug":"x"}]}',
+            '{"families":[{"slug":"x","variants":[null]}]}',
+            '{"families":[{"slug":"x","variants":[{}]}]}',
             payload(*(family("f" + str(i), model("v" + str(i))) for i in range(257))),
             payload(family("x", *(model("v" + str(i)) for i in range(8193)))),
         ]:

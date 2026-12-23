@@ -70,10 +70,13 @@ def included(plan, uid, tier):
 
 
 def project(raw, plan):
-    families = json.loads(raw, object_pairs_hook=unique)["families"]
+    data = json.loads(raw, object_pairs_hook=unique)
+    require(isinstance(data, dict) and "families" in data)
+    families = data["families"]
     require(isinstance(families, list) and 0 < len(families) <= 256)
     rows, seen, ids, hidden = [], set(), set(), 0
     for f in families:
+        require(isinstance(f, dict) and "slug" in f and "variants" in f)
         name, models = f["slug"], f["variants"]
         require(isinstance(models, list) and len(models) <= 8192)
         require(isinstance(name, str))
@@ -82,6 +85,7 @@ def project(raw, plan):
         seen.add(name)
         tiers = {}
         for item in models:
+            require(isinstance(item, dict) and "model_uid" in item)
             uid = item["model_uid"]
             require(isinstance(uid, str))
             if not NAME.fullmatch(uid):
