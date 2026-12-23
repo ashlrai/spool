@@ -2,9 +2,12 @@ import datetime
 import json
 from pathlib import Path
 import runpy
+import struct
 import subprocess
 import sys
+import tempfile
 import unittest
+import zoneinfo
 from zoneinfo import ZoneInfo
 
 SCRIPT = Path(__file__).with_name("offers.py")
@@ -160,6 +163,19 @@ class OfferReaderTests(unittest.TestCase):
         self.assertEqual(bad.stdout, b"")
         self.assertIn(b"longer than 8192 bytes", bad.stderr)
         self.assertIn(b"Usage dialog", bad.stderr)
+
+    def test_time_zone_cannot_name_a_file_outside_the_zone_folder(self):
+        with tempfile.TemporaryDirectory() as folder:
+            inside, outside = Path(folder, "zoneinfo"), Path(folder, "_")
+            inside.mkdir()
+            outside.mkdir()
+            # A minimal time zone file that is always five hours behind UTC.
+            (outside / "Outside").write_bytes(b"TZif" + bytes(16) + struct.pack(
+                ">6l lbb 4s", 0, 0, 0, 0, 1, 4, -5 * 3600, 0, 0, b"EST"))
+            self.addCleanup(zoneinfo.reset_tzpath)
+            zoneinfo.reset_tzpath(to=[str(inside), *zoneinfo.TZPATH])
+            with self.assertRaises(ValueError):
+                D["parse"](dict(labels(), timezone="../_/Outside"), START)
 
     def test_unknown_time_zone_says_what_to_send(self):
         payload = json.dumps(dict(labels(), timezone="PRIVATE Time")).encode()
