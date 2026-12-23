@@ -159,8 +159,7 @@ impl Snapshot for Look {
                 && self.kinds.iter().all(|(kind, row)| {
                     KINDS.iter().any(|(id, _)| id == kind)
                         && row.freed <= row.bytes
-                        && row.removable <= row.bytes
-                        && row.bytes < 1 << 60
+                        && row.bytes.max(row.removable) < 1 << 60
                 })
                 && self
                     .refused

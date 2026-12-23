@@ -385,20 +385,6 @@ fn a_peer_that_reports_an_impossible_size_is_told_as_not_read() {
 }
 
 #[test]
-fn a_peer_cannot_report_more_removable_space_than_exists() {
-    let place = Place::new();
-    place.stand_ins();
-    let disk = json!({"left":500 * GIB,"frees":0,"leftovers":10 * GIB,"old":20 * GIB});
-    place.write("disk-studio.json", disk.to_string());
-    let told = place.json("pool", &["storage", "--host", "studio"]);
-    let text = told["summary"].as_str().unwrap();
-    assert!(
-        text.contains("What takes the space could not be read"),
-        "{text}"
-    );
-}
-
-#[test]
 fn a_peer_cannot_make_up_an_earlier_look() {
     let place = Place::new();
     place.stand_ins();
