@@ -137,6 +137,14 @@ fn validate_model(name: &str, port: Option<u16>) -> Result<()> {
     Ok(())
 }
 
+/// Whether a name stays on one model. The provider decides what an alias means.
+fn pinned(name: &str) -> bool {
+    !name
+        .to_ascii_lowercase()
+        .split(['-', '_', '.'])
+        .any(|part| matches!(part, "auto" | "latest" | "default"))
+}
+
 fn parse_peers(specs: &[String]) -> Result<Vec<Peer<'_>>> {
     ensure!(specs.len() <= 16, "at most 16 readers per team");
     let mut hosts = BTreeSet::new();
@@ -660,14 +668,13 @@ pub fn init(options: Options) -> Result<Value> {
         );
     }
     if let Some(uid) = &devin_preview {
-        let parts = || uid.split(['-', '_', '.']);
         ensure!(
             devin_workspace.is_some()
                 && devin_model.is_none()
                 && follow_models
                 && crate::providers::public_id(uid)
-                && parts().next() != Some("swe")
-                && parts().all(|part| !matches!(part, "auto" | "latest" | "default")),
+                && uid.split(['-', '_', '.']).next() != Some("swe")
+                && pinned(uid),
             "pin one non-SWE Devin preview UID with --follow-models"
         );
     }
@@ -708,6 +715,11 @@ pub fn init(options: Options) -> Result<Value> {
             "expected a GLM model ID from your Coding Plan"
         );
     }
+    let models = grants.iter().filter_map(|(_, model)| model.as_ref());
+    ensure!(
+        models.chain(&glm_model).all(|name| pinned(name)),
+        "pin an exact model, not a name that can move to another one"
+    );
     ensure!(
         model.is_some() || (port.is_none() && peers.is_empty()),
         "--port and --peer require --model"
