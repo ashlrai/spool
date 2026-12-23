@@ -1,7 +1,7 @@
 // Measures every view against the rules in desktop/DESIGN.md, light and dark, in a narrow and a wide window.
 import type { Page } from '@playwright/test'
 import { expect, test, visit } from './app'
-import { calm, demo, offered } from './demo'
+import { beside, calm, demo, offered } from './demo'
 import { views } from '../src/model'
 
 const rules={
@@ -31,7 +31,7 @@ const today:Record<string,Partial<Record<Rule,number>>>={
   Updates:{size:9, weight:1, distance:25, apart:4},
 }
 /** What the factory says otherwise in a view. */
-const others:Record<string,Record<string,unknown>>={Welcome:{bootstrap:null},'Nothing waits':calm,'Choose who answers':{snapshot:offered},
+const others:Record<string,Record<string,unknown>>={Welcome:{bootstrap:null},'Nothing waits':calm,'Choose who answers':{snapshot:offered},'Steered elsewhere':{outside:beside},
   'Folder not read':{bootstrap:{barred:{id:'a'.repeat(16),name:'workshop',folder:'Documents',denied:true}}}}
 
 /** A folder for a picture of every view, so before and after can be compared. */
@@ -71,6 +71,7 @@ const all:[name:string,part:string,open:(page:Page)=>Promise<void>][]=[
   ['Customize','[aria-label="Customize Spool"]',page=>press(page,'Customize')],
   ['Resource pool','.poolMenu',page=>press(page,'Arrange the resource pool')],
   ['Account','.tip',async page=>{await page.mouse.move(0,0);await page.locator('.pool .account').first().hover()}],
+  ['Steered elsewhere','.leader',async page=>{await page.locator('.steering').waitFor()}],
   ['Welcome','main',async()=>{}],
   ['Folder not read','main',async()=>{}],
 ]

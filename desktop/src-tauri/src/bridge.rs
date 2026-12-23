@@ -824,6 +824,11 @@ impl Bridge {
                 );
                 call(&["team", "read", "--kind", &kind, "--id", identifier(&id)?])
             }
+            Request::OutsideBrief { id } => {
+                ws.trusted()?;
+                self.engine
+                    .json(None, &["outside", "--brief", identifier(&id)?], None)
+            }
             Request::Analytics { days } => {
                 ensure!((1..=365).contains(&days), "Choose 1–365 days");
                 call(&["analytics", "--all", "--days", &days.to_string()])

@@ -57,6 +57,8 @@ export type Account = {id:string; name:string; kind:string; maker?:string; mark?
 /** A session that the person has with an agent outside Spool. The one they typed in last is steered. */
 export type Outside = {id?:string; tool:string; mark:string; app?:'desktop'|'terminal'|'editor'; folder:string; title?:string
   since:number; seen:number; asked?:number; agents:number; working:boolean; steered?:boolean}
+/** What the leader was told of such a session, in the words of a copy of it. */
+export type Carried = {tool:string; text:string; at:number}
 /** Whom a message is for: a worker, and what it is told where another model is asked for than its own. */
 export type Asked = {worker:string; pick?:{model:string;effort?:string;fast?:boolean}}
 /** A model of an account, with every way to ask for it. The engine takes only these. */
@@ -198,6 +200,7 @@ export type Operation =
   | {op:'resumed'}
   | {op:'updateItself';on?:boolean}
   | {op:'outside';on?:boolean}
+  | {op:'outsideBrief';id:string}
   | {op:'switch';worker:string;on:boolean}
   | {op:'analytics';days:number}
   | {op:'activity';minutes:number}

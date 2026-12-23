@@ -12,6 +12,7 @@ import { spent } from './Spend'
 import { kinds, openTrace } from './Trace'
 import { Markdown } from './Reading'
 import { Inbox } from './Inbox'
+import { CarriedNote, Steering } from './Outside'
 
 /** Opens the leader and gives this part of it, at once, so what is typed next goes there. */
 export function leaderPart(app:App,id:'leader-message'|'leader-model'){flushSync(()=>app.setPanel(true));return document.getElementById(id)}
@@ -188,6 +189,7 @@ export function Leader({app,state,close}:{app:App;state:LayoutState;close:()=>vo
       <IconButton text="Reload conversation" icon={RefreshCw} run={()=>app.pullHistory().catch(app.report)} disabled={!app.session?.access.trusted}/>
       <IconButton text="Close leader" icon={X} run={close}/>
     </div>
+    <Steering app={app}/>
     <Inbox app={app} first/>
     <div className="thread" ref={ref} onScroll={e=>{follows.current=Math.abs(e.currentTarget.scrollTop-place())<32}}>
       {app.history.unreadable>0&&<p className="caption warn">{app.history.unreadable===1?'1 answer':app.history.unreadable+' answers'} could not be read.</p>}
@@ -222,6 +224,7 @@ export function Leader({app,state,close}:{app:App;state:LayoutState;close:()=>vo
         {passed.length>0&&<p>Passed over for now. {passed.map(x=>x.name+': '+x.why+'.').join(' ')}</p>}
         {!who&&<p><button className="link" onClick={pickRoute}>Change the order</button></p>}
         <p>Fleet data is how many jobs are in which state, your agents and accounts by name, who can work now, what is left of each limit and what is new in your tools.</p>
+        <CarriedNote app={app}/>
         <p>Team sharing may add project notes, pending leader handoffs and a network summary.</p>
         <p>No code, goals, commands, paths or computer names are in it, unless your notes say them.</p></details>}
     </div>}

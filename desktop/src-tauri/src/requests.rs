@@ -240,6 +240,10 @@ pub enum Request {
     Outside {
         on: Option<bool>,
     },
+    /// Lets the tool of such a session sum it up, for the leader.
+    OutsideBrief {
+        id: String,
+    },
     Switch {
         worker: String,
         on: bool,

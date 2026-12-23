@@ -1,3 +1,12 @@
 .outsideTip{display:grid;gap:8px}
 .outsideTip p{display:grid}
 .outsideTip b{font-weight:550;color:var(--ink)}
+/* Two lines at the top of the leader. */
+.steering{display:grid;grid-template-columns:20px minmax(0,1fr);gap:4px 8px;align-items:center;flex-shrink:0;padding:8px 16px;border-bottom:1px solid var(--line)}
+.steering>b{font-weight:550;color:var(--ink);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.steering>p{grid-column:2;display:flex;align-items:center;gap:8px;min-height:28px;margin:0;font-size:12px;color:var(--soft);white-space:nowrap}
+.steering>p.wraps{white-space:normal}
+.steering>p>span{overflow:hidden;text-overflow:ellipsis}
+.steering>p>:is(small,button,svg){flex-shrink:0}
+.steering>p>.link:last-child:not(:first-child){margin-left:auto}
+.steeringText{grid-column:1/-1;max-height:min(280px,36vh);overflow-y:auto;padding:12px 0;font-size:13px;line-height:1.6}
