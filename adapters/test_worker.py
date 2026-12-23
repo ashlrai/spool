@@ -1925,6 +1925,7 @@ HTTPServer((host, int(port)), Handler).serve_forever()
             version=1,
             stage="retry",
             hints=["Handle zero."],
+            proposal_rejections=["The proposal did not include any edits."],
             previous_edits={"x.py": "rejected"},
             extra="DO_NOT_FORWARD",
         )
@@ -1934,12 +1935,16 @@ HTTPServer((host, int(port)), Handler).serve_forever()
             self.assertEqual(task["files"], REQUEST["files"])
             self.assertNotIn("DO_NOT_FORWARD", json.dumps(task))
             self.assertEqual(task["feedback"]["verifier_hints"], ["Handle zero."])
+            self.assertEqual(task["feedback"]["proposal_rejections"], feedback["proposal_rejections"])
             self.assertEqual("rejected_edits" in task["feedback"], role == "writer")
         # Long edits come as a diff. Without a hint, a message says what happened.
         told = dict(version=1, stage="retry", hints=[], previous_diff="-old\n+bad\n", message="It was unchanged.")
         shown = json.loads(worker.task_text(dict(REQUEST, feedback=json.dumps(told))))["feedback"]
         self.assertEqual((shown["rejected_diff"], shown["message"]), ("-old\n+bad\n", "It was unchanged."))
-        for bad in (dict(previous_edits={"other": "bad"}), dict(previous_diff=["bad"]), dict(message=1)):
+        for bad in (
+            dict(previous_edits={"other": "bad"}), dict(previous_diff=["bad"]),
+            dict(message=1), dict(proposal_rejections=["valid", 1]),
+        ):
             with self.assertRaises(worker.Refusal):
                 worker.task_text(dict(REQUEST, feedback=json.dumps(dict(feedback, **bad))))
         old = dict(REQUEST, feedback="Previous proposal failed.")

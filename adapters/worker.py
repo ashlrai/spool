@@ -561,6 +561,9 @@ def model_feedback(request):
         and strings(info.get("hints"))
     )
     feedback = {"stage": info["stage"], "verifier_hints": info["hints"]}
+    if "proposal_rejections" in info:
+        require(strings(info["proposal_rejections"]))
+        feedback["proposal_rejections"] = info["proposal_rejections"]
     if request["role"] == "writer" and info["stage"] == "retry":
         if "previous_edits" in info:
             previous = info["previous_edits"]

@@ -191,7 +191,7 @@ fn goal<'a>(mission: &'a Mission, last_time: &str, extra: Extra) -> Cow<'a, str>
     Cow::Owned(goal)
 }
 
-const UNCHANGED: &str = "it changes nothing, or a file it may not change";
+const NO_PROPOSAL: &str = "The worker did not return a usable proposal.";
 
 enum Outcome {
     /// What it did, and maybe a question with what it wrote before that.
@@ -1271,7 +1271,7 @@ impl Engine<'_> {
             Ok(Outcome::Rejected("proposal_rejected", why))
         };
         let Some(mut reply) = crate::transport::object::<Reply>(&out.stdout) else {
-            return unusable("it is not in the format of a reply");
+            return unusable("The answer is not in the format of a reply.");
         };
         let found = Question::find(id, &reply.brief);
         let question = found.map(|(question, before)| (question, compact(before.into())));
@@ -1279,13 +1279,15 @@ impl Engine<'_> {
         let allowed = |path: &String| self.mission.writable.contains(path);
         if role == "reader" {
             if reply.brief.is_empty() || !reply.edits.is_empty() {
-                return unusable("a reader sends a brief and no change");
+                return unusable("A reader must send a brief and no edits.");
             }
-        } else if reply.edits.is_empty() || !reply.edits.keys().all(allowed) {
+        } else if reply.edits.is_empty() {
             return match question {
-                Some((question, _)) if reply.edits.is_empty() => Ok(Outcome::Asked(question)),
-                _ => unusable(UNCHANGED),
+                Some((question, _)) => Ok(Outcome::Asked(question)),
+                None => unusable("The proposal did not include any edits."),
             };
+        } else if !reply.edits.keys().all(allowed) {
+            return unusable("The proposal edits a file that is not writable.");
         }
         Ok(Outcome::Reply(reply, question))
     }
@@ -1553,7 +1555,9 @@ impl Engine<'_> {
                     let kind = if asked {
                         "asked"
                     } else {
-                        detail["why"] = json!(UNCHANGED);
+                        detail["why"] = json!(
+                            "The worker asked a question instead of proposing edits, and this job cannot wait for an answer."
+                        );
                         "proposal_rejected"
                     };
                     rec.event(dir, kind, used(detail))?;
@@ -1567,6 +1571,9 @@ impl Engine<'_> {
                     let mut detail = json!({"worker":key,"step":step,"role":role});
                     if let Some((name, text)) = how {
                         detail[name] = json!(text);
+                    }
+                    if kind == "proposal_rejected" && detail["why"].is_null() {
+                        detail["why"] = json!(NO_PROPOSAL);
                     }
                     rec.event(dir, kind, used(detail))?;
                 }
