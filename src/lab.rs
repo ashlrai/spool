@@ -24,6 +24,7 @@ pub struct Experiment {
 }
 
 struct Task {
+    path: PathBuf,
     mission: Mission,
     files: Map<String>,
     verifier: Map<String>,
@@ -99,9 +100,11 @@ fn load(base: &Path, paths: &[PathBuf], seen: &mut BTreeSet<String>) -> Result<V
             contents.sort_unstable();
             ensure!(
                 seen.insert(hash(&contents)?),
-                "repeated source snapshot across experiment"
+                "repeated source snapshot across experiment: {}",
+                p.display()
             );
             Ok(Task {
+                path: p.clone(),
                 mission,
                 files,
                 verifier,
@@ -204,7 +207,7 @@ fn check_failing(
     ensure!(
         !engine(pool, state, permissions, task).check(&task.files)?,
         "task {} already passes",
-        task.id
+        task.path.display()
     );
     Ok(())
 }
@@ -226,7 +229,7 @@ fn check_panel(
     ensure!(
         choice.excluded.is_empty(),
         "incomplete panel for {}: {:?}",
-        task.id,
+        task.path.display(),
         choice.excluded
     );
     Ok(())
@@ -251,7 +254,7 @@ fn check_work(
             .keys()
             .any(|name| e.choose(Some(name), None, false).is_ok()),
         "no action can take work {}",
-        task.id
+        task.path.display()
     );
     Ok(())
 }

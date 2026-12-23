@@ -721,3 +721,21 @@ else:
         }
     }
 }
+
+#[test]
+fn task_errors_name_the_mission_file() {
+    let disabled = tempfile::tempdir().unwrap();
+    let out = run(disabled.path(), true, 4, false);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("incomplete panel for train.json"), "{err}");
+
+    let duplicate = tempfile::tempdir().unwrap();
+    let out = run(duplicate.path(), false, 4, true);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("repeated source snapshot across experiment: test.json"),
+        "{err}"
+    );
+}
