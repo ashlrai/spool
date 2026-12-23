@@ -54,13 +54,6 @@ def deadline(*_):
     raise TimeoutError()
 
 
-def windows_fetch(timeout):
-    # Windows has no SIGALRM. Keep the one-shot process bounded even if the
-    # server keeps sending just enough bytes to reset the socket timeout.
-    return background(fetch).result(timeout=timeout)
-
-
-
 def refuse(status):
     """Explain a refusal, sent as the HTTP status or as the envelope code."""
     if status in (401, 403):
@@ -238,7 +231,9 @@ def observe(argv):
         mappings[period] = target
 
     if args.fetch and WINDOWS:
-        raw = windows_fetch(10)
+        # Windows has no SIGALRM. Keep the one-shot process bounded even if the
+        # server keeps sending just enough bytes to reset the socket timeout.
+        raw = background(fetch).result(timeout=10)
     elif args.fetch:
         # A socket timeout alone would restart on every incoming byte.
         previous = signal.signal(signal.SIGALRM, deadline)
