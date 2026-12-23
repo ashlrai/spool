@@ -49,7 +49,10 @@ pub fn run(options: Options, pool: &Path) -> Result<Value> {
             )
         })?;
         let name = name.trim();
-        ensure!(fits(name), "use a name of at most 60 letters");
+        ensure!(
+            fits(name),
+            "use a name of at most 60 letters without control or hidden characters"
+        );
         let file = record(path, &read(path)?)?;
         write(&file, path, Some(name.to_owned()).filter(|n| !n.is_empty()))?;
     } else if !options.names

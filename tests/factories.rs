@@ -480,3 +480,16 @@ fn a_record_with_an_empty_pool_is_not_listed() {
     assert_eq!(here.list().len(), 1);
     assert_eq!(here.records(), 1);
 }
+
+#[test]
+fn a_name_with_control_characters_explains_why_it_was_rejected() {
+    let here = Computer::new();
+    let dir = here.factory("steady");
+    let out = here
+        .spool(&dir, &["factories", "--name", "a\nb"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("control"), "{stderr}");
+}
