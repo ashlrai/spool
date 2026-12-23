@@ -612,6 +612,19 @@ class Windows:
         return windows_identity(read)
 
 
+def disk_fields(machine):
+    usage = machine.disk if machine.platform == "windows" else shutil.disk_usage
+    disk = optional(lambda: usage(home()))
+    size, free = (disk.total, disk.free) if disk else (None, None)
+    room = optional(mac_available, Path.home()) if disk and machine.platform == "macos" else None
+    room = min(size, max(free, room or 0)) if disk else None
+    storage = disk_signal(size, free, room)
+    if storage == "unknown":
+        size = free = room = None
+    return dict(disk_total_bytes=size, disk_free_bytes=free,
+                disk_available_bytes=room, disk_pressure=storage)
+
+
 def sample(machine):
     before = machine.snapshot()
     # Time only the gap between the readings. A slow first reading must not
@@ -643,14 +656,8 @@ def sample(machine):
     # machine wakes this process late, so leave room to still report it.
     timely = 0.2 <= elapsed <= 2
     cpu = busy(before[0], after[0]) if timely else None
-    usage = machine.disk if machine.platform == "windows" else shutil.disk_usage
-    disk = optional(lambda: usage(home()))
-    size, free = (disk.total, disk.free) if disk else (None, None)
-    room = optional(mac_available, Path.home()) if disk and machine.platform == "macos" else None
-    room = min(size, max(free, room or 0)) if disk else None
-    storage = disk_signal(size, free, room)
-    if storage == "unknown":
-        size = free = room = None
+    disk = disk_fields(machine)
+    storage = disk["disk_pressure"]
     host = pressure(memory["memory_pressure"], cpu, load, machine.threads)
     # Windows has no ps.
     programs = getattr(machine, "running", running)
@@ -661,7 +668,7 @@ def sample(machine):
         "compressed_bytes": None, "commit_limit_bytes": None, "commit_used_bytes": None,
         "swap_in_bytes_per_sec": rate(before[1], after[1], elapsed) if timely else None,
         "swap_out_bytes_per_sec": rate(before[2], after[2], elapsed) if timely else None,
-        "disk_total_bytes": size, "disk_free_bytes": free, "disk_available_bytes": room, "disk_pressure": storage,
+        **disk,
         "pressure": strongest(host, storage) if storage in ("critical", "elevated") else host,
         "model_servers": optional(lambda: model_servers(programs())) or [],
         "on_battery": optional(lambda: machine.on_battery()),
@@ -673,7 +680,7 @@ def sample(machine):
     }
 
 
-def collect():
+def collect(disk_only=False):
     if sys.platform == "darwin":
         machine = Mac()
     elif sys.platform == "win32":
@@ -686,7 +693,7 @@ def collect():
               "Use a macOS, Linux or Windows computer.", file=sys.stderr)
         raise OSError
     try:
-        return sample(machine)
+        return disk_fields(machine) if disk_only else sample(machine)
     finally:
         if isinstance(machine, Mac):
             optional(machine.close)
@@ -700,7 +707,10 @@ def spool():
 
 def main():
     try:
-        report = {**collect(), **(optional(spool) or {})}
+        if sys.argv[1:] == ["--disk-only"]:
+            report = collect(disk_only=True)
+        else:
+            report = {**collect(), **(optional(spool) or {})}
         payload = json.dumps(report, separators=(",", ":"), allow_nan=False)
     except Exception:
         print('{"version":1,"error":"compute_unavailable"}')

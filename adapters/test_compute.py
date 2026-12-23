@@ -88,6 +88,14 @@ class ComputeTests(unittest.TestCase):
         self.assertIsNone(row["disk_free_bytes"])
         self.assertNotIn("private", json.dumps(row))
 
+    def test_disk_only_reading_does_not_sample_compute(self):
+        with patch.object(m.sys, "platform", "linux"), \
+                patch.object(m, "sample") as full:
+            disk = m.collect(disk_only=True)
+        full.assert_not_called()
+        self.assertEqual(disk, dict(disk_total_bytes=1000 * m.GIB, disk_free_bytes=500 * m.GIB,
+                                    disk_available_bytes=500 * m.GIB, disk_pressure="normal"))
+
     def test_missing_home_directory_leaves_disk_unknown_without_failing_sample(self):
         with patch.object(m.Path, "home", side_effect=RuntimeError("Can't determine home directory")):
             row = sample(Fixture())

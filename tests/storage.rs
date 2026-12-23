@@ -29,8 +29,15 @@ disk, now = json.loads(file.read_text()), int(time.time())
 free = disk.get("free", disk["left"])
 if "disk_available_bytes" in script:
     left = disk["left"]
-    with open(root / "reads", "a") as log:
-        print(host, file=log)
+    if args[3:] == ["--disk-only"]:
+        (root / "disk-ready").touch()
+    else:
+        if host == "local" and (root / "gate-sample").exists():
+            while not (root / "called").exists():
+                time.sleep(0.02)
+            (root / "sample-ready").touch()
+        with open(root / "reads", "a") as log:
+            print(host, file=log)
     pressure = "critical" if left < 5 << 30 else "elevated" if left < 20 << 30 else "normal"
     print(json.dumps(dict(
         version=1, platform="linux", observed_at=now, sample_ms=250, cpu_threads=8, cpu_busy_bps=1000, load_1m=1.0,
@@ -605,6 +612,23 @@ fn mktemp_prefix_cannot_escape_the_temp_folder() {
     project(&place, "! mktemp -t ../../escape");
     assert_eq!(place.json("app", &["check"])["ran"], 1);
     assert_eq!(names(&place.path("tmp")), [""; 0]);
+}
+
+#[test]
+fn local_disk_readiness_does_not_wait_for_the_compute_sample() {
+    let place = Place::new();
+    place.stand_ins();
+    place.disk("local", 500, 0);
+    place.disk("studio", 500, 0);
+    place.write("gate-sample", "");
+    place.add("mine", "here");
+    let mut shift = place.work(&["--for-seconds", "60"]);
+    until("compute sample", || place.path("sample-ready").exists());
+    place.json("pool", &["queue", "stop"]);
+    let done = shift.wait().unwrap();
+    assert!(done.success(), "{done:?}");
+    assert!(place.path("disk-ready").exists());
+    assert_eq!(place.job("mine").0, "verified");
 }
 
 #[test]
