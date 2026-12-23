@@ -214,6 +214,16 @@ class PersonTests(unittest.TestCase):
         self.assertEqual(self.tried(FEDORA), {})
         self.assertEqual((self.root / "packages").read_text(), "-y install git python3\n")
 
+    def test_a_computer_that_cannot_get_ready_says_why(self):
+        # The stand-in for dnf cannot write its list here, so it fails.
+        (self.root / "packages").mkdir()
+        failed = self.tried(FEDORA)
+        self.assertEqual(list(failed), ["result"])
+        self.assertIn("Cannot get ready", failed["result"])
+        issue = newcomer.describe({FEDORA: failed}, LINK)
+        self.assertIn(newcomer.STEPS["result"], issue)
+        self.assertIn("Is a directory", issue)
+
     def test_an_installer_that_fails_or_never_came_ends_it(self):
         self.installer = "echo 'no room' >&2; exit 1"
         self.assertIn("no room", self.tried()["install"])
