@@ -6,7 +6,7 @@ your files stay as they are until you take a patch.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/queue-dark.webp">
-  <img src="images/queue.webp" alt="The work queue in the app. A chart shows when jobs passed or failed in the last 24 hours. Below it, each job has a row with its status, its writer, what it cost in units and its age.">
+  <img src="images/queue.webp" alt="The Queue page of the app with a made-up factory. Seven jobs are at work and nine wait. One needs a review. Each has a row with what is done now, by whom and for how long.">
 </picture>
 
 ## Your first job
@@ -39,6 +39,13 @@ spool queue patch empty-mean > empty-mean.patch
 `verify` has the last word. It has to fail before anyone starts and pass at the
 end. A `status` of `verified` means exactly that. Read the patch, then apply it with
 `git -C ../my-project apply ../spool-home/empty-mean.patch`.
+
+In the app a press on a job shows the same:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/changes-dark.webp">
+  <img src="images/changes.webp" alt="A verified job in the app. The lines that its patch removes are red, those it adds are green. Below them one can say what should change, or save the patch.">
+</picture>
 
 If the program of a check crashes, the check runs once more. A second crash counts as
 not passed. The trace says so with `crashed`, also when the second run was fine.
@@ -80,7 +87,7 @@ spend](all-in.md) first.
 | Take no new jobs for now | `spool queue pause`, then `spool queue resume` |
 | Finish what runs, then end | `spool queue stop` |
 | End sooner and go on later | `spool queue stop --checkpoint` |
-| Drop a job that waits | `spool queue cancel ID`. If it had not begun, `spool queue retry ID` puts it back |
+| Drop a job, also while its agent works | `spool queue cancel ID`. If it had not begun, `spool queue retry ID` puts it back |
 | Try a held job again | `spool queue retry ID` |
 | Add a job again that nobody takes since the pool changed | `spool queue retry ID` gives it a new name |
 | Ask for a finished change to be made differently | [`spool queue revise`](#send-a-patch-back) |
@@ -88,6 +95,12 @@ spend](all-in.md) first.
 
 After `stop --checkpoint`, calls that run are finished and nothing new is asked.
 Start `spool queue work` with the same options and each job goes on where it was.
+
+`cancel` ends an agent that works, with all it started. Here that takes a few seconds. On
+another computer the agent ends as soon, but its account stays taken for one more minute.
+If the worker there is older than this version of Spool, nobody can tell whether it
+ended, so the account stays taken as long as the call may last. Tests that run just then
+finish first, and if they pass, the job is done after all.
 
 ## Keep it running
 
@@ -263,6 +276,15 @@ aside and goes on with the others.
 | The command that follows a merge | 30 minutes | 30 minutes |
 | An agent whose calls only break off | 20 minutes | 4 hours |
 | The shift | 3 minutes | 15 minutes |
+
+A crash of Spool, or of a program that Spool started, counts at once, for an hour. macOS
+writes down where it happened, and Linux too if it has `coredumpctl`. Spool reads only
+reports from after the shift began, and keeps the program, the signal and the names of the
+functions. On Linux it finds only its own crashes.
+
+Home in the app and the first page on your phone begin with it too. If it lasts longer
+than 30 minutes, a [linked chat](chat.md) gets one message. The phone and the chat get
+only Spool's own words, because those of a check can name private files.
 
 A loop that usually lands less often gets three times as long as usual. Nothing counts
 while this computer sleeps, or from before the shift began. When all goes on, you see

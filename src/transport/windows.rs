@@ -1,6 +1,6 @@
 //! Supervise native Windows commands in a private, non-inheritable job.
 
-use super::Output;
+use super::{End, Output};
 use anyhow::{Context, Result, ensure};
 use std::io::{self, Read, Write};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -201,6 +201,7 @@ pub(super) fn run(
     timeout_ms: u64,
     limit: usize,
     started: impl FnOnce(u32),
+    end: Option<End>,
 ) -> Result<Output> {
     let start = Instant::now();
     let timeout = Duration::from_millis(timeout_ms);
@@ -221,7 +222,7 @@ pub(super) fn run(
         thread::Builder::new().spawn_scoped(scope, move || {
             let _ = writer.send(write_input(stdin, input).map(|()| None));
         })?;
-        let mut output = None;
+        let (mut output, mut looked) = (None, start);
         let status = loop {
             let status = group.child.try_wait().context("observe command status")?;
             if let Some(status) = status {
@@ -230,6 +231,10 @@ pub(super) fn run(
             // Spool itself may have been paused past the limit. A command that
             // finished meanwhile has a result, so only a running one is too late.
             ensure!(start.elapsed() < timeout, "command timed out");
+            if looked.elapsed() >= End::EVERY {
+                looked = Instant::now();
+                ensure!(!end.as_ref().is_some_and(End::wanted), End::TOLD);
+            }
             ensure!(!super::stopped(), "stopped");
             let delay = Duration::from_millis(10);
             match results.recv_timeout(delay) {

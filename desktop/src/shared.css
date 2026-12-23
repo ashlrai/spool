@@ -14,7 +14,7 @@
 [data-theme] .picker::backdrop,.pool .ring:hover{background:none}
 .turnTo .quick,.tpSpot em+i{margin-left:8px}
 .disclosure summary,.modelEvidence summary,.modelSources summary{list-style:none;cursor:pointer}
-dialog[open]:focus-visible,.leaderSize:focus-visible,.customize:focus-visible{outline:none}
+dialog[open]:focus-visible,.resize:focus-visible,.customize:focus-visible{outline:none}
 .modalActions>.secondary{margin-right:auto}
 .body>*+*,.amPeerResult,.md *+:is(h3,h4,h5,h6),.phonePair .btn{margin-top:16px}
 .detail+.detail,.orderRow+.orderRow,.routeSummary+.routeSummary,.md>:is(ul,ol):first-child,.md li>:first-child,.body.phone>*{margin-top:0}

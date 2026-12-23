@@ -72,7 +72,7 @@ function AgentDetail({app,id,report}:{app:App;id:string;report?:TopologyReport|n
   // The route of an agent alone, with its own name, says nothing new.
   const routes=Object.entries(s.actions).filter(([name,a])=>(a.readers.length||name!==id)&&(a.writer===id||a.readers.includes(id)))
   const row=inventory(s,null).find(r=>r.worker===id)!,g=s.groups[w.group],near=Object.keys(s.workers).filter(k=>k!==id&&s.workers[k].group===w.group)
-  const capabilities=otherCapabilities(w),[reason,help]=why(s,id,w),own=ownLimit(g),now=jobsOf(s,id)
+  const capabilities=otherCapabilities(w),[reason,help]=why(s,id,w),own=ownLimit(s,w.group),now=jobsOf(s,id)
   return <Modal app={app} own title={workerName(id)}>
     <div className="body">
       <div className="between"><span className="inlineName"><WorkerMark id={id} of="account" size={20}/>{kinds[row.kind]} on {hostIn(row.host!)}</span><span className="inlineName"><State id={id} s={s}/><Switch name={workerName(id)} on={!w.off} run={on=>void app.turn(id,on)}/></span></div>
@@ -85,7 +85,7 @@ function AgentDetail({app,id,report}:{app:App;id:string;report?:TopologyReport|n
       {w.windows.length>0&&<Detail label="Allowances"><span className="resourceNames">{w.windows.map(k=>{
         const r=s.windows[k],used=r?lastUsed(r,app.now):null,end=r?.reset_at??r?.expires_at,old=used!==null&&!readingValid(r,app.now)
         return <MeterName key={k} id={k} s={s}>{meterName(k)}{used===null?', no reading':', '+percent(100-used)+' left'+(old?', '+readAt(r,app.now).toLowerCase():'')+(end&&end>app.now?(isCredit(k,r)?', ends in ':', resets in ')+until(end,app.now):'')}</MeterName>})}</span></Detail>}
-      {own&&<Detail label="Spool’s own limit">{own.text} left</Detail>}
+      {own&&<Detail label="Your limit for Spool">{own.text} left</Detail>}
       {near.length>0&&<Detail label="Shares limits with"><WorkerNames ids={near}/></Detail>}
       {jobs.length>0&&<Detail label="Jobs">{formatNum(jobs.filter(j=>j.status==='verified').length)} verified of {formatNum(jobs.length)}</Detail>}
       {routes.length>0&&<div className="formSection"><h3>Routes</h3>
@@ -182,7 +182,7 @@ function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:st
       })}><GitFork size={16}/>Public case</button>}
       {j.status==='verified'&&<button className="btn primary" disabled={app.pendingOp} onClick={save}><Download size={16}/>Save patch</button>}
       {j.status==='held'&&!j.pending&&<button className="btn" onClick={()=>app.control('retry',j.id)}>Try again</button>}
-      {[...waits,'held'].includes(j.status)&&!j.pending&&<button className="btn" onClick={()=>app.control('cancel',j.id)}>Cancel job</button>}
+      {!j.cancels&&(j.status==='running'||[...waits,'held'].includes(j.status)&&!j.pending)&&<button className="btn" onClick={()=>app.control('cancel',j.id)}>Cancel job</button>}
       {j.status!=='verified'&&<button className="btn" onClick={app.close}>Close</button>}
       {!running(s)&&!outdated(s,j)&&waits.includes(j.status)&&
         <button className="btn primary" onClick={()=>app.open({type:'work'})}>{s.queue.paused?'Allow new work':'Run queue'}</button>}
