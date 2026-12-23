@@ -166,11 +166,25 @@ fn sign(path: &Path) {
     }
 }
 
+/// This engine without its symbols. With them, one that is built for tests can be larger
+/// than the installer takes.
+fn engine() -> &'static Path {
+    static ENGINE: OnceLock<PathBuf> = OnceLock::new();
+    ENGINE.get_or_init(|| {
+        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("engine");
+        fs::copy(env!("CARGO_BIN_EXE_spool"), &path).unwrap();
+        let strip = Command::new("strip").arg(&path).output().unwrap();
+        assert!(strip.status.success());
+        sign(&path);
+        path
+    })
+}
+
 /// This engine as the next release would have it.
 fn next_engine() -> &'static Path {
     static ENGINE: OnceLock<PathBuf> = OnceLock::new();
     ENGINE.get_or_init(|| {
-        let mut data = fs::read(env!("CARGO_BIN_EXE_spool")).unwrap();
+        let mut data = fs::read(engine()).unwrap();
         let (old, new) = (OLD.as_bytes(), newer());
         for at in 0..data.len() - old.len() {
             if &data[at..at + old.len()] == old {
@@ -229,7 +243,7 @@ impl Computer {
             fs::write(&path, text.replace("ROOT", root)).unwrap();
             fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
         }
-        computer.publish(OLD, Path::new(env!("CARGO_BIN_EXE_spool")));
+        computer.publish(OLD, engine());
         computer
     }
 
@@ -252,7 +266,7 @@ impl Computer {
     fn tool(&self, home: &str) -> PathBuf {
         let path = self.path(home).join(".local/bin/spool");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::copy(env!("CARGO_BIN_EXE_spool"), &path).unwrap();
+        fs::copy(engine(), &path).unwrap();
         path
     }
 
@@ -384,7 +398,7 @@ impl Computer {
 
     /// The app of this version, open, and the next one released.
     fn open_app(&self) -> Ended {
-        self.publish_app(OLD, Path::new(env!("CARGO_BIN_EXE_spool")));
+        self.publish_app(OLD, engine());
         let mut unpack = Command::new("/usr/bin/ditto");
         unpack
             .args(["-x", "-k"])
