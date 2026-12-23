@@ -97,6 +97,10 @@ fn the_history_of_months_stays_small_and_knows_how_each_period_ended() {
     }
     assert_eq!(idle.len(), 2);
     assert_eq!(idle[0].ends_at - idle[0].at, 7 * DAY);
+    // Nor does what a clock wrote that was ahead for a while.
+    idle.push(Level::new(NOW + DAY, 5000, NOW + 7 * DAY));
+    thin(&mut idle, NOW);
+    assert_eq!(idle.len(), 2);
 }
 
 #[test]
@@ -174,11 +178,22 @@ fn a_forecast_says_what_is_left_or_when_it_is_used_up() {
         summary(&data, "google-week"),
         "At this pace Google's week is used up tomorrow at about 1 AM, 45 hours before it starts over."
     );
-    // The sum says what is lost, and what it knows nothing of.
+    // The sum says what is lost, the next one first, and what it knows nothing of.
     assert_eq!(
         data["leftover"],
         json!({"summary":"At this pace 31% of Claude's week would expire on Tuesday at 10 PM. There is no forecast for 2 of 4 limits.",
             "would_expire":["claude-week"],"no_forecast":["fable","google-short"]})
+    );
+    let data = told(
+        &pool,
+        history(vec![
+            ("claude-week", steady(30, 100, 9100, NOW + 60 * HOUR)),
+            ("google-week", steady(30, 100, 9100, NOW + 50 * HOUR)),
+        ]),
+    );
+    assert_eq!(
+        data["leftover"]["would_expire"],
+        json!(["google-week", "claude-week"])
     );
 }
 
@@ -256,6 +271,21 @@ fn time_with_nothing_left_says_nothing_about_the_pace() {
     assert_eq!(claude["bps_per_hour"], 200);
     assert_eq!(claude["used_up_at"], NOW + 48 * HOUR);
     assert!(summary(&data, "claude-week").ends_with(" Its last period ended with 0% left."));
+}
+
+#[test]
+fn what_went_before_the_first_reading_of_a_period_counts() {
+    let pool = pool();
+    // It started over ten hours ago. Two percent an hour went, also in the first five of
+    // them, when nobody looked.
+    let reset = NOW - 10 * HOUR;
+    let mut levels = vec![Level::new(reset - 60, 2000, reset)];
+    for level in steady(5, 200, 8000, NOW + 20 * HOUR) {
+        note(&mut levels, level);
+    }
+    let data = told(&pool, history(vec![("claude-week", levels)]));
+    let claude = &data["windows"]["claude-week"]["forecast"];
+    assert_eq!(claude["bps_per_hour"], 200);
 }
 
 #[test]
@@ -378,6 +408,37 @@ fn a_longer_limit_holds_a_shorter_one_and_the_other_way_round() {
         "{data:#}"
     );
 
+    // One model's own week is part of the account's, whatever they are called. It is no
+    // second loss.
+    let mut scoped = pool.clone();
+    let mut flash = scoped.resources["gemini"].clone();
+    flash.windows.push("flash-week".into());
+    scoped.resources.insert("flash".into(), flash);
+    scoped
+        .windows
+        .insert("flash-week".into(), pool.windows["key"]);
+    let data = told(
+        &scoped,
+        history(vec![
+            ("flash-week", steady(30, 100, 9000, week)),
+            ("google-week", steady(30, 100, 8000, week)),
+        ]),
+    );
+    assert_eq!(data["leftover"]["would_expire"], json!(["google-week"]));
+
+    // Too little use of one of them does not tell what five hours take of the week.
+    for (short, long) in [(250, 75), (700, 25)] {
+        let data = told(
+            &pool,
+            history(vec![
+                ("google-short", steady(4, short, 5000, NOW + HOUR)),
+                ("google-week", steady(4, long, 9000, NOW + 10 * HOUR)),
+            ]),
+        );
+        let google = &data["windows"]["google-week"]["forecast"];
+        assert_eq!(google["held_by"], Value::Null, "{short} {long}");
+    }
+
     // Without Fable there is still all the rest of Claude, also where nobody here uses it.
     let mut pool = pool;
     pool.groups.get_mut("claude").unwrap().windows.clear();
@@ -466,6 +527,15 @@ fn the_report_tells_how_the_last_periods_ended() {
             .ends_with(" Its last periods ended with 0%, 84%, 89% left, the latest first."),
         "{data:#}"
     );
+    // It tells only of the latest ones.
+    let mut levels = vec![];
+    (1..9)
+        .rev()
+        .for_each(|n| note(&mut levels, period(n, 5000)));
+    note(&mut levels, Level::new(NOW, 9000, NOW + 60));
+    let data = told(&pool, history(vec![("google-short", levels)]));
+    let past = data["windows"]["google-short"]["past"].as_array().unwrap();
+    assert_eq!(past.len(), SHOWN);
     // Nobody read it since the last one ended. It ended all the same.
     let mut data = json!({"as_of":NOW,"windows":{"google-short":{"error":"stale observation"}}});
     for id in ["claude-week", "fable", "google-week", "key"] {
@@ -489,6 +559,36 @@ fn the_report_tells_how_the_last_periods_ended() {
             .ends_with(" It started over early, yesterday at 9 AM, with 45% left."),
         "{data:#}"
     );
+}
+
+#[test]
+fn only_what_counts_now_has_a_forecast() {
+    let mut pool = pool();
+    let end = NOW + 40 * HOUR;
+    let observed = json!({"kind":"observed","limit":10_000,"max_age_seconds":300});
+    let rolling = json!({"kind":"rolling","limit":10_000,"seconds":5 * HOUR});
+    let credit = |end| json!({"kind":"expires","limit":10_000,"expires_at":end});
+    let row = |error: Option<&str>, expired| {
+        json!({"error":error,"expired":expired,"observed_at":NOW,
+        "observed_remaining_bps":5000,"remaining":5000,"reset_at":end})
+    };
+    let ends = |end, left, expired| json!({"error":null,"expired":expired,"remaining":left,"expires_at":end});
+    for (window, row, counts) in [
+        (&observed, row(None, false), true),
+        (&observed, row(Some("stale observation"), false), false),
+        // What a rolling limit gives back comes bit by bit.
+        (&rolling, row(None, false), false),
+        (&credit(end), ends(end, 5000, false), true),
+        (&credit(NOW), ends(NOW, 0, true), false),
+    ] {
+        let window = serde_json::from_value(window.clone()).unwrap();
+        pool.windows.insert("key".into(), window);
+        let mut data = json!({"as_of":NOW,"windows":{"key":row}});
+        let levels = until(NOW - HOUR, 30, 100, 5000, end);
+        report(&pool, history(vec![("key", levels)]), &mut data, |at| at);
+        let forecast = &data["windows"]["key"]["forecast"];
+        assert_eq!(forecast.is_object(), counts, "{data:#}");
+    }
 }
 
 #[test]
@@ -529,6 +629,22 @@ fn times_read_the_way_people_say_them() {
         away <= 14 * HOUR && away.is_multiple_of(15 * MINUTE),
         "{away}"
     );
+}
+
+#[test]
+fn nothing_new_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ledger = Ledger::load(dir.path()).unwrap();
+    let level = Level::new(100, 4500, 900);
+    ledger.heard.push(("week".into(), level.clone()));
+    keep(dir.path(), &ledger).unwrap();
+    assert_eq!(load(dir.path())["week"], [level]);
+    // Writing it again would drop this line.
+    let mut file = fs::OpenOptions::new();
+    let mut file = file.append(true).open(dir.path().join(FILE)).unwrap();
+    file.write_all(b"mark").unwrap();
+    keep(dir.path(), &ledger).unwrap();
+    assert!(fs::read(dir.path().join(FILE)).unwrap().ends_with(b"mark"));
 }
 
 #[test]
