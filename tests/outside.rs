@@ -297,7 +297,8 @@ impl Outside {
         self.git(".", &["clone", "-q", hub, "room"]);
         change(&room);
         self.git("room", &["add", "-A"]);
-        self.git("room", &["commit", "-qm", "Answer a job"]);
+        // Two alike within one second would be the same commit.
+        self.git("room", &["commit", "-qm", &format!("Answer {more}")]);
         let there = format!("+HEAD:refs/pull/{number}/head");
         self.git("room", &["push", "-q", "origin", &there]);
         let mut pull = json!({"number":number,"title":"Return zero for an empty list",
