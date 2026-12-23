@@ -603,6 +603,7 @@ impl Engine<'_> {
         let mut ledger = Ledger::load(self.state)?;
         if self.permissions.all_in {
             ledger.early = crate::leftover::early(self.pool, self.state, &ledger, at);
+            ledger.given = crate::leftover::given(self.pool, self.state, &ledger, at);
         }
         Ok(ledger)
     }
