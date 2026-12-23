@@ -329,8 +329,9 @@ fn a_phone_sees_what_waits_and_answers_it() {
     assert!(refused("/api/always", always("held", true)).contains("Review it"));
     assert!(refused("/api/inbox", start("go")).contains("Review it"));
     let inbox = inbox();
-    let kinds: Vec<_> = (0..3).map(|n| &inbox["entries"][n]["kind"]).collect();
-    assert_eq!(kinds, ["pool", "stale", "question"]);
+    let entries = inbox["entries"].as_array().unwrap().iter();
+    let kinds: Vec<_> = entries.map(|entry| &entry["kind"]).collect();
+    assert_eq!(kinds, ["pool", "question"]);
     let text = inbox.to_string();
     assert!(
         !text.contains("\"away\":true") && !text.contains("\"text\""),
@@ -956,6 +957,16 @@ fn a_problem_on_the_computer_names_no_path_to_a_phone() {
         let said = said["error"].as_str().unwrap();
         assert!(!said.contains(['/', '\\', '{']), "{said}");
     }
+}
+
+#[test]
+fn a_shift_from_a_phone_uses_only_a_pool_that_the_app_allowed() {
+    let factory = Factory::new(&["--start", "--allowed-pool", "nobody-allowed-it.json"]);
+    let token = factory.join();
+    let (status, said) = factory.post("/api/start", &token, json!({"hours":0}));
+    assert_eq!(status, 409, "{said}");
+    let why = said["error"].as_str().unwrap();
+    assert!(why.contains("Allow the new version in the app"), "{said}");
 }
 
 #[test]
