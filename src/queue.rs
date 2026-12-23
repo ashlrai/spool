@@ -157,7 +157,7 @@ impl Status {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Default, Serialize, Deserialize, Eq, PartialEq)]
 pub(crate) struct Identity {
     version: u8,
     pub(crate) input_sha256: String,
@@ -339,11 +339,7 @@ impl Snapshot {
             input_sha256: hash(&(&mission, &files, &verifier))?,
             definition_sha256,
             pool_sha256: hash(pool)?,
-            team_sha256: None,
-            team_revision: None,
-            revises: None,
-            revision_sha256: None,
-            as_before: None,
+            ..Identity::default()
         };
         Ok(Self {
             mission,

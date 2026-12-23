@@ -52,7 +52,7 @@ impl SecondTries {
     /// counted anymore, because it is the same for all.
     pub fn half(&self, job: &str) -> Option<bool> {
         match &self.result {
-            None => Some(crate::spec::digest(format!("second {job}").as_bytes()) < *"8"),
+            None => Some(digest(format!("second {job}").as_bytes()).as_str() < "8"),
             Some(_) => self.back.then_some(true),
         }
     }

@@ -171,10 +171,7 @@ impl Suite {
             definition_sha256: hash(&(&self.fingerprint, target, passing, remaining))?,
             input_sha256: hash(&(&mission, files, &self.verifier))?,
             pool_sha256: self.pool_sha256.clone(),
-            team_sha256: None,
-            team_revision: None,
-            revises: None,
-            revision_sha256: None,
+            ..Identity::default()
         };
         Ok(Snapshot {
             mission,

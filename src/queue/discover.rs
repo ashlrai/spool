@@ -188,10 +188,7 @@ impl Template {
             definition_sha256,
             input_sha256: hash(&(&mission, &files, &verifier))?,
             pool_sha256: pool_sha256.to_owned(),
-            team_sha256: None,
-            team_revision: None,
-            revises: None,
-            revision_sha256: None,
+            ..Identity::default()
         };
         Ok(Snapshot {
             mission,

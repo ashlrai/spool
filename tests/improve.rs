@@ -3735,14 +3735,12 @@ fn a_trial_gives_half_of_the_second_tries_as_before_and_counts_both() {
     let trial = status["trial"].as_str().unwrap();
     let both = [format!("Now 0 of {now} "), format!("before 0 of {before} ")];
     assert!(both.iter().all(|half| trial.contains(half)), "{trial}");
-    // Without the setting there is none.
+    // Without the setting there is none. The next job was already waiting.
     f.program(json!({}));
+    f.turns(1);
     f.pass();
-    let job = f.json(&[
-        "queue",
-        "status",
-        &format!("improve-main-mean-{}", now + before + 1),
-    ]);
+    let job = format!("improve-main-mean-{}", now + before + 2);
+    let job = f.json(&["queue", "status", &job]);
     assert!(job["as_before"].is_null(), "{job}");
 }
 
