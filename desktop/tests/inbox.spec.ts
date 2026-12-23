@@ -1,45 +1,28 @@
 import type { Page } from '@playwright/test'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { expect, home } from './app'
-import { createFleet, test, type nativeBridge } from './native'
+import { expect, home, soon } from './app'
+import { answer, createFleet, test, type nativeBridge } from './native'
+import { ask, hopeless, hour, kinds, minute, now, older, several } from './waiting'
 import type { Entry, Inbox, Job, Snapshot } from '../src/types'
 
+type Native=ReturnType<typeof nativeBridge>
 async function shot(page:Page,name:string){
   const root=process.env.SPOOL_TEST_SHOTS
   if(root){mkdirSync(root,{recursive:true});await page.screenshot({path:join(root,name+'.png'),animations:'disabled'})}
 }
-const now=Math.floor(Date.now()/1000),minute=60,hour=3600
-const kinds:Inbox['always']=[['held','Try a job that broke off again, up to three times.'],['question','Tell agents to decide their questions themselves.'],['failed','Let failed jobs go.'],
-  ['review','Let changes go that came back as you asked.'],['closed','Let closed pull requests go.'],['script','Keep the scripts that you changed.']].map(([kind,says])=>({kind,says,on:false}))
-const held=(job:string,ago:number):Entry=>({id:'held-'+job,kind:'held',job,ask:'Try this job again?',why:'The check itself broke, so nobody knows whether its change is good.',waiting:1,since:now-ago,
-  answers:[{id:'retry',label:'Try again',away:true},{id:'cancel',label:'Cancel it',away:true}]})
-/** One of nearly each kind, in the order of the engine. */
-const several:Entry[]=[
-  {id:'signin-codex-local',kind:'signin',ask:'Sign in to Codex on this computer.',why:'Nobody is signed in there, so its agents cannot work.',provider:'codex',host:'local',waiting:4,since:now-2*hour,
-    answers:[{id:'open',label:'Sign in',open:'signin',away:false},{id:'done',label:'I signed in',doing:'Checking…',done:'Codex works again on this computer.',away:true},{id:'off',label:'Do without it',away:true}]},
-  held('parser-errors',5*hour),held('date-format',3*hour),held('retry-logic',hour),
-  {id:'question-1',kind:'question',from:'claude',job:'export-csv',ask:'Should the export keep the old column names? I would keep them and add the new ones beside them.',why:'Its job waits for your answer.',waiting:1,since:now-12*minute,
-    answers:[{id:'1',label:'Keep both',away:true},{id:'2',label:'Only the new ones',away:true},{id:'yourself',label:'You decide',away:true}],text:{label:'Say something else'}},
-  {id:'failed-dark-colors',kind:'failed',job:'dark-colors',ask:'Let this failed job go?',why:'No attempt passed the check, or its budget is used up.',waiting:0,since:now-6*hour,
-    answers:[{id:'go',label:'Let it go',away:true},{id:'open',label:'See what happened',open:'job',away:false}],text:{label:'Say what should change'}},
-  {id:'closed-main-41',kind:'closed',ask:'Leave this pull request closed?',why:'Somebody closed it without a merge. What is in it goes out again with the next change that lands.',waiting:0,since:now-8*hour,
-    answers:[{id:'go',label:'Leave it closed',away:true},{id:'open',label:'Open it',open:'https://example.test/pull/41',away:true}]},
-  {id:'policy-1',kind:'policy',ask:'Approve the maintenance again?',why:'You approved it for an earlier version of the pool: look for new models, every 24 hours.',waiting:0,
-    answers:[{id:'approve',label:'Approve it again',away:false},{id:'open',label:'Look at it',open:'updates',away:false},{id:'go',label:'Leave it off',away:true}]},
-]
 /** A factory at work in the middle of a day, with this in its inbox. */
 function busy(said:Snapshot,entries:Entry[],more:Partial<Inbox>={}){
   const job=(id:string,status:string,writer:string,ago:number):Job=>({id,run:'q-'+id,pool_sha256:said.pool_sha256,status,writer,units:1,handoffs:0,priority:0,updated_at:now-ago,submitted_ns:0,
     calling:status==='running'?{workers:[writer],role:'writer',step:2,at:now-ago}:null}) as unknown as Job
   const asks=entries.filter(e=>e.kind==='held').map(e=>job(e.job!,'held','claude',now-e.since!))
   const out=entries.some(e=>e.kind==='signin')
-  return {...said,inbox:{entries,done:[],always:kinds,...more},workers:{...said.workers,codex:{...said.workers.codex,signed_out:out}},
+  return {...said,inbox:{entries,done:[],always:kinds,...more},workers:{...said.workers,codex:{...said.workers.codex,provider:'codex',signed_out:out}},
     queue:{...said.queue,consumer_active:true,counts:{running:2,held:asks.length,queued:4},jobs:[job('speed-up-search','running','claude',4*minute),job('rename-settings','running','local',minute),...asks,
       job('shorter-names','verified','claude',20*minute),job('dark-colors','failed','agy',6*hour),job('safe-uploads','verified','local',7*hour),job('faster-start','verified','agy',9*hour)]}} as Snapshot
 }
 /** The app on such a factory. What is in the inbox can change later. */
-async function show(page:Page,native:ReturnType<typeof nativeBridge>,entries:Entry[],more?:Partial<Inbox>){
+async function show(page:Page,native:Native,entries:Entry[],more?:Partial<Inbox>){
   createFleet(native.root)
   await native.trust(true)
   const list={entries,more}
@@ -48,44 +31,217 @@ async function show(page:Page,native:ReturnType<typeof nativeBridge>,entries:Ent
   return list
 }
 
-test('pictures',async({page,native})=>{
-  test.skip(!process.env.SPOOL_TEST_SHOTS)
+const main=(page:Page)=>page.getByRole('main')
+const title=(page:Page)=>main(page).getByRole('heading',{level:1})
+const button=(page:Page,name:string)=>main(page).getByRole('button',{name,exact:true})
+const rows=(page:Page)=>page.getByRole('region',{name:'Also waits'}).getByRole('row')
+const place=(page:Page,name:string)=>page.getByRole('navigation',{name:'Factory'}).getByRole('button',{name,exact:true})
+
+test('one question at a time, answered by a press or in words, and the one who asked gets the answer',async({page,native})=>{
+  createFleet(native.root)
+  await native.trust(true)
+  const name=()=>ask(native,'Which name should it get? I would take quiet.','quiet','silent'),port=()=>ask(native,'Which port is free?')
+  expect(name()).toBeNull()
+  older(native)
+  expect(port()).toBeNull()
+  await native.load(page)
+  await expect(title(page)).toHaveText('Which name should it get?')
+  await expect(main(page).getByText('I would take quiet.')).toBeVisible()
+  await expect(rows(page)).toHaveText([/^Which port is free\?/])
+  await expect(place(page,'Home')).toHaveText('Home2')
+  await button(page,'silent').click()
+  // The next one takes its place, and the keyboard goes on from there.
+  await expect(title(page)).toHaveText('Which port is free?')
+  await expect(page.getByRole('region',{name:'Needs you'})).toBeFocused()
+  expect(name()).toBe('silent')
+  await expect(rows(page)).toHaveCount(0)
+  // Where words are the answer, there is room for them at once.
+  await page.getByRole('textbox',{name:'Answer'}).fill('8080 is')
+  await page.keyboard.press('Enter')
+  await expect(main(page).getByText('Nothing needs you.')).toBeVisible()
+  await expect(title(page)).toHaveText('All at rest')
+  await expect(place(page,'Home')).toHaveText('Home')
+  expect(port()).toBe('8080 is')
+})
+
+test('one key answers and one goes on, but not while somebody types and not twice',async({page,native})=>{
+  createFleet(native.root)
+  await native.trust(true)
+  const texts=['Which name?','Which color?','Which size?'],said=()=>texts.map(text=>ask(native,text,'the first','the second'))
+  for(const text of texts){ask(native,text,'the first','the second');older(native)}
+  await page.clock.install()
+  await native.load(page)
+  await expect(title(page)).toHaveText('Which name?')
+  await page.clock.pauseAt(Date.now()+minute*1000)
+  const press=async(key:string)=>{await page.clock.runFor(500);await page.keyboard.press(key)}
+  await press('n');await expect(title(page)).toHaveText('Which color?')
+  await press('n');await expect(title(page)).toHaveText('Which size?')
+  await press('n');await expect(title(page)).toHaveText('Which name?')
+  await press('n');await expect(title(page)).toHaveText('Which color?')
+  await press('y');await expect(title(page)).toHaveText('Which size?')
+  // The same key once more, before anybody could read what stands there now.
+  await page.keyboard.press('y')
+  expect(said()).toEqual([null,'the first',null])
+  const message=page.getByLabel('Message the leader')
+  await message.focus()
+  await press('y');await press('n')
+  await expect(message).toHaveValue('yn')
+  await expect(title(page)).toHaveText('Which size?')
+  expect(said()).toEqual([null,'the first',null])
+  await message.blur()
+  await press('y');await expect(title(page)).toHaveText('Which name?')
+  expect(said()).toEqual([null,'the first','the first'])
+})
+
+test('one answer settles all of a kind, and what is left to Spool can be taken back',async({page,native})=>{
+  test.slow()
+  createFleet(native.root)
+  hopeless(native.root)
+  const {token}=await native.trust(true),kinds=()=>native.cli('inbox').entries.map((e:Entry)=>e.kind)
+  const fail=async(...ids:string[])=>{
+    for(const id of ids)native.cli('queue','add','never.json','--id',id)
+    await native.invoke({token,request:{op:'work',jobs:ids.length,seconds:0}})
+  }
+  await fail('first','second')
+  ask(native,'Which port is free?')
+  await page.clock.install()
+  await native.load(page)
+  await expect(title(page)).toHaveText('Let this failed job go?')
+  await button(page,'“Let it go” for all 2').click()
+  await expect(title(page)).toHaveText('Which port is free?')
+  expect(kinds()).toEqual(['question'])
+
+  // What comes later does not take the place of the one that somebody reads.
+  await fail('third')
+  await soon(page,expect=>expect(rows(page)).toHaveText([/^Let this failed job go\?third/]))
+  await expect(title(page)).toHaveText('Which port is free?')
+  await rows(page).getByRole('button').click()
+  await expect(title(page)).toHaveText('Let this failed job go?')
+  await page.clock.runFor(500)
+  await page.getByLabel('From now on, let failed jobs go.').click()
+  await expect(title(page)).toHaveText('Which port is free?')
+  expect(kinds()).toEqual(['question'])
+  await button(page,'Spool does 1 thing by itself').click()
+  const list=page.getByRole('dialog',{name:'What Spool does by itself'}).getByRole('checkbox',{name:/^Let failed jobs go/})
+  await expect(list).toBeChecked()
+  await list.click()
+  await expect(list).not.toBeChecked()
+  await page.keyboard.press('Escape')
+  await fail('fourth')
+  await soon(page,expect=>expect(rows(page)).toHaveText([/^Let this failed job go\?fourth/]))
+})
+
+test('an answer that takes a while says so, and then whether it helped',async({page,native})=>{
+  await page.clock.install()
+  const list=await show(page,native,several.slice(0,1)),signIn=several[0]
+  // What the engine does with it takes a while: the bridge does not wait for the end.
+  await answer(page,'answer',{version:1,answered:[]})
+  list.entries=[{...signIn,doing:{says:'Checking…',since:now}}]
+  await button(page,'I signed in').click()
+  await expect(page.getByRole('status').getByText('Checking…')).toBeVisible()
+  await expect(button(page,'I signed in')).toHaveCount(0)
+  list.entries=[{...signIn,failed:'it still does not work'}]
+  await soon(page,expect=>expect(page.getByRole('alert')).toHaveText('That did not work: it still does not work'))
+  await expect(button(page,'I signed in')).toBeEnabled()
+  Object.assign(list,{entries:[],more:{done:[{id:signIn.id,says:'Codex works again on this computer.',at:now}]}})
+  await soon(page,expect=>expect(main(page).getByText('Nothing needs you.')).toBeVisible())
+  await expect(main(page).getByText('Codex works again on this computer.')).toBeVisible()
+
+  // One that is refused at once says why, and stays.
+  Object.assign(list,{entries:[signIn],more:{}})
+  await soon(page,expect=>expect(button(page,'Do without it')).toBeVisible())
+  await answer(page,'answer','somebody does this already',true)
+  await button(page,'Do without it').click()
+  await expect(page.getByRole('alert')).toHaveText('That did not work: somebody does this already')
+})
+
+test('what only a person can do is one press away and waits until it is done',async({page,native})=>{
+  await show(page,native,several)
+  const pick=async(ask:string)=>{await rows(page).filter({hasText:ask}).getByRole('button').click();await expect(title(page)).toHaveText(ask)}
+  await expect(title(page)).toHaveText('Sign in to Codex on this computer.')
+  await button(page,'Sign in').click()
+  await expect(page.getByRole('dialog',{name:'Codex'})).toBeVisible()
+  await page.keyboard.press('Escape')
+  await pick('Let this failed job go?')
+  await expect(button(page,'See what happened')).toBeVisible()
+  await pick('Approve the maintenance again?')
+  await button(page,'Look at it').click()
+  await expect(title(page)).toHaveText('Updates')
+  await place(page,'Home').click()
+  await expect(title(page)).toHaveText('Sign in to Codex on this computer.')
+})
+
+test('beside every other page it is one question, and whoever types goes on typing',async({page,native})=>{
+  createFleet(native.root)
+  await native.trust(true)
+  for(const text of ['Which name?','Which color?']){ask(native,text,'the first','the second');older(native)}
+  const settle=(text:string)=>native.cli('inbox','answer',native.cli('inbox').entries.find((e:Entry)=>e.ask===text).id,'2')
+  await page.clock.install()
+  await native.load(page)
+  const beside=page.getByRole('complementary',{name:'Leader'}),asks=beside.getByRole('heading',{level:3})
+  await expect(title(page)).toHaveText('Which name?')
+  // On Home it would be there twice.
+  await expect(asks).toBeHidden()
+  await place(page,'Work').click()
+  await expect(asks).toHaveText('Which name?')
+  const message=page.getByLabel('Message the leader')
+  await message.fill('How far is')
+  settle('Which name?')
+  await soon(page,expect=>expect(asks).toHaveText('Which color?'))
+  await expect(message).toBeFocused()
+  await expect(message).toHaveValue('How far is')
+  await page.clock.runFor(500)
+  await beside.getByRole('button',{name:'the second'}).click()
+  await expect(page.getByRole('region',{name:'Needs you'})).toHaveCount(0)
+  expect(ask(native,'Which color?','the first','the second')).toBe('the second')
+
+  for(const text of ['Which size?','Which shape?']){ask(native,text);older(native)}
+  await soon(page,expect=>expect(asks).toHaveText('Which size?'))
+  await beside.getByRole('button',{name:'1 more'}).click()
+  await expect(title(page)).toHaveText('Which size?')
+  await expect(rows(page)).toHaveText([/^Which shape\?/])
+})
+
+test('the question is the largest thing on the page, and only its answers look like buttons',async({page,native})=>{
   test.slow()
   const list=await show(page,native,several)
-  const look=async(name:string,themes=['light','dark'])=>{
-    for(const theme of themes){
+  const only=async(name:string,entries:Entry[],more?:Partial<Inbox>)=>{
+    Object.assign(list,{entries,more})
+    await page.reload()
+    await expect(home(page)).toBeVisible()
+    await look(name)
+  }
+  async function look(name:string){
+    const {sizes,loud,wide}=await main(page).evaluate(view=>{
+      const texts=document.createTreeWalker(view,NodeFilter.SHOW_TEXT),sizes:Record<string,number>={}
+      for(let text=texts.nextNode();text;text=texts.nextNode()){
+        const at=text.parentElement!,big=parseFloat(getComputedStyle(at).fontSize)
+        if(text.nodeValue!.trim()&&at.offsetParent)sizes[at.closest('h1')?'question':'others']=Math.max(big,sizes[at.closest('h1')?'question':'others']??0)
+      }
+      const drawn=(e:Element)=>{const s=getComputedStyle(e);return [s.backgroundColor,s.borderTopColor].some(c=>!/^(transparent|rgba\(.*, 0\))$/.test(c))}
+      return {sizes,loud:[...view.querySelectorAll('.btn')].filter(b=>drawn(b)&&!b.closest('.ibAnswers')).map(b=>b.textContent),wide:view.scrollWidth-view.clientWidth}
+    })
+    if(list.entries.length){
+      expect(sizes.question,name).toBeGreaterThan(sizes.others)
+      expect(loud,name).toEqual([])
+    }
+    expect(wide,name).toBeLessThanOrEqual(0)
+    for(const theme of ['light','dark']){
       await page.evaluate(theme=>{document.documentElement.dataset.theme=theme},theme)
       await shot(page,name+'-'+theme)
     }
     await page.evaluate(()=>{document.documentElement.dataset.theme='light'})
   }
-  const only=async(entries:Entry[],more?:Partial<Inbox>)=>{
-    Object.assign(list,{entries,more})
-    await page.reload();await expect(home(page)).toBeVisible()
-  }
   await look('full')
-  for(const [name,id] of [['same','held-parser-errors'],['asked','question-1'],['failed','failed-dark-colors']]){
-    await only(several.filter(e=>e.id===id||e.kind===several.find(x=>x.id===id)!.kind).concat(several.slice(5)))
-    await look(name,['light'])
-  }
-  await only(several.slice(0,1))
-  await look('one')
-  await only([])
-  await look('empty')
-  await only([],{always:kinds.map((k,i)=>({...k,on:i<2})),done:[{id:'x',says:'Codex works again on this computer.',at:now-minute}]})
-  await look('empty-by-itself',['light'])
-  await only([{...several[0],doing:{says:'Checking…',since:now-20}}])
-  await look('doing',['light'])
-  await only([{...several[0],due:now+40*minute,failed:'it still does not work'},...several.slice(1)])
-  await look('due',['light'])
-  await only(several)
-  for(const [wide,high] of [[1920,1000],[1280,800],[900,800],[620,900]]){
-    await page.setViewportSize({width:wide,height:high})
+  for(const [width,height] of [[1920,1000],[1180,800],[900,800],[620,900]]){
+    await page.setViewportSize({width,height})
     // Where there is no room for it, the leader lies over the page.
-    if(wide<1140)await page.keyboard.press('Escape')
-    await look('full-'+wide,['light'])
+    if(width<1140&&await page.getByRole('button',{name:'Hide leader'}).isVisible())await page.keyboard.press('Escape')
+    await look('full-'+width)
   }
   await page.setViewportSize({width:1440,height:930})
-  await page.getByRole('navigation',{name:'Factory'}).getByRole('button',{name:'Work',exact:true}).click()
-  await look('beside')
+  await only('one',several.slice(0,1))
+  await only('same',several.slice(1))
+  await only('asked',several.slice(4))
+  await only('empty',[],{always:kinds.map((k,i)=>({...k,on:i<2}))})
 })

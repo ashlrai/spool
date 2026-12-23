@@ -445,7 +445,7 @@ fn what_most_jobs_wait_for_comes_first_and_an_answer_lets_them_go_on() {
     let nobody = f.entry("nobody");
     assert_eq!(
         (&nobody["job"], labels(&nobody)),
-        (&json!("odd"), vec!["Cancel it"])
+        (&json!("odd"), vec!["Connect an account", "Cancel it"])
     );
     f.answer(&nobody, "cancel");
     assert_eq!(f.job("odd")["status"], "cancelled");
@@ -545,6 +545,22 @@ fn a_kind_can_be_left_to_spool_and_taken_back() {
     assert_eq!(f.kinds(), [""; 0], "Spool has its tries again");
     assert!(!on(&f.json(&["inbox", "always", "held", "--off"]), "held"));
     assert_eq!(f.kinds(), ["held"]);
+
+    // What only goes does not come back once a person wants to be asked again.
+    f.answer(&f.entry("held"), "cancel");
+    let fail = |id: &str| {
+        f.add(id, json!({"budget":1}));
+        f.says(&[json!({"brief":"edit","edits":{"code":"wrong"}})]);
+        f.work();
+        assert_eq!(f.job(id)["status"], "failed");
+    };
+    f.json(&["inbox", "always", "failed"]);
+    fail("three");
+    assert_eq!(f.kinds(), [""; 0]);
+    f.json(&["inbox", "always", "failed", "--off"]);
+    assert_eq!(f.kinds(), [""; 0]);
+    fail("four");
+    assert_eq!(f.entry("failed")["job"], "four");
 
     // Money, sign-ins and what others may do stay with a person.
     for kind in [
@@ -1095,10 +1111,7 @@ fn a_script_that_a_person_changed_can_stay_theirs() {
     fs::write(f.root().join("usage.py"), "print('mine')\n").unwrap();
     let entry = f.entry("script");
     assert_eq!(entry["ask"], "Keep your own usage.py?");
-    f.json(&["inbox", "always", "script"]);
-    assert_eq!(f.kinds(), [""; 0]);
-    f.json(&["inbox", "always", "script", "--off"]);
-    f.answer(&f.entry("script"), "1");
+    f.answer(&entry, "1");
     assert_eq!(f.kinds(), [""; 0]);
 }
 

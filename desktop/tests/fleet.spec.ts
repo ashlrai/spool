@@ -52,7 +52,7 @@ test('trust, two checks, queue and verified leader suggestion through the produc
   createFleet(native.root)
   await page.clock.install()
   await native.load(page)
-  await expect(page.getByText(/You can only look at this factory/)).toBeVisible()
+  await expect(page.getByRole('heading',{name:'Do you trust the pool file of this factory?'})).toBeVisible()
   await button(page,'Refresh usage and probes').click()
   const dialog=page.getByRole('dialog')
   await expect(dialog.getByText('Trust this pool')).toBeVisible()

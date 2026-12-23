@@ -7,6 +7,8 @@ import { join } from 'node:path'
 import { createServer, type AddressInfo } from 'node:net'
 import { soon } from './app'
 import { createFleet, dieDuringCall, engine, nativeBridge, neighbour, test } from './native'
+import { ask, hopeless, kinds, minute, older, several } from './waiting'
+import type { Entry, Inbox } from '../src/types'
 
 // The page a phone loads is served by the engine itself, so these run against
 // the real server with no desktop app involved.
@@ -119,7 +121,7 @@ const flaws=(page:Page)=>page.evaluate(()=>{
   const unit=parseFloat(getComputedStyle(document.documentElement).fontSize)/16,lines:[Element,DOMRect][]=[]
   if(document.documentElement.scrollWidth>innerWidth)found.push('the page scrolls sideways')
   const tabs=[...document.querySelectorAll('nav button')].map(b=>b.getBoundingClientRect().top)
-  if(tabs.filter(top=>top===tabs[0]).length%2)found.push('one of four tabs has a row for itself')
+  if(tabs.some(top=>tabs.filter(other=>other===top).length===1))found.push('a tab has a row for itself')
   for(const e of top.querySelectorAll('*')){
     const style=getComputedStyle(e),box=e.getBoundingClientRect()
     if(!box.width||!box.height||e.closest('svg'))continue
@@ -282,6 +284,127 @@ test('the first page says that another factory works while this one rests',async
   await shot(page,'phone-elsewhere')
   await done()
   await soon(page,expect=>expect(line).toHaveCount(0))
+  await close();await server.stop()
+})
+
+test('the page begins with what waits, and a tap or words answer it',async({browser,native})=>{
+  createFleet(native.root)
+  hopeless(native.root)
+  const fail=(...ids:string[])=>{for(const id of ids)native.cli('queue','add','never.json','--id',id);native.cli('queue','work','--live')}
+  const name=()=>ask(native,'Which name should it get? I would take quiet, as in src/quiet.rs.','quiet','silent'),port=()=>ask(native,'Which port is free?')
+  name();older(native);port()
+  const server=await serve(native.root)
+  const {page,close}=await phone(browser)
+  await paired(page,server.address,native)
+  const inbox=page.getByRole('main',{name:'Inbox'}),title=inbox.getByRole('heading',{level:1}),button=(name:string)=>inbox.getByRole('button',{name,exact:true})
+  await expect(title).toHaveText('Which name should it get?')
+  // All of it can be read at once, without the name of a file.
+  await expect(inbox.getByText('I would take quiet, as in a file.')).toBeVisible()
+  await expect(page.getByRole('navigation').getByRole('button',{name:'Inbox'})).toHaveText('Inbox2')
+  await inbox.getByRole('button',{name:'Which port is free?'}).click()
+  await expect(title).toHaveText('Which port is free?')
+  await inbox.getByRole('button',{name:'Which name should it get?'}).click()
+  // A second tap in the same place was not meant for this one.
+  await button('silent').click()
+  expect(name()).toBeNull()
+  await page.clock.runFor(600)
+  await button('silent').click()
+  await expect(title).toHaveText('Which port is free?')
+  expect(name()).toBe('silent')
+  await page.clock.runFor(600)
+  await button('Answer').click()
+  const sheet=page.getByRole('dialog',{name:'Answer'})
+  await expect(sheet).toContainText('Which port is free?')
+  await expect(sheet.getByRole('textbox')).toBeFocused()
+  await sheet.getByRole('textbox').fill('8080 is')
+  await sheet.getByRole('button',{name:'Send'}).click()
+  await expect(sheet).toHaveCount(0)
+  await expect(inbox).toHaveText('Nothing needs you.')
+  await expect(page.getByRole('navigation').getByRole('button',{name:'Inbox'})).toHaveText('Inbox')
+  expect(port()).toBe('8080 is')
+
+  // One answer for all of a kind, and none at all from then on.
+  fail('first','second')
+  await soon(page,expect=>expect(title).toHaveText('Let this failed job go?'))
+  await page.clock.runFor(600)
+  await button('“Let it go” for all 2').click()
+  await expect(inbox).toHaveText('Nothing needs you.')
+  fail('third')
+  await soon(page,expect=>expect(title).toHaveText('Let this failed job go?'))
+  await inbox.getByRole('checkbox',{name:'From now on, let failed jobs go.'}).click()
+  await button('Spool does 1 thing by itself').click()
+  const kind=page.getByRole('dialog',{name:'What Spool does by itself'}).getByRole('checkbox',{name:'Let failed jobs go.'})
+  await expect(kind).toBeChecked()
+  await kind.click()
+  await expect(kind).not.toBeChecked()
+  await shut(page)
+  await expect(inbox).toHaveText('Nothing needs you.')
+
+  // Whoever looks elsewhere hears of a new one once. Whoever was away for long begins with it.
+  await tab(page,'Now')
+  ask(native,'Which size?','small')
+  await soon(page,expect=>expect(page.locator('.toasts')).toHaveText('Needs you: Which size?'))
+  await expect(page.getByRole('main',{name:'Now'})).toBeVisible()
+  await page.clock.fastForward(6*minute*1000)
+  await expect(title).toHaveText('Which size?')
+  await close();await server.stop()
+})
+
+/** The phone's page of a factory with this in its inbox. */
+async function waits(page:Page,entries:Entry[],more:Partial<Inbox>={}){
+  const list={entries,more}
+  await page.route('**/api/state',async route=>{
+    const response=await route.fetch(),all=await response.json()
+    await route.fulfill({response,json:{...all,inbox:{entries:list.entries,done:[],always:kinds,...list.more},
+      jobs:list.entries.flatMap(e=>e.job?[{id:e.job,status:e.kind==='failed'?'failed':'held',writer:'claude',updated_at:e.since,notes:0}]:[])}})
+  })
+  return list
+}
+test('what only the computer can do says so, and what cannot be taken back asks twice',async({browser,native})=>{
+  createFleet(native.root)
+  const server=await serve(native.root)
+  const {page,close}=await phone(browser)
+  const list=await waits(page,several),sent:unknown[]=[]
+  await page.route('**/api/inbox',route=>{sent.push(route.request().postDataJSON());return route.fulfill({json:{version:1,answered:[]}})})
+  await paired(page,server.address,native)
+  const inbox=page.getByRole('main',{name:'Inbox'}),title=inbox.getByRole('heading',{level:1}),button=(name:string)=>inbox.getByRole('button',{name,exact:true})
+  const pick=async(ask:string)=>{await inbox.getByRole('button',{name:ask}).click();await expect(title).toHaveText(ask);await page.clock.runFor(600)}
+  await expect(title).toHaveText('Sign in to Codex on this computer.')
+  await expect(inbox).toContainText('Only at your computer: “Sign in”.')
+  await expect(button('Sign in')).toHaveCount(0)
+  for(const scheme of ['light','dark'] as const){await page.emulateMedia({colorScheme:scheme});await shot(page,'phone-inbox-full-'+scheme)}
+  await pick('Try this job again?')
+  await button('Cancel it').click()
+  expect(sent).toEqual([])
+  await button('Tap again to cancel this job').click()
+  await expect.poll(()=>sent).toEqual([{id:'held-parser-errors',answer:'cancel'}])
+  await button('“Try again” for all 3').click()
+  await expect.poll(()=>sent[1]).toEqual({id:'held-parser-errors,held-date-format,held-retry-logic',answer:'retry'})
+  await shot(page,'phone-inbox-same')
+  await pick('Should the export keep the old column names?')
+  await shot(page,'phone-inbox-asked')
+  await pick('Leave this pull request closed?')
+  await expect(inbox.getByRole('link',{name:'Open it'})).toHaveAttribute('href','https://example.test/pull/41')
+  await pick('Let this failed job go?')
+  await button('See what happened').click()
+  await expect(page.getByRole('dialog',{name:'dark-colors'})).toBeVisible()
+  await shut(page)
+
+  // While an answer is carried out there is nothing to tap. Then it says how that went.
+  list.entries=[{...several[0],doing:{says:'Checking…',since:0}}]
+  await soon(page,expect=>expect(inbox.getByRole('status')).toHaveText('Checking…'))
+  await expect(inbox.getByRole('button')).toHaveCount(0)
+  list.entries=[{...several[0],failed:'it still does not work'}]
+  await soon(page,expect=>expect(inbox.getByRole('alert')).toHaveText('That did not work: it still does not work'))
+  await expect(button('I signed in')).toBeVisible()
+  Object.assign(list,{entries:several.slice(0,1)})
+  await soon(page,expect=>expect(inbox.getByRole('alert')).toHaveCount(0))
+  for(const scheme of ['light','dark'] as const){await page.emulateMedia({colorScheme:scheme});await shot(page,'phone-inbox-one-'+scheme)}
+  Object.assign(list,{entries:[],more:{done:[{id:'x',says:'Codex works again on this computer.',at:0}]}})
+  await soon(page,expect=>expect(inbox).toHaveText('Codex works again on this computer.Nothing needs you.'))
+  list.more={}
+  await soon(page,expect=>expect(inbox).toHaveText('Nothing needs you.'))
+  for(const scheme of ['light','dark'] as const){await page.emulateMedia({colorScheme:scheme});await shot(page,'phone-inbox-empty-'+scheme)}
   await close();await server.stop()
 })
 

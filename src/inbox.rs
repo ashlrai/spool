@@ -271,6 +271,10 @@ impl Answer {
         Self::new("go", label, &[])
     }
 
+    fn goes(&self) -> bool {
+        self.run.is_empty() && self.says.is_none()
+    }
+
     /// What an agent hears when nobody wants to be asked.
     fn yourself(field: &Field) -> Self {
         Self {
@@ -615,10 +619,9 @@ pub(crate) fn by_itself(pool: &Pool, state: &Path, path: &Path) -> Result<()> {
     for entry in entries.iter().filter(|e| book.covers(e)) {
         let Some(answer) = entry.own() else { continue };
         let (count, last) = book.tried(&entry.id);
-        // What would only go is not in the list anyway.
-        let idle = answer.run.is_empty() && answer.says.is_none();
         let busy = book.doing(&entry.id).is_some();
-        if idle || busy || now() < last + PAUSES[count] {
+        // What would only go is not in the list anyway.
+        if answer.goes() || busy || now() < last + PAUSES[count] {
             continue;
         }
         // Counted first, so what breaks off here does not go on without end.
@@ -948,11 +951,20 @@ pub(crate) fn always(
         "Spool can answer only these by itself: {}",
         safe.join(", ")
     );
+    // What Spool let go meanwhile does not come back with the question.
+    let gone: Vec<_> = if on {
+        vec![]
+    } else {
+        let (book, entries) = everything(pool, state)?;
+        let went = |e: &Entry| e.kind == kind && book.covers(e) && e.own().is_some_and(Answer::goes);
+        entries.into_iter().filter(went).map(|e| e.id).collect()
+    };
     let kinds = Book::edit(state, |book| {
         if on {
             book.always.insert(kind.into());
         } else {
             book.always.remove(kind);
+            book.gone.extend(gone.into_iter().map(|id| (id, now())));
         }
         Ok(book.kinds())
     })?;

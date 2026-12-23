@@ -116,7 +116,7 @@ export type StarterProvider = 'codex'|'claude'|'devin'|'agy'
 export type Setup = {workspace:Workspace;enabled:string[];tracking:boolean;steps:{id:string;why:string;command:string;contacts:string[]}[]}
 export type Factory = {name:string;model:string;port:number|null;peers:string[];track:string[];connect:string[];glmModel:string;devinModel?:string;openaiModel?:string;anthropicModel?:string;allIn:boolean;followModels?:boolean}
 export type Sheet =
-  | {type:'access'|'work'|'add'|'command'|'route'|'phone'|'switch'}
+  | {type:'access'|'work'|'add'|'command'|'route'|'phone'|'switch'|'alone'}
   | {type:'factory';starter?:StarterProvider}
   | {type:'agent'; id:string; report?:TopologyReport|null}
   | {type:'node'; id:string; report:TopologyReport}

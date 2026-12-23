@@ -11,6 +11,7 @@ import { AddJob, LeaderOrder, NewFactory, Review, Settings, SetupGuide, WorkCont
 import { SwitchFactory } from './Factories'
 import { CheckRow, Detail, Dot, Empty, Host, JobName, Kbd, Modal, Spin, State, Status, Switch, WorkerLabel, WorkerMark, WorkerNames, ResourceName } from './ui'
 import { PhoneAccess } from './Phone'
+import { Alone } from './Inbox'
 import { NoteBar, NoteList, ReviseBar, takesNotes, useNotes } from './Notes'
 import { TraceView } from './Trace'
 import { Markdown } from './Reading'
@@ -289,6 +290,7 @@ export function Sheets({app,sheet}:{app:App;sheet:Sheet}){
     case 'setup':return <SetupGuide app={app} setup={sheet.setup}/>
     case 'keys':return <KeySheet app={app} {...sheet}/>
     case 'work':return <WorkControls app={app}/>
+    case 'alone':return <Alone app={app}/>
     case 'draft':return <Review app={app} draft={sheet.draft}/>
     case 'agent':return <AgentDetail app={app} id={sheet.id} report={sheet.report}/>
     case 'node':return <NodeDetail key={sheet.id} app={app} id={sheet.id} report={sheet.report}/>

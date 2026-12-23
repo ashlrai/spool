@@ -445,7 +445,7 @@ test('each state of a job says what it means and what to do',async({page,fixture
     ['left','The pool changed after it was added, so nobody takes it.']])await expect(row(id)).toContainText(why)
   // Nothing to explain: the word for its state says it all.
   for(const id of ['next','no-luck','done'])await expect(row(id).locator('small')).toBeEmpty()
-  // Home counts the same jobs. One that an earlier pool left behind is among them.
+  // One that an earlier pool left behind waits for a person as well.
   await page.getByRole('button',{name:/^Review/}).click()
   await expect(rows).toHaveText([/odd-check/,/left/])
   await expect(page.getByRole('button',{name:/^Review/})).toHaveText('Review'+2)
