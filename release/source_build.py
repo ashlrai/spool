@@ -367,7 +367,7 @@ class SourceBuild:
                     json.dump(receipt, out)
                     out.flush()
                     os.fsync(lease)
-            except BaseException as error:
+            except (OSError, SourceError) as error:
                 # A cache without locks or free space is not suitable either.
                 shutil.rmtree(name, ignore_errors=True, dir_fd=parent)
                 if isinstance(error, OSError):

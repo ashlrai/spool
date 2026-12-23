@@ -694,6 +694,17 @@ class SourceTests(unittest.TestCase):
                 self.assertEqual(list(cache.iterdir()), [])
 
     @unittest.skipUnless(os.name == "posix" and sys.version_info >= (3, 11), "macOS source build")
+    def test_an_interrupted_lease_setup_propagates_without_deleting_the_target(self):
+        self.prepare_targets()
+        Builder.unpack(self.source, TAG, SHA, self.output)
+        cache = self.root / "Library/Application Support/Spool/build-cache/v1"
+        with patch("fcntl.flock", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            with Builder.targets(self.root, self.output, {"sha": SHA, "tag": TAG}):
+                pass
+        self.assertIsNone(source._BUILD_LEASE.get())
+        self.assertEqual(len(list(cache.iterdir())), 1)
+
+    @unittest.skipUnless(os.name == "posix" and sys.version_info >= (3, 11), "macOS source build")
     def test_a_moved_target_parent_is_reported_as_unsafe_and_leaves_nothing(self):
         self.prepare_targets()
         Builder.unpack(self.source, TAG, SHA, self.output)
