@@ -672,6 +672,7 @@ class UpkeepTests(unittest.TestCase):
             {"tap": "another/cask"},
             {"version": "1.261211"},
             {"sha256": "no_check"},
+            {"sha256": None},
             {"depends_on": {"formula": ["unapproved"]}},
         ):
             with self.assertRaises(u.Refusal):

@@ -798,7 +798,8 @@ def validate_cask(install, cask, target):
     require(cask.get("token") == install.package and cask.get("tap") == "homebrew/cask")
     require(brew_version(install.tool, cask["version"]) == target, "plan_changed")
     require(cask.get("installed") == install.receipt, "plan_changed")
-    require(re.fullmatch("[a-f0-9]{64}", cask.get("sha256", "")), "unpinned_package")
+    checksum = cask.get("sha256")
+    require(isinstance(checksum, str) and re.fullmatch("[a-f0-9]{64}", checksum), "unpinned_package")
     require(not set(cask.get("depends_on", {})) - {"arch", "macos"}, "unexpected_package")
     found = 0
     for item in cask["artifacts"]:
