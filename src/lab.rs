@@ -463,7 +463,8 @@ pub fn experiment(
 ) -> Result<Value> {
     check_fresh(out)?;
     let round = load_round(pool, path, &mut BTreeSet::new())?;
-    trial(pool, state, permissions, round, out, incumbent, false)
+    let base = resolve_base(pool, incumbent)?;
+    trial(pool, state, permissions, round, out, base, false)
 }
 
 // A cycle has already seen these exact sources fail, so it sets `checked`.
@@ -473,11 +474,10 @@ fn trial(
     permissions: &crate::Permissions,
     round: Round,
     out: &Path,
-    incumbent: Option<Policy>,
+    base: Policy,
     checked: bool,
 ) -> Result<Value> {
     let start = Instant::now();
-    let base = resolve_base(pool, incumbent)?;
     let Round { train, test, floor } = round;
     let peak = preflight(pool, state, permissions, &base, &train, &test, checked)?;
     fs::create_dir(out).context("use a fresh experiment output directory")?;
@@ -809,19 +809,18 @@ pub fn cycle(
     for task in &work {
         check_work(pool, state, permissions, task)?;
     }
-    let base = resolve_base(pool, incumbent)?;
-    check_quota(pool, state, &base, &rounds[0].train, &rounds[0].test)?;
+    let mut policy = resolve_base(pool, incumbent)?;
+    check_quota(pool, state, &policy, &rounds[0].train, &rounds[0].test)?;
     for round in &rounds {
         for task in round.train.iter().chain(&round.test) {
             check_failing(pool, state, permissions, task)?;
         }
     }
     fs::create_dir(out).context("use a fresh cycle output directory")?;
-    let mut active = Some(base);
     let mut history = vec![];
     for (index, tasks) in rounds.into_iter().enumerate() {
         let round = out.join(format!("round-{}", index + 1));
-        let report = match trial(pool, state, permissions, tasks, &round, active, true) {
+        let report = match trial(pool, state, permissions, tasks, &round, policy, true) {
             Ok(report) => report,
             Err(err) => {
                 if index == 0 {
@@ -830,7 +829,7 @@ pub fn cycle(
                 return Err(err);
             }
         };
-        let policy: Policy = read(&round.join("active.json"))?;
+        policy = read(&round.join("active.json"))?;
         ensure!(
             hash(&policy)? == report["active_sha256"],
             "active policy changed"
@@ -839,9 +838,7 @@ pub fn cycle(
             "active_sha256":report["active_sha256"],"report":round.join("report.json")}));
         save(&out.join("history.json"), &history)?;
         save(&out.join("active.json"), &policy)?;
-        active = Some(policy);
     }
-    let policy = active.context("no policy")?;
     let prefix = hash(&out.canonicalize()?)?[..12].to_string();
     let mut receipts = vec![];
     let mut status = "already_passing";
