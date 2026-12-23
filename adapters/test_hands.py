@@ -236,6 +236,23 @@ with subprocess.Popen([server['command'], *server['args']], stdin=subprocess.PIP
         self.assertEqual((code, reply["edits"], reply["brief"]), (0, {}, "Fixed the sum. Ran the tests."))
         self.assertIn("Change nothing", self.seen["said"])
 
+    def test_a_reader_does_not_scan_the_copy_for_unkept_changes(self):
+        real = shutil.which("git")
+        log = self.home / "git.log"
+        wrapper = self.bin / "git"
+        wrapper.write_text(
+            f"#!{sys.executable}\n"
+            f"import os, pathlib, sys\n"
+            f"with pathlib.Path({str(log)!r}).open('a') as f:\n"
+            f"    f.write(' '.join(sys.argv[1:]) + '\\n')\n"
+            f"os.execv({real!r}, [{real!r}, *sys.argv[1:]])\n"
+        )
+        wrapper.chmod(0o755)
+        code, reply = self.work("pathlib.Path('sum.py').write_text('mine')", role="reader")
+        self.assertEqual((code, reply["edits"]), (0, {}))
+        scans = [line for line in log.read_text().splitlines() if "ls-files" in line]
+        self.assertEqual(len(scans), 0)
+
     def test_nothing_the_agent_leaves_for_git_runs(self):
         # It would run without the agent's sandbox, as the person.
         ran, trap = self.home / "ran", self.home / "trap"

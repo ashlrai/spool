@@ -1631,9 +1631,9 @@ def hands_request(args, request, tmp):
     if request["role"] == "writer" and not edits:
         raise EditRejected("nothing changed")
     # A reviewer should know when a change leans on a file that is not kept.
-    others = [name for name in changed() if name not in edits]
+    others = [name for name in changed() if name not in edits] if edits else []
     brief = text.strip()
-    if others and edits:
+    if others:
         brief += "\n\nAlso changed, but not kept: " + ", ".join(others[:20])
     return json.dumps({"brief": brief, "edits": edits}, ensure_ascii=False), tokens
 
