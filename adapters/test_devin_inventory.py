@@ -142,6 +142,10 @@ class DevinCatalogTests(unittest.TestCase):
             "Logged in\nPlan: Team\nSigned out",
             "Status: Logged in\nPlan: Max\nUnauthenticated",
             "Message: Logged in\nPlan: Max",
+            "Logged in\nPlan: Max\n\x1b[KPlan: Free",
+            "Logged in\nPlan: Max\n\x1b[2KNot authenticated",
+            "Logged in\nPlan: Max\n\x1b[2KExpired",
+            "Logged in\nPlan: Max\n\x1b[?25hSigned out",
         ):
             self.assertEqual(devin.parse_plan(text), "unknown", text)
 
@@ -582,6 +586,23 @@ class DevinCommandTests(unittest.TestCase):
             report, _ = devin.inventory()
             self.assertTrue(report["families"])
             self.assertEqual(len(self.args), 3)
+
+    def test_ineligible_plan_is_named_with_the_next_step(self):
+        for self.account, plan in (
+            ("Signed out\nPlan: Max", "unknown"),
+            (f"Logged in\nPlan: {PRIVATE}", "unknown"),
+            ("Logged in\nPlan: Free", "free"),
+        ):
+            with (
+                patch.object(sys, "argv", [devin.__file__, "--channels"]),
+                self.assertRaises(SystemExit) as stopped,
+            ):
+                runpy.run_path(devin.__file__, run_name="__main__")
+            self.assertEqual(
+                stopped.exception.code,
+                f"Devin plan is {plan}, not one of max, pro, team, teams; "
+                "run devin auth status, sign in with one of those plans and try again",
+            )
 
     def test_worker_checks_the_model_and_tier_again_before_every_dispatch(self):
         args = self.included_args()

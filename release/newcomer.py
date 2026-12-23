@@ -79,7 +79,7 @@ STEPS = {
 TITLE = "What people install does not work on every system"
 # What an issue or a comment said last, for the next run to compare with. Nothing
 # in a log can look like it, because every line of a log is indented.
-STATE = re.compile(r"^<!-- newcomer (.*) -->$", re.M)
+STATE = re.compile(r"^<!-- newcomer (.*) -->\r?$", re.M)
 ESCAPES = re.compile(r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b[\]PX^_][^\x07\x1b\n]*(?:\x07|\x1b\\)?|\x1b.")
 
 
@@ -280,8 +280,12 @@ def main(argv):
     options = parser.parse_args(argv)
     if options.command == "report":
         return report(options.folder)
-    newest = need("gh", "api", f"repos/{REPO}/releases/latest", "--jq", ".tag_name")
-    failed = attempt(Person(*SYSTEMS[options.system]), newest)
+    try:
+        newest = need("gh", "api", f"repos/{REPO}/releases/latest", "--jq", ".tag_name")
+        failed = attempt(Person(*SYSTEMS[options.system]), newest)
+    except RuntimeError as error:
+        # Without this, the issue could not say why there is no result.
+        failed = {"result": str(error)}
     Path("result.json").write_text(json.dumps({"system": options.system, "failed": failed}), encoding="utf-8")
     return "It fails: " + ", ".join(failed) if failed else None
 

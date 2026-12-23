@@ -119,13 +119,14 @@ def plain(text, limit):
     # Decode before stripping, twice, so an encoded tag cannot come back.
     for _ in range(2):
         text = html.unescape(text)
+        # Before the markup goes, or an invisible character inside a tag would hide it.
+        text = "".join(c for c in text if c.isspace() or unicodedata.category(c)[0] != "C")
         text = re.sub(r"(?is)<!--.*?(?:-->|\Z)|<(script|style|svg)\b.*?(?:</\1\s*>|\Z)", " ", text)
         text = re.sub(r"(?i)<li\b[^>]*>", "\n* ", text)
         text = re.sub(r"(?i)</?(?:p|div|br|h[1-6]|ul|ol|pre|tr|table)\b[^>]*>", "\n", text)
         text = re.sub(r"</?[A-Za-z!][^<>]{0,2000}(?:>|\Z)", "", text)
     text = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", text)
     text = re.sub(r"\[([^\[\]]{1,300})\]\([^()\s]*(?:\s+\"[^\"]*\")?\)", r"\1", text)
-    text = "".join(c for c in text if c == "\n" or unicodedata.category(c)[0] != "C")
     text = re.sub(r"[^\S\n]+", " ", text)
     text = re.sub(r" ?\n\s*", "\n", text).strip()
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
@@ -148,20 +149,17 @@ def when(text):
 
 def on_site(source, home, link):
     """Keep an https link with no login that stays on this publisher's page."""
-    parts = urlsplit(link)
-    base = urlsplit(home)
-    root = base.path.rstrip("/")
-    path = parts.path.rstrip("/")
+    parts, base = urlsplit(link), urlsplit(home)
+    below = (parts.path + "/").startswith(base.path.rstrip("/") + "/")
     # A prefix is not enough: releases/../evil leaves the publisher's page.
     # A browser also reads %2e as a dot and a backslash as a slash.
-    under = ".." not in re.split(r"[/\\]", unquote(path)) and (path == root or path.startswith(root + "/"))
+    under = below and ".." not in re.split(r"[/\\]", unquote(parts.path))
     same = parts.hostname == base.hostname and under
-    extra = parts.hostname is not None and parts.hostname == ALSO.get(source)
     return bool(
         parts.scheme == "https"
         and not parts.username
         and not parts.password
-        and (same or extra)
+        and (same or parts.hostname == ALSO.get(source, ""))
         and re.fullmatch(r"[!-~]{1,400}", link)
     )
 

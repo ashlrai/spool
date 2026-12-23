@@ -22,7 +22,7 @@ stop() {
 
 # Download a file of the release and compare it with the checksum named there.
 fetch() {
-  curl -fsSL -o "$1" "$from/download/$tag/$1" || stop "The download failed. Try again."
+  curl -fsSL --retry 3 -o "$1" "$from/download/$tag/$1" || stop "The download failed. Try again."
   [ "$($sum <"$1")" = "$(sed -n "s/ [ *]$1\$//p" SHA256SUMS)  -" ] ||
     stop "The download does not match its checksum. It was not installed."
 }
@@ -85,7 +85,7 @@ main() {
   room=$(mktemp -d)
   trap 'rm -rf "$room"' EXIT
   cd "$room"
-  curl -fsSL -o SHA256SUMS "$from/latest/download/SHA256SUMS" ||
+  curl -fsSL --retry 3 -o SHA256SUMS "$from/latest/download/SHA256SUMS" ||
     stop "Cannot read the newest release. Try again later, or see $from"
   name=$(sed -n "s/^[0-9a-f]* [ *]\(spool-v[0-9.]*-$system\)\$/\1/p" SHA256SUMS)
   [ -n "$name" ] || stop "The newest release has no file for $system. $build"

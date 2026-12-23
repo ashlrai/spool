@@ -1,5 +1,6 @@
 """Offline sign-in fixtures. No real provider, profile or credential access."""
 
+import importlib.util
 import io
 import json
 import os
@@ -117,6 +118,21 @@ class Readiness(unittest.TestCase):
                                      [("--version",), ("--help",), (group, "--help"), last][:stop+1])
                     self.assertTrue(all(call.args[0] == exe for call in run.call_args_list))
 
+    def test_each_probe_starts_in_an_empty_folder(self):
+        self.stub("codex")
+        steps = iter([VERSIONS["codex"], "Usage: codex\nCommands:\n  login  Sign in",
+                      "Usage: codex login\nCommands:\n  status  Show status", "Logged in using ChatGPT"])
+        seen = []
+
+        def fake(exe, tool, args, folder, deadline):
+            seen.append([path.name for path in folder.iterdir()])
+            (folder / "settings.json").touch()
+            return 0, next(steps)
+
+        with patch.object(access, "run", side_effect=fake):
+            self.assertEqual(access.inspect("codex", 100), IN)
+        self.assertEqual(seen, [[], [], [], []])
+
     def test_missing_and_unverified_providers_never_start_a_prompt(self):
         with patch.object(access, "run") as run:
             self.assertEqual(access.observe()["providers"], {tool: MISSING for tool in access.PROVIDERS})
@@ -202,6 +218,18 @@ class Readiness(unittest.TestCase):
         with patch.object(access, "SEARCH", (blocked, self.root)), patch.object(Path, "is_file", is_file):
             self.assertEqual(access.executable("codex"), exe)
             self.assertIsNone(access.executable("claude"))
+
+    def test_repeated_path_entries_are_searched_once(self):
+        folders = [self.root / "first", self.root / "second"]
+        spec = importlib.util.spec_from_file_location("fresh_access", access.__file__)
+        fresh = importlib.util.module_from_spec(spec)
+        with patch.dict(os.environ, PATH=os.pathsep.join(map(str, folders * 3))):
+            spec.loader.exec_module(fresh)
+        with patch.object(os.path, "isfile", return_value=False) as is_file:
+            self.assertIsNone(fresh.executable("codex"))
+        checked = [call.args[0] for call in is_file.call_args_list]
+        self.assertEqual(len(checked), len(set(checked)))
+        self.assertEqual(list(dict.fromkeys(path.parent for path in checked)), folders)
 
     @unittest.skipIf(access.WINDOWS, "POSIX symlink")
     def test_macos_status_protects_the_target_of_a_symlinked_home(self):

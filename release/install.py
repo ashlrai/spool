@@ -186,6 +186,9 @@ def fetch(url, limit, file=None):
                     body.extend(chunk)
                 else:
                     file.write(chunk)
+            # read1() reports a connection closed too early as an ordinary end.
+            require(file is not None or response.headers.get("Content-Length") in (None, str(total)),
+                    "network_error")
     except HTTPError as error:
         if error.code == 404 and url.endswith("/releases/latest"):
             return None
@@ -845,7 +848,9 @@ class Installer:
             require(not active, "already_managed")
         else:
             require(active and active.get("adopted"), "not_adopted")
-            require(not self.state["staged"], "update_staged")
+            # An older staged release can no longer be installed, so it must not block this.
+            staged = self.state["staged"]
+            require(not staged or tag_version(tag) > tag_version(staged["tag"]), "update_staged")
             require(self.managed and active["payload"] == replace, "destination_changed")
             require(tag_version(tag) > tag_version(active["tag"]), "version_not_newer")
             if app:

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import Future, TimeoutError as FutureTimeout, wait
+from contextlib import closing
 from dataclasses import dataclass
 import hashlib
 import http.client
@@ -168,19 +169,21 @@ def trust():
     return context
 
 
-def public(host, path):
+def get(conn, path):
     # No ambient proxy, cookies, bearer token, user-supplied URL or redirects.
-    conn = http.client.HTTPSConnection(host, timeout=8, context=trust())
-    try:
-        conn.request("GET", path, headers={"User-Agent": "Spool-Upkeep/1"})
-        response = conn.getresponse()
-        require(response.status == 200, "release_unavailable")
+    conn.request("GET", path, headers={"User-Agent": "Spool-Upkeep/1"})
+    response = conn.getresponse()
+    require(response.status == 200, "release_unavailable")
+    return response
+
+
+def public(host, path):
+    with closing(http.client.HTTPSConnection(host, timeout=8, context=trust())) as conn:
+        response = get(conn, path)
         raw = read_bounded(response)
         require(len(raw) <= LIMIT, "release_unavailable")
         require(not isinstance(response.length, int) or response.length <= 0, "release_unavailable")
         return raw
-    finally:
-        conn.close()
 
 
 def command(argv, cwd, *, env=None, timeout=8, mutate=False, include_errors=False, package_files=False):
@@ -850,11 +853,8 @@ def fetch_package(source, output, deadline):
     if path.endswith(".tar.gz"):
         publisher = public(host, path + ".sha256").decode("ascii").strip()
         require(publisher == f"{expected}  agent-cli-package.tar.gz", "checksum_mismatch")
-    conn = http.client.HTTPSConnection(host, timeout=15, context=trust())
-    try:
-        conn.request("GET", path, headers={"User-Agent": "Spool-Upkeep/1"})
-        response = conn.getresponse()
-        require(response.status == 200, "release_unavailable")
+    with closing(http.client.HTTPSConnection(host, timeout=15, context=trust())) as conn:
+        response = get(conn, path)
         header = response.getheader("Content-Length", "")
         require(isinstance(header, str) and re.fullmatch("[0-9]{1,12}", header), "unsupported_package")
         length = int(header)
@@ -868,8 +868,6 @@ def fetch_package(source, output, deadline):
                 digest.update(block)
                 package.write(block)
         require(digest.hexdigest() == expected, "checksum_mismatch")
-    finally:
-        conn.close()
 
 
 def current_user(path, *, directory=False):
@@ -961,6 +959,7 @@ def mac_policy(install, cwd):
 
 def validate_zip(archive, expected):
     import posixpath
+    import unicodedata
     import zipfile
 
     # Preserve the vendor's framework symlinks with ditto. Validate every
@@ -971,17 +970,19 @@ def validate_zip(archive, expected):
     with zipfile.ZipFile(archive) as z:
         for item in z.infolist():
             name = item.filename.rstrip("/")
+            # macOS volumes usually ignore case and Unicode composition in names.
+            key = unicodedata.normalize("NFD", name).casefold()
             parts = name.split("/")
             total += item.file_size
             require(
                 len(names) < 60_000
-                and name not in names
+                and key not in names
                 and total <= MAX_INSTALL
                 and parts[0] == expected
                 and all(p not in ("", ".", "..") for p in parts),
                 "unsupported_package",
             )
-            names.add(name)
+            names.add(key)
             mode = item.external_attr >> 16
             if stat.S_ISLNK(mode):
                 require(item.file_size < 4096 and parts[0] == expected)
@@ -991,7 +992,7 @@ def validate_zip(archive, expected):
                 # A ".." after a name can follow another link, unlike the text above.
                 climbs = [p.split("/").count("..") for p in (dest, posixpath.normpath(dest))]
                 require(climbs[0] == climbs[1], "unsupported_package")
-                links.add(name)
+                links.add(key)
             else:
                 require(stat.S_ISREG(mode) or stat.S_ISDIR(mode), "unsupported_package")
     for name in names:

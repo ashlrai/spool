@@ -349,9 +349,13 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
         return Ok(hold("invalid_paths"));
     }
     let _lease = crate::upkeep::using_tools(&state)?;
-    // A claimed message can never be posted again. Do not start an
-    // interpreter only to learn that from the same ledger.
-    if matches!(opts.action, Action::Post(_))
+    // A claimed message can never be posted again, nor checked for a first
+    // post. Do not start an interpreter only to learn that from the same ledger.
+    let unclaimed_only = matches!(
+        opts.action,
+        Action::Post(_) | Action::Check { pending: false, .. }
+    );
+    if unclaimed_only
         && load(pool, &state)
             .ok()
             .flatten()
@@ -362,10 +366,12 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
     let was_delivered =
         matches!(opts.action, Action::Reconcile { .. }) && delivered(pool, &state, scope, &opts.id);
     let result = invoke(path, scope, &opts.id, &args, &token)
-        .and_then(|out| accepted(pool, &state, &opts, scope, out));
-    // The adapter can stop after recording the receipt but before printing
-    // it. The ledger, not the lost output, proves this delivery.
-    if result.is_none()
+        .and_then(|out| accepted(pool, &state, &opts, scope, out))
+        .unwrap_or_else(|| hold("unavailable"));
+    // The adapter can stop or report unavailable after recording the receipt
+    // but before printing it. The ledger, not the lost output, proves this
+    // delivery.
+    if result["state"] == "unavailable"
         && matches!(opts.action, Action::Post(_) | Action::Reconcile { .. })
         && !was_delivered
         && delivered(pool, &state, scope, &opts.id)
@@ -376,5 +382,5 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
             id: opts.id,
         }));
     }
-    Ok(result.unwrap_or_else(|| hold("unavailable")))
+    Ok(result)
 }

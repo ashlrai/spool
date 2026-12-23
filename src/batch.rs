@@ -263,6 +263,8 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
         );
     }
     let base = options.file.parent().unwrap();
+    // A bare file name has an empty parent, which cannot be resolved.
+    let home = base.join(".").canonicalize()?;
     let mut seen = BTreeSet::new();
     let mut missions = vec![];
     for job in &batch.jobs {
@@ -276,6 +278,16 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             );
         }
         let path = base.join(&job.mission);
+        // A mission names files to send and a command to run. Resolve links
+        // before reading it, so a batch cannot reach another project.
+        let real = path
+            .canonicalize()
+            .with_context(|| format!("cannot find the mission of job {}", job.id))?;
+        ensure!(
+            real.starts_with(&home),
+            "mission of job {} is outside the batch file's folder",
+            job.id
+        );
         missions.push((read::<Mission>(&path)?, path));
     }
     let mut tasks = vec![];

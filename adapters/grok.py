@@ -562,6 +562,9 @@ def artifact(spec, raw):
     # Status reports any failure here as an invalid artifact, without a reason.
     require(isinstance(raw, str) and len(raw.encode()) <= 4096)
     value = decode(raw.encode())
+    # A misled worker may repeat the key. Compare decoded text, so escapes cannot hide it.
+    key = os.environ.get(KEY)
+    require(not key or key not in encoded(value).decode())
     if spec["challenge"]:
         require(
             set(value) == {"version", "challenge", "values"}
@@ -620,6 +623,8 @@ def status(root, key, usage, out):
     require(not out or not out.name.lower().endswith((".intent.json", ".run.json")), "arguments")
     # An existing file is never replaced, so refuse it before any request.
     require(not out or not os.path.lexists(out), "already_exists")
+    # Name a missing directory now, so a finished result is not read and then lost.
+    require(not out or out.parent.is_dir(), "output_directory_missing")
     approved = intent(root, key)
     request = approved["request"]
     agent_id = request["agentId"]

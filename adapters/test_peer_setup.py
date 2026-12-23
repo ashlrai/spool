@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -131,6 +132,21 @@ class PeerSetupTests(unittest.TestCase):
         finally:
             os.close(fd)
         self.assertFalse(self.worker.exists())
+
+    def test_brief_lock_overlap_is_waited_out(self):
+        import fcntl
+        self.folder.mkdir(mode=0o700)
+        fd = os.open(self.folder, os.O_DIRECTORY | os.O_RDONLY)
+        try:
+            with patch.object(time, "sleep", side_effect=lambda _: fcntl.flock(fd, fcntl.LOCK_UN)) as sleep:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.call("missing")
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                self.call("installed", "absent", PAYLOAD, current=AFTER)
+            self.assertEqual(sleep.call_count, 2)
+        finally:
+            os.close(fd)
+        self.assertEqual(self.worker.read_bytes(), NEW)
 
     def test_check_never_offers_a_write_the_folder_would_refuse(self):
         if os.geteuid() == 0:
@@ -284,6 +300,28 @@ class PeerSetupTests(unittest.TestCase):
             return value
 
         with patch.object(peer, "read", interrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.call("unsafe", BEFORE, PAYLOAD)
+        self.assertEqual(self.worker.read_bytes(), OLD)
+        self.assertEqual(self.backup.read_bytes(), OLD)
+        self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})
+        self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        self.assertEqual(self.worker.read_bytes(), NEW)
+
+    def test_interrupt_as_rename_returns_is_undone_and_can_retry(self):
+        original = peer.move
+
+        def interrupt(fd, src, dest, exchange):
+            original(fd, src, dest, exchange)
+            if dest == "worker.py":
+                raise KeyboardInterrupt()
+
+        with patch.object(peer, "move", interrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.call("unsafe", "absent", PAYLOAD)
+            self.assertEqual(list(self.folder.iterdir()), [])
+            self.worker.write_bytes(OLD)
+            self.worker.chmod(0o755)
             with self.assertRaises(KeyboardInterrupt):
                 self.call("unsafe", BEFORE, PAYLOAD)
         self.assertEqual(self.worker.read_bytes(), OLD)

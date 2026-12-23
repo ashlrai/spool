@@ -172,12 +172,21 @@ impl Lookahead<'_> {
             return Ok(());
         }
         // A damaged job is held at its turn, so the one behind it is next.
+        // The same goes for a job that has only used-up plans.
         let mut peers = self
             .entries
             .iter()
             .take(MAX_PEERS)
             .skip_while(|peer| Task::load(queue, (*peer).clone()).is_err())
-            .map(|peer| candidates(queue, peer, pool, engine.permissions, ledger));
+            .map(|peer| candidates(queue, peer, pool, engine.permissions, ledger))
+            .skip_while(|actions| {
+                actions.as_ref().is_some_and(|all| {
+                    all.iter().all(|a| {
+                        let costs = pace::costs(pool, ledger, at, a);
+                        costs.iter().any(|(_, left, cost)| left < cost)
+                    })
+                })
+            });
         let Some(first) = peers.next() else {
             return Ok(());
         };

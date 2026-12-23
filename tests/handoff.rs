@@ -598,6 +598,29 @@ fn oversized_feedback_skips_unusable_team_before_spending_or_waiting() {
 }
 
 #[test]
+fn a_job_that_fits_no_agent_says_what_to_change() {
+    let mut f = Fixture::new();
+    f.mission["allow_resources"] = json!(["review", "primary", "backup"]);
+    // The plan fits. The approved hint does not.
+    for writer in ["primary", "backup"] {
+        f.pool["resources"][writer]["context_bytes"] = json!(158);
+    }
+    assert_eq!(f.run(1)["status"], "failed");
+    let detail = event(&f, "live", "context_exhausted");
+    let why = detail["why"].as_str().unwrap();
+    for part in ["no agent left has room", "context_bytes", "new job"] {
+        assert!(why.contains(part), "{why}");
+    }
+
+    // Doing what it says is enough.
+    f.pool["resources"]["backup"]["context_bytes"] = json!(8192);
+    fs::write(f.dir.path().join("backup"), "solo").unwrap();
+    let args = ["run", "mission.json", "--id", "new", "--live", "--all-in"];
+    assert_eq!(f.cli(&args, 0)["status"], "verified");
+    assert_eq!(f.calls(), "backup\n");
+}
+
+#[test]
 fn a_context_compatible_writer_on_cooldown_still_allows_resume() {
     let mut f = Fixture::new();
     f.add_long_review();
@@ -1832,4 +1855,41 @@ fn an_unaffordable_backup_reports_budget_exhausted_after_solo_rejection() {
     assert!(f.invoke(&["trace", "live"], 0).contains("budget_exhausted"));
     assert_eq!(f.resume(1), out);
     assert_eq!(f.calls(), "primary\n");
+}
+
+#[test]
+fn a_missing_api_grant_on_a_reader_cannot_abort_resume() {
+    let mut f = Fixture::mirrored_team();
+    f.mission["allow_resources"] = json!(["review", "primary"]);
+    f.pool["resources"]["review"]["group"] = json!("other");
+    f.pool["windows"] = json!({"short":{"kind":"periodic","limit":1,"seconds":1}});
+    f.pool["groups"]["other"]["windows"] = json!(["short"]);
+    fs::write(f.dir.path().join("review"), "stop").unwrap();
+    fs::write(f.dir.path().join("primary"), "fixed").unwrap();
+    let granted = |op, code| {
+        f.cli(
+            &[
+                op,
+                "mission.json",
+                "--id",
+                "live",
+                "--live",
+                "--all-in",
+                "--allow",
+                "api",
+            ],
+            code,
+        )
+    };
+    let paused = granted("run", 1);
+    assert_eq!(paused["status"], "paused");
+    assert_eq!(paused["units"], 1);
+    fs::remove_file(f.dir.path().join("review")).unwrap();
+    next_second();
+    assert_eq!(f.resume(1), paused);
+    assert_eq!(f.calls(), "review\n");
+    let done = granted("resume", 0);
+    assert_eq!(done["status"], "verified");
+    assert_eq!(done["units"], 3);
+    assert_eq!(f.calls(), "review\nreview\nprimary\n");
 }

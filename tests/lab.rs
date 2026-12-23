@@ -173,6 +173,39 @@ fn an_unchanged_route_is_confirmed_with_one_run_instead_of_two() {
 }
 
 #[test]
+fn challenger_quota_skips_the_control_action_that_confirmation_reuses() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    // Too little quota, so this only writes the files.
+    assert!(!run(root, false, 3, false).status.success());
+    let mut pool: Value =
+        serde_json::from_slice(&fs::read(root.join("pool.json")).unwrap()).unwrap();
+    pool["resources"]["first"]["units"] = json!(3);
+    pool["groups"]["cpu"]["limit"] = json!(8);
+    fs::write(root.join("pool.json"), pool.to_string()).unwrap();
+    for name in ["train.json", "test.json"] {
+        let mut mission: Value =
+            serde_json::from_slice(&fs::read(root.join(name)).unwrap()).unwrap();
+        mission["budget"] = json!(3);
+        mission["attempts"] = json!(1);
+        fs::write(root.join(name), mission.to_string()).unwrap();
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .args(["experiment", "spec.json", "--out", "result"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let ledger: Value =
+        serde_json::from_slice(&fs::read(root.join(".spool/capacity.json")).unwrap()).unwrap();
+    assert_eq!(ledger["spent"], json!({"cpu":8}));
+}
+
+#[test]
 fn a_winning_policy_becomes_the_next_control_and_ties_do_not_replace_it() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

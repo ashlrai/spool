@@ -413,7 +413,12 @@ def api(auth, method, params):
         return dict(messages=[])
     return dict(messages=[dict(ts=stamp),dict(ts=reply,thread_ts=stamp,text='HANDOFF_REPLY')],has_more=True)
 fixture['api'] = api
+if mode == 'withheld':
+    sys.stdout = open(os.devnull, 'w')
 code = fixture['main']()
+if mode == 'withheld':
+    os.write(1, json.dumps(dict(state='unavailable', check_local_receipt=True)).encode())
+    os._exit(2)
 if mode == 'stopped':
     os._exit(1)
 sys.exit(code)
@@ -813,6 +818,33 @@ sys.exit(code)
     }
 
     #[test]
+    fn a_claimed_message_is_not_checked_again_by_starting_the_adapter() {
+        for (mode, code) in [("ok", 0), ("lost", 1)] {
+            let f = Fixture::simulated();
+            assert_eq!(f.call("check", "ok", 0)["state"], "connected");
+            f.call(&f.post(), mode, code);
+            let count = |name: &str| {
+                fs::read_to_string(f.root.path().join("runtime").join(name))
+                    .unwrap()
+                    .lines()
+                    .count()
+            };
+            let methods = count("methods");
+            for action in ["check", "check", "check --labels"] {
+                assert_eq!(f.call(action, "ok", 1), hold("local_hold"));
+            }
+            assert_eq!(count("starts"), 2);
+            assert_eq!(count("methods"), methods);
+            // An unresolved attempt can still be checked for its sender.
+            if mode == "lost" {
+                assert_eq!(f.call("check --pending", "ok", 0)["state"], "connected");
+                assert_eq!(count("starts"), 3);
+            }
+            assert_eq!(f.attempts(), 1);
+        }
+    }
+
+    #[test]
     fn a_recorded_post_is_delivered_even_when_the_adapter_stops_early() {
         let f = Fixture::simulated();
         assert_eq!(
@@ -840,6 +872,29 @@ sys.exit(code)
         assert_eq!(f.get("bus status")["deliveries"][0]["state"], "delivered");
         assert_eq!(f.call(&reconcile, "stopped", 1), hold("unavailable"));
         assert_eq!(f.attempts(), 1);
+    }
+
+    #[test]
+    fn a_recorded_delivery_outranks_an_unavailable_adapter_report() {
+        for reconciled in [false, true] {
+            let f = Fixture::simulated();
+            let action = if reconciled {
+                assert_eq!(f.call(&f.post(), "lost", 1), hold("unavailable"));
+                let stamp = fs::read_to_string(f.root.path().join("runtime/submitted")).unwrap();
+                format!(
+                    "reconcile --sender {SENDER} --expect {} --timestamp {stamp}",
+                    f.digest
+                )
+            } else {
+                f.post()
+            };
+            assert_eq!(
+                f.call(&action, "withheld", 0),
+                json!({"version":1,"pool_sha256":f.pool,"id":"handoff","state":"delivered"})
+            );
+            assert_eq!(f.get("bus status")["deliveries"][0]["state"], "delivered");
+            assert_eq!(f.attempts(), 1);
+        }
     }
 
     #[test]

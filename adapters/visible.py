@@ -175,7 +175,9 @@ _BUTTONS = r"""
         const name = text(b);
         if ([name, b.getAttribute('aria-label') || ''].some(v =>
             /^(?:(?:go to )?(?:next|previous|first|last)(?: page)?|(?:show|load) more)$/i.test(v))) return '';
-        if (name && name.length <= 128 && !b.closest('table')) accounts.push(name);
+        // An open menu offers other accounts. Only a button outside it can name this one.
+        if (name && name.length <= 128 &&
+            !b.closest('table,[role="menu"],[role="listbox"]')) accounts.push(name);
         if (accounts.length > 64) return '';
     }
 """
@@ -405,22 +407,20 @@ def observe(argv):
 def main(argv):
     try:
         print(json.dumps(observe(argv), separators=(",", ":")))
+        return 0
     except _ExpiredReset:
-        print("The reset time has passed. Set --reset-at to a future Unix timestamp "
-              "and retry.", file=sys.stderr)
-        return 1
+        problem = ("The reset time has passed. Set --reset-at to a future Unix timestamp "
+                   "and retry.")
     except _ReadFailed:
-        print("The browser read failed. Open the --url page in the front tab, allow "
-              "Automation and JavaScript from Apple Events, and retry.", file=sys.stderr)
-        return 1
+        problem = ("The browser read failed. Open the --url page in the front tab, allow "
+                   "Automation and JavaScript from Apple Events, and retry.")
     except subprocess.TimeoutExpired:
-        print("The browser did not answer in time. Check for a macOS permission prompt "
-              "or a hung browser and retry.", file=sys.stderr)
-        return 1
+        problem = ("The browser did not answer in time. Check for a macOS permission prompt "
+                   "or a hung browser and retry.")
     except Exception:
-        print("No observation. Check the focused usage page, label and options.", file=sys.stderr)
-        return 1
-    return 0
+        problem = "No observation. Check the focused usage page, label and options."
+    print(problem, file=sys.stderr)
+    return 1
 
 
 if __name__ == "__main__":

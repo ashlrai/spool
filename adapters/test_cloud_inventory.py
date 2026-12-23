@@ -9,7 +9,7 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import cloud_inventory as cloud
 
@@ -298,6 +298,27 @@ class InventoryTests(unittest.TestCase):
                 patch.object(cloud, "executable",
                              side_effect=lambda name: self.root / name if name == "codex" else None):
             row = cloud.report()["providers"]["codex"]
+        self.assertEqual(row, {**cloud.empty("ok"), "cli_version": "0.179.0"})
+
+    def test_slow_first_start_does_not_fail_the_cli(self):
+        needs = iter(((6, b"codex-cli 0.179.0"), (1, b"Usage: codex [OPTIONS]")))
+        child = Mock(returncode=0)
+        child.wait.return_value = 0
+
+        def background(read):
+            seconds, body = next(needs)
+
+            def result(timeout):
+                if timeout < seconds:
+                    raise FutureTimeout()
+                return body
+
+            return Mock(result=result)
+
+        with patch.object(cloud, "background", background), \
+                patch.object(subprocess, "Popen", return_value=child), \
+                patch.object(cloud, "executable", return_value=self.root / "codex"):
+            row = cloud.probe("codex", time.monotonic() + 16)
         self.assertEqual(row, {**cloud.empty("ok"), "cli_version": "0.179.0"})
 
     def test_crlf_help_output_is_parsed(self):

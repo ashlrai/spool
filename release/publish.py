@@ -192,7 +192,7 @@ def publish(given, every=0):
     elif (release and not release["draft"]) or (at and at != head):
         # That version is taken. A tag never moves to other source.
         new = successor(version(ROOT))
-        while tagged("v" + new):
+        while "v" + new in known or tagged("v" + new):
             new = successor(new)
         tag, release, at = "v" + new, known.get("v" + new), None
         head = commit(f"Spool {tag}", VERSIONED, lambda: bump(ROOT, new))
@@ -214,17 +214,16 @@ def publish(given, every=0):
             run("git", "push", "--quiet", "origin", f"refs/tags/{tag}", timeout=300)
         begun = newest("release.yml", head, "workflow_dispatch")
         ended = begun and begun["conclusion"]
+        last = None
         # Also when it ended well, but somebody deleted the draft that it left.
         if not begun or ended and (ended != "success" or not drafted(tag)):
             last = begun["id"] if begun else 0
             run("gh", "workflow", "run", "release.yml", "--repo", REPO, "--ref", "main", "-f", f"tag={tag}")
 
-            def look():
-                row = newest("release.yml", head, "workflow_dispatch")
-                return row if row and row["id"] != last else None
-        else:
-            def look():
-                return newest("release.yml", head, "workflow_dispatch")
+        def look():
+            # A build started here has another id than the last one.
+            row = newest("release.yml", head, "workflow_dispatch")
+            return row if row and row["id"] != last else None
         wait("the packages", look, 90)
         release = drafted(tag)
     if release and not release["draft"]:
