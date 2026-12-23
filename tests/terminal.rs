@@ -1247,6 +1247,32 @@ fn a_broken_version_symlink_is_reported_as_unreadable_in_changelog() {
 }
 
 #[test]
+fn a_version_symlink_is_neither_read_nor_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("elsewhere.json");
+    let said = r#"{"now":"0.1.8","before":null}"#;
+    fs::write(&target, said).unwrap();
+    let file = dir.path().join("config/spool/version.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&target, &file).unwrap();
+    let (code, shown) = run(dir.path(), false, &["changelog", "--json"]);
+    assert_eq!(code, 0, "{shown}");
+    let report: Value = serde_json::from_str(&shown).unwrap();
+    assert_eq!(report["before"], Value::Null);
+    assert!(
+        report["unreadable"]
+            .as_str()
+            .unwrap()
+            .ends_with("version.json")
+    );
+    assert_eq!(
+        run(dir.path(), false, &["init", "team", "--model", "tiny"]).0,
+        0
+    );
+    assert_eq!(fs::read_to_string(&target).unwrap(), said);
+}
+
+#[test]
 fn a_broken_words_symlink_is_reported_as_an_error() {
     let dir = tempfile::tempdir().unwrap();
     let (code, shown) = run(dir.path(), false, &["up", "demo"]);

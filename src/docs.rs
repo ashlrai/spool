@@ -724,10 +724,15 @@ impl Versions {
     /// nobody knows which version worked here before, and `spool changelog` says so.
     fn load() -> (Self, Option<PathBuf>) {
         let file = Self::file().ok();
-        let said = file.as_ref().and_then(|file| read::<Self>(file).ok());
+        let meta = file.as_ref().and_then(|file| file.symlink_metadata().ok());
+        let link = meta.as_ref().is_some_and(|meta| meta.file_type().is_symlink());
+        let said = file
+            .as_ref()
+            .filter(|_| !link)
+            .and_then(|file| read::<Self>(file).ok());
         // No file is a first start. One that is there and cannot be read
         // lost the version that worked here.
-        let unreadable = file.filter(|file| file.symlink_metadata().is_ok() && said.is_none());
+        let unreadable = file.filter(|_| meta.is_some() && (link || said.is_none()));
         let last = said.unwrap_or_default();
         if last.now == VERSION {
             return (last, unreadable);
@@ -746,10 +751,13 @@ impl Versions {
 /// Writes down that this version works here. Work never waits for this and
 /// never fails with it.
 pub(crate) fn seen() {
-    if let Ok(file) = Versions::file()
-        && read::<Versions>(&file).map_or(true, |last| last.now != VERSION)
-    {
-        let _ = save(&file, &Versions::load().0);
+    if let Ok(file) = Versions::file() {
+        let link = file
+            .symlink_metadata()
+            .is_ok_and(|meta| meta.file_type().is_symlink());
+        if !link && read::<Versions>(&file).map_or(true, |last| last.now != VERSION) {
+            let _ = save(&file, &Versions::load().0);
+        }
     }
 }
 
