@@ -189,7 +189,9 @@ impl Names {
         let known = self.0.get(&fold(core))?;
         let name = known.first().filter(|_| known.len() == 1)?;
         // A plain word is right as it was said, or was only meant as a word.
-        let plain = name.chars().skip(1).all(char::is_lowercase) && fold(name) == fold(core);
+        let plain = !core.contains(' ')
+            && name.chars().skip(1).all(char::is_lowercase)
+            && fold(name) == fold(core);
         // Paths, links and addresses mean what they say. Between two words
         // there is only a space.
         let exact =
