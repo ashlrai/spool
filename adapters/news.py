@@ -21,6 +21,7 @@ import http.client
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -448,10 +449,22 @@ def advisories(path, fixes=False):
             "findings": findings}
 
 
-def repair_command(root, args, *, capture=False, check=True):
+def repair_command(root, args, *, capture=False, check=True, timeout=240):
     try:
-        result = subprocess.run(args, cwd=root, stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL, timeout=240, check=False)
+        with subprocess.Popen(args, cwd=root, stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, start_new_session=os.name == "posix") as child:
+            try:
+                stdout, _ = child.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                if os.name == "posix":
+                    try:
+                        os.killpg(child.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                else:
+                    child.kill()
+                raise
+            result = subprocess.CompletedProcess(args, child.returncode, stdout)
     except (OSError, subprocess.TimeoutExpired):
         raise ValueError(f"could not finish {' '.join(args[:2])}") from None
     if check and result.returncode:
