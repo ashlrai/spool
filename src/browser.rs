@@ -397,7 +397,9 @@ fn link(opts: Link, register: bool) -> Result<Value> {
             if !read::<Value>(&path).is_ok_and(|entry| entry == expected) {
                 let _ = fs::remove_file(&host);
             }
-            if path.symlink_metadata().is_ok() {
+            if e.downcast_ref::<tempfile::PersistError>()
+                .is_some_and(|err| err.error.kind() == std::io::ErrorKind::AlreadyExists)
+            {
                 anyhow::bail!(
                     "a {} host is already registered; run `spool browser status --browser {}` to inspect or unregister it first",
                     opts.browser,
