@@ -451,6 +451,85 @@ printf '{"workspace_root":"%s","packages":[{"manifest_path":"%s/Cargo.toml","dep
     let report: Value = serde_json::from_slice(&batch.stdout).unwrap();
     assert_eq!(report["checked"], 0);
     assert_eq!(report["repairs"], json!([]));
+    fs::write(
+        root.path().join("improve.json"),
+        r#"{"version":1,"repo":".","budget":1,"cargo_repairs":"dependencies",
+            "areas":[{"id":"dependencies","files":["Cargo.toml","Cargo.lock"],
+                      "tests":["src/lib.rs"],"test":["cargo","test"]}]}"#,
+    )
+    .unwrap();
+    let improve = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root.path())
+        .env("PATH", &path)
+        .env("RUSTUP_HOME", "fixture-rustup")
+        .env("RUSTUP_TOOLCHAIN", "fixture-toolchain")
+        .args(["improve", "repairs", "improve.json"])
+        .output()
+        .unwrap();
+    assert!(
+        improve.status.success(),
+        "{}",
+        String::from_utf8_lossy(&improve.stderr)
+    );
+    let report: Value = serde_json::from_slice(&improve.stdout).unwrap();
+    assert_eq!(report["checked"], 0);
+    assert_eq!(report["proposed"], 0);
+    assert_eq!(report["proposals"], json!([]));
+    assert!(!root.path().join(".spool").exists());
+}
+
+#[test]
+#[cfg(unix)]
+fn pypi_repair_dispatches_both_modes_without_a_pool_or_network() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("Pipfile"), "[packages]\n").unwrap();
+    fs::write(
+        root.path().join("Pipfile.lock"),
+        r#"{"_meta":{"pipfile-spec":6,"sources":[{"name":"pypi","url":"https://pypi.org/simple","verify_ssl":true}]},"default":{},"develop":{}}"#,
+    )
+    .unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &["add", "Pipfile", "Pipfile.lock"],
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-qm",
+            "Fixture",
+        ],
+    ] {
+        assert!(
+            Command::new("git")
+                .current_dir(root.path())
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(root.path())
+            .args(["news", "repair", ".", "--ecosystem", "pypi"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let single = run(&["missing", "OSV-fixture", "1.1"]);
+    assert!(!single.status.success());
+    assert!(String::from_utf8_lossy(&single.stderr).contains("exact direct public PyPI pin"));
+    let batch = run(&["--all"]);
+    assert!(
+        batch.status.success(),
+        "{}",
+        String::from_utf8_lossy(&batch.stderr)
+    );
+    let report: Value = serde_json::from_slice(&batch.stdout).unwrap();
+    assert_eq!(report["checked"], 0);
+    assert_eq!(report["repairs"], json!([]));
     assert!(!root.path().join(".spool").exists());
 }
 

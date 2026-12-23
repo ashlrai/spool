@@ -172,17 +172,36 @@ pub struct Repair {
     fixed: Option<String>,
     /// The dependency ecosystem to repair.
     #[arg(long, value_enum, default_value = "npm")]
-    ecosystem: RepairEcosystem,
+    ecosystem: RepairChoice,
     /// Check and try repairs for all eligible direct pins.
     #[arg(long, conflicts_with_all = ["package", "advisory", "fixed"])]
     all: bool,
 }
 
-#[derive(Clone, Copy, clap::ValueEnum)]
+#[derive(Clone, Copy)]
 pub(crate) enum RepairEcosystem {
     Npm,
     Go,
     Cargo,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum RepairChoice {
+    Npm,
+    Go,
+    Cargo,
+    Pypi,
+}
+
+impl RepairChoice {
+    fn ecosystem(self) -> Option<RepairEcosystem> {
+        Some(match self {
+            Self::Npm => RepairEcosystem::Npm,
+            Self::Go => RepairEcosystem::Go,
+            Self::Cargo => RepairEcosystem::Cargo,
+            Self::Pypi => return None,
+        })
+    }
 }
 
 /// The operator's mission decides everything a job may touch or run.
@@ -876,8 +895,9 @@ pub fn advisories(lockfile: &Path, fixes: bool) -> Result<Value> {
 }
 
 pub fn repair(options: &Repair) -> Result<Value> {
+    let ecosystem = options.ecosystem.ecosystem();
     if options.all {
-        return repair_batch(&options.project, options.ecosystem);
+        return repair_batch_choice(&options.project, ecosystem);
     }
     let (Some(package), Some(advisory), Some(fixed)) =
         (&options.package, &options.advisory, &options.fixed)
@@ -886,11 +906,12 @@ pub fn repair(options: &Repair) -> Result<Value> {
     };
     run_repair(
         &options.project,
-        options.ecosystem,
-        match options.ecosystem {
-            RepairEcosystem::Npm => "--npm-repair",
-            RepairEcosystem::Go => "--go-repair",
-            RepairEcosystem::Cargo => "--cargo-repair",
+        ecosystem,
+        match ecosystem {
+            Some(RepairEcosystem::Npm) => "--npm-repair",
+            Some(RepairEcosystem::Go) => "--go-repair",
+            Some(RepairEcosystem::Cargo) => "--cargo-repair",
+            None => "--pypi-repair",
         },
         &[package, advisory, fixed],
         20 * 60_000,
@@ -899,13 +920,18 @@ pub fn repair(options: &Repair) -> Result<Value> {
 }
 
 pub(crate) fn repair_batch(project: &Path, ecosystem: RepairEcosystem) -> Result<Value> {
+    repair_batch_choice(project, Some(ecosystem))
+}
+
+fn repair_batch_choice(project: &Path, ecosystem: Option<RepairEcosystem>) -> Result<Value> {
     run_repair(
         project,
         ecosystem,
         match ecosystem {
-            RepairEcosystem::Npm => "--npm-repair-all",
-            RepairEcosystem::Go => "--go-repair-all",
-            RepairEcosystem::Cargo => "--cargo-repair-all",
+            Some(RepairEcosystem::Npm) => "--npm-repair-all",
+            Some(RepairEcosystem::Go) => "--go-repair-all",
+            Some(RepairEcosystem::Cargo) => "--cargo-repair-all",
+            None => "--pypi-repair-all",
         },
         &[],
         60 * 60_000,
@@ -915,7 +941,7 @@ pub(crate) fn repair_batch(project: &Path, ecosystem: RepairEcosystem) -> Result
 
 fn run_repair(
     project: &Path,
-    ecosystem: RepairEcosystem,
+    ecosystem: Option<RepairEcosystem>,
     flag: &str,
     pins: &[&str],
     timeout: u64,
@@ -935,7 +961,14 @@ fn run_repair(
     security_report(
         |child| {
             child.env("PATH", path).arg(flag).arg(project).args(pins);
-            if matches!(ecosystem, RepairEcosystem::Cargo) {
+            if ecosystem.is_none() {
+                for key in ["HOME", "PYTHONUSERBASE"] {
+                    if let Some(value) = std::env::var_os(key) {
+                        child.env(key, value);
+                    }
+                }
+            }
+            if matches!(ecosystem, Some(RepairEcosystem::Cargo)) {
                 let rustup = std::env::var_os("RUSTUP_HOME")
                     .map(PathBuf::from)
                     .or_else(|| {

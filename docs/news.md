@@ -157,8 +157,28 @@ and build directory. Spool reports a lockfile format upgrade from 3 to 4 if
 Cargo makes one. It rejects patches if another locked package changes or if
 `cargo test --locked` fails or runs no passing tests. Run this only if
 you trust the project's tests. The report suggests removing or replacing the
-crate when OSV lists no fix and says reachability is unknown. Cargo repair
-proposals and PR delivery are not supported yet.
+crate when OSV lists no fix and says reachability is unknown. To propose or
+publish passing patches, see [Improve](improve.md#propose-tested-npm-repairs).
+
+## Test PyPI repairs
+
+```sh
+spool news repair path/to/project --ecosystem pypi example-package GHSA-xxxx-yyyy-zzzz 1.2.3
+spool news repair path/to/project --ecosystem pypi --all
+```
+
+Use Git and Pipenv on Linux or macOS, with committed `Pipfile` and
+`Pipfile.lock` files and pytest in the project's locked dependencies.
+Spool repairs exact direct PyPI requirements written as strings, such as
+`example-package = "==1.2.2"`, where the lock identifies the default public
+index. It skips VCS, path, and private-index pins.
+
+Each candidate gets a separate checkout, virtual environment, and caches.
+Spool rejects changes to other locked packages and runs the project's
+suite with `pipenv run python -m pytest`. A failed run or a run with no
+passing tests yields no patch. Use this only if you trust the project's
+tests. The report suggests removing or replacing the dependency if OSV
+lists no fix and says reachability is unknown.
 
 ## Have it read for you
 

@@ -13,6 +13,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(crate) const CONSOLE: &str = "claude-console";
+
 #[derive(clap::Args, Default)]
 pub struct Options {
     #[arg(default_value = "spool-home")]
@@ -52,7 +54,7 @@ pub struct Options {
     /// Pin an API model covered by the scoped OpenAI organization grant.
     #[arg(long, requires = "connect", value_name = "MODEL")]
     openai_model: Option<String>,
-    /// Pin an API model covered by the scoped Anthropic workspace grant.
+    /// Pin a model covered by the Anthropic organization grant.
     #[arg(long, requires = "connect", value_name = "MODEL")]
     anthropic_model: Option<String>,
     /// Absolute, empty folder already trusted by Devin. Required for --connect devin.
@@ -498,6 +500,155 @@ fn create_private(dir: &Path) -> std::io::Result<()> {
     builder.create(dir)
 }
 
+fn console_worker(pool: &mut Pool, worker: [&str; 2], folder: &Path, model: &str) -> Result<()> {
+    ensure!(cfg!(unix), "Claude Console sign-in needs macOS or Linux");
+    ensure!(
+        crate::providers::public_id(model)
+            && model
+                .strip_prefix("claude-")
+                .is_some_and(|id| { id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric) })
+            && pinned(model),
+        "pin an exact claude- model for {CONSOLE}"
+    );
+    ensure!(
+        !pool.resources.contains_key(CONSOLE) && !pool.actions.contains_key(CONSOLE),
+        "{CONSOLE} is already in the pool"
+    );
+    let folder = folder.to_str().context("expected a UTF-8 sign-in folder")?;
+    let group = pool.groups.entry("anthropic".into()).or_insert(Group {
+        name: None,
+        windows: vec![],
+        slots: 1,
+        limit: 5,
+        billing: "credit".into(),
+        expires_at: None,
+        spare: None,
+        shared: false,
+    });
+    ensure!(group.billing == "credit", "anthropic needs credit billing");
+    if group.windows.is_empty() {
+        group.windows.push("anthropic-grant".into());
+    }
+    if group.windows.iter().any(|id| id == "anthropic-grant") {
+        pool.windows
+            .entry("anthropic-grant".into())
+            .or_insert(crate::quota::Window::Observed {
+                limit: 100,
+                max_age_seconds: 300,
+                estimate: false,
+            });
+    }
+    ensure!(
+        pool.groups["anthropic"].windows.iter().any(|id| {
+            crate::meter::is_observed(pool, id)
+                && !crate::meter::collected(pool, id)
+                && crate::holdings::is_credit(pool, id)
+        }),
+        "anthropic needs a credit window you can enter"
+    );
+    let [python, script] = worker;
+    pool.resources.insert(
+        CONSOLE.into(),
+        Resource {
+            target: None,
+            _follow: (),
+            windows: vec![],
+            group: "anthropic".into(),
+            command: [
+                python,
+                "-I",
+                script,
+                "claude",
+                "--console",
+                folder,
+                "--model",
+                model,
+                "--allow-remote",
+                "--replace",
+            ]
+            .map(String::from)
+            .to_vec(),
+            env: vec!["HOME".into()],
+            units: 1,
+            context_bytes: 65_536,
+            host: None,
+            capabilities: vec!["python".into()],
+            apps: vec![],
+            probe: true,
+            disabled: false,
+            pick: None,
+        },
+    );
+    pool.actions.insert(
+        CONSOLE.into(),
+        Action {
+            max_attempts: None,
+            readers: vec![],
+            writer: CONSOLE.into(),
+        },
+    );
+    Ok(())
+}
+
+fn console_folder(state: &Path) -> Result<PathBuf> {
+    match fs::symlink_metadata(state) {
+        Ok(info) => ensure!(info.is_dir(), "expected a real .spool directory"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => create_private(state)?,
+        Err(error) => return Err(error.into()),
+    }
+    let folder = state.join(CONSOLE);
+    create_private(&folder).context("Claude Console needs a new sign-in folder")?;
+    Ok(folder)
+}
+
+pub(crate) fn add_console(path: &Path, state: &Path, mut pool: Pool, model: &str) -> Result<Value> {
+    let mut commands = pool
+        .resources
+        .values()
+        .filter(|worker| worker.host.is_none());
+    let [python, script] = commands
+        .find_map(|worker| match worker.command.as_slice() {
+            [python, isolate, script, ..]
+                if isolate == "-I"
+                    && Path::new(script).is_absolute()
+                    && Path::new(script)
+                        .file_name()
+                        .is_some_and(|name| name == "worker.py") =>
+            {
+                Some([python.clone(), script.clone()])
+            }
+            _ => None,
+        })
+        .context("the pool has no worker.py of this computer")?;
+    console_worker(&mut pool, [&python, &script], &state.join(CONSOLE), model)?;
+    pool.validate()?;
+    let mut original: Value = crate::spec::read(path)?;
+    let configured = pool.file()?;
+    for (part, id) in [
+        ("groups", "anthropic"),
+        ("windows", "anthropic-grant"),
+        ("resources", CONSOLE),
+        ("actions", CONSOLE),
+    ] {
+        if original[part].get(id).is_none()
+            && let Some(value) = configured[part].get(id)
+        {
+            original[part][id] = value.clone();
+        } else if part == "groups"
+            && original[part][id]["windows"] != configured[part][id]["windows"]
+        {
+            original[part][id]["windows"] = configured[part][id]["windows"].clone();
+        }
+    }
+    let folder = console_folder(state)?;
+    if let Err(error) = save(path, &original) {
+        let _ = fs::remove_dir(folder);
+        return Err(error);
+    }
+    Ok(json!({"connected":[CONSOLE],"pool":path,"contacted":false,
+        "summary":"Run `spool access --sign-in claude-console`, then enter the credit. Restart any running shift."}))
+}
+
 struct KitCleanup {
     path: PathBuf,
     armed: bool,
@@ -673,7 +824,25 @@ pub fn init(options: Options) -> Result<Value> {
             "name one exact non-SWE model of Devin with --devin-preview"
         );
     }
-    let grants = [("openai", openai_model), ("anthropic", anthropic_model)];
+    let console = connect.iter().any(|id| id == CONSOLE);
+    ensure!(
+        !console
+            || (anthropic_model.is_some()
+                && !connect.iter().any(|id| id == "anthropic")
+                && connect.iter().filter(|id| *id == CONSOLE).count() == 1),
+        "use --connect {CONSOLE} and --anthropic-model MODEL for sign-in instead of --connect anthropic"
+    );
+    let grants = [
+        ("openai", openai_model),
+        (
+            "anthropic",
+            if console {
+                None
+            } else {
+                anthropic_model.clone()
+            },
+        ),
+    ];
     for (id, model) in &grants {
         ensure!(
             connect.iter().any(|v| v == id) == model.is_some(),
@@ -826,7 +995,7 @@ pub fn init(options: Options) -> Result<Value> {
     }
     let own: Vec<_> = connect
         .iter()
-        .filter(|id| !described.iter().any(|agent| agent.id == **id))
+        .filter(|id| *id != CONSOLE && !described.iter().any(|agent| agent.id == **id))
         .collect();
     for &id in &own {
         let need = match id.as_str() {
@@ -883,6 +1052,14 @@ pub fn init(options: Options) -> Result<Value> {
             pool.groups.insert(r.group.clone(), group);
         }
     }
+    if console {
+        console_worker(
+            &mut pool,
+            [PYTHON, script.to_str().context("expected a UTF-8 path")?],
+            &root.join(".spool").join(CONSOLE),
+            anthropic_model.as_deref().unwrap(),
+        )?;
+    }
     pool.validate()?;
     let team = pool.actions.get("team");
     let budget = team.map_or(3, |action| action.units(&pool));
@@ -910,6 +1087,9 @@ pub fn init(options: Options) -> Result<Value> {
         path: root.clone(),
         armed: true,
     };
+    if console {
+        console_folder(&root.join(".spool"))?;
+    }
     if claude_cli {
         create_private(&root.join("claude-usage"))?;
         for (name, content) in CLAUDE_USAGE {
@@ -963,6 +1143,12 @@ pub fn init(options: Options) -> Result<Value> {
         write!(summary, "\n{told}")?;
     }
     write!(summary, "\n\n  {}\n", cd(&root))?;
+    if console {
+        write!(
+            summary,
+            "\nSign in to Claude Code for the organization, then enter the credit:\n  spool access --sign-in {CONSOLE}\n"
+        )?;
+    }
     for step in &steps {
         write!(summary, "\n{}:\n  {}\n", step.why, step.argv.join(" "))?;
     }

@@ -28,6 +28,7 @@ impl Bridge {
                 name,
                 hosts,
                 open,
+                replace,
                 secret,
             } => {
                 let hosts: Vec<_> = hosts.iter().map(|h| format!("--for={h}")).collect();
@@ -35,6 +36,9 @@ impl Bridge {
                 args.extend(hosts.iter().map(String::as_str));
                 if open {
                     args.push("--open");
+                }
+                if replace {
+                    args.push("--replace");
                 }
                 args.extend(["--", &name]);
                 call(&args, Some(json!(secret)))
