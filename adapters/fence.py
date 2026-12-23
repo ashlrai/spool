@@ -151,7 +151,7 @@ def on_mac(folders, program, local=False):
     with suppress(OSError):  # It could type into the terminal that this was started from.
         fcntl.ioctl(os.open("/dev/tty", os.O_RDWR), termios.TIOCNOTTY)
     aside(end_the_rest, name, os.getpid(), os.getppid())
-    return ["/usr/bin/sandbox-exec", *settings, "-p", rules, *program]
+    return ["/usr/bin/sandbox-exec", *settings, "-p", rules, "--", *program]
 
 
 def wait_for_the_rest(status, ours):

@@ -167,6 +167,11 @@ class CommandTests(unittest.TestCase):
         with patch("subprocess.run", return_value=nothing), patch("fence.aside"), self.assertRaises(OSError):
             fence.on_mac({}, ["true"], True)
 
+    def test_macos_ends_options_before_the_program(self):
+        with patch("os.open", side_effect=OSError), patch("fence.aside"):
+            argv = fence.on_mac({}, ["-p", "(version 1)(allow default)", "true"])
+        self.assertEqual(argv[-4:], ["--", "-p", "(version 1)(allow default)", "true"])
+
 
 @unittest.skipUnless(fence_starts(), "no fence starts here: it needs bubblewrap on Linux, and none starts inside another")
 class FenceTests(unittest.TestCase):
