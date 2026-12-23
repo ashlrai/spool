@@ -1471,7 +1471,10 @@ fn prepare_register_and_native_review_never_quote_a_corrupted_pool() {
     )
     .unwrap();
 
-    f.cli(&["browser", "prepare", "profile.json", "--out", "second"], 2);
+    f.cli(
+        &["browser", "prepare", "profile.json", "--out", "second"],
+        2,
+    );
     assert!(!f.root.join("second").exists());
     f.link("register", "chrome", ID, 2);
     assert!(!f.registry("chrome").exists());
