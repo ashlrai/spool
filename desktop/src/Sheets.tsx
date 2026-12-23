@@ -154,7 +154,7 @@ function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:st
         <Detail label="Kind of work">{details.family}</Detail>
         <Detail label="May change">{details.writable.join(', ')}</Detail>
         <Detail label="Agents">{details.resources?.length?<WorkerNames ids={details.resources}/>:'Any that can do it'}</Detail>
-        {why&&!says.includes(why)&&<Detail label="Why this agent">{why}</Detail>}
+        {why&&j.status!=='blocked'&&!says.includes(why)&&<Detail label="Why this agent">{why}</Detail>}
         <Detail label="Budget">{j.units} of {count(details.budget,'unit')} · up to {count(details.attempts,'attempt')}</Detail>
         <Detail label="Updated">{absolute(j.updated_at)}</Detail>
         {j.candidate_sha256&&<Detail label="Hash of the change"><code>{j.candidate_sha256}</code></Detail>}

@@ -371,17 +371,23 @@ impl Queue<'_> {
         Ok(true)
     }
 
-    fn defer(&self, old: &Entry, status: Status, why: &str) -> Result<Entry> {
+    fn defer(
+        &self,
+        old: &Entry,
+        status: Status,
+        reason: &str,
+        why: Option<String>,
+    ) -> Result<Entry> {
         let mut next = old.clone();
-        if next.status == status && next.reason.as_deref() == Some(why) && next.why.is_none() {
+        if next.status == status && next.reason.as_deref() == Some(reason) && next.why == why {
             return Ok(next);
         }
         if let Some(rec) = self.record(old) {
             next.update_route(&rec);
             next.units = rec.units;
         }
-        next.set(status, Some(why));
-        next.why = None;
+        next.set(status, Some(reason));
+        next.why = why;
         self.replace(old, &next, None, None)?;
         Ok(next)
     }
@@ -507,14 +513,14 @@ fn prepare(
     let mut task = match Task::load(queue, e.clone()) {
         Ok(t) => t,
         Err(_) => {
-            queue.defer(e, Status::Held, "input_changed")?;
+            queue.defer(e, Status::Held, "input_changed", None)?;
             return Ok(None);
         }
     };
     if e.binding.is_none() {
         let dir = run_dir(queue.state, &e.run)?;
         if ledger.pending.contains_key(&e.run) {
-            queue.defer(e, Status::Held, "run_conflict")?;
+            queue.defer(e, Status::Held, "run_conflict", None)?;
             return Ok(None);
         }
         if dir.try_exists()? {
@@ -546,7 +552,7 @@ fn prepare(
                 task.entry.set(Status::Running, None);
                 return Ok(Some(task));
             }
-            queue.defer(e, Status::Held, "run_conflict")?;
+            queue.defer(e, Status::Held, "run_conflict", None)?;
             return Ok(None);
         }
         let engine = Engine {
@@ -563,20 +569,20 @@ fn prepare(
         let Ok(mut choice) = choose(ledger) else {
             let mut roomy = ledger.clone();
             roomy.pending.clear();
-            if choose(&roomy).is_ok() {
+            if let Err(nobody) = choose(&roomy) {
+                roomy.full.clear();
+                let reason = if !ledger.full.is_empty() && choose(&roomy).is_ok() {
+                    "disk_full"
+                } else {
+                    "no_eligible_route"
+                };
+                queue.defer(e, Status::Blocked, reason, Some(nobody.to_string()))?;
+            } else {
                 // Nothing is wrong. It takes the next place that gets free.
                 let mut next = e.clone();
                 next.set(Status::Queued, None);
                 next.why = Some("Everyone who may do it is busy.".into());
                 queue.replace(e, &next, None, None)?;
-            } else {
-                roomy.full.clear();
-                let why = if !ledger.full.is_empty() && choose(&roomy).is_ok() {
-                    "disk_full"
-                } else {
-                    "no_eligible_route"
-                };
-                queue.defer(e, Status::Blocked, why)?;
             }
             cache
                 .blocked
@@ -816,6 +822,9 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
     drop(consumer);
     let mut summary = queue.summary(false)?;
     summary["skipped"] = json!(report.skipped);
+    if report.skipped.values().any(|why| why == "pool_changed") {
+        summary["note"] = json!(OTHER_POOL);
+    }
     summary["status"] = json!(if report.stopping { "stopped" } else { "idle" });
     summary["finished"] = json!(report.finished);
     if let Some(id) = &opts.campaign {
@@ -834,6 +843,8 @@ struct Drain {
 }
 
 const MAX_PRODUCERS: usize = 4;
+const OTHER_POOL: &str = "Some jobs are skipped, because the pool changed after they were added. \
+                          Add them again\nwith new IDs, or undo the edit.";
 const POOL_CHANGED: &str =
     "pool changed, restart the queue. For jobs added before, undo the edit or use new IDs";
 
@@ -1073,11 +1084,16 @@ fn consume(
                     // Nobody works on this job now, but a shift that died can have
                     // left it at running.
                     if e.binding.is_some() && calls.pending.contains_key(&e.run) {
-                        queue.defer(&e, Status::Uncertain, "unconfirmed_dispatch")?;
+                        queue.defer(&e, Status::Uncertain, "unconfirmed_dispatch", None)?;
                         continue;
                     }
                     if e.binding.is_some() && (other.is_some() || e.status == Status::Running) {
-                        e = queue.defer(&e, Status::Paused, other.unwrap_or("interrupted"))?;
+                        e = queue.defer(
+                            &e,
+                            Status::Paused,
+                            other.unwrap_or("interrupted"),
+                            None,
+                        )?;
                     }
                     match other {
                         Some(why) => drop(skipped.insert(e.id, why.into())),

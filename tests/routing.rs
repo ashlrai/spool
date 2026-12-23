@@ -275,12 +275,92 @@ fn a_job_that_cannot_start_any_more_says_no_longer_what_it_waited_for() {
     f.until(&two, |job| job["why"].is_string());
     f.json(&["pool", "--off", "slow", "--off", "quick"]);
     let job = f.until(&two, |job| job["status"] == "blocked");
+    let nobody =
+        "Nobody can take this job now.\n  quick: quick is turned off\n  slow: slow is turned off";
     assert_eq!(
         (&job["reason"], &job["why"]),
-        (&json!("no_eligible_route"), &json!(null))
+        (&json!("no_eligible_route"), &json!(nobody))
+    );
+    // The list has no room for that, so it says where to read it.
+    assert_eq!(
+        f.json(&["queue", "status"])["more"],
+        "spool queue status ID"
     );
     fs::remove_file(f.root().join("hold")).unwrap();
     assert!(work.wait().unwrap().success());
+    let gone = f.json(&["queue", "cancel", "two"]);
+    assert_eq!(
+        (&gone["status"], &gone["why"]),
+        (&json!("cancelled"), &Value::Null)
+    );
+}
+
+#[test]
+fn if_nobody_can_take_a_job_those_who_are_on_say_why() {
+    let f = Fleet::new(&["a", "b", "template"]);
+    f.mission("job");
+    let off = |name: &str| {
+        f.change("pool.json", |pool| {
+            pool["resources"][name]["disabled"] = json!(true)
+        })
+    };
+    let refused = |args: &[&str]| {
+        let args = [&["plan", "m.json"], args].concat();
+        let out = f.command(&args).output().unwrap();
+        assert!(!out.status.success());
+        let said: Value = serde_json::from_slice(&out.stderr).unwrap();
+        said["error"].as_str().unwrap().to_owned()
+    };
+    off("template");
+    let ask = "requires --allow subscription";
+    assert_eq!(
+        refused(&[]),
+        format!("Nobody can take this job now.\n  a: {ask}\n  b: {ask}")
+    );
+    assert_eq!(
+        refused(&["--action", "b"]),
+        format!("b cannot take this job now: {ask}")
+    );
+    let allowed = ["--allow", "subscription"];
+    let plan = f.json(&[&["plan", "m.json"][..], &allowed].concat());
+    assert_eq!(plan["excluded"], json!({}));
+    off("b");
+    f.change("pool.json", |pool| {
+        pool["windows"] = json!({"week":{"kind":"observed","limit":100,"max_age_seconds":300}});
+        pool["groups"]["a"]["windows"] = json!(["week"]);
+    });
+    assert_eq!(
+        refused(&allowed),
+        "Nobody can take this job now.\n  a: missing observation for week\n\
+         spool usage --refresh says why a reading is missing."
+    );
+    // A job that asks for somebody by name learns that this one is off.
+    f.change("m.json", |m| m["allow_resources"] = json!(["b"]));
+    let on = "To switch one on, name it with spool init --connect in a new folder, or take \
+              \"disabled\" from it in pool.json.";
+    assert_eq!(
+        refused(&allowed),
+        format!(
+            "Nobody can take this job now.\n  a: outside mission allowlist: a\n  \
+             b: resource disabled: b\n{on}"
+        )
+    );
+    f.change("m.json", |m| m["allow_resources"] = json!([]));
+    // Here one is on, but every action also needs one that is not.
+    f.change("pool.json", |pool| {
+        pool["actions"]["a"]["readers"] = json!(["template"])
+    });
+    let said = refused(&allowed);
+    assert!(
+        said.starts_with("Nobody can take this job now.\n  a: resource disabled: template\n"),
+        "{said}"
+    );
+    off("a");
+    let said = refused(&allowed);
+    assert_eq!(
+        said,
+        format!("Every worker in the pool is switched off. {on}")
+    );
 }
 
 /// What a case changes in the pool and in the mission.

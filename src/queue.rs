@@ -696,7 +696,8 @@ impl Queue<'_> {
         let existing = self.get(id)?;
         ensure!(
             &existing.identity == identity && existing.priority == priority,
-            "ID belongs to a different submission"
+            "ID belongs to a different submission, with another mission, pool or priority. \
+             Use a new ID"
         );
         // A crash can leave the receipt behind its run and reservation.
         let mut v = self.view(
@@ -1027,6 +1028,10 @@ impl Queue<'_> {
     /// Cancel such a job and the run it has begun. The caller holds the edit lock.
     fn give_up(&self, e: &Entry, why: Option<&str>) -> Result<Entry> {
         let mut e = e.clone();
+        if e.status != Status::Running {
+            // What it waited for. Only the reason for an agent that began stays.
+            e.why = None;
+        }
         if self.record(&e).is_some() {
             let dir = run_dir(self.state, &e.run)?;
             let _lock = lock(&dir.join("lock"))?;
@@ -1056,6 +1061,10 @@ fn brief(report: &mut Value) {
     if older > 0 {
         report["older"] = json!(older);
         report["more"] = json!("spool queue status --all");
+    }
+    // That can be a line for each agent, so a list only says where it is.
+    if older == 0 && jobs.iter().any(|job| job["status"] == "blocked") {
+        report["more"] = json!("spool queue status ID");
     }
     // A terminal cuts a long table, so what still needs somebody comes first.
     jobs.sort_by_key(finished);

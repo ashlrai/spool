@@ -876,6 +876,13 @@ fn doctor_reports_a_damaged_ledger_before_probing_any_worker() {
 }
 
 #[test]
+fn doctor_leaves_out_who_is_not_switched_on() {
+    let report = Fleet::new().cli(&["doctor"]);
+    assert!(report["resources"]["cpu"].is_object(), "{report}");
+    assert!(report["resources"]["off"].is_null(), "{report}");
+}
+
+#[test]
 fn doctor_never_probes_workers_whose_group_has_spent_its_limit() {
     let mut f = Fleet::new();
     f.pool["groups"]["shared"]["billing"] = json!("local");

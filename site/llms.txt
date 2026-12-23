@@ -79,7 +79,7 @@ shell is a terminal: add --json.
    is uncertain, its agent may still work. Once you are sure that this agent has
    ended, the second gives the job up.
 
-   spool plan .spool/queue/jobs/JOB/mission.json --all-in --live
+   spool queue status JOB
    spool settle q-JOB --workers-stopped
 
 7. Show the person the result. Their checkout was not touched. Only they decide which

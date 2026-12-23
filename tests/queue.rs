@@ -1217,11 +1217,18 @@ print(json.dumps(dict(version=1,observed_at=now,windows=dict(week=dict(remaining
     fs::remove_file(&marker).unwrap();
     let changed_mode = q.json(&["work", "--refresh"]);
     assert_eq!(changed_mode["skipped"]["quota"], "requires_original_mode");
+    assert!(changed_mode["note"].is_null());
     assert!(!marker.exists());
     pool["groups"]["a"]["limit"] = json!(31);
     fs::write(path, pool.to_string()).unwrap();
     let changed_pool = q.json(&["work", "--all-in"]);
     assert_eq!(changed_pool["skipped"]["quota"], "pool_changed");
+    // Whoever has just repaired the pool hears how the job goes on.
+    let note = changed_pool["note"].as_str().unwrap();
+    assert!(note.contains("Add them again\nwith new IDs"), "{note}");
+    let add = ["add", "quota/m.json", "--id", "quota", "--priority", "1"];
+    let refused = String::from_utf8(q.command(&add).output().unwrap().stderr).unwrap();
+    assert!(refused.contains("Use a new ID"), "{refused}");
     assert!(!marker.exists());
     q.add("fresh", &["t"], 0);
     q.json(&["work", "--all-in"]);

@@ -299,6 +299,38 @@ pub(crate) fn workers(action: &Action) -> impl Iterator<Item = &String> {
     action.readers.iter().chain([&action.writer])
 }
 
+/// Those who cannot take a job, without the ones that the pool has switched
+/// off, unless the job asks for them by name.
+pub fn left_out(pool: &Pool, m: &Mission, mut excluded: Map<String>) -> Map<String> {
+    let counts = |key: &String| !pool.resources[key].disabled || m.allow_resources.contains(key);
+    excluded.retain(|id, _| workers(&pool.actions[id]).all(counts));
+    excluded
+}
+
+/// Why nobody can take a job, for the person who added it.
+fn nobody(pool: &Pool, m: &Mission, excluded: Map<String>) -> String {
+    let switch = "To switch one on, name it with spool init --connect in a new folder, or take \
+                  \"disabled\" from it in pool.json.";
+    if pool.resources.values().all(|r| r.disabled) {
+        return format!("Every worker in the pool is switched off. {switch}");
+    }
+    let mut on = left_out(pool, m, excluded.clone());
+    if on.is_empty() {
+        on = excluded;
+    }
+    let mut text = "Nobody can take this job now.".to_owned();
+    for (id, why) in &on {
+        text += &format!("\n  {id}: {why}");
+    }
+    if text.contains("resource disabled") {
+        text += &format!("\n{switch}");
+    }
+    if text.contains("observation for") || text.contains("collector unavailable") {
+        text += "\nspool usage --refresh says why a reading is missing.";
+    }
+    text
+}
+
 /// How the account of this worker is paid.
 fn billing<'a>(pool: &'a Pool, key: &str) -> &'a str {
     &pool.groups[&pool.resources[key].group].billing
@@ -803,10 +835,8 @@ impl Engine<'_> {
         };
         ensure!(pool.actions.contains_key(&name), "unknown proposed action");
         if let Some(reason) = excluded.get(&name) {
-            bail!(
-                "ineligible action {name}: {reason}. Exclusions: {}",
-                serde_json::to_string(&excluded)?
-            );
+            ensure!(pin.is_none(), "{name} cannot take this job now: {reason}");
+            bail!(nobody(pool, self.mission, excluded));
         }
         Ok(Choice {
             why: match (pin, &compute) {
