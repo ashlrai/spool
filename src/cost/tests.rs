@@ -125,6 +125,10 @@ fn a_job_of_a_plan_takes_a_share_of_its_week() {
         (&unseen["says"], &unseen["limit"]),
         (&json!(says), &Value::Null)
     );
+    // Spool's own count of calls is not the plan.
+    let row = json!({"kind":"Subscription","workers":["plan"],"limits":[{"id":"own"}]});
+    let says = "What a job takes of this plan is not known yet.";
+    assert_eq!(desk.cost(row)["says"], says);
 }
 
 #[test]
@@ -154,6 +158,8 @@ fn a_job_on_an_own_computer_takes_its_time_and_memory() {
     let known =
         json!({"says":says,"jobs":1,"seconds_per_job":600,"memory_bytes":18_000_000_000u64});
     assert_eq!(desk.own(), known);
+    // A plan does its work elsewhere, whatever its worker runs on.
+    assert!(desk.plan()["memory_bytes"].is_null());
     // Nobody can tell which of two has the model.
     desk.sampled(&[&[("Ollama", 18), ("oMLX", 9)]]);
     assert!(desk.own()["memory_bytes"].is_null());
