@@ -43,6 +43,17 @@ enum Source<'a> {
 }
 
 impl Source<'_> {
+    /// Whether an account gives only what would be lost, and now nothing would.
+    fn closed(self, pool: &Pool, id: &str, at: u64) -> bool {
+        match self {
+            Self::Report(data) => {
+                let choice = &data["groups"][id]["use"];
+                choice["how"] == "leftover" && choice["lost_until"].is_null()
+            }
+            Self::Live(l) => l.closed(pool, id, at),
+        }
+    }
+
     // Offers can change the order of work. Capacity always comes from
     // the actual window and account debits, including during a 2x period.
     fn benefit(self, pool: &Pool, id: &str, at: u64) -> Option<u64> {
@@ -80,7 +91,8 @@ impl Source<'_> {
         } else {
             u64::from(group.slots).saturating_sub(active)
         };
-        (if expired { 0 } else { units }, free, paused)
+        let none = expired || self.closed(pool, id, at);
+        (if none { 0 } else { units }, free, paused)
     }
 
     fn window(self, pool: &Pool, id: &str, at: u64) -> (u64, Option<u64>) {
@@ -95,10 +107,14 @@ impl Source<'_> {
                     }
                     _ => row["reset_at"].as_u64(),
                 };
-                (row["remaining"].as_u64().unwrap_or(0), end)
+                let (left, kept) = (row["remaining"].as_u64(), row["kept"].as_u64());
+                (
+                    left.unwrap_or(0).saturating_sub(kept.unwrap_or(0)),
+                    end,
+                )
             }
             Self::Live(l) if !l.unavailable.contains(id) => (
-                l.usage.remaining(pool, id, at).unwrap_or(0),
+                (l.usage.remaining(pool, id, at).unwrap_or(0)).saturating_sub(l.kept(pool, id, at)),
                 l.usage.window_deadline(pool, id, at, 0),
             ),
             _ => (0, None),
@@ -188,6 +204,10 @@ fn project(pool: &Pool, source: Source<'_>, at: u64, readers: &[String], writer:
         if let Some(end) = pool.groups[&id].expires_at.filter(|t| *t <= at) {
             notes.push(format!(
                 "group {id} expired at {end}; renew its access and set a later expires_at in the pool, or use another worker"
+            ));
+        } else if left < demand.units && source.closed(pool, &id, at) {
+            notes.push(format!(
+                "group {id} gives only what would be lost, and now nothing would"
             ));
         } else if left < demand.units {
             notes.push(format!(

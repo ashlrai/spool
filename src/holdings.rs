@@ -544,6 +544,7 @@ impl View<'_> {
         };
         let offer = self.ledger.claude_offer.as_ref().filter(|_| id == "claude");
         let sha = self.usage["pool_sha256"].as_str().unwrap_or_default();
+        let first = groups.first().map(|id| id.as_str());
         Some(Account {
             id,
             name,
@@ -559,6 +560,7 @@ impl View<'_> {
                 "tool":row.and_then(|k| k.tool).filter(|_| kind == "Subscription"),
                 "about":(!about.is_empty()).then_some(about),"state":state,
                 "note":(!note.is_empty()).then_some(note),"never_read":never.then_some(true),
+                "use":first.map(|id| &self.usage["groups"][id]["use"]),
                 "needs_key":key,"fix":fix,
                 "paused_until":paused.filter(|_| state == "paused"),
                 "free_reset":offer.and_then(|offer| offer.free_reset(sha, self.at)),

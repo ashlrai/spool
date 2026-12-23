@@ -712,6 +712,7 @@ struct Blocked {
     waits: Option<Waits>,
     until: u64,
     off: BTreeSet<String>,
+    uses: crate::share::Choices,
     full: BTreeSet<String>,
     signed_out: sign_ins::AllEnded,
     groups: Map<(u64, usize, Option<u64>)>,
@@ -770,6 +771,7 @@ impl Blocked {
             waits: None,
             until,
             off: ledger.off.clone(),
+            uses: ledger.uses.clone(),
             full: ledger.full.clone(),
             signed_out: ledger.signed_out.clone(),
             groups,
@@ -780,6 +782,7 @@ impl Blocked {
     fn changed(&self, pool: &Pool, ledger: &Ledger, at: u64) -> bool {
         at >= self.until
             || self.off != ledger.off
+            || self.uses != ledger.uses
             || self.full != ledger.full
             || self.signed_out != ledger.signed_out
             || self
