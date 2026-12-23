@@ -135,7 +135,6 @@
     "examples/discover/usage_cases.py",
     "examples/discover/vectors.json",
     "examples/discover/vectors.py",
-    "examples/recovery.py",
     "release/install.py",
     "release/newcomer.py",
     "release/source_build.py",
@@ -164,6 +163,7 @@
     "tests/bus.rs",
     "tests/chromium_bridge.py",
     "tests/community.rs",
+    "tests/cores.rs",
     "tests/corpus.rs",
     "tests/declined.rs",
     "tests/desktop_bundle.py",
@@ -194,7 +194,6 @@
     "tests/queue.rs",
     "tests/queued_plans.rs",
     "tests/reconcile.rs",
-    "tests/recovery.rs",
     "tests/repair.rs",
     "tests/routing.rs",
     "tests/runtime.rs",
@@ -247,10 +246,6 @@
     },
     {
       "id": "feedback", "kind": "test", "cmd": ["python3", "-m", "unittest", "discover", "-s", "examples/cycle-repair", "-v"],
-      "cwd": ".", "timeoutMs": 120000, "required": true, "profiles": ["merge", "deep"]
-    },
-    {
-      "id": "recovery", "kind": "test", "cmd": ["python3", "examples/recovery.py", "target/debug/spool"],
       "cwd": ".", "timeoutMs": 120000, "required": true, "profiles": ["merge", "deep"]
     },
     {

@@ -91,7 +91,7 @@ impl Keeper {
 
 /// A factory in a temp folder is a trial. It leaves this computer's caches alone.
 /// A Mac has two of them, and a program that hears of neither can lie in both.
-fn trial(state: &Path) -> bool {
+pub(crate) fn trial(state: &Path) -> bool {
     let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
     let temps = [std::env::temp_dir(), base()];
     temps.iter().any(|temp| real(state).starts_with(real(temp)))

@@ -59,10 +59,11 @@ class StorageTests(unittest.TestCase):
         # Nobody can set the time at which a file changed. The clock can move.
         return patch.object(storage.time, "time", return_value=time.time() + hours * 3600)
 
-    def sweep(self, *args, hours=24):
+    def sweep(self, *args, hours=24, nice=0):
         out = io.StringIO()
         with self.later(hours), patch.object(sys, "argv", ["storage.py", *map(str, args)]), \
-                contextlib.redirect_stdout(out), patch.object(storage.os, "nice", create=True):
+                contextlib.redirect_stdout(out), \
+                patch.object(storage.os, "nice", return_value=nice, create=True) as self.nice:
             storage.main()
         report = json.loads(out.getvalue())
         report["kinds"] = {kind: row for kind, row in report["kinds"].items() if any(row.values())}
@@ -108,6 +109,12 @@ class StorageTests(unittest.TestCase):
             row = told.look(storage.Row(kind, str(folder), fits, **more))
         self.assertTrue(row.idle)
         return told, row
+
+    @unittest.skipIf(storage.WINDOWS, "nice")
+    def test_a_scan_has_the_same_low_priority_wherever_it_starts(self):
+        for before, more in ((0, 10), (5, 5), (10, 0), (15, 0)):
+            self.sweep(nice=before)
+            self.assertEqual(self.nice.call_args[0], (more,))
 
     # What goes, and when.
 

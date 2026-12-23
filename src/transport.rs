@@ -352,6 +352,7 @@ pub(crate) fn command(argv: &[String], cwd: &Path, pass_env: &[String]) -> Resul
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    command.envs(crate::cores::given());
     #[cfg(unix)]
     command.env("PATH", path);
     #[cfg(windows)]

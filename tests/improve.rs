@@ -267,6 +267,17 @@ fn the_next_request_carries_what_was_measured_on_the_same_files() {
 }
 
 #[test]
+fn the_queue_adds_no_second_note_about_the_same_files() {
+    let f = Factory::new();
+    f.round();
+    f.turns(1);
+    let asked = f.asked(false);
+    let goal = asked[1]["goal"].as_str().unwrap();
+    assert!(goal.contains("Recorded by Spool in the last "), "{goal}");
+    assert!(!goal.contains("Recorded by Spool the last time "), "{goal}");
+}
+
+#[test]
 fn the_totals_outlast_the_log_and_a_change_is_dated_when_it_ends() {
     let f = Factory::new();
     f.turns(1);
@@ -381,6 +392,41 @@ fn a_refused_change_is_never_committed_and_its_reason_is_remembered() {
     let asked = f.asked(false);
     let goal = asked.last().unwrap()["goal"].as_str().unwrap();
     assert!(goal.contains("Do not propose these again") && goal.contains(reason));
+}
+
+#[test]
+fn the_queue_hears_once_that_a_good_answer_broke_the_project() {
+    for case in ["landed", "refused", "broke"] {
+        let f = Factory::new();
+        match case {
+            "refused" => f.verdict("refuse", "Callers rely on the error for an empty list."),
+            "broke" => {
+                let whole =
+                    "import inspect, code_\nassert 'if rows' not in inspect.getsource(code_)\n";
+                fs::write(f.root().join("app/whole.py"), whole).unwrap();
+                f.commit("Keep it simple");
+            }
+            _ => {}
+        }
+        assert_eq!(f.round()[case], 1);
+        f.pass();
+        let results = fs::read_to_string(f.root().join(".spool/queue/results.jsonl")).unwrap();
+        let results: Vec<Value> = results
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        // Each language is a kind of job of its own.
+        assert_eq!(
+            (&results[0]["family"], &results[0]["passed"]),
+            (&json!("improve-py"), &json!(true))
+        );
+        let lost: Vec<_> = results.iter().filter_map(|r| r.get("lost")).collect();
+        match case {
+            "broke" => assert_eq!(lost, [&results[0]["job"]]),
+            // Whether a change is refused depends on who judges it.
+            _ => assert!(lost.is_empty(), "{case} {lost:?}"),
+        }
+    }
 }
 
 #[test]
@@ -2431,6 +2477,7 @@ time.sleep(10)
     .unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_spool"))
         .current_dir(&work)
+        .env("XDG_CACHE_HOME", dir.path().join("cache"))
         .args([
             "prove",
             "--original",
@@ -2473,6 +2520,7 @@ import feature
     .unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_spool"))
         .current_dir(&work)
+        .env("XDG_CACHE_HOME", dir.path().join("cache"))
         .args(["prove", "--original", original.to_str().unwrap()])
         .args(["--test-file", "check.py", "--seconds", "60"])
         .args(["--", PYTHON, "-B", "check.py"])
@@ -2566,6 +2614,7 @@ fn without_a_change_only_its_own_tests_are_built_and_run() {
         let [original, app, memory] = ["original", "app", "memory"].map(|n| f.root().join(n));
         let out = Command::new(env!("CARGO_BIN_EXE_spool"))
             .current_dir(f.root().join("work"))
+            .env("XDG_CACHE_HOME", f.root().join("cache"))
             .args(["prove", "--test-file", test, "--at", "main"])
             .args(["--original".as_ref(), original.as_os_str()])
             .args(["--project".as_ref(), app.as_os_str()])
