@@ -1125,11 +1125,8 @@ fn pool_digest_errors_keep_their_original_order() {
     let r = p.analytics(&[]);
     assert_eq!(r["coverage"]["unreadable"], 3);
     assert_eq!(r["coverage"]["records"], 0);
-    let source = fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/src/analytics.rs"
-    ))
-    .unwrap();
+    let source =
+        fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/analytics.rs")).unwrap();
     let ordered = [
         "self.events.first().context(\"plan\")",
         "pool_was.detail.pool_sha256.as_ref() == Some(&self.pool_sha256)",
