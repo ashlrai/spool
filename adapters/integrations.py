@@ -384,27 +384,27 @@ def run_cli(command, cwd, env, deadline, found=None):
             require(len(raw) <= LIMIT and exited.result(timeout=1) == 0)
             return raw
 
+    def kill():
+        with suppress(OSError):
+            if not WINDOWS:
+                os.killpg(child.pid, signal.SIGKILL)
+            elif not exited.done():
+                child.kill()
+
     exited = background(child.wait)
     job = background(read)
     try:
         # A helper can hold the output open after its CLI has answered and exited.
-        timeout = max(0, deadline - time.monotonic())
-        wait([job, exited], timeout=timeout, return_when=FIRST_COMPLETED)
-        if not WINDOWS and exited.done() and not job.done():
-            with suppress(OSError):
-                os.killpg(child.pid, signal.SIGKILL)
+        wait([job, exited], timeout=max(0, deadline - time.monotonic()), return_when=FIRST_COMPLETED)
+        if exited.done() and not job.done():
+            kill()
         return job.result(timeout=max(0, deadline - time.monotonic()))
     finally:
         if job.done() and job.exception() is None and not exited.done():
             with suppress(FutureTimeout):
                 exited.result(timeout=0.5)
-        if not WINDOWS:
-            # Helpers can outlive a CLI that has answered and exited cleanly.
-            with suppress(OSError):
-                os.killpg(child.pid, signal.SIGKILL)
-        elif not exited.done():
-            with suppress(OSError):
-                child.kill()
+        # Helpers can outlive a CLI that has answered and exited cleanly.
+        kill()
         exited.result(timeout=1)
         wait([job], timeout=0.25)
 
