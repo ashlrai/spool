@@ -502,6 +502,9 @@ fn app(cli: Cli) -> Result<Value> {
         Command::News {
             action: news::Action::Repair(options),
         } => return news::repair(&options),
+        Command::Improve {
+            action: queue::improve::Action::Repairs { program },
+        } => return queue::improve::repairs::run(&program),
         other => other,
     };
     if matches!(cmd, Command::CheckVerdict) {

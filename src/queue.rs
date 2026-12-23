@@ -182,9 +182,12 @@ pub(crate) struct Identity {
     pub(crate) revises: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     revision_sha256: Option<String>,
-    // In a trial of second tries, whether this job has one as it was before.
+    // From a trial that is over. A job that had begun is bound to all of this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     as_before: Option<bool>,
+    // In a trial of a part of a request, the half that this job is in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    trial: Option<improve::Lot>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -947,7 +950,7 @@ impl Queue<'_> {
         mission: &Path,
         tests: &[String],
         note: &str,
-        project: Option<([&Path; 3], Option<bool>)>,
+        project: Option<([&Path; 3], Option<improve::Lot>)>,
     ) -> Result<Value> {
         let path = find(mission)?;
         let mut mission: Mission = read(&path)?;
@@ -997,7 +1000,7 @@ impl Queue<'_> {
         mission.goal.push_str(note);
         let parent = path.parent().context("missing parent")?;
         let mut snapshot = Snapshot::frozen(mission, parent, pool)?;
-        snapshot.identity.as_before = project.and_then(|(_, as_before)| as_before);
+        snapshot.identity.trial = project.and_then(|(_, lot)| lot);
         self.publish(id.into(), 0, snapshot)
     }
 
@@ -1523,6 +1526,19 @@ pub(crate) fn activity(
 pub(crate) fn can_return(state: &Path, id: &str) -> bool {
     let began = run_dir(state, &format!("q-{id}")).is_ok_and(|dir| dir.exists());
     !began && improve::origin(&improve::loops(state), id).is_none()
+}
+
+/// A job that was queued for an answer waits for the person again.
+pub(crate) fn wait_asked(state: &Path, id: &str) -> Result<()> {
+    let queue = Queue::new(state);
+    let _lock = queue.edit()?;
+    let mut entry = queue.get(id)?;
+    if entry.status == Status::Queued {
+        let old = entry.clone();
+        entry.set(Status::Held, Some("asked"));
+        queue.save_receipt(&old, &entry)?;
+    }
+    Ok(())
 }
 
 pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {

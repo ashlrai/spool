@@ -234,11 +234,14 @@ impl Engine<'_> {
         let initial = &pool.actions[&rec.action];
         let flexible = self.permissions.all_in;
         let budget = u64::from(self.mission.budget);
-        let mut last = None;
-        for n in 1..step {
-            last = saved_writer(rec, n)?.map(|(_, reply)| (n, reply)).or(last);
-        }
-        let feedback = feedback::Feedback::for_attempt(self.mission, &self.files, rec, last)?;
+        let retry_feedback = |rec: &Record| {
+            let mut last = None;
+            for n in 1..step {
+                last = saved_writer(rec, n)?.map(|(_, reply)| (n, reply)).or(last);
+            }
+            feedback::Feedback::for_attempt(self.mission, &self.files, rec, step, last)
+        };
+        let feedback = retry_feedback(rec)?;
         let reader_id = |key: &str| format!("{step}-reader-{key}");
         let missing: Vec<_> = initial
             .readers
@@ -503,6 +506,7 @@ impl Engine<'_> {
             if seen.contains(key) || (flexible && !supports_mode(key)) {
                 continue;
             }
+            let feedback = retry_feedback(rec)?;
             if let Err(error) = self.allowed(key) {
                 if flexible {
                     // Direct resume may be missing a previously granted API

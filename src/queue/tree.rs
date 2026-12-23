@@ -39,6 +39,31 @@ impl Tree {
         Ok(String::from_utf8(out.stdout)?.trim().to_owned())
     }
 
+    pub(super) fn detached<T>(
+        repo: &Path,
+        base: &str,
+        use_tree: impl FnOnce(&Self) -> Result<T>,
+    ) -> Result<T> {
+        let room = tempfile::tempdir()?;
+        let dir = room.path().join("tree");
+        let path = dir.to_str().context("expected a UTF-8 path")?;
+        let git = |args| transport::project_git(repo, args, &[], None);
+        let args = ["worktree", "add", "--detach", path, base];
+        ensure!(git(&args)?.success, "cannot check out the repair baseline");
+        let tree = Self {
+            dir: dir.clone(),
+            branch: base.into(),
+            strict: true,
+            elsewhere: false,
+            hosts: vec![],
+        };
+        let answer = use_tree(&tree);
+        let removed = git(&["worktree", "remove", "--force", path]);
+        let answer = answer?;
+        ensure!(removed?.success, "cannot remove the repair worktree");
+        Ok(answer)
+    }
+
     /// A worktree of Spool's own, on its own branch. Everything in it is a
     /// commit, so an interrupted round is undone by returning to the last one.
     pub(super) fn open(

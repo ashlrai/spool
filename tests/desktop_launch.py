@@ -296,7 +296,7 @@ def packaged(kind, target, release):
     if release is not None:
         return release
     folder = bundle.NATIVE / "target"
-    host = bundle.install.host()
+    host = bundle.install.host("desktop")
     if target and host and target != host:
         folder = folder / target
     return folder / "release"
