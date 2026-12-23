@@ -219,6 +219,51 @@ It uses `git` and [`gh`](https://cli.github.com) as you, or as the
 owner. Spool gives the workers no sign-in for GitHub, but one that uses its own
 tools [can read what you can](providers.md#let-an-agent-use-its-own-tools).
 
+## Run the Spool that this loop improves
+
+For a loop that improves Spool itself, add `"newest": {}` beside `ship`, which it
+needs. Without `newest`, the factory keeps running the program it started with.
+These are the defaults:
+
+```json
+"newest": {
+  "every_hours": 6,
+  "build": ["cargo", "build", "--release", "--locked", "--bin", "spool"],
+  "program": "target/release/spool"
+}
+```
+
+The loop builds a commit from the branch named in `ship` after its checks pass,
+when the program's source has changed. The build runs in a clean copy beside the
+loop's other work. `program` is the path to what the build makes, inside that
+copy. If the file is the same as the one running, nothing restarts.
+
+First the new program reads a copy of the factory's state and runs a job with a
+made-up agent in its own folder. The former program must still be able to read
+the state the new one writes. No job that could still be worked on is copied.
+Then the shift lets its calls end and changes programs. The loop keeps running
+the former program until the shift has had a good hour; then the loop follows.
+Both of them compare the hours, so a new version is never the only one that judges
+itself. The first half hour after each change does not count, so calls can begin again.
+
+Spool goes back if the new program ends unexpectedly during the trial in the
+factory, or if far fewer changes land or far more calls fail. An hour with fewer
+than half as many landings counts against the version only if at least four
+landed before. Half or more calls failing counts only if there were at least eight,
+and fewer than a quarter failed before. If something else could account for a bad hour, such as a
+paused queue, plans that are used up or a GitHub standstill, the next hour counts
+instead. A commit that Spool went back from is not tried again.
+
+`spool improve status` shows which commit runs, when the shift and loop changed,
+and the landed changes, calls and failed calls in the hours before and after.
+Going back also appears in `spool status` and becomes an idea for the loop.
+
+Only this factory changes programs. It does not replace an installed Spool or
+send the build to other computers. The switch does nothing on Windows or when
+automatic updates are turned off with `spool upkeep`. To turn it off, take `newest`
+out and start the loop again. The shift and the loop then go back to the former
+program.
+
 ## Take work from issues
 
 Name a label in `improve.json`, and every open issue that has it becomes an idea, ahead
@@ -247,46 +292,6 @@ In a worker's own words `#12` becomes `# 12`, so that it closes no issue.
 With `"offer": 6` it goes the other way too: Spool opens issues of its own, for [agents
 elsewhere](hosted.md), and merges what they prove. They may take the other issues as well, so
 Spool then writes `Taking this. Spool` where it begins. Whoever wrote that first has a day.
-
-## Let Spool run its own newest version
-
-This is for a loop whose project is Spool itself. Its changes land in `main`, and with
-`newest` the factory that makes them also runs them:
-
-```json
-"newest": { "every_hours": 6 }
-```
-
-It needs `ship`. At most this often the loop takes the newest commit whose checks have all
-passed, if one since then changed `src`, `adapters`, `Cargo.toml` or `Cargo.lock`:
-
-1. It builds the commit beside its other work, in a clean copy. If that makes the program that
-   already runs, nothing changes. Unless you say otherwise, `build` is
-   `cargo build --release --locked --bin spool` and `program` is `target/release/spool`.
-2. It tries the program on a copy of what Spool wrote down, without the jobs at work: it has
-   to read all that the version of now reads, and that version has to read what the new one
-   writes. Then the new one does the small example of `spool up`.
-3. The shift lets its calls end and goes on as the new version, with the options and the time
-   it had. The loop still runs the former one and looks after it.
-4. After 90 minutes Spool compares the last hour with the one before the change. If it was
-   good enough, the loop follows, and the same is asked once more.
-
-Both go back to the former version when the new one ends without being told to in that time,
-or when an hour is much worse. That is when it lands less than half of at least four changes,
-or when half of at least eight calls break off and less than a quarter did before. An hour
-does not count when the queue was paused, when most accounts were used up, or when something
-outside stood still, such as the checks on GitHub. Then the next one is compared. A call that
-somebody cancelled did not break off. A version that was not good enough is left out from then
-on, and its cause becomes the next idea of the loop.
-
-`spool improve status` begins with it: which commit runs, when the shift and the loop changed,
-what both hours gave, and why it went back or did not take the last one. The programs are
-in `.spool/newest`, the one of now and the one before. The scripts beside the pool are those
-of the version that works. Nothing else changes: not the installed Spool and not the app, and
-workers on other computers get new scripts only with a release.
-
-To turn it off, take `newest` out and start the loop again. Both then go back to the former
-version. With `spool upkeep self off` nothing new is built or started either. On Windows it does nothing.
 
 ## Find out what helps a second try
 

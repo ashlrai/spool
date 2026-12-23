@@ -246,14 +246,6 @@ pub(crate) fn change_over(state: &Path, shift: bool) -> Option<PathBuf> {
     change(state, turn).ok().map(|()| to)
 }
 
-/// Whether another program than this one does the work here. Then the scripts beside the
-/// pool are those of that one, and this one leaves them alone.
-pub(crate) fn leads(state: &Path) -> bool {
-    let record = load(state);
-    let not_yet = matches!(record.stage, Stage::Rest | Stage::Ready | Stage::Back);
-    !not_yet && own().is_ok_and(|own| own != record.to)
-}
-
 /// The shift or the loop ended without being told to. If its program is not proven yet,
 /// it goes on as the former one.
 pub(crate) fn fell(state: &Path, shift: bool, program: &Path) -> Option<PathBuf> {
