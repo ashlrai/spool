@@ -225,6 +225,20 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(rows, [(1024**2, 1.5, "/sbin/launchd"), (m.GIB, 5412.42, "omlx-server  -a b"),
                                 (2 * 1024**2, 93784, "ollama serve"), (0, 0, "")])
 
+    def test_system_probes_do_not_inherit_the_callers_environment(self):
+        seen = []
+
+        def run(argv, **kwargs):
+            seen.append((argv[0], kwargs.get("env", "inherited")))
+            return subprocess.CompletedProcess([], 0, b"")
+
+        mac = m.Mac.__new__(m.Mac)
+        with patch.object(m.subprocess, "run", side_effect=run):
+            self.assertEqual(list(m.running()), [])
+            self.assertIsNone(m.optional(mac.idle))
+        clean = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}
+        self.assertEqual(seen, [("ps", clean), ("ioreg", clean)])
+
     def test_each_system_says_whether_it_runs_on_its_battery(self):
         def new(kind):
             return kind.__new__(kind)

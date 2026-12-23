@@ -18,6 +18,8 @@ SAMPLE_SECONDS = 0.25
 GIB = 1024**3
 UINT, U64, SIZE = c.c_uint32, c.c_uint64, c.c_size_t
 
+PROBE_ENV = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}
+
 # Programs that keep models in memory for others, by how their command starts.
 SERVERS = {"ollama": "Ollama", "omlx": "oMLX", "llama-server": "llama-server", "mlx_lm": "MLX LM",
            "vllm": "vLLM", "lm studio": "LM Studio", ".lmstudio": "LM Studio"}
@@ -143,7 +145,8 @@ def running():
     # Memory in KiB, and the time as [days-][hours:]minutes:seconds.
     command = ["ps", "-A", "-o", "rss=", "-o", "time=", "-o", "args="]
     out = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                         stderr=subprocess.DEVNULL, timeout=5, check=True).stdout
+                         stderr=subprocess.DEVNULL, timeout=5, check=True,
+                         env=PROBE_ENV).stdout
     for line in out.decode("utf-8", "replace").splitlines():
         memory, clock, command = (line.split(None, 2) + ["", ""])[:3]
         days, _, clock = clock.rpartition("-")
@@ -326,7 +329,7 @@ class Mac:
         """Seconds since somebody used the keyboard or the mouse, also when asked over SSH."""
         argv = ["ioreg", "-c", "IOHIDSystem", "-d", "4", "-r"]
         said = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                              timeout=5).stdout
+                              timeout=5, env=PROBE_ENV).stdout
         return min(map(int, re.findall(rb'"HIDIdleTime" = (\d+)', said))) // 10**9
 
 
