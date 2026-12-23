@@ -332,7 +332,7 @@ class Slack:
         rows, cursor, seen = [], "", set()
         while cursor not in seen:
             seen.add(cursor)
-            query = dict(channel=self.room, oldest=self.after, limit=50)
+            query = dict(channel=self.room, oldest=self.after, limit=500)
             if cursor:
                 query["cursor"] = cursor
             data = self.api("conversations.history", get=True, **query)

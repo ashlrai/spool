@@ -944,6 +944,38 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(closed.asked, 0)
         self.assertEqual(wire.sent, [("discord.com", "POST", "/api/v10/x", None, {})])
 
+    def test_slack_catchup_reads_five_hundred_messages_in_one_request(self):
+        now = int(time.time())
+        all_rows = [dict(ts=f"{now}.{i:06d}", user=SLACK["person"], text=f"m{i}")
+                    for i in range(500, 0, -1)]
+        calls = 0
+
+        class PagedSlack(Wire):
+            def request(self, method, path, body, headers):
+                nonlocal calls
+                calls += 1
+                super().request(method, path, body, headers)
+                query = dict(part.split("=", 1) for part in path.split("?", 1)[1].split("&"))
+                limit = int(query["limit"])
+                start = int(query.get("cursor", "0"))
+                page = all_rows[start:start + limit]
+                more = start + limit < len(all_rows)
+                nxt = str(start + limit) if more else ""
+                self.replies.append((200, dict(
+                    ok=True, messages=page, has_more=more,
+                    response_metadata=dict(next_cursor=nxt),
+                )))
+
+        wire = PagedSlack()
+        bot = chat.Slack(SLACK)
+        bot.room = "D1"
+        with patch.object(chat.http.client, "HTTPSConnection", wire):
+            got = list(bot.read())
+        self.assertEqual(len(got), 500)
+        self.assertEqual(got[0]["text"], "m1")
+        self.assertEqual(got[-1]["text"], "m500")
+        self.assertEqual(calls, 1)
+
 
 if __name__ == "__main__":
     unittest.main()
