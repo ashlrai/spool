@@ -7,9 +7,11 @@ Use an IANA timezone matching the display. No background sign-in or requests.
 """
 
 import argparse
+import contextlib
 from datetime import datetime, timedelta
 from fractions import Fraction
 import hashlib
+import io
 import json
 from pathlib import Path
 import re
@@ -349,7 +351,8 @@ def main():
         raise ReaderUnavailable()
     # A slow capture must not carry old usage past a reset into the next window.
     now = int(time.time())
-    rows = capture(args.browser, args.source, args.account)
+    with contextlib.redirect_stdout(io.StringIO()):
+        rows = capture(args.browser, args.source, args.account)
     print(
         json.dumps(
             normalize(args.source, rows, zone, now, args.map, args.grant, args.account)
