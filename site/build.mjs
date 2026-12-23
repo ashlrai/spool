@@ -4,7 +4,7 @@
    installed. Run `node site/build.mjs FOLDER` to look at the result. */
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parse, plain } from '../desktop/src/markdown.mjs'
@@ -191,10 +191,8 @@ const table = JSON.parse(read('adapters/agents.json'))
 const agents = table.filter(({ program }, i, all) => program && i === all.findIndex(one => one.program === program))
 // Its maker does not say whether Muse works with GitHub. So it waits for its first job here.
 const personal = table.filter(({ kind, id, tried }) => kind === 'persistent' && (tried || id !== 'meta-muse'))
-// Whose maker keeps the mark for itself gets a message, as in the app.
-const message = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>'
 const row = ({ mark, name }) => {
-  const file = `desktop/public/brands/${mark}.svg`, picture = existsSync(join(ROOT, file)) ? read(file) : message
+  const picture = read(`desktop/public/brands/${mark}.svg`)
   write(`marks/${mark}.svg`, picture)
   return `<li><img${picture.includes('currentColor') ? ' class="ink"' : ''} src="/marks/${mark}.svg" alt="" width="28" height="28" loading="lazy">${safe(name)}</li>`
 }
@@ -215,7 +213,7 @@ function page(file, address, { title, about, nodes, main, words }) {
   })
   write(`${name}.html`, fill(main ? frame.replace(/<main[^]*<\/main>/, () => main) : frame, {
     ...facts, title: safe(title), about: safe(about), address: SITE + address, markdown: `/${name}.md`, data: graph(nodes), picture: SITE + picture,
-    'picture says': words ? `${safe(words)}, in Spool’s letters above its endless loop.` : 'Every tool in one loop. Beside it, sixty-four tools as beads on one endless loop.',
+    'picture says': words ? `${safe(words)}, in Spool’s letters above its endless loop.` : 'Every tool in one loop. Beside it, the agents at work as beads on an endless loop. Below, spools of thread show what is left of each plan.',
   }))
   write(`${name}.md`, toMarkdown(file))
   map.push({ address, day: changed[file] })
