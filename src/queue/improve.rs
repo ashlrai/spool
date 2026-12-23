@@ -395,6 +395,9 @@ struct Progress {
     trial: trial::SecondTries,
     #[serde(default)]
     longest: longest::Longest,
+    /// How many failures of each reason the leader has already heard of.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    heard: Map<usize>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -900,20 +903,28 @@ impl Round<'_> {
                 "\n\nRefused here. Do not propose these again:",
             ),
             (State::Broke, "\n\nThese broke other parts of the project:"),
+            (
+                State::Nothing,
+                "\n\nThese came to nothing here. Do not try the same again:",
+            ),
         ] {
             let rows: Vec<_> = self
                 .progress
                 .log
                 .iter()
                 .rev()
-                .filter(|c| c.area == area.id && c.state == state && c.title.is_some())
+                .filter(|c| {
+                    c.area == area.id
+                        && c.state == state
+                        && (c.title.is_some() || state == State::Nothing)
+                })
                 .take(6)
                 .collect();
             if !rows.is_empty() {
                 goal.push_str(head);
             }
             for c in rows {
-                let title = c.title.as_deref().unwrap_or_default();
+                let title = c.title.as_deref().unwrap_or(&c.angle);
                 goal.push_str(&format!("\n- {}", json!(title)));
                 let told = state != State::Landed || c.angle == look::UNDO;
                 if let Some(why) = c.why.as_deref().filter(|_| told) {
@@ -1271,12 +1282,19 @@ impl Round<'_> {
                 }
                 (state, _) => {
                     let job = self.q.get(&change.job);
+                    let ended = (state == State::Writing).then(|| self.ended(&change.job));
                     let change = &mut self.progress.log[index];
                     if job.is_ok_and(|j| j.status == Status::Cancelled && j.units == 0) {
                         // Somebody took it back before an agent had it, so nobody failed.
                         change.repairs = None;
                         change.turn(State::Overtaken);
                     } else if state == State::Writing {
+                        if let Some((by, why)) = ended {
+                            if change.by.is_none() {
+                                change.by = by;
+                            }
+                            change.why = why;
+                        }
                         change.turn(State::Nothing);
                     } else {
                         change.why = Some(UNFINISHED.into());
@@ -1287,6 +1305,94 @@ impl Round<'_> {
             }
         }
         Ok(moved)
+    }
+
+    /// Who wrote it, and why it failed, in Spool's own words.
+    fn ended(&self, job: &str) -> (Option<String>, Option<String>) {
+        let Ok(entry) = self.q.get(job) else {
+            return (None, Some("The job is gone.".into()));
+        };
+        let hints = self
+            .q
+            .record(&entry)
+            .and_then(|rec| {
+                rec.hint_ids
+                    .values()
+                    .rev()
+                    .find(|ids| !ids.is_empty())
+                    .cloned()
+            })
+            .unwrap_or_default();
+        let known = crate::prove::hints();
+        let told: Vec<_> = hints
+            .iter()
+            .filter_map(|id| known.get(id).cloned())
+            .collect();
+        let why = if !told.is_empty() {
+            told.join(" ")
+        } else if let Some(reason) = entry.reason.as_deref() {
+            match reason {
+                "no_new_change" => "It made no new change.".into(),
+                "earlier_patch_did_not_fit" => "The earlier patch did not fit.".into(),
+                other => other.into(),
+            }
+        } else {
+            match entry.status {
+                Status::Abandoned => "Its agent stopped.".into(),
+                Status::Cancelled => "It was cancelled.".into(),
+                Status::AlreadyPassing => "It already passed and left no change.".into(),
+                Status::Held => "It was held.".into(),
+                _ => "No attempt passed its own test.".into(),
+            }
+        };
+        (entry.writer, Some(line(&why, 600)))
+    }
+
+    /// When several failed for one reason, the leader hears Spool's own facts.
+    fn repeats(&mut self) -> Result<bool> {
+        let failed = |c: &&Change| {
+            matches!(c.state, State::Nothing | State::Broke)
+                && c.why.as_ref().is_some_and(|w| !w.is_empty())
+        };
+        let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        let rows = self.progress.log.iter().enumerate();
+        for (index, change) in rows.filter(|(_, c)| failed(c)) {
+            groups
+                .entry(change.why.clone().unwrap_or_default())
+                .or_default()
+                .push(index);
+        }
+        let mut woke = false;
+        for (why, rows) in groups {
+            if rows.len() < 2 || self.progress.heard.get(&why).copied().unwrap_or(0) >= rows.len() {
+                continue;
+            }
+            let last = *rows.last().context("missing failure")?;
+            let change = &self.progress.log[last];
+            let facts = crate::lead::Facts {
+                job: change.job.clone(),
+                agent: change.by.clone().unwrap_or_default(),
+                reason: why.clone(),
+                how_many: rows.len(),
+            };
+            let mission = self.q.get(&change.job).ok().and_then(|entry| {
+                read::<Mission>(&self.q.path(&entry.id).join("mission.json")).ok()
+            });
+            let Some(mission) = mission else {
+                continue;
+            };
+            match crate::lead::repeats(self.pool, self.q.state, &facts, &mission) {
+                Ok(_) => {
+                    self.progress.heard.insert(why, rows.len());
+                    self.save()?;
+                    woke = true;
+                }
+                Err(error) => {
+                    eprintln!("the leader could not hear of repeated failures: {error:#}")
+                }
+            }
+        }
+        Ok(woke)
     }
 
     /// Everything accepted so far takes off together, for one run of the checks.
@@ -1862,6 +1968,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         })?;
         let mut moved = p.collect()?;
         moved |= look::hear(&mut p)?;
+        moved |= p.repeats()?;
         // A pause finishes what is already out and asks for nothing new.
         let held = p.paused()?;
         moved |= issues::step(&mut p, &mut found, held || queue.paused()?)?;
