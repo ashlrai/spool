@@ -236,7 +236,10 @@ export function blockedBy(s:Snapshot,w:Worker){
   return spent?'quota exhausted in window '+spent:w.blocked??''
 }
 export function workerState(s:Snapshot,id:string,w:Worker){
-  if(jobsOf(s,id).length)return 'Working'
+  return jobsOf(s,id).length?'Working':stateForMore(s,w)
+}
+/** Whether it can take one more call, whatever it works on now. */
+export function stateForMore(s:Snapshot,w:Worker){
   if(w.off)return 'Off'
   const why=blockedBy(s,w)
   // All-in never covers an API that is paid for each call.

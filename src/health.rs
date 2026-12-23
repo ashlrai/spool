@@ -152,6 +152,10 @@ impl Observation {
         result
     }
 
+    pub(crate) fn ready(&self) -> bool {
+        self.state == "available"
+    }
+
     fn require(&self, id: &str) -> Result<()> {
         ensure!(self.started.elapsed() < FRESH, "stale probe: {id}");
         let step = match self.evidence.as_str() {
@@ -168,7 +172,7 @@ impl Observation {
             _ => "",
         };
         ensure!(
-            self.state == "available",
+            self.ready(),
             "probe {}: {id} ({}){step}",
             self.state,
             self.evidence

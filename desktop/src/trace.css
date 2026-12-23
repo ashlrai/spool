@@ -24,6 +24,7 @@
 .traceCall>summary .split{width:clamp(56px,24%,180px);height:8px;border-radius:4px}
 .traceCall>summary time{min-width:52px;text-align:right;font-weight:550;color:var(--ink)}
 .traceCall>.caption{padding:0 0 12px 24px}
+.traceCall>.thought{margin:0 0 16px 24px;max-width:72ch;max-height:240px;overflow-y:auto;white-space:pre-wrap;font-size:13px;line-height:1.6;color:var(--soft)}
 
 .steps{--name:42%;--took:60px;padding:0 0 16px 24px;font-size:12px}
 .steps ul{margin:0;padding:0;list-style:none;border-radius:6px}
