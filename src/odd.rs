@@ -138,10 +138,7 @@ pub(crate) fn each_from<S: AsRef<[u8]> + Send + 'static>(
     mut read: impl FnMut(&[u8]) -> bool + Send + 'static,
 ) {
     assert!(!valid.is_empty(), "need at least one valid example");
-    let valid: Vec<Vec<u8>> = valid
-        .iter()
-        .map(|text| text.as_ref().to_vec())
-        .collect();
+    let valid: Vec<Vec<u8>> = valid.iter().map(|text| text.as_ref().to_vec()).collect();
     let given = Arc::new(Mutex::new(Vec::new()));
     let (done, end) = mpsc::channel();
     let now = given.clone();
@@ -156,10 +153,7 @@ pub(crate) fn each_from<S: AsRef<[u8]> + Send + 'static>(
             known.insert(text);
             Some(took)
         };
-        if !valid
-            .iter()
-            .all(|text| give(text.clone()).unwrap_or(true))
-        {
+        if !valid.iter().all(|text| give(text.clone()).unwrap_or(true)) {
             return done.send(None);
         }
         let mut odd = Odd::new(5);
