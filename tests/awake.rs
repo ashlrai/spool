@@ -312,6 +312,20 @@ fn output_left_open_cannot_hold_up_the_end_of_a_shift() {
 }
 
 #[test]
+fn output_left_open_while_starting_cannot_hold_up_the_end_of_a_shift() {
+    let shift = Shift::new();
+    fs::write(shift.root().join("leak"), "").unwrap();
+    fs::write(shift.root().join("gate"), "").unwrap();
+    let work = shift.work(&["--live"]);
+    shift.file("started");
+    shift.file("asked");
+    let ending = Instant::now();
+    shift.finish(work);
+    // The holder never finished starting, and a child still has its output.
+    assert!(ending.elapsed() < Duration::from_secs(15));
+}
+
+#[test]
 fn a_peer_that_cannot_stay_awake_is_reported_and_still_works() {
     for (file, state) in [
         ("down", "unreachable"),

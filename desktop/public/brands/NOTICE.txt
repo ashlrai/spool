@@ -172,8 +172,10 @@ package lists. Black ones follow the application theme.
   webflow.svg             icons/webflow.svg
   whatsapp.svg            icons/whatsapp.svg
 
-Drawn from the owner's own icon
+Drawn after the owner's own icon
 
+  chatgpt-dot.svg         After the icon of a dot in the ChatGPT app. Owned by OpenAI.
+  claude-duet.svg         After the icon of the Claude Duet app. Owned by Anthropic.
   devin.svg               Traced from the application icon of Devin Desktop 3.17.27
 
 Brand references
@@ -191,10 +193,10 @@ https://vercel.com/geist/brands
 
 Product associations
 
-Some labels use the parent service mark. Examples include ChatGPT,
-Skydive and dots (OpenAI), Duet (Claude), Grok Build (Grok), SWE
-models (Devin) and the Google AI Ultra usage group (Gemini). The
-Antigravity and Grok Bot clients use their separate marks.
+Some labels use the parent service mark. Examples include ChatGPT and
+Skydive (OpenAI), Grok Build (Grok), SWE models (Devin) and the Google
+AI Ultra usage group (Gemini). Claude Duet, the dots of ChatGPT,
+Antigravity and Grok Bot use their separate marks.
 https://openai.com/index/meet-skydive/
 https://openai.com/index/introducing-dots/
 https://claude.com/changelog/claude-duet-out-of-research-preview

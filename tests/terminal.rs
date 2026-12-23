@@ -43,7 +43,8 @@ fn a_terminal_gets_words_and_a_pipe_gets_json() {
     assert!(story.contains("\n  One quick writer            fixed 1 of 3 for 3 units\n"));
     assert!(story.contains("The test passed:\n\n def solve(times):\n-    return min("));
 
-    let again = "spool: demo is already there. Delete it or name another folder.\n";
+    let again = "spool: demo is already there. Delete it or name another folder.\n\
+                 More with spool docs start#2-see-it-work\n";
     assert_eq!(run(true, &["up", "demo"]), (2, again.into()));
 
     let pool = demo.join("pool.json");
@@ -62,10 +63,8 @@ fn a_terminal_gets_words_and_a_pipe_gets_json() {
     assert!(shown.ends_with(more), "{shown}");
     assert!(!shown.contains("Older runs"), "{shown}");
     let (code, shown) = run(true, &with(&["status", "nope"]));
-    assert_eq!(
-        (code, shown.as_str()),
-        (2, "spool: there is no run called nope\n")
-    );
+    let gone = "spool: there is no run called nope\nMore with spool docs protocol\n";
+    assert_eq!((code, shown.as_str()), (2, gone));
     let (_, shown) = run(true, &with(&["patch", "gone.json", "--id", "next"]));
     assert!(shown.starts_with("spool: cannot find gone.json"), "{shown}");
 
@@ -85,6 +84,10 @@ fn a_terminal_gets_words_and_a_pipe_gets_json() {
     assert_eq!(json(&piped), json(&forced));
     let (code, error) = run(false, &["pool"]);
     assert_eq!(code, 2);
+    assert_eq!(
+        json(&error)["docs"],
+        "spool docs providers#choose-the-accounts"
+    );
     let error = json(&error)["error"].as_str().unwrap().to_owned();
     assert!(
         error.starts_with("cannot open pool.json. Make a factory with"),
@@ -169,6 +172,9 @@ fn help_and_mistakes_lead_to_the_next_command() {
         "{shown}"
     );
     assert!(shown.contains("\n\nFor programs:\n  schema  "), "{shown}");
+    let (_, shown) = run(false, &["queue", "land", "--help"]);
+    let read = "\n\nRead more:\n  spool docs queue#land-finished-changes-together\n";
+    assert!(shown.ends_with(read), "{shown}");
     // A terminal gets no line that it would have to cut.
     let (_, shown) = run(true, &["run", "--help"]);
     for line in shown.lines() {
@@ -203,14 +209,15 @@ fn help_and_mistakes_lead_to_the_next_command() {
 
     let (code, shown) = run(true, &["statu"]);
     let expected = "spool: there is no command statu. The closest is spool status.\n\n  \
-                    spool status\n\nMore with spool status --help\n";
+                    spool status\n\nMore with spool status --help and spool docs protocol\n";
     assert_eq!((code, shown.as_str()), (2, expected));
     let (code, shown) = run(false, &["statu"]);
     assert_eq!(code, 2);
     assert_eq!(
         json(&shown),
         json!({"error": "there is no command statu", "closest": "spool status",
-            "example": "spool status", "help": "spool status --help"})
+            "example": "spool status", "help": "spool status --help",
+            "docs": "spool docs protocol"})
     );
     // A group alone shows a person what is in it. A program made a mistake.
     let (code, shown) = run(true, &["queue"]);
@@ -542,4 +549,94 @@ fn a_closed_error_stream_still_returns_the_error_code() {
         .output()
         .unwrap();
     assert_eq!(done.status.code(), Some(2));
+}
+
+#[test]
+fn the_docs_are_markdown_in_a_pipe_words_in_a_terminal_and_json_if_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |terminal, args: &[&str]| run(dir.path(), terminal, args);
+    let json = |shown: &str| serde_json::from_str::<Value>(shown).unwrap();
+
+    let (code, page) = run(false, &["docs", "queue#keep-it-running"]);
+    assert_eq!(code, 0, "{page}");
+    assert!(page.starts_with("## Keep it running\n\n"), "{page}");
+    assert!(page.contains("\n```sh\nspool service start"), "{page}");
+    let (_, shown) = run(true, &["docs", "queue#keep-it-running"]);
+    let words = shown.contains("Keep it running") && !shown.contains("## ");
+    assert!(words, "{shown}");
+    assert!(shown.contains("\n  spool service start"), "{shown}");
+    assert!(!shown.contains("```"), "{shown}");
+    let (_, data) = run(true, &["docs", "queue#keep-it-running", "--json"]);
+    assert_eq!(json(&data)["text"], page);
+
+    // A person and an agent get the same list.
+    let (_, list) = run(false, &["docs"]);
+    assert!(
+        list.starts_with("Start:\n  start         From nothing"),
+        "{list}"
+    );
+    let (_, data) = run(false, &["docs", "--json"]);
+    assert_eq!(json(&data)["groups"][0]["pages"][0]["page"], "start");
+
+    let (_, found) = run(false, &["docs", "--find", "use", "two", "accounts"]);
+    let place = "\n\nFrom `spool docs vault#the-right-account-for-each-organization`:\n\n";
+    assert!(found.contains(place), "{found}");
+    assert!(
+        found.contains("\n## Commands\n\n- `spool account add`: "),
+        "{found}"
+    );
+
+    let (code, wrong) = run(false, &["docs", "nothing"]);
+    assert_eq!(code, 2);
+    let said = "there is no page called nothing. `spool docs` lists them";
+    assert!(json(&wrong)["error"].as_str().unwrap().starts_with(said));
+}
+
+#[test]
+fn the_changelog_starts_after_the_version_that_worked_here_before() {
+    let dir = tempfile::tempdir().unwrap();
+    let ask = |args: &[&str]| run(dir.path(), false, args).1;
+    let heads = |text: &str| -> Vec<String> {
+        let heads = text.lines().filter_map(|line| line.strip_prefix("## v"));
+        heads
+            .map(|head| head.split(' ').next().unwrap().into())
+            .collect()
+    };
+    let json = |shown: &str| serde_json::from_str::<Value>(shown).unwrap();
+    let all = heads(&ask(&["changelog", "--all"]));
+    assert!(all.ends_with(&["0.1.10".into(), "0.1.9".into(), "0.1.8".into()]));
+    // Nobody knows which one was here.
+    let first = ask(&["changelog"]);
+    assert_eq!(heads(&first), all[..1]);
+    assert!(
+        first.ends_with("\nEvery version: `spool changelog --all`\n"),
+        "{first}"
+    );
+    assert_eq!(heads(&ask(&["changelog", "v0.1.9"])), ["0.1.9"]);
+    let wrong = json(&ask(&["changelog", "0.1"]))["error"].to_string();
+    assert!(
+        wrong.contains("the changelog has no 0.1. It has "),
+        "{wrong}"
+    );
+
+    // A factory that works notes the version.
+    let file = dir.path().join("config/spool/version.json");
+    assert_eq!(
+        run(dir.path(), false, &["init", "team", "--model", "tiny"]).0,
+        0
+    );
+    let now = env!("CARGO_PKG_VERSION");
+    let noted = || json(&fs::read_to_string(&file).unwrap());
+    assert_eq!(noted(), json!({"now": now, "before": null}));
+    // This is what an older one left behind.
+    fs::write(&file, r#"{"now":"0.1.8","before":"0.1.7"}"#).unwrap();
+    let since = json(&ask(&["changelog", "--json"]));
+    assert_eq!(since["before"], "0.1.8");
+    assert_eq!(since["releases"].as_array().unwrap().len(), all.len() - 1);
+    assert_eq!(since["older"], 1);
+    assert_eq!(
+        run(dir.path(), false, &["init", "other", "--model", "tiny"]).0,
+        0
+    );
+    assert_eq!(noted(), json!({"now": now, "before": "0.1.8"}));
 }

@@ -591,3 +591,16 @@ fn missing_repair_root_is_named_before_checking() {
     assert!(!r.root().join("count").exists());
     assert!(!r.root().join(".spool").exists());
 }
+
+#[test]
+fn stale_submit_tells_caller_to_preview_again() {
+    let r = Repo::new();
+    let refused = r.repair(&["--submit", "find-stale"], 2);
+    let error = refused["error"].as_str().unwrap();
+    assert!(
+        error.contains("changed since preview") && error.contains("without --submit"),
+        "{error}"
+    );
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}

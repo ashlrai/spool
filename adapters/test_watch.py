@@ -237,6 +237,21 @@ class WatchTests(unittest.TestCase):
                 )
         self.assertFalse(self.calls.exists())
 
+    def test_invalid_options_are_explained(self):
+        for more in (("--interval", "0"), ("--interval", "PRIVATE"), ("--PRIVATE",)):
+            with self.subTest(more=more):
+                (refusal,) = self.once(*more, code=2)
+                self.assertEqual(
+                    refusal,
+                    dict(
+                        version=1,
+                        event="refused",
+                        reason="invalid_options",
+                        action="run watch --help, correct the options, then restart watch",
+                    ),
+                )
+        self.assertFalse(self.calls.exists())
+
     def test_file_as_source_root_is_not_reported_as_drift(self):
         spec = json.loads(self.mission.read_text())
         self.mission.write_text(json.dumps(dict(spec, root="guard.py")))

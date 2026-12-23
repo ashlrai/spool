@@ -12,4 +12,7 @@ that does it.
 | **Keep it safe** | [Keys and accounts](vault.md) · [What all-in may spend](all-in.md) · [Checks in a sandbox](sandbox.md) · [What holds when an input is hostile](attacks.md) · [Disk space](storage.md) |
 | **Build on it** | [Commands and files](protocol.md) · [Coding assistants](assistants.md) · [Notes and requests for a team](team.md) · [Changes proposed by others](proposals.md) · [Channels](bus.md) · [Public challenges in the cloud](hosted.md) · [Signing the Mac app](signing.md) · [How Spool works, and why](design.md) |
 
+The program has the same pages, for its own version and without a network. `spool docs`
+lists them, and `spool docs --find "use two accounts"` finds the place that says how.
+
 An agent can set Spool up for you with [these instructions](../site/llms.txt).

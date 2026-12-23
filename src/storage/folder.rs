@@ -60,6 +60,8 @@ impl Folder {
         let mut lock = File::create_new(dir.path().join("lock"))?;
         lock.try_lock()?;
         lock.write_all(NOTE.as_bytes())?;
+        #[cfg(target_os = "macos")]
+        let _ = File::create_new(dir.path().join(".metadata_never_index"));
         let path = dir.path().join("t");
         fs::create_dir(&path)?;
         let _ = dir.keep();

@@ -115,6 +115,7 @@ const KNOWN: &[(&str, &str, Base)] = &[
     ("SUPABASE_ACCESS_TOKEN", "api.supabase.com", None),
     ("VERCEL_TOKEN", "api.vercel.com", None),
     ("XAI_API_KEY", "api.x.ai", None),
+    ("ZAI_CODING_PLAN_KEY", "api.z.ai", None),
 ];
 
 /// Left in a cleaned .env file. Values already in the environment win over it.
@@ -380,6 +381,11 @@ pub(crate) fn names() -> Vec<String> {
         return vec![];
     }
     Vault::open().map_or_else(|_| vec![], |v| v.list.keys.into_keys().collect())
+}
+
+/// Whether a worker that names this key would get it. Never opens a value.
+pub(crate) fn has(name: &str) -> bool {
+    crate::providers::present(name) || names().iter().any(|kept| kept == name)
 }
 
 /// What a program gets instead of keys, for as long as it runs.

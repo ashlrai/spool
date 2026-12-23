@@ -162,6 +162,11 @@ pub struct Pool {
 #[derive(schemars::JsonSchema, Clone, Deserialize, Serialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Group {
+    /// What people call this account, in place of the name Spool would give it.
+    // No job depends on it, so the fingerprint of a pool leaves it out.
+    #[serde(default, skip_serializing)]
+    #[schemars(length(min = 1, max = 60))]
+    pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub windows: Vec<String>,
     #[schemars(range(min = 1))]
@@ -217,6 +222,9 @@ pub struct Resource {
     /// The operator guarantees that appending --probe is a read-only check.
     #[serde(default, skip_serializing_if = "is_false")]
     pub probe: bool,
+    /// The model somebody chose for one call. The pool itself never changes with it.
+    #[serde(skip)]
+    pub pick: Option<crate::models::pick::Pick>,
 }
 
 impl Resource {
@@ -237,12 +245,21 @@ impl Resource {
         (self.target.is_none() && !ssh).then_some(host)
     }
 
-    /// What follows a part of its command, such as the model it names. All after
-    /// `--` belongs to another program.
+    /// The worker's own part of its command. All after `--` belongs to another program.
+    pub fn own(&self) -> &[String] {
+        self.command.split(|a| a == "--").next().unwrap_or_default()
+    }
+
+    /// What follows a part of its own command, such as the model it names.
     pub fn argument(&self, after: impl Fn(&str) -> bool) -> Option<&str> {
-        let own = self.command.split(|a| a == "--").next()?;
-        let at = own.iter().position(|a| after(a))?;
-        own.get(at + 1).map(String::as_str)
+        let at = self.own().iter().position(|a| after(a))?;
+        self.own().get(at + 1).map(String::as_str)
+    }
+
+    /// What Spool's own worker runs. Another program's arguments are private, even if
+    /// its name ends alike.
+    pub fn tool(&self) -> Option<&str> {
+        self.argument(|a| a.rsplit(['/', '\\']).next() == Some("worker.py"))
     }
 }
 
@@ -388,6 +405,14 @@ impl Action {
 }
 
 impl Pool {
+    /// Every limit that a call of this worker counts on: those of its account, its
+    /// own, and the one of a model that was picked for the call.
+    pub fn limits<'a>(&'a self, r: &'a Resource) -> impl Iterator<Item = &'a String> {
+        let picked = r.pick.iter().flat_map(|pick| &pick.window);
+        let account = &self.groups[&r.group].windows;
+        account.iter().chain(&r.windows).chain(picked)
+    }
+
     pub fn validate(&self) -> Result<()> {
         ensure!(
             self.version == 1 && self.actions.contains_key(&self.default),
@@ -424,6 +449,12 @@ impl Pool {
                         "local" | "subscription" | "credit" | "api"
                     ),
                 "invalid slots or billing for group {name}"
+            );
+            ensure!(
+                g.name.as_deref().is_none_or(|n| !n.trim().is_empty()
+                    && n.chars().count() <= 60
+                    && !n.chars().any(char::is_control)),
+                "the name of group {name} needs 1 to 60 letters on one line"
             );
         }
         for (name, r) in &self.resources {

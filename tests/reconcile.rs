@@ -291,6 +291,19 @@ fn an_aliased_job_input_is_refused_even_when_the_other_input_is_gone() {
 }
 
 #[test]
+fn a_frozen_source_file_shared_with_another_path_is_refused() {
+    let tmp = fixture();
+    let root = tmp.path();
+    let full = cli(root, INSPECT, 0);
+    assert_eq!(full["accepted_jobs"], 2);
+    let link = root.join("outside");
+    fs::hard_link(root.join(".spool/queue/jobs/good/source/value"), &link).unwrap();
+    cli(root, INSPECT, 2);
+    fs::remove_file(&link).unwrap();
+    assert_eq!(cli(root, INSPECT, 0), full);
+}
+
+#[test]
 fn only_records_that_can_be_credited_are_read() {
     let tmp = fixture();
     let root = tmp.path();

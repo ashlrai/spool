@@ -2,8 +2,9 @@
 //! Never carry readiness across runs or expose a worker's raw diagnostics.
 use crate::{
     Permissions,
+    models::name::{self, Listed, Offer},
     spec::*,
-    store::{Ledger, now},
+    store::{Ledger, change, now},
     transport,
 };
 use anyhow::{Context, Result, ensure};
@@ -58,6 +59,9 @@ struct Reply {
     billing_class: Option<String>,
     #[serde(default, deserialize_with = "crate::topology::optional_target")]
     target: Option<crate::topology::Target>,
+    /// What its tool can use, where the check costs nothing and says so.
+    #[serde(default)]
+    models: Map<Offer>,
 }
 
 #[derive(Clone, Serialize)]
@@ -67,6 +71,8 @@ pub struct Observation {
     checked_at: u64,
     #[serde(skip)]
     started: Instant,
+    #[serde(skip)]
+    models: Map<Offer>,
 }
 
 impl Observation {
@@ -76,6 +82,7 @@ impl Observation {
             evidence: reason.to_owned(),
             checked_at: now(),
             started: Instant::now(),
+            models: Map::new(),
         }
     }
 
@@ -138,6 +145,9 @@ impl Observation {
         }
         result.state = reply.state;
         result.evidence = reply.evidence;
+        let plain = |offer: Offer| offer.shown(|text| crate::trace::shown(text, &[]));
+        let models = reply.models.into_iter();
+        result.models = models.map(|(id, offer)| (id, plain(offer))).collect();
         result
     }
 
@@ -153,9 +163,33 @@ impl Observation {
     }
 }
 
+/// Keep the lists of models that came along, where they are news.
+fn keep_lists(pool: &Pool, state: &Path, reports: &Map<Observation>) -> Result<()> {
+    let mut news: Vec<_> = reports
+        .iter()
+        .filter(|(_, seen)| !seen.models.is_empty())
+        .filter_map(|(id, seen)| Some((name::tool(&pool.resources[id])?, &seen.models)))
+        .collect();
+    if !news.is_empty() {
+        let known = Ledger::load(state)?.listed;
+        news.retain(|(tool, models)| known.get(*tool).is_none_or(|old| old.models != **models));
+    }
+    if news.is_empty() {
+        return Ok(());
+    }
+    change(state, |l| {
+        for (tool, models) in news {
+            let models = models.clone();
+            l.listed.insert(tool.into(), Listed { at: now(), models });
+        }
+        Ok(())
+    })
+}
+
 /// Only probe eligible resources, once per snapshot, with bounded parallelism.
 pub fn inspect<'a>(
     pool: &Pool,
+    state: &Path,
     permissions: &Permissions,
     ids: impl Iterator<Item = &'a String>,
 ) -> Map<Observation> {
@@ -183,6 +217,8 @@ pub fn inspect<'a>(
             }
         });
     }
+    // One that cannot be kept now comes along with the next check.
+    let _ = keep_lists(pool, state, &reports);
     reports
 }
 
@@ -203,16 +239,23 @@ pub fn doctor(pool: &Pool, state: &Path, permissions: &Permissions) -> Result<Va
     // A damaged ledger must fail before any probe is spent. Load it again
     // afterwards to include reservations made while the probes ran.
     let ledger = Ledger::load(state)?;
-    // No answer can unblock a worker whose group or window has too few units
-    // left, or whose group expired. Never hand its secrets to a command after that.
+    // No answer can unblock a worker whose group has no free slots, has
+    // expired, or has too few units left. Never hand its secrets to a command after that.
     let windows = json!(ledger.balances(pool, now()));
     let ids = pool.resources.keys().filter(|&id| {
         let r = &pool.resources[id];
         let g = &pool.groups[&r.group];
+        let busy = ledger
+            .pending
+            .values()
+            .flat_map(|p| &p.groups)
+            .filter(|&k| k == &r.group)
+            .count();
         let remaining = g
             .limit
             .saturating_sub(*ledger.spent.get(&r.group).unwrap_or(&0));
-        remaining as u128 >= r.units as u128
+        busy < g.slots as usize
+            && remaining as u128 >= r.units as u128
             && g.expires_at.is_none_or(|t| t > now())
             && g.windows.iter().chain(&r.windows).all(|w| {
                 // A missing or stale reading proves nothing about what is left.
@@ -220,7 +263,7 @@ pub fn doctor(pool: &Pool, state: &Path, permissions: &Permissions) -> Result<Va
                 !windows[w]["error"].is_null() || left.is_none_or(|n| n as u128 >= r.units as u128)
             })
     });
-    let reports = inspect(pool, permissions, ids);
+    let reports = inspect(pool, state, permissions, ids);
     let ledger = Ledger::load(state)?;
     let mut report = diagnose(pool, permissions, &reports, &ledger, now())?;
     report["checks"] = json!({

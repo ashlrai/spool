@@ -222,12 +222,13 @@ class Steps:
     """Tells the engine what the agent does while it works, as short JSON lines
     on stderr. Only when asked, and never what was read, written or said: a step
     is a kind, its times, and the name of a file or program. The last line for a
-    number is the one that counts. See docs/protocol.md."""
+    number is the one that counts. Lines without a number name the model. See
+    docs/protocol.md."""
 
     def __init__(self):
         self.on = os.environ.pop("LC_SPOOL_TRACE", None) == "1"
         self.start, self.room = time.monotonic(), os.sep
-        self.count, self.open, self.changed, self.edits, self.calls = 0, {}, [], set(), {}
+        self.count, self.open, self.changed, self.edits, self.calls, self.model = 0, {}, [], set(), {}, None
         self.begin("model", "waiting")
         self.flush()
 
@@ -252,9 +253,17 @@ class Steps:
             if "n" not in step:
                 self.count += 1
                 step["n"] = self.count
-            line = json.dumps({k: v for k, v in step.items() if v is not None and v is not False}, separators=(",", ":"))
-            with suppress(OSError):
-                os.write(2, line.encode() + b"\n")
+            self.write({k: v for k, v in step.items() if v is not None and v is not False})
+
+    def write(self, line):
+        with suppress(OSError):
+            os.write(2, json.dumps(line, separators=(",", ":")).encode() + b"\n")
+
+    def tell(self, source="tool", **said):
+        """What the agent works with: its model, its effort, and whether it is fast."""
+        said = {k: v for k, v in said.items() if isinstance(v, (str, bool)) and v != ""}
+        if self.on and said:
+            self.write({"from": source, **said})
 
     def close(self):
         for key in list(self.open):
@@ -302,6 +311,9 @@ class Steps:
     def feed(self, event):
         """One event from Claude Code, Codex, Grok, Antigravity or `acp`."""
         kind, part = event.get("type"), event.get("subtype")
+        if part == "init":
+            self.model, fast = event.get("model"), event.get("fast_mode_state")
+            self.tell(model=self.model, effort=event.get("effort"), fast=fast and fast == "on")
         if "jsonrpc" in event:
             acp_step(self, event)
         elif event.get("event") == "step_update":
@@ -321,6 +333,11 @@ class Steps:
             self.begin("model", "waiting")
         elif kind in ("assistant", "user") and isinstance(event["message"].get("content"), list):
             message = event["message"]
+            # It can go on with another model. A message of the program itself has none.
+            model = message.get("model")
+            if model and model[0] != "<" and model != (self.model or "").replace("[1m]", ""):
+                self.model = model
+                self.tell(model=model)
             tokens = message.get("usage", {}).get("output_tokens") if message.get("stop_reason") else None
             for block in message["content"]:
                 if block["type"] == "tool_use":
@@ -661,7 +678,9 @@ def api_request(args, task, role):
         require(response.status == 200, f"provider HTTP {response.status}")
         raw = response.read(LIMIT + 1)
         require(len(raw) <= LIMIT, "provider output too large")
-        return api_result(provider, decode(raw), strict=args.replace and role == "writer")
+        data = decode(raw)
+        args.steps.tell(model=data.get("model"))
+        return api_result(provider, data, strict=args.replace and role == "writer")
     finally:
         conn.close()
 
@@ -828,6 +847,16 @@ def claude_tokens(usage):
     return sum(spent) if all(type(n) is int and n >= 0 for n in spent) and any(spent) else None
 
 
+def shows_only(event):
+    """Whether a line of Claude Code is only for a display, such as "redraw" or an
+    estimate. New versions add such lines anywhere, even before the first event.
+    All that can be an answer, a cost or a refusal has one of the names below."""
+    kind = event.get("type")
+    if kind == "system":
+        return event.get("subtype") not in ("init", "api_retry", None)
+    return isinstance(kind, str) and kind not in ("assistant", "user", "result", "rate_limit_event")
+
+
 def claude_result(text, code, *, reading=None, expected_model=None):
     """Validate one complete Claude Code stream. Never search generated text for errors."""
     reading = reading or Reading()
@@ -835,14 +864,18 @@ def claude_result(text, code, *, reading=None, expected_model=None):
     require(code in (0, 1))
     reading.stage = "stream_decode"
     # Split on LF only. Unicode line separators may occur inside JSON strings.
-    require(2 <= text.count("\n") <= 256)
-    events = [
+    lines = [
         decode(line, parse_constant=lambda _: require(False))
         for line in text.removesuffix("\n").split("\n")
     ]
     reading.stage = "event_shape"
-    require(all(isinstance(event, dict) for event in events))
+    require(all(isinstance(line, dict) for line in lines))
+    events = [line for line in lines if not shows_only(line)]
+    reading.stage = "stream_decode"
+    require(2 <= len(events) <= 256)
     init, result = events[0], events[-1]
+    # Before the first event nothing was asked yet, and a status says only that it is now.
+    shown = [line for line in lines[lines.index(init):] if shows_only(line) and line.get("subtype") != "status"]
     reading.stage = "session"
     session = init["session_id"]
     require(
@@ -866,7 +899,6 @@ def claude_result(text, code, *, reading=None, expected_model=None):
     texts = []
     retries = []
     status = None
-    thought = False
     for event in events[1:-1]:
         # Only fixed labels reach the controller. Select before indexing so
         # missing fields have the same privacy boundary as unexpected values.
@@ -877,10 +909,7 @@ def claude_result(text, code, *, reading=None, expected_model=None):
             status = event["rate_limit_info"]["status"]
             require(status in ("allowed", "allowed_warning", "rejected"))
         elif kind == "system":
-            reading.stage = "event_system_status" if event.get("subtype") == "status" else "event_system_other"
-            if event["subtype"] == "thinking_tokens":
-                thought = True  # An estimate for a display. It is no answer and counts nothing.
-                continue
+            reading.stage = "event_system_other"
             require(event["subtype"] == "api_retry")
             reading.stage = "event_retry"
             # A retry is not a terminal refusal. Earlier ambiguous failures
@@ -909,7 +938,8 @@ def claude_result(text, code, *, reading=None, expected_model=None):
     # SDKResultMessage keeps subtype=success even for a terminal API error.
     # https://code.claude.com/docs/en/agent-sdk/typescript#sdkresultmessage
     if result["is_error"] is True:
-        require(not thought)
+        # The model may have begun, or something new happened. Only a refusal without that is a pause.
+        require(not shown)
         require(code == 1 and status in (None, "rejected"))
         require(
             all(
@@ -961,6 +991,10 @@ def claude_result(text, code, *, reading=None, expected_model=None):
     for used in (result.get("modelUsage") or {}).values():
         require(not (used or {}).get("webSearchRequests"))
     return result["result"], claude_tokens(result.get("usage") or {})
+
+
+# A line with any other name is for a display that a new version added.
+AGY_EVENTS = ("init", "step_update", "result", "error", None)
 
 
 def agy_command(model):
@@ -1018,6 +1052,8 @@ def agy_result(stream, session, *, strict=False, steps=None):
             result = item.get("result")
             require(complete and isinstance(result, dict))
             continue
+        if item.get("event") not in AGY_EVENTS:
+            continue
         step = item.get("step_update")
         require(item.get("event") == "step_update" and isinstance(step, dict))
         require(step.get("conversation_id") == session and step.get("state") in ("ACTIVE", "DONE"))
@@ -1055,9 +1091,13 @@ def agy_request(args, tmp, env, prompt, *, strict=False):
             timer = threading.Timer(args.timeout, expire)
             timer.start()
         try:
-            line = cli.stdout.readline(LIMIT + 1)
-            require(len(line) <= LIMIT)
-            session = agy_session(decode(line.decode()), args.model, tmp)
+            start = None
+            for line in iter(lambda: cli.stdout.readline(LIMIT + 1), b""):
+                require(len(line) <= LIMIT)
+                start = decode(line.decode())
+                if not isinstance(start, dict) or start.get("event") in AGY_EVENTS:
+                    break
+            session = agy_session(start, args.model, tmp)
             message = {"event": "user", "message": {"content": prompt.decode()}}
             cli.stdin.write((json.dumps(message, ensure_ascii=False) + "\n").encode())
             cli.stdin.close()
@@ -1072,6 +1112,17 @@ def agy_request(args, tmp, env, prompt, *, strict=False):
                 cli.kill()
 
 
+def model_options(args):
+    """Which model a CLI should use, how hard it should think, and whether fast."""
+    options = ["--model", args.model] if args.model else []
+    if args.effort:
+        options += {
+            "codex": ["-c", f'model_reasoning_effort="{args.effort}"'],
+            "grok": ["--reasoning-effort", args.effort],
+        }.get(args.provider, ["--effort", args.effort])
+    return options + (["-c", 'service_tier="fast"'] if args.fast else [])
+
+
 def cli_request(args, task, role, tmp):
     provider = args.provider
     # Dedicated local sign-ins only. Do not pass ambient API credentials or
@@ -1080,7 +1131,7 @@ def cli_request(args, task, role, tmp):
     if WINDOWS:
         env.update(SYSTEMROOT=key("SYSTEMROOT"), USERPROFILE=env["HOME"])
     cwd = tmp
-    model = ["--model", args.model] if args.model else []
+    model = model_options(args)
     prompt = (instructions(role, args.replace) + "\n\n" + task).encode()
     strict = args.replace and role == "writer"
     if provider == "agy":
@@ -1217,12 +1268,51 @@ def cli_request(args, task, role, tmp):
                 str(policy),
                 *model,
             ]
+            return devin_answer(args, argv, path, cwd, env, tmp)
 
     text, code, tokens = run_cli(args, argv, prompt, cwd, env, tmp)
     if args.quota_events:
         return claude_result(
             text, code, reading=args.reading, expected_model=args.model if provider == "claude" else None,
         )
+    return text, tokens
+
+
+# What Devin says when a model ended its turn and had only thought.
+SILENT = b"The model ended its turn without a response."
+
+
+def devin_answer(args, argv, path, cwd, env, tmp):
+    """Devin's answer. A model there can think for minutes and end its turn without
+    a word. The session keeps those thoughts, so one more message asks for the
+    answer. A new call would start over."""
+    # A session is listed by its first words. These are only in this one.
+    name, started = f"Request {os.urandom(6).hex()}", time.monotonic()
+    path.write_bytes(name.encode() + b"\n\n" + path.read_bytes())
+
+    def turn(*more):
+        with tempfile.TemporaryFile(dir=tmp) as errors:
+            try:
+                return run_cli(args, [*argv, *more], b"", cwd, env, tmp, errors)
+            except subprocess.CalledProcessError:
+                errors.seek(0)
+                if SILENT not in errors.read(LIMIT):
+                    raise
+        args.reading.stage = "no_answer"
+
+    said = turn()
+    if not said:
+        near = ["--process-model", "in-process"] if "--process-model" in argv else []
+        rows = subprocess.run(
+            cli_argv(["devin", "list", "--format", "json", *near]), cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True,
+        ).stdout
+        (session,) = (row["id"] for row in decode(rows) if str(row["title"]).startswith(name))
+        path.write_text("You ended your turn without an answer. Write it now, exactly in the form asked for above.")
+        args.timeout -= time.monotonic() - started
+        said = turn("--resume", session)
+    require(said, "the agent gave no answer")
+    text, _, tokens = said
     return text, tokens
 
 
@@ -1256,9 +1346,29 @@ def stream_reply(provider, output):
     return said, tokens
 
 
-def run_cli(args, argv, prompt, cwd, env, tmp):
+def own_settings(args, room, env):
+    """What the agent's settings say about its model, where this call loads them.
+    Nothing else is taken from these files."""
+    if args.provider == "grok" and not args.model:
+        text = (Path(env.get("GROK_HOME") or Path(env["HOME"], ".grok")) / "config.toml").read_text(encoding="utf-8")
+        (part,) = re.findall(r"(?ms)^\[models\][ \t]*$(.*?)(?=^\[|\Z)", text)
+        found = dict(re.findall(r"""(?m)^(\w+)[ \t]*=[ \t]*["']([^"'\n]+)["']""", part))
+        return {"model": found.get("default"), "effort": found.get("default_reasoning_effort")}
+    if args.provider == "claude" and args.project:
+        level = env.get("CLAUDE_CODE_EFFORT_LEVEL")
+        for folder in (room / ".claude", Path(env.get("CLAUDE_CONFIG_DIR") or Path(env["HOME"], ".claude"))):
+            for name in ("settings.local.json", "settings.json"):
+                with suppress(OSError, ValueError, AttributeError):
+                    level = level or json.loads((folder / name).read_text(encoding="utf-8")).get("effortLevel")
+        return {"effort": level if level not in ("auto", "unset") else None}
+    return {}
+
+
+def run_cli(args, argv, prompt, cwd, env, tmp, errors=subprocess.DEVNULL):
     if args.provider in ANY:
         return run_any(args, prompt.decode(), cwd, env, tmp)
+    with suppress(Exception):  # Only people read it. The call goes on without.
+        args.steps.tell("settings", **own_settings(args, Path(cwd), env))
     if args.provider == "grok":
         # Its windows can share a background service, which goes on without this call.
         env = {**env, "GROK_SHARED_DAEMON": "0"}
@@ -1269,7 +1379,7 @@ def run_cli(args, argv, prompt, cwd, env, tmp):
                 cli_argv(argv),
                 input=prompt,
                 stdout=output,
-                stderr=subprocess.DEVNULL,
+                stderr=errors,
                 cwd=cwd,
                 env=env,
                 # The alarm has to come first. It also ends what the agent started.
@@ -1456,7 +1566,7 @@ def hands_command(args, room, env, prompt):
     """Each agent's own sandbox keeps its writes inside the copy. Connectors
     act on the outside world, so they stay off. The exceptions are Spool's own
     servers, for the apps that the pool lists and for a shell in its own fence."""
-    model = ["--model", args.model] if args.model else []
+    model = model_options(args)
     servers = {"apps": [*args.apps, "--in", str(room), "serve"]} if args.apps else {}
     if args.shell:
         servers["shell"] = [*fenced(args, room, env["TMPDIR"]), "--serve"]
@@ -1502,6 +1612,8 @@ def hands_request(args, request, tmp):
         import pwd
 
         env["USER"] = pwd.getpwuid(os.geteuid()).pw_name
+    if args.effort:  # Claude Code takes the variable before its own option.
+        env.pop("CLAUDE_CODE_EFFORT_LEVEL", None)
     changed = project_copy(args, request, room, env)
     prompt.write_bytes(hands_prompt(request, args))
     argv, given = hands_command(args, room, env, prompt)
@@ -1627,6 +1739,11 @@ def acp_call(calls, change):
 def acp_step(steps, message):
     """What the agent does, as Spool's steps. The title of a tool call can quote
     anything, so only its kind, a file and what command_step keeps are told."""
+    given = message.get("result") or message.get("params", {}).get("update") or {}
+    for option in given.get("configOptions") or ():
+        part = {"model": "model", "thought_level": "effort"}.get(option.get("category"))
+        if part:
+            steps.tell(**{part: option.get("currentValue")})
     if message.get("method") != "session/update":
         return
     change = message["params"]["update"]
@@ -1729,6 +1846,8 @@ def options():
     parser = WorkerParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("provider", choices=(*LOCAL, *API, *CLI))
     parser.add_argument("--model", help="model ID (required for HTTP providers, agy and --devin-included)")
+    parser.add_argument("--effort", help="how hard Claude Code, Codex or Grok should think, in its own word, such as high")
+    parser.add_argument("--fast", action="store_true", help="the fast mode of Codex, which uses more of the plan")
     parser.add_argument("--require-account", action="store_true", help="require a scoped API grant")
     parser.add_argument("--port", type=int, help="loopback port only")
     parser.add_argument("--no-think", action="store_true", help="ask Ollama for think=false")
@@ -1811,6 +1930,11 @@ def options():
         args.provider == "ollama" or not (args.no_think or args.response_schema),
         "--no-think and --response-schema require Ollama",
     )
+    require(
+        args.effort is None or args.provider in ("claude", "codex", "grok") and re.fullmatch("[a-z]{1,16}", args.effort),
+        "--effort needs Claude Code, Codex or Grok, and one of its words",
+    )
+    require(not args.fast or args.provider == "codex", "--fast needs Codex")
     require(not args.require_account or args.provider in ("openai", "anthropic"), "invalid grant scope")
     require(not args.quota_events or args.provider in ("claude", "glm"), "invalid quota mode")
     require(not args.decline_events or args.devin_included, "--decline-events needs --devin-included")
@@ -1882,7 +2006,7 @@ def options():
         )
     else:
         args.max_tokens = 4096
-    args.steps, args.reading = Steps(), Reading()
+    args.steps, args.reading, args.models = Steps(), Reading(), {}
     return args
 
 
@@ -1933,7 +2057,7 @@ def local_inventory(args):
     return "unavailable", "model_missing"
 
 
-def grok_signed_out():
+def grok_signed_out(args):
     """Grok's desktop apps keep their own sign-in, so an installed CLI often has
     none. A call would then end without an answer. Listing models is free and
     says so. Only that exact sentence counts."""
@@ -1945,7 +2069,11 @@ def grok_signed_out():
         stderr=subprocess.DEVNULL,
         check=False,
     )
-    return result.stdout[:200].decode("utf-8", "replace").startswith("You are not authenticated.")
+    said = result.stdout[:LIMIT].decode("utf-8", "replace")
+    rows = re.findall(r"(?m)^[ \t]*[*-][ \t]+(grok-[a-z0-9.-]{1,80})[ \t]*(\(default\))?[ \t]*$", said)
+    args.models = {name: {"model": name, "place": place} for place, (name, _) in enumerate(rows)}
+    args.models.update({"default": args.models[name] for name, first in rows if first})
+    return said.startswith("You are not authenticated.")
 
 
 def prerequisites(args):
@@ -1994,7 +2122,7 @@ def prerequisites(args):
         return "unavailable", "cli_missing"
     if args.provider == "devin" and args.devin_included and not devin_companion():
         return "unavailable", "settings_missing"
-    if args.provider == "grok" and grok_signed_out():
+    if args.provider == "grok" and grok_signed_out(args):
         return "unavailable", "signed_out"
     return "available", "cli_present"
 
@@ -2024,6 +2152,8 @@ def probe(args):
     about = dict(version=1, state=state, evidence=evidence, billing_class=billing)
     if args.provider in ANY:  # Only its own settings know who pays.
         del about["billing_class"]
+    if os.environ.get("SPOOL_MODELS") and args.models:  # An older Spool does not expect it.
+        about["models"] = args.models
     print(json.dumps(about))
 
 

@@ -221,6 +221,34 @@ test("send only the negotiated built-in command and retain just mapped limits", 
   assert.ok(!JSON.stringify(sample).includes("PRIVATE"));
 });
 
+test("what the aliases stand for comes along when Spool asks, and never costs the limits", async () => {
+  const rows = [
+    { value: "default", resolvedModel: "claude-opus-5-6[1m]" },
+    {
+      value: "opus",
+      resolvedModel: "claude-opus-5-6",
+      description: "PRIVATE",
+      supportedEffortLevels: ["low", "max"],
+    },
+    { value: "claude-haiku-5-5" },
+  ];
+  const options = { fable: true, names: true };
+  const sample = await collect(mock([builtin], events(), {}, rows), options, {});
+  // What JSON leaves out was not told.
+  assert.deepEqual(JSON.parse(JSON.stringify(sample.models)), {
+    claude: {
+      opus: { model: "claude-opus-5-6", place: 0, efforts: ["low", "max"] },
+      default: { model: "claude-opus-5-6", place: 0 },
+      "claude-haiku-5-5": { model: "claude-haiku-5-5", place: 1 },
+    },
+  });
+  for (const broken of [undefined, [], [{ value: 1 }]]) {
+    const plain = await collect(mock([builtin], events(), {}, broken), options, {});
+    assert.equal(plain.windows.fable.remaining_bps, 9000);
+    assert.ok(!("models" in plain));
+  }
+});
+
 test("a late result does not make the usage report look newer", async (t) => {
   let clock = 1893456000000;
   t.mock.method(Date, "now", () => clock);
@@ -244,6 +272,25 @@ test("2.1.354 adds two built-ins, both still require an exact builtin source", a
   assert.equal(result.windows.fable.remaining_bps, 9000);
   data[0].plugins[1].source = "cc-plugin-flag@other";
   await assert.rejects(collect(mock([builtin], data, {}), { fable: true }, {}));
+});
+
+test("lines for a display never hide a report, not even before the first event", async () => {
+  const [init, usage, result] = events();
+  // Claude Code 2.1.355 writes the first one before "init".
+  const redraw = { type: "system", subtype: "ui_invalidate", event: "ui.render", session_id: "s" };
+  const other = { type: "another", session_id: "s" };
+  const data = [redraw, other, init, redraw, other, usage, redraw, result];
+  const sample = await collect(mock([builtin], data, {}), {}, {});
+  assert.ok(sample.windows["claude-week"]);
+  const retry = { type: "system", subtype: "api_retry", session_id: "s" };
+  for (const bad of [
+    [redraw, usage, result],
+    [redraw, init, usage],
+    [redraw, init, retry, usage, result],
+    [redraw, init, { ...init }, usage, result],
+  ]) {
+    await assert.rejects(collect(mock([builtin], bad, {}), {}, {}));
+  }
 });
 
 test("unsupported, custom and shadowed names close input without submitting a prompt", async () => {

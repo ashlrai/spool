@@ -2,6 +2,8 @@
 """Report the local CLIs' own sign-in status. No account data leaves the host."""
 
 from concurrent.futures import Future
+from contextlib import suppress
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -16,6 +18,7 @@ import time
 
 WINDOWS = os.name == "nt"
 MAC = sys.platform == "darwin"
+SSH = "SSH_CONNECTION" in os.environ
 PLATFORM = "windows" if WINDOWS else "macos" if MAC else "linux"
 DEADLINE = 12
 VERSION = r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}"
@@ -26,6 +29,8 @@ COMMANDS = {
     "claude": ("auth", rf"{VERSION} \(Claude Code\)"),
     "devin": ("auth", rf"devin {VERSION}(?: \([0-9a-f]{{5,40}}\))?"),
     "agy": ("login", VERSION),
+    # The first line of its list of models tells it, and the list is free.
+    "grok": ("models", rf"grok {VERSION}(?: \([0-9a-f]{{5,40}}\))?(?: \[[a-z]+\])?"),
 }
 # Nested shells often repeat PATH entries. Every provider would search them again.
 SEARCH = tuple(dict.fromkeys(p for p in map(Path, os.environ.get("PATH", "").split(os.pathsep))
@@ -99,7 +104,8 @@ def environment(folder, status):
 
 
 def status_args(tool):
-    return COMMANDS[tool][0], "--status" if tool == "agy" else "status"
+    group = COMMANDS[tool][0]
+    return (group,) if tool == "grok" else (group, "--status" if tool == "agy" else "status")
 
 
 def run(exe, tool, args, folder, deadline):
@@ -164,6 +170,10 @@ def unique(pairs):
 def classify(tool, code, text):
     require(code in (0, 1) and text)
     if tool == "agy":
+        *notes, text = text.splitlines()
+        # A keychain is locked for all that comes over SSH. A sign-in in there helps no agent.
+        locked = r"W\d+ .+ Failed to load stored token from keyring, falling back to file: exit status 36"
+        require(all(SSH and re.fullmatch(locked, line) for line in notes))
         signed_in = bool(re.fullmatch(r"Signed in as [^\r\n]{1,512}", text))
         signed_out = text == "Error: not signed in; run 'agy login' to sign in"
         require((code == 0 and signed_in) or (code == 1 and signed_out))
@@ -179,6 +189,10 @@ def classify(tool, code, text):
         require(all(re.fullmatch(r"WARNING: .+could not create PATH .+", line) for line in lines[:-1]))
         signed_in = bool(re.fullmatch(r"Logged in using [^\r\n]{1,512}", lines[-1]))
         require((signed_in and code == 0) or (lines[-1] == "Not logged in" and code == 1))
+    elif tool == "grok":
+        said = re.findall(r"(?m)^You are (not authenticated|using XAI_API_KEY|logged in with [^\r\n]{1,512})\.$", text)
+        require(code == 0 and len(said) == 1)
+        signed_in = said != ["not authenticated"]
     else:
         # Devin can exit successfully even when it reports no login.
         require(tool == "devin")
@@ -198,16 +212,26 @@ def classify(tool, code, text):
                 continue
             require(not re.search(r"\b(?:failed|error|denied|unavailable|timeout|locked|offline|unable)\b"
                                   r"|could not|timed out", line, re.I))
-    return result("signed_in" if signed_in else "signed_out", "status")
+    out = result("signed_in" if signed_in else "signed_out", "status")
+    if tool == "claude" and signed_in:
+        # Work does not extend it. Its maker asks for a new one three days before the last moment.
+        with suppress(KeyError, TypeError, ValueError):
+            last = datetime.strptime(data["loginExpiresAt"], "%Y-%m-%dT%H:%M:%S.%f%z")
+            out["ends_at"] = max(0, int(last.timestamp()) - 3 * 86400)
+    return out
 
 
-def advertised(text, usage, name):
+def advertised(text, usage, name=None):
     if WINDOWS:
         # Native builds can name themselves after the launched .exe file.
         text = re.sub(r"(?im)^(usage:\s*[a-z]+)\.exe\b", r"\1", text)
+    # Devin writes a heading in capitals since 3000.18, indented and without a colon.
+    text = re.sub(r"(?m)^ *([A-Z]+)$", r"\1:", text)
     agy_root = usage == "agy" and text.startswith("Usage of agy:\n")
     if not agy_root and not re.search(r"(?im)^usage:\s*" + re.escape(usage) + r"(?:[ \t]|$)", text):
         return False
+    if name is None:
+        return True
     section = False
     headings = {"commands:", "subcommands:"}
     if usage == "devin":
@@ -219,7 +243,7 @@ def advertised(text, usage, name):
     for line in text.splitlines():
         if line and not line[0].isspace():
             section = line.lower() in headings
-        if section and re.match(r"^[ \t]{1,4}" + name + r"(?:\s{2,}|\s+\[options\]|$)", line, re.I):
+        if section and re.match(r"^[ \t]{1,6}" + name + r"(?:\s{2,}|\s+\[options\]|$)", line, re.I):
             return True
     return False
 
@@ -238,14 +262,16 @@ def inspect(tool, deadline):
         def command(*args):
             require(os.path.samestat(identity, exe.stat()))
             folder = Path(tempfile.mkdtemp(dir=temporary))
-            return run(exe, tool, args, folder, deadline)
+            code, text = run(exe, tool, args, folder, deadline)
+            # Installed by its long name, it also calls itself that.
+            return code, text.replace("antigravity", "agy") if tool == "agy" else text
 
         require(re.fullmatch(version, command("--version")[1]))
         # Some CLIs treat an unknown subcommand as a model prompt.
         if not advertised(command("--help")[1], tool, group):
             return result(evidence="unsupported")
         args = status_args(tool)
-        if not advertised(command(group, "--help")[1], f"{tool} {group}", args[1]):
+        if not advertised(command(group, "--help")[1], f"{tool} {group}", *args[1:]):
             return result(evidence="unsupported")
         return classify(tool, *command(*args))
 
@@ -264,5 +290,7 @@ def observe():
 
 if __name__ == "__main__":
     if len(sys.argv) != 1:
+        print("access.py takes no arguments. Run it again without them to print every CLI's sign-in status as JSON.",
+              file=sys.stderr)
         raise SystemExit(2)
     print(json.dumps(observe(), separators=(",", ":")))

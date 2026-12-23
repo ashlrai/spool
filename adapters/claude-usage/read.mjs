@@ -47,7 +47,7 @@ function reading(row, now) {
   const day = row.resets_at.slice(0, 10);
   check(new Date(day).toISOString().slice(0, 10) === day);
   const reset = Math.floor(Date.parse(row.resets_at) / 1000);
-  check(Number.isSafeInteger(reset) && reset > now && reset <= 253402300799);
+  check(reset > now && reset <= 253402300799);
   return { remaining_bps: remainingBps(row.percent), reset_at: reset };
 }
 
@@ -130,6 +130,32 @@ function inventory(rows, now) {
   return { version: 1, observed_at: now, models };
 }
 
+// What opus, sonnet and the others stand for today, and how hard each can think.
+// The limits count without it.
+async function aliases(stream) {
+  try {
+    const rows = await stream.supportedModels();
+    const efforts = (name) => rows.find((row) => row.value === name)?.supportedEffortLevels;
+    return Object.fromEntries(
+      inventory(rows, 0).models.flatMap(({ id, channels }, place) =>
+        (channels.length ? channels : [id]).map((name) => [
+          name,
+          { model: id, place, efforts: efforts(name) },
+        ]),
+      ),
+    );
+  } catch {
+    return undefined;
+  }
+}
+
+// New versions of Claude Code add lines for a display, even before the first event.
+// A report, an answer or a cost never comes in one, so all others are still checked.
+function showsOnly({ type, subtype }) {
+  if (type === "system") return subtype && !["init", "api_retry"].includes(subtype);
+  return type && !["assistant", "user", "result", "rate_limit_event"].includes(type);
+}
+
 export async function collect(query, options, config) {
   let approve;
   const gate = new Promise((done) => {
@@ -169,6 +195,7 @@ export async function collect(query, options, config) {
       (item) => item.name === "usage" || item.aliases?.includes("usage"),
     );
     check(matches.length === 1 && matches[0].name === "usage" && matches[0].builtin === true);
+    const names = options.names && (await aliases(stream));
     approve(true);
     const allowed = new Set([
       "cc-plugin-agents-md",
@@ -183,21 +210,18 @@ export async function collect(query, options, config) {
     let report;
     let observed;
     for await (const event of stream) {
-      check(typeof event.session_id === "string" && event.session_id.length);
+      if (showsOnly(event)) continue;
       if (!session) {
         check(
-          event.type === "system" &&
+          typeof event.session_id === "string" &&
+            event.session_id.length &&
+            event.type === "system" &&
             event.subtype === "init" &&
             none(event.tools) &&
-            none(event.mcp_servers),
-        );
-        check(
-          (event.plugins ?? []).every(
-            (p) =>
-              typeof p.name === "string" &&
-              allowed.delete(p.name) &&
-              p.source === p.name + "@builtin",
-          ),
+            none(event.mcp_servers) &&
+            (event.plugins ?? []).every(
+              (p) => allowed.delete(p.name) && p.source === p.name + "@builtin",
+            ),
         );
         session = event.session_id;
         continue;
@@ -224,7 +248,8 @@ export async function collect(query, options, config) {
           empty(event.modelUsage) &&
           none(event.permission_denials),
       );
-      return observation(report, options, observed);
+      const sample = observation(report, options, observed);
+      return names ? { ...sample, models: { claude: names } } : sample;
     }
     throw new Error("Missing result");
   };
@@ -281,7 +306,13 @@ async function main() {
   try {
     const sample = await collect(
       query,
-      { dual: args.includes("--dual"), fable: args.includes("--fable"), models },
+      {
+        dual: args.includes("--dual"),
+        fable: args.includes("--fable"),
+        models,
+        // Set by Spool, which shows people what an agent works with.
+        names: Boolean(process.env.SPOOL_MODELS),
+      },
       {
         cwd,
         env,

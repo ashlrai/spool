@@ -127,6 +127,35 @@ if (capture(["Expired credits", [line(16)], "1", true]) !== "[]") process.exit(4
 """
         self.node(harness, body)
 
+    def test_amount_in_another_column_is_not_given_to_the_last_label(self):
+        body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
+        harness = r"""
+function capture(...items) {
+    let next = 0, current = null;
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
+    const root = {parentElement:null, closest:()=>null};
+    const nodes = items.map(([data, left, top]) => ({data, length:data.length,
+        rects:[{left, top, right:left + 40, bottom:top + 16, width:40, height:16}],
+        parentElement:{parentElement:root, closest:()=>null}}));
+    const getComputedStyle = () => ({visibility:"visible", opacity:"1", color:"black"});
+    const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
+        createTreeWalker:()=>({nextNode:()=>current = nodes[next++]}),
+        createRange:()=>({selectNodeContents:()=>null, getClientRects:()=>current.rects}),
+        elementFromPoint:()=>current.parentElement};
+    const result = BODY;
+    return result;
+}
+const paid = ["Paid credits", 0, 0], promo = ["Promotional credits", 50, 0];
+const read = '[["Promotional credits","$5"]]';
+// Tight line boxes can overlap by a few pixels.
+for (const top of [14, 20])
+    if (capture(paid, promo, ["$100", 0, top], ["$5", 50, top]) !== "[]") process.exit(1);
+if (capture(promo, ["$5", 50, 20]) !== read) process.exit(2);
+if (capture(["Promotional credits", 0, 0], ["$5", 50, 0]) !== read) process.exit(3);
+"""
+        self.node(harness, body)
+
     def test_incomplete_or_paginated_focused_grant_tables_are_not_evidence(self):
         # Run just the fixed local table projection against synthetic rows.
         # No AppleScript, browser, extension, live page or network access.
