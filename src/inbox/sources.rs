@@ -46,7 +46,7 @@ pub(super) fn all(pool: &Pool, state: &Path, book: &Book, data: &Value) -> Vec<E
 
 const ELSEWHERE: &str = "It goes on with something else until you answer.";
 
-fn said<'a>(row: &'a Value, key: &str) -> &'a str {
+pub(super) fn said<'a>(row: &'a Value, key: &str) -> &'a str {
     row[key].as_str().unwrap_or_default()
 }
 
@@ -495,11 +495,7 @@ impl<'a> See<'a> {
                     since: row["updated_at"].as_u64(),
                     answers: vec![
                         Answer::open("Connect an account", "factory", &["providers"]),
-                        Answer::new(
-                            "cancel",
-                            "Cancel it",
-                            &["queue", "cancel", said(row, "id")],
-                        ),
+                        Answer::new("cancel", "Cancel it", &["queue", "cancel", said(row, "id")]),
                     ],
                     ..Entry::new(
                         "nobody",

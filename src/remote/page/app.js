@@ -155,12 +155,12 @@ function tell(text, kind) {
   setTimeout(() => line.remove(), 4200)
 }
 /** Run an action once, whatever the tapping, and report how it went. */
-async function act({ currentTarget: button }, path, body, done, after) {
+async function act({ currentTarget: button }, path, body, done, after, kind) {
   if (button.ariaDisabled) return
   button.ariaDisabled = 'true'
   try { await api(path, body) } catch (err) { return tell(trouble(err), 'bad') } finally { button.ariaDisabled = null }
   after?.()
-  tell(done)
+  tell(done, kind)
   poll()
 }
 
@@ -251,8 +251,9 @@ function news(before) {
   // One that failed asks what to do with it as well. That is the same news.
   const asks = data.inbox.entries.filter(e => !before.inbox.entries.some(b => b.id === e.id) && !ended.some(j => j.id === e.job))
   if (asks.length) told['Needs you'] = asks.map(e => e.job ? jobName(e.job) : e.ask)
-  const words = Object.entries(told).map(([word, all]) => word + ': ' + (all.length > 3 ? all.length : all.join(', '))).join('. ')
-  if (words) tell(words)
+  const words = Object.entries(told).map(([word, all]) => word + ': ' + (all.length > 3 ? count(all.length, word === 'Needs you' ? 'thing' : 'job') : all.join(', '))).join('. ')
+  // Nothing lies over the question that somebody reads.
+  if (words) tell(words, tab === 'inbox' && 'heard')
   // A turn of the leader has no job, and can begin and end between two looks.
   const turns = runs => runs.filter(r => r.run.startsWith('lead-') && r.status !== 'running')
   const end = turns(data.runs).find(r => !turns(before.runs).some(b => b.run === r.run))
@@ -339,14 +340,16 @@ function drawInbox() {
 }
 function question(e, same, own) {
   const [ask, rest] = parts(e), [picture, name] = about(e), all = same.map(x => x.id).join()
-  // A second tap was meant for the question before.
-  const give = (ids, said, label) => tap => Date.now() - turned > 500 && act(tap, 'inbox', { id: ids, ...said }, label)
+  // A second tap was meant for the question before. What comes next is the answer to a tap, so nothing covers it.
+  const give = (ids, answer, done = 'Answered') => tap => Date.now() - turned > 500 && act(tap, 'inbox', { id: ids, answer }, done, null, 'heard')
   const here = a => a.away || a.open === 'job' || e.kind === 'start' && data.can.start
   const press = (a, kind) => a.open?.startsWith('https://') ? h('a.button', { key: e.id + a.id, class: kind, href: a.open, target: '_blank', rel: 'noopener noreferrer' }, a.label) :
-    a.id === 'cancel' ? twice(e.id + a.id, a.label, 'Tap again to cancel this job', kind, give(e.id, { answer: a.id }, 'Job canceled')) :
-    h('button', { key: e.id + a.id, class: kind, onclick: a.open === 'job' ? tap => job(tap, e.job) : a.open ? shift : give(e.id, { answer: a.id }, a.doing ?? 'Answered') }, a.label)
-  const can = e.answers.filter(here), first = can.find(a => !a.open), far = e.answers.filter(a => !here(a)).map(a => '“' + a.label + '”').join(' or ')
-  const words = e.text && (can.length < 2 && e.kind === 'question')
+    a.id === 'cancel' ? twice(e.id + a.id, a.label, 'Tap again to cancel this job', kind, give(e.id, a.id, 'Job canceled')) :
+    h('button', { key: e.id + a.id, class: kind, onclick: a.open === 'job' ? tap => job(tap, e.job) : a.open ? shift : give(e.id, a.id, a.doing) }, a.label)
+  const can = e.answers.filter(a => here(a) && a.id !== 'cancel'), first = can.find(a => !a.open), cancel = e.answers.find(a => a.id === 'cancel' && a.away)
+  const far = e.answers.filter(a => !here(a)).map(a => '“' + a.label + '”').join(' or ')
+  // Where words are the real answer, they come first.
+  const words = e.text && can.length < 2 && e.kind === 'question'
   const facts = [picture, name, e.job && h('b', jobName(e.job)), e.waiting > (e.job ? 1 : 0) && count(e.waiting, 'job') + (e.waiting === 1 ? ' waits' : ' wait'),
     e.since && now() - e.since > 59 && 'for ' + duration(now() - e.since).split(' ')[0], e.due && h('b.warn', e.due > now() ? 'due in ' + duration(e.due - now()).split(' ')[0] : 'due now')]
   const write = e.text && h('button', { key: e.id + 'text', class: words && 'primary', onclick: tap => reply(tap, e) }, e.text.label)
@@ -354,10 +357,11 @@ function question(e, same, own) {
     h('p.facts', facts.map(x => x && (typeof x === 'string' ? h('span', x) : x))),
     e.failed && h('p.bad', { role: 'alert' }, 'That did not work: ' + e.failed),
     e.doing ? h('p.told', { role: 'status' }, h('i.thinking'), e.doing.says) : [
-      h('div.row', words && write, can.map((a, n) => press(a, a.id === 'cancel' ? 'quiet' : !n && !words && 'primary')), !words && write),
+      h('div.row', words && write, can.map((a, n) => [press(a, !n && !words && 'primary'),
+        a === first && same.length > 1 && h('button', { key: 'all', onclick: give(all, a.id) }, '“' + a.label + '” for all ' + same.length)]), !words && write),
       far && h('p.soft', 'Only at your computer: ' + far + '.'),
-      same.length > 1 && first && h('button.quiet', { key: 'all', onclick: give(all, { answer: first.id }, 'Answered') }, '“' + first.label + '” for all ' + same.length),
-      own && box(own, 'From now on, ' + own.says[0].toLowerCase() + own.says.slice(1))])
+      own && box(own, 'From now on, ' + own.says[0].toLowerCase() + own.says.slice(1)),
+      cancel && press(cancel, 'quiet bad')])
 }
 /** A kind that Spool may answer by itself. */
 const box = (kind, words) => h('button.quiet', { key: 'own-' + kind.kind, role: 'checkbox', 'aria-checked': kind.on + '', onclick: e => act(e, 'always', { kind: kind.kind, on: !kind.on }, kind.on ? 'You are asked again' : 'Spool does this from now on') }, h('i.box', kind.on && icon('check', 14)), words)

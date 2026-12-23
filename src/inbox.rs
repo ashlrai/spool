@@ -60,6 +60,7 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sources::said;
 use std::{
     cmp::Reverse,
     collections::BTreeSet,
@@ -776,7 +777,6 @@ pub(crate) fn answers(state: &Path, from: &str) -> Vec<Value> {
 /// The list for a phone or a chat. Commands stay here, and nothing can be
 /// answered from away for a version of the pool that nobody reviewed.
 pub(crate) fn away(state: &Path, inbox: &Value, reviewed: bool) -> Value {
-    let rows = |row: &Value, key: &str| row[key].as_array().cloned().unwrap_or_default();
     let entry = |entry: &Value| {
         let keys = [
             "id", "kind", "from", "job", "account", "provider", "host", "waiting", "since", "due",
@@ -786,18 +786,20 @@ pub(crate) fn away(state: &Path, inbox: &Value, reviewed: bool) -> Value {
         // The rest are Spool's own words.
         let theirs = [QUESTION, MESSAGE, FAILING].map(|kind| entry["kind"] == kind);
         let theirs = theirs.contains(&true);
-        let clean = |text: &Value| match text.as_str() {
-            Some(text) if theirs => json!(unnamed(state, entry["job"].as_str(), text)),
-            _ => text.clone(),
+        let clean = |row: &Value, key: &str| {
+            json!(match said(row, key) {
+                text if theirs => unnamed(state, entry["job"].as_str(), text),
+                text => yours(text),
+            })
         };
         let answer = |answer: &Value| {
             let mut out = show::pick(answer, &["id", "open", "doing"]);
-            out["label"] = clean(&answer["label"]);
+            out["label"] = clean(answer, "label");
             out["away"] = json!(reviewed && answer["away"] == true);
             out
         };
-        out["ask"] = clean(&entry["ask"]);
-        out["why"] = clean(&entry["why"]);
+        out["ask"] = clean(entry, "ask");
+        out["why"] = clean(entry, "why");
         out["answers"] = rows(entry, "answers").iter().map(answer).collect();
         if reviewed && entry["text"].is_object() {
             out["text"] = show::pick(&entry["text"], &["label"]);
@@ -820,7 +822,21 @@ pub(crate) fn away(state: &Path, inbox: &Value, reviewed: bool) -> Value {
     let changed = changed.iter().map(|entry| json!(entry));
     let rest = rows(inbox, "entries");
     let entries: Vec<_> = changed.chain(rest.iter().map(entry)).collect();
-    json!({"entries":entries,"done":inbox["done"],"always":inbox["always"]})
+    let mut done = rows(inbox, "done");
+    for row in &mut done {
+        row["says"] = json!(yours(said(row, "says")));
+    }
+    json!({"entries":entries,"done":done,"always":inbox["always"]})
+}
+
+fn rows(row: &Value, key: &str) -> Vec<Value> {
+    row[key].as_array().cloned().unwrap_or_default()
+}
+
+/// Spool's own words for somebody who reads them elsewhere.
+fn yours(text: &str) -> String {
+    let text = text.replace("this computer", "your computer");
+    text.replace("this Mac", "your Mac")
 }
 
 /// What an agent wrote, without the names of files. A phone and a chat show none.
@@ -956,7 +972,8 @@ pub(crate) fn always(
         vec![]
     } else {
         let (book, entries) = everything(pool, state)?;
-        let went = |e: &Entry| e.kind == kind && book.covers(e) && e.own().is_some_and(Answer::goes);
+        let went =
+            |e: &Entry| e.kind == kind && book.covers(e) && e.own().is_some_and(Answer::goes);
         entries.into_iter().filter(went).map(|e| e.id).collect()
     };
     let kinds = Book::edit(state, |book| {
@@ -976,8 +993,6 @@ pub(crate) fn always(
 
 /// The list for a person in a terminal.
 pub fn text(data: &Value) -> String {
-    let rows = |row: &Value, key: &str| row[key].as_array().cloned().unwrap_or_default();
-    let said = |row: &Value, key: &str| row[key].as_str().unwrap_or_default().to_owned();
     let time = |from: u64, to: u64| report::countdown(to.saturating_sub(from));
     let mut out = String::new();
     if let Some(done) = data["answered"].as_array() {
@@ -1028,7 +1043,7 @@ pub fn text(data: &Value) -> String {
                     Some(_) => format!("spool {}", run.join(" ")),
                     None => format!("spool inbox answer {id} {at}"),
                 };
-                (said(answer, "label"), how)
+                (said(answer, "label").to_owned(), how)
             })
             .collect();
         if let Some(label) = entry["text"]["label"].as_str() {
@@ -1140,6 +1155,23 @@ mod tests {
         }
         assert_eq!(unnamed(dir.path(), None, "the Makefile"), "the Makefile");
         assert_eq!(unnamed(dir.path(), None, "in a/b.rs"), "in a file");
+    }
+
+    #[test]
+    fn whoever_is_elsewhere_reads_of_their_own_computer() {
+        let entry = json!({"id":"signin-a","kind":"signin","ask":"Sign in to A on this computer.",
+            "why":"Allow it on this Mac.","answers":[]});
+        let mut question = entry.clone();
+        question["kind"] = json!("question");
+        let done = json!([{"id":"b","says":"B works again on this computer.","at":1}]);
+        let list = json!({"entries":[entry,question],"done":done,"always":[]});
+        let shown = away(Path::new("nowhere"), &list, true);
+        let [entry, question] = [0, 1].map(|n| &shown["entries"][n]);
+        assert_eq!(entry["ask"], "Sign in to A on your computer.");
+        assert_eq!(entry["why"], "Allow it on your Mac.");
+        assert_eq!(shown["done"][0]["says"], "B works again on your computer.");
+        // An agent's words stay its own.
+        assert_eq!(question["ask"], "Sign in to A on this computer.");
     }
 
     #[test]

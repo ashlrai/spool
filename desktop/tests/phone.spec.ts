@@ -57,6 +57,8 @@ async function paired(page:Page,address:string,native:Parameters<typeof code>[0]
   await expect(page.getByRole('navigation')).toBeVisible()
 }
 const tab=(page:Page,name:string)=>page.getByRole('navigation').getByRole('button',{name}).click()
+/** What the page asks first. */
+const asks=(page:Page)=>page.getByRole('main',{name:'Inbox'}).getByRole('heading',{level:1})
 /** Close the open sheet. The page hears of it a frame later in Chromium. */
 async function shut(page:Page){
   await page.getByRole('dialog').getByRole('button',{name:'Close'}).click()
@@ -201,21 +203,34 @@ test('a phone pairs from a link, steers a running job and stops the shift',async
   await expect.poll(()=>page.url()).toBe(server.address+'/')
   await shot(page,'phone-pair')
   await page.getByRole('button',{name:'Pair this phone'}).click()
+  await expect(asks(page)).toHaveText('Start the agents?')
+  await tab(page,'Now')
   await expect(page.getByRole('heading',{name:'Nothing running'})).toBeVisible()
   await expect(page.locator('main')).toContainText('1 waiting')
+  await expect(page.getByRole('button',{name:'Start work'})).toBeVisible()
 
-  await page.getByRole('button',{name:'Start work'}).click()
+  await tab(page,'Inbox')
+  await page.getByRole('button',{name:'Start them'}).click()
   await shot(page,'phone-start')
   await page.getByRole('button',{name:'Until the queue is empty'}).click()
+  await soon(page,expect=>expect(page.getByRole('main')).toHaveText('Nothing needs you.'))
+  await tab(page,'Now')
   await soon(page,expect=>expect(page.getByRole('heading',{name:'1 agent working'})).toBeVisible())
   await expect(page.getByLabel('Working now')).toContainText('first-job')
   // What the bars of the last hour say with a color, they also say in words.
   await expect(page.getByRole('img',{name:'1 working'})).toBeVisible()
-  // A disk that holds new jobs back is named where a person looks first.
-  const words='The disk of this computer has 1.1 GB left, and cleaning did not help enough.'
-  writeFileSync(join(native.root,'.spool','queue','storage.json'),JSON.stringify({local:{status:'full',words}}))
-  await soon(page,expect=>expect(page.locator('.notice')).toHaveText(words))
+  // A disk that holds new jobs back is named here. Once only a person can make room, it is asked for.
+  const left='The disk of this computer has 1.1 GB left'
+  const disk=(status:string,words:string)=>writeFileSync(join(native.root,'.spool','queue','storage.json'),JSON.stringify({local:{status,words:left+words}}))
+  disk('cleaning','. Spool is making room.')
+  await soon(page,expect=>expect(page.locator('.notice')).toHaveText(left+'. Spool is making room.'))
   await shot(page,'phone-working')
+  disk('full',', and cleaning did not help enough.')
+  await soon(page,expect=>expect(page.locator('.notice')).toHaveCount(0))
+  await tab(page,'Inbox')
+  await expect(asks(page)).toHaveText('Make room on the disk of your computer.')
+  await expect(page.getByRole('main')).toContainText('The disk of your computer has 1.1 GB left, and cleaning did not help enough.')
+  await tab(page,'Now')
   await page.getByRole('button',{name:'Steer'}).click()
   const sheet=page.getByRole('dialog',{name:'first-job'})
   await expect(sheet).toContainText('Replace the placeholder value')
@@ -368,11 +383,20 @@ test('what only the computer can do says so, and what cannot be taken back asks 
   await page.route('**/api/inbox',route=>{sent.push(route.request().postDataJSON());return route.fulfill({json:{version:1,answered:[]}})})
   await paired(page,server.address,native)
   const inbox=page.getByRole('main',{name:'Inbox'}),title=inbox.getByRole('heading',{level:1}),button=(name:string)=>inbox.getByRole('button',{name,exact:true})
+  const pictures=async(name:string)=>{
+    const size=page.viewportSize()!
+    for(const scheme of ['dark','light'] as const){
+      await page.emulateMedia({colorScheme:scheme})
+      await shot(page,'phone-inbox-'+name+'-'+scheme)
+      await fits(page,'inbox-'+name,scheme)
+      await page.setViewportSize(size)
+    }
+  }
   const pick=async(ask:string)=>{await inbox.getByRole('button',{name:ask}).click();await expect(title).toHaveText(ask);await page.clock.runFor(600)}
   await expect(title).toHaveText('Sign in to Codex on this computer.')
   await expect(inbox).toContainText('Only at your computer: “Sign in”.')
   await expect(button('Sign in')).toHaveCount(0)
-  for(const scheme of ['light','dark'] as const){await page.emulateMedia({colorScheme:scheme});await shot(page,'phone-inbox-full-'+scheme)}
+  await pictures('full')
   await pick('Try this job again?')
   await button('Cancel it').click()
   expect(sent).toEqual([])
@@ -380,9 +404,9 @@ test('what only the computer can do says so, and what cannot be taken back asks 
   await expect.poll(()=>sent).toEqual([{id:'held-parser-errors',answer:'cancel'}])
   await button('“Try again” for all 3').click()
   await expect.poll(()=>sent[1]).toEqual({id:'held-parser-errors,held-date-format,held-retry-logic',answer:'retry'})
-  await shot(page,'phone-inbox-same')
+  await pictures('same')
   await pick('Should the export keep the old column names?')
-  await shot(page,'phone-inbox-asked')
+  await pictures('asked')
   await pick('Leave this pull request closed?')
   await expect(inbox.getByRole('link',{name:'Open it'})).toHaveAttribute('href','https://example.test/pull/41')
   await pick('Let this failed job go?')
@@ -399,12 +423,12 @@ test('what only the computer can do says so, and what cannot be taken back asks 
   await expect(button('I signed in')).toBeVisible()
   Object.assign(list,{entries:several.slice(0,1)})
   await soon(page,expect=>expect(inbox.getByRole('alert')).toHaveCount(0))
-  for(const scheme of ['light','dark'] as const){await page.emulateMedia({colorScheme:scheme});await shot(page,'phone-inbox-one-'+scheme)}
+  await pictures('one')
   Object.assign(list,{entries:[],more:{done:[{id:'x',says:'Codex works again on this computer.',at:0}]}})
   await soon(page,expect=>expect(inbox).toHaveText('Codex works again on this computer.Nothing needs you.'))
   list.more={}
   await soon(page,expect=>expect(inbox).toHaveText('Nothing needs you.'))
-  for(const scheme of ['light','dark'] as const){await page.emulateMedia({colorScheme:scheme});await shot(page,'phone-inbox-empty-'+scheme)}
+  await pictures('empty')
   await close();await server.stop()
 })
 
@@ -442,6 +466,10 @@ test('a phone without permission to start work says so, and survives a lost serv
   await expect(page.getByRole('alert')).toContainText('wrong or no longer valid')
   await page.getByLabel('Code').fill(code(native).code.toLowerCase())
   await page.getByRole('button',{name:'Pair this phone'}).click()
+  await expect(asks(page)).toHaveText('Start the agents?')
+  await expect(page.locator('main')).toContainText('Only at your computer: “Start them”.')
+  await expect(page.getByRole('button',{name:'Start them'})).toHaveCount(0)
+  await tab(page,'Now')
   await expect(page.locator('main')).toContainText('Start work from your computer.')
   await expect(page.getByRole('button',{name:'Leader',exact:true})).toHaveCount(0)
   await page.getByRole('button',{name:'Jobs',exact:true}).click()
@@ -478,9 +506,9 @@ test('the whole page is used with a keyboard, and a refresh never takes the focu
     }
     return names
   }
-  await expect(page.getByRole('main',{name:'Now'})).toBeFocused()
-  await expect(page.getByRole('button',{name:'Start work'})).toBeVisible()
-  expect(await walk(4)).toEqual(['Start work','Now','Jobs','Usage'])
+  await expect(page.getByRole('main',{name:'Inbox'})).toBeFocused()
+  await expect(asks(page)).toHaveText('Start the agents?')
+  expect(await walk(6)).toEqual(['Start them','Not now','Inbox\n1','Now','Jobs','Usage'])
 
   // A tab keeps the focus when it is pressed. In a long list no job hides behind the tabs.
   await page.getByRole('button',{name:'Jobs',exact:true}).press('Enter')
@@ -562,6 +590,7 @@ test('the page says once what agents finished, what needs the person and that th
   },{times:1})
   await nextSecond()
   await paired(page,server.address,native)
+  await tab(page,'Now')
   await expect(page.locator('.hero')).toContainText('1 verified change, 6 waiting')
   const said=await listen(page)
   // One look takes long. All of this happens before the next one, and then the old one comes in.
@@ -579,11 +608,11 @@ test('the page says once what agents finished, what needs the person and that th
   add('new-job')
   native.cli('queue','work','--live')
   await page.evaluate(()=>dispatchEvent(new Event('online')))
-  await expect(page.locator('.hero')).toContainText('4 need you, 3 verified changes')
+  await expect(page.locator('.hero')).toContainText('3 verified changes, 4 waiting')
   arrive()
   const news=await said()
   expect(news).toHaveLength(1)
-  expect(news[0].split('. ').sort()).toEqual(['Needs you: 4 jobs',expect.stringMatching(/^Verified: (good-job, new-job|new-job, good-job)$/)])
+  expect(news[0].split('. ').sort()).toEqual(['Needs you: 4 things',expect.stringMatching(/^Verified: (good-job, new-job|new-job, good-job)$/)])
   await expect(page.locator('.toasts')).toHaveText(news[0])
 
   // The answer of the leader is announced. All of its text is not.
@@ -610,7 +639,7 @@ test('a job that needs the person can be put back, and what came of it outlives 
   const server=await serve(native.root)
   const {page,close}=await phone(browser)
   await paired(page,server.address,native)
-  await expect(page.locator('.hero')).toContainText('1 needs you')
+  await expect(asks(page)).toHaveText('Put back a file that changed.')
   // What was so before the page opened is no news.
   expect(await page.locator('.toasts').innerText()).toBe('')
   await tab(page,'Jobs')
@@ -641,7 +670,7 @@ test('a bad line never stops the page, and what it shows then says its age',asyn
   const server=await serve(native.root,'--start')
   const {page,close}=await phone(browser)
   await paired(page,server.address,native)
-  await page.getByRole('button',{name:'Start work'}).click()
+  await page.getByRole('button',{name:'Start them'}).click()
   await page.getByRole('button',{name:'Until the queue is empty'}).click()
   const head=page.locator('header'),state='**/api/state',back=()=>soon(page,expect=>expect(head).toHaveText('AtlasWorking'))
   await back()
@@ -1025,7 +1054,7 @@ test('every page fits a small and a large phone in light and dark, whatever it h
       await page.getByLabel('Code').fill('WWWW-WWWW')
       await fits(page,'pair',scheme)
       await paired(page,none.address,native)
-      for(const [title,text] of [['Now','Add a job'],['Jobs','No jobs yet'],['Usage','No reading yet'],['Leader','Ask what to run']]){
+      for(const [title,text] of [['Inbox','Nothing needs you.'],['Now','Add a job'],['Jobs','No jobs yet'],['Usage','No reading yet'],['Leader','Ask what to run']]){
         await tab(page,title)
         await expect(page.locator('main')).toContainText(text)
         await fits(page,title.toLowerCase()+'-empty',scheme)
@@ -1033,7 +1062,10 @@ test('every page fits a small and a large phone in light and dark, whatever it h
 
       await page.evaluate(()=>localStorage.clear())
       await paired(page,some.address,full)
-      await expect(page.locator('main')).toContainText('1 waiting')
+      await expect(asks(page)).toHaveText('Put back a file that changed.')
+      await fits(page,'inbox',scheme)
+      await tab(page,'Now')
+      await expect(page.locator('main')).toContainText('2 waiting')
       await fits(page,'now',scheme)
       await page.getByRole('button',{name:'Start work'}).click()
       await fits(page,'start',scheme)
@@ -1063,7 +1095,7 @@ test('every page fits a small and a large phone in light and dark, whatever it h
       await page.route('**/api/**',route=>route.abort())
       await soon(page,expect=>expect(page.locator('header')).toContainText('What you see is'))
       await fits(page,'leader-offline',scheme)
-      for(const [title,text] of [['Now','Improving'],['Jobs','Verified'],['Usage','Your computers']]){
+      for(const [title,text] of [['Inbox','Put back a file'],['Now','Improving'],['Jobs','Verified'],['Usage','Your computers']]){
         await tab(page,title)
         await expect(page.locator('main')).toContainText(text)
         await fits(page,title.toLowerCase()+'-offline',scheme)
@@ -1074,6 +1106,7 @@ test('every page fits a small and a large phone in light and dark, whatever it h
     const {page,close}=await phone(browser)
     await paired(page,some.address,full)
     writeFileSync(join(root,'hold'),'')
+    await tab(page,'Now')
     await page.getByRole('button',{name:'Start work'}).click()
     await page.getByRole('button',{name:'Until the queue is empty'}).click()
     await soon(page,async expect=>{
