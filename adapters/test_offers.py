@@ -377,6 +377,13 @@ class OfferReaderTests(unittest.TestCase):
             D["end_time"]("Feb 29, 2:59 AM EST", ZoneInfo("America/New_York"), now)
         self.assertEqual(exc.exception.args, ("date not within 100 days",))
 
+    def test_distant_leap_day_offer_date_is_reported_as_out_of_range(self):
+        utc = datetime.timezone.utc
+        now = int(datetime.datetime(2027, 6, 1, 19, 0, tzinfo=utc).timestamp())
+        with self.assertRaises(ValueError) as exc:
+            D["end_time"]("Feb 29, 2:59 AM EST", ZoneInfo("America/New_York"), now)
+        self.assertEqual(exc.exception.args, ("date not within 100 days",))
+
 
 if __name__ == "__main__":
     unittest.main()

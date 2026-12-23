@@ -64,7 +64,7 @@ def end_time(label, zone, now, *, pacific=False):
             resolved = False
         elif now < end <= now + 100 * 86400:
             return end
-        elif end <= now:
+        elif end <= now or day == "Feb 29":
             passed = True
     require(resolved or passed)
     raise ValueError("date not within 100 days")
