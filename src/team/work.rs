@@ -234,7 +234,11 @@ fn drain(
                         .iter()
                         .filter(|(id, _)| !active.contains_key(*id))
                         .flat_map(|(_, r)| &r.groups);
-                    for group in active.values().map(|w| &pool.resources[*w].group).chain(others) {
+                    for group in active
+                        .values()
+                        .map(|w| &pool.resources[*w].group)
+                        .chain(others)
+                    {
                         *slots.entry(group.clone()).or_default() += 1;
                     }
                     while active.len() < cap {
