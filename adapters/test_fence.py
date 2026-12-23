@@ -80,6 +80,7 @@ class CommandTests(unittest.TestCase):
                 fence.main()
         self.assertEqual(end.exception.code, 69)
         self.assertIn("not a folder", said.getvalue())
+        self.assertIn(item.name, said.getvalue())
 
     def test_an_unreadable_folder_exits_with_an_error(self):
         with tempfile.TemporaryDirectory() as place:
