@@ -94,7 +94,7 @@ Who can do the work, and whose account pays. `spool init`
 ```json
 {
   "version": 1,
-  "groups": {"laptop": {"billing": "local", "slots": 1, "limit": 20}},
+  "groups": {"laptop": {"billing": "local", "slots": 1}},
   "resources": {
     "small": {"group": "laptop", "command": ["/opt/tools/my-worker"], "units": 1, "context_bytes": 32768}
   },
@@ -105,8 +105,9 @@ Who can do the work, and whose account pays. `spool init`
 
 - A **group** is one account. `billing` is `local`, `subscription`, `credit` or
   `api`. `slots` says how many calls may run at once and `limit` how many units
-  it may spend in all. The limit does not start over with a new week. `windows`
-  names the [limits that do](usage.md#limits-of-your-own). `expires_at` ends it. With
+  it may spend in all. It does not start over with a new week. Left out, only the provider
+  sets one. `windows` names the [limits that start over](usage.md#limits-of-your-own).
+  `expires_at` ends it. With
   `"spare": false`, a local model gets jobs [like a plan](all-in.md#models-of-your-own).
   `"shared": true` marks an account whose [maker keeps what it
   gets](providers.md#an-account-that-shares-its-traffic).
@@ -244,6 +245,9 @@ follow](live.md#follow-a-call-step-by-step). Other lines are ignored.
 - `failed`, `tokens`, `undone` and `digest` are optional. `undone` marks an edit that
   put back what was there. `digest` is up to 16 hex digits and tells apart commands
   with the same `target`.
+- `ends` in the first line says that the worker ends its agent within a minute once
+  nobody reads its output any more. Spool then frees the account of a cancelled job
+  sooner. Leave it out if the agent can go on alone.
 
 One more line tells what the call has used so far, with a row for each model. Print it
 again when there is more. The last one counts, also if the call is stopped.

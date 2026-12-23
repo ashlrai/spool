@@ -88,6 +88,9 @@ struct Step {
     undone: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tokens: Option<u64>,
+    /// In the first one: this worker ends its agent once the connection is gone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    ends: bool,
     /// Tells two commands apart that read the same in short.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     digest: Option<String>,
@@ -154,6 +157,8 @@ pub(crate) struct Ear {
     pub(crate) hear: Hear,
     /// Somebody waits for this answer, so the words of the model are kept too.
     pub(crate) words: bool,
+    /// The file that ends this call before its time, once it is there.
+    pub(crate) wish: Option<PathBuf>,
 }
 
 impl Ear {
@@ -233,6 +238,7 @@ pub(crate) fn record(
         path,
         mut hear,
         words,
+        wish: _,
     } = ear;
     std::thread::spawn(move || {
         let _done = done;
@@ -299,6 +305,16 @@ pub(crate) fn record(
         }
     });
     all_read
+}
+
+/// Whether the worker of these steps ends its agent once the connection is gone.
+/// Up to version 0.1.11 it does not say so.
+pub(crate) fn ends(steps: &Path) -> bool {
+    let first = fs::File::open(steps).map(BufReader::new);
+    let first = first.ok().and_then(|file| file.lines().next()?.ok());
+    first
+        .and_then(|line| serde_json::from_str::<Step>(&line).ok())
+        .is_some_and(|step| step.ends)
 }
 
 /// A call and its steps in order. None when the worker told nothing.
@@ -888,8 +904,13 @@ mod tests {
         let secrets = vec![("KEY".to_owned(), "hunter2".to_owned())];
         let file = path(dir.path(), 0, "ann");
         let path = file.clone();
-        let words = false;
-        let all_read = super::record(from, Ear { path, hear, words }, secrets);
+        let ear = Ear {
+            path,
+            hear,
+            words: false,
+            wish: None,
+        };
+        let all_read = super::record(from, ear, secrets);
         writeln!(to, r#"{{"from":"settings","effort":"high"}}"#).unwrap();
         writeln!(to, r#"{{"n":1,"kind":"thinking","at":1}}"#).unwrap();
         // Neither what is hidden nor what would break a line is kept.
@@ -943,6 +964,7 @@ mod tests {
                     path: file.clone(),
                     hear: Box::new(|_| ()),
                     words: false,
+                    wish: None,
                 };
                 let all_read = super::record(from, ear, secrets);
                 let sent = lines.join(&b'\n');

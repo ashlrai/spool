@@ -210,7 +210,7 @@ usage for the same plan. [Choose its model](#choose-its-model) in `pool.json`.
 With `--track muse` in the same command, Spool reads what is left of the plan for these hours
 and for the week, and gives Muse Code work only while there is something. It asks
 `muse serve`, which costs no prompt. Meta calls that part of its protocol experimental. Without
-`--track` it gets 20 calls.
+`--track`, Spool [asks who pays](#use-any-other-agent).
 
 All of this follows [Meta's documentation](https://dev.meta.ai/docs/muse-code) and the
 [protocol it publishes](https://github.com/meta-models/muse-code-sdk). It was tried with a
@@ -457,10 +457,19 @@ spool pool --connect opencode --project /absolute/path/to/repository
 | [Poolside](https://github.com/poolsideai/pool) | `poolside` |  |
 | [Stakpak](https://github.com/stakpak/agent) | `stakpak` |  |
 
-This contacts nobody. If the program or its settings are missing, it says what to do. Spool
-cannot see what is left of these plans, so each agent gets 20 calls. Then raise its `limit`
-in `pool.json`. The agent's own settings decide who pays. `--project` needs macOS or Linux,
-or [WSL2](#on-windows).
+This contacts nobody. If the program or its settings are missing, it says what to do.
+`--project` needs macOS or Linux, or [WSL2](#on-windows).
+
+The agent's own settings decide who pays, and Spool cannot see that. It can be a plan that
+stops by itself, a plan that goes on for money when it is used up, or a key that is paid by
+use. So a terminal asks you once whether Spool may give it work although that can cost money:
+
+- **Yes**, or `--may-cost-money`: it works like a plan, until its provider refuses it. Say
+  this also if you know that its plan stops by itself.
+- **No**, or nobody there to ask: it only works where you [allow](all-in.md#what-you-allow)
+  `api`. Its `billing` in `pool.json` says so, and `subscription` there means yes.
+
+Spool sets no number of calls. Would you like one? Write a `limit` for its group.
 
 An agent that was not tried is started the way its maker documents, and nobody here has seen
 it finish a job. [Hand in its first run](#hand-in-a-first-run) if it works for you.
@@ -484,7 +493,7 @@ to `pool.json`:
 
 ```json
 {
-  "groups": {"my-agent": {"billing": "subscription", "slots": 1, "limit": 20}},
+  "groups": {"my-agent": {"billing": "api", "slots": 1, "limit": 20}},
   "resources": {
     "my-agent": {
       "group": "my-agent", "units": 1, "context_bytes": 65536, "probe": true, "env": ["HOME"],
@@ -498,8 +507,10 @@ to `pool.json`:
 }
 ```
 
-What follows `--` is the agent with its own arguments, such as a model. The limit allows 20
-calls in all. [Others](usage.md#limits-of-your-own) start over each week or month.
+What follows `--` is the agent with its own arguments, such as a model. With `api` it only
+works where you allow that, because a key can cost money. If a plan pays that stops by
+itself, write `subscription`. The `limit` allows 20 calls in all, and you can leave it out.
+[Others](usage.md#limits-of-your-own) start over each week or month.
 
 An agent without the protocol works too, if it takes a task and does it in the current
 folder. Write `command` in place of `acp`. It gets the task on standard input, or where one
