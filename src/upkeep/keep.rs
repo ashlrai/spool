@@ -483,7 +483,7 @@ pub(super) fn why(reason: &str) -> String {
         "with_app" => "It comes together with the app",
         "homebrew" => "Homebrew brought it, so run brew upgrade spool",
         "asks_again" => {
-            "macOS asks once more what Spool may read, so install it while you are at this computer"
+            "macOS asks once more what Spool may read, so install it when you can answer"
         }
         "gh_required" => {
             "GitHub's command line proves where a release comes from, and it is missing. Get gh from cli.github.com, no sign-in needed"
