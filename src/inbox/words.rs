@@ -379,6 +379,14 @@ pub(super) const WORDS: &[Words] = &[
         ],
         best: "",
         nothing: "If you do nothing, no improvement lands." },
+    Words { of: "slow", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("open", "", "How long each part of the way takes.", ""),
+            way("go", "", "You are not asked about this part again.", "You left it as it is."),
+        ],
+        best: "",
+        nothing: "If you do nothing, your changes wait as long as now." },
 
     // Programs on this computer.
     Words { of: "install", several: "",
