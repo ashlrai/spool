@@ -1578,3 +1578,21 @@ fn stale_pool_expectation_reports_current_pool_and_status_command() {
     assert!(message.contains(&current), "{message}");
     assert!(message.contains("spool team status"), "{message}");
 }
+
+#[test]
+fn stale_import_expectation_tells_operator_to_rerun_without_expect() {
+    let f = Fixture::new();
+    f.init();
+    fs::create_dir(f.path("docs")).unwrap();
+    f.write("docs/AGENTS.md", "Run the tests.\n");
+    let preview = f.ok(&["project", "docs"]);
+    let stale = preview["preview_sha256"].as_str().unwrap();
+    f.write("docs/AGENTS.md", "Keep changes small.\n");
+    let out = f
+        .child(&["project", "docs", "--expect", stale], None)
+        .wait_with_output()
+        .unwrap();
+    let message = String::from_utf8_lossy(&out.stderr).into_owned();
+    Fixture::result(out, false);
+    assert!(message.contains("without --expect"), "{message}");
+}

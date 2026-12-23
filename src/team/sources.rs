@@ -253,7 +253,10 @@ pub(super) fn apply(
         hash(&("team-import-v1", &current.pool_sha256, revision, &packet))?
     };
     if let Some(value) = expected {
-        ensure!(value == checksum, "team or import changed, review again");
+        ensure!(
+            value == checksum,
+            "team or import changed; rerun without --expect to review again"
+        );
         return edit(pool, state, None, |team| {
             ensure!(team.revision - 1 == revision, "team changed during import");
             merge(team, &packet, &removed, now())
