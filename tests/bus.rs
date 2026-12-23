@@ -1277,7 +1277,8 @@ fn an_unconfirmed_echo_stops_reading_with_reconcile_required() {
         "bus claim --id answer --expect {}",
         preview["expect"].as_str().unwrap()
     ));
-    msg["external_id"] = json!(format!("{root}.000003"));
+    let submitted = s.ok("bus pending --id answer")["submitted"].clone();
+    msg["external_id"] = json!(format!("{submitted}.000003"));
     msg["text"] = json!("PRIVATE_RESPONSE");
     let file = s.0.path().join("echo.json");
     fs::write(&file, msg.to_string()).unwrap();
@@ -1507,4 +1508,54 @@ fn pending_says_when_team_sharing_is_local_and_how_to_enable_it() {
     let rev = s.ok("team status")["revision"].clone();
     s.ok(&format!("team sharing all --revision {rev}"));
     assert_eq!(s.ok("bus pending --id work")["id"], "work");
+}
+
+#[test]
+fn an_answer_before_a_manual_claim_does_not_stop_the_reading() {
+    let s = Workspace::new();
+    let root_args = s.message("root");
+    let root = s.ok("bus pending --id root")["submitted"].as_u64().unwrap();
+    let mut msg = route();
+    msg["external_id"] = json!(format!("{root}.000001"));
+    msg["text"] = json!("PRIVATE_HANDOFF");
+    s.input(&format!("bus deliver {root_args}"), msg.clone(), true);
+    msg["thread"] = msg["external_id"].clone();
+    msg["external_id"] = json!(format!("{root}.000002"));
+    msg["text"] = json!("PRIVATE_INBOUND");
+    let inbound = s.input(&format!("bus receive {root_args}"), msg.clone(), true);
+    s.input(
+        &format!(
+            "team send --from operator --to room --id answer --reply-to {}",
+            inbound["id"].as_str().unwrap()
+        ),
+        json!({"text":"PRIVATE_RESPONSE"}),
+        true,
+    );
+    let preview = s.ok("bus preview --id answer");
+    let args = format!(
+        "--id answer --expect {}",
+        preview["expect"].as_str().unwrap()
+    );
+    s.ok(&format!("bus claim {args}"));
+    let status = s.ok("bus status");
+    let state =
+        s.0.path()
+            .join(".spool/team")
+            .join(status["pool_sha256"].as_str().unwrap())
+            .join("state.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    let submitted = root + 10;
+    saved["bus"]["deliveries"]["answer"]["submitted"] = json!(submitted);
+    fs::write(&state, saved.to_string()).unwrap();
+    // The same words from before the claim cannot be the pending post.
+    msg["external_id"] = json!(format!("{root}.000003"));
+    msg["text"] = json!("PRIVATE_RESPONSE");
+    let older = s.input(&format!("bus receive {root_args}"), msg.clone(), true);
+    assert_eq!(older["state"], "received");
+    assert_eq!(s.ok("team inbox --agent operator")["total"], 2);
+    // A later one still can be, and waits for its receipt.
+    msg["external_id"] = json!(format!("{submitted}.000001"));
+    s.input(&format!("bus receive {root_args}"), msg.clone(), false);
+    s.input(&format!("bus deliver {args}"), msg, true);
+    assert_eq!(s.ok("team inbox --agent operator")["total"], 2);
 }
