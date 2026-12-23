@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { Theme } from './layout'
+import { textSizes, type TextSize, type Theme } from './layout'
 import { dispatch } from './dispatch'
 import { forget, stood, useLasting } from './lasting'
 import { useRenewal } from './Renewal'
-import type { Access, Asked, Barred, Catalog, Control, Draft, Factory, FactoryRow, History, Job, LeadFocus, Maintenance, Opened, Operation, Page, Setup, Sheet, Snapshot, Turn, Workspace } from './types'
+import type { Access, Asked, Barred, Catalog, Control, Draft, Factory, FactoryRow, History, Job, LeadFocus, Maintenance, Opened, Operation, Page, Setup, Sheet, Snapshot, Turn, Workspace, Yes } from './types'
 import { leaderRouting, learnNames, ownName, workerName } from './model'
 
 const seconds=()=>Math.floor(Date.now()/1000)
@@ -94,6 +94,7 @@ export function useSpool(){
     if(saved==='light'||saved==='dim'||saved==='dark')return saved
     return window.matchMedia('(prefers-color-scheme: dark)').matches?'dim':'light'
   })
+  const [textSize,setTextSize]=useState<TextSize>(()=>textSizes.find(([size])=>String(size)===localStorage.getItem('textSize'))?.[0]??100)
   const [notice,setNotice]=useState('')
   const [error,setError]=useState('')
   const [readError,setReadError]=useState('')
@@ -131,6 +132,12 @@ export function useSpool(){
     root.dataset.theme=theme==='light'?'light':'dark';root.dataset.shade=theme==='dim'?'dim':''
     localStorage.setItem('theme',theme)
   },[theme])
+  // The window enlarges all of it, as a browser does with a page. It begins at 100.
+  const drawn=useRef<TextSize>(100)
+  useEffect(()=>{
+    localStorage.setItem('textSize',String(textSize))
+    if(drawn.current!==textSize){drawn.current=textSize;void dispatch('',{op:'textSize',percent:textSize}).catch(()=>undefined)}
+  },[textSize])
   useEffect(()=>{if(notice){const t=setTimeout(()=>setNotice(''),4400);return()=>clearTimeout(t)}},[notice])
 
   const select=useCallback((ws:Workspace,reset=true)=>{
@@ -329,6 +336,11 @@ export function useSpool(){
     // One after the other, because somebody who goes down the list is faster than the engine, and each choice counts.
     return choices.current=choices.current.then(()=>call({op:'mayUse',accounts,how})).then(()=>setError(''),report).then(()=>pull())
   }
+  /** Without a yes it ends. */
+  const leftovers=(yes?:Yes)=>perform(async()=>{
+    if(!requireTrust())return
+    try{await call({op:'leftovers',yes});if(yes)close()}finally{await pull()}
+  })
   async function work(jobs:number,duration:number,keep:boolean){
     if(!requireTrust()||workingRef.current)return
     setError('');close();setWorking(true);workingRef.current=true
@@ -374,9 +386,9 @@ export function useSpool(){
     try{await navigator.clipboard.writeText(text);tell('Copied to clipboard.');return true}
     catch{report('Clipboard access unavailable. Select the text and copy it manually.');return false}
   }
-  return {session,loading,barred:barred?.of,forgetBarred:()=>setBarred(null),catalog,snapshot,history,page,panel,setPanel,theme,setTheme,notice,error,readError,now,
+  return {session,loading,barred:barred?.of,forgetBarred:()=>setBarred(null),catalog,snapshot,history,page,panel,setPanel,theme,setTheme,textSize,setTextSize,notice,error,readError,now,
     sheet,open,close,refreshing,working,pendingOp,leaders,pending,sending,query,setQuery,navigate,
     /** When the last live check began. */
-    checked:()=>lastLive.current,call,report,tell,pull,pullHistory,perform,requireTrust,choose,openFactory,nameFactory,dismissFactory,allow,practice,create,settings,configureMaintenance,monitorUsage,preview,submit,control,turn,mayUse,work,saveRouting,leadFirst,ask,leadStep,copy,...renewal}
+    checked:()=>lastLive.current,call,report,tell,pull,pullHistory,perform,requireTrust,choose,openFactory,nameFactory,dismissFactory,allow,practice,create,settings,configureMaintenance,monitorUsage,preview,submit,control,turn,mayUse,leftovers,work,saveRouting,leadFirst,ask,leadStep,copy,...renewal}
 }
 export type App=ReturnType<typeof useSpool>

@@ -542,6 +542,12 @@ impl Queue<'_> {
             Err(std::fs::TryLockError::Error(err)) => Err(err.into()),
         }
     }
+    /// Whether a shift runs and has something to do. What nobody works on holds nothing up.
+    pub(crate) fn at_work(&self) -> Result<bool> {
+        let open =
+            |e: &Entry| matches!(e.status, Status::Queued | Status::Running | Status::Paused);
+        Ok(self.consumer_active()? && self.entries_at(None)?.0.iter().any(open))
+    }
     fn get(&self, id: &str) -> Result<Entry> {
         self.get_at(id, None)
     }

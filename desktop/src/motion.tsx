@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { Children, Component, createElement, createRef, useEffect, useState, type HTMLAttributes, type ReactElement, type ReactNode } from 'react'
 import './motion.css'
 
 const css=(name:string)=>getComputedStyle(document.documentElement).getPropertyValue(name).trim()
@@ -30,9 +30,27 @@ export function useLeaving<T>(value:T|null):[T|null,boolean]{
   return [value??(still()?null:kept),!value]
 }
 
-/** A number that shows when it changes, and which way. */
-export function Count({n}:{n:number}){
+/** A number that shows when it changes, and which way. What it reads as may differ from it, such as 1.2K. */
+export function Count({n,children}:{n:number;children?:ReactNode}){
   const [at,set]=useState({n,way:''})
   if(at.n!==n)set({n,way:n>at.n?' up':' down'})
-  return <span key={n} className={'count'+at.way}>{n}</span>
+  return <span key={n} className={'count'+at.way}>{children??n}</span>
+}
+
+type Listed=HTMLAttributes<HTMLElement>&{as:'ul'|'tbody'}
+const order=({children}:Listed)=>Children.toArray(children).map(row=>(row as ReactElement).key).join()
+/** A list whose rows slide to their new place, and a new one arrives. React keeps the element of
+ * each row, so the elements say who went where. A class, as only one sees the list just before it changes. */
+export class Slide extends Component<Listed>{
+  list=createRef<HTMLElement>()
+  places=()=>new Map([...this.list.current!.children].map(row=>[row,row.getBoundingClientRect()]))
+  getSnapshotBeforeUpdate(last:Listed){return order(last)===order(this.props)||still()?null:this.places()}
+  componentDidUpdate(_:Listed,__:unknown,was:Map<Element,DOMRect>|null){
+    if(was)for(const [row,to] of this.places()){
+      const from=was.get(row)
+      if(to.bottom<0||to.top>innerHeight||from?.x===to.x&&from.y===to.y)continue
+      row.animate([from?{translate:`${from.x-to.x}px ${from.y-to.y}px`}:{opacity:0,translate:'0 8px'},{opacity:1,translate:'none'}],timing('--move'))
+    }
+  }
+  render(){const {as,...rest}=this.props;return createElement(as,{...rest,ref:this.list})}
 }
