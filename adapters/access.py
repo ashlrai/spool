@@ -22,8 +22,7 @@ SSH = "SSH_CONNECTION" in os.environ
 PLATFORM = "windows" if WINDOWS else "macos" if MAC else "linux"
 DEADLINE = 12
 VERSION = r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}"
-PROVIDERS = ("codex", "claude", "devin", "grok", "agy", "gemini", "cursor-cli", "opencode", "copilot",
-             "goose", "qwen", "kimi", "kiro-cli", "cline", "droid", "pi", "aider")
+# Those that have a free command which tells it.
 COMMANDS = {
     "codex": ("login", rf"codex-cli {VERSION}"),
     "claude": ("auth", rf"{VERSION} \(Claude Code\)"),
@@ -249,7 +248,7 @@ def advertised(text, usage, name=None):
 
 
 def inspect(tool, deadline):
-    exe = executable("cursor-agent" if tool == "cursor-cli" else tool)
+    exe = executable(tool)
     if exe is None:
         return result("missing", "missing")
     if tool not in COMMANDS:
@@ -276,9 +275,9 @@ def inspect(tool, deadline):
         return classify(tool, *command(*args))
 
 
-def observe():
+def observe(names=COMMANDS):
     end = time.monotonic() + DEADLINE
-    probes = {name: background(inspect, name, end) for name in PROVIDERS}
+    probes = {name: background(inspect, name, end) for name in names}
     providers = {}
     for name, probe in probes.items():
         try:
@@ -289,8 +288,8 @@ def observe():
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 1:
-        print("access.py takes no arguments. Run it again without them to print every CLI's sign-in status as JSON.",
+    if not all(re.fullmatch(r"[a-z][a-z0-9-]{0,31}", name) for name in sys.argv[1:]):
+        print("access.py takes names of programs, such as codex. It prints the sign-in status of each as JSON.",
               file=sys.stderr)
         raise SystemExit(2)
-    print(json.dumps(observe(), separators=(",", ":")))
+    print(json.dumps(observe(sys.argv[1:] or COMMANDS), separators=(",", ":")))
