@@ -867,6 +867,7 @@ class StorageTests(unittest.TestCase):
             self.assertEqual(told.remove(row), 0)
         aside, = (self.work / "app").iterdir()
         self.assertTrue(storage.ASIDE.fullmatch(aside.name) and not list(aside.iterdir()))
+        self.file(aside / "pyvenv.cfg")
         self.assertEqual(self.sweep("--free", "all")["kinds"]["caches"]["items"], 1)
         self.assertEqual(list((self.work / "app").iterdir()), [])
 

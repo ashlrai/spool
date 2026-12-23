@@ -552,14 +552,14 @@ class Storage:
                 except OSError:
                     continue
                 names = {item.name for item in items}
-                # Not in a virtual environment, and not in what counts as another kind.
-                if path in (self.base, self.peer_base) or "pyvenv.cfg" in names or "lock" in names and noted(path):
-                    continue
-                # Hugging Face tags the folder that keeps its models. It holds models, so it stays.
-                if TAG in names and any(model == path or str(model).startswith(path + os.sep) for model in models.found):
-                    continue
                 # What is on its way out is Spool's by its name alone. Its tag may be gone already.
                 half = bool(ASIDE.fullmatch(os.path.basename(path)))
+                # Not in a virtual environment, and not in what counts as another kind.
+                if not half and (path in (self.base, self.peer_base) or "pyvenv.cfg" in names or "lock" in names and noted(path)):
+                    continue
+                # Hugging Face tags the folder that keeps its models. It holds models, so it stays.
+                if not half and TAG in names and any(model == path or str(model).startswith(path + os.sep) for model in models.found):
+                    continue
                 if marker not in listed and (half or TAG in names and tagged(path)):
                     row = self.look(Row("caches", path, None if half else tagged, 0 if half else 3 * HOUR, dead=half))
                     if row and (half or row.bytes >= 10 * MB):
