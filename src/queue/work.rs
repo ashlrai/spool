@@ -6,14 +6,17 @@ use super::*;
 use crate::{
     Permissions,
     awake::Awake,
-    engine::{self, Choice, Desk, Engine, Running, Waits},
+    engine::{self, Choice, Desk, Engine, Running, Waits, workers},
     factories, health, meter,
     models::pick,
     outcomes,
+    report::countdown,
+    sign_ins,
     storage::Keeper,
 };
 use std::{
     collections::BTreeSet,
+    io::IsTerminal,
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc,
@@ -24,9 +27,10 @@ use std::{
 
 #[derive(clap::Args)]
 pub struct Options {
-    /// Number of concurrent repairs. The pool can impose a lower limit.
-    #[arg(long,default_value_t=3,value_parser=clap::value_parser!(u8).range(1..=16))]
-    jobs: u8,
+    /// How many jobs agents work on at once, by default as many as the pool has places. As
+    /// many again can be checked meanwhile.
+    #[arg(long,value_parser=clap::value_parser!(u8).range(1..))]
+    jobs: Option<u8>,
     /// Accept arrivals and reconsider blocked work for this long, then drain in-flight jobs.
     #[arg(long,default_value_t=0,value_parser=clap::value_parser!(u64).range(0..=604800))]
     for_seconds: u64,
@@ -373,17 +377,23 @@ impl Queue<'_> {
         Ok(true)
     }
 
-    fn defer(&self, old: &Entry, status: Status, why: &str) -> Result<Entry> {
+    fn defer(
+        &self,
+        old: &Entry,
+        status: Status,
+        reason: &str,
+        why: Option<String>,
+    ) -> Result<Entry> {
         let mut next = old.clone();
-        if next.status == status && next.reason.as_deref() == Some(why) && next.why.is_none() {
+        if next.status == status && next.reason.as_deref() == Some(reason) && next.why == why {
             return Ok(next);
         }
         if let Some(rec) = self.record(old) {
             next.update_route(&rec);
             next.units = rec.units;
         }
-        next.set(status, Some(why));
-        next.why = None;
+        next.set(status, Some(reason));
+        next.why = why;
         self.replace(old, &next, None, None)?;
         Ok(next)
     }
@@ -403,7 +413,7 @@ fn running(slot: &Slot, history: &outcomes::History, ledger: &Ledger, at: u64) -
     Some(Running {
         groups: ledger.pending.get(&slot.entry.run)?.groups.clone(),
         past: at.saturating_sub(slot.entry.updated_at) * 1000,
-        usual: history.usual(&slot.family, slot.way.as_ref()?, at)?,
+        usual: history.usual(&slot.family, slot.way.as_ref()?, at),
     })
 }
 
@@ -504,14 +514,14 @@ fn prepare(
     let mut task = match Task::load(queue, e.clone()) {
         Ok(t) => t,
         Err(_) => {
-            queue.defer(e, Status::Held, "input_changed")?;
+            queue.defer(e, Status::Held, "input_changed", None)?;
             return Ok(None);
         }
     };
     if e.binding.is_none() {
         let dir = run_dir(queue.state, &e.run)?;
         if ledger.pending.contains_key(&e.run) {
-            queue.defer(e, Status::Held, "run_conflict")?;
+            queue.defer(e, Status::Held, "run_conflict", None)?;
             return Ok(None);
         }
         if dir.try_exists()? {
@@ -543,7 +553,7 @@ fn prepare(
                 task.entry.set(Status::Running, None);
                 return Ok(Some(task));
             }
-            queue.defer(e, Status::Held, "run_conflict")?;
+            queue.defer(e, Status::Held, "run_conflict", None)?;
             return Ok(None);
         }
         let (at, family) = (now(), &task.mission.family);
@@ -563,31 +573,34 @@ fn prepare(
         let Ok(mut choice) = choose(ledger) else {
             let mut roomy = ledger.clone();
             roomy.pending.clear();
-            if choose(&roomy).is_ok() {
+            if let Err(nobody) = choose(&roomy) {
+                roomy.full.clear();
+                let reason = if !ledger.full.is_empty() && choose(&roomy).is_ok() {
+                    "disk_full"
+                } else if signed_out(&engine, ledger) {
+                    "signed_out"
+                } else {
+                    "no_eligible_route"
+                };
+                queue.defer(e, Status::Blocked, reason, Some(nobody.to_string()))?;
+            } else {
                 // Nothing is wrong. It takes the next place that gets free.
                 let mut next = e.clone();
                 next.set(Status::Queued, None);
                 next.why = Some("Everyone who may do it is busy.".into());
                 queue.replace(e, &next, None, None)?;
-            } else {
-                roomy.full.clear();
-                let why = if !ledger.full.is_empty() && choose(&roomy).is_ok() {
-                    "disk_full"
-                } else {
-                    "no_eligible_route"
-                };
-                queue.defer(e, Status::Blocked, why)?;
             }
             cache
                 .blocked
                 .insert(e.id.clone(), Blocked::new(&engine, ledger, at, at + 30));
             return Ok(None);
         };
-        let history = &cache.history;
+        let (history, desk) = (&cache.history, &mut cache.desk);
         let known = |pool| history.costs(&outcomes::ways(pool, ledger), family, at);
         // Nobody waits for a job without a priority, so it may try something new. A judge
         // has one: every verdict it gives counts as good, which says nothing about it.
         let open = if e.priority == 0 { &open[..] } else { &[] };
+        let mut waits = None;
         if let Some((action, pool, why)) =
             history.untried(&engine, open, &choice.excluded, ledger, &e.id, at)
         {
@@ -597,23 +610,37 @@ fn prepare(
             choice.learning = Some(json!({"default_action":choice.action,"preferred":action}));
             choice.why = why;
             engine.update_choice(&mut choice, action, ledger, at);
-        } else if let Some(costs) = known(&picked) {
-            engine.rank_queue_choice(&mut choice, &costs, ledger, at)?;
-            choice.best = engine.best(&costs);
-            let more = history.took_over((pool, &picked), &choice.action, ledger, family, at);
-            choice.why += &more.unwrap_or_default();
-            let desk = &mut cache.desk;
-            if let Some(waits) = engine.worth_waiting(&choice, &costs, ledger, at, desk)? {
-                let mut next = e.clone();
-                next.set(Status::Queued, None);
-                next.why = Some(waits.why.clone());
-                queue.replace(e, &next, None, None)?;
-                *desk.waiting.entry(waits.group.clone()).or_default() += waits.work;
-                let mut blocked = Blocked::new(&engine, ledger, at, waits.until);
-                blocked.waits = Some(waits);
-                cache.blocked.insert(e.id.clone(), blocked);
-                return Ok(None);
+        } else {
+            let costs = known(&picked);
+            if let Some(costs) = &costs {
+                engine.rank_queue_choice(&mut choice, costs, ledger, at)?;
+                choice.best = engine.best(costs);
+                let more = history.took_over((pool, &picked), &choice.action, ledger, family, at);
+                choice.why += &more.unwrap_or_default();
+                // Nobody waits for what the improvement loop writes, but a place of a plan
+                // that stays empty is lost.
+                let at_once = e.priority == 0
+                    && family.split('-').next() == Some("improve")
+                    && engine.included(&pool.actions[&choice.action])
+                    && costs.mostly_good(&choice.action);
+                if !at_once {
+                    waits = engine.worth_waiting(&choice, costs, ledger, at, desk)?;
+                }
             }
+            if waits.is_none() {
+                waits = engine.stands_back(&choice, costs.as_ref(), ledger, at, desk)?;
+            }
+        }
+        if let Some(waits) = waits {
+            let mut next = e.clone();
+            next.set(Status::Queued, None);
+            next.why = Some(waits.why.clone());
+            queue.replace(e, &next, None, None)?;
+            *desk.waiting.entry(waits.group.clone()).or_default() += waits.work;
+            let mut blocked = Blocked::new(&engine, ledger, at, waits.until);
+            blocked.waits = Some(waits);
+            cache.blocked.insert(e.id.clone(), blocked);
+            return Ok(None);
         }
         peers.place(queue, &engine, &mut choice, ledger, at)?;
         task.entry.action = Some(choice.action.clone());
@@ -636,6 +663,15 @@ fn prepare(
     Ok(Some(task))
 }
 
+/// Whether somebody who signs in again could get this job going.
+fn signed_out(engine: &Engine, ledger: &Ledger) -> bool {
+    let out = sign_ins::needed(engine.pool, ledger);
+    let may = |id: &String| engine.allowed(id).is_ok() && !ledger.off.contains(id);
+    let mut teams = engine.pool.actions.values();
+    !out.is_empty()
+        && teams.any(|team| workers(team).all(may) && workers(team).any(|id| out.contains(id)))
+}
+
 #[derive(Default)]
 struct Checks {
     // Positive observations are shared only within one placement snapshot.
@@ -649,11 +685,12 @@ struct Checks {
 // Include projected debits and slots. An already-passing peer releases its
 // slot without changing the durable ledger at all.
 struct Blocked {
-    /// Set when the job could start, but waits for a quicker agent.
+    /// Set when the job could start, but waits for a better agent.
     waits: Option<Waits>,
     until: u64,
     off: BTreeSet<String>,
     full: BTreeSet<String>,
+    signed_out: sign_ins::AllEnded,
     groups: Map<(u64, usize, Option<u64>)>,
     windows: Map<(bool, Option<u64>, Option<u64>)>,
 }
@@ -711,6 +748,7 @@ impl Blocked {
             until,
             off: ledger.off.clone(),
             full: ledger.full.clone(),
+            signed_out: ledger.signed_out.clone(),
             groups,
             windows,
         }
@@ -720,6 +758,7 @@ impl Blocked {
         at >= self.until
             || self.off != ledger.off
             || self.full != ledger.full
+            || self.signed_out != ledger.signed_out
             || self
                 .groups
                 .iter()
@@ -791,7 +830,15 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         guard
     };
     factories::remember(pool_path, pool);
+    if opts.for_seconds != 0 && std::io::stderr().is_terminal() {
+        eprintln!(
+            "Taking jobs for {}. In another terminal, spool queue status shows them\n\
+             and spool queue stop ends this after those that run.",
+            countdown(opts.for_seconds)
+        );
+    }
     let awake = Awake::shift(pool, &opts.permissions, queue.dir.join("awake.json"));
+    let _sign_ins = sign_ins::follow(pool, &opts.permissions, queue.state);
     let file = queue.dir.join("storage.json");
     let signals = Signals {
         disks: Keeper::shift(pool, &opts.permissions, queue.state, file),
@@ -832,6 +879,9 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
     drop(consumer);
     let mut summary = queue.summary(false)?;
     summary["skipped"] = json!(report.skipped);
+    if report.skipped.values().any(|why| why == "pool_changed") {
+        summary["note"] = json!(OTHER_POOL);
+    }
     summary["status"] = json!(if report.stopping { "stopped" } else { "idle" });
     summary["finished"] = json!(report.finished);
     if let Some(id) = &opts.campaign {
@@ -850,6 +900,8 @@ struct Drain {
 }
 
 const MAX_PRODUCERS: usize = 4;
+const OTHER_POOL: &str = "Some jobs are skipped, because the pool changed after they were added. \
+                          Add them again\nwith new IDs, or undo the edit.";
 const POOL_CHANGED: &str =
     "pool changed, restart the queue. For jobs added before, undo the edit or use new IDs";
 
@@ -920,7 +972,18 @@ fn consume(
     let mut final_rescan = false;
     let mut finished = 0usize;
     let mut inbox = advance::inbox::Inbox::default();
-    let (sender, notices) = mpsc::sync_channel(usize::from(opts.jobs) + MAX_PRODUCERS);
+    let places = || pool.groups.values().map(|group| group.slots as usize).sum();
+    let most = opts.jobs.map_or_else(places, usize::from);
+    // A job that is only checked needs no agent. If as many of them wait here as agents
+    // work, this computer is what holds up the rest, and more answers would not help.
+    let room = |active: &[Slot]| {
+        let checking = queue.checking.lock().expect("runs between calls");
+        let checked = |slot: &&Slot| checking.contains(&slot.entry.run);
+        let checked = active.iter().filter(checked).count();
+        most.saturating_sub(active.len() - checked)
+            .min(2 * most - active.len())
+    };
+    let (sender, notices) = mpsc::sync_channel(2 * most + MAX_PRODUCERS);
     thread::scope(|scope| -> Result<()> {
         let mut active: Vec<Slot> = Vec::new();
         let mut producers: Vec<(String, thread::ScopedJoinHandle<'_, Result<()>>)> = vec![];
@@ -1021,7 +1084,7 @@ fn consume(
             let mut started = false;
             if !stopping
                 && Instant::now() >= next_scan
-                && active.len() < usize::from(opts.jobs)
+                && room(&active) > 0
                 && (!timed || Instant::now() < end)
                 && !queue.paused()?
             {
@@ -1089,16 +1152,30 @@ fn consume(
                     // Nobody works on this job now, but a shift that died can have
                     // left it at running.
                     if e.binding.is_some() && calls.pending.contains_key(&e.run) {
-                        queue.defer(&e, Status::Uncertain, "unconfirmed_dispatch")?;
+                        queue.defer(&e, Status::Uncertain, "unconfirmed_dispatch", None)?;
                         continue;
                     }
                     if e.binding.is_some() && (other.is_some() || e.status == Status::Running) {
-                        e = queue.defer(&e, Status::Paused, other.unwrap_or("interrupted"))?;
+                        e = queue.defer(
+                            &e,
+                            Status::Paused,
+                            other.unwrap_or("interrupted"),
+                            None,
+                        )?;
                     }
-                    match other {
-                        Some(why) => drop(skipped.insert(e.id, why.into())),
-                        None => jobs.push(e),
+                    let Some(why) = other else {
+                        jobs.push(e);
+                        continue;
+                    };
+                    // The summary comes only when a long shift is over.
+                    if timed
+                        && why == "pool_changed"
+                        && !skipped.values().any(|known| known == why)
+                        && std::io::stderr().is_terminal()
+                    {
+                        eprintln!("{OTHER_POOL}");
                     }
+                    skipped.insert(e.id, why.into());
                 }
                 left = !jobs.is_empty();
                 // A job skipped for its pool can mean that ours is the old one.
@@ -1114,6 +1191,7 @@ fn consume(
                     let mut seen = BTreeSet::new();
                     let mut observed = Ledger::load(queue.state)?;
                     let mut actual = hash(&observed)?;
+                    let early = crate::leftover::early(pool, queue.state, &observed, now());
                     let project = |observed: &Ledger, slots: &[Slot<'_>]| {
                         let mut ledger = observed.clone();
                         for slot in slots {
@@ -1121,6 +1199,7 @@ fn consume(
                         }
                         // After the jobs that already run, which may finish.
                         ledger.full = signals.disks.full();
+                        ledger.early = early.clone();
                         ledger
                     };
                     let mut ledger = project(&observed, &active);
@@ -1135,7 +1214,7 @@ fn consume(
                     };
                     let mut jobs = jobs.into_iter();
                     while let Some(e) = jobs.next() {
-                        if active.len() >= usize::from(opts.jobs) || interrupted()? {
+                        if room(&active) == 0 || interrupted()? {
                             break;
                         }
                         if refresh {
@@ -1206,7 +1285,7 @@ fn consume(
                             .collect();
                         let peers = placement::Lookahead {
                             entries: jobs.as_slice(),
-                            slots: usize::from(opts.jobs) - active.len(),
+                            slots: room(&active),
                         };
                         let Some(task) =
                             prepare(queue, pool, opts, &e, &ledger, &mut cache, peers)?

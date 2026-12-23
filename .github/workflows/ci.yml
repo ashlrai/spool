@@ -6,44 +6,181 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-${{ github.ref }}
+  # A release waits for its own commit, so nothing that comes after it stops that run.
+  group: verify-${{ startsWith(github.event.head_commit.message, 'Spool v') && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   CARGO_TERM_COLOR: never
 
-# `checks.json` lists every check, here and on your own computer. Spool runs
-# those a change needs, side by side, and remembers each pass. Several runners
-# split the list. Packages are built once, when there is something to release.
+# `checks.json` lists every check, here and on your own computer. `plan` asks
+# Spool which Linux/Interface shards still have unpassed checks, checks Windows
+# cache hits, and skips Linux/Interface/Windows on `main` when a green same-repo
+# PR already verified the exact tree. Only the needed runners start.
 jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      same_tree: ${{ steps.plan.outputs.same_tree }}
+      run_check: ${{ steps.plan.outputs.run_check }}
+      check_matrix: ${{ steps.plan.outputs.check_matrix }}
+      run_windows: ${{ steps.plan.outputs.run_windows }}
+      windows_matrix: ${{ steps.plan.outputs.windows_matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - run: python3 tests/last_worker.py HEAD^1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+      - run: (command -v rustc >/dev/null && command -v rustfmt >/dev/null && command -v cargo-clippy >/dev/null) || (rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable)
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/debug/spool
+          key: checker-Linux-${{ hashFiles('Cargo.lock', 'src/checks.rs', 'src/checks/**', 'src/spec.rs', 'src/store.rs', 'src/transport.rs') }}
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/checks/passed
+            ${{ runner.temp }}/checks/habits.json
+          key: passed-Linux 1-${{ github.sha }}-${{ github.run_attempt }}
+          restore-keys: |
+            passed-Linux 1-${{ github.sha }}-
+            passed-Linux 1-
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/checks/passed
+            ${{ runner.temp }}/checks/habits.json
+          key: passed-Linux 2-${{ github.sha }}-${{ github.run_attempt }}
+          restore-keys: |
+            passed-Linux 2-${{ github.sha }}-
+            passed-Linux 2-
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/checks/passed
+            ${{ runner.temp }}/checks/habits.json
+          key: passed-Linux 3-${{ github.sha }}-${{ github.run_attempt }}
+          restore-keys: |
+            passed-Linux 3-${{ github.sha }}-
+            passed-Linux 3-
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/checks/passed
+            ${{ runner.temp }}/checks/habits.json
+          key: passed-Linux 4-${{ github.sha }}-${{ github.run_attempt }}
+          restore-keys: |
+            passed-Linux 4-${{ github.sha }}-
+            passed-Linux 4-
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/checks/passed
+            ${{ runner.temp }}/checks/habits.json
+          key: passed-Interface 1-${{ github.sha }}-${{ github.run_attempt }}
+          restore-keys: |
+            passed-Interface 1-${{ github.sha }}-
+            passed-Interface 1-
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/checks/passed
+            ${{ runner.temp }}/checks/habits.json
+          key: passed-Interface 2-${{ github.sha }}-${{ github.run_attempt }}
+          restore-keys: |
+            passed-Interface 2-${{ github.sha }}-
+            passed-Interface 2-
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/checks/passed
+            ${{ runner.temp }}/checks/habits.json
+          key: passed-Interface 3-${{ github.sha }}-${{ github.run_attempt }}
+          restore-keys: |
+            passed-Interface 3-${{ github.sha }}-
+            passed-Interface 3-
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/checks/passed
+            ${{ runner.temp }}/checks/habits.json
+          key: passed-Interface 4-${{ github.sha }}-${{ github.run_attempt }}
+          restore-keys: |
+            passed-Interface 4-${{ github.sha }}-
+            passed-Interface 4-
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/checks/passed
+            ${{ runner.temp }}/checks/habits.json
+          key: passed-Interface 5-${{ github.sha }}-${{ github.run_attempt }}
+          restore-keys: |
+            passed-Interface 5-${{ github.sha }}-
+            passed-Interface 5-
+      - id: win1
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .passed
+          lookup-only: true
+          enableCrossOsArchive: true
+          key: windows-v2-1-${{ hashFiles('.github/**', 'CHANGELOG.md', 'Cargo.*', 'LICENSE', 'adapters/**', 'bench/**', 'brand/**', 'docs/*.md', 'examples/**', 'release/**', 'site/install.*', 'skills/**', 'src/**', 'tests/**') }}
+      - id: win2
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .passed
+          lookup-only: true
+          enableCrossOsArchive: true
+          key: windows-v2-2-${{ hashFiles('.github/**', 'CHANGELOG.md', 'Cargo.*', 'LICENSE', 'adapters/**', 'bench/**', 'brand/**', 'docs/*.md', 'examples/**', 'release/**', 'site/install.*', 'skills/**', 'src/**', 'tests/**') }}
+      - id: win3
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .passed
+          lookup-only: true
+          enableCrossOsArchive: true
+          key: windows-v2-3-${{ hashFiles('.github/**', 'CHANGELOG.md', 'Cargo.*', 'LICENSE', 'adapters/**', 'bench/**', 'brand/**', 'docs/*.md', 'examples/**', 'release/**', 'site/install.*', 'skills/**', 'src/**', 'tests/**') }}
+      - id: win4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .passed
+          lookup-only: true
+          enableCrossOsArchive: true
+          key: windows-v2-4-${{ hashFiles('.github/**', 'CHANGELOG.md', 'Cargo.*', 'LICENSE', 'adapters/**', 'bench/**', 'brand/**', 'docs/*.md', 'examples/**', 'release/**', 'site/install.*', 'skills/**', 'src/**', 'tests/**') }}
+      - id: plan
+        run: python3 -B tests/ci_plan.py
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SPOOL_MEMORY: ${{ runner.temp }}/checks
+          WIN_HIT_1: ${{ steps.win1.outputs.cache-hit }}
+          WIN_HIT_2: ${{ steps.win2.outputs.cache-hit }}
+          WIN_HIT_3: ${{ steps.win3.outputs.cache-hit }}
+          WIN_HIT_4: ${{ steps.win4.outputs.cache-hit }}
+
   check:
     name: ${{ matrix.name }}
+    needs: [plan]
+    if: needs.plan.outputs.run_check == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        # `build` is what a runner compiles. Those with the same share a cache.
-        include:
-          - {name: Linux 1, os: ubuntu-latest, build: lint, part: 1/1, groups: --only style --only lint}
-          - {name: Linux 2, os: ubuntu-latest, build: engine, part: 1/3, groups: &engine --except style --except lint --except app --except ui --except page --except types --except bridge}
-          - {name: Linux 3, os: ubuntu-latest, build: engine, part: 2/3, groups: *engine}
-          - {name: Linux 4, os: ubuntu-latest, build: engine, part: 3/3, groups: *engine}
-          - {name: Interface 1, os: ubuntu-latest, build: ui, part: 1/5, groups: &interface --only ui --only page --only types --only bridge}
-          - {name: Interface 2, os: ubuntu-latest, build: ui, part: 2/5, groups: *interface}
-          - {name: Interface 3, os: ubuntu-latest, build: ui, part: 3/5, groups: *interface}
-          - {name: Interface 4, os: ubuntu-latest, build: ui, part: 4/5, groups: *interface}
-          - {name: Interface 5, os: ubuntu-latest, build: ui, part: 5/5, groups: *interface}
+        include: ${{ fromJson(needs.plan.outputs.check_matrix) }}
     steps: &steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # And the commit of `main` before it.
           fetch-depth: 2
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
-      - if: matrix.build == 'lint'
-        run: python3 tests/last_worker.py HEAD^1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
@@ -118,6 +255,7 @@ jobs:
   # what is on `main`: a release needs them green, and a red one becomes a job.
   mac:
     name: ${{ matrix.name }}
+    needs: [plan]
     if: github.event_name == 'push'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
@@ -132,12 +270,14 @@ jobs:
 
   windows:
     name: Windows ${{ matrix.part }}
+    needs: [plan]
+    if: needs.plan.outputs.run_windows == 'true'
     runs-on: windows-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4]
+        part: ${{ fromJson(needs.plan.outputs.windows_matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -147,6 +287,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .passed
+          enableCrossOsArchive: true
           key: windows-v2-${{ matrix.part }}-${{ hashFiles('.github/**', 'CHANGELOG.md', 'Cargo.*', 'LICENSE', 'adapters/**', 'bench/**', 'brand/**', 'docs/*.md', 'examples/**', 'release/**', 'site/install.*', 'skills/**', 'src/**', 'tests/**') }}
       - if: steps.seen.outputs.cache-hit != 'true'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -210,7 +351,7 @@ jobs:
   # failed. If `main` is, one issue does, and it is closed when `main` is green again.
   verified:
     name: Verified
-    needs: [check, mac, windows]
+    needs: [plan, check, mac, windows]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -219,7 +360,7 @@ jobs:
       issues: write
       pull-requests: write
     env:
-      FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+      FAILED: ${{ needs.plan.result != 'success' || contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
     steps:
       - if: env.FAILED == 'true' || github.event_name == 'push'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

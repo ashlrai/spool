@@ -1,7 +1,5 @@
 {
   "agent": "continue",
-  "kind": "command",
-  "program": "cn",
   "version": "1.5.47",
   "argv": [
     "cn",
@@ -12,14 +10,10 @@
     "--format",
     "json"
   ],
-  "exit_code": 0,
   "stdout": "{\"response\":\"OK\",\"status\":\"success\",\"note\":\"Response was not valid JSON, so it was wrapped in a JSON object\"}\n",
-  "stderr": "",
-  "env": {
-    "CONTINUE_MODEL": "qwen2.5-coder-1.5b-instruct"
-  },
   "expect": {
-    "model": "qwen2.5-coder-1.5b-instruct",
-    "mark": null
+    "model": null,
+    "said": null,
+    "tokens": null
   }
 }

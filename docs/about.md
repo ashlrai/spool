@@ -7,9 +7,10 @@ Spool is made in the open by [Ashlr](https://ashlr.ai/), and by Spool. It is fre
 
 Agents write most of it. Spool goes through its own code again and again. One agent proposes
 a small change, with a test that fails without it, or the same in less code. The change has
-to pass all [checks](checks.md), and an agent on another account judges it. Nobody presses a
-button, neither to merge it nor for the [release](releases.md#publish-what-is-on-main) about
-once a day. [The same loop](improve.md) works for a project of yours.
+to pass all [checks](checks.md). An agent on another account then reads what went in, and
+what is wrong with it is repaired next. Nobody presses a button, neither to merge it nor for
+the [release](releases.md#publish-what-is-on-main) about once a day.
+[The same loop](improve.md) works for a project of yours.
 
 You can read every change and who wrote it in the
 [history](https://github.com/ashlrai/spool/commits/main). Those that Spool made carry the name

@@ -1,4 +1,4 @@
-# See and use what is left
+# See your usage limits and use what is left
 
 Spool reads what is left of each plan and credit, adds what it has given out itself,
 and spends first what would be lost first.
@@ -57,7 +57,7 @@ reads what it needs before it starts an agent.
 | Devin | Numbers you [supply](#devin) |
 | Anything else | A [program of yours](#your-own-source) |
 
-[Connect what you have](providers.md) says how to switch each one on. Several workers on
+[Connect your coding agents](providers.md) says how to switch each one on. Several workers on
 one account belong in one group, on whatever computer they run. Otherwise the same plan
 counts twice. For the same reason, use only one folder with a pool for an account.
 
@@ -121,6 +121,29 @@ Set a limit where the provider has none, or a lower one than it has. In `pool.js
   A call needs room in all of them. One name in two groups is one shared limit.
 - The times of a window stay fixed for its name, and so does the limit of an `observed`
   one. To change them, use a new name.
+
+Nobody can read the limits of some accounts, such as Claude Code signed in with a token.
+Such an account gets work once a limit of yours replaces the reading. For Claude, delete
+`claude` under `collectors` in `pool.json`, and the windows it names under `windows` and
+in the worker `fable`. Then add a window and name it in the group, which keeps its other
+lines:
+
+```json
+{
+  "windows": {"claude-own": {"kind": "rolling", "limit": 12, "seconds": 18000}},
+  "groups": {"claude": {"windows": ["claude-own"]}}
+}
+```
+
+That allows 12 calls in five hours. If the account pays for each call, also set a hard
+limit at the provider. Spool passes no token or key from your terminal to Claude Code, so
+this has to say that you are signed in:
+
+```sh
+env -i HOME="$HOME" PATH="$PATH" USER="$USER" claude auth status
+```
+
+An API key has [workers of its own](providers.md#api-credits).
 
 ## When a limit comes back early
 
@@ -222,6 +245,13 @@ and all windows of a source come from the same one. If it fails, its windows giv
 until the next good reading. If it only takes too long or ends with exit code 75, the
 last reading counts until it is `max_age_seconds` old. Numbers from elsewhere go in the
 same form to `spool observe`.
+
+A source that has no reading ends with an error and can say why. `spool usage --refresh`
+shows that sentence, and nothing else that a source writes:
+
+```json
+{"version": 1, "reason": "You are signed out. Sign in with my-tool login."}
+```
 
 A source that gets `SPOOL_MODELS` can also list the models of its tool, each by the name
 that the tool takes for it. `default` is what runs when nobody chooses:

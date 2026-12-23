@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "tools": [["python3", "--version"]],
+  "groups": [
+    {
+      "id": "hello",
+      "run": ["python3", "-B", "-m", "unittest", "test_hello"],
+      "needs": ["hello.py", "test_hello.py", "checks.json"]
+    },
+    {
+      "id": "other",
+      "run": ["python3", "-B", "-m", "unittest", "test_other"],
+      "needs": ["other.py", "test_other.py", "checks.json"]
+    }
+  ]
+}

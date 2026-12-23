@@ -120,6 +120,13 @@ def newest(workflow, sha, event):
     return next(iter(rows["workflow_runs"]), None)
 
 
+def red():
+    """The last checks of main, if they failed. A run that was stopped says nothing."""
+    rows = api("/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&per_page=50")["workflow_runs"]
+    last = next((r for r in rows if r["conclusion"] in ("success", "failure")), None)
+    return last["html_url"] if last and last["conclusion"] == "failure" else None
+
+
 def newest_main():
     """Fetch main and go to its newest commit."""
     run("git", "fetch", "--quiet", "--tags", "origin", "main", timeout=300)
@@ -336,6 +343,10 @@ def publish(given, every=0):
         while "v" + new in known or tagged("v" + new):
             new = successor(new)
         tag, release, at = "v" + new, None, None
+    if not at and (failed := red()):
+        # A tag never goes away, so none is made for what cannot be released.
+        require(every, f"main is red: {failed}")
+        return say(f"main is red, so {tag} waits: {failed}")
     found = changelog.find((ROOT / CHANGELOG).read_text(encoding="utf-8"), tag)
     if not at and not (found and tag == "v" + version(ROOT)):
         # The program tells what is new in it, so its source has to say it before the tag.
@@ -345,7 +356,6 @@ def publish(given, every=0):
         head = commit(f"Spool {tag}\n\n{text}\n\nChanges-Until: {head}", (*VERSIONED, CHANGELOG), lambda: state(tag, text))
     say(f"Releasing {tag} from {head[:12]}")
     if not release:
-        wait("the checks on main", lambda: newest("ci.yml", head, "push"), 90)
         if not at:
             run("git", "fetch", "--quiet", "origin", "main", timeout=300)
             if run("git", "rev-parse", "origin/main") != head:
@@ -371,7 +381,15 @@ def publish(given, every=0):
             # A build started here has another id than the last one.
             row = newest("release.yml", head, "workflow_dispatch")
             return row if row and row["id"] != last else None
-        wait("the packages", look, 90)
+        for _ in range(24):
+            if look():
+                break
+            time.sleep(5)
+        else:
+            # Main may have moved on between the tag and the start. Then GitHub took the newer commit.
+            raise ReleaseError(f"GitHub does not build {tag}. Run this again.")
+        # They become a draft only if every check of this commit is green.
+        wait("the packages and the checks", look, 90)
         release = drafted(tag)
     if release and not release["draft"]:
         return say(f"{tag} was published by another run.")

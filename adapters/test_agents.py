@@ -1,331 +1,144 @@
-"""Replay sanitized recordings of real agent sessions. No network and no account."""
+"""The table of agents, what those that were tried printed, and Muse Code from its
+documentation. No network and no account."""
 import json
+import os
 from pathlib import Path
+import shutil
+import subprocess
+import sys
 import unittest
 
-HERE = Path(__file__).resolve().parent
-RECORDINGS = HERE / "agents"
-IDS = (
-    "aider",
-    "continue",
-    "crush",
-    "goose",
-    "goose-acp",
-    "kilo",
-    "opencode",
-    "opencode-acp",
-    "openhands",
-    "pi",
-    "qwen-code",
-    "qwen-code-acp",
-    "vibe",
-)
-COMMAND = ("continue", "crush", "kilo", "openhands", "qwen-code", "vibe")
-ACP = ("goose-acp", "opencode-acp", "qwen-code-acp")
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.append(str(ROOT / "adapters" / "agents"))
+import record  # noqa: E402
+from test_acp import Desk, FIX  # noqa: E402
+import worker  # noqa: E402
+
+TABLE = {row["id"]: row for row in json.loads(Path(__file__).with_name("agents.json").read_text(encoding="utf-8"))}
+RECORDINGS = sorted((ROOT / "adapters" / "agents").glob("*.json"))
+
+# Prints what the Muse Session Protocol 1.5 says that `muse exec --json` prints.
+# https://github.com/meta-models/muse-code-sdk/tree/main/schema/msp
+MUSE = """#!PYTHON
+import json, os, pathlib, sys
+
+def say(method, **params):
+    print(json.dumps(dict(method=method, params=dict(dict(sessionId="s", sourceRange={}, viewCursor="c"), **params))), flush=True)
+
+def item(when, kind, **more):
+    say("item/" + when, item=dict(itemId=more.pop("id", "i"), kind=kind, turnId="t", revision=1, **more))
+
+def tool(name, args, status="completed", id="call"):
+    item("started", "toolCall", id=id, status="inProgress", tool=name, callId="c", args=args)
+    item("completed", "toolCall", id=id, status=status, tool=name, callId="c", args=args, visibleOutput="PRIVATE")
+
+def used(key, prompt, cached, output, thinking=0):
+    raw = dict(inputTokens=prompt, cachedTokens=cached, outputTokens=output, reasoningTokens=thinking)
+    say("session/tokenUsage", turnId="t", modelId="muse-spark-1.3", usage=raw, cumulative={}, promptTokens=prompt,
+        totalTokens=prompt + output, viewCursor=key)
+
+def end(terminal, **more):
+    say("turn/completed", turnId="t", terminal=terminal, **more)
+    print(json.dumps(dict(type="run.usage", models=[])), flush=True)
+    sys.exit(terminal != "completed")
+
+task = sys.argv[-1]
+pathlib.Path(os.environ["HOME"], ".agent/seen.json").write_text(json.dumps(sys.argv[1:]))
+say("turn/started", turnId="t", commandId="c")
+item("completed", "userMessage", status="completed", text="PRIVATE")
+exec(task.split("DO:", 1)[1].split("END", 1)[0])
+item("completed", "agentMessage", status="completed", text="Fixed the sum.", messagePhase="finalAnswer")
+used("c9", 6000, 5000, 100)
+end("completed", usage=dict(inputTokens=9000, outputTokens=400, cachedTokens=7000, reasoningTokens=50))
+"""
 
 
-def load(name):
-    return json.loads((RECORDINGS / f"{name}.json").read_text(encoding="utf-8"))
+class TableTests(unittest.TestCase):
+    def test_one_line_says_all_about_an_agent(self):
+        for name, row in TABLE.items():
+            with self.subTest(name):
+                self.assertTrue(row["name"] and row["mark"])
+                if "kind" not in row:
+                    continue
+                self.assertIn(row["kind"], worker.ANY)
+                self.assertTrue(row["program"] and row["docs"].startswith("https://") and row["keep"])
+                self.assertTrue(all(folder.startswith("~/") for folder in row["keep"]))
+                # A command gets its task as one word, and the protocol carries it by itself.
+                self.assertEqual(row["args"].count("{prompt}"), row["kind"] == "command")
+                self.assertFalse(any(worker.KEYS.search(key) for key in row.get("env", [])))
+
+    def test_what_an_agent_printed_is_read_the_same_way_today(self):
+        self.assertGreater(len(RECORDINGS), 3)
+        for path in RECORDINGS:
+            with self.subTest(path.name):
+                text = path.read_text(encoding="utf-8")
+                self.assertNotRegex(text, r"/Users/|/home/|/tmp/|sk-|Bearer |@\w+\.\w")
+                kept, row = json.loads(text), TABLE[path.stem]
+                self.assertEqual((kept["agent"], kept["version"]), (row["id"], row["tried"]))
+                self.assertEqual(record.replay(row, kept), kept["expect"])
+        # Cursor worked here before the first recording was kept.
+        self.assertEqual({row["id"] for row in TABLE.values() if "tried" in row} - {path.stem for path in RECORDINGS}, {"cursor"})
 
 
-def events(text):
-    found = []
-    for line in (text or "").splitlines():
-        try:
-            event = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(event, dict):
-            found.append(event)
-    return found
+class MuseTests(Desk):
+    def muse(self, do):
+        self.program("muse", MUSE)
+        row = TABLE["muse"]
+        return self.work(do, provider=row["kind"], program=(row["program"], *row["args"]))
 
+    def test_a_job_from_its_events(self):
+        code, reply = self.muse(FIX + """
+item("started", "reasoning", id="r", status="inProgress", text="")
+item("completed", "reasoning", id="r", status="completed", text="PRIVATE")
+tool("read_file", json.dumps(dict(path="sum.py")))
+tool("shell", json.dumps(dict(command="cargo test --token PRIVATE")), "failed")
+tool("edit_file", "{broken", id="other")
+used("c1", 3000, 2000, 300, 50)
+item("completed", "agentMessage", status="completed", text="I look once more.", messagePhase="commentary")
+say("something/new", more=1)
+""")
+        self.assertEqual((code, reply), (0, {"brief": "Fixed the sum.", "edits": {"sum.py": "a + b\n"}, "tokens": 9400}))
+        self.assertEqual(self.seen[:-1], TABLE["muse"]["args"][:-1])
+        self.assertNotIn("PRIVATE", json.dumps(self.steps))
+        self.assertEqual(self.used[-1], [{"model": "muse-spark-1.3", "input": 2000, "cached": 7000, "output": 400, "thinking": 50}])
+        found = {(step["kind"], step.get("target"), step.get("failed", False)) for step in self.steps}
+        self.assertLessEqual({("reading", "sum.py", False), ("testing", "cargo test", True), ("editing", "edit_file", False)}, found)
 
-def model_from_text(text, prefix):
-    for line in (text or "").splitlines():
-        if line.startswith(prefix):
-            rest = line[len(prefix):].strip()
-            return rest.split(" with ")[0].strip() or None
-    return None
+    def test_why_it_did_not_finish(self):
+        for error, why, status, until in (
+            (dict(kind="authRequired", message="PRIVATE"), "not signed in", "worker_stopped", None),
+            (dict(kind="modelError", message="PRIVATE", quota=dict(limitKind="tierLimit", resetsAtMs=1790000000500)), "rate limit", "quota_paused", 1790000000),
+            (dict(kind="modelError", message="PRIVATE", quota=dict(limitKind="tierLimit")), "rate limit", "quota_paused", None),
+            (dict(kind="stepLimit", message="PRIVATE"), "did not finish", "worker_stopped", None),
+        ):
+            with self.subTest(error):
+                self.program("muse", MUSE)
+                done = self.worker(do=f'end("failed", error=dict({error!r}, retryable=False))', provider="command", program=("muse", "exec", "{prompt}"))
+                receipt = json.loads(done.stdout)
+                self.assertEqual((receipt["status"], receipt.get("resets_at")), (status, until))
+                self.assertIn(why, done.stderr)
+                self.assertNotIn("PRIVATE", done.stdout + done.stderr)
 
-
-def model_from_line(text, marker):
-    for line in (text or "").splitlines():
-        if marker in line:
-            rest = line.split(marker, 1)[1].strip()
-            return rest.split(" with ")[0].strip() or None
-    return None
-
-
-def model_from_argv(argv, flag):
-    words = list(argv or [])
-    if flag in words and words.index(flag) + 1 < len(words):
-        value = words[words.index(flag) + 1]
-        return value if value and not str(value).startswith("-") else None
-    return None
-
-
-def model_from_events(blobs):
-    for blob in blobs:
-        message = blob.get("message")
-        if isinstance(message, dict) and isinstance(message.get("model"), str) and message["model"].strip():
-            return message["model"].strip()
-        value = blob.get("model")
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-    return None
-
-
-def named_model(value):
-    if not isinstance(value, str) or not value.strip():
-        return None
-    text = value.strip()
-    if "qwen2.5-coder-1.5b-instruct" in text and not text.startswith(("local/", "llamacpp/", "openai/")):
-        return "qwen2.5-coder-1.5b-instruct"
-    return text
-
-
-def env_model(recording, key):
-    value = (recording.get("env") or {}).get(key)
-    return value.strip() if isinstance(value, str) and value.strip() else None
-
-
-def acp_rows(recording):
-    rows = []
-    for line in (recording.get("stdout") or "").splitlines():
-        if line.strip():
-            rows.append(json.loads(line))
-    return rows
-
-
-def acp_answer(rows):
-    chunks = []
-    for row in rows:
-        message = row.get("msg") or {}
-        if message.get("method") != "session/update":
-            continue
-        update = (message.get("params") or {}).get("update") or {}
-        if update.get("sessionUpdate") != "agent_message_chunk":
-            continue
-        text = (update.get("content") or {}).get("text") or ""
-        if text:
-            chunks.append(text)
-    return "".join(chunks)
-
-
-def acp_model(rows):
-    model = None
-    for row in rows:
-        message = row.get("msg") or {}
-        result = message.get("result") or {}
-        found = named_model((result.get("models") or {}).get("currentModelId"))
-        if found:
-            model = found
-        for option in result.get("configOptions") or []:
-            if option.get("id") == "model":
-                found = named_model(option.get("currentValue"))
-                if found:
-                    model = found
-        if message.get("method") == "session/set_config_option":
-            params = message.get("params") or {}
-            if params.get("configId") == "model":
-                found = named_model(params.get("value"))
-                if found:
-                    model = found
-        if message.get("method") == "session/update":
-            update = (message.get("params") or {}).get("update") or {}
-            if update.get("sessionUpdate") == "config_option_update":
-                for option in update.get("configOptions") or []:
-                    if option.get("id") == "model":
-                        found = named_model(option.get("currentValue"))
-                        if found:
-                            model = found
-            meta = update.get("_meta") or {}
-            found = named_model((meta.get("executionLifecycle") or {}).get("model"))
-            if found:
-                model = found
-            found = named_model(((meta.get("goose") or {}).get("inference") or {}).get("requestedModel"))
-            if found:
-                model = found
-    return model
-
-
-def command_answer(recording):
-    agent = recording["agent"]
-    stdout = recording.get("stdout") or ""
-    if agent == "crush":
-        return stdout.strip()
-    if agent == "continue":
-        return json.loads(stdout).get("response")
-    if agent == "qwen-code":
-        for event in json.loads(stdout):
-            if event.get("type") == "result" and event.get("result"):
-                return event["result"]
-        return None
-    if agent == "kilo":
-        texts = []
-        for event in events(stdout):
-            part = event.get("part") or {}
-            if part.get("type") == "text" and part.get("text"):
-                texts.append(part["text"])
-        return "".join(texts)
-    if agent == "vibe":
-        for item in json.loads(stdout):
-            if item.get("role") == "assistant":
-                return "".join(part.get("text") or "" for part in item.get("content") or [])
-        return None
-    if agent == "openhands":
-        texts = []
-        for event in events(stdout):
-            message = event.get("llm_message") or {}
-            if message.get("role") == "assistant":
-                texts.append("".join(part.get("text") or "" for part in message.get("content") or []))
-        return "".join(texts)
-    return None
-
-
-def answered(recording):
-    """The model that answered, from the recording itself."""
-    agent = recording["agent"]
-    stdout, stderr = recording.get("stdout") or "", recording.get("stderr") or ""
-    if agent == "aider":
-        return model_from_text(stdout, "Model:")
-    if agent in ("pi", "qwen-code"):
-        blobs = json.loads(stdout) if agent == "qwen-code" else events(stdout)
-        return model_from_events(blobs)
-    if agent in ("opencode", "kilo", "crush"):
-        # The JSON events of this run do not name the model.
-        return model_from_argv(recording.get("argv"), "-m")
-    if agent == "goose":
-        # The quiet output of this run does not name the model.
-        return env_model(recording, "GOOSE_MODEL")
-    if agent == "openhands":
-        return model_from_line(stdout, "initialized with model:")
-    if agent == "continue":
-        # The JSON output of this run does not name the model.
-        return env_model(recording, "CONTINUE_MODEL")
-    if agent == "vibe":
-        # The JSON output of this run does not name the model.
-        return env_model(recording, "VIBE_MODEL")
-    if agent in ACP:
-        return acp_model(acp_rows(recording))
-    return None
-
-
-class RecordingTests(unittest.TestCase):
-    def test_recordings_are_there_and_sanitized(self):
-        found = sorted(path.stem for path in RECORDINGS.glob("*.json"))
-        self.assertEqual(found, sorted(IDS))
-        for name in IDS:
-            path = RECORDINGS / f"{name}.json"
-            blob = path.read_text(encoding="utf-8")
-            recorded = json.loads(blob)
-            self.assertEqual(recorded["agent"], name)
-            self.assertIn(recorded["kind"], ("command", "acp"))
-            self.assertEqual(recorded["exit_code"], 0)
-            self.assertEqual(recorded["program"], recorded["argv"][0])
-            for private in ("/Users/", "/home/", "/tmp/", "sk-", "Bearer ", "OPENAI_API_KEY"):
-                self.assertNotIn(private, blob, path)
-            self.assertNotIn("\u2014", blob)
-
-    def test_replay_reads_the_model_that_answered(self):
-        expect = {
-            "aider": "openai/qwen2.5-coder-1.5b-instruct",
-            "continue": "qwen2.5-coder-1.5b-instruct",
-            "crush": "llamacpp/qwen2.5-coder-1.5b-instruct",
-            "goose": "qwen2.5-coder-1.5b-instruct",
-            "goose-acp": "qwen2.5-coder-1.5b-instruct",
-            "kilo": "local/qwen2.5-coder-1.5b-instruct",
-            "opencode": "local/qwen2.5-coder-1.5b-instruct",
-            "opencode-acp": "local/qwen2.5-coder-1.5b-instruct",
-            "openhands": "openai/qwen2.5-coder-1.5b-instruct",
-            "pi": "qwen2.5-coder-1.5b-instruct",
-            "qwen-code": "qwen2.5-coder-1.5b-instruct",
-            "qwen-code-acp": "qwen2.5-coder-1.5b-instruct",
-            "vibe": "qwen2.5-coder-1.5b-instruct",
-        }
-        for name, model in expect.items():
-            recorded = load(name)
-            self.assertEqual(answered(recorded), model, name)
-            self.assertEqual(recorded["expect"]["model"], model, name)
-
-    def test_opencode_and_goose_do_not_take_the_model_from_quiet_output(self):
-        opencode, goose = load("opencode"), load("goose")
-        self.assertIsNone(model_from_events(events(opencode["stdout"])))
-        self.assertIsNone(model_from_text(opencode["stdout"], "Model:"))
-        self.assertEqual(answered(opencode), "local/qwen2.5-coder-1.5b-instruct")
-        self.assertEqual(goose["stdout"].strip(), "OK")
-        self.assertIsNone(model_from_events(events(goose["stdout"] + goose["stderr"])))
-        self.assertEqual(answered(goose), "qwen2.5-coder-1.5b-instruct")
-        bare = dict(goose, env={})
-        self.assertIsNone(answered(bare))
-
-    def test_command_recordings_keep_a_clean_answer(self):
-        for name in COMMAND:
-            recorded = load(name)
-            self.assertEqual(recorded["kind"], "command", name)
-            answer = command_answer(recorded)
-            self.assertIsNotNone(answer, name)
-            self.assertIn("OK", answer, name)
-
-    def test_continue_vibe_kilo_and_crush_do_not_take_the_model_from_quiet_output(self):
-        kilo, crush = load("kilo"), load("crush")
-        self.assertIsNone(model_from_events(events(kilo["stdout"])))
-        self.assertEqual(answered(kilo), "local/qwen2.5-coder-1.5b-instruct")
-        self.assertEqual(crush["stdout"].strip(), "OK")
-        self.assertEqual(answered(crush), "llamacpp/qwen2.5-coder-1.5b-instruct")
-        for name, key in (("continue", "CONTINUE_MODEL"), ("vibe", "VIBE_MODEL")):
-            recorded = load(name)
-            self.assertNotIn("qwen2.5-coder-1.5b-instruct", recorded["stdout"])
-            self.assertEqual(answered(recorded), "qwen2.5-coder-1.5b-instruct")
-            bare = dict(recorded, env={})
-            self.assertIsNone(answered(bare))
-            self.assertEqual(recorded["env"][key], "qwen2.5-coder-1.5b-instruct")
-
-    def test_kilo_answer_holds_ok_inside_a_json_block(self):
-        answer = command_answer(load("kilo"))
-        self.assertNotEqual(answer.strip(), "OK")
-        self.assertIn("OK", answer)
-
-    def test_acp_recordings_replay_the_transcript(self):
-        for name in ACP:
-            recorded = load(name)
-            self.assertEqual(recorded["kind"], "acp", name)
-            rows = acp_rows(recorded)
-            self.assertGreaterEqual(len(rows), 4, name)
-            methods = []
-            for row in rows:
-                self.assertIn(row.get("dir"), ("client", "agent"), name)
-                message = row.get("msg") or {}
-                self.assertEqual(message.get("jsonrpc"), "2.0", name)
-                if message.get("method"):
-                    methods.append(message["method"])
-            self.assertIn("initialize", methods, name)
-            self.assertIn("session/new", methods, name)
-            self.assertIn("session/prompt", methods, name)
-            self.assertEqual(acp_answer(rows), "OK", name)
-            self.assertEqual(answered(recorded), recorded["expect"]["model"], name)
-
-    def test_opencode_acp_selects_the_local_model_before_the_prompt(self):
-        rows = acp_rows(load("opencode-acp"))
-        started = None
-        selected = None
-        prompted = False
-        for row in rows:
-            message = row.get("msg") or {}
-            result = message.get("result") or {}
-            if started is None:
-                for option in result.get("configOptions") or []:
-                    if option.get("id") == "model":
-                        started = option.get("currentValue")
-            if message.get("method") == "session/set_config_option":
-                selected = (message.get("params") or {}).get("value")
-                self.assertFalse(prompted)
-            if message.get("method") == "session/prompt":
-                prompted = True
-        self.assertEqual(started, "opencode/big-pickle")
-        self.assertEqual(selected, "local/qwen2.5-coder-1.5b-instruct")
-        self.assertTrue(prompted)
-        self.assertEqual(answered(load("opencode-acp")), "local/qwen2.5-coder-1.5b-instruct")
+    def test_a_first_run_is_kept_to_hand_in(self):
+        self.program("muse", """#!/bin/sh
+[ "$1" = --version ] && echo "Muse Code 1.5.2 (abc)" && exit
+echo OK > answer.txt
+echo '{"method":"item/completed","params":{"item":{"kind":"agentMessage","text":"Done in '$HOME'/x for me@example.com."}}}'
+echo '{"method":"session/tokenUsage","params":{"modelId":"muse-spark-1.3","viewCursor":"1","promptTokens":7,"usage":{"cachedTokens":0,"outputTokens":2,"reasoningTokens":0}}}'
+echo '{"method":"turn/completed","params":{"terminal":"completed"}}'
+""")
+        for name in ("adapters/agents/record.py", "adapters/worker.py", "adapters/fence.py", "adapters/agents.json"):
+            (self.home / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(ROOT / name, self.home / name)
+        (self.home / ".config" / "muse").mkdir(parents=True)
+        env = dict(HOME=str(self.home), PATH=f"{self.kept}:{os.environ['PATH']}")
+        done = subprocess.run([sys.executable, self.home / "adapters/agents/record.py", "muse"], env=env, capture_output=True, text=True)
+        self.assertIn("Muse Code 1.5.2 did it", done.stdout, done.stderr)
+        kept = json.loads((self.home / "adapters/agents/muse.json").read_text())
+        self.assertEqual(kept["expect"], {"model": "muse-spark-1.3", "said": "Done in ~/x for someone.", "tokens": 9})
+        table = (self.home / "adapters/agents.json").read_text()
+        self.assertEqual({row["id"]: row for row in json.loads(table)}["muse"], {**TABLE["muse"], "tried": "1.5.2"})
+        self.assertEqual(len(table.splitlines()), len((ROOT / "adapters/agents.json").read_text().splitlines()))
 
 
 if __name__ == "__main__":

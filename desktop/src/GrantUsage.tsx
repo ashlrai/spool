@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import { Clock3, ExternalLink, Gauge, RefreshCw, Timer } from 'lucide-react'
-import { absolute, duration, elapsed, meterName, percent, readingValid, workerName } from './model'
+import { absolute, duration, elapsed, meterName, ownName, percent, readingValid } from './model'
 import type { GrantSource, NativeUsage, Reading } from './types'
 import { ResourceName } from './ui'
 import { useReport } from './useReport'
@@ -38,7 +38,7 @@ function latestCheck(windows:Record<string,Reading>,pin:string|undefined,mapping
 
 function GrantCard({app,source}:{app:App;source:GrantSource}){
   const snapshot=app.snapshot!,poolSha256=snapshot.pool_sha256,now=app.now
-  const label=workerName(source),saved=app.session!.grantBindings?.[source]
+  const label=ownName(source),saved=app.session!.grantBindings?.[source]
   const [review,setReview]=useState('')
   const toggle=useRef<HTMLButtonElement>(null)
   const [requested,setRequested]=useState<string>()
