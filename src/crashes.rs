@@ -261,11 +261,7 @@ mod tests {
         assert_eq!(event.file.as_deref(), Some("src/transport.rs"));
         assert_eq!(
             event.said.unwrap().text,
-            "SIGKILL at spool::transport::spawn"
-        );
-        assert_eq!(
-            event.evidence["notes"][1],
-            "crashed on child side of fork pre-exec"
+            "SIGKILL at spool::transport::spawn (crashed on child side of fork pre-exec)"
         );
         let frames = event.evidence["frames"].as_array().unwrap();
         assert_eq!(
