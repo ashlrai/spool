@@ -444,7 +444,7 @@ class Email:
             raise Trouble("bad_person")
         self.tagged = f"{name}+spool-{tag}@{domain}"
         # A cursor from before generations were stored is just the UID.
-        self.validity, self.after, self.misses, self.box = None, 0, {}, None
+        self.validity, self.after, self.misses, self.box, self.out = None, 0, {}, None, None
         raw = setup.get("cursor")
         if raw:
             text = str(raw)
@@ -502,6 +502,7 @@ class Email:
         self.leave(self.inbox())
         self.box = None
         server = self.outgoing()
+        self.out = None
         try:
             server.quit()
         except (smtplib.SMTPException, OSError):
@@ -629,6 +630,14 @@ class Email:
         return "\n".join(kept).strip()
 
     def outgoing(self):
+        if self.out is not None:
+            try:
+                if self.out.noop()[0] == 250:
+                    return self.out
+            except (smtplib.SMTPException, OSError):
+                pass
+            self.out.close()
+            self.out = None
         server = None
         try:
             context = trust()
@@ -638,6 +647,7 @@ class Email:
             else:
                 server = smtplib.SMTP_SSL(self.smtp, 465, HERE, timeout=20, context=context)
             server.login(self.me, self.secret)
+            self.out = server
             return server
         except smtplib.SMTPAuthenticationError as e:
             if server:
@@ -671,14 +681,20 @@ class Email:
         try:
             server.send_message(letter)
         except (smtplib.SMTPException, OSError) as e:
+            server.close()
+            if self.out is server:
+                self.out = None
             codes = [code for code, _ in getattr(e, "recipients", {}).values()]
             # A 4xx answer means later, and that the letter was not taken. A
             # dropped connection has no code, and the letter may have arrived.
             if all(400 <= code < 500 for code in codes or [getattr(e, "smtp_code", 0)]):
                 raise Trouble("slow_down", 30) from None
             raise Trouble("offline") from None
-        finally:
+        except BaseException:
             server.close()
+            if self.out is server:
+                self.out = None
+            raise
 
     def typing(self, _chat):
         pass

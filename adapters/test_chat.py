@@ -874,6 +874,45 @@ class ChatTests(unittest.TestCase):
             self.assertTrue(left.wait(5))
         self.assertEqual(link.sent, ["hi"])
 
+    def test_email_reuses_smtp_connection_across_replies(self):
+        counts = dict(opens=0, logins=0, noops=0, sent=0, closes=0)
+        created = []
+
+        class FakeSMTP:
+            def __init__(self):
+                self.broken = False
+
+            def login(self, *_):
+                counts["logins"] += 1
+
+            def noop(self):
+                counts["noops"] += 1
+                if self.broken:
+                    raise chat.smtplib.SMTPServerDisconnected("gone")
+                return (250, b"ok")
+
+            def send_message(self, _letter):
+                counts["sent"] += 1
+
+            def close(self):
+                counts["closes"] += 1
+
+        def connect(*_args, **_kwargs):
+            counts["opens"] += 1
+            server = FakeSMTP()
+            created.append(server)
+            return server
+
+        box = chat.Email(EMAIL)
+        with patch.object(chat.smtplib, "SMTP_SSL", side_effect=connect):
+            for _ in range(20):
+                box.send("me@gmail.com", "hi", "")
+            self.assertEqual(counts, dict(opens=1, logins=1, noops=19, sent=20, closes=0))
+            # A link dropped while idle is closed and replaced on the next reply.
+            created[0].broken = True
+            box.send("me@gmail.com", "hi", "")
+        self.assertEqual(counts, dict(opens=2, logins=2, noops=20, sent=21, closes=1))
+
 
 if __name__ == "__main__":
     unittest.main()
