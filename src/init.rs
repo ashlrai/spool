@@ -197,6 +197,7 @@ fn starter_pool(
                     billing: billing.into(),
                     expires_at: None,
                     spare: None,
+                    shared: false,
                 },
             );
         }

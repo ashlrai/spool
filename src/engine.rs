@@ -483,6 +483,11 @@ impl Engine<'_> {
             m.requires.iter().all(|need| r.capabilities.contains(need)),
             "capability missing: {id}"
         );
+        // What the operator said of an earlier change is not public, even if the files are.
+        ensure!(
+            !self.pool.groups[&r.group].shared || m.public && m.revision.is_none(),
+            "{id} shares what it gets with its maker, and this job is not public"
+        );
         Ok(())
     }
 

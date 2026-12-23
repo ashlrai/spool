@@ -261,6 +261,41 @@ balance is too low, Spool pauses the account and tries it again later.
 
 A provider may go on charging after credits run out. Set a hard limit there.
 
+### An account that shares its traffic
+
+Some makers give more usage to an account if they may keep what it gets and train on it.
+**Mark such an account**, because Spool cannot see what you agreed to:
+
+```json
+"openai-shared": {"billing": "credit", "slots": 2, "limit": 100000, "shared": true}
+```
+
+It then gets a job only if both are true:
+
+- The [mission](protocol.md#the-mission) says `"public": true`. The [loop of
+  improvements](improve.md) says so by itself for a public repository.
+- GitHub answers that everybody can read the repository that `origin` names. Spool asks
+  with your `gh` when you add or start the job. No answer means no.
+
+Everything else goes to other accounts or waits: private repositories, folders without
+one, talks with your [leader](lead.md), and a change that you sent back with a remark.
+What you have not pushed yet goes along with a public job, and so do a
+[note](queue.md#steer-a-job-with-a-note) for its agent and what its checks print.
+
+OpenAI does this for single projects. Give that project a key of its own, and name it in the
+worker beside your usual one:
+
+```json
+"openai-shared": {"group": "openai-shared", "units": 1, "context_bytes": 262144,
+  "command": ["python3", "-I", "/absolute/path/to/worker.py", "openai", "--allow-remote",
+              "--model", "MODEL", "--key", "OPENAI_SHARED_KEY"],
+  "env": ["OPENAI_SHARED_KEY"]}
+```
+
+`spool vault set OPENAI_SHARED_KEY --for api.openai.com` keeps the key. An action has to name
+the worker too. What goes beyond the daily amount is charged, so set a budget for the project
+there. [A limit of yours](usage.md#limits-of-your-own) can say how many calls it gets in a day.
+
 ### Local models
 
 Spool asks the server on this computer only, without a password. That server can
