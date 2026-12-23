@@ -111,7 +111,8 @@ the code now breaks a promise. Each fault becomes the next request for that part
 before any other idea, with the judge's words as information. If two tries bring no
 repair that passes, Spool takes the change back with a commit of its own. If that no
 longer fits either, the change stays, and its row in `spool improve status` says what
-is wrong with it.
+is wrong with it. A job that nobody had begun when the pool changed is no
+try. It counts as overtaken, and the repair or the issue goes out again.
 
 There, `unread` counts the landed changes that nobody has judged yet, and `since` is
 when the first of them landed. `faults` says how many were found, repaired or taken
