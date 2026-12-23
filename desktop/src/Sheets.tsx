@@ -9,6 +9,7 @@ import { KeySheet } from './Keys'
 import { RowMark } from './Resources'
 import { AddJob, LeaderOrder, NewFactory, Review, Settings, SetupGuide, WorkControls } from './Factory'
 import { SwitchFactory } from './Factories'
+import { whoAnswers } from './Leader'
 import { CheckRow, Detail, Dot, Empty, Host, JobName, Kbd, Modal, Spin, State, Status, Switch, WorkerLabel, WorkerMark, WorkerNames, ResourceName } from './ui'
 import { PhoneAccess } from './Phone'
 import { NoteBar, NoteList, ReviseBar, takesNotes, useNotes } from './Notes'
@@ -255,6 +256,7 @@ function CommandMenu({app}:{app:App}){
     {name:'Leader order',key:'',run:()=>app.open({type:'route'})},
     {name:'Refresh usage and probes',key:'R',run:()=>{app.close();void app.pull(true)}},
     {name:'Message the leader',key:'L',run:()=>{app.close();app.setPanel(true);requestAnimationFrame(()=>document.getElementById('leader-message')?.focus())}},
+    {name:'Choose who answers',key:'J',run:()=>{app.close();whoAnswers(app)}},
     ...Object.keys(app.snapshot?.workers??{}).map(id=>({worker:id,name:workerName(id)+' · '+id,key:'',run:()=>app.open({type:'agent',id})})),
     ...recent(app.snapshot?.queue.jobs??[]).map(j=>({job:true,name:jobTitle(j.id),note:[shortId(j.id),pretty(j.status).toLowerCase()].filter(x=>x!==jobTitle(j.id)).join(', '),key:'',run:()=>{if(app.requireTrust())app.open({type:'job',id:j.id})}}))
   ].filter((a:Command)=>{const text=[a.name,a.note,a.also].join(' ').toLowerCase();return value.toLowerCase().split(/\s+/).every(word=>text.includes(word))}).slice(0,60) as Command[]
@@ -271,7 +273,7 @@ function CommandMenu({app}:{app:App}){
           }
         }}/></label>
       <div className="commands" id="commands" role="listbox" aria-label="Results">{list.map((item,i)=><button type="button" role="option" aria-selected={index===i} tabIndex={-1} key={i} id={'option-'+i} className={index===i?'focused':''} onMouseMove={()=>setIndex(i)} onClick={item.run}>
-        {item.worker?<WorkerMark id={item.worker} size={20}/>:item.name==='Settings'?<Settings2 size={15}/>:item.job?<ListTodo size={15}/>:<ArrowRight size={15}/>}<span>{item.name}</span>{item.note&&<small>{item.note}</small>}
+        {item.worker?<WorkerMark id={item.worker} size={20}/>:item.name==='Settings'?<Settings2 size={16}/>:item.job?<ListTodo size={16}/>:<ArrowRight size={16}/>}<span title={item.name}>{item.name}</span>{item.note&&<small>{item.note}</small>}
         {item.key&&<Kbd command>{item.key}</Kbd>}</button>)}</div>
       {!list.length&&<Empty title="No matches" body="Try a worker name or job ID."/>}
     </div>

@@ -24,8 +24,8 @@ test('the sidebar collapses, stays collapsed and never traps a small window',asy
   expect(await width()).toBeGreaterThan(150)
   await button(page,'Collapse sidebar').click()
   expect(await width()).toBeLessThan(80)
-  // An icon alone does not say what it is for.
-  expect(await page.locator('.rail button, .topbar .iconButton').evaluateAll(all=>all.filter(b=>!(b as HTMLElement).title).map(b=>b.ariaLabel))).toEqual([])
+  // An icon alone does not say what it is for. The accounts have a tooltip of their own.
+  expect(await page.locator('.rail button:not(.account), .topbar .iconButton').evaluateAll(all=>all.filter(b=>!(b as HTMLElement).title).map(b=>b.ariaLabel))).toEqual([])
   await page.reload()
   await expect(button(page,'Expand sidebar')).toBeVisible()
   await page.keyboard.press('Control+b')
@@ -273,7 +273,7 @@ test('lists and empty boxes look the same on every system',async({page,native})=
   for(const list of [days,accept]){
     await expect(list).toHaveCSS('appearance','none')
     await expect(list).toHaveCSS('background-image',/svg/)
-    await expect(list).toHaveCSS('padding-right','26px')
+    await expect(list).toHaveCSS('padding-right','24px')
   }
   await page.keyboard.press('Escape')
   await button(page,'Switch theme').click()
@@ -283,7 +283,7 @@ test('lists and empty boxes look the same on every system',async({page,native})=
   ] as const){
     await visit(page,name)
     await expect(box).toHaveCSS('appearance','none')
-    expect(await box.boundingBox()).toMatchObject({width:14,height:14})
+    expect(await box.boundingBox()).toMatchObject({width:16,height:16})
     await box.check()
     await expect(box).not.toHaveCSS('appearance','none')
   }

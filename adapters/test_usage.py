@@ -177,6 +177,38 @@ assert sys.stdin.read() == ""
         self.assertTrue((home / "finished").is_file())
         self.assertFalse(Path((home / "called").read_text()).exists())
 
+    def test_the_models_of_codex_come_along_only_when_asked_for(self):
+        report = {"rateLimitsByLimitId": {"codex": {"primary": {"usedPercent": 55, "resetsAt": RESET}}}}
+        row = lambda name, first: dict(id=name, model=name, displayName="PRIVATE", isDefault=first,
+                                       defaultReasoningEffort="medium", defaultServiceTier="priority" if first else None,
+                                       supportedReasoningEfforts=[dict(reasoningEffort=level, description="PRIVATE") for level in ("low", "max", "ultra", "persistent")],
+                                       serviceTiers=[dict(id="priority", name="Fast", description="PRIVATE")])
+        models = {"data": [row("gpt-6.2-sol", False), row("gpt-6.3-astra", True)]}
+        answer = """
+json.loads(input())
+print(json.dumps({"id":1, "result":{}}), flush=True)
+input(); input()
+print(json.dumps({"id":2,"result":%r}), flush=True)
+asked = sys.stdin.readline()
+if asked:
+    assert json.loads(asked) == {"method":"model/list","id":3,"params":{"modelProvider":"openai"}}
+    print(json.dumps(%r), flush=True)
+"""
+        self.fake_cli("codex", answer % (report, {"id": 3, "result": models}))
+        args = (PRIVATE, *CODEX, "--limit-id", "codex", "--fetch")
+        self.check(*args, short=4500)
+        self.env["SPOOL_MODELS"] = "1"
+        # Ultra is max with helpers, and Spool's worker lets Codex start none.
+        efforts = {"effort": "medium", "efforts": ["low", "max"]}
+        other = {"model": "gpt-6.2-sol", "fast": False, "faster": True, "place": 0, **efforts}
+        new = {"model": "gpt-6.3-astra", "fast": True, "faster": False, "place": 1, **efforts}
+        said = json.loads(self.invoke(*args).stdout)
+        self.assertEqual(said["models"], {"codex": {"gpt-6.2-sol": other, "gpt-6.3-astra": new, "default": new}})
+        # An older Codex has no such list. Its limits still count.
+        self.fake_cli("codex", answer % (report, {"id": 3, "error": {"message": PRIVATE}}))
+        self.env["SPOOL_MODELS"] = "1"
+        self.check(*args, short=4500)
+
     def test_fetch_agy_fixed_argv_and_empty_stdin(self):
         home = self.fake_cli(
             "agy",
@@ -189,6 +221,24 @@ print(json.dumps(%r))
         )
         self.check(PRIVATE, *AGY, "--fetch", "--timeout", "3", short=9876)
         self.assertFalse(Path((home / "called").read_text()).exists())
+
+    def test_the_models_of_antigravity_come_along_only_when_asked_for(self):
+        rows = ["Fetching available models...", "gemini-4-neon-low\tGemini Neon (Low)", "claude-opus-5-5-low\tPRIVATE",
+                "gemini-pro-orchestrator\tPRIVATE", "gemini-helium-high\tGemini Helium (High)"]
+        self.fake_cli("agy", """
+if sys.argv[1:] == ["models"]:
+    print(%r)
+    sys.exit()
+assert sys.argv[1:] == ["usage", "--json"]
+print(json.dumps(%r))
+""" % ("\n".join(rows), agy()))
+        args = (PRIVATE, *AGY, "--fetch")
+        self.check(*args, short=9876)
+        self.env["SPOOL_MODELS"] = "1"
+        said = json.loads(self.invoke(*args).stdout)
+        self.assertEqual(said["models"], {"agy": {
+            name: {"model": name, "place": place} for place, name in enumerate(["gemini-4-neon-low", "gemini-helium-high"])
+        }})
 
     def test_invalid_arguments_never_launch_a_command(self):
         home = self.fake_cli("codex", "raise SystemExit(2)")

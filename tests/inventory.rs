@@ -1508,13 +1508,15 @@ fn sign_in_inventory_is_private_fresh_and_independent_of_worker_admission() {
     );
     assert!(before["machines"].get(DISABLED).is_none());
     assert!(!p.state().exists());
+    let soon = p.now + 5 * DAY;
+    data["providers"]["devin"]["ends_at"] = json!(soon);
     write(&path, data.to_string());
     let after = p.ok(&["access", "--fleet"]);
     let home = &after["machines"]["local"];
     assert_eq!(home["fresh"], true);
     assert_eq!(
         home["providers"]["devin"],
-        json!({"state":"signed_in","evidence":"status","workers":["cli"]})
+        json!({"state":"signed_in","evidence":"status","ends_at":soon,"workers":["cli"]})
     );
     assert_eq!(home["providers"]["claude"]["workers"], json!([]));
     assert_eq!(
@@ -1534,6 +1536,8 @@ fn sign_in_inventory_is_private_fresh_and_independent_of_worker_admission() {
     for corrupt in [
         json!({"state":"signed_in","evidence":"status","email":"PRIVATE_email"}),
         json!({"state":"signed_in","evidence":"missing"}),
+        json!({"state":"signed_in","evidence":"status","ends_at":"PRIVATE_day"}),
+        json!({"state":"signed_out","evidence":"status","ends_at":soon}),
         json!({"state":"PRIVATE_output","evidence":"status"}),
         Value::Null,
     ] {

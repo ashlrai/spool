@@ -44,7 +44,7 @@ pub fn trim(value: &mut Value) {
 }
 
 /// The width of the terminal that standard output goes to.
-fn width() -> usize {
+pub fn width() -> usize {
     #[cfg(unix)]
     {
         // SAFETY: the kernel fills a struct that lives here.
@@ -91,12 +91,13 @@ pub fn wrap(text: &str) -> String {
     wrapped(text, width())
 }
 
-fn wrapped(text: &str, width: usize) -> String {
-    // Letters that take room. A color is an escape sequence that ends in m.
-    let seen = |s: &str| {
-        let colors = s.split('\x1b').skip(1);
-        s.chars().count() - colors.map(|s| 2 + s.find('m').unwrap_or(0)).sum::<usize>()
-    };
+/// Letters that take room. A color is an escape sequence that ends in m.
+pub fn seen(s: &str) -> usize {
+    let colors = s.split('\x1b').skip(1);
+    s.chars().count() - colors.map(|s| 2 + s.find('m').unwrap_or(0)).sum::<usize>()
+}
+
+pub fn wrapped(text: &str, width: usize) -> String {
     let mut out = String::new();
     for line in text.lines().map(str::trim_end) {
         let start = line.len() - line.trim_start().len();

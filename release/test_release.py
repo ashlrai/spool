@@ -256,11 +256,34 @@ exit "$RESULT"
         rows += [(f"Windows {k}", k, count) for k in range(1, count + 1)]
         self.assertEqual(release.REQUIRED_CI, {name for name, *_ in rows})
         # No share of the checks is left out.
-        for where in ("Linux", "Interface", "Windows"):
+        for where in ("Linux", "macOS", "Interface", "Windows"):
             shares = [(int(k), int(n)) for name, k, n in rows if name.startswith(where) and n != "1"]
             self.assertEqual(shares, [(k, len(shares)) for k in range(1, len(shares) + 1)])
         for action in re.findall(r"uses: (\S+)", text):
             self.assertRegex(action, r"^actions/[\w-]+(/\w+)?@[0-9a-f]{40}$")
+
+    def test_verified_job_gates_every_check_and_scopes_pr_comment_permission(self):
+        text = (release.ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        head, jobs_body = text.split("\njobs:\n", 1)
+        self.assertNotIn("pull-requests:", head)
+        job_blocks = re.split(r"(?=^  [\w-]+:$)", jobs_body, flags=re.M)
+        jobs = {}
+        for block in job_blocks:
+            match = re.match(r"^  ([\w-]+):$", block, re.M)
+            if match:
+                jobs[match[1]] = block
+        self.assertIn("verified", jobs)
+        verified = jobs["verified"]
+        self.assertIn("    name: Verified\n", verified)
+        self.assertIn("    if: always()\n", verified)
+        needs_match = re.search(r"^    needs: \[(.*?)\]$", verified, re.M)
+        self.assertIsNotNone(needs_match)
+        needs = {name.strip() for name in needs_match[1].split(",") if name.strip()}
+        self.assertEqual(needs, set(jobs) - {"verified"})
+        self.assertIn("      pull-requests: write\n", verified)
+        for name, block in jobs.items():
+            if name != "verified":
+                self.assertNotIn("pull-requests:", block)
 
     def test_stage_selects_only_builds_under_the_extracted_checkout(self):
         target = self.root / "target"

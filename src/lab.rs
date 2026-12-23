@@ -319,7 +319,7 @@ fn preflight(
         .actions
         .values()
         .flat_map(|a| a.readers.iter().chain([&a.writer]));
-    let observations = crate::health::inspect(pool, permissions, panel);
+    let observations = crate::health::inspect(pool, state, permissions, panel);
     for a in pool.actions.values() {
         crate::health::require(
             &observations,

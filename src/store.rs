@@ -206,6 +206,9 @@ pub fn past_run(state: &Path, id: &str) -> Result<PathBuf> {
 pub struct Ledger {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude_offer: Option<crate::offers::Evidence>,
+    /// Why the last try did not read the credit of Claude Duet. Only for people to read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_page: Option<crate::offers::Missed>,
     #[serde(default, skip_serializing_if = "crate::quota::Usage::is_empty")]
     pub usage: crate::quota::Usage,
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
@@ -223,6 +226,12 @@ pub struct Ledger {
     /// Workers the operator turned off. A call that already runs finishes.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub off: std::collections::BTreeSet<String>,
+    /// Which model each worker last said it works with. Only for people to read,
+    /// like what the tools list as their models.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub models: Map<crate::models::name::Last>,
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub listed: Map<crate::models::name::Listed>,
     /// Computers without room on their disk. Only a running shift knows them.
     #[serde(skip)]
     pub full: std::collections::BTreeSet<String>,
@@ -507,7 +516,7 @@ impl Ledger {
                 "quota exhausted in {}",
                 r.group
             );
-            for id in g.windows.iter().chain(&r.windows) {
+            for id in pool.limits(r) {
                 ensure!(
                     !self.unavailable.contains(id) || !observed(pool, id),
                     "collector unavailable for {id}"
@@ -600,6 +609,7 @@ pub fn valid_stage(stage: &str) -> bool {
         "deadline"
             | "setup"
             | "transport"
+            | "no_answer"
             | "stream_decode"
             | "session"
             | "init_policy"

@@ -174,7 +174,7 @@ impl Engine<'_> {
         for n in 1..step {
             last = saved_writer(rec, n)?.map(|(_, reply)| (n, reply)).or(last);
         }
-        let feedback = feedback::Feedback::for_attempt(self.mission, rec, last)?;
+        let feedback = feedback::Feedback::for_attempt(self.mission, &self.files, rec, last)?;
         let reader_id = |key: &str| format!("{step}-reader-{key}");
         let missing: Vec<_> = initial
             .readers

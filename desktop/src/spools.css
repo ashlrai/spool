@@ -1,6 +1,8 @@
 /* Each provider keeps one thread color. Near-black brands follow the ink. */
 [data-thread],.unreadNote {--thread:var(--brand)}
 [data-thread=claude],[data-thread=claude-code] {--thread:#d97757}
+/* Claude Duet is wound from two threads, so nobody takes its credit for the plan. */
+[data-thread=claude-duet] {--thread:#d97757;--second:var(--ink)}
 [data-thread=anthropic] {--thread:#b9836b}
 [data-thread=gemini],[data-thread=antigravity] {--thread:#3d86f5}
 [data-thread=codex] {--thread:#7469f2}
@@ -34,7 +36,7 @@
 .spoolCore {fill:var(--rule)}
 .spoolFlange {fill:var(--faint)}
 .spoolThread rect {fill:var(--thread);transition:x .45s cubic-bezier(.2,.7,.2,1),width .45s cubic-bezier(.2,.7,.2,1)}
-.spoolThread rect:nth-child(even) {opacity:.8}
+.spoolThread rect:nth-child(even) {fill:var(--second,var(--thread));opacity:.8}
 .spoolGauge.old {opacity:.45}
 .spoolGauge.unread .spoolCore {fill:none;stroke:var(--faint);stroke-dasharray:3 3}
 .unreadNote {display:flex;align-items:center;gap:11px;margin:20px 0 0;font-size:12.5px;line-height:1.5;color:var(--soft)}

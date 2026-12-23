@@ -15,7 +15,7 @@ import time
 import together
 from types import SimpleNamespace
 import unittest
-from unittest.mock import ANY, patch
+from unittest.mock import ANY, Mock, patch
 
 import worker
 
@@ -211,9 +211,8 @@ def claude_shape_cases():
     init, reply, result = claude_completed("PRIVATE_STDERR")
     message = reply["message"]
     yield "event_shape", [init, {}, reply, result]
-    yield "event_kind", [init, dict(type="PRIVATE_KIND"), reply, result]
-    yield "event_system_status", [init, dict(type="system", subtype="status"), reply, result]
-    yield "event_system_other", [init, dict(type="system", subtype="PRIVATE_SUBTYPE"), reply, result]
+    yield "event_kind", [init, dict(type="user", message="PRIVATE_KIND"), reply, result]
+    yield "event_system_other", [init, dict(init), reply, result]
     yield "event_retry", [init, reply, dict(type="system", subtype="api_retry"), result]
     yield "event_rate_status", [
         init, dict(type="rate_limit_event", rate_limit_info=dict(status="PRIVATE_STATUS")), reply, result
@@ -321,6 +320,91 @@ class AdapterTests(unittest.TestCase):
                     self.invoke(name, "--allow-remote", "--model", "test", "--replace", *more)
                 )
 
+    def test_a_call_can_ask_for_an_effort_and_codex_for_its_fast_mode(self):
+        for name, extra, passed in [
+            ("claude", ["--effort", "max"], ["--effort", "max"]),
+            ("grok", ["--effort", "high"], ["--reasoning-effort", "high"]),
+            ("codex", ["--effort", "xhigh", "--fast"], ["-c", 'model_reasoning_effort="xhigh"', "-c", 'service_tier="fast"']),
+        ]:
+            with self.subTest(provider=name):
+                self.fake_cli(name, FAKE_CLI)
+                self.expect_ok(self.invoke(name, "--allow-remote", "--model", "test", *extra))
+                argv = json.loads((self.home / "called").read_text())[1]
+                at = argv.index("--model")
+                self.assertEqual(argv[at:at + 2 + len(passed)], ["--model", "test", *passed])
+                (self.home / "called").unlink()
+        # What a tool does not know, or could read as more than one word, never reaches it.
+        for name, *extra in [
+            ("agy", "--model", "gemini-test", "--effort", "high"),
+            ("claude", "--fast"),
+            ("codex", "--effort", 'high" x="'),
+            ("codex", "--effort", ""),
+        ]:
+            self.expect_failure(self.invoke(name, "--allow-remote", *extra))
+        self.assertFalse((self.home / "called").exists())
+
+    @unittest.skipIf(worker.WINDOWS, "fake CLIs are scripts")
+    def test_a_devin_model_that_ended_without_a_word_is_asked_once_more_in_its_session(self):
+        (self.home / "trusted").mkdir()
+        silent = 'sys.exit("PRIVATE Error: Agent error: The model ended its turn without a response. Send a message to continue.")'
+        answer = f"print({json.dumps(ANSWER)!r})"
+        for first, second, listed, turns, stage in (
+            (silent, answer, True, 2, None),
+            (silent, silent, True, 2, "no_answer"),
+            (silent, answer, False, 1, "no_answer"),
+            (silent.replace("without a response", ""), answer, True, 1, "transport"),
+        ):
+            with self.subTest(second=second, listed=listed, stage=stage):
+                self.fake_cli("devin", f"""
+import json, os, pathlib, sys
+home, args = pathlib.Path(os.environ["HOME"]), sys.argv[1:]
+near = ["--process-model", "in-process"]
+if args == ["--help"]:
+    print("--process-model")
+elif args[0] == "list":
+    assert args == ["list", "--format", "json", *near] and pathlib.Path.cwd().name == "trusted"
+    title = (home / "turns").read_text().split("\\n")[0][:80]
+    mine = [dict(id="calm-river", title=title)] if {listed} else []
+    print(json.dumps([dict(id="loud-otter", title=None), dict(id="old-tree", title="Request 1"), *mine]))
+else:
+    value = lambda name: args[args.index(name) + 1]
+    said = pathlib.Path(value("--prompt-file")).read_text()
+    with open(home / "turns", "a") as turns:
+        turns.write(said + "\\0")
+    assert "exec" in json.loads(pathlib.Path(value("--config")).read_text())["permissions"]["deny"]
+    assert value("--model") == "test" and value("--process-model") == "in-process"
+    if "--resume" in args:
+        assert value("--resume") == "calm-river" and "repair the" not in said
+        {second}
+    else:
+        assert "repair the" in said
+        {first}
+""")
+                (self.home / "turns").unlink(missing_ok=True)
+                end = self.invoke("devin", "--allow-remote", "--model", "test", "--devin-workspace", str(self.home / "trusted"))
+                self.expect_stopped(end, stage) if stage else self.expect_ok(end)
+                self.assertEqual((self.home / "turns").read_text().count("\0"), turns)
+
+    def test_a_second_message_to_devin_gets_only_the_time_that_is_left(self):
+        args, seen = SimpleNamespace(timeout=100, reading=worker.Reading()), []
+
+        def run_cli(args, argv, prompt, cwd, env, tmp, errors):
+            seen.append(args.timeout)
+            if len(seen) == 1:
+                errors.write(worker.SILENT)
+                raise subprocess.CalledProcessError(1, argv)
+            return "said", 0, None
+
+        def listed(*_, **__):
+            title = (self.home / "input.txt").read_text()
+            return SimpleNamespace(stdout=json.dumps([dict(id="calm-river", title=title)]))
+
+        (self.home / "input.txt").write_text("task")
+        with patch.object(worker, "run_cli", run_cli), patch.object(worker, "cli_argv", list), \
+                patch("subprocess.run", listed), patch("time.monotonic", side_effect=[10, 70]):
+            said = worker.devin_answer(args, ["devin"], self.home / "input.txt", self.home, {}, self.home)
+        self.assertEqual((said, seen), (("said", None), [100, 40]))
+
     def test_only_macos_claude_uses_the_effective_os_username(self):
         self.env.update(
             USER="untrusted",
@@ -331,7 +415,7 @@ class AdapterTests(unittest.TestCase):
             ANTHROPIC_BASE_URL="https://example.invalid",
             ZAI_CODING_PLAN_KEY="glm-stub",
         )
-        args = SimpleNamespace(provider="claude", model=None, timeout=2, quota_events=False, replace=False, steps=worker.Steps(), reading=worker.Reading())
+        args = SimpleNamespace(provider="claude", model=None, effort=None, fast=False, timeout=2, quota_events=False, replace=False, steps=worker.Steps(), reading=worker.Reading())
         with (
             patch.dict(os.environ, self.env, clear=True),
             patch.object(sys, "platform", "darwin"),
@@ -361,7 +445,7 @@ class AdapterTests(unittest.TestCase):
             lookup.assert_not_called()
 
     def test_invalid_macos_username_is_private_and_stops_before_dispatch(self):
-        args = SimpleNamespace(provider="claude", model=None, timeout=2, quota_events=True, replace=False)
+        args = SimpleNamespace(provider="claude", model=None, effort=None, fast=False, timeout=2, quota_events=True, replace=False)
         with (
             patch.dict(os.environ, self.env, clear=True),
             patch.object(sys, "platform", "darwin"),
@@ -419,6 +503,8 @@ if sys.stdin.readline():
                     response=json.dumps(ANSWER), usage=dict(total_tokens=123))
         final = dict(event="result", result=data)
         self.assertEqual(parse([user, done, final]), (data["response"], 123))
+        display = dict(event="PRIVATE_KIND")
+        self.assertEqual(parse([display, user, display, done, display, final]), (data["response"], 123))
         for bad in (
             [user, done], [user, final], [done, final], [user, user, done, final],
             [user, done, final, final], [user, done, final, done],
@@ -436,6 +522,7 @@ if sys.stdin.readline():
     def test_agy_replacements_after_strict_handshake(self):
         self.fake_cli("agy", """
 import json, os, sys
+print(json.dumps(dict(event="redraw")), flush=True)
 print(json.dumps(dict(event="init",conversation_id="c",init=dict(
     cwd=os.getcwd(), model="gemini-test", permission_mode="strict"))), flush=True)
 prompt = json.loads(sys.stdin.readline())["message"]["content"]
@@ -750,7 +837,6 @@ sys.exit({code})
             ("init_policy", [dict(init, mcp_servers=["x"]), reply, result]),
             *claude_shape_cases(),
             ("event_shape", [init, "null", reply, result]),
-            ("event_kind", [init, dict(type="user"), reply, result]),
             ("event_kind", [init, reply, result, result]),
             ("event_parent", [init, dict(reply, agent_id="PRIVATE_AGENT"), result]),
             ("event_error_flags", [init, dict(reply, message=dict(message, is_error=True)), result]),
@@ -848,10 +934,25 @@ sys.exit({code})
         for progress in (claude_progress(), claude_progress(1, 0, 0)):
             self.expect_stopped(self.invoke_claude_stream([init, progress, *rest]), "terminal")
 
-    def test_an_unknown_event_is_no_pause_even_before_a_quota_refusal(self):
+    def test_lines_for_a_display_cost_no_answer_and_no_pause(self):
+        # Claude Code 2.1.355 writes the first two of these, the first one before "init".
+        redraw = dict(type="system", subtype="ui_invalidate", event="ui.render")
+        status = dict(type="system", subtype="status", status="requesting")
+        unknown = dict(type="system", subtype="PRIVATE_SUBTYPE"), dict(type="PRIVATE_KIND")
+        init, reply, result = claude_completed(json.dumps(REPLACEMENT))
+        for stream in (
+            [redraw, init, reply, result], [redraw, redraw, init, status, reply, redraw, result, redraw],
+            [*unknown, init, *unknown, reply, *unknown, result, *unknown], [init, *[claude_progress()] * 400, reply, result],
+        ):
+            self.expect_ok(self.invoke_claude_stream(stream, code=0, replace=True), tokens=21)
+        self.expect_stopped(self.invoke_claude_stream([redraw, dict(init, tools=["x"]), reply, result], code=0), "init_policy")
+        self.expect_stopped(self.invoke_claude_stream([redraw, reply, result], code=0), "init_policy")
+        self.expect_stopped(self.invoke_claude_stream([redraw, status], code=0), "stream_decode")
+        # A refusal at the limit is a pause only while nothing says that more happened.
         init, *rest = claude_refusal()
-        unknown = dict(type="system", subtype="PRIVATE_SUBTYPE")
-        self.expect_stopped(self.invoke_claude_stream([init, unknown, *rest], code=1), "event_system_other")
+        self.expect_pause(self.invoke_claude_stream([redraw, init, status, *rest]))
+        for line in unknown:
+            self.expect_stopped(self.invoke_claude_stream([redraw, init, line, *rest]), "terminal")
 
     def test_a_missing_agent_a_deadline_and_too_much_output_say_so(self):
         args = ("claude", "--allow-remote", "--quota-events")
@@ -1377,6 +1478,17 @@ print("You are not authenticated.")
         self.fake_cli("grok", 'print("You are logged in.")')
         self.observe("subscription", "available", "cli_present", "grok", "--allow-remote")
 
+    def test_the_free_check_of_grok_names_its_models_when_spool_asks(self):
+        rows = ["* grok-4.7 (default)", "- grok-4.7-build-fast", "- PRIVATE grok-4"]
+        text = "\n  ".join(["Default model: grok-4.7\n\nAvailable models:", *rows])
+        self.fake_cli("grok", f"print({text!r})")
+        # An older Spool would not know what to do with more than this.
+        self.observe("subscription", "available", "cli_present", "grok", "--allow-remote")
+        self.env["SPOOL_MODELS"] = "1"
+        said = json.loads(self.invoke("grok", "--allow-remote", "--probe").stdout)
+        first, fast = ({"model": name, "place": n} for n, name in enumerate(["grok-4.7", "grok-4.7-build-fast"]))
+        self.assertEqual(said["models"], {"default": first, "grok-4.7": first, "grok-4.7-build-fast": fast})
+
     @patch.dict(os.environ, {}, clear=True)
     def test_api_probe_reports_presence_only(self):
         with (
@@ -1638,9 +1750,13 @@ print("You are not authenticated.")
             self.assertNotIn("DO_NOT_FORWARD", json.dumps(task))
             self.assertEqual(task["feedback"]["verifier_hints"], ["Handle zero."])
             self.assertEqual("rejected_edits" in task["feedback"], role == "writer")
-        feedback["previous_edits"] = {"other": "bad"}
-        with self.assertRaises(worker.Refusal):
-            worker.task_text(dict(REQUEST, feedback=json.dumps(feedback)))
+        # Long edits come as a diff. Without a hint, a message says what happened.
+        told = dict(version=1, stage="retry", hints=[], previous_diff="-old\n+bad\n", message="It was unchanged.")
+        shown = json.loads(worker.task_text(dict(REQUEST, feedback=json.dumps(told))))["feedback"]
+        self.assertEqual((shown["rejected_diff"], shown["message"]), ("-old\n+bad\n", "It was unchanged."))
+        for bad in (dict(previous_edits={"other": "bad"}), dict(previous_diff=["bad"]), dict(message=1)):
+            with self.assertRaises(worker.Refusal):
+                worker.task_text(dict(REQUEST, feedback=json.dumps(dict(feedback, **bad))))
         old = dict(REQUEST, feedback="Previous proposal failed.")
         self.assertEqual(json.loads(worker.task_text(old))["feedback"], old["feedback"])
 
@@ -1796,11 +1912,12 @@ print("You are not authenticated.")
                 http = factory.return_value
                 result = http.getresponse.return_value
                 result.status = 200
-                result.read.return_value = json.dumps(response).encode()
+                result.read.return_value = json.dumps({**response, "model": "exact"}).encode()
                 args = worker.argparse.Namespace(
-                    provider=name, model="test", timeout=3, max_tokens=123, replace=False
+                    provider=name, model="test", timeout=3, max_tokens=123, replace=False, steps=Mock()
                 )
                 content, usage = worker.api_request(args, "data", "writer")
+                args.steps.tell.assert_called_once_with(model="exact")
                 self.assertEqual(json.loads(content), ANSWER)
                 self.assertEqual(usage, 11)
                 factory.assert_called_once_with(host, timeout=3, context=ANY)
