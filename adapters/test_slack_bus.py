@@ -175,6 +175,17 @@ class SlackTests(unittest.TestCase):
         self.assertEqual([row["text"] for row in saved], [row["text"] for row in entries])
         self.assertEqual(rest["after"], entries[-1]["ts"])
 
+    def test_drain_keeps_last_after_when_a_later_page_is_empty(self):
+        last = "1700000000.000002"
+        pages = [
+            {"state": "checked", "matched": 1, "more": True, "imported": 1, "replay": False, "after": last},
+            {"state": "checked", "matched": 0, "more": False, "imported": 0, "replay": False, "after": None},
+        ]
+        with patch.object(bus, "receive", side_effect=pages):
+            result = bus.drain(None, TOKEN, "issue")
+        self.assertEqual((result["matched"], result["imported"], result["more"], result["after"]),
+                         (1, 1, False, last))
+
     def test_identity_and_external_shares_are_checked_before_release(self):
         with patch.object(bus, "api", return_value={"team_id": "T1111111111"}) as api:
             with self.assertRaisesRegex(bus.Hold, "different_workspace"):
