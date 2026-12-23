@@ -9,8 +9,10 @@ import { Empty, IconButton, Mark, WorkerMark } from './ui'
 import { manner, obstacle, Picker, useAsked, Who } from './Picker'
 import { Markdown } from './Reading'
 
+/** Opens the leader and gives this part of it, at once, so what is typed next goes there. */
+export function leaderPart(app:App,id:'leader-message'|'leader-model'){flushSync(()=>app.setPanel(true));return document.getElementById(id)}
 /** Opens the list of who can answer, from anywhere. */
-export function whoAnswers(app:App){app.setPanel(true);requestAnimationFrame(()=>document.getElementById('leader-model')?.click())}
+export const whoAnswers=(app:App)=>leaderPart(app,'leader-model')?.click()
 
 const actions:Record<Exclude<Action,'none'>,string>={
   status:'Open Home',queue:'Open the queue',usage:'Inspect usage',agents:'See every agent',changes:'Review changes',
@@ -44,7 +46,7 @@ function Reply({app,turn}:{app:App;turn:Turn}){
     <div className="turnMeta">
       {turn.status==='verified'&&<><Check size={13}/>Checked, </>}{count(turn.units,'unit')}{turn.handoffs>0&&', '+count(turn.handoffs,'handoff')}
     </div>
-    {turn.status==='verified'&&known&&<button className="suggestedAction" disabled={app.pendingOp} onClick={()=>run(action)}>{actions[action]}</button>}
+    {turn.status==='verified'&&known&&<button className="link" disabled={app.pendingOp} onClick={()=>run(action)}>{actions[action]}</button>}
   </div>
 }
 
