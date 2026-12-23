@@ -44,7 +44,7 @@ def repository(remote):
         r"(?:(?:https?|ssh|git)://(?:[^/@]+@)?github\.com/|[^/@:]+@github\.com:)([\w.-]+/[\w.-]+?)(?:\.git)?/?",
         remote,
     )
-    if not found:
+    if not found or any(part in (".", "..") for part in found[1].split("/")):
         raise Refused("The project is not on github.com, where the session would look for it.")
     return found[1]
 
