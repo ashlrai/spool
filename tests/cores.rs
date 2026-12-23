@@ -7,7 +7,7 @@ use std::{
     ffi::OsStr,
     fs::{self, File},
     os::unix::{ffi::OsStrExt, fs::PermissionsExt},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant},
@@ -344,6 +344,32 @@ fn a_single_check_only_creates_the_core_locks_it_needs() {
         locks <= all.div_ceil(2),
         "created {locks} core lock files for {all} allowed cores"
     );
+}
+
+#[test]
+fn a_broken_core_limit_uses_only_one_core() {
+    let place = Place::new();
+    place.json("pool", &["compute", "--cores", "1"]);
+
+    fn cores_file(dir: &Path) -> Option<PathBuf> {
+        for entry in fs::read_dir(dir).ok()?.flatten() {
+            let path = entry.path();
+            if path.file_name() == Some(OsStr::new("cores.json")) {
+                return Some(path);
+            }
+            if path.is_dir() {
+                if let Some(found) = cores_file(&path) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+
+    let file = cores_file(place.0.path()).unwrap();
+    fs::write(file, "{").unwrap();
+    let said = place.json("pool", &["compute"]);
+    assert_eq!(said["spool"]["cores_allowed"], 1);
 }
 
 #[test]

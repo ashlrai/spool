@@ -99,8 +99,11 @@ fn setting() -> Result<PathBuf> {
 }
 
 fn allowed() -> usize {
-    let said = setting().and_then(|file| read(&file)).ok();
-    said.unwrap_or(all() - all() / 4).clamp(1, all())
+    let file = setting().ok();
+    let said = file.as_ref().and_then(|file| read(file).ok());
+    let broken = file.is_some_and(|file| file.exists());
+    said.unwrap_or(if broken { 1 } else { all() - all() / 4 })
+        .clamp(1, all())
 }
 
 /// Zero goes back to the usual share.
