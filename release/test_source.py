@@ -210,6 +210,16 @@ class SourceTests(unittest.TestCase):
             Builder.copy_cache(cached, self.output / "cached.tar")
         self.assertFalse((self.output / "cached.tar").exists())
 
+    @unittest.skipUnless(os.name == "posix", "symlinks")
+    def test_a_symlink_loop_in_the_dependency_cache_is_refused(self):
+        home = self.root / "operator"
+        home.mkdir()
+        cached = home / "cached.tar"
+        cached.symlink_to(cached)
+        with self.assertRaisesRegex(Stop, "unsafe_dependency_cache"):
+            Builder.copy_cache(cached, self.output / "cached.tar")
+        self.assertFalse((self.output / "cached.tar").exists())
+
     def test_copy_cache_stats_each_source_file_once(self):
         home = self.root / "operator"
         home.mkdir()

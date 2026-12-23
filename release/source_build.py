@@ -148,9 +148,11 @@ class SourceBuild:
         # cargo metadata must resolve the actual host with networking disabled.
         try:
             info = source.stat()
-        except FileNotFoundError:
+        except OSError as error:
             cls.check(not source.is_symlink(), "unsafe_dependency_cache")
-            return
+            if isinstance(error, FileNotFoundError):
+                return
+            raise
         cls.check(source.resolve() == source and stat.S_ISREG(info.st_mode)
                   and info.st_size <= 128 * 1024 * 1024, "unsafe_dependency_cache")
         dest.parent.mkdir(parents=True, exist_ok=True)
