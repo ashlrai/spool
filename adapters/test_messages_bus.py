@@ -81,6 +81,24 @@ class PacketTests(unittest.TestCase):
                 self.assertNotIn("PRIVATE", stdout.getvalue())
                 self.assertEqual(runner.call_count, 1)
 
+    def test_engine_timeout_or_os_error_is_held_as_engine_unavailable(self):
+        with tempfile.TemporaryDirectory() as root:
+            engine = Path(root) / "spool"
+            engine.touch(mode=0o700)
+            prefix = ["--spool", str(engine), "--pool", str(engine), "--expect-pool", "a" * 64,
+                      "--id", "task", "--target", "instinct"]
+            for action in [["preview"], ["submit", "--expect", "b" * 64, "--confirm", "instinct"]]:
+                for err in [subprocess.TimeoutExpired(["PRIVATE"], 10), OSError("PRIVATE")]:
+                    stdout = io.StringIO()
+                    with patch.object(bus, "available", return_value=True), \
+                            patch.object(bus.subprocess, "run", side_effect=err) as runner, \
+                            redirect_stdout(stdout):
+                        self.assertEqual(bus.main(prefix + action), 2)
+                    self.assertEqual(json.loads(stdout.getvalue()), {
+                        "state": "held", "reason": "engine_unavailable", "check_local_receipt": True})
+                    self.assertEqual(runner.call_count, 1)
+                    self.assertIn("preview", runner.call_args[0][0])
+
     def test_engine_never_runs_in_the_callers_directory(self):
         output = SimpleNamespace(returncode=0, stdout=json.dumps(self.row).encode())
         for action, reviewed in [("preview", None), ("claim", self.row)]:
