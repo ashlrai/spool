@@ -344,7 +344,9 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     let mut bytes = 0;
     for (job, (mission, path)) in batch.jobs.iter().zip(&missions) {
         let dir = path.parent().context("invalid mission path")?;
-        let files = mission.snapshot(dir)?;
+        let files = mission
+            .snapshot(dir)
+            .with_context(|| format!("cannot read the mission files of job {}", job.id))?;
         bytes += files.values().map(String::len).sum::<usize>();
         ensure!(bytes <= 64 * 1024 * 1024, "batch inputs exceed 64 MiB");
         let engine = Engine {
