@@ -229,6 +229,21 @@ follow](live.md#follow-a-call-step-by-step). Other lines are ignored.
   put back what was there. `digest` is up to 16 hex digits and tells apart commands
   with the same `target`.
 
+One more line tells what the call has used so far, with a row for each model. Print it
+again when there is more. The last one counts, also if the call is stopped.
+
+```json
+{"used":[{"model":"gpt-6.3-astra","fast":true,"input":18211,"cached":96512,"output":2210,"thinking":1300}]}
+```
+
+- `input`, `cached`, `written` and `output` count tokens: new input, input from the
+  cache, input written to it, and all that the model said. No token is in two of them.
+- `written_long` is the part of `written` that the cache keeps for longer, and
+  `thinking` the part of `output` that was thinking.
+- `requests` says how many requests that took, if you know it.
+- Leave out what you do not know. Without `model` nobody can say [what it
+  cost](analytics.md#see-what-it-costs).
+
 A line holds up to 1,023 bytes. After 2,000 steps or 1 MiB the call is marked
 `truncated` and the rest is dropped. SSH servers on macOS, Debian and Ubuntu accept
 this variable. Where one does not, only the whole call is timed.

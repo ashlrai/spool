@@ -237,6 +237,7 @@ fn what_a_call_used_is_kept_however_it_ends() {
     let odd = json!([{"model":"/home/SECRET/model","output":3},{"input":u64::MAX},{"input":-1}]);
     for (id, rows, kept) in [
         ("path", json!([odd[0], odd[1]]), json!([{"output":3}])),
+        ("much", json!([odd[1]]), Value::Null),
         ("odd", json!([odd[2]]), Value::Null),
     ] {
         f.steps(&[json!({"used":rows})]);

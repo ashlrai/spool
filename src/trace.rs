@@ -132,6 +132,7 @@ impl Usage {
     /// it is known of every call, also when Spool itself was stopped.
     fn keep(self, steps: &Path) -> Option<()> {
         let used: Vec<_> = self.used.into_iter().filter_map(Used::clean).collect();
+        used.first()?;
         fs::create_dir_all(steps.parent()?).ok()?;
         fs::write(steps.with_extension("used"), json!(used).to_string()).ok()
     }

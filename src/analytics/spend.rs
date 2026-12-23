@@ -41,7 +41,7 @@ fn each(mut sums: Sums, name: &'static str) -> Option<Sums> {
     let count = sums.remove(name).filter(|n| *n > 0)?;
     sums.retain(|name, _| !["calls", "finished"].contains(name));
     for sum in sums.values_mut() {
-        *sum = (*sum + count / 2) / count;
+        *sum = sum.saturating_add(count / 2) / count;
     }
     sums.insert(name, count);
     Some(sums)
@@ -147,8 +147,7 @@ impl Spend {
                     Err(why) => {
                         parts.insert("unpriced_calls", 1);
                         if let Some(row) = row(&mut self.unpriced, why, full) {
-                            *row.entry("calls").or_default() += 1;
-                            *row.entry("tokens").or_default() += tokens.unwrap_or_default();
+                            add(row, &parts);
                         }
                     }
                 }
@@ -209,20 +208,18 @@ impl Spend {
                 if ["writing", "judging", "landing"].contains(&change.state.as_str()) {
                     continue;
                 }
-                let landed = change.state == "landed";
-                let mut spent = Sums::from([("landed", u64::from(landed))]);
-                let jobs = [(Some(change.job), landed), (change.judge, false)];
-                let known = jobs.into_iter().all(|(job, counts)| {
-                    let Some(job) = job else { return true };
-                    let run = self.runs.get(&format!("q-{job}"));
-                    // No other lines came into the project.
-                    let keep = |name: &str| counts || !name.ends_with("_lines");
-                    let run = run.map(|run| run.clone().into_iter().filter(|(n, _)| keep(n)));
-                    run.map(|run| add(&mut spent, &run.collect())).is_some()
-                });
-                if known {
-                    add(&mut sums, &spent);
+                let jobs = [Some(change.job), change.judge].into_iter().flatten();
+                let runs = jobs.map(|job| self.runs.get(&format!("q-{job}")).cloned());
+                let Some(mut runs) = runs.collect::<Option<Vec<_>>>() else {
+                    continue;
+                };
+                // No other lines came into the project.
+                let landed = usize::from(change.state == "landed");
+                for run in &mut runs[landed..] {
+                    run.retain(|name, _| !name.ends_with("_lines"));
                 }
+                runs.push(Sums::from([("landed", landed as u64)]));
+                runs.iter().for_each(|run| add(&mut sums, run));
             }
         }
         each(sums, "landed")

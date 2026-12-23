@@ -435,6 +435,8 @@ fn actual_parallel_workers_emit_consumable_metadata() {
     assert_eq!(r["workload"]["latency_samples"], 3);
     assert_eq!(r["workers"]["x"]["latency_samples"], 1);
     assert_eq!(r["workers"]["a"]["verified"], 1);
+    let change = json!({"finished":1,"tokens":21,"added_lines":1,"removed_lines":1});
+    assert_eq!(r["spend"]["per_finished_change"], json!({"testing":change}));
     let mut pool: Value =
         serde_json::from_slice(&fs::read(p.root.path().join("pool.json")).unwrap()).unwrap();
     pool["resources"]["x"]["units"] = json!(20);
@@ -658,4 +660,280 @@ fn does_not_count_a_record_dropped_at_the_call_limit() {
     assert_eq!(r["coverage"]["truncated"], true);
     assert_eq!(r["workload"]["calls"], 80_004);
     assert_eq!(r["coverage"]["records"], 4);
+}
+
+/// A change of one call, as an engine that knows prices writes it down.
+fn paid(id: &str, at: u64, sent: Value, ended: (&str, Value), check: Option<bool>) -> Value {
+    let on = |more: Value| {
+        let mut detail = json!({"step":1,"role":"writer","worker":"a"});
+        let more = more.as_object().unwrap().clone();
+        detail.as_object_mut().unwrap().extend(more);
+        detail
+    };
+    let dispatch = json!({"workers":["a"],"units":1,"groups":{"a":"plan"},
+        "billing":{"a":"subscription"},"family":"fix"});
+    let mut events = vec![
+        ("dispatch", on(dispatch)),
+        (ended.0, on(ended.1)),
+        ("joined", json!({"step":1,"role":"writer","elapsed_ms":9})),
+    ];
+    let sent = sent.as_object().unwrap().clone();
+    events[0].1.as_object_mut().unwrap().extend(sent);
+    events.extend(check.map(|passed| {
+        let sha = "2".repeat(64);
+        (
+            "check",
+            json!({"step":1,"changed":true,"passed":passed,"snapshot_sha256":sha,"added":30,"removed":10}),
+        )
+    }));
+    record(id, &"c".repeat(64), at, events)
+}
+
+const M: u64 = 1_000_000;
+
+#[test]
+fn the_work_of_each_account_model_and_kind_has_its_price() {
+    let p = Fleet::new();
+    // A model of the past, so its price stays. 1 + 4 * 0.1 + 2 * 1.25 + 0.2 * 5 dollars.
+    let haiku = json!({"model":"claude-haiku-4-5","input":M,"cached":4*M,"written":2*M,"output":M/5,"thinking":M/10});
+    let usual = json!({"used":[haiku],"tokens":9,"effort":"high"});
+    p.save(
+        "good",
+        &paid("good", p.now, json!({}), ("reply", usual), Some(true)),
+    );
+    // The helper of a call is another model, and a longer cache costs more.
+    let two = json!({"used":[
+        {"model":"claude-haiku-4-5[1m]","input":M,"written":M,"written_long":M},
+        {"model":"claude-opus-4-5","input":M},
+    ],"effort":"high"});
+    p.save(
+        "bad",
+        &paid("bad", p.now, json!({}), ("reply", two), Some(false)),
+    );
+    let key = json!({"billing":{"a":"api"},"groups":{"a":"key"},"family":"other"});
+    let one =
+        json!({"used":[{"model":"claude-haiku-4-5","fast":false,"output":M/50,"requests":1}]});
+    p.save(
+        "key",
+        &paid("key", p.now - DAY, key, ("worker_stopped", one), None),
+    );
+    let grant = json!({"billing":{"a":"credit"},"groups":{"a":"grant"},"family":"other"});
+    let one = json!({"used":[{"model":"claude-haiku-4-5","input":M/2}]});
+    p.save(
+        "grant",
+        &paid("grant", p.now, grant, ("proposal_rejected", one), None),
+    );
+
+    let spend = p.analytics(&["--all"])["spend"].take();
+    assert_eq!(
+        spend["summary"],
+        "Cost: about $12.90 at API prices, included in your plans; about $0.50 from credits; \
+         $0.10 paid with keys. For nothing: about $8.00 at API prices, included in your plans; \
+         about $0.50 from credits; $0.10 paid with keys."
+    );
+    let plan = &spend["accounts"]["plan"];
+    let expected = json!({"calls":2,"tokens":10*M+M/5,"input_tokens":3*M,"cached_tokens":4*M,
+        "written_tokens":3*M,"output_tokens":M/5,"thinking_tokens":M/10,"from_cache_bps":4000,
+        "included_micro_usd":12_900_000,"finished":1,"added_lines":30,"removed_lines":10});
+    assert_eq!(*plan, expected);
+    assert_eq!(spend["jobs"]["fix"], *plan);
+    let key = json!({"calls":1,"tokens":M/50,"output_tokens":M/50,"paid_micro_usd":100_000});
+    assert_eq!(spend["accounts"]["key"], key);
+    let other = &spend["jobs"]["other"];
+    assert_eq!(
+        (&other["paid_micro_usd"], &other["credit_micro_usd"]),
+        (&json!(100_000), &json!(500_000))
+    );
+    let models = spend["models"].as_array().unwrap();
+    let models: Vec<_> = models
+        .iter()
+        .map(|m| {
+            (
+                &m["model"],
+                &m["effort"],
+                m["calls"].as_u64(),
+                m["included_micro_usd"].as_u64(),
+            )
+        })
+        .collect();
+    let (haiku, opus, high) = (
+        json!("claude-haiku-4-5"),
+        json!("claude-opus-4-5"),
+        json!("high"),
+    );
+    assert_eq!(
+        models,
+        [
+            (&haiku, &high, Some(2), Some(7_900_000)),
+            (&opus, &high, Some(1), Some(5_000_000)),
+            (&haiku, &Value::Null, Some(2), None),
+        ]
+    );
+    for (outcome, micros) in [("passed", 4_900_000), ("failed_check", 8_000_000)] {
+        assert_eq!(spend["outcomes"][outcome]["included_micro_usd"], micros);
+    }
+    assert_eq!(spend["outcomes"]["no_answer"]["paid_micro_usd"], 100_000);
+    assert_eq!(spend["outcomes"]["bad_answer"]["credit_micro_usd"], 500_000);
+    // The change that failed counts for the one that did not.
+    let each = &spend["per_finished_change"];
+    let expected = json!({"finished":1,"tokens":10*M+M/5,"input_tokens":3*M,"cached_tokens":4*M,
+        "written_tokens":3*M,"output_tokens":M/5,"thinking_tokens":M/10,
+        "included_micro_usd":12_900_000,"added_lines":30,"removed_lines":10});
+    assert_eq!(*each, json!({"fix":expected}));
+    let days = spend["days"].as_array().unwrap();
+    assert_eq!(
+        (days.len(), &days[0]["day_start"]),
+        (2, &json!(p.now / DAY * DAY - DAY))
+    );
+    assert_eq!(
+        (&days[0]["calls"], &days[1]["calls"]),
+        (&json!(1), &json!(3))
+    );
+    assert_eq!(spend["total"]["calls"], 4);
+    assert_eq!(spend["unpriced"], json!({}));
+    assert!(p.analytics(&[])["spend"]["days"].is_null());
+}
+
+#[test]
+fn a_call_without_a_price_says_why_and_is_in_no_average() {
+    let p = Fleet::new();
+    let own = json!({"model":"claude-haiku-4-5","input":M});
+    let local = json!({"billing":{"a":"local"},"family":"home"});
+    for (id, sent, ended, why) in [
+        (
+            "total",
+            json!({}),
+            json!({"tokens":7,"model":"claude-haiku-4-5"}),
+            "The tool told only a total.",
+        ),
+        (
+            "nothing",
+            json!({"models":{"a":"vendor/model"}}),
+            json!({}),
+            "The tool told nothing.",
+        ),
+        (
+            "nameless",
+            json!({}),
+            json!({"used":[{"input":5}]}),
+            "The tool did not say which model.",
+        ),
+        (
+            "helper",
+            json!({}),
+            json!({"used":[own,{"model":"new-1","input":3},{"model":"new-1","input":1,"fast":true}]}),
+            "No price for new-1.",
+        ),
+        (
+            "old",
+            json!({"billing":{}}),
+            json!({"used":[own]}),
+            "The record does not say who paid.",
+        ),
+        ("home", local, json!({"tokens":7}), ""),
+    ] {
+        p.save(id, &paid(id, p.now, sent, ("reply", ended), Some(true)));
+        let spend = p.analytics(&[])["spend"].take();
+        assert_eq!(
+            spend["unpriced"].get(why).is_some(),
+            !why.is_empty(),
+            "{id}"
+        );
+    }
+    // What still works is in no sum. An odd name is not shown.
+    let mut works = paid(
+        "works",
+        p.now,
+        json!({"family":"home"}),
+        ("reply", json!({})),
+        None,
+    );
+    let events = works["events"].as_array_mut().unwrap();
+    events.truncate(3);
+    p.save("works", &works);
+    let odd = json!({"tokens":1,"model":"PRIVATE model","effort":"PRIVATE effort"});
+    p.save("odd", &paid("odd", p.now, json!({}), ("reply", odd), None));
+
+    let spend = p.analytics(&[])["spend"].take();
+    let total = json!({"calls":7,"unpriced_calls":6,"finished":6,"added_lines":180,"removed_lines":60,
+        "tokens":2*M+24,"input_tokens":2*M+9,"included_micro_usd":M});
+    assert_eq!(spend["total"], total);
+    assert_eq!(
+        spend["summary"],
+        "Cost: about $1.00 at API prices, included in your plans. Without a price: 6 of 7 calls."
+    );
+    let expected = json!({"The tool told only a total.":{"unpriced_calls":2,"tokens":8},
+        "The tool told nothing.":{"unpriced_calls":1},
+        "The tool did not say which model.":{"unpriced_calls":1,"tokens":5,"input_tokens":5},
+        "No price for new-1.":{"unpriced_calls":1,"tokens":3,"input_tokens":3},
+        "No price for new-1-fast.":{"unpriced_calls":1,"tokens":1,"input_tokens":1},
+        "The record does not say who paid.":{"unpriced_calls":1,"tokens":M,"input_tokens":M}});
+    assert_eq!(spend["unpriced"], expected);
+    let models = spend["models"].as_array().unwrap();
+    let models: Vec<_> = models
+        .iter()
+        .map(|m| {
+            (
+                m["model"].as_str().unwrap(),
+                m["fast"] == true,
+                &m["tokens"],
+                &m["unpriced_calls"],
+            )
+        })
+        .collect();
+    let one = &json!(1);
+    assert_eq!(
+        models,
+        [
+            ("claude-haiku-4-5", false, &json!(2 * M + 7), &json!(2)),
+            ("new-1", false, &json!(3), one),
+            ("new-1", true, one, one),
+            ("vendor/model", false, &Value::Null, one),
+        ]
+    );
+    // A computer of your own takes no money, so this change is known to cost none.
+    let home = json!({"finished":1,"tokens":7,"added_lines":30,"removed_lines":10});
+    assert_eq!(spend["per_finished_change"], json!({"home":home}));
+}
+
+#[test]
+fn a_landed_change_costs_its_reviews_and_what_did_not_land_too() {
+    let p = Fleet::new();
+    let mut log = vec![];
+    for (n, state, cost, review) in [
+        (1, "landed", 4, Some(1)),
+        (2, "landed", 2, None),
+        (3, "refused", 3, Some(2)),
+        (4, "broke", 1, None),
+        (5, "landing", 9, Some(9)),
+        // The review of this one told nothing, and nobody knows of the last one.
+        (6, "landed", 9, Some(0)),
+        (7, "landed", 0, None),
+    ] {
+        let (job, judge) = (format!("improve-{n}"), format!("judge-{n}"));
+        let save = |job: &str, kind: &str, n: u64| {
+            let used = json!({"used":[{"model":"claude-haiku-4-5","input":n * M}]});
+            let ended = ("reply", if n > 0 { used } else { json!({}) });
+            let id = format!("q-{job}");
+            p.save(
+                &id,
+                &paid(&id, p.now, json!({"family":kind}), ended, Some(true)),
+            );
+        };
+        if n < 7 {
+            save(&job, "improve", cost);
+        }
+        review
+            .into_iter()
+            .for_each(|cost| save(&judge, "review", cost));
+        log.push(json!({"job":job,"judge":review.map(|_| judge),"state":state,"why":"PRIVATE"}));
+    }
+    assert!(p.analytics(&[])["spend"]["per_landed_change"].is_null());
+    let dir = p.root.path().join(".spool/improve/main");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("progress.json"), json!({"log":log}).to_string()).unwrap();
+    // Two landed for 13 dollars, with 30 lines more and 10 lines less each.
+    let landed = json!({"landed":2,"tokens":13*M/2,"input_tokens":13*M/2,
+        "included_micro_usd":13*M/2,"added_lines":30,"removed_lines":10});
+    assert_eq!(p.analytics(&[])["spend"]["per_landed_change"], landed);
 }

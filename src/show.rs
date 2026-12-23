@@ -541,6 +541,22 @@ Jobs
     }
 
     #[test]
+    fn tokens_and_money_are_as_exact_as_a_person_needs() {
+        for (n, tokens, money) in [
+            (0, "0", "$0"),
+            (999, "999", "$0.0010"),
+            (99_999, "100.0k", "$0.1000"),
+            (100_000, "100.0k", "$0.10"),
+            (69_599_847, "69.6M", "$69.60"),
+            (412_400_000, "412.4M", "$412"),
+        ] {
+            let row = json!({"calls": n, "tokens": n, "paid_micro_usd": n, "input_tokens": n});
+            let shown = format!("Tokens  {tokens}\nPaid    {money}\nCalls   {n}\nInput   {tokens}");
+            assert_eq!(page(&row, 80), shown);
+        }
+    }
+
+    #[test]
     fn what_runs_and_why_not_come_before_where_it_stands() {
         let result =
             json!({"left":[{"from":"a/long/way/down/to/ci.yml","runs":"make x","why":"no"}]});
