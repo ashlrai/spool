@@ -16,7 +16,12 @@ pub use advance::Plan;
 pub(crate) use attribution::open_receipt;
 pub use discover::Discovery;
 
-use crate::{patch, show, spec::*, store::*};
+use crate::{
+    activity::{self, Spent},
+    patch, show,
+    spec::*,
+    store::*,
+};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -130,7 +135,7 @@ pub struct Submission {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Status {
+pub(crate) enum Status {
     Queued,
     Blocked,
     Running,
@@ -145,7 +150,7 @@ enum Status {
 }
 
 impl Status {
-    fn finished(self) -> bool {
+    pub(crate) fn finished(self) -> bool {
         matches!(
             self,
             Self::Cancelled
@@ -171,7 +176,7 @@ pub(crate) struct Identity {
     team_revision: Option<u64>,
     // The job whose change was sent back, and what the new one starts from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    revises: Option<String>,
+    pub(crate) revises: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     revision_sha256: Option<String>,
     // In a trial of second tries, whether this job has one as it was before.
@@ -180,25 +185,25 @@ pub(crate) struct Identity {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-struct Entry {
+pub(crate) struct Entry {
     #[serde(flatten)]
-    identity: Identity,
-    id: String,
+    pub(crate) identity: Identity,
+    pub(crate) id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     grant_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     plan: Option<String>,
-    run: String,
+    pub(crate) run: String,
     priority: u8,
-    submitted_ns: u64,
-    updated_at: u64,
-    status: Status,
-    units: u64,
-    action: Option<String>,
-    writer: Option<String>,
-    handoffs: u64,
+    pub(crate) submitted_ns: u64,
+    pub(crate) updated_at: u64,
+    pub(crate) status: Status,
+    pub(crate) units: u64,
+    pub(crate) action: Option<String>,
+    pub(crate) writer: Option<String>,
+    pub(crate) handoffs: u64,
     binding: Option<String>,
-    reason: Option<String>,
+    pub(crate) reason: Option<String>,
     candidate_sha256: Option<String>,
     #[serde(default)]
     learned: bool,
@@ -206,7 +211,10 @@ struct Entry {
     evidence_recorded: bool,
     /// Why its first agent got the job, or what the job waits for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    why: Option<String>,
+    pub(crate) why: Option<String>,
+    /// What its calls took. Its record says the same and is a hundred times as long.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub(crate) spent: Map<Spent>,
 }
 
 impl Entry {
@@ -223,6 +231,8 @@ impl Entry {
         let (writer, handoffs) = rec.route();
         self.writer = writer.map(str::to_owned);
         self.handoffs = handoffs;
+        // The steps beside a record say more only about a call that still runs.
+        self.spent = activity::spent(&activity::calls(rec, Path::new(""), false).0);
     }
 
     /// Whether it goes on by itself.
@@ -636,6 +646,8 @@ impl Queue<'_> {
     /// A view that has not read the notes.
     fn bare_view(&self, e: &Entry, ledger: &Ledger, active: bool) -> Result<Value> {
         let mut view = serde_json::to_value(e)?;
+        // The map answers for it. In a list of thousands it would only take time.
+        view.as_object_mut().map(|row| row.remove("spent"));
         // Only a call whose agent may still work is in there.
         let call = ledger.pending.get(&e.run);
         view["pending"] = json!(call.is_some());
@@ -994,6 +1006,7 @@ impl Queue<'_> {
             learned: false,
             evidence_recorded: false,
             why: None,
+            spent: Map::new(),
         };
         save(&stage.path().join("receipt.json"), &e)?;
         rename(stage.path(), &self.path(&id))?;
@@ -1124,6 +1137,30 @@ fn brief(report: &mut Value) {
         *job = row;
     }
     report["jobs"] = Value::Array(jobs);
+}
+
+/// Every job, or only one. Beside each is its state as its run and the ledger know it,
+/// which can be more than its receipt says.
+pub(crate) fn jobs(
+    state: &Path,
+    ledger: &Ledger,
+    only: Option<&str>,
+) -> Result<Vec<(Entry, String)>> {
+    let q = Queue::new(state);
+    let entries = match only {
+        Some(id) => vec![q.get_at(id, Some(ledger))?],
+        None => q.entries_at(&Default::default(), Some(ledger))?.0,
+    };
+    let active = q.consumer_active()?;
+    let known = spread(&entries, |e| -> Result<_> {
+        let row = match e.in_hand(ledger) {
+            true => q.bare_view(e, ledger, active)?["status"].take(),
+            false => json!(e.status),
+        };
+        Ok(row.as_str().context("invalid receipt status")?.to_owned())
+    });
+    let rows = entries.into_iter().zip(known);
+    rows.map(|(e, state)| Ok((e, state?))).collect()
 }
 
 /// A name for the job that does another one again. The app makes the same.

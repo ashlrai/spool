@@ -624,7 +624,7 @@ fn maintain(
         let found = fleet::parallel(&policy.hosts, |host| {
             let report = tools::check(state, pool, host, &policy.tools).ok()?;
             let newer = |(id, row): (String, tools::Tool)| {
-                (row.state == "available").then_some((
+                (row.state == "available" && !row.restarts()).then_some((
                     id,
                     row.current.clone()?,
                     row.available.clone()?,
@@ -803,7 +803,7 @@ pub fn run(pool: &Pool, state: &Path, cmd: Action) -> Result<Value> {
             let machines = fleet::parallel(&hosts, |host| {
                 match tools::check(state, pool, host, &tool) {
                     Ok(v) => json!(v),
-                    Err(_) => json!({"scan_failed":true}),
+                    Err(e) => json!({"scan_failed":true,"detail":e.to_string()}),
                 }
             });
             let releases = if spool {

@@ -3,12 +3,17 @@
 use crate::{
     fleet::{self, Snapshot},
     spec::{Map, Pool, hash, read, unique_map},
-    store::{lock, now, save},
+    store::{lock, now, save, saved},
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::Path,
+    time::{Duration, SystemTime},
+};
 
 const SCRIPT: &[u8] = include_bytes!("../../adapters/upkeep.py");
 pub const TOOLS: [&str; 18] = [
@@ -71,11 +76,18 @@ pub struct Tool {
     manager: String,
     pub state: String,
     detail: String,
+    /// Since when a newer version is known, or lies ready beside the app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    since: Option<u64>,
     #[serde(default)]
     observed_at: u64,
 }
 
 impl Tool {
+    /// The app itself brought the new version. It takes its place once the app ends.
+    pub fn restarts(&self) -> bool {
+        self.detail == "restart_to_update"
+    }
     fn valid(&self) -> bool {
         self.current.as_deref().is_none_or(version)
             && self.available.as_deref().is_none_or(version)
@@ -228,8 +240,15 @@ fn inspect(
             "unexpected update result"
         );
     }
-    for row in report.tools.values_mut() {
+    let old = Report::cached(state, pool, host).ok().flatten();
+    for (id, row) in &mut report.tools {
         row.observed_at = report.observed_at;
+        let before = old.as_ref().and_then(|old| old.tools.get(id));
+        let before = before.filter(|before| before.available == row.available);
+        let known = row.current.as_deref().zip(row.available.as_deref());
+        let waits = row.state == "available" || known.is_some_and(|(old, new)| newer(new, old));
+        let since = row.since.or_else(|| before?.since);
+        row.since = waits.then(|| since.unwrap_or(report.observed_at));
     }
     report.cache(state, pool, host)?;
     Ok(report)
@@ -261,6 +280,27 @@ pub fn waiting(state: &Path, pool: &Pool) -> usize {
         .flat_map(|report| report.tools.into_values())
         .filter(|tool| tool.state == "available")
         .count()
+}
+
+/// When everybody was last asked.
+const LOOKED: &str = "software-looked";
+
+/// Whether an hour has passed since then.
+pub fn due(state: &Path) -> bool {
+    let age = saved(&state.join(LOOKED)).and_then(|at| at.elapsed().ok());
+    age.is_none_or(|age| age >= Duration::from_secs(3600))
+}
+
+/// Know what waits on each computer without anybody asking. It changes nothing.
+pub fn look(pool: &Pool, state: &Path) -> Result<()> {
+    if due(state) {
+        fs::File::create(state.join(LOOKED))?.set_modified(SystemTime::now())?;
+        let _guard = super::using_tools(state)?;
+        fleet::parallel(&fleet::machines(pool), |host| {
+            check(state, pool, host, &[]).is_ok()
+        });
+    }
+    Ok(())
 }
 
 pub fn check(state: &Path, pool: &Pool, host: &str, tools: &[String]) -> Result<Report> {

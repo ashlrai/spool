@@ -113,6 +113,18 @@ impl Template {
                 root.display()
             )
         })?;
+        // A reviewed name must still land inside the root when it is a symlink.
+        for rel in mission.files.iter().chain(mission.writable.iter()) {
+            let canon = mission.root.join(rel).canonicalize().with_context(|| {
+                format!("discovery mission {} cannot find {}", source.display(), rel)
+            })?;
+            ensure!(
+                canon.starts_with(&mission.root),
+                "discovery mission {} keeps {} inside its root",
+                source.display(),
+                rel
+            );
+        }
         let files = mission.snapshot(base)?;
         ensure!(
             !mission.verify_hints.is_empty(),
@@ -564,6 +576,9 @@ impl Scanner<'_> {
         if !self.opts.plan
             && let Some(reason) = cap.blocked(t, target, s.mission.budget)
         {
+            return Ok(json!({"state":reason}));
+        }
+        if let Some(reason) = self.controls()? {
             return Ok(json!({"state":reason}));
         }
         let ids = match self.detect(&s) {

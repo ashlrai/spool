@@ -18,7 +18,8 @@ files change. All of this needs no account.
 
 `spool schema KIND` prints the exact form of a `pool`, `mission`, `batch`, `plan`,
 `discovery`, `improvement`, `checks`, `experiment`, `cycle`, `policy`,
-`observation`, `browser`, `request` or `reply`.
+`observation`, `browser`, `request` or `reply`. `spool schema map` prints the words of
+the [map](map.md).
 
 ## How commands answer
 

@@ -305,6 +305,24 @@ fn text_to_find_can_start_with_a_dash_on_the_command_line() {
 }
 
 #[test]
+fn app_names_match_case_insensitively_beyond_ascii() {
+    let project = Project::new();
+    let pool = project.path().join("pool.json");
+    let text = fs::read_to_string(&pool).unwrap();
+    fs::write(&pool, text.replace("build/Demo.app", "build/Caf\u{e9}.app")).unwrap();
+    let (_, _, why) = project.spool(&[
+        "hands",
+        "--worker",
+        "maker",
+        "--in",
+        ".",
+        "open",
+        "CAF\u{c9}",
+    ]);
+    assert!(why.contains("Build build/Caf\u{e9}.app first"), "{why}");
+}
+
+#[test]
 fn text_is_found_as_it_is_on_screen_and_not_as_it_is_printed() {
     let part = |role: &str, value: &str| view::Part {
         role: role.into(),
@@ -416,6 +434,47 @@ fn foreign_static_text_is_not_copied_into_an_unnamed_parent() {
     let shown = view::View::new(look, 200).show(None);
     assert!(!shown.contains("secret.txt"), "{shown}");
     assert!(shown.contains("a panel of macOS"), "{shown}");
+}
+
+#[test]
+fn a_row_in_a_group_keeps_its_lists_context_menu() {
+    let row = view::Part {
+        at: 4,
+        role: "Row".into(),
+        name: "Item 1".into(),
+        ..Default::default()
+    };
+    let group = view::Part {
+        at: 3,
+        role: "Group".into(),
+        kids: vec![row],
+        ..Default::default()
+    };
+    let table = view::Part {
+        at: 2,
+        role: "Table".into(),
+        does: vec!["ShowMenu".into()],
+        kids: vec![group],
+        ..Default::default()
+    };
+    let window = view::Part {
+        at: 1,
+        role: "Window".into(),
+        name: "Shop".into(),
+        kids: vec![table],
+        ..Default::default()
+    };
+    let look = view::Look {
+        windows: vec![window],
+        ..Default::default()
+    };
+    let view = view::View::new(look, 200);
+    let row = view
+        .lines
+        .iter()
+        .find(|l| l.part.role == "Row")
+        .expect("row");
+    assert_eq!(row.part.menu, Some(2));
 }
 
 /// A window with a field, a password, a popup, a button, a text, a page and a list

@@ -331,48 +331,35 @@ fn change(program: &str, args: &[&str]) -> Result<Option<String>> {
         .spawn()
         .context("could not run Tailscale")?;
     let stdout = child.stdout.take().context("missing Tailscale output")?;
-    let (send, lines) = mpsc::channel();
+    let (send, found) = mpsc::channel();
     thread::spawn(move || {
-        for line in BufReader::new(stdout.take(64 * 1024))
+        let approve = BufReader::new(stdout.take(64 * 1024))
             .lines()
             .map_while(Result::ok)
-        {
-            if send.send(line).is_err() {
-                break;
-            }
-        }
-    });
-    let end = Instant::now() + Duration::from_secs(20);
-    let approve = loop {
-        match lines.recv_timeout(end.saturating_duration_since(Instant::now())) {
-            Ok(line) => {
+            .find_map(|line| {
                 let line = line.trim();
-                if line.starts_with("https://login.tailscale.com/")
+                (line.starts_with("https://login.tailscale.com/")
                     && line.len() <= 512
-                    && line.bytes().all(|b| b.is_ascii_graphic())
-                {
-                    break Some(line.to_owned());
-                }
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => break None,
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                bail!("Tailscale did not answer. Open it and try again");
-            }
+                    && line.bytes().all(|b| b.is_ascii_graphic()))
+                .then(|| line.to_owned())
+            });
+        let _ = send.send(approve);
+    });
+    match found.recv_timeout(Duration::from_secs(20)) {
+        Ok(None) => {
+            ensure!(
+                child.wait()?.success(),
+                "Tailscale refused the change. Open it and check that you are signed in"
+            );
+            Ok(None)
         }
-    };
-    if approve.is_some() {
-        // It may be waiting for the approval. Asking again later is free.
-        let _ = child.kill();
-        let _ = child.wait();
-        return Ok(approve);
+        other => {
+            // It may be waiting for the approval. Asking again later is free.
+            let _ = child.kill();
+            let _ = child.wait();
+            other.map_err(|_| anyhow::anyhow!("Tailscale did not answer. Open it and try again"))
+        }
     }
-    ensure!(
-        child.wait()?.success(),
-        "Tailscale refused the change. Open it and check that you are signed in"
-    );
-    Ok(None)
 }
 
 fn connect(off: bool, port: u16) -> Result<Value> {
