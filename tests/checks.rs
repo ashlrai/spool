@@ -1504,6 +1504,19 @@ fn a_first_plan_list_shows_the_prepared_pytest_command() {
     );
 }
 
+#[test]
+fn a_first_plan_list_works_when_a_plan_is_already_there() {
+    let repo = Repo::new(
+        json!([{"id":"old","run":["true"],"needs":["a"]}]),
+        &[("Makefile", "test:\n\tcat a\n"), ("a", "\n")],
+    );
+    let before = fs::read(repo.root().join("checks.json")).unwrap();
+    let (ok, said) = repo.check(&["--write", "--list"]);
+    assert!(ok && said["status"] == "listed", "{said}");
+    assert_eq!(ids(&said), ["make-test"]);
+    assert_eq!(fs::read(repo.root().join("checks.json")).unwrap(), before);
+}
+
 fn holding(repo: &Repo) {
     repo.write("hold.sh", &repo.hold());
 }

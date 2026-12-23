@@ -912,7 +912,7 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
     let began = Instant::now();
     let at = repo.join(FILE);
     let free = fs::symlink_metadata(&at).is_err();
-    ensure!(free, "{FILE} is already here, and stays as it is");
+    ensure!(list || free, "{FILE} is already here, and stays as it is");
     for dir in ["passed", "logs", "objects"] {
         fs::create_dir_all(memory.join(dir))?;
     }
