@@ -1,5 +1,6 @@
 //! A local scheduler. Active workers own their frozen inputs. Operations on
 //! the queue lock are short, and the capacity ledger remains the final gate.
+mod along;
 mod placement;
 
 use super::*;
@@ -598,7 +599,7 @@ fn prepare(
                     "no_eligible_route"
                 } else {
                     // Time changes nothing about that, only a person.
-                    "no_agent_allowed"
+                    NOBODY
                 };
                 queue.defer(e, Status::Blocked, reason, Some(nobody.to_string()))?;
             } else {
@@ -950,10 +951,10 @@ struct Drain {
 }
 
 const MAX_PRODUCERS: usize = 4;
-const OTHER_POOL: &str = "Some jobs are skipped, because the pool changed after they were added. \
-                          Add them again\nwith new IDs, or undo the edit.";
-const POOL_CHANGED: &str =
-    "pool changed, restart the queue. For jobs added before, undo the edit or use new IDs";
+const NOBODY: &str = "no_agent_allowed";
+const OTHER_POOL: &str = "Some plans, finds or team messages are skipped, because they were approved \
+                          for the pool\nas it was. Approve them again, or undo the edit.";
+const POOL_CHANGED: &str = "pool changed, restart the queue. The jobs stay and go on";
 
 // An editor can leave the file missing or cut off for a moment while it saves.
 fn check_pool(path: &Path, digest: &str) -> Result<()> {
@@ -1291,7 +1292,11 @@ fn consume(
                     {
                         continue;
                     }
-                    let other = if e.identity.pool_sha256 != digest {
+                    if skipped.get(&e.id).is_some_and(|why| why == NOBODY) {
+                        continue;
+                    }
+                    let moved = e.identity.pool_sha256 != digest;
+                    let other = if moved && e.pinned() {
                         Some("pool_changed")
                     } else if let Some(binding) = &e.binding
                         && *binding != job_binding(&e, &opts.permissions, opts.learn)?
@@ -1305,6 +1310,20 @@ fn consume(
                     if e.binding.is_some() && calls.pending.contains_key(&e.run) {
                         queue.defer(&e, Status::Uncertain, "unconfirmed_dispatch", None)?;
                         continue;
+                    }
+                    if moved && other.is_none() {
+                        // A job can also come from a newer pool than that of this shift.
+                        check_pool(pool_path, &digest)?;
+                        let Some(next) = queue.take_along(&e, pool, &digest, opts)? else {
+                            let why = "Its agent left the pool, and nobody else in it may go on.";
+                            queue.defer(&e, Status::Blocked, NOBODY, Some(why.into()))?;
+                            skipped.insert(e.id, NOBODY.into());
+                            continue;
+                        };
+                        e = next;
+                        if e.identity.pool_sha256 != digest {
+                            continue;
+                        }
                     }
                     if e.binding.is_some() && (other.is_some() || e.status == Status::Running) {
                         e = queue.defer(

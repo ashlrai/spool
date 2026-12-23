@@ -955,12 +955,10 @@ impl Round<'_> {
                 Some(None)
             }
             Status::Running => None,
-            // Something stopped it, and nobody may ever try it again. The queue never
-            // goes on with a job from before the pool changed, and this shift not with
-            // one that began with other options. One whose agent asked something waits
-            // for the answer.
+            // Something stopped it, and nobody may ever try it again. This shift does not
+            // go on with one that began with other options. One whose agent asked something
+            // waits for the answer.
             _ if (entry.status == Status::Held && entry.reason.as_deref() != Some("asked"))
-                || entry.identity.pool_sha256 != hash(self.pool)?
                 || entry.reason.as_deref() == Some("requires_original_mode") =>
             {
                 self.q.control(job, false).is_ok().then_some(None)
@@ -1185,7 +1183,7 @@ impl Round<'_> {
                     let job = self.q.get(&change.job);
                     let change = &mut self.progress.log[index];
                     if job.is_ok_and(|j| j.status == Status::Cancelled && j.units == 0) {
-                        // Nobody had begun it when the pool changed, so nobody failed.
+                        // Somebody took it back before an agent had it, so nobody failed.
                         change.repairs = None;
                         change.turn(State::Overtaken);
                     } else if state == State::Writing {

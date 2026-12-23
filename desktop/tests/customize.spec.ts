@@ -261,6 +261,7 @@ test('fleet map threads meet their cards at every width',async({page,native})=>{
 test('lists and empty boxes look the same on every system',async({page,native})=>{
   createFleet(native.root)
   native.cli('queue','add','mission.json','--id','before-the-change')
+  native.cli('queue','cancel','before-the-change')
   const file=join(native.root,'pool.json')
   writeFileSync(file,readFileSync(file,'utf8').replace('"limit":100,','"limit":99,'))
   await native.trust(true)

@@ -115,8 +115,12 @@ export function sortedWindows(s:Snapshot,now:number){
   return Object.entries(s.windows).sort(([a,x],[b,y])=>Number(usedPercent(x,now)===null)-Number(usedPercent(y,now)===null)||
     (x.reset_at??x.expires_at??Infinity)-(y.reset_at??y.expires_at??Infinity)||a.localeCompare(b))
 }
+/** A step of a plan, a find and a message of a team are approved for one version of the pool.
+ * Any other job that is not over goes on after an edit. */
+export const ofPool=(s:Snapshot,j:Job)=>j.pool_sha256===s.pool_sha256||
+  !(j.plan||j.grant_sha256||j.team_sha256)&&[...waits,'running','held'].includes(j.status)
 export function currentJobs(s:Snapshot){
-  return s.queue.jobs.filter(j=>j.pool_sha256===s.pool_sha256)
+  return s.queue.jobs.filter(j=>ofPool(s,j))
 }
 const found=new WeakMap<Snapshot,Job[]>()
 /** Every agent asks for them, so thousands of jobs are looked through once for each snapshot. */
@@ -147,8 +151,8 @@ export function jobState(state:string){
 export const running=(s:Snapshot)=>s.queue.consumer_active||!!s.queue.kept
 /** Why such a queue cannot do its work now, though it is tried again and again. */
 export const failing=({queue:q}:Snapshot)=>q.consumer_active?null:q.kept?.error
-/** Nobody takes a job whose pool changed after it was added. */
-export const outdated=(s:Snapshot,j:Job)=>j.pool_sha256!==s.pool_sha256&&[...waits,'held'].includes(j.status)
+/** Nobody takes a job that was approved for the pool as it was. */
+export const outdated=(s:Snapshot,j:Job)=>!ofPool(s,j)&&[...waits,'held'].includes(j.status)
 /** Whether a person has to settle this job. */
 export const toReview=(s:Snapshot,j:Job)=>j.status==='held'||outdated(s,j)
 const answers:Record<string,string>={
@@ -157,7 +161,7 @@ const answers:Record<string,string>={
 }
 /** What the state of a job means and what to do about it. */
 export function jobSays(s:Snapshot,j:Job){
-  if(outdated(s,j))return 'The pool changed after it was added, so nobody takes it.'+(j.pending?'':' Cancel it, and add it again if you still want it.')
+  if(outdated(s,j))return 'It was approved for the pool as it was, so nobody takes it.'+(j.pending?'':' Cancel it, and approve it again if you still want it.')
   const {paused,hold}=s.queue,on=running(s)
   const again=paused?'It goes on when you allow new work.':on?'It goes on by itself.':'It goes on when you run the queue.'
   switch(j.status){

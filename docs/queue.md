@@ -46,6 +46,11 @@ not passed. The trace says so with `crashed`, also when the second run was fine.
 The queue keeps a copy of the files as they were when you added the job. Adding
 the same job again changes nothing. A changed job needs a new ID.
 
+You can edit `pool.json` at any time. The jobs that wait stay and get an agent from the
+new pool. One that is under way keeps what its agents wrote and goes on. If its agent is
+no longer there, somebody else goes on who may do the job. A running `queue work` ends
+when it sees the edit, so start it again.
+
 ## Keep going for hours
 
 ```sh
@@ -220,7 +225,7 @@ What only you can change is also in [your inbox](inbox.md), with a button for ea
 | --- | --- | --- |
 | `already_passing` | The check passed before anyone started | Write a check that fails without the change |
 | `blocked` with `no_agent_allowed` | Who could take it is off, not in the pool, or not allowed in this shift | Turn one on with `spool pool --on WORKER`, or start `queue work` with more permissions |
-| `blocked` with `no_eligible_route` | Nobody can take it | `spool queue status ID` gives the reason of each worker. Repair that. If you edited `pool.json`, add the job with a new ID. Otherwise do the same as for `paused` |
+| `blocked` with `no_eligible_route` | Nobody can take it | `spool queue status ID` gives the reason of each worker. Repair that. Then do the same as for `paused` |
 | `blocked` with `disk_full` | The computers that could take it have no space left | [See what takes the space](storage.md). It goes on by itself once there is room |
 | `blocked` with `signed_out` | An agent that could take it is signed out | Sign in to it there, then run `spool access --refresh`. A running queue also finds out by itself, after about ten minutes |
 | `paused` | It waits for capacity | With `--for-seconds` it goes on by itself. Otherwise start `queue work` again later |
@@ -229,7 +234,7 @@ What only you can change is also in [your inbox](inbox.md), with a button for ea
 | `held` with `asked` | Its agent has a question | [Answer it](inbox.md) |
 | `uncertain` | A call broke off, and its agent may still work | The same as for `paused`. It goes on once [that agent has ended](protocol.md#settle-an-uncertain-call) |
 | `interrupted` | `queue work` ended in the middle | Start it again |
-| `queued`, but `queue work` answers `pool_changed` under **Skipped** | You edited the pool after adding the job | Restart a running `queue work` and add the job with a new ID. `spool queue cancel ID` drops the old one |
+| `queued`, but `queue work` answers `pool_changed` under **Skipped** | It is a step of a plan, a find or a message of a team. Those are approved for the pool as it was | Undo the edit, or cancel it with `spool queue cancel ID` and approve it again |
 
 ## When an agent hangs or only fails
 

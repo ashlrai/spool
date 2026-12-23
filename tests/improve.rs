@@ -678,9 +678,9 @@ fn not_repaired() -> Factory {
 #[test]
 fn a_repair_that_nobody_began_is_no_failed_try() {
     let f = faulty();
-    for limit in [80, 81] {
+    for _ in 0..2 {
         assert_eq!(f.pass()["faults"]["open"], 1);
-        f.new_pool(limit);
+        f.take_back();
     }
     let done = f.pass();
     assert_eq!(
@@ -1610,16 +1610,19 @@ fn edit(path: &Path, change: impl Fn(&mut Value)) {
 }
 
 impl Factory {
-    /// The queue goes on with no job from before.
-    fn new_pool(&self, limit: u64) {
-        let pool = self.root().join("pool.json");
-        edit(&pool, |pool| pool["groups"]["ann"]["limit"] = json!(limit));
+    /// A person takes back the job that waits.
+    fn take_back(&self) {
+        let queue = self.json(&["queue", "status"]);
+        let jobs = queue["jobs"].as_array().unwrap().iter();
+        let mut waits = jobs.filter(|job| job["status"] == "queued");
+        let id = waits.next().unwrap()["id"].as_str().unwrap();
+        self.json(&["queue", "cancel", id]);
     }
 }
 
 #[test]
 fn a_job_that_no_shift_goes_on_with_is_not_waited_for() {
-    for why in ["pool", "options", "held"] {
+    for why in ["options", "held"] {
         let f = Factory::new();
         f.pass();
         let jobs = || -> Vec<_> {
@@ -1631,35 +1634,47 @@ fn a_job_that_no_shift_goes_on_with_is_not_waited_for() {
             panic!("one change to an area at a time")
         };
         let receipt = old.join("receipt.json");
-        if why == "pool" {
-            f.new_pool(80);
-        } else {
-            // So the queue leaves what a shift with other options began, and what
-            // something stopped before its agent got it.
-            let (status, reason) = match why {
-                "options" => ("paused", "requires_original_mode"),
-                _ => ("held", "execution_error"),
-            };
-            let becomes = |status: &str, reason: &str| {
-                edit(&receipt, |job| {
-                    job["status"] = json!(status);
-                    job["reason"] = json!(reason);
-                });
-            };
-            if why == "held" {
-                // A person can still answer this one.
-                becomes("held", "asked");
-                f.pass();
-                let old: Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
-                assert_eq!(old["status"], "held");
-            }
-            becomes(status, reason);
+        // So the queue leaves what a shift with other options began, and what
+        // something stopped before its agent got it.
+        let (status, reason) = match why {
+            "options" => ("paused", "requires_original_mode"),
+            _ => ("held", "execution_error"),
+        };
+        let becomes = |status: &str, reason: &str| {
+            edit(&receipt, |job| {
+                job["status"] = json!(status);
+                job["reason"] = json!(reason);
+            });
+        };
+        if why == "held" {
+            // A person can still answer this one.
+            becomes("held", "asked");
+            f.pass();
+            let old: Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
+            assert_eq!(old["status"], "held");
         }
+        becomes(status, reason);
         assert_eq!(f.round()["landed"], 1, "{why}");
         assert_eq!(jobs().len(), 3, "the old job, a new one and its review");
         let old: Value = serde_json::from_slice(&fs::read(receipt).unwrap()).unwrap();
         assert_eq!(old["status"], "cancelled");
     }
+}
+
+#[test]
+fn an_edit_of_the_pool_ends_no_change() {
+    let f = Factory::new();
+    f.pass();
+    edit(&f.root().join("pool.json"), |pool| {
+        pool["groups"]["ann"]["limit"] = json!(80);
+    });
+    let done = f.round();
+    assert_eq!(
+        (&done["landed"], &done["overtaken"]),
+        (&json!(1), &json!(0))
+    );
+    let jobs = fs::read_dir(f.root().join(".spool/queue/jobs")).unwrap();
+    assert_eq!(jobs.count(), 2, "the change and its review");
 }
 
 #[test]
@@ -3363,7 +3378,7 @@ fn an_issue_that_fits_nowhere_waits_for_an_area() {
 fn an_issue_whose_job_nobody_began_goes_again() {
     let f = with_issues(&[issue(12, "An empty list fails", &["mean"])]);
     f.pass();
-    f.new_pool(80);
+    f.take_back();
     let done = f.round();
     assert_eq!(
         (&done["landed"], &done["overtaken"]),

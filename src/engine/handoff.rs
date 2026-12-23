@@ -35,14 +35,17 @@ pub(super) fn out(rec: &Record, key: &str, step: u8, role: &str) -> bool {
 }
 
 // The mission and pool are pinned, so a route the plan did not exclude can
-// only lose its authority when a resume omits a permission.
+// only lose its authority when a resume omits a permission. A queued job can
+// come to a new pool, but never to a shift with other permissions.
 fn was_planned(rec: &Record, name: &str) -> bool {
-    rec.events.iter().any(|e| {
-        e["event"] == "plan"
-            && e["detail"]["excluded"]
-                .as_object()
-                .is_some_and(|excluded| !excluded.contains_key(name))
-    })
+    let moved = rec.events.iter().any(|e| e["event"] == "pool_changed");
+    !moved
+        && rec.events.iter().any(|e| {
+            e["event"] == "plan"
+                && e["detail"]["excluded"]
+                    .as_object()
+                    .is_some_and(|excluded| !excluded.contains_key(name))
+        })
 }
 
 fn saved_writer(rec: &Record, step: u8) -> Result<Option<(&str, &Reply)>> {

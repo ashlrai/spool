@@ -204,6 +204,8 @@ fn needed(rec: &Record) -> Vec<(&str, u64, bool)> {
         match e["event"].as_str().unwrap_or("") {
             "handoff" => (step, action) = (d["step"].as_u64(), d["action"].as_str().unwrap_or("")),
             "dispatch" if helped(d) => return vec![],
+            // Its first agent left the pool, so the record names another one.
+            "pool_changed" if !d["original_action"].is_null() => return vec![],
             "dispatch" => {
                 if d["step"].as_u64() != step {
                     (step, action) = (d["step"].as_u64(), &rec.action);
