@@ -128,7 +128,7 @@ export const brandTones = {
   webflow: 'color',
   whatsapp: 'color',
   aider: 'mono',
-  bob: 'mono',
+  'ibm-bob': 'mono',
   codebuddy: 'mono',
   conductor: 'mono',
   crush: 'color',

@@ -202,7 +202,7 @@ From the makers themselves
 The shapes are unmodified and scaled to a common size. Each belongs to
 its maker, and those in one color follow the application theme.
 
-  bob.svg                 bob.svg, which IBM gave to the ACP registry
+  ibm-bob.svg             bob.svg, which IBM gave to the ACP registry
   poolside.svg            poolside.svg, which Poolside gave to the ACP registry
   qoder.svg               qoder.svg, which Qoder gave to the ACP registry
   stakpak.svg             stakpak.svg, which Stakpak gave to the ACP registry

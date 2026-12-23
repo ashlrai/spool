@@ -449,7 +449,7 @@ spool pool --connect opencode --project /absolute/path/to/repository
 | [Crush](https://github.com/charmbracelet/crush) | `crush` |  |
 | [Qoder](https://docs.qoder.com/cli/acp) | `qoder` |  |
 | [CodeBuddy](https://www.workbuddy.ai/docs/cli/acp) | `codebuddy` |  |
-| [Bob](https://bob.ibm.com/docs/shell/features/acp) | `bob` |  |
+| [IBM Bob](https://bob.ibm.com/docs/shell/features/acp) | `ibm-bob` |  |
 | [Poolside](https://github.com/poolsideai/pool) | `poolside` |  |
 | [Stakpak](https://github.com/stakpak/agent) | `stakpak` |  |
 

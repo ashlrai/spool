@@ -36,7 +36,7 @@
   {"id": "crush", "name": "Crush", "maker": "Charm", "mark": "crush", "kind": "acp", "program": "crush", "args": ["acp"], "keep": ["~/.config/crush", "~/.local/share/crush"], "docs": "https://github.com/charmbracelet/crush"},
   {"id": "qoder", "name": "Qoder", "mark": "qoder", "kind": "acp", "program": "qoder", "args": ["--acp"], "keep": ["~/.qoder"], "docs": "https://docs.qoder.com/cli/acp"},
   {"id": "codebuddy", "name": "CodeBuddy", "maker": "Tencent", "mark": "codebuddy", "kind": "acp", "program": "codebuddy", "args": ["--acp"], "keep": ["~/.codebuddy"], "docs": "https://www.workbuddy.ai/docs/cli/acp"},
-  {"id": "bob", "name": "Bob", "maker": "IBM", "mark": "bob", "kind": "acp", "program": "bob", "args": ["acp"], "keep": ["~/.bob"], "docs": "https://bob.ibm.com/docs/shell/features/acp"},
+  {"id": "ibm-bob", "name": "IBM Bob", "maker": "IBM", "mark": "ibm-bob", "kind": "acp", "program": "bob", "args": ["acp"], "keep": ["~/.bob"], "docs": "https://bob.ibm.com/docs/shell/features/acp"},
   {"id": "poolside", "name": "Poolside", "mark": "poolside", "kind": "acp", "program": "pool", "args": ["acp"], "keep": ["~/.config/poolside"], "docs": "https://github.com/poolsideai/pool"},
   {"id": "stakpak", "name": "Stakpak", "mark": "stakpak", "kind": "acp", "program": "stakpak", "args": ["acp"], "keep": ["~/.stakpak"], "docs": "https://github.com/stakpak/agent"},
   {"id": "claude-duet", "name": "Claude Duet", "maker": "Anthropic", "mark": "claude-duet", "kind": "persistent", "also": ["duet"], "needs": "Connect GitHub to it in its app", "docs": "https://support.claude.com/en/articles/17631495-get-started-with-claude-duet"},
