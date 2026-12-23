@@ -269,15 +269,19 @@ def brew_version(tool, raw):
     return version(tool, label)
 
 
+def bundle_info(path, tool):
+    info = plistlib.loads(bounded(path / "Contents/Info.plist"))
+    require(info.get("CFBundleIdentifier") == APPS[tool][1])
+    return info, version(tool, info.get("CFBundleShortVersionString"))
+
+
 def mac_app(tool):
-    title, bundle, _, token = APPS[tool]
+    title, _, _, token = APPS[tool]
     path = MAC_APPS / (title + ".app")
     if not path.exists():
         return None
     require(path.is_dir() and not path.is_symlink())
-    info = plistlib.loads(bounded(path / "Contents/Info.plist"))
-    require(info.get("CFBundleIdentifier") == bundle)
-    current = version(tool, info.get("CFBundleShortVersionString"))
+    _, current = bundle_info(path, tool)
     if token:
         for prefix in BREW_ROOTS:
             folder = prefix / "Caskroom" / token
@@ -311,11 +315,8 @@ def downloaded(install):
     for app, mark, root in apps:
         # What an earlier update left behind is not newer, and one that comes in can be half there.
         with suppress(Exception):
-            plist = app / "Contents/Info.plist"
-            require(plist.resolve(strict=True).is_relative_to(root.resolve(strict=True)))
-            info = plistlib.loads(bounded(plist))
-            require(info.get("CFBundleIdentifier") == bundle)
-            new = version(install.tool, info.get("CFBundleShortVersionString"))
+            require((app / "Contents/Info.plist").resolve(strict=True).is_relative_to(root.resolve(strict=True)))
+            _, new = bundle_info(app, install.tool)
             if number(new) > number(install.current):
                 ready.append((number(new), new, int(mark.stat().st_mtime)))
     return max(ready)[1:] if ready else None
@@ -1168,14 +1169,13 @@ def stage_app(install, archive, stage, cwd):
 
 def check_bundle(path, tool, target, cwd):
     current_user(path, directory=True)
-    info = plistlib.loads(bounded(path / "Contents/Info.plist"))
-    _, bundle, team, _ = APPS[tool]
-    require(info.get("CFBundleIdentifier") == bundle and info.get("CFBundleShortVersionString") == target)
+    info, current = bundle_info(path, tool)
+    require(current == target)
     program = info["CFBundleExecutable"]
     require(re.fullmatch(r"[A-Za-z0-9 _.-]+", program) and program not in {".", ".."})
     executable = path / "Contents/MacOS" / program
     current_user(executable)
-    signed(path, bundle, team, cwd)
+    signed(path, *APPS[tool][1:3], cwd)
     command(["/usr/bin/codesign", "--verify", "--deep", "--strict", path], cwd, timeout=25)
     # A first Gatekeeper assessment of a universal app can take over 25s
     # on a low-power Mac. Keep the assessment mandatory and bounded.
