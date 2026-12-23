@@ -569,6 +569,9 @@ impl Scanner<'_> {
         {
             return Ok(json!({"state":reason}));
         }
+        if let Some(reason) = self.controls()? {
+            return Ok(json!({"state":reason}));
+        }
         let ids = match self.detect(&s) {
             Ok(Detection::Clean) => {
                 self.clean.insert(index, job);

@@ -978,3 +978,26 @@ fn discovery_refusals_name_the_mission_and_missing_requirement() {
         assert!(!stderr.contains(other), "{stderr}");
     }
 }
+
+#[test]
+fn stopping_during_a_check_skips_remaining_targets() {
+    let d = suite(&[(&["a"], 1), (&["b"], 1), (&["c"], 1)], 3, 3);
+    d.prepend(
+        "whole.py",
+        r#"
+if sys.argv[3] == "a":
+    (root / 'started').touch()
+    while not (root / 'release').exists(): time.sleep(.02)
+"#,
+    );
+    let report = thread::scope(|scope| {
+        let scan = scope.spawn(|| d.run(SUITE));
+        wait_until(|| d.root().join("started").exists());
+        assert_eq!(d.run(&["stop"])["stop_requested"], false);
+        d.write("release", "");
+        scan.join().unwrap()
+    });
+    assert_eq!(report["status"], "stopped");
+    assert_eq!(d.read("checks"), "a\n");
+    assert_eq!(d.run(SUITE)["counts"], json!({"queued":3}));
+}
