@@ -72,7 +72,7 @@ pub fn run(options: Options, pool: &Path) -> Result<Value> {
 /// waits for this and never fails with it.
 pub(crate) fn remember(path: &Path, pool: &Pool) {
     if let Ok(file) = record(path, pool) {
-        if !file.exists() {
+        if read::<Factory>(&file).is_err() {
             let _ = write(&file, path, None);
         }
         docs::seen();
@@ -183,7 +183,7 @@ impl Factory {
             let label = self.tail(*parts);
             let others = all.iter().filter(|one| one.pool != self.pool);
             let mut names = others.map(|one| one.name.clone().unwrap_or_else(|| one.tail(*parts)));
-            names.any(|name| name == label)
+            names.any(|name| name == label || (label == "pool" && name == "My factory"))
         };
         let most = self.place().components().count();
         let label = self.tail((1..most).find(|parts| !taken(parts)).unwrap_or(most));

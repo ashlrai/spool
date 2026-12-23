@@ -34,7 +34,7 @@ const MAX_HOSTS: usize = 32;
 // Mac on battery with its lid closed still sleeps. No program can prevent that.
 // A login banner may end without a newline, so the script starts a new line.
 // Each start sets its own tag, so text from anywhere else cannot be an answer.
-const HOLD: &str = r#"echo; k="echo spool$tag held; read -r word || sleep ${linger:-0}"; if command -v systemd-inhibit >/dev/null 2>&1; then for w in :handle-lid-switch ""; do systemd-inhibit --what=idle:sleep$w --who=Spool --why=Working --mode=block /bin/sh -c "$k" && exit; done; echo spool$tag refused; elif [ -x /usr/bin/caffeinate ]; then exec /usr/bin/caffeinate -i -m -s /bin/sh -c "$k"; else echo spool$tag unsupported; fi"#;
+const HOLD: &str = r#"echo; k="echo spool$tag held; read -r word || sleep ${linger:-0}"; if command -v systemd-inhibit >/dev/null 2>&1; then for w in :handle-lid-switch ""; do systemd-inhibit --what=idle:sleep$w --who=Spool --why=Working --mode=block /bin/sh -c "$k"; s=$?; [ $s -eq 0 ] || [ $s -gt 128 ] && exit $s; done; echo spool$tag refused; elif [ -x /usr/bin/caffeinate ]; then exec /usr/bin/caffeinate -i -m -s /bin/sh -c "$k"; else echo spool$tag unsupported; fi"#;
 
 // How long a holder gets to hear the word before Spool kills it.
 const GRACE: Duration = Duration::from_secs(1);
@@ -210,11 +210,11 @@ fn watch(
         let first = loop {
             let wait = GRACE.min(deadline.saturating_duration_since(Instant::now()));
             let reply = lines.recv_timeout(wait);
-            if reply != Err(RecvTimeoutError::Timeout)
-                || Instant::now() >= deadline
-                || !running(slot)
-            {
+            if reply != Err(RecvTimeoutError::Timeout) || Instant::now() >= deadline {
                 break reply;
+            }
+            if !running(slot) {
+                break lines.try_recv().map_err(|_| RecvTimeoutError::Disconnected);
             }
         };
         if first.as_deref() == Ok("held") {

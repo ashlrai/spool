@@ -41,6 +41,11 @@ def unique(items):
     return obj
 
 
+def run(cmd, env=None, timeout=10, **opts):
+    env = {"PATH": "/usr/bin:/bin"} if env is None else env
+    return subprocess.run(cmd, stderr=subprocess.DEVNULL, cwd="/", env=env, timeout=timeout, **opts)
+
+
 def packet(args, action, reviewed=None):
     check(action in ("preview", "claim"))
     cmd = [str(args.spool), "--pool", str(args.pool), "bus", "--expect-pool",
@@ -48,8 +53,7 @@ def packet(args, action, reviewed=None):
     if action == "claim":
         cmd.extend(["--expect", args.expect])
     try:
-        completed = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                   stderr=subprocess.DEVNULL, cwd="/", env={}, timeout=10, check=False)
+        completed = run(cmd, env={}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
     except (OSError, subprocess.TimeoutExpired):
         raise Hold("engine_unavailable") from None
     check(completed.returncode == 0, "local_hold")
@@ -81,9 +85,7 @@ def available(name):
         return False
     # A missing Shortcut must not consume the only claim.
     try:
-        listed = subprocess.run([SHORTCUTS, "list"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, cwd="/", env={"PATH": "/usr/bin:/bin"},
-                                timeout=10, check=False)
+        listed = run([SHORTCUTS, "list"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
     except (OSError, subprocess.TimeoutExpired):
         return False
     return listed.returncode == 0 and name.encode("utf-8") in listed.stdout.splitlines()
@@ -114,10 +116,8 @@ def bridge(args):
 
     result = {"state": "submitted", "id": args.id, "shortcut": "uncertain"}
     try:
-        run = subprocess.run([SHORTCUTS, "run", name], input=claimed["text"].encode("utf-8"),
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                             cwd="/", env={"PATH": "/usr/bin:/bin"}, timeout=60, check=False)
-        if run.returncode == 0:
+        if run([SHORTCUTS, "run", name], input=claimed["text"].encode("utf-8"),
+               stdout=subprocess.DEVNULL, timeout=60).returncode == 0:
             return 0, dict(result, shortcut="completed")
     except (Exception, KeyboardInterrupt):
         pass

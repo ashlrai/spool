@@ -582,3 +582,16 @@ print(json.dumps({"brief":"fix", "edits":{name:"good"}}))
         assert_eq!(d.checks("a"), 2);
     });
 }
+
+#[test]
+fn symlinked_discovery_dir_is_rejected() {
+    let d = Fixture::new();
+    d.profile("one", &["a"], 2);
+    let outside = d.0.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    let queue = d.0.path().join(".spool/queue");
+    fs::create_dir_all(&queue).unwrap();
+    std::os::unix::fs::symlink(&outside, queue.join("discovery")).unwrap();
+    d.invoke(&["work", "--feed", "a=one"], 2);
+    assert!(!outside.join("a.json").exists());
+}

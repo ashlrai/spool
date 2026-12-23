@@ -798,3 +798,26 @@ fn demo_with_missing_output_directory_skips_the_offline_worker() {
     let msg = reply["error"].as_str().unwrap();
     assert!(msg.contains("--out") && msg.contains("directory"), "{msg}");
 }
+
+#[cfg(unix)]
+#[test]
+fn verification_refuses_a_symlinked_answer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let seeds: Value = serde_json::from_str(SEEDS).unwrap();
+    cli(
+        root,
+        &["community", "prepare", "alias-1", "work", "--practice"],
+    );
+    let work = root.join("work");
+    let mission: Value =
+        serde_json::from_slice(&fs::read(work.join("mission.json")).unwrap()).unwrap();
+    let verify: Vec<String> = serde_json::from_value(mission["verify"].clone()).unwrap();
+    let outside = root.join("PRIVATE outside.json");
+    fs::write(&outside, seeds["alias-1"].to_string()).unwrap();
+    let fixture = work.join("case-alias-1.json");
+    fs::remove_file(&fixture).unwrap();
+    std::os::unix::fs::symlink(&outside, &fixture).unwrap();
+    let args: Vec<&str> = verify[1..].iter().map(String::as_str).collect();
+    assert_eq!(refusal(&work, &args), "expected a regular case file");
+}
