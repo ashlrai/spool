@@ -5,6 +5,7 @@
 .benefitStats{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(154px,100%),1fr));gap:24px;margin:24px 0;padding:16px 0;border-block:1px solid var(--rule)}
 .benefitStats strong,.benefitStats small{display:block;font-variant-numeric:tabular-nums}
 .benefitStats strong{padding:4px 0;font-size:22px;font-weight:550;letter-spacing:-.7px}
+.offers .rsRow{grid-template-columns:minmax(0,1fr) minmax(0,1.4fr) 136px}
 .grantUsage>p{font-size:13px;line-height:1.55;margin-top:8px}
 .grantCards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,316px),1fr));gap:16px;margin:16px 0;align-items:start}
 .grantCard{min-width:0;padding:16px}
