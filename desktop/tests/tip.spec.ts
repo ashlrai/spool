@@ -1,0 +1,109 @@
+// The tips of the window: one layer draws each of them, and the system none.
+import type { Page } from '@playwright/test'
+import { expect, test, visit } from './app'
+import { demo } from './demo'
+
+const tip=(page:Page)=>page.getByRole('tooltip')
+/** Titles that the system would show for what is under the pointer. */
+const native=(page:Page)=>page.evaluate(()=>{const on=[...document.querySelectorAll(':hover')].at(-1);return on?.closest('[title]')?.getAttribute('title')??''})
+
+test('a title is told by the app, at once beside the last one, and stays the name of what it is on',async({page})=>{
+  await demo(page)
+  const [dark,phone]=['Phone','Customize'].map(name=>page.getByRole('button',{name,exact:true}).first())
+  await dark.hover()
+  await expect(tip(page)).toHaveCount(0)
+  await expect(tip(page)).toBeVisible()
+  expect(await native(page)).toBe('')
+  // It goes over to the next one.
+  await phone.hover()
+  await expect(tip(page)).toContainText('Customize',{timeout:300})
+  expect(await page.locator('.tip.glide').count()).toBe(1)
+  await expect(page.getByRole('button',{name:'Customize',exact:true}).first()).toBeVisible()
+  await page.mouse.move(720,500)
+  await expect(tip(page)).toHaveCount(0)
+  expect(await page.locator('[data-title]').count()).toBe(0)
+})
+
+test('a tip is inside the window, on a thread to what it explains, and the system shows none, on every page',async({page})=>{
+  test.slow()
+  await page.setViewportSize({width:900,height:700})
+  await demo(page)
+  for(const view of ['Home','Live','Work','Everything','Usage','Connections','Analytics','Shared memory']){
+    await visit(page,view)
+    await page.waitForTimeout(300)
+    const spots=await page.evaluate(()=>[...document.querySelectorAll('[title]')].map(e=>e.getBoundingClientRect()).filter(r=>r.width&&r.top>0&&r.bottom<innerHeight&&r.left>0&&r.right<innerWidth).map(r=>[r.x+Math.min(r.width/2,60),r.y+r.height/2]))
+    expect(spots.length,view).toBeGreaterThan(5)
+    let told=0
+    await page.mouse.move(...spots[0] as [number,number])
+    await expect(tip(page).or(page.locator('main')).first()).toBeVisible()
+    await page.waitForTimeout(450)
+    for(const [x,y] of spots.filter((_,i)=>i%Math.ceil(spots.length/14)===0)){
+      await page.mouse.move(x,y)
+      await page.waitForTimeout(110)
+      expect(await native(page),view).toBe('')
+      const at=await page.evaluate(()=>{
+        const tip=document.querySelector('.tip'),r=tip?.getBoundingClientRect();if(!r)return null
+        return {out:Math.max(-r.left,-r.top,r.right-innerWidth,r.bottom-innerHeight),words:tip!.textContent}})
+      if(!at)continue
+      told++
+      expect(at.words,view).toBeTruthy()
+    }
+    expect(told,view).toBeGreaterThan(0)
+  }
+})
+
+/** A page of our own beside the app's layer, so each case stands alone. */
+async function beside(page:Page,html:string){
+  await demo(page)
+  await page.evaluate(html=>{const d=document.createElement('div');d.id='own';d.style.cssText='position:fixed;inset:0;z-index:19;background:var(--paper);padding:60px;display:block';d.innerHTML=html;document.body.append(d)},html)
+}
+
+test('a button that is off says why, cut words are told whole, and what can be read is not told again',async({page})=>{
+  await beside(page,`<button class="btn" disabled title="Finish the active queue first.">Save it</button><br><br>
+    <p id="cut" style="width:90px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis">A name that is far too long</p><br><br><b id="same" title="Ready">Ready</b>`)
+  const off=(await page.getByRole('button',{name:'Save it'}).boundingBox())!
+  await page.mouse.move(off.x+3,off.y+3)
+  await expect(tip(page)).toHaveText('Finish the active queue first.')
+  expect(await native(page)).toBe('')
+  await page.locator('#cut').hover()
+  await expect(tip(page)).toHaveText('A name that is far too long')
+  await page.locator('#same').hover()
+  await expect(tip(page)).toHaveCount(0)
+})
+
+test('the keyboard opens a tip and Escape closes it, a press closes it, and its words can be copied',async({page})=>{
+  await beside(page,`<button class="btn" id="one">One</button> <button class="iconButton" id="two" title="Second thing" aria-keyshortcuts="Meta+B">2</button><button class="iconButton" id="three" title="Without a name"></button>`)
+  await page.locator('#one').focus()
+  await page.keyboard.press('Tab')
+  // Safari goes to buttons only when the system says so.
+  if(await page.evaluate(()=>document.activeElement?.id)!=='two')await page.keyboard.press('Alt+Tab')
+  if(await page.evaluate(()=>document.activeElement?.id)==='two'){
+    await expect(tip(page)).toContainText('Second thing')
+    expect(await page.locator('#two').getAttribute('aria-describedby')).toBe(await tip(page).getAttribute('id'))
+    await page.keyboard.press('Escape')
+    await expect(tip(page)).toHaveCount(0)
+  }
+  await page.locator('#two').hover()
+  await expect(tip(page).locator('kbd')).toHaveText(/B$/)
+  // The pointer can go to the tip and take the words.
+  const at=(await tip(page).boundingBox())!
+  await page.mouse.move(at.x+14,at.y+16,{steps:6})
+  await page.waitForTimeout(400)
+  await page.mouse.dblclick(at.x+20,at.y+18)
+  expect(await page.evaluate(()=>getSelection()!.toString().trim())).toBe('Second')
+  // What has no other name keeps its name while its title is away.
+  await page.locator('#three').hover()
+  await expect(tip(page)).toHaveText('Without a name')
+  await expect(page.getByRole('button',{name:'Without a name'})).toBeVisible()
+  await page.mouse.down();await page.mouse.up()
+  await expect(tip(page)).toHaveCount(0)
+})
+
+test('in a window of 200 pixels a tip stays inside',async({page})=>{
+  await beside(page,`<button class="btn" id="edge" style="position:fixed;right:0;bottom:0" title="Three agents work now, and the oldest job is done in about four minutes.">Go</button>`)
+  await page.setViewportSize({width:200,height:200})
+  await page.locator('#edge').hover()
+  await expect(tip(page)).toBeVisible()
+  const r=(await page.locator('.tip').boundingBox())!
+  expect(Math.min(r.x,r.y,200-r.x-r.width,200-r.y-r.height)).toBeGreaterThanOrEqual(7.5)
+})

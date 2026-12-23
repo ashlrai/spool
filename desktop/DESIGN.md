@@ -50,6 +50,8 @@ closer. The mark, the letters and the colors are in
 | Line | At most 72 letters. |
 | Texts in one line | Never touch: 4 px between them, or a space. No dot between two facts: a comma, a column or room. |
 | Icons, marks | An icon 16 px, a mark 20, or 24 beside a dialog's name. In small text both 12 or 16. |
+| Tips | Write a `title`, `src/Tip.tsx` draws it. The first line is the name, each further line a fact, `NN% left` gets a bar, `aria-keyshortcuts` shows its key. For more than words, spread `useTip`. Never build another one. |
+| Movement | `--fast` for an answer, `--move` for what goes somewhere, `--slow` for what opens, all with `--ease`. |
 | Distance | 4, 8, 12, 16, 24, 32, 48 or 64 px. 1 or 2 may correct what the eye sees. |
 | To press | At least 28 px high. 44 on a phone. |
 | To try | 900 px wide and very wide, a phone of 320, text at 200%, only the keyboard, light, dim and dark. |
