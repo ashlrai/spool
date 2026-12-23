@@ -136,6 +136,7 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(self.worker.read_bytes(), OLD)
         self.assertEqual(list(self.folder.iterdir()), [self.worker])
         # The real answer comes from the list of processes.
+        together.outside(self, "ps")
         name = f"spool-home/worker-{os.getpid()}.py"
         with patch.object(peer, "WORKER", name.rpartition("/")[2]), patch.dict(os.environ, {"PATH": os.defpath}):
             self.assertFalse(self.works())

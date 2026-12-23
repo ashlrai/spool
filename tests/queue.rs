@@ -1021,6 +1021,10 @@ fn priority_skips_blocked_work_and_pause_and_cancellation_survive_restart() {
     q.add("high", &["a"], 200);
     q.add("removed", &["a"], 100);
     q.invoke(&["cancel", "removed"], 0);
+    // It had not begun, so it can come back as it was.
+    q.invoke(&["retry", "removed"], 0);
+    q.status("removed", "queued", 0);
+    q.invoke(&["cancel", "removed"], 0);
     q.invoke(&["pause"], 0);
     assert_eq!(q.json(&["status"])["paused"], true);
     q.json(&["work"]);

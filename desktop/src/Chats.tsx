@@ -91,7 +91,7 @@ export function Chats({app,on,leader}:{app:App;on:boolean;leader:boolean}){
   </div>
   return <div className="chats">
     <button type="button" className="link chatBack" onClick={back}><ArrowLeft size={14}/>All chat apps</button>
-    <div className="chatHead"><ServiceMark id={pick} size={26}/><h3>{info.name}</h3></div>
+    <div className="chatHead"><ServiceMark id={pick} size={24}/><h3>{info.name}</h3></div>
     {error&&<div className="errorBox" role="alert">{error}</div>}
     {!found&&!link?<form onSubmit={connect}>
       <ol className="chatSteps">{info.steps.map(s=><li key={s}>{s}</li>)}</ol>

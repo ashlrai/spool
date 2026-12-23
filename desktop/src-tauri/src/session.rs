@@ -190,6 +190,14 @@ impl Workspace {
         }
     }
 
+    /// Who gave all-in lets the leader act, too.
+    pub fn leads(&self, args: &mut Vec<&str>) {
+        self.flags(args);
+        if self.access.all_in {
+            args.push("--act");
+        }
+    }
+
     pub fn rolling<'a>(&'a self, args: &mut Vec<&'a str>) {
         for id in &self.access.rolling {
             args.extend(["--rolling-return", id.as_str()]);
