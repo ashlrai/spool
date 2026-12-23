@@ -62,6 +62,11 @@ export const runJob=(run:string)=>run.startsWith('q-')?run.slice(2):run.startsWi
 export const runName=(run:string)=>jobTitle(runJob(run))
 export function formatNum(n:number){return n.toLocaleString('en-US')}
 export function count(n:number,noun:string,many=noun+'s'){return formatNum(n)+' '+(n===1?noun:many)}
+/** Dollars, with cents only where they matter. The engine counts in millionths. */
+export function usd(micro:number){
+  const n=micro/1e6, digits=n>=100||!n?0:2
+  return n>0&&n<.01?'<$0.01':'$'+n.toLocaleString('en-US',{minimumFractionDigits:digits,maximumFractionDigits:digits})
+}
 export function duration(seconds:number):string{
   const n=Math.max(0,Math.floor(seconds))
   if(n>=86400)return Math.floor(n/86400)+'d '+Math.floor(n%86400/3600)+'h'
@@ -279,4 +284,4 @@ export function nextStatus(s:Snapshot){
   return q.stopping?'Draining':q.paused?'Paused':failing(s)?'Failing':running(s)?(q.counts.running?'Working':'Listening'):'Idle'
 }
 export const views:Record<Page,string> = { overview:'Home', live:'Live', queue:'Queue', changes:'Changes', agents:'Everything', usage:'Usage', models:'Models', compute:'Compute', integrations:'Connections',
-  routes:'Routes', memory:'Shared memory', network:'Network', analytics:'Analytics', improve:'Improve', updates:'Updates', community:'Contribute' }
+  routes:'Routes', memory:'Shared memory', network:'Network', analytics:'Analytics', spend:'Spend', improve:'Improve', updates:'Updates', community:'Contribute' }
