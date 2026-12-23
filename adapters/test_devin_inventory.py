@@ -385,6 +385,28 @@ class DevinCatalogTests(unittest.TestCase):
                     devin.permit(uid, preview=preview)
             self.assertEqual(load.call_count, 0)
 
+    def test_project_stops_once_hidden_variant_limit_is_exceeded(self):
+        raw = payload(
+            *(
+                family(f"f{i}", *({"model_uid": "bad/uid"} for _ in range(1000)))
+                for i in range(100)
+            )
+        )
+        calls = 0
+        real = devin.NAME
+
+        def fullmatch(label):
+            nonlocal calls
+            calls += 1
+            return real.fullmatch(label)
+
+        with (
+            patch.object(devin, "NAME", SimpleNamespace(fullmatch=fullmatch)),
+            self.assertRaises(ValueError),
+        ):
+            devin.project(raw, "max")
+        self.assertEqual(calls, 8202)
+
 
 class DevinCommandTests(unittest.TestCase):
     def setUp(self):

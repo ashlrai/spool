@@ -103,10 +103,11 @@ def project(raw, plan):
                     price = PRICE.get(cost, "unknown") if isinstance(cost, str) else "unknown"
                     tiers.setdefault(price, []).append(uid)
                     continue
+            require(hidden < 8192)
             hidden += 1
         if tiers:
             rows.append({"id": name, "tiers": tiers})
-    require(rows and hidden <= 8192)
+    require(rows)
     return dict(version=1, observed_at=int(time.time()), plan=plan, families=rows, other=hidden)
 
 
