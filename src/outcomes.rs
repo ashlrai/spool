@@ -249,11 +249,15 @@ fn add(state: &Path, lines: &[Line]) -> Result<()> {
     if file.metadata()?.len() > 0 {
         file.seek(SeekFrom::End(-1))?;
         let mut last = [0];
-        if file.read(&mut last)? == 1 && last[0] != b'\n' {
+        let read = file.read(&mut last)?;
+        crate::io_counts::read(read);
+        if read == 1 && last[0] != b'\n' {
             text.insert(0, '\n');
         }
     }
-    Ok(file.write_all(text.as_bytes())?)
+    file.write_all(text.as_bytes())?;
+    crate::io_counts::written(text.len());
+    Ok(())
 }
 
 /// Remember how a finished job went.
@@ -459,6 +463,7 @@ impl History {
         file.seek(SeekFrom::Start(from))?;
         let mut raw = vec![];
         file.take(MOST).read_to_end(&mut raw)?;
+        crate::io_counts::read(raw.len());
         let whole = raw.iter().rposition(|b| *b == b'\n').map_or(0, |n| n + 1);
         self.read = from + whole as u64;
         // A damaged line costs only what it said.

@@ -118,7 +118,7 @@ pub(crate) fn forecast(
         .filter(|id| !choice.excluded.contains_key(*id))
         .map(|id| (id.clone(), Samples::default()))
         .collect();
-    let (mut entries, unreadable) = queue.entries(&BTreeSet::new())?;
+    let (mut entries, unreadable) = queue.entries()?;
     entries.retain(|e| {
         e.evidence_recorded
             && matches!(e.status, Status::Verified | Status::Failed)
