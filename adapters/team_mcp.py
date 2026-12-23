@@ -330,10 +330,7 @@ class Native:
         self.public_stamp = None
         self.public_cache = {}
 
-    def call(self, name, fields, cancelled, checked=None):
-        catalog = TOOLS if self.proposal is None else PROPOSAL
-        require(name in catalog and (self.contribute or catalog[name][0] in READS))
-        command, body = checked or arguments(name, fields, self.actor, self.proposal)
+    def call(self, command, body, fields, cancelled):
         public = command[0] in PUBLIC
         argv = [self.spool, "--pool", self.pool, *([] if public else ["team", "--expect-pool", self.scope]), *command]
         require(program(self.spool) and self.spool.resolve(strict=True) == self.spool
@@ -444,10 +441,10 @@ class Server:
             work = self.jobs.get()
             if work is None:
                 return
-            request_id, modern, name, fields, cancelled, checked = work
+            request_id, modern, name, fields, cancelled, (command, body) = work
             try:
                 if not cancelled.is_set() and not self.disconnected:
-                    view = self.native.call(name, fields, cancelled, checked)
+                    view = self.native.call(command, body, fields, cancelled)
                     text = view if isinstance(view, str) else encode(view).decode("utf8")
                     value = dict(isError=False, content=[dict(type="text", text=text)])
                     if self.structured and text is not view:
