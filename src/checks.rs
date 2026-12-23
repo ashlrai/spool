@@ -1192,14 +1192,33 @@ pub(crate) struct Kept {
     _guard: File,
 }
 
+const PROOF_BUILD: &str = "proof-tree";
+
 impl Kept {
     fn proof_copy(&self) -> std::io::Result<tempfile::TempDir> {
-        tempfile::tempdir_in(&self.dir)
+        tempfile::tempdir_in(self.list.with_extension(""))
+    }
+
+    pub(crate) fn take_proof(memory: &Path, keep: &[String]) -> Result<Self> {
+        Self::take_slot(memory, PROOF_BUILD, keep, Some("checkout"))
+    }
+
+    pub(crate) fn proof_time(&self, name: String) -> PathBuf {
+        self.list.with_file_name(name + ".time")
     }
 
     /// The first folder nobody else is using, cleared of what earlier checks
     /// left behind. Only `keep` survives.
     pub(crate) fn take(memory: &Path, name: &str, keep: &[String]) -> Result<Self> {
+        Self::take_slot(memory, name, keep, None)
+    }
+
+    fn take_slot(
+        memory: &Path,
+        name: &str,
+        keep: &[String],
+        checkout: Option<&str>,
+    ) -> Result<Self> {
         let base = memory.join("built").join(name);
         fs::create_dir_all(&base)?;
         for n in 0.. {
@@ -1207,13 +1226,14 @@ impl Kept {
             let Ok(guard) = lock(&base.join(format!("{n}.lock"))) else {
                 continue;
             };
-            let dir = base.join(n.to_string());
+            let slot = base.join(n.to_string());
+            let dir = checkout.map_or_else(|| slot.clone(), |name| slot.join(name));
             let list = base.join(format!("{n}.json"));
             // A build tool adds files for every change and rarely takes any
             // away. Grown to several times its first size, it starts again.
-            let (size, size_at) = (weight(&dir), dir.with_extension("size"));
+            let (size, size_at) = (weight(&dir), slot.with_extension("size"));
             match read::<u64>(&size_at) {
-                Ok(first) if size > 3 * first.max(1 << 30) => Self::remove(&dir)?,
+                Ok(first) if size > 3 * first.max(1 << 30) => Self::remove(&slot)?,
                 Err(_) if size > 0 => save(&size_at, &size)?,
                 _ => {}
             }
@@ -2103,11 +2123,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_proof_copy_cannot_resolve_packages_from_a_previous_checkout() {
+        let memory = tempfile::tempdir().unwrap();
+        let kept = Kept::take_proof(memory.path(), &[PACKAGES.into()]).unwrap();
+        let package = Path::new(PACKAGES).join("undeclared-fixture");
+        fs::create_dir_all(kept.dir.join(&package)).unwrap();
+        drop(kept);
+
+        let kept = Kept::take_proof(memory.path(), &[PACKAGES.into()]).unwrap();
+        assert!(kept.dir.join(&package).is_dir());
+        let copy = kept.proof_copy().unwrap();
+        assert_eq!(copy.path().parent(), kept.dir.parent());
+        assert!(
+            !copy
+                .path()
+                .ancestors()
+                .any(|dir| dir.join(&package).exists())
+        );
+    }
+
+    #[test]
     fn an_interrupted_proof_copy_goes_with_its_old_build() {
         let memory = tempfile::tempdir().unwrap();
-        let kept = Kept::take(memory.path(), crate::prove::KEPT, &[]).unwrap();
+        let kept = Kept::take_proof(memory.path(), &[]).unwrap();
         let copy = kept.proof_copy().unwrap().keep();
-        let build = kept.dir.clone();
+        let build = kept.list.with_extension("");
         fs::File::options()
             .write(true)
             .open(build.with_extension("lock"))
