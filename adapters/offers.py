@@ -26,7 +26,7 @@ def end_time(label, zone, now, *, pacific=False):
     """Resolve a yearless, minute-granularity promotional deadline."""
     require(isinstance(label, str) and 8 <= len(label) <= 40)
     parts = re.fullmatch(
-        r"([A-Z][a-z]{2} [1-9][0-9]?), ([0-9]{1,2})(:[0-9]{2})? ([AP]M) (\S+)",
+        r"([A-Z][a-z]{2} [1-9][0-9]?), ([1-9][0-9]?)(:[0-9]{2})? ([AP]M) (\S+)",
         plain_spaces(label)
     )
     require(parts)

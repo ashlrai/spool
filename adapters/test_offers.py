@@ -122,6 +122,7 @@ class OfferReaderTests(unittest.TestCase):
     def test_changed_contested_or_expired_dates_fail_closed(self):
         for update in (
             {"claim_by": "Dec 24, 2:59 AM EST"},
+            {"weekly_reset": "Dec 25, 02:59 AM EST"},
             {"weekly_reset": "Dec 25, 2:59 AM EDT"},
             {"weekly_reset": "Dec 25, 2:59 AM PT"},
             {"weekly_reset": "Dec 15, 2:59 AM EST"},
