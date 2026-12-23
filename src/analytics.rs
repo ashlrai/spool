@@ -291,7 +291,7 @@ impl Receipt {
                     }
                 }
                 "reply" | "quota_paused" | "unknown" | "edit_rejected" | "proposal_rejected"
-                | "worker_stopped" | "dispatch_declined" => {
+                | "worker_stopped" | "dispatch_declined" | "asked" => {
                     let (start, dispatch) = batch.context("missing dispatch")?;
                     ensure!(
                         d.step == dispatch.step

@@ -1,4 +1,5 @@
-//! Send a verified change back with what to do differently.
+//! Send a verified change back with what to do differently, or let a job that
+//! failed be tried again that way.
 //!
 //! The new job runs the frozen mission of the first one, so its change starts
 //! from the same files and replaces the earlier one. The comment is private,
@@ -9,8 +10,9 @@ use super::*;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Revision {
+    /// Empty like the patch if the first job failed and so left no change.
     pub(crate) candidate_sha256: String,
-    patch: String,
+    pub(crate) patch: String,
     text: String,
 }
 
@@ -32,6 +34,13 @@ impl Revision {
 
     /// What every call hears after the goal, with the earlier change if it fits.
     pub(crate) fn told(&self, patch: bool) -> String {
+        let text = self.text.replace('\n', "\n  ");
+        if self.patch.is_empty() {
+            return format!(
+                "\n\nAn earlier job with this goal failed. \
+                 The operator says what to do differently.\n- {text}"
+            );
+        }
         let shown = if patch {
             format!(
                 "Here it is as a Git diff of the files you were given. \
@@ -45,8 +54,7 @@ impl Revision {
             "\n\nAn earlier job reached this goal and its change passed the checks. {shown}\n\
              The operator sent it back. Make the whole change again on the files you were given. \
              Do what this comment asks and keep the rest. \
-             The same change again is not accepted.\n- {}",
-            self.text.replace('\n', "\n  ")
+             The same change again is not accepted.\n- {text}"
         )
     }
 }
@@ -68,20 +76,19 @@ pub(super) fn reason(rec: &Record) -> Option<&'static str> {
 fn unready(job: &str, status: &Status, first: Option<&str>) -> String {
     let status = serde_json::json!(status);
     let status = status.as_str().unwrap_or_default();
-    let next = match status {
-        "queued" | "blocked" | "paused" | "running" => {
+    let next = match (status, first) {
+        ("queued" | "blocked" | "paused" | "running", _) => {
             format!("To tell its next agent, use `spool queue note {job}`.")
         }
-        "failed" => match first {
-            Some(first) => format!(
-                "Send {first} back again with `spool queue revise {first} --id NEW`, \
-                 and say all that should change."
-            ),
-            None => "Add its mission again under a new ID, with the comment in the goal.".into(),
-        },
+        ("failed", Some(first)) => {
+            return format!(
+                "{job} is failed and left no change. Send {first} back again with \
+                 `spool queue revise {first} --id NEW`, and say all that should change."
+            );
+        }
         _ => format!("`spool queue status {job}` says more."),
     };
-    format!("only a verified job can be sent back, and {job} is {status}. {next}")
+    format!("only a verified or failed job can be sent back, and {job} is {status}. {next}")
 }
 
 impl Queue<'_> {
@@ -98,22 +105,30 @@ impl Queue<'_> {
         let entry = self.get(job)?;
         let row = serde_json::json!(entry);
         let first = row["revises"].as_str();
+        let failed = entry.status == Status::Failed && first.is_none();
         ensure!(
-            entry.status == Status::Verified,
+            failed || entry.status == Status::Verified,
             "{}",
             unready(job, &entry.status, first)
         );
-        self.check_verified(&entry)?;
+        if !failed {
+            self.check_verified(&entry)?;
+        }
         let mut snapshot = self.frozen(&entry)?;
         ensure!(
             snapshot.mission.family != "community-pace",
             "community cases run one fixed public request, so they cannot be sent back"
         );
-        let mission = self.path(job).join("mission.json");
-        let (before, after) = patch::verified(self.state, &mission, &entry.run)?;
+        let (mut candidate_sha256, mut patch) = Default::default();
+        if !failed {
+            let mission = self.path(job).join("mission.json");
+            let (before, after) = patch::verified(self.state, &mission, &entry.run)?;
+            candidate_sha256 = hash(&after)?;
+            patch = String::from_utf8(patch::diff(&before, &after)?)?;
+        }
         let revision = Revision {
-            candidate_sha256: hash(&after)?,
-            patch: String::from_utf8(patch::diff(&before, &after)?)?,
+            candidate_sha256,
+            patch,
             text,
         };
         snapshot.identity = Identity {

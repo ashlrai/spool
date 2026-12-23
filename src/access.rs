@@ -9,7 +9,7 @@ use crate::{
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{fs, path::Path};
 
 /// Each is also the name of its program. Cursor's is `cursor-agent`.
 pub(crate) const PROVIDERS: [&str; 17] = [
@@ -222,14 +222,33 @@ pub(crate) fn scan(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -
     })
 }
 
-/// Workers whose tool said a moment ago that nobody is signed in to it.
-pub(crate) fn signed_out(pool: &Pool, state: &Path) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    for row in scan(pool, state, &fleet::machines(pool), false).values() {
-        for tool in row["providers"].as_object().into_iter().flatten() {
-            if row["fresh"] == true && tool.1["state"] == "signed_out" {
-                let ids = tool.1["workers"].as_array().into_iter().flatten();
-                out.extend(ids.filter_map(Value::as_str).map(str::to_owned));
+/// A tool that said nobody is signed in to it, and the workers that need it.
+pub(crate) struct SignedOut {
+    pub(crate) tool: &'static str,
+    pub(crate) host: String,
+    pub(crate) workers: Vec<String>,
+    pub(crate) at: u64,
+    /// Whether it said so a moment ago.
+    pub(crate) fresh: bool,
+}
+
+/// What each tool said last. Only a person can change that, so it stands until
+/// somebody asks the tool again.
+pub(crate) fn signed_out(pool: &Pool, state: &Path) -> Vec<SignedOut> {
+    let mut out = vec![];
+    for (host, row) in scan(pool, state, &fleet::machines(pool), false) {
+        for tool in PROVIDERS {
+            let said = &row["providers"][tool];
+            let workers = said["workers"].as_array().into_iter().flatten();
+            let workers = workers.filter_map(Value::as_str).map(str::to_owned);
+            if said["state"] == "signed_out" {
+                out.push(SignedOut {
+                    tool,
+                    host: host.clone(),
+                    workers: workers.collect(),
+                    at: row["observed_at"].as_u64().unwrap_or(0),
+                    fresh: row["fresh"] == true,
+                });
             }
         }
     }

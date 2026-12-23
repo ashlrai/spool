@@ -1078,8 +1078,26 @@ fn brief(report: &mut Value) {
     report["jobs"] = Value::Array(jobs);
 }
 
+/// A name for the job that does another one again. The app makes the same.
+pub(crate) fn next_name(state: &Path, id: &str) -> String {
+    let first = match id.rsplit_once("-r") {
+        Some((first, n)) if n.parse::<u32>().is_ok() => first,
+        _ => id,
+    };
+    let first = match first.strip_prefix("find-") {
+        Some(hash) if discover::reserved(first) => format!("repair-{}", &hash[..8]),
+        _ => first[..first.len().min(88)].into(),
+    };
+    let jobs = state.join("queue/jobs");
+    let mut names = (2..).map(|n| format!("{first}-r{n}"));
+    names
+        .find(|name| !jobs.join(name).exists())
+        .expect("a name")
+}
+
 /// Keep historical receipts from an older pool revision out of the current
-/// backlog. Include metadata receipts only when explicitly requested.
+/// backlog. Without `include_jobs` only those are there that somebody may have
+/// to look at.
 pub(crate) fn activity(
     state: &Path,
     ledger: &Ledger,
@@ -1095,8 +1113,11 @@ pub(crate) fn activity(
     let mut last_verified = None;
     let mut all_counts = Map::<usize>::new();
     let mut jobs = Vec::new();
+    let lately = now().saturating_sub(crate::inbox::WEEK);
     for e in entries {
-        let row = if include_jobs || e.in_hand(ledger) {
+        let ended = e.status == Status::Failed || e.identity.revises.is_some();
+        let include = include_jobs || e.open() || ended && e.updated_at > lately;
+        let row = if include || e.in_hand(ledger) {
             q.view(&e, ledger, active)?
         } else {
             json!({"status":e.status,"units":e.units})
@@ -1114,7 +1135,7 @@ pub(crate) fn activity(
         } else if e.open() {
             other_pending += 1;
         }
-        if include_jobs {
+        if include {
             jobs.push(row);
         }
     }
@@ -1127,9 +1148,7 @@ pub(crate) fn activity(
         "other_pool_pending":other_pending + skipped.len(), "unreadable":unreadable.len()
     });
     q.computers(active, &mut report);
-    if include_jobs {
-        report["jobs"] = Value::Array(jobs);
-    }
+    report["jobs"] = Value::Array(jobs);
     Ok(report)
 }
 

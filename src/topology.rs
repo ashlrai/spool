@@ -2,6 +2,7 @@
 //! Capability discovery and account authorization stay independent.
 mod catalog;
 mod machines;
+pub(crate) use machines::title;
 
 use crate::{
     Permissions, compute,

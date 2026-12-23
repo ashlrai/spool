@@ -315,7 +315,8 @@ fn tries(rec: &Record) -> Vec<Try> {
                     *stopped = true;
                 }
             }
-            "quota_paused" | "dispatch_declined" | "unknown" => open = None,
+            // Its agent did nothing yet, so this says nothing about it.
+            "quota_paused" | "dispatch_declined" | "unknown" | "asked" => open = None,
             kind @ ("joined" | "check") => {
                 if let Some((mut t, noted, stopped)) = open.take() {
                     t.ms = t.ms.saturating_add(d["elapsed_ms"].as_u64().unwrap_or(0));

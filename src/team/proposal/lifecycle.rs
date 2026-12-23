@@ -18,7 +18,7 @@ pub(super) enum Status {
 pub(in crate::team) struct Record {
     pub(in crate::team) agent: String,
     agent_sha256: String,
-    created_at: u64,
+    pub(in crate::team) created_at: u64,
     request_sha256: String,
     pub(super) status: Status,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -80,7 +80,8 @@ pub enum Action {
         #[arg(long, default_value = "main")]
         id: String,
         area: String,
-        text: String,
+        /// Without it, read {"text":"…"} from stdin to keep it out of the process list.
+        text: Option<String>,
     },
     /// Stop handing out new improvements until you continue.
     Pause {
@@ -1234,6 +1235,38 @@ fn load(dir: &Path) -> Result<Progress> {
     }
 }
 
+/// Each loop here, why nothing of it can land and where its changes are.
+pub(crate) fn loops(state: &Path) -> Vec<Value> {
+    let folders = fs::read_dir(state.join("improve"));
+    let row = |folder: fs::DirEntry| {
+        let (name, p) = (folder.file_name(), load(&folder.path()).ok()?);
+        Some(json!({"id":name.to_str()?, "trouble":p.trouble, "delivery":p.delivery}))
+    };
+    let folders = folders.into_iter().flatten().flatten();
+    folders.filter_map(row).collect()
+}
+
+/// The loop that made this job and the area it is about, as its name has them.
+pub(crate) fn origin(loops: &[Value], job: &str) -> Option<(String, String)> {
+    let rest = job
+        .strip_prefix("improve-")
+        .or(job.strip_prefix("judge-"))?;
+    let part = |row: &Value| {
+        let name = row["id"].as_str()?;
+        let (area, serial) = rest
+            .strip_prefix(name)?
+            .strip_prefix('-')?
+            .rsplit_once('-')?;
+        serial.parse::<u64>().ok()?;
+        Some((name.to_owned(), area.to_owned()))
+    };
+    // One loop can be named like another with more at its end.
+    loops
+        .iter()
+        .filter_map(part)
+        .max_by_key(|(name, _)| name.len())
+}
+
 pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let id = match &action {
         Action::Run(Run { id, .. })
@@ -1265,7 +1298,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         Action::Idea { area, text, .. } => {
             fs::create_dir_all(&dir)?;
             // The runner owns the progress file. Ideas arrive beside it.
-            let text = line(&text, 2000);
+            let text = line(&text.map_or_else(notes::stdin, Ok)?, 2000);
             ensure!(text.len() > 3, "describe the idea");
             identifier(&area)?;
             let progress = load(&dir)?;

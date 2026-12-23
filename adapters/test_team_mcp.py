@@ -324,6 +324,7 @@ print(json.dumps(packet))
         self.native.call.assert_not_called()
         [send] = [t for t in listing["result"]["tools"] if t["name"] == "spool_team_send"]
         self.assertIn("reserved", send["description"])
+        self.assertIn("send operator 'Ask the operator:'", send["description"])
         allowed = self.exchange(call(3, "ack", id=relay),
                                 call(4, "send", id="answer", to="bob", reply_to=relay, text="hi"))
         self.assertEqual([p["result"]["isError"] for p in allowed], [False] * 2)

@@ -1,0 +1,1206 @@
+//! Everything that waits for a person, in one list. The command line, the app
+//! and the phone show what is made here. An answer runs a command that exists
+//! anyway, so it can do nothing that a person could not type.
+//!
+//! # An entry
+//!
+//! What has no value is left out.
+//!
+//! ```text
+//! id        the same for as long as it waits: its kind, a dash and a key
+//! kind      what it is. All of one kind can get the same answer at once.
+//! ask       what to do or to decide, in one sentence
+//! why       the reason, in one sentence
+//! from      who asks, unless it is Spool: a worker, a teammate, "leader"
+//! job       the job it is about
+//! account   the account it is about, by its ID
+//! provider  whose mark stands beside it: "claude", "codex", "grok"
+//! host      the computer it is about. "local" is this one.
+//! waiting   how many jobs wait for it
+//! since     when it began
+//! due       when it is too late, such as the end of a sign-in or of an offer
+//! doing     {says, since} while an answer that takes a while is carried out
+//! failed    why the last answer did not work
+//! answers   one for each button, the best first
+//! text      {label, run} where words of a person are an answer, too
+//! ```
+//!
+//! What is due within the hour comes first, then what most jobs wait for.
+//!
+//! # An answer
+//!
+//! It has an `id`, a `label`, `away` if it needs nobody at the computer, and one
+//! of these:
+//!
+//! - `run`, the arguments of a command of this program.
+//! - `open`, a page of the app or a link. Only a person can do it there.
+//! - Neither. There is nothing to do, and the entry goes for good.
+//!
+//! A command that takes a while has `doing` and `done`, the words for meanwhile
+//! and for afterwards. Spool looks again once it is over. An entry that is still
+//! there has `failed` then. For one that is gone, `done` of the list says so for
+//! some minutes. To sign in is
+//! `Answer::new("signin", "Sign in", &[…]).here().slow("Signing in…", "Grok works again.")`
+//! with a command that returns when the person is done or gave up.
+//!
+//! # A source
+//!
+//! Each is a method in `inbox/sources.rs`. It reads what Spool knows already,
+//! contacts nobody, and returns nothing once a thing is settled, however that
+//! came about. Nobody has to take an entry away.
+mod sources;
+use crate::{
+    overview,
+    queue::{improve, notes},
+    report, show,
+    spec::{Map, Mission, Pool, digest, read},
+    store::{now, save},
+    transport,
+};
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    cmp::Reverse,
+    collections::BTreeSet,
+    fmt::Write as _,
+    fs::{self, File},
+    io::Write as _,
+    path::Path,
+    process::{Command, Stdio},
+    sync::atomic::{AtomicBool, Ordering},
+    thread,
+    time::{Duration, Instant},
+};
+
+/// Set for every worker and all it starts. An agent must not answer for a person.
+pub(crate) const WORKER: &str = "SPOOL_WORKER";
+/// How an agent starts a question in an answer that has other text too.
+/// `adapters/worker.py` and `adapters/team_mcp.py` tell agents about it.
+pub(crate) const MARK: &str = "Ask the operator:";
+/// How a note begins that brings an answer.
+pub(crate) const ASKED: &str = "An agent asked: ";
+/// A question and its answer have to fit into one note.
+const MAX_QUESTION: usize = 800;
+const MAX_ANSWER: usize = 1000;
+const MAX_CHOICES: usize = 4;
+const MAX_CHOICE: usize = 80;
+/// How many questions of one asker can wait.
+const MAX_OPEN: usize = 3;
+pub(crate) const WEEK: u64 = 7 * 24 * 3600;
+/// How long Spool waits before it gives the same answer by itself once more.
+const PAUSES: [u64; 3] = [0, 600, 3600];
+const HOUR: u64 = 3600;
+/// A sign-in can take a person some minutes. What broke off meanwhile shows its
+/// answers again after that.
+const PATIENCE: u64 = 900;
+/// How long the list says that something worked.
+const NEWS: u64 = 300;
+
+const HELD: &str = "held";
+const FAILED: &str = "failed";
+const REVIEW: &str = "review";
+const QUESTION: &str = "question";
+const CLOSED: &str = "closed";
+const SCRIPT: &str = "script";
+const MESSAGE: &str = "message";
+const FAILING: &str = "failing";
+/// The kinds that a person can leave to Spool, and what it does then. Nothing
+/// that signs in, spends, sends, cancels or permits something is in here.
+const SAFE: [(&str, &str); 6] = [
+    (HELD, "Try a job that broke off again, up to three times."),
+    (
+        QUESTION,
+        "Tell agents to decide their questions themselves.",
+    ),
+    (FAILED, "Let failed jobs go."),
+    (REVIEW, "Let changes go that came back as you asked."),
+    (CLOSED, "Let closed pull requests go."),
+    (SCRIPT, "Keep the scripts that you changed."),
+];
+
+#[derive(clap::Args)]
+pub struct Options {
+    #[command(subcommand)]
+    action: Option<Action>,
+}
+
+#[derive(clap::Subcommand)]
+enum Action {
+    /// Give an answer: its number, its name or words of your own.
+    ///
+    /// Without ANSWER, read {"text":"…"} from stdin to keep it out of the process list.
+    Answer {
+        /// What it is for. Several that get the same answer are comma-separated.
+        id: String,
+        answer: Option<String>,
+    },
+    /// See what Spool answers by itself, or leave one kind to it.
+    Always {
+        /// One of the kinds in the list.
+        kind: Option<String>,
+        /// Ask a person again.
+        #[arg(long, requires = "kind")]
+        off: bool,
+    },
+}
+
+#[derive(clap::Args)]
+pub struct Asked {
+    /// What you need, and what you would do yourself.
+    ///
+    /// Without TEXT, read {"text":"…"} from stdin to keep it out of the process list.
+    text: Option<String>,
+    /// An answer to choose from. Repeat for up to four.
+    #[arg(long)]
+    choice: Vec<String>,
+    /// Who asks.
+    #[arg(long, default_value = "agent")]
+    from: String,
+}
+
+/// One thing that only a person can do or decide.
+#[derive(Serialize)]
+pub(crate) struct Entry {
+    /// The same for as long as this waits.
+    id: String,
+    kind: &'static str,
+    ask: String,
+    why: String,
+    /// Who asks, unless it is Spool.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    from: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    job: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    account: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provider: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    host: Option<String>,
+    waiting: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    since: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    due: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    doing: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failed: Option<String>,
+    answers: Vec<Answer>,
+    /// Where words are an answer, too.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<Field>,
+}
+
+#[derive(Clone, Serialize)]
+struct Answer {
+    /// What to type instead of its number.
+    id: String,
+    label: String,
+    /// The command for it. Without one there is nothing to do.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    run: Vec<String>,
+    /// The words that stand for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    says: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    doing: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    done: Option<String>,
+    /// Where a person does this, a page of the app or on the web. Spool cannot.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    open: Option<String>,
+    /// Whether it needs nobody at the computer.
+    away: bool,
+}
+
+#[derive(Clone, Serialize)]
+struct Field {
+    label: &'static str,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    run: Vec<String>,
+}
+
+fn words(run: &[&str]) -> Vec<String> {
+    run.iter().map(|word| (*word).into()).collect()
+}
+
+impl Answer {
+    fn new(id: &str, label: &str, run: &[&str]) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            run: words(run),
+            says: None,
+            doing: None,
+            done: None,
+            open: None,
+            away: true,
+        }
+    }
+
+    /// Only somebody at this computer can do or know that.
+    fn here(self) -> Self {
+        Self {
+            away: false,
+            ..self
+        }
+    }
+
+    /// What to say while it goes on, and once it helped.
+    fn slow(self, doing: &str, done: impl Into<String>) -> Self {
+        Self {
+            doing: Some(doing.into()),
+            done: Some(done.into()),
+            ..self
+        }
+    }
+
+    /// A person looks at it there, or with this command.
+    fn open(label: &str, place: &str, run: &[&str]) -> Self {
+        Self {
+            open: Some(place.into()),
+            away: place.starts_with("https://"),
+            ..Self::new("open", label, run)
+        }
+    }
+
+    /// Nothing to do. The entry just goes.
+    fn go(label: &str) -> Self {
+        Self::new("go", label, &[])
+    }
+
+    /// What an agent hears when nobody wants to be asked.
+    fn yourself(field: &Field) -> Self {
+        Self {
+            run: field.run.clone(),
+            says: Some(
+                "Decide this yourself, within what you may already do, and say how you decided."
+                    .into(),
+            ),
+            ..Self::new("yourself", "You decide", &[])
+        }
+    }
+}
+
+impl Entry {
+    fn new(kind: &'static str, key: &str, ask: impl Into<String>, why: impl Into<String>) -> Self {
+        Self {
+            id: format!("{kind}-{key}"),
+            kind,
+            ask: ask.into(),
+            why: why.into(),
+            from: None,
+            job: None,
+            account: None,
+            provider: None,
+            host: None,
+            waiting: 0,
+            since: None,
+            due: None,
+            doing: None,
+            failed: None,
+            answers: vec![],
+            text: None,
+        }
+    }
+
+    fn order(&self, now: u64) -> impl Ord + use<> {
+        let due = self.due.unwrap_or(u64::MAX);
+        let calm = due > now + HOUR;
+        (
+            calm,
+            Reverse(self.waiting),
+            due,
+            self.since.unwrap_or(u64::MAX),
+        )
+    }
+
+    /// An answer by its number, its name or what it says.
+    fn answer(&self, said: &str) -> Option<&Answer> {
+        let said = said.trim().to_lowercase();
+        let number = said.parse().ok().and_then(|n: usize| n.checked_sub(1));
+        let named = |a: &&Answer| a.id == said || a.label.to_lowercase() == said;
+        number
+            .and_then(|n| self.answers.get(n))
+            .or_else(|| self.answers.iter().find(named))
+    }
+
+    /// What Spool answers where it may.
+    fn own(&self) -> Option<&Answer> {
+        let can = |a: &&Answer| a.open.is_none();
+        self.answer("yourself").or(self.answers.iter().find(can))
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Question {
+    /// A worker, a teammate or any other name.
+    pub(crate) from: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) job: Option<String>,
+    /// Its job does nothing before the answer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) waits: bool,
+    text: String,
+    choices: Vec<String>,
+    at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    answer: Option<(u64, String)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum State {
+    Doing,
+    Done,
+    Failed,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Book {
+    questions: Map<Question>,
+    /// The kinds that Spool answers by itself.
+    always: BTreeSet<String>,
+    /// What a person let go, and when.
+    gone: Map<u64>,
+    /// How often Spool gave an answer by itself, and when it last did.
+    tries: Map<(usize, u64)>,
+    /// How the last answer goes or went, what to say about it, and since when.
+    runs: Map<(State, String, u64)>,
+}
+
+impl Book {
+    fn load(state: &Path) -> Result<Self> {
+        let path = state.join("inbox.json");
+        Ok(if path.try_exists()? {
+            read(&path)?
+        } else {
+            Self::default()
+        })
+    }
+
+    fn edit<T>(state: &Path, change: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        fs::create_dir_all(state)?;
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(state.join("inbox.lock"))?;
+        lock.lock()?;
+        let mut book = Self::load(state)?;
+        let done = change(&mut book)?;
+        let at = now();
+        book.questions.retain(|_, q| match q.answer {
+            Some((answered, _)) => at < answered + WEEK,
+            None => at < q.at + 4 * WEEK,
+        });
+        book.gone.retain(|_, went| at < *went + 52 * WEEK);
+        book.tries.retain(|_, (_, last)| at < *last + WEEK);
+        book.runs.retain(|_, (_, _, last)| at < *last + WEEK);
+        save(&state.join("inbox.json"), &book)?;
+        Ok(done)
+    }
+
+    fn tried(&self, id: &str) -> (usize, u64) {
+        self.tries.get(id).copied().unwrap_or_default()
+    }
+
+    /// What goes on for it right now, and since when.
+    fn doing(&self, id: &str) -> Option<(&str, u64)> {
+        match self.runs.get(id) {
+            Some((State::Doing, says, at)) if now() < at + PATIENCE => Some((says, *at)),
+            _ => None,
+        }
+    }
+
+    /// Whether Spool still takes care of it without a person.
+    fn covers(&self, entry: &Entry) -> bool {
+        self.always.contains(entry.kind) && self.tried(&entry.id).0 < PAUSES.len()
+    }
+
+    fn kinds(&self) -> Vec<Value> {
+        let row = |(kind, says)| json!({"kind":kind,"says":says,"on":self.always.contains(kind)});
+        SAFE.into_iter().map(row).collect()
+    }
+}
+
+/// What waits for a person, as a part of the status.
+pub(crate) fn list(pool: &Pool, state: &Path, data: &Value) -> Value {
+    // A damaged file must not hide the status.
+    let book = Book::load(state).unwrap_or_default();
+    let mut entries = sources::all(pool, state, &book, data);
+    entries.retain(|e| !book.covers(e) && !book.gone.contains_key(&e.id));
+    for entry in &mut entries {
+        if book.always.contains(entry.kind) {
+            entry.why += &format!(" Spool tried {} times by itself.", PAUSES.len());
+        }
+        let doing = book.doing(&entry.id);
+        entry.doing = doing.map(|(says, since)| json!({"says":says,"since":since}));
+        // The same can come back later. What failed before it began says nothing.
+        if let Some((State::Failed, why, at)) = book.runs.get(&entry.id)
+            && entry.since.is_none_or(|since| since <= *at)
+        {
+            entry.failed = Some(why.clone());
+        }
+    }
+    let at = now();
+    entries.sort_by_key(|e| e.order(at));
+    let fresh = |(state, _, last): &(State, String, u64)| *state == State::Done && at < last + NEWS;
+    let done = book.runs.iter().filter(|(_, run)| fresh(run));
+    let done = done.map(|(id, (_, says, at))| json!({"id":id,"says":says,"at":at}));
+    let done: Vec<_> = done.collect();
+    json!({"entries":entries,"done":done,"always":book.kinds()})
+}
+
+fn everything(pool: &Pool, state: &Path) -> Result<(Book, Vec<Entry>)> {
+    let data = overview::run(pool, state, overview::Options::offline())?;
+    let book = Book::load(state)?;
+    let entries = sources::all(pool, state, &book, &data);
+    Ok((book, entries))
+}
+
+/// The name of an answer, or a person's own words.
+pub(crate) enum Said {
+    Answer(String),
+    Words(String),
+}
+
+/// Give one answer to these entries. Somebody away from the computer can give
+/// only what needs nobody there.
+pub(crate) fn answer(
+    (pool, state, path): (&Pool, &Path, &Path),
+    ids: &str,
+    said: &Said,
+    away: bool,
+) -> Result<Value> {
+    let (book, mut wanted) = everything(pool, state)?;
+    let ids: Vec<_> = ids.split(',').map(str::trim).collect();
+    wanted.retain(|e| ids.contains(&e.id.as_str()) && !book.gone.contains_key(&e.id));
+    // One of several can be settled another way meanwhile.
+    ensure!(!wanted.is_empty(), "this is settled already");
+    let (mut done, mut failed) = (vec![], vec![]);
+    for entry in &wanted {
+        match give((pool, state, path), entry, said, away) {
+            Ok(()) => done.push(&entry.id),
+            Err(why) => failed.push(why),
+        }
+    }
+    let all = wanted.len();
+    match (failed.len(), failed.pop()) {
+        (_, None) => Ok(json!({"version":1,"answered":done})),
+        (1, Some(why)) if all == 1 => Err(why),
+        (some, Some(why)) => bail!("{some} of {all} did not work: {why}"),
+    }
+}
+
+fn give(
+    (pool, state, path): (&Pool, &Path, &Path),
+    entry: &Entry,
+    said: &Said,
+    away: bool,
+) -> Result<()> {
+    let picked = match said {
+        Said::Answer(name) => entry.answer(name),
+        Said::Words(_) => None,
+    };
+    let (Said::Answer(text) | Said::Words(text)) = said;
+    let (run, text) = match (picked, &entry.text) {
+        (Some(Answer { open: Some(_), .. }), _) => {
+            bail!("only you can do this. `spool inbox` says where")
+        }
+        (Some(answer), _) => {
+            ensure!(answer.away || !away, "do this on your computer");
+            (&answer.run, answer.says.as_deref())
+        }
+        (None, Some(field)) => (&field.run, Some(text.trim())),
+        (None, None) => {
+            let names: Vec<_> = entry.answers.iter().map(|a| a.id.as_str()).collect();
+            bail!("choose one of these answers: {}", names.join(", "))
+        }
+    };
+    let id = &entry.id;
+    Book::edit(state, |book| {
+        ensure!(book.doing(id).is_none(), "somebody does this already");
+        if let Some(doing) = picked.and_then(|a| a.doing.clone()) {
+            book.runs.insert(id.clone(), (State::Doing, doing, now()));
+        }
+        Ok(())
+    })?;
+    let done = picked.and_then(|a| a.done.as_ref());
+    let result = act(state, path, entry, run, text).and_then(|()| {
+        let left = |entries: &[Entry]| entries.iter().any(|e| e.id == *id);
+        let helped = done.is_none() || !left(&everything(pool, state)?.1);
+        ensure!(helped, "it still does not work");
+        Ok(())
+    });
+    Book::edit(state, |book| {
+        let said = match &result {
+            Ok(()) => done.map(|done| (State::Done, done.clone(), now())),
+            Err(why) => Some((State::Failed, why.to_string(), now())),
+        };
+        book.runs.remove(id);
+        book.runs.extend(said.map(|said| (id.clone(), said)));
+        if result.is_ok() {
+            book.tries.remove(id);
+        }
+        Ok(())
+    })?;
+    result
+}
+
+/// Do what an answer says. Its command gets the words on stdin.
+fn act(state: &Path, path: &Path, entry: &Entry, run: &[String], text: Option<&str>) -> Result<()> {
+    let question = entry.kind == QUESTION;
+    if let Some(text) = text {
+        ensure!(!text.is_empty(), "an answer needs some text");
+        ensure!(
+            !question || text.len() <= MAX_ANSWER,
+            "an answer can have {MAX_ANSWER} bytes, this one has {}",
+            text.len()
+        );
+    }
+    if !run.is_empty() {
+        let text = text.map(|text| match question && entry.job.is_some() {
+            // Every call starts without memory, so the answer brings the question.
+            true => format!("{ASKED}{}\nThe operator answers: {text}", entry.ask),
+            false => text.into(),
+        });
+        spool(path, run, text)?;
+    }
+    Book::edit(state, |book| {
+        match (book.questions.get_mut(&entry.id), text) {
+            (Some(question), Some(text)) => question.answer = Some((now(), text.into())),
+            _ if run.is_empty() => drop(book.gone.insert(entry.id.clone(), now())),
+            _ => {}
+        }
+        Ok(())
+    })
+}
+
+/// This program again, just as a person would start it.
+fn spool(path: &Path, run: &[String], text: Option<String>) -> Result<()> {
+    let mut command = Command::new(std::env::current_exe()?);
+    command
+        .current_dir(path.parent().context("pool folder")?)
+        .arg("--pool")
+        .arg(path)
+        .args(run)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let mut child = transport::spawn(&mut command)?;
+    if let (Some(mut stdin), Some(text)) = (child.stdin.take(), text) {
+        // One that stops before it reads says why below.
+        let _ = stdin.write_all(json!({"text":text}).to_string().as_bytes());
+    }
+    let out = child.wait_with_output()?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let said: Value = serde_json::from_slice(&out.stderr).unwrap_or_default();
+    bail!("{}", said["error"].as_str().unwrap_or("this did not work"))
+}
+
+/// Give the answers that a person left to Spool. A shift does this again and
+/// again, so a factory goes on without anybody.
+pub(crate) fn by_itself(pool: &Pool, state: &Path, path: &Path) -> Result<()> {
+    if Book::load(state)?.always.is_empty() {
+        return Ok(());
+    }
+    let (book, entries) = everything(pool, state)?;
+    for entry in entries.iter().filter(|e| book.covers(e)) {
+        let Some(answer) = entry.own() else { continue };
+        let (count, last) = book.tried(&entry.id);
+        // What would only go is not in the list anyway.
+        let idle = answer.run.is_empty() && answer.says.is_none();
+        let busy = book.doing(&entry.id).is_some();
+        if idle || busy || now() < last + PAUSES[count] {
+            continue;
+        }
+        // Counted first, so what breaks off here does not go on without end.
+        Book::edit(state, |book| {
+            Ok(book.tries.insert(entry.id.clone(), (count + 1, now())))
+        })?;
+        // What does not work comes to a person once the tries are used up.
+        let _ = act(state, path, entry, &answer.run, answer.says.as_deref());
+    }
+    Ok(())
+}
+
+/// Do that for as long as a shift goes on.
+pub(crate) fn follow(pool: &Pool, state: &Path, path: &Path, over: &AtomicBool) {
+    let mut next = Instant::now();
+    while !over.load(Ordering::Acquire) {
+        if Instant::now() >= next {
+            // No reason to end the shift. What went wrong stays in the list.
+            let _ = by_itself(pool, state, path);
+            next = Instant::now() + Duration::from_secs(30);
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Text from an agent, safe to show and short enough for a note.
+fn fit(text: &str, most: usize) -> String {
+    let text = show::plain(text.trim());
+    let mut end = text.len().min(most);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].trim_end().into()
+}
+
+impl Question {
+    fn new(from: &str, text: &str, choices: &[impl AsRef<str>]) -> Self {
+        let choices = choices.iter().map(|c| fit(c.as_ref(), MAX_CHOICE));
+        Self {
+            from: fit(from, MAX_CHOICE),
+            job: None,
+            waits: false,
+            text: fit(text, MAX_QUESTION),
+            choices: choices
+                .filter(|c| !c.is_empty())
+                .take(MAX_CHOICES)
+                .collect(),
+            at: now(),
+            answer: None,
+        }
+    }
+
+    /// The question in what an agent wrote, and the text before it. It starts in a
+    /// line with the mark. A choice in each line with a dash can follow it.
+    pub(crate) fn find<'t>(from: &str, text: &'t str) -> Option<(Self, &'t str)> {
+        let (mut at, mut found) = (0, None);
+        for line in text.split_inclusive('\n') {
+            let said = line.trim_start_matches([' ', '\t', '*', '_', '#', '>']);
+            let mark = said.get(..MARK.len());
+            if mark.is_some_and(|mark| mark.eq_ignore_ascii_case(MARK)) {
+                found = Some((at, at + line.len() - said.len() + MARK.len()));
+            }
+            at += line.len();
+        }
+        let (start, end) = found?;
+        let (mut words, mut choices, mut over) = (vec![], vec![], false);
+        for line in text[end..].lines().map(str::trim) {
+            match line.strip_prefix("- ") {
+                Some(choice) => choices.push(choice),
+                None if line.is_empty() => over = !words.is_empty(),
+                None if over || !choices.is_empty() => break,
+                None => words.push(line.trim_matches(['*', ' '])),
+            }
+        }
+        let found = Self::new(from, &words.join("\n"), &choices);
+        (!found.text.is_empty()).then(|| (found, text[..start].trim_end()))
+    }
+
+    /// Its choices, and one more. A choice has its number for a name. What it says
+    /// can be the number of another one, or private.
+    fn answers(&self, field: &Field, last: Answer) -> Vec<Answer> {
+        let choice = |(at, label): (usize, &String)| Answer {
+            run: field.run.clone(),
+            says: Some(label.clone()),
+            ..Answer::new(&(at + 1).to_string(), label, &[])
+        };
+        let choices = self.choices.iter().enumerate().map(choice);
+        choices.chain([last]).collect()
+    }
+
+    fn id(&self) -> String {
+        let key = json!([self.from, self.job, self.text, self.choices]).to_string();
+        format!("{QUESTION}-{}", &digest(key.as_bytes())[..12])
+    }
+
+    /// Put it in for a job, and say whether that waits for the answer. The
+    /// improvement loop never does. It has something else to go on with.
+    pub(crate) fn of(mut self, state: &Path, job: &str, waits: bool) -> Result<bool> {
+        self.waits = waits && improve::origin(&improve::loops(state), job).is_none();
+        self.job = Some(job.into());
+        let waits = self.waits;
+        self.put(state)?;
+        Ok(waits)
+    }
+
+    /// Put it in the inbox. An agent forgets what it asked before, so of a job
+    /// only the last question counts. Others find their answer with it.
+    pub(crate) fn put(self, state: &Path) -> Result<(String, Option<String>)> {
+        let id = self.id();
+        Book::edit(state, |book| {
+            let mine = |q: &Question| q.answer.is_none() && q.from == self.from;
+            // Asked again, it is open again.
+            book.gone.remove(&id);
+            if self.job.is_some() {
+                book.questions
+                    .retain(|_, q| q.job != self.job || q.answer.is_some());
+                book.questions.insert(id.clone(), self);
+            } else if !book.questions.contains_key(&id) {
+                ensure!(
+                    book.questions.values().filter(|q| mine(q)).count() < MAX_OPEN,
+                    "{MAX_OPEN} of your questions wait already. Go on without this one"
+                );
+                let own = book.always.contains(QUESTION);
+                let own = own.then(|| {
+                    Answer::yourself(&Field {
+                        label: "",
+                        run: vec![],
+                    })
+                    .says
+                });
+                let answer = own.flatten().map(|text| (now(), text));
+                book.questions
+                    .insert(id.clone(), Question { answer, ..self });
+            }
+            let answer = book.questions[&id].answer.clone();
+            Ok((id, answer.map(|(_, text)| text)))
+        })
+    }
+}
+
+/// The last answers this asker got, the newest first.
+pub(crate) fn answers(state: &Path, from: &str) -> Vec<Value> {
+    let book = Book::load(state).unwrap_or_default();
+    let mine = book.questions.into_values().filter(|q| q.from == from);
+    let answered = mine.filter_map(|q| q.answer.map(|(at, answer)| (at, q.text, answer)));
+    let mut answered: Vec<_> = answered.collect();
+    answered.sort_unstable_by(|a, b| b.cmp(a));
+    let row = |(at, asked, answer)| json!({"asked":asked,"answer":answer,"at":at});
+    answered.into_iter().take(MAX_OPEN).map(row).collect()
+}
+
+/// The list for a phone or a chat. Commands stay here, and nothing can be
+/// answered from away for a version of the pool that nobody reviewed.
+pub(crate) fn away(state: &Path, inbox: &Value, reviewed: bool) -> Value {
+    let rows = |row: &Value, key: &str| row[key].as_array().cloned().unwrap_or_default();
+    let entry = |entry: &Value| {
+        let keys = [
+            "id", "kind", "from", "job", "account", "provider", "host", "waiting", "since", "due",
+            "doing",
+        ];
+        let mut out = show::pick(entry, &keys);
+        // The rest are Spool's own words.
+        let theirs = [QUESTION, MESSAGE, FAILING].map(|kind| entry["kind"] == kind);
+        let theirs = theirs.contains(&true);
+        let clean = |text: &Value| match text.as_str() {
+            Some(text) if theirs => json!(unnamed(state, entry["job"].as_str(), text)),
+            _ => text.clone(),
+        };
+        let answer = |answer: &Value| {
+            let mut out = show::pick(answer, &["id", "open", "doing"]);
+            out["label"] = clean(&answer["label"]);
+            out["away"] = json!(reviewed && answer["away"] == true);
+            out
+        };
+        out["ask"] = clean(&entry["ask"]);
+        out["why"] = clean(&entry["why"]);
+        out["answers"] = rows(entry, "answers").iter().map(answer).collect();
+        if reviewed && entry["text"].is_object() {
+            out["text"] = show::pick(&entry["text"], &["label"]);
+        }
+        // What a command says can name a file as well.
+        if let Some(why) = entry["failed"].as_str() {
+            out["failed"] = json!(unnamed(state, None, why));
+        }
+        out
+    };
+    let changed = (!reviewed).then(|| Entry {
+        answers: vec![Answer::open("Allow this version", "pool", &[])],
+        ..Entry::new(
+            "pool",
+            "changed",
+            "Allow the new version of your pool file?",
+            "It changed since you allowed it, so nothing starts from here.",
+        )
+    });
+    let changed = changed.iter().map(|entry| json!(entry));
+    let rest = rows(inbox, "entries");
+    let entries: Vec<_> = changed.chain(rest.iter().map(entry)).collect();
+    json!({"entries":entries,"done":inbox["done"],"always":inbox["always"]})
+}
+
+/// What an agent wrote, without the names of files. A phone and a chat show none.
+pub(crate) fn unnamed(state: &Path, job: Option<&str>, text: &str) -> String {
+    let path = |job| state.join("queue/jobs").join(job).join("mission.json");
+    let mission = job.and_then(|job| read::<Mission>(&path(job)).ok());
+    let files = mission.map(|mission| mission.files).unwrap_or_default();
+    let named = |word: &str| {
+        let word = word.replace('\\', "/");
+        let mut word = word.as_str();
+        // A line or a column can follow it.
+        while let Some((name, at)) = word.rsplit_once(':')
+            && at.parse::<u32>().is_ok()
+        {
+            word = name;
+        }
+        let below = |long: &str, short: &str| {
+            let rest = long.strip_suffix(short);
+            rest.is_some_and(|rest| rest.is_empty() || rest.ends_with('/'))
+        };
+        // A file can be called "code". Not each word like that means it.
+        let plain = word.bytes().all(|b| b.is_ascii_lowercase());
+        let known = |file: &String| !plain && (below(file, word) || below(word, file));
+        let folder = |file: &String| {
+            let rest = file.strip_prefix(word);
+            rest.is_some_and(|rest| rest.starts_with('/'))
+        };
+        let (_, last) = word.rsplit_once('/').unwrap_or_default();
+        let (_, kind) = last.rsplit_once('.').unwrap_or_default();
+        files.iter().any(known)
+            || word.contains('/')
+                && !word.contains("://")
+                && (word.len() > 1 && word.starts_with(['/', '~', '.'])
+                    || word.get(1..3) == Some(":/")
+                    || kind.contains(char::is_alphabetic)
+                    || files.iter().any(folder))
+    };
+    let ends = |c: char| c.is_whitespace() || "\"'`“”‘’()[]{}<>,;|*".contains(c);
+    let mut out = String::new();
+    for part in text.split_inclusive(ends) {
+        let word = part
+            .trim_end_matches(ends)
+            .trim_end_matches(['.', ':', '!', '?']);
+        out += if !word.is_empty() && named(word) {
+            "a file"
+        } else {
+            word
+        };
+        out += &part[word.len()..];
+    }
+    out
+}
+
+/// Ask from outside of a job.
+pub fn ask(state: &Path, asked: Asked) -> Result<Value> {
+    ensure!(
+        std::env::var_os(WORKER).is_none(),
+        "end your answer with a line that starts with \"{MARK}\" instead"
+    );
+    let text = asked.text.map_or_else(notes::stdin, Ok)?;
+    let question = Question::new(&asked.from, &text, &asked.choice);
+    // Half a question could mean something else.
+    ensure!(
+        !question.text.is_empty() && text.trim().len() <= MAX_QUESTION,
+        "a question needs 1 to {MAX_QUESTION} bytes"
+    );
+    ensure!(
+        question.choices.len() == asked.choice.len()
+            && asked.choice.iter().all(|c| c.trim().len() <= MAX_CHOICE),
+        "a question can have {MAX_CHOICES} choices of up to {MAX_CHOICE} bytes"
+    );
+    let (id, answer) = question.put(state)?;
+    let message = match &answer {
+        Some(answer) => format!("The answer is: {answer}"),
+        None => "Your question is in the inbox. Go on with something else, and run the same \
+                 command again later to read the answer."
+            .into(),
+    };
+    Ok(json!({"version":1,"id":id,"answer":answer,"summary":message}))
+}
+
+pub fn run(pool: &Pool, state: &Path, path: &Path, options: Options) -> Result<Value> {
+    let by_a_person = || {
+        ensure!(
+            std::env::var_os(WORKER).is_none(),
+            "an agent cannot answer for a person"
+        );
+        Ok(())
+    };
+    match options.action {
+        None => {
+            let mut data = overview::run(pool, state, overview::Options::offline())?;
+            let mut inbox = data["inbox"].take();
+            inbox["version"] = json!(1);
+            inbox["as_of"] = data["as_of"].take();
+            Ok(inbox)
+        }
+        Some(Action::Answer { id, answer: said }) => {
+            by_a_person()?;
+            let said = match said {
+                Some(name) => Said::Answer(name),
+                None => Said::Words(notes::stdin()?),
+            };
+            answer((pool, state, path), &id, &said, false)
+        }
+        Some(Action::Always { kind: None, .. }) => {
+            Ok(json!({"version":1,"always":Book::load(state)?.kinds()}))
+        }
+        Some(Action::Always {
+            kind: Some(kind),
+            off,
+        }) => {
+            by_a_person()?;
+            always((pool, state, path), &kind, !off)
+        }
+    }
+}
+
+/// Leave a kind to Spool from now on, with all of it that waits, or take it back.
+pub(crate) fn always(
+    (pool, state, path): (&Pool, &Path, &Path),
+    kind: &str,
+    on: bool,
+) -> Result<Value> {
+    let safe = SAFE.map(|(kind, _)| kind);
+    ensure!(
+        safe.contains(&kind),
+        "Spool can answer only these by itself: {}",
+        safe.join(", ")
+    );
+    let kinds = Book::edit(state, |book| {
+        if on {
+            book.always.insert(kind.into());
+        } else {
+            book.always.remove(kind);
+        }
+        Ok(book.kinds())
+    })?;
+    if on {
+        by_itself(pool, state, path)?;
+    }
+    Ok(json!({"version":1,"always":kinds}))
+}
+
+/// The list for a person in a terminal.
+pub fn text(data: &Value) -> String {
+    let rows = |row: &Value, key: &str| row[key].as_array().cloned().unwrap_or_default();
+    let said = |row: &Value, key: &str| row[key].as_str().unwrap_or_default().to_owned();
+    let time = |from: u64, to: u64| report::countdown(to.saturating_sub(from));
+    let mut out = String::new();
+    if let Some(done) = data["answered"].as_array() {
+        let _ = writeln!(out, "Answered: {}.", done.len());
+    }
+    let entries = rows(data, "entries");
+    for done in rows(data, "done") {
+        let _ = writeln!(out, "{}\n", said(&done, "says"));
+    }
+    if data["entries"].is_array() && entries.is_empty() {
+        out += "Nothing needs you.\n\n";
+    }
+    for entry in &entries {
+        let ask = said(entry, "ask").replace('\n', "\n  ");
+        let _ = writeln!(out, "{ask}\n  {}", said(entry, "why"));
+        let at = |key: &str| entry[key].as_u64().zip(data["as_of"].as_u64());
+        let facts = [
+            entry["from"].as_str().map(|id| format!("from {id}")),
+            entry["job"].as_str().map(|id| format!("job {id}")),
+            at("since").map(|(at, now)| format!("for {}", time(at, now))),
+            at("due").map(|(at, now)| format!("due in {}", time(now, at))),
+            match entry["waiting"].as_u64() {
+                None | Some(0) => None,
+                Some(1) => Some("1 job waits".into()),
+                Some(n) => Some(format!("{n} jobs wait")),
+            },
+        ];
+        let facts: Vec<_> = facts.into_iter().flatten().collect();
+        if !facts.is_empty() {
+            let _ = writeln!(out, "  {}", facts.join(", "));
+        }
+        if let Some(doing) = entry["doing"]["says"].as_str() {
+            let _ = writeln!(out, "    {doing}\n");
+            continue;
+        }
+        if let Some(why) = entry["failed"].as_str() {
+            let _ = writeln!(out, "  Last try: {why}");
+        }
+        let id = said(entry, "id");
+        let mut ways: Vec<_> = rows(entry, "answers")
+            .iter()
+            .zip(1..)
+            .map(|(answer, at)| {
+                let run = rows(answer, "run");
+                let run = run.iter().filter_map(Value::as_str).collect::<Vec<_>>();
+                let how = match answer["open"].as_str() {
+                    Some(page) if run.is_empty() => page.to_owned(),
+                    Some(_) => format!("spool {}", run.join(" ")),
+                    None => format!("spool inbox answer {id} {at}"),
+                };
+                (said(answer, "label"), how)
+            })
+            .collect();
+        if let Some(label) = entry["text"]["label"].as_str() {
+            ways.push((label.into(), format!("spool inbox answer {id} \"…\"")));
+        }
+        let wide = ways.iter().map(|(label, _)| label.chars().count());
+        let wide = wide.max().unwrap_or(0);
+        for (label, how) in ways {
+            let _ = writeln!(out, "    {label:wide$}  {how}");
+        }
+        out.push('\n');
+    }
+    let taken: Vec<_> = rows(data, "always");
+    let taken: Vec<_> = taken.iter().filter(|row| row["on"] == true).collect();
+    if !taken.is_empty() {
+        out += "Spool does this by itself. Add --off to take one back:\n";
+    }
+    for row in taken {
+        let _ = writeln!(
+            out,
+            "    {}  spool inbox always {}",
+            said(row, "says"),
+            said(row, "kind")
+        );
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_question_is_found_wherever_an_agent_puts_it() {
+        let find = |text| {
+            let (q, before) = Question::find("a", text)?;
+            Some((q.text, q.choices.join("|"), before.to_owned()))
+        };
+        let some = |text: &str, choices: &str, before: &str| {
+            Some((text.to_owned(), choices.to_owned(), before.to_owned()))
+        };
+        assert_eq!(find("Ask the operator: Why?"), some("Why?", "", ""));
+        assert_eq!(
+            find("Done.\n\n> **ask the operator:** Which?\n\n- one\n- two\n\nThanks."),
+            some("Which?", "one|two", "Done.")
+        );
+        // It can begin on the next line and have several.
+        assert_eq!(
+            find("Ask the operator:\nWhich?\nI would take one.\n\nThat is all."),
+            some("Which?\nI would take one.", "", "")
+        );
+        // The last one counts, and only at the start of a line.
+        assert_eq!(
+            find("Ask the operator: One?\nAsk the operator: Two?"),
+            some("Two?", "", "Ask the operator: One?")
+        );
+        for text in [
+            "",
+            "Ask the operator:",
+            "I would ask the operator: no.",
+            "Ask",
+        ] {
+            assert_eq!(find(text), None, "{text}");
+        }
+        let long = format!(
+            "Ask the operator: {}\n{}",
+            "é".repeat(500),
+            "- x\n".repeat(9)
+        );
+        let (question, _) = Question::find("a", &long).unwrap();
+        assert_eq!(question.text, "é".repeat(400));
+        assert_eq!(question.choices.len(), MAX_CHOICES);
+        // It is shown in a terminal, too.
+        let (question, _) =
+            Question::find("a\u{1b}[2J", "Ask the operator: \u{1b}[31mRed?").unwrap();
+        assert!(!question.text.contains('\u{1b}') && !question.from.contains('\u{1b}'));
+    }
+
+    #[test]
+    fn what_an_agent_wrote_names_no_file_on_a_phone() {
+        let dir = tempfile::tempdir().unwrap();
+        let job = dir.path().join("queue/jobs/one");
+        fs::create_dir_all(&job).unwrap();
+        let mission = json!({"version":1,"family":"a","goal":"b","root":".","verify":["c"],
+            "files":["src/parse.rs","lib/a/b.rs","Makefile","code"],"writable":["code"],"budget":1,
+            "timeout_ms":1});
+        fs::write(job.join("mission.json"), mission.to_string()).unwrap();
+        let shown = |text| unnamed(dir.path(), Some("one"), text);
+        assert_eq!(
+            shown("May I change `src/parse.rs`, parse.rs:12:5 and the Makefile?"),
+            "May I change `a file`, a file and the a file?"
+        );
+        assert_eq!(
+            shown("It is in /etc/hosts, ~/notes, C:\\Users\\me and ./tests/new.py."),
+            "It is in a file, a file, a file and a file."
+        );
+        assert_eq!(
+            shown("https://example.test/app/src/parse.rs or lib/a?"),
+            "a file or a file?"
+        );
+        // Words stay as they are.
+        for text in [
+            "Should the code use Node.js 20.1 and/or 1.5/2?\n\n- (yes)  - \"no\"",
+            "See https://example.test/pull/7.",
+            "Is it ok: yes / no?",
+            "",
+        ] {
+            assert_eq!(shown(text), text);
+        }
+        assert_eq!(unnamed(dir.path(), None, "the Makefile"), "the Makefile");
+        assert_eq!(unnamed(dir.path(), None, "in a/b.rs"), "in a file");
+    }
+
+    #[test]
+    fn what_is_due_within_the_hour_comes_before_what_most_jobs_wait_for() {
+        let entry = |key: &str, waiting, since, due| Entry {
+            waiting,
+            since,
+            due,
+            ..Entry::new(HELD, key, "", "")
+        };
+        let at = 100_000;
+        let mut all = [
+            entry("late", 0, Some(1), Some(at + 2 * HOUR)),
+            entry("new", 1, Some(9), None),
+            entry("old", 1, Some(2), None),
+            entry("soon", 0, Some(9), Some(at + HOUR)),
+            entry("over", 0, Some(9), Some(at - 5)),
+            entry("many", 7, Some(9), None),
+        ];
+        all.sort_by_key(|entry| entry.order(at));
+        let order = all.map(|entry| entry.id.trim_start_matches("held-").to_owned());
+        assert_eq!(order, ["over", "soon", "many", "old", "new", "late"]);
+    }
+
+    #[test]
+    fn a_person_reads_what_to_type_for_each_answer() {
+        let report = json!({"as_of":1000,"entries":[
+            {"id":"held-one","kind":"held","job":"one","ask":"Try this job again?","why":"It broke.",
+                "waiting":1,"since":400,"answers":[
+                    {"id":"retry","label":"Try again","run":["queue","retry","one"],"away":true},
+                    {"id":"open","label":"Look","open":"job","run":["trace","q-one"],"away":false}]},
+            {"id":"question-1","kind":"question","from":"builder","ask":"Which?\nI like one.",
+                "why":"It goes on.","waiting":0,"answers":[],"text":{"label":"Answer"}},
+            {"id":"signin-a","kind":"signin","ask":"Sign in to A.","why":"It ends.","waiting":0,
+                "due":4600,"failed":"it still does not work","answers":[{"id":"done",
+                    "label":"I did","run":["access"],"away":true}]},
+            {"id":"signin-b","kind":"signin","ask":"Sign in to B.","why":"It ended.","waiting":0,
+                "doing":{"says":"Checking…","since":990},"answers":[{"id":"done",
+                    "label":"I did","run":["access"],"away":true}]}],
+            "done":[{"id":"signin-c","says":"C works again.","at":990}],
+            "always":[{"kind":"held","says":"Try again.","on":false},
+                {"kind":"script","says":"Keep the scripts.","on":true}]});
+        let told = "\
+C works again.
+
+Try this job again?
+  It broke.
+  job one, for 10m 0s, 1 job waits
+    Try again  spool inbox answer held-one 1
+    Look       spool trace q-one
+
+Which?
+  I like one.
+  It goes on.
+  from builder
+    Answer  spool inbox answer question-1 \"…\"
+
+Sign in to A.
+  It ends.
+  due in 1h 0m
+  Last try: it still does not work
+    I did  spool inbox answer signin-a 1
+
+Sign in to B.
+  It ended.
+    Checking…
+
+Spool does this by itself. Add --off to take one back:
+    Keep the scripts.  spool inbox always script
+";
+        assert_eq!(text(&report), told);
+        let none = json!({"entries":[],"always":[]});
+        assert_eq!(text(&none), "Nothing needs you.\n\n");
+        assert_eq!(text(&json!({"answered":["a","b"]})), "Answered: 2.\n");
+    }
+}

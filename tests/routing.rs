@@ -300,7 +300,7 @@ fn a_job_that_cannot_start_any_more_says_no_longer_what_it_waited_for() {
     let job = f.until(&two, |job| job["status"] == "blocked");
     assert_eq!(
         (&job["reason"], &job["why"]),
-        (&json!("no_eligible_route"), &json!(null))
+        (&json!("no_agent_allowed"), &json!(null))
     );
     fs::remove_file(f.root().join("hold")).unwrap();
     assert!(work.wait().unwrap().success());
