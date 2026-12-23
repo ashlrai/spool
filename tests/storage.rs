@@ -32,6 +32,8 @@ if "disk_available_bytes" in script:
     if args[3:] == ["--disk-only"]:
         (root / "disk-ready").touch()
     else:
+        if host == "local" and (root / "fail-sample").exists():
+            sys.exit(1)
         if host == "local" and (root / "gate-sample").exists():
             while not (root / "called").exists():
                 time.sleep(0.02)
@@ -632,6 +634,35 @@ fn local_disk_readiness_does_not_wait_for_the_compute_sample() {
 }
 
 #[test]
+fn a_failed_compute_reading_does_not_leave_a_drain_waiting_for_cleaning() {
+    let place = Place::new();
+    place.stand_ins();
+    place.disk("local", 1, 0);
+    place.disk("studio", 500, 0);
+    place.write("fail-sample", "");
+    place.add("mine", "here");
+    let mut shift = place.work(&[]);
+    until("local sweep", || {
+        place.sweeps().iter().any(|line| line.starts_with("local "))
+    });
+    let sweep = place
+        .sweeps()
+        .into_iter()
+        .find(|line| line.starts_with("local "))
+        .unwrap();
+    let needed = format!("--free {} ", 39 * GIB);
+    if !sweep.contains(&needed) {
+        place.json("pool", &["queue", "stop"]);
+    }
+    assert!(shift.wait().unwrap().success());
+    assert!(sweep.contains(&needed), "{sweep}");
+    let storage = fs::read(place.path("pool/.spool/queue/storage.json")).unwrap();
+    let storage: Value = serde_json::from_slice(&storage).unwrap();
+    assert_eq!(storage["local"]["status"], "full", "{storage}");
+    assert_eq!(place.job("mine"), (json!("blocked"), json!("disk_full")));
+}
+
+#[test]
 fn room_that_is_only_available_does_not_start_jobs_until_it_is_free() {
     let place = Place::new();
     place.stand_ins();
@@ -756,6 +787,7 @@ fn a_full_disk_of_a_peer_names_the_command_that_shows_what_can_go() {
     place.disk("local", 500, 0);
     place.disk("studio", 1, 0);
     place.add("mine", "here");
+    place.add("theirs", "there");
     let mut shift = place.work(&["--for-seconds", "60"]);
     let file = place.path("pool/.spool/queue/storage.json");
     until("command", || {
@@ -763,6 +795,8 @@ fn a_full_disk_of_a_peer_names_the_command_that_shows_what_can_go() {
             .unwrap_or_default()
             .contains("Run spool storage --host studio to see what can go.")
     });
+    until("peer job held", || place.job("theirs").1 == "disk_full");
+    assert_eq!(place.job("theirs").0, "blocked");
     place.json("pool", &["queue", "stop"]);
     assert!(shift.wait().unwrap().success());
 }
