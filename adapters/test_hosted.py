@@ -462,6 +462,13 @@ class ServiceTests(unittest.TestCase):
                 self.replies = [reply]
                 self.assertEqual(self.say(*args, "start")["url"], hosted.PAGES[maker])
 
+    def test_look_skips_non_dict_pull_request_entries(self):
+        self.replies = [(200, dict(status="exit", pull_requests=[None, "bad", dict(pr_url=PULL)]))]
+        self.assertEqual(self.say(*self.DEVIN, "look"), dict(version=1, state="ended", pull_request=PULL))
+        self.replies = [(200, dict(latestRunId="run-1")),
+                        (200, dict(status="FINISHED", git=dict(branches=[None, "main", dict(prUrl=PULL)])))]
+        self.assertEqual(self.say("grok", "look"), dict(version=1, state="ended", pull_request=PULL))
+
 
 if __name__ == "__main__":
     unittest.main()

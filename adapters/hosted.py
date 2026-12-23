@@ -211,7 +211,8 @@ def devin_look(args, job):
     detail = now.get("status_detail") or ""
     over = now["status"] in ("exit", "error", "suspended") or detail == "finished"
     return dict(state="ended" if over else "waiting" if detail.startswith("waiting") else "working",
-                pull_request=pull_request(p.get("pr_url") for p in now.get("pull_requests") or []))
+                pull_request=pull_request(p.get("pr_url") for p in now.get("pull_requests") or []
+                                          if isinstance(p, dict)))
 
 
 def devin_stop(args, job):
@@ -243,7 +244,8 @@ def grok_look(args, job):
     now = grok("GET", grok_run(job))
     works = now["status"] in ("CREATING", "RUNNING", "WAITING_FOR_BACKGROUND_WORK")
     branches = (now.get("git") or {}).get("branches") or []
-    return dict(state="working" if works else "ended", pull_request=pull_request(b.get("prUrl") for b in branches))
+    return dict(state="working" if works else "ended",
+                pull_request=pull_request(b.get("prUrl") for b in branches if isinstance(b, dict)))
 
 
 def grok_stop(args, job):
