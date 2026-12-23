@@ -542,3 +542,37 @@ fn a_closed_error_stream_still_returns_the_error_code() {
         .unwrap();
     assert_eq!(done.status.code(), Some(2));
 }
+
+#[test]
+fn hidden_characters_in_json_results_cannot_steer_the_terminal() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = json!({"version":1,"default":"solo","actions":{"solo":{"writer":"solo"}},
+        "groups":{"here":{"billing":"local","slots":1,"limit":9}},
+        "resources":{"solo":{"group":"here","units":1,"context_bytes":32768,"command":["true"]}}});
+    let job = json!({"version":1,"family":"repair","goal":"Fix \u{202e}this.","root":".","files":["code"],
+        "writable":["code"],"verify":["true"],"budget":1,"timeout_ms":30000});
+    for (name, text) in [
+        ("code", "old\n".into()),
+        ("pool.json", pool.to_string()),
+        ("job.json", job.to_string()),
+    ] {
+        fs::write(dir.path().join(name), text).unwrap();
+    }
+    assert_eq!(
+        run(
+            dir.path(),
+            false,
+            &["queue", "add", "job.json", "--id", "it"]
+        )
+        .0,
+        0
+    );
+    let (code, shown) = run(dir.path(), true, &["queue", "describe", "it", "--json"]);
+    assert_eq!(code, 0, "{shown}");
+    serde_json::from_str::<Value>(&shown).unwrap();
+    assert!(shown.contains("Fix \u{fffd}this."), "{shown:?}");
+    assert!(!shown.contains('\u{202e}'), "{shown:?}");
+    let (code, piped) = run(dir.path(), false, &["queue", "describe", "it"]);
+    assert_eq!(code, 0, "{piped}");
+    assert!(piped.contains("Fix \u{202e}this."), "{piped:?}");
+}

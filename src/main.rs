@@ -925,7 +925,8 @@ fn serve() -> std::process::ExitCode {
     let improve = matches!(cli.command, Some(Command::Improve { .. }));
     // What an agent reads there has many lines, also when something went wrong.
     let hands = matches!(cli.command, Some(Command::Hands(_)));
-    let person = std::io::IsTerminal::is_terminal(&std::io::stdout()) && !cli.json;
+    let terminal = std::io::IsTerminal::is_terminal(&std::io::stdout());
+    let person = terminal && !cli.json;
     let text: Option<fn(&Value) -> String> = match &mut cli.command {
         // These two can be asked for in a pipe too.
         Some(Command::Usage { table, .. }) => {
@@ -953,8 +954,11 @@ fn serve() -> std::process::ExitCode {
             if !result.is_null() {
                 // Make all of it first. Printed piece by piece, a long report
                 // takes thousands of writes.
-                let out =
-                    text.map_or_else(|| result.to_string(), |text| show::plain(&text(&result)));
+                let out = match text {
+                    Some(text) => show::plain(&text(&result)),
+                    None if terminal => show::plain(&result.to_string()),
+                    None => result.to_string(),
+                };
                 use std::io::Write;
                 // A reader such as `head` may leave early. The work still counts.
                 if let Err(err) = writeln!(std::io::stdout().lock(), "{out}")
