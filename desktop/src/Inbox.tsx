@@ -146,6 +146,10 @@ export function Calm({app}:{app:App}){
   return <><News app={app}/><p className="ibCalm"><b>Nothing needs you.</b> <Own app={app}/></p></>
 }
 
+/** The question that the menu bar asks for. Its page may open only after that. */
+let wanted=''
+export function want(id:string){wanted=id;window.dispatchEvent(new Event('spool-want'))}
+
 /** What waits for this person, one question at a time, and nothing at all while nothing waits.
  *
  * On its page `children` stand beside the question, and the rest are lines below. With `first` it is only
@@ -170,6 +174,11 @@ export function Inbox({app,first=false,children}:{app:App;first?:boolean;childre
     await app.pull();note(failed===undefined?undefined:{failed})
   }
   const pick=(id:string)=>{setAt(id);section.current?.focus()}
+  useEffect(()=>{
+    if(first)return
+    const take=()=>{if(wanted)setAt(wanted);wanted=''}
+    take();window.addEventListener('spool-want',take);return()=>window.removeEventListener('spool-want',take)
+  },[first])
   const next=()=>pick(order[(order.indexOf(e)+1)%order.length].id)
   useLayoutEffect(()=>{before.current=order.map(e=>e.id)})
   useLayoutEffect(()=>{
