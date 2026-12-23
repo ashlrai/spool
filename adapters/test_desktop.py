@@ -238,6 +238,18 @@ class DesktopTests(unittest.TestCase):
         self.child.wait.return_value = 1
         self.assertIn("panel", failure())
 
+    def test_missing_developer_tool_binaries_are_named(self):
+        for step in (self.tools, self.launch):
+            step.side_effect = FileNotFoundError(PRIVATE)
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(desktop.main(["devin"]), 1)
+            step.side_effect = None
+            self.assertEqual(out.getvalue(), "")
+            self.assertIn("xcode-select --install", err.getvalue())
+            self.assertNotIn("panel", err.getvalue())
+            self.assertNotIn(PRIVATE, err.getvalue())
+
     def test_reader_timeout_is_named(self):
         for step in (self.tools, self.child.wait):
             step.side_effect = subprocess.TimeoutExpired(PRIVATE, 15)

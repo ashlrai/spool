@@ -45,16 +45,19 @@ class Stale(ValueError):
     pass
 
 
+TOOLS_ERROR = (
+    "No display reading. Apple developer tools are not ready. Run xcode-select --install."
+)
+
 ERRORS = {
     # The demo clock is historical, so comparing with --demo cannot fix this.
     Stale: (
         "No reading. observed_at is not within the last 30 seconds. "
         "Read the balance again and send that time in Unix seconds."
     ),
-    # Only the developer tools check raises this. The panel was never read.
-    subprocess.CalledProcessError: (
-        "No display reading. Apple developer tools are not ready. Run xcode-select --install."
-    ),
+    # Missing or unconfigured Apple developer tools fail before the panel is read.
+    subprocess.CalledProcessError: TOOLS_ERROR,
+    FileNotFoundError: TOOLS_ERROR,
     # The tools check or Swift helper never finished, so the panel may be fine.
     subprocess.TimeoutExpired: "No display reading. The macOS reader timed out. Try again.",
 }
