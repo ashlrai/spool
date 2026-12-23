@@ -191,13 +191,22 @@ def setup(worker_sha256, expected, payload_hex):
 
         # A symlink in any part would name a different folder.
         require(lookup(None, home) is not None)
-        parent = os.open("/", os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
-        handles.callback(os.close, parent)
-        parts = home.split("/")
-        for part in parts[1:-1]:
-            parent = os.open(part, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW, dir_fd=parent)
+        if hasattr(os, "O_PATH"):
+            flags = os.O_DIRECTORY | os.O_PATH | os.O_NOFOLLOW
+            parent = os.open("/", flags)
             handles.callback(os.close, parent)
-        root = directory(parts[-1], parent)
+            parts = home.split("/")
+            for part in parts[1:-1]:
+                parent = os.open(part, flags, dir_fd=parent)
+                handles.callback(os.close, parent)
+            root = directory(parts[-1], parent)
+        else:
+            path = ""
+            for part in home.split("/")[1:]:
+                path += "/" + part
+                info = lookup(None, path)
+                require(info is not None and stat.S_ISDIR(info.st_mode))
+            root = directory(home)
         initial = lookup(root, FOLDER)
         if initial is None:
             if not install:

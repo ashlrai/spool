@@ -199,6 +199,22 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(set(outside.iterdir()), {place})
         self.assertFalse((self.home / "spool-home").exists())
 
+    def test_home_under_a_traverse_only_ancestor_can_be_used(self):
+        if os.geteuid() == 0:
+            self.skipTest("root bypasses folder permissions")
+        ancestor = self.home / "ancestor"
+        place = ancestor / "place"
+        ancestor.mkdir()
+        place.mkdir()
+        os.chmod(place, 0o700)
+        os.chmod(ancestor, 0o111)
+        self.addCleanup(os.chmod, ancestor, 0o700)
+        with patch.dict(os.environ, {"HOME": str(place)}):
+            self.call("missing")
+            self.call("installed", "absent", PAYLOAD, current=AFTER)
+            self.call("current", current=AFTER)
+        self.assertEqual((place / "spool-home" / "worker.py").read_bytes(), NEW)
+
     def test_directory_guards_and_lock(self):
         import fcntl
         self.folder.symlink_to(self.home)
