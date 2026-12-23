@@ -321,6 +321,13 @@ class VaultTests(unittest.TestCase):
             reply = self.ask(Authorization=TICKET)
         self.assertEqual((reply.status, b"could not be reached" in reply.read()), (502, True))
 
+    def test_a_service_that_never_answers_is_not_called_unreachable(self):
+        with socket.create_server(("127.0.0.1", 0)) as silent:
+            there = lambda _: http.client.HTTPConnection("127.0.0.1", silent.getsockname()[1], timeout=0.2)
+            with patch.object(vault, "connect", there):
+                reply = self.ask(Authorization=TICKET)
+            self.assertEqual((reply.status, b"took too long" in reply.read()), (504, True))
+
     def test_an_unknown_host_names_the_hosts_that_are_allowed(self):
         reply = self.ask("/evil.example/", Authorization=TICKET)
         error = json.loads(reply.read())["error"]

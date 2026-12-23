@@ -983,3 +983,30 @@ fn an_ambient_git_ssh_command_does_not_reach_an_account() {
         .env("GIT_SSH_COMMAND", "ssh -i /tmp/other-key");
     assert_eq!(text(command.output().unwrap()), "[][]\n");
 }
+
+#[test]
+fn ambient_git_config_entries_do_not_reach_an_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    good(
+        spool(home, &["account", "add", "work", "--owner", "acme"])
+            .output()
+            .unwrap(),
+    );
+    let mut command = spool(
+        home,
+        &[
+            "as",
+            "work",
+            "--",
+            "sh",
+            "-c",
+            "echo \"[$GIT_CONFIG_KEY_2][$GIT_CONFIG_VALUE_2]\"",
+        ],
+    );
+    command
+        .env("GIT_CONFIG_COUNT", "3")
+        .env("GIT_CONFIG_KEY_2", "http.extraHeader")
+        .env("GIT_CONFIG_VALUE_2", "Authorization: Basic secret");
+    assert_eq!(text(command.output().unwrap()), "[][]\n");
+}

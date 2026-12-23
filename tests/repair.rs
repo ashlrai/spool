@@ -253,6 +253,48 @@ fn pristine_json_verifier_uses_approved_feedback_and_stale_sources_are_held() {
 }
 
 #[test]
+fn pinned_checker_matches_the_command_however_its_path_is_written() {
+    let r = Repo::new();
+    let original = r.root().join("src/quota.py");
+    let preview = |pin: &str, arg: &str| {
+        r.call(
+            &[
+                "repair",
+                "--root",
+                "repo in space",
+                "--write",
+                "src/quota.py",
+                "--resource",
+                "rule",
+                "--budget",
+                "1",
+                "--goal",
+                "Fix the tuple assertion.",
+                "--hint",
+                "tuple-assert=Separate the assertion message.",
+                "--pin",
+                pin,
+                "--",
+                PYTHON,
+                "-I",
+                "-S",
+                arg,
+                "src/quota.py",
+                original.to_str().unwrap(),
+            ],
+            0,
+        )
+    };
+    let plain = preview("check.py", "check.py");
+    assert_eq!(plain["state"], "finding");
+    for (pin, arg) in [("check.py", "./check.py"), ("./check.py", "check.py")] {
+        let got = preview(pin, arg);
+        assert_eq!(got["state"], "finding", "{pin} {arg}");
+        assert_eq!(got["job"], plain["job"], "{pin} {arg}");
+    }
+}
+
+#[test]
 fn refuses_unknown_or_incomplete_authority_before_checking() {
     let r = Repo::new();
     for extra in [

@@ -33,7 +33,8 @@ const MAX_HOSTS: usize = 32;
 // ignore the lid, or to block sleep at all for someone who came in over SSH. A
 // Mac on battery with its lid closed still sleeps. No program can prevent that.
 // A login banner may end without a newline, so the script starts a new line.
-const HOLD: &str = r#"echo; k="echo spool held; read -r word || sleep ${linger:-0}"; if command -v systemd-inhibit >/dev/null 2>&1; then for w in :handle-lid-switch ""; do systemd-inhibit --what=idle:sleep$w --who=Spool --why=Working --mode=block /bin/sh -c "$k" && exit; done; echo spool refused; elif [ -x /usr/bin/caffeinate ]; then exec /usr/bin/caffeinate -i -m -s /bin/sh -c "$k"; else echo spool unsupported; fi"#;
+// Each start sets its own tag, so text from anywhere else cannot be an answer.
+const HOLD: &str = r#"echo; k="echo spool$tag held; read -r word || sleep ${linger:-0}"; if command -v systemd-inhibit >/dev/null 2>&1; then for w in :handle-lid-switch ""; do systemd-inhibit --what=idle:sleep$w --who=Spool --why=Working --mode=block /bin/sh -c "$k" && exit; done; echo spool$tag refused; elif [ -x /usr/bin/caffeinate ]; then exec /usr/bin/caffeinate -i -m -s /bin/sh -c "$k"; else echo spool$tag unsupported; fi"#;
 
 // How long a holder gets to hear the word before Spool kills it.
 const GRACE: Duration = Duration::from_secs(1);
@@ -259,17 +260,20 @@ fn exit(slot: &Slot) -> Option<i32> {
 }
 
 fn start(host: Option<&str>, stop: &AtomicBool, slot: &Slot) -> Option<Receiver<&'static str>> {
+    use std::hash::{BuildHasher, RandomState};
     use std::io::{BufRead, BufReader, Read};
+    let tag = format!("-{:016x}", RandomState::new().hash_one(()));
+    let hold = format!("tag={tag}; {HOLD}");
     let mut command = match host {
         Some(alias) => {
             let mut argv = transport::ssh(alias);
             // Notice a peer that lost power within about a minute.
             let options = ["-oServerAliveInterval=15", "-oServerAliveCountMax=4"];
             argv.splice(1..1, options.map(String::from));
-            argv.push(format!("/bin/sh -c 'linger=600; {HOLD}'"));
+            argv.push(format!("/bin/sh -c 'linger=600; {hold}'"));
             transport::holder(&argv, &transport::SSH_ENV.map(String::from)).ok()?
         }
-        None => transport::holder(&["/bin/sh".into(), "-c".into(), HOLD.into()], &[]).ok()?,
+        None => transport::holder(&["/bin/sh".into(), "-c".into(), hold], &[]).ok()?,
     };
     let stdout = {
         // Drop sets the flag before it takes this lock, so a child is either
@@ -286,15 +290,18 @@ fn start(host: Option<&str>, stop: &AtomicBool, slot: &Slot) -> Option<Receiver<
     let (send, lines) = mpsc::channel();
     thread::spawn(move || {
         // A login banner can come first. Read a bounded amount of it, and never
-        // take a bare word in it for the answer.
-        let mut said = BufReader::new(stdout.take(64 * 1024));
+        // take a line without this holder's tag for the answer.
+        let own = format!("spool{tag} ");
+        let mut said = BufReader::new(stdout.take(64 * 1024 + tag.len() as u64));
         let mut lines = said.by_ref().split(b'\n').map_while(Result::ok);
-        let word = lines.find_map(|line| match line.trim_ascii() {
-            b"spool held" => Some("held"),
-            b"spool refused" => Some("refused"),
-            b"spool unsupported" => Some("unsupported"),
-            _ => None,
-        });
+        let word = lines.find_map(
+            |line| match line.trim_ascii().strip_prefix(own.as_bytes())? {
+                b"held" => Some("held"),
+                b"refused" => Some("refused"),
+                b"unsupported" => Some("unsupported"),
+                _ => None,
+            },
+        );
         if word.is_some_and(|word| send.send(word).is_ok()) {
             // From here on only its end matters, and that has no limit.
             let mut rest = said.into_inner().into_inner();

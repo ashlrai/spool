@@ -892,6 +892,33 @@ fn out_of_range_profile_values_are_named_and_correcting_them_recovers() {
 }
 
 #[test]
+fn an_invalid_mission_selection_names_the_profile_and_correcting_it_recovers() {
+    let d = suite(&[(&["a"], 1)], 2, 2);
+    let original = d.read("suite.json");
+    for (key, value) in [
+        ("mission", json!("job-0.json")),
+        ("missions", json!([])),
+        ("missions", json!(vec!["job-0.json"; 33])),
+    ] {
+        d.edit("suite.json", |p| p[key] = value);
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(d.root())
+            .arg("queue")
+            .args(SUITE)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(2), "{stderr}");
+        for expected in ["suite.json", "must choose one mission or 1–32"] {
+            assert!(stderr.contains(expected), "{stderr}");
+        }
+        d.write("suite.json", &original);
+    }
+    assert!(!d.root().join("checks").exists());
+    assert_eq!(d.run(SUITE)["counts"], json!({"queued":1}));
+}
+
+#[test]
 fn discovery_refusals_name_the_mission_and_missing_requirement() {
     for (bad, expected, other) in [
         (

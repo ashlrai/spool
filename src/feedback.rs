@@ -137,21 +137,24 @@ impl Feedback {
             "version":1, "stage":if prior == 0 {"baseline"} else {"retry"},
             "hints": hints,
         });
-        // An empty list alone does not say that anything failed.
-        if ids.is_empty() {
-            // The engine does not check files again that it already turned down.
-            let repeated = rec.events.iter().any(|e| {
+        // The engine does not check files again that it already turned down.
+        let repeated = prior > 0
+            && rec.events.iter().any(|e| {
                 e["event"] == "check"
                     && e["detail"]["step"] == prior
                     && e["detail"]["changed"] == false
             });
-            message["message"] = json!(if repeated {
+        // An empty list alone does not say that anything failed.
+        if repeated {
+            message["message"] = json!(
                 "The previous proposal was not checked because it repeats a version \
                  that was already turned down. Try a different approach."
-            } else {
+            );
+        } else if ids.is_empty() {
+            message["message"] = json!(
                 "The checks rejected the previous proposal without naming a cause. \
                  Try a different approach."
-            });
+            );
         }
         let reader = message.to_string();
         ensure!(reader.len() <= LIMIT, "verifier feedback exceeds limit");

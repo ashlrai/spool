@@ -551,6 +551,27 @@ fn a_call_that_began_after_a_reading_does_not_close_its_account() {
 }
 
 #[test]
+fn a_call_during_a_poll_does_not_excuse_an_impossible_reading() {
+    let mut f = Fixture::new();
+    f.sample["observed_at"] = json!(now() - 5);
+    f.cli(&["observe"], &f.sample.to_string(), 0);
+    let mut invalid = f.sample.clone();
+    invalid["windows"]["day"]["remaining_bps"] = json!(10001);
+    fs::write(f.dir.path().join("sample"), invalid.to_string()).unwrap();
+    f.reject_during("slow", || {
+        // The ledger counts whole seconds.
+        thread::sleep(Duration::from_millis(1100));
+        assert_eq!(f.run("charged", false), "remote");
+    });
+    let usage = f.usage();
+    for id in ["account", "day"] {
+        assert_eq!(usage["windows"][id]["error"], "collector unavailable");
+        assert_eq!(usage["windows"][id]["remaining"], 0);
+    }
+    assert_eq!(usage["spent"], json!({"plan":2}));
+}
+
+#[test]
 fn report_unit_tests_stay_in_their_own_file_and_run_once() {
     let output = Command::new(std::env::current_exe().unwrap())
         .arg("--list")

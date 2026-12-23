@@ -2932,6 +2932,31 @@ fn a_failed_revision_names_the_verified_job_to_send_back_again() {
     q.status("next", "verified", 1);
 }
 
+#[test]
+fn a_verified_change_without_its_receipt_says_how_to_send_it_back() {
+    let q = Queue::new();
+    q.add("done", &["a"], 0);
+    q.json(&["work"]);
+    q.status("done", "verified", 1);
+    let path = q.root().join(".spool/queue/jobs/done/receipt.json");
+    let mut receipt: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    receipt["status"] = json!("running");
+    receipt["units"] = json!(0);
+    receipt["candidate_sha256"] = Value::Null;
+    fs::write(&path, receipt.to_string()).unwrap();
+    let sent = q.revise("done", "next", "PRIVATE_COMMENT", 2);
+    let said = sent["error"].as_str().unwrap();
+    assert!(said.contains("not recorded yet"), "{said}");
+    assert!(said.contains("`spool queue work`"), "{said}");
+    // No agent would read a note any more.
+    assert!(!said.contains("queue note"), "{said}");
+    q.json(&["work"]);
+    q.status("done", "verified", 1);
+    assert_eq!(q.calls(), "done a\n");
+    q.revise("done", "next", "PRIVATE_COMMENT", 0);
+    q.status("next", "queued", 0);
+}
+
 /// Stands in for an agent program with its own tools. It can apply the change
 /// it is shown as it is, and does with it what the comment says.
 #[cfg(unix)]

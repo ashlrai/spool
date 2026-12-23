@@ -313,6 +313,17 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(report["kinds"], {})
         self.assertTrue((elsewhere / "cache/big").exists() and (self.root / "moved" / lost.name).exists())
 
+    @unittest.skipUnless(POSIX, "links")
+    def test_builds_behind_a_link_are_not_those_of_a_check_cache(self):
+        (self.root / "clones/app").mkdir(parents=True)
+        built = self.cache(self.root / "clones/app") / "built"
+        built.rename(self.root / "elsewhere")
+        built.symlink_to(self.root / "elsewhere", target_is_directory=True)
+        report = self.sweep()["kinds"]["checks"]
+        self.assertEqual((report["items"], report["removable"]), (0, 0))
+        self.assertEqual(self.freed("--free", "all"), set())
+        self.assertTrue((self.root / "elsewhere/unit/0/target/debug/spool").exists())
+
     @unittest.skipIf(POSIX, "junctions")
     def test_a_junction_leads_nowhere(self):
         from _winapi import CreateJunction

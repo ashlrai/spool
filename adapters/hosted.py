@@ -647,6 +647,9 @@ def worker(args, cwd):
     if not args.probe:
         data = sys.stdin.buffer.read(8193)
         name = request(data, case)
+        # The caller stops this process after its own limit. A turn it would
+        # cut short must not spend the plan.
+        deadline -= max(0, 130 - decode(data).get("timeout_ms", 130000) / 1000)
         # Rust canonicalizes typed pools and includes selected models in the
         # hash. Ask that exact binary for its offline view, without refreshing
         # a collector or probing a second time.

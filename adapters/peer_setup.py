@@ -9,6 +9,7 @@ import re
 import secrets
 import stat
 import sys
+import time
 
 FOLDER = "spool-home"
 WORKER = "worker.py"
@@ -177,7 +178,15 @@ def setup(worker_sha256, expected, payload_hex):
         if initial is not None:
             unchanged(identity(initial) == identity(os.fstat(folder)))
         lock = fcntl.LOCK_EX if install else fcntl.LOCK_SH
-        fcntl.flock(folder, lock | fcntl.LOCK_NB)
+        # Another check or install holds this only briefly. Nothing has changed yet.
+        for retries in range(10, -1, -1):
+            try:
+                fcntl.flock(folder, lock | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if not retries:
+                    raise
+                time.sleep(0.1)
 
         backup = None
 

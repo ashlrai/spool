@@ -189,6 +189,8 @@ def git_bytes(*args):
         ).stdout
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
         raise ReleaseError("Failed to read the release source tree.") from error
+    except OSError as error:
+        raise ReleaseError(f"git {args[0]} could not start: {error.strerror}") from error
 
 
 def source_files(sha):

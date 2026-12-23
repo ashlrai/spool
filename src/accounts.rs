@@ -305,7 +305,9 @@ pub fn act(options: As) -> Result<Value> {
     let mut command = Command::new(program);
     command.args(&options.command[1..]);
     for (key, _) in std::env::vars_os() {
-        if key.to_str().is_none_or(ambient) {
+        if key.to_str().is_none_or(|k| {
+            ambient(k) || k.starts_with("GIT_CONFIG_KEY_") || k.starts_with("GIT_CONFIG_VALUE_")
+        }) {
             command.env_remove(key);
         }
     }

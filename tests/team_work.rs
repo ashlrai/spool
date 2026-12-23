@@ -1051,6 +1051,41 @@ fn a_request_sent_before_the_clock_moved_back_can_still_be_acknowledged() {
 }
 
 #[test]
+fn a_message_sent_before_the_clock_moved_back_can_still_be_answered() {
+    let f = Fixture::new();
+    f.init();
+    f.send("one", "operator", "a", None);
+    let path = f.state();
+    let mut saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let at = saved["messages"]["one"]["at"].as_u64().unwrap() + 3600;
+    saved["messages"]["one"]["at"] = json!(at);
+    fs::write(&path, saved.to_string()).unwrap();
+    let args = [
+        "send",
+        "--id",
+        "other",
+        "--from",
+        "b",
+        "--to",
+        "operator",
+        "--reply-to",
+        "one",
+    ];
+    let out = f.child(&args, Some(json!({"text":"hello"})));
+    let out = out.wait_with_output().unwrap();
+    let message = String::from_utf8_lossy(&out.stderr).into_owned();
+    Fixture::result(out, false);
+    assert!(message.contains("wrong reply thread"), "{message}");
+    f.send("answer", "a", "operator", Some("one"));
+    let status = f.ok(&["status"]);
+    let rows = status["messages"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{status}");
+    let answer = rows.iter().find(|row| row["id"] == "answer").unwrap();
+    assert_eq!(answer["reply_to"], "one", "{status}");
+    assert_eq!(answer["at"], at, "{status}");
+}
+
+#[test]
 fn a_mailbox_cannot_take_the_name_of_a_disabled_worker() {
     let mut f = Fixture::new();
     f.pool["resources"]["off"]["disabled"] = json!(true);

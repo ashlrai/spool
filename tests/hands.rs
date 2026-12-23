@@ -288,7 +288,11 @@ fn a_refusal_on_the_command_line_is_plain_text() {
             .2
             .starts_with("This worker may not use any app.")
     );
-    assert!(see("nobody").2.starts_with("unknown worker nobody"));
+    // A mistyped name leads to the list of those that work.
+    assert_eq!(
+        see("nobody").2,
+        "unknown worker nobody. Run spool hands status to see who may use apps.\n"
+    );
 }
 
 #[test]
