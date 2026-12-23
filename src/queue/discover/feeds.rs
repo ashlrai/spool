@@ -216,7 +216,12 @@ fn rotate(feeds: &mut [Prepared<'_>]) -> Result<()> {
                 let known_error = feed.scanner.check_errors.get(&index).cloned();
                 let mut item = match feed.scanner.inspect(&feed.template, index, &mut feed.cap) {
                     Ok(item) => item,
-                    Err(_) if !feed.scanner.opts.plan && source_missing(&feed.template) => break,
+                    Err(error)
+                        if !feed.scanner.opts.plan
+                            && deferrable_source_failure(&feed.template, &error) =>
+                    {
+                        break;
+                    }
                     Err(error) => return Err(error),
                 };
                 item["target"] = json!(index + 1);
@@ -260,6 +265,13 @@ fn rotate(feeds: &mut [Prepared<'_>]) -> Result<()> {
             return Ok(());
         }
     }
+}
+
+fn deferrable_source_failure(t: &Campaign, error: &anyhow::Error) -> bool {
+    source_missing(t)
+        && !error.chain().any(|cause| {
+            cause.to_string() == "discovery profile, mission, pool or verifier changed"
+        })
 }
 
 fn source_missing(t: &Campaign) -> bool {
@@ -313,7 +325,10 @@ pub(in crate::queue) fn follow(
             let scanner = &feed.scanner;
             let mut result = match scanner.finish(&feed.template, std::mem::take(&mut feed.items)) {
                 Ok(result) => result,
-                Err(_) if !scanner.opts.plan && source_missing(&feed.template) => {
+                Err(error)
+                    if !scanner.opts.plan
+                        && deferrable_source_failure(&feed.template, &error) =>
+                {
                     let status = scanner.controls()?.unwrap_or("check_error");
                     let id = &scanner.opts.id;
                     if let Some(result) = results.get_mut(id) {
@@ -417,7 +432,7 @@ pub(in crate::queue) fn follow(
                     Ok(template) => template,
                     // A lost or unreadable source defers only its campaign until the
                     // next ordinary pass. Changed authority still ends the shift.
-                    Err(_) if source_missing(&feed.template) => {
+                    Err(error) if deferrable_source_failure(&feed.template, &error) => {
                         let status = feed.scanner.controls()?.unwrap_or("check_error");
                         let id = &feed.scanner.opts.id;
                         if let Some(result) = results.get_mut(id) {
