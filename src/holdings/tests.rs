@@ -645,24 +645,23 @@ fn a_count_of_spool_is_never_taken_for_what_a_plan_holds() {
     let own = &one(&list, "Devin")["limits"][0];
     assert_eq!(
         (&own["name"], &own["counted_by_spool"]),
-        (&json!("Spool's own limit"), &json!(true))
+        (&json!("Your limit for Spool"), &json!(true))
     );
     assert_eq!(
         (&own["units_left"], &own["units"], &own["percent_left"]),
         (&json!(380), &json!(400), &json!(95.0))
     );
-    // A limit of the plan goes first, until the one of Spool is used up.
-    assert_eq!(
-        limit(one(&list, "Grok subscription"), "Daily")["tightest"],
-        true
-    );
+    // Where the limit of the plan is known, nobody asks for a second one, until that is used up.
+    let grok = one(&list, "Grok subscription");
+    assert_eq!(limit(grok, "Daily")["tightest"], true);
+    assert_eq!(grok["limits"].as_array().unwrap().len(), 1);
     l.spent.insert("grok".into(), 5);
     let grok = accounts(&p, &l, NOW);
     let grok = one(&grok, "Grok subscription");
     assert_eq!(
         (
             &grok["state"],
-            &limit(grok, "Spool's own limit")["tightest"]
+            &limit(grok, "Your limit for Spool")["tightest"]
         ),
         (&json!("used_up"), &json!(true))
     );
