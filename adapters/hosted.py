@@ -267,16 +267,17 @@ def lacks(args):
 
 
 def answer(args):
-    missing = lacks(args)
-    if args.probe and missing:
-        return dict(state="unavailable", evidence=missing)
     if args.probe:
+        missing = lacks(args)
+        if missing:
+            return dict(state="unavailable", evidence=missing)
         return dict(state="available", evidence="worker_ready", billing_class=BILLING[args.maker],
                     target=dict(kind="hosted_session", provider=args.maker))
     job = json.load(sys.stdin)
     act = ACTIONS[args.maker].get(args.action)
     if args.action == "start":
         try:
+            missing = lacks(args)
             if missing:
                 raise Refused(f"`{args.maker}` is not installed." if missing == "cli_missing" else
                               f"A setting for {args.maker} is missing. See docs/hosted.md.")

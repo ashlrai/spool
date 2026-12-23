@@ -244,6 +244,17 @@ class CodexTests(unittest.TestCase):
         self.assertIn("Permission denied", str(raised.exception))
         self.assertFalse(path.exists())
 
+    def test_codex_look_does_not_scan_path_for_the_cli(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        path.write_text('{"type": "turn.completed"}\n')
+        args = hosted.argparse.Namespace(maker="codex", action="look", probe=False, environment=ENVIRONMENT,
+                                         seconds=10, routine=None, organization=None, most_acus=None, model=None)
+        with patch.object(hosted.shutil, "which", wraps=hosted.shutil.which) as which, \
+                patch.object(sys, "stdin", io.StringIO(json.dumps(self.job))):
+            self.assertEqual(hosted.answer(args), dict(state="ended"))
+        self.assertEqual(which.call_count, 0)
+
 
 class ServiceTests(unittest.TestCase):
     """All others are asked over HTTPS, here through a connection that only notes."""
