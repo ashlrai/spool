@@ -99,6 +99,8 @@ const PATIENCE: u64 = 900;
 /// How long the list says that something worked.
 const NEWS: u64 = 300;
 
+const SIGN_IN: &str = "signin";
+const CODE: &str = "Asking for a code…";
 const HELD: &str = "held";
 const STALE: &str = "stale";
 const FAILED: &str = "failed";
@@ -106,13 +108,15 @@ const REVIEW: &str = "review";
 const QUESTION: &str = "question";
 const CLOSED: &str = "closed";
 const SCRIPT: &str = "script";
+const PAGE: &str = "page";
 const MESSAGE: &str = "message";
 const FAILING: &str = "failing";
 const STEP: &str = "step";
 /// The kinds that a person can leave to Spool, and what it does then. With all-in
-/// that is how it begins. Nothing that signs in, spends, sends, cancels or permits
+/// that is how it begins, but not for `PAGE`: that uses the browser of a person, so
+/// they say so first. Nothing that signs in, spends, sends, cancels or permits
 /// something is in here.
-const SAFE: [(&str, &str); 7] = [
+const SAFE: [(&str, &str); 8] = [
     (HELD, "Try a job that broke off again, up to three times."),
     (
         STALE,
@@ -126,6 +130,10 @@ const SAFE: [(&str, &str); 7] = [
     (REVIEW, "Let changes go that came back as you asked."),
     (CLOSED, "Let closed pull requests go."),
     (SCRIPT, "Keep the scripts that you changed."),
+    (
+        PAGE,
+        "Read Duet's credit on Claude's usage page, once an hour, behind your other windows.",
+    ),
 ];
 
 #[derive(clap::Args)]
@@ -280,6 +288,17 @@ impl Answer {
     /// Nothing to do. The entry just goes.
     fn go(label: &str) -> Self {
         Self::new("go", label, &[])
+    }
+
+    /// The same from a phone. A window would open where nobody is, so a tool that can
+    /// shows a code there.
+    fn afar(&self) -> Self {
+        let mut answer = self.clone();
+        if self.id == SIGN_IN {
+            answer.run.push("--code".into());
+            answer.doing = Some(CODE.into());
+        }
+        answer
     }
 
     fn goes(&self) -> bool {
@@ -448,7 +467,7 @@ impl Book {
 
     /// Whether Spool answers this kind by itself.
     fn owns(&self, kind: &str) -> bool {
-        let safe = || SAFE.iter().any(|(safe, _)| *safe == kind);
+        let safe = || kind != PAGE && SAFE.iter().any(|(safe, _)| *safe == kind);
         self.always.contains(kind) || self.all_in && !self.never.contains(kind) && safe()
     }
 
@@ -457,9 +476,10 @@ impl Book {
         self.owns(entry.kind) && self.tried(&entry.id).0 < PAUSES.len()
     }
 
-    fn kinds(&self) -> Vec<Value> {
+    fn kinds(&self, pool: &Pool) -> Vec<Value> {
         let row = |(kind, says)| json!({"kind":kind,"says":says,"on":self.owns(kind)});
-        SAFE.into_iter().map(row).collect()
+        let has = |(kind, _): &(&str, _)| *kind != PAGE || sources::has_page(pool);
+        SAFE.into_iter().filter(has).map(row).collect()
     }
 }
 
@@ -490,7 +510,7 @@ pub(crate) fn list(pool: &Pool, state: &Path, data: &Value) -> Value {
     let done: Vec<_> = done.collect();
     let entries: Vec<_> = entries.iter().map(|entry| json!(entry)).collect();
     let tell = book.tell.report(&entries);
-    json!({"entries":entries,"done":done,"always":book.kinds(),"tell":tell})
+    json!({"entries":entries,"done":done,"always":book.kinds(pool),"tell":tell})
 }
 
 fn everything(pool: &Pool, state: &Path) -> Result<(Book, Vec<Entry>)> {
@@ -541,9 +561,11 @@ fn give(
     away: bool,
 ) -> Result<()> {
     let picked = match said {
-        Said::Answer(name) => entry.answer(name),
+        Said::Answer(name) if away => entry.answer(name).map(Answer::afar),
+        Said::Answer(name) => entry.answer(name).cloned(),
         Said::Words(_) => None,
     };
+    let picked = picked.as_ref();
     let (Said::Answer(text) | Said::Words(text)) = said;
     let (run, text) = match (picked, &entry.text) {
         (Some(Answer { open: Some(_), .. }), _) => {
@@ -587,6 +609,21 @@ fn give(
         Ok(())
     })?;
     result
+}
+
+/// Say more about what goes on for this, for example what a person has to do now.
+pub(crate) fn says(state: &Path, id: &str, what: &str) -> Result<()> {
+    Book::edit(state, |book| {
+        // One that ends soon has its end behind that.
+        let end = |rest: &str| rest.chars().all(|c| c == '-' || c.is_ascii_digit());
+        for (key, (doing, says, _)) in &mut book.runs {
+            let same = key.strip_prefix(id).is_some_and(end);
+            if same && *doing == State::Doing {
+                *says = what.into();
+            }
+        }
+        Ok(())
+    })
 }
 
 /// Do what an answer says. Its command gets the words on stdin.
@@ -658,12 +695,20 @@ pub(crate) fn by_itself(pool: &Pool, state: &Path, path: &Path) -> Result<()> {
         if answer.goes() || busy || now() < last + PAUSES[count] {
             continue;
         }
+        let mut run = answer.run.clone();
+        if entry.kind == PAGE {
+            // That is no failed try. It just waits.
+            if !crate::browser::access::behind() {
+                continue;
+            }
+            run = words(&["offers", "--refresh", "--behind"]);
+        }
         // Counted first, so what breaks off here does not go on without end.
         Book::edit(state, |book| {
             Ok(book.tries.insert(entry.id.clone(), (count + 1, now())))
         })?;
         // What does not work comes to a person once the tries are used up.
-        let _ = act(state, path, entry, &answer.run, answer.says.as_deref());
+        let _ = act(state, path, entry, &run, answer.says.as_deref());
     }
     Ok(())
 }
@@ -842,6 +887,9 @@ pub(crate) fn away(state: &Path, inbox: &Value, reviewed: bool) -> Value {
         };
         let answer = |answer: &Value| {
             let mut out = show::pick(answer, &["id", "open", "doing"]);
+            if answer["id"] == SIGN_IN {
+                out["doing"] = json!(CODE);
+            }
             out["label"] = clean(answer, "label");
             out["away"] = json!(reviewed && answer["away"] == true);
             out
@@ -992,7 +1040,7 @@ pub fn run(pool: &Pool, state: &Path, path: &Path, options: Options) -> Result<V
             answer((pool, state, path), &id, &said, false)
         }
         Some(Action::Always { kind: None, .. }) => {
-            Ok(json!({"version":1,"always":Book::load(state)?.kinds()}))
+            Ok(json!({"version":1,"always":Book::load(state)?.kinds(pool)}))
         }
         Some(Action::Always {
             kind: Some(kind),
@@ -1040,7 +1088,7 @@ pub(crate) fn always(
             book.never.insert(kind.into());
             book.gone.extend(gone.into_iter().map(|id| (id, now())));
         }
-        Ok(book.kinds())
+        Ok(book.kinds(pool))
     })?;
     if on {
         by_itself(pool, state, path)?;
@@ -1146,6 +1194,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn all_in_never_uses_the_browser_of_a_person_unasked() {
+        let mut book = Book {
+            all_in: true,
+            ..Book::default()
+        };
+        let own = |book: &Book| {
+            SAFE.map(|(kind, _)| kind)
+                .into_iter()
+                .filter(|kind| book.owns(kind))
+                .count()
+        };
+        assert_eq!(own(&book), SAFE.len() - 1);
+        assert!(!book.owns(PAGE));
+        book.always.insert(PAGE.into());
+        assert!(book.owns(PAGE));
+    }
+
+    #[test]
     fn a_question_is_found_wherever_an_agent_puts_it() {
         let find = |text| {
             let (q, before) = Question::find("a", text)?;
@@ -1189,6 +1255,21 @@ mod tests {
         let (question, _) =
             Question::find("a\u{1b}[2J", "Ask the operator: \u{1b}[31mRed?").unwrap();
         assert!(!question.text.contains('\u{1b}') && !question.from.contains('\u{1b}'));
+    }
+
+    #[test]
+    fn a_phone_signs_in_with_a_code_and_opens_no_window() {
+        let press = Answer::new(SIGN_IN, "Sign in", &["access", "--sign-in", "a"]);
+        let press = press.slow("Sign in in the window that opened.", "A works again.");
+        let afar = press.afar();
+        assert_eq!(afar.run, ["access", "--sign-in", "a", "--code"]);
+        let list = json!({"entries":[{"id":"signin-a","kind":"signin","answers":[press]}]});
+        let shown = away(Path::new("nowhere"), &list, true);
+        let answer = &shown["entries"][0]["answers"][0];
+        assert_eq!(answer["doing"], json!(afar.doing));
+        assert_eq!(answer["away"], true);
+        let other = Answer::new("done", "I signed in", &["access"]).afar();
+        assert_eq!(other.run, ["access"]);
     }
 
     #[test]

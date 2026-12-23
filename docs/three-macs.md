@@ -5,8 +5,8 @@ or Linux computer that you reach over SSH. Those need Python 3.9 and two files.
 Spool itself, your pool and your project stay on the first computer.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/fleet-dark.webp">
-  <img src="images/fleet.webp" alt="The app draws three computers. Lines lead from Spool to each of them, and on to the six workers there.">
+  <source media="(prefers-color-scheme: dark)" srcset="images/map-dark.svg">
+  <img src="images/map.svg" alt="A map of the factory that builds Spool. Threads lead from Spool to each computer, from there to accounts and tools such as Antigravity, Devin and Ollama, and on to the models they call. A light runs along each thread that works. A dashed one leads to an account whose limit is used up.">
 </picture>
 
 ## Add them

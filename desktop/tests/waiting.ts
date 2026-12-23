@@ -7,7 +7,8 @@ import type { Entry, Inbox } from '../src/types'
 type Native=ReturnType<typeof nativeBridge>
 export const now=Math.floor(Date.now()/1000),minute=60,hour=3600
 export const kinds:Inbox['always']=[['held','Try a job that broke off again, up to three times.'],['stale','Add jobs again when the pool changed after they were.'],['question','Tell agents to decide their questions themselves.'],['failed','Let failed jobs go.'],
-  ['review','Let changes go that came back as you asked.'],['closed','Let closed pull requests go.'],['script','Keep the scripts that you changed.']].map(([kind,says])=>({kind,says,on:false}))
+  ['review','Let changes go that came back as you asked.'],['closed','Let closed pull requests go.'],['script','Keep the scripts that you changed.'],
+  ['page','Read Duet’s credit on Claude’s usage page, once an hour, behind your other windows.']].map(([kind,says])=>({kind,says,on:false}))
 const held=(job:string,ago:number):Entry=>({id:'held-'+job,kind:'held',job,ask:'Try this job again?',why:'The check itself broke, so nobody knows whether its change is good.',waiting:1,since:now-ago,
   answers:[{id:'retry',label:'Try again',away:true},{id:'cancel',label:'Cancel it',away:true}]})
 /** One of nearly each kind, in the order of the engine. */
