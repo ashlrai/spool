@@ -873,3 +873,25 @@ fn rebuilding_the_open_index_skips_completed_plans() {
     let next = d.run(&["work"]);
     verified(&next, "p10");
 }
+
+#[test]
+fn rebuilding_the_open_index_clears_a_leftover_staging_directory() {
+    let d = Shift::new(&["old", "new"]);
+    d.enqueue("old", false);
+    d.edit(".spool/queue/registered/old.json", |t| {
+        t["progress"]["status"] = json!("verified");
+    });
+    let registered = d.root().join(".spool/queue/registered");
+    fs::remove_dir_all(registered.join("open-v2")).unwrap();
+    // Reproduce a crash after staging an entry, before renaming open-v2.next into place.
+    let staging = registered.join("open-v2.next");
+    fs::create_dir(&staging).unwrap();
+    fs::write(staging.join("old"), b"").unwrap();
+    d.enqueue("new", false);
+    let open: Vec<String> = fs::read_dir(registered.join("open-v2"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(open, vec!["new"]);
+    verified(&d.run(&["work"]), "new");
+}

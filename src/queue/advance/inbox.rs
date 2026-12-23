@@ -176,8 +176,12 @@ pub(super) fn register(p: &Producer) -> Result<Value> {
         // Index every earlier plan too, and publish the index only once it is whole.
         // A symlink here points at another directory; replace the link, not its target.
         let next = open.with_extension("next");
-        if next.symlink_metadata().is_ok_and(|m| !m.is_dir()) {
-            fs::remove_file(&next)?;
+        if let Ok(meta) = next.symlink_metadata() {
+            if meta.is_dir() {
+                fs::remove_dir_all(&next)?;
+            } else {
+                fs::remove_file(&next)?;
+            }
         }
         fs::create_dir_all(&next)?;
         for earlier in ids(q)? {
