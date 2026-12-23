@@ -309,11 +309,25 @@ fn computer_only_status_needs_no_pool_and_reports_no_workers() {
 fn hands_status_with_host_refuses_worker_run_and_folder_options() {
     let project = Project::new();
     for args in [
-        &["hands", "--worker", "maker", "status", "--host", "desk.invalid"][..],
+        &[
+            "hands",
+            "--worker",
+            "maker",
+            "status",
+            "--host",
+            "desk.invalid",
+        ][..],
         &["hands", "--run", "r1", "status", "--host", "desk.invalid"][..],
         &["hands", "--in", ".", "status", "--host", "desk.invalid"][..],
         &["hands", "--shared", ".", "status", "--host", "desk.invalid"][..],
-        &["hands", "--through", ".", "status", "--host", "desk.invalid"][..],
+        &[
+            "hands",
+            "--through",
+            ".",
+            "status",
+            "--host",
+            "desk.invalid",
+        ][..],
     ] {
         let (code, _, why) = project.spool(args);
         assert_ne!(code, 0, "{args:?}");
