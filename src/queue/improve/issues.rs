@@ -353,6 +353,7 @@ pub fn line_up(p: &mut Round, watch: &Watch) -> Option<u64> {
                 let idea = Idea {
                     text: found.text.clone(),
                     issue: Some(*number),
+                    at: Some(crate::store::now()),
                     ..Idea::default()
                 };
                 ideas.insert(suggested.unwrap_or(ideas.len()), idea);

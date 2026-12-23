@@ -1,6 +1,8 @@
-//! Answers to what waits for a person. The engine makes the list and runs the
+//! Answers to what waits for a person, and the notification about it. The engine
+//! makes the list, says when to tell somebody and in what words, and runs the
 //! command that an answer stands for.
 use super::*;
+use crate::notify;
 use std::sync::mpsc;
 
 impl Bridge {
@@ -37,5 +39,70 @@ impl Bridge {
             self.select(ws)?;
         }
         Ok(said)
+    }
+
+    /// See or change what this person is told. `mac` says whether macOS shows it.
+    pub(super) fn tell_me(
+        &self,
+        ws: &Workspace,
+        about: Option<&str>,
+        quiet: Option<&str>,
+        app: Option<bool>,
+    ) -> Result<Value> {
+        let mut args = vec!["inbox".into(), "tell".into()];
+        let app = app.map(|on| if on { "on" } else { "off" });
+        for (name, value) in [("about", about), ("quiet", quiet), ("app", app)] {
+            args.extend(value.map(|value| format!("--{name}={value}")));
+        }
+        if args.len() > 2 {
+            ws.trusted()?;
+        }
+        let args: Vec<_> = args.iter().map(String::as_str).collect();
+        let mut told = self.engine.json(Some(&ws.file), &args, None)?;
+        // Only their own click asks macOS, and never the start of the app.
+        if app == Some("on") && notify::state() == "ask" {
+            notify::ask();
+        }
+        if app == Some("off") {
+            notify::clear();
+        }
+        told["mac"] = json!(notify::state());
+        Ok(told)
+    }
+
+    /// Show what came, and take away what is settled.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn notify(&self, ws: &Workspace) {
+        let (news, over) = {
+            let mut look = self.look.lock().unwrap();
+            let Some(waits) = look.waits.clone() else {
+                return;
+            };
+            // Spool restarts by itself. One from before then stands for what waits now.
+            let first = look.shown.is_none();
+            let shown = look.shown.get_or_insert_with(|| waits.clone());
+            let settled = !shown.iter().any(|id| waits.contains(id));
+            let over = settled && (first || !shown.is_empty());
+            if over {
+                shown.clear();
+            }
+            (look.news, over)
+        };
+        if over {
+            notify::clear();
+        }
+        // The engine says it once, so ask only while somebody could see it.
+        if !news || notify::state() != "allowed" {
+            return;
+        }
+        let args = ["inbox", "tell", "--next"];
+        let next = self.engine.json(Some(&ws.file), &args, None);
+        if let Some(notice) = next.ok().map(|next| next["notice"].clone())
+            && let Some(ids) = notice["ids"].as_str()
+        {
+            notify::show(&notice);
+            let shown = ids.split(',').map(str::to_owned).collect();
+            self.look.lock().unwrap().shown = Some(shown);
+        }
     }
 }
