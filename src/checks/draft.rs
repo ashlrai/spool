@@ -312,8 +312,11 @@ fn manifest(program: &str) -> &'static str {
 
 /// Code of a Python project itself, as far as a name can tell.
 fn code(path: &str) -> bool {
-    let other = "test doc example setup.py noxfile __init__.py";
-    path.ends_with(".py") && !other.split(' ').any(|w| path.contains(w))
+    let other = "test tests testing testdata unittests conftest doctest doc docs example examples \
+        noxfile";
+    let mut words = path.split(|c: char| !c.is_ascii_alphanumeric());
+    let own = !path.ends_with("setup.py") && !path.ends_with("__init__.py");
+    path.ends_with(".py") && own && !words.any(|w| one_of(w, other))
 }
 
 impl Script {

@@ -1396,6 +1396,21 @@ fn a_first_plan_for_uv_and_poetry_runs_their_workflow_checks() {
     );
 }
 
+#[test]
+fn a_first_plan_knows_code_whose_name_only_contains_the_word_test() {
+    let repo = Repo::plain(&[
+        ("pytest.ini", "[pytest]\n"),
+        ("latest.py", "\n"),
+        ("manage.py", "\n"),
+    ]);
+    repo.program(
+        "python3",
+        "#!/bin/sh\ncase \"$*\" in *--version) echo 1; exit ;; esac\nexec cat latest.py\n",
+    );
+    let Some(said) = drafted(&repo) else { return };
+    assert_eq!(ids(&said), ["pytest"]);
+}
+
 fn holding(repo: &Repo) {
     repo.write("hold.sh", &repo.hold());
 }
