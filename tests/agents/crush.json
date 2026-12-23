@@ -1,0 +1,23 @@
+{
+  "agent": "crush",
+  "display_name": "Crush",
+  "version": "crush version v1.1.0",
+  "worker_kind": "command",
+  "argv": [
+    "crush",
+    "run",
+    "-q",
+    "-m",
+    "llamacpp/qwen2.5-coder-1.5b-instruct",
+    "Reply with exactly OK"
+  ],
+  "exit_code": 0,
+  "stdout": "OK\n",
+  "stderr": "",
+  "model_answered": "llamacpp/qwen2.5-coder-1.5b-instruct (from the -m argument; the output does not name the model)",
+  "usage_or_quota": null,
+  "source_url": "https://github.com/charmbracelet/crush",
+  "setup": "~/.config/crush/crush.json defines provider llamacpp with base_url http://local-model; local llama.cpp server (b13638) on http://local-model serving Qwen2.5-Coder-1.5B-Instruct Q4_K_M",
+  "prompt": "Reply with exactly OK",
+  "working_folder": "work (an empty folder)"
+}

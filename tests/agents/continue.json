@@ -1,0 +1,24 @@
+{
+  "agent": "continue",
+  "display_name": "Continue CLI",
+  "version": "1.5.47",
+  "worker_kind": "command",
+  "argv": [
+    "cn",
+    "-p",
+    "Reply with exactly OK",
+    "--config",
+    "work/.continue/config.yaml",
+    "--format",
+    "json"
+  ],
+  "exit_code": 0,
+  "stdout": "{\"response\":\"OK\",\"status\":\"success\",\"note\":\"Response was not valid JSON, so it was wrapped in a JSON object\"}\n",
+  "stderr": "",
+  "model_answered": "qwen2.5-coder-1.5b-instruct (from the config file; the output does not name the model)",
+  "usage_or_quota": null,
+  "source_url": "https://docs.continue.dev/cli/headless-mode",
+  "setup": "config.yaml defines model qwen2.5-coder-1.5b-instruct with provider openai and apiBase http://local-model/v1; local llama.cpp server (b13638) on http://local-model serving Qwen2.5-Coder-1.5B-Instruct Q4_K_M",
+  "prompt": "Reply with exactly OK",
+  "working_folder": "work (an empty folder)"
+}
