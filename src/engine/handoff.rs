@@ -228,7 +228,8 @@ impl Engine<'_> {
                 .min()
                 .unwrap_or(0);
             let (input, delivery) = with_extra(self.mission, &attempt.notes(rec)?, |extra| {
-                let request = self.request("reader", &[], &feedback.reader, extra)?;
+                let most = self.most(&missing);
+                let request = self.request("reader", &[], &feedback.reader, most, extra)?;
                 ensure!(
                     extra.notes.is_empty() && !extra.patch || request.len() <= limit,
                     "extras exceed reader context"

@@ -235,6 +235,7 @@ test('whatever keeps an agent from work is said beside it in plain words, and on
     ['q',make('stale observation for spent',{windows:['spent']}),'LimitedUntil '+date],
     // A provider turns off the other limits of a plan while one is used up.
     ['r',make('collector unavailable for paused',{windows:['paused','tight']}),'Limited'],
+    ['s',make('agent-s rests until 14:20 UTC, its last 3 calls broke off'),'BlockedIts last calls broke off'],
   ]
   const snapshot={pool_sha256:hash,as_of:now,all_in:true,live:true,status:'ok',message:'',next:'',pending_reservations:0,model_sources:[],recovery_windows:[],collectors:{},disabled_workers:{},mix:{calls:{}},
     workers:Object.fromEntries(said.map(([id,w])=>['agent-'+id,w])),actions:{alone:{readers:[],writer:'agent-n'},paired:{readers:['agent-n'],writer:'agent-i'}},eligible_actions:{alone:funding},groups:{},windows:{tight:reading({}),over:reading({expires_at:now-60,reset_at:null,expired:true}),

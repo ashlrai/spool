@@ -248,6 +248,7 @@ impl Task {
         if !matches!(mission.family.split('-').next(), Some("improve" | "review")) {
             mission.last_time = crate::trace::last_time(queue.state, &entry.run, &mission, &files);
         }
+        mission.limits = outcomes::limits(queue.state, pool, &mission.family);
         let engine = Engine {
             state: queue.state,
             pool,

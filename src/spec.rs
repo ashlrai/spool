@@ -359,6 +359,9 @@ pub struct Mission {
     /// part of the mission, its hash or its evidence.
     #[serde(skip)]
     pub last_time: String,
+    /// How many milliseconds a call of each worker may take, from what is usual for it.
+    #[serde(skip)]
+    pub limits: Map<u64>,
     /// What the operator sent an earlier change back with. Kept out for the same
     /// reason, and because it is private.
     #[serde(skip)]
