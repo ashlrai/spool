@@ -10,7 +10,7 @@ use crate::{
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{fs, path::Path, time::UNIX_EPOCH};
+use std::{collections::BTreeMap, fs, path::Path, time::UNIX_EPOCH};
 
 const FRESH_FOR: u64 = 900;
 const SCRIPT: &[u8] = include_bytes!("../adapters/access.py");
@@ -81,7 +81,12 @@ impl Snapshot for Access {
 // that marker behind, so the same report cannot become fresh again. An
 // unreadable report records the top of the range. A file written after that
 // marker still counts when clearing it was interrupted.
-fn refresh_host(pool: &Pool, state: &Path, host: &str) -> Result<(Access, Option<String>)> {
+fn refresh_host(
+    pool: &Pool,
+    state: &Path,
+    host: &str,
+    programs: &[(&str, &str)],
+) -> Result<(Access, Option<String>)> {
     let path = Access::path(state, pool, host)?;
     fs::create_dir_all(path.parent().unwrap())?;
     let _scan = lock(&path.with_extension("scan.lock"))?;
@@ -93,9 +98,7 @@ fn refresh_host(pool: &Pool, state: &Path, host: &str) -> Result<(Access, Option
         Err(_) => u64::MAX,
     };
     save(&failed, &previous)?;
-    let programs: Vec<_> = agents::programs()
-        .map(|(_, name)| name.to_owned())
-        .collect();
+    let programs: Vec<_> = programs.iter().map(|(_, name)| (*name).to_owned()).collect();
     let row = fleet::invoke_script::<Access>(pool, host, SCRIPT, &programs, 25_000)?;
     let cache_error = match row.store(state, pool, host) {
         Ok(()) => None,
@@ -139,10 +142,23 @@ pub(crate) fn asked(pool: &Pool, state: &Path, host: &str) -> Option<u64> {
 }
 
 pub(crate) fn scan(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -> Map<Value> {
+    let programs: Vec<_> = agents::programs().collect();
+    let mut workers: BTreeMap<(&str, &str), Vec<&str>> = BTreeMap::new();
+    for (worker, w) in &pool.resources {
+        if !w.disabled
+            && w.target.is_none()
+            && let ("cli", Some(id)) = integrations::adapter(w, &pool.groups[&w.group].billing)
+        {
+            workers
+                .entry((w.host.as_deref().unwrap_or(LOCAL), id))
+                .or_default()
+                .push(worker);
+        }
+    }
     fleet::parallel(hosts, |host| {
         let cached = || Access::cached(state, pool, host);
         let (view, cache_error, reason) = if refresh {
-            match refresh_host(pool, state, host) {
+            match refresh_host(pool, state, host, &programs) {
                 Ok((row, cache_error)) => (Some(row), cache_error, None),
                 Err(error) => {
                     let reason = format!("sign-in scan failed: {error}");
@@ -206,25 +222,14 @@ pub(crate) fn scan(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -
                     && at.saturating_sub(row.observed_at) < FRESH_FOR
             );
         }
-        for (id, program) in agents::programs() {
-            let workers: Vec<_> = pool
-                .resources
-                .iter()
-                .filter_map(|(worker, w)| {
-                    let provider = integrations::adapter(w, &pool.groups[&w.group].billing);
-                    (!w.disabled
-                        && w.target.is_none()
-                        && w.host.as_deref().unwrap_or(LOCAL) == host
-                        && provider == ("cli", Some(id)))
-                        .then_some(worker)
-                })
-                .collect();
+        for &(id, program) in &programs {
+            let list = workers.get(&(host, id)).map(Vec::as_slice).unwrap_or(&[]);
             let mut info = view
                 .as_ref()
                 .and_then(|v| v.providers.get(program))
                 .map(|row| json!(row))
                 .unwrap_or_else(|| json!({"state":"unknown","evidence":"unavailable"}));
-            info["workers"] = json!(workers);
+            info["workers"] = json!(list);
             out["providers"][id] = info;
         }
         out

@@ -39,10 +39,19 @@ use catalog as integrations;
 mod access;
 
 mod agents {
+    use std::cell::Cell;
+
+    thread_local! {
+        pub static PROGRAM_LOOKUPS: Cell<usize> = const { Cell::new(0) };
+    }
+
     pub fn programs() -> impl Iterator<Item = (&'static str, &'static str)> {
+        PROGRAM_LOOKUPS.with(|n| n.set(n.get() + 1));
         [("claude", "claude"), ("devin", "devin")].into_iter()
     }
 }
+
+static SCAN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[allow(dead_code)]
 mod store {
@@ -788,6 +797,7 @@ fn a_failed_connector_scan_says_how_to_recover() {
 
 #[test]
 fn an_unreadable_connector_inventory_is_read_once_for_each_machine() {
+    let _guard = SCAN_LOCK.lock().unwrap();
     let hosts = ["local", PEER].map(String::from);
     let pool = spec::Pool::default();
     let reads = |refresh: bool| {
@@ -808,6 +818,61 @@ fn an_unreadable_connector_inventory_is_read_once_for_each_machine() {
     }
     let count = fleet::READS.swap(0, std::sync::atomic::Ordering::SeqCst);
     assert_eq!(count, 2);
+}
+
+#[test]
+fn a_fleet_sign_in_scan_indexes_programs_and_workers_once() {
+    let _guard = SCAN_LOCK.lock().unwrap();
+    let mut hosts = vec!["local".to_owned()];
+    hosts.extend((1..20).map(|n| format!("host-{n}.invalid")));
+    let mut pool = spec::Pool::default();
+    pool.groups.insert(
+        "plan".to_owned(),
+        spec::Group {
+            billing: "subscription".to_owned(),
+            windows: vec![],
+        },
+    );
+    let worker = |host: Option<&str>, provider: &str, disabled: bool| spec::Resource {
+        group: "plan".to_owned(),
+        host: host.map(str::to_owned),
+        command: vec![
+            "python3".to_owned(),
+            "worker.py".to_owned(),
+            provider.to_owned(),
+        ],
+        target: None,
+        disabled,
+        probe: false,
+        capabilities: vec![],
+        windows: vec![],
+        follow: None,
+    };
+    pool.resources
+        .insert("cli-local".to_owned(), worker(None, "devin", false));
+    pool.resources.insert(
+        "cli-peer".to_owned(),
+        worker(Some("host-1.invalid"), "claude", false),
+    );
+    pool.resources
+        .insert("disabled".to_owned(), worker(None, "devin", true));
+    agents::PROGRAM_LOOKUPS.with(|n| n.set(0));
+    let report = access::scan(&pool, Path::new(""), &hosts, false);
+    assert_eq!(agents::PROGRAM_LOOKUPS.with(std::cell::Cell::get), 1);
+    assert_eq!(
+        report["local"]["providers"]["devin"]["workers"],
+        json!(["cli-local"])
+    );
+    assert_eq!(report["local"]["providers"]["claude"]["workers"], json!([]));
+    assert_eq!(
+        report["host-1.invalid"]["providers"]["claude"]["workers"],
+        json!(["cli-peer"])
+    );
+    assert_eq!(
+        report["host-1.invalid"]["providers"]["devin"]["workers"],
+        json!([])
+    );
+    fleet::READS.store(0, std::sync::atomic::Ordering::SeqCst);
 }
 
 fn connector_labels() -> Vec<&'static str> {
