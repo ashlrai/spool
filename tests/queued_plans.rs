@@ -850,3 +850,26 @@ fn a_symlinked_open_index_cannot_change_another_file() {
         "PRIVATE_OUTSIDE"
     );
 }
+
+#[test]
+fn rebuilding_the_open_index_skips_completed_plans() {
+    let plans: Vec<String> = (0..11).map(|i| format!("p{i}")).collect();
+    let refs: Vec<&str> = plans.iter().map(String::as_str).collect();
+    let d = Shift::new(&refs);
+    for id in &refs[..10] {
+        d.enqueue(id, false);
+        d.edit(&format!(".spool/queue/registered/{id}.json"), |t| {
+            t["progress"]["status"] = json!("verified");
+        });
+    }
+    // Simulate a queue from before the open index existed.
+    fs::remove_dir_all(d.root().join(".spool/queue/registered/open-v2")).unwrap();
+    d.enqueue("p10", false);
+    let open: Vec<String> = fs::read_dir(d.root().join(".spool/queue/registered/open-v2"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(open, vec!["p10"]);
+    let next = d.run(&["work"]);
+    verified(&next, "p10");
+}

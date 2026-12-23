@@ -181,6 +181,9 @@ pub(super) fn register(p: &Producer) -> Result<Value> {
         }
         fs::create_dir_all(&next)?;
         for earlier in ids(q)? {
+            if ticket(q, &earlier).is_ok_and(|t| !t.active() && !t.closed()) {
+                continue;
+            }
             fs::write(next.join(earlier), b"")?;
         }
         if open.symlink_metadata().is_ok() {
