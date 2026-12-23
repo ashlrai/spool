@@ -478,3 +478,12 @@ fn a_ready_offer_is_no_longer_ready_within_5_minutes_of_a_natural_reset() {
     assert_eq!(e.state(199), "ready");
     assert_eq!(e.state(200), "available");
 }
+
+#[test]
+fn an_unmatched_reading_does_not_report_a_free_reset() {
+    let (p, mut l, mut view) = fixture();
+    view.remaining_bps = 0;
+    let e = decide(&p, &mut l, &view, 100, true).unwrap();
+    assert_eq!(e.state(100), "unmatched");
+    assert_eq!(e.free_reset(&hash(&p).unwrap(), 100), None);
+}

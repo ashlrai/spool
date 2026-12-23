@@ -145,7 +145,7 @@ impl Evidence {
     /// A free reset that is still there to be used, until when, and when it was seen.
     pub(crate) fn free_reset(&self, pool: &str, at: u64) -> Option<Value> {
         let end = self.weekly_expires_at.filter(|end| *end > at)?;
-        (self.unspent() && self.pool_sha256 == pool)
+        (self.matched && self.unspent() && self.pool_sha256 == pool)
             .then(|| json!({"use_by":end,"read_at":self.observed_at}))
     }
     fn unspent(&self) -> bool {
