@@ -261,6 +261,25 @@ class SlackTests(unittest.TestCase):
             with self.assertRaisesRegex(bus.Hold, "different_sender_or_time"):
                 bus.reconcile(local, TOKEN, "issue", packet["expect"], "1699999999.999999", USER)
 
+    def test_invalid_thread_timestamp_holds_before_claiming_or_calling_slack(self):
+        for bad in ("not-a-timestamp", 1700000000, "1700000000.12345"):
+            packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY,
+                          expect="2" * 64, thread=bad)
+            calls = []
+
+            def call(action, msg, digest=None, data=None, **kw):
+                calls.append(action)
+                return packet
+
+            local = SimpleNamespace(call=call)
+            with self.subTest(thread=bad), patch.object(bus, "connected") as connected, \
+                    patch.object(bus, "api") as api:
+                with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                    bus.publish(local, TOKEN, "issue", packet["expect"], USER)
+                self.assertEqual(calls, ["preview"])
+                connected.assert_not_called()
+                api.assert_not_called()
+
 
 @unittest.skipUnless(BIN.is_file(), "build the engine before the Slack receipt tests")
 class BridgeTests(unittest.TestCase):

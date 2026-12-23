@@ -248,6 +248,8 @@ def publish(local, token, msg, digest, sender):
     check(preview["expect"] == digest, "preview_changed")
     text = html.escape(preview["text"], quote=False)
     check(len(text) <= 4000, "message_too_long")
+    thread = preview.get("thread")
+    check(thread is None or isinstance(thread, str) and re.fullmatch(STAMP, thread))
     user, floor = connected(token, preview["workspace"], preview["target"], posting=True)
     check(user == sender, "different_sender")
     # From here on no error permits a second post. Recovery uses a readback.
@@ -257,9 +259,8 @@ def publish(local, token, msg, digest, sender):
         "channel": packet["target"], "text": text, "mrkdwn": False,
         "parse": "none", "unfurl_links": False, "unfurl_media": False,
     }
-    if packet.get("thread") is not None:
-        check(re.fullmatch(STAMP, packet["thread"]))
-        body.update(thread_ts=packet["thread"], reply_broadcast=False)
+    if thread is not None:
+        body.update(thread_ts=thread, reply_broadcast=False)
     response = api(token, "chat.postMessage", body)
     sent = response.get("message")
     check(response.get("channel") == packet["target"] and isinstance(sent, dict)
