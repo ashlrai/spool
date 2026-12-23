@@ -6,7 +6,7 @@ use crate::{
     models::name,
     prices,
     queue::improve::{Hub, seen, unlinked},
-    sandbox,
+    sandbox, service,
     spec::{self, Map, Pool, Reply, Request, hash},
     storage,
     store::{self, Ledger, Reservation, now},
@@ -45,11 +45,34 @@ const CALL_MS: u64 = 600_000;
 const CHECK_MS: u64 = 1_800_000;
 const DAY: u64 = 86_400;
 
-#[derive(clap::Args)]
+mod weekly;
+pub(crate) use weekly::told;
+
+#[derive(clap::Args, Default)]
 pub struct Options {
-    /// A project on GitHub that offers jobs to agents.
-    #[arg(default_value = SPOOL, value_parser = repository)]
-    repo: String,
+    /// Projects on GitHub that offer jobs to agents. The first that has one gets it.
+    #[arg(default_value = SPOOL, value_name = "PROJECT", value_parser = repository)]
+    repos: Vec<String>,
+    /// Go on every week with what your plans would lose, until you stop it.
+    #[arg(long)]
+    weekly: bool,
+    /// Take that back.
+    #[arg(long, exclusive = true)]
+    stop: bool,
+    /// See what is on and what came of it.
+    #[arg(long, exclusive = true)]
+    results: bool,
+    /// Use only these accounts of your pool. A credit takes part only if you name it.
+    #[arg(long, value_delimiter = ',')]
+    accounts: Vec<String>,
+    /// Take at most so many percent of a plan in seven days.
+    #[arg(long, default_value_t = 50, value_parser = clap::value_parser!(u8).range(1..=100))]
+    most: u8,
+    /// One round of what you said yes to. `spool service` starts it.
+    #[arg(long, hide = true, conflicts_with_all = ["weekly", "stop", "results"])]
+    for_seconds: Option<u64>,
+    #[arg(skip)]
+    standing: bool,
     /// Take at most so many jobs.
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..))]
     limit: u32,
@@ -94,7 +117,24 @@ struct GitHub<'a> {
     repo: &'a str,
 }
 
-impl GitHub<'_> {
+impl<'a> GitHub<'a> {
+    fn new(cwd: &'a Path, repo: &'a str) -> Self {
+        Self { cwd, repo }
+    }
+
+    fn login(&self) -> Result<String> {
+        let login = self.gh(
+            &["api", "user", "--jq", ".login"],
+            "nobody is signed in to GitHub. Run `gh auth login`",
+        )?;
+        Ok(std::str::from_utf8(&login)?.trim().into())
+    }
+
+    fn project(&self) -> Result<Project> {
+        let path = format!("repos/{}", self.repo);
+        self.json(&["api", &path], "could not read the project")
+    }
+
     /// Their own Git settings stay out of it. A filter there would change files.
     fn command(&self, argv: &[&str], failed: &'static str) -> Result<Vec<u8>> {
         let mut cmd = Hub::command(self.cwd, argv)?;
@@ -192,14 +232,13 @@ impl GitHub<'_> {
     /// Send the branch to the project if this person may write there, and otherwise to
     /// a fork of theirs. Returns the name that a pull request has for it.
     fn push(&self, clone: &Path, branch: &str) -> Result<String> {
-        let path = format!("repos/{}", self.repo);
-        let project: Project = self.json(&["api", &path], "could not read the project")?;
+        let project = self.project()?;
         let ours = project.permissions.push;
         let to = if ours {
             project
         } else {
             // GitHub answers with the fork that is there, if there is one.
-            let path = path + "/forks";
+            let path = format!("repos/{}/forks", self.repo);
             self.json(
                 &["api", "--method", "POST", &path],
                 "could not make a fork to send the change from",
@@ -359,30 +398,60 @@ impl Pull {
     }
 }
 
-/// A project gets no more than it can answer.
-fn full(pulls: &[Pull], login: &str, most: usize) -> bool {
+/// A project gets no more than it can answer. Spool answers by itself, so there only the
+/// person's own count, and in a project of their own only what Spool sent.
+fn full(pulls: &[Pull], login: &str, most: usize, repo: &str, ours: bool) -> bool {
+    let spool = |pull: &&Pull| pull.head_ref_name.starts_with("spool/") || pull.body.contains(MARK);
     let own = pulls.iter().filter(|pull| pull.author.is(login));
-    let spool = pulls
-        .iter()
-        .filter(|pull| pull.head_ref_name.starts_with("spool/") || pull.body.contains(MARK));
-    own.count() >= most || spool.count() >= most
+    let own = own.filter(|pull| !ours || spool(pull));
+    let alone = repo.eq_ignore_ascii_case(SPOOL);
+    own.count() >= most || !alone && pulls.iter().filter(spool).count() >= most
 }
 
 /// Who may help. An agent with tools of its own could read private files for a
-/// stranger, and one that is paid for each use costs money.
-fn helpers(pool: &Pool) -> Vec<&String> {
+/// stranger, and one that is paid for each use costs money. A credit was money once, so
+/// it takes part only if its person names it.
+fn helpers<'a>(pool: &'a Pool, options: &Options) -> Result<Vec<&'a String>> {
+    let named = &options.accounts;
+    for id in named {
+        let Some(group) = pool.groups.get(id) else {
+            let all: Vec<_> = pool.groups.keys().map(String::as_str).collect();
+            bail!("this pool has no account {id}. It has {}", all.join(", "));
+        };
+        ensure!(
+            group.billing != "api",
+            "{id} is paid for each use, so it never takes part"
+        );
+    }
     let plans = Permissions {
-        allow: vec!["subscription".into()],
+        allow: vec!["subscription".into(), "credit".into()],
         ..Default::default()
+    };
+    let lasting = options.weekly || options.standing;
+    let takes_part = |group: &String| {
+        named.contains(group)
+            || named.is_empty()
+                && match pool.groups[group].billing.as_str() {
+                    "credit" => false,
+                    // It loses nothing. For one job it is asked, but not every week.
+                    "local" => !lasting,
+                    _ => true,
+                }
     };
     let all = pool.resources.iter().filter(|(id, r)| {
         health::authorize(pool, &plans, id).is_ok()
+            && takes_part(&r.group)
             && r.computer() == Some(crate::fleet::LOCAL)
             && r.tool().is_some()
             // Its short forms count too.
             && !r.own().iter().any(|arg| arg.starts_with("--pr"))
     });
-    all.map(|(id, _)| id).collect()
+    let all: Vec<_> = all.map(|(id, _)| id).collect();
+    ensure!(
+        !all.is_empty(),
+        "no worker of this pool can help. It takes one on a plan or a local model, on this computer and without --project"
+    );
+    Ok(all)
 }
 
 /// Read again what is left of each plan.
@@ -398,14 +467,17 @@ fn free<'a>(
     pool: &Pool,
     state: &Path,
     helpers: &[&'a String],
-    use_plan: bool,
+    options: &Options,
 ) -> Result<Option<(&'a String, u64)>> {
     let (at, ledger) = (now(), Ledger::load(state)?);
     let unused = leftover::unused(pool, state, &ledger, at);
     Ok(helpers.iter().find_map(|&id| {
         let name = &pool.resources[id].group;
         let group = &pool.groups[name];
-        let any_time = use_plan || group.billing == "local";
+        if options.standing && !weekly::within(state, name, options.most) {
+            return None;
+        }
+        let any_time = options.use_plan || group.billing == "local";
         let end = if any_time {
             u64::MAX
         } else {
@@ -510,7 +582,7 @@ struct Check {
     argv: Vec<String>,
 }
 
-fn check(options: &Options, clone: &Path) -> Result<Check> {
+fn check(options: &Options, repo: &str, clone: &Path) -> Result<Check> {
     let new = |label, argv: &[&str]| Check {
         label,
         argv: argv.iter().map(|&arg| arg.to_owned()).collect(),
@@ -521,7 +593,7 @@ fn check(options: &Options, clone: &Path) -> Result<Check> {
             label: "a command of their own",
             argv: options.check.clone(),
         }
-    } else if options.repo.eq_ignore_ascii_case(SPOOL) {
+    } else if repo.eq_ignore_ascii_case(SPOOL) {
         let spool = std::env::current_exe()?;
         let spool = spool.to_str().context("spool needs a UTF-8 path")?;
         new(
@@ -679,13 +751,24 @@ fn words(pool: &Pool, ledger: &Ledger, worker: &str) -> [String; 3] {
 
 fn consent(options: &Options, login: &str, pool: &Pool, helpers: &[&String]) -> Result<bool> {
     let mut out = io::stderr().lock();
+    let many = if options.weekly {
+        format!(
+            "week after week until you stop it, the open issues with the label \"{}\"",
+            options.label
+        )
+    } else {
+        format!(
+            "at most {} of the open issues with the label \"{}\"",
+            options.limit, options.label
+        )
+    };
     writeln!(
         out,
-        "For {}, as {login} on GitHub, at most {} of the open issues with the label \"{}\".\n\
+        "For {}, as {login} on GitHub, {many}.\n\
          The oldest comes first. For each one, Spool\n\
          - writes \"{CLAIM}\" there, and takes that back if nothing comes of it,\n\
          - gives the issue and public files of the project to one of these, once:",
-        options.repo, options.limit, options.label
+        options.repos.join(", then ")
     )?;
     for id in helpers {
         let r = &pool.resources[*id];
@@ -696,12 +779,27 @@ fn consent(options: &Options, login: &str, pool: &Pool, helpers: &[&String]) -> 
         };
         writeln!(out, "    {id}: {} of {}, {what}", r.units, r.group)?;
     }
+    if options.weekly {
+        writeln!(
+            out,
+            "    That is at most {}% of each in seven days, and only while no job of your own waits,",
+            options.most
+        )?;
+    }
     writeln!(
         out,
         "- runs the project's check in the sandbox of your pool,\n\
          - opens a pull request in your name, from a fork if you cannot write to the project.\n\
-         Nobody reads the change before it is public."
+         Nobody reads the change before it is public. While {} of your requests are open in a project,\n\
+         it gets no other one.",
+        options.max_open_prs
     )?;
+    if options.weekly {
+        writeln!(
+            out,
+            "`spool contribute --stop` ends it, and `spool contribute --results` shows what came of it."
+        )?;
+    }
     if !options.no_numbers {
         writeln!(
             out,
@@ -719,10 +817,19 @@ fn consent(options: &Options, login: &str, pool: &Pool, helpers: &[&String]) -> 
     Ok(["y", "yes"].contains(&answer.trim().to_ascii_lowercase().as_str()))
 }
 
+/// What a stranger called it, in one line that names and links nobody.
+fn title(text: &str) -> String {
+    let words = seen(text);
+    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    unlinked(&words).chars().take(120).collect()
+}
+
 struct Job<'a> {
     options: &'a Options,
     gh: &'a GitHub<'a>,
     login: &'a str,
+    /// They may write to the project themselves.
+    ours: bool,
     pool: &'a Pool,
     state: &'a Path,
     clone: PathBuf,
@@ -731,6 +838,11 @@ struct Job<'a> {
 }
 
 impl Job<'_> {
+    fn full(&self, pulls: &[Pull]) -> bool {
+        let most = self.options.max_open_prs;
+        full(pulls, self.login, most, self.gh.repo, self.ours)
+    }
+
     /// From the issue to the pull request, or why there is none.
     fn work(
         &self,
@@ -762,19 +874,17 @@ impl Job<'_> {
         if changed.is_empty() {
             return Ok(Err("no_valid_edits"));
         }
-        let words_of = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
-        let title: String = unlinked(&words_of(&seen(&issue.title)))
-            .chars()
-            .take(120)
-            .collect();
-        let title = format!("{title} (#{})", issue.number);
+        let title = format!("{} (#{})", title(&issue.title), issue.number);
         git(
             clone,
             &["commit", "-m", &title],
             "could not commit the change",
         )?;
         let pulls = self.gh.pulls()?;
-        if full(&pulls, self.login, self.options.max_open_prs) {
+        if self.options.standing && !weekly::on(self.state) {
+            return Ok(Err("stopped"));
+        }
+        if self.full(&pulls) {
             return Ok(Err(OPEN_PR_LIMIT));
         }
         if pulls.iter().any(|pull| pull.answers(self.gh.repo, issue)) {
@@ -818,55 +928,86 @@ impl Job<'_> {
     }
 }
 
-pub fn run(options: &Options, pool: &Pool, state: &Path) -> Result<Value> {
+/// `keep` starts and stops what `spool service` keeps going.
+pub fn run(
+    options: &Options,
+    pool: &Pool,
+    state: &Path,
+    keep: impl FnOnce(service::Action) -> Result<Value>,
+) -> Result<Value> {
+    if options.stop {
+        return weekly::stop(state, keep);
+    }
+    if options.results {
+        return weekly::results(pool, state, true);
+    }
     ensure!(!options.label.trim().is_empty(), "the label is empty");
     ensure!(
         pool.check_inside.is_some(),
         "this runs code that strangers wrote, so your pool needs a sandbox. Install bwrap on Linux, use sandbox-exec on macOS, or add `check_inside` as docs/sandbox.md says"
     );
-    let helpers = helpers(pool);
+    if let Some(seconds) = options.for_seconds {
+        return weekly::pass(pool, state, seconds);
+    }
     ensure!(
-        !helpers.is_empty(),
-        "no worker of this pool can help. It takes one on a plan or a local model, on this computer and without --project"
+        options.check.is_empty() || options.repos.len() == 1,
+        "the command after `--` checks one project, so name only that one"
     );
+    if options.weekly {
+        return weekly::start(options, pool, state, keep);
+    }
+    let helpers = helpers(pool, options)?;
+    let folder = tempfile::tempdir()?;
+    let login = GitHub::new(folder.path(), &options.repos[0]).login()?;
+    if !consent(options, &login, pool, &helpers)? {
+        return Ok(weekly::cancelled());
+    }
+    let (mut left, mut all) = (options.limit, vec![]);
+    for repo in &options.repos {
+        let out = visit(options, (repo, &login), left, pool, state, &helpers)?;
+        left -= out["attempted"].as_u64().unwrap_or(0) as u32;
+        all.push(out);
+        if left == 0 {
+            break;
+        }
+    }
+    let last = all.last().context("a project")?;
+    Ok(if options.repos.len() == 1 {
+        last.clone()
+    } else {
+        json!({"version":1,"status":last["status"],"why":last["why"],"projects":all})
+    })
+}
+
+/// Do so many jobs for one project.
+fn visit(
+    options: &Options,
+    (repo, login): (&str, &str),
+    limit: u32,
+    pool: &Pool,
+    state: &Path,
+    helpers: &[&String],
+) -> Result<Value> {
     let session = tempfile::tempdir()?;
-    let gh = &GitHub {
-        cwd: session.path(),
-        repo: &options.repo,
-    };
-    let login = gh.gh(
-        &["api", "user", "--jq", ".login"],
-        "nobody is signed in to GitHub. Run `gh auth login`",
-    )?;
-    let login = std::str::from_utf8(&login)?.trim();
+    let gh = &GitHub::new(session.path(), repo);
     let mut report = Report {
         version: 1,
-        repo: &options.repo,
+        repo,
         login,
         attempted: 0,
         opened: vec![],
         skipped: vec![],
         failed: vec![],
     };
-    if !consent(options, login, pool, &helpers)? {
-        return report.end("cancelled", "You did not say yes, so nothing happened.");
-    }
     sandbox::prove(pool)?;
     fs::create_dir_all(state)?;
     look(pool, state)?;
     let spent = "No agent has room for a job. Of a plan this takes only what the forecast in `spool usage` expects to expire unused, unless you add --use-plan.";
-    if free(pool, state, &helpers, options.use_plan)?.is_none() {
+    if free(pool, state, helpers, options)?.is_none() {
         return report.end("limit_reached", spent);
     }
     gh.gh(
-        &[
-            "repo",
-            "clone",
-            &options.repo,
-            "project",
-            "--",
-            "--template=",
-        ],
+        &["repo", "clone", repo, "project", "--", "--template="],
         "could not copy the project",
     )?;
     let clone = session.path().join("project");
@@ -879,11 +1020,12 @@ pub fn run(options: &Options, pool: &Pool, state: &Path) -> Result<Value> {
     }
     let base = git(&clone, &["rev-parse", "HEAD"], "the project has no commit")?;
     let base = std::str::from_utf8(&base)?.trim();
-    let check = check(options, &clone)?;
+    let check = check(options, repo, &clone)?;
     let job = Job {
         options,
         gh,
         login,
+        ours: gh.project()?.permissions.push,
         pool,
         state,
         clone,
@@ -904,18 +1046,18 @@ pub fn run(options: &Options, pool: &Pool, state: &Path) -> Result<Value> {
             issue: number,
             reason,
         };
-        if report.attempted >= options.limit {
+        if report.attempted >= limit {
             break;
         }
         // Another try makes sense once the issue says something else.
-        let key = format!("{}#{number}", options.repo.to_ascii_lowercase());
+        let key = format!("{}#{number}", repo.to_ascii_lowercase());
         let text = hash(&(&issue.title, &issue.body))?;
         if tried.get(&key) == Some(&text) {
             report.skipped.push(skip("tried_before"));
             continue;
         }
         let pulls = gh.pulls()?;
-        if full(&pulls, login, options.max_open_prs) {
+        if job.full(&pulls) {
             return report.end(OPEN_PR_LIMIT, TOO_MANY_PRS);
         }
         if issue.comments.iter().any(|c| c.takes(now()))
@@ -924,7 +1066,7 @@ pub fn run(options: &Options, pool: &Pool, state: &Path) -> Result<Value> {
             report.skipped.push(skip("taken"));
             continue;
         }
-        let Some((worker, end)) = free(pool, state, &helpers, options.use_plan)? else {
+        let Some((worker, end)) = free(pool, state, helpers, options)? else {
             return report.end("limit_reached", spent);
         };
         git(
@@ -952,6 +1094,8 @@ pub fn run(options: &Options, pool: &Pool, state: &Path) -> Result<Value> {
         };
         report.attempted += 1;
         tried.insert(key.clone(), text);
+        let account = &pool.resources[worker].group;
+        let before = weekly::left(pool, state, account);
         let done = store::save(&kept, &tried).and_then(|()| job.work(&issue, worker, end));
         if !matches!(done, Ok(Ok(_))) {
             gh.release(claim);
@@ -961,6 +1105,34 @@ pub fn run(options: &Options, pool: &Pool, state: &Path) -> Result<Value> {
             tried.remove(&key);
             let _ = store::save(&kept, &tried);
         }
+        // What it took shows only once the plan is read again.
+        let read = look(pool, state);
+        let after = weekly::left(pool, state, account);
+        let [agent, model, _] = words(pool, &Ledger::load(state)?, worker);
+        weekly::note(
+            state,
+            weekly::Done {
+                at: now(),
+                repo: repo.into(),
+                issue: number,
+                title: title(&issue.title),
+                account: account.clone(),
+                agent,
+                model,
+                percent: before.zip(after).map(|(was, is)| (was - is).max(0.0)),
+                url: match &done {
+                    Ok(Ok(opened)) => opened["url"].as_str().map(Into::into),
+                    _ => None,
+                },
+                state: match &done {
+                    Ok(Ok(_)) => "open",
+                    Ok(Err(reason)) => reason,
+                    Err(_) => "failed",
+                }
+                .into(),
+                place: None,
+            },
+        )?;
         match done {
             Ok(Ok(opened)) => report.opened.push(opened),
             Ok(Err(OPEN_PR_LIMIT)) => {
@@ -972,11 +1144,11 @@ pub fn run(options: &Options, pool: &Pool, state: &Path) -> Result<Value> {
             Err(error) if report.opened.is_empty() => return Err(error),
             Err(error) => return report.end("failed", &format!("{error:#}")),
         }
-        look(pool, state)?;
+        read?;
     }
     if report.opened.is_empty() && !report.failed.is_empty() {
         report.end("failed", "Nothing was sent. `failed` says why.")
-    } else if report.attempted >= options.limit {
+    } else if report.attempted >= limit {
         report.end("limit_reached", "That was as many jobs as you allowed.")
     } else if report.attempted > 0 {
         report.end("done", "No other job is open.")

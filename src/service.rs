@@ -303,6 +303,12 @@ pub(crate) fn kept_queue(state: &Path, stops: u64) -> Option<Value> {
     Some(json!({"error":kept.failure()}))
 }
 
+/// Whether this is started again and again until somebody stops it.
+pub(crate) fn keeps(state: &Path, name: &str) -> bool {
+    held(&state.join(LIFE))
+        && load(state).is_ok_and(|book| book.commands.get(name).is_some_and(|kept| !kept.stopped))
+}
+
 /// What is started again and again without success: its name, why it failed,
 /// and whether it is the queue.
 pub(crate) fn failing(state: &Path) -> Vec<(String, String, bool)> {
