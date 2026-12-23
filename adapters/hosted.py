@@ -246,13 +246,12 @@ def answer(args):
             return dict(state="unclear", why=f"{args.maker} did not say whether it started a session. "
                                              f"Look for one at {PAGES[args.maker]}.")
     try:
-        if args.action == "look":
-            return act(args, job) if act else dict(state="unknown")
         if act:
-            act(args, job)
-        return dict(state="stopped" if act else "by_hand")
+            said = act(args, job)
+            return said if args.action == "look" else dict(state="stopped")
     except Exception:
-        return dict(state="unknown" if args.action == "look" else "by_hand")
+        pass
+    return dict(state="unknown" if args.action == "look" else "by_hand")
 
 
 def main():
