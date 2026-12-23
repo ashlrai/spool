@@ -132,6 +132,8 @@ pub(crate) fn ssh(alias: &str) -> Vec<String> {
         "-oStrictHostKeyChecking=yes".into(),
         "-oConnectTimeout=10".into(),
         "-oForwardAgent=no".into(),
+        "-oServerAliveInterval=15".into(),
+        "-oServerAliveCountMax=4".into(),
         "--".into(),
         alias.into(),
     ]
