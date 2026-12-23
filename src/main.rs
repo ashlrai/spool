@@ -42,6 +42,7 @@ mod prove;
 mod providers;
 mod queue;
 mod quota;
+mod rehearsal;
 mod remote;
 mod report;
 mod sandbox;
