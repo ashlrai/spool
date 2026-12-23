@@ -6,6 +6,7 @@ nothing when everything on main is already released.
 
 import argparse
 from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -37,6 +38,9 @@ BREW = (
     ("linux", "arm", "aarch64-unknown-linux-gnu"),
     ("linux", "intel", "x86_64-unknown-linux-gnu"),
 )
+# Spool replaces the worker on another computer only if this list has it.
+WORKER = "adapters/worker.py"
+WORKERS = "src/peer.rs"
 # A release waits so many minutes for an agent to write what is new.
 PATIENCE = 8
 SYSTEMS = {
@@ -342,9 +346,23 @@ def entry(tag, before):
     return text.strip() + (f"\n\nSpool made {len(own)} of the changes since {before} by itself." if own else "")
 
 
+def worker():
+    return hashlib.sha256((ROOT / WORKER).read_bytes()).hexdigest()
+
+
+def listed():
+    """Whether later versions will know the worker that goes out now."""
+    return worker() in (ROOT / WORKERS).read_text(encoding="utf-8")
+
+
 def state(tag, text):
-    """Write a version everywhere, and what is new in it."""
+    """Write a version everywhere, its worker, and what is new in it."""
     bump(ROOT, tag[1:])
+    if not listed():
+        path, first = ROOT / WORKERS, "const PREVIOUS: &[&str] = &[\n"
+        old = path.read_text(encoding="utf-8")
+        require(first in old, f"{WORKERS} has no list of workers.")
+        path.write_text(old.replace(first, f'{first}    "{worker()}", // {tag}\n'), encoding="utf-8")
     if text:
         path = ROOT / CHANGELOG
         old, date = path.read_text(encoding="utf-8"), datetime.now(timezone.utc).date()
@@ -428,12 +446,12 @@ def publish(given, every=0):
         require(every, f"main is red: {failed}")
         return say(f"main is red, so {tag} waits: {failed}")
     found = changelog.find((ROOT / CHANGELOG).read_text(encoding="utf-8"), tag)
-    if not at and not (found and tag == "v" + version(ROOT)):
+    if not at and not (found and tag == "v" + version(ROOT) and listed()):
         # The program tells what is new in it, so its source has to say it before the tag.
         text = "" if found else given or entry(tag, before)
         newest_main()
         # The message keeps what each point rests on. What came in while an agent wrote is left to the next entry.
-        head = commit(f"Spool {tag}\n\n{text}\n\nChanges-Until: {head}", (*VERSIONED, CHANGELOG), lambda: state(tag, text))
+        head = commit(f"Spool {tag}\n\n{text}\n\nChanges-Until: {head}", (*VERSIONED, WORKERS, CHANGELOG), lambda: state(tag, text))
     say(f"Releasing {tag} from {head[:12]}")
     if not release:
         if not at:

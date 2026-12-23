@@ -29,9 +29,12 @@ class PublishTests(unittest.TestCase):
         room = tempfile.TemporaryDirectory()
         self.addCleanup(room.cleanup)
         self.root = Path(room.name)
-        for name in publish.VERSIONED:
+        for name in (*publish.VERSIONED, publish.WORKERS):
             (self.root / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(publish.ROOT / name, self.root / name)
+        # One that is on the list, unless a test says something else.
+        (self.root / publish.WORKER).parent.mkdir()
+        self.work("print(1)")
         (self.root / publish.SITE).parent.mkdir()
         (self.root / publish.SITE).write_text("{}", encoding="utf-8")
         (self.root / publish.FORMULA).parent.mkdir()
@@ -50,6 +53,7 @@ class PublishTests(unittest.TestCase):
                             checksums=self.sums):
             publish.website(self.draft(f"v{self.now}", False))
             publish.formula(self.draft(f"v{self.now}", False))
+            publish.state(f"v{self.now}", "")
 
     def sums(self, tag):
         found = {}
@@ -61,6 +65,14 @@ class PublishTests(unittest.TestCase):
 
     def brew(self):
         return (self.root / publish.FORMULA).read_text(encoding="utf-8")
+
+    def work(self, text):
+        (self.root / publish.WORKER).write_text(text, encoding="utf-8")
+
+    def workers(self):
+        """The newest on the list of those that Spool replaces on other computers."""
+        lines = (self.root / publish.WORKERS).read_text(encoding="utf-8").splitlines()
+        return lines[lines.index("const PREVIOUS: &[&str] = &[") + 1:][:3]
 
     def test_one_version_is_written_everywhere(self):
         kept = {n: (self.root / n).read_text().splitlines() for n in publish.VERSIONED}
@@ -175,6 +187,28 @@ class PublishTests(unittest.TestCase):
         self.merges = [NEW, OLD]
         self.assertEqual(self.run_all()[3], f"v{self.now}")
         self.assertEqual([d for d in self.did if "git tag -m" in d], [f"git tag -m Spool v{self.now} v{self.now} {OLD}"])
+
+    def test_a_release_lists_its_worker_once(self):
+        """Later versions replace it on other computers, and no change in between has to say so."""
+        older = self.workers()
+        self.work("print(2)")
+        self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
+        after = f"v{publish.successor(self.now)}"
+        self.assertEqual(self.run_all()[3], after)
+        two = hashlib.sha256(b"print(2)").hexdigest()
+        now = [f'    "{two}", // {after}', *older[:2]]
+        self.assertEqual(self.workers(), now)
+        self.assertTrue(any(d.startswith("git commit") and publish.WORKERS in d for d in self.did))
+        with patch.object(publish, "ROOT", self.root):
+            publish.state(after, "")
+        self.assertEqual(self.workers(), now)
+
+    def test_a_worker_that_came_in_before_the_tag_is_listed_too(self):
+        said = self.changelog(f"v{self.now}")
+        self.work("print(2)")
+        self.assertEqual(self.run_all()[3], f"v{self.now}")
+        self.assertIn(hashlib.sha256(b"print(2)").hexdigest(), self.workers()[0])
+        self.assertEqual(self.changelog(f"v{self.now}"), said)
 
     def test_a_version_that_is_taken_moves_on(self):
         self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
