@@ -218,6 +218,9 @@ fn a_large_pool_opens_the_receipt_of_a_finished_job_only_once() {
         let now = now.as_array().unwrap().iter();
         assert_eq!(now.filter(|job| job["units"] == new).count(), 40);
     }
+    let size = copies.metadata().unwrap().len();
+    list();
+    assert_eq!(copies.metadata().unwrap().len(), size);
     fs::remove_file(&copies).unwrap();
     assert_eq!(changed(), 294, "without copies, receipts are opened");
 }

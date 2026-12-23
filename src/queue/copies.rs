@@ -54,8 +54,8 @@ pub(super) fn read(q: &Queue, ids: &[String], snapshot: Option<&Ledger>) -> Vec<
     let copy = |id: &str| {
         let (seen, text) = rows.get(id)?.split_once(' ')?;
         let same = look(&q.receipt(id))? == seen;
-        let e: Entry = serde_json::from_str(text).ok().filter(|_| same)?;
-        e.closed().then_some(e)
+        let e = same.then(|| serde_json::from_str(text).ok())?;
+        e.filter(Entry::closed)
     };
     let found = spread(ids, |id| match copy(id) {
         Some(e) => (Ok(e), true),
@@ -71,8 +71,10 @@ pub(super) fn read(q: &Queue, ids: &[String], snapshot: Option<&Ledger>) -> Vec<
         }
         let rows = spread(&new, |id| row(id, &q.receipt(id)));
         let rows: String = rows.into_iter().flatten().collect();
-        // The last line can be torn. The next one must not become part of it.
-        let _ = add(&path, &format!("\n{rows}"));
+        if !rows.is_empty() {
+            // The last line can be torn. The next one must not become part of it.
+            let _ = add(&path, &format!("\n{rows}"));
+        }
     }
     found.into_iter().map(|(e, _)| e).collect()
 }
