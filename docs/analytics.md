@@ -90,6 +90,19 @@ that was refused or taken back is not in it.
 Without `ship` the way ends at `landing`. Suggestions of a judge have no `idea` time,
 because they are for whenever there is room.
 
+**Requests** says the same about every pull request that was merged in the last day,
+whoever sent it. With [`ship`](improve.md#give-it-full-authority) the loop looks at
+GitHub every two minutes and adds up how long each one was in one of these states. Time
+in which no loop ran is missing.
+
+| Waits | What it means |
+| --- | --- |
+| `draft` | It is a draft |
+| `checks` | Its checks run |
+| `failed` | A check failed |
+| `conflict` | Its checks passed, but something that was merged before it is in conflict with it |
+| `ready` | Its checks passed, and nobody merged it |
+
 **Places** adds up what each place of each account did while the queue was at work. The
 places of an account are its `slots`. A place that stands idle has one reason:
 

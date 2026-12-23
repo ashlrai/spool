@@ -249,9 +249,9 @@ spool credit anthropic --left 180 --of 200 --ends 2030-01-20 --monthly \
   --blocked-until 2030-01-01 --because "its own spending limit"
 ```
 
-- `--ends` is the last day. Spool stops when that day begins in UTC. For a time, write it
-  in UNIX seconds. If there are several credits, name the one that ends first. It may be
-  missing if nothing is left.
+- `--ends` is the last day. Spool stops when that day begins in UTC, which can be more than
+  a day before the credit ends. For the exact time, write it in UNIX seconds. If there are
+  several credits, name the one that ends first. It may be missing if nothing is left.
 - `--monthly` says that a new one comes when this one ends, or with the next month if no end
   is known. `--next` is how much it is, if it differs. When it has come, its row in the pool
   says so until you enter it.
@@ -265,8 +265,13 @@ says "about". It cannot see what other programs use. Say it again whenever you l
 
 A call goes out only if the credit covers the most that it can cost, which is all the text
 it may have and the longest answer. What it did not need comes back when it ends. Spool
-also needs [the key](providers.md#api-credits) and a worker of the group. The credit that
-ends first is used first, like any other limit.
+also needs [the key](providers.md#api-credits) and a worker of the group.
+
+With `--all-in`, a credit is spent evenly up to its end. In 24 hours it gives what is left
+divided by the days until then, so of $196 with 28 days to go about $7. After that, new jobs
+go to others or wait. A job that has begun goes on. What a quiet day leaves makes the
+shares of the days after it larger. A plan that ends sooner goes first, as with [any
+other limit](all-in.md#who-gets-the-next-job).
 
 A reader in Chrome can [read the same page](browser.md) instead. It takes the grant that ends
 first and does not add grants up. When one is used up, the next one takes over only if a
