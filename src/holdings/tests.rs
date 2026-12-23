@@ -371,6 +371,29 @@ fn a_credit_that_somebody_entered_shows_its_dollars() {
         (&over["fix"], &over["limits"][0]["monthly"]),
         (&json!("credit"), &json!(true))
     );
+    // Of one with nothing left the page may not say when it ends.
+    let empty = json!({"left":0,"of":200_000_000,"said_at":NOW});
+    for at in [NOW + 600, NOW + 400 * DAY] {
+        // A key would not help now.
+        let gone = row(&p, empty.clone(), at, false);
+        let limit = &gone["limits"][0];
+        assert_eq!(
+            [&gone["state"], &gone["fix"], &limit["ends_at"]],
+            [&json!("used_up"), &json!("credit"), &Value::Null]
+        );
+        let note = limit["note"].as_str().unwrap();
+        assert!(note.starts_with("When the next credit comes"), "{note}");
+    }
+    let mut again = credit.clone();
+    (again["left"], again["next"]) = (json!(0), json!(400_000_000));
+    let gone = row(&p, again.clone(), NOW + 600, false);
+    let limit = &gone["limits"][0];
+    assert_eq!(
+        [&limit["next_dollars"], &limit["next_at"], &limit["ends_at"]],
+        [&json!(400.0), &json!(end), &Value::Null]
+    );
+    let come = row(&p, again, end, false);
+    assert_eq!([&come["state"], &come["fix"]], ["ended", "credit"]);
 
     let group = json!({"billing":"credit","slots":1,"limit":u32::MAX,"windows":[window]});
     p.groups

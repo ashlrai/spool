@@ -455,14 +455,17 @@ impl View<'_> {
             let mut all = members.iter();
             (!nobody || entered) && all.all(|(_, r)| r.env.iter().any(|name| name == key))
         };
+        let now = tightest.and_then(|n| limits[n]["state"].as_str());
+        // A key helps nothing while there is nothing to spend.
+        let empty = entered && matches!(now, Some("used_up" | "blocked" | "ended"));
         let key = row
             .and_then(|k| k.key)
-            .filter(|key| needs(key) && !(self.has)(key));
+            .filter(|key| !empty && needs(key) && !(self.has)(key));
         let paused = groups
             .iter()
             .filter_map(|id| self.ledger.paused_until(id, self.at))
             .max();
-        let state = match tightest.and_then(|n| limits[n]["state"].as_str()) {
+        let state = match now {
             _ if key.is_some() => "needs_key",
             _ if never && on.is_empty() && !nobody => "off",
             Some("used_up") => "used_up",
@@ -536,7 +539,7 @@ impl View<'_> {
         let fix = match state {
             "needs_key" => Some("key"),
             "off" => Some("turn_on"),
-            "ended" if entered => Some("credit"),
+            "ended" | "used_up" if entered => Some("credit"),
             _ => windows.first().map(|id| self.source(id)).filter(|_| never),
         };
         let offer = self.ledger.claude_offer.as_ref().filter(|_| id == "claude");
@@ -608,6 +611,9 @@ impl View<'_> {
             _ if state == "ended" && said["monthly"] == true => {
                 "The next one has come. Look on its page and enter it."
             }
+            _ if state == "used_up" && said["monthly"] == false => {
+                "When the next credit comes, look on its page and enter it."
+            }
             _ if said["counted"] == true => {
                 "Spool took off what its own calls cost. It cannot see what else used it."
             }
@@ -627,10 +633,12 @@ impl View<'_> {
         json!({
             "id":id,"name":title(groups, id, length(self.pool, id)),"state":state,"percent_left":left,
             "units_left":units,"units":counted.then(|| window.limit()),
-            "resets_at":blocked.or(end.filter(|_| !credit)),"ends_at":end.filter(|_| credit),
+            "resets_at":blocked.or(end.filter(|_| !credit)),"ends_at":end.filter(|_| credit && state != "used_up"),
             "dollars_left":dollars("left_micro_usd"),"dollars":dollars("of_micro_usd"),
             "estimated":(said["counted"] == true).then_some(true),
             "monthly":(said["monthly"] == true).then_some(true),
+            "next_dollars":dollars("next_micro_usd"),
+            "next_at":end.filter(|_| said["monthly"] == true),
             "read_at":said["said_at"].as_u64().or(read),"tried_at":row["unavailable_at"],
             "lasts_until_reset":gone.map(|gone| gone.is_none()),"runs_out_at":gone.flatten(),
             "counted_by_spool":counted.then_some(true),"note":(!note.is_empty()).then_some(note),
