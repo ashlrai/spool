@@ -73,7 +73,8 @@ const all:[name:string,part:string,open:(page:Page)=>Promise<void>][]=[
   ['Account','.tip',async page=>{await page.mouse.move(0,0);await page.locator('.pool .account').first().hover()}],
   ['Steered elsewhere','.leader',async page=>{
     // In a narrow window the leader is closed at first.
-    if(!await page.locator('.leader').isVisible())await press(page,'Show leader')
+    const toggle=page.getByRole('button',{name:/^(Show|Hide) leader/})
+    if((await toggle.getAttribute('aria-label'))?.startsWith('Show'))await toggle.click()
     await page.locator('.steering').waitFor()
   }],
   ['Welcome','main',async()=>{}],
