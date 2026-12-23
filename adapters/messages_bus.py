@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 
@@ -97,7 +98,11 @@ def bridge(args):
     check(re.fullmatch(KEY, args.id) and re.fullmatch(DIGEST, args.expect_pool)
           and re.fullmatch(ALIAS, args.target), "invalid_scope")
     for path in (args.spool, args.pool):
-        check(path.is_absolute() and path.is_file() and not path.is_symlink(), "invalid_paths")
+        check(path.is_absolute(), "invalid_paths")
+        try:
+            check(stat.S_ISREG(path.lstat().st_mode), "invalid_paths")
+        except OSError:
+            raise Hold("invalid_paths") from None
     check(args.spool.name == "spool" and os.access(args.spool, os.X_OK), "invalid_engine")
     name = "Spool iMessage - " + args.target
     if args.action == "preview":
