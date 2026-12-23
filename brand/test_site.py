@@ -51,7 +51,6 @@ def git(folder, day, *words):
 # The files of the website in a repository of three changes and a merge. An agent wrote
 # the last one. So a test knows what the page has to say about its history.
 ROOM = tempfile.TemporaryDirectory()
-unittest.addModuleCleanup(ROOM.cleanup)
 REPO = Path(ROOM.name).resolve() / "repo"
 for part in ("site", "docs", "skills/spool", "desktop/public/brands"):
     shutil.copytree(ROOT / part, REPO / part, ignore=shutil.ignore_patterns("out"))
@@ -95,6 +94,11 @@ git(REPO, 3, "merge", "--quiet", "--no-ff", "--no-edit", "other")
 change(4, "docs/live.md", "\n## Again\n\nFirst.\n\n## Again\n\n[Second](#again-1).\n", "Say it twice\n\nWritten-By: codex")
 DAYS = {"/docs/phone": "2026-01-02", "/docs/live": "2026-01-04"}
 OUT = build(REPO)
+
+
+def setUpModule():
+    # Not while this file is read: another file of tests can run before it, and would end it.
+    unittest.addModuleCleanup(ROOM.cleanup)
 
 
 class Page(HTMLParser):
