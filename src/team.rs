@@ -380,14 +380,13 @@ pub(crate) fn mail(pool: &Pool, state: &Path) -> Result<Value> {
     let Some(team) = load(pool, state)? else {
         return Ok(Value::Null);
     };
-    let sent = team.messages.values().filter(|m| m.from == OPERATOR);
-    let answered: BTreeSet<_> = sent.filter_map(|m| m.reply_to.as_ref()).collect();
+    let answered: BTreeSet<_> = team.messages.values().filter(|m| m.from == OPERATOR)
+        .filter_map(|m| m.reply_to.as_ref()).collect();
     let waits = |(id, m): &(&String, &Message)| {
         m.to == OPERATOR && m.acknowledged_at.is_none() && !answered.contains(id)
     };
     let message = |(id, m): (_, &Message)| json!({"id":id,"from":m.from,"at":m.at,"text":m.text,"reply":m.reply_to.is_some()});
-    let proposed = team.proposals.iter();
-    let proposed = proposed.filter(|(_, p)| p.event() == "proposal_submitted");
+    let proposed = team.proposals.iter().filter(|(_, p)| p.event() == "proposal_submitted");
     Ok(json!({
         "messages":team.messages.iter().filter(waits).map(message).collect::<Vec<_>>(),
         "proposals":proposed.map(|(id, p)| json!({"id":id,"from":p.agent,"at":p.created_at}))
