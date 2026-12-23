@@ -178,7 +178,10 @@ pub(in crate::queue) fn cancel(q: &Queue, id: &str) -> Result<Value> {
         }
         Err(e) => return Err(e),
     };
-    let cancellable = matches!(t.progress.status, State::Queued | State::Waiting | State::Stopped);
+    let cancellable = matches!(
+        t.progress.status,
+        State::Queued | State::Waiting | State::Stopped
+    );
     ensure!(cancellable || t.closed(), "plan is already terminal");
     if cancellable {
         t.progress.status = State::Cancelled;
