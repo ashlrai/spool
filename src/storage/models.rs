@@ -7,13 +7,13 @@ use std::collections::BTreeSet;
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Model {
+pub(crate) struct Model {
     name: String,
     /// The program in whose folder it lies.
     keeper: String,
-    bytes: u64,
+    pub(crate) bytes: u64,
     /// What it held in memory when it was last seen there.
-    memory_bytes: Option<u64>,
+    pub(crate) memory_bytes: Option<u64>,
     /// The names under which a server has it. Without a server, any that reads the folder.
     ids: Vec<(Option<String>, String)>,
     used_at: Option<u64>,
@@ -139,6 +139,13 @@ pub(super) fn remember(
     shelf.validate()?;
     let _ = shelf.store(state, pool, host);
     Ok(shelf.models)
+}
+
+/// The model behind a worker, as the last look at its computer saw it.
+pub(crate) fn behind(pool: &Pool, state: &Path, worker: &str) -> Option<Model> {
+    let worker = pool.resources.get(worker)?;
+    let shelf = Shelf::cached(state, pool, worker.computer()?).ok()??;
+    shelf.models.into_iter().find(|model| model.serves(worker))
 }
 
 /// The models of one computer with the workers that use each, for a program and in words.

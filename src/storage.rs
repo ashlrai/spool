@@ -20,6 +20,7 @@ mod keeper;
 mod models;
 pub(crate) use folder::Folder;
 pub(crate) use keeper::{Keeper, trial};
+pub(crate) use models::behind;
 
 const SCRIPT: &str = include_str!("../adapters/storage.py");
 const GIB: u64 = 1 << 30;
