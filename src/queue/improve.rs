@@ -137,6 +137,10 @@ pub struct Run {
     /// Go on without this terminal or the program that started it, and return once it works.
     #[arg(long)]
     background: bool,
+    /// How often somebody had stopped the queue when the loop began. A stop while it
+    /// changes programs counts too. The former one says this to the next, so it has to stay.
+    #[arg(long, hide = true, overrides_with = "stops_before")]
+    stops_before: Option<u64>,
 }
 
 /// What to improve and what must stay true. Written by the operator.
@@ -1901,7 +1905,8 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let mut found = issues::Watch::default();
     let end = Instant::now() + Duration::from_secs(opts.for_seconds);
     crate::store::patient(opts.for_seconds);
-    let generation = queue.stop_generation()?;
+    let stops = queue.stop_generation()?;
+    let generation = opts.stops_before.unwrap_or(stops);
     crate::again::begin(state, &name, opts.for_seconds, None, generation);
     let mut looker = crate::still::Looker::new(state);
     let status = loop {
@@ -2064,7 +2069,8 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     out["status"] = json!(status);
     if status == "changes" {
         let left = end.saturating_duration_since(Instant::now()).as_secs();
-        out["goes_on"] = json!(["--for-seconds", left.max(1).to_string()]);
+        let (left, stops) = (left.max(1).to_string(), generation.to_string());
+        out["goes_on"] = json!(["--for-seconds", left, "--stops-before", stops]);
     }
     let need = u64::from(p.program.attempts) + 2;
     if status == "resting" && !p.affords(need) {

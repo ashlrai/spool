@@ -467,6 +467,22 @@ fn a_bad_hour_brings_the_former_program_back_and_gives_the_loop_an_idea() {
 }
 
 #[test]
+fn a_stop_while_the_loop_changes_programs_ends_the_next_one() {
+    let f = Factory::new();
+    f.ready();
+    f.change(|row| row["stage"] = json!("loop_ready"));
+    // Somebody stops the queue after the former program has let go and before this one works.
+    fs::copy(SPOOL, f.root().join("next")).unwrap();
+    let stops =
+        "#!/bin/sh\n\"$TEST_SPOOL\" queue stop > /dev/null\nexec \"$TEST_ROOT/next\" \"$@\"\n";
+    fs::write(f.candidate(), stops).unwrap();
+    let run = f.run("8");
+    let report: Value = serde_json::from_slice(&run.stdout).unwrap();
+    assert_eq!(f.newest()["stage"], "loop");
+    assert_eq!(report["status"], "stopped");
+}
+
+#[test]
 fn a_new_shift_that_compares_nothing_is_judged_by_the_loop() {
     let f = Factory::new();
     f.ready();
