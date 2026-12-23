@@ -80,6 +80,14 @@ fn unready(job: &str, status: &Status, first: Option<&str>) -> String {
         "queued" | "blocked" | "paused" | "running" | "uncertain" => {
             format!("To tell its next agent, use `spool queue note {job}`.")
         }
+        "held" => format!(
+            "`spool queue status {job}` names what held it. \
+             `spool queue retry {job}` lets it go on. \
+             Send it back once it is verified."
+        ),
+        "already_passing" => "It already passed its checks and left no change. \
+             Add its mission again under a new ID, with the comment in the goal."
+            .into(),
         "failed" | "cancelled" | "abandoned" => match first {
             Some(first) => format!(
                 "Send {first} back again with `spool queue revise {first} --id NEW`, \

@@ -3053,6 +3053,34 @@ fn a_job_that_cannot_be_sent_back_says_its_status_and_what_to_do() {
 }
 
 #[test]
+fn a_held_or_passing_job_says_how_to_go_on() {
+    let q = Queue::new();
+    q.add("clean", &["a"], 0);
+    q.json(&["work"]);
+    q.status("clean", "already_passing", 0);
+    let sent = q.revise("clean", "clean-b", "PRIVATE_COMMENT", 2);
+    let said = sent["error"].as_str().unwrap();
+    assert!(said.contains("clean is already_passing"), "{said}");
+    assert!(said.contains("left no change"), "{said}");
+    assert!(said.contains("under a new ID"), "{said}");
+
+    q.add("repair", &["a"], 0);
+    fs::write(q.root().join("offline"), "").unwrap();
+    q.json(&["work"]);
+    q.status("repair", "held", 1);
+    let sent = q.revise("repair", "repair-b", "PRIVATE_COMMENT", 2);
+    let said = sent["error"].as_str().unwrap();
+    assert!(said.contains("repair is held"), "{said}");
+    assert!(said.contains("`spool queue retry repair`"), "{said}");
+    fs::remove_file(q.root().join("offline")).unwrap();
+    q.invoke(&["retry", "repair"], 0);
+    q.json(&["work"]);
+    q.status("repair", "verified", 1);
+    q.revise("repair", "repair-b", "PRIVATE_COMMENT", 0);
+    q.status("repair-b", "queued", 0);
+}
+
+#[test]
 fn a_job_that_failed_is_tried_again_with_what_the_operator_says() {
     let q = Queue::new();
     q.add("bad", &["a"], 0);
