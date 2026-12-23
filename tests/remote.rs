@@ -256,6 +256,120 @@ fn a_phone_pairs_once_watches_steers_and_can_be_removed() {
     assert_eq!(factory.get("/api/state", &token).0, 401);
 }
 
+/// What a job was given is no longer what it was, so the next shift holds it.
+fn hold(factory: &Factory, id: &str) {
+    let given = factory.root().join(".spool/queue/jobs").join(id);
+    let mut files = fs::read_dir(given.join("source")).unwrap();
+    fs::write(files.next().unwrap().unwrap().path(), "changed\n").unwrap();
+    factory.json(&["queue", "work"]);
+}
+
+#[test]
+fn a_phone_sees_what_waits_and_answers_it() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    let inbox = || factory.get("/api/state", &token).1["inbox"].clone();
+    let post = |path: &str, body: Value| factory.post(path, &token, body);
+    factory.json(&["queue", "add", "m.json", "--id", "job"]);
+    hold(&factory, "job");
+    let entry = &inbox()["entries"][0];
+    assert_eq!(
+        (&entry["id"], &entry["job"]),
+        (&json!("changed-job"), &json!("job"))
+    );
+    assert_eq!(
+        entry["answers"],
+        json!([{"id":"retry","label":"I put it back","away":true},
+            {"id":"cancel","label":"Cancel it","away":true}])
+    );
+    let retry = json!({"id":"changed-job","answer":"retry"});
+    assert_eq!(post("/api/inbox", retry.clone()).0, 200);
+    let started = &inbox()["entries"][0];
+    assert_eq!(started["kind"], "start");
+    // Nobody is asked twice, and what needs somebody at the computer stays there.
+    let refused = |path: &str, body: Value| {
+        let (status, said) = post(path, body);
+        assert_eq!(status, 409, "{said}");
+        said["error"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(refused("/api/inbox", retry), "this is settled already");
+    let start = |answer| json!({"id":started["id"],"answer":answer});
+    assert!(refused("/api/inbox", start("open")).contains("only you can do this"));
+    refused("/api/inbox", json!({"id":started["id"]}));
+    // What takes longer than a phone waits goes on without it.
+    let lock = fs::File::create(factory.root().join(".spool/inbox.lock")).unwrap();
+    lock.lock().unwrap();
+    let (status, said) = post("/api/inbox", start("go"));
+    assert_eq!((status, &said["answered"]), (200, &json!([])));
+    drop(lock);
+    factory.until("answer", || inbox()["entries"] == json!([]));
+
+    // It leaves a kind to Spool, but no sign-in.
+    let always = |kind, on| json!({"kind":kind,"on":on});
+    let on = |kind: &str| {
+        let inbox = inbox();
+        let mut rows = inbox["always"].as_array().unwrap().iter();
+        rows.find(|row| row["kind"] == kind).unwrap()["on"].clone()
+    };
+    assert_eq!(post("/api/always", always("held", true)).0, 200);
+    assert_eq!(on("held"), true);
+    assert_eq!(post("/api/always", always("held", false)).0, 200);
+    assert_eq!(on("held"), false);
+    refused("/api/always", always("signin", true));
+
+    // Nothing runs for a pool that nobody reviewed.
+    let file = factory.root().join("pool.json");
+    let pool = fs::read_to_string(&file).unwrap();
+    factory.json(&["ask", "What now?"]);
+    fs::write(&file, pool.replace("\"limit\":30", "\"limit\":31")).unwrap();
+    assert!(refused("/api/always", always("held", true)).contains("Review it"));
+    assert!(refused("/api/inbox", start("go")).contains("Review it"));
+    let inbox = inbox();
+    let kinds: Vec<_> = (0..3).map(|n| &inbox["entries"][n]["kind"]).collect();
+    assert_eq!(kinds, ["pool", "stale", "question"]);
+    let text = inbox.to_string();
+    assert!(
+        !text.contains("\"away\":true") && !text.contains("\"text\""),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_question_reaches_a_phone_without_the_names_of_files() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    let ask = [
+        "ask",
+        "May src/parse.rs change too?",
+        "--choice",
+        "Yes, and src/lib.rs",
+        "--choice",
+        "No",
+    ];
+    assert!(factory.json(&ask)["answer"].is_null());
+    let state = factory.get("/api/state", &token).1;
+    let entry = &state["inbox"]["entries"][0];
+    assert_eq!(entry["ask"], "May a file change too?");
+    let labels: Vec<_> = entry["answers"].as_array().unwrap().iter().collect();
+    assert_eq!(labels[0]["label"], "Yes, and a file");
+    assert_eq!(labels[2]["id"], "yourself");
+    assert_eq!(entry["text"]["label"], "Say something else");
+    let text = state.to_string();
+    assert!(!text.contains(".rs") && !text.contains("\"run\""), "{text}");
+
+    // The agent gets the whole answer. The record says only that there was one.
+    let first = json!({"id":entry["id"],"answer":labels[0]["id"]});
+    assert_eq!(factory.post("/api/inbox", &token, first).0, 200);
+    assert_eq!(factory.json(&ask)["answer"], "Yes, and src/lib.rs");
+    let words = ["ask", "And the tests?"];
+    let id = factory.json(&words)["id"].clone();
+    let own = json!({"id":id,"text":"Only the slow ones."});
+    assert_eq!(factory.post("/api/inbox", &token, own).0, 200);
+    assert_eq!(factory.json(&words)["answer"], "Only the slow ones.");
+    let log = fs::read_to_string(factory.root().join(".spool/remote.log")).unwrap();
+    assert!(log.contains("\"action\":\"answer\"") && !log.contains("slow"));
+}
+
 #[test]
 fn a_code_works_once_and_dies_after_five_guesses() {
     let factory = Factory::new(&[]);
@@ -468,6 +582,48 @@ fn a_phone_sees_every_plan_and_computer_and_why_a_reading_is_missing() {
         assert_eq!(status, 200);
         state["computers"]["local"] == json!({"failed":false})
     });
+}
+
+/// A call that a key paid for, so many hours ago.
+fn paid(root: &Path, id: &str, hours: u64) {
+    let at = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() - hours * 3600;
+    let (pool, step) = ("0".repeat(64), json!({"step":1,"role":"writer"}));
+    let (mut sent, mut reply) = (step.clone(), step.clone());
+    sent["workers"] = json!(["solo"]);
+    sent["units"] = json!(1);
+    sent["billing"] = json!({"solo":"api"});
+    reply["worker"] = json!("solo");
+    reply["used"] = json!([{"model":"claude-haiku-4-5","input":2_000_000}]);
+    let events = [
+        ("plan", json!({"pool_sha256":pool})),
+        ("dispatch", sent),
+        ("reply", reply),
+        ("joined", step),
+    ];
+    let events = events.into_iter().enumerate().map(
+        |(seq, (event, detail))| json!({"seq":seq,"run":id,"at":at,"event":event,"detail":detail}),
+    );
+    let record = json!({"id":id,"live":true,"pool_sha256":pool,"status":"failed","units":1,
+        "candidate_sha256":null,"events":events.collect::<Vec<_>>()});
+    let run = root.join(".spool/runs").join(id);
+    fs::create_dir_all(&run).unwrap();
+    fs::write(run.join("record.json"), record.to_string()).unwrap();
+}
+
+#[test]
+fn a_phone_sees_what_the_last_24_hours_cost() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    let cost = || factory.get("/api/cost", &token);
+    assert_eq!(factory.get("/api/cost", "").0, 401);
+    assert_eq!(cost(), (200, json!({"words":""})));
+    // Mostly this was yesterday by the clock, and that one is too long ago.
+    paid(factory.root(), "one", 23);
+    paid(factory.root(), "old", 25);
+    let (status, told) = cost();
+    let words = told["words"].as_str().unwrap();
+    assert_eq!(status, 200);
+    assert!(words.starts_with("Cost: $2.00 paid with keys."), "{words}");
 }
 
 #[test]
@@ -1148,6 +1304,10 @@ fn a_linked_chat_steers_asks_and_hears_back_and_strangers_do_nothing() {
 
     factory.json(&["queue", "add", "m.json", "--id", "fix-auth"]);
     assert!(chat.ask("status").contains("1 waiting"));
+    assert!(!chat.ask("usage").contains("24 hours"));
+    paid(factory.root(), "paid", 1);
+    let usage = chat.ask("usage");
+    assert!(usage.contains("Last 24 hours\nCost: $2.00 paid"), "{usage}");
     // A phone's dictation splits names. The job is still found, and the agent
     // reads the name this project uses.
     factory.json(&["words", "add", "GitHub", "--heard", "get up"]);

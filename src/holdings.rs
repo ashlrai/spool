@@ -2,6 +2,7 @@
 //! or owns, and what runs out on it. Every view shows this list. So a name stands in
 //! one place, and nobody has to know what a window is called.
 use crate::{
+    agents,
     fleet::LOCAL,
     integrations, meter,
     quota::Window,
@@ -13,6 +14,7 @@ use serde_json::{Value, json};
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
+    sync::LazyLock,
 };
 
 const HOUR: u64 = 3600;
@@ -33,7 +35,7 @@ const KINDS: [&str; 6] = [
 struct Known {
     /// What a group, a program or the first part of a window is called in a pool.
     /// The first one is the id of the account.
-    ids: &'static [&'static str],
+    ids: Vec<&'static str>,
     name: &'static str,
     maker: &'static str,
     /// Its mark in the catalog of the app.
@@ -45,24 +47,32 @@ struct Known {
 }
 
 #[rustfmt::skip]
-const KNOWN: [Known; 16] = [
-    Known { ids: &["claude", "fable", "opus", "sonnet", "haiku"], name: "Claude subscription", maker: "Anthropic", mark: "claude-code", tool: Some("Claude Code"), key: None },
-    Known { ids: &["claude-duet", "duet"], name: "Claude Duet", maker: "Anthropic", mark: "claude-duet", tool: None, key: None },
-    Known { ids: &["chatgpt-dot", "openai-dot", "dot"], name: "OpenAI Dot", maker: "OpenAI", mark: "chatgpt-dot", tool: None, key: None },
-    Known { ids: &["codex", "chatgpt"], name: "Codex subscription", maker: "OpenAI", mark: "codex", tool: Some("Codex"), key: None },
-    Known { ids: &["antigravity", "agy", "google", "gemini"], name: "Antigravity", maker: "Google", mark: "antigravity", tool: Some("Antigravity"), key: None },
-    Known { ids: &["grok"], name: "Grok subscription", maker: "xAI", mark: "grok", tool: Some("Grok Build"), key: None },
-    Known { ids: &["devin", "devin-pro", "devin-max", "devin-included"], name: "Devin", maker: "Cognition", mark: "devin", tool: Some("Devin"), key: None },
-    Known { ids: &["glm", "zai"], name: "GLM Lite", maker: "Z.ai", mark: "zai", tool: Some("Claude Code"), key: Some("ZAI_CODING_PLAN_KEY") },
-    Known { ids: &["cursor", "cursor-cli"], name: "Cursor", maker: "Cursor", mark: "cursor", tool: Some("Cursor"), key: None },
-    Known { ids: &["copilot"], name: "GitHub Copilot", maker: "GitHub", mark: "github-copilot", tool: Some("GitHub Copilot"), key: None },
-    Known { ids: &["kimi"], name: "Kimi", maker: "Moonshot AI", mark: "kimi", tool: Some("Kimi"), key: None },
-    Known { ids: &["kiro", "kiro-cli"], name: "Kiro", maker: "AWS", mark: "kiro", tool: Some("Kiro"), key: None },
-    Known { ids: &["anthropic"], name: "Anthropic organization", maker: "Anthropic", mark: "anthropic", tool: None, key: Some("ANTHROPIC_API_KEY") },
-    Known { ids: &["openai"], name: "OpenAI organization", maker: "OpenAI", mark: "openai", tool: None, key: Some("OPENAI_API_KEY") },
-    Known { ids: &["xai"], name: "xAI organization", maker: "xAI", mark: "xai", tool: None, key: Some("XAI_API_KEY") },
-    Known { ids: &["openrouter"], name: "OpenRouter", maker: "OpenRouter", mark: "openrouter", tool: None, key: Some("OPENROUTER_API_KEY") },
-];
+static KNOWN: LazyLock<Vec<Known>> = LazyLock::new(|| {
+    let mut all = vec![
+        Known { ids: vec!["claude", "fable", "opus", "sonnet", "haiku"], name: "Claude subscription", maker: "Anthropic", mark: "claude-code", tool: Some("Claude Code"), key: None },
+        Known { ids: vec!["claude-duet", "duet"], name: "Claude Duet", maker: "Anthropic", mark: "claude-duet", tool: None, key: None },
+        Known { ids: vec!["chatgpt-dot", "openai-dot", "dot"], name: "OpenAI Dot", maker: "OpenAI", mark: "chatgpt-dot", tool: None, key: None },
+        Known { ids: vec!["codex", "chatgpt"], name: "Codex subscription", maker: "OpenAI", mark: "codex", tool: Some("Codex"), key: None },
+        Known { ids: vec!["antigravity", "agy", "google"], name: "Antigravity", maker: "Google", mark: "antigravity", tool: Some("Antigravity"), key: None },
+        Known { ids: vec!["grok"], name: "Grok subscription", maker: "xAI", mark: "grok", tool: Some("Grok Build"), key: None },
+        Known { ids: vec!["devin", "devin-pro", "devin-max", "devin-included"], name: "Devin", maker: "Cognition", mark: "devin", tool: Some("Devin"), key: None },
+        Known { ids: vec!["glm", "zai"], name: "GLM Lite", maker: "Z.ai", mark: "zai", tool: Some("Claude Code"), key: Some("ZAI_CODING_PLAN_KEY") },
+        Known { ids: vec!["anthropic"], name: "Anthropic organization", maker: "Anthropic", mark: "anthropic", tool: None, key: Some("ANTHROPIC_API_KEY") },
+        Known { ids: vec!["openai"], name: "OpenAI organization", maker: "OpenAI", mark: "openai", tool: None, key: Some("OPENAI_API_KEY") },
+        Known { ids: vec!["xai"], name: "xAI organization", maker: "xAI", mark: "xai", tool: None, key: Some("XAI_API_KEY") },
+        Known { ids: vec!["meta"], name: "Meta Model API", maker: "Meta", mark: "meta", tool: None, key: Some("META_API_KEY") },
+        Known { ids: vec!["openrouter"], name: "OpenRouter", maker: "OpenRouter", mark: "openrouter", tool: None, key: Some("OPENROUTER_API_KEY") },
+    ];
+    all.extend(agents::ALL.iter().filter(|agent| agent.kind.is_some()).map(|agent| Known {
+        ids: [Some(agent.id.as_str()), agent.program.as_deref()].into_iter().flatten().collect(),
+        name: &agent.name,
+        maker: agent.maker.as_deref().unwrap_or(&agent.name),
+        mark: &agent.mark,
+        tool: Some(&agent.name),
+        key: None,
+    }));
+    all
+});
 
 /// The row for a name, and what else the name says: `claude-2` is a second Claude
 /// subscription, and `studio-codex` one of Codex.
@@ -299,9 +309,11 @@ pub(crate) fn list(
         let probe = |id: &str| &seen[id]["observation"];
         let any = |state: &str| workers.iter().any(|id| probe(id)["state"] == state);
         let out = |id: &&str| signed_out.contains(*id) || probe(id)["evidence"] == "signed_out";
+        let new = |id: &&str| crate::rehearsal::outgrown(ledger, pool, id).is_some();
         let state = match row["state"].as_str() {
             Some("needs_key") => None,
             _ if !workers.is_empty() && workers.iter().all(out) => Some("signed_out"),
+            _ if !workers.is_empty() && workers.iter().all(new) => Some("too_new"),
             Some("unchecked") if any("available") => Some("ready"),
             Some("unchecked") if any("unavailable") => Some("offline"),
             _ => None,

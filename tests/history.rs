@@ -12,12 +12,13 @@ const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
 const SPOOL: &str = env!("CARGO_BIN_EXE_spool");
 const DAY: Duration = Duration::from_secs(86_400);
 
-const REPORTS: [&str; 6] = [
+const REPORTS: [&str; 7] = [
     "status",
     "queue status --all",
     "activity",
     "analytics",
     "trace --summary",
+    "lead --history",
     "usage",
 ];
 
@@ -39,7 +40,8 @@ fn report(factory: &Path, command: &str) -> Value {
 }
 
 /// Every run from before last week turns into one without events that cost seven
-/// units. It still belongs to its job, so a report that reads it changes.
+/// units, and into a turn of the leader that nobody can read. It still belongs to
+/// its job, so a report that looks at it changes.
 fn rewrite_old_runs(factory: &Path) -> usize {
     let mut old = 0;
     for run in fs::read_dir(factory.join(".spool/runs")).unwrap() {
@@ -54,6 +56,7 @@ fn rewrite_old_runs(factory: &Path) -> usize {
         fs::write(&path, serde_json::to_vec_pretty(&record).unwrap()).unwrap();
         let file = File::options().write(true).open(&path).unwrap();
         file.set_modified(saved).unwrap();
+        fs::write(path.with_file_name("lead.json"), "{}").unwrap();
         old += 1;
     }
     old
@@ -112,6 +115,22 @@ fn no_report_reads_the_runs_of_jobs_that_ended_long_ago() {
         assert!(*before == after, "{command} read what the agents answered");
     }
 
+    // Who has seen the jobs before asks only for those that changed since.
+    let jobs = |command: &str| report(&factory, command)["queue"]["jobs"].take();
+    let every = jobs("status --jobs");
+    let every = every.as_array().unwrap();
+    let at = |job: &Value| job["updated_at"].as_u64().unwrap();
+    let since = every.iter().map(at).max().unwrap() - 7 * DAY.as_secs();
+    let last: Vec<_> = every.iter().filter(|job| at(job) >= since).collect();
+    assert!(!last.is_empty() && last.len() < 40);
+    assert_eq!(jobs(&format!("status --jobs --since {since}")), json!(last));
+    let counts = |command: &str| report(&factory, command)["queue"]["all_counts"].take();
+    let later = format!("status --jobs --since {}", u64::MAX);
+    assert_eq!(
+        (jobs(&later), counts(&later)),
+        (json!([]), counts("status"))
+    );
+
     // With so few jobs it is as quick to open each receipt.
     assert!(!factory.join(".spool/queue/receipts.copy").exists());
 
@@ -143,6 +162,29 @@ fn no_report_reads_the_runs_of_jobs_that_ended_long_ago() {
             ended.is_some_and(|code| code.success()),
             "it read the notes"
         );
+    }
+}
+
+/// To start one takes longer than most reports.
+#[test]
+#[cfg(unix)]
+fn no_report_starts_another_program() {
+    let dir = tempfile::tempdir().unwrap();
+    let factory = factory(dir.path(), "6");
+    let (bin, started) = (dir.path().join("bin"), dir.path().join("started"));
+    fs::create_dir(&bin).unwrap();
+    // The last one keeps a computer awake.
+    for name in ["git", "ssh", "systemd-inhibit"] {
+        let text = format!("#!/bin/sh\necho {name} >> '{}'\n", started.display());
+        fs::write(bin.join(name), text).unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+        fs::set_permissions(bin.join(name), mode).unwrap();
+    }
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    for command in REPORTS {
+        let out = run(&factory, command).env("PATH", &path).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(fs::read_to_string(&started).ok(), None, "{command}");
     }
 }
 

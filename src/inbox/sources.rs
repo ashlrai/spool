@@ -1,0 +1,740 @@
+//! What can wait for a person. Each source looks at what Spool knows already and
+//! contacts nobody.
+use super::*;
+use crate::{
+    fleet::LOCAL, hands, kit, queue, service, sign_ins, store::Ledger, team, topology, upkeep,
+};
+use std::{cell::OnceCell, collections::BTreeMap, time::UNIX_EPOCH};
+
+struct See<'a> {
+    pool: &'a Pool,
+    state: &'a Path,
+    book: &'a Book,
+    data: &'a Value,
+    at: u64,
+    jobs: Vec<&'a Value>,
+    loops: Vec<Value>,
+    /// The missions of the jobs that wait for an agent.
+    stuck: OnceCell<Vec<(&'a Value, Mission)>>,
+}
+
+pub(super) fn all(pool: &Pool, state: &Path, book: &Book, data: &Value) -> Vec<Entry> {
+    let jobs = data["queue"]["jobs"].as_array();
+    let see = See {
+        pool,
+        state,
+        book,
+        data,
+        at: data["as_of"].as_u64().unwrap_or(0),
+        jobs: jobs.into_iter().flatten().collect(),
+        loops: improve::loops(state),
+        stuck: OnceCell::new(),
+    };
+    [
+        See::ended,
+        See::questions,
+        See::queue,
+        See::computers,
+        See::sign_ins,
+        See::agents,
+        See::team,
+        See::deliveries,
+        See::software,
+    ]
+    .iter()
+    .flat_map(|source| source(&see))
+    .collect()
+}
+
+const ELSEWHERE: &str = "It goes on with something else until you answer.";
+
+pub(super) fn said<'a>(row: &'a Value, key: &str) -> &'a str {
+    row[key].as_str().unwrap_or_default()
+}
+
+/// This computer needs no name.
+fn on(host: &str) -> String {
+    match host {
+        LOCAL => "this computer".into(),
+        host => host.into(),
+    }
+}
+
+impl<'a> See<'a> {
+    /// The pool changed since, so no shift takes it.
+    fn old(&self, row: &Value) -> bool {
+        row["pool_sha256"] != self.data["pool_sha256"]
+    }
+
+    /// One that goes on until somebody stops it also counts between two shifts.
+    fn working(&self) -> bool {
+        let q = &self.data["queue"];
+        q["consumer_active"] == true || q["kept"].is_object()
+    }
+
+    fn mission(&self, job: &str) -> Option<Mission> {
+        let path = self.state.join("queue/jobs").join(job);
+        read(&path.join("mission.json")).ok()
+    }
+
+    fn stuck(&self) -> &[(&'a Value, Mission)] {
+        self.stuck.get_or_init(|| {
+            let waits = |row: &&&Value| {
+                !self.old(row) && matches!(said(row, "status"), "blocked" | "paused")
+            };
+            let load = |row: &&'a Value| Some((*row, self.mission(said(row, "id"))?));
+            self.jobs.iter().filter(waits).filter_map(load).collect()
+        })
+    }
+
+    /// Jobs that a person has to decide about, and those that ended without what
+    /// they were for.
+    fn ended(&self) -> Vec<Entry> {
+        let mut out = vec![];
+        for row in &self.jobs {
+            let (id, status, reason) = (said(row, "id"), said(row, "status"), said(row, "reason"));
+            let entry = |kind, ask: &str, why: &str, answers: Vec<Answer>| Entry {
+                job: Some(id.into()),
+                waiting: (kind != FAILED && kind != REVIEW).into(),
+                since: row["updated_at"].as_u64(),
+                answers,
+                ..Entry::new(kind, id, ask, why)
+            };
+            let cancel = Answer::new("cancel", "Cancel it", &["queue", "cancel", id]);
+            let retry = |label| Answer::new("retry", label, &["queue", "retry", id]);
+            let run = format!("q-{id}");
+            out.push(match (status, reason) {
+                ("uncertain", _) if row["until"].as_u64().is_some_and(|end| end > self.at) => {
+                    let stopped = Answer::new(
+                        "stopped",
+                        "It stopped, so give this job up",
+                        &["settle", &run, "--workers-stopped"],
+                    );
+                    entry(
+                        "unclear",
+                        "Has the agent of this job stopped?",
+                        "Its call broke off, and it may still work. Once the time of that call \
+                         is up, the job goes on by itself.",
+                        vec![stopped.here()],
+                    )
+                }
+                ("queued" | "blocked" | "paused" | "interrupted" | "held", _) if self.old(row) => {
+                    Entry {
+                        waiting: 0,
+                        ..entry(
+                            "stale",
+                            "Cancel this job?",
+                            "The pool changed after it was added, so nobody takes it.",
+                            vec![cancel, Answer::go("Leave it")],
+                        )
+                    }
+                }
+                ("held", "input_changed") => entry(
+                    "changed",
+                    "Put back a file that changed.",
+                    "The check of this job needs it as it was, so no agent takes the job.",
+                    vec![retry("I put it back"), cancel],
+                ),
+                // Its question is an entry of its own.
+                ("held", "asked") if self.asks(id) => continue,
+                ("held", _) => entry(
+                    HELD,
+                    "Try this job again?",
+                    "The check itself broke, so nobody knows whether its change is good.",
+                    vec![retry("Try again"), cancel],
+                ),
+                ("paused", "requires_original_mode") => entry(
+                    "mode",
+                    "Start the agents the way this job began?",
+                    "They have other permissions now, so none of them goes on with it.",
+                    vec![
+                        Answer::open("Start the agents", "work", &["queue", "work", "--help"]),
+                        cancel,
+                    ],
+                ),
+                ("failed" | "verified", _) if self.over(row) => continue,
+                ("failed", _) => Entry {
+                    text: Some(self.again(row, "Say what should change")),
+                    ..entry(
+                        FAILED,
+                        "Let this failed job go?",
+                        "No attempt passed the check, or its budget is used up.",
+                        vec![
+                            Answer::go("Let it go"),
+                            Answer::open("See what happened", "job", &["trace", &run]),
+                        ],
+                    )
+                },
+                ("verified", _) => Entry {
+                    text: Some(self.again(row, "Say what should still change")),
+                    ..entry(
+                        REVIEW,
+                        "Is this change good now?",
+                        "You sent it back, and an agent made it again. Its checks pass.",
+                        vec![
+                            Answer::go("It is good"),
+                            Answer::open("See the change", "change", &["queue", "patch", id]),
+                        ],
+                    )
+                },
+                _ => continue,
+            });
+        }
+        out
+    }
+
+    fn asks(&self, job: &str) -> bool {
+        let mut questions = self.book.questions.values();
+        questions.any(|q| q.answer.is_none() && q.job.as_deref() == Some(job))
+    }
+
+    /// Whether a job that ended needs nobody. Somebody may look at one that failed
+    /// and at one that a person sent back, for a week and until there is another.
+    fn over(&self, row: &Value) -> bool {
+        let (id, first) = (said(row, "id"), &row["revises"]);
+        let later = |other: &&Value| {
+            other["revises"] == *id
+                || !first.is_null()
+                    && other["revises"] == *first
+                    && other["submitted_ns"].as_u64() > row["submitted_ns"].as_u64()
+        };
+        first.is_null() && said(row, "status") == "verified"
+            || row["updated_at"].as_u64().unwrap_or(0) + WEEK < self.at
+            || self.asks(id)
+            || self.jobs.iter().any(later)
+            // The loop tries something else.
+            || improve::origin(&self.loops, id).is_some()
+    }
+
+    /// Words that make a new job of one that ended.
+    fn again(&self, row: &Value, label: &'static str) -> Field {
+        // One that failed has no change to start from. The first of them has.
+        let first = row["revises"].as_str();
+        let first = first.filter(|_| said(row, "status") == "failed");
+        let id = first.unwrap_or(said(row, "id"));
+        let new = queue::next_name(self.state, said(row, "id"));
+        Field {
+            label,
+            run: words(&["queue", "revise", id, "--id", &new]),
+        }
+    }
+
+    fn questions(&self) -> Vec<Entry> {
+        let open = self.book.questions.iter();
+        let open = open.filter(|(_, q)| q.answer.is_none());
+        open.filter_map(|(id, q)| self.question(id, q)).collect()
+    }
+
+    /// None once it is settled another way.
+    fn question(&self, id: &str, q: &Question) -> Option<Entry> {
+        let mut field = Field {
+            label: "Say something else",
+            run: vec![],
+        };
+        let (mut waiting, mut ended) = (0, false);
+        let why = if let Some(job) = &q.job {
+            let path = self.state.join("queue/jobs").join(job);
+            let row: Value = read(&path.join("receipt.json")).ok()?;
+            let (status, reason) = (said(&row, "status"), said(&row, "reason"));
+            if let Some((id, area)) = improve::origin(&self.loops, job) {
+                field.run = words(&["improve", "idea", "--id", &id, &area]);
+                "The improvement loop goes on meanwhile. Your answer comes first in the next \
+                 request."
+            } else if matches!(status, "verified" | "failed") {
+                ended = true;
+                field = self.again(&row, field.label);
+                "Its job has ended. With an answer, an agent does it again."
+            } else if matches!(status, "cancelled" | "abandoned" | "already_passing")
+                // Somebody else let it go on.
+                || q.waits && (status, reason) != ("held", "asked")
+            {
+                return None;
+            } else {
+                field.run = words(&["queue", "note", job]);
+                waiting = q.waits.into();
+                match q.waits {
+                    true => "Its job waits for your answer.",
+                    false => "Its job goes on until you answer.",
+                }
+            }
+        } else {
+            ELSEWHERE
+        };
+        let last = match ended {
+            // Another job could ask the same again.
+            true => Answer::go("Leave it as it is"),
+            false => Answer::yourself(&field),
+        };
+        let answers = q.answers(&field, last);
+        if q.choices.is_empty() {
+            field.label = "Answer";
+        }
+        Some(Entry {
+            id: id.into(),
+            from: Some(q.from.clone()),
+            job: q.job.clone(),
+            waiting,
+            since: Some(q.at),
+            answers,
+            text: Some(field),
+            ..Entry::new(QUESTION, "", &*q.text, why)
+        })
+    }
+
+    /// Jobs that nobody may take as things are, by those who could if they were on.
+    fn barred(&self) -> BTreeMap<Option<Vec<&str>>, Vec<&'a Value>> {
+        let mut out = BTreeMap::<_, Vec<_>>::new();
+        let off = |id: &&str| self.data["workers"][*id]["off"] == true;
+        for (row, mission) in self.stuck() {
+            if row["reason"] == "no_agent_allowed" {
+                let able = self.pool.resources.iter();
+                let able = able.filter(|(id, r)| !r.disabled && mission.permits(id, r));
+                let able: Vec<_> = able.map(|(id, _)| id.as_str()).collect();
+                let some = !able.is_empty();
+                let ids = some.then(|| able.into_iter().filter(off).collect());
+                out.entry(ids).or_default().push(*row);
+            }
+        }
+        out
+    }
+
+    fn queue(&self) -> Vec<Entry> {
+        let q = &self.data["queue"];
+        let mut out = vec![];
+        let working = self.working();
+        let ready = |row: &&Value| {
+            let reason = said(row, "reason");
+            !self.old(row)
+                && match said(row, "status") {
+                    "queued" | "interrupted" => true,
+                    "blocked" => reason != "no_agent_allowed",
+                    "paused" => reason != "requires_original_mode",
+                    _ => false,
+                }
+        };
+        let added = self.jobs.iter().copied().filter(|row| ready(row));
+        // Somebody turned an agent on since the last shift tried them.
+        let barred = if working {
+            None
+        } else {
+            self.barred().remove(&Some(vec![]))
+        };
+        let added = added.chain(barred.into_iter().flatten());
+        let added = added.map(|row| row["submitted_ns"].as_u64().unwrap_or(0) / 1_000_000_000);
+        let added: Vec<_> = added.collect();
+        let waiting = added.len() + q["ready_plans"].as_u64().unwrap_or(0) as usize;
+        let first = added.into_iter().min();
+        let run = ["queue", "work", "--all-in", "--live"];
+        if waiting > 0 && q["paused"] == true {
+            let flag = fs::metadata(self.state.join("queue/paused"));
+            let since = flag.and_then(|flag| flag.modified()).ok();
+            let since = since.and_then(|at| Some(at.duration_since(UNIX_EPOCH).ok()?.as_secs()));
+            out.push(Entry {
+                waiting,
+                since,
+                answers: vec![
+                    Answer::new("resume", "Allow new jobs", &["queue", "resume"]),
+                    Answer::go("Not now"),
+                ],
+                ..Entry::new(
+                    "paused",
+                    &since.unwrap_or(0).to_string(),
+                    "Allow new jobs again?",
+                    "You paused the queue, so nobody begins what waits.",
+                )
+            });
+        } else if waiting > 0 && !working {
+            out.push(Entry {
+                waiting,
+                since: first,
+                answers: vec![
+                    Answer::open("Start them", "work", &run),
+                    Answer::go("Not now"),
+                ],
+                ..Entry::new(
+                    "start",
+                    &first.unwrap_or(0).to_string(),
+                    "Start the agents?",
+                    "Jobs wait, and nobody works on them.",
+                )
+            });
+        }
+        for (name, why, queue) in service::failing(self.state) {
+            let what = if queue { "the queue" } else { &name };
+            out.push(Entry {
+                waiting: if queue { waiting } else { 0 },
+                answers: vec![
+                    Answer::open("See what runs", "queue", &["service", "status"]),
+                    Answer::new("stop", "Stop it for good", &["service", "stop", &name]),
+                ],
+                ..Entry::new(
+                    FAILING,
+                    &name,
+                    format!("Look at why {what} cannot run."),
+                    format!(
+                        "It failed, and Spool keeps trying. It said: {}",
+                        show::plain(&why)
+                    ),
+                )
+            });
+        }
+        let damaged = q["unreadable"].as_u64().unwrap_or(0);
+        if damaged > 0 {
+            out.push(Entry {
+                answers: vec![
+                    Answer::open("See the queue", "queue", &["queue", "status"]),
+                    Answer::go("Leave it"),
+                ],
+                ..Entry::new(
+                    "unreadable",
+                    &damaged.to_string(),
+                    match damaged {
+                        1 => "Look at a job that nobody can read.".into(),
+                        n => format!("Look at {n} jobs that nobody can read."),
+                    },
+                    "Its files are damaged, so no agent takes it.",
+                )
+            });
+        }
+        out
+    }
+
+    fn computers(&self) -> Vec<Entry> {
+        let mut out = vec![];
+        let disks = self.data["queue"]["storage"].as_object();
+        // While Spool still makes room, nobody has to do anything.
+        for (host, row) in disks
+            .into_iter()
+            .flatten()
+            .filter(|(_, row)| row["status"] == "full")
+        {
+            let waits = self.jobs.iter().filter(|row| row["reason"] == "disk_full");
+            let run = ["storage", "--host", host];
+            out.push(Entry {
+                host: Some(host.clone()),
+                waiting: waits.count(),
+                answers: vec![Answer::open("See what takes the space", "disk", &run)],
+                ..Entry::new(
+                    "disk",
+                    host,
+                    format!("Make room on the disk of {}.", on(host)),
+                    said(row, "words"),
+                )
+            });
+        }
+        let mut workers = self.pool.resources.values();
+        if workers.any(|r| !r.disabled && !r.apps.is_empty())
+            && let Some(why) = hands::refused()
+        {
+            // What it says is where to allow it. Then the entry goes by itself.
+            out.push(Entry {
+                answers: vec![Answer::go("Do without it")],
+                ..Entry::new("mac", "apps", "Let agents use other apps on this Mac.", why)
+            });
+        }
+        out
+    }
+
+    /// One entry for all workers of a tool, or of a key, on a computer.
+    fn sign_ins(&self) -> Vec<Entry> {
+        let ledger = Ledger::load(self.state).unwrap_or_default();
+        let mut out = BTreeMap::<_, Vec<_>>::new();
+        for id in sign_ins::needed(self.pool, &ledger) {
+            // Those that are off need no sign-in.
+            if self.data["workers"][&id]["off"] == false
+                && let Some(place) = sign_ins::place(self.pool, &id)
+            {
+                out.entry(place).or_default().push(id);
+            }
+        }
+        let entry = |((host, tool), ids): ((&str, &str), Vec<String>)| {
+            let waits = self.stuck().iter().filter(|(_, mission)| {
+                let mut ids = ids.iter();
+                ids.any(|id| mission.permits(id, &self.pool.resources[id]))
+            });
+            let ended = ledger.signed_out[host][tool];
+            let check = ["access", "--refresh", "--host", host];
+            let key = match tool {
+                "openai" => Some("OpenAI"),
+                "anthropic" => Some("Anthropic"),
+                "xai" => Some("xAI"),
+                _ => None,
+            };
+            let (name, place) = (key.unwrap_or(topology::title(tool)), on(host));
+            // Only some tools can say that somebody is signed in.
+            let done = if ended.told {
+                format!("{name} works again on {place}.")
+            } else {
+                format!("The next call shows whether {name} works on {place}.")
+            };
+            let (ask, why, label) = if key.is_some() {
+                (
+                    format!("Replace the key of {name} on {place}."),
+                    "It was refused, so its agents cannot work.",
+                    "I replaced it",
+                )
+            } else {
+                (
+                    format!("Sign in to {name} on {place}."),
+                    "Nobody is signed in there, so its agents cannot work.",
+                    "I signed in",
+                )
+            };
+            let sign_in = Answer::open("Sign in", "signin", &check);
+            let mut answers = Vec::from_iter(key.is_none().then_some(sign_in));
+            answers.push(Answer::new("done", label, &check).slow("Checking…", done));
+            let off = ["pool", "--off", &ids.join(",")];
+            answers.push(Answer::new("off", "Do without it", &off));
+            Entry {
+                waiting: waits.count(),
+                since: Some(ended.since),
+                answers,
+                provider: Some(tool.into()),
+                host: Some(host.into()),
+                ..Entry::new("signin", &format!("{tool}-{host}"), ask, why)
+            }
+        };
+        out.into_iter().map(entry).collect()
+    }
+
+    /// One entry for all jobs that the same would help.
+    fn agents(&self) -> Vec<Entry> {
+        let mut out = vec![];
+        for (ids, mut rows) in self.barred() {
+            let Some(ids) = ids else {
+                out.extend(rows.into_iter().map(|row| Entry {
+                    job: Some(said(row, "id").into()),
+                    waiting: 1,
+                    since: row["updated_at"].as_u64(),
+                    answers: vec![
+                        Answer::open("Connect an account", "factory", &["providers"]),
+                        Answer::new("cancel", "Cancel it", &["queue", "cancel", said(row, "id")]),
+                    ],
+                    ..Entry::new(
+                        "nobody",
+                        said(row, "id"),
+                        "Add an agent for this job?",
+                        "It needs one that this pool does not have.",
+                    )
+                }));
+                continue;
+            };
+            if ids.is_empty() && !self.working() {
+                continue;
+            }
+            rows.sort_by_key(|row| row["submitted_ns"].as_u64());
+            // Not now means these jobs, and not the next ones.
+            let key = digest(format!("{ids:?}{}", said(rows[0], "id")).as_bytes());
+            let turn_on = |id: &&str| Answer {
+                id: (*id).into(),
+                ..Answer::new("", &format!("Turn on {id}"), &["pool", "--on", id])
+            };
+            let run = ["queue", "work", "--all-in", "--live"];
+            let (kind, ask, why, mut answers) = if ids.is_empty() {
+                (
+                    "allow",
+                    "Allow an agent for what waits?",
+                    "Those who could do it were not allowed when the agents started.",
+                    vec![Answer::open("Choose who may work", "work", &run)],
+                )
+            } else {
+                (
+                    "off",
+                    "Turn an agent on again?",
+                    "Those who could do what waits are off.",
+                    ids.iter().map(turn_on).collect(),
+                )
+            };
+            answers.push(Answer::go("Not now"));
+            out.push(Entry {
+                waiting: rows.len(),
+                since: rows
+                    .iter()
+                    .filter_map(|row| row["updated_at"].as_u64())
+                    .min(),
+                answers,
+                ..Entry::new(kind, &key[..12], ask, why)
+            });
+        }
+        out
+    }
+
+    fn team(&self) -> Vec<Entry> {
+        let mail = team::mail(self.pool, self.state).unwrap_or_default();
+        let rows = |key: &str| mail[key].as_array().into_iter().flatten();
+        let message = |row| self.message(row);
+        let mut out: Vec<_> = rows("messages").filter_map(message).collect();
+        for row in rows("proposals") {
+            let id = said(row, "id");
+            let run = ["team", "proposal", "review", "--id", id];
+            out.push(Entry {
+                from: Some(said(row, "from").into()),
+                since: row["at"].as_u64(),
+                answers: vec![Answer::open("Read it", "proposal", &run)],
+                ..Entry::new(
+                    "proposal",
+                    id,
+                    "Read a change that somebody proposed.",
+                    "Nothing of it runs here before you looked at it.",
+                )
+            });
+        }
+        for row in rows("drafts") {
+            let id = said(row, "id");
+            let run = ["bus", "preview", "--id", id];
+            out.push(Entry {
+                since: row["at"].as_u64(),
+                answers: vec![
+                    Answer::open("Read and send it", "outbox", &run),
+                    Answer::go("Do not send it"),
+                ],
+                ..Entry::new(
+                    "outbox",
+                    id,
+                    format!("Send your message to {}?", said(row, "to")),
+                    "It goes to another service, so it waits until you read it once more.",
+                )
+            });
+        }
+        out
+    }
+
+    fn message(&self, row: &Value) -> Option<Entry> {
+        let (id, from, text) = (said(row, "id"), said(row, "from"), said(row, "text"));
+        let found = Question::find(from, text);
+        // What answers the operator is only told, unless it asks for more.
+        if row["at"].as_u64()? + WEEK < self.at || row["reply"] == true && found.is_none() {
+            return None;
+        }
+        let key = &digest(id.as_bytes())[..12];
+        let new = format!("answer-{key}");
+        let send = ["team", "send", "--from", "operator", "--to", from];
+        let field = Field {
+            label: "Answer",
+            run: words(&[&send[..], &["--id", &new, "--reply-to", id]].concat()),
+        };
+        let ack = ["team", "ack", "--agent", "operator", "--id", id];
+        let entry = match found {
+            Some((q, _)) => Entry {
+                answers: q.answers(&field, Answer::yourself(&field)),
+                ..Entry::new(QUESTION, &format!("m-{key}"), q.text, ELSEWHERE)
+            },
+            None => Entry {
+                answers: vec![Answer::new("done", "Done", &ack)],
+                ..Entry::new(
+                    MESSAGE,
+                    id,
+                    fit(text, 4096),
+                    "It wrote to you and has no answer yet.",
+                )
+            },
+        };
+        Some(Entry {
+            from: Some(from.into()),
+            since: row["at"].as_u64(),
+            text: Some(field),
+            ..entry
+        })
+    }
+
+    fn deliveries(&self) -> Vec<Entry> {
+        let mut out = vec![];
+        for row in &self.loops {
+            let (name, d) = (said(row, "id"), &row["delivery"]);
+            let run = ["improve", "status", "--id", name];
+            let look = |label| vec![Answer::open(label, "improve", &run), Answer::go("Leave it")];
+            let key = |text: &str| format!("{name}-{}", &digest(text.as_bytes())[..12]);
+            let since = d["at"].as_u64();
+            if d["stage"] == "closed" {
+                let mut answers = vec![Answer::go("Leave it closed")];
+                if let Some(url) = d["url"].as_str().filter(|url| url.starts_with("https://")) {
+                    answers.push(Answer::open("Open it", url, &run));
+                }
+                out.push(Entry {
+                    since,
+                    answers,
+                    ..Entry::new(
+                        CLOSED,
+                        &format!("{name}-{}", d["number"]),
+                        "Leave this pull request closed?",
+                        "Somebody closed it without a merge. What is in it goes out again with the \
+                         next change that lands.",
+                    )
+                });
+            // Agents repair what fails in an open one.
+            } else if d["stage"] == "idle" && d["why"].is_string() {
+                let (then, sent) = (said(d, "then"), said(d, "commit"));
+                out.push(Entry {
+                    since,
+                    answers: look("See why"),
+                    ..Entry::new(
+                        "release",
+                        &key(&[then, sent].concat()),
+                        match then {
+                            "" => "Look at why nothing goes out to GitHub.",
+                            _ => "Look at why a release failed.",
+                        },
+                        "Spool tries again every five minutes, and it did not work so far.",
+                    )
+                });
+            }
+            if let Some(trouble) = row["trouble"].as_str() {
+                out.push(Entry {
+                    answers: look("See which"),
+                    ..Entry::new(
+                        "loop",
+                        &key(trouble),
+                        "Repair the checks of your project.",
+                        "Some fail without any new change, so no improvement can land.",
+                    )
+                });
+            }
+        }
+        out
+    }
+
+    fn software(&self) -> Vec<Entry> {
+        let mut out = vec![];
+        if let Some(to) = upkeep::asks() {
+            let install = Answer::new("install", "Install it", &["upkeep", "self", "update"]);
+            let done = "The new version starts once nobody needs the old one.";
+            out.push(Entry {
+                answers: vec![install.here().slow("Installing…", done)],
+                ..Entry::new(
+                    "install",
+                    &to,
+                    format!("Install Spool {to} while you are at this computer."),
+                    "macOS asks once more what Spool may read, and the new version waits for your answer.",
+                )
+            });
+        }
+        if let Ok(Some(lapsed)) = upkeep::lapsed(self.state, self.pool) {
+            let mut answers = vec![
+                Answer::open("Look at it", "updates", &["upkeep", "status"]),
+                Answer::go("Leave it off"),
+            ];
+            if !lapsed.again.is_empty() {
+                let run: Vec<_> = lapsed.again.iter().map(String::as_str).collect();
+                // The app keeps what a person approved, so this happens there.
+                let again = Answer::new("approve", "Approve it again", &run).here();
+                answers.insert(0, again);
+            }
+            out.push(Entry {
+                answers,
+                ..Entry::new("policy", &lapsed.key, lapsed.ask, lapsed.why)
+            });
+        }
+        for (name, new) in self.state.parent().map(kit::changed).unwrap_or_default() {
+            out.push(Entry {
+                answers: vec![Answer::go("Keep mine")],
+                ..Entry::new(
+                    SCRIPT,
+                    &new[..12],
+                    format!("Keep your own {name}?"),
+                    "You changed it, so updates leave it alone. Delete it to get the new one.",
+                )
+            });
+        }
+        out
+    }
+}

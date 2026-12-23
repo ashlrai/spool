@@ -29,6 +29,8 @@ pub mod glance;
 #[path = "bridge/grok.rs"]
 mod grok;
 use grok::Meter;
+#[path = "bridge/inbox.rs"]
+mod inbox;
 #[path = "bridge/keys.rs"]
 mod keys;
 #[path = "bridge/mission.rs"]
@@ -383,7 +385,7 @@ impl Bridge {
             }
             // Polling a cached snapshot never launches a worker. Keep it
             // available while a native folder choice is open.
-            Request::Snapshot { refresh: false }
+            Request::Snapshot { refresh: false, .. }
             | Request::Catalog {}
             | Request::Demo { .. }
             | Request::CheckCase {}
@@ -419,7 +421,7 @@ impl Bridge {
             }
             Request::Resumed {} => return self.resumed(),
             Request::UpdateItself { on } => {
-                let turn = if on { "on" } else { "off" };
+                let turn = on.map_or("update", |on| if on { "on" } else { "off" });
                 self.engine.json(None, &["upkeep", "self", turn], None)?;
                 let mut report = self.engine.json(None, &["upkeep", "status"], None)?;
                 return Ok(report["spool"].take());
@@ -672,6 +674,12 @@ impl Bridge {
             Request::Notes { id } => {
                 ws.trusted()?;
                 call(&["queue", "notes", identifier(&id)?])
+            }
+            Request::Answer { ids, answer, text } => self.answer(ws, ids, answer, text),
+            Request::Always { kind, on } => {
+                ws.trusted()?;
+                let args = ["inbox", "always", identifier(&kind)?, "--off"];
+                call(&args[..if on { 3 } else { 4 }])
             }
             Request::Revise { id, new_id, text } => {
                 ws.trusted()?;
@@ -1078,7 +1086,7 @@ impl Bridge {
                 let checked = if refresh {
                     // Spool itself is made ready at once. Of the others it only
                     // reads the versions.
-                    call(&["upkeep", "self", "update"])?;
+                    call(&["upkeep", "self", "update", "--unasked"])?;
                     let mut check = vec!["upkeep", "check"];
                     if ws.access.all_in {
                         check.push("--fleet")
@@ -1177,8 +1185,9 @@ impl Bridge {
                 self.select(ws)
             }
             Request::Allow {} => self.allow(ws),
-            Request::Snapshot { refresh } => {
-                let mut args = vec!["status", "--jobs"];
+            Request::Snapshot { refresh, since } => {
+                let since = since.to_string();
+                let mut args = vec!["status", "--jobs", "--since", &since];
                 ws.flags(&mut args);
                 let _lock;
                 if refresh {

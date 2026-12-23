@@ -433,13 +433,30 @@ impl Computer {
 fn the_app_is_exchanged_once_it_has_ended_and_opens_again_behind_the_others() {
     let computer = Computer::new();
     let app = computer.open_app();
+    computer.factory(None);
+    // No certificate signed these two, so macOS takes the new one for a stranger
+    // and asks a person. Nothing happens until there is one.
+    let engine = computer.engine();
+    let look = ["upkeep", "self", "update", "--unasked"];
+    let said = &computer.json(&engine, &look)["spool"];
+    assert!(said["ready"].is_null() && said["asks"] == true, "{said}");
+    let answer = said["answer"].as_str().unwrap();
+    assert!(answer.contains("macOS asks once more"), "{answer}");
+    let inbox = ["--pool", "pool.json", "inbox"];
+    let id = format!("install-{}", newer());
+    assert_eq!(computer.json(&engine, &inbox)["entries"][0]["id"], id);
+    computer.json(&engine, &[&inbox[..], &["answer", &id, "install"]].concat());
+    let left = &computer.json(&engine, &inbox)["entries"];
+    assert_eq!(left, &json!([]));
+    let said = &computer.json(&engine, &["upkeep", "status"])["spool"];
+    assert!(said["agreed"] == true && said["asks"] == false, "{said}");
+
     let tool = computer.tool("home");
-    let said = computer.update(&computer.engine());
+    let said = computer.update(&engine);
     assert_eq!(said["ready"], json!(newer()), "{said}");
     let answer = said["answer"].as_str().unwrap();
     assert!(answer.contains("once nobody uses the old one"), "{answer}");
     // Agents at work hold it up too, and one of both is enough to say.
-    computer.factory(None);
     let shift = ["--pool", "pool.json", "queue", "work"];
     computer.json(&computer.engine(), &shift);
     let lease = fs::File::create(computer.path(".spool/software.lock")).unwrap();

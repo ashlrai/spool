@@ -42,7 +42,7 @@ function factory(){
     codex:{manager:'npm',current,available:'1.2.4',state:current==='1.2.4'?'current':'available',detail:'newer_release',observed_at:now},
     gemini:{manager:'none',current:null,available:null,state:'missing',detail:'not_found',observed_at:now}}})
   const spool:Renewal={answer:'Everything is current. Checked 5m ago.',on:true,version:'0.1.0',latest:'0.1.0',notes:['Jobs start twice as fast'],
-    ready:null,works:false,failed:null,registered:false,computers:[{id:'local',has:'App 0.1.0, command line 0.1.0',waits:null},
+    ready:null,works:false,asks:false,agreed:false,failed:null,registered:false,computers:[{id:'local',has:'App 0.1.0, command line 0.1.0',waits:null},
       {id:'studio',has:'Worker 0.1.0',waits:null}]}
   const tools=['codex','gemini']
   const machines={local:inventory('1.2.3'),studio:inventory('1.2.4')}
@@ -94,7 +94,7 @@ function factory(){
             spool_desktop:p.spoolDesktop,source:p.source,interval_hours:p.intervalHours},
           checked:req.refresh?{...header,machines}:undefined}
       }
-      case 'updateItself':return state.spool={...state.spool,on:req.on,answer:req.on?'Everything is current. Checked 1s ago.':'Spool does not update itself. You turned that off.'}
+      case 'updateItself':return state.spool=req.on===undefined?{...state.spool,asks:false,agreed:true,ready:state.spool.latest}:{...state.spool,on:req.on,answer:req.on?'Everything is current. Checked 1s ago.':'Spool does not update itself. You turned that off.'}
       case 'restart':
         if(state.halfDone)throw Error('Spool restarts once it has done what it is doing')
         return null
@@ -153,7 +153,8 @@ const test=base.extend<{fixture:ReturnType<typeof factory>['state']}>({
       return route.abort()
     })
     await page.exposeFunction('fixtureDispatch',({token,request}:Frame)=>{
-      if(token!==(['bootstrap','catalog','choose','restart','resumed'].includes(request.op)?'':state.workspace.token))violations.push('Wrong workspace')
+      // Spool itself needs no factory, so it takes any token.
+      if(request.op!=='updateItself'&&token!==(['bootstrap','catalog','choose','restart','resumed'].includes(request.op)?'':state.workspace.token))violations.push('Wrong workspace')
       try{return invoke(request)}catch(e){
         if(!state.lost&&!state.halfDone&&(!state.changed||request.op!=='models'||!request.qualify))violations.push(String(e))
         throw e
@@ -457,6 +458,41 @@ test('Restart now does not wait for rest, only for what is half done',async({pag
   await expect.poll(restarts).toBe(tried+1)
 })
 
+test('an update that macOS asks about comes with a click, and soon if agents worked then',async({page,fixture})=>{
+  const restarts=()=>fixture.calls.filter(c=>c.op==='restart').length
+  const waits='The app needs you for 0.2.0. macOS asks once more what Spool may read, so install it when you can answer'
+  const asks={...fixture.spool,latest:'0.2.0',asks:true,answer:waits+'.'}
+  fixture.spool={...asks,works:true}
+  await page.clock.install()
+  await page.goto('/')
+  await tell(page,asks)
+  // The inbox says it, so no line above each page does.
+  await expect(page.locator('.renewal')).toHaveCount(0)
+  await minutes(page,10)
+  await tell(page,asks)
+  await page.waitForTimeout(1500)
+  expect(restarts()).toBe(0)
+  await visit(page,'Updates')
+  await tell(page,fixture.spool)
+  await expect(page.getByRole('heading',{name:'The app needs you for 0.2.0',exact:true})).toBeVisible()
+  await shot(page,'desk-updates-asks')
+  await button(page,'Install now').click()
+  await expect(button(page,'Install now')).toHaveCount(0)
+  expect(fixture.calls.filter(c=>c.op==='updateItself')).toEqual([{op:'updateItself'}])
+  await page.waitForTimeout(1500)
+  expect(restarts()).toBe(0)
+  await minutes(page,2)
+  await tell(page,{...fixture.spool,works:false})
+  await expect.poll(restarts).toBe(1)
+  // Nobody has to wait for a pause that is there.
+  fixture.spool=asks
+  await page.reload()
+  await visit(page,'Updates')
+  await tell(page,asks)
+  await button(page,'Install now').click()
+  await expect.poll(restarts).toBe(2)
+})
+
 const stood=(page:Page,kept:Record<string,unknown>,scroll=0)=>page.addInitScript(([kept,scroll])=>{
   Object.assign(window,{spoolStood:{kept,scroll}})
   localStorage.setItem('spool.version',localStorage.getItem('spool.version')??'0.0.9')
@@ -533,8 +569,7 @@ test('machine history and disk space share the keyboard cursor, and a filling di
   await button(page,'Latest').click()
   // An older reading says its age and raises no alarm.
   const studio=page.getByRole('button',{name:/^studio, Normal/})
-  await expect(studio.locator('.status.dim')).toHaveText('Normal')
-  await expect(studio).toContainText('2m ago')
+  await expect(studio.locator('.status.dim')).toHaveText('Normal2m ago')
   await studio.click()
   await expect(page.getByRole('region',{name:'studio details'})).toContainText('Saved ')
   await expect(page.locator('.computeFleet .warn')).toHaveCount(0)
@@ -546,11 +581,19 @@ test('machine history and disk space share the keyboard cursor, and a filling di
 })
 
 test('one computer stands without a list, and before the first check the page asks for it once',async({page,fixture})=>{
-  fixture.compute.machines={local:fixture.compute.machines.local}
+  const local=fixture.compute.machines.local as {sample:ComputeSample}
+  fixture.compute.machines={local}
   await page.goto('/')
   await visit(page,'Compute')
   await expect(page.getByRole('slider',{name:'Readings over time'})).toBeVisible()
   await expect(page.getByRole('region',{name:'Computers'})).toHaveCount(0)
+  // A computer that never swapped has no line for it.
+  await expect(page.locator('.computeLabels')).toContainText('RAM used')
+  await expect(page.locator('.computeLabels')).not.toContainText('Swap')
+  fixture.compute.machines={local:{...local,sample:{...local.sample,swap_used_bytes:1e9},trend:[]}}
+  await page.reload()
+  await visit(page,'Compute')
+  await expect(page.locator('.computeLabels')).toContainText('Swap used')
   fixture.compute.machines={local:{sample:null,scan_failed:false,fresh:false,workers:['codex'],trend:[]}}
   await page.reload()
   await visit(page,'Compute')
@@ -627,12 +670,11 @@ test('a live check that fails by itself stays quiet, and one a person asked for 
   await expect(page.getByRole('alert')).toContainText('Connection lost')
 })
 
-test('a disk that holds jobs back is named on the first page',async({page,fixture})=>{
-  const words='The disk of this computer has 1.1 GB left, and cleaning did not help enough.'
-  fixture.snapshot.queue.storage={local:{status:'full',words}}
+test('a full disk waits for a person, one press from what takes its space',async({page,fixture})=>{
+  fixture.snapshot.inbox={done:[],always:[],entries:[{id:'disk-local',kind:'disk',host:'local',ask:'Make room on the disk of this computer.',waiting:2,
+    why:'The disk of this computer has 1.1 GB left, and cleaning did not help enough.',answers:[{id:'open',label:'See what takes the space',open:'disk',away:false}]}]}
   await page.goto('/')
-  await shot(page,'storage-full')
-  await page.getByRole('button',{name:words}).click()
+  await button(page,'See what takes the space').click()
   await expect(page.getByRole('heading',{name:'Compute',exact:true})).toBeVisible()
 })
 
@@ -678,7 +720,7 @@ test('each state of a job says what it means and what to do',async({page,fixture
   }
   // Nothing to explain: the word for its state says it all.
   for(const id of ['no-luck','done'])await expect(row(id).locator('small')).toHaveCount(0)
-  // Home counts the same jobs. One that an earlier pool left behind is among them.
+  // One that an earlier pool left behind waits for a person as well.
   await page.getByRole('button',{name:/^Review/}).click()
   await expect(rows).toHaveText([/odd-check/,/left/])
   await expect(page.getByRole('button',{name:/^Review/})).toHaveText('Review'+2)

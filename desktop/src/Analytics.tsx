@@ -4,6 +4,7 @@ import { useLasting } from './lasting'
 import { Bars, type Bar } from './Bars'
 import { Brand } from './brands'
 import { absolute, count, formatNum, ms, workerName } from './model'
+import type { Spending } from './Spend'
 import type { Snapshot } from './types'
 import { Empty, IconButton, MetricBar, Spin, useMore, WorkerLabel } from './ui'
 import { useKept } from './useReport'
@@ -20,18 +21,20 @@ export type AnalyticsReport = {
   workload:Stats; current:Stats; previous:Stats; lead:Stats; qualifications:Stats; trend:Day[]
   workers:Record<string,Stats>; groups:Record<string,Stats>; models:Record<string,Stats>
   coverage:{records:number; unreadable:number; truncated:boolean; ungrouped_calls:number; unmodeled_calls:number; unattributed_units:number}
+  spend?:Spending
 }
-type Props = {
-  data:AnalyticsReport|null; snapshot:Snapshot; busy:boolean; days:number; children?:ReactNode
-  onDays:(n:number)=>void; onRefresh:()=>void; onWorker:(id:string)=>void
+export type ReportProps = {
+  data:AnalyticsReport|null; snapshot:Snapshot; busy:boolean; days:number
+  onDays:(n:number)=>void; onRefresh:()=>void
 }
+type Props = ReportProps & {children?:ReactNode; onWorker:(id:string)=>void}
 type Dimension = 'workers'|'groups'|'models'
 type Column = 'name'|'verified'|'rate'|'cost'|'p50_ms'
 const dimensions = {workers:'Workers',groups:'Accounts',models:'Models'}
 const shortDate = new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',timeZone:'UTC'})
 const longDate = new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',year:'numeric',timeZone:'UTC'})
 const updated = new Intl.DateTimeFormat(undefined,{hour:'numeric',minute:'2-digit',timeZone:'UTC'})
-function range(r:AnalyticsReport){
+export function range(r:AnalyticsReport){
   const first=new Date(r.since*1000),last=new Date(r.as_of*1000)
   if(r.days===1)return shortDate.format(last)
   const dates=first.getUTCFullYear()===last.getUTCFullYear()?shortDate:longDate
@@ -49,15 +52,19 @@ function label(id:string,dim:Dimension){
   return dim==='workers'&&!Object.hasOwn(Object.prototype,id)?workerName(id):id
 }
 
+/** One bar for each day, or for each week of a long period. */
+export function barsOf<D extends {day_start:number}>(trend:D[],of:(days:D[])=>Pick<Bar,'value'|'rest'|'says'>){
+  const step=trend.length>90?7:1, groups:D[][]=[]
+  for(let end=trend.length;end>0;end-=step)groups.unshift(trend.slice(Math.max(0,end-step),end))
+  return groups.map(days=>{
+    const from=days[0].day_start*1000
+    return {at:shortDate.formatRange(from,days[days.length-1].day_start*1000),tick:shortDate.format(from),...of(days)}
+  })
+}
 /** What came out and what it took. A chart needs two days, or it repeats the number above it. */
 function Results({report:{trend,workload:w}}:{report:AnalyticsReport}){
-  const step=trend.length>90?7:1, groups:Day[][]=[]
-  for(let end=trend.length;end>0;end-=step)groups.unshift(trend.slice(Math.max(0,end-step),end))
-  const bars=(of:(s:Sum)=>Pick<Bar,'value'|'rest'|'says'>)=>groups.map(days=>{
-    const from=days[0].day_start*1000
-    return {at:shortDate.formatRange(from,days[days.length-1].day_start*1000),tick:shortDate.format(from),...of(sum(days))}
-  })
-  const chart=groups.filter(days=>sum(days).writer_runs).length>1
+  const bars=(of:(s:Sum)=>Pick<Bar,'value'|'rest'|'says'>)=>barsOf(trend,days=>of(sum(days)))
+  const chart=trend.filter(day=>day.writer_runs).length>1
   // Whether it gets better: the later half of the period against the earlier one.
   const half=Math.ceil(trend.length/2), before=sum(trend.slice(0,half)), since=sum(trend.slice(half)), day=trend[half]&&shortDate.format(trend[half].day_start*1000)
   const alone=!day?'Choose a longer period to see whether it gets better.':!before.writer_runs?'There is nothing before '+day+' in this period to compare it with.':!since.writer_runs?'Nothing was worked on since '+day+'.':''
@@ -204,23 +211,20 @@ function Coverage({report:r}:{report:AnalyticsReport}){
   </details>
 }
 
-export function Analytics({data,snapshot,busy,days,children,onDays,onRefresh,onWorker}:Props){
+/** What the pages that read this report share: its period, and what they say without one. */
+export function ReportPage({name,head,data,snapshot,busy,days,onDays,onRefresh,children}:ReportProps&{name:string;head:(r:AnalyticsReport|null)=>ReactNode;children:(r:AnalyticsReport)=>ReactNode}){
   const options=[...new Set([1,7,14,30,90,365,days])].sort((a,b)=>a-b)
   const fresh=data?.pool_sha256===snapshot.pool_sha256?data:null, kept=useKept(fresh,snapshot.pool_sha256)
   const r=fresh??(busy?kept:null)
   const partial=r&&(r.coverage.truncated||r.coverage.unreadable>0)
   return <div className="view analytics" aria-busy={busy}>
     <div className="intro">
-      <div><h1>Analytics</h1>
-        {r?<p title={absolute(r.as_of)}>
-          What your agents achieved, {range(r)}. Updated {updated.format(r.as_of*1000)} UTC.
-        </p>:<p>What your agents achieved</p>}
-      </div>
+      <div><h1>{name}</h1>{head(r)}</div>
       <div className="anTools">
         <select aria-label="Period" value={days} onChange={e=>onDays(Number(e.target.value))}>
           {options.map(n=><option key={n} value={n}>{n===1?'Today':count(n,'day')}</option>)}
         </select>
-        <IconButton text="Refresh analytics" icon={RefreshCw} busy={busy} run={onRefresh}/>
+        <IconButton text={'Refresh '+name.toLowerCase()} icon={RefreshCw} busy={busy} run={onRefresh}/>
       </div>
     </div>
     {!r?(busy?<Spin text="Reading what was done"/>:<Empty icon={ChartNoAxesCombined}
@@ -228,13 +232,21 @@ export function Analytics({data,snapshot,busy,days,children,onDays,onRefresh,onW
       {partial&&<div className="anPartial" role="status"><Info size={15}/>Not everything is in here.
         {r.coverage.truncated&&' There is more than one report can read, so the oldest work is missing.'}
         {r.coverage.unreadable>0&&' '+count(r.coverage.unreadable,'record')+' could not be read.'}</div>}
+      {children(r)}
+    </>}
+  </div>
+}
+
+export function Analytics({children,onWorker,...page}:Props){
+  return <ReportPage {...page} name="Analytics" head={r=><p title={r?absolute(r.as_of):undefined}>What your agents achieved{r&&<>, {range(r)}. Updated {updated.format(r.as_of*1000)} UTC.</>}</p>}>
+    {r=><>
       {r.workload.calls>0?<>
         <Results report={r} key={r.days}/>
-        <Compare report={r} snapshot={snapshot} onWorker={onWorker}/>
+        <Compare report={r} snapshot={page.snapshot} onWorker={onWorker}/>
         {children}
       </>:<Empty icon={ChartNoAxesCombined} title="Nothing was done in this period"
         body="Choose a longer period or add a job. Chats with the leader and tests of models do not count here."/>}
       <Coverage report={r}/>
     </>}
-  </div>
+  </ReportPage>
 }

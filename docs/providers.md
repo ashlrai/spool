@@ -73,10 +73,8 @@ for your other computers.
 | Devin CLI | `devin auth login` | `signed_in` or `signed_out` |
 | Antigravity | `agy login` | `signed_in` or `signed_out` |
 | Grok Build | `grok login` | `signed_in` or `signed_out` |
-| Gemini CLI | `gemini`, then `/auth` | `unknown` once it is installed |
-| Cursor, OpenCode, GitHub Copilot, Goose, Qwen Code, Kimi, Kiro, Cline, Droid, Pi, Aider | its own way | `unknown` once it is installed |
+| [Any other agent](#use-any-other-agent) | its own way | `unknown` once it is installed |
 
-Gemini CLI and those in the last row need [a worker added by hand](#use-any-other-agent).
 
 `missing` means the tool is not on the path. `unknown` means it gave no clear
 answer. A sign-in says nothing about the plan, its limits or its models.
@@ -88,6 +86,26 @@ Spool also asks by itself. It does so when a call ended and nobody knows why, an
 then while `queue work` runs. Where nobody is signed in, no more calls go until somebody
 has signed in, and the jobs that wait for it say so. A key that its provider refuses
 gets one more call after a minute, and then one each hour.
+
+## When a tool updates itself
+
+Agents update themselves, and a new version may write its answers in another way. So
+Spool tries each new version once, at the same time as it asks who is signed in. The
+installed tool does one made-up job in an empty home folder, and a stand-in on the same
+computer answers in place of its provider. That takes about a second. It needs no
+account, asks no model and costs nothing.
+
+If the worker cannot read the answer, the agent rests, and `spool usage` and the app say
+that its version answers in a way that this Spool does not understand. It is tried again
+every ten minutes while `queue work` runs, and after each `spool access --refresh`. It
+goes on by itself once a new version of the tool or of Spool fits. An
+[`improve`](improve.md) program with `adapters/worker.py` in one of its areas gets the
+defect as its next idea.
+
+This covers Claude Code, also with Z.ai, Codex and Grok Build, on macOS and Linux.
+Antigravity and Devin cannot be led to a stand-in. How a tool behaves on a whole project,
+at a limit or signed out is not tried. On a Mac the tool can reach nothing but the
+stand-in, and nothing can write into your home folder.
 
 People sign in themselves, on the computer that does the work. Spool copies no
 sign-in, opens no credential store and prints no account names.
@@ -138,7 +156,7 @@ worker asks the signed-in CLI whether that exact model is still free, and declin
 job if not. Two other ways:
 
 - `--devin-model UID` uses a model that counts against your plan. Spool then needs
-  [readings of its limits](usage.md#devin). On-demand credits can still be charged
+  [readings of its limits](usage.md#devin-from-another-source). On-demand credits can still be charged
   when a plan runs out, so check that setting with Devin.
 - `--devin-preview UID` with `--follow-models` tries another model for as long as
   it is free.
@@ -165,9 +183,13 @@ spool init my-pool --connect muse --project /absolute/path/to/repository
 It is started as `muse exec --json` in a copy of your project, inside Spool's fence and without
 its own sandbox, because macOS starts none inside another. Spool reads its steps, its model and
 its tokens, and tells apart that it is not signed in and that its plan is used up. Contributor
-mode is off for these calls, so Meta does not train on them. To choose a model, add
-`"--model", "muse-spark-1.3"` and `"--reasoning-effort", "high"` before `{prompt}` in
-`pool.json`.
+mode is off for these calls, so Meta does not train on them. With it, Meta gives you more
+usage for the same plan. [Choose its model](#choose-its-model) in `pool.json`.
+
+With `--track muse` in the same command, Spool reads what is left of the plan for these hours
+and for the week, and gives Muse Code work only while there is something. It asks
+`muse serve`, which costs no prompt. Meta calls that part of its protocol experimental. Without
+`--track` it gets 20 calls.
 
 All of this follows [Meta's documentation](https://dev.meta.ai/docs/muse-code) and the
 [protocol it publishes](https://github.com/meta-models/muse-code-sdk). It was tried with a
@@ -185,8 +207,8 @@ Keys come from the environment or [the vault](vault.md), and on
 [another computer](three-macs.md#use-a-coding-agent-there) from its own environment.
 OpenAI needs `OPENAI_API_KEY` and `OPENAI_ORGANIZATION_ID`, and may need
 `OPENAI_PROJECT_ID`. Anthropic needs `ANTHROPIC_API_KEY` and `ANTHROPIC_WORKSPACE_ID`.
-A key for xAI, `XAI_API_KEY`, works with the worker `xai`, which you add
-[by hand](protocol.md#the-pool).
+`XAI_API_KEY` works with the worker `xai`, and `META_API_KEY` for Meta's Muse models with
+the worker `meta`. You add these two [by hand](protocol.md#the-pool).
 
 A provider may go on charging after credits run out. Set a hard limit there.
 
@@ -333,6 +355,17 @@ or [WSL2](#on-windows).
 An agent that was not tried is started the way its maker documents, and nobody here has seen
 it finish a job. [Hand in its first run](#hand-in-a-first-run) if it works for you.
 
+### Choose its model
+
+An agent works with the model of its own settings. Muse Code, OpenCode, Goose, Aider and Pi
+also take one from the pool. Put it before `--` in the worker's `command` in `pool.json`:
+
+```json
+["--model", "muse-spark-1.3", "--effort", "high", "--", "muse", "exec"]
+```
+
+`--effort` says how hard to think, in the agent's own word. Muse Code, Aider and Pi take it.
+
 ### Connect one by hand
 
 An agent that is not in the table works too. For one that speaks the
@@ -360,7 +393,8 @@ calls in all. [Others](usage.md#limits-of-your-own) start over each week or mont
 
 An agent without the protocol works too, if it takes a task and does it in the current
 folder. Write `command` in place of `acp`. It gets the task on standard input, or where one
-of its arguments says `{prompt}`. Spool reads the answer, the model and the tokens from the
+of its arguments says `{prompt}`. The worker's `--model` and `--effort` go where they say
+`{model}` and `{effort}`. Without them, the argument before goes too. Spool reads the answer, the model and the tokens from the
 events of Claude Code, Codex, OpenCode, Pi and Muse Code. From any other it takes the last
 lines as its answer.
 

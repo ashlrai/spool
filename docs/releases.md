@@ -7,6 +7,9 @@ Run it again to update.
 curl -fsSL https://spool.ashlr.ai/install.sh | sh
 ```
 
+With Homebrew on a Mac or Linux:
+`brew tap ashlrai/spool https://github.com/ashlrai/spool && brew install ashlrai/spool/spool`.
+
 For the app, end the line with `| sh -s -- --app`. On Windows the line is
 `irm https://spool.ashlr.ai/install.ps1 | iex`, and with the app
 `$env:SPOOL_APP = 1; irm https://spool.ashlr.ai/install.ps1 | iex`.
@@ -145,13 +148,15 @@ spool upkeep self off
 ```
 
 `status` says whether everything is current, or what waits and why. The page **Updates** in
-the app begins with the same. `update` looks now, and tries a version again that failed.
+the app begins with the same. `update` looks now, tries a version again that failed, and says
+yes to one that waits for you.
 `off` is for good, also for later versions, until you run `spool upkeep self on`. Once Spool
 starts with `DISABLE_UPDATES=1` in its environment, that counts as `off` too.
 
 - **What it replaces.** Only an exact copy of a release, and only with a newer one. It finds
   those that this page installs, and the one you run. A build of your own stays, and so does
-  a file that belongs to another user. On Windows it knows an app by the `spool.exe` in it.
+  a file that belongs to another user. For one that Homebrew brought, `status` tells you to
+  run `brew upgrade spool`. On Windows it knows an app by the `spool.exe` in it.
 - **While agents work** nothing is replaced, because a shift starts its program again for
   every job. What you [keep running](queue.md#keep-it-running) makes a pause between two
   rounds. A shift of more than four hours makes one when an update waits. Then it goes on as
@@ -165,6 +170,12 @@ starts with `DISABLE_UPDATES=1` in its environment, that counts as `off` too.
   Windows the checked setup program runs without a window. If the computer goes off in that
   moment, run it again yourself. On Linux a package needs your password, so **Updates** shows
   the command for it.
+- **What macOS asks.** macOS keeps what you allowed, such as reading your Documents folder,
+  for the signature of a program. If the new version has another one, macOS asks you again,
+  and the new version waits until you answer. Spool does not bring such a version by itself.
+  It lies in your [inbox](inbox.md) until you select **Install it**. That is so for every app
+  that is not signed with a [certificate](signing.md), and for the command line while a
+  [kept job](queue.md#keep-it-running) needs it.
 - **The command line** changes together with the app, or after a day if the app stays in use.
 - **If it fails,** the old version stays or comes back. For an app that does not open, that
   takes about two minutes, also while agents work. If its window stays empty, close it, and
@@ -218,7 +229,8 @@ until it succeeds. Check that your computer can reach GitHub. `stage` downloads 
 checks where it comes from. `install` checks it again and puts it at
 `~/.local/share/spool/bin/spool`, or `%USERPROFILE%\.local\share\spool\bin\spool.exe`. A
 `spool` that you installed in another way stays as it is, so put this folder before it on
-your path. On Windows, run these commands with that other copy, because a running program
+your path. If Homebrew installed this `spool`, it is left alone and the command says
+`brew upgrade spool`. On Windows, run these commands with that other copy, because a running program
 cannot be replaced.
 
 With `--kind desktop` they are about the app. On Windows and Linux you get the path of the

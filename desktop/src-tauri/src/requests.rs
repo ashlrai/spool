@@ -168,6 +168,9 @@ pub enum Request {
     },
     Snapshot {
         refresh: bool,
+        /// Leave out jobs that were over before this Unix time.
+        #[serde(default)]
+        since: u64,
     },
     /// Whether Spool shows in the menu bar. Without `on` it only asks.
     MenuBar {
@@ -182,9 +185,10 @@ pub enum Request {
     },
     /// The page stands where it stood before a restart.
     Resumed {},
-    /// Whether Spool keeps itself up to date on this computer.
+    /// Whether Spool keeps itself up to date on this computer. Without `on` a
+    /// person is here now and wants what waits for that.
     UpdateItself {
-        on: bool,
+        on: Option<bool>,
     },
     Switch {
         worker: String,
@@ -382,6 +386,17 @@ pub enum Request {
     },
     Notes {
         id: String,
+    },
+    /// A button or words for what waits. Several entries are comma-separated.
+    Answer {
+        ids: String,
+        answer: Option<String>,
+        text: Option<String>,
+    },
+    /// Leave a kind of it to Spool, or take that back.
+    Always {
+        kind: String,
+        on: bool,
     },
     Revise {
         id: String,

@@ -19,6 +19,7 @@ mod hands;
 mod health;
 mod help;
 mod holdings;
+mod inbox;
 mod init;
 mod integrations;
 mod kit;
@@ -42,6 +43,7 @@ mod prove;
 mod providers;
 mod queue;
 mod quota;
+mod rehearsal;
 mod remote;
 mod report;
 mod sandbox;
@@ -52,6 +54,7 @@ mod spec;
 mod storage;
 mod store;
 mod team;
+mod teammates;
 mod topology;
 mod trace;
 mod transport;
@@ -153,6 +156,8 @@ enum Command {
     Integrations(integrations::Options),
     /// Share messages and context between agents.
     Team(team::Options),
+    /// See the agents that work on their own, and their last sign.
+    Teammates(teammates::Options),
     /// Connect an MCP client to the team of this factory.
     Mcp(mcp::Options),
     /// Let agents use the apps you list, in the background.
@@ -172,7 +177,7 @@ enum Command {
     },
     /// See what is new in Spool since the version you had before.
     Changelog(docs::Changes),
-    /// Follow the changelogs of your tools and act on what matters.
+    /// Read your tools' changelogs and find vulnerable npm packages.
     News {
         #[command(subcommand)]
         action: news::Action,
@@ -205,6 +210,10 @@ enum Command {
     },
     /// Run a program as the right account for this repository.
     As(accounts::As),
+    /// See what waits for you, and answer it.
+    Inbox(inbox::Options),
+    /// Ask whoever runs this factory, and go on meanwhile.
+    Ask(inbox::Asked),
     /// See what every agent is doing and how its recent calls ended.
     Activity(activity::Options),
     /// See new models and try them before they get work.
@@ -254,6 +263,9 @@ enum Command {
         /// Git repository it works in, in a copy of it.
         #[arg(long, requires = "connect", value_name = "PATH")]
         project: Option<PathBuf>,
+        /// Read what is left of its plan, and give it work only then. Repeat for more.
+        #[arg(long, requires = "connect", value_delimiter = ',', value_parser = ["muse"])]
+        track: Vec<String>,
     },
     /// See which workers can take work now, and why others cannot.
     Doctor {
@@ -424,6 +436,9 @@ fn app(cli: Cli) -> Result<Value> {
         Command::Factories(options) => return factories::run(options, &cli.pool),
         Command::Docs(options) => return docs::run(&options, cli.json),
         Command::Changelog(options) => return docs::changes(&options, cli.json),
+        Command::News {
+            action: news::Action::Advisories { lockfile },
+        } => return news::advisories(&lockfile),
         other => other,
     };
     if matches!(cmd, Command::CheckVerdict) {
@@ -553,8 +568,8 @@ fn app(cli: Cli) -> Result<Value> {
         Command::Topology(opts) => opts.refresh,
         Command::Offers(opts) => opts.refresh,
         Command::Status(opts) => opts.online(),
-        Command::Lead(_)
-        | Command::Plan { .. }
+        Command::Lead(opts) => !opts.history,
+        Command::Plan { .. }
         | Command::Doctor { .. }
         | Command::Run { .. }
         | Command::Batch(_)
@@ -578,7 +593,7 @@ fn app(cli: Cli) -> Result<Value> {
             command: queue::Command::Advance(_)
                 | queue::Command::Discover(_)
                 | queue::Command::Repair(_)
-        } | Command::Lead(_)
+        } | Command::Lead(lead::Options { history: false, .. })
             | Command::Run { .. }
             | Command::Batch(_)
             | Command::Experiment { .. }
@@ -612,6 +627,9 @@ fn app(cli: Cli) -> Result<Value> {
     if let Command::Words { action } = cmd {
         return words::run(action, state);
     }
+    if let Command::Ask(asked) = cmd {
+        return inbox::ask(state, asked);
+    }
     let mut pool: Pool = read(&path)?;
     pool.validate()?;
     if let Command::Bus(options) = cmd {
@@ -626,6 +644,9 @@ fn app(cli: Cli) -> Result<Value> {
     if let Command::Trace(options) = cmd {
         return trace::summary(&pool, state, &options);
     }
+    if let Command::Teammates(options) = cmd {
+        return teammates::run(&pool, state, &options);
+    }
     if let Command::Compute(options) = cmd {
         return compute::run(&pool, state, options);
     }
@@ -639,6 +660,9 @@ fn app(cli: Cli) -> Result<Value> {
         return models::run(&pool, state, options);
     }
     models::attach(&mut pool, state)?;
+    if let Command::Inbox(options) = cmd {
+        return inbox::run(&pool, state, &path, options);
+    }
     if let Command::News { action } = cmd {
         return news::run(&pool, state, action);
     }
@@ -719,9 +743,10 @@ fn app(cli: Cli) -> Result<Value> {
             on,
             connect,
             project,
+            track,
         } => {
             if let Some(project) = project {
-                return agents::add(&path, &connect, &project);
+                return agents::add(&path, &connect, &project, &track);
             }
             if !off.is_empty() || !on.is_empty() {
                 for id in off.iter().chain(&on) {
@@ -990,6 +1015,7 @@ fn serve() -> std::process::ExitCode {
         }
         Some(Command::Activity(_)) if person => Some(activity::table),
         Some(Command::Upkeep { command }) if person && command.tells() => Some(upkeep::text),
+        Some(Command::Inbox(_)) if person => Some(inbox::text),
         // These go into a file as they are.
         Some(Command::Schema { .. } | Command::Mcp(_)) if person => Some(|out| format!("{out:#}")),
         Some(Command::Community {

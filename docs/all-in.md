@@ -56,8 +56,12 @@ the limits they have.
 
 With `--learn`, an agent that lately [needed more than twice as
 long](queue.md#learn-from-results) as the best goes after the others, even if its plan
-starts over sooner. A queue looks ahead as well. If the next jobs can only go to A or B,
-a job that could go anywhere goes to C.
+starts over sooner. There is one exception. If the quick ones are all used up before
+their reset anyway, what a [loop of improvements](improve.md) writes goes to a slower one
+that would have something left. So the quick ones can do more of what somebody waits for.
+
+A queue looks ahead as well. If the next jobs can only go to A or B, a job that could go
+anywhere goes to C.
 
 **Why** in `spool plan` and `spool queue status ID` says in one sentence what decided.
 
@@ -88,9 +92,10 @@ The same goes for a pool without any plan.
 
 A job moves to another writer when its agent has used up its plan, ends without an
 answer or gives one that cannot be used. The call that ended stays paid. In one attempt
-each worker is asked once. When nobody is left, the next attempt begins and may ask all
-of them again. A worker that is busy is waited for. One that rests, is off or cannot be
-reached is waited for only in the last attempt.
+each worker is asked once, and one whose plan is used up before its reset anyway comes
+after the others. When nobody is left, the next attempt begins and may ask all of them
+again. A worker that is busy is waited for. One that rests, is off or cannot be reached
+is waited for only in the last attempt.
 
 - **It keeps** the findings of the readers, the last change that was tried and the
   hints of the failed check, as far as they fit into the next agent's input. A job

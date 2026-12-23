@@ -6,7 +6,7 @@ import {
 import { useLasting } from './lasting'
 import { Brand, brandKey } from './brands'
 import { hostName, nameOf } from './names'
-import { absolute, elapsed, pretty } from './model'
+import { absolute, count, elapsed, pretty } from './model'
 import type { Snapshot } from './types'
 import { Detail, Dot, Empty, Host, IconButton, State, WorkerLabel, openDialog } from './ui'
 import { useReport } from './useReport'
@@ -49,7 +49,6 @@ const origins:Record<SourceId, {title:string; kind:Kind; provider:string}> = {
   python_sdks: {title:'Python SDK',kind:'sdk',provider:'python'},
   node_sdks: {title:'Node.js SDK',kind:'sdk',provider:'nodejs'},
 }
-const count = (n:number, noun:string) => n+' '+noun+(n===1?'':'s')
 const sourceIds = Object.keys(origins) as SourceId[]
 const fallback = (value:boolean|null) => value==null ? 'Unknown' : value ? 'Yes' : 'No'
 

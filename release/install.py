@@ -491,6 +491,16 @@ def mac_signature(path, *options):
     return "local" if code else "developer_id"
 
 
+def lasts(old, new):
+    """Whether macOS takes the new program for the old one, so that what a person allowed it still holds."""
+    _, said = execute(["/usr/bin/codesign", "-d", "-r-", old], "invalid_os_signature")
+    needs = said.decode().partition("designated => ")[2].strip()
+    require(needs, "invalid_os_signature")
+    code, _ = execute(["/usr/bin/codesign", "--verify", *(["--deep"] if new.is_dir() else []), "--strict",
+                       "-R", "=" + needs, new], "invalid_os_signature", codes=(0, 3))
+    return code == 0
+
+
 def approved(path):
     """Whether Apple notarized this app, so that macOS opens it without asking."""
     # spctl answers 3 when it looked and said no.
@@ -723,6 +733,7 @@ class Installer:
         self.managed = False
         self.newest = None
         self.signature = None
+        self.lasting = True
 
     def probe(self, path, tag, **options):
         self.signature = probe(path, self.kind, self.target, tag, **options)
@@ -901,7 +912,7 @@ class Installer:
             self.discard(old)
         return self.managed
 
-    def check_local_package(self, package, tag, expected=None, development=True):
+    def check_local_package(self, package, tag, expected=None, development=True, old=None):
         inspect_package(package, self.target, tag[1:])
         with tempfile.TemporaryDirectory(dir=package.parent) as tmp:
             output = Path(tmp)
@@ -910,6 +921,8 @@ class Installer:
             payload = fingerprint(path)
             require(expected is None or payload == expected, "digest_mismatch")
             self.probe(path, tag, development=development)
+            if old:
+                self.lasting = lasts(old, path)
             require(payload == fingerprint(path), "digest_mismatch")
             return payload
 
@@ -1479,6 +1492,7 @@ class Keeper:
             self.save(reason="unsupported_platform", next_at=int(time.time()) + self.EVERY)
             return self.report("unsupported")
         self.ends = self.ENDS.get(when, 0)
+        self.asked = when == "now"
         with exclusive(self.base / "auto.lock", 120 if when == "finish" else 0):
             self.load()
             now = int(time.time())
@@ -1486,9 +1500,9 @@ class Keeper:
             waits = any(row.get("state") == "ready" for row in places.values())
             # A clock that was set back must not keep this waiting for long.
             due = not now < self.data.get("next_at", 0) <= now + 2 * self.EVERY
-            if not (when in ("now", "sent") or due and when != "finish" or waits and when != "due"):
+            if not (when in ("now", "check", "sent") or due and when != "finish" or waits and when != "due"):
                 return self.report("not_due")
-            if when == "now":
+            if when in ("now", "check"):
                 for row in places.values():
                     row.pop("tries", None)
                 self.data.update(held=None, held_for=None)
@@ -1534,6 +1548,10 @@ class Keeper:
         app = Installer(self.home, kind, self.target, found, None if packaged else path)
         old = self.data["places"].get(str(path), {})
         row = {"kind": kind, "version": found}
+        if "Cellar" in path.parts:
+            # Homebrew replaces what it brought.
+            self.plan(row, old, now)
+            return {**row, "state": "manual", "reason": "homebrew"} if "to" in row else {**row, "state": "current"}
         try:
             if not packaged:
                 require(os.access(path.parent, os.W_OK)
@@ -1606,7 +1624,7 @@ class Keeper:
         newest = (staged if (self.fresh or PARCEL) and staged and staged["tag"] == "v" + number
                   else published(kind, self.target, source=source))
         require(newest and newest["tag"] == "v" + number, "tag_mismatch")
-        known = bool(staged and staged["slot"] == old.get("slot")
+        known = bool(staged and staged["slot"] == old.get("slot") and old["version"] == row["version"]
                      and all(staged.get(key) == value for key, value in newest.items()))
         # What was checked and only waits is checked again when it is exchanged.
         if not known:
@@ -1615,10 +1633,17 @@ class Keeper:
             if kind == "desktop" and app.destination:
                 # An app only ends for an exchange that has been tried beside it.
                 app.check_local_package(app.package(staged), "v" + number,
-                                        development=source or not approved(path))
-        row["slot"] = staged["slot"]
+                                        development=source or not approved(path), old=path)
+            elif self.target in MAC_CPU and any(self.home.glob("Library/LaunchAgents/ai.ashlr.spool.*.plist")):
+                # What the system starts asks for itself. Elsewhere the terminal or the app has the permission.
+                app.lasting = lasts(path, app.package(staged))
+        asks = old.get("asks") if known else not app.lasting
+        row.update(slot=staged["slot"], asks=asks, agreed=bool(asks and (self.asked or known and old.get("agreed"))))
         if app.destination is None and self.target in DEB_ARCH:
             return {**row, "state": "manual", "reason": "package", "package": str(app.package(staged))}
+        if asks and not row["agreed"]:
+            # Until somebody answers macOS, the new one would only hang.
+            return {**row, "state": "manual", "reason": "asks_again"}
         ready = {**row, "state": "ready", "reason": "in_use"}
         # An older app has the command line do this when it ends.
         if self.ends and in_use(path) and self.app in (None, path):
@@ -1762,7 +1787,7 @@ def main():
         parser.add_argument("action", choices=("check", "stage", "build", "adopt", "replace-local", "install",
                                                "rollback", "recover", "status", "keep", "look", "pack", "receive"))
         parser.add_argument("--kind", choices=("cli", "desktop"))
-        parser.add_argument("--when", choices=("due", "pause", "now", "finish"), default="due")
+        parser.add_argument("--when", choices=("due", "pause", "now", "check", "finish"), default="due")
         parser.add_argument("--registered", action="append", choices=("cli", "desktop"), default=[])
         parser.add_argument("--peers", action="store_true")
         parser.add_argument("--failed", action="store_true")

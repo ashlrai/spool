@@ -38,6 +38,7 @@ class PublishTests(unittest.TestCase):
             self.work("print(1)", name)
         (self.root / publish.SITE).parent.mkdir()
         (self.root / publish.SITE).write_text("{}", encoding="utf-8")
+        (self.root / publish.FORMULA).parent.mkdir()
         self.now = publish.version(self.root)
         # The real one can have an entry for the next version already.
         (self.root / publish.CHANGELOG).write_text(
@@ -48,13 +49,26 @@ class PublishTests(unittest.TestCase):
         self.stop = self.refused = None
         self.missed = False
         self.since = "src/main.rs"
-        # The website knows the last release, unless a test says something else.
-        with patch.multiple(publish, ROOT=self.root, commit=lambda title, files, change: change()):
+        # The website and Homebrew know the last release, unless a test says something else.
+        with patch.multiple(publish, ROOT=self.root, commit=lambda title, files, change: change(),
+                            checksums=self.sums):
             publish.website(self.draft(f"v{self.now}", False))
+            publish.formula(self.draft(f"v{self.now}", False))
             publish.state(f"v{self.now}", "")
 
+    def sums(self, tag):
+        found = {}
+        for target in publish.PLATFORMS:
+            for name in publish.names(tag, target):
+                found[name] = hashlib.sha256(name.encode()).hexdigest()
+        found["SHA256SUMS"] = hashlib.sha256(tag.encode()).hexdigest()
+        return found
+
+    def brew(self):
+        return (self.root / publish.FORMULA).read_text(encoding="utf-8")
+
     def work(self, text, name="PREVIOUS"):
-        (self.root / publish.SENT[name]).write_text(f"# {name}\n{text}", encoding="utf-8")
+        (self.root / publish.SENT[name]).write_text(f"{text}  # {name}", encoding="utf-8")
 
     def workers(self, name="PREVIOUS"):
         """The newest on the list of those that Spool replaces on other computers."""
@@ -143,7 +157,8 @@ class PublishTests(unittest.TestCase):
             row = next(r for r in self.rows if r["tag_name"] == argv[3])
             row.update(draft=False, published_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
 
-        with patch.multiple(publish, ROOT=self.root, run=run, api=api, say=lambda _: None), \
+        with patch.multiple(publish, ROOT=self.root, run=run, api=api, say=lambda _: None,
+                            checksums=self.sums), \
                 patch.object(publish.subprocess, "run", side_effect=edit) as edited:
             publish.publish(given, every)
         return edited.call_args[0][0] if edited.called else None
@@ -179,7 +194,7 @@ class PublishTests(unittest.TestCase):
         self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
         after, now = f"v{publish.successor(self.now)}", {}
         for name in publish.SENT:
-            two = hashlib.sha256(f"# {name}\nprint(2)".encode()).hexdigest()
+            two = hashlib.sha256(f"print(2)  # {name}".encode()).hexdigest()
             now[name] = [f'    "{two}", // {after}', *self.workers(name)[:2]]
             self.work("print(2)", name)
         self.assertEqual(self.run_all()[3], after)
@@ -193,7 +208,7 @@ class PublishTests(unittest.TestCase):
         said = self.changelog(f"v{self.now}")
         self.work("print(2)")
         self.assertEqual(self.run_all()[3], f"v{self.now}")
-        self.assertIn(hashlib.sha256(b"# PREVIOUS\nprint(2)").hexdigest(), self.workers()[0])
+        self.assertIn(hashlib.sha256(b"print(2)  # PREVIOUS").hexdigest(), self.workers()[0])
         self.assertEqual(self.changelog(f"v{self.now}"), said)
 
     def test_a_version_that_is_taken_moves_on(self):
@@ -324,10 +339,18 @@ class PublishTests(unittest.TestCase):
                          {target: f"https://example.com/v{new}/{publish.names(f'v{new}', target)[1]}"
                           for target in publish.PLATFORMS})
         # Last of all, on the newest main, and under a name that the list of changes leaves out.
-        self.assertEqual([d for d in self.did if d.startswith(("git fetch --quiet --tags", "git commit", "git push"))][-3:],
+        self.assertEqual([d for d in self.did if d.startswith(("git fetch --quiet --tags", "git commit", "git push"))][-5:],
                          ["git fetch --quiet --tags origin main",
                           f"git commit --quiet -m Spool v{new} on the website -- {publish.SITE}",
+                          "git push --quiet origin HEAD:main",
+                          f"git commit --quiet -m Spool v{new} in Homebrew -- {publish.FORMULA}",
                           "git push --quiet origin HEAD:main"])
+        text = self.brew()
+        self.assertIn(f"v{new}", text)
+        for target in (t for _, _, t in publish.BREW):
+            name = publish.names(f"v{new}", target)[0]
+            self.assertIn(self.sums(f"v{new}")[name], text)
+            self.assertIn(name, text)
 
     def test_a_website_that_was_cut_off_is_finished_by_the_next_run(self):
         new = publish.successor(self.now)
@@ -343,12 +366,14 @@ class PublishTests(unittest.TestCase):
             self.did.clear()
             self.assertIsNone(self.run_all(every=24))
             self.assertEqual(self.site()["version"], new)
-            self.assertEqual(len([d for d in self.did if "git commit" in d]), commits)
+            self.assertEqual(self.brew(), publish.formula_text(f"v{new}", self.sums(f"v{new}")))
+            self.assertEqual(len([d for d in self.did if "git commit" in d]), commits * 2)
 
     def test_the_new_website_alone_is_not_released(self):
         self.rows, self.tags, self.since = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}, ""
         self.assertIsNone(self.run_all())
         looked = next(d for d in self.did if d.startswith("git diff")).replace(NEW, "HEAD").split()
+        self.assertIn(f":!{publish.FORMULA}", looked)
         repo = self.root / "repo"
         (repo / publish.SITE).parent.mkdir(parents=True)
         git(repo, "init", "--quiet")
@@ -365,6 +390,9 @@ class PublishTests(unittest.TestCase):
         before = self.site()
         self.rows, self.tags = [self.draft("v9.8.7", False)], {"v9.8.7": NEW}
         self.rows[0]["assets"].pop(1)
+        with patch.multiple(publish, ROOT=self.root, commit=lambda title, files, change: change(),
+                            checksums=self.sums):
+            publish.formula(self.draft("v9.8.7", False))
         self.assertIsNone(self.run_all())
         self.assertEqual(self.site(), before)
 
@@ -581,6 +609,42 @@ class PublishTests(unittest.TestCase):
                 publish.bump(self.root, "9.8.7")
         for name, text in original.items():
             self.assertEqual((self.root / name).read_text(encoding="utf-8"), text, name)
+
+    def test_homebrew_gets_the_version_and_four_checksums_after_the_release(self):
+        before = self.brew()
+        self.assertIn(f"v{self.now}", before)
+        self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
+        done = self.run_all()
+        tag = done[3]
+        self.assertNotEqual(self.brew(), before)
+        self.assertEqual(self.brew(), publish.formula_text(tag, self.sums(tag)))
+        # The checksums are read only after the packages exist.
+        published = next(i for i, d in enumerate(self.did) if "git commit" in d and "Homebrew" in d)
+        drafted = next(i for i, d in enumerate(self.did) if "gh workflow run" in d)
+        self.assertLess(drafted, published)
+
+    def test_a_formula_that_was_cut_off_is_finished_by_the_next_run(self):
+        new = publish.successor(self.now)
+        self.rows, self.tags = [self.draft(f"v{new}", False)], {f"v{new}": NEW}
+        with patch.multiple(publish, ROOT=self.root, commit=lambda title, files, change: change(),
+                            checksums=self.sums):
+            publish.website(self.rows[0])
+        self.refused = publish.ReleaseError("git push failed")
+        with self.assertRaisesRegex(publish.ReleaseError, "git push failed"):
+            self.run_all(every=24)
+        self.assertEqual(self.head, NEW)
+        (self.root / publish.FORMULA).write_text("class Spool < Formula\nend\n", encoding="utf-8")
+        self.refused, self.since = None, ""
+        for commits in (1, 0):
+            self.did.clear()
+            self.assertIsNone(self.run_all(every=24))
+            self.assertEqual(self.brew(), publish.formula_text(f"v{new}", self.sums(f"v{new}")))
+            self.assertEqual(len([d for d in self.did if "git commit" in d and "Homebrew" in d]), commits)
+
+    def test_raising_the_version_leaves_the_formula_until_the_packages_exist(self):
+        kept = self.brew()
+        publish.bump(self.root, "9.8.7")
+        self.assertEqual(self.brew(), kept)
 
 
 if __name__ == "__main__":

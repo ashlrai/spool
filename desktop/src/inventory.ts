@@ -25,7 +25,7 @@ export type Row={
 }
 
 const makers:Record<string,Owner>={anthropic:'anthropic',claude:'anthropic','claude-code':'anthropic','claude-duet':'anthropic',openai:'openai',codex:'openai','chatgpt-dot':'openai',
-  gemini:'google','gemini-cli':'google',antigravity:'google',grok:'xai',grokbot:'xai',xai:'xai',devin:'cognition',zai:'zai'}
+  gemini:'google','gemini-cli':'google',antigravity:'google',grok:'xai',grokbot:'xai',xai:'xai',devin:'cognition',zai:'zai',meta:'meta',muse:'meta'}
 
 function kindOf(w:WorkerInfo):Kind{
   if(w.kind==='local_api'||(!w.kind&&w.billing==='local'))return 'local'
@@ -97,6 +97,7 @@ const reasons:[RegExp,string,string?][]=[
   [/billing_mismatch/,'Its billing does not match','Correct the billing of its group in the pool file.'],
   [/target_unconfirmed|--live/,'Its computer is not confirmed','Check now asks it.'],
   [/probe_unsupported/,'It has no check'],
+  [/does not understand$/,'','It goes on by itself once a new version of one of the two fits.'],
   [/inventory_unknown/,'Its models could not be listed'],
   [/probe_failed|invalid_probe/,'The last check failed','Choose Check now to try again.'],
 ]
@@ -113,7 +114,7 @@ export function why(s:Snapshot,id:string,w:Worker):[string?,string?]{
 }
 function reasonOf(said:string):[string?,string?]{
   const [,text,help]=reasons.find(([sign])=>sign.test(said))??[,said?pretty(said):undefined]
-  return [text,help]
+  return [text||said,help]
 }
 /** Why an allowance has no number now. */
 export const unread=(r:Reading)=>reasonOf(r.error??(r.expired?'expired':'stale observation'))[0]!
