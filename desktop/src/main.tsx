@@ -14,7 +14,7 @@ import { Improve } from './Improve'
 import { Sheets } from './Sheets'
 import { BarredPage, Notices } from './Factories'
 import { Customize } from './Customize'
-import { numbered, placeOf, places, railRange, tabsOf, useLayout, type Layout, type LayoutState, type Place } from './layout'
+import { numbered, textSizes, placeOf, places, railRange, tabsOf, useLayout, type Layout, type LayoutState, type Place } from './layout'
 import { Resize } from './Resize'
 import { Mode } from './Mode'
 import { asks, want } from './Inbox'
@@ -172,7 +172,12 @@ function Desktop(){
       const key=e.key.toLowerCase()
       if(e.key==='Escape'&&!app.sheet&&window.innerWidth<1140&&app.panel)hideLeader()
       if(!(e.ctrlKey||e.metaKey)||e.altKey||app.sheet||!app.session)return
-      if(key==='k'){e.preventDefault();app.open({type:'command'})}
+      if(/^[-+=]$/.test(key)){
+        e.preventDefault()
+        const next=textSizes[textSizes.findIndex(([size])=>size===app.textSize)+(key==='-'?-1:1)]
+        if(next)app.setTextSize(next[0])
+      }
+      else if(key==='k'){e.preventDefault();app.open({type:'command'})}
       else if(key==='l'){e.preventDefault();showLeader()}
       else if(key==='j'){e.preventDefault();whoAnswers(app)}
       else if(key==='b'){e.preventDefault();state.toggleRail()}

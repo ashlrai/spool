@@ -87,6 +87,9 @@ that was refused or taken back is not in it.
 | `computer` | It is sent for the last time | Nothing but time in which no check ran and one waited for a computer |
 | `github` | A computer is there | It is merged |
 
+**Does** says what the [loop](improve.md#shorten-what-takes-the-longest) does about the
+longest part.
+
 Without `ship` the way ends at `landing`. Suggestions of a judge have no `idea` time,
 because they are for whenever there is room.
 
