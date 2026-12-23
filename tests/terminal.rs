@@ -780,6 +780,40 @@ fn changelog_rejects_malformed_versions() {
 }
 
 #[test]
+fn the_changelog_says_when_it_cannot_read_which_version_worked_here_before() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, first) = run(dir.path(), false, &["changelog"]);
+    assert_eq!(code, 0, "{first}");
+    let said = "so nobody knows which version worked here before.\n";
+    // No file is a first start, and that is not worth a word.
+    assert!(!first.contains(said), "{first}");
+    let (_, shown) = run(dir.path(), false, &["changelog", "--json"]);
+    assert_eq!(
+        serde_json::from_str::<Value>(&shown).unwrap()["unreadable"],
+        Value::Null
+    );
+    // One that a computer stopped in the middle of a write.
+    let file = dir.path().join("config/spool/version.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, r#"{"now":"0.1.8","bef"#).unwrap();
+    let (code, shown) = run(dir.path(), false, &["changelog"]);
+    assert_eq!(code, 0, "{shown}");
+    assert!(shown.contains("spool cannot read "), "{shown}");
+    assert!(shown.contains(said), "{shown}");
+    let all = "Every version: `spool changelog --all`\n";
+    assert!(shown.ends_with(all), "{shown}");
+    let (code, shown) = run(dir.path(), true, &["changelog"]);
+    assert_eq!(code, 0, "{shown}");
+    assert!(shown.contains("spool cannot read"), "{shown}");
+    // A program learns it too.
+    let (_, shown) = run(dir.path(), false, &["changelog", "--json"]);
+    let report: Value = serde_json::from_str(&shown).unwrap();
+    let path = report["unreadable"].as_str().unwrap();
+    assert!(path.ends_with("version.json"), "{report}");
+    assert_eq!(report["before"], Value::Null);
+}
+
+#[test]
 fn blank_lines_and_comments_in_lexicon_are_not_aliases() {
     let dir = tempfile::tempdir().unwrap();
     let (code, shown) = run(dir.path(), false, &["up", "demo"]);
