@@ -1508,6 +1508,30 @@ fn a_cloud_list_outside_the_reading_window_keeps_the_saved_models() {
     assert_eq!(fresh["machines"]["local"]["devin"], known["devin"]);
 }
 
+#[cfg(unix)]
+#[test]
+fn an_older_account_reading_keeps_the_newer_saved_answer() {
+    let p = Pool::new();
+    let known = providers(p.now + 10);
+    write(&p.cache("providers", PEER), known.to_string());
+    let refresh = ["providers", "--host", PEER, "--refresh"];
+    let mut older = known["devin"].clone();
+    older["observed_at"] = json!(p.now + 5);
+    older["plan"] = json!("max");
+    p.stub("ssh", &older);
+    assert_eq!(
+        p.ok(&refresh)["machines"][PEER],
+        json!({"scan_failed":true})
+    );
+    assert_eq!(p.ok(&["providers", "--host", PEER])["machines"][PEER], known);
+    let mut current = known["devin"].clone();
+    current["plan"] = json!("max");
+    p.stub("ssh", &current);
+    let fresh = p.ok(&refresh);
+    assert_eq!(fresh["machines"][PEER]["devin"], current);
+    assert_eq!(fresh["machines"][PEER]["grok"], known["grok"]);
+}
+
 fn client_caps(time: u64) -> Value {
     let absent = json!({"state":"missing","cli_version":null,"local":false,"cloud":false,"evidence":[],"active_local":null});
     json!({"version":1,"observed_at":time,"computer_use":{"freefall":true,"noca":false,"chatgpt_desktop":true},
