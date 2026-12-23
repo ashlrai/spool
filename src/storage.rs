@@ -437,7 +437,12 @@ fn page(host: &str, row: &Value, look: Option<&Look>, free: bool) -> Result<Stri
         write!(text, "\n  Not searched: {root} {why}")?;
     }
     if look.busy {
-        text += "\n  Another cleaning is at work, so this one removed nothing";
+        let again = if free { " --free" } else { "" };
+        write!(
+            text,
+            "\n  Another cleaning is at work, so this one removed nothing. Wait, then run spool storage{again}{} again",
+            place(host)
+        )?;
     } else if !look.complete {
         text += "\n  There was not enough time to look at everything";
     }
@@ -449,7 +454,7 @@ fn page(host: &str, row: &Value, look: Option<&Look>, free: bool) -> Result<Stri
     } else {
         0
     };
-    if !free && can("checks") + can("caches") + can("work") + others > 0 {
+    if !free && !look.busy && can("checks") + can("caches") + can("work") + others > 0 {
         write!(text, "\n  Free it now: spool storage --free{place}")?;
     }
     let left = look.kinds.get("leftovers").map_or(0, |kind| kind.bytes);

@@ -756,6 +756,39 @@ fn a_full_disk_with_nothing_to_remove_asks_a_person_to_make_room() {
 }
 
 #[test]
+fn a_busy_cleaning_says_to_wait_and_hides_a_free_that_would_do_nothing() {
+    let place = Place::new();
+    place.stand_ins();
+    let disk = json!({"left": 500 * GIB, "frees": 5 * GIB, "busy": true});
+    let look = |args: &[&str]| {
+        place.write("disk-local.json", disk.to_string());
+        place.write("disk-studio.json", disk.to_string());
+        let told = place.json("pool", args);
+        told["summary"].as_str().unwrap().to_owned()
+    };
+    let text = look(&["storage"]);
+    assert!(
+        text.contains(
+            "Another cleaning is at work, so this one removed nothing. \
+             Wait, then run spool storage again"
+        ),
+        "{text}"
+    );
+    assert!(!text.contains("Free it now"), "{text}");
+    let text = look(&["storage", "--host", "studio"]);
+    assert!(
+        text.contains("Wait, then run spool storage --host studio again"),
+        "{text}"
+    );
+    assert!(!text.contains("Free it now"), "{text}");
+    let text = look(&["storage", "--free"]);
+    assert!(
+        text.contains("Wait, then run spool storage --free again"),
+        "{text}"
+    );
+}
+
+#[test]
 fn a_full_disk_stays_cleaning_when_another_sweep_is_already_at_work() {
     let place = Place::new();
     place.stand_ins();
