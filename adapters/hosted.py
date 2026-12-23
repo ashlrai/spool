@@ -216,8 +216,8 @@ def describe(name, binary, cwd, deadline):
 
 
 def picker(binary, cwd, deadline, model, key=None):
-    # Keep account and picker reads on the same connection. As in models.py,
-    # bound the aggregate response and reject duplicate or hidden selections.
+    # Keep account and picker reads on the same connection. Bound the aggregate
+    # response and reject duplicate or hidden selections.
     def rpc(child):
         budget = MAX
 
@@ -494,7 +494,7 @@ def route(args, meter_key):
             and group["billing"] == "subscription"
             and all(type(n) is int and n == 1 for n in (group["limit"], group["slots"], worker["units"]))
             and worker.get("probe") is True and not worker.get("disabled")
-            and not worker.get("host") and not worker.get("follow")
+            and not worker.get("host")
             and worker.get("target") == TARGET and worker.get("env") == ["HOME"], "resource_scope")
     cmd = worker["command"]
     require(cmd[1:3] == ["-I", "-S"] and Path(cmd[3]).is_absolute()

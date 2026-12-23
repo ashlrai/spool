@@ -30,7 +30,7 @@ class TrustTests(unittest.TestCase):
 
     def test_a_bare_python_borrows_the_roots_and_still_verifies(self):
         space = {"ssl": ssl, "sys": sys}
-        exec(body(HERE / "models.py"), space)
+        exec(body(HERE / "news.py"), space)
         with patch.object(ssl.SSLContext, "load_default_certs", lambda *_: None):
             context = space["trust"]()
         self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
