@@ -146,6 +146,7 @@ class NpmRepairTests(unittest.TestCase):
         result = self.repair()
         self.assertEqual([args[1] for args in self.npm], ["install", "ci", "test"])
         self.assertEqual((result["status"], result["test_exit"], result["tested_repairs"]), ("tested", 0, 1))
+        self.assertEqual(result["reached"], "not imported")
         self.assertRegex(result["patch"], r'(?m)^\+\s+"example": "1\.0\.1"')
         self.assertEqual(json.loads(self.manifest.read_bytes())["dependencies"]["example"], "1.0.0")
         self.assertEqual(self.command(self.root, ["git", "status", "--porcelain"], capture=True).stdout, b"")
@@ -250,6 +251,19 @@ class NpmRepairTests(unittest.TestCase):
             "sys.exit(sum(v == '1.0.1' for v in pins.values()) != 1 or pins['broken'] != '1.0.0')\n",
             encoding="utf-8",
         )
+        (self.root / "app.js").write_text(
+            "// require('broken')\n"
+            "import {\n  entry\n} from 'example/subpath';\n"
+            "const other = require('other');\n"
+            "const text = \"require('unknown')\";\n"
+            "/* import 'broken'; */\n"
+            "import('unfixed');\n",
+            encoding="utf-8",
+        )
+        vendor = self.root / "node_modules"
+        vendor.mkdir()
+        (vendor / "vendor.js").write_text("require('unknown');\n", encoding="utf-8")
+        self.command(self.root, ["git", "add", "-f", "--", "app.js", "node_modules/vendor.js"])
         self.command(self.root, ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
                                  "commit", "-qam", "Add more pins"])
 
@@ -285,6 +299,14 @@ class NpmRepairTests(unittest.TestCase):
 
         self.assertEqual((result["checked"], result["tested_repairs"]), (5, 2))
         repairs = {item["package"]: item for item in result["repairs"]}
+        self.assertEqual(sum(item["reached"] != "unknown" for item in repairs.values()), 5)
+        for name, line in (("example", 2), ("other", 5), ("unfixed", 8)):
+            self.assertEqual(repairs[name]["reached"], "imported")
+            self.assertEqual(repairs[name]["reachability_location"], {"file": "app.js", "line": line})
+        for name in ("broken", "unknown"):
+            self.assertEqual(repairs[name]["reached"], "not imported")
+            self.assertNotIn("reachability_location", repairs[name])
+        self.assertTrue(all("committed JS/TS" in item["reachability_method"] for item in repairs.values()))
         self.assertEqual(len(result["repairs"]), 5)
         self.assertEqual(repairs["example"]["advisories"], ["OSV-fixture", "OSV-second"])
         self.assertEqual(repairs["other"]["attempts"], [{"fixed": "1.0.0+bad", "status": "affected"}])
@@ -298,6 +320,89 @@ class NpmRepairTests(unittest.TestCase):
         for name in ("broken", "unfixed", "unknown"):
             self.assertNotIn("patch", repairs[name])
         self.assertEqual(self.command(self.root, ["git", "status", "--porcelain"], capture=True).stdout, b"")
+
+    def test_only_committed_source_can_support_an_import_and_dynamic_calls_leave_unknown(self):
+        (self.root / "app.cjs").write_text(
+            "const source = `require('decoy')`;\n"
+            "const scoped = require('@scope/real/subpath');\n"
+            "other.require('decoy');\n"
+            "require(runtimeName);\n",
+            encoding="utf-8",
+        )
+        self.command(self.root, ["git", "add", "--", "app.cjs"])
+        self.command(self.root, ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                                 "commit", "-qm", "Add imports"])
+        (self.root / "app.cjs").write_text("require('decoy');\n", encoding="utf-8")
+        (self.root / "untracked.js").write_text("require('decoy');\n", encoding="utf-8")
+        with news.npm_checkout(self.root) as (clone, relative):
+            report = news.npm_import_evidence(clone / relative, ["@scope/real", "decoy"])
+        self.assertEqual(report["@scope/real"]["reachability_location"], {"file": "app.cjs", "line": 2})
+        self.assertEqual(report["decoy"]["reached"], "unknown")
+        self.assertNotIn("reachability_location", report["decoy"])
+
+    def test_package_reexports_are_import_evidence(self):
+        source = ("export { local };\n"
+                  "export { value as named } from 'first/subpath';\n"
+                  "export * from 'second';\n"
+                  "export * as ns from '@scope/third';\n")
+        self.assertEqual(news.js_imports(source), ({"first": (2, False), "second": (3, False),
+                                                   "@scope/third": (4, False)}, True))
+
+    def test_import_scan_recovers_after_regex_comparison_and_simple_jsx(self):
+        source = ("const pattern = /[x]require('regex-decoy')/;\n"
+                  "const compare = a<b && b/2;\n"
+                  "const ui = <><div>require('jsx-decoy')</div><Item /></>;\n"
+                  "import 'actual';\n")
+        self.assertEqual(news.js_imports(source), ({"actual": (4, False)}, False))
+        self.assertEqual(news.js_imports(source[:source.index("const ui")] + "import 'actual';"),
+                         ({"actual": (3, False)}, True))
+
+    def test_typescript_type_references_are_reported_without_claiming_runtime_loads(self):
+        source = ("import type T from 'type-only';\n"
+                  "import { type T1, type T2 as Alias } from 'named-type';\n"
+                  "export type { T } from 'type-export';\n"
+                  "export { type T } from 'named-type-export';\n"
+                  "type Alias = import('type-query').T;\n"
+                  "type Module = typeof import('type-module');\n"
+                  "import X = require('import-alias');\n"
+                  "import type Y = require('type-alias');\n"
+                  "import type from 'value-called-type';\n"
+                  "import { type T, val } from 'mixed';\n"
+                  "const lazy = import('runtime');\n"
+                  "const loaded = require('commonjs');\n"
+                  "const chain = import('then-chain').then(load);\n"
+                  "const kind = typeof import('typeof-expression');\n"
+                  "import x = require('used-alias'); x.run();\n"
+                  "import { type T } from 'verbatim-runtime';\n"
+                  "import 'verbatim-runtime';\n")
+        self.assertEqual(news.js_imports(source, typescript=True),
+                         ({"type-only": (1, True), "named-type": (2, True), "type-export": (3, True),
+                           "named-type-export": (4, True), "type-query": (5, True), "type-module": (6, True),
+                           "import-alias": (7, True), "type-alias": (8, True), "value-called-type": (9, False),
+                           "mixed": (10, False), "runtime": (11, False), "commonjs": (12, False),
+                           "then-chain": (13, False), "typeof-expression": (14, True), "used-alias": (15, True),
+                           "verbatim-runtime": (17, False)}, True))
+        self.assertEqual(news.js_imports("import { type T } from 'verbatim-runtime';", typescript=True),
+                         ({"verbatim-runtime": (1, True)}, True))
+        (self.root / "types.d.ts").write_text("import type { T } from 'declaration';\n", encoding="utf-8")
+        self.command(self.root, ["git", "add", "--", "types.d.ts"])
+        evidence = news.npm_import_evidence(self.root, ["declaration"])["declaration"]
+        self.assertEqual(evidence["reached"], "imported")
+        self.assertEqual(evidence["reachability_location"], {"file": "types.d.ts", "line": 1})
+        self.assertIs(evidence["reachability_type_reference"], True)
+
+    def test_typescript_require_signatures_do_not_hide_absent_imports(self):
+        (self.root / "ambient.d.ts").write_text(
+            "declare function require(id: string): unknown;\n"
+            "interface Loader { require(id: string, map: (id: string) => string): unknown; }\n"
+            "type Present = typeof import('present');\n",
+            encoding="utf-8",
+        )
+        self.command(self.root, ["git", "add", "--", "ambient.d.ts"])
+        evidence = news.npm_import_evidence(self.root, ["absent", "present"])
+        self.assertEqual(evidence["absent"]["reached"], "not imported")
+        self.assertEqual(evidence["present"]["reached"], "imported")
+        self.assertEqual(evidence["present"]["reachability_location"], {"file": "ambient.d.ts", "line": 3})
 
     def test_repairs_a_nested_project_and_reports_repository_relative_paths(self):
         project = self.root / "desktop"

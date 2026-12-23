@@ -11,7 +11,7 @@ async function usage(page:Page,theme:'light'|'dark'='light',more:(row:(bps:numbe
     valid_until:bps===null?null:now+800,expired:false,error}) as unknown as Reading
   const snapshot:Snapshot={
     pool_sha256:'b'.repeat(64),as_of:now,all_in:true,live:false,status:'ok',message:'',next:'',pending_reservations:0,
-    model_sources:[],collectors:{},disabled_workers:{},mix:{calls:{}},workers:{},actions:{},eligible_actions:{},groups:{},
+    collectors:{},disabled_workers:{},mix:{calls:{}},workers:{},actions:{},eligible_actions:{},groups:{},
     windows:{'claude-week':row(1300,92),fable:row(4600,92),'google-week':row(175,4),'google-short':row(10000,4),
       'grok-week':row(9900,140),'devin-max-week':row(7800,125),'codex-primary':row(0,115),
       'glm-short':row(null,0,'missing observation for glm-short'),'glm-week':row(null,0,'missing observation for glm-week'),'duet-week':row(null,0,'stale observation for duet-week')},

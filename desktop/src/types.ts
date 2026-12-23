@@ -76,7 +76,7 @@ export type Did = {kind:string; worker:string; model?:string|null; state:'used'|
 export type ExecutionTarget = {kind:'hosted_session'|'vm'|'serverless'|'computer'; provider:string; accelerator?:string}
 export type Worker = WorkerInfo & {
   target?:ExecutionTarget|null
-  state: 'eligible'|'ready'|'blocked'; peer: string|null; blocked:string|null; leader_blocked?:string|null; probe:boolean; off?:boolean; signed_out?:boolean; model:string|null; channel:string|null; capabilities:string[]; context_bytes:number; slot_limit:number; units:number;
+  state: 'eligible'|'ready'|'blocked'; peer: string|null; blocked:string|null; leader_blocked?:string|null; probe:boolean; off?:boolean; signed_out?:boolean; model:string|null; capabilities:string[]; context_bytes:number; slot_limit:number; units:number;
   observation: null | {state:string; evidence:string; checked_at:number}; funding:Grant
 }
 /** A job that is open for others on GitHub, and who is at it: an agent, or a name there after an @. */
@@ -110,7 +110,7 @@ export type Told = {about:'everything'|'stops';quiet:string|null;app:boolean;mac
 export type Still = {id:string;kind:string;key:string;since:number;places:number;what:string;says:string}
 export type Snapshot = {
   as_of:number; all_in:boolean; pool_sha256:string; live:boolean; status:string; message:string; next:string; pending_reservations:number; updates?:number;
-  may_use?:MayUse; leftovers?:Leftovers|null; accounts?:Account[]; model_sources:string[]; windows:Record<string,Reading>; collectors:Record<string,boolean>; groups:Record<string,{active:number;slots:number;used:number;limit:number;billing:string;windows:string[];expires_at:number|null;paused_until:number|null}>;
+  may_use?:MayUse; leftovers?:Leftovers|null; accounts?:Account[]; windows:Record<string,Reading>; collectors:Record<string,boolean>; groups:Record<string,{active:number;slots:number;used:number;limit:number;billing:string;windows:string[];expires_at:number|null;paused_until:number|null}>;
   workers:Record<string,Worker>; disabled_workers:Record<string,WorkerInfo>;
   actions:Record<string,{readers:string[];writer:string}>; eligible_actions:Record<string,Grant>;
   mix:{calls:Record<string,number>};

@@ -16,7 +16,7 @@ function machine():Machine{
 }
 
 async function connections(page:Page,machines:Record<string,Machine>){
-  const snapshot={pool_sha256:hash,as_of:now,all_in:true,live:false,status:'ok',message:'',next:'',pending_reservations:0,model_sources:[],
+  const snapshot={pool_sha256:hash,as_of:now,all_in:true,live:false,status:'ok',message:'',next:'',pending_reservations:0,
     windows:{},collectors:{},disabled_workers:{},mix:{calls:{}},workers:{},actions:{},eligible_actions:{},groups:{},
     queue:{counts:{},all_counts:{},units:0,consumer_active:false,stopping:false,paused:false,other_pool_pending:0,unreadable:0,ready_plans:0,last_verified_at:null,jobs:[]}} as Snapshot
   const errors:string[]=[],calls:Operation[]=[]

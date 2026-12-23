@@ -10,9 +10,9 @@ async function resources(page:Page,allIn=true,tools=['devin','grok']){
   const settings={grok_build:{configured:true}}
   const snapshot:Snapshot={
     pool_sha256:hash,as_of:now,all_in:allIn,live:false,status:'ok',message:'',next:'',pending_reservations:0,
-    model_sources:[],windows:{},collectors:{},mix:{calls:{}},
+    windows:{},collectors:{},mix:{calls:{}},
     disabled_workers:Object.fromEntries(tools.map(id=>[id,{billing:'subscription',group:id,remote:false,windows:[],provider:id}])),
-    workers:{helper:{billing:'subscription',group:'devin',remote:false,windows:[],provider:'devin',peer:null,state:'ready',blocked:null,probe:true,model:'glm-5.2',channel:null,
+    workers:{helper:{billing:'subscription',group:'devin',remote:false,windows:[],provider:'devin',peer:null,state:'ready',blocked:null,probe:true,model:'glm-5.2',
       capabilities:[],units:1,context_bytes:16_384,slot_limit:1,observation:null,
       funding:{free_slots:1,funded:7,paused:false,spend_by:null,next_hour:null,limiting_groups:[],limiting_windows:[]}}},
     actions:{},eligible_actions:{},groups:{},

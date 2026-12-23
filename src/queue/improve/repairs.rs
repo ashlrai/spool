@@ -2,6 +2,33 @@ use super::*;
 
 pub(super) const FILES: &[&str] = &["package-lock.json", "package.json"];
 
+fn reachability(repair: &Value) -> String {
+    let location = &repair["reachability_location"];
+    let reached = match repair["reached"].as_str() {
+        Some("imported") => match (location["file"].as_str(), location["line"].as_u64()) {
+            (Some(file), Some(line)) => {
+                let file = file.replace('`', "\\u{60}");
+                let file = file.escape_debug();
+                let note = if repair["reachability_type_reference"].as_bool() == Some(true) {
+                    "; possible type reference, may be erased at compile time"
+                } else {
+                    ""
+                };
+                format!("imported (`{file}:{line}`{note})")
+            }
+            _ => "unknown".into(),
+        },
+        Some("not imported") => "not imported".into(),
+        _ => "unknown".into(),
+    };
+    let method = repair["reachability_method"]
+        .as_str()
+        .unwrap_or("No import evidence available");
+    format!(
+        "Reached: {reached}.\n\nMethod: {method}. This is package import evidence, not proof that the vulnerable code runs."
+    )
+}
+
 pub(crate) fn run(path: &Path) -> Result<Value> {
     prepare(path, crate::news::repair_all)
 }
@@ -26,6 +53,9 @@ fn prepare(path: &Path, scan: impl FnOnce(&Path) -> Result<Value>) -> Result<Val
     }
     report["proposed"] = json!(proposed);
     if program.npm_repair_prs.is_some() {
+        if proposals.iter().any(|row| row["status"] == "failed") {
+            report["status"] = json!("error");
+        }
         report["opened"] = json!(
             proposals
                 .iter()
@@ -145,11 +175,12 @@ fn proposal(
             "missing repair test evidence"
         );
         let body = format!(
-            "OSV advisories: {}\n\nFixed version: `{fixed}` (was `{version}`).\n\nTest: `npm test` passed (exit 0) on the isolated repair.\n\nReachability: unknown. The project pins the affected version; this does not show that it calls the vulnerable code.",
+            "OSV advisories: {}\n\nFixed version: `{fixed}` (was `{version}`).\n\nTest: `npm test` passed (exit 0) on the isolated repair.\n\n{}",
             ids.iter()
                 .map(|id| format!("`{id}`"))
                 .collect::<Vec<_>>()
-                .join(", ")
+                .join(", "),
+            reachability(repair)
         );
         let cause = hash(&(hub.target(), package, version))?;
         let head = format!("spool/npm-repair-prs/{cause}");
@@ -181,6 +212,7 @@ case "$1 $2" in
   'repo view') echo '{"url":"https://github.example/fixture/project"}';;
   'pr list'|'pr create')
     op=$2
+    target=
     shift 2
     while [ "$#" -gt 0 ]; do
       case "$1" in
@@ -192,11 +224,13 @@ case "$1 $2" in
     done
     id=${branch##*/}
     if [ "$op" = list ]; then
-      if [ -f "$target.$id.body" ]; then
-        echo '[{"number":7,"url":"https://github.example/fixture/project/pull/7","isCrossRepository":false}]'
-      else
-        echo '[]'
-      fi
+      for file in ${target:-*}."$id".body; do
+        if [ -f "$file" ]; then
+          printf '[{"number":7,"url":"https://github.example/fixture/project/pull/7","isCrossRepository":false,"baseRefName":"%s"}]\n' "${file%%.*}"
+          exit 0
+        fi
+      done
+      echo '[]'
     else
       git --git-dir=remote.git show-ref --quiet --verify "refs/heads/$branch"
       test ! -f "$target.$id.body"
@@ -271,8 +305,11 @@ esac
         let second = patch("a 1.0.0\nb 1.0.1\n", true)?;
         let scan = |_: &Path| {
             Ok(json!({"base":base,"repairs":[
-                {"status":"tested","package":"a","version":"1.0.0","fixed":"1.0.1","patch":first,"advisories":["OSV-a","GHSA-a"],"test_exit":0},
-                {"status":"tested","package":"b","version":"1.0.0","fixed":"1.0.1","patch":second,"advisories":["OSV-b"],"test_exit":0},
+                {"status":"tested","package":"a","version":"1.0.0","fixed":"1.0.1","patch":first,"advisories":["OSV-a","GHSA-a"],"test_exit":0,
+                 "reached":"imported","reachability_location":{"file":"src/main.js","line":7},"reachability_method":"Static scan of committed JS/TS source"},
+                {"status":"tested","package":"b","version":"1.0.0","fixed":"1.0.1","patch":second,"advisories":["OSV-b"],"test_exit":0,
+                 "reached":"imported","reachability_location":{"file":"src/types.ts","line":4},"reachability_type_reference":true,
+                 "reachability_method":"Static scan of committed JS/TS source"},
                 {"status":"tests_failed","package":"c"}
             ]}))
         };
@@ -300,12 +337,13 @@ esac
         let tags = git(&["ls-remote", "--tags", "origin"])?;
         assert!(tags.is_empty(), "{tags}");
         git(&["config", "--unset", "push.followTags"])?;
-        for (row, advisory) in report["proposals"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .zip(["OSV-a", "OSV-b"])
-        {
+        for (row, (advisory, evidence)) in report["proposals"].as_array().unwrap().iter().zip([
+            ("OSV-a", "Reached: imported (`src/main.js:7`)"),
+            (
+                "OSV-b",
+                "Reached: imported (`src/types.ts:4`; possible type reference, may be erased at compile time)",
+            ),
+        ]) {
             let branch = row["delivery"]["branch"].as_str().unwrap();
             let local = git(&["rev-parse", row["branch"].as_str().unwrap()])?;
             assert!(git(&["ls-remote", "--heads", "origin", branch])?.starts_with(local.trim()));
@@ -316,14 +354,25 @@ esac
                 advisory,
                 "Fixed version: `1.0.1`",
                 "`npm test` passed (exit 0)",
-                "Reachability: unknown",
-            ] {
+                evidence,
+                "Method: Static scan of committed JS/TS source",
+                "not proof that the vulnerable code runs",
+        ] {
                 assert!(body.contains(evidence), "{body}");
             }
         }
         assert_eq!(prepare(&program, scan)?["opened"], 0);
         assert_eq!(branch_count()?, 2);
         assert!(git(&["ls-remote", "--heads", "origin", "main"])?.starts_with(&base));
+        let head = report["proposals"][0]["delivery"]["branch"]
+            .as_str()
+            .unwrap();
+        let previous = git(&["ls-remote", "--heads", "origin", head])?;
+        let id = head.rsplit('/').next().unwrap();
+        fs::rename(
+            root.join(format!("main.{id}.body")),
+            root.join(format!("maintainer.{id}.body")),
+        )?;
         git(&["commit", "--allow-empty", "-qm", "New baseline"])?;
         git(&["push", "-q", "origin", "main"])?;
         let newer = git(&["rev-parse", "HEAD"])?.trim().to_owned();
@@ -335,6 +384,10 @@ esac
         assert_eq!(updated["proposed"], 2);
         assert_eq!(updated["opened"], 0);
         assert_eq!(branch_count()?, 2);
+        assert_eq!(git(&["ls-remote", "--heads", "origin", head])?, previous);
+        assert_eq!(updated["proposals"][0]["delivery"]["status"], "retargeted");
+        assert_eq!(updated["proposals"][0]["delivery"]["base"], "maintainer");
+        assert!(!root.join(format!("main.{id}.body")).exists());
 
         git(&["push", "-q", "origin", "HEAD:other"])?;
         config["npm_repair_prs"] = json!("other");
@@ -359,6 +412,7 @@ esac
         assert_eq!(mixed["proposals"][0]["status"], "failed");
         assert_eq!(mixed["proposals"][0]["package"], "a");
         assert_eq!(mixed["opened"], 1);
+        assert_eq!(mixed["status"], "error");
         assert_eq!(branch_count()?, 5);
 
         git(&["push", "-q", "origin", "HEAD:retry"])?;
@@ -367,6 +421,7 @@ esac
         fs::write(root.join("retry.fail"), "")?;
         let failed = prepare(&program, against_other)?;
         assert_eq!(failed["opened"], 0);
+        assert_eq!(failed["status"], "error");
         assert_eq!(failed["proposals"][0]["reason"], "`gh pr` failed");
         assert_eq!(branch_count()?, 7);
         fs::remove_file(root.join("retry.fail"))?;
@@ -379,6 +434,7 @@ esac
             Ok(report)
         })?;
         assert_eq!(retry["opened"], 2, "{retry}");
+        assert_ne!(retry["status"], "error");
         assert_eq!(branch_count()?, 7);
         Ok(())
     }
