@@ -202,20 +202,19 @@ def setup(worker_sha256, expected, payload_hex):
         previous = read(folder, WORKER)
         guard()
         old = digest(previous[1]) if previous else None
+        backup_name = f".worker-{old}.bak"
         if not install:
             status = "missing" if not old else "current" if old == worker_sha256 else "different"
             # Never offer a write that the folder would refuse.
             require(status == "current" or os.access(".", os.W_OK, dir_fd=folder))
             if status == "different":
-                saved = read(folder, f".worker-{old}.bak")
-                if saved is not None and saved[1] != previous[1]:
-                    # Never offer a write that would collide with another backup.
-                    return "unsafe", None, None
+                saved = read(folder, backup_name)
+                # Never offer a write that would collide with another backup.
+                require(saved is None or saved[1] == previous[1])
             return status, old, None
 
         unchanged(expected == (old or "absent") and old != worker_sha256)
         if previous:
-            backup_name = f".worker-{old}.bak"
             # An interrupted upgrade leaves a valid backup. Reuse only an exact copy.
             saved = read(folder, backup_name)
             unchanged(saved is None or saved[1] == previous[1])
