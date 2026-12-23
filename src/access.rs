@@ -31,6 +31,9 @@ struct Indicator {
     /// From here on it can end at any moment. Only Claude Code tells.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ends_at: Option<u64>,
+    /// Of the tool that said so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    version: Option<String>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -52,12 +55,16 @@ impl Snapshot for Access {
                 && self.observed_at > 0
                 && matches!(self.platform.as_str(), "linux" | "macos" | "windows")
                 && self.providers.values().all(|s| matches!(
-                    (s.state.as_str(), s.evidence.as_str(), s.ends_at),
-                    ("signed_in", "status", _)
-                        | ("signed_out", "status", None)
-                        | ("unknown", "unsupported" | "unavailable", None)
-                        | ("missing", "missing", None)
-                )),
+                    (s.state.as_str(), s.evidence.as_str(), s.ends_at, &s.version),
+                    ("signed_in", "status", _, _)
+                        | ("signed_out", "status", None, _)
+                        | ("unknown", "unsupported" | "unavailable", None, None)
+                        | ("missing", "missing", None, None)
+                ) && s
+                    .version
+                    .as_ref()
+                    .is_none_or(|version| version.len() <= 20
+                        && version.bytes().all(|b| b.is_ascii_digit() || b == b'.'))),
             "invalid sign-in report"
         );
         Ok(())

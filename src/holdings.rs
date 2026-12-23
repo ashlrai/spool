@@ -308,9 +308,11 @@ pub(crate) fn list(
         let probe = |id: &str| &seen[id]["observation"];
         let any = |state: &str| workers.iter().any(|id| probe(id)["state"] == state);
         let out = |id: &&str| signed_out.contains(*id) || probe(id)["evidence"] == "signed_out";
+        let new = |id: &&str| crate::rehearsal::outgrown(ledger, pool, id).is_some();
         let state = match row["state"].as_str() {
             Some("needs_key") => None,
             _ if !workers.is_empty() && workers.iter().all(out) => Some("signed_out"),
+            _ if !workers.is_empty() && workers.iter().all(new) => Some("too_new"),
             Some("unchecked") if any("available") => Some("ready"),
             Some("unchecked") if any("unavailable") => Some("offline"),
             _ => None,
