@@ -220,13 +220,14 @@ def command_step(text, room, nested=False):
 
 class Steps:
     """Tells the engine what the agent does while it works, as short JSON lines
-    on stderr. Only when asked, and never what was read, written or said: a step
-    is a kind, its times, and the name of a file or program. The last line for a
-    number is the one that counts. Lines without a number name the model. See
-    docs/protocol.md."""
+    on stderr. Only when asked, and never what was read or written: a step is a
+    kind, its times, and the name of a file or program. The last line for a number
+    is the one that counts. Lines without a number name the model. Its own words
+    are told only when somebody waits for this answer. See docs/protocol.md."""
 
     def __init__(self):
         self.on = os.environ.pop("LC_SPOOL_TRACE", None) == "1"
+        self.talks, self.words = os.environ.pop("LC_SPOOL_TEXT", None) == "1" and self.on, []
         self.start, self.room = time.monotonic(), os.sep
         self.count, self.open, self.changed, self.edits, self.calls, self.model = 0, {}, [], set(), {}, None
         self.begin("model", "waiting")
@@ -254,10 +255,21 @@ class Steps:
                 self.count += 1
                 step["n"] = self.count
             self.write({k: v for k, v in step.items() if v is not None and v is not False})
+        words, self.words = self.words, []
+        for kind, text in words:
+            for at in range(0, len(text), 160):  # Even 6 bytes for each letter fit in a line.
+                self.write({kind: text[at:at + 160]})
 
     def write(self, line):
         with suppress(OSError):
-            os.write(2, json.dumps(line, separators=(",", ":")).encode() + b"\n")
+            os.write(2, json.dumps(line, separators=(",", ":"), ensure_ascii=False).encode(errors="replace") + b"\n")
+
+    def say(self, kind, text):
+        """A part of the "thought" or the "text" of the model, in order."""
+        if self.talks and isinstance(text, str) and text:
+            if not self.words or self.words[-1][0] != kind:
+                self.words.append([kind, ""])
+            self.words[-1][1] += text
 
     def tell(self, source="tool", **said):
         """What the agent works with: its model, its effort, and whether it is fast."""
@@ -270,10 +282,13 @@ class Steps:
             self.finish(key)
         self.flush()
 
-    def doing(self, kind):
-        """The provider says that the model does this from now on."""
+    def doing(self, kind, said=None):
+        """The provider says that the model does this from now on, in these words."""
+        part = "thought" if kind == "thinking" else "text"
         if self.open.get("model", {}).get("kind") != kind:
             self.begin("model", kind)
+            self.say(part, "\n\n")
+        self.say(part, said)
 
     def did(self, kind, tokens=None):
         """A whole message arrived. The time since the last event went into it."""
@@ -324,8 +339,14 @@ class Steps:
             self.finish("model")
         elif event.get("parent_tool_use_id"):
             pass  # A helper's own steps. The call that started it is one step.
+        elif kind == "stream_event":
+            block, delta = event["event"].get("content_block", {}), event["event"].get("delta", {})
+            if "thinking" in (block.get("type"), delta.get("type", "").partition("_")[0]):
+                self.doing("thinking", delta.get("thinking"))
+            elif "text" in (block.get("type"), delta.get("type", "").partition("_")[0]):
+                self.doing("replying", delta.get("text"))
         elif part == "thinking_tokens" or (kind, part) == ("thinking", "delta"):
-            self.doing("thinking")
+            self.doing("thinking", event.get("text"))
         elif kind == "thinking":
             self.did("thinking")
         elif kind == "retry" or part == "api_retry":
@@ -333,6 +354,9 @@ class Steps:
             self.begin("model", "waiting")
         elif kind in ("assistant", "user") and isinstance(event["message"].get("content"), list):
             message = event["message"]
+            if self.talks and "timestamp_ms" in event and "model_call_id" not in event:
+                # A piece of what Grok says. All of it follows once more as one message.
+                return self.doing("replying", "".join(block.get("text", "") for block in message["content"]))
             # It can go on with another model. A message of the program itself has none.
             model = message.get("model")
             if model and model[0] != "<" and model != (self.model or "").replace("[1m]", ""):
@@ -358,6 +382,7 @@ class Steps:
             name = item["type"]
             if name in ("reasoning", "agent_message"):
                 if done:
+                    self.say("thought" if name == "reasoning" else "text", "\n\n" + item.get("text", ""))
                     self.did("thinking" if name == "reasoning" else "replying")
                 return
             if item["id"] not in self.open:
@@ -1123,6 +1148,10 @@ def model_options(args):
     return options + (["-c", 'service_tier="fast"'] if args.fast else [])
 
 
+# Without this, Claude Code gets no words for what the model thinks.
+THOUGHTS = {"showThinkingSummaries": True}
+
+
 def cli_request(args, task, role, tmp):
     provider = args.provider
     # Dedicated local sign-ins only. Do not pass ambient API credentials or
@@ -1182,6 +1211,8 @@ def cli_request(args, task, role, tmp):
         ]
         if args.quota_events:
             argv.extend(["--output-format", "stream-json", "--verbose"])
+            if args.steps.talks:
+                argv.extend(["--include-partial-messages", "--settings", json.dumps(THOUGHTS)])
         if provider == "claude" and sys.platform == "darwin":
             # Claude Code needs USER for its macOS sign-in. Resolve the
             # executing account locally, even when the worker runs over SSH.
@@ -1226,6 +1257,7 @@ def cli_request(args, task, role, tmp):
                 "stream-json",
                 "--prompt-file",
                 str(path),
+                *(["--include-partial-messages"] if args.steps.talks else []),
                 *model,
             ]
             for tool in ("Bash", "Edit", "Read", "Grep", "MCPTool", "WebFetch", "WebSearch"):
@@ -1549,7 +1581,7 @@ def hands_command(args, room, env, prompt):
     """Each agent's own sandbox keeps its writes inside the copy. Connectors
     act on the outside world, so they stay off. The exceptions are Spool's own
     servers, for the apps that the pool lists and for a shell in its own fence."""
-    model = model_options(args)
+    model, live = model_options(args), ["--include-partial-messages"] if args.steps.talks else []
     servers = {"apps": [*args.apps, "--in", str(room), "serve"]} if args.apps else {}
     if args.shell:
         servers["shell"] = [*fenced(args, room, env["TMPDIR"]), "--serve"]
@@ -1557,7 +1589,7 @@ def hands_command(args, room, env, prompt):
         return [
             "grok", "--no-auto-update", "--prompt-file", str(prompt), "--cwd", str(room), "--sandbox", "workspace",
             "--always-approve", "--deny", "MCPTool(*)", "--no-memory", "--max-turns", "200",
-            "--output-format", "stream-json", *model,
+            "--output-format", "stream-json", *live, *model,
         ], b""
     if args.provider in ANY:
         return args.program, prompt.read_bytes()
@@ -1567,8 +1599,8 @@ def hands_command(args, room, env, prompt):
         use = ["--mcp-config", json.dumps({"mcpServers": told}), "--allowedTools", ",".join("mcp__" + name for name in told)] if told else []
         return [
             "claude", "--print", "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits",
-            "--settings", json.dumps({"sandbox": sandbox}), "--strict-mcp-config", *use, "--no-session-persistence",
-            "--no-chrome", *model,
+            "--settings", json.dumps({"sandbox": sandbox, **(THOUGHTS if live else {})}), "--strict-mcp-config", *use,
+            "--no-session-persistence", "--no-chrome", *live, *model,
         ], prompt.read_bytes()
     # JSON strings and lists are TOML too. Without the approval, "never ask"
     # would mean "never allow".
@@ -1732,7 +1764,7 @@ def acp_step(steps, message):
     change = message["params"]["update"]
     kind = change["sessionUpdate"]
     if kind in ("agent_thought_chunk", "agent_message_chunk"):
-        steps.doing("thinking" if kind == "agent_thought_chunk" else "replying")
+        steps.doing("thinking" if kind == "agent_thought_chunk" else "replying", (change.get("content") or {}).get("text"))
     if kind not in ("tool_call", "tool_call_update"):
         return
     name, ends = change["toolCallId"], ("completed", "failed")
