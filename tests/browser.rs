@@ -1357,3 +1357,55 @@ fn unregister_refuses_a_modified_manifest_with_duplicate_keys() {
             .exists()
     );
 }
+
+#[test]
+fn changed_reader_registration_is_refused_without_starting_python() {
+    let f = Reader::new();
+    f.cli(PREPARE, 0);
+    let reader = f.root.join(READER);
+    let system = "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin";
+    let bin = f.root.join("bin");
+    let log = f.root.join("python-starts");
+    let shim = bin.join("python3");
+    fs::create_dir(&bin).unwrap();
+    fs::write(
+        &shim,
+        format!(
+            "#!/bin/sh\necho start >> '{}'\nPATH={system}\nexport PATH\nexec python3 \"$@\"\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&shim, fs::Permissions::from_mode(0o700)).unwrap();
+    let run = |expected: i32, starts: usize| {
+        let out = f
+            .command(Path::new(env!("CARGO_BIN_EXE_spool")))
+            .env("PATH", format!("{}:{system}", bin.display()))
+            .args([
+                "browser",
+                "register",
+                READER,
+                "--extension-id",
+                ID,
+                "--browser",
+                "chrome",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(expected), "{out:?}");
+        let seen = fs::read_to_string(&log).unwrap_or_default();
+        assert_eq!(seen.lines().count(), starts);
+    };
+    for name in ["host.py", "extension/read.js"] {
+        let file = reader.join(name);
+        let original = fs::read(&file).unwrap();
+        fs::write(&file, "changed").unwrap();
+        run(2, 0);
+        fs::write(&file, original).unwrap();
+    }
+    let extra = reader.join("extension/extra");
+    fs::write(&extra, "").unwrap();
+    run(2, 0);
+    fs::remove_file(&extra).unwrap();
+    run(0, 1);
+}

@@ -394,14 +394,14 @@ fn link(opts: Link, register: bool) -> Result<Value> {
             );
         }
         let binding = load_binding(&dir)?;
-        // A changed pool is refused before starting Python.
+        // A changed pool or reader is refused before starting Python.
         let files = binding.files(&read(&binding.pool)?)?;
+        verify_reader_files(&dir, files)?;
         ensure!(
             binding.binary == std::env::current_exe()?
                 && binding.python == python(&binding.profile.timezone)?,
             "prepare with the installed Spool and Python executables"
         );
-        verify_reader_files(&dir, files)?;
         let script = launcher(&binding, &dir, &origin)?;
         fs::create_dir_all(path.parent().unwrap())?;
         // An interrupted link can leave this exact launcher without a manifest.
