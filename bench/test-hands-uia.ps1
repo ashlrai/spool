@@ -162,4 +162,26 @@ do {
 } while ($clock.Elapsed.TotalSeconds -lt 5)
 if (-not $updated) { throw 'Reset summary did not clear the order in both windows.' }
 
+$items = Find-Control 'Items' ([Windows.Automation.ControlType]::List)
+$container = $items.GetCurrentPattern([Windows.Automation.ItemContainerPattern]::Pattern)
+$row = $container.FindItemByProperty($null, $element::NameProperty, 'Item 60')
+if ($null -eq $row) { throw 'Shop did not expose Item 60 through its list.' }
+$virtualized = $null
+if ($row.TryGetCurrentPattern([Windows.Automation.VirtualizedItemPattern]::Pattern, [ref]$virtualized)) {
+    $virtualized.Realize()
+}
+$scroll = $row.GetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern)
+$scroll.ScrollIntoView()
+$selection = $row.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern)
+if ($selection.Current.IsSelected) { throw 'Item 60 was selected before the list action.' }
+$selection.Select()
+
+$clock.Restart()
+do {
+    $updated = $selection.Current.IsSelected -and $status.Current.Name -eq 'Selected Item 60'
+    if ($updated) { break }
+    Start-Sleep -Milliseconds 50
+} while ($clock.Elapsed.TotalSeconds -lt 5)
+if (-not $updated) { throw 'Shop did not select Item 60 and report it in the summary.' }
+
 'Windows Shop UI Automation: OK'
