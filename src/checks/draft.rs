@@ -632,7 +632,7 @@ impl<'a> Project<'a> {
 
         let name = format!("{}: with every file", group.id);
         watch();
-        let built = room.first(group, &kept.dir)?;
+        let built = room.first(group, &kept.dir, &[])?;
         let first_seen = seen();
         watch();
         let mut passed = false;
@@ -641,7 +641,8 @@ impl<'a> Project<'a> {
         for _ in 0..2 {
             if built && !passed && draft.seconds < 600.0 {
                 let began = Instant::now();
-                passed = room.command(&name, &group.run, &group.env, group.seconds, &kept.dir)?;
+                passed =
+                    room.command(&name, &group.run, &group.env, &[], group.seconds, &kept.dir)?;
                 draft.seconds = began.elapsed().as_secs_f64();
             }
         }

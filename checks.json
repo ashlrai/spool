@@ -1,168 +1,618 @@
 {
   "version": 1,
-  "tools": [["rustc", "--version"], ["cargo", "fmt", "--version"], ["cargo", "clippy", "--version"], ["python3", "--version"], ["node", "--experimental-strip-types", "--version"], ["npm", "--version"]],
+  "tools": [
+    [
+      "rustc",
+      "--version"
+    ],
+    [
+      "cargo",
+      "fmt",
+      "--version"
+    ],
+    [
+      "cargo",
+      "clippy",
+      "--version"
+    ],
+    [
+      "python3",
+      "--version"
+    ],
+    [
+      "node",
+      "--experimental-strip-types",
+      "--version"
+    ],
+    [
+      "npm",
+      "--version"
+    ]
+  ],
   "groups": [
     {
       "id": "style",
-      "run": ["cargo", "fmt", "--all", "--", "--check"],
-      "fix": ["cargo", "fmt", "--all"],
-      "needs": ["Cargo.*", "src/**/*.rs", "tests/**/*.rs"]
+      "run": [
+        "cargo",
+        "fmt",
+        "--all",
+        "--",
+        "--check"
+      ],
+      "fix": [
+        "cargo",
+        "fmt",
+        "--all"
+      ],
+      "needs": [
+        "Cargo.*",
+        "src/**/*.rs",
+        "tests/**/*.rs"
+      ]
     },
     {
       "id": "lint",
-      "run": ["cargo", "clippy", "--all-targets", "--locked", "--", "-D", "warnings"],
-      "needs": ["Cargo.*", "src/**", "tests/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "desktop/public/**", "desktop/src/markdown.mjs"],
-      "keep": ["target"],
+      "run": [
+        "cargo",
+        "clippy",
+        "--all-targets",
+        "--locked",
+        "--",
+        "-D",
+        "warnings"
+      ],
+      "needs": [
+        "Cargo.*",
+        "src/**",
+        "tests/**",
+        "adapters/**",
+        "!adapters/test_*",
+        "brand/**",
+        "release/**",
+        "!release/test_*",
+        "examples/**",
+        "bench/**",
+        "desktop/public/**",
+        "desktop/src/markdown.mjs"
+      ],
+      "keep": [
+        "target"
+      ],
       "cores": 6
     },
     {
       "id": "unit",
-      "run": ["python3", "-B", "tests/rust.py", "run", "spool"],
-      "needs": ["tests/rust.py"],
+      "run": [
+        "python3",
+        "-B",
+        "tests/rust.py",
+        "run",
+        "spool"
+      ],
+      "needs": [
+        "tests/rust.py"
+      ],
       "from": "engine",
       "cores": 3
     },
     {
       "id": "engine",
       "each": "tests/{name}.rs",
-      "run": ["python3", "-B", "tests/rust.py", "run", "{name}"],
-      "needs": ["Cargo.*", "src/**", "tests/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "desktop/public/**", "desktop/src/markdown.mjs", "docs/sandbox.md"],
-      "first": ["python3", "-B", "tests/rust.py", "build"],
-      "keep": ["target"],
+      "run": [
+        "python3",
+        "-B",
+        "tests/rust.py",
+        "run",
+        "{name}"
+      ],
+      "needs": [
+        "Cargo.*",
+        "src/**",
+        "tests/**",
+        "adapters/**",
+        "!adapters/test_*",
+        "brand/**",
+        "release/**",
+        "!release/test_*",
+        "examples/**",
+        "bench/**",
+        "desktop/public/**",
+        "desktop/src/markdown.mjs",
+        "docs/sandbox.md"
+      ],
+      "first": [
+        "python3",
+        "-B",
+        "tests/rust.py",
+        "build"
+      ],
+      "keep": [
+        "target"
+      ],
       "cores": 3
     },
     {
       "id": "journeys",
-      "run": ["python3", "-B", "tests/journeys.py", "target/debug/spool"],
-      "needs": ["tests/journeys.py", "README.md", "adapters/**", "!adapters/test_*", "examples/**"],
+      "run": [
+        "python3",
+        "-B",
+        "tests/journeys.py",
+        "target/debug/spool"
+      ],
+      "needs": [
+        "tests/journeys.py",
+        "README.md",
+        "adapters/**",
+        "!adapters/test_*",
+        "examples/**"
+      ],
       "from": "engine"
     },
     {
       "id": "docs",
-      "run": ["python3", "-B", "tests/docs.py", "target/debug/spool"],
-      "needs": ["tests/*.py", "**/*.md", "*.json", "LICENSE", ".github/workflows/*", "docs/images/*", "site/images/*", "site/llms.txt", "site/install.*", "desktop/tests/design.spec.ts", "desktop/src-tauri/*.plist", "src/**", "adapters/**", "!adapters/test_*", "release/**", "!release/test_*", "examples/**", "bench/**"],
+      "run": [
+        "python3",
+        "-B",
+        "tests/docs.py",
+        "target/debug/spool"
+      ],
+      "needs": [
+        "tests/*.py",
+        "**/*.md",
+        "*.json",
+        "LICENSE",
+        ".github/workflows/*",
+        "docs/images/*",
+        "site/images/*",
+        "site/llms.txt",
+        "site/install.*",
+        "desktop/tests/design.spec.ts",
+        "desktop/src-tauri/*.plist",
+        "src/**",
+        "adapters/**",
+        "!adapters/test_*",
+        "release/**",
+        "!release/test_*",
+        "examples/**",
+        "bench/**"
+      ],
       "from": "engine"
     },
     {
       "id": "smoke",
-      "run": ["python3", "-I", "-S", "-O", "tests/platform_smoke.py", "target/debug/spool"],
-      "needs": ["tests/platform_smoke.py"],
+      "run": [
+        "python3",
+        "-I",
+        "-S",
+        "-O",
+        "tests/platform_smoke.py",
+        "target/debug/spool"
+      ],
+      "needs": [
+        "tests/platform_smoke.py"
+      ],
       "from": "engine"
     },
     {
       "id": "proposals",
-      "run": ["sh", "-c", "SPOOL_BIN=target/debug/spool python3 -I -S -O examples/proposals.py"],
-      "needs": ["examples/proposals.py"],
+      "run": [
+        "sh",
+        "-c",
+        "SPOOL_BIN=target/debug/spool python3 -I -S -O examples/proposals.py"
+      ],
+      "needs": [
+        "examples/proposals.py"
+      ],
       "from": "engine"
     },
     {
       "id": "adapters-with-engine",
-      "run": ["sh", "-c", "cd adapters && grep -l SPOOL_BIN test_*.py | SPOOL_BIN=$PWD/../target/debug/spool xargs -n 1 -P 4 python3 -B -m unittest"],
-      "needs": ["adapters/**", "bench/tasks/**", "examples/**"],
+      "run": [
+        "sh",
+        "-c",
+        "cd adapters && grep -l SPOOL_BIN test_*.py | SPOOL_BIN=$PWD/../target/debug/spool xargs -n 1 -P 4 python3 -B -m unittest"
+      ],
+      "needs": [
+        "adapters/**",
+        "bench/tasks/**",
+        "examples/**"
+      ],
       "from": "engine",
       "cores": 3
     },
     {
       "id": "adapters",
       "each": "adapters/test_{name}.py",
-      "run": ["python3", "-B", "-m", "unittest", "discover", "-s", "adapters", "-p", "test_{name}.py"],
-      "needs": ["adapters/**", "examples/**", "brand/**", "release/**", "!release/test_*"]
+      "run": [
+        "python3",
+        "-B",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "adapters",
+        "-p",
+        "test_{name}.py"
+      ],
+      "needs": [
+        "adapters/**",
+        "examples/**",
+        "brand/**",
+        "release/**",
+        "!release/test_*"
+      ]
     },
     {
       "id": "installer",
       "each": "release/test_{name}.py",
-      "run": ["python3", "-I", "-S", "-O", "-m", "unittest", "discover", "-s", "release", "-p", "test_{name}.py"],
-      "needs": ["LICENSE", "release/**", "site/install.*", "docs/releases.md", "docs/signing.md", "adapters/**", "src/**", "tests/*.py", "Cargo.*", ".github/**", "desktop/*.*", "desktop/scripts/**", "desktop/src-tauri/**"]
+      "run": [
+        "python3",
+        "-I",
+        "-S",
+        "-O",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "release",
+        "-p",
+        "test_{name}.py"
+      ],
+      "needs": [
+        "LICENSE",
+        "release/**",
+        "site/install.*",
+        "docs/releases.md",
+        "docs/signing.md",
+        "adapters/**",
+        "src/**",
+        "tests/*.py",
+        "Cargo.*",
+        ".github/**",
+        "desktop/*.*",
+        "desktop/scripts/**",
+        "desktop/src-tauri/**"
+      ]
     },
     {
       "id": "bundle",
       "each": "tests/test_{name}.py",
-      "run": ["python3", "-B", "-m", "unittest", "discover", "-s", "tests", "-p", "test_{name}.py"],
-      "needs": ["LICENSE", "tests/*.py", "release/**", "Cargo.*", "desktop/*.*", "desktop/scripts/**", "desktop/src-tauri/**"]
+      "run": [
+        "python3",
+        "-B",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests",
+        "-p",
+        "test_{name}.py"
+      ],
+      "needs": [
+        "LICENSE",
+        "tests/*.py",
+        "release/**",
+        "Cargo.*",
+        "desktop/*.*",
+        "desktop/scripts/**",
+        "desktop/src-tauri/**"
+      ]
     },
     {
       "id": "browser",
-      "run": ["sh", "-c", "node --test adapters/browser/*.test.js adapters/claude-usage/read.test.mjs"],
-      "needs": ["adapters/browser/**", "adapters/claude-usage/**"]
+      "run": [
+        "sh",
+        "-c",
+        "node --test adapters/browser/*.test.js adapters/claude-usage/read.test.mjs"
+      ],
+      "needs": [
+        "adapters/browser/**",
+        "adapters/claude-usage/**"
+      ]
     },
     {
       "id": "bench",
-      "run": ["python3", "-B", "-m", "unittest", "discover", "-s", "bench"],
-      "needs": ["bench/**"]
+      "run": [
+        "python3",
+        "-B",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "bench"
+      ],
+      "needs": [
+        "bench/**"
+      ]
     },
     {
       "id": "training",
-      "run": ["python3", "-B", "-m", "unittest", "discover", "-s", "training"],
-      "needs": ["training/**"]
+      "run": [
+        "python3",
+        "-B",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "training"
+      ],
+      "needs": [
+        "training/**"
+      ]
     },
     {
       "id": "cycle",
-      "run": ["python3", "-B", "-m", "unittest", "discover", "-s", "examples/cycle-repair"],
-      "needs": ["examples/cycle-repair/**"]
+      "run": [
+        "python3",
+        "-B",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "examples/cycle-repair"
+      ],
+      "needs": [
+        "examples/cycle-repair/**"
+      ]
     },
     {
       "id": "brands",
-      "run": ["node", "--experimental-strip-types", "--test", "desktop/src/brands/catalog.test.mjs"],
-      "needs": ["desktop/src/brands/**", "desktop/src/Spools.tsx", "desktop/src/spools.css", "desktop/public/**", "brand/**", "src/remote.rs", "src/remote/page/app.css"]
+      "run": [
+        "node",
+        "--experimental-strip-types",
+        "--test",
+        "desktop/src/brands/catalog.test.mjs"
+      ],
+      "needs": [
+        "desktop/src/brands/**",
+        "desktop/src/Spools.tsx",
+        "desktop/src/spools.css",
+        "desktop/public/**",
+        "brand/**",
+        "src/remote.rs",
+        "src/remote/page/app.css"
+      ]
     },
     {
       "id": "site",
-      "run": ["python3", "-B", "-m", "unittest", "discover", "-s", "brand"],
-      "needs": ["site/**", "brand/*.py", "brand/spool-wordmark.svg", "docs/**", "desktop/public/brands/**", "desktop/public/fonts/**", "desktop/src/Loop.tsx", "desktop/src/markdown.mjs", "skills/spool/**", "release/newcomer.py", "*.md"]
+      "run": [
+        "python3",
+        "-B",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "brand"
+      ],
+      "needs": [
+        "site/**",
+        "brand/*.py",
+        "brand/spool-wordmark.svg",
+        "docs/**",
+        "desktop/public/brands/**",
+        "desktop/public/fonts/**",
+        "desktop/src/Loop.tsx",
+        "desktop/src/markdown.mjs",
+        "skills/spool/**",
+        "release/newcomer.py",
+        "*.md"
+      ]
     },
     {
       "id": "page",
-      "run": ["node", "--test", "site/page.test.mjs"],
-      "needs": ["site/**", "docs/**", "desktop/src/markdown.mjs", "desktop/public/fonts/*.woff2", "desktop/package.json", "skills/spool/**", "README.md"],
-      "from": "ui",
-      "env": ["SPOOL_TEST_CHROME"],
+      "run": [
+        "node",
+        "--test",
+        "site/page.test.mjs"
+      ],
+      "needs": [
+        "site/**",
+        "docs/**",
+        "desktop/src/markdown.mjs",
+        "desktop/public/fonts/*.woff2",
+        "desktop/package.json",
+        "skills/spool/**",
+        "README.md"
+      ],
+      "from": "types",
+      "env": [
+        "SPOOL_TEST_CHROME"
+      ],
       "cores": 2
     },
     {
       "id": "markdown",
-      "run": ["node", "--test", "desktop/src/markdown.test.mjs"],
-      "needs": ["desktop/src/markdown*"]
+      "run": [
+        "node",
+        "--test",
+        "desktop/src/markdown.test.mjs"
+      ],
+      "needs": [
+        "desktop/src/markdown*"
+      ]
     },
     {
       "id": "examples",
-      "run": ["python3", "-B", "-m", "unittest", "discover", "-s", "examples/discover"],
-      "needs": ["examples/**", "adapters/**", "!adapters/test_*", "src/**"]
+      "run": [
+        "python3",
+        "-B",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "examples/discover"
+      ],
+      "needs": [
+        "examples/**",
+        "adapters/**",
+        "!adapters/test_*",
+        "src/**"
+      ]
     },
     {
       "id": "ui",
       "each": "desktop/tests/{name}.spec.ts",
-      "run": ["sh", "-c", "cd desktop && NODE_COMPILE_CACHE=$PWD/../target/node npx playwright test tests/{name}.spec.ts --workers 3 --output test-results/{name}"],
-      "needs": ["Cargo.*", "src/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "skills/**", "desktop/**", "!desktop/README.md"],
-      "first": ["sh", "-c", "cd desktop && npm ci --ignore-scripts --no-audit --no-fund && npm run pretest"],
-      "keep": ["target", "desktop/node_modules", "desktop/dist", "desktop/src-tauri/target", "desktop/src-tauri/binaries", "desktop/src-tauri/gen"],
-      "env": ["SPOOL_TEST_CHROME", "HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "NODE_EXTRA_CA_CERTS"],
+      "run": [
+        "sh",
+        "-c",
+        "cd desktop && NODE_COMPILE_CACHE=$PWD/../target/node npx playwright test tests/{name}.spec.ts --workers 3 --output test-results/{name}"
+      ],
+      "needs": [
+        "Cargo.*",
+        "src/**",
+        "adapters/**",
+        "!adapters/test_*",
+        "brand/**",
+        "release/**",
+        "!release/test_*",
+        "examples/**",
+        "bench/**",
+        "skills/**",
+        "desktop/**",
+        "!desktop/README.md"
+      ],
+      "first": [
+        "sh",
+        "-c",
+        "cd desktop && (cmp -s package-lock.json node_modules/.spool-lock || (npm ci --ignore-scripts --no-audit --no-fund && cp package-lock.json node_modules/.spool-lock)) && npm run pretest"
+      ],
+      "keep": [
+        "target",
+        "desktop/node_modules",
+        "desktop/dist",
+        "desktop/src-tauri/target",
+        "desktop/src-tauri/binaries",
+        "desktop/src-tauri/gen"
+      ],
+      "env": [
+        "SPOOL_TEST_CHROME",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "NO_PROXY",
+        "no_proxy",
+        "NODE_EXTRA_CA_CERTS"
+      ],
       "cores": 2
     },
     {
       "id": "types",
-      "run": ["sh", "-c", "cd desktop && npx tsc --noEmit"],
-      "needs": ["Cargo.*", "src/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "skills/**", "desktop/**", "!desktop/README.md"],
-      "first": ["sh", "-c", "cd desktop && npm ci --ignore-scripts --no-audit --no-fund && npm run pretest"],
-      "keep": ["target", "desktop/node_modules", "desktop/dist", "desktop/src-tauri/target", "desktop/src-tauri/binaries", "desktop/src-tauri/gen"],
-      "env": ["HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "NODE_EXTRA_CA_CERTS"]
+      "run": [
+        "sh",
+        "-c",
+        "cd desktop && npx tsc --noEmit"
+      ],
+      "needs": [
+        "desktop/package.json",
+        "desktop/package-lock.json",
+        "desktop/tsconfig.json",
+        "desktop/vite.config.ts",
+        "desktop/playwright.config.ts",
+        "desktop/src/**",
+        "desktop/tests/**"
+      ],
+      "first": [
+        "sh",
+        "-c",
+        "cd desktop && (cmp -s package-lock.json node_modules/.spool-lock || (npm ci --ignore-scripts --no-audit --no-fund && cp package-lock.json node_modules/.spool-lock))"
+      ],
+      "keep": [
+        "desktop/node_modules"
+      ],
+      "env": [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "NO_PROXY",
+        "no_proxy",
+        "NODE_EXTRA_CA_CERTS"
+      ]
     },
     {
       "id": "bridge",
-      "run": ["sh", "-c", "cd desktop/src-tauri && cargo fmt --all -- --check && cargo clippy --locked --no-default-features --all-targets -- -D warnings && cargo test --locked --no-default-features --all-targets"],
-      "needs": ["Cargo.*", "src/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "skills/**", "desktop/**", "!desktop/README.md"],
-      "first": ["sh", "-c", "cd desktop && npm ci --ignore-scripts --no-audit --no-fund && npm run pretest"],
-      "keep": ["target", "desktop/node_modules", "desktop/dist", "desktop/src-tauri/target", "desktop/src-tauri/binaries", "desktop/src-tauri/gen"],
-      "env": ["HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "NODE_EXTRA_CA_CERTS"],
+      "run": [
+        "sh",
+        "-c",
+        "cd desktop/src-tauri && cargo fmt --all -- --check && cargo clippy --locked --no-default-features --all-targets -- -D warnings && cargo test --locked --no-default-features --all-targets"
+      ],
+      "needs": [
+        "Cargo.*",
+        "src/**",
+        "adapters/**",
+        "!adapters/test_*",
+        "brand/**",
+        "release/**",
+        "!release/test_*",
+        "examples/**",
+        "bench/**",
+        "skills/**",
+        "desktop/**",
+        "!desktop/README.md"
+      ],
+      "first": [
+        "sh",
+        "-c",
+        "cd desktop && (cmp -s package-lock.json node_modules/.spool-lock || (npm ci --ignore-scripts --no-audit --no-fund && cp package-lock.json node_modules/.spool-lock)) && npm run pretest"
+      ],
+      "keep": [
+        "target",
+        "desktop/node_modules",
+        "desktop/dist",
+        "desktop/src-tauri/target",
+        "desktop/src-tauri/binaries",
+        "desktop/src-tauri/gen"
+      ],
+      "env": [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "NO_PROXY",
+        "no_proxy",
+        "NODE_EXTRA_CA_CERTS"
+      ],
       "cores": 2
     },
     {
       "id": "app",
-      "on": ["macos"],
-      "run": ["sh", "-c", "cd desktop/src-tauri && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked --all-targets"],
-      "needs": ["Cargo.*", "src/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "skills/**", "desktop/**", "!desktop/README.md"],
-      "first": ["sh", "-c", "cd desktop && npm ci --ignore-scripts --no-audit --no-fund && npm run pretest"],
-      "keep": ["target", "desktop/node_modules", "desktop/dist", "desktop/src-tauri/target", "desktop/src-tauri/binaries", "desktop/src-tauri/gen"],
-      "env": ["HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "NODE_EXTRA_CA_CERTS"],
+      "on": [
+        "macos"
+      ],
+      "run": [
+        "sh",
+        "-c",
+        "cd desktop/src-tauri && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked --all-targets"
+      ],
+      "needs": [
+        "Cargo.*",
+        "src/**",
+        "adapters/**",
+        "!adapters/test_*",
+        "brand/**",
+        "release/**",
+        "!release/test_*",
+        "examples/**",
+        "bench/**",
+        "skills/**",
+        "desktop/**",
+        "!desktop/README.md"
+      ],
+      "first": [
+        "sh",
+        "-c",
+        "cd desktop && (cmp -s package-lock.json node_modules/.spool-lock || (npm ci --ignore-scripts --no-audit --no-fund && cp package-lock.json node_modules/.spool-lock)) && npm run pretest"
+      ],
+      "keep": [
+        "target",
+        "desktop/node_modules",
+        "desktop/dist",
+        "desktop/src-tauri/target",
+        "desktop/src-tauri/binaries",
+        "desktop/src-tauri/gen"
+      ],
+      "env": [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "NO_PROXY",
+        "no_proxy",
+        "NODE_EXTRA_CA_CERTS"
+      ],
       "cores": 4
     }
   ]
