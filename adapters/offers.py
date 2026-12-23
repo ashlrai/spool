@@ -55,7 +55,7 @@ def end_time(label, zone, now, *, pacific=False):
         end = _resolve_year(year, day, hour, minutes, am_pm, tz, zone, pacific)
         if end is not None and now < end <= now + 100 * 86400:
             return end
-    raise ValueError
+    raise ValueError("date not within 100 days")
 
 
 def parse(panel, now):
@@ -127,6 +127,9 @@ if __name__ == "__main__":
     except ZoneInfoNotFoundError:
         sys.exit("Claude offer time zone was not found. Send a name such as America/New_York, "
                  "or install this computer's time zone data.")
-    except Exception:
+    except Exception as exc:
+        if exc.args == ("date not within 100 days",):
+            sys.exit("A Claude offer date is not within the next 100 days in this time zone. "
+                     "Read the Usage dialog again and send the labels shown now.")
         sys.exit("Could not confirm Claude offer labels. "
                  "Check the Usage dialog format or update adapters/offers.py.")

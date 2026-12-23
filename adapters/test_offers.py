@@ -315,6 +315,20 @@ class OfferReaderTests(unittest.TestCase):
         self.assertIn(b"Usage dialog", bad.stderr)
         self.assertNotIn(b"PRIVATE", bad.stderr)
 
+    def test_passed_offer_date_says_to_read_the_dialog_again(self):
+        past = datetime.datetime.now(ZoneInfo("America/New_York")) - datetime.timedelta(days=3)
+        hour = past.hour % 12 or 12
+        panel = labels()
+        panel.update(weekly_reset=f"{past:%b} {past.day}, {hour}:{past:%M} {past:%p} {past:%Z}",
+                     claim_by="", boost_until="")
+        bad = subprocess.run([sys.executable, "-I", "-S", "-O", SCRIPT],
+                             input=json.dumps(panel).encode(), capture_output=True, timeout=10)
+        self.assertEqual(bad.returncode, 1)
+        self.assertEqual(bad.stdout, b"")
+        self.assertIn(b"not within the next 100 days", bad.stderr)
+        self.assertIn(b"Read the Usage dialog again", bad.stderr)
+        self.assertNotIn(b"Could not confirm", bad.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
