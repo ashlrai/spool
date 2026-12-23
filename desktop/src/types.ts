@@ -55,7 +55,7 @@ export type Account = {id:string; name:string; kind:string; maker?:string; mark?
   cost?:{says:string;jobs?:number}
   free_reset?:{use_by:number;read_at:number}; groups:string[]; workers:string[]; limits:Limit[]; models?:Model[]}
 /** A session that the person has with an agent outside Spool. The one they typed in last is steered. */
-export type Outside = {id?:string; tool:string; mark:string; app?:'desktop'|'terminal'|'editor'; folder:string; title?:string
+export type Outside = {id?:string; tool:string; mark:string; app?:'desktop'|'terminal'|'editor'; folder:string; workbench?:string; title?:string
   since:number; seen:number; asked?:number; agents:number; working:boolean; steered?:boolean}
 /** What the leader was told of such a session, in the words of a copy of it. */
 export type Carried = {tool:string; text:string; at:number}

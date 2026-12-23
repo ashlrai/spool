@@ -251,6 +251,32 @@ fn a_session_that_the_claude_app_only_opened_again_is_not_at_work() {
 }
 
 #[test]
+fn an_agent_in_an_app_for_agents_is_named_by_its_project_and_that_app() {
+    let home = Home::new();
+    let list = include_str!("../adapters/workbenches.json");
+    let list: Vec<Value> = serde_json::from_str(list).unwrap();
+    assert!(!list.is_empty());
+    for row in list {
+        let folder = row["folder"].as_str().unwrap().replacen('~', "", 1);
+        let cwd = format!("{}{folder}/shop/lisbon", home.0.path().display());
+        home.claude(ID, json!({"cwd":cwd}));
+        let s = home.only();
+        assert_eq!(
+            (&s["folder"], &s["workbench"]),
+            (&json!("shop"), &row["name"])
+        );
+        // A folder that only begins alike is not one of them.
+        let cwd = format!("{}{folder}-old/shop/lisbon", home.0.path().display());
+        home.claude(ID, json!({"cwd":cwd}));
+        let s = home.only();
+        assert_eq!(
+            (&s["folder"], &s["workbench"]),
+            (&json!("lisbon"), &Value::Null)
+        );
+    }
+}
+
+#[test]
 fn only_a_message_of_a_person_says_who_steers() {
     let home = Home::new();
     let other = "99999999-2222-4333-8444-555555555555";

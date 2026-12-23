@@ -20,6 +20,9 @@ A session is there while it works and for an hour after its last sign of life. W
 or another program started is left out. Devin's command line is not read yet: it keeps its
 sessions in a database, and those that Spool started stand in it too.
 
+An agent that you started in Conductor, Paradev, Emdash or T3 Code is found the same way. Those
+apps give it a copy of the project, so Spool names the project and the app.
+
 ## Go on with it in Spool
 
 While you steer from another tool, the top of the [leader](lead.md) says which one. Press
