@@ -133,6 +133,13 @@ class RosterTests(unittest.TestCase):
             with self.assertRaises(grokbot.Invalid):
                 grokbot.validate(raw, NOW)
 
+    def test_validation_never_builds_a_spare_packet_or_reads_the_clock(self):
+        raw = json.dumps(PACKET).encode()
+        with patch.object(grokbot.time, "time", return_value=NOW) as clock:
+            for _ in range(3):
+                self.assertEqual(grokbot.validate(raw, NOW), PACKET)
+        self.assertEqual(clock.call_count, 0)
+
     def test_unsupported_hosts_and_missing_tools_never_prompt_or_open_an_app(self):
         with patch.object(grokbot.sys, "platform", "linux"), patch.object(grokbot.subprocess, "run") as launch:
             self.assertEqual(grokbot.observe()["state"], "unsupported")

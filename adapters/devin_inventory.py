@@ -43,7 +43,7 @@ def unique(pairs):
 
 
 def parse_plan(text):
-    plain = re.sub(r"\x1b\[[0-9;]*m", "", text)
+    plain = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text)
     # A cached plan name can remain in an expired or signed-out status.
     # Count malformed and duplicate Plan lines as conflicting evidence too.
     plans = [

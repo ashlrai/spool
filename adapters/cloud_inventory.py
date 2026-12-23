@@ -111,8 +111,8 @@ def environment(folder):
     return clean
 
 
-def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None):
-    until = min(deadline, time.monotonic() + 4)
+def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
+    until = min(deadline, time.monotonic() + wait)
     if until <= time.monotonic():
         raise TimeoutError()
     env = environment(cwd)
@@ -222,7 +222,8 @@ def empty(state):
 
 def inspect(tool, exe, folder, deadline):
     prefix = ["--no-auto-update"] if tool == "grok" else []
-    version = run(exe, [*prefix, "--version"], folder, deadline, limit=512).strip()
+    # The first start after an install or reboot can be slow; later ones are not.
+    version = run(exe, [*prefix, "--version"], folder, deadline, limit=512, wait=8).strip()
     identity = re.fullmatch(IDENTITIES[tool], version)
     require(identity)
     version = identity[1]

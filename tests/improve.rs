@@ -1240,6 +1240,35 @@ fn a_change_that_fails_only_on_github_is_found_there_and_left_out() {
 
 #[cfg(unix)]
 #[test]
+fn what_fails_on_github_and_here_too_is_found_here() {
+    // It says which check failed. That one did not run here before the landing.
+    let log = "12:00:00.1Z ✗ slow 1.0 s\n12:00:00.2Z ✓ whole 0.1 s\nKeyError: 'nt'";
+    let fails = "import c\nassert c.value() == 0\n";
+    // All four and the three that are left, or what a search there tries too.
+    for (here, tried) in [(fails, 2), ("", 4)] {
+        let f = four_are_ready("c.py", "return 1", log);
+        f.slow(here);
+        assert_eq!(f.pass()["landed"], 4);
+        f.counted("tidied");
+        let done = f.until("merged", json!(1));
+        assert_eq!((&done["landed"], &done["broke"]), (&json!(3), &json!(1)));
+        let code = f.git(&["show", "origin/main:c.py"]);
+        assert_eq!(code, "def value():\n    return 0");
+        assert_eq!(f.tried(), tried, "{here}");
+        // The three stay as they are. Only the one is taken back.
+        assert_eq!(f.counted("tidied"), 1);
+        let recent = done["recent"].as_array().unwrap();
+        let change = recent.iter().find(|c| c["state"] == "broke").unwrap();
+        let why = change["why"].as_str().unwrap();
+        assert!(
+            why.starts_with("Windows failed on GitHub with it."),
+            "{why}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn what_github_checks_waits_here_only_for_what_is_quick() {
     let ready = || {
         let f = four_are_ready("a.py", "never there", "");

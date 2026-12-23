@@ -31,7 +31,7 @@ REFERENCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 # a match or offer to bypass the guard. A human must still inspect the note.
 SENSITIVE = re.compile(
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"
-    r"|\b(?:sk-(?:ant-|proj-)?|github_pat_|gh[pousr]_|xox[baprs]-|AIza|AKIA|ASIA|glpat-|xai-)[a-z0-9_-]{10,}"
+    r"|\b(?:sk-(?:ant-|proj-)?|github_pat_|gh[pousr]_|[sr]k_(?:live|test)_|xox[baprs]-|AIza|AKIA|ASIA|glpat-|xai-)[a-z0-9_-]{10,}"
     r"|\bbearer\s+[a-z0-9._~+/-]{6,}|\bbasic\s+[a-z0-9+/]{16,}={0,2}"
     r"|\beyJ[a-z0-9_-]{6,}\.[a-z0-9_-]{5,}\.[a-z0-9_-]{5,}"
     r"|[a-z][a-z0-9+.-]{1,20}://[^\s/]*:[^\s/]+@"

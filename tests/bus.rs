@@ -416,6 +416,36 @@ fn relay_says_when_an_outdated_approval_was_already_relayed() {
 }
 
 #[test]
+fn relay_says_how_to_review_again_after_the_team_changed() {
+    let s = Workspace::new();
+    let (scope, source) = s.relay_source();
+    let args = format!("bus --expect-pool {scope} relay --source {source} --agent qa");
+    let old = s.ok(&args)["expect"].as_str().unwrap().to_owned();
+    s.input(
+        "team send --from operator --to other --id unrelated",
+        json!({"text":"PRIVATE_ORDINARY"}),
+        true,
+    );
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(s.0.path())
+        .args(format!("{args} --expect {old}").split_ascii_whitespace())
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("review this Slack reply again by running this without --expect"),
+        "{stderr}"
+    );
+    assert_eq!(s.ok("team inbox --agent qa")["total"], 0);
+    // Following the message gives an approval that works.
+    let new = s.ok(&args)["expect"].as_str().unwrap().to_owned();
+    assert_eq!(s.ok(&format!("{args} --expect {new}"))["state"], "queued");
+    assert_eq!(s.ok("team inbox --agent qa")["total"], 1);
+}
+
+#[test]
 fn relay_names_a_member_that_cannot_take_it_and_says_what_to_pick() {
     let s = Workspace::new();
     let (scope, source) = s.relay_source();

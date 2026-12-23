@@ -61,7 +61,9 @@ def ours(info):
 
 
 def folders(path):
-    """The real folders in a folder that belong to this user."""
+    """The real folders in a folder that belong to this user. None behind a link."""
+    if os.path.realpath(path) != path:
+        return []
     try:
         with os.scandir(path) as items:
             return [i for i in items if i.is_dir(follow_symlinks=False) and ours(i.stat(follow_symlinks=False))]

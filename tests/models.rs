@@ -461,6 +461,24 @@ fn an_unusable_expected_model_is_refused_before_any_inventory() {
 }
 
 #[test]
+fn a_wrong_worker_is_named_with_the_workers_to_select() {
+    let mut f = Setup::new();
+    let mut spare = f.1["resources"]["worker"].clone();
+    spare["disabled"] = json!(true);
+    f.1["resources"]["spare"] = spare;
+    f.1["actions"]["spare"] = json!({"writer":"spare"});
+    let words = "models --refresh --qualify --live --resource";
+    for id in ["wroker", "spare"] {
+        let error = f.command(&format!("{words} {id}"), 2).to_string();
+        let next = format!("Cannot check {id}, select an enabled, tracked worker: worker");
+        assert!(error.contains(&next), "{error}");
+        assert!(f.events().is_empty(), "{id}");
+    }
+    let r = f.run(&format!("{words} worker"));
+    assert_eq!(r["checks"]["worker"]["status"], "verified", "{r}");
+}
+
+#[test]
 fn a_paused_check_with_a_future_timestamp_is_due_again() {
     let f = Setup::new();
     let first = f.run("models --refresh --qualify --live");

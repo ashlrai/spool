@@ -341,6 +341,27 @@ test("timeout, malformed result and injection errors withdraw readings and clean
   }
 });
 
+test("an offer reaches the host only with its known fields", async () => {
+  const profiles = [{ ...profile, offers: true }];
+  const good = { rows, weekly_reset: "Dec 25, 2:59 AM EST", boost_until: "", claim_by: "" };
+  const w = worker({ profiles, read: ({ result }) => { result.result = { rows, offer: good }; } });
+  await w.click();
+  assert.deepEqual(w.sent[0].payload.rows, rows);
+  assert.deepEqual(w.sent[0].payload.offer, good);
+  for (const offer of [
+    { ...good, note: "private" },
+    { ...good, rows: [["private"]] },
+    { ...good, weekly_reset: { note: "private" } },
+    "private",
+  ]) {
+    const bad = worker({ profiles, read: ({ result }) => { result.result = { rows, offer }; } });
+    await bad.click();
+    assert.equal(bad.sent[0].payload.rows, null);
+    assert.doesNotMatch(JSON.stringify([bad.sent, bad.titles]), /private/);
+    assert.deepEqual(bad.closed, [1]);
+  }
+});
+
 test("activation during the last ownership check invalidates even two matching reads", async () => {
   const w = worker({ get(tab) {
     if (w.reads.length === 2 && w.finalCheck) w.chrome.tabs.onActivated.fire({ tabId: tab.id });

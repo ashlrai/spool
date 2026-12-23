@@ -7,7 +7,7 @@ use crate::{
     Permissions,
     awake::Awake,
     engine::{Choice, Desk, Engine, Running, Waits},
-    health, meter, outcomes,
+    factories, health, meter, outcomes,
     storage::Keeper,
 };
 use std::{
@@ -775,6 +775,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         }
         guard
     };
+    factories::remember(pool_path, pool);
     let awake = Awake::shift(pool, &opts.permissions, queue.dir.join("awake.json"));
     let file = queue.dir.join("storage.json");
     let signals = Signals {

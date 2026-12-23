@@ -121,11 +121,12 @@ or a linter. One that runs out of time here blames no change.
    `SPOOL_COMMIT` holds the commit. It may take three hours and runs again after a
    failure or a crash, so it must be safe to repeat. It has your environment,
    keys included, and so has any merged code that it builds or runs.
-5. What fails on GitHub runs once more. If it fails again, Spool looks for the change
-   it fails with, by putting only some of them on the branch of the pull request.
-   Among a hundred changes that takes about seven runs, or two when the log names
-   its files. That change is left out, the next request for its area says why, and
-   the rest ships.
+5. What fails on GitHub runs once more. Meanwhile Spool looks for the change it fails
+   with. If the log comes from `spool check`, Spool runs the checks that failed on this
+   computer, with only some of the changes each time. What fails only on GitHub is
+   looked for there, on the branch of the pull request. Among a hundred changes that
+   takes about seven runs, or two when the log names its files. That change is left
+   out, the next request for its area says why, and the rest ships.
 6. If no change is to blame, because the check fails without them too or the branch
    may not be overwritten, the end of the log goes into the next request. The fix
    goes on top of the same pull request.

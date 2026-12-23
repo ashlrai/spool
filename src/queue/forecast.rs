@@ -128,21 +128,31 @@ pub(crate) fn forecast(
     });
     entries.sort_unstable_by_key(|e| std::cmp::Reverse((e.updated_at, e.submitted_ns)));
     let mut damaged = Vec::new();
+    // Inputs already found to belong to another family.
+    let mut others: BTreeSet<&str> = BTreeSet::new();
     for e in entries.iter().take(LOOKBACK) {
         let Some(group) = e.action.as_ref().and_then(|id| samples.get_mut(id)) else {
             continue;
         };
         // An older repeat adds nothing once its input is timed, nor does an
-        // older failure once its input is counted. Do not read their files.
-        let seen = group.inputs.get(&e.identity.input_sha256);
-        if seen.is_some_and(|timed| *timed || e.status == Status::Failed) {
+        // older failure once its input is counted, nor any repeat from another
+        // family. Do not read their files.
+        let input = &e.identity.input_sha256;
+        let seen = group.inputs.get(input);
+        if others.contains(input.as_str())
+            || seen.is_some_and(|timed| *timed || e.status == Status::Failed)
+        {
             continue;
         }
         let Ok(family) = read::<Family>(&queue.path(&e.id).join("mission.json")) else {
             damaged.push(e.id.as_str());
             continue;
         };
-        if family.family != engine.mission.family || ledger.pending.contains_key(&e.run) {
+        if family.family != engine.mission.family {
+            others.insert(input.as_str());
+            continue;
+        }
+        if ledger.pending.contains_key(&e.run) {
             continue;
         }
         let path = run_dir(queue.state, &e.run)?.join("record.json");

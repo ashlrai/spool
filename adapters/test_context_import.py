@@ -256,6 +256,16 @@ class Import(unittest.TestCase):
         self.run_adapter(["--PRIVATE_INVALID"], ok=False)
         self.assertFalse(self.output.exists())
 
+    def test_stripe_key_without_label_is_refused(self):
+        args = self.args("markdown", self.note)
+        for prefix in ("sk_live_", "sk_test_", "rk_live_", "rk_test_"):
+            self.note.write_text("Billing uses " + prefix + "PRIVATE0abcdefghj01234", encoding="utf-8")
+            with self.subTest(prefix=prefix), self.assertRaisesRegex(converter.Refused, "sensitive_content"):
+                self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "sensitive_content")
+        self.note.write_text("Live billing uses the sk_live_ prefix.", encoding="utf-8")
+        self.assertEqual(self.convert(*args)["status"], "preview")
+
     def test_url_password_without_username_is_refused(self):
         args = self.args("markdown", self.note)
         for scheme in ("redis", "rediss", "amqp"):

@@ -1,4 +1,4 @@
-use crate::engine::read_limited;
+use crate::engine::{digest, read_limited};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -81,9 +81,11 @@ pub enum GrantSource {
 
 type GrantBindings = BTreeMap<GrantSource, String>;
 
+const CHANGED: &str = "The pool changed. See what is different before you go on.";
+
 fn read_grants<'de, D: serde::Deserializer<'de>>(d: D) -> Result<GrantBindings, D::Error> {
     let pins = GrantBindings::deserialize(d)?;
-    if !pins.values().all(|pin| crate::engine::digest(pin)) {
+    if !pins.values().all(|pin| digest(pin)) {
         return Err(serde::de::Error::custom(
             "Invalid organization grant binding",
         ));
@@ -112,6 +114,10 @@ pub struct Workspace {
         deserialize_with = "read_grants"
     )]
     pub grant_bindings: GrantBindings,
+    /// The app opened it by itself. That is no choice, so it may open another
+    /// one the next time.
+    #[serde(skip)]
+    pub found: bool,
 }
 
 impl Workspace {
@@ -126,7 +132,7 @@ impl Workspace {
         .and_then(|n| n.to_str())
         .unwrap_or("Spool")
         .to_string();
-        let token = Self::fingerprint(&file)?;
+        let token = Self::fingerprint(&file, &read_limited(&file)?);
         Ok(Self {
             file,
             name,
@@ -135,6 +141,7 @@ impl Workspace {
             maintenance: None,
             grok_binding: None,
             grant_bindings: GrantBindings::new(),
+            found: false,
         })
     }
 
@@ -143,22 +150,28 @@ impl Workspace {
             .context("Could not open this pool. Choose its pool.json again.")
     }
 
-    fn fingerprint(file: &Path) -> Result<String> {
+    fn fingerprint(file: &Path, contents: &[u8]) -> String {
         let mut hash = Sha256::new();
         hash.update(file.as_os_str().as_encoded_bytes());
         hash.update([0]);
-        hash.update(read_limited(file)?);
-        Ok(format!("{:x}", hash.finalize()))
+        hash.update(contents);
+        format!("{:x}", hash.finalize())
+    }
+
+    /// The pool file, if it is still the one that was opened.
+    pub fn contents(&self) -> Result<Vec<u8>> {
+        let file = Self::find(&self.file)?;
+        let contents = read_limited(&self.file)?;
+        ensure!(
+            file == self.file && Self::fingerprint(&file, &contents) == self.token,
+            CHANGED
+        );
+        Ok(contents)
     }
 
     pub fn validate(&self, token: &str) -> Result<()> {
-        ensure!(
-            token == self.token
-                && Self::find(&self.file)? == self.file
-                && Self::fingerprint(&self.file)? == self.token,
-            "The pool changed. Reopen the file to review permissions."
-        );
-        Ok(())
+        ensure!(token == self.token, CHANGED);
+        self.contents().map(drop)
     }
 
     pub fn trusted(&self) -> Result<()> {
@@ -220,6 +233,26 @@ impl Workspace {
             self.grant_bindings.clear();
         }
         self.access = access;
+        Ok(())
+    }
+
+    /// What this person says about its access. That makes it their choice.
+    pub fn answer(&mut self, access: Access) -> Result<()> {
+        self.found = false;
+        self.configure(access)
+    }
+
+    /// Take over all that was allowed for this very file. Each digest covers it,
+    /// so none of them goes on to another version.
+    pub fn inherit(&mut self, prior: Self) -> Result<()> {
+        self.configure(prior.access)?;
+        if self.access.trusted {
+            self.maintenance = prior.maintenance.filter(|pin| digest(pin));
+            if cfg!(target_os = "macos") {
+                self.grok_binding = prior.grok_binding.filter(|pin| digest(pin));
+                self.grant_bindings = prior.grant_bindings;
+            }
+        }
         Ok(())
     }
 

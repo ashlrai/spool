@@ -192,7 +192,7 @@ def publish(given, every=0):
     elif (release and not release["draft"]) or (at and at != head):
         # That version is taken. A tag never moves to other source.
         new = successor(version(ROOT))
-        while tagged("v" + new):
+        while "v" + new in known or tagged("v" + new):
             new = successor(new)
         tag, release, at = "v" + new, known.get("v" + new), None
         head = commit(f"Spool {tag}", VERSIONED, lambda: bump(ROOT, new))

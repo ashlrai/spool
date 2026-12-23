@@ -126,8 +126,9 @@ impl Tree {
 
     /// Take back a change that passed here and fails elsewhere, and with it
     /// what no longer works without it. `base` is what the branch builds on.
-    pub(super) fn drop(&self, base: &str, change: &str) -> Result<Vec<String>> {
-        self.go(self.join(base, Some(change)))
+    pub(super) fn drop(&self, base: &str, change: &str) -> Result<()> {
+        self.take(base)?;
+        self.go(self.join(base, Some(change))).map(|_| ())
     }
 
     /// Take back what makes a check fail here that nobody ran before it landed.
@@ -148,27 +149,32 @@ impl Tree {
     /// break a check there are left out. So is `without` in any case.
     fn join(&self, base: &str, without: Option<&str>) -> Result<(String, Vec<String>)> {
         let head = self.head()?;
-        let commit = |tree: &str, note: &str| {
+        let commit = |tree: &str, lost: &[String]| {
             let title = match without {
                 Some(_) => "Leave out a change that fails elsewhere",
                 None => "Merge the project's latest commits",
             };
+            let note: String = lost.iter().map(|c| format!("Left-out: {c}\n")).collect();
             let message = format!("{title}\n\n{note}");
             let args = ["commit-tree", tree, "-p", &head, "-p", base, "-F", "-"];
             let made = self.git(&args, message.as_bytes())?;
             ensure!(made.success, "cannot commit the merge");
             Ok::<_, anyhow::Error>(String::from_utf8(made.stdout)?.trim().to_owned())
         };
-        let merge = ["merge", "--no-commit", "--no-ff", base];
-        if without.is_none() && self.git(&merge, &[])?.success {
+        let mut lost: Vec<_> = without.map(str::to_owned).into_iter().collect();
+        // Mostly everything else can stay as it is.
+        let easy = match without {
+            Some(change) => vec!["revert", "--no-commit", change],
+            None => vec!["merge", "--no-commit", "--no-ff", base],
+        };
+        if self.git(&easy, &[])?.success {
             self.tidy(base)?;
-            let both = commit(&self.text(&["write-tree"])?, "")?;
+            let both = commit(&self.text(&["write-tree"])?, &lost)?;
             if self.broken(&both, base)?.is_empty() {
-                return Ok((both, vec![]));
+                return Ok((both, lost));
             }
         }
         let mut last = base.to_owned();
-        let mut lost: Vec<_> = without.map(str::to_owned).into_iter().collect();
         let own = self.made(&format!("{base}..{head}"))?.into_iter();
         let own = own.filter(|(change, _)| !lost.contains(change));
         let mut own = own
@@ -202,8 +208,7 @@ impl Tree {
                 ),
             }
         }
-        let note: String = lost.iter().map(|c| format!("Left-out: {c}\n")).collect();
-        Ok((commit(&format!("{last}^{{tree}}"), &note)?, lost))
+        Ok((commit(&format!("{last}^{{tree}}"), &lost)?, lost))
     }
 
     /// What makes `head` out of `base`, change by change: a commit without any

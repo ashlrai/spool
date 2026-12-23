@@ -506,6 +506,8 @@ exit "$RESULT"
                 release.api()
             with self.assertRaisesRegex(release.ReleaseError, "attestation for bundle.json. gh attestation could not"):
                 release.verify_asset(self.provenance, self.provenance, SHA, "0" * 64)
+            with self.assertRaisesRegex(release.ReleaseError, "^git ls-tree could not start: No such file"):
+                release.git_bytes("ls-tree", SHA)
 
     def test_missing_bundle_keeps_draft_absent(self):
         self.provenance.unlink()

@@ -28,6 +28,9 @@ const OUTPUT_EXISTS: &str =
 const OUTPUT_FAILED: &str =
     "Could not save output. Choose a new filename in an existing writable directory for --out.";
 
+const COVERED: &str =
+    "challenge is already covered in this build. Run `spool community list` to find an open one.";
+
 #[derive(clap::Subcommand)]
 pub enum Command {
     /// Show the challenges and coverage in this build. Runs offline.
@@ -142,7 +145,7 @@ fn catalog() -> Result<Catalog> {
 fn require_open(catalog: &Catalog, c: Challenge) -> Result<()> {
     match catalog.get(&c) {
         Some(None) => Ok(()),
-        Some(_) => bail!("challenge is already covered in this build"),
+        Some(_) => bail!(COVERED),
         None => bail!("challenge opens when the smaller sizes are covered"),
     }
 }
@@ -379,6 +382,12 @@ struct Prepared {
     pool: Pool,
     pool_path: PathBuf,
     offline: bool,
+}
+
+/// Whether nobody but the stand-in below works here.
+pub(crate) fn practice(pool: &Pool) -> bool {
+    let mut commands = pool.resources.values().map(|r| r.command.get(1..3));
+    commands.all(|command| command.is_some_and(|c| c == ["community", "search"]))
 }
 
 fn prepare(
