@@ -45,6 +45,10 @@ with (root / "calls").open("a") as log:
     print(job, name, file=log)
 assert req["files"]["code"] == "PRIVATE_SOURCE_" + job + "\n"
 (root / (job + ".started")).touch()
+(root / (job + ".limit")).write_text(str(req["timeout_ms"]))
+if (root / (name + ".breaks")).exists():
+    print('{"version":1,"status":"worker_stopped","stage":"deadline"}')
+    sys.exit(68)
 lost_backup = job == "study-loss" and name == "b"
 if lost_backup:
     (root / "backup.started").touch()
@@ -1765,6 +1769,76 @@ fn a_job_whose_call_broke_off_goes_on_once_the_agent_must_have_ended() {
 }
 
 #[test]
+fn a_call_may_take_much_longer_than_usual_for_its_worker_and_no_more() {
+    let q = Queue::new();
+    let at = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let mut results = String::new();
+    for (family, worker, ms, jobs) in [
+        ("repair", "a", 46_000, 30),
+        // This one is slow, and usually so.
+        ("repair", "b", 650_000, 30),
+        // It is known only by jobs of a like kind.
+        ("repair-py", "s", 200_000, 5),
+        // Too few to tell, and another kind of job.
+        ("repair", "t", 1_000, 4),
+        ("review", "t", 1_000, 30),
+    ] {
+        for n in 0..jobs {
+            let row = json!({"job":format!("{family}-{worker}-{n}"),"family":family,"ms":ms,
+                "way":format!("{worker} model high"),"at":at.as_secs(),"passed":true});
+            results += &format!("{row}\n");
+        }
+    }
+    for id in ["a", "b", "s", "t"] {
+        q.define(id, &[id]);
+        let path = q.root().join(id).join("m.json");
+        let mut m: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        m["timeout_ms"] = json!(3_600_000);
+        fs::write(path, m.to_string()).unwrap();
+        q.json(&["add", &format!("{id}/m.json"), "--id", id]);
+    }
+    fs::write(q.root().join(".spool/queue/results.jsonl"), results).unwrap();
+    q.json(&["work", "--allow", "subscription"]);
+    let limit = |id: &str| fs::read_to_string(q.root().join(format!("{id}.limit"))).unwrap();
+    assert_eq!(limit("a"), "600000");
+    assert_eq!(limit("b"), "3250000");
+    assert_eq!(limit("s"), "1000000");
+    assert_eq!(limit("t"), "3600000");
+}
+
+#[test]
+fn a_worker_whose_calls_only_break_off_rests_until_one_job_tries_it_again() {
+    let q = Queue::new();
+    let path = q.root().join(".spool/capacity.json");
+    let ledger = || -> Value { serde_json::from_slice(&fs::read(&path).unwrap()).unwrap() };
+    fs::write(q.root().join("b.breaks"), "").unwrap();
+    for n in 1..=3 {
+        for worker in ["b", "a"] {
+            q.add(&format!("{worker}{n}"), &[worker], 0);
+            q.json(&["work"]);
+        }
+    }
+    assert_eq!(ledger()["rests"]["b"]["calls"], 3);
+    // It gets nothing more, and the others go on.
+    q.add("next", &["b"], 0);
+    q.add("either", &["a", "b"], 0);
+    q.json(&["work"]);
+    q.status("next", "blocked", 0);
+    q.status("either", "verified", 1);
+    let why = q.json(&["status", "next"])["why"].to_string();
+    let told = why.contains("b rests until") && why.contains("its last 3 calls broke off");
+    assert!(told, "{why}");
+    // Its rest is over and it works again.
+    fs::remove_file(q.root().join("b.breaks")).unwrap();
+    let mut over = ledger();
+    over["rests"]["b"]["until"] = json!(1);
+    fs::write(&path, over.to_string()).unwrap();
+    q.json(&["work"]);
+    q.status("next", "verified", 1);
+    assert_eq!(ledger()["rests"], Value::Null);
+}
+
+#[test]
 fn a_crashed_agent_passes_its_job_on_at_once_or_gets_the_next_attempt() {
     for (workers, second) in [(&["a", "b"][..], "b"), (&["a"], "a")] {
         let q = Queue::new();
@@ -2838,6 +2912,23 @@ fn a_taken_id_is_refused_before_the_change_is_read() {
 }
 
 #[test]
+#[cfg(unix)]
+fn a_taken_revision_id_is_refused_before_the_change_is_read() {
+    let q = Queue::new();
+    q.add("good", &["a"], 0);
+    q.json(&["work"]);
+    q.status("good", "verified", 1);
+    q.revise("good", "good-b", "PRIVATE_COMMENT", 0);
+    let path = q.root().join(".spool/runs/q-good/candidate/code");
+    let args = ["revise", "good", "--id", "good-b", "PRIVATE_COMMENT other"];
+    let (out, count) = count_reads(&path, &mut q.command(&args));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{err}");
+    assert!(err.contains("different submission"), "{err}");
+    assert_eq!(count, 0);
+}
+
+#[test]
 fn each_agent_of_a_team_gets_what_fits_it() {
     let q = Queue::new();
     let path = q.root().join("fleet.json");
@@ -2963,6 +3054,34 @@ fn a_job_that_cannot_be_sent_back_says_its_status_and_what_to_do() {
     refused(["bad is queued", "`spool queue note bad`"]);
     q.json(&["cancel", "bad"]);
     refused(["bad is cancelled", "again under a new ID"]);
+}
+
+#[test]
+fn a_held_or_passing_job_says_how_to_go_on() {
+    let q = Queue::new();
+    q.add("clean", &["a"], 0);
+    q.json(&["work"]);
+    q.status("clean", "already_passing", 0);
+    let sent = q.revise("clean", "clean-b", "PRIVATE_COMMENT", 2);
+    let said = sent["error"].as_str().unwrap();
+    assert!(said.contains("clean is already_passing"), "{said}");
+    assert!(said.contains("left no change"), "{said}");
+    assert!(said.contains("under a new ID"), "{said}");
+
+    q.add("repair", &["a"], 0);
+    fs::write(q.root().join("offline"), "").unwrap();
+    q.json(&["work"]);
+    q.status("repair", "held", 1);
+    let sent = q.revise("repair", "repair-b", "PRIVATE_COMMENT", 2);
+    let said = sent["error"].as_str().unwrap();
+    assert!(said.contains("repair is held"), "{said}");
+    assert!(said.contains("`spool queue retry repair`"), "{said}");
+    fs::remove_file(q.root().join("offline")).unwrap();
+    q.invoke(&["retry", "repair"], 0);
+    q.json(&["work"]);
+    q.status("repair", "verified", 1);
+    q.revise("repair", "repair-b", "PRIVATE_COMMENT", 0);
+    q.status("repair-b", "queued", 0);
 }
 
 #[test]

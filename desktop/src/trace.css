@@ -62,8 +62,8 @@
 .waste th:nth-child(3),.waste th:nth-child(4),.waste td:nth-child(3),.waste td:nth-child(4){text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 .wasteName{display:flex;gap:8px;color:var(--ink)}
 .wasteName svg{margin-top:2px;color:var(--quiet)}
-.wasteRuns{display:flex;flex-wrap:wrap;gap:2px 12px}
-.wasteRuns .link{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wasteRuns{display:flex;flex-wrap:wrap;gap:0 12px;margin-block:-4px}
+.wasteRuns .link{max-width:100%;min-width:0;min-height:28px}
 .waste .btn{margin-top:12px}
 .steps .btn,.timeSpent>.caption{margin-top:12px}
 .stepName code{font-size:12px}

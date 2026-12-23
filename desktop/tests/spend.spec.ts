@@ -22,9 +22,10 @@ async function open(page:Page,native:Native,spend?:(own:Spending,days:number[])=
 const rows=(page:Page,name:string)=>page.getByRole('table',{name}).locator('tbody tr')
 const said=(page:Page)=>page.locator('.intro p').allTextContents()
 
-test('work on your own computer costs nothing',async({page,native})=>{
+test('work on your own computer has no bill, and is not called free',async({page,native})=>{
   await open(page,native)
-  await expect(page.locator('.lead')).toHaveText('$0, all on your own computers')
+  await expect(page.locator('.lead')).toHaveText('All on your own computers')
+  await expect(page.locator('.intro p').last()).toContainText('No bill comes for it, but it takes memory, power and time.')
   // One day is no chart, and nothing has to be explained.
   await expect(page.getByRole('slider')).toHaveCount(0)
   await expect(page.locator('main')).not.toContainText('no price and')
@@ -57,11 +58,14 @@ test('what plans include and what was paid are never one number, and what brough
   await expect(chart).toHaveAttribute('aria-valuetext',/, \$0 brought something, \$0 for nothing$/)
   await chart.press('ArrowRight')
   await expect(chart).toHaveAttribute('aria-valuetext',/, \$32\.00 brought something, \$8\.00 for nothing$/)
-  // The dearest first. Nothing is not the same as unknown.
-  await expect(rows(page,'Models')).toHaveText(['Opus 5.6 high$88.404$22.10$10.00+24 −3','Haiku 5.5<$0.010—$0—','Qwen$04—$0—','new-1—4———'])
+  // The dearest first. No bill is not the same as an unknown price.
+  await expect(rows(page,'Models')).toHaveText(['Opus 5.6 high$88.404$22.10$10.00+24 −3','Haiku 5.5<$0.010—$0—','new-1—4———','QwenLocal4———'])
   await expect(page.getByTitle('Opus 5.6 high (claude-opus-5-6)')).toBeVisible()
   await page.getByRole('button',{name:'Jobs',exact:true}).click()
   await expect(rows(page,'Jobs')).toHaveText(/^Model qualification/)
+  // The number stands beside its bar.
+  const [bar,number]=await page.locator('.barCell').first().locator('>*').evaluateAll(all=>all.map(e=>e.getBoundingClientRect()))
+  expect(number.left).toBeGreaterThan(bar.right)
   await page.getByRole('button',{name:'Accounts',exact:true}).click()
   await expect(rows(page,'Accounts').first()).toContainText('lab')
   await expect(page.locator('main')).toContainText('3 of 30 calls have no price and are in no average. The tool told nothing (2). The tool told only a total (1).')

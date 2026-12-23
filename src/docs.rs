@@ -639,9 +639,9 @@ fn releases() -> Vec<Release> {
 }
 
 /// Versions in their order, which is not that of their letters.
-fn number(version: &str) -> Vec<u32> {
-    let numbers = version.trim_start_matches('v').split('.');
-    numbers.filter_map(|number| number.parse().ok()).collect()
+fn number(version: &str) -> Option<Vec<u32>> {
+    let numbers = version.strip_prefix('v').unwrap_or(version).split('.');
+    numbers.map(|number| number.parse().ok()).collect()
 }
 
 /// What is new in the version asked for, or since the one that worked here
@@ -652,9 +652,12 @@ pub fn changes(options: &Changes, json: bool) -> Result<Value> {
     let mut shown = match &options.version {
         Some(version) => {
             let names: Vec<_> = all.iter().map(|one| one.version).collect();
-            let at = names
-                .iter()
-                .position(|name| number(name) == number(version));
+            let wanted = number(version);
+            let at = wanted.and_then(|wanted| {
+                names
+                    .iter()
+                    .position(|name| number(name).as_ref() == Some(&wanted))
+            });
             let at = at.with_context(|| {
                 format!(
                     "the changelog has no {version}. It has {}",
@@ -666,9 +669,12 @@ pub fn changes(options: &Changes, json: bool) -> Result<Value> {
         }
         None if options.all => all.len(),
         None => {
-            let known = before.as_deref().map(number);
-            let newer =
-                |one: &&Release| known.as_ref().is_some_and(|old| number(one.version) > *old);
+            let known = before.as_deref().and_then(number);
+            let newer = |one: &&Release| {
+                known
+                    .as_ref()
+                    .is_some_and(|old| number(one.version).is_some_and(|one| one > *old))
+            };
             all.iter().take_while(newer).count()
         }
     };
@@ -874,7 +880,7 @@ mod tests {
             more: more.into(),
         };
         let every = [
-            one("spool queue work", "Give jobs to who is free", "End after"),
+            one("spool queue work", "Give jobs to who has room", "End after"),
             one("spool service start", "Keep it going", "Stop it with"),
             one("spool account add", "Add an account", ""),
             one("spool storage", "Show what fills a disk", ""),
@@ -1047,7 +1053,7 @@ A long first cell
             "a head is like `## v0.1.10 (2026-12-23)`"
         );
         for pair in all.windows(2) {
-            let [new, old] = [&pair[0], &pair[1]].map(|one| number(one.version));
+            let [new, old] = [&pair[0], &pair[1]].map(|one| number(one.version).unwrap());
             assert!(new > old && pair[0].date >= pair[1].date, "{new:?} {old:?}");
         }
         for one in all {

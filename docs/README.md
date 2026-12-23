@@ -8,8 +8,8 @@ that does it.
 | **Start** | [From nothing to a first proven change](start.md) · [Download and update](releases.md) · [Who makes it, and what it sends](about.md) |
 | **Guides** | [Claude Code and Codex together](claude-code-and-codex.md) · [Use up a weekly limit](weekly-limit.md) · [Work overnight](overnight.md) · [A strong or a cheap model](strong-or-cheap.md) |
 | **Connect what you have** | [Accounts and models](providers.md) · [Persistent agents](persistent-agents.md) · [Usage and limits](usage.md) · [Usage from web pages](browser.md) · [Several computers](three-macs.md) · [Mac apps](hands.md) · [Tools and their updates](integrations.md) |
-| **Run it** | [Jobs](queue.md) · [Jobs from failing checks](discovery.md) · [Changes that build on each other](advance.md) · [A project that improves itself](improve.md) · [Only the checks a change needs](checks.md) · [News about your tools](news.md) |
-| **Watch and steer it** | [What waits for you](inbox.md) · [Live view](live.md) · [Results](analytics.md) · [Phone](phone.md) · [Chat apps](chat.md) · [Leader](lead.md) |
+| **Run it** | [Jobs](queue.md) · [Jobs from failing checks](discovery.md) · [Changes that build on each other](advance.md) · [A project that improves itself](improve.md) · [Only the checks a change needs](checks.md) · [News about your tools](news.md) · [Lend your agents to an open project](contribute.md) |
+| **Watch and steer it** | [What waits for you](inbox.md) · [Everything at a glance](map.md) · [Live view](live.md) · [Results](analytics.md) · [Phone](phone.md) · [Chat apps](chat.md) · [Leader](lead.md) |
 | **Keep it safe** | [Keys and accounts](vault.md) · [What all-in may spend](all-in.md) · [Checks in a sandbox](sandbox.md) · [What holds when an input is hostile](attacks.md) · [Disk space](storage.md) |
 | **Build on it** | [Commands and files](protocol.md) · [Coding assistants](assistants.md) · [Notes and requests for a team](team.md) · [Changes proposed by others](proposals.md) · [Channels](bus.md) · [Public challenges in the cloud](hosted.md) · [Signing the Mac app](signing.md) · [How Spool works, and why](design.md) |
 

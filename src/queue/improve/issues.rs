@@ -59,10 +59,8 @@ struct Issue {
     title: String,
     /// The text that the rest is about. Another one starts over.
     text: String,
-    /// The job that looks for its area, and what it found.
+    /// The job that looks for its area, and what was found for each text.
     sorting: Option<String>,
-    area: Option<String>,
-    /// The area that each earlier text was sorted into.
     #[serde(default)]
     sorted: BTreeMap<String, String>,
     /// The job of its change, and how far that got.
@@ -197,7 +195,7 @@ fn listed(raw: &[u8], label: &str) -> Result<BTreeMap<u64, Found>> {
 
 /// A text without what nobody sees. It could tell an agent something that
 /// whoever set the label never read. Unicode calls most of these ignorable.
-fn seen(text: &str) -> String {
+pub fn seen(text: &str) -> String {
     let ignorable = |c| {
         matches!(c, '\u{ad}' | '\u{34f}' | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}'
             | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{2060}'..='\u{206f}'
@@ -311,15 +309,9 @@ pub fn line_up(p: &mut Round, watch: &Watch) -> Option<u64> {
             if let Some(old) = asked.find(|c| Some(&c.job) == issue.change.as_ref()) {
                 old.issue = None;
             }
-            let mut sorted = std::mem::take(&mut issue.sorted);
-            if let Some(area) = issue.area.take() {
-                sorted.insert(issue.text.clone(), area);
-            }
-            let area = sorted.get(&text).cloned();
             *issue = Issue {
                 text,
-                area,
-                sorted,
+                sorted: std::mem::take(&mut issue.sorted),
                 ..Issue::default()
             };
         }
@@ -329,7 +321,11 @@ pub fn line_up(p: &mut Round, watch: &Watch) -> Option<u64> {
         }
         let label = |id: &&String| found.labels.iter().any(|l| l.eq_ignore_ascii_case(id));
         let area = p.program.areas.iter().map(|a| &a.id).find(label);
-        let status = match (found.doubt, issue.state, area.or(issue.area.as_ref())) {
+        let status = match (
+            found.doubt,
+            issue.state,
+            area.or(issue.sorted.get(&issue.text)),
+        ) {
             (Some(doubt), ..) => doubt.into(),
             (_, Some(State::Landed), _) => "Landed on the branch.".into(),
             (_, Some(state), _) if state.open() => "It is being worked on.".into(),
@@ -353,6 +349,7 @@ pub fn line_up(p: &mut Round, watch: &Watch) -> Option<u64> {
                 let idea = Idea {
                     text: found.text.clone(),
                     issue: Some(*number),
+                    at: Some(crate::store::now()),
                     ..Idea::default()
                 };
                 ideas.insert(suggested.unwrap_or(ideas.len()), idea);
@@ -415,7 +412,9 @@ fn hear(p: &mut Round) -> Result<bool> {
     };
     let issue = p.progress.tracker.issues.entry(number).or_default();
     issue.sorting = None;
-    issue.area = area.or(Some(NONE.into()));
+    issue
+        .sorted
+        .insert(issue.text.clone(), area.unwrap_or_else(|| NONE.into()));
     Ok(true)
 }
 

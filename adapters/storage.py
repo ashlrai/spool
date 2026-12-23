@@ -114,6 +114,16 @@ def gone(path, name):
         return False
 
 
+def laid(build):
+    """When a check last took this build. Without a list, it was interrupted."""
+    for beside in (".json", ".lock"):
+        try:
+            return os.lstat(build + beside).st_mtime
+        except OSError:
+            pass
+    return 0
+
+
 def opened():
     """What this user's other programs have open. None when that cannot be told."""
     if WINDOWS:
@@ -121,7 +131,7 @@ def opened():
     own = str(os.getpid()), key(os.stat("."))
     try:
         listed = set(open_on_mac() if MAC else open_on_linux())
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, ValueError):
         return None
     # A list that lacks this program itself cannot be trusted.
     return {item for pid, item in listed if pid != own[0]} if own in listed else None
@@ -133,11 +143,11 @@ def open_on_mac():
                          timeout=60).stdout
     pid = disk = None
     for line in out.decode("ascii", "replace").splitlines():
-        if line[0] == "p":
+        if line.startswith("p"):
             pid = line[1:]
-        elif line[0] == "D":
+        elif line.startswith("D"):
             disk = int(line[1:], 16)
-        elif line[0] == "i" and line[1:].isdigit():
+        elif line.startswith("i") and line[1:].isdigit():
             yield pid, (disk, int(line[1:]))
 
 
@@ -307,7 +317,9 @@ class Storage:
                         if ASIDE.fullmatch(build.name):
                             yield Row("checks", build.path, dead=True)
                         elif build.name.isdigit():
-                            yield Row("checks", build.path, build=True)
+                            # Several were in use at once. The first is enough again.
+                            extra = build.name != "0" and laid(build.path) < time.time() - 2 * HOUR
+                            yield Row("checks", build.path, build=True, dead=extra)
                 yield Row("checks", cache.path, stays=True)
 
     def caches(self):

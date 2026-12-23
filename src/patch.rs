@@ -96,12 +96,15 @@ fn inputs(mission_path: &Path, expected: &str) -> Result<(Mission, Map<String>)>
     let base = mission_path.parent().context("missing mission directory")?;
     regular(mission_path)?;
     let mission: Mission = read(mission_path)?;
-    ensure!(
-        base.join(&mission.root).symlink_metadata()?.is_dir(),
-        "invalid mission root"
-    );
     // The run could read these files, so a failure now is a change too.
     let changed = "mission, inputs or verifier changed; restore them or run again with a new --id";
+    ensure!(
+        base.join(&mission.root)
+            .symlink_metadata()
+            .context(changed)?
+            .is_dir(),
+        "invalid mission root"
+    );
     for file in &mission.verify_files {
         regular(&base.join(file)).context(changed)?;
     }

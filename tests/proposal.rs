@@ -567,3 +567,20 @@ fn revoking_a_running_check_stops_the_next_command() {
     t.with_pin("patch", pin, 2);
     t.clean();
 }
+
+#[test]
+fn local_sharing_refuses_new_proposal_offers() {
+    let t = Lab::new();
+    let preview = t.get(OFFER);
+    let pin = preview["offer_sha256"].as_str().unwrap();
+    let rev = t.cmd(&["team", "status"], None, 0)["revision"].to_string();
+    t.cmd(&["team", "sharing", "local", "--revision", &rev], None, 0);
+    let err = t.proposal(OFFER, None, 2);
+    assert!(
+        err.as_str().unwrap().contains("enable team sharing"),
+        "{err}"
+    );
+    t.proposal(&[OFFER, &["--expect", pin]].concat(), None, 2);
+    assert!(t.get(&["list"])["proposals"].as_array().unwrap().is_empty());
+    t.clean();
+}

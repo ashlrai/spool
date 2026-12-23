@@ -1,13 +1,58 @@
 # Sign the Mac app
 
-Once the maintainer has added an Apple certificate and key, each release signs
-the Mac app with a Developer ID and lets Apple
-[notarize](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)
-it. The app then opens with a double click. The first time, macOS asks whether
-you want to open a download. Without them the release is still made, but its app
-has only a local signature, and macOS can block it.
+macOS keeps what you allow an app, such as reading your Desktop, for as long as it knows
+the app by its signature. A local signature fits only one build, so macOS asks again
+after each update. There are two ways to sign that last:
 
-## Set it up once
+| | Key of the project | Apple Developer ID |
+| --- | --- | --- |
+| Costs | Nothing | A paid membership |
+| Set up with | One command | [Nine steps](#use-an-apple-developer-id) |
+| macOS asks again after an update | No | No |
+| macOS stops the first download | Yes, [once](releases.md#open-the-app-for-the-first-time) | No |
+
+If both are there, a release uses the Developer ID. If neither is there, the release is
+still made, with a local signature.
+
+## Make the key of the project
+
+The owner of the repository does this once, in their own terminal, with `gh` signed in as
+an administrator. No agent may do it. In a checkout of `main`:
+
+```sh
+python3 release/signing_key.py
+```
+
+It lets only the branch `main` use the environment `signing` on GitHub. Then it makes a
+key with a certificate for 20 years, gives both to that environment and shows the
+fingerprint. The key is never in a file on your computer, and GitHub shows it to nobody.
+
+The first release after that is a new app to macOS, so it asks once more. The ones after
+it have the same name and certificate, and that is what macOS
+[goes by](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements).
+To look at it yourself:
+
+```sh
+codesign -d -r- /Applications/Spool.app
+```
+
+`certificate leaf` means that it lasts, `cdhash` that it fits only this build. macOS still
+asks you when:
+
+- Spool reads a protected folder for the first time, or one you did not allow before.
+- The key was replaced. The command refuses that without `--replace`.
+- Releases move from this key to a Developer ID, once.
+- You build Spool yourself. Such a build has a local signature.
+
+Nobody can take this certificate back, as Apple can with one of its own. Whoever has the
+key can make an app that macOS takes for Spool on a Mac where Spool is allowed something.
+If it leaks, replace it and release a new version.
+
+## Use an Apple Developer ID
+
+The app then opens with a double click, because Apple
+[notarizes](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)
+it. The first time, macOS only asks whether you want to open a download.
 
 You need a paid [Apple Developer Program](https://developer.apple.com/programs/)
 membership, a Mac, and `gh` signed in as an administrator of the repository. Only
@@ -19,7 +64,8 @@ Do these steps yourself, in a browser and your own terminal. Never give one of
 these files or values to an agent, a chat or an issue, and keep them out of
 every repository.
 
-1. On GitHub, open **Settings → Environments** in the repository. Create the
+1. Skip this if you have made the key of the project. On GitHub, open
+   **Settings → Environments** in the repository. Create the
    environment `signing`, or open it if a release has already made it. Under
    **Deployment branches** choose **Selected branches and tags** and add a rule
    for the branch `main`. Leave the other rules off, or each release waits for
@@ -71,12 +117,16 @@ every repository.
 ## What a release does with them
 
 Everything is compiled first. Then one step of the two Mac builds gets the
-secrets. It signs the app and the engine inside it, sends the app to Apple and
-attaches Apple's ticket. The standalone command line is a copy of that engine.
+secrets. It signs the app and the engine inside it. With the key of the project it
+stops if macOS would not know the next release by the result. With a Developer ID it
+sends the app to Apple and attaches Apple's ticket. The standalone command line is a copy of that engine.
 It can't carry a ticket itself, so macOS looks it up online. All later checks
 and the provenance cover these final files.
 
-If only some of the five secrets are there, if Apple refuses the app or if this
+A [trial](releases.md#try-a-change-of-the-build) gets no secret. It signs with a key made for it
+alone, so what is wrong with this way shows before a release.
+
+If only some of the five Apple secrets are there, if Apple refuses the app or if this
 takes more than half an hour, the build stops and nothing is published. The log
 says why, but not that the time ran out. Start the release again after fixing
 it.
@@ -90,7 +140,7 @@ their own. The limits on Spool don't apply to them, so they need no entry here.
 
 ## Who can reach the secrets
 
-After step 1, GitHub gives them only to a run on `main`. Only the two Mac builds
+GitHub gives them only to a run on `main`. Only the two Mac builds
 of a release ask for them, and only the signing step names them. A pull request
 can't use them, whether it comes from a fork or from a branch of this
 repository. The step runs on the computer that has just compiled Spool with its
@@ -103,8 +153,8 @@ Apple issues the certificate for one year. Before it ends, repeat steps 2 to 4,
 send `APPLE_CERTIFICATE` and `APPLE_CERTIFICATE_PASSWORD` again as in step 6 and
 delete the folder. Apps that are already released keep opening.
 
-To stop signing, delete all five secrets. The next release has a local signature
-again. Spool [does not put it](releases.md#keep-spool-up-to-date) in the place of an
+To stop using it, delete all five secrets. The next release has the key of the project
+again, or a local signature if there is none. Spool [does not put it](releases.md#keep-spool-up-to-date) in the place of an
 app that Apple has notarized.
 
 If the API key leaks, revoke it in App Store Connect. If the certificate leaks,

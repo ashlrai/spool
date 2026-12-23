@@ -74,7 +74,10 @@ impl QueueMeters {
         for (name, c) in others.into_iter().take(free) {
             self.begin(name, c);
             let policy = self.policy.clone();
-            readers.push((name, scope.spawn(move || poll(pool, state, c, &policy))));
+            readers.push((
+                name,
+                scope.spawn(move || poll(pool, state, name, c, &policy)),
+            ));
         }
         self.read(pool, state, ledger, missing, ended)
     }

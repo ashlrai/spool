@@ -661,6 +661,15 @@ class PublishTests(unittest.TestCase):
         publish.bump(self.root, "9.8.7")
         self.assertEqual(self.brew(), kept)
 
+    def test_an_incomplete_draft_says_to_delete_it_and_run_again(self):
+        tag = f"v{self.now}"
+        draft = self.draft(tag)
+        draft["assets"].pop()
+        self.rows, self.tags = [draft], {tag: NEW}
+        with self.assertRaisesRegex(publish.ReleaseError, "Delete the draft and run this again"):
+            self.run_all()
+        self.assertEqual(self.out, [])
+
 
 if __name__ == "__main__":
     unittest.main()

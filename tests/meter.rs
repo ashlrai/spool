@@ -539,6 +539,44 @@ fn a_late_source_changes_nothing_until_its_last_reading_is_too_old() {
 }
 
 #[test]
+fn a_slow_source_is_asked_once_in_a_while_and_work_goes_on_without_it() {
+    let mut f = Fixture::new();
+    f.pool["collectors"]["provider"]["every_seconds"] = json!(600);
+    for id in ["account", "day"] {
+        f.pool["windows"][id]["estimate"] = json!(true);
+    }
+    f.mode("busy");
+    // A reading that never came. Asking again soon says the same without a new try.
+    for _ in 0..2 {
+        let failed = f.cli(&["usage", "--refresh"], "", 1);
+        assert_eq!(
+            failed["failed"]["provider"],
+            "Signed out. Run provider login."
+        );
+        assert_eq!(
+            failed["windows"]["account"]["error"],
+            "missing observation for account"
+        );
+    }
+    let polls = || fs::read_to_string(f.dir.path().join("polls")).unwrap();
+    assert_eq!(polls(), "busy\n");
+    assert_eq!(f.run("without", true), "remote");
+
+    // Ten minutes later.
+    let path = f.dir.path().join(".spool/capacity.json");
+    let mut ledger: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let at = &mut ledger["asked"]["provider"][0];
+    *at = json!(at.as_u64().unwrap() - 600);
+    fs::write(&path, ledger.to_string()).unwrap();
+    f.mode("ok");
+    for _ in 0..2 {
+        let read = f.cli(&["usage", "--refresh"], "", 0);
+        assert_eq!(read["windows"]["account"]["error"], Value::Null);
+    }
+    assert_eq!(polls(), "busy\nok\n");
+}
+
+#[test]
 fn a_call_that_began_after_a_reading_does_not_close_its_account() {
     let mut f = Fixture::new();
     f.sample["observed_at"] = json!(now() - 5);
@@ -1244,4 +1282,27 @@ fn a_scoped_recovery_error_names_the_missing_collector() {
         assert!(stderr.contains(text), "{stderr}");
     }
     assert!(!f.dir.path().join("polls").exists());
+}
+
+#[test]
+fn usage_table_escapes_without_allocating_per_character() {
+    let f = Fixture::new();
+    let mut sample = f.sample.clone();
+    sample["windows"] = json!({"account": f.sample["windows"]["account"]});
+    f.cli(&["observe"], &sample.to_string(), 0);
+    let output = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(f.dir.path())
+        .args(["usage", "--table"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let source = include_str!("../src/report.rs");
+    let escape_fn = source
+        .split("fn escape(")
+        .nth(1)
+        .unwrap()
+        .split("\n}\n")
+        .next()
+        .unwrap();
+    assert_eq!(escape_fn.matches(".to_string()").count(), 0, "{escape_fn}");
 }

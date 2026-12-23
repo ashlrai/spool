@@ -3,6 +3,45 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.12 (2026-12-23)
+
+What changed since v0.1.11, in the words of those who did it.
+
+### Changed
+
+- `Ask what there is, how it hangs together and how it goes`
+- `Know which apps of agents wait for a restart`
+- `Share the Linux checks of a request among three runners`
+- `See the leader think and answer, and whom Auto would ask`
+- `Measure what a change and what the agents wait for`
+- `Enter what is left of an organization's credit once, and count down from there`
+- `Show a notification on a Mac when something waits`
+- `Test that a repair goes before an idea for another area`
+- `Say on the website that Spool shows whether a persistent agent is there`
+- `Call no agent and no model free, and check it`
+- `Sign every release with one lasting certificate of the project`
+- `Open Analytics and Improve with their answer`
+- `Check what a merge queue gives back with what landed before it`
+- `Balance Linux across 2 shards to halve cold PR wall-clock`
+- `Lend your agents to an open project, with one command`
+- `Name whoever wrote the line that a compiler points at`
+- `End calls that take far too long and rest agents that only fail`
+- `Let builds from a busier time go after two hours`
+- `Let work go on without a reading, and start Grok and Devin less often`
+- `Take the persistent agents on the website from the one table`
+- `Open Live with who works, and give each mark what its name says`
+- `Cut PR CI to 3 Linux jobs and remove the Plan wave`
+- `docs: protect existing browser profiles in newcomer examples`
+- `Let a factory that never rests update its tools`
+- `Hold an update back when macOS would ask again what Spool may read`
+- `Release only what a judge has read and what is repaired`
+- `Bring persistent agents into the one table, with a page on how they work together`
+- `Build the Intel Mac package on an Apple chip`
+- `End what a check started when somebody presses Ctrl-C`
+- `Share health slot counts and community case tables`
+
+[Every change](https://github.com/ashlrai/spool/compare/v0.1.11...v0.1.12)
+
 ## v0.1.11 (2026-12-23)
 
 This version keeps every limit in view, names each account and its exact model, and lets you choose who answers you as leader. It also works with Claude Code 2.1.355, which older versions of Spool cannot read.
@@ -89,7 +128,7 @@ This is the first public release. The agents, models and computers you already h
 ### What it does
 
 - **Everything you have on one page.** Claude Code, Codex, Grok Build, Devin, Antigravity, models by key, models on your own computers, and every computer you reach over SSH, with what each plan has left and when it comes back.
-- **It hands out the work.** A job goes to whoever suits it and is free. When a plan runs dry or a computer freezes, the next one takes over with everything found so far.
+- **It hands out the work.** A job goes to whoever suits it and has room. When a plan runs dry or a computer freezes, the next one takes over with everything found so far.
 - **It checks before it keeps.** A change needs a test that fails without it. An agent on another account judges it, and your own checks have the last word.
 - **It improves itself.** The loop looks for its own next improvement, day and night. Dozens of the commits in this repository are its own. Their author is Spool.
 - **You can watch, or not.** Follow every call live and leave a note for an agent at work, in the app, on your phone, or from Telegram, Slack, Discord or email.
