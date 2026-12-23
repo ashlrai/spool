@@ -31,7 +31,8 @@ test('each account shows by provider with its kind, computer, model, allowance a
     // Where it runs is only said when that is not this computer.
     await expect(codex.locator('.rsWhat')).toHaveText('Codex')
     await expect(page.locator('.lead')).toHaveText('1 agent can work')
-    await expect(codex.locator('.modelLine')).toHaveText('GPT-5.6')
+    await expect(codex.locator('.modelLine')).toHaveText('GPT-5.6 medium')
+    await expect(codex.locator('.modelLine')).toHaveAttribute('title','gpt-5.6\nmedium, the default of Codex')
     await expect(codex.locator('.modelLine [data-brand=openai]')).toBeVisible()
     // With all-in, a shift reads it before it starts the agent.
     await expect(codex.locator('.rsState')).toHaveText('Not checkedChecked before use')
@@ -44,7 +45,7 @@ test('each account shows by provider with its kind, computer, model, allowance a
     await expect(row(page,'OpenAI key')).toContainText('Not in use')
     await expect(page.getByText('Check now also finds the other tools, SDKs and agents on your computers. It can start the MCP servers you have set up.')).toBeVisible()
     // What the pool file turns off stays folded, and only that file turns it on.
-    const retired=agent(page,'GPT-5.6 \\(retired\\)')
+    const retired=agent(page,'GPT-5.6 medium \\(retired\\)')
     await expect(retired).toHaveCount(0)
     await page.getByRole('button',{name:'Show it'}).click()
     await expect(retired.getByRole('switch')).toBeDisabled()
