@@ -1,6 +1,9 @@
 """Synthetic events for the reply clock. No network or real accounts."""
 
 import datetime as dt
+import io
+import json
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -16,9 +19,9 @@ def row(key, minutes=0, seconds=0, *, actor="visitor", kind="issue", affiliation
                        f"{clock.WEB}/issues/{thread}", actor, affiliation, kind, bot, body)
 
 
-def reply(key, minutes, seconds=0, *, bot=False, body="Run the check and send the error."):
+def reply(key, minutes, seconds=0, *, bot=False, body="Run the check and send the error.", thread="1"):
     return row(key, minutes, seconds, actor="helper", kind="comment", affiliation="MEMBER",
-               bot=bot, body=body)
+               thread=thread, bot=bot, body=body)
 
 
 def report(*events, answers=None, questions=None, faults=None, newcomers=None, cutoff=CUTOFF):
@@ -124,6 +127,69 @@ class ClockTests(unittest.TestCase):
         counts = report(q, other, faults=faults, cutoff=cutoff)
         self.assertEqual({"confirmed": 2, "within_day": 1, "late": 0, "day_open": 0, "overdue": 1}, counts["faults"])
         self.assertEqual(2, counts["buckets"]["unanswered_overdue"])
+
+
+class MarkdownTests(unittest.TestCase):
+    def test_report_lists_each_first_useful_wait_and_the_mature_rate(self):
+        stats = report(row("q", thread="42"), reply("a", 15, thread="42"),
+                       answers={"q": {"a": "useful"}}, cutoff=START + dt.timedelta(hours=2))
+        text = clock.markdown_report(stats)
+        self.assertIn("Within-hour rate among mature arrivals: 100.0% (1/1).", text)
+        self.assertIn("[Issue #42](https://github.com/ashlrai/spool/issues/42)", text)
+        self.assertIn("first useful reply in 15m 0s.", text)
+
+    def test_empty_mature_cohort_is_reported_as_na(self):
+        text = clock.markdown_report(report())
+        self.assertIn("Within-hour rate among mature arrivals: N/A (no arrivals at least one hour old).", text)
+        self.assertIn("No eligible newcomer arrivals in this window.", text)
+
+    def test_unreviewed_reply_stays_pending_and_does_not_set_a_rate(self):
+        stats = report(row("q", thread="17"), reply("a", 15, thread="17"),
+                       cutoff=START + dt.timedelta(hours=2))
+        text = clock.markdown_report(stats)
+        self.assertIn("Within-hour rate among mature arrivals: N/A (human usefulness review pending).", text)
+        self.assertIn("human usefulness review pending for 1 possible reply.", text)
+        self.assertIn("Candidates: [Thread #17 comment]", text)
+        self.assertNotIn("first useful reply in", text)
+
+    def test_open_hour_shows_elapsed_time_not_a_response_time(self):
+        text = clock.markdown_report(report(row("q"), cutoff=START + dt.timedelta(minutes=30)))
+        self.assertIn("no reviewed useful reply yet; 30m 0s elapsed (hour still open).", text)
+        self.assertIn("N/A (no arrivals at least one hour old)", text)
+
+    def test_late_and_overdue_arrivals_are_distinct_in_the_summary(self):
+        stats = report(
+            row("late", thread="21"), reply("late-answer", 61, 1, thread="21"),
+            row("overdue", actor="other", thread="22"),
+            answers={"late": {"late-answer": "useful"}}, cutoff=START + dt.timedelta(hours=2),
+        )
+        text = clock.markdown_report(stats)
+        self.assertIn("Within-hour rate among mature arrivals: 0.0% (0/2).", text)
+        self.assertIn("first useful reply in 1h 1m 1s (over one hour).", text)
+        self.assertIn("no reviewed useful reply after 2h 0m 0s (over one hour).", text)
+
+    def test_unclassified_arrivals_explain_an_na_rate(self):
+        arrival = row("unknown", affiliation="CONTRIBUTOR")
+        text = clock.markdown_report(report(arrival))
+        self.assertIn("N/A (no arrivals at least one hour old; newcomer/question review pending)", text)
+        self.assertIn("## Arrival review", text)
+
+    def test_untrusted_event_urls_are_not_rendered_as_links(self):
+        arrival = clock.Event("issue:bad", "42", START, "https://example.invalid/issue/42",
+                              "visitor", "NONE", "issue", False, "Question")
+        text = clock.markdown_report(report(arrival, cutoff=START + dt.timedelta(hours=2)))
+        self.assertNotIn("example.invalid", text)
+        self.assertNotIn("[Issue #42](", text)
+
+    def test_cli_keeps_json_as_default_and_offers_markdown(self):
+        base = ["--since", clock.stamp(START), "--until", clock.stamp(CUTOFF)]
+        with patch.object(clock, "collect", return_value=([], False)):
+            with patch.object(sys, "stdout", new_callable=io.StringIO) as output:
+                self.assertEqual(0, clock.main(base))
+                self.assertEqual(0, len(json.loads(output.getvalue())["evidence"]))
+            with patch.object(sys, "stdout", new_callable=io.StringIO) as output:
+                self.assertEqual(0, clock.main(base + ["--format", "markdown"]))
+                self.assertTrue(output.getvalue().startswith("# Spool newcomer reply times"))
 
 
 class SourceTests(unittest.TestCase):

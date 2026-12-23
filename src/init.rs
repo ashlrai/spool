@@ -32,7 +32,7 @@ pub struct Options {
     )]
     peers: Vec<String>,
     /// Configure collectors or dashboard windows without contacting providers.
-    #[arg(long,value_delimiter=',',value_parser=["codex","codex-dual","agy","claude","claude-web","claude-cli","claude-cli-dual","duet","fable","grok","grok-cli","glm","devin-pro","devin-max","devin-max-cli","openai","anthropic"])]
+    #[arg(long,value_delimiter=',',value_parser=["codex","codex-dual","agy","claude","claude-web","claude-cli","claude-cli-dual","duet","fable","grok","grok-cli","glm","muse","devin-pro","devin-max","devin-max-cli","openai","anthropic"])]
     track: Vec<String>,
     /// Budget monitored accounts to one basis point per dispatch, with no percentage reserve.
     #[arg(long, requires = "track")]

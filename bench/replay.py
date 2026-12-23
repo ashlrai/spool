@@ -50,8 +50,9 @@ def read(factory, since=0):
             elif name == "check":
                 end = "pass" if detail["passed"] else "fail"
             elif name == "joined":
-                seconds = detail["elapsed_ms"] / 1000
-            if name in ("joined", "check") and end:
+                # Nobody knows how long a call took that ended with its queue.
+                seconds = detail.get("elapsed_ms", 0) / 1000
+            if name in ("joined", "check") and end and seconds:
                 group = pool["resources"][agent]["group"]
                 calls = agents.setdefault(agent, dict(group=group, calls={}))["calls"]
                 calls.setdefault(kind, []).append([seconds, end, job["id"] if turn == 1 else None])

@@ -76,7 +76,8 @@ The sidebar has five places.
 
 `Cmd+K`, or `Ctrl+K` on Windows and Linux, finds any page, agent or job by
 name. Settings also leads to **Updates** and **Contribute**. A dot on its icon
-means an update waits.
+means that a tool has an update. Spool [updates itself](../docs/releases.md#keep-spool-up-to-date).
+For that it restarts once nobody uses it, and stands where you left it.
 
 **Resources** opens on every subscription, CLI, API key, local model, SDK and
 persistent agent that Spool knows, grouped by provider. A row shows the
@@ -109,6 +110,11 @@ You trust each factory by itself, and exactly the pool file that you saw. Any ot
 opens to look at. When the file changes, the app says what is different and has one
 button to allow the new version. Lower limits or another order let nobody do more than
 you allowed, so they need no answer.
+
+On a Mac, a folder such as Desktop or Documents opens to an app only once you agree. While
+macOS waits for your answer, the window and the menu bar say which folder it is about. You
+can open another factory meanwhile, and this one opens by itself once you choose Allow.
+After Don't Allow, a button opens the page of System Settings where you can change that.
 
 ## Keep it in the menu bar
 
