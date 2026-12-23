@@ -497,6 +497,14 @@ class StorageTests(unittest.TestCase):
                 self.assertNotIn("leftovers", self.sweep("--free", "all", "--leftovers")["kinds"])
         self.assertTrue(all(path.exists() for path in kept))
 
+    def test_leftovers_refuses_the_root_folder(self):
+        told = storage.Storage(60)
+        root = os.path.splitdrive(told.home)[0] + os.sep
+        with patch.object(storage, "WINDOWS", True), \
+                patch.object(storage.os.path, "realpath", return_value=root), \
+                patch.object(storage.os, "scandir", side_effect=AssertionError("must not scan root")):
+            self.assertEqual(list(told.leftovers()), [])
+
     def test_a_temp_folder_that_is_not_there_does_not_hide_what_was_freed(self):
         folder, lost = self.target(), self.temp / "deleted"
         self.given["TEMP"] = str(lost)

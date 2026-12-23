@@ -566,7 +566,7 @@ class Storage:
         """What lies in the temp folder. Only what is large and was left alone
         for half a day can go."""
         base = os.path.realpath(GIVEN["TEMP"] or TEMPS[0])
-        if (self.home + os.sep).startswith(base + os.sep):
+        if (self.home + os.sep).startswith(base.rstrip(os.sep) + os.sep):
             return  # That would be somebody's home.
         if not WINDOWS and not any((base + "/").startswith(os.path.realpath(temp) + "/") for temp in TEMPS):
             return
