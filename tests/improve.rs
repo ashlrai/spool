@@ -1497,6 +1497,30 @@ fn an_unreadable_idea_does_not_stop_the_other_ideas() {
 }
 
 #[test]
+fn a_defect_that_spool_found_goes_first_to_the_area_with_its_file() {
+    let f = Factory::new();
+    let defects = f.root().join(".spool/defects");
+    fs::create_dir_all(&defects).unwrap();
+    let write = |name: &str, what: Value| fs::write(defects.join(name), what.to_string()).unwrap();
+    write("ours.json", json!(["code_.py", "Read the new form."]));
+    write("other.json", json!(["elsewhere.py", "Not for this one."]));
+    write("old.json", json!("nobody reads this"));
+    f.json(&["improve", "idea", "mean", "Skip rows that are None."]);
+    f.pass();
+    f.json(&["queue", "work", "--live"]);
+    let asked = f.asked(false);
+    assert!(
+        asked[0]["goal"]
+            .as_str()
+            .unwrap()
+            .contains("Read the new form.")
+    );
+    let left: Vec<_> = fs::read_dir(&defects).unwrap().collect();
+    assert_eq!(left.len(), 1);
+    assert!(defects.join("other.json").exists());
+}
+
+#[test]
 fn an_idea_for_an_unknown_area_is_dropped_with_a_word() {
     let f = Factory::new();
     // Before the first run nobody knows the areas yet.

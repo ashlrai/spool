@@ -4,7 +4,7 @@
 use crate::{
     Permissions, access,
     fleet::LOCAL,
-    health, integrations,
+    health, integrations, rehearsal,
     spec::{Map, Pool},
     storage::trial,
     store::{Ledger, change, now},
@@ -39,7 +39,7 @@ pub struct Ended {
 pub type AllEnded = Map<Map<Ended>>;
 
 /// Where a worker signs in.
-fn place<'a>(pool: &'a Pool, id: &str) -> Option<(&'a str, &'a str)> {
+pub(crate) fn place<'a>(pool: &'a Pool, id: &str) -> Option<(&'a str, &'a str)> {
     let worker = pool.resources.get(id)?;
     let (kind, name) = integrations::adapter(worker, &pool.groups[&worker.group].billing);
     let own = worker.target.is_none() && matches!(kind, "cli" | "api");
@@ -138,12 +138,15 @@ pub(crate) fn none_for<'a>(pool: &Pool, state: &Path, ids: impl Iterator<Item = 
     }
 }
 
-fn keep<'a>(state: &Path, machines: impl Iterator<Item = (&'a String, &'a Value)> + Clone) {
+/// Keep what the tools of these computers said, and try those with a new version.
+fn keep<'a>(
+    pool: &Pool,
+    state: &Path,
+    machines: impl Iterator<Item = (&'a String, &'a Value)> + Clone,
+) {
+    let machines = machines.filter(|(_, row)| row["scan_failed"] == false);
     edit(state, |all| {
-        for (host, row) in machines
-            .clone()
-            .filter(|(_, row)| row["scan_failed"] == false)
-        {
+        for (host, row) in machines.clone() {
             for tool in TELL {
                 let said = &row["providers"][tool];
                 let used = said["workers"]
@@ -155,12 +158,16 @@ fn keep<'a>(state: &Path, machines: impl Iterator<Item = (&'a String, &'a Value)
             }
         }
     });
+    for (host, row) in machines {
+        // Whoever asks next tries it again.
+        let _ = rehearsal::run(pool, state, host, row);
+    }
 }
 
 /// Ask the tools of these computers, and keep what they say.
 pub(crate) fn ask(pool: &Pool, state: &Path, hosts: &[String]) -> Map<Value> {
     let machines = access::scan(pool, state, hosts, true);
-    keep(state, machines.iter());
+    keep(pool, state, machines.iter());
     machines
 }
 
@@ -177,7 +184,7 @@ pub fn run(pool: &Pool, state: &Path, opts: access::Options) -> Result<Value> {
     }
     let report = access::run(pool, state, opts)?;
     if refresh && let Some(machines) = report["machines"].as_object() {
-        keep(state, machines.iter());
+        keep(pool, state, machines.iter());
     }
     Ok(report)
 }
@@ -199,12 +206,13 @@ pub(crate) fn look<'a>(pool: &Pool, state: &Path, ids: impl Iterator<Item = &'a 
     }
 }
 
-/// Whether to ask again. One that is signed out is asked often, so that its work
-/// goes on soon after somebody signed in.
+/// Whether to ask again. One that is signed out or not understood is asked often, so
+/// that its work goes on soon after somebody signed in or updated it.
 fn due(pool: &Pool, state: &Path, ledger: &Ledger, host: &str) -> bool {
     let tools = ledger.signed_out.get(host);
     let out = tools.is_some_and(|tools| tools.values().any(|ended| ended.told));
-    let pause = if out { 10 * MINUTE } else { 6 * HOUR };
+    let out = out || rehearsal::waits(ledger, host);
+    let pause = if out { 10 * MINUTE } else { HOUR };
     access::asked(pool, state, host).is_none_or(|at| at + pause <= now())
 }
 

@@ -22,7 +22,6 @@ if not globals().get("READY"):
     _runtime = runpy.run_path(str(Path(__file__).resolve().with_name("runtime.py")))
     globals().update((key, _runtime[key]) for key in _runtime if not key.startswith("_"))
 
-WINDOWS = os.name == "nt"
 MAC = sys.platform == "darwin"
 DEADLINE = 18
 CLEANUP = 2  # Time kept for a late probe to stop its CLI and still report.
@@ -189,15 +188,11 @@ def help_fields(text, usage):
     return flags, commands
 
 
-def unique(pairs):
+def active_count(body):
     def invalid():
         raise Invalid()
 
-    return unique_pairs(pairs, invalid)
-
-
-def active_count(body):
-    rows = json.loads(body, object_pairs_hook=unique, parse_constant=lambda _: require(False))
+    rows = decode_object(body.encode("utf-8"), 256 * 1024, invalid, object_only=False)
     require(isinstance(rows, list) and len(rows) <= MAX_SESSIONS)
     seen = set()
     for row in rows:

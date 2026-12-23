@@ -53,9 +53,9 @@ def git(folder, day, *words):
 ROOM = tempfile.TemporaryDirectory()
 unittest.addModuleCleanup(ROOM.cleanup)
 REPO = Path(ROOM.name).resolve() / "repo"
-for part in ("site", "docs", "skills/spool"):
+for part in ("site", "docs", "skills/spool", "desktop/public/brands"):
     shutil.copytree(ROOT / part, REPO / part, ignore=shutil.ignore_patterns("out"))
-for part in ("README.md", "desktop/src/markdown.mjs"):
+for part in ("README.md", "desktop/src/markdown.mjs", "adapters/agents.json"):
     (REPO / part).parent.mkdir(parents=True, exist_ok=True)
     shutil.copy(ROOT / part, REPO / part)
 RELEASE = json.loads((SITE / "release.json").read_text())
@@ -413,6 +413,19 @@ class Site(unittest.TestCase):
         self.assertEqual((SITE / "logos.svg").read_text(), logos.picture(), "run python3 brand/logos.py")
         thread = {a["data-mark"]: a.get("data-thread") for _, a in HOME.tags if "data-mark" in a}
         self.assertEqual(thread["claude"], thread["claude-code"], "Claude is orange, as an agent and as a model")
+
+    def test_every_agent_that_can_join_is_on_the_front_page(self):
+        part = re.search('<section class="any">(.*?)</section>', (OUT / "index.html").read_text(), re.S)[1]
+        rows = re.findall('src="/(marks/[^"]+)"[^>]*>([^<]+)</li>', part)
+        table = [row for row in json.loads((REPO / "adapters/agents.json").read_text()) if row.get("program")]
+        names = {row["program"]: row["name"] for row in reversed(table)}
+        coding = rows[:len(names)]
+        self.assertEqual({name for _, name in coding}, set(names.values()))
+        self.assertEqual(len({mark for mark, _ in coding}), len(names), "two agents have the same mark")
+        for mark, name in rows:
+            self.assertTrue((OUT / mark).is_file(), name)
+        known = {row["program"] for row in table if "kind" not in row or "tried" in row}
+        self.assertIn(f"Of these, {len(known)} have", part)
 
     def test_the_night_says_the_times_it_draws(self):
         times = HOME.times
