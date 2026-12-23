@@ -17,7 +17,7 @@
 .modelWorker button:hover{color:var(--brand)}
 .modelWorker button>svg{color:var(--quiet)}
 .modelWorker .inlineName{max-width:100%}
-.modelWorker small{padding-left:26px}
+.modelWorker small{padding-left:27px}
 .modelChoice{gap:4px}
 .modelChoice code{font-size:12px;color:var(--ink)}
 .modelChoice .status,.modelChoice .secondary{font-size:11.5px}
