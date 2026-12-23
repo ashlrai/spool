@@ -225,7 +225,7 @@ def lacks(args):
         return "cli_missing"
     ready = {
         "claude": token(CLAUDE_KEY) and re.fullmatch(r"trig_[\w-]{1,120}", args.routine or ""),
-        "codex": re.fullmatch(r"asenvcfg_[\w-]{1,112}", args.environment or ""),
+        "codex": re.fullmatch(r"asenvcfg_[\w-]{1,112}", args.environment or "") and (args.seconds or 0) > 0,
         "devin": (token(DEVIN_KEY) and re.fullmatch(r"[\w-]{1,128}", args.organization or "")
                   and (args.most_acus or 0) > 0),
         "grok": token(GROK_KEY),

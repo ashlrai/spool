@@ -137,6 +137,14 @@ class CodexTests(unittest.TestCase):
         self.assertEqual(self.say("starts", *codex, "--probe")["evidence"], "cli_missing")
         self.assertEqual(self.called(), [])
 
+    def test_codex_rejects_non_positive_seconds(self):
+        for bad in ("0", "-1"):
+            args = ["codex", "--environment", ENVIRONMENT, "--seconds", bad]
+            self.assertEqual(self.say("starts", *args, "--probe"),
+                             dict(state="unavailable", evidence="settings_missing"))
+            self.assertEqual(self.say("starts", *args, "start")["state"], "refused")
+        self.assertEqual(self.called(), [])
+
 
 class ServiceTests(unittest.TestCase):
     """All others are asked over HTTPS, here through a connection that only notes."""
