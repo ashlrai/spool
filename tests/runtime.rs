@@ -1030,7 +1030,7 @@ fn a_script_with_a_missing_interpreter_is_not_called_missing() {
     fs::write(&script, "#!/no/such/interpreter\n").unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
     p.pool["resources"]["a"]["command"] = json!([&script]);
-    assert_eq!(p.run(1)["status"], "failed");
+    assert_eq!(p.run(1)["status"], "held");
     let trace = String::from_utf8(p.out(&["trace", "test"], 0).stdout).unwrap();
     let why = format!(r#""why":"could not start command {}"#, script.display());
     assert!(trace.contains(&why), "{trace}");
