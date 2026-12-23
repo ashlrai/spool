@@ -22,13 +22,12 @@ function follow(e:PointerEvent<HTMLElement>,slide:(m:globalThis.PointerEvent)=>v
   on.addEventListener('pointermove',slide);on.addEventListener('lostpointercapture',end)
 }
 
-/** The edge or corner that makes it larger. */
-export function Resize({state}:{state:LayoutState}){
+/** What makes it larger at the bottom, by its edge, and over the page, by its corner. */
+export function Corner({state}:{state:LayoutState}){
   const [moving,setMoving]=useState(false)
-  const {side,leader,low}=state.layout
-  const larger=(from:DOMRect,x:number,y:number):Partial<Layout>=>({
-    ...side!=='bottom'&&{leader:within(from.width+(side==='right'?-x:x),leaderRange,innerWidth*(side==='float'?.9:.44))},
-    ...side==='bottom'&&{low:within(from.height-y,lowRange,innerHeight*.6)},...side==='float'&&{tall:within(from.height+y,tallRange,innerHeight*.9)}})
+  const {side,leader,low}=state.layout,flat=side==='bottom',[least,most]=flat?lowRange:leaderRange
+  const larger=(from:DOMRect,x:number,y:number):Partial<Layout>=>flat?{low:within(from.height-y,lowRange,innerHeight*.6)}:
+    {leader:within(from.width+x,leaderRange,innerWidth*.9),tall:within(from.height+y,tallRange,innerHeight*.9)}
   function drag(e:PointerEvent<HTMLElement>){
     if(e.button!==0)return
     e.preventDefault()
@@ -39,12 +38,11 @@ export function Resize({state}:{state:LayoutState}){
       // Saved before anything else can happen, such as closing the window.
       ()=>flushSync(()=>{setMoving(false);state.change(now)}))
   }
-  const flat=side==='bottom',[least,most]=flat?lowRange:leaderRange
-  return <div className={'leaderSize'+(moving?' moving':'')} role="separator" aria-orientation={flat?'horizontal':'vertical'} aria-label="Resize leader" tabIndex={0}
+  return <div className={'resize'+(moving?' moving':'')} role="separator" aria-orientation={flat?'horizontal':'vertical'} aria-label="Resize leader" tabIndex={0}
     aria-valuemin={least} aria-valuemax={most} aria-valuenow={(flat?low:leader)??(flat?320:324)} title="Drag to resize. Double-click to reset."
     onPointerDown={drag} onDoubleClick={()=>state.change({leader:null,tall:null,low:null})} onKeyDown={e=>{
       const x=e.key==='ArrowLeft'?-16:e.key==='ArrowRight'?16:0,y=e.key==='ArrowUp'?-16:e.key==='ArrowDown'?16:0
-      if(flat?y:x||side==='float'&&y){e.preventDefault();state.change(larger(box().getBoundingClientRect(),x,y))}
+      if(flat?y:x||y){e.preventDefault();state.change(larger(box().getBoundingClientRect(),x,y))}
     }}/>
 }
 

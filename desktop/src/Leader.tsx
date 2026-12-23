@@ -4,8 +4,9 @@ import { ArrowUp, Check, ChevronDown, CircleAlert, CircleDashed, ListRestart, Lo
 import { count, ms, named, ownName, pretty, time, usesOf, workerName } from './model'
 import type { Action, Trace, TraceCall, Turn } from './types'
 import { useSeconds, type App } from './useSpool'
-import type { LayoutState } from './layout'
-import { Head, Resize } from './LeaderPlace'
+import { leaderRange, type LayoutState } from './layout'
+import { Corner, Head } from './LeaderPlace'
+import { Resize } from './Resize'
 import { useLasting } from './lasting'
 import { Empty, IconButton, Mark, WorkerMark } from './ui'
 import { find, manner, obstacle, order, Picker, useAsked, Who } from './Picker'
@@ -156,7 +157,10 @@ export function Leader({app,state,close}:{app:App;state:LayoutState;close:()=>vo
   }
   const pickRoute=()=>{if(app.requireTrust())app.open({type:'route'})}
   const picked=()=>{flushSync(()=>setPicking(null));box.current?.focus()}
-  return <aside className="leader" aria-label="Leader"><Resize state={state}/>
+  const {side,leader:width}=state.layout
+  return <aside className="leader" aria-label="Leader">{side==='bottom'||side==='float'?<Corner state={state}/>:
+      <Resize name="Resize leader" of=".leader" variable="--leader" range={leaderRange} most={.44} usual={324}
+        width={width} grows={side==='left'?1:-1} save={leader=>state.change({leader})}/>}
     <Head state={state}>
       <IconButton text="Reload conversation" icon={RefreshCw} run={()=>app.pullHistory().catch(app.report)} disabled={!app.session?.access.trusted}/>
       <IconButton text="Close leader" icon={X} run={close}/>
