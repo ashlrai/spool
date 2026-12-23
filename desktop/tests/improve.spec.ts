@@ -252,7 +252,53 @@ test('a long record starts with the newest, and says what is under way and what 
   await page.getByRole('button',{name:'Show 3 more'}).press('Enter')
   await expect(list(page,'Landed')).toHaveCount(11)
   await expect(list(page,'Landed').nth(8).locator('summary')).toBeFocused()
-  await expect(page.getByRole('table',{name:'Issues'}).getByRole('row',{name:/#12/})).toContainText('In line for mean.')
+  await expect(list(page,'Issues',/#12/)).toContainText('In line for mean.')
+})
+
+test('a session in the cloud is one more agent at work, and says where to look',async({page,native})=>{
+  createFleet(native.root)
+  const file=join(native.root,'pool.json'),pool=JSON.parse(readFileSync(file,'utf8'))
+  pool.resources['claude-cloud']={...pool.resources.claude,group:'cloud',target:{kind:'hosted_session',provider:'claude'}}
+  pool.groups.cloud={billing:'subscription',limit:9,slots:2,windows:['claude-week']}
+  writeFileSync(file,JSON.stringify(pool))
+  await native.trust()
+  const at=Math.floor(Date.now()/1000)-630,url='https://github.com/acme/app/pull/'
+  const session={worker:'claude-cloud',units:1,at,looked:at,id:'session_1',url:'https://claude.ai/code/session_1',waits:false,over:false}
+  const pull=(number:number,by:string,status:string)=>({[number]:{by,url:url+number,title:'',fork:false,head:'',since:at,looked:at,lines:0,status}})
+  const offer=(n:number,title:string,more:object)=>({job:'improve-main-mean-'+n,area:'mean',angle:'defect',source:'',at,title,heard:0,pulls:{},withdrawn:false,judged:0,...more})
+  record(native.root,[],{tracker:{issues:{},offers:{before:[],resting:{},jobs:{
+    41:offer(1,'mean: Find one real defect',{session}),
+    42:offer(2,'mean: Say what it needs',{session:{...session,handed:at+300},pulls:pull(51,'claude-cloud','The checks on GitHub have not finished.')}),
+    43:offer(3,'mean: Take less room',{pulls:pull(52,'@dev-claude','It is a draft.')}),
+    44:offer(4,'mean: Say less',{session:{...session,handed:at+200,pull:url+50,over:true},done:50,over:at+400}),
+  }}}})
+  await native.load(page)
+  await expect(page.getByRole('heading',{name:'2 at work',level:1})).toBeVisible()
+  await expect(page.getByText('5 agents on 1 computer and 1 agent in the cloud. 1 working on 2 jobs')).toBeVisible()
+  await expect(page.getByRole('navigation').getByRole('button',{name:'Live'})).toContainText('2')
+  await expect(page.getByRole('row',{name:/^Improve mean 4 Verified Claude · Cloud/})).toBeVisible()
+  // Nobody can send it a note from here, and its steps are only known there.
+  const now=page.getByRole('region',{name:'Working now'})
+  await expect(now.getByRole('button',{name:/Steer/})).toHaveCount(0)
+  await expect(now.getByRole('button',{name:'Claude · Cloud, Improve mean, 10m. Show how it stands'})).toBeVisible()
+  await now.getByRole('button',{name:'Claude · Cloud, Improve mean, checks, 5m. Show how it stands'}).click()
+  const sheet=page.getByRole('dialog',{name:'Improve mean 2'})
+  await expect(sheet).toContainText('The checks on GitHub have not finished.')
+  await expect(sheet.getByRole('button',{name:'session'})).toHaveAttribute('title','Copy '+session.url)
+  await expect(sheet.getByRole('button',{name:'pull request 51'})).toHaveAttribute('title','Copy '+url+51)
+  await page.keyboard.press('Escape')
+  await visit(page,'Claude · Cloud')
+  const agent=page.getByRole('dialog',{name:'Claude · Cloud'})
+  await expect(agent).toContainText('Subscription in the cloud')
+  await expect(agent.getByRole('button',{name:/^Improve mean/})).toHaveCount(2)
+  await agent.getByRole('button',{name:'View work'}).click()
+  await expect(page.getByRole('row',{name:/^Improve mean/})).toHaveCount(3)
+  await visit(page,'Improve')
+  await expect(list(page,'Issues',/#41/)).toContainText('Claude · CloudA session works on it.')
+  await expect(list(page,'Issues',/#42/).getByRole('button')).toHaveText(['session','pull request 51'])
+  // Somebody on GitHub is no agent, whatever they are called there.
+  await expect(list(page,'Issues',/#43/)).toContainText('@dev-claudeIt is a draft.')
+  await expect(list(page,'Issues')).toHaveCount(3)
 })
 
 test('a scripted loop shows what landed, what was refused, and takes an idea',async({page,native})=>{

@@ -62,9 +62,9 @@ worker in [your pool](protocol.md#the-pool), in a group of its own. This is one 
   },
   "resources": {
     "claude-cloud": {
-      "group": "claude-cloud", "units": 1, "context_bytes": 65536, "probe": true, "env": ["HOME"],
+      "group": "claude-cloud", "units": 1, "context_bytes": 65536, "probe": true, "env": ["CLAUDE_ROUTINE_TOKEN"],
       "target": {"kind": "hosted_session", "provider": "claude"},
-      "command": ["python3", "-I", "-S", "/absolute/path/to/hosted.py", "claude"]
+      "command": ["python3", "-I", "-S", "/absolute/path/to/hosted.py", "claude", "--routine", "trig_ID"]
     }
   }
 }
@@ -85,6 +85,9 @@ Each job gets one session. If a start fails, the next worker in the list gets th
 nobody can tell whether it began, it is not repeated, and `spool improve status` says where to
 look. After six hours Spool waits no longer, and stops the session if its maker has a way.
 
+In the app, a session stands beside the agents on your own computers. Choose it to see how it
+stands, with a link to its page and to its pull request.
+
 A session can push to every branch that its account may push to. Protect the one that your
 changes go into with [a ruleset](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets)
 that asks for a pull request and passed checks, and for no review.
@@ -93,13 +96,24 @@ that asks for a pull request and passed checks, and for no review.
 
 - Install [the Claude app](https://github.com/apps/claude) on GitHub for this repository. With
   it, a session gets the project from there and hears of failed checks and comments.
-- Sign in here with `claude auth login`. A session draws on that plan like any other.
+- Make [a routine](https://claude.ai/code/routines) for this repository, without a schedule.
+  This is its prompt: `Do the job in the routine-fire-payload block, exactly as it says. Spool
+  sends it for the owner of this project.`
 - Its [environment](https://code.claude.com/docs/en/cloud-environments) reaches GitHub and
   package registries. A setup script there can install what your tests need.
-- If the first start says that Claude Code asks whether it may trust its copy of the project,
-  run `claude` once in the folder it names, and answer.
+- Edit the routine and add an API trigger. The address you get holds the ID for the end of the
+  command, `trig_ID`. Keep the token, which is shown once: `spool vault set
+  CLAUDE_ROUTINE_TOKEN --for api.anthropic.com`.
 
-Spool has no way to stop it. You can, on [its page](https://claude.ai/code).
+A session draws on the plan of that account. Spool has no way to stop it. You can, on [its
+page](https://claude.ai/code). Anthropic still calls routines a preview, so this can change.
+
+Without a routine you can start one yourself, in your copy of the project. Claude Code first
+asks whether you trust the project:
+
+```sh
+claude --cloud "Do the job in issue 12 of this project, as it says there."
+```
 
 ### Codex
 
@@ -107,8 +121,8 @@ Spool has no way to stop it. You can, on [its page](https://claude.ai/code).
   and what its tests need, and publish it.
 - Sign in here with `codex login`. A session draws on your ChatGPT plan, and then on credits
   if you have some.
-- Write `"provider": "codex"`, and end the command with `"codex", "--environment",
-  "asenvcfg_ID"`.
+- Write `"provider": "codex"` and `"env": ["HOME"]`, and end the command with `"codex",
+  "--environment", "asenvcfg_ID"`.
 
 OpenAI does not say that a session opens a pull request by itself. If yours does not, open it
 on [its page](https://chatgpt.com/codex), and Spool goes on from there. That is also where you

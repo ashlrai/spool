@@ -50,7 +50,7 @@ export function Home({app,left,panels,customize}:{app:App;left:number;panels:Pan
   const agents=useMemo(()=>inventory(s,null).filter(r=>r.worker&&!r.disabled),[s]),all=useMemo(()=>atWork(s,agents),[s,agents])
   const pick=useCallback((query:string)=>navigate('agents',query),[navigate]),queue=useCallback(()=>navigate('queue'),[navigate])
   const {jobs,signIn}=needsYou(s),title=headline(agents.length,jobs+signIn.length,all.length)
-  const needs:[string,()=>void][]=[],busy=running(s)||app.working||all.length>0
+  const needs:[string,()=>void][]=[],busy=running(s)||app.working||all.some(w=>w.job.away)
   const here=agents.filter(r=>s.workers[r.worker!].target?.kind!=='hosted_session'),out=agents.length-here.length
   const where=[here.length&&rangeCount(here.length,'agent')+' on '+rangeCount(new Set(here.map(r=>r.host)).size,'computer'),out&&rangeCount(out,'agent')+' in the cloud']
   if(jobs)needs.push([jobs+(jobs===1?' job needs':' jobs need')+' your review.',()=>navigate('queue',s.queue.jobs.some(j=>toReview(s,j))?'review':'')])

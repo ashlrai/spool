@@ -131,6 +131,25 @@ test('the loop stands still once the queue has stopped',async({page})=>{
   expect(await moves(page)).toBe(false)
 })
 
+test('a session in the cloud goes on without the queue, and one that has nothing to do waits for no one',async({page})=>{
+  await page.emulateMedia({reducedMotion:'no-preference'})
+  const away={...job('improve-main-mean-1','cloud'),run:'improve-main-mean-1',pool_sha256:undefined,away:{id:41,title:'mean: Find one real defect',status:'A session works on it.'}} as unknown as Job
+  const {snapshot}=await boot(page,s=>{
+    s.workers.cloud=agent('cloud',{target:{kind:'hosted_session',provider:'claude'}} as Partial<Worker>)
+    Object.assign(s.queue,{counts:{},jobs:[],away:[away],consumer_active:false})
+  })
+  await expect(beads(page)).toHaveCount(1)
+  expect(await moves(page)).toBe(true)
+  await beads(page).click()
+  // Its maker may not have said yet where it is.
+  await expect(page.getByRole('dialog',{name:'Improve mean 1'})).toContainText('Its maker has not said where it is.')
+  await page.keyboard.press('Escape')
+  snapshot.queue.away=[]
+  await page.getByRole('button',{name:'Refresh usage and probes'}).click()
+  await expect(page.getByRole('heading',{name:'All at rest',level:1})).toBeVisible()
+  await expect(page.getByText('4 agents on 1 computer and 1 agent in the cloud. 4 ready, 1 not checked.')).toBeVisible()
+})
+
 test('without an agent Home says once how to start',async({page})=>{
   await boot(page,s=>{s.workers={};s.windows={};s.queue.jobs=[];s.queue.consumer_active=false})
   await expect(page.getByRole('heading',{level:1,name:'No agents yet'})).toBeVisible()

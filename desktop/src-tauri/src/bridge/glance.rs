@@ -452,6 +452,25 @@ mod tests {
     }
 
     #[test]
+    fn a_session_on_its_makers_computers_counts_like_a_job_here() {
+        let away = |id: &str, status: &str, at: u64| json!({"id":id,"status":status,"updated_at":at,"writer":"claude-cloud","away":{}});
+        let report = json!({"as_of":1_000, "pool_sha256":"now", "queue":{"counts":{"running":1},
+            "jobs":[{"id":"a_job","status":"running","updated_at":940,"writer":"codex","pool_sha256":"now"}],
+            "away":[away("improve-main-mean-1", "running", 400), away("improve-main-mean-2", "verified", 500)]}});
+        let view = view(&report, &Value::Null, false);
+        assert_eq!((view.running, view.rows[0].text.as_str()), (2, "2 running"));
+        let rows: Vec<_> = view.rows[2..5].iter().map(|row| row.text.as_str()).collect();
+        assert_eq!(
+            rows,
+            [
+                "Running",
+                "improve-main-mean-1 · Claude · Cloud · 10m",
+                "a_job · Codex · 1m",
+            ]
+        );
+    }
+
+    #[test]
     fn it_asks_the_person_only_for_what_the_window_would_ask() {
         let asks = |worker: Value, checked_at: u64, more: Value| {
             let mut report = json!({"as_of":1_000, "pool_sha256":"now", "workers":{"codex":worker},
