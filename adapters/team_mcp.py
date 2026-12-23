@@ -557,6 +557,9 @@ class Server:
                         packet = error(None, -32700, "Parse error")
                     if packet is not None:
                         self.write(packet)
+            if not self.disconnected:
+                self.jobs.put(None)
+                worker.join()
         finally:
             with self.lock:
                 self.disconnected = True
