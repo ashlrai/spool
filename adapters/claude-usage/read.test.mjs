@@ -260,6 +260,7 @@ test("what the aliases stand for comes along when Spool asks, and never costs th
     [{ value: "sonnet", resolvedModel: "claude-fable-5-2" }],
     [{ value: "claude-haiku-5-5", resolvedModel: "claude-opus-5-6" }],
     [opus, { value: "opus", resolvedModel: "claude-opus-5-7" }],
+    [{ ...opus, supportedEffortLevels: ["--print"] }],
     [{ value: "claude-opus-5-6\nPRIVATE" }],
   ]) {
     const plain = await collect(mock([builtin], events(), {}, broken), options, {});

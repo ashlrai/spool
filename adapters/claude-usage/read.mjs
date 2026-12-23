@@ -154,10 +154,19 @@ function inventory(rows) {
 
 // What opus, sonnet and the others stand for today, and how hard each can think.
 // The limits count without it.
+const EFFORTS = ["low", "medium", "high", "max"];
+
 async function aliases(stream) {
   try {
     const rows = await stream.supportedModels();
-    const efforts = (name) => rows.find((row) => row.value === name)?.supportedEffortLevels;
+    const efforts = (name) => {
+      const levels = rows.find((row) => row.value === name)?.supportedEffortLevels;
+      if (levels === undefined) return levels;
+      check(Array.isArray(levels) && levels.length <= EFFORTS.length);
+      const copy = [...levels];
+      check(copy.every((level) => EFFORTS.includes(level)));
+      return copy;
+    };
     return Object.fromEntries(
       inventory(rows).flatMap(([id, short], place) =>
         (short.length ? short : [id]).map((name) => [
