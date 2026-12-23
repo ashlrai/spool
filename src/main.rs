@@ -1,6 +1,7 @@
 mod access;
 mod accounts;
 mod activity;
+mod agents;
 mod analytics;
 mod awake;
 mod batch;
@@ -9,6 +10,7 @@ mod checks;
 mod community;
 mod compute;
 mod cores;
+mod docs;
 mod engine;
 mod factories;
 mod feedback;
@@ -22,6 +24,7 @@ mod integrations;
 mod kit;
 mod lab;
 mod lead;
+mod leftover;
 mod mcp;
 mod meter;
 mod models;
@@ -34,6 +37,7 @@ mod overview;
 mod pace;
 mod patch;
 mod peer;
+mod prices;
 mod prove;
 mod providers;
 mod queue;
@@ -43,6 +47,7 @@ mod report;
 mod sandbox;
 mod service;
 mod show;
+mod sign_ins;
 mod spec;
 mod storage;
 mod store;
@@ -77,7 +82,7 @@ struct Cli {
     /// Let computers sleep while agents work.
     #[arg(long, global = true)]
     allow_sleep: bool,
-    /// Print JSON in a terminal too. A pipe always gets it.
+    /// Print JSON, also in a terminal.
     #[arg(long, global = true)]
     json: bool,
     /// For `spool service`. Finish what runs and end once stdin closes.
@@ -138,6 +143,8 @@ enum Command {
     Compute(compute::Options),
     /// See what fills the disk of each computer, and free space.
     Storage(storage::Options),
+    /// Read how to do something. Works offline and fits this version.
+    Docs(docs::Options),
     /// See on which computers your agents are signed in.
     Access(access::Options),
     /// Check or set up the worker on a computer you reach by SSH.
@@ -163,6 +170,8 @@ enum Command {
         #[command(subcommand)]
         command: upkeep::Action,
     },
+    /// See what is new in Spool since the version you had before.
+    Changelog(docs::Changes),
     /// Follow the changelogs of your tools and act on what matters.
     News {
         #[command(subcommand)]
@@ -239,6 +248,12 @@ enum Command {
         /// Give this worker calls again. Repeat for more.
         #[arg(long, value_name = "WORKER", value_delimiter = ',')]
         on: Vec<String>,
+        /// Connect one more agent. Repeat for more.
+        #[arg(long, requires = "project", value_delimiter = ',', value_parser = agents::names(), conflicts_with_all = ["off", "on"])]
+        connect: Vec<String>,
+        /// Git repository it works in, in a copy of it.
+        #[arg(long, requires = "connect", value_name = "PATH")]
+        project: Option<PathBuf>,
     },
     /// See which workers can take work now, and why others cannot.
     Doctor {
@@ -407,6 +422,8 @@ fn app(cli: Cli) -> Result<Value> {
         Command::Account { action } => return accounts::run(action),
         Command::As(options) => return accounts::act(options),
         Command::Factories(options) => return factories::run(options, &cli.pool),
+        Command::Docs(options) => return docs::run(&options, cli.json),
+        Command::Changelog(options) => return docs::changes(&options, cli.json),
         other => other,
     };
     if matches!(cmd, Command::CheckVerdict) {
@@ -626,7 +643,7 @@ fn app(cli: Cli) -> Result<Value> {
     let forecast = matches!(cmd, Command::Plan { forecast: true, .. });
     let refresh = matches!(cmd, Command::Run { refresh: true, .. });
     let (path, route, permissions, id) = match cmd {
-        Command::Access(options) => return access::run(&pool, state, options),
+        Command::Access(options) => return sign_ins::run(&pool, state, options),
         Command::Peer(options) => return peer::run(&pool, &path, state, options),
         Command::Integrations(options) => return integrations::run(&pool, state, options),
         Command::Topology(options) => return topology::run(&pool, state, options),
@@ -692,7 +709,15 @@ fn app(cli: Cli) -> Result<Value> {
                 meter::observe(&pool, state, withdraw_on_conflict)
             };
         }
-        Command::Pool { off, on } => {
+        Command::Pool {
+            off,
+            on,
+            connect,
+            project,
+        } => {
+            if let Some(project) = project {
+                return agents::add(&path, &connect, &project);
+            }
             if !off.is_empty() || !on.is_empty() {
                 for id in off.iter().chain(&on) {
                     let r = pool
@@ -829,7 +854,7 @@ fn app(cli: Cli) -> Result<Value> {
             attempts * action.units(&pool)
         };
         let mut report = json!({"action":c.action,"why":c.why,"all_in":permissions.all_in,"next_reset":c.next_reset,"policy_sha256":c.policy,"pool_sha256":hash(&pool)?,
-            "resources":action,"max_attempts":attempts,"max_units":ceiling,"excluded":c.excluded,"observations":c.observations,"live":permissions.live,"dispatched":false});
+            "resources":action,"max_attempts":attempts,"max_units":ceiling,"excluded":engine::left_out(&pool, &m, c.excluded.clone()),"observations":c.observations,"live":permissions.live,"dispatched":false});
         models::annotate(
             &pool,
             action.readers.iter().chain([&action.writer]),
@@ -992,10 +1017,12 @@ fn serve() -> std::process::ExitCode {
         }
         Err(err) if person => {
             use std::io::Write;
+            let more = help::after_error().map(|page| format!("\nMore with {page}"));
             let _ = writeln!(
                 std::io::stderr().lock(),
-                "spool: {}",
-                show::plain(&format!("{err:#}"))
+                "spool: {}{}",
+                show::plain(&format!("{err:#}")),
+                more.unwrap_or_default()
             );
             2.into()
         }
@@ -1005,7 +1032,7 @@ fn serve() -> std::process::ExitCode {
             let why = if hands {
                 why.trim_end().into()
             } else {
-                json!({"error":why}).to_string()
+                json!({"error":why,"docs":help::after_error()}).to_string()
             };
             // Only stdout may be a pipe. JSON leaves some hidden characters as they are.
             let why = if std::io::IsTerminal::is_terminal(&std::io::stderr()) {

@@ -2,8 +2,10 @@
 //! Never carry readiness across runs or expose a worker's raw diagnostics.
 use crate::{
     Permissions,
+    models::name::{self, Listed, Offer},
+    sign_ins,
     spec::*,
-    store::{Ledger, now},
+    store::{Ledger, change, now},
     transport,
 };
 use anyhow::{Context, Result, ensure};
@@ -58,6 +60,9 @@ struct Reply {
     billing_class: Option<String>,
     #[serde(default, deserialize_with = "crate::topology::optional_target")]
     target: Option<crate::topology::Target>,
+    /// What its tool can use, where the check costs nothing and says so.
+    #[serde(default)]
+    models: Map<Offer>,
 }
 
 #[derive(Clone, Serialize)]
@@ -67,6 +72,8 @@ pub struct Observation {
     checked_at: u64,
     #[serde(skip)]
     started: Instant,
+    #[serde(skip)]
+    models: Map<Offer>,
 }
 
 impl Observation {
@@ -76,6 +83,7 @@ impl Observation {
             evidence: reason.to_owned(),
             checked_at: now(),
             started: Instant::now(),
+            models: Map::new(),
         }
     }
 
@@ -138,14 +146,30 @@ impl Observation {
         }
         result.state = reply.state;
         result.evidence = reply.evidence;
+        let plain = |offer: Offer| offer.shown(|text| crate::trace::shown(text, &[]));
+        let models = reply.models.into_iter();
+        result.models = models.map(|(id, offer)| (id, plain(offer))).collect();
         result
     }
 
     fn require(&self, id: &str) -> Result<()> {
         ensure!(self.started.elapsed() < FRESH, "stale probe: {id}");
+        let step = match self.evidence.as_str() {
+            "server_unreachable" => ". Start its server.",
+            "model_missing" => ". Load its model, for Ollama with ollama pull.",
+            "cli_missing" => ". Install its program, or put it on PATH.",
+            "signed_out" => ". Sign in to its program.",
+            "placeholder" => ". Fill in what its command in pool.json leaves open.",
+            "workspace_invalid" => ". Its workspace has to be an empty folder.",
+            "settings_missing" => {
+                ". This page names its keys and settings: \
+                 https://github.com/ashlrai/spool/blob/main/docs/providers.md"
+            }
+            _ => "",
+        };
         ensure!(
             self.state == "available",
-            "probe {}: {id} ({})",
+            "probe {}: {id} ({}){step}",
             self.state,
             self.evidence
         );
@@ -153,9 +177,33 @@ impl Observation {
     }
 }
 
+/// Keep the lists of models that came along, where they are news.
+fn keep_lists(pool: &Pool, state: &Path, reports: &Map<Observation>) -> Result<()> {
+    let mut news: Vec<_> = reports
+        .iter()
+        .filter(|(_, seen)| !seen.models.is_empty())
+        .filter_map(|(id, seen)| Some((name::tool(&pool.resources[id])?, &seen.models)))
+        .collect();
+    if !news.is_empty() {
+        let known = Ledger::load(state)?.listed;
+        news.retain(|(tool, models)| known.get(*tool).is_none_or(|old| old.models != **models));
+    }
+    if news.is_empty() {
+        return Ok(());
+    }
+    change(state, |l| {
+        for (tool, models) in news {
+            let models = models.clone();
+            l.listed.insert(tool.into(), Listed { at: now(), models });
+        }
+        Ok(())
+    })
+}
+
 /// Only probe eligible resources, once per snapshot, with bounded parallelism.
 pub fn inspect<'a>(
     pool: &Pool,
+    state: &Path,
     permissions: &Permissions,
     ids: impl Iterator<Item = &'a String>,
 ) -> Map<Observation> {
@@ -183,6 +231,12 @@ pub fn inspect<'a>(
             }
         });
     }
+    let out = reports
+        .iter()
+        .filter(|(_, seen)| seen.evidence == "signed_out");
+    sign_ins::none_for(pool, state, out.map(|(id, _)| id));
+    // One that cannot be kept now comes along with the next check.
+    let _ = keep_lists(pool, state, &reports);
     reports
 }
 
@@ -227,7 +281,7 @@ pub fn doctor(pool: &Pool, state: &Path, permissions: &Permissions) -> Result<Va
                 !windows[w]["error"].is_null() || left.is_none_or(|n| n as u128 >= r.units as u128)
             })
     });
-    let reports = inspect(pool, permissions, ids);
+    let reports = inspect(pool, state, permissions, ids);
     let ledger = Ledger::load(state)?;
     let mut report = diagnose(pool, permissions, &reports, &ledger, now())?;
     report["checks"] = json!({
@@ -249,7 +303,8 @@ pub(crate) fn diagnose(
     at: u64,
 ) -> Result<Value> {
     let mut resources = Map::new();
-    for (id, r) in &pool.resources {
+    // A starter kit holds a template of everything. Nobody asks about those.
+    for (id, r) in pool.resources.iter().filter(|(_, r)| !r.disabled) {
         let g = &pool.groups[&r.group];
         let busy = ledger
             .pending
@@ -274,7 +329,7 @@ pub(crate) fn diagnose(
             id.clone(),
             json!({
                 "group":r.group, "billing":g.billing, "host":r.host,
-                "disabled":r.disabled, "probe":r.probe, "blocked":blocked,
+                "probe":r.probe, "blocked":blocked,
                 "observation":reports.get(id), "free_slots":(g.slots as usize).saturating_sub(busy),
                 "remaining_units":remaining,"expires_at":g.expires_at,
                 "funding":crate::pace::writer(pool,ledger,at,id),

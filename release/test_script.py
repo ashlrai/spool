@@ -1,5 +1,6 @@
 """The installers in one line, each on its own system. A stand-in answers for the release page."""
 
+import gzip
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
@@ -71,9 +72,11 @@ class ScriptTests(unittest.TestCase):
         self.apps = self.root / "Applications"
         self.target = HERE
         self.files = files = {}
+        self.requests = requests = []
 
         class Page(BaseHTTPRequestHandler):
             def do_GET(self):
+                requests.append(self.path)
                 # GitHub sends every download on to another address.
                 moved = self.path.startswith("/moved")
                 data = files.get(self.path[6:], b"") if moved else b""
@@ -101,9 +104,12 @@ class ScriptTests(unittest.TestCase):
         for target in PLATFORMS:
             name = named(tag, target)
             data = program + b"# " + name.encode() + b"\n"
-            for name, data in ((name, data), package(tag, target)):
-                self.files[f"/download/{tag}/{name}"] = data
-                sums += f"{hashlib.sha256(data).hexdigest()}  {name}\n"
+            assets = [(name, data), package(tag, target)]
+            if target.endswith("-unknown-linux-gnu"):
+                assets.append((name + ".gz", gzip.compress(data, compresslevel=1, mtime=0)))
+            for asset_name, asset_data in assets:
+                self.files[f"/download/{tag}/{asset_name}"] = asset_data
+                sums += f"{hashlib.sha256(asset_data).hexdigest()}  {asset_name}\n"
         self.files["/latest/download/SHA256SUMS"] = sums.encode()
 
     def tool(self, name, says):
@@ -163,6 +169,8 @@ class ScriptTests(unittest.TestCase):
         self.install()
         self.release("v9.9.0")
         file = f"/download/v9.9.0/{named('v9.9.0', HERE)}"
+        if HERE.endswith("-unknown-linux-gnu"):
+            file += ".gz"
         good, self.files[file] = self.files[file], b"something else"
         done = self.install()
         self.assertNotEqual(done.returncode, 0)
@@ -173,6 +181,47 @@ class ScriptTests(unittest.TestCase):
         self.release("v9.8.7")
         self.installed("v9.8.7")
         self.assertNotEqual(good, self.program.read_bytes())
+
+    @unittest.skipIf(WINDOWS, "uses the Windows installer")
+    def test_linux_download_prefers_gzip_and_falls_back_for_old_releases(self):
+        if not HERE.endswith("-unknown-linux-gnu"):
+            self.skipTest("only the Linux command-line asset is compressed")
+        self.release("v9.8.7")
+        done = self.install()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn(f"/download/v9.8.7/{named('v9.8.7', HERE)}.gz", self.requests)
+        self.installed("v9.8.7")
+
+        self.release("v9.9.0")
+        compressed = f"/download/v9.9.0/{named('v9.9.0', HERE)}.gz"
+        del self.files[compressed]
+        checksum = self.files["/latest/download/SHA256SUMS"].decode()
+        self.files["/latest/download/SHA256SUMS"] = "".join(
+            line for line in checksum.splitlines(keepends=True) if not line.rstrip().endswith(".gz")
+        ).encode()
+        done = self.install()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.installed("v9.9.0")
+        self.assertIn(f"/download/v9.9.0/{named('v9.9.0', HERE)}", self.requests)
+
+    @unittest.skipIf(WINDOWS, "uses the Windows installer")
+    def test_linux_rejects_a_compressed_asset_with_the_wrong_unpacked_digest(self):
+        if not HERE.endswith("-unknown-linux-gnu"):
+            self.skipTest("only the Linux command-line asset is compressed")
+        self.release("v9.8.7")
+        name = named("v9.8.7", HERE) + ".gz"
+        path = f"/download/v9.8.7/{name}"
+        bad = gzip.compress(b"not the release executable", compresslevel=1, mtime=0)
+        self.files[path] = bad
+        sums = self.files["/latest/download/SHA256SUMS"].decode().splitlines()
+        self.files["/latest/download/SHA256SUMS"] = "\n".join(
+            f"{hashlib.sha256(bad).hexdigest()}  {name}" if line.endswith("  " + name) else line
+            for line in sums
+        ).encode()
+        done = self.install()
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("unpacked download does not match its checksum", " ".join(done.stderr.split()))
+        self.assertFalse(self.program.exists())
 
     def test_half_of_the_script_does_nothing(self):
         self.release("v9.8.7")

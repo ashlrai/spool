@@ -316,7 +316,7 @@ fn preflight(
         .actions
         .values()
         .flat_map(|a| a.readers.iter().chain([&a.writer]));
-    let observations = crate::health::inspect(pool, permissions, panel);
+    let observations = crate::health::inspect(pool, state, permissions, panel);
     for a in pool.actions.values() {
         crate::health::require(
             &observations,
@@ -716,9 +716,9 @@ fn story(
         out += &format!("{line}\n");
     }
     out + &format!(
-        "\nPrint it as a Git patch:\n  {}\n  spool patch next/mission.json --id next\n\n\
-         Connect the agents you have:\n  spool init factory --all-in --track claude-cli,codex,agy --connect claude,codex,agy",
-        crate::init::cd(root)
+        "\nPrint it as a Git patch:\n  {}\n  spool patch next/mission.json --id next\n\n{}",
+        crate::init::cd(root),
+        crate::help::make()
     )
 }
 

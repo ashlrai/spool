@@ -66,7 +66,7 @@ class DevinCatalogTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 devin.channels(data)
             with patch("devin_inventory.inventory", return_value=(data, True)):
-                self.assertTrue(devin.permit(uid, preview=uid))
+                self.assertEqual(devin.permit(uid, preview=uid), (uid, True))
                 for model_id, choice in [(uid, None), ("glm-5.4", uid), (uid, "glm-5.4")]:
                     with self.assertRaises(ValueError):
                         devin.permit(model_id, preview=choice)
@@ -344,12 +344,31 @@ class DevinCatalogTests(unittest.TestCase):
             with patch(
                 "devin_inventory.inventory", return_value=(devin.project(CATALOG, "max"), modern)
             ) as load:
-                self.assertIs(devin.permit(HIGH), modern)
-                self.assertIs(devin.permit(MAX), modern)
+                self.assertEqual(devin.permit(HIGH), (HIGH, modern))
+                self.assertEqual(devin.permit(MAX), (MAX, modern))
                 for uid in ("swe-2-1-medium", "swe-2-1-priority-high", "gpt-6.2", "named-model"):
                     with self.assertRaises(ValueError):
                         devin.permit(uid)
                 self.assertEqual(load.call_count, 6)
+
+    def test_a_name_without_a_version_is_the_newest_free_model(self):
+        free = [*map(model, ("swe-2-high", HIGH, "swe-10-high", "swe-3", "swe-2-flash-high"))]
+        paid = model("swe-11-high", "Low cost"), model("swe-12-priority-high")
+        for models, name, newest in [
+            (free[:2], "swe-high", HIGH),
+            ([*free, *paid], "swe-high", "swe-10-high"),
+            (free, "swe-flash-high", "swe-2-flash-high"),
+            (free, "swe", "swe-3"),
+            (free, "swe-2-high", "swe-2-high"),
+            (free, "swe-max", None),
+            (paid, "swe-high", None),
+        ]:
+            report = devin.project(payload(family("swe", *models)), "max")
+            with patch("devin_inventory.inventory", return_value=(report, True)):
+                if newest:
+                    self.assertEqual(devin.permit(name), (newest, True), name)
+                else:
+                    self.assertRaises(ValueError, devin.permit, name)
 
 
 class DevinCommandTests(unittest.TestCase):
@@ -430,7 +449,7 @@ class DevinCommandTests(unittest.TestCase):
             else:
                 self.fail("unexpected provider command")
         options["stdout"].write(data.encode())
-        return SimpleNamespace(returncode=0)
+        return subprocess.CompletedProcess(argv, 0)
 
     def options(self, *more, provider="devin"):
         with patch.object(sys, "argv", ["worker.py", provider, "--allow-remote", *map(str, more)]):
@@ -631,6 +650,13 @@ class DevinCommandTests(unittest.TestCase):
         self.assertEqual(argv[argv.index("--permission-mode") + 1], "auto")
         self.assertNotIn("--process-model", argv)
         self.assertEqual(argv[argv.index("--model") + 1], MAX)
+
+    def test_a_family_asks_for_its_newest_model_and_says_which(self):
+        args = self.included_args("swe-high")
+        with patch.object(args.steps, "tell") as tell:
+            self.dispatch(args)
+        self.assertEqual(self.args[-1][-2:], ["--model", HIGH])
+        tell.assert_any_call(model=HIGH)
 
     def test_metered_uid_does_not_masquerade_as_a_verified_free_variant(self):
         args = self.options("--devin-workspace", self.workspace, "--model", "gpt-6.2")

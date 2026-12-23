@@ -29,12 +29,16 @@ if sys.argv[1:] == ["usage", "--json"]:
     print(json.dumps(dict(status="SUCCESS", num_turns=0, command=command)))
     sys.exit(0)
 
+if sys.argv[1:] == ["models"]:  # Costs nothing, like the limits.
+    print("gemini-4-neon-high\tNeon (High)\ngemini-4-neon-low\tNeon (Low)")
+    sys.exit(0)
+
 if (home / "after").exists():
     (home / "fractions").write_text((home / "after").read_text())
 with (home / "calls").open("a") as out:
     print("writer", file=out)
 model = sys.argv[sys.argv.index("--model") + 1]
-assert model == "gemini-4-neon-low"
+assert model == "gemini-4-neon-high"
 assert "--sandbox" in sys.argv and "--no-server" in sys.argv
 assert json.loads(sys.argv[sys.argv.index("--settings") + 1])["useG1Credits"] is False
 session = "PRIVATE_SYNTHETIC_SESSION"
@@ -111,7 +115,7 @@ impl Kit {
                 "agy",
                 "--allow-remote",
                 "--model",
-                "gemini-4-neon-low"
+                "gemini-neon"
             ])
         );
         kit

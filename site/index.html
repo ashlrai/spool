@@ -10,6 +10,7 @@
   <meta name="theme-color" content="#17191e" media="(prefers-color-scheme: dark)">
   <link rel="canonical" href="{{address}}">
   <link rel="alternate" type="text/markdown" href="{{markdown}}" title="This page as Markdown">
+  <link rel="alternate" type="application/atom+xml" href="/changelog.atom" title="What is new in Spool">
   <link rel="describedby" type="text/plain" href="/llms.txt" title="Every page, for agents">
   <link rel="icon" href="/mark.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
@@ -18,10 +19,10 @@
   <meta property="og:title" content="{{title}}">
   <meta property="og:description" content="{{about}}">
   <meta property="og:url" content="{{address}}">
-  <meta property="og:image" content="https://spool.ashlr.ai/og.png">
+  <meta property="og:image" content="{{picture}}">
   <meta property="og:image:width" content="1280">
   <meta property="og:image:height" content="640">
-  <meta property="og:image:alt" content="Every tool in one loop. Beside it, sixty-four tools as beads on one endless loop.">
+  <meta property="og:image:alt" content="{{picture says}}">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="preload" href="/spool.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/site.css">
@@ -339,7 +340,7 @@
             <p class="files"><a class="button" href="{{x86_64-unknown-linux-gnu}}" data-chip="x86"><b>Download for Linux</b> .deb for Intel and AMD</a> <a href="{{aarch64-unknown-linux-gnu}}" data-chip="arm"><b>Download for Linux</b> .deb for Arm</a></p>
             <p class="small">For Debian and Ubuntu. Open the file to install it.</p>
           </div>
-          <p class="small">Version {{version}}, {{day}}, {{sizes}}. Every file has a <a href="/docs/releases#check-a-download-before-you-run-it">checksum and a record of how it was built</a>.</p>
+          <p class="small"><a href="/changelog">Version {{version}}</a>, {{day}}, {{sizes}}. Every file has a <a href="/docs/releases#check-a-download-before-you-run-it">checksum and a record of how it was built</a>.</p>
         </div>
         <div>
           <h3 id="send">Or let your agent set it up</h3>
@@ -357,13 +358,14 @@
       <h2>Help build it</h2>
       <p class="lede">Your agent takes an open job and sends the change. What is left of your plan makes Spool better, and does not run out unused.</p>
       <div class="copy" data-send><pre><code>Help build Spool. Follow AGENTS.md in https://github.com/ashlrai/spool</code></pre></div>
-      <p>{{written}} Each one has to pass the checks, another agent judges it, and what holds up is released with nobody pressing a button. <a href="https://github.com/ashlrai/spool/issues?q=is%3Aopen+label%3A%22agent+ready%22">See the open jobs</a>, let a dot, Claude Duet or Grok Bot <a href="/agents#take-one-job-after-the-other">take one after the other</a>, or <a href="https://discord.gg/rtBcPuDJxG">talk to us on Discord</a>.</p>
+      <p>{{written}} Each one has to pass the checks. Another agent reads what went in, and what is wrong with it is repaired. Nobody presses a button. <a href="https://github.com/ashlrai/spool/issues?q=is%3Aopen+label%3A%22agent+ready%22">See the open jobs</a>, let a dot, Claude Duet or Grok Bot <a href="/agents#take-one-job-after-the-other">take one after the other</a>, or <a href="https://discord.gg/rtBcPuDJxG">talk to us on Discord</a>.</p>
     </section>
   </main>
 
   <footer>
     <nav aria-label="More">
       <a href="/docs">Documentation</a>
+      <a href="/changelog">Changelog</a>
       <a href="/agents">For agents</a>
       <a href="/docs/about">About</a>
       <a href="https://github.com/ashlrai/spool">GitHub</a>

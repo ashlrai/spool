@@ -8,6 +8,7 @@ import { cpSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'nod
 import { dirname, join, posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parse, plain } from '../desktop/src/markdown.mjs'
+import { card } from './card.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const OUT = process.argv[2] ?? join(ROOT, 'site/out')
@@ -50,13 +51,21 @@ if (git('rev-parse', '--is-shallow-repository') === 'false') {
   }
 }
 
+/* The changelog up to the version that people can get. A newer one is in the file
+   while its packages are built. */
+const release = JSON.parse(read('site/release.json')), CHANGELOG = 'CHANGELOG.md'
+const long = date => new Date(date).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
+const [lead, ...versions] = read(CHANGELOG).split(/^(?=## v)/m)
+const newest = Math.max(0, versions.findIndex(text => text.startsWith(`## v${release.version} `)))
+const source = file => file === CHANGELOG ? lead + versions.slice(newest, newest + 30).join('') : read(file)
+
 /* Every page: the Markdown it is made from, its address and its place in the list. */
 const list = parse(read('docs/README.md')).find(block => block.type === 'table').rows.slice(1).map(([subject, links]) => ({
   subject: plain(subject),
   pages: links.filter(node => node.type === 'link').map(node => ({ file: `docs/${node.to}`, name: plain(node.children) })),
 }))
 const pages = new Map([
-  ['README.md', '/'], ['site/agents.md', '/agents'], ['docs', '/docs'], ['docs/README.md', '/docs'],
+  ['README.md', '/'], ['site/agents.md', '/agents'], [CHANGELOG, '/changelog'], ['docs', '/docs'], ['docs/README.md', '/docs'],
   ...list.flatMap(({ pages }) => pages.map(({ file }) => [file, `/${file.slice(0, -3)}`])),
 ])
 
@@ -66,6 +75,8 @@ const kept = name => !/^\.|\.(mjs|json|md)$|^(out|index\.html)$/.test(name)
 /** Where a link in a file of the repository leads on the website. What is not here is on GitHub,
     also the parts of the README, because the first page has others. */
 function place(link, from, readme = false) {
+  // The changelog links to the pages of each version. Here they are as they are today.
+  if (from === CHANGELOG) link = link.replace(/^https:.*\/blob\/v[\d.]+\/(docs\/[^#]+)/, (all, file) => pages.has(file) ? file : all)
   if (/^[a-z]+:/.test(link)) return link
   const [path, part] = link.split('#')
   const file = path ? posix.join(posix.dirname(from), path) : from
@@ -106,7 +117,10 @@ function toHtml(file) {
         : `<h${block.level} id="${name}"><a href="#${name}">${line(block.text)}</a></h${block.level}>`
     }
     if (block.type === 'paragraph') return `<p>${line(block.text)}</p>`
-    if (block.type === 'code') return `<div class="${!block.info || block.info === 'sh' ? 'copy' : 'code'}"><pre><code>${safe(block.text)}</code></pre></div>`
+    if (block.type === 'code') {
+      const typed = !block.info || block.info === 'sh', text = safe(block.text)
+      return `<div class="${typed ? 'copy"><pre' : 'code"><pre tabindex="0"'}><code>${typed ? text.replace(/\S*-\S*/g, '<span>$&</span>') : text}</code></pre></div>`
+    }
     if (block.type === 'quote') return `<blockquote>${html(block.blocks)}</blockquote>`
     if (block.type === 'table') return `<div class="scroll"><table><thead>${row(block.rows[0], 'th scope="col"')}</thead><tbody>${block.rows.slice(1).map(cells => row(cells, 'td')).join('')}</tbody></table></div>`
     if (block.type === 'list') {
@@ -117,7 +131,7 @@ function toHtml(file) {
     }
     return '<hr>'
   }).join('\n')
-  const text = read(file), pictures = text.match(PICTURE) ?? []
+  const text = source(file), pictures = text.match(PICTURE) ?? []
   const body = text.split(PICTURE).map((part, i) => html(parse(part)) + (pictures[i] ?? '')
     .replace(/(src|srcset)="([^"]+)"/g, (_, name, to) => `${name}="${place(to, file)}"`)
     .replace(/^[^]* src="([^"]+)[^]*$/, (html, src) => `<a class="shot" href="${src}">${html.replace('<img', '<img loading="lazy"')}</a>`)).join('\n')
@@ -132,18 +146,16 @@ function toHtml(file) {
 
 /** The same page for agents. Every link and picture has its full address. */
 function toMarkdown(file) {
-  const text = read(file).replace(PICTURE, html =>
+  const text = source(file).replace(PICTURE, html =>
     `![${html.match(/alt="([^"]*)"/)[1]}](${html.match(/<img[^>]* src="([^"]*)"/)[1]})`)
   return `> Every page of Spool: ${SITE}/llms.txt\n\n` + text.split(/(^ *```[^]*?^ *```$|`[^`]+`)/m).map((part, i) =>
     i % 2 ? part : part.replace(/\]\(([^)\s]+)\)/g, (_, to) => `](${away(to, file)})`)).join('')
 }
 
-const release = JSON.parse(read('site/release.json'))
-const day = new Date(release.date).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
 const apps = Object.entries(release.apps), sizes = apps.map(([, { size }]) => Math.round(size / 1e6))
 const facts = {
   version: release.version,
-  day,
+  day: long(release.date),
   sizes: `${Math.min(...sizes)} to ${Math.max(...sizes)} MB`,
   ...Object.fromEntries(apps.map(([target, { url }]) => [target, url])),
   'macos first': release.notarized
@@ -162,7 +174,7 @@ const data = [
   {
     '@type': 'SoftwareApplication', '@id': `${SITE}/#spool`, name: 'Spool', description: about, url: `${SITE}/`, image: `${SITE}/og.png`,
     applicationCategory: 'DeveloperApplication', operatingSystem: 'macOS, Windows, Linux',
-    softwareVersion: release.version, dateModified: release.date, releaseNotes: `${REPO}/releases/tag/v${release.version}`,
+    softwareVersion: release.version, dateModified: release.date, releaseNotes: `${SITE}/changelog#v${release.version}`,
     downloadUrl: apps.map(([, { url }]) => url), softwareHelp: { '@type': 'CreativeWork', url: `${SITE}/docs` },
     isAccessibleForFree: true, offers: { '@type': 'Offer', price: 0, priceCurrency: 'USD' }, license: `${REPO}/blob/main/LICENSE`,
     publisher: { '@id': made['@id'] }, sameAs: [REPO],
@@ -172,12 +184,19 @@ const data = [
 ]
 const graph = nodes => JSON.stringify({ '@context': 'https://schema.org', '@graph': nodes }).replace(/</g, '\\u003c')
 
-/** Writes a page and its Markdown. The first page, without its middle, is the frame of all others. */
+/** Writes a page, its Markdown and the picture that stands beside a link to it.
+    The first page, without its middle, is the frame of all others. */
 const frame = read('site/index.html'), map = []
-function page(file, address, { title, about, nodes, main }) {
-  const name = address === '/' ? 'index' : address.slice(1)
+function page(file, address, { title, about, nodes, main, words }) {
+  const name = address === '/' ? 'index' : address.slice(1), picture = words ? `/cards/${name}.png` : '/og.png'
+  if (words) write(picture, card(words))
+  if (words && file !== 'docs/README.md' && file !== CHANGELOG) nodes.push({
+    '@type': 'TechArticle', headline: words, description: about, url: SITE + address, image: SITE + picture, inLanguage: 'en',
+    ...changed[file] && { dateModified: changed[file] }, author: made, publisher: { '@id': made['@id'] }, about: { '@id': `${SITE}/#spool` },
+  })
   write(`${name}.html`, fill(main ? frame.replace(/<main[^]*<\/main>/, () => main) : frame, {
-    ...facts, title: safe(title), about: safe(about), address: SITE + address, markdown: `/${name}.md`, data: graph(nodes),
+    ...facts, title: safe(title), about: safe(about), address: SITE + address, markdown: `/${name}.md`, data: graph(nodes), picture: SITE + picture,
+    'picture says': words ? `${safe(words)}, in Spool’s letters above its endless loop.` : 'Every tool in one loop. Beside it, sixty-four tools as beads on one endless loop.',
   }))
   write(`${name}.md`, toMarkdown(file))
   map.push({ address, day: changed[file] })
@@ -186,16 +205,16 @@ function page(file, address, { title, about, nodes, main }) {
 page('README.md', '/', { title: 'Spool: Claude Code, Codex, Grok and local models as one team', about, nodes: data })
 
 const link = (file, name, here) => `<a href="${pages.get(file)}"${file === here ? ' aria-current="page"' : ''}>${safe(name)}</a>`
-const paper = (here, { body, parts }) => {
+const paper = (here, { body, parts }, more = `<a href="${REPO}/edit/main/${here}">Change this page</a>`) => {
   const item = ({ file, name }) => `<li>${link(file, name, here)}${file === here && parts.length > 1 ? `<ul>${parts.map(([id, text]) => `<li><a href="#${id}">${safe(text)}</a></li>`).join('')}</ul>` : ''}</li>`
   return `<link rel="stylesheet" href="/docs.css">
 <main id="content" class="doc">
 <article>
 ${body}
-<p class="small end"><a href="${REPO}/edit/main/${here}">Change this page</a> <a href="${pages.get(here)}.md">Read it as Markdown</a></p>
+<p class="small end">${more} <a href="${pages.get(here)}.md">Read it as Markdown</a></p>
 </article>
 <nav class="pages" aria-label="Documentation">
-<ul>${item({ file: 'docs/README.md', name: 'All pages' })}${item({ file: 'site/agents.md', name: 'For agents' })}</ul>
+<ul>${item({ file: 'docs/README.md', name: 'All pages' })}${item({ file: 'site/agents.md', name: 'For agents' })}${item({ file: CHANGELOG, name: 'Changelog' })}</ul>
 ${list.map(({ subject, pages }) => `<p>${safe(subject)}</p><ul>${pages.map(item).join('')}</ul>`).join('\n')}
 </nav>
 </main>`
@@ -206,18 +225,39 @@ const texts = new Map(['site/agents.md', ...list.flatMap(({ pages }) => pages.ma
 for (const [file, text] of texts) {
   const address = pages.get(file), { title, about } = text
   page(file, address, {
-    title: title.includes('Spool') ? title : `${title} - Spool`, about, main: paper(file, text),
+    title: title.includes('Spool') ? title : `${title} - Spool`, about, main: paper(file, text), words: title,
     nodes: crumbs(['Spool', '/'], ...address === '/agents' ? [] : [['Documentation', '/docs']], [title, address]),
   })
 }
 /* The list of pages gets a line about each. */
 const front = toHtml('docs/README.md')
 page('docs/README.md', '/docs', {
-  title: 'Documentation - Spool', about: 'How to set up Spool, connect coding agents and models, give out jobs, watch them, keep keys safe and build on it.',
+  words: 'Documentation', title: 'Documentation - Spool', about: 'How to set up Spool, connect coding agents and models, give out jobs, watch them, keep keys safe and build on it.',
   main: paper('docs/README.md', { parts: [], body: front.body.replace(/<div class="scroll">[^]*?<\/table><\/div>/, () => list.map(({ subject, pages }) =>
     `<h2>${safe(subject)}</h2>\n<dl>${pages.map(({ file, name }) => `<dt>${link(file, name)}</dt><dd>${safe(texts.get(file).about)}</dd>`).join('')}</dl>`).join('\n')) }),
   nodes: crumbs(['Spool', '/'], ['Documentation', '/docs']),
 })
+
+/* Every version has an address of its own, on the page and in the feed. */
+const news = toHtml(CHANGELOG), entries = []
+news.body = news.body.replace(/<h3 id.*?><a.*?>(.*?)<\/a>/g, '<h3>$1')
+  .replace(/<h2 id.*?><a.*?>(v[\d.]+) \((.*?)\)<\/a><\/h2>([^]*?)(?=<h2|$)/g, (_, version, date, text) => {
+    const time = `${date}T00:00:00Z`, address = `${SITE}/changelog#${version}`
+    entries.push(`<entry><id>${address}</id><title>Spool ${version}</title><updated>${time}</updated><link href="${address}"/><content type="html">${safe(text.replace(/href="\//g, `href="${SITE}/`))}</content></entry>`)
+    return `<h2 id="${version}"><a href="#${version}">${version}</a> <time datetime="${date}">${long(date)}</time></h2>${text}`
+  })
+news.parts = [...news.body.matchAll(/<h2 id="(.*?)"/g)].map(([, version]) => [version, version])
+page(CHANGELOG, '/changelog', {
+  words: `New in Spool ${release.version}`, title: 'Changelog - Spool', about: news.about, main: paper(CHANGELOG, news, '<a href="/changelog.atom">Follow it as a feed</a>'),
+  nodes: crumbs(['Spool', '/'], ['Changelog', '/changelog']),
+})
+write('changelog.atom', `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+<id>${SITE}/changelog</id><title>What is new in Spool</title>${entries[0].match(/<updated>.*?<\/updated>/)[0]}
+<link href="${SITE}/changelog"/><link rel="self" href="${SITE}/changelog.atom"/><author><name>Ashlr</name></author>
+${entries.join('\n')}
+</feed>
+`)
 
 /* What the pages show, and the rest of the folder as it is. */
 const pictures = new Set([...pages.keys()].filter(file => file.endsWith('.md')).flatMap(file =>
@@ -228,7 +268,7 @@ for (const name of readdirSync(join(ROOT, 'site'))) {
 }
 
 /* For agents: a list of the pages, all of them in one file, and the skill where `npx skills add` looks. */
-const everything = [...pages.keys()].filter(file => file.endsWith('.md'))
+const everything = [...pages.keys()].filter(file => file.endsWith('.md') && file !== CHANGELOG)
 const full = everything.map(file => `<!-- ${SITE}${pages.get(file)} -->\n\n${toMarkdown(file).replace(/^>.*\n\n/, '')}`).join('\n\n')
 write('llms-full.txt', full)
 write('llms.txt', fill(read('site/llms.txt'), {

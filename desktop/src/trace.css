@@ -10,21 +10,13 @@
 .splitList{display:flex;flex-wrap:wrap;gap:5px 18px;margin:0;padding:0;list-style:none;font-size:12px;color:var(--soft);font-variant-numeric:tabular-nums}
 .splitList li{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
 .splitList i{width:9px;height:9px;border-radius:2.5px;background:var(--hover);box-shadow:inset 0 0 0 1px #0000000d}
-.splitList b{color:var(--ink)}
 .target{display:flex;min-width:0;overflow:hidden;white-space:nowrap;color:var(--soft)}
-.target span{overflow:hidden;text-overflow:ellipsis}
 
 .trace{margin-top:16px;display:flex;flex-direction:column;gap:20px}
-.traceTotal{display:grid;gap:10px}
-.traceTotal p{font-size:13px}
 .traceTotal p b{font-size:19px;font-weight:620;letter-spacing:-.4px;margin-right:2px}
 .trace h3{display:flex;align-items:center;gap:12px;font-size:13px;margin-bottom:7px}
 .trace h3>span:last-child:not(.status){font-size:12px;font-weight:430;color:var(--soft);letter-spacing:0}
-.traceCall,.record{border-top:1px solid var(--rule)}
-.traceCall>summary,.record>summary{display:flex;align-items:center;gap:10px;min-height:38px;padding:6px 2px;cursor:pointer;list-style:none;font-size:12.5px;color:var(--soft)}
-.traceCall>summary::-webkit-details-marker,.record>summary::-webkit-details-marker,.spentPanel summary::-webkit-details-marker{display:none}
-.traceCall[open]>summary>svg,.record[open]>summary>svg,.spentPanel details[open]>summary>svg{transform:rotate(90deg)}
-.traceCall>summary:hover,.record>summary:hover{color:var(--ink)}
+.traceCall>summary,.record>summary{display:flex;align-items:center;gap:8px;min-height:40px;padding:4px 2px;cursor:pointer;list-style:none;color:var(--soft)}
 .traceCall>summary .inlineName{color:var(--ink);font-weight:560}
 .traceCall>summary .blue{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .traceCall>summary .split{width:clamp(56px,24%,180px);height:6px;border-radius:3px}
@@ -35,10 +27,8 @@
 .steps ul{margin:0;padding:0;list-style:none;border-radius:6px}
 .steps li,.stepAxis{display:grid;grid-template-columns:var(--name) minmax(0,1fr) var(--took);align-items:center;position:relative}
 .steps li{height:24px;border-radius:5px}
-.steps li[aria-selected=true]{background:var(--hover)}
 .steps li>time{text-align:right;padding-right:6px;color:var(--ink)}
 .stepName{display:flex;align-items:center;gap:7px;min-width:0;padding:0 12px 0 6px;color:var(--text);white-space:nowrap}
-.stepName code{font-size:11.5px}
 .stepApp{flex-shrink:0;max-width:50%;overflow:hidden;text-overflow:ellipsis}
 .stepName em{display:inline-flex;align-items:center;gap:3px;font-style:normal;font-weight:540;font-size:11.5px}
 .stepTrack{position:relative;height:100%;background:linear-gradient(90deg,transparent calc(100% - 1px),var(--rule) 0) 0 0/var(--every) 100%}
@@ -47,25 +37,20 @@
 .stepTrack>i.open{border-radius:3px 0 0 3px;transition:width 1s linear}
 .stepAxis{height:20px;font-size:11px;color:var(--quiet)}
 .stepAxis>span{position:relative;height:100%}
-.stepAxis time{position:absolute;transform:translateX(-50%);white-space:nowrap}
 .stepAxis time:first-child{transform:none}
 .steps .callTip{top:0;transform:translate(var(--at),calc(-100% - 6px));overflow-wrap:anywhere}
 .steps .callTip.below{top:100%;transform:translate(var(--at),6px)}
-.steps .btn{margin-top:10px}
 .record>summary span{margin-left:auto;font-size:12px}
-.record .events{padding-left:20px}
+.record .events{padding-left:24px}
 
 .spentPanel{border:1px solid var(--rule);border-radius:12px;background:var(--paper)}
 .spentPanel>.splitList{padding:13px 18px;border-bottom:1px solid var(--rule)}
 .spentPanel summary{display:grid;grid-template-columns:minmax(110px,190px) minmax(0,1fr) 62px 14px;align-items:center;gap:12px;min-height:38px;padding:5px 14px 5px 18px;cursor:pointer;list-style:none;font-size:13px;color:var(--soft)}
-.spentPanel details+details{border-top:1px solid var(--rule)}
-.spentPanel summary:hover{background:var(--hover)}
 .spentPanel details:last-child:not([open]) summary{border-radius:0 0 11px 11px}
 .spentPanel summary .inlineName{color:var(--ink);white-space:nowrap}
 .spentPanel summary .split{height:12px}
 .spentPanel summary time{text-align:right;color:var(--ink)}
 .spentPanel details>.splitList{padding:2px 18px 14px}
-.timeSpent>.caption{margin-top:10px}
 .waste table{table-layout:fixed;white-space:normal}
 .waste th:nth-child(2){width:21%}
 .waste th:nth-child(3){width:68px}
@@ -74,10 +59,9 @@
 .waste td{vertical-align:top}
 .waste th:nth-child(3),.waste th:nth-child(4),.waste td:nth-child(3),.waste td:nth-child(4){text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 .wasteName{display:flex;gap:9px;color:var(--ink)}
-.wasteName>span{min-width:0}
 .wasteName svg{margin-top:2px;color:var(--quiet)}
 .wasteRuns{display:flex;flex-wrap:wrap;gap:2px 12px}
 .wasteRuns .link{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .waste .btn{margin-top:10px}
 
-@media(prefers-reduced-motion:reduce){.stepTrack>i.open{transition:none}}
+@media(prefers-reduced-motion:reduce){}

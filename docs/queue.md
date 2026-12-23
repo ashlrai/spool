@@ -1,4 +1,4 @@
-# Give out jobs
+# Give jobs to your coding agents
 
 Write down what you want and how to tell that it is done. Spool finds someone to
 do it, checks the result and keeps it as a patch. You can add jobs at any time, and
@@ -49,7 +49,7 @@ the same job again changes nothing. A changed job needs a new ID.
 ## Keep going for hours
 
 ```sh
-spool queue work --all-in --live --learn --jobs 3 --for-seconds 28800
+spool queue work --all-in --live --learn --for-seconds 28800
 ```
 
 This takes new jobs for eight hours and up to three at a time. When all plans are
@@ -59,8 +59,10 @@ up, it finishes what it began. To have a next shift each time, [keep it
 running](#keep-it-running).
 
 While the answer of an agent is checked, that agent already works on the next job. So
-`--jobs` can be higher than the number of calls your accounts allow at once, as far as
-your computer has room for the checks.
+agents have work as long as jobs wait. By default they work on as many jobs at once as
+your pool has places, the `slots` of all accounts together. `--jobs 3` allows fewer. As
+many jobs again can be checked meanwhile. If more of them wait for your computer, nothing
+new begins, because another answer would only wait too.
 
 Whoever can write to the queue decides which programs run as checks and which files
 leave this computer. Keep the pool to yourself. Read [what all-in may
@@ -91,7 +93,7 @@ A shift ends with its time, with its terminal and when the computer restarts. To
 until you say stop, run these next to your `pool.json`:
 
 ```sh
-spool service start queue work --all-in --live --learn --jobs 6
+spool service start queue work --all-in --live --learn
 spool service start improve run improve.json
 spool service status
 ```
@@ -210,8 +212,9 @@ name the pool with `--pool`.
 | Status | What it means | What to do |
 | --- | --- | --- |
 | `already_passing` | The check passed before anyone started | Write a check that fails without the change |
-| `blocked` with `no_eligible_route` | Nobody may or can take it | Ask for each worker's reason: `spool plan .spool/queue/jobs/ID/mission.json --all-in --live` |
+| `blocked` with `no_eligible_route` | Nobody may or can take it | `spool queue status ID` gives the reason of each worker. Repair that. If you edited `pool.json`, add the job with a new ID. Otherwise do the same as for `paused` |
 | `blocked` with `disk_full` | The computers that could take it have no space left | [See what takes the space](storage.md). It goes on by itself once there is room |
+| `blocked` with `signed_out` | An agent that could take it is signed out | Sign in to it there, then run `spool access --refresh`. A running queue also finds out by itself, after about ten minutes |
 | `paused` | It waits for capacity | With `--for-seconds` it goes on by itself. Otherwise start `queue work` again later |
 | `failed` | No attempt passed the check, or the budget is used up | Read `spool trace q-ID`, then write a better goal or a larger budget |
 | `held` | The check itself broke, or a file changed | Repair that, then `spool queue retry ID` |
@@ -253,7 +256,12 @@ spool compute --cores 8
 
 This lets them use eight cores from now on, and `auto` goes back to the usual share.
 **Spool** in the answer says how many are in use, how many always stay free and whether
-work waits. `spool check --jobs 4` uses its own four cores and waits for nobody.
+work waits. In the app this is the first line of the page Compute, with the number to choose
+beside it. `spool check --jobs 4` uses its own four cores and waits for nobody.
+
+A model server can hold much memory long after its last answer. If one that Spool knows,
+such as Ollama, did not work for two hours, `spool compute` names it and says how to get
+the memory back. The samples of a shift tell. Spool itself stops no server.
 
 ## Learn from results
 
@@ -266,21 +274,33 @@ decides who gets the next one:
   twice as long as the best goes after the others. An agent without such a job counts
   like the best, to get a chance. So does one with a failure among fewer than five jobs.
 - **A job can wait for a busy agent** that should still deliver before the free one. If
-  that agent takes much longer than usual, the free one gets the job after all.
+  that agent takes much longer than usual, the free one gets the job after all. What a
+  [loop of improvements](improve.md) writes does not wait for a quicker one, because
+  nobody waits for it. A free plan or credit takes it at once, if at least half of its
+  lately finished jobs of this kind went well.
 - **What failed its check goes to the best.** In all-in mode, whoever does best at such
   jobs alone gets the next attempt, if a call costs no more than one of the first agent.
+- **An agent goes on with the model that did best.** This holds for one whose command names
+  no exact model: none at all, or a family such as `opus` or `gemini-neon`. It keeps to the
+  models and efforts that its tool lists. One in `pool.json` such as `gpt-6.2-sol` stays.
+- **One such job in 20 tries something new**, such as a model that came out today. It
+  changes one thing at a time: the model, or the effort by one step. Judging and other
+  urgent jobs are left out. After 5 tries Spool compares, and what takes more than twice
+  as long as the best gets no more. After 20 tries it counts like everything else.
 
 A job went well when its check passed. In a [loop of improvements](improve.md) its change
-must not have broken the project either, and each language is a `family` of its own.
+must not have broken the project either, nor had a fault that somebody had to repair, and
+each language is a `family` of its own.
 
-None of this moves a job past a limit or to a paid API you did not allow. Spool leaves out
-what says nothing about an agent: a used-up plan, a refusal, an unknown end, a job with a
-note or one you sent back, and an attempt that already had help from a failed check. An
-agent counts by its name and model. A new model begins anew, another limit in the pool
-changes nothing. An agent that got the longer jobs of a `family` still looks slower than
-it is.
+None of this moves a job past a limit, to a paid API you did not allow or from a plan to a
+[model of your own](all-in.md#models-of-your-own). Spool leaves out what says nothing about
+an agent: a used-up plan, a refusal, an unknown end, a job with a note or one you sent
+back, and an attempt that already had help from a failed check. An agent counts by its name
+and model. A new model begins anew, another limit in the pool changes nothing. An agent
+that got the longer jobs of a `family` still looks slower than it is.
 
-**Why** in `spool queue status ID` says in one sentence what decided. **Learned** there
+**Why** in `spool queue status ID` says what decided, with the model and its effort: what
+gets a try, or what took over and how it did before and after. **Learned** there
 means that somebody went after the others for being slow. The history stays on this
 computer.
 

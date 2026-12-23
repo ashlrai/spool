@@ -1,9 +1,9 @@
 //! One operator view. Probe first, then take a single capacity snapshot for
 //! the queue, workers, coupled actions and next-hour estimates.
 use crate::{
-    Permissions, access, health, holdings, integrations, meter,
-    models::name,
-    pace, queue, report, show,
+    Permissions, health, holdings, integrations, meter,
+    models::{name, pick},
+    pace, queue, report, show, sign_ins,
     spec::{Map, Pool},
     store::{Ledger, now},
     upkeep,
@@ -165,6 +165,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     };
     let probes = health::inspect(
         pool,
+        state,
         p,
         pool.resources.keys().filter(|key| {
             let r = &pool.resources[*key];
@@ -185,7 +186,8 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     )?;
     let ledger = Ledger::load(state)?;
     let at = now();
-    let usage = meter::snapshot(pool, &ledger, at, collectors)?;
+    let mut usage = meter::snapshot(pool, &ledger, at, collectors)?;
+    crate::leftover::add_report(pool, state, &mut usage);
     let doctor = health::diagnose(pool, p, &probes, &ledger, at)?;
     let queue = queue::activity(
         state,
@@ -196,8 +198,8 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let mut workers = Map::new();
     let mut available = Map::new();
     let mut disabled = Map::new();
-    let signed_out = access::signed_out(pool, state);
-    let accounts = holdings::list(
+    let signed_out = sign_ins::needed(pool, &ledger);
+    let mut accounts = holdings::list(
         pool,
         &ledger,
         &usage,
@@ -205,6 +207,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         &doctor["resources"],
         &crate::vault::has,
     );
+    pick::offer(pool, &ledger, &mut accounts);
     let mut uses = name::fleet(pool, &ledger);
     // A model on a computer of one's own has none.
     let account = |group: &String| {
@@ -303,13 +306,13 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         "windows":usage["windows"],"groups":usage["groups"],
         "recovery_windows":crate::quota::recovery::Policy::supported_windows(pool),
         "model_sources":pool.model_sources.keys().collect::<Vec<_>>(),
+        "leftover":usage["leftover"],
         "pending_reservations":ledger.pending.len(),"workers":workers,"disabled_workers":disabled,
         "actions":pool.actions,"eligible_actions":actions,"mix":mix,"next":next,"message":message,
         "updates":upkeep::tools::waiting(state, pool),
     });
-    for (id, row) in snapshot["windows"].as_object_mut().into_iter().flatten() {
-        // Whether Spool reads it, or waits until another program does.
-        row["reads"] = json!(meter::collected(pool, id));
+    if let Some(failed) = usage.get("failed") {
+        snapshot["failed"] = failed.clone();
     }
     snapshot["queue"] = queue;
     if !opts.jobs {

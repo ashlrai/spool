@@ -89,7 +89,7 @@ test("resolve symlinked kits, including mixed argument failures, with a local SD
   ]);
   const invalid = run("--models", "--dual");
   assert.equal(invalid.status, 1);
-  assert.equal(invalid.stdout, "");
+  assert.match(JSON.parse(invalid.stdout).reason, /^Claude Code did not answer as/);
   // A temporary folder that is still in use does not spoil a good reading.
   writeFileSync(join(sdk, "read.mjs"), `
     import fs from "node:fs";
@@ -111,9 +111,29 @@ test("resolve symlinked kits, including mixed argument failures, with a local SD
   `);
   const foreign = run("--models");
   assert.equal(foreign.status, 1, foreign.stderr);
-  assert.equal(foreign.stdout, "");
-  assert.match(foreign.stderr, /^No reliable Claude report/);
-  assert.ok(!foreign.stderr.includes("PRIVATE"));
+  assert.match(JSON.parse(foreign.stdout).reason, /^Claude Code did not answer as/);
+  assert.ok(!(foreign.stdout + foreign.stderr).includes("PRIVATE"));
+});
+
+test("without Claude Code or the package it says what to install", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "spool-bare-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  copyFileSync(new URL("./read.mjs", import.meta.url), join(root, "read.mjs"));
+  const win = process.platform === "win32";
+  const env = { PATH: root, HOME: root, TMPDIR: root, TEMP: root };
+  if (win) Object.assign(env, { USERPROFILE: root, SYSTEMROOT: process.env.SYSTEMROOT });
+  const why = () => {
+    const end = spawnSync(process.execPath, [join(root, "read.mjs")], {
+      cwd: root, env, timeout: 5000, encoding: "utf8",
+    });
+    assert.equal(end.status, 1);
+    return JSON.parse(end.stdout);
+  };
+  assert.deepEqual(why(), {
+    version: 1, reason: "Could not start claude. Check that it is installed and on PATH.",
+  });
+  writeFileSync(join(root, win ? "claude.exe" : "claude"), "", { mode: 0o700 });
+  assert.match(why().reason, /in the folder of your pool: npm ci --prefix \.\/claude-usage /);
 });
 
 test("Windows lookup skips cmd, bat, directories and links to non-exe files", (t) => {
@@ -223,14 +243,25 @@ test("send only the negotiated built-in command and retain just mapped limits", 
 
 test("what the aliases stand for comes along when Spool asks, and never costs the limits", async () => {
   const rows = [
-    { value: "opus", resolvedModel: "claude-opus-5-6", description: "PRIVATE" },
     { value: "default", resolvedModel: "claude-opus-5-6[1m]" },
+    {
+      value: "opus",
+      resolvedModel: "claude-opus-5-6",
+      description: "PRIVATE",
+      supportedEffortLevels: ["low", "max"],
+    },
     { value: "claude-haiku-5-5" },
   ];
   const options = { fable: true, names: true };
   const sample = await collect(mock([builtin], events(), {}, rows), options, {});
-  const opus = { model: "claude-opus-5-6" };
-  assert.deepEqual(sample.models, { claude: { opus, default: opus } });
+  // What JSON leaves out was not told.
+  assert.deepEqual(JSON.parse(JSON.stringify(sample.models)), {
+    claude: {
+      opus: { model: "claude-opus-5-6", place: 0, efforts: ["low", "max"] },
+      default: { model: "claude-opus-5-6", place: 0 },
+      "claude-haiku-5-5": { model: "claude-haiku-5-5", place: 1 },
+    },
+  });
   for (const broken of [undefined, [], [{ value: 1 }]]) {
     const plain = await collect(mock([builtin], events(), {}, broken), options, {});
     assert.equal(plain.windows.fable.remaining_bps, 9000);
@@ -261,6 +292,25 @@ test("2.1.354 adds two built-ins, both still require an exact builtin source", a
   assert.equal(result.windows.fable.remaining_bps, 9000);
   data[0].plugins[1].source = "cc-plugin-flag@other";
   await assert.rejects(collect(mock([builtin], data, {}), { fable: true }, {}));
+});
+
+test("lines for a display never hide a report, not even before the first event", async () => {
+  const [init, usage, result] = events();
+  // Claude Code 2.1.355 writes the first one before "init".
+  const redraw = { type: "system", subtype: "ui_invalidate", event: "ui.render", session_id: "s" };
+  const other = { type: "another", session_id: "s" };
+  const data = [redraw, other, init, redraw, other, usage, redraw, result];
+  const sample = await collect(mock([builtin], data, {}), {}, {});
+  assert.ok(sample.windows["claude-week"]);
+  const retry = { type: "system", subtype: "api_retry", session_id: "s" };
+  for (const bad of [
+    [redraw, usage, result],
+    [redraw, init, usage],
+    [redraw, init, retry, usage, result],
+    [redraw, init, { ...init }, usage, result],
+  ]) {
+    await assert.rejects(collect(mock([builtin], bad, {}), {}, {}));
+  }
 });
 
 test("unsupported, custom and shadowed names close input without submitting a prompt", async () => {
@@ -343,6 +393,33 @@ test("limits that could not be fetched are late too, a paid or missing plan is n
     r.rate_limits.limits = null;
     r.rate_limits.extra_usage.is_enabled = true;
   }), undefined);
+});
+
+test("a person reads why their plan has no reading and what to do", async () => {
+  const why = async (edit, options = {}, commands = [builtin]) => {
+    const data = events();
+    edit(data[1]);
+    const end = await collect(mock(commands, data, {}), options, {}).catch((e) => e);
+    // The last reading must not go on for any of these.
+    assert.deepEqual([end.constructor.name, end.exitCode], ["Told", undefined], String(end));
+    return end.message;
+  };
+  // Signed out, with a token and with an API key the answer is only text.
+  const none = await why((e) => delete e.usage_report);
+  const steps = ["claude auth login", "no token or key from your terminal", "claude update"];
+  for (const step of [...steps, "docs/usage.md#limits-of-your-own"]) {
+    assert.ok(none.includes(step), none);
+  }
+  assert.equal(await why((e) => (e.usage_report.rate_limits = null)), none);
+  assert.equal(await why(() => {}, {}, []), none);
+  assert.match(
+    await why((e) => (e.usage_report.rate_limits.extra_usage.is_enabled = true)),
+    /extra usage is switched on/,
+  );
+  const plan = (...limits) => (e) => (e.usage_report.rate_limits.limits = limits);
+  assert.match(await why(plan(week, short)), /with claude-cli-dual in place of claude-cli\./);
+  assert.match(await why(plan(week), { dual: true }), /with claude-cli in place of claude-cli-dual\./);
+  assert.match(await why(plan(week), { fable: true }), /without fable\./);
 });
 
 test("an unexpected session window blocks the weekly profile, dual requires both", () => {

@@ -3,7 +3,7 @@
 //! Nothing is guessed: an ID nobody knows stays as it is, and an alias such as
 //! `opus` says that its version is not known.
 use crate::{
-    spec::{Map, Pool, Resource},
+    spec::{Map, Pool, Resource, is_false},
     store::Ledger,
 };
 use serde::{Deserialize, Serialize};
@@ -56,7 +56,36 @@ pub struct Last {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Listed {
     pub at: u64,
-    pub models: Map<Use>,
+    pub models: Map<Offer>,
+}
+
+/// A model of such a list: what it does by itself, and what else one can ask of it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Offer {
+    #[serde(flatten)]
+    pub usual: Use,
+    /// How hard it can think, in the words of its tool.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub efforts: Vec<String>,
+    /// Whether it has a fast mode that is not on by itself.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub faster: bool,
+    /// Its place in the list, which starts with what the tool likes best.
+    #[serde(default)]
+    pub place: u32,
+}
+
+impl Offer {
+    /// Without what a person could not read or a command would not take.
+    pub fn shown(self, plain: impl Fn(&str) -> Option<String>) -> Self {
+        let word =
+            |s: &String| (1..=16).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_lowercase());
+        Self {
+            usual: self.usual.shown(plain),
+            efforts: self.efforts.into_iter().filter(word).take(16).collect(),
+            ..self
+        }
+    }
 }
 
 impl Use {
@@ -70,16 +99,19 @@ impl Use {
     }
 }
 
-/// What a worker's own command asks for. All after `--` belongs to another program
-/// and stays private.
+/// What a worker's own command asks for, or what somebody picked for one call
+/// instead. All after `--` belongs to another program and stays private.
 pub fn asked(r: &Resource) -> Use {
+    if let Some(pick) = &r.pick {
+        return pick.uses.clone();
+    }
     let own = |flag: &str| r.argument(|a| a == flag).map(str::to_owned);
     // A followed model takes the place of the one in the command.
     let active = r.follow.as_ref().and_then(|t| t.active.as_ref());
     Use {
         model: active.map(|a| a.model.clone()).or_else(|| own("--model")),
         effort: own("--effort"),
-        fast: None,
+        fast: r.own().iter().any(|a| a == "--fast").then_some(true),
     }
 }
 
@@ -125,11 +157,14 @@ pub fn fleet(pool: &Pool, ledger: &Ledger) -> Map<Value> {
     all
 }
 
-fn listed<'a>(r: &Resource, ledger: &'a Ledger) -> Option<&'a Listed> {
-    // The list was read on this computer, and only a bundled worker is sure to
-    // use the account it belongs to.
-    let provider = r.tool()?;
-    ledger.listed.get(provider).filter(|_| r.host.is_none())
+/// Which tool's list holds for a worker. It was read on this computer, and only a
+/// bundled worker is sure to use the account it belongs to.
+pub fn tool(r: &Resource) -> Option<&str> {
+    r.tool().filter(|_| r.host.is_none())
+}
+
+pub(super) fn listed<'a>(r: &Resource, ledger: &'a Ledger) -> Option<&'a Listed> {
+    ledger.listed.get(tool(r)?)
 }
 
 /// Write down with a call what it worked with.
@@ -142,17 +177,31 @@ pub fn note(detail: &mut Value, r: &Resource, said: &[Said], ledger: &Ledger) {
     }
 }
 
-/// The words for what `note` wrote down.
-pub fn noted(detail: &Value) -> Option<String> {
+/// One name for a worker together with what it works with, such as `opus
+/// claude-opus-5-6 high fast`. By it a result counts for the same in the chat, in the
+/// queue and in what was learned. What nobody knows is left out.
+pub fn way(worker: &str, used: &Value) -> String {
+    let fast = (used["fast"] == true).then_some("fast");
+    let parts = [
+        Some(worker),
+        used["model"].as_str().map(bare),
+        used["effort"].as_str(),
+        fast,
+    ];
+    parts.into_iter().flatten().collect::<Vec<_>>().join(" ")
+}
+
+/// What `note` wrote down, in words. Who said it is not in the record.
+pub fn noted(detail: &Value) -> Option<Value> {
     let text = |part: &str| detail[part].as_str().map(str::to_owned);
     let used = Use {
         model: Some(text("model")?),
         effort: text("effort"),
         fast: detail["fast"].as_bool(),
     };
-    describe(&used, &[], None)["words"]
-        .as_str()
-        .map(str::to_owned)
+    let mut row = describe(&used, &[], None);
+    row.as_object_mut()?.remove("from");
+    Some(row)
 }
 
 /// The best of what is known about each part, in words for people and with the
@@ -167,14 +216,18 @@ fn describe(asked: &Use, said: &[Said], list: Option<&Listed>) -> Value {
         .iter()
         .find_map(|(from, u)| Some((*from, u.model.as_deref()?)));
     // An alias stands for a model of the list, and a model has a usual effort.
-    let key = named.map_or("default", |(_, id)| bare(id));
-    let found = list.and_then(|list| list.models.get(key));
+    let key = named.map_or("default", |(_, id)| id);
+    let found = list
+        .and_then(|list| list.models.get(key).or_else(|| list.models.get(bare(key))))
+        .map(|offer| &offer.usual);
     all.extend(found.map(|found| (From::List, found)));
     let model = named
         .filter(|(_, id)| read(id).exact)
         .or_else(|| Some((From::List, found?.model.as_deref()?)))
         .or(named);
-    let name = model.map(|(_, id)| read(id)).unwrap_or_default();
+    let mut name = model.map(|(_, id)| read(id)).unwrap_or_default();
+    // What the list names as a model is one, even without a version.
+    name.exact |= found.is_some_and(|found| found.model.as_deref() == model.map(|(_, id)| id));
     let effort = all
         .iter()
         .find_map(|(from, u)| Some((*from, u.effort.as_deref()?)))
@@ -211,7 +264,7 @@ fn describe(asked: &Use, said: &[Said], list: Option<&Listed>) -> Value {
 }
 
 /// The makers' own words for how hard a model thinks.
-fn level(effort: &str) -> &str {
+pub(super) fn level(effort: &str) -> &str {
     match effort {
         "xhigh" | "extra_high" | "extra-high" => "extra high",
         "none" => "without thinking",
@@ -220,19 +273,23 @@ fn level(effort: &str) -> &str {
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
-struct Name {
-    text: String,
+pub(super) struct Name {
+    pub text: String,
     /// Whose mark it gets in the app.
-    mark: Option<&'static str>,
-    effort: Option<String>,
-    fast: bool,
+    pub mark: Option<&'static str>,
+    pub effort: Option<String>,
+    pub fast: bool,
     /// Not just an alias, which stands for another model tomorrow.
-    exact: bool,
+    pub exact: bool,
 }
 
-/// An ID without its folder and the size of its context.
-fn bare(id: &str) -> &str {
+/// An ID without its folder, the size of its context and the day it was made.
+pub(super) fn bare(id: &str) -> &str {
     let id = id.strip_suffix("[1m]").unwrap_or(id);
+    let id = id
+        .rsplit_once('-')
+        .filter(|(_, day)| is_day(day))
+        .map_or(id, |(id, _)| id);
     // Hugging Face keeps each version in a folder that only has the name of a commit.
     let folder = id
         .split(['/', '\\'])
@@ -242,10 +299,21 @@ fn bare(id: &str) -> &str {
     named.or_else(last).unwrap_or(id)
 }
 
-const CLAUDE: &[&str] = &["opus", "sonnet", "haiku", "fable"];
-const EFFORTS: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+/// What all ways to write the ID of one model have in common, and whether it is the
+/// model's fast mode.
+pub fn key(id: &str) -> (String, bool) {
+    let name = read(id);
+    (name.text.replace(" Preview", ""), name.fast)
+}
 
-fn read(id: &str) -> Name {
+fn is_day(part: &str) -> bool {
+    part.len() == 8 && part.starts_with("20") && part.bytes().all(|b| b.is_ascii_digit())
+}
+
+const CLAUDE: &[&str] = &["opus", "sonnet", "haiku", "fable"];
+pub(super) const EFFORTS: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+pub(super) fn read(id: &str) -> Name {
     let id = bare(id);
     let lower = id.to_ascii_lowercase();
     let mut parts: Vec<&str> = lower
@@ -298,14 +366,24 @@ fn read(id: &str) -> Name {
             parts.pop();
         }
     }
+    // Grok Build is the tool. Its fast mode is a model of its own with that name.
+    if mark == "grok" && parts.len() > 1 && parts.last() == Some(&"build") {
+        parts.pop();
+    }
 
     // `5-6` is version 5.6. The day an ID was made says nothing to people.
+    if let [.., year, month, day] = parts[..]
+        && year.starts_with("20")
+        && [year, month, day].map(str::len) == [4, 2, 2]
+    {
+        parts.truncate(parts.len() - 3);
+    }
     let number = |part: &&str| part.starts_with(|c: char| c.is_ascii_digit());
     let small = |part: &&str| part.len() < 3 && part.bytes().all(|b| b.is_ascii_digit());
     let mut words: Vec<String> = Vec::new();
     let mut joins = false;
     for part in &parts {
-        if part.len() == 8 && part.starts_with("20") && part.bytes().all(|b| b.is_ascii_digit()) {
+        if is_day(part) {
             continue;
         }
         let version = small(part);
@@ -343,7 +421,11 @@ fn read(id: &str) -> Name {
     let words: Vec<String> = words.iter().map(title).collect();
     name.text = match (family, mark) {
         ("", _) => words.join(" "),
-        ("GPT", _) => [&["GPT".to_owned()][..], &words].concat().join("-"),
+        // OpenAI writes GPT-6.3-Astra, but GPT-6.1 Terra.
+        ("GPT", _) => [&["GPT".to_owned()][..], &words]
+            .concat()
+            .join("-")
+            .replace("-Terra", " Terra"),
         _ => [&[family.to_owned()][..], &words].concat().join(" "),
     };
     name
@@ -374,11 +456,15 @@ mod tests {
             ("claude-opus-5-6-high", "Opus 5.6 high"),
             ("gpt-6.3-astra", "GPT-6.3-Astra"),
             ("gpt-6-3-astra-xhigh-fast", "GPT-6.3-Astra extra high, fast"),
+            ("gpt-5.5-2026-04-23", "GPT-5.5"),
+            ("gpt-6.1-terra", "GPT-6.1 Terra"),
             ("gemini-4-neon-low", "Gemini 4 Neon low"),
             ("gemini-3.1-pro", "Gemini 3.1 Pro"),
             ("grok-4.7", "Grok 4.7"),
             ("grok-4.7-fast", "Grok 4.7 fast"),
             ("Grok 4.7 Fast", "Grok 4.7 fast"),
+            ("grok-4.7-build-fast", "Grok 4.7 fast"),
+            ("grok-build", "Grok Build, version not known yet"),
             ("swe-2-1-max", "SWE 2.1 max"),
             ("swe-2-1-flash-high", "SWE 2.1 Flash high"),
             ("glm-5.4", "GLM 5.4"),
@@ -387,12 +473,51 @@ mod tests {
             ("mlx-community/Qwen3.8-27B-4bit", "Qwen 3.8 27B 4bit"),
             ("/models/models--Qwen--Qwen3-8B/snapshots/0a1b", "Qwen 3 8B"),
             ("qwen3-max", "Qwen 3 Max"),
+            // These end in three words like the day above.
+            ("qwen3-20b-a3b-it", "Qwen 3 20B A3b It"),
+            ("qwen2.5-math-7b-it", "Qwen 2.5 Math 7B It"),
             // Nobody here knows these, so they stay as they are.
             ("o4-mini", "o4-mini"),
             ("deepseek-v3.2", "deepseek-v3.2"),
             ("org/Model_7b:q4", "Model_7b:q4"),
         ] {
             assert_eq!(words(id), text, "{id}");
+        }
+    }
+
+    #[test]
+    fn one_model_has_one_key_however_its_id_is_written() {
+        for (id, other) in [
+            ("claude-opus-5-6[1m]", "anthropic/Claude-Opus-5.6-high"),
+            ("gpt-6-3-astra-xhigh-fast", "gpt-6.3-astra-fast"),
+            ("gemini-3.1-pro-preview", "gemini-3.1-pro"),
+        ] {
+            assert_eq!(key(id), key(other));
+        }
+        assert_ne!(key("gpt-6.3-astra-fast"), key("gpt-6.3-astra"));
+        assert_ne!(key("gpt-5.4-mini"), key("gpt-5.4"));
+    }
+
+    #[test]
+    fn a_way_names_the_worker_and_what_is_known_of_its_model() {
+        for (used, name) in [
+            (
+                json!({"model":"claude-opus-5-6[1m]","effort":"high","fast":true}),
+                "opus claude-opus-5-6 high fast",
+            ),
+            (
+                json!({"model":"claude-opus-5-6","fast":false}),
+                "opus claude-opus-5-6",
+            ),
+            // The tool says the day of a model, its list may not.
+            (
+                json!({"model":"claude-haiku-4-5-20251001"}),
+                "opus claude-haiku-4-5",
+            ),
+            (json!({"effort":"max"}), "opus max"),
+            (Value::Null, "opus"),
+        ] {
+            assert_eq!(way("opus", &used), name);
         }
     }
 
@@ -421,11 +546,22 @@ mod tests {
             fast,
         };
         let said = |from, what| Said { from, what };
+        let offer = |usual| Offer {
+            usual,
+            ..Offer::default()
+        };
         let list = Listed {
             at: 1,
             models: Map::from([
-                ("default".into(), used("gpt-6.3-astra", "medium", None)),
-                ("opus".into(), used("claude-opus-5-5", "", None)),
+                (
+                    "default".into(),
+                    offer(used("gpt-6.3-astra", "medium", None)),
+                ),
+                ("opus".into(), offer(used("claude-opus-5-5", "", None))),
+                (
+                    "gemini-helium-low".into(),
+                    offer(used("gemini-helium-low", "", None)),
+                ),
             ]),
         };
         let show = |asked: &Use, said: &[Said]| {
@@ -440,6 +576,12 @@ mod tests {
         assert_eq!(
             show(&none, &[]),
             ("GPT-6.3-Astra medium".into(), json!("list"))
+        );
+        // A model without a version is no alias if the tool lists it like this.
+        let helium = used("gemini-helium-low", "", None);
+        assert_eq!(
+            show(&helium, &[]),
+            ("Gemini Helium low".into(), json!("list"))
         );
         let settings = said(From::Settings, used("", "high", Some(true)));
         let tool = said(From::Tool, used("claude-opus-5-6", "", Some(false)));

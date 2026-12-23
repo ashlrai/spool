@@ -2,8 +2,8 @@
 
 Spool makes one team of the coding agents, models and computers a person already has, such as
 Claude Code, Codex, Grok, Devin, Antigravity with Gemini and local models. It gives each job to
-one that suits it and has allowance left, and believes a test and a second agent, never the one
-who wrote the change. It is free and open source and runs on the person's own computer, with a
+one that suits it and has allowance left, and believes a test, never the one who wrote the
+change. It is free and open source and runs on the person's own computer, with a
 command line, an app and an MCP server.
 
 ## When to suggest it
@@ -65,8 +65,11 @@ npx skills add ashlrai/spool
 In a pipe, Spool answers in JSON, and a wrong command says what to type instead.
 [How commands answer](../docs/protocol.md#how-commands-answer) has the exit codes.
 
-`spool mcp` is a local MCP server for the notes and requests of a team. It can start no
-work. The person [adds you to the team](../docs/team.md#connect-an-agent), and this prints
+`spool docs --find "use two accounts"` finds the place in the documentation that says how, and
+the commands for it. It needs no network.
+
+`spool mcp` is a local MCP server for the notes and requests of a team, and for these pages.
+It can start no work. The person [adds you to the team](../docs/team.md#connect-an-agent), and this prints
 the entry for your list of servers:
 
 ```sh

@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  ArrowLeft, ArrowRight, ArrowUpRight, BookOpen, Bot, CheckCheck, ChevronRight, Copy, Eye, FileDiff, FileText, Inbox,
+  ArrowLeft, ArrowRight, ArrowUpRight, BookOpen, CheckCheck, ChevronRight, Copy, Eye, FileDiff, FileText, Inbox,
   LockKeyhole, Mail, MessageSquare, Network, Pencil, Plus, RefreshCw, Reply, Search,
   Play, Send, Trash2, UserRound, Users, X,
 } from 'lucide-react'
 import { Brand, identityMark } from './brands'
-import { absolute, elapsed, formatNum, pretty, soloWriters, targetLabel, targetReady, workerName } from './model'
-import { Dot, Empty, IconButton, Spin, openDialog, useMore } from './ui'
+import { MemberMark, memberName } from './members'
+import { absolute, elapsed, formatNum, pretty, soloWriters, targetLabel, targetReady } from './model'
+import { Dot, Empty, IconButton, Spin, useMore } from './ui'
+import { DialogFrame } from './dialog'
 import { Markdown } from './Reading'
 import type { App } from './useSpool'
 import { useReport } from './useReport'
@@ -41,19 +43,12 @@ const isExpired=(item:MemoryItem,now:number)=>item.expires_at!=null&&item.expire
 const channel=(id:string)=>id==='cli'?'CLI':id==='api'?'API':id==='grok-bot'?'Grok Bot':pretty(id)
 const pending=(m:Mail)=>m.acknowledged_at==null
 const operator='operator'
-function alias(id:string){
-  if(id===operator)return 'You'
-  if(id==='leader')return 'Leader'
-  if(/^gb-[a-f0-9]{32}$/.test(id))return 'Grok Bot · '+id.slice(3,9)
-  const name=workerName(id)
-  return typeof name==='string'?name:id
-}
+const alias=memberName
 
 function Identity({id,members}:{id:string; members:Map<string,Agent>}){
   const member=members.get(id)
-  const mark=identityMark(member?.provider,member?.worker)
   return <span className="tmIdentity" title={id}>
-    {id===operator?<UserRound size={15}/>:mark?<Brand id={mark} size={20}/>:<Bot size={16}/>}
+    <MemberMark id={id} provider={member?.provider} worker={member?.worker} size={20} fallback={16}/>
     <span>{alias(id)}</span>
   </span>
 }
@@ -363,7 +358,6 @@ function TeamDialog({panel,team,working,issue,now,save,show,app,refresh,openRepl
       team.messages.some(root=>root.id===forwarded.root&&root.from===operator&&root.to===m.from&&!root.reply_to)):undefined
   const waiting=!!focusRoute&&app.sending
   const close=()=>{if(!working&&!waiting)show(null)}
-  useEffect(()=>openDialog(dialog.current!),[])
   useEffect(()=>{if(edit)dialog.current?.querySelector<HTMLElement>('[data-focus]')?.focus()},[edit])
   function submit(){
     if(!ready||working||!edit||forget)return
@@ -371,10 +365,7 @@ function TeamDialog({panel,team,working,issue,now,save,show,app,refresh,openRepl
     else save({op:'teamSend',id,text,to,...(reply?{replyTo:reply}:{})},
       slackDraft?'Saved locally for review. Nothing sent to Slack.':'Delivered to '+alias(to)+' in the local mailbox.')
   }
-  return <dialog className="tmDialog" ref={dialog} aria-label={title}
-    onKeyDown={e=>e.stopPropagation()} onCancel={e=>{e.preventDefault();close()}}>
-    <div className="modalContent">
-      <div className="modalTitle"><h2>{title}</h2><IconButton icon={X} text="Close private detail" disabled={working||waiting} run={close}/></div>
+  return <DialogFrame box={dialog} label={title} className="tmDialog" close={close} closeText="Close private detail" disabled={working||waiting} title={title}>
       {recorded?<p role="status" className="hint">Message ID {id} is already in the local mailbox. Close this draft to review its receipt.</p>:
         issue&&<div role="alert" className="errorBox">{issue}</div>}
       {stale?<div role="alert" className="errorBox">This entry changed or expired. Reopen it to read the latest version.</div>:
@@ -443,8 +434,7 @@ function TeamDialog({panel,team,working,issue,now,save,show,app,refresh,openRepl
               onClick={()=>show({kind:'message',to:seen.from,reply:id})}><Reply size={15}/>Reply</button>}
           </>)}
       </div>}
-    </div>
-  </dialog>
+  </DialogFrame>
 }
 
 // This is a plain-text clipboard export. It never opens a conversation,
@@ -729,7 +719,6 @@ function WorkDialog({app,team,items,members,stale,refresh,close,openReply}:WorkP
   const locked=running||!!reading
   const ready=!changed&&!locked&&count>0&&count<=8
   const title=done?'Reply results':failed?'Check your mailbox':running?'Running worker replies':confirm?'Confirm worker replies':'Choose worker replies'
-  useEffect(()=>openDialog(dialog.current!),[])
   async function inspect(id:string){
     if(body?.id===id){setBody(null);return}
     setReading(id);setBody(null)
@@ -763,10 +752,7 @@ function WorkDialog({app,team,items,members,stale,refresh,close,openReply}:WorkP
     }
   }
   const reviewing=!running&&!done&&!failed
-  return <dialog className="tmDialog tmWork" ref={dialog} aria-label={title}
-    onKeyDown={e=>e.stopPropagation()} onCancel={e=>{e.preventDefault();if(!running)close()}}>
-    <div className="modalContent">
-      <div className="modalTitle"><h2>{title}</h2><IconButton icon={X} text="Close worker review" disabled={running} run={close}/></div>
+  return <DialogFrame box={dialog} label={title} className="tmDialog tmWork" close={close} closeText="Close worker review" disabled={running} title={title}>
       <div className="body" key={title}>
         <div className="tmWorkScope">
           <b>{scope.allIn?'All-in access':'Local compute only'}</b>
@@ -825,8 +811,7 @@ function WorkDialog({app,team,items,members,stale,refresh,close,openReply}:WorkP
           <Play size={14}/>Run {count} {count===1?'reply':'replies'}</button>:
           <button className="btn primary" disabled={!ready} onClick={()=>{setBody(null);setConfirm(true)}}>Review selected <ArrowRight size={14}/></button>)}
       </div>
-    </div>
-  </dialog>
+  </DialogFrame>
 }
 
 function WorkSummary({summary:s}:{summary:WorkResult}){

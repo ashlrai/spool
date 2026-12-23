@@ -831,9 +831,13 @@ impl Bridge {
                 ws.trusted()?;
                 self.keys(&ws, keys)
             }
-            Request::Compute { refresh } => {
+            Request::Compute { refresh, cores } => {
                 ws.trusted()?;
                 let mut args = vec!["compute", "--all"];
+                let cores = cores.map(|n| n.to_string());
+                if let Some(cores) = &cores {
+                    args.extend(["--cores", if cores == "0" { "auto" } else { cores }]);
+                }
                 if ws.access.all_in {
                     args.push("--fleet")
                 }
@@ -1191,6 +1195,7 @@ impl Bridge {
                 message,
                 history,
                 resources,
+                pick,
                 focus,
             } => {
                 ws.trusted()?;
@@ -1212,6 +1217,14 @@ impl Bridge {
                     "--live",
                 ];
                 ws.flags(&mut args);
+                // One word each, so none of them can be read as an option.
+                let model = pick.as_ref().map(|p| format!("--model={}", p.model));
+                let effort = pick.as_ref().and_then(|p| p.effort.as_ref());
+                let effort = effort.map(|effort| format!("--effort={effort}"));
+                args.extend(model.iter().chain(&effort).map(String::as_str));
+                if pick.as_ref().is_some_and(|p| p.fast) {
+                    args.push("--fast");
+                }
                 let history: Vec<_> = history
                     .into_iter()
                     .map(|h| json!({"role":h.role,"text":h.text}))

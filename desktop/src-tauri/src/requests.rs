@@ -67,6 +67,17 @@ pub struct LeadFocus {
     pub revision: u64,
 }
 
+/// The model a person chose for one message, in the words of its tool. The engine
+/// takes only what it offers.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pick {
+    pub model: String,
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub fast: bool,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Message {
@@ -444,6 +455,9 @@ pub enum Request {
     },
     Compute {
         refresh: bool,
+        /// How many cores checks and builds may use from now on. 0 is the usual share.
+        #[serde(default)]
+        cores: Option<u16>,
     },
     Storage {
         host: Option<String>,
@@ -471,6 +485,7 @@ pub enum Request {
         message: String,
         history: Vec<Message>,
         resources: Vec<String>,
+        pick: Option<Pick>,
         focus: Option<LeadFocus>,
     },
     ResumeLead {

@@ -45,9 +45,10 @@ struct Known {
 }
 
 #[rustfmt::skip]
-const KNOWN: [Known; 15] = [
+const KNOWN: [Known; 16] = [
     Known { ids: &["claude", "fable", "opus", "sonnet", "haiku"], name: "Claude subscription", maker: "Anthropic", mark: "claude-code", tool: Some("Claude Code"), key: None },
     Known { ids: &["claude-duet", "duet"], name: "Claude Duet", maker: "Anthropic", mark: "claude-duet", tool: None, key: None },
+    Known { ids: &["chatgpt-dot", "openai-dot", "dot"], name: "OpenAI Dot", maker: "OpenAI", mark: "chatgpt-dot", tool: None, key: None },
     Known { ids: &["codex", "chatgpt"], name: "Codex subscription", maker: "OpenAI", mark: "codex", tool: Some("Codex"), key: None },
     Known { ids: &["antigravity", "agy", "google", "gemini"], name: "Antigravity", maker: "Google", mark: "antigravity", tool: Some("Antigravity"), key: None },
     Known { ids: &["grok"], name: "Grok subscription", maker: "xAI", mark: "grok", tool: Some("Grok Build"), key: None },
@@ -93,7 +94,7 @@ fn plan<'a>(pool: &'a Pool, id: &'a str) -> Option<(usize, &'a str)> {
 }
 
 /// `claude` and `week` of `claude-week`.
-fn parts(window: &str) -> (&str, &str) {
+pub(crate) fn parts(window: &str) -> (&str, &str) {
     if window == "fable" {
         // The week of one model of Claude, which its name does not say.
         return ("claude-fable", "week");
@@ -111,12 +112,12 @@ fn is(window: &str, mark: &str) -> bool {
 }
 
 /// Whether it ends and does not start over.
-fn is_credit(pool: &Pool, window: &str) -> bool {
+pub(crate) fn is_credit(pool: &Pool, window: &str) -> bool {
     matches!(pool.windows[window], Window::Expires { .. })
         || matches!(parts(window).1, "grant" | "credit")
 }
 
-fn pretty(id: &str) -> String {
+pub(crate) fn pretty(id: &str) -> String {
     let words = id.replace(['-', '_'], " ");
     let mut letters = words.chars();
     let first = letters.next().into_iter().flat_map(char::to_uppercase);
@@ -124,9 +125,11 @@ fn pretty(id: &str) -> String {
 }
 
 /// How long a limit runs, where its kind or its name tells.
-fn length(pool: &Pool, id: &str) -> Option<u64> {
-    if let Window::Periodic { seconds, .. } = pool.windows[id] {
-        return Some(seconds);
+pub(crate) fn length(pool: &Pool, id: &str) -> Option<u64> {
+    match pool.windows[id] {
+        Window::Periodic { seconds, .. } => return Some(seconds),
+        Window::Expires { .. } => return None,
+        _ => {}
     }
     match parts(id).1 {
         "short" | "session" => Some(5 * HOUR),
@@ -178,10 +181,31 @@ fn title(groups: &[&String], id: &str, length: Option<u64>) -> String {
     }
 }
 
+/// The same in a sentence, such as `Claude's week`.
+pub(crate) fn called(pool: &Pool, id: &str) -> String {
+    let what = match length(pool, id).map(|seconds| seconds / HOUR) {
+        _ if is_credit(pool, id) => "credit",
+        Some(5) => "five-hour limit",
+        Some(24) => "day",
+        Some(168) => "week",
+        _ if parts(id).1 == "month" => "month",
+        _ => return id.into(),
+    };
+    let Some((n, part)) = known(parts(id).0) else {
+        return id.into();
+    };
+    let name = KNOWN[n].name.trim_end_matches(" subscription");
+    let name = name.trim_end_matches(" organization");
+    match part {
+        "" => format!("{name}'s {what}"),
+        part => format!("{name} {}'s {what}", pretty(part)),
+    }
+}
+
 struct View<'a> {
     pool: &'a Pool,
     ledger: &'a Ledger,
-    /// What `meter::snapshot` said, and when.
+    /// What `meter::snapshot` said, with the forecasts of `leftover`, and when.
     usage: &'a Value,
     at: u64,
     has: &'a dyn Fn(&str) -> bool,
@@ -350,11 +374,14 @@ impl View<'_> {
         let mut limits: Vec<_> = limits.into_iter().map(|(.., row)| row).collect();
         let billing = groups.first().map(|id| pool.groups[*id].billing.as_str());
         let local = billing == Some("local");
-        if on.is_empty() && limits.is_empty() && (local || members.is_empty()) {
+        // Nothing says what is left of a dot, so there is nothing to wait for either.
+        let dot = is(id, "chatgpt-dot") && limits.is_empty();
+        let nobody = members.is_empty();
+        if on.is_empty() && limits.is_empty() && (local || nobody && !dot) {
             return None;
         }
         let read = limits.iter().any(|row| row["state"] != "unread");
-        let never = !local && !read && (on.is_empty() || !limits.is_empty());
+        let never = !local && !read && (on.is_empty() && !(dot && nobody) || !limits.is_empty());
         // The largest number a pool can hold stands for no limit.
         let counts = groups
             .iter()
@@ -419,12 +446,13 @@ impl View<'_> {
             .max();
         let state = match tightest.and_then(|n| limits[n]["state"].as_str()) {
             _ if key.is_some() => "needs_key",
-            _ if never && on.is_empty() && !members.is_empty() => "off",
+            _ if never && on.is_empty() && !nobody => "off",
             Some("used_up") => "used_up",
             _ if paused.is_some() => "paused",
             Some("current") => "ready",
             Some(state) => state,
             None if local => "unchecked",
+            None if dot => "no_limit",
             None => "no_reading",
         };
 
@@ -443,7 +471,7 @@ impl View<'_> {
         });
         let model = |r: &Resource| r.follow.is_some() || r.argument(|a| a == "--model").is_some();
         let kind = match billing {
-            _ if mark == Some("claude-duet") => "Persistent agent",
+            _ if matches!(mark, Some("claude-duet" | "chatgpt-dot")) => "Persistent agent",
             Some("credit") => "API credit",
             Some("api") => "API key",
             Some("local") if members.iter().any(|(_, r)| model(r)) => "Local model",
@@ -452,6 +480,9 @@ impl View<'_> {
             _ => "Subscription",
         };
         let about = match (kind, mark) {
+            (_, Some("chatgpt-dot")) => {
+                "Talking to it takes nothing from the limits of ChatGPT. Tasks it starts in Codex or ChatGPT Work do. OpenAI also limits how much it can do in a day, and Spool has no number for that. It works on a computer of its own in the cloud, and OpenAI chooses its models."
+            }
             ("Persistent agent", _) if self.at < DUET_OFFER => {
                 "Its promotional credit is spent before the plan. When it or its 24-hour part is used up, Duet draws from the same Claude plan as chat and Claude Code. What is left at the weekly reset is lost. The offer ends on January 8, 2027."
             }
@@ -466,7 +497,7 @@ impl View<'_> {
                 "Chat and Claude Code share this plan. Claude Duet draws from it too, once its own credit is used up."
             }
             ("Subscription", Some("codex")) => {
-                "It is part of the ChatGPT plan. A ChatGPT dot is part of that plan too, and no number is shown for it anywhere."
+                "It is part of the ChatGPT plan. Tasks that a dot starts in Codex or ChatGPT Work draw from it too."
             }
             ("Subscription", Some("zai")) => {
                 "It runs inside Claude Code, pointed at Z.ai. Its terms allow only supported tools such as that."
@@ -553,27 +584,15 @@ impl View<'_> {
             _ if state == "unread" => "It was never read.",
             _ => "",
         };
-        // What is gone by its average pace so far, once enough of the time has passed.
-        let length = length(self.pool, id);
-        let gone = || {
-            let (end, read, left) = (end?, read.unwrap_or(self.at), left?);
-            let past = length?.checked_sub(end.checked_sub(read)?)?;
-            (past >= length? / 20)
-                .then(|| (read as f64 + left * past as f64 / (100.0 - left)).min(end as f64) as u64)
-        };
-        let gone = if state == "current" && !waits && !credit {
-            gone()
-        } else {
-            None
-        };
+        let forecast = Some(&row["forecast"]).filter(|f| state == "current" && f.is_object());
+        let gone = forecast.map(|f| f["used_up_at"].as_u64());
         let end = end.filter(|_| !waits && !matches!(window, Window::Rolling { .. }));
         json!({
-            "id":id,"name":title(groups, id, length),"state":state,"percent_left":left,
+            "id":id,"name":title(groups, id, length(self.pool, id)),"state":state,"percent_left":left,
             "units_left":units,"units":counted.then(|| window.limit()),
             "resets_at":end.filter(|_| !credit),"ends_at":end.filter(|_| credit),
             "read_at":read,"tried_at":row["unavailable_at"],
-            "lasts_until_reset":gone.map(|gone| Some(gone) == end),
-            "runs_out_at":gone.filter(|gone| Some(*gone) != end),
+            "lasts_until_reset":gone.map(|gone| gone.is_none()),"runs_out_at":gone.flatten(),
             "counted_by_spool":counted.then_some(true),"note":(!note.is_empty()).then_some(note),
             "help":matches!(state, "old" | "started_over" | "unread").then(|| self.help(id)),
         })

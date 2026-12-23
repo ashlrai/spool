@@ -50,7 +50,7 @@ export const share=(l:Limit,used:boolean)=>l.percent_left==null?'':about(used?10
 /** What stands in place of a number that nobody has, or that says nothing any more. */
 export const instead=(l:Limit,now:number)=>l.state==='used_up'&&l.resets_at?'back in '+roughly(l.resets_at-now):words[l.state]??''
 
-const states:Record<string,string>={signed_out:'signed out',unread:'not read yet',unchecked:'not checked yet',needs_key:'needs a key'}
+const states:Record<string,string>={signed_out:'signed out',unread:'not read yet',unchecked:'not checked yet',needs_key:'needs a key',no_limit:'no limit for conversations'}
 /** What stands in place of a number: nothing where the limits say it all. */
 export function stateOf(a:Account,now:number){
   if(a.state==='paused')return 'paused'+(a.paused_until?', '+until(a.paused_until,now):'')
@@ -70,6 +70,16 @@ export const tightest=(a:Account)=>a.limits.find(l=>l.tightest)
 export const resting=(a:Account)=>['used_up','paused','ended','signed_out','offline'].includes(a.state)
 /** "54% left", or the word for why there is no number. */
 export const said=(l:Limit,used:boolean)=>words[l.state]??share(l,used)+(used?' used':' left')
+/** "used up, back in 3h", where anything says when. */
+export const usedUp=(until:number|null|undefined,now:number)=>'used up'+(until&&until>now?', back in '+roughly(until-now):'')
+/** What is left of an account and for how long: "54% left, resets in 3d". */
+export function standing(a:Account,now:number,used:boolean){
+  const [word]=news(a,now,true),l=tightest(a)
+  if(stateOf(a,now)||!l)return word
+  if(l.state==='used_up')return usedUp(l.resets_at,now)
+  const end=l.state==='current'?l.resets_at??l.ends_at:null
+  return said(l,used)+(word?', '+word:end?(l.resets_at?', resets in ':', ends in ')+roughly(end-now):'')
+}
 /** An account in one line, for who cannot see the row. */
 export function spoken(a:Account,now:number,used:boolean){
   const [word]=news(a,now,true),l=tightest(a)

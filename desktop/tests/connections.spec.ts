@@ -41,37 +41,48 @@ async function connections(page:Page,machines:Record<string,Machine>){
 }
 const names=(page:Page)=>page.locator('.cnEntry .cnTitle strong')
 
-test('what needs somebody stands first, and the table of computers filters the list',async({page})=>{
-  const {view,errors}=await connections(page,{local:machine(),studio:machine()})
-  await expect(names(page)).toHaveText(['Supabase','Supabase','GitHub','Browser','Playwright','Codex','GitHub','Browser','Playwright','Codex'])
-  await expect(view.getByRole('combobox')).toHaveCount(1)
+test('what needs somebody stands first, and a tool that says the same everywhere is one line',async({page})=>{
+  const studio=machine()
+  studio.connectors!.sources.codex_plugins.items[0].enabled=false
+  const {view,errors}=await connections(page,{local:machine(),studio})
+  await expect(view.locator('.lead')).toHaveText('1 tool needs you')
+  await expect(view.locator('.intro')).toContainText('5 tools on 2 computers, read 10m ago.')
+  await expect(names(page)).toHaveText(['Supabase','GitHub','Browser','Playwright','Browser'])
+  await expect(view.getByRole('region',{name:'Needs you'}).locator('.cnEntry')).toHaveText(/^Supabase.*All computers.*Signed out/)
+  await expect(page.locator('.cnEntry').filter({hasText:'Browser'})).toHaveText([/This computer.*Enabled/,/studio.*Disabled/])
   // A tool that is not there has no plugins to list. Nothing is wrong with that.
   await expect(view).not.toContainText('Not everything was read')
-  const cell=view.getByRole('button',{name:'2 mcp servers on studio'})
-  await cell.click()
-  await expect(cell).toHaveAttribute('aria-pressed','true')
+  await expect(view.getByRole('status')).toBeEmpty()
+  await view.getByLabel('Computer').selectOption('studio')
+  await view.getByLabel('Filter tools').fill('mcp')
   await expect(names(page)).toHaveText(['Supabase','Playwright'])
-  await expect(view.getByRole('status')).toHaveText('2 results')
+  await expect(view.getByRole('status')).toContainText('2 results')
   await view.getByRole('button',{name:'Clear filters'}).click()
   await view.getByLabel('State').selectOption('Needs attention')
-  await expect(names(page)).toHaveText(['Supabase','Supabase'])
+  await expect(names(page)).toHaveText(['Supabase'])
   // With the keyboard: open the row, close it, and stand on it again.
-  const row=page.locator('.cnEntry').last()
+  const row=page.locator('.cnEntry')
   await row.focus()
   await page.keyboard.press('Enter')
   const sheet=page.getByRole('dialog',{name:'Supabase details'})
   await expect(sheet).toContainText('Signed out')
+  await expect(sheet).toContainText('Supabase elsewhere')
   await page.keyboard.press('Escape')
   await expect(sheet).toHaveCount(0)
   await expect(row).toBeFocused()
   expect(errors).toEqual([])
 })
 
-test('one computer needs no column for it',async({page})=>{
-  const {view,errors}=await connections(page,{local:machine()})
-  await expect(names(page)).toHaveText(['Supabase','GitHub','Browser','Playwright','Codex'])
-  await expect(view.locator('.cnColumns span')).toHaveText(['Tool','Source','State'])
-  await expect(view.locator('.cnEntries')).not.toContainText('This computer')
+test('one computer needs no column for it, and what was not read is said',async({page})=>{
+  const local=machine()
+  local.connectors!.sources.codex_mcp={state:'failed',items:[],other:0}
+  const {view,errors}=await connections(page,{local})
+  await expect(view.locator('.lead')).toHaveText('No tool needs you')
+  await expect(names(page)).toHaveText(['GitHub','Browser'])
+  await expect(view.getByLabel('Computer')).toHaveCount(0)
+  await expect(page.locator('.cnEntry').first()).not.toContainText('This computer')
+  await view.getByText('Not everything was read').click()
+  await expect(view.locator('.cnUnread')).toContainText('Codex MCP: could not be read.')
   expect(errors).toEqual([])
 })
 

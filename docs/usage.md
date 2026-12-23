@@ -1,17 +1,29 @@
-# See and use what is left
+# See your usage limits and use what is left
 
 Spool reads what is left of each plan and credit, adds what it has given out itself,
 and spends first what would be lost first.
+
+Run these commands inside the folder containing your `pool.json`. On a new pool,
+`spool usage` without `--refresh` lets you inspect the saved state before signing in
+to any provider. There may be no readings yet.
 
 ```sh
 spool usage --refresh
 ```
 
 ```text
+At this pace 20% of Codex's week would expire on Sunday at 10 AM.
+
 Window             Used      Left  Units left   Reset/end  Reading
-claude-week      42.00%    58.00%        5800      3d 14h  1s ago
-codex-primary    31.00%    69.00%        6900      4d 14h  1s ago
+claude-week      42.00%    58.00%        5800      3d 13h  1s ago
+codex-primary    31.00%    69.00%        6900      4d 13h  1s ago
 Percentages come from providers. Units include local reservations.
+
+claude-week    At this pace Claude's week is used up on Friday at about 1 PM, 21 hours
+               before it starts over. Its last periods ended with 0%, 12% left, the
+               latest first.
+codex-primary  At this pace 20% of Codex's week is left on Sunday at 10 AM. Its last
+               period ended with 31% left.
 ```
 
 This starts no model. Without `--refresh` you see the last readings. `--watch 120`
@@ -45,9 +57,32 @@ reads what it needs before it starts an agent.
 | Devin | Numbers you [supply](#devin) |
 | Anything else | A [program of yours](#your-own-source) |
 
-[Connect what you have](providers.md) says how to switch each one on. Several workers on
+[Connect your coding agents](providers.md) says how to switch each one on. Several workers on
 one account belong in one group, on whatever computer they run. Otherwise the same plan
 counts twice. For the same reason, use only one folder with a pool for an account.
+
+## What will be left
+
+What a plan still has when its week starts over is lost. So Spool keeps the readings, in
+`.spool/usage.jsonl`, and says ahead of time how much that will be. The first line is
+about all plans together, and each limit has its own sentence below the table.
+
+- A forecast goes on as fast as the last day went, or as much time as is still ahead if
+  that is less. If the last hours lead somewhere else, it says so.
+- It needs an hour, or a twentieth of the time that is still ahead if that is more. Until
+  then it says that it is too early.
+- The first reading tells how fast it went since the limit started over. The forecast is
+  not sure before it saw the last hours. It stays for an hour if a reader fails.
+- Where one limit is part of another, as five hours are of a week, you see which one
+  holds the work back. Only what the longer one has left in the end counts as lost.
+- A reset that comes early ends a period too. You see when it came and what was left. If
+  it brought a new end, Spool gives no work there until the old one has passed.
+
+In JSON, `leftover` has the first line, and each window its `summary`, its `forecast` and
+its `past` periods. Shares are in hundredths of a percent, so 2000 is 20 percent.
+`left_bps` is what the last day leads to. That and what the last hours lead to lie
+between `low_bps` and `high_bps`, and `sure` says that both are known and close.
+`used_up_at` is when nothing is left, and `held_by` the window that holds the work back.
 
 ## What to use first
 
@@ -86,6 +121,29 @@ Set a limit where the provider has none, or a lower one than it has. In `pool.js
   A call needs room in all of them. One name in two groups is one shared limit.
 - The times of a window stay fixed for its name, and so does the limit of an `observed`
   one. To change them, use a new name.
+
+Nobody can read the limits of some accounts, such as Claude Code signed in with a token.
+Such an account gets work once a limit of yours replaces the reading. For Claude, delete
+`claude` under `collectors` in `pool.json`, and the windows it names under `windows` and
+in the worker `fable`. Then add a window and name it in the group, which keeps its other
+lines:
+
+```json
+{
+  "windows": {"claude-own": {"kind": "rolling", "limit": 12, "seconds": 18000}},
+  "groups": {"claude": {"windows": ["claude-own"]}}
+}
+```
+
+That allows 12 calls in five hours. If the account pays for each call, also set a hard
+limit at the provider. Spool passes no token or key from your terminal to Claude Code, so
+this has to say that you are signed in:
+
+```sh
+env -i HOME="$HOME" PATH="$PATH" USER="$USER" claude auth status
+```
+
+An API key has [workers of its own](providers.md#api-credits).
 
 ## When a limit comes back early
 
@@ -188,12 +246,25 @@ until the next good reading. If it only takes too long or ends with exit code 75
 last reading counts until it is `max_age_seconds` old. Numbers from elsewhere go in the
 same form to `spool observe`.
 
-A source that gets `SPOOL_MODELS` can also say what the short model names of its tool
-stand for now. `default` is what runs when nobody chooses:
+A source that has no reading ends with an error and can say why. `spool usage --refresh`
+shows that sentence, and nothing else that a source writes:
 
 ```json
-{"models": {"claude": {"opus": {"model": "claude-opus-5-6"}, "default": {"model": "claude-opus-5-6"}}}}
+{"version": 1, "reason": "You are signed out. Sign in with my-tool login."}
 ```
+
+A source that gets `SPOOL_MODELS` can also list the models of its tool, each by the name
+that the tool takes for it. `default` is what runs when nobody chooses:
+
+```json
+{"models": {"claude": {"opus": {"model": "claude-opus-5-6", "place": 0, "efforts": ["high", "max"]},
+                       "default": {"model": "claude-opus-5-6"}}}}
+```
+
+Only `model` is required. `effort` and `fast` say how it runs by itself, `efforts` what
+else it takes, and `faster` that it has a fast mode. `place` is its place in the list,
+the first one 0. Spool keeps the last list of each tool, and [the leader](lead.md#choose-a-model)
+offers what is in it.
 
 Some plans start a limit with its first use and name no reset before that. Then give a
 time five minutes ahead.

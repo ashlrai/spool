@@ -1,100 +1,73 @@
-.resources{gap:18px}
-.rsFilters{gap:8px;flex-wrap:nowrap;align-items:flex-start}
-.resources .segmented{flex:1;min-width:0;background:none;border:0;padding:0;gap:2px;flex-wrap:wrap}
-.resources .segmented button{padding:5px 7px}
-.resources .segmented button[aria-pressed=true]{background:var(--tint);color:var(--brand);box-shadow:none}
-.rsStates{margin-left:-7px}
-.resources .rsStates button{font-size:12.5px;color:var(--text)}
-.rsFilters .segmented button[aria-pressed=true] span{color:inherit}
-.rsFilters .iconButton+.iconButton{margin-left:-6px}
-.rsList{border:1px solid var(--rule);border-radius:12px;overflow:hidden}
-.rsGrid{display:flex;flex-direction:column;gap:20px}
-.rsGroup{position:relative}
-.rsGroup>header{position:relative;display:flex;align-items:center;gap:10px;min-height:36px;cursor:grab}
-.rsList .rsGroup>header{padding:0 12px 0 16px;background:var(--float);border-bottom:1px solid var(--rule)}
-.rsList .rsGroup+.rsGroup{border-top:1px solid var(--rule)}
-.rsGroup h2{display:flex;align-items:center;gap:9px;font-size:13px;letter-spacing:-.1px}
-.rsGroup h2 .lucide{color:var(--soft)}
-.rsGroup>header .iconButton{height:26px;opacity:0;transition:opacity .14s}
-.rsGroup>header .rsGrip{position:absolute;left:0;width:15px;color:var(--quiet);cursor:grab}
-.rsGrid .rsGroup>header .rsGrip{left:-17px}
-.rsGrip:focus-visible{outline-offset:-2px}
+/* What the page counts is also what narrows it. */
+.rsStates{display:flex;flex-wrap:wrap;gap:0 4px;margin:4px 0 0 -8px}
+.rsStates button{gap:8px;padding:4px 8px;border-radius:8px;font-size:13px;line-height:20px;color:var(--soft)}
+.rsList,.rsGrid{display:flex;flex-direction:column;gap:24px}
+.rsGroup>header{display:flex;align-items:center;gap:8px;min-height:32px;cursor:grab}
+.rsGroup>header .iconButton{opacity:0;transition:opacity .14s}
+.rsGroup>header .rsGrip{position:absolute;right:100%;width:20px;color:var(--quiet);cursor:grab}
 .rsGroup:hover>header .iconButton,.rsGroup>header .iconButton:focus-visible{opacity:1}
-.rsGroup[data-drop]::after{content:"";position:absolute;left:0;right:0;top:-1px;height:2px;background:var(--brand)}
-.rsGroup[data-drop=after]::after{top:auto;bottom:-1px}
-.rsGroup>.link{margin:9px 16px 11px}
-.rsVault>header{cursor:default}
-.rsVault>header .btn{min-height:25px;padding-block:2px}
-.rsVault h2,.rsVault .caption{white-space:nowrap}
-.rsVault .caption{min-width:0;overflow:hidden;text-overflow:ellipsis}
-.rsList .rsVault>p{padding:11px 16px 12px}
-.ksName:not(:placeholder-shown){text-transform:uppercase}
-.rsGroup ul{list-style:none;margin:0;padding:0}
-.rsRow{display:grid;align-items:center;gap:0 14px;cursor:pointer;line-height:1.35;
-  grid-template-columns:minmax(0,1.15fr) minmax(0,1.1fr) minmax(0,1.15fr) minmax(94px,1.1fr) 68px}
-.rsList .rsRow{min-height:49px;padding:6px 14px 6px 13px}
-.rsList .rsRow+.rsRow{border-top:1px solid var(--rule)}
-.rsRow:hover{background:var(--float)}
-.rsWho{display:flex;align-items:center;gap:12px;min-width:0}
-.rsIcon{color:var(--soft);margin:0 1.5px}
-.rsWho>span,.rsWhat,.rsState{display:flex;flex-direction:column;align-items:flex-start;min-width:0}
-.rsRow small,.rsName,.rsWhat>span,.rsWhat>span>span,.rsLeft>button,.rsLeft>span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;max-width:100%}
-.rsName{color:var(--ink);font-weight:570;display:block;text-align:left}
+.rsGroup[data-drop]::after{content:"";position:absolute;left:0;right:0;top:-12px;height:2px;background:var(--brand)}
+.rsGroup[data-drop=after]::after{top:auto;bottom:-12px}
+.rsVault>header{cursor:default;padding-bottom:8px}
+.rsVault h2{font-size:16px;white-space:nowrap}
+.rsVault .secondary{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.rsVault>p{padding:12px 0}
+/* All of a row opens it, except what does something else. */
+.rsRow{position:relative;isolation:isolate;display:grid;align-items:center;gap:0 16px;cursor:pointer;line-height:1.35;
+  grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) minmax(0,1.2fr) minmax(96px,1.1fr) 72px}
+.rsName::after{content:"";position:absolute;inset:0;z-index:-1}
+.rsWho{pointer-events:none}
+.rsWho button{pointer-events:auto}
+.rsList .rsRow{min-height:48px;padding:4px 0}
+.rsIcon{color:var(--soft);margin:0 1px}
+.rsWho>span,.rsWhat{display:flex;flex-direction:column;align-items:flex-start;min-width:0}
+.rsRow small,.rsName,.rsWhat>span,.rsWhat>span>span,.rsLeft>span,.rsLeft>button>span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;max-width:100%}
+.rsName{color:var(--ink);font-weight:550;display:block;text-align:left}
 .rsRow:hover .rsName{color:var(--brand)}
-.rsWhat>span{display:flex;align-items:center;gap:6px;font-size:12.5px}
-.rsLeft{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:0 10px;font-size:12.5px;font-variant-numeric:tabular-nums}
-.rsLeft>*{grid-column:1/-1;justify-self:start}
-.rsLeft :is(.rsBar,.spoolGauge)~*{grid-column:2}
-.rsLeft>button{display:block}
-.rsLeft>button:not(.link):hover{color:var(--brand)}
-.rsLeft>:is(.rsBar,.spoolGauge){grid-column:1;grid-row:1/span 2}
-.rsBar{width:42px;height:4px;border-radius:2px;background:var(--edge);overflow:hidden}
+.rsWhat>span{display:flex;align-items:center;gap:4px}
+.rsLeft{display:flex;flex-direction:column;align-items:flex-start;min-width:0;font-variant-numeric:tabular-nums}
+.rsLeft>button:not(.link){display:grid;grid-template-columns:auto minmax(0,1fr);justify-items:start;align-items:center;gap:0 12px;max-width:100%;text-align:left}
+.rsLeft :is(.rsBar,.spoolGauge){grid-row:1/span 2}
+.rsBar{width:48px;height:4px;border-radius:2px;background:var(--edge);overflow:hidden}
 .rsBar i{display:block;height:100%;border-radius:2px;background:var(--thread)}
 .rsBar.low i{background:var(--warn)}
-.rsBar.old{opacity:.45}
-.rsState small{margin-left:13px}
-.rsActs{grid-column:-2;display:flex;align-items:center;justify-content:flex-end;gap:7px}
-.rsActs .iconButton{width:27px;height:27px;opacity:0}
+/* What it does stands under its state, not under the dot. */
+.rsState{display:grid;grid-template-columns:auto minmax(0,1fr);justify-items:start;align-items:center;gap:0 8px;min-width:0}
+.rsState .status{display:contents}
+.rsState small{grid-column:2}
+.rsActs{grid-column:-2;display:flex;align-items:center;justify-content:flex-end;gap:8px}
+.rsActs .iconButton{opacity:0}
 .rsActs [aria-pressed=true]{opacity:1;color:var(--brand)}
 .rsActs [aria-pressed=true] svg{fill:currentColor}
 .rsRow:hover .rsActs .iconButton,.rsActs .iconButton:focus-visible{opacity:1}
-.rs-off .rsWho>.spoolBrand,.rs-off .rsBar,.rs-off .spoolGauge{opacity:.45}
 .rs-off .rsName{color:var(--soft)}
 .switch{width:28px;height:16px;flex:none;position:relative;border-radius:8px;background:var(--rule)}
+.switch::before{content:"";position:absolute;inset:-6px}
 .switch::after{content:"";position:absolute;left:3px;top:3px;width:10px;height:10px;border-radius:50%;background:var(--quiet);transition:transform .14s ease}
 .switch[aria-checked=true]{background:var(--tint-edge)}
 .switch[aria-checked=true]::after{background:var(--brand);transform:translateX(12px)}
 .switch:hover:not(:disabled){box-shadow:0 0 0 3px var(--hover)}
-.rsGrid ul{display:grid;grid-template-columns:repeat(auto-fill,minmax(218px,1fr));gap:12px}
-.rsGrid .rsRow{grid-template-columns:minmax(0,1fr) auto;grid-template-rows:auto auto 1fr;gap:14px 8px;padding:14px;border:1px solid var(--rule);border-radius:12px}
+.rsGrid ul{display:grid;grid-template-columns:repeat(auto-fill,minmax(216px,1fr));gap:12px}
+.rsGrid .rsRow{grid-template-columns:minmax(0,1fr) auto;grid-template-rows:auto auto 1fr;gap:16px 8px;padding:16px;border:1px solid var(--rule);border-radius:12px}
 .rsGrid .rsRow:hover{border-color:var(--link)}
 .rsGrid :is(.rsWhat,.rsLeft,.rsState){grid-column:1/-1;order:1}
-.rsGrid .rsLeft:empty{display:none}
 .rsGrid .rsLeft .spoolGauge{width:32px}
-.rsGrid .rsState{flex-direction:row;align-items:center;align-self:end;gap:8px}
-.rsGrid .rsState small{margin:0}
+.rsGrid .rsState{align-self:end}
 .rsHidden{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
-.rsHidden .btn{min-height:28px;padding:3px 10px}
-.rsWays h2{font-size:14px;margin-bottom:10px}
-.rsWays dl{margin:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(138px,1fr));gap:14px 20px}
-.rsWays dd{margin:2px 0 0;font-size:12px;line-height:1.5;color:var(--soft)}
-.ties{display:flex;flex-direction:column}
-.ties button{justify-content:flex-start;gap:8px;padding:6px 8px;margin:0 -8px;text-align:left;font-size:12.5px;color:var(--soft)}
+.rsWays h2{margin-bottom:8px}
+.rsWays dl{margin:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(144px,1fr));gap:16px 24px}
+.rsWays dd{margin:0;font-size:12px;line-height:1.5;color:var(--soft)}
+.ties button{justify-content:flex-start;gap:8px;min-height:32px;padding:4px 8px;margin:0 -8px;text-align:left;color:var(--soft)}
 .ties button:hover{background:var(--hover)}
-.ties b{display:inline-flex;align-items:center;gap:7px;overflow-wrap:anywhere;margin-right:auto}
-.evidence{margin:0;padding-left:17px;font-size:12.5px;line-height:1.65;color:var(--soft)}
+.ties b{display:inline-flex;align-items:center;gap:8px;overflow-wrap:anywhere;margin-right:auto}
+.evidence{margin:0;padding-left:16px;line-height:1.6;color:var(--soft)}
 @media(hover:none){.rsGroup>header .iconButton,.rsActs .iconButton{opacity:1}}
-.rsSlim .rsList .rsRow{column-gap:10px;grid-template-columns:minmax(0,1.65fr) minmax(0,1.35fr) minmax(98px,1fr) minmax(98px,1fr) 62px}
-.rsSlim .intro{flex-wrap:wrap}
-.rsSlim.view .intro>div:first-child{flex-basis:100%}
-.rsSlim .search{flex:1}
-.rsSlim .rsList .rsBar{display:none}
-.rsSlim .rsList .rsLeft{column-gap:0}
-.rsThin .rsList .rsRow{grid-template-columns:minmax(0,1fr) minmax(0,1fr) 68px;gap:6px 12px;padding:10px 12px}
+.rsSlim .rsList .rsRow{grid-template-columns:minmax(0,1.65fr) minmax(0,1.35fr) minmax(96px,1fr) minmax(96px,1fr) 64px}
+.rsSlim .rsList .rsLeft>button{grid-template-columns:minmax(0,1fr)}
+.rsThin .rsList .rsRow{grid-template-columns:minmax(0,1fr) minmax(0,1fr) 72px;gap:4px 12px;padding:8px 0}
 .rsThin .rsList .rsLeft{order:1;grid-column:1}
 .rsThin .rsList .rsState{order:1;grid-column:2}
 .rsThin .rsList .rsActs{grid-column:3;grid-row:1}
 .rsThin .rsVault :is(.rsWho,.rsState){grid-column:1/3}
 /* A long name takes a second line before the last column leaves the page. */
 .routes td{max-width:none}
-.routes td *{white-space:normal}

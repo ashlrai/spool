@@ -4,16 +4,15 @@
 use crate::{
     hands,
     models::name,
-    queue, show,
-    store::{Record, now},
+    show,
+    store::{Record, now, record_head, spread},
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::Result;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
     cmp::Reverse,
     fs,
-    io::Read,
     path::Path,
     time::{Duration, SystemTime},
 };
@@ -39,7 +38,8 @@ pub(crate) struct Call {
     pub(crate) event: usize,
     pub(crate) worker: String,
     pub(crate) role: String,
-    /// The model that did it, how hard it thought and how fast it was, once it ended.
+    /// The model that did it, how hard it thought and how fast it was. Known once it
+    /// ended, or from the start where somebody picked it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) uses: Option<String>,
     pub(crate) step: u64,
@@ -119,10 +119,16 @@ fn why(kind: &str, detail: &Value) -> Option<String> {
         (Some(_), "unknown") => "its answer could not be read",
         (Some("deadline"), _) => "it ran out of time",
         (Some("setup"), _) => "its setup command failed",
+        (Some("signed_out"), _) => "nobody is signed in to it",
+        (Some("no_answer"), _) => "its model ended without a word",
         (Some("transport"), _) => "it stopped before it was done",
         (Some(_), _) => "its answer broke off or contradicts itself",
     };
     Some(words.to_owned())
+}
+
+fn uses(detail: &Value) -> Option<String> {
+    Some(name::noted(detail)?["words"].as_str()?.to_owned())
 }
 
 pub(crate) fn trace(record: &Record, alive: bool) -> (Vec<Call>, Vec<Mark>) {
@@ -152,7 +158,7 @@ pub(crate) fn trace(record: &Record, alive: bool) -> (Vec<Call>, Vec<Mark>) {
             {
                 call.outcome = outcome;
                 call.why = why(kind, detail);
-                call.uses = name::noted(detail);
+                call.uses = uses(detail).or(call.uses.take());
                 call.tokens = detail["tokens"].as_u64();
                 call.elapsed_ms = detail["elapsed_ms"].as_u64();
                 call.end = Some(match call.elapsed_ms {
@@ -174,7 +180,7 @@ pub(crate) fn trace(record: &Record, alive: bool) -> (Vec<Call>, Vec<Mark>) {
                         tokens: None,
                         worker: worker.as_str().unwrap_or("").into(),
                         role: text("role").unwrap_or_default(),
-                        uses: None,
+                        uses: uses(&detail["picked"][worker.as_str().unwrap_or("")]),
                         step,
                         start: at,
                         end: None,
@@ -211,37 +217,40 @@ pub(crate) fn trace(record: &Record, alive: bool) -> (Vec<Call>, Vec<Mark>) {
 /// Read the runs that changed since then, newest first and within fixed
 /// limits. Returns what was made of them, how many could not be read, and
 /// whether a limit left some out.
-pub(crate) fn scan<T>(
+pub(crate) fn scan<T: Send>(
     state: &Path,
     since: u64,
     most: usize,
-    mut read: impl FnMut(&Path, Record, bool) -> T,
+    read: impl Fn(&Path, Record, bool) -> T + Sync,
 ) -> Result<(Vec<T>, usize, bool)> {
     let floor = SystemTime::UNIX_EPOCH + Duration::from_secs(since);
     // The longest time that a job gives a call.
     let hour = Duration::from_secs(3600);
     let runs = state.join("runs");
-    let mut found = Vec::new();
-    let mut unreadable = 0;
+    let mut dirs = Vec::new();
     if runs.try_exists()? {
         for entry in fs::read_dir(&runs)? {
-            let path = entry?.path().join("record.json");
-            // Leftover files and half-made runs are not worth an error here.
-            if let Ok(meta) = path.symlink_metadata()
-                && meta.is_file()
-                && let Ok(modified) = meta.modified()
-                // Nothing is written while an agent works, so ask who still does.
-                && (modified >= floor
-                    || modified + hour >= floor && path.parent().is_some_and(alive))
-            {
-                found.push((Reverse(modified), path, meta.len()));
-            }
+            dirs.push(entry?.path());
         }
     }
+    let found = spread(&dirs, |dir| {
+        let path = dir.join("record.json");
+        // Leftover files and half-made runs are not worth an error here.
+        let meta = path.symlink_metadata().ok().filter(|m| m.is_file())?;
+        let modified = meta.modified().ok()?;
+        // Nothing is written while an agent works, so ask who still does.
+        (modified >= floor || modified + hour >= floor && alive(dir)).then_some((
+            Reverse(modified),
+            path,
+            meta.len(),
+        ))
+    });
+    let mut found: Vec<_> = found.into_iter().flatten().collect();
     found.sort_unstable();
     let mut truncated = found.len() > most;
+    let mut unreadable = 0;
     let mut left = MAX_SCAN;
-    let mut rows = Vec::new();
+    let mut paths = Vec::new();
     for (_, path, size) in found.into_iter().take(most) {
         if size > left {
             truncated = true;
@@ -253,21 +262,16 @@ pub(crate) fn scan<T>(
             continue;
         }
         left -= size;
-        let row = (|| -> Result<T> {
-            let mut raw = Vec::new();
-            queue::open_receipt(&path)?
-                .take(MAX_BODY + 1)
-                .read_to_end(&mut raw)?;
-            ensure!(raw.len() as u64 <= MAX_BODY, "run is too large");
-            let record: Record = serde_json::from_slice(&raw)?;
-            let dir = path.parent().context("run folder")?;
-            Ok(read(dir, record, alive(dir)))
-        })();
-        match row {
-            Ok(row) => rows.push(row),
-            Err(_) => unreadable += 1,
-        }
+        paths.push(path);
     }
+    let rows = spread(&paths, |path| -> Option<T> {
+        let record: Record = record_head(path, MAX_BODY).ok()?;
+        let dir = path.parent()?;
+        let live = record.open() && alive(dir);
+        Some(read(dir, record, live))
+    });
+    let rows: Vec<_> = rows.into_iter().flatten().collect();
+    unreadable += paths.len() - rows.len();
     Ok((rows, unreadable, truncated))
 }
 
@@ -501,6 +505,14 @@ mod tests {
         ] {
             let detail = json!({"step":1,"worker":"a","elapsed_ms":9500,"stage":stage});
             events[1] = json!({"event":"unknown","at":20,"detail":detail});
+            assert_eq!(told(&events), (Some(20), Some(words.into())));
+        }
+        for (stage, words) in [
+            ("signed_out", "nobody is signed in to it"),
+            ("no_answer", "its model ended without a word"),
+        ] {
+            let detail = json!({"step":1,"worker":"a","elapsed_ms":9500,"stage":stage});
+            events[1] = json!({"event":"worker_stopped","at":20,"detail":detail});
             assert_eq!(told(&events), (Some(20), Some(words.into())));
         }
     }

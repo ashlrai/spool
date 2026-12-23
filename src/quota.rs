@@ -1,6 +1,9 @@
 //! Named allowances shared by any number of groups and resources. All times
 //! are UNIX seconds supplied by the caller, including in simulations.
-use crate::spec::{Map, Pool, identifier};
+use crate::{
+    leftover::Level,
+    spec::{Map, Pool, identifier},
+};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -175,7 +178,7 @@ pub(crate) struct Reading {
     #[schemars(range(max = 10000))]
     pub(crate) remaining_bps: u16,
     #[schemars(range(min = 1))]
-    reset_at: u64,
+    pub(crate) reset_at: u64,
     #[serde(default)]
     grant: Option<GrantProof>,
 }
@@ -329,6 +332,16 @@ struct Balance {
 impl Usage {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    /// What is left of the limits Spool counts itself, since the last charge.
+    pub(crate) fn counted(&self) -> impl Iterator<Item = (String, Level)> {
+        self.0.iter().filter_map(|(id, c)| {
+            let (_, end) = c.window.period(c.last_at).ok()?;
+            let limit = c.window.limit().max(1);
+            let left = u128::from(limit.saturating_sub(c.used)) * 10_000 / u128::from(limit);
+            Some((id.clone(), Level::new(c.last_at, left as u64, end)))
+        })
     }
 
     pub(crate) fn observed_at(&self, id: &str) -> Option<u64> {
@@ -651,8 +664,7 @@ impl Usage {
 
     pub(crate) fn windows<'a>(&self, pool: &'a Pool, key: &str) -> Result<BTreeSet<&'a String>> {
         let r = pool.resources.get(key).context("unknown worker")?;
-        let g = pool.groups.get(&r.group).context("unknown group")?;
-        Ok(g.windows.iter().chain(&r.windows).collect())
+        Ok(pool.limits(r).collect())
     }
 
     pub(crate) fn remaining(&self, pool: &Pool, id: &str, at: u64) -> Result<u64> {

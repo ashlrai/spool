@@ -2,6 +2,7 @@
 //! rename. Neither editing a live checkout nor appending work changes a claim.
 mod advance;
 mod attribution;
+mod copies;
 mod discover;
 mod forecast;
 pub(crate) mod improve;
@@ -232,6 +233,11 @@ impl Entry {
     /// Whether something can still become of it.
     fn open(&self) -> bool {
         self.resumable() || self.status == Status::Held
+    }
+
+    /// Its receipt alone says how it ended.
+    fn closed(&self) -> bool {
+        self.status.finished() && self.status != Status::Abandoned
     }
 
     /// The run and the ledger can know more than the receipt of such a job. Any
@@ -546,37 +552,29 @@ impl Queue<'_> {
                 let Ok(id) = item.file_name().into_string() else {
                     continue;
                 };
-                if !skip.contains(&id) && validate_id(&id).is_ok() {
+                if skip.contains(&id) || validate_id(&id).is_err() {
+                    continue;
+                }
+                // A link is no job, and a copy of its receipt could not tell.
+                if item.file_type().is_ok_and(|kind| kind.is_dir()) {
                     ids.push(id);
+                } else {
+                    unreadable.push(id);
                 }
             }
         }
-        // A single helper overlaps filesystem reads on large snapshots. If
-        // the OS cannot start it, finish the same scan on this thread.
-        let read = |ids: &[String], entries: &mut Vec<Entry>, unreadable: &mut Vec<String>| {
-            for id in ids {
-                // Never run a damaged submission or expose raw parser diagnostics.
-                match self.get_at(id, snapshot) {
-                    Ok(entry) => entries.push(entry),
-                    Err(_) => unreadable.push(id.to_owned()),
-                }
-            }
-        };
-        if snapshot.is_some() && ids.len() >= 256 {
-            let (left, right) = ids.split_at(ids.len() / 2);
-            let (mut more, mut bad) = (Vec::new(), Vec::new());
-            std::thread::scope(|scope| {
-                let helper = std::thread::Builder::new()
-                    .spawn_scoped(scope, || read(right, &mut more, &mut bad));
-                read(left, &mut entries, &mut unreadable);
-                if helper.is_err() {
-                    read(right, &mut entries, &mut unreadable);
-                }
-            });
-            entries.extend(more);
-            unreadable.extend(bad);
+        // A shift skips jobs that ended, so it needs no copies of them.
+        let found = if skip.is_empty() {
+            copies::read(self, &ids, snapshot)
         } else {
-            read(&ids, &mut entries, &mut unreadable);
+            spread(&ids, |id| self.get_at(id, snapshot))
+        };
+        for (id, entry) in ids.into_iter().zip(found) {
+            // Never run a damaged submission or expose raw parser diagnostics.
+            match entry {
+                Ok(entry) => entries.push(entry),
+                Err(_) => unreadable.push(id),
+            }
         }
         // Entries are large, so sort their keys and move each entry once.
         entries.sort_by_cached_key(|e| (Reverse(e.priority), e.submitted_ns, e.id.clone()));
@@ -658,8 +656,8 @@ impl Queue<'_> {
         let mut counts = Map::<usize>::new();
         let mut jobs = Vec::new();
         let mut units = 0u64;
-        for e in &entries {
-            let view = self.bare_view(e, &ledger, active)?;
+        for view in spread(&entries, |e| self.bare_view(e, &ledger, active)) {
+            let view = view?;
             let key = view["status"].as_str().context("invalid receipt status")?;
             *counts.entry(key.into()).or_default() += 1;
             units = units
@@ -696,7 +694,8 @@ impl Queue<'_> {
         let existing = self.get(id)?;
         ensure!(
             &existing.identity == identity && existing.priority == priority,
-            "ID belongs to a different submission"
+            "ID belongs to a different submission, with another mission, pool or priority. \
+             Use a new ID"
         );
         // A crash can leave the receipt behind its run and reservation.
         let mut v = self.view(
@@ -998,7 +997,8 @@ impl Queue<'_> {
         if retry {
             ensure!(
                 e.status == Status::Held,
-                "only held infrastructure failures are retryable"
+                "only a held job can be tried again. One that waits goes on with spool queue \
+                 work, one that has ended needs a new ID"
             );
         } else {
             ensure!(e.open(), "only a job that waits can be cancelled");
@@ -1027,6 +1027,10 @@ impl Queue<'_> {
     /// Cancel such a job and the run it has begun. The caller holds the edit lock.
     fn give_up(&self, e: &Entry, why: Option<&str>) -> Result<Entry> {
         let mut e = e.clone();
+        if e.status != Status::Running {
+            // What it waited for. Only the reason for an agent that began stays.
+            e.why = None;
+        }
         if self.record(&e).is_some() {
             let dir = run_dir(self.state, &e.run)?;
             let _lock = lock(&dir.join("lock"))?;
@@ -1056,6 +1060,10 @@ fn brief(report: &mut Value) {
     if older > 0 {
         report["older"] = json!(older);
         report["more"] = json!("spool queue status --all");
+    }
+    // That can be a line for each agent, so a list only says where it is.
+    if older == 0 && jobs.iter().any(|job| job["status"] == "blocked") {
+        report["more"] = json!("spool queue status ID");
     }
     // A terminal cuts a long table, so what still needs somebody comes first.
     jobs.sort_by_key(finished);
@@ -1107,16 +1115,19 @@ pub(crate) fn activity(
     let mut last_finished = None;
     let mut all_counts = Map::<usize>::new();
     let mut jobs = Vec::new();
-    for e in entries {
+    let rows = spread(&entries, |e| {
+        if include_jobs || e.in_hand(ledger) {
+            q.view(e, ledger, active)
+        } else {
+            Ok(json!({"status":e.status,"units":e.units}))
+        }
+    });
+    for (e, row) in entries.iter().zip(rows) {
+        let row = row?;
         // A person cancels a job or gives it up, so that is no work of a factory.
         if let Status::Verified | Status::AlreadyPassing | Status::Failed = e.status {
             last_finished = last_finished.max(Some(e.updated_at));
         }
-        let row = if include_jobs || e.in_hand(ledger) {
-            q.view(&e, ledger, active)?
-        } else {
-            json!({"status":e.status,"units":e.units})
-        };
         let status = row["status"].as_str().context("invalid receipt status")?;
         *all_counts.entry(status.into()).or_default() += 1;
         if e.identity.pool_sha256 == pool_hash {
@@ -1166,6 +1177,13 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
             if checkpoint || requested {
                 result["checkpoint"] = json!(requested);
             }
+            result["summary"] = json!(match (active, requested) {
+                (false, _) =>
+                    "No queue is running now. If spool service or spool improve was going to \
+                     start one, it no longer does.",
+                (_, true) => "The queue ends after the calls that run. Start it again to go on.",
+                _ => "The queue ends after the jobs that run.",
+            });
             Ok(result)
         }
         Command::Pause | Command::Resume => {

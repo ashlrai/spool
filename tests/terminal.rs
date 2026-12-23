@@ -43,7 +43,8 @@ fn a_terminal_gets_words_and_a_pipe_gets_json() {
     assert!(story.contains("\n  One quick writer            fixed 1 of 3 for 3 units\n"));
     assert!(story.contains("The test passed:\n\n def solve(times):\n-    return min("));
 
-    let again = "spool: demo is already there. Delete it or name another folder.\n";
+    let again = "spool: demo is already there. Delete it or name another folder.\n\
+                 More with spool docs start#2-see-it-work\n";
     assert_eq!(run(true, &["up", "demo"]), (2, again.into()));
 
     let pool = demo.join("pool.json");
@@ -62,10 +63,8 @@ fn a_terminal_gets_words_and_a_pipe_gets_json() {
     assert!(shown.ends_with(more), "{shown}");
     assert!(!shown.contains("Older runs"), "{shown}");
     let (code, shown) = run(true, &with(&["status", "nope"]));
-    assert_eq!(
-        (code, shown.as_str()),
-        (2, "spool: there is no run called nope\n")
-    );
+    let gone = "spool: there is no run called nope\nMore with spool docs protocol\n";
+    assert_eq!((code, shown.as_str()), (2, gone));
     let (_, shown) = run(true, &with(&["patch", "gone.json", "--id", "next"]));
     assert!(shown.starts_with("spool: cannot find gone.json"), "{shown}");
 
@@ -85,6 +84,10 @@ fn a_terminal_gets_words_and_a_pipe_gets_json() {
     assert_eq!(json(&piped), json(&forced));
     let (code, error) = run(false, &["pool"]);
     assert_eq!(code, 2);
+    assert_eq!(
+        json(&error)["docs"],
+        "spool docs providers#choose-the-accounts"
+    );
     let error = json(&error)["error"].as_str().unwrap().to_owned();
     assert!(
         error.starts_with("cannot open pool.json. Make a factory with"),
@@ -169,6 +172,9 @@ fn help_and_mistakes_lead_to_the_next_command() {
         "{shown}"
     );
     assert!(shown.contains("\n\nFor programs:\n  schema  "), "{shown}");
+    let (_, shown) = run(false, &["queue", "land", "--help"]);
+    let read = "\n\nRead more:\n  spool docs queue#land-finished-changes-together\n";
+    assert!(shown.ends_with(read), "{shown}");
     // A terminal gets no line that it would have to cut.
     let (_, shown) = run(true, &["run", "--help"]);
     for line in shown.lines() {
@@ -185,13 +191,23 @@ fn help_and_mistakes_lead_to_the_next_command() {
     assert_eq!(code, 0, "{shown}");
     assert!(shown.contains("\n  spool up\n"), "{shown}");
     assert_eq!(json(&next(false, "pool.json").1)["next"], "spool up");
-    // It names the agents that are installed.
+    // It names the agents that are installed, and so does the demo at its end.
     fs::write(dir.path().join("codex"), "").unwrap();
-    let mut spool = Command::new(env!("CARGO_BIN_EXE_spool"));
-    let out = spool.env("PATH", dir.path()).current_dir(dir.path());
-    let hello: Value = serde_json::from_slice(&out.output().unwrap().stdout).unwrap();
-    let init = "\n  spool init factory --all-in --track codex --connect codex\n";
-    assert!(hello["summary"].as_str().unwrap().contains(init), "{hello}");
+    let path = std::env::var_os("PATH").unwrap();
+    for tool in ["git", "python3"] {
+        let mut all = std::env::split_paths(&path).map(|dir| dir.join(tool));
+        let real = all.find(|p| p.is_file()).unwrap();
+        std::os::unix::fs::symlink(real, dir.path().join(tool)).unwrap();
+    }
+    for args in [&[][..], &["up", "first"]] {
+        let mut spool = Command::new(env!("CARGO_BIN_EXE_spool"));
+        let out = spool.args(args).env("PATH", dir.path());
+        let out = out.current_dir(dir.path());
+        let hello: Value = serde_json::from_slice(&out.output().unwrap().stdout).unwrap();
+        let init = "\n  spool init factory --all-in --track codex --connect codex\n";
+        let said = format!("{}\n", hello["summary"].as_str().unwrap());
+        assert!(said.contains(init), "{said}");
+    }
     assert_eq!(run(false, &["up", "demo"]).0, 0);
     let (code, shown) = next(true, "demo/pool.json");
     assert_eq!(code, 0, "{shown}");
@@ -203,14 +219,15 @@ fn help_and_mistakes_lead_to_the_next_command() {
 
     let (code, shown) = run(true, &["statu"]);
     let expected = "spool: there is no command statu. The closest is spool status.\n\n  \
-                    spool status\n\nMore with spool status --help\n";
+                    spool status\n\nMore with spool status --help and spool docs protocol\n";
     assert_eq!((code, shown.as_str()), (2, expected));
     let (code, shown) = run(false, &["statu"]);
     assert_eq!(code, 2);
     assert_eq!(
         json(&shown),
         json!({"error": "there is no command statu", "closest": "spool status",
-            "example": "spool status", "help": "spool status --help"})
+            "example": "spool status", "help": "spool status --help",
+            "docs": "spool docs protocol"})
     );
     // A group alone shows a person what is in it. A program made a mistake.
     let (code, shown) = run(true, &["queue"]);
@@ -285,6 +302,41 @@ fn fixed_routes_do_not_offer_all_in() {
         assert_eq!(code, 2, "{shown}");
         assert!(!shown.contains("cannot open pool.json"), "{shown}");
     }
+}
+
+#[test]
+fn a_queue_that_waits_says_so_and_how_to_end_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let queue = |terminal, args: &[&str]| {
+        let args = [&["--pool", "demo/pool.json", "queue"], args].concat();
+        run(dir.path(), terminal, &args)
+    };
+    let shift = ["work", "--for-seconds", "1"];
+    let (code, shown) = queue(true, &shift);
+    assert_eq!(code, 0, "{shown}");
+    let line = "Taking jobs for 1s. In another terminal, spool queue status shows them\n\
+                and spool queue stop ends this after those that run.\n";
+    assert!(shown.starts_with(line), "{shown}");
+    // A program gets its answer and nothing else.
+    let (_, shown) = queue(false, &shift);
+    assert!(serde_json::from_str::<Value>(&shown).is_ok(), "{shown}");
+    // A kept queue rests between two rounds, and this ends it all the same.
+    let nothing = "No queue is running now. If spool service or spool improve was going to start \
+                   one, it no longer does.\n";
+    assert_eq!(queue(true, &["stop"]), (0, nothing.into()));
+    // Nobody should learn only at the end of a long shift that a job is skipped.
+    let (code, shown) = queue(false, &["add", "demo/next/mission.json", "--id", "early"]);
+    assert_eq!(code, 0, "{shown}");
+    let pool = dir.path().join("demo/pool.json");
+    let mut edited: Value = serde_json::from_slice(&fs::read(&pool).unwrap()).unwrap();
+    edited["groups"]["cpu"]["limit"] = json!(99);
+    fs::write(&pool, edited.to_string()).unwrap();
+    let (_, shown) = queue(true, &shift);
+    let note = "Some jobs are skipped, because the pool changed after they were added. Add them \
+                again\nwith new IDs, or undo the edit.\n";
+    assert!(shown.starts_with(&format!("{line}{note}")), "{shown}");
 }
 
 #[test]
@@ -482,7 +534,8 @@ fn activity_says_why_the_last_failed_call_ended_and_where_to_look() {
     let at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
-        .as_secs();
+        .as_secs()
+        + 2;
     let events = json!([
         {"event":"dispatch","at":at,"detail":{"step":1,"role":"writer","workers":["a"]}},
         {"event":"worker_stopped","at":at,
@@ -497,7 +550,8 @@ fn activity_says_why_the_last_failed_call_ended_and_where_to_look() {
         fs::create_dir_all(&slow).unwrap();
         fs::write(slow.join("record.json"), record.to_string()).unwrap();
     }
-    let args = ["--pool", "demo/pool.json", "activity"];
+    // The demo has more calls than a short list, and they can end in the same second.
+    let args = ["--pool", "demo/pool.json", "activity", "--all"];
     let (code, shown) = run(dir.path(), true, &args);
     assert_eq!(code, 0, "{shown}");
     let told = "a: it ran out of time (see spool status q-slow)";
@@ -541,4 +595,88 @@ fn a_closed_error_stream_still_returns_the_error_code() {
         .output()
         .unwrap();
     assert_eq!(done.status.code(), Some(2));
+}
+
+#[test]
+fn the_docs_are_markdown_in_a_pipe_words_in_a_terminal_and_json_if_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |terminal, args: &[&str]| run(dir.path(), terminal, args);
+    let json = |shown: &str| serde_json::from_str::<Value>(shown).unwrap();
+
+    let (code, page) = run(false, &["docs", "queue#keep-it-running"]);
+    assert_eq!(code, 0, "{page}");
+    assert!(page.starts_with("## Keep it running\n\n"), "{page}");
+    assert!(page.contains("\n```sh\nspool "), "{page}");
+    let (_, shown) = run(true, &["docs", "queue#keep-it-running"]);
+    let words = shown.contains("Keep it running") && !shown.contains("## ");
+    assert!(words, "{shown}");
+    assert!(shown.contains("\n  spool "), "{shown}");
+    assert!(!shown.contains("```"), "{shown}");
+    let (_, data) = run(true, &["docs", "queue#keep-it-running", "--json"]);
+    assert_eq!(json(&data)["text"], page);
+
+    // A person and an agent get the same list.
+    let (_, list) = run(false, &["docs"]);
+    assert!(list.starts_with("Start:\n  start         "), "{list}");
+    let (_, data) = run(false, &["docs", "--json"]);
+    assert_eq!(json(&data)["groups"][0]["pages"][0]["page"], "start");
+
+    // What it finds is a matter of the pages. A test in `src/docs.rs` asks them.
+    let (_, found) = run(false, &["docs", "--find", "free", "claude", "reset"]);
+    assert!(found.contains("\n\nFrom `spool docs "), "{found}");
+    assert!(found.contains("\n## Commands\n\n- `spool "), "{found}");
+
+    let (code, wrong) = run(false, &["docs", "nothing"]);
+    assert_eq!(code, 2);
+    let said = "there is no page called nothing. `spool docs` lists them";
+    assert!(json(&wrong)["error"].as_str().unwrap().starts_with(said));
+}
+
+#[test]
+fn the_changelog_starts_after_the_version_that_worked_here_before() {
+    let dir = tempfile::tempdir().unwrap();
+    let ask = |args: &[&str]| run(dir.path(), false, args).1;
+    let heads = |text: &str| -> Vec<String> {
+        let heads = text.lines().filter_map(|line| line.strip_prefix("## v"));
+        heads
+            .map(|head| head.split(' ').next().unwrap().into())
+            .collect()
+    };
+    let json = |shown: &str| serde_json::from_str::<Value>(shown).unwrap();
+    let all = heads(&ask(&["changelog", "--all"]));
+    assert!(all.ends_with(&["0.1.10".into(), "0.1.9".into(), "0.1.8".into()]));
+    // Nobody knows which one was here.
+    let first = ask(&["changelog"]);
+    assert_eq!(heads(&first), all[..1]);
+    assert!(
+        first.ends_with("\nEvery version: `spool changelog --all`\n"),
+        "{first}"
+    );
+    assert_eq!(heads(&ask(&["changelog", "v0.1.9"])), ["0.1.9"]);
+    let wrong = json(&ask(&["changelog", "0.1"]))["error"].to_string();
+    assert!(
+        wrong.contains("the changelog has no 0.1. It has "),
+        "{wrong}"
+    );
+
+    // A factory that works notes the version.
+    let file = dir.path().join("config/spool/version.json");
+    assert_eq!(
+        run(dir.path(), false, &["init", "team", "--model", "tiny"]).0,
+        0
+    );
+    let now = env!("CARGO_PKG_VERSION");
+    let noted = || json(&fs::read_to_string(&file).unwrap());
+    assert_eq!(noted(), json!({"now": now, "before": null}));
+    // This is what an older one left behind.
+    fs::write(&file, r#"{"now":"0.1.8","before":"0.1.7"}"#).unwrap();
+    let since = json(&ask(&["changelog", "--json"]));
+    assert_eq!(since["before"], "0.1.8");
+    assert_eq!(since["releases"].as_array().unwrap().len(), all.len() - 1);
+    assert_eq!(since["older"], 1);
+    assert_eq!(
+        run(dir.path(), false, &["init", "other", "--model", "tiny"]).0,
+        0
+    );
+    assert_eq!(noted(), json!({"now": now, "before": "0.1.8"}));
 }

@@ -186,6 +186,8 @@ print(json.dumps(dict(brief="proposal", edits=dict(code="new" if "wrong" in req[
     let failed = p.run(1);
     assert_eq!(failed["units"], 1);
     assert_eq!(failed["status"], "failed");
+    // Its log says what went wrong.
+    assert_eq!(failed["more"], "spool trace test");
     p.mission["budget"] = json!(2);
     let passed = parse(&p.out(&["run", "m.json", "--id", "retry"], 0).stdout);
     assert_eq!(passed["units"], 2);
@@ -753,6 +755,39 @@ fn inconclusive_wrong_class_and_untrusted_replies_are_never_admitted_or_logged()
     );
     p.pool["groups"]["shared"]["billing"] = json!("credit");
     p.out(&["plan", "m.json", "--live", "--allow", "credit"], 0);
+}
+
+#[test]
+fn a_worker_that_is_not_ready_says_what_to_do() {
+    let mut p = Project::new();
+    for (evidence, step) in [
+        ("server_unreachable", "Start its server."),
+        (
+            "model_missing",
+            "Load its model, for Ollama with ollama pull.",
+        ),
+        ("cli_missing", "Install its program, or put it on PATH."),
+        ("signed_out", "Sign in to its program."),
+        (
+            "placeholder",
+            "Fill in what its command in pool.json leaves open.",
+        ),
+        (
+            "workspace_invalid",
+            "Its workspace has to be an empty folder.",
+        ),
+        (
+            "settings_missing",
+            "This page names its keys and settings: https://github.com/ashlrai/spool/blob/main/docs/providers.md",
+        ),
+    ] {
+        let answer = json!({"version":1,"state":"unavailable","evidence":evidence});
+        p.pool["resources"]["a"] = probe_worker(&p, "a", &answer.to_string());
+        let output = p.out(&["plan", "m.json", "--live"], 2);
+        let said = parse(&output.stderr)["error"].to_string();
+        let line = format!("probe unavailable: a ({evidence}). {step}");
+        assert!(said.contains(&line), "{said}");
+    }
 }
 
 #[test]

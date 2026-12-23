@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Activity, ArrowRight, Boxes, ChartNoAxesCombined, ChevronDown, ChevronsUpDown, CircleCheck, CircleHelp, FolderOpen, GitFork, House, Layers3, ListTodo, Moon, PanelLeft, PanelRight, Play, Plus, RefreshCw, Search, Settings2, SlidersHorizontal, Smartphone, Square, Sun, X, type LucideIcon } from 'lucide-react'
 import { displayName, elapsed, failing, needsYou, nextStatus, running, views } from './model'
@@ -8,7 +8,7 @@ import { Wordmark } from './Spools'
 import { FleetView, UsageView } from './FleetView'
 import { Community, Home, Work } from './Overview'
 import { Resources, Routes, Together } from './Resources'
-import { Leader } from './Leader'
+import { Leader, leaderPart, whoAnswers } from './Leader'
 import { Live } from './Live'
 import { Improve } from './Improve'
 import { Sheets } from './Sheets'
@@ -76,7 +76,7 @@ function Topbar({app,state,leader}:{app:App;state:LayoutState;leader:()=>void}){
     <span className="railToggle"><IconButton icon={PanelLeft} text={state.mini?'Expand sidebar':'Collapse sidebar'} run={state.toggleRail}/></span>
     <h2>{place?places[place]:views[app.page]}</h2>
     {s&&<span className="systemState" title={'Ledger checked '+elapsed(s.as_of,app.now)}>
-      <Dot tone={failing(s)?'bad':active?'good':s.queue.paused?'warn':'dim'}/>{nextStatus(s)}</span>}
+      <Dot tone={failing(s)?'bad':active?'good':s.queue.paused?'warn':'dim'}/>{nextStatus(s)}{app.now-s.as_of>60&&', read '+elapsed(s.as_of,app.now)}</span>}
     <span className="push"/>
     <IconButton text="Refresh usage and probes" icon={RefreshCw} busy={app.refreshing} run={()=>app.pull(true)}/>
     <button className="btn" disabled={!s} onClick={()=>{if(app.requireTrust())app.open({type:'work'})}}>
@@ -125,6 +125,10 @@ function Content({app,state,left,customize}:{app:App;state:LayoutState;left:numb
     }
   }
 }
+const aside:(keyof App)[]=['sheet','panel','theme','notice']
+/** No page shows what is aside, so opening a dialog or the leader draws none again. The functions of the app do not read it either. */
+const View=memo(Content,(a,b)=>a.state.layout===b.state.layout&&a.left===b.left&&
+  (Object.keys(b.app) as (keyof App)[]).every(key=>aside.includes(key)||typeof b.app[key]==='function'||a.app[key]===b.app[key]))
 const BREAK=1800, seenKey='spool.seen'
 /** When this person last did something here, and when they did before their last long break. */
 function lastSeen():[number,number]{try{const [seen,left]=JSON.parse(localStorage.getItem(seenKey)??'[]');return [Number(seen)||0,Number(left)||0]}catch{return [0,0]}}
@@ -152,7 +156,7 @@ function Desktop(){
   const customize=()=>setEditing(true)
   const stopEditing=()=>{setEditing(false);document.getElementById('customize')?.focus()}
   // In a small window it lies over the page, so the focus goes into it and back to its button.
-  const showLeader=()=>{app.setPanel(true);requestAnimationFrame(()=>document.getElementById('leader-message')?.focus())}
+  const showLeader=()=>leaderPart(app,'leader-message')?.focus()
   const hideLeader=()=>{app.setPanel(false);document.querySelector<HTMLElement>('.topbar>:last-child')?.focus()}
   const main=useRef<HTMLElement>(null)
   useEffect(()=>{main.current?.scrollTo(0,0)},[app.page])
@@ -164,6 +168,7 @@ function Desktop(){
       if(!(e.ctrlKey||e.metaKey)||e.altKey||app.sheet||!app.session)return
       if(key==='k'){e.preventDefault();app.open({type:'command'})}
       else if(key==='l'){e.preventDefault();showLeader()}
+      else if(key==='j'){e.preventDefault();whoAnswers(app)}
       else if(key==='b'){e.preventDefault();state.toggleRail()}
       else if(key==='n'){e.preventDefault();if(app.requireTrust())app.open({type:'add'})}
       else if(key===','){e.preventDefault();app.open({type:'access'})}
@@ -192,7 +197,7 @@ function Desktop(){
         <div className="workbench"><Topbar app={app} state={state} leader={app.panel?hideLeader:showLeader}/>
           <Notices app={app}/>
           <Tabs app={app} state={state}/>
-          <main ref={main}><Content app={app} state={state} left={left} customize={customize}/></main>
+          <main ref={main}><View app={app} state={state} left={left} customize={customize}/></main>
         </div>
         {app.panel&&<><button className="panelBackdrop" aria-label="Dismiss leader" onClick={hideLeader}/><Leader key={app.session.token} app={app} state={state} close={hideLeader}/></>}
         {editing&&<Customize app={app} state={state} close={stopEditing}/>}
