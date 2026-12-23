@@ -407,12 +407,14 @@ impl Engine<'_> {
                 std::cmp::Reverse(included.then_some((pace.next_hour, pace.expiring_windows))),
             )
         });
-        // A model that is spare comes after the last plan that may still answer.
+        // A model that is spare comes after the last plan that may still answer,
+        // unless the job began with it and it has not failed yet.
+        let spare =
+            |a: &Action| flexible && self.spare(a) && (step > 1 || a.writer != initial.writer);
         let plans = routes
             .iter()
             .rposition(|(_, a)| self.plan(a) && !missed(&a.writer));
-        routes[..plans.map_or(0, |last| last + 1)]
-            .sort_by_key(|(id, a)| *id != &rec.action && self.spare(a));
+        routes[..plans.map_or(0, |last| last + 1)].sort_by_key(|(_, a)| spare(a));
 
         let mut pending: Vec<Vec<&str>> = Vec::new();
         let mut had_rejection = false;
@@ -486,8 +488,7 @@ impl Engine<'_> {
             }
             // The job comes back once a plan has a place or the computer has room.
             // Outside of a queue nobody would bring it back.
-            if name != &rec.action
-                && self.spare(action)
+            if spare(action)
                 && attempt.queue.is_some()
                 && (plan_busy || self.crowded(action, now()))
             {

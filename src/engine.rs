@@ -238,6 +238,9 @@ pub struct Engine<'a> {
 /// after the others. Closer than that, the usual order decides.
 const SLOW: u64 = 2;
 
+/// A small job has at most this much to read, in bytes.
+const SMALL: usize = 48 << 10;
+
 /// A call of this consumer: the accounts it holds, how long it runs and how
 /// long such a call usually takes if that is known, in milliseconds.
 pub(crate) struct Running {
@@ -447,10 +450,7 @@ impl Engine<'_> {
     /// Whether only models of one's own would work on it, and they are there for
     /// what the plans of this job cannot take.
     fn spare(&self, action: &Action) -> bool {
-        let own = |key: &String| {
-            let group = &self.pool.groups[&self.pool.resources[key].group];
-            group.billing == "local" && group.spare != Some(false)
-        };
+        let own = |key: &String| self.pool.spare(&self.pool.resources[key].group);
         let plan = |key: &String| {
             matches!(billing(self.pool, key), "subscription" | "credit")
                 && self.allowed(key).is_ok()
@@ -463,10 +463,27 @@ impl Engine<'_> {
         !self.spare(action) && !self.paid(action)
     }
 
+    /// Whether a plan can take it now.
+    fn planned(&self, excluded: &Map<String>) -> bool {
+        let mut free = self.pool.actions.iter();
+        free.any(|(id, a)| !excluded.contains_key(id) && self.plan(a))
+    }
+
+    /// Whether it is a small job that only has to leave less code. A model of
+    /// one's own does those on the side.
+    fn tidies(&self) -> bool {
+        let mut check = self.mission.verify.iter().take_while(|arg| *arg != "--");
+        check.nth(1).is_some_and(|name| name == "prove")
+            && check.any(|arg| arg == "--shorter")
+            && self.files.values().map(String::len).sum::<usize>() <= SMALL
+    }
+
     /// Whether what was learned may move a job there. It never costs more for
-    /// that, and never leaves a plan for a model of one's own.
-    fn open(&self, from: &str, action: &Action) -> bool {
-        !self.paid(action) && (!self.spare(action) || self.spare(&self.pool.actions[from]))
+    /// that, and never leaves a plan for a model of one's own. The other way it
+    /// goes only when that model lately had no result at all.
+    fn open(&self, from: &str, action: &Action, costs: &Costs) -> bool {
+        let spare = self.spare(&self.pool.actions[from]);
+        !self.paid(action) && (spare == self.spare(action) || spare && costs.fails(from))
     }
 
     // Among otherwise eligible routes, draw down the earliest expiring
@@ -478,13 +495,16 @@ impl Engine<'_> {
     }
 
     fn next(&self, excluded: &Map<String>, ledger: &Ledger, at: u64) -> Option<&String> {
-        let free = self.pool.actions.iter();
-        let mut free: Vec<_> = free.filter(|(id, _)| !excluded.contains_key(*id)).collect();
-        if free.iter().any(|(_, a)| self.plan(a)) {
-            free.retain(|(_, a)| !self.spare(a));
-        }
-        let free = free.into_iter().map(|(id, _)| id);
-        free.min_by_key(|id| self.order(id, ledger, at))
+        let planned = self.planned(excluded);
+        let small = planned && self.tidies();
+        let mut free: Vec<_> = self.pool.actions.iter().collect();
+        free.retain(|(id, a)| {
+            let fits = || !planned || !self.spare(a) || small && !self.crowded(a, at);
+            !excluded.contains_key(*id) && fits()
+        });
+        let free = free.into_iter();
+        let free = free.min_by_key(|(id, a)| (small && !self.spare(a), self.order(id, ledger, at)));
+        free.map(|(id, _)| id)
     }
 
     fn first(&self, excluded: &Map<String>, ledger: &Ledger, at: u64) -> &String {
@@ -495,7 +515,9 @@ impl Engine<'_> {
     // What sets this action apart from the one that would be next.
     fn reason(&self, id: &String, excluded: &Map<String>, ledger: &Ledger, at: u64) -> String {
         let spare = |id: &String| self.spare(&self.pool.actions[id]);
-        if spare(id) {
+        if spare(id) && self.planned(excluded) {
+            return format!("{id} takes this small job, which only has to leave less code.");
+        } else if spare(id) {
             return format!("{id} steps in because no plan can take this job now.");
         }
         if let Some(first) = self.next(excluded, ledger, at).filter(|first| *first != id) {
@@ -537,7 +559,7 @@ impl Engine<'_> {
         let pool = self.pool;
         let mut out = choice.excluded.clone();
         let others = pool.actions.iter().filter(|(id, _)| **id != choice.action);
-        let closed = others.filter(|(_, a)| !self.open(&choice.action, a));
+        let closed = others.filter(|(_, a)| !self.open(&choice.action, a, costs));
         out.extend(closed.map(|(id, _)| (id.clone(), String::new())));
         let free = pool.actions.keys().filter(|id| !out.contains_key(*id));
         let free: Vec<_> = free.collect();
@@ -589,7 +611,7 @@ impl Engine<'_> {
             .actions
             .iter()
             .filter(|(id, a)| {
-                choice.excluded.contains_key(*id) && self.open(free, a) && costs.delivers(id)
+                choice.excluded.contains_key(*id) && self.open(free, a, costs) && costs.delivers(id)
             })
             .filter_map(|(id, a)| {
                 let group = &pool.resources[&a.writer].group;
@@ -647,8 +669,10 @@ impl Engine<'_> {
         let mut idle = ledger.clone();
         idle.pending.clear();
         let ours = |key| desk.running.iter().any(|r| r.groups.contains(group(key)));
+        let small = self.tidies();
         let plans = pool.actions.iter().filter(|(id, a)| {
-            self.plan(a)
+            !small
+                && self.plan(a)
                 && workers(a).any(ours)
                 && self.eligible(id, idle.clone(), at, sizes).is_ok()
         });
@@ -670,7 +694,7 @@ impl Engine<'_> {
         Ok(None)
     }
 
-    /// Whether a computer that would run its models is busy with something else.
+    /// Whether a computer that would run its models has no room for them.
     fn crowded(&self, action: &Action, at: u64) -> bool {
         let history = crate::compute::History::for_route(self.state, self.pool);
         workers(action).any(|key| {

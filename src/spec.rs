@@ -380,6 +380,14 @@ impl Action {
 }
 
 impl Pool {
+    /// Whether the models of this group are one's own and there for what the
+    /// plans leave.
+    pub fn spare(&self, group: &str) -> bool {
+        let plan = |g: &Group| matches!(&*g.billing, "subscription" | "credit");
+        let own = |g: &Group| g.billing == "local" && g.spare != Some(false);
+        self.groups.get(group).is_some_and(own) && self.groups.values().any(plan)
+    }
+
     pub fn validate(&self) -> Result<()> {
         ensure!(
             self.version == 1 && self.actions.contains_key(&self.default),

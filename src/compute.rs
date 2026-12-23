@@ -97,6 +97,8 @@ pub(crate) struct Sample {
     disk_pressure: Option<Pressure>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     model_servers: Vec<Server>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    on_battery: Option<bool>,
 }
 impl Sample {
     pub(crate) fn valid(&self) -> bool {
@@ -290,14 +292,15 @@ impl History {
         }
         Self::load(&Self::path(state, pool).ok()?).ok()
     }
-    /// Whether a computer had no room in its processor or memory a moment ago. A
-    /// shift takes a sample every minute.
+    /// Whether a computer had no room for a model a moment ago: it was busy, short
+    /// of memory or on its battery. A shift takes a sample every minute.
     pub(crate) fn crowded(&self, host: &str, at: u64) -> bool {
         let last = self.machines.get(host).and_then(|m| m.trend.last());
         let last = last.filter(|s| at.saturating_sub(s.observed_at) <= 120);
         last.is_some_and(|s| {
             s.cpu_busy_bps.is_some_and(|busy| busy >= 9000)
                 || matches!(s.memory_pressure, Pressure::Elevated | Pressure::Critical)
+                || s.on_battery == Some(true)
         })
     }
     fn metric(&self, host: &str, at: u64) -> Option<(Pressure, u16)> {

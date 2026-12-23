@@ -8,9 +8,10 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import compute as m
 
@@ -21,6 +22,7 @@ FIELDS = {
     "swap_in_bytes_per_sec", "swap_out_bytes_per_sec", "load_1m", "compressed_bytes",
     "commit_limit_bytes", "commit_used_bytes", "memory_pressure", "pressure",
     "disk_total_bytes", "disk_free_bytes", "disk_available_bytes", "disk_pressure", "model_servers",
+    "on_battery",
 }
 
 
@@ -197,6 +199,34 @@ class ComputeTests(unittest.TestCase):
             rows = list(m.running())
         self.assertEqual(rows, [(1024**2, 1.5, "/sbin/launchd"), (m.GIB, 5412.42, "omlx-server  -a b"),
                                 (2 * 1024**2, 93784, "ollama serve"), (0, 0, "")])
+
+    def test_each_system_says_whether_it_runs_on_its_battery(self):
+        def new(kind):
+            return kind.__new__(kind)
+        for left, battery in ((-2.0, False), (-1.0, True), (3600.0, True)):
+            lib = Mock(IOPSGetTimeRemainingEstimate=Mock(return_value=left))
+            with patch.object(m.c, "CDLL", return_value=lib):
+                self.assertIs(new(m.Mac).on_battery(), battery)
+        for line, battery in ((0, True), (1, False), (255, None)):
+            host = new(m.Windows)
+            host.kernel = Mock(GetSystemPowerStatus=lambda status: status.__setitem__(0, line) or 1)
+            self.assertIs(host.on_battery(), battery)
+        with tempfile.TemporaryDirectory() as root:
+            host = new(m.Linux)
+            host.supplies = Path(root)
+            self.assertFalse(host.on_battery())
+            for name, said, battery in (
+                ("AC", dict(type="Mains", online="0"), False),
+                ("mouse", dict(type="Battery", status="Discharging", scope="Device"), False),
+                ("BAT0", dict(type="Battery", status="Charging"), False),
+                ("BAT0", dict(type="Battery", status="Discharging"), True),
+            ):
+                (Path(root) / name).mkdir(exist_ok=True)
+                for file, text in said.items():
+                    (Path(root) / name / file).write_text(text + "\n")
+                self.assertIs(host.on_battery(), battery, name)
+        if sys.platform == "darwin":
+            self.assertIn(m.Mac().on_battery(), (True, False))
 
     def test_gaps_regressions_and_suspend_never_invent_an_idle_sample(self):
         for last in (None, (99, 150), (150, 50), (100, 100)):

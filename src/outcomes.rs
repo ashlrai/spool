@@ -360,6 +360,11 @@ impl Costs {
         self.evidence["actions"][action]["verified"].as_u64() > Some(0)
     }
 
+    /// Whether an action lately tried often enough and had no result at all.
+    pub(crate) fn fails(&self, action: &str) -> bool {
+        self.evidence["actions"][action]["tries"].as_u64() > Some(2) && !self.delivers(action)
+    }
+
     /// What was measured, for a person.
     pub(crate) fn told(&self, action: &str) -> String {
         let row = &self.evidence["actions"][action];

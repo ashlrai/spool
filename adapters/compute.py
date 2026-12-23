@@ -218,6 +218,7 @@ def linux_stalls(raw):
 
 class Linux:
     platform = "linux"
+    supplies = Path("/sys/class/power_supply")
 
     def __init__(self):
         cpus = optional(lambda: os.sched_getaffinity(0))
@@ -236,6 +237,13 @@ class Linux:
         stalls = optional(lambda: linux_stalls(proc("pressure/memory")))
         values["memory_pressure"] = strongest(signal, stalls or "unknown")
         return values
+
+    def on_battery(self):
+        def told(supply, name):
+            return optional(lambda: (supply / name).read_text().strip())
+        # The battery of a mouse has the scope Device.
+        return any(told(supply, "type") == "Battery" and told(supply, "status") == "Discharging"
+                   and told(supply, "scope") != "Device" for supply in self.supplies.iterdir())
 
 
 class MachVM(c.Structure):
@@ -306,6 +314,11 @@ class Mac:
         swap = optional(self.sysctl, b"vm.swapusage", MachSwap())
         return mac_memory(total.value if total is not None else None, self.vm, self.page, swap,
                           level.value if level is not None else None)
+
+    def on_battery(self):
+        lib = c.CDLL("/System/Library/Frameworks/IOKit.framework/IOKit")
+        lib.IOPSGetTimeRemainingEstimate.restype = c.c_double
+        return lib.IOPSGetTimeRemainingEstimate() != -2  # kIOPSTimeRemainingUnlimited
 
 
 class Performance(c.Structure):
@@ -397,6 +410,11 @@ class Windows:
                     swap_total_bytes=None, swap_used_bytes=None,
                     memory_pressure=memory_signal(fallback.physical, fallback.available))
 
+    def on_battery(self):
+        status = (c.c_ubyte * 12)()  # SYSTEM_POWER_STATUS starts with ACLineStatus.
+        known = self.kernel.GetSystemPowerStatus(status) and status[0] in (0, 1)
+        return status[0] == 0 if known else None
+
     def running(self):
         ids, size, handle = (UINT * 16384)(), UINT(), c.c_void_p
         self.kernel.OpenProcess.restype = handle
@@ -476,7 +494,8 @@ def sample(machine):
         "swap_out_bytes_per_sec": rate(before[2], after[2], elapsed) if timely else None,
         "disk_total_bytes": size, "disk_free_bytes": free, "disk_available_bytes": room, "disk_pressure": storage,
         "pressure": strongest(host, storage) if storage in ("critical", "elevated") else host,
-        "model_servers": optional(lambda: model_servers(programs())) or [], **memory,
+        "model_servers": optional(lambda: model_servers(programs())) or [],
+        "on_battery": optional(lambda: machine.on_battery()), **memory,
     }
 
 

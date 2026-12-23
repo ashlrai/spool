@@ -124,14 +124,16 @@ impl Fleet {
     }
 
     /// How busy each computer was just now, in hundredths of a percent, and
-    /// whether its memory is short.
-    fn measured(&self, pool: &Value, computers: &[(&str, u16, &str)]) {
+    /// what else is not as usual there.
+    fn measured(&self, pool: &Value, computers: &[(&str, u16, Value)]) {
         let mut machines = json!({});
-        for (name, busy, memory) in computers {
-            machines[name] = json!({"scan_failed":false,"trend":[{"version":1,"platform":"linux",
-                "observed_at":now(),"sample_ms":200,"cpu_threads":8,"cpu_busy_bps":busy,
-                "ram_total_bytes":2,"ram_available_bytes":1,"memory_pressure":memory,
-                "pressure":"normal"}]});
+        for (name, busy, other) in computers {
+            let mut sample = json!({"version":1,"platform":"linux","observed_at":now(),
+                "sample_ms":200,"cpu_threads":8,"cpu_busy_bps":busy,"ram_total_bytes":2,
+                "ram_available_bytes":1,"memory_pressure":"normal","pressure":"normal"});
+            let other = other.as_object().unwrap().clone();
+            sample.as_object_mut().unwrap().extend(other);
+            machines[name] = json!({"scan_failed":false,"trend":[sample]});
         }
         let dir = self.root().join(".spool/inventory");
         fs::create_dir_all(&dir).unwrap();
@@ -433,7 +435,7 @@ fn every_choice_is_told_in_one_sentence() {
         mission["allow_resources"] = json!(["a", "b"]);
     };
     let sha = plan(&["--allow", "ssh"], two_computers)["pool_sha256"].clone();
-    f.measured(&sha, &[("local", 9000, "normal"), ("box", 0, "normal")]);
+    f.measured(&sha, &[("local", 9000, json!({})), ("box", 0, json!({}))]);
     let moved = plan(&["--allow", "ssh"], two_computers);
     assert_eq!(moved["why"], "a runs on the least busy computer.");
 }
@@ -532,20 +534,138 @@ fn a_model_of_ones_own_waits_until_its_computer_has_room() {
     f.mission("one");
     let sha = f.json(&["plan", "m.json", "--allow", "subscription"])["pool_sha256"].clone();
     f.add("one");
-    for (busy, memory) in [(9000, "normal"), (100, "elevated"), (100, "critical")] {
-        f.measured(&sha, &[("local", busy, memory)]);
+    for (busy, other) in [
+        (9000, json!({})),
+        (100, json!({"memory_pressure":"elevated"})),
+        (100, json!({"memory_pressure":"critical"})),
+        (100, json!({"on_battery":true})),
+    ] {
+        f.measured(&sha, &[("local", busy, other.clone())]);
         f.json(&WORK);
         let job = f.json(&["queue", "status", "one"]);
-        assert_eq!(job["status"], "queued", "{busy} {memory}");
+        assert_eq!(job["status"], "queued", "{busy} {other}");
         assert_eq!(
             job["why"],
             "Waits until the computer of own has room for it."
         );
     }
     assert_eq!(f.calls(), "");
-    f.measured(&sha, &[("local", 8900, "normal")]);
+    f.measured(&sha, &[("local", 8900, json!({"on_battery":false}))]);
     f.json(&WORK);
     assert_eq!(f.calls(), "one own\n");
+}
+
+impl Fleet {
+    /// A job that only has to leave less code, as the check says that the loop
+    /// gives it. A stand-in for `spool prove` looks at the answer.
+    fn add_small(&self, id: &str) {
+        fs::write(self.root().join("prove"), "grep -qx fixed code").unwrap();
+        self.mission(id);
+        self.change("m.json", |mission| {
+            mission["files"] = json!(["code", "prove"]);
+            mission["verify"] = json!(["sh", "prove", "--shorter", "--", "test"]);
+            mission["attempts"] = json!(2);
+        });
+        self.json(&["queue", "add", "m.json", "--id", id]);
+    }
+}
+
+#[test]
+fn a_model_of_ones_own_does_small_jobs_on_the_side() {
+    let f = spare(&["plan", "own"]);
+    f.change("pool.json", |pool| {
+        for name in ["plan", "own"] {
+            pool["resources"][name]["context_bytes"] = json!(100_000);
+        }
+    });
+    f.add_small("one");
+    f.add_small("two");
+    f.add("three");
+    fs::write(f.root().join("hold"), "").unwrap();
+    let all_in = ["queue", "work", "--jobs", "3", "--all-in"];
+    let mut work = f.command(&all_in).stdout(Stdio::null()).spawn().unwrap();
+    let status = |id| f.json(&["queue", "status", id]);
+    f.until(&["queue", "status", "two"], |job| {
+        job["calling"].is_object()
+    });
+    let small = "own takes this small job, which only has to leave less code.";
+    assert_eq!(status("one")["why"], small);
+    // It does one at a time, and nobody waits for it.
+    assert_eq!(status("two")["action"], "plan");
+    fs::remove_file(f.root().join("hold")).unwrap();
+    assert!(work.wait().unwrap().success());
+    assert_eq!(status("three")["action"], "plan");
+
+    // Without room for it, a plan does them. The same goes for larger ones.
+    f.mission("plan");
+    let plan = f.json(&["plan", "m.json", "--allow", "subscription"]);
+    let measured = |other| f.measured(&plan["pool_sha256"], &[("local", 100, other)]);
+    for (id, on_battery, code, by) in [
+        ("four", true, "broken", "plan"),
+        ("five", false, "broken", "own"),
+        ("six", false, &*"x".repeat(48 << 10), "plan"),
+    ] {
+        measured(json!({"on_battery":on_battery}));
+        fs::write(f.root().join("code"), code).unwrap();
+        f.add_small(id);
+        f.json(&all_in);
+        assert_eq!(status(id)["action"], by, "{id}");
+    }
+}
+
+#[test]
+fn models_of_ones_own_work_one_at_a_time_on_each_computer() {
+    for (spare_too, at_once) in [(true, 1), (false, 3)] {
+        let f = spare(&["plan", "own", "other"]);
+        f.change("pool.json", |pool| {
+            pool["groups"]["own"]["slots"] = json!(2);
+            pool["groups"]["other"]["billing"] = json!("local");
+            for name in ["own", "other"] {
+                pool["groups"][name]["spare"] = json!(spare_too);
+            }
+        });
+        f.json(&["pool", "--off", "plan"]);
+        for id in ["one", "two", "three"] {
+            f.add(id);
+        }
+        fs::write(f.root().join("hold"), "").unwrap();
+        let mut work = f.command(&WORK).stdout(Stdio::null()).spawn().unwrap();
+        let calling = || {
+            let jobs = ["one", "two", "three"].map(|id| f.json(&["queue", "status", id]));
+            jobs.iter().filter(|job| job["calling"].is_object()).count()
+        };
+        let busy = |job: &Value| job["why"] == "Everyone who may do it is busy.";
+        f.until(&["queue", "status", "three"], |job| {
+            if spare_too { busy(job) } else { calling() == 3 }
+        });
+        assert_eq!(calling(), at_once);
+        fs::remove_file(f.root().join("hold")).unwrap();
+        assert!(work.wait().unwrap().success());
+        assert_eq!(f.calls().lines().count(), 3);
+    }
+}
+
+#[test]
+fn a_model_of_ones_own_without_any_result_loses_the_small_jobs_too() {
+    for (tries, by) in [(2, "own"), (3, "plan")] {
+        let f = spare(&["plan", "own"]);
+        let mut earlier = vec![("own", 1, false); tries];
+        earlier.push(("plan", 1, true));
+        f.remember(&earlier);
+        f.add_small("one");
+        f.json(&["queue", "work", "--all-in", "--learn"]);
+        assert_eq!(f.calls(), format!("one {by}\n"));
+    }
+}
+
+#[test]
+fn a_plan_takes_over_a_small_job_that_a_model_of_ones_own_got_wrong() {
+    let f = spare(&["plan", "own"]);
+    fs::write(f.root().join("twice"), "").unwrap();
+    f.add_small("one");
+    f.json(&["queue", "work", "--all-in"]);
+    assert_eq!(f.calls(), "one own\none plan\n");
+    assert_eq!(f.json(&["queue", "status", "one"])["status"], "verified");
 }
 
 #[test]
@@ -603,7 +723,7 @@ fn a_job_in_hand_waits_until_the_computer_of_ones_own_model_has_room() {
         (9000, "paused", "one flaky\n"),
         (100, "verified", "one flaky\none own\n"),
     ] {
-        f.measured(&sha, &[("local", busy, "normal")]);
+        f.measured(&sha, &[("local", busy, json!({}))]);
         f.json(&["queue", "work", "--all-in"]);
         assert_eq!(f.json(&["queue", "status", "one"])["status"], status);
         assert_eq!(f.calls(), calls);
