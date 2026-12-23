@@ -67,35 +67,32 @@ struct RepeatedSnapshot<'a> {
 // or a reply waiting for verification has no failed check and cannot count.
 // An attempt without a usable answer has none either and hides no earlier one.
 fn repeated_snapshot(rec: &Record, step: u8) -> Result<Option<RepeatedSnapshot<'_>>> {
-    if step < 3 {
-        return Ok(None);
-    }
-    let failed = |n: u8| {
+    let mut failed = (1..step).rev().filter_map(|n| {
         rec.events.iter().rev().find_map(|event| {
             let detail = &event["detail"];
             if event["event"] == "check" && detail["step"] == n && detail["passed"] == false {
-                detail["snapshot_sha256"].as_str()
+                detail["snapshot_sha256"].as_str().map(|digest| (n, digest))
             } else {
                 None
             }
         })
-    };
-    let Some(last) = (1..step).rev().find(|&n| failed(n).is_some()) else {
+    });
+    let Some((last, digest)) = failed.next() else {
         return Ok(None);
     };
-    let previous = (1..last).rev().find(|&n| failed(n).is_some());
-    let (Some(digest), Some((latest, _))) = (failed(last), saved_writer(rec, last)?) else {
+    let Some((latest, _)) = saved_writer(rec, last)? else {
         return Ok(None);
     };
     let mut writers = BTreeSet::from([latest]);
     let mut repeated = false;
     let mut consecutive = false;
-    for n in 1..last {
-        if failed(n) == Some(digest)
+    // The first one left is the failure right before the latest.
+    for (i, (n, snapshot)) in failed.enumerate() {
+        if snapshot == digest
             && let Some((writer, _)) = saved_writer(rec, n)?
         {
             repeated |= !writers.insert(writer);
-            consecutive |= Some(n) == previous && writer == latest;
+            consecutive |= i == 0 && writer == latest;
         }
     }
     Ok(repeated.then_some(RepeatedSnapshot {
