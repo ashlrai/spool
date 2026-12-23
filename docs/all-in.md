@@ -43,6 +43,35 @@ In `spool init`, `--all-in` also sets the limits of the pool. A full week counts
 used. If your calls are large, raise `units` of that worker. Existing pools keep
 the limits they have.
 
+## How much it may use
+
+All-in does not have to be everything. One choice holds for the whole pool, and an
+account can have its own:
+
+```sh
+spool pool --use 80%
+spool pool --use claude=50%,codex=leftover
+spool pool --use claude=pool
+```
+
+| | |
+| --- | --- |
+| `all` | Everything, to the end. This holds until you choose something else |
+| `80%` | Until 80% of a limit is used, by you or by Spool. The last 20% stays yours, in the five hours as in the week |
+| `leftover` | Only what would be lost. It begins when [the forecast](usage.md#what-will-be-left) is sure that something is left when the plan starts over, and stops at that reset, or as soon as you use more yourself |
+| `pool` | For an account: the same as the pool again |
+
+It counts from the next call on, also for a queue that runs. `--until 18:00` or
+`--until 6h` takes it back by itself. `spool usage --table` names every account that does
+not give everything, and in the app it is in the mode at the bottom left and on the page
+**Usage**.
+
+A call is not cut off in the middle, so a long one can take a little of your part. If
+nobody can read what is left of an account, Spool cannot keep a part of it, and with
+`80%` that account gets no work. A model of your own is never held back, and an API key
+loses nothing, so with `leftover` it is not used. [The leader](lead.md) still answers you
+with `leftover`, because you ask it yourself. A share such as `80%` holds for it too.
+
 ## Who gets the next job
 
 <picture>

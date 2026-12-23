@@ -678,7 +678,8 @@ impl Silence {
 struct End {
     /// The file that says so. It can come at any moment.
     wish: PathBuf,
-    /// Whether the worker itself runs on this computer.
+    /// Whether the worker itself runs on this computer. Windows ends it either way.
+    #[cfg_attr(not(unix), allow(dead_code))]
     here: bool,
 }
 
