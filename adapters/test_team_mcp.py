@@ -524,6 +524,10 @@ print(json.dumps(packet))
         with self.assertRaises(ValueError):
             m.project(dict(row, memories=[dict(notes[12], author="eve")], next_offset=None),
                       "brief", "alice", SCOPE, 12)
+        for bad in ([{"id": "alice"}, {"id": "../bad"}], [{"id": "alice"}, "bob"]):
+            with self.assertRaises(ValueError):
+                m.project(dict(row, agents=bad, memories=notes[12:], next_offset=None),
+                          "brief", "alice", SCOPE, 12)
 
     def test_relay_keeps_local_provenance_and_requires_the_untrusted_label(self):
         relay = dict(transport="slack", source="inbound-" + "a" * 48, root="question", untrusted=True)
