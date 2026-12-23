@@ -131,10 +131,9 @@ def system_root():
 
 def environment(folder):
     home = str(folder)
-    clean = {key: home for key in (
-        "HOME", "USERPROFILE", "TMPDIR", "TMP", "TEMP", "APPDATA", "LOCALAPPDATA",
-        "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR",
-    )}
+    clean = dict.fromkeys(
+        "HOME USERPROFILE TMPDIR TMP TEMP APPDATA LOCALAPPDATA XDG_CONFIG_HOME"
+        " XDG_CACHE_HOME XDG_DATA_HOME CODEX_HOME CLAUDE_CONFIG_DIR".split(), home)
     if WINDOWS and system_root():
         clean["SystemRoot"] = os.environ["SystemRoot"]
     clean.update(PATH=search_path(SEARCH), LANG="C", CI="true", NO_COLOR="1",
