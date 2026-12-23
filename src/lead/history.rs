@@ -17,13 +17,21 @@ fn terminal(r: &Record) -> bool {
     matches!(r.status.as_str(), "verified" | "failed")
 }
 
+fn has_proof(path: &Path) -> Result<bool> {
+    match path.symlink_metadata() {
+        Ok(_) => Ok(true),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err.into()),
+    }
+}
+
 // Completions are immutable. Record a separate digest for the entire receipt,
 // including events and private replies. Mutable turns stay resumable through
 // the engine's original input binding and outstanding reservation checks.
 pub(super) fn save_completion(r: &Record, dir: &Path, s: &Snapshot) -> Result<()> {
     if s.pool_sha256.is_some() && terminal(r) {
         let path = dir.join("lead-completion.json");
-        if !path.try_exists()? {
+        if !has_proof(&path)? {
             save(&path, &json!({"version":1,"sha256":hash(r)?}))?;
         }
         verify_completion(r, dir, s)?;
@@ -33,7 +41,7 @@ pub(super) fn save_completion(r: &Record, dir: &Path, s: &Snapshot) -> Result<()
 
 pub(super) fn verify_completion(r: &Record, dir: &Path, s: &Snapshot) -> Result<()> {
     let path = dir.join("lead-completion.json");
-    if !path.try_exists()? {
+    if !has_proof(&path)? {
         return Ok(());
     }
     let proof: Value = checkpoint(&path)?;
@@ -130,7 +138,7 @@ fn project(
     // A coordinator can stop after the final record but before its proof.
     let unsealed = terminal(&r)
         && s.pool_sha256.is_some()
-        && !dir.join("lead-completion.json").try_exists()?;
+        && !has_proof(&dir.join("lead-completion.json"))?;
     verify_completion(&r, dir, &s)?;
     let (mut state, units) = status(dir, &r, ledger)?;
     let (writer, handoffs) = r.route();

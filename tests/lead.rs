@@ -632,6 +632,28 @@ fn history_lists_a_finished_turn_whose_completion_proof_was_never_saved() {
 }
 
 #[test]
+#[cfg(unix)]
+fn dangling_completion_proof_symlink_is_rejected_by_history_and_resume() {
+    let f = Fixture::new();
+    let result = f.cli(LEAD, TURN, 0);
+    let calls = f.calls();
+    let proof = f.dir.path().join(".spool/runs/turn/lead-completion.json");
+    let saved = fs::read(&proof).unwrap();
+    fs::remove_file(&proof).unwrap();
+    std::os::unix::fs::symlink(f.dir.path().join("missing.json"), &proof).unwrap();
+    assert_eq!(
+        f.cli(TEXT, "", 0),
+        json!({"version":1,"turns":[],"unreadable":1})
+    );
+    f.cli(RESUME, "", 2);
+    assert!(proof.symlink_metadata().unwrap().file_type().is_symlink());
+    fs::remove_file(&proof).unwrap();
+    fs::write(&proof, saved).unwrap();
+    assert_eq!(f.cli(RESUME, "", 0), result);
+    assert_eq!(f.calls(), calls);
+}
+
+#[test]
 fn history_builds_no_receipt_for_turns_older_than_the_limit() {
     let f = Fixture::new();
     for id in ["first", "second", "third"] {
