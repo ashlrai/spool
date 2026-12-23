@@ -96,7 +96,7 @@ pub(crate) fn default_fence() -> Option<Vec<String>> {
 /// container may run Linux.
 const HARMLESS: &[&[&str]] = &[
     #[cfg(windows)]
-    &["cmd", "/d", "/c", "if exist probe exit 7"],
+    &["cmd", "/d", "/c", "if exist probe (echo.>made && exit 7)"],
     &[
         "sh",
         "-c",
@@ -159,10 +159,11 @@ pub(crate) fn prove(pool: &Pool) -> Result<()> {
         let dir = tempfile::tempdir()?;
         std::fs::write(dir.path().join("probe"), "")?;
         ended = match run(pool, &program, dir.path(), START_MS) {
-            Ok(out) if out.code == Some(7) => {
+            Ok(out) if out.code == Some(7) && dir.path().join("made").is_file() => {
                 *proved = Some((inside.clone(), Instant::now(), None));
                 return Ok(());
             }
+            Ok(out) if out.code == Some(7) => "code 7 without writing in the folder".into(),
             Ok(out) => out.code.map_or("a signal".into(), |n| format!("code {n}")),
             Err(err) => format!("{err:#}"),
         };
