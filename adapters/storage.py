@@ -177,11 +177,15 @@ def open_on_linux():
                 pass
 
 
-def hold(path):
+def hold(path, base=None):
     """Take a lock that nobody has. An error when somebody does."""
-    folder = os.path.dirname(os.path.abspath(path))
-    if os.path.realpath(folder) != folder:
-        raise OSError(path)
+    if base is not None and path.startswith(base + os.sep):
+        folder = os.path.dirname(path)
+        while folder != base:
+            info = os.lstat(folder)
+            if not stat.S_ISDIR(info.st_mode) or not ours(info):
+                raise OSError(path)
+            folder = os.path.dirname(folder)
     handle = os.open(path, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0))
     try:
         if WINDOWS:
@@ -450,7 +454,7 @@ class Storage:
             return None
         for lock in [] if row.active or row.stays else row.locks:
             try:
-                os.close(hold(row.path + lock))
+                os.close(hold(row.path + lock, row.path))
             except OSError:
                 row.active = True
         age = time.time() - row.used
@@ -594,7 +598,7 @@ class Storage:
             if key(os.lstat(name)) != row.key:
                 return 0
             for lock in row.locks:
-                held.append(hold(name + lock))
+                held.append(hold(name + lock, name))
             while WINDOWS and len(held) > row.build:
                 os.close(held.pop())  # It moves no folder with an open file in it.
             if row.build and row.quiet and laid(name) > was[1]:

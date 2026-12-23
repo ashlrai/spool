@@ -578,6 +578,14 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(opened.call_count, 0)
         self.assertTrue(outside.exists())
 
+    @unittest.skipUnless(POSIX, "links")
+    def test_hold_opens_a_lock_under_a_linked_folder(self):
+        folder = self.target()
+        link = self.root / "linked"
+        link.symlink_to(folder, target_is_directory=True)
+        handle = storage.hold(str(link / "debug/.cargo-lock"))
+        os.close(handle)
+
     def test_a_folder_that_changed_since_the_look_is_put_back(self):
         def build_started(folder):
             self.addCleanup(os.close, storage.hold(str(folder / "debug/.cargo-lock")))
