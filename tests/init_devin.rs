@@ -354,6 +354,17 @@ fn a_link_to_a_missing_folder_is_reported_as_already_there() {
 }
 
 #[test]
+fn a_file_with_a_trailing_slash_is_reported_as_already_there() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::write(root.join("kit"), "taken").unwrap();
+    let err = invoke(root, &["init", "kit/"], 2);
+    let text = err.as_str().unwrap();
+    assert!(text.contains("is already there. Delete it"), "{text}");
+    assert_eq!(fs::read_to_string(root.join("kit")).unwrap(), "taken");
+}
+
+#[test]
 fn a_port_does_not_make_a_cloud_model_local() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

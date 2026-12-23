@@ -883,9 +883,15 @@ pub fn init(options: Options) -> Result<Value> {
         "timeout_ms": 1_200_000, "verify": [PYTHON, "-I", "-S", root.join("check.py")],
         "verify_files": [root.join("check.py")]
     }))?;
+    // Adding one account to an existing pool.json cannot just insert missing
+    // keys: starter_pool already writes disabled templates for every worker
+    // and group, so merging would have to mutate existing resources, groups,
+    // collectors and windows, stage missing helpers, and change init's
+    // contract that an existing directory is rejected.
     ensure!(
-        // A link to a missing folder does not exist, but its name is taken.
-        !dir.exists() && !root.is_symlink(),
+        // A link to a missing folder or a file named with a trailing slash
+        // does not pass dir.exists(), so check the resolved path.
+        !root.exists() && !root.is_symlink(),
         "{} is already there. Delete it or name another folder.",
         dir.display()
     );
