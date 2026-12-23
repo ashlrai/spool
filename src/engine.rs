@@ -1376,7 +1376,7 @@ impl Engine<'_> {
             };
             *l = trial;
             let until = now() + self.longest(keys) + 60;
-            rests::sent(l, keys, until);
+            rests::sent(l, &rec.pool_sha256, keys, until);
             l.pending.insert(
                 rec.id.clone(),
                 Reservation {
@@ -1472,7 +1472,7 @@ impl Engine<'_> {
         for ((id, key), (result, elapsed_ms, said)) in ids.iter().zip(keys).zip(results) {
             told.extend(result.signed_in().map(|works| (key, works)));
             unexplained.extend(result.unexplained().then_some(key));
-            heard.push((key, result.answered()));
+            heard.push((key, (result.answered(), elapsed_ms as u64)));
             // However it ended, it cost something, and the price needs the model.
             let used = |mut detail: serde_json::Value| {
                 name::note(&mut detail, &self.pool.resources[key], &said, &ledger);
@@ -1541,9 +1541,10 @@ impl Engine<'_> {
             }
             costs.push((key, rec.events.last().and_then(credit::spent)));
         }
+        let with = rec.pool_sha256.clone();
         let hear = |l: &mut Ledger| {
-            for (key, answered) in heard {
-                rests::heard(l, key, &self.mission.family, answered);
+            for (key, how) in heard {
+                rests::heard(l, &with, key, &self.mission.family, how);
             }
         };
         if let Some(why) = lost {

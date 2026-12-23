@@ -22,6 +22,10 @@ end = time.monotonic() + 15
 while (here/'hold').exists() and time.monotonic() < end:
     time.sleep(0.02)
 right = 'gpt-6.2-sol' in sys.argv
+if not right and (here/'broken').exists():
+    # With another stage Spool would ask the real tool whether somebody is signed in.
+    print('{"version":1,"status":"worker_stopped","stage":"no_answer"}')
+    sys.exit(68)
 print(json.dumps(dict(brief='PRIVATE', edits={'PRIVATE_FILE':'fixed' if right else 'wrong'})))
 "#;
 
@@ -200,6 +204,76 @@ fn an_effort_in_the_id_of_a_model_makes_no_second_model() {
     let models = f.map(&["models", "--by", "tool:agy"]);
     assert_eq!(ids(&models), ["model:gemini-4-neon"]);
     assert_eq!(models["things"][0]["efforts"], json!(["high", "low"]));
+}
+
+#[test]
+fn agents_that_break_together_say_what_changed_and_what_only_they_share() {
+    let mut f = Factory::new();
+    let mut pool: Value =
+        serde_json::from_slice(&fs::read(f.root().join("pool.json")).unwrap()).unwrap();
+    let mut late = pool["resources"]["poor"].clone();
+    let args = late["command"].as_array_mut().unwrap();
+    *args.last_mut().unwrap() = json!("medium");
+    pool["resources"]["late"] = late;
+    pool["actions"]["late"] = json!({"writer":"late"});
+    f.write("pool.json", &pool);
+    f = f.worked();
+    let work = |agents: &[&str], from: usize| {
+        for (n, agent) in agents.iter().cycle().take(3 * agents.len()).enumerate() {
+            f.add(&format!("job-{}", from + n), agent);
+        }
+        f.ask(&["queue", "work", "--allow", "subscription"]);
+    };
+    // A wrong answer is an answer.
+    work(&["poor", "late"], 0);
+    assert_eq!(f.map(&["faults"])["things"], json!([]));
+    // The pool changes, and from then on these two break. The other one goes on.
+    pool["groups"]["plan"]["limit"] = json!(40);
+    f.write("pool.json", &pool);
+    fs::write(f.root().join("broken"), "").unwrap();
+    work(&["poor", "late", "good"], 10);
+    let faults = f.map(&["faults"]);
+    let [fault] = &faults["things"].as_array().unwrap()[..] else {
+        panic!("{faults}");
+    };
+    assert_eq!(linked(fault, "stops"), ["agent:late", "agent:poor"]);
+    let why = fault["why"].as_str().unwrap();
+    let begins = "all 6 calls since the pool changed broke off within ";
+    assert!(why.starts_with(begins), "{why}");
+    assert_eq!(fault["pool_changed"], true, "{fault}");
+    let shares = json!(["account:desk", "model:gpt-6.3-astra"]);
+    assert_eq!(
+        fault["shares"], shares,
+        "the other one has the tool and the computer too"
+    );
+    // It is the first thing in short, and what a model gets to know too.
+    assert_eq!(f.map(&[])["things"][0]["id"], fault["id"]);
+    assert_eq!(f.told(&["faults"])["answers"][0]["things"][0]["why"], why);
+    // Whoever answers again is no fault any more. Both rest, so wake them first.
+    fs::remove_file(f.root().join("broken")).unwrap();
+    let file = f.root().join(".spool/capacity.json");
+    let mut ledger: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    for id in ["poor", "late"] {
+        ledger["rests"][id]["until"] = json!(0);
+    }
+    fs::write(&file, ledger.to_string()).unwrap();
+    work(&["poor"], 30);
+    assert_eq!(
+        linked(&f.map(&["faults"])["things"][0], "stops"),
+        ["agent:late"]
+    );
+    // With the same pool nobody says that it changed.
+    fs::write(f.root().join("broken"), "").unwrap();
+    work(&["poor"], 40);
+    let faults = f.map(&["faults", "--by", "poor"]);
+    let fault = &faults["things"][0];
+    assert_eq!(fault["pool_changed"], false, "{fault}");
+    assert!(
+        fault["why"]
+            .as_str()
+            .unwrap()
+            .starts_with("the last 3 calls broke off")
+    );
 }
 
 fn ids(answer: &Value) -> Vec<&str> {

@@ -1,5 +1,5 @@
 //! Makes the map from the records that exist. What a question does not need is not read.
-use super::words::Relation;
+use super::{broken::broken, words::Relation};
 use crate::{
     Permissions, activity, compute, fleet, health, holdings, integrations, leftover, meter,
     models::name,
@@ -138,6 +138,7 @@ impl<'a> World<'a> {
         world.computers()?;
         world.agents()?;
         world.teammates();
+        world.faults();
         Ok(world)
     }
 
@@ -396,6 +397,30 @@ impl<'a> World<'a> {
                     let efforts = json!(efforts);
                     self.things[n].facts.insert("in_use".into(), efforts);
                 }
+            }
+        }
+    }
+
+    fn faults(&mut self) {
+        for (n, fault) in broken(self.pool, &self.ledger).into_iter().enumerate() {
+            // Who has it first changes when that one works again. Since when does not.
+            let of = match fault.changed {
+                true => "pool",
+                false => &self.pool.resources[&fault.agents[0]].group,
+            };
+            let thing = Thing::new(
+                "fault",
+                &format!("{of}-{}", fault.since),
+                json!({
+                    "state":"open","at":fault.since,"from":"ledger","why":fault.why,
+                    "calls":fault.calls,"pool_changed":fault.changed,"shares":fault.shares,
+                }),
+            );
+            let id = thing.id.clone();
+            // It goes before all that it explains.
+            self.things.insert(n, thing);
+            for agent in fault.agents {
+                self.link(&id, Relation::Stops, &format!("agent:{agent}"));
             }
         }
     }

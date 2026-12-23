@@ -279,6 +279,8 @@ pub struct Ledger {
     /// Workers whose last calls broke off. See `rests`.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub rests: Map<crate::rests::Rest>,
+    #[serde(default, skip_serializing_if = "crate::rests::Calls::is_empty")]
+    pub calls: crate::rests::Calls,
     /// Computers without room on their disk. Only a running shift knows them.
     #[serde(skip)]
     pub full: std::collections::BTreeSet<String>,

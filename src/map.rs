@@ -2,6 +2,7 @@
 //! runs and how it goes. Each question makes it anew from the records that exist, so
 //! nothing is kept twice. It changes nothing, starts no program and asks no network.
 //! A person, an agent and the leader ask it in the same words.
+mod broken;
 mod read;
 mod words;
 
@@ -297,7 +298,7 @@ impl<'a> Asker<'a> {
                 let numbers = Some(self.world.numbers("")?);
                 let shown = |t: &&Thing| match t.kind() {
                     "account" => !matches!(t.says("state"), "off" | "needs_key"),
-                    "computer" => true,
+                    "computer" | "fault" => true,
                     "agent" => t.says("state") == "working" || t.facts.contains_key("type"),
                     _ => false,
                 };

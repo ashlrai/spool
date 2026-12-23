@@ -211,6 +211,26 @@ pub const KINDS: &[Kind] = &[
             ("again_from", Model, "The job it does once more."),
         ],
     },
+    Kind {
+        one: "fault",
+        many: "faults",
+        also: &["problem", "error", "breakdown"],
+        about: "Something that goes wrong again and again, with its reason as far as it is known.",
+        facts: &[
+            ("why", Model, "What is known of the reason."),
+            ("calls", Model, "How many calls it cost so far."),
+            (
+                "pool_changed",
+                Model,
+                "Whether it began when the pool changed.",
+            ),
+            (
+                "shares",
+                Model,
+                "What these agents have in common and nobody has who answered since.",
+            ),
+        ],
+    },
 ];
 
 /// What is counted for the last hour, day and week, and for the day before.
@@ -242,6 +262,7 @@ pub enum Relation {
     RunsOn,
     WorksOn,
     Did,
+    Stops,
 }
 
 /// Each from both ends, and what it means.
@@ -285,6 +306,11 @@ pub const RELATIONS: &[(Relation, [&str; 2], &str)] = &[
         Relation::Did,
         ["did", "done by"],
         "An agent did a job, well or not.",
+    ),
+    (
+        Relation::Stops,
+        ["stops", "stopped by"],
+        "A fault keeps an agent from its work.",
     ),
 ];
 
