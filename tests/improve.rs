@@ -510,6 +510,22 @@ fn a_review_that_ends_without_a_verdict_is_asked_for_once_more() {
         (&waits["landed"], &waits["refused"]),
         (&json!(0), &json!(0))
     );
+    let home = f.json(&["status", "--jobs"]);
+    let jobs = home["queue"]["jobs"].as_array().unwrap();
+    let judge = jobs
+        .iter()
+        .find(|job| {
+            job["id"].as_str().unwrap().starts_with("judge-") && job["status"] == "unanswered"
+        })
+        .unwrap();
+    assert!(jobs.iter().all(|job| job["status"] != "failed"));
+    assert!(
+        home["inbox"]["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["job"] != judge["id"])
+    );
     f.verdict("land", REASON);
     f.json(&["queue", "work", "--live"]);
     let done = f.pass();

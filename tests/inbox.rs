@@ -273,6 +273,18 @@ fn labels(entry: &Value) -> Vec<&str> {
 }
 
 #[test]
+fn a_background_answer_does_not_wait_for_the_operator() {
+    let f = Factory::new(&["a"]);
+    for family in ["review", "changelog"] {
+        f.add(family, json!({"family":family}));
+        f.says(&[json!({"brief":QUESTION,"edits":{}})]);
+        f.work();
+        assert_eq!(f.job(family)["status"], "unanswered");
+        assert!(f.inbox().iter().all(|entry| entry["job"] != family));
+    }
+}
+
+#[test]
 fn a_job_asks_waits_and_goes_on_with_the_answer() {
     let f = Factory::new(&["a"]);
     f.add("name", json!({}));

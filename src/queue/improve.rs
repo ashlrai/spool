@@ -1099,9 +1099,11 @@ impl Round<'_> {
         let entry = self.q.get(job)?;
         Ok(match entry.status {
             Status::Verified => Some(Some(entry)),
-            Status::Failed | Status::Abandoned | Status::Cancelled | Status::AlreadyPassing => {
-                Some(None)
-            }
+            Status::Failed
+            | Status::Unanswered
+            | Status::Abandoned
+            | Status::Cancelled
+            | Status::AlreadyPassing => Some(None),
             Status::Running => None,
             // Something stopped it, and nobody may ever try it again. This shift does not
             // go on with one that began with other options. One whose agent asked something
