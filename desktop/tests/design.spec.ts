@@ -25,7 +25,7 @@ type Breaks=Record<string,{rule:Rule;where:string;say:string}>
 // A new view begins with what the parts it uses still break.
 const today:Record<string,Partial<Record<Rule,number>>>={
   Models:{size:2, weight:2, distance:9, press:1},
-  Updates:{size:12, weight:1, distance:29},
+  Updates:{size:9, weight:1, distance:25, apart:4},
 }
 /** What the factory says otherwise in a view. */
 const others:Record<string,Record<string,unknown>>={Welcome:{bootstrap:null},'Nothing waits':calm,'Choose who answers':{snapshot:offered},
