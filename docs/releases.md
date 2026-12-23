@@ -48,10 +48,14 @@ version `vX.Y.Z`.
 | --- | --- | --- |
 | Mac with an Apple chip | `spool-vX.Y.Z-aarch64-apple-darwin` | `Spool-vX.Y.Z-aarch64-apple-darwin.app.zip` |
 | Mac with an Intel chip | `spool-vX.Y.Z-x86_64-apple-darwin` | `Spool-vX.Y.Z-x86_64-apple-darwin.app.zip` |
-| Linux, x64 | `spool-vX.Y.Z-x86_64-unknown-linux-gnu` | `Spool-vX.Y.Z-x86_64-unknown-linux-gnu.deb` |
-| Linux, Arm | `spool-vX.Y.Z-aarch64-unknown-linux-gnu` | `Spool-vX.Y.Z-aarch64-unknown-linux-gnu.deb` |
+| Linux, x64 | `spool-vX.Y.Z-x86_64-unknown-linux-gnu` and its `.gz` copy | `Spool-vX.Y.Z-x86_64-unknown-linux-gnu.deb` |
+| Linux, Arm | `spool-vX.Y.Z-aarch64-unknown-linux-gnu` and its `.gz` copy | `Spool-vX.Y.Z-aarch64-unknown-linux-gnu.deb` |
 | Windows, x64 | `spool-vX.Y.Z-x86_64-pc-windows-msvc.exe` | `Spool-vX.Y.Z-x86_64-pc-windows-msvc-setup.exe` |
 | Windows, Arm | `spool-vX.Y.Z-aarch64-pc-windows-msvc.exe` | `Spool-vX.Y.Z-aarch64-pc-windows-msvc-setup.exe` |
+
+The Linux command-line release also has a gzip-compressed `.gz` copy. The installer uses it
+when `gzip` is available, verifies the compressed download and the unpacked command line,
+and falls back to the uncompressed file otherwise.
 
 **About This Mac** names the chip. On Windows, look under **Settings → System → About**, on
 Linux run `uname -m`. The app has the command line inside. On a Mac it needs macOS 12.3. On
@@ -84,31 +88,45 @@ check it.
 
 ## Check a download before you run it
 
-GitHub notes for each file which workflow built it from which commit. To see it, you
-need [GitHub's command line](https://cli.github.com) 2.88.1 or newer, signed in. This
+GitHub notes for each file which workflow built it from which commit. Download one. This
 example is for a Mac with an Apple chip. The table above has the names of the other files:
 
 ```sh
 tag=v0.1.11
 file="spool-$tag-aarch64-apple-darwin"
-gh release download "$tag" --repo ashlrai/spool \
-  --pattern "$file" --pattern "spool-$tag.intoto.jsonl"
-gh attestation verify "$file" --repo ashlrai/spool \
-  --bundle "spool-$tag.intoto.jsonl" --source-digest COMMIT \
-  --signer-workflow ashlrai/spool/.github/workflows/release.yml \
-  --source-ref refs/heads/main --deny-self-hosted-runners
-chmod +x "$file"
-"./$file" community demo
+curl -fLO "https://github.com/ashlrai/spool/releases/download/$tag/$file"
 ```
 
-COMMIT is the full commit of the tag. Take it from a clone of Spool with
-`git rev-parse "$tag^{commit}"`, not from the page you are checking. Stop if the check
-fails or a file is missing. The last command needs no account and stays on your computer.
-In PowerShell, write `$tag = 'v0.1.11'` and `$file = "..."`, put each command on one line,
-leave out `chmod` and start the last one with `&`.
+Or take the `spool` that the one line installed:
 
-Then rename the file to `spool`, or `spool.exe` on Windows, and move it to a folder on your
-path. [Start](start.md#2-see-it-work) goes on from there.
+```sh
+tag=v$(spool --version | cut -d' ' -f2)
+file=$(command -v spool)
+```
+
+Then check it with [GitHub's command line](https://cli.github.com) 2.88.1 or newer. This
+needs no sign-in:
+
+```sh
+curl -fLO "https://github.com/ashlrai/spool/releases/download/$tag/spool-$tag.intoto.jsonl"
+commit=$(git ls-remote https://github.com/ashlrai/spool "$tag^{}" | cut -f1)
+gh attestation verify "$file" --repo ashlrai/spool \
+  --bundle "spool-$tag.intoto.jsonl" --source-digest "${commit:?}" \
+  --signer-workflow ashlrai/spool/.github/workflows/release.yml \
+  --source-ref refs/heads/main --deny-self-hosted-runners
+```
+
+In a terminal, a pass says **Verification succeeded**. In a pipe it prints nothing, and
+only exit code 0 tells. Stop if it fails or a file is missing. `commit` comes from the
+repository, not from the page you are checking. If it is empty, `:?` stops, because the
+check would pass without it.
+
+In PowerShell, write `curl.exe`, `$tag = 'v0.1.11'` and `$file = "..."`, put the first word
+that `git ls-remote` prints in place of `"${commit:?}"`, and each command on one line.
+
+Then make a downloaded file executable with `chmod +x`, except on Windows. Rename it to
+`spool`, or `spool.exe`, and move it to a folder on your path.
+[Start](start.md#2-see-it-work) goes on from there.
 
 ## Keep Spool up to date
 
