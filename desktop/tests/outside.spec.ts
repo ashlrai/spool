@@ -2,6 +2,7 @@
 import type { Page } from '@playwright/test'
 import { expect, test, visit } from './app'
 import { beside, demo } from './demo'
+import { test as real } from './native'
 import type { Operation } from '../src/types'
 
 const line=(page:Page)=>page.getByRole('region',{name:'Where you steer from'})
@@ -92,4 +93,11 @@ test('one switch in the settings turns it off, for every factory',async({page})=
   expect((await asked('outside')).at(-1)).toEqual({op:'outside',on:false})
   await page.keyboard.press('Escape')
   await expect(line(page)).toHaveCount(0)
+})
+
+real('the engine answers both questions of the app',async({page:_,native})=>{
+  const ws=await native.invoke<{token:string}>({token:'',request:{op:'bootstrap'}}).catch(()=>null),token=ws?.token??''
+  // A test never looks at the sessions of whoever runs it.
+  expect(await native.invoke({token,request:{op:'outside'}})).toMatchObject({on:false,sessions:[]})
+  await expect(native.invoke({token,request:{op:'outsideBrief',id:'chat-1'}})).rejects.toThrow()
 })

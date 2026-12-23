@@ -20,14 +20,38 @@ A session is there while it works and for an hour after its last sign of life. W
 or another program started is left out. Devin's command line is not read yet: it keeps its
 sessions in a database, and those that Spool started stand in it too.
 
+## Go on with it in Spool
+
+While you steer from another tool, the top of the [leader](lead.md) says which one. Press
+**Continue here**. The tool makes a copy of your session, and the copy writes down what
+whoever goes on has to know. You read that first. **Give it to the leader** sends it along
+with your questions from then on, until you leave it out or a day has passed.
+
+Your session stays as it is, also while it works. The summary takes some of the plan of that
+tool, more for a long session. On the command line it is
+
+```sh
+spool outside --brief ID
+```
+
+| Tool | How | What stays behind |
+| --- | --- | --- |
+| Claude Code | `--resume` with `--fork-session` | Nothing |
+| Codex | `codex exec fork` with `--ephemeral` | Nothing |
+| Grok Build | `--resume` with `--fork-session` | The copy, in its list of sessions |
+| Antigravity | It does not say which chat that was. Tell the leader in a sentence what you work on | |
+
+The copy has no tools, so it can change nothing. The line is gone once you ask the leader
+something.
+
 ## What is read
 
 Only files on this computer that these tools write anyway, and of each only the start and
 the end. What comes out is the tool, the name of the project folder, the title of the
-session, times and counts. No word of a chat is shown, kept or sent anywhere, and nothing is
-written to a session.
+session, times and counts. No word of a chat is shown, kept or sent anywhere, unless you press
+**Continue here**, and nothing is written to a session.
 
-To turn it off for every factory of yours:
+To turn it off for every factory of yours, use the settings of the app or
 
 ```sh
 spool outside --off
