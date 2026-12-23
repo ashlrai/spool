@@ -664,6 +664,7 @@ sys.exit(code)
             ),
             hold("sender_unbound")
         );
+        assert!(!f.root.path().join("runtime/starts").exists());
         assert!(!f.root.path().join("runtime/methods").exists());
         assert_eq!(f.get("bus pending --id handoff"), pending);
     }

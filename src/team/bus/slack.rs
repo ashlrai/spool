@@ -359,13 +359,27 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
             Err(_) => true,
         }
     } else if matches!(opts.action, Action::Reconcile { .. }) {
+        if let Ok(pending) = delivery::pending(pool, &state, &opts.id)
+            && pending["sender_sha256"].as_str().is_none()
+        {
+            return Ok(hold("sender_unbound"));
+        }
         load(pool, &state)
             .ok()
             .flatten()
             .is_some_and(|t| !t.bus.outgoing(&opts.id))
+    } else if matches!(opts.action, Action::Check { pending: true, .. }) {
+        match delivery::pending(pool, &state, &opts.id) {
+            Ok(pending) => {
+                if pending["sender_sha256"].as_str().is_none() {
+                    return Ok(hold("sender_unbound"));
+                }
+                false
+            }
+            Err(_) => true,
+        }
     } else {
-        matches!(opts.action, Action::Check { pending: true, .. })
-            && delivery::pending(pool, &state, &opts.id).is_err()
+        false
     };
     if held {
         return Ok(hold("local_hold"));
