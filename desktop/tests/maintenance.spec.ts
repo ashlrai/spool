@@ -325,6 +325,8 @@ test('an app that has its update says that it waits for a restart, and since whe
   await expect(line('ChatGPT')).toContainText('Quit and check again')
   await expect(line('Claude Duet')).toContainText(/Waits for a restart.*For 1h 1m, something works in it/)
   await expect(line('Devin')).toContainText('It did not end when asked')
+  await line('Grokbot').scrollIntoViewIfNeeded()
+  await shot(page,'desk-updates-waiting')
 })
 
 test('changelogs are collected without a model, read by one worker and shown as short advice',async({page,fixture})=>{
