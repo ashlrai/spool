@@ -22,21 +22,25 @@ def require(ok):
         raise ValueError()
 
 
-class Drift(ValueError):
-    def __init__(self, kind):
-        self.kind = kind
+REFUSALS = {
+    "invalid_options": "run watch --help, correct the options, then restart watch",
+    "missing": "restore it or correct its path, then restart watch",
+    "trusted_input_changed": "review or revert the change, then restart watch",
+}
 
 
-class Missing(ValueError):
-    def __init__(self, kind):
-        self.kind = kind
+class Refused(ValueError):
+    def __init__(self, reason, component=None):
+        self.fields = dict(reason=reason, action=REFUSALS[reason])
+        if component is not None:
+            self.fields["component"] = component
 
 
 def locate(path, kind):
     try:
         return path.resolve(strict=True)
     except FileNotFoundError:
-        raise Missing(kind) from None
+        raise Refused("missing", kind) from None
 
 
 def event(name, **fields):
@@ -97,7 +101,7 @@ class Pins:
             try:
                 require(path.resolve(strict=True) == root and root.is_dir())
             except (OSError, ValueError, RuntimeError):
-                raise Drift("source_root") from None
+                raise Refused("trusted_input_changed", "source_root") from None
         for path, (target, before, digest, kind) in self.files.items():
             try:
                 require(path.resolve(strict=True) == target)
@@ -106,7 +110,7 @@ class Pins:
                     require(digest == current)
                     self.files[path] = (target, now, digest, kind)
             except (OSError, ValueError, RuntimeError):
-                raise Drift(kind) from None
+                raise Refused("trusted_input_changed", kind) from None
 
 
 class Mission:
@@ -119,7 +123,7 @@ class Mission:
         self.root = pins.roots[root] = locate(root, "source_root")
         require(self.root.is_relative_to(self.path.parent))
         if not self.root.is_dir():
-            raise Missing("source_root")
+            raise Refused("missing", "source_root")
         checks = spec.get("verify_files", [])
         require(isinstance(checks, list))
         for check in checks:
@@ -226,14 +230,10 @@ class Mission:
         return None, 0
 
 
-class Usage(ValueError):
-    pass
-
-
 class Parser(argparse.ArgumentParser):
     def error(self, message):
         # The message can repeat private arguments.
-        raise Usage()
+        raise Refused("invalid_options")
 
 
 def main():
@@ -276,28 +276,8 @@ if __name__ == "__main__":
             sys.exit(main())
         except BrokenPipeError:
             raise
-        except Usage:
-            event(
-                "refused",
-                reason="invalid_options",
-                action="run watch --help, correct the options, then restart watch",
-            )
-            sys.exit(2)
-        except Missing as error:
-            event(
-                "refused",
-                reason="missing",
-                component=error.kind,
-                action="restore it or correct its path, then restart watch",
-            )
-            sys.exit(2)
-        except Drift as error:
-            event(
-                "refused",
-                reason="trusted_input_changed",
-                component=error.kind,
-                action="review or revert the change, then restart watch",
-            )
+        except Refused as error:
+            event("refused", **error.fields)
             sys.exit(2)
         except (ValueError, OSError, RuntimeError, TypeError, KeyError, AttributeError, OverflowError):
             # Configuration, child diagnostics and parser errors can include private source or paths.
