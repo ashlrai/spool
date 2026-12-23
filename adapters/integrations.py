@@ -27,8 +27,6 @@ import time
 
 if not globals().get("READY"):
     import runpy
-    from pathlib import Path
-
     _runtime = runpy.run_path(str(Path(__file__).resolve().with_name("runtime.py")))
     globals().update((key, _runtime[key]) for key in _runtime if not key.startswith("_"))
 
@@ -125,25 +123,15 @@ def require(value):
         raise ValueError()
 
 
-def unique(pairs):
-    result = dict(pairs)
-    require(len(result) == len(pairs))
-    return result
-
-
-def invalid(_):
-    raise ValueError()
-
-
 def decode(raw):
     def integer(value):
         require(len(value) <= 32)
         return int(value)
 
-    require(len(raw) <= LIMIT)
-    return json.loads(
-        raw.decode("utf-8"), object_pairs_hook=unique, parse_int=integer, parse_constant=invalid
-    )
+    def invalid():
+        raise ValueError()
+
+    return decode_object(raw, LIMIT, invalid, empty=True, parse_int=integer, object_only=False)
 
 
 def label(name):

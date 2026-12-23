@@ -53,25 +53,16 @@ def require(value):
         raise ValueError()
 
 
-def unique(pairs):
-    obj = dict(pairs)
-    require(len(obj) == len(pairs))
-    return obj
-
-
 def decode(raw):
     def number(value):
         require(len(value) <= 32)
         return int(value)
 
-    def invalid(_):
+    def invalid():
         raise ValueError()
 
-    require(len(raw) <= LIMIT)
-    obj = json.loads(
-        raw.decode("utf-8"), object_pairs_hook=unique, parse_int=number, parse_constant=invalid
-    )
-    require(isinstance(obj, dict) and "error" not in obj)
+    obj = decode_object(raw, LIMIT, invalid, empty=True, parse_int=number)
+    require("error" not in obj)
     return obj
 
 
@@ -94,26 +85,10 @@ def inventory(rows):
 
 
 def codex(child):
-    budget = LIMIT
+    def encode(value):
+        return json.dumps(value).encode()
 
-    def send(method, **fields):
-        child.stdin.write(json.dumps(dict(method=method, **fields)).encode() + b"\n")
-        child.stdin.flush()
-
-    def request(method, index, params):
-        nonlocal budget
-        send(method, id=index, params=params)
-        while True:
-            raw = child.stdout.readline(budget + 1)
-            budget -= len(raw)
-            require(budget >= 0 and raw.endswith(b"\n"))
-            frame = decode(raw)
-            if "id" not in frame and isinstance(frame.get("method"), str):
-                continue
-            require(type(frame.get("id")) is int and frame["id"] == index)
-            require("method" not in frame and isinstance(frame.get("result"), dict))
-            return frame["result"]
-
+    send, request = rpc_client(child, LIMIT, decode, require, encode)
     client = {"name": "spool", "title": "Spool", "version": "1"}
     request("initialize", 1, {"clientInfo": client})
     send("initialized")

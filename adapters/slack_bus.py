@@ -21,8 +21,6 @@ from urllib.parse import urlencode
 
 if not globals().get("READY"):
     import runpy
-    from pathlib import Path
-
     _runtime = runpy.run_path(str(Path(__file__).resolve().with_name("runtime.py")))
     globals().update((key, _runtime[key]) for key in _runtime if not key.startswith("_"))
 
@@ -49,16 +47,13 @@ def check(ok, why="invalid_receipt"):
 
 
 def decode(body):
-    def unique(items):
-        data = dict(items)
-        check(len(data) == len(items))
-        return data
-    check(len(body) <= LIMIT)
+    def invalid():
+        raise Hold("invalid_receipt")
+
     try:
-        result = json.loads(body.decode("utf-8"), object_pairs_hook=unique)
+        result = decode_object(body, LIMIT, invalid, empty=True, parse_constant=False)
     except (UnicodeDecodeError, ValueError):
         raise Hold("invalid_receipt")
-    check(isinstance(result, dict))
     return result
 
 

@@ -29,8 +29,6 @@ import uuid
 
 if not globals().get("READY"):
     import runpy
-    from pathlib import Path
-
     _runtime = runpy.run_path(str(Path(__file__).resolve().with_name("runtime.py")))
     globals().update((key, _runtime[key]) for key in _runtime if not key.startswith("_"))
 
@@ -61,10 +59,7 @@ def require(condition, reason="invalid_response"):
         raise Problem(reason)
 
 
-def encoded(value):
-    return json.dumps(
-        value, ensure_ascii=True, allow_nan=False, sort_keys=True, separators=(",", ":")
-    ).encode()
+encoded = canonical
 
 
 def decode(raw):
@@ -75,15 +70,7 @@ def decode(raw):
     def invalid():
         raise Problem("invalid_response")
 
-    require(0 < len(raw) <= LIMIT)
-    value = json.loads(
-        raw.decode("utf-8"),
-        object_pairs_hook=lambda pairs: unique_pairs(pairs, invalid),
-        parse_int=integer,
-        parse_constant=lambda _: invalid(),
-    )
-    require(isinstance(value, dict))
-    return value
+    return decode_object(raw, LIMIT, invalid, parse_int=integer)
 
 
 def bounded(fn, seconds):
@@ -112,13 +99,7 @@ def local_command(binary, args, cwd, env, deadline):
     try:
         return bounded(read, deadline - time.monotonic())
     finally:
-        if child.poll() is None:
-            with suppress(OSError):
-                if WINDOWS:
-                    child.kill()
-                else:
-                    os.killpg(child.pid, signal.SIGKILL)
-            child.wait(timeout=1)
+        stop_child(child)
 
 
 def metadata():
@@ -399,13 +380,9 @@ def save_once(path, value):
     # Never overwrite an existing intent or follow a destination symlink.
     # Even a torn record blocks another submission until manually reconciled.
     try:
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0), 0o600)
+        write_once(path, encoded(value) + b"\n")
     except FileExistsError:
         raise Problem("already_exists") from None
-    with os.fdopen(fd, "wb") as stream:
-        stream.write(encoded(value) + b"\n")
-        stream.flush()
-        os.fsync(stream.fileno())
     sync_directory(path.parent)
 
 

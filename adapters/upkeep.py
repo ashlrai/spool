@@ -35,8 +35,6 @@ import time
 
 if not globals().get("READY"):
     import runpy
-    from pathlib import Path
-
     _runtime = runpy.run_path(str(Path(__file__).resolve().with_name("runtime.py")))
     globals().update((key, _runtime[key]) for key in _runtime if not key.startswith("_"))
 
@@ -112,21 +110,11 @@ def number(value):
 
 
 def decode(raw, *, allow_empty_error=False):
-    def unique(pairs):
-        obj = dict(pairs)
-        require(len(obj) == len(pairs))
-        return obj
-
-    require(len(raw) <= LIMIT)
-
-    def invalid(_):
+    def invalid():
         raise Refusal("invalid_metadata")
 
-    result = json.loads(raw.decode("utf-8"), object_pairs_hook=unique, parse_constant=invalid)
-    require(
-        isinstance(result, dict)
-        and ("error" not in result or (allow_empty_error and result["error"] is None))
-    )
+    result = decode_object(raw, LIMIT, invalid, empty=True)
+    require("error" not in result or (allow_empty_error and result["error"] is None))
     return result
 
 
@@ -331,18 +319,9 @@ def discover(tool, cwd):
         require(exe.name.lower() == name + ".cmd" and not exe.is_symlink())
         return npm_install(tool, exe.parent, exe)
     if not windows:
-        for prefix in BREW_ROOTS:
-            if exe.parent != prefix / "bin" or not TOOLS[tool]:
-                continue
-            for folder, manager in (("Caskroom", "homebrew-cask"), ("Cellar", "homebrew-formula")):
-                root = prefix / folder / TOOLS[tool]
-                if real.is_relative_to(root):
-                    parts = real.relative_to(root).parts
-                    require(len(parts) >= 2 and real.name == ("gemini.js" if tool == "gemini" else name))
-                    if folder == "Cellar":
-                        require(tool in {"gemini", "ollama"}, "unsupported_manager")
-                    current = brew_version(tool, parts[0])
-                    return Install(tool, current, manager, exe, prefix, parts[0])
+        found = brew_install(tool, name, exe, real)
+        if found:
+            return found
         if tool in NPM:
             return npm_install(tool, exe.parent.parent, exe)
     if tool == "claude" and exe.parent == local:
@@ -381,6 +360,23 @@ def discover(tool, cwd):
     observed = probed(tool, real, cwd)
     require(not current or current == observed)
     return Install(tool, observed, "native", exe)
+
+
+def brew_install(tool, name, exe, real):
+    # Homebrew identity is the resolved path under one prefix, not the launcher name.
+    for prefix in BREW_ROOTS:
+        if exe.parent != prefix / "bin" or not TOOLS[tool]:
+            continue
+        for folder, manager in (("Caskroom", "homebrew-cask"), ("Cellar", "homebrew-formula")):
+            root = prefix / folder / TOOLS[tool]
+            if not real.is_relative_to(root):
+                continue
+            parts = real.relative_to(root).parts
+            require(len(parts) >= 2 and real.name == ("gemini.js" if tool == "gemini" else name))
+            if folder == "Cellar":
+                require(tool in {"gemini", "ollama"}, "unsupported_manager")
+            return Install(tool, brew_version(tool, parts[0]), manager, exe, prefix, parts[0])
+    return None
 
 
 def desktop_package(tool, cwd):
