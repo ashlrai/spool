@@ -584,6 +584,7 @@ impl Room<'_> {
         id: &str,
         argv: &[String],
         env: &[String],
+        extra: &[(&str, &str)],
         limit: u64,
         dir: &Path,
     ) -> Result<bool> {
@@ -596,7 +597,10 @@ impl Room<'_> {
             let start = format!("umask {:o} && exec \"$0\" \"$@\"", crate::umask());
             [&["/bin/sh".into(), "-c".into(), start], argv].concat()
         };
-        let command = transport::command(argv, dir, env)?;
+        let mut command = transport::command(argv, dir, env)?;
+        for (key, value) in extra {
+            command.env(key, value);
+        }
         // Too slow counts as a failure of the check, not of Spool.
         let out = transport::run_logged(command, limit * 1000, file);
         // For whoever watches. The report follows on stdout.
@@ -615,16 +619,31 @@ impl Room<'_> {
     }
 
     /// What the group builds before its checks run.
-    fn first(&self, group: &Group, dir: &Path) -> Result<bool> {
+    fn first(&self, group: &Group, dir: &Path, own: &[&Check]) -> Result<bool> {
         let (argv, env) = (&group.first, &group.env);
-        Ok(argv.is_empty() || self.command(&first(group), argv, env, 3600, dir)?)
+        if argv.is_empty() {
+            return Ok(true);
+        }
+        let ids = own
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect::<Vec<_>>()
+            .join(",");
+        self.command(
+            &first(group),
+            argv,
+            env,
+            &[("SPOOL_CHECK_IDS", &ids)],
+            3600,
+            dir,
+        )
     }
 
     /// Where its group was built, or in a fresh folder with a few files and what
     /// another group built.
     fn check(&self, check: &Check, files: &Files, kept: Option<&Kept>, limit: u64) -> Result<bool> {
         let (id, env) = (&check.id, &check.group.env);
-        let run = |dir: &Path| self.command(id, &check.run, env, limit, dir);
+        let run = |dir: &Path| self.command(id, &check.run, env, &[], limit, dir);
         if let Some(kept) = kept.filter(|_| check.group.built()) {
             return run(&kept.dir);
         }
@@ -1210,7 +1229,7 @@ pub(crate) fn run_all(
                             }
                             let mut kept = Kept::take(memory, &group.id, &group.keep)?;
                             kept.lay(&room.source, &files, &BTreeMap::new())?;
-                            if room.first(group, &kept.dir)? {
+                            if room.first(group, &kept.dir, &own)? {
                                 let seconds = began.elapsed().as_secs();
                                 let row = json!({"id":group.id,"seconds":seconds});
                                 builds.lock().expect("builds").push(row);
@@ -1333,7 +1352,7 @@ fn repair(repo: &Path, memory: &Path, wanted: impl Fn(&Group) -> bool) -> Result
     let can = plan.groups.iter().filter(|g| !g.fix.is_empty() && g.here());
     for g in can.filter(|g| wanted(g)) {
         let id = format!("{}: fix", g.id);
-        room.command(&id, &g.fix, &g.env, g.seconds, repo)?;
+        room.command(&id, &g.fix, &g.env, &[], g.seconds, repo)?;
     }
     Ok(())
 }
@@ -1538,5 +1557,50 @@ mod tests {
         // A package goes by its folder.
         let own = ["conftest.py", "kit/__init__.py", "kit/part.py", "test_d.py"];
         assert_eq!(found("test_d.py"), own);
+    }
+
+    #[test]
+    fn first_receives_only_the_checks_being_built() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, memory) = (dir.path().join("app"), dir.path().join("memory"));
+        fs::create_dir(&repo).unwrap();
+        fs::write(repo.join("a.txt"), "a").unwrap();
+        fs::write(repo.join("b.txt"), "b").unwrap();
+        let seen = dir.path().join("seen.txt");
+        let plan = json!({
+            "version": 1,
+            "groups": [{
+                "id": "g",
+                "each": "{name}.txt",
+                "needs": ["*.txt"],
+                "first": ["sh", "-c", format!("printf '%s' \"$SPOOL_CHECK_IDS\" > '{}'", seen.display())],
+                "run": ["true"],
+                "keep": ["out"]
+            }]
+        });
+        fs::write(repo.join(FILE), plan.to_string()).unwrap();
+        let git = |args: &[&str]| {
+            let mut git = std::process::Command::new("git");
+            git.current_dir(&repo).args([
+                "-c",
+                "user.name=Op",
+                "-c",
+                "user.email=op@localhost",
+                "-c",
+                "commit.gpgsign=false",
+            ]);
+            assert!(git.args(args).output().unwrap().status.success());
+        };
+        git(&["init", "-q"]);
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "Start"]);
+        let only = vec!["g/a".to_owned()];
+        let choice = Choice {
+            only: &only,
+            ..Choice::default()
+        };
+        let said = run_all(&repo, Some("HEAD"), None, &memory, 1, choice).unwrap();
+        assert_eq!(said["status"], json!("passed"));
+        assert_eq!(fs::read_to_string(&seen).unwrap(), "g/a");
     }
 }
