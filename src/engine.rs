@@ -448,12 +448,20 @@ fn nobody(pool: &Pool, m: &Mission, excluded: Map<String>) -> String {
     }
     let mut text = "Nobody can take this job now.".to_owned();
     for (id, why) in &on {
+        // The app knows them by these names.
+        let why = if let Some(window) = why.strip_prefix("collector unavailable for ") {
+            format!("how much is left of {window} could not be read")
+        } else if let Some(window) = why.strip_prefix("missing observation for ") {
+            format!("nobody has read yet how much is left of {window}")
+        } else {
+            why.clone()
+        };
         text += &format!("\n  {id}: {why}");
     }
     if text.contains("resource disabled") {
         text += &format!("\n{switch}");
     }
-    if text.contains("observation for") || text.contains("could not be read") {
+    if text.contains("observation for") || text.contains("how much is left of") {
         text += "\nspool usage --refresh says why a reading is missing.";
     }
     text
