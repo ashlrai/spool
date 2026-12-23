@@ -224,7 +224,7 @@ test('the leader says who gets a message, and all that goes with it, before it i
   await native.trust(true)
   await native.load(page)
   const leader=page.getByRole('complementary',{name:'Leader'}), note=leader.locator('.disclosure summary'), rest=leader.getByText('No code, goals')
-  await expect(note).toHaveText(/^Goes to .+ or its stand-ins, with data on your fleet and any notes you share with a team\. Details$/)
+  await expect(note).toHaveText(/^.+ answers\. Then .+\. Data on your fleet and any notes you share with a team go along\. Details$/)
   await expect(rest).toBeHidden()
   await note.focus()
   await page.keyboard.press('Enter')
