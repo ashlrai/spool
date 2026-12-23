@@ -146,7 +146,7 @@ impl Evidence {
     /// A free reset that is still there to be used, until when, and when it was seen.
     pub(crate) fn free_reset(&self, pool: &str, at: u64) -> Option<Value> {
         let end = self.weekly_expires_at.filter(|end| *end > at)?;
-        (self.unspent() && self.pool_sha256 == pool)
+        (self.matched && self.unspent() && self.pool_sha256 == pool)
             .then(|| json!({"use_by":end,"read_at":self.observed_at}))
     }
     fn unspent(&self) -> bool {
@@ -192,11 +192,15 @@ impl Evidence {
             return "unmatched";
         }
         match self.weekly_expires_at {
-            Some(end) if end > at => match self.ready_since {
-                Some(t) if end > at.saturating_add(25) && self.observed_at >= t + 30 => "ready",
-                Some(_) if end > at.saturating_add(25) => "confirming",
-                _ => "available",
-            },
+            Some(end) if end > at => {
+                let live = end > at.saturating_add(25)
+                    && (self.reset_at > at.saturating_add(300) || self.reset_at >= end);
+                match self.ready_since {
+                    Some(t) if live && self.observed_at >= t + 30 => "ready",
+                    Some(_) if live => "confirming",
+                    _ => "available",
+                }
+            }
             _ if self.boost_until.is_some_and(|t| t > at) => "boost",
             Some(_) => "expired",
             None => "none",

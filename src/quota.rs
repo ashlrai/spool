@@ -1,6 +1,7 @@
 //! Named allowances shared by any number of groups and resources. All times
 //! are UNIX seconds supplied by the caller, including in simulations.
 use crate::{
+    credit::Credit,
     leftover::Level,
     spec::{Map, Pool, identifier, is_false},
 };
@@ -212,6 +213,9 @@ struct Counter {
     observation: Option<Observation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     grant: Option<GrantAnchor>,
+    /// Somebody said what is left of it. Then `used` follows from this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    credit: Option<Credit>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -254,14 +258,34 @@ struct Balance {
     prune: usize,
 }
 
+impl Counter {
+    /// Brings `used` in line with a credit that has changed.
+    fn follow(&mut self, at: u64) {
+        let limit = self.window.limit();
+        if let Some(credit) = &self.credit {
+            let left = u128::from(limit) * u128::from(credit.share()) / 10_000;
+            self.used = limit - left as u64;
+            self.last_at = self.last_at.max(at);
+        }
+    }
+}
+
 impl Usage {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
+    fn credit(&self, id: &str) -> Option<&Credit> {
+        self.0.get(id)?.credit.as_ref()
+    }
+
     /// What is left of the limits Spool counts itself, since the last charge.
     pub(crate) fn counted(&self) -> impl Iterator<Item = (String, Level)> {
         self.0.iter().filter_map(|(id, c)| {
+            if let Some(credit) = &c.credit {
+                let level = Level::new(c.last_at, credit.share().into(), credit.ends_at);
+                return Some((id.clone(), level));
+            }
             let (_, end) = c.window.period(c.last_at).ok()?;
             let limit = c.window.limit().max(1);
             let left = u128::from(limit.saturating_sub(c.used)) * 10_000 / u128::from(limit);
@@ -338,6 +362,27 @@ impl Usage {
         Ok(prior)
     }
 
+    /// A call has ended that took from a credit what it could cost at most.
+    pub(crate) fn settle(
+        &mut self,
+        pool: &Pool,
+        key: &str,
+        sent: u64,
+        cost: Option<u64>,
+        at: u64,
+    ) -> Result<()> {
+        for id in self.windows(pool, key)? {
+            if let Some(counter) = self.0.get_mut(id)
+                && let Some(credit) = &mut counter.credit
+                && at < credit.ends_at
+            {
+                credit.settle(&pool.resources[key], sent, cost);
+                counter.follow(at);
+            }
+        }
+        Ok(())
+    }
+
     fn balance(&self, id: &str, window: Window, at: u64) -> Result<Balance> {
         let prior = self.prior(id, self.schedule(id, window, at), at)?;
         let mut used = prior.map_or(0, |c| c.used);
@@ -350,6 +395,18 @@ impl Usage {
             ..
         } = window
         {
+            if let Some(credit) = prior.and_then(|c| c.credit.as_ref()) {
+                let expired = at >= credit.ends_at;
+                let blocked = credit.blocked_until(at);
+                let open = !expired && blocked.is_none();
+                return Ok(Balance {
+                    used,
+                    remaining: if open { window.limit() - used } else { 0 },
+                    reset_at: blocked.or(Some(credit.ends_at)),
+                    expired,
+                    prune: 0,
+                });
+            }
             let last = prior.and_then(|c| c.observation);
             if estimate && last.is_none_or(|o| at >= o.reset_at) {
                 // Nobody knows this period yet, so nothing is counted in it.
@@ -443,15 +500,25 @@ impl Usage {
         let units = u64::from(pool.resources[key].units);
         // Validate the entire intersection before mutating anything. Rejection
         // cannot consume a second allowance or forget a historical debit.
-        let mut changes = Vec::new();
+        let (mut changes, mut credits) = (Vec::new(), Vec::new());
         for id in ids {
             let window = *pool.windows.get(id).context("unknown quota window")?;
             let balance = self.balance(id, window, at)?;
             ensure!(!balance.expired, "expired window {id}");
+            if let Some(mut credit) = self.credit(id).cloned() {
+                credit.take(id, &pool.resources[key], at)?;
+                credits.push((id, credit));
+                continue;
+            }
             ensure!(balance.remaining >= units, "quota exhausted in window {id}");
             if !matches!(window, Window::Observed { .. }) || balance.reset_at.is_some() {
                 changes.push((id, window, balance));
             }
+        }
+        for (id, credit) in credits {
+            let counter = self.0.get_mut(id).context("missing counter")?;
+            counter.credit = Some(credit);
+            counter.follow(at);
         }
         for (id, window, balance) in changes {
             let counter = self.0.entry(id.clone()).or_insert_with(|| Counter {
@@ -461,6 +528,7 @@ impl Usage {
                 events: VecDeque::new(),
                 observation: None,
                 grant: None,
+                credit: None,
             });
             counter.window = window;
             counter.last_at = at;
@@ -518,6 +586,9 @@ impl Usage {
             return None;
         }
         for id in self.windows(pool, key).ok()? {
+            if let Some(mut credit) = self.credit(id).cloned() {
+                credit.take(id, r, at).ok()?;
+            }
             let end = self.window_deadline(pool, id, at, u64::from(r.units))?;
             nearest = Some(nearest.map_or(end, |n| n.min(end)));
         }
@@ -569,6 +640,12 @@ impl Usage {
                     row["reset_at"] = json!(b.reset_at);
                     row["expired"] = json!(b.expired);
                     row["error"] = Value::Null;
+                    if let Some(credit) = self.credit(id) {
+                        row["credit"] = credit.report(at);
+                        row["observed_remaining_bps"] = json!(credit.share());
+                        row["valid_until"] = json!(credit.ends_at);
+                        row["reset_at"] = json!(credit.ends_at);
+                    }
                 }
                 Err(e) => {
                     row["used"] = Value::Null;

@@ -204,7 +204,12 @@ impl Usage {
         // Debits end at the provider reset. A later reading may therefore
         // start a period with a changed limit or sample lifetime.
         let schedule = self.schedule(id, window, observed_at);
-        let prior = self.prior(id, schedule, at)?;
+        let mut prior = self.prior(id, schedule, at)?;
+        if let Some(credit) = prior.and_then(|c| c.credit.as_ref()) {
+            // A reading of the page is better, but does not say whether calls get through.
+            ensure!(credit.blocked_until(at).is_none(), "{id} is blocked");
+            prior = None;
+        }
         let changing = prior
             .and_then(|c| c.observation)
             .is_some_and(|o| observed_at < o.reset_at && reset_at != o.reset_at);
@@ -228,7 +233,7 @@ impl Usage {
         let mut observation = Observation {
             observed_at,
             reset_at,
-            revision: 1,
+            revision: self.revision(id).map_or(1, |last| last.saturating_add(1)),
             remaining_bps: Some(remaining_bps),
             full_since_reset: remaining_bps == 10_000,
             last_charge_at: None,
@@ -333,8 +338,26 @@ impl Usage {
                 events: VecDeque::new(),
                 observation: Some(observation),
                 grant,
+                credit: None,
             },
         );
         Ok(early)
+    }
+
+    /// Somebody read a credit on its page. Whatever was known before is void.
+    pub(crate) fn enter(&mut self, pool: &Pool, id: &str, credit: Credit, at: u64) -> Result<()> {
+        let reading = Reading {
+            remaining_bps: credit.share(),
+            reset_at: credit.ends_at,
+            grant: None,
+        };
+        let last = self.revision(id).unwrap_or(0);
+        self.0.remove(id);
+        self.apply_reading(pool, id, &reading, at, at, false)?;
+        let counter = self.0.get_mut(id).context("missing counter")?;
+        counter.credit = Some(credit);
+        let observation = counter.observation.as_mut();
+        observation.context("missing observation")?.revision = last.saturating_add(1);
+        Ok(())
     }
 }

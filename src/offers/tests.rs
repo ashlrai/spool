@@ -460,3 +460,26 @@ fn a_ready_offer_is_no_longer_ready_in_its_final_25_seconds() {
     assert_eq!(e.state(174), "ready");
     assert_eq!(e.state(175), "available");
 }
+
+#[test]
+fn a_ready_offer_is_no_longer_ready_within_5_minutes_of_a_natural_reset() {
+    let (p, _, mut view) = fixture();
+    let mut l = Ledger::default();
+    view.reset_at = 500;
+    l.usage.observe(&p, WEEK, 2000, 500, 100, 100).unwrap();
+    l.claude_offer = Some(decide(&p, &mut l, &view, 100, true).unwrap());
+    view.observed_at = 131;
+    l.usage.observe(&p, WEEK, 2000, 500, 131, 131).unwrap();
+    let e = decide(&p, &mut l, &view, 131, true).unwrap();
+    assert_eq!(e.state(199), "ready");
+    assert_eq!(e.state(200), "available");
+}
+
+#[test]
+fn an_unmatched_reading_does_not_report_a_free_reset() {
+    let (p, mut l, mut view) = fixture();
+    view.remaining_bps = 0;
+    let e = decide(&p, &mut l, &view, 100, true).unwrap();
+    assert_eq!(e.state(100), "unmatched");
+    assert_eq!(e.free_reset(&hash(&p).unwrap(), 100), None);
+}
