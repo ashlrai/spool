@@ -1092,3 +1092,23 @@ fn prepare_does_not_read_the_pool_for_an_empty_resource() {
         "select distinct, enabled resources from --pool"
     );
 }
+
+#[test]
+fn prepare_refuses_a_parent_path_without_creating_missing_directories() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    assert_eq!(
+        refusal(
+            root,
+            &[
+                "community",
+                "prepare",
+                "alias-1",
+                "PRIVATE missing/..",
+                "--practice",
+            ]
+        ),
+        "choose a new directory for this challenge"
+    );
+    assert!(!root.join("PRIVATE missing").exists());
+}

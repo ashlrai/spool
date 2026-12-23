@@ -402,7 +402,7 @@ pub(crate) fn practice(pool: &Pool) -> bool {
 // A directory we cannot create will never hold a mission. Check it before
 // reading a pool, which grows every time a resource is added.
 fn fresh(dir: &Path) -> Result<()> {
-    if dir.symlink_metadata().is_ok() {
+    if dir.file_name().is_none() || dir.symlink_metadata().is_ok() {
         bail!("choose a new directory for this challenge");
     }
     match folder(dir).metadata() {
