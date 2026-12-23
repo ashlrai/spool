@@ -35,9 +35,9 @@ const more:Account[]=[
 ]
 const never:Account[]=[
   {id:'grok',name:'Grok subscription',kind:'Subscription',maker:'xAI',mark:'grok',tool:'Grok Build',state:'unread',never_read:true,fix:'page',groups:['grok'],workers:['grok'],limits:[unread('grok-week','Weekly',{tightest:true})]},
-  {id:'glm',name:'GLM Lite',kind:'Subscription',maker:'Z.ai',mark:'zai',tool:'Claude Code',state:'needs_key',never_read:true,needs_key:'ZAI_CODING_PLAN_KEY',fix:'key',groups:['glm'],workers:[],limits:[],
-    note:'It needs the key ZAI_CODING_PLAN_KEY, and Spool has none.',about:'It runs inside Claude Code, pointed at Z.ai. Its terms allow only supported tools such as that.'},
-  {id:'openai',name:'OpenAI organization',kind:'API credit',maker:'OpenAI',mark:'openai',state:'unread',never_read:true,fix:'page',groups:[],workers:[],limits:[unread('openai-grant','Credit',{tightest:true})]},
+  {id:'glm',name:'GLM Lite subscription',kind:'Subscription',maker:'Z.ai',mark:'zai',tool:'Claude Code',state:'needs_key',never_read:true,needs_key:'ZAI_CODING_PLAN_KEY',fix:'key',groups:['glm'],workers:[],limits:[],
+    note:'It is not connected yet.',about:'It runs inside Claude Code, pointed at Z.ai. Its terms allow only supported tools such as that.'},
+  {id:'openai',name:'OpenAI organization',kind:'API credit',maker:'OpenAI',mark:'openai',state:'unread',never_read:true,fix:'credit',groups:[],workers:[],limits:[unread('openai-grant','Credit',{tightest:true})]},
 ]
 const all=[claude,codex,...more,duet,credit,here,...never]
 
@@ -64,11 +64,12 @@ async function open(page:Page,{accounts=all,layout,workers={},busy}:Options={}){
   } as unknown as Snapshot
   const activity:Activity={as_of:now,since:now-900,unreadable:0,truncated:false,hands_stopped:false,runs:works.map(({id,job})=>({run:'q-'+job,job,status:'running',units:0,marks:[],
     calls:[{worker:id,role:'writer',step:1,start:now-75,end:null,elapsed_ms:null,notes:0,outcome:'working'}]}))}
+  const calls:Operation[]=[]
   page.on('pageerror',e=>errors.push(e.message))
   await page.clock.setFixedTime(now*1000)
   await page.exposeFunction('poolFixture',({request:r}:{request:Operation})=>
     r.op==='bootstrap'?{name:'Demo factory',file:'/test/pool.json',token,access:{trusted:true,allIn:true,autoRefresh:false,rolling:[]}}:
-    r.op==='catalog'?{open:0,covered:0,challenges:[]}:r.op==='history'?{turns:[],unreadable:0}:r.op==='snapshot'?snapshot:r.op==='activity'?activity:r.op==='keys'?{keys:[],accounts:[]}:null)
+    r.op==='catalog'?{open:0,covered:0,challenges:[]}:r.op==='history'?{turns:[],unreadable:0}:r.op==='snapshot'?snapshot:r.op==='activity'?activity:r.op==='keys'?{keys:[],accounts:[]}:(calls.push(r),null))
   await page.addInitScript(({layout})=>{
     // What this page saved itself stays when it loads again.
     if(!sessionStorage.length){
@@ -82,7 +83,7 @@ async function open(page:Page,{accounts=all,layout,workers={},busy}:Options={}){
   await page.goto('/')
   const rail=page.getByRole('navigation',{name:'Factory'}),pool=rail.getByRole('region',{name:'Resource pool',exact:true})
   if(accounts)await expect(pool).toBeVisible()
-  return {rail,pool,errors,snapshot,account:(name:string)=>pool.getByRole('button',{name:new RegExp('^'+name+'([,.]|$)')}),tip:page.getByRole('tooltip'),
+  return {rail,pool,errors,calls,snapshot,account:(name:string)=>pool.getByRole('button',{name:new RegExp('^'+name+'([,.]|$)')}),tip:page.getByRole('tooltip'),
     /** The page looks again at once, as it does when its window comes back. */
     look:()=>page.evaluate(()=>void document.dispatchEvent(new Event('visibilitychange')))}
 }
@@ -108,12 +109,12 @@ const headings=(pool:Locator)=>pool.getByRole('heading',{level:3})
 test('a credit that somebody entered shows its dollars, what blocks it and its next step',async({page})=>{
   const entered=(extra:Partial<Account>,limit:Partial<Limit>)=>({...credit,workers:[],groups:[],...extra,limits:[{...credit.limits[0],percent_left:75,dollars_left:150,dollars:200,...limit}]})
   const accounts=[
-    entered({state:'needs_key',needs_key:'ANTHROPIC_API_KEY',fix:'key',note:'It needs the key ANTHROPIC_API_KEY, and Spool has none.'},{ends_at:now+28*day}),
+    entered({state:'needs_key',needs_key:'ANTHROPIC_API_KEY',fix:'key',note:'It is not connected yet.'},{ends_at:now+28*day}),
     entered({id:'openai',name:'OpenAI organization',maker:'OpenAI',mark:'openai'},{percent_left:.5,dollars_left:1.5,dollars:300,estimated:true}),
     entered({id:'anthropic-2',name:'Second organization',state:'blocked'},{state:'blocked',resets_at:now+9*day,ends_at:now+28*day,note:'What blocks it: its own spending limit.'}),
   ]
   const {account,tip,errors}=await open(page,{accounts})
-  await expect(account('Anthropic organization')).toHaveText('Anthropic organizationAdd its keyCredit$15028d')
+  await expect(account('Anthropic organization')).toHaveText('Anthropic organizationConnectCredit$15028d')
   await expect(account('OpenAI organization')).toHaveText('OpenAI organizationends in 12dCredit$1.50')
   await expect(account('Second organization')).toHaveText('Second organizationCreditblocked for 9d')
   await account('OpenAI organization').hover()
@@ -262,15 +263,57 @@ test('what has no number says why, and one click does what helps',async({page})=
   await account('Codex subscription').click()
   await expect(page.getByRole('dialog')).toContainText('codex login')
   await page.keyboard.press('Escape')
-  await expect(account('GLM Lite')).toHaveText('GLM LiteAdd its key')
-  await account('GLM Lite').hover()
+  await expect(account('GLM Lite subscription')).toHaveText('GLM Lite subscriptionConnect')
+  await account('GLM Lite subscription').hover()
   await expect(tip).toContainText('Its terms allow only supported tools such as that.')
-  await account('GLM Lite').click()
-  await expect(page.getByRole('dialog').getByLabel('Name',{exact:true})).toHaveValue('ZAI_CODING_PLAN_KEY')
-  await page.keyboard.press('Escape')
   await expect(account('Grok subscription')).toHaveText('Grok subscriptionConnect its usage page')
   await account('Grok subscription').click()
   await expect(page.getByRole('button',{name:'Grok',exact:true})).toHaveAttribute('aria-pressed','true')
+})
+
+test('a plan with a key of its own is connected in one dialog, which shows what is left',async({page})=>{
+  const {account,calls,snapshot,errors}=await open(page,{accounts:[claude,...structuredClone(never)]})
+  const row=account('GLM Lite subscription'),dialog=page.getByRole('dialog',{name:'Connect GLM Lite subscription'})
+  await row.click()
+  await expect(dialog).toContainText('Your plan gives you a key of its own. Copy it there')
+  await shot(page,'connect')
+  await dialog.getByRole('button',{name:'Open Z.ai'}).click()
+  await dialog.getByLabel('Paste it here').fill('made-up-value')
+  await dialog.getByRole('button',{name:'Connect',exact:true}).click()
+  // Nothing could be read with it, so the field is there again, and empty.
+  await expect(dialog.getByRole('alert')).toContainText('could not read what is left of the plan')
+  await expect(dialog.getByLabel('Paste it here')).toHaveValue('')
+  expect(calls).toEqual([{op:'openPage',page:'glm'},{op:'keyAdd',name:'ZAI_CODING_PLAN_KEY',hosts:['api.z.ai'],open:false,secret:'made-up-value'}])
+  Object.assign(snapshot.accounts!.find(a=>a.id==='glm')!,{state:'ready',never_read:undefined,needs_key:undefined,fix:undefined,note:undefined,
+    limits:[limit('glm-short','5 hours',100,5*hour),limit('glm-week','Weekly',98,6*day)]})
+  await dialog.getByLabel('Paste it here').fill('the-right-value')
+  await page.keyboard.press('Enter')
+  await expect(dialog).toContainText('It is connected.')
+  await expect(dialog).toContainText('98% left, resets in 6d')
+  await shot(page,'connected')
+  await dialog.getByRole('button',{name:'Done'}).click()
+  await expect(row).toHaveText('GLM Lite subscription5 hours100%5hWeekly98%6d')
+  expect(errors).toEqual([])
+})
+
+test('what is left of a credit is entered once, and a new key leads there',async({page})=>{
+  const {account,calls}=await open(page,{accounts:[claude,...never.map(a=>a.id==='openai'?{...a,state:'needs_key',needs_key:'OPENAI_API_KEY',fix:'key' as const}:a)]})
+  await account('OpenAI organization').click()
+  await page.getByLabel('Paste it here').fill('made-up-value')
+  await page.keyboard.press('Enter')
+  const dialog=page.getByRole('dialog',{name:'Credit of OpenAI organization'})
+  await dialog.getByRole('button',{name:'Open its billing page'}).click()
+  await dialog.getByLabel('Dollars left').fill('-0.54')
+  await dialog.getByLabel('Dollars at first').fill('300')
+  await dialog.getByLabel('Ends on').fill('2027-01-20')
+  await dialog.getByLabel(/^A new one comes/).check()
+  await dialog.getByLabel(/^The page says that calls are blocked/).check()
+  await dialog.getByLabel('Opens again on').fill('2027-01-01')
+  await shot(page,'credit-form')
+  await dialog.getByRole('button',{name:'Save'}).click()
+  await expect(dialog).toHaveCount(0)
+  expect(calls.slice(1)).toEqual([{op:'openPage',page:'openaiCredit'},
+    {op:'credit',window:'openai-grant',left:-.54,of:300,ends:'2027-01-20',monthly:true,blockedUntil:'2027-01-01',because:'its own spending limit'}])
 })
 
 test('nothing was read yet, and the pool says it once for each',async({page})=>{

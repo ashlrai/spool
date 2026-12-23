@@ -1,0 +1,97 @@
+import { useState, type FormEvent } from 'react'
+import { ArrowUpRight } from 'lucide-react'
+import { said } from './accounts'
+import { until } from './model'
+import type { Account, ProviderPage } from './types'
+import { CheckRow, Detail, Modal, Spin } from './ui'
+import type { App } from './useSpool'
+import { known } from './vault'
+
+type Props={app:App;account:Account}
+/** Where a provider hands out what Spool asks for, and what to do there. */
+const ways:Record<string,{page:ProviderPage;credit?:ProviderPage;at:string;step:string}>={
+  zai:{page:'glm',at:'Z.ai',step:'Your plan gives you a key of its own. Copy it there, under Plan Overview of your Personal Coding Plan.'},
+  openai:{page:'openai',credit:'openaiCredit',at:'OpenAI',step:'Choose the organization there, make a key for it and copy it.'},
+  anthropic:{page:'anthropic',credit:'anthropicCredit',at:'the Claude Console',step:'Choose the organization there, make a key for it and copy it.'},
+}
+export const connects=(a:Account)=>!!a.needs_key&&!!known[a.needs_key]&&!!ways[a.mark??'']
+
+function Page({app,page,at}:{app:App;page:ProviderPage;at:string}){
+  return <button type="button" className="btn" onClick={()=>void app.perform(()=>app.call({op:'openPage',page}))}>Open {at}<ArrowUpRight size={14}/></button>
+}
+
+/** An account that has no command to sign in with. Its provider hands out a key, and Spool tries it at once. */
+export function ConnectSheet({app,account}:Props){
+  const [name]=useState(account.needs_key!),[kept,setKept]=useState(false),[round,setRound]=useState(0)
+  const a=app.snapshot?.accounts?.find(a=>a.id===account.id)??account,way=ways[a.mark!]!
+  const read=a.limits.filter(l=>l.percent_left!=null)
+  function save(e:FormEvent<HTMLFormElement>){
+    e.preventDefault()
+    // As in Keys.tsx, the value leaves the page before the call starts and React never holds it.
+    const field=e.currentTarget.elements.namedItem('secret') as HTMLInputElement,secret=field.value.trim()
+    field.value='';setRound(round+1)
+    void app.perform(async()=>{
+      await app.call({op:'keyAdd',name,hosts:[known[name]!],open:false,secret})
+      await app.pull(true)
+      // No provider tells a program what is left of a credit. A person reads it once.
+      if(way.credit&&!a.limits[0]?.dollars)return app.open({type:'credit',account:a})
+      setKept(true)
+    })
+  }
+  const busy=app.pendingOp||app.refreshing
+  return <Modal app={app} title={'Connect '+a.name}>
+    {kept&&!busy&&read.length?<><div className="body">
+        <p>It is connected.</p>
+        {read.map(l=><Detail key={l.id} label={l.name}>{said(l,false)}{l.resets_at&&', resets in '+until(l.resets_at,app.now)}</Detail>)}
+      </div><div className="modalActions"><button className="btn primary" onClick={app.close}>Done</button></div></>:
+    <form onSubmit={save}>
+      <div className="body">
+        <p>{way.step} Spool keeps it in {navigator.platform.startsWith('Mac')?'the keychain':'a private file'}.</p>
+        <p><Page app={app} page={way.page} at={way.at}/></p>
+        <label className="field">Paste it here<input key={round} name="secret" type="password" required minLength={8} data-focus autoComplete="off" autoCorrect="off"
+          autoCapitalize="none" spellCheck={false} data-1p-ignore data-bwignore data-lpignore="true"/></label>
+        {kept&&!busy&&!app.error&&<p role="alert">Spool keeps it, but could not read what is left of the plan. {a.note??a.limits.find(l=>l.note)?.note} Look whether you copied the key of this plan, and paste it again.</p>}
+      </div>
+      <div className="modalActions"><button type="button" className="btn" onClick={app.close}>Cancel</button>
+        <button className="btn primary" disabled={busy}>{busy?<Spin text="Connecting"/>:'Connect'}</button></div>
+    </form>}
+  </Modal>
+}
+
+const day=(at?:number|null)=>at?new Date(at*1000).toISOString().slice(0,10):''
+/** What a person reads on the billing page. Spool counts on from there. */
+export function CreditSheet({app,account:a}:Props){
+  const l=a.limits[0]!,way=ways[a.mark??''],open=l.state==='current'||l.state==='blocked'
+  const [monthly,setMonthly]=useState(!!l.monthly),[blocked,setBlocked]=useState(l.state==='blocked')
+  function save(e:FormEvent<HTMLFormElement>){
+    e.preventDefault()
+    const form=new FormData(e.currentTarget),text=(name:string)=>String(form.get(name)??'').trim()
+    void app.perform(async()=>{
+      await app.call({op:'credit',window:l.id,left:Number(text('left')),of:Number(text('of')),ends:text('ends'),monthly,
+        ...blocked&&{blockedUntil:text('until'),because:text('because')}})
+      app.close();app.tell('Spool counts on from there.')
+      await app.pull()
+    })
+  }
+  return <Modal app={app} title={'Credit of '+a.name}>
+    <form onSubmit={save}>
+      <div className="body">
+        <p>{a.maker} shows this only on its billing page. Enter it once, and Spool takes off what its own calls cost.</p>
+        {way?.credit&&<p><Page app={app} page={way.credit} at="its billing page"/></p>}
+        <div className="choiceGrid">
+          <label className="field">Dollars left<input name="left" type="number" step="0.01" required data-focus/></label>
+          <label className="field">Dollars at first<input name="of" type="number" step="0.01" min="0.01" required defaultValue={l.dollars??''}/></label>
+        </div>
+        <label className="field">Ends on<input name="ends" type="date" required defaultValue={open?day(l.ends_at):''}/></label>
+        <CheckRow title="A new one comes when it ends" detail="Then the pool asks you for the next one." checked={monthly} onChange={setMonthly}/>
+        <CheckRow title="The page says that calls are blocked" detail="An organization can reach its own limit while credit is left." checked={blocked} onChange={setBlocked}/>
+        {blocked&&<div className="choiceGrid">
+          <label className="field">Opens again on<input name="until" type="date" required defaultValue={day(l.state==='blocked'?l.resets_at:null)}/></label>
+          <label className="field">What blocks it<input name="because" required maxLength={120} defaultValue="its own spending limit"/></label>
+        </div>}
+      </div>
+      <div className="modalActions"><button type="button" className="btn" onClick={app.close}>Cancel</button>
+        <button className="btn primary" disabled={app.pendingOp}>Save</button></div>
+    </form>
+  </Modal>
+}

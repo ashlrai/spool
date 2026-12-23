@@ -56,7 +56,7 @@ static KNOWN: LazyLock<Vec<Known>> = LazyLock::new(|| {
         Known { ids: vec!["antigravity", "agy", "google"], name: "Antigravity", maker: "Google", mark: "antigravity", tool: Some("Antigravity"), key: None },
         Known { ids: vec!["grok"], name: "Grok subscription", maker: "xAI", mark: "grok", tool: Some("Grok Build"), key: None },
         Known { ids: vec!["devin", "devin-pro", "devin-max", "devin-included"], name: "Devin", maker: "Cognition", mark: "devin", tool: Some("Devin"), key: None },
-        Known { ids: vec!["glm", "zai"], name: "GLM Lite", maker: "Z.ai", mark: "zai", tool: Some("Claude Code"), key: Some("ZAI_CODING_PLAN_KEY") },
+        Known { ids: vec!["glm", "zai"], name: "GLM Lite subscription", maker: "Z.ai", mark: "zai", tool: Some("Claude Code"), key: Some("ZAI_CODING_PLAN_KEY") },
         Known { ids: vec!["anthropic"], name: "Anthropic organization", maker: "Anthropic", mark: "anthropic", tool: None, key: Some("ANTHROPIC_API_KEY") },
         Known { ids: vec!["openai"], name: "OpenAI organization", maker: "OpenAI", mark: "openai", tool: None, key: Some("OPENAI_API_KEY") },
         Known { ids: vec!["xai"], name: "xAI organization", maker: "xAI", mark: "xai", tool: None, key: Some("XAI_API_KEY") },
@@ -521,10 +521,7 @@ impl View<'_> {
             _ => "",
         };
         let note = match state {
-            "needs_key" => format!(
-                "It needs the key {}, and Spool has none.",
-                key.unwrap_or_default()
-            ),
+            "needs_key" => "It is not connected yet.".into(),
             "off" => "It is turned off in the pool file.".into(),
             _ if entered && nobody => "No agent of this pool uses it.".into(),
             "no_reading" => "Nothing in this pool reads what is left. When a call is refused for that, Spool pauses the account.".into(),
@@ -533,6 +530,7 @@ impl View<'_> {
         let fix = match state {
             "needs_key" => Some("key"),
             "off" => Some("turn_on"),
+            "ended" if entered => Some("credit"),
             _ => windows.first().map(|id| self.source(id)).filter(|_| never),
         };
         let offer = self.ledger.claude_offer.as_ref().filter(|_| id == "claude");
@@ -574,8 +572,8 @@ impl View<'_> {
         let bps = row["observed_remaining_bps"].as_f64();
         let left = units.map(|units| units as f64 * 100.0 / window.limit().max(1) as f64);
         let left = left.or(bps.map(|bps| bps / 100.0));
-        // Until its first use, the day of Duet has no end. Its reading has one soon.
-        let waits = id == "duet-day"
+        // Until its first use it has no end. Its reading has one soon.
+        let waits = matches!(id, "duet-day" | "glm-short" | "glm-week")
             && left == Some(100.0)
             && end.zip(read).is_some_and(|(end, read)| end - read < HOUR);
         let over = !waits && end.is_some_and(|end| end <= self.at);
@@ -600,12 +598,12 @@ impl View<'_> {
         let note = match error.unwrap_or_default() {
             _ if state == "blocked" => why.as_deref().unwrap_or("Its provider refuses every call."),
             _ if state == "ended" && said["monthly"] == true => {
-                "The next one has come. Look on its page and enter it with spool credit."
+                "The next one has come. Look on its page and enter it."
             }
             _ if said["counted"] == true => {
                 "Spool took off what its own calls cost. It cannot see what else used it."
             }
-            _ if waits => "Its 24 hours start with the first use.",
+            _ if waits => "Its time starts with the first use.",
             _ if matches!(window, Window::Rolling { .. }) => "What is used comes back bit by bit.",
             "collector unavailable" => "The last try to read it failed.",
             "disabled by provider" => "It waits for another limit of this account.",
@@ -624,6 +622,7 @@ impl View<'_> {
             "resets_at":blocked.or(end.filter(|_| !credit)),"ends_at":end.filter(|_| credit),
             "dollars_left":dollars("left_micro_usd"),"dollars":dollars("of_micro_usd"),
             "estimated":(said["counted"] == true).then_some(true),
+            "monthly":(said["monthly"] == true).then_some(true),
             "read_at":said["said_at"].as_u64().or(read),"tried_at":row["unavailable_at"],
             "lasts_until_reset":gone.map(|gone| gone.is_none()),"runs_out_at":gone.flatten(),
             "counted_by_spool":counted.then_some(true),"note":(!note.is_empty()).then_some(note),
@@ -636,7 +635,8 @@ impl View<'_> {
         match known(parts(id).0).map(|(n, _)| KNOWN[n].mark) {
             _ if meter::collected(self.pool, id) => "refresh",
             Some("claude-duet") => "offers",
-            Some("grok" | "openai" | "anthropic") => "page",
+            Some("grok") => "page",
+            Some("openai" | "anthropic") => "credit",
             _ => "program",
         }
     }
@@ -649,6 +649,7 @@ impl View<'_> {
                 "Spool reads it on Claude's usage page in Google Chrome when it checks for offers.",
                 |missed| &missed.why,
             ),
+            "credit" => "Its billing page shows it. Enter it once, and Spool counts on from there.",
             "page" => {
                 "Spool reads it on its usage page in Google Chrome, once you connect that page in Usage."
             }

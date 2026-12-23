@@ -1,6 +1,6 @@
 import { arrange, owners, type Layout, type LayoutState } from './layout'
 import { about, until } from './model'
-import type { Account, Limit, Vault } from './types'
+import type { Account, Limit } from './types'
 import type { App } from './useSpool'
 
 // The engine names the accounts and their limits. This is how the app puts
@@ -21,12 +21,13 @@ export function grouped(accounts:Account[],{order,by}:Pick<Layout['pool'],'order
 }
 /** What helps an account that has no number yet, and doing it. */
 const fixes:Record<NonNullable<Account['fix']>,[string,(app:App,a:Account)=>void]>={
-  key:['Add its key',(app,a)=>void app.perform(async()=>app.open({type:'keys',vault:await app.call<Vault>({op:'keys'}),start:a.needs_key}))],
+  key:['Connect',(app,account)=>app.requireTrust()&&app.open({type:'connect',account})],
   sign_in:['Sign in',(app,a)=>app.open({type:'agent',id:a.workers[0]})],
   turn_on:['See how to turn it on',app=>app.navigate('agents')],
   refresh:['Read it now',app=>void app.pull(true)],
   offers:['Check offers',app=>app.navigate('usage','Offers')],
-  page:['Connect its usage page',(app,a)=>app.navigate('usage',a.id==='grok'?'Grok':'Grants')],
+  credit:['Enter what is left',(app,account)=>app.requireTrust()&&app.open({type:'credit',account})],
+  page:['Connect its usage page',app=>app.navigate('usage','Grok')],
   program:['See what it needs',app=>app.navigate('usage')],
 }
 export const helpFor=(a:Account)=>a.fix&&fixes[a.fix]
@@ -54,7 +55,7 @@ const dollars=(n:number)=>'$'+n.toFixed(n>=100||!n?0:2)
 export const instead=(l:Limit,now:number)=>l.resets_at&&l.state==='used_up'?'back in '+roughly(l.resets_at-now):
   l.resets_at&&l.state==='blocked'?'blocked for '+roughly(l.resets_at-now):words[l.state]??''
 
-const states:Record<string,string>={signed_out:'signed out',too_new:'too new for this Spool',unread:'not read yet',unchecked:'not checked yet',needs_key:'needs a key',no_limit:'no limit for conversations'}
+const states:Record<string,string>={signed_out:'signed out',too_new:'too new for this Spool',unread:'not read yet',unchecked:'not checked yet',needs_key:'not connected',no_limit:'no limit for conversations'}
 /** What stands in place of a number: nothing where the limits say it all. */
 export function stateOf(a:Account,now:number){
   if(a.state==='paused')return 'paused'+(a.paused_until?', '+until(a.paused_until,now):'')

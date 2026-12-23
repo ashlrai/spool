@@ -116,7 +116,7 @@ fn what_was_in_the_way_of_duet_is_said_until_its_page_is_read() {
         (&limits[1]["percent_left"], &limits[1]["help"]),
         (&json!(87.0), &Value::Null)
     );
-    assert_eq!(limits[0]["note"], "Its 24 hours start with the first use.");
+    assert_eq!(limits[0]["note"], "Its time starts with the first use.");
     let kept: Value = serde_json::from_slice(&fs::read(&ledger).unwrap()).unwrap();
     assert!(kept["claude_page"].is_null());
 }
@@ -135,7 +135,9 @@ fn a_plan_without_its_key_says_which_one_until_the_vault_has_it() {
     let says = || {
         let usage = spool(root, &["usage"], &Value::Null).unwrap();
         let mut rows = usage["accounts"].as_array().unwrap().iter();
-        let row = rows.find(|row| row["name"] == "GLM Lite").unwrap();
+        let row = rows
+            .find(|row| row["name"] == "GLM Lite subscription")
+            .unwrap();
         ["state", "needs_key", "fix"].map(|part| row[part].clone())
     };
     assert_eq!(says(), [json!("needs_key"), json!(key), json!("key")]);

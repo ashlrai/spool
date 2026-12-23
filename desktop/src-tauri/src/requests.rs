@@ -86,6 +86,31 @@ pub struct Message {
     pub text: String,
 }
 
+/// The window names a page, never an address.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Page {
+    Glm,
+    Openai,
+    Anthropic,
+    OpenaiCredit,
+    AnthropicCredit,
+}
+
+impl Page {
+    pub fn url(self) -> &'static str {
+        match self {
+            Self::Glm => "https://z.ai/manage-apikey/apikey-list",
+            Self::Openai => "https://platform.openai.com/api-keys",
+            Self::Anthropic => "https://platform.claude.com/keys/api-keys",
+            Self::OpenaiCredit => {
+                "https://platform.openai.com/settings/organization/billing/credit-grants"
+            }
+            Self::AnthropicCredit => "https://platform.claude.com/spending/billing",
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Control {
@@ -171,6 +196,20 @@ pub enum Request {
         /// Leave out jobs that were over before this Unix time.
         #[serde(default)]
         since: u64,
+    },
+    /// Show where a provider hands out a key, or says what is left of a credit.
+    OpenPage {
+        page: Page,
+    },
+    /// What a person read on the billing page of an organization, in dollars.
+    Credit {
+        window: String,
+        left: f64,
+        of: f64,
+        ends: String,
+        monthly: bool,
+        blocked_until: Option<String>,
+        because: Option<String>,
     },
     /// Open the page of System Settings that says what Spool may read.
     PrivacySettings {},
