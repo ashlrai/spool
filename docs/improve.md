@@ -155,7 +155,9 @@ runs out of time, is left to GitHub.
    what each says about itself. More can land meanwhile. The next request begins
    after the merge, and at the earliest `every_minutes` after this one.
 2. Once all its checks there have passed, also those that wait for others, that exact
-   commit is merged. The branch has to allow merge commits and ask for no review. Name
+   commit is merged. A merge queue is fine: if it gives the request back, Spool takes in
+   what landed before it, and the checks run once more on both together. The branch has
+   to allow merge commits and ask for no review. Name
    what tests nothing under `ignore`, such as a preview or a service that only comments.
    Nothing waits for it, and it does not count as a check. `spool improve status` says
    so when a check has not ended after six hours.
@@ -166,13 +168,16 @@ runs out of time, is left to GitHub.
    `SPOOL_COMMIT` holds the commit and `SPOOL_BIN` the program that runs the loop, for
    example to give this factory another job. It may take three hours and runs again after
    a failure or a crash, so it must be safe to repeat. It has your environment, keys
-   included, and so has any merged code that it builds or runs. It does not wait for a
-   judge, so a release can hold what nobody has judged yet.
+   included, and so has any merged code that it builds or runs. It waits until a judge has
+   read all that is new in that commit, and what was wrong is repaired in it. So main is
+   ahead of a release for some minutes, or longer when no judge is free. If several merges
+   wait, the newest that is ready goes out, with all before it. When the budget ends first,
+   it waits until you raise it.
 5. When checks fail on GitHub, Spool reads the log of each. If one of them has a `fix`
    in `checks.json`, that runs here once, on all changes together, and goes on top of
    them as a commit of its own. Nobody is to blame then. Otherwise, if a log names a
    file of a change and shows words that are new in that file, such as the name of a
-   test, that change is left out. The rest runs again and ships, so several faults cost
+   test, or a line that a change wrote, as a compiler does, that change is left out. The rest runs again and ships, so several faults cost
    one more run. What was left out goes into the next pull request, and is given up if a
    log points at it once more. If nothing else is left, Spool closes the pull request
    and says why there.

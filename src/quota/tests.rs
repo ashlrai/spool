@@ -1,10 +1,16 @@
 use super::*;
 
 fn pool(window: Value) -> Pool {
+    // Only a plan can have an estimated window.
+    let billing = if window.get("estimate").is_some() {
+        "subscription"
+    } else {
+        "local"
+    };
     let p: Pool = serde_json::from_value(json!({
         "version":1, "default":"run",
         "windows":{"cap":window},
-        "groups":{"cpu":{"slots":3,"billing":"local","limit":999,"windows":["cap"]}},
+        "groups":{"cpu":{"slots":3,"billing":billing,"limit":999,"windows":["cap"]}},
         "resources":{
             "a":{"group":"cpu","units":2,"command":["a"],"context_bytes":1,"windows":["cap"]},
             "b":{"group":"cpu","units":1,"command":["b"],"context_bytes":1}
@@ -164,10 +170,64 @@ fn observations_never_refund_a_reservation_or_revive_an_expired_period() -> Resu
         Window::Observed {
             limit: 22,
             max_age_seconds: 30,
+            estimate: false,
         },
     );
     assert!(u.charge(&p, "b", 201).is_err());
     assert!(u.observe(&p, "cap", 10000, 300, 201, 201).is_err());
+    Ok(())
+}
+
+#[test]
+fn an_estimated_window_lets_work_go_on_without_a_reading() -> Result<()> {
+    let window = |estimate: bool| json!({"kind":"observed","limit":11,"max_age_seconds":30,"estimate":estimate});
+    let p = pool(window(true));
+    let mut u = Usage::default();
+    // Never read. Whatever ends at a known time goes first.
+    assert_eq!(u.priority(&p, "a", 100), Some(100 + WEEK));
+    u.charge(&p, "a", 100)?;
+    assert_eq!(
+        u.report(&p, 100)["cap"]["error"],
+        "missing observation for cap"
+    );
+
+    // Too old, but still in its period. What is used counts on.
+    u.observe(&p, "cap", 5000, 200, 101, 101)?;
+    u.charge(&p, "a", 190)?;
+    assert_eq!(u.priority(&p, "a", 190), Some(200));
+    assert_eq!(
+        u.report(&p, 190)["cap"]["error"],
+        "stale observation for cap"
+    );
+    u.charge(&p, "a", 191)?;
+    let out = u.charge(&p, "a", 192).unwrap_err().to_string();
+    assert_eq!(out, "quota exhausted in window cap");
+
+    // It has started over, and nobody has read it since.
+    u.charge(&p, "a", 200)?;
+    u.observe(&p, "cap", 5000, 300, 201, 201)?;
+    // Turning it off keeps what was used.
+    let strict = pool(window(false));
+    u.charge(&strict, "a", 202)?;
+    assert!(u.charge(&strict, "a", 299).is_err());
+    u.charge(&p, "a", 299)?;
+    Ok(())
+}
+
+#[test]
+fn only_a_subscription_can_have_an_estimated_window() -> Result<()> {
+    let mut p = pool(json!({"kind":"observed","limit":11,"max_age_seconds":30,"estimate":true}));
+    for (billing, fine) in [
+        ("subscription", true),
+        ("credit", false),
+        ("api", false),
+        ("local", false),
+    ] {
+        for group in p.groups.values_mut() {
+            group.billing = billing.into();
+        }
+        assert_eq!(validate(&p).is_ok(), fine, "{billing}");
+    }
     Ok(())
 }
 

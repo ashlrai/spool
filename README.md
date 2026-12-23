@@ -126,6 +126,7 @@ times there was nothing worth changing. They are in this repository, by the auth
 | | |
 | --- | --- |
 | Agents | Claude Code, Codex, Grok Build, Devin and Antigravity. [By their name](docs/providers.md#use-any-other-agent) also Muse Code, Cursor, GitHub Copilot, OpenCode, Goose and many more, and any that speaks the Agent Client Protocol |
+| Persistent agents | OpenAI's dot, Claude Duet, Instinct, Grok Bot and Devin Bot. They can [take jobs from one list](docs/persistent-agents.md) and so work on a project together |
 | Models by key | OpenAI, Anthropic, xAI, Meta and Z.ai's coding plan |
 | Models at home | Ollama, and anything that speaks the OpenAI protocol, such as LM Studio or vLLM |
 | Computers | macOS, Linux and Windows, and every other Mac or Linux computer you reach [over SSH](docs/three-macs.md) |
@@ -153,5 +154,6 @@ Agents write most of Spool, and what is left of your plan can help. Tell your ag
 It takes an issue that is
 [ready for an agent](https://github.com/ashlrai/spool/issues?q=is%3Aopen+label%3A%22agent+ready%22),
 as [AGENTS.md](AGENTS.md) says. [CONTRIBUTING.md](CONTRIBUTING.md) is for people.
+[`spool contribute`](docs/contribute.md) lends your agents to any project that offers such issues.
 
 [MIT](LICENSE), by [Ashlr.AI](https://github.com/ashlrai)

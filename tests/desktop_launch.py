@@ -289,11 +289,22 @@ def scratch(parent):
                 time.sleep(0.25)
 
 
-def smoke(kind, release, *, hosted_runner=False):
+def packaged(kind, target, release):
+    if release is not None:
+        return release
+    folder = bundle.NATIVE / "target"
+    host = bundle.install.host()
+    if target and host and target != host:
+        folder = folder / target
+    return folder / "release"
+
+
+def smoke(kind, release, *, hosted_runner=False, target=None):
     if not hosted_runner:
         raise RuntimeError("pass --hosted-runner on an ephemeral GitHub-hosted runner")
     temp = hosted(kind, os.environ)
-    target = bundle.native_target(kind)
+    target = bundle.native_target(kind, target)
+    release = packaged(kind, target, release)
     require_clean(kind)
     with scratch(temp) as root:
         package = root / "package"
@@ -339,6 +350,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("kind", choices=tuple(OS))
     parser.add_argument("--hosted-runner", action="store_true", required=True)
-    parser.add_argument("--release", type=Path, default=bundle.NATIVE / "target/release")
+    parser.add_argument("--target", choices=sorted(bundle.TARGETS))
+    parser.add_argument("--release", type=Path)
     options = parser.parse_args()
-    smoke(options.kind, options.release, hosted_runner=options.hosted_runner)
+    smoke(options.kind, options.release, hosted_runner=options.hosted_runner, target=options.target)
