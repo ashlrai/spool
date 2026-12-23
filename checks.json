@@ -40,7 +40,7 @@
     {
       "id": "docs",
       "run": ["python3", "-B", "tests/docs.py", "target/debug/spool"],
-      "needs": ["tests/*.py", "**/*.md", "*.json", "LICENSE", ".github/workflows/*", "docs/images/*", "site/images/*", "site/llms.txt", "site/install.*", "desktop/tests/design.spec.ts", "desktop/src-tauri/*.plist", "src/**", "adapters/**", "!adapters/test_*", "release/**", "!release/test_*", "examples/**", "bench/**", "action.yml", "action/**"],
+      "needs": ["tests/*.py", "**/*.md", "*.json", "LICENSE", ".github/workflows/*", "docs/images/*", "site/images/*", "site/llms.txt", "site/install.*", "desktop/tests/design.spec.ts", "desktop/src-tauri/*.plist", "src/**", "adapters/**", "!adapters/test_*", "release/**", "!release/test_*", "examples/**", "bench/**", "action.yml", "action/**", "desktop/public/brands/NOTICE.txt"],
       "from": "engine"
     },
     {
@@ -114,7 +114,7 @@
     {
       "id": "brands",
       "run": ["node", "--experimental-strip-types", "--test", "desktop/src/brands/catalog.test.mjs"],
-      "needs": ["desktop/src/brands/**", "desktop/src/Spools.tsx", "desktop/src/spools.css", "desktop/public/**", "brand/**", "src/remote.rs", "src/remote/page/app.css"]
+      "needs": ["desktop/src/brands/**", "desktop/src/Spools.tsx", "desktop/src/spools.css", "desktop/public/**", "brand/**", "src/remote.rs", "src/remote/page/app.css", "adapters/agents.json"]
     },
     {
       "id": "site",
@@ -152,7 +152,7 @@
     {
       "id": "types",
       "run": ["sh", "-c", "cd desktop && npx tsc --noEmit"],
-      "needs": ["desktop/package.json", "desktop/package-lock.json", "desktop/tsconfig.json", "desktop/vite.config.ts", "desktop/playwright.config.ts", "desktop/src/**", "desktop/tests/**"],
+      "needs": ["adapters/agents.json", "desktop/package.json", "desktop/package-lock.json", "desktop/tsconfig.json", "desktop/vite.config.ts", "desktop/playwright.config.ts", "desktop/src/**", "desktop/tests/**"],
       "first": ["sh", "-c", "cd desktop && (cmp -s package-lock.json node_modules/.spool-lock || (npm ci --ignore-scripts --no-audit --no-fund && cp package-lock.json node_modules/.spool-lock))"],
       "keep": ["desktop/node_modules"],
       "env": ["HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "NODE_EXTRA_CA_CERTS"]
