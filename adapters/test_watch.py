@@ -258,6 +258,23 @@ class WatchTests(unittest.TestCase):
                 )
         self.assertFalse(self.calls.exists())
 
+    def test_undecodable_mission_is_named(self):
+        for text in ('{"version": 1,', "[]", '{"version": 2}', '{"PRIVATE": 1}'):
+            with self.subTest(text=text):
+                self.mission.write_text(text)
+                (refusal,) = self.once(code=2)
+                self.assertEqual(
+                    refusal,
+                    dict(
+                        version=1,
+                        event="refused",
+                        reason="invalid",
+                        component="mission",
+                        action="correct its JSON or version, then restart watch",
+                    ),
+                )
+        self.assertFalse(self.calls.exists())
+
     def test_file_as_source_root_is_not_reported_as_drift(self):
         spec = json.loads(self.mission.read_text())
         self.mission.write_text(json.dumps(dict(spec, root="guard.py")))

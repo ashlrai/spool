@@ -25,6 +25,7 @@ def require(ok):
 REFUSALS = {
     "invalid_options": "run watch --help, correct the options, then restart watch",
     "missing": "restore it or correct its path, then restart watch",
+    "invalid": "correct its JSON or version, then restart watch",
     "trusted_input_changed": "review or revert the change, then restart watch",
 }
 
@@ -116,8 +117,11 @@ class Pins:
 class Mission:
     def __init__(self, path, pins):
         self.path = pins.pin(path, "mission")
-        require(self.path.stat().st_size <= MAX)
-        spec = decode(self.path.read_bytes())
+        try:
+            require(self.path.stat().st_size <= MAX)
+            spec = decode(self.path.read_bytes())
+        except (ValueError, KeyError, TypeError):
+            raise Refused("invalid", "mission") from None
         root = self.path.parent / spec["root"]
         require(root.resolve().is_relative_to(self.path.parent))
         self.root = pins.roots[root] = locate(root, "source_root")
