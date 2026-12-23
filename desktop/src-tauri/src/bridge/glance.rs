@@ -343,8 +343,10 @@ impl Bridge {
                 selected = self.selected();
             }
             if let Ok(Some(ws)) = &selected {
-                // The answer comes through `tell`, whoever asked.
-                let _ = self.handle(&ws.token, Request::Snapshot { refresh: false });
+                // The answer comes through `tell`, whoever asked. Jobs that are over
+                // do not show here.
+                let (refresh, since) = (false, u64::MAX);
+                let _ = self.handle(&ws.token, Request::Snapshot { refresh, since });
             }
             look = self.look.lock().unwrap();
             look.alone = true;

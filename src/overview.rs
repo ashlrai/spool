@@ -21,6 +21,9 @@ pub struct Options {
     /// Include the queue's job receipts in the same JSON snapshot.
     #[arg(long, conflicts_with = "table")]
     pub jobs: bool,
+    /// Of the jobs that are over, include only those that changed at this Unix time or later.
+    #[arg(long, requires = "jobs", value_name = "SECONDS", default_value_t = 0)]
+    pub since: u64,
     /// Show a compact operator view instead of JSON.
     #[arg(long)]
     pub table: bool,
@@ -147,6 +150,7 @@ impl Options {
         Self {
             id: None,
             jobs: true,
+            since: 0,
             table: false,
             refresh: false,
             recover_window: vec![],
@@ -198,11 +202,11 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let mut usage = meter::snapshot(pool, &ledger, at, collectors)?;
     crate::leftover::add_report(pool, state, &mut usage);
     let doctor = health::diagnose(pool, p, &probes, &ledger, at)?;
-    let queue = queue::activity(
+    let (queue, asking) = queue::activity(
         state,
         &ledger,
         usage["pool_sha256"].as_str().unwrap(),
-        opts.jobs,
+        opts.jobs.then_some(opts.since),
     )?;
     let mut workers = Map::new();
     let mut available = Map::new();
@@ -324,9 +328,16 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         snapshot["failed"] = failed.clone();
     }
     snapshot["queue"] = queue;
+    // The inbox also needs jobs that nobody asked for here.
+    let jobs = snapshot["queue"]["jobs"].as_array_mut().expect("jobs");
+    let listed = jobs.len();
+    jobs.extend(asking);
     snapshot["inbox"] = inbox::list(pool, state, &snapshot);
-    if !opts.jobs {
-        drop(snapshot["queue"]["jobs"].take());
+    let jobs = &mut snapshot["queue"]["jobs"];
+    if opts.jobs {
+        jobs.as_array_mut().expect("jobs").truncate(listed);
+    } else {
+        drop(jobs.take());
         show::trim(&mut snapshot);
     }
     Ok(snapshot)
