@@ -543,7 +543,7 @@ impl View<'_> {
             (None, Some(host)) => host.into(),
             _ => pretty(id),
         });
-        let model = |r: &Resource| r.follow.is_some() || r.argument(|a| a == "--model").is_some();
+        let model = |r: &Resource| r.argument(|a| a == "--model").is_some();
         let kind = match billing {
             _ if mate.is_some() || agent.is_some() => "Persistent agent",
             _ if row.is_some_and(|k| k.name.ends_with(" organization")) => "Organization",

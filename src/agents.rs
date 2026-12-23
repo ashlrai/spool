@@ -136,7 +136,7 @@ pub fn connect(
         };
         let resource = Resource {
             target: None,
-            follow: None,
+            _follow: (),
             windows: vec![],
             group: id.clone(),
             command: command.into_iter().map(String::from).collect(),

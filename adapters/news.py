@@ -631,7 +631,10 @@ def start(source):
 
 
 def main(names):
-    if len(names) == 2 and names[0] in ("--advisories", "--advisory-fixes"):
+    if names and names[0] in ("--advisories", "--advisory-fixes"):
+        if len(names) != 2:
+            print(f"{names[0]} takes one npm lockfile path, such as package-lock.json.", file=sys.stderr)
+            return 2
         try:
             report = advisories(names[1], fixes=names[0] == "--advisory-fixes")
         except ValueError as error:

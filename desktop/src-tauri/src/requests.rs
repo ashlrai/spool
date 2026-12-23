@@ -25,8 +25,6 @@ pub struct Factory {
     #[serde(default)]
     pub anthropic_model: String,
     pub all_in: bool,
-    #[serde(default)]
-    pub follow_models: bool,
 }
 
 /// Where leftovers go, and how much of them.
@@ -44,8 +42,6 @@ pub struct Yes {
 pub struct Maintenance {
     pub fleet: bool,
     pub tools: Vec<String>,
-    pub models: bool,
-    pub qualify: bool,
     pub integrations: bool,
     #[serde(default)]
     pub cleanup: bool,
@@ -576,12 +572,7 @@ pub enum Request {
         #[serde(default)]
         free: bool,
     },
-    Models {
-        refresh: bool,
-        qualify: bool,
-        resource: Option<String>,
-        expect_model: Option<String>,
-    },
+    Models,
     Upkeep {
         refresh: bool,
     },

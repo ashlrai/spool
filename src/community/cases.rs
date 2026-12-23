@@ -273,7 +273,7 @@ impl Challenge {
             ),
             Weekly => format!(
                 "A costs more than B. Choose an even s. Access ends in two hours, so the hourly \
-                 budget is half of s rounded up. A goes first and spends as many of its c \
+                 budget is half of s rounded up, but at least b. A goes first and spends as many of its c \
                  units as possible within this budget. B gets exactly {n} calls from what is left. \
                  Adding one unit to s must enable exactly one more B call while leaving A unchanged."
             ),
@@ -450,29 +450,23 @@ impl Rule {
         meets.then_some((n, both))
     }
 
-    /// What the engine makes of these numbers. The hourly mix also says how
-    /// many shared units it plans to spend.
-    fn engine(self, values: Numbers, changed: bool) -> Result<([u64; 2], Option<u64>)> {
-        match self {
-            Checks => Ok((runs(values, changed)?, None)),
-            Pause => Ok((starts(values, changed)?, None)),
-            Turn => Ok((job(values, changed)?, None)),
-            _ => mix(self, values, changed),
-        }
-    }
-
     /// Run both sides through the engine. Returns the shared units it plans.
     fn confirm(self, values: Numbers, results: [[u64; 2]; 2]) -> Result<Option<[u64; 2]>> {
         let [a, b, ..] = wide(values);
         let mut units = [None; 2];
         for (i, expected) in results.into_iter().enumerate() {
-            let (actual, planned) = self.engine(values, i == 1)?;
+            let changed = i == 1;
+            let (actual, planned) = match self {
+                Checks => (runs(values, changed), None),
+                Pause => (starts(values, changed)?, None),
+                Turn => (job(values, changed)?, None),
+                _ => mix(self, values, changed)?,
+            };
             let spent = planned.map(|_| a * expected[0] + b * expected[1]);
             ensure!(
                 actual == expected && planned == spent,
-                "the engine disagrees with the public control for {} ({values:?}, changed={})",
+                "the engine disagrees with the public control for {} ({values:?}, changed={changed})",
                 self.name(),
-                i == 1
             );
             units[i] = planned;
         }
@@ -512,7 +506,7 @@ impl Challenge {
 }
 
 /// How many checks of a chain of files run after a change, and how many not.
-fn runs([a, b, c, d]: Numbers, changed: bool) -> Result<[u64; 2]> {
+fn runs([a, b, c, d]: Numbers, changed: bool) -> [u64; 2] {
     let [a, b] = [a, b].map(usize::from);
     let name = |k: usize| format!("file{k}.py");
     let files: checks::Files = (1..=a)
@@ -535,7 +529,7 @@ fn runs([a, b, c, d]: Numbers, changed: bool) -> Result<[u64; 2]> {
             edited.iter().any(|k| uses.contains(k.as_str()))
         })
         .count();
-    Ok([run, a - run].map(|n| n as u64))
+    [run, a - run].map(|n| n as u64)
 }
 
 fn worker(group: &str, units: u64) -> Value {

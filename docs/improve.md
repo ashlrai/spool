@@ -26,8 +26,8 @@ characters of code, not counting comments, and whoever judges it looks for any
 input that would now end differently. `lines` in `spool improve status` is what
 landed changes added or removed.
 
-What was refused or taken back goes into the next request with the reason, so that
-the same idea does not come back. A part rests once no question finds anything new, and wakes up when
+What failed, was refused or taken back goes into the next request with the reason, so that
+the same idea does not come back. When several fail for one reason, the [leader](lead.md#when-the-loop-fails-for-one-reason) hears of it. A part rests once no question finds anything new, and wakes up when
 its files change. If one of them is gone or not there yet, that part waits and the
 others go on. `missing` in `spool improve status` names the file.
 
@@ -304,7 +304,7 @@ perhaps it helps nobody. A trial of one part finds out:
 | `measured` | Where agents lost time and tokens on these files in the last month |
 | `refused` | The last six changes that a judge refused, and why |
 | `landed` | The last six improvements of this area |
-| `last_time` | The last six changes that broke other parts of the project, and how |
+| `last_time` | The last six jobs that came to nothing and the last six changes that broke other parts of the project, and why |
 
 By lot, half of the jobs do without that part. A job for which it has nothing to say is in
 neither half. A change counts a day after it ended, and as good if it landed and was neither

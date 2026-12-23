@@ -23,7 +23,7 @@ pub(crate) enum Part {
     Refused,
     /// What was improved here already.
     Landed,
-    /// What broke other parts of the project, and how their checks failed.
+    /// What came to nothing or broke other parts of the project, and why.
     LastTime,
 }
 
@@ -33,7 +33,7 @@ impl Part {
             Self::Measured => "what was measured",
             Self::Refused => "what was refused",
             Self::Landed => "what landed already",
-            Self::LastTime => "what broke other parts the last time",
+            Self::LastTime => "what failed the last time",
         }
     }
 }

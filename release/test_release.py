@@ -13,6 +13,7 @@ import shutil
 import ssl
 import sys
 import tempfile
+import tracemalloc
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -768,6 +769,42 @@ exit "$RESULT"
             release.draft(TAG, SHA, self.root)
         self.assertFalse(self.call)
         self.assertIsNone(self.uploaded)
+
+    def test_stage_streams_linux_gzip_verification_in_bounded_memory(self):
+        target = "x86_64-unknown-linux-gnu"
+        checkout = self.root / "stream-linux"
+        native = checkout / "desktop/src-tauri/target/release"
+        engine = checkout / "target/desktop-engine/release/spool"
+        engine.parent.mkdir(parents=True)
+        size = 16 * 1024 * 1024
+        with engine.open("wb") as stream:
+            for _ in range(size // 65536):
+                stream.write(b"\x00" * 65536)
+        output = checkout / "release-assets"
+        cli, _ = (output / name for name in release.names(TAG, target))
+
+        def simulate(*argv, **_):
+            if argv == ("rustc", "-vV"):
+                return f"host: {target}"
+            if argv == (cli, "--version"):
+                return "spool " + TAG[1:]
+            if argv[4] == release.ROOT / "tests/desktop_bundle.py":
+                folder = argv[-1]
+                folder.mkdir()
+                package = folder / "tested.deb"
+                package.write_bytes(b"packaged")
+                (folder / "SHA256SUMS").write_text(f"{asset_hash(b'packaged')}  {package.name}\n")
+                return "signed"
+            return ""
+
+        tracemalloc.start()
+        try:
+            with patch.object(release, "run", side_effect=simulate):
+                release.stage(TAG, target, native, engine, output)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertLess(peak, 1024 * 1024)
 
 
 if __name__ == "__main__":

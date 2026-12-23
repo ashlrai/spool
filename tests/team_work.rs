@@ -1205,11 +1205,41 @@ fn project_import_refuses_a_linked_folder_however_its_path_ends() {
     fs::create_dir(f.path("outside")).unwrap();
     f.write("outside/AGENTS.md", "Run the tests.\n");
     std::os::unix::fs::symlink(f.path("outside"), f.path("linked")).unwrap();
-    for path in ["linked", "linked/", "linked/."] {
-        f.error(&["project", path]);
+    for path in ["linked", "linked/", "linked/.", "linked/.."] {
+        let out = f
+            .child(&["project", path], None)
+            .wait_with_output()
+            .unwrap();
+        let message = String::from_utf8_lossy(&out.stderr).into_owned();
+        Fixture::result(out, false);
+        assert!(
+            message.contains("expected a plain project directory"),
+            "{message}"
+        );
     }
     let digest = |path| f.ok(&["project", path])["preview_sha256"].clone();
     assert_eq!(digest("outside/"), digest("outside"));
+}
+
+#[test]
+fn project_import_accepts_relative_plain_directories() {
+    let f = Fixture::new();
+    f.init();
+    f.write("AGENTS.md", "Run the tests.\n");
+    fs::create_dir(f.path("docs")).unwrap();
+    f.write("docs/AGENTS.md", "Keep changes small.\n");
+    let root = f.dir.path().file_name().unwrap().to_str().unwrap();
+    let via_parent = format!("../{root}/docs");
+    let digest = |path| f.ok(&["project", path])["preview_sha256"].clone();
+    assert_eq!(digest("./docs"), digest("docs"));
+    assert_eq!(digest(&via_parent), digest("docs"));
+    assert_eq!(
+        f.ok(&["project", "."])["memories"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 #[test]

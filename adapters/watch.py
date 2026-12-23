@@ -25,6 +25,7 @@ def require(ok):
 REFUSALS = {
     "invalid_options": "run watch --help, correct the options, then restart watch",
     "missing": "restore it or correct its path, then restart watch",
+    "invalid": "correct its JSON or version, then restart watch",
     "trusted_input_changed": "review or revert the change, then restart watch",
 }
 
@@ -116,8 +117,11 @@ class Pins:
 class Mission:
     def __init__(self, path, pins):
         self.path = pins.pin(path, "mission")
-        require(self.path.stat().st_size <= MAX)
-        spec = decode(self.path.read_bytes())
+        try:
+            require(self.path.stat().st_size <= MAX)
+            spec = decode(self.path.read_bytes())
+        except (ValueError, KeyError, TypeError):
+            raise Refused("invalid", "mission") from None
         root = self.path.parent / spec["root"]
         require(root.resolve().is_relative_to(self.path.parent))
         self.root = pins.roots[root] = locate(root, "source_root")
@@ -202,9 +206,14 @@ class Mission:
         if code:
             return "inspect_failed", code
         source, pool, definition = [data[k] for k in FIELDS]
-        require(pins.pool_hash in (None, pool) and self.definition in (None, definition))
+        if pins.pool_hash not in (None, pool):
+            raise Refused("trusted_input_changed", "pool")
+        if self.definition not in (None, definition):
+            raise Refused("trusted_input_changed", "mission")
         pins.pool_hash, self.definition = pool, definition
-        if self.sample() != current:
+        # Rust hashed content, so a touch during inspection is not a change.
+        after = self.sample()
+        if after is None or [digest for _, digest in after] != [digest for _, digest in current]:
             self.previous = None
             return "unstable", 1
         # Rust owns the content hashes and checks all three again at publication.

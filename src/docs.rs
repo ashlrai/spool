@@ -647,7 +647,8 @@ fn number(version: &str) -> Option<Vec<u32>> {
 /// before. If nobody knows that one, what is new in the last.
 pub fn changes(options: &Changes, json: bool) -> Result<Value> {
     let mut all = releases();
-    let before = Versions::load().before;
+    let (last, unreadable) = Versions::load();
+    let before = last.before;
     let mut shown = match &options.version {
         Some(version) => {
             let names: Vec<_> = all.iter().map(|one| one.version).collect();
@@ -683,6 +684,12 @@ pub fn changes(options: &Changes, json: bool) -> Result<Value> {
     for one in &all {
         text += &format!("## v{} ({})\n\n{}\n\n", one.version, one.date, one.text);
     }
+    if let Some(file) = &unreadable {
+        text += &format!(
+            "spool cannot read {}, so nobody knows which version worked here before.\n",
+            file.display(),
+        );
+    }
     if older > 0 {
         text += "Every version: `spool changelog --all`\n";
     }
@@ -690,8 +697,8 @@ pub fn changes(options: &Changes, json: bool) -> Result<Value> {
         .iter()
         .map(|one| json!({"version": one.version, "date": one.date, "text": one.text}))
         .collect();
-    let answer =
-        json!({"version": 1, "now": VERSION, "before": before, "releases": rows, "older": older});
+    let answer = json!({"version": 1, "now": VERSION, "before": before, "releases": rows, "older": older,
+            "unreadable": unreadable});
     Ok(say(answer, page(text), json))
 }
 
@@ -707,18 +714,26 @@ impl Versions {
         Ok(home()?.join("version.json"))
     }
 
-    fn load() -> Self {
-        let last: Self = Self::file()
-            .and_then(|file| read(&file))
-            .unwrap_or_default();
+    /// What the file says, and its path if it is there but cannot be read. Then
+    /// nobody knows which version worked here before, and `spool changelog` says so.
+    fn load() -> (Self, Option<PathBuf>) {
+        let file = Self::file().ok();
+        let said = file.as_ref().and_then(|file| read::<Self>(file).ok());
+        // No file is a first start. One that is there and cannot be read
+        // lost the version that worked here.
+        let unreadable = file.filter(|file| file.exists() && said.is_none());
+        let last = said.unwrap_or_default();
         if last.now == VERSION {
-            return last;
+            return (last, unreadable);
         }
         let before = Some(last.now).filter(|version| !version.is_empty());
-        Self {
-            now: VERSION.into(),
-            before,
-        }
+        (
+            Self {
+                now: VERSION.into(),
+                before,
+            },
+            unreadable,
+        )
     }
 }
 
@@ -728,7 +743,7 @@ pub(crate) fn seen() {
     if let Ok(file) = Versions::file()
         && read::<Versions>(&file).map_or(true, |last| last.now != VERSION)
     {
-        let _ = save(&file, &Versions::load());
+        let _ = save(&file, &Versions::load().0);
     }
 }
 

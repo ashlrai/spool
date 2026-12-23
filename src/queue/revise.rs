@@ -17,13 +17,15 @@ pub(crate) struct Revision {
 }
 
 impl Revision {
-    /// The earlier change with each break inside a line written out. Otherwise the
-    /// text after it has no mark of a diff and can pass for the operator's words.
+    /// The earlier change with each control character or break inside a line
+    /// written out. Otherwise the text after it has no mark of a diff and can
+    /// pass for the operator's words, or carry raw escape codes into the next job.
     fn marked(&self) -> String {
         let mut shown = String::new();
         for (at, c) in self.patch.char_indices() {
             let ends = self.patch[at..].starts_with("\r\n");
-            if !ends && "\r\u{b}\u{c}\u{85}\u{2028}\u{2029}".contains(c) {
+            let plain = c == '\n' || c == '\t' || ends;
+            if !plain && (c.is_control() || "\u{2028}\u{2029}".contains(c)) {
                 shown.extend(c.escape_default());
             } else {
                 shown.push(c);

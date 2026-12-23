@@ -2,8 +2,6 @@
 """Read Devin CLI account capabilities and model cost tiers, never prompts.
 
     python3 -I -S devin_inventory.py
-    python3 -I -S devin_inventory.py --channels
-    python3 -I -S devin_inventory.py --channels --devin-preview UID
 
 Only the current, signed-in CLI is consulted. Team names, memberships, email
 addresses, raw CLI output, and descriptions never enter the returned data.
@@ -32,10 +30,6 @@ PRICE = {"Free": "free", "Low cost": "low", "Med cost": "medium", "High cost": "
 PLANS = {"max", "pro", "free", "teams", "team", "enterprise", "trial"}
 INCLUDED_PLANS = {"max", "pro", "team", "teams"}
 SWE = re.compile(r"swe-(\d{1,3})(?:-(\d{1,3}))?(-flash)?(?:-(low|medium|high|xhigh|max))?")
-
-
-class PlanError(ValueError):
-    """The plan cannot include a model. The message holds no raw CLI output."""
 
 
 def require(ok):
@@ -145,31 +139,6 @@ def eligible(report, uid, preview):
     )
 
 
-def channels(data, preview=None):
-    if preview is not None:
-        require(eligible(data, preview, preview))
-        return dict(
-            version=1,
-            observed_at=data["observed_at"],
-            models=[{"id": preview, "channels": ["preview"]}],
-        )
-    best = {}
-    for family in data["families"]:
-        for uid in family["tiers"].get("free", []):
-            if not included(data["plan"], uid, "free"):
-                continue
-            major, minor, flash, level = SWE.fullmatch(uid).groups()
-            channel = ("flash-" if flash else "swe-") + (level or "default")
-            value = (int(major), int(minor or 0), uid)
-            best[channel] = max(best.get(channel, value), value)
-    require(best)
-    return dict(
-        version=1,
-        observed_at=data["observed_at"],
-        models=[{"id": v[2], "channels": [k]} for k, v in sorted(best.items())],
-    )
-
-
 def inventory(included_only=False):
     home = os.getenv("HOME") or os.getenv("USERPROFILE")
     require(home and Path(home).is_absolute())
@@ -216,11 +185,7 @@ def inventory(included_only=False):
         mode = ["--process-model", "in-process"] if modern else []
         plan = parse_plan(call("auth", "status", *mode, stderr=True))
         # No catalog can make another plan eligible, so do not fetch one.
-        if included_only and plan not in INCLUDED_PLANS:
-            raise PlanError(
-                f"Devin plan is {plan}, not one of {', '.join(sorted(INCLUDED_PLANS))}; "
-                "run devin auth status, sign in with one of those plans and try again"
-            )
+        require(not included_only or plan in INCLUDED_PLANS)
         report = project(call("models", "list", "--format", "json", *mode), plan)
         return report, modern
 
@@ -243,22 +208,9 @@ def permit(uid, preview=None):
 
 if __name__ == "__main__":
     try:
-        args = sys.argv[1:]
-        preview = None
-        if len(args) == 3 and args[:2] == ["--channels", "--devin-preview"]:
-            preview = args[2]
-            if not preview_uid(preview):
-                sys.exit(
-                    "Devin preview must be one exact model id, not an SWE, default, auto, or latest alias; "
-                    "run devin_inventory.py with no flags to list model ids by cost tier"
-                )
-        else:
-            require(args in ([], ["--channels"]))
-        report, _ = inventory(included_only=bool(args))
-        print(json.dumps(channels(report, preview) if args else report, separators=(",", ":")))
+        require(not sys.argv[1:])
+        print(json.dumps(inventory()[0], separators=(",", ":")))
     except (TimeoutError, subprocess.TimeoutExpired):
         sys.exit("Devin did not answer within 20 seconds; check the connection and try again")
-    except PlanError as error:
-        sys.exit(str(error))
     except Exception:
         sys.exit("Devin inventory unavailable")

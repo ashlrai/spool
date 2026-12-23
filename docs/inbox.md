@@ -15,22 +15,34 @@ Which name should the option get?
   Its job waits for your answer.
   from claude, job quiet-option, for 12m 0s, 1 job waits
     quiet               spool inbox answer question-0a1b2c3d4e5f 1
+                        It goes on with this.
     silent              spool inbox answer question-0a1b2c3d4e5f 2
+                        It goes on with this.
     You decide          spool inbox answer question-0a1b2c3d4e5f 3
+                        It decides within what it may already do, and says how.
     Say something else  spool inbox answer question-0a1b2c3d4e5f "…"
+                        It goes on with your words.
+  If you do nothing, this job waits. All others go on.
 
-Try this job again?
-  The check itself broke, so nobody knows whether its change is good.
+The check of “Parser errors” broke. Try again?
+  The check itself did not run through, so nobody knows whether the change is good.
   job parser-errors, for 5h 2m, 1 job waits
     Try again  spool inbox answer held-parser-errors 1
+               The next agent with room goes on with it.
     Cancel it  spool inbox answer held-parser-errors 2
+               Nobody does this work, and nothing of it is used.
+  If you do nothing, the work waits.
 ```
+
+Each question says why it comes to you, what follows from each answer, and what happens
+if you do nothing. The recommended answer comes first, and for most kinds it says
+why. For five minutes after an answer the app and the phone say what was done.
 
 In the app, the same looks like this:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/inbox-dark.svg">
-  <img src="images/inbox.svg" alt="A question in large letters: Should the export keep the old column names? Below it stands what the agent would do, that its job waits, and who asks. The buttons say Keep both, Only the new ones, You decide and Say something else.">
+  <img src="images/inbox.svg" alt="A question in large letters: Should the export keep the old column names? Below it stands what the agent would do, that its job waits, and who asks. The buttons say Keep both, Only the new ones, You decide and Say something else. Below each stands what follows from it, and below all of them that the job waits if you do nothing. Below them, From now on can leave such questions to Spool.">
 </picture>
 
 What is too late within an hour comes first, then what most jobs wait for. A thing that
@@ -44,8 +56,14 @@ is settled in another way goes from the list by itself.
 | A [chat app](chat.md#when-something-waits-for-you) | `inbox` says how much waits and of what kind, never what is asked |
 | A terminal | `spool inbox`, and `spool inbox answer ID` with the number of an answer, its name or your own words |
 
-Several of one kind can get the same answer at once. The app and the phone offer that
-below the first of them. In a terminal, put commas between the IDs.
+Where an answer can be taken back, **Undo** stands beside the line that says what was
+done, and `spool inbox answer ID undo` does the same. One Undo takes back all that one
+press answered, or nothing of it. An answer to an agent, a sign-in, a message that was
+sent and money have none.
+
+Several of one kind can get the same answer at once. For jobs, changes and pull requests
+the app and the phone ask once about all of them, and **One by one** opens them. For
+other kinds they offer it below the first. In a terminal, put commas between the IDs.
 
 ## What can wait there
 
@@ -54,7 +72,8 @@ below the first of them. In a terminal, put commas between the IDs.
 | A question of an agent | One of its choices, **You decide**, or your own words |
 | A step of the [leader](lead.md#it-acts) that can cost money, or that nobody can take back | Do it, or no |
 | A job whose check broke, or that needs a file as it was | Try it again, or cancel it |
-| A job that failed | Let it go, see what happened, or say what should change. With your words an agent starts again |
+| A step of a plan, or another job that was approved for the pool as it was before you changed it | Cancel it, or leave it |
+| A job that failed | Try it again, drop it, see what happened, or say what should change. With your words an agent starts again |
 | A change that you [sent back](queue.md#send-a-patch-back) | It is good, or say what should still change |
 | A call that broke off | It stopped, so give the job up. Only somebody at the computer can know that. Without an answer the job goes on once the time of the call is up |
 | Jobs that wait while nobody works | Start the agents, or allow new jobs again |
@@ -78,15 +97,19 @@ below the first of them. In a terminal, put commas between the IDs.
 What needs nobody is not in there. A change that passed its checks waits in **Changes**,
 and a plan that is used up starts over by itself. Only what ends for good is there, once.
 
-## Let Spool do it from now on
+## What Spool does by itself
+
+With [all-in](all-in.md) Spool does all of this from the first shift on, and nobody is
+asked. Only `page` waits for your yes, because it uses your browser. Without all-in, each
+kind asks you until you select **From now on** below its answers.
 
 ```sh
 spool inbox always held
 ```
 
-In the app and on the phone, select **From now on** below the answers. Each kind has
-its own switch. **Spool does 1 thing by itself** shows all of them, and there you take
-one back. In a terminal `spool inbox always` lists them, and `--off` takes one back.
+**Spool does 7 things by itself** below the list shows them, each with its switch. Turn
+one off there to be asked about it, with all-in too. In a terminal `spool inbox always`
+lists them, and `--off` turns one off.
 
 | Kind | What Spool does |
 | --- | --- |
@@ -100,6 +123,9 @@ one back. In a terminal `spool inbox always` lists them, and `--off` takes one b
 
 For `page` it opens a window of Chrome behind the one you work in, and waits while Chrome is
 in front or closed.
+
+The [improvement loop](improve.md) takes care of its own jobs, so they are never in the
+list. With all-in, a call that broke off is not there either: its job goes on by itself.
 
 This happens while the queue runs. The second try comes after ten minutes, the third
 after an hour. What still does not work comes to you. Nothing else has such a switch:

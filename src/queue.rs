@@ -995,8 +995,8 @@ impl Queue<'_> {
         mission.verify = verify;
         mission.verify_hints = crate::prove::hints();
         mission.verify_failure_line = None;
-        // The command now runs twice.
-        mission.timeout_ms = mission.timeout_ms.saturating_mul(2).min(3_600_000);
+        // Allow two attempts with the change and one without it.
+        mission.timeout_ms = mission.timeout_ms.saturating_mul(3).min(3_600_000);
         mission.goal.push_str(note);
         let parent = path.parent().context("missing parent")?;
         let mut snapshot = Snapshot::frozen(mission, parent, pool)?;
@@ -1614,9 +1614,8 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
             Ok(Value::Null)
         }
         cmd => {
-            let mut pool: Pool = read(pool_path)?;
+            let pool: Pool = read(pool_path)?;
             pool.validate()?;
-            crate::models::attach(&mut pool, state)?;
             match cmd {
                 Command::Discover(options) => discover::run(&queue, &pool, pool_path, options),
                 Command::Repair(options) => {
