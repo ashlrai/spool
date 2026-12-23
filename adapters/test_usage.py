@@ -181,7 +181,7 @@ assert sys.stdin.read() == ""
         report = {"rateLimitsByLimitId": {"codex": {"primary": {"usedPercent": 55, "resetsAt": RESET}}}}
         row = lambda name, first: dict(id=name, model=name, displayName="PRIVATE", isDefault=first,
                                        defaultReasoningEffort="medium", defaultServiceTier="priority" if first else None)
-        models = {"data": [row("gpt-6.1-sol", False), row("gpt-6.3-astra", True)]}
+        models = {"data": [row("another", False), row("gpt-6.3-astra", True)]}
         answer = """
 json.loads(input())
 print(json.dumps({"id":1, "result":{}}), flush=True)
@@ -196,10 +196,10 @@ if asked:
         args = (PRIVATE, *CODEX, "--limit-id", "codex", "--fetch")
         self.check(*args, short=4500)
         self.env["SPOOL_MODELS"] = "1"
-        old = {"model": "gpt-6.1-sol", "effort": "medium", "fast": False}
+        other = {"model": "another", "effort": "medium", "fast": False}
         new = {"model": "gpt-6.3-astra", "effort": "medium", "fast": True}
         said = json.loads(self.invoke(*args).stdout)
-        self.assertEqual(said["models"], {"codex": {"gpt-6.1-sol": old, "gpt-6.3-astra": new, "default": new}})
+        self.assertEqual(said["models"], {"codex": {"another": other, "gpt-6.3-astra": new, "default": new}})
         # An older Codex has no such list. Its limits still count.
         self.fake_cli("codex", answer % (report, {"id": 3, "error": {"message": PRIVATE}}))
         self.env["SPOOL_MODELS"] = "1"

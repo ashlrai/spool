@@ -281,17 +281,16 @@ fn read(id: &str) -> Name {
     }
 
     // In these families an ID can end with how hard and how fast the model
-    // thinks. Elsewhere such a word belongs to the name, as in Codex-Max.
+    // thinks. Elsewhere such a word belongs to the name, as in Qwen Max.
     let mut name = Name {
         mark: Some(mark),
         ..Name::default()
     };
     if !matches!(mark, "qwen" | "zai") {
         while let Some(last) = parts.last().copied() {
-            let own = mark == "openai" && last == "max";
             if last == "fast" && !name.fast {
                 name.fast = true;
-            } else if EFFORTS.contains(&last) && name.effort.is_none() && !own {
+            } else if EFFORTS.contains(&last) && name.effort.is_none() {
                 name.effort = Some(last.to_owned());
             } else {
                 break;
@@ -373,9 +372,8 @@ mod tests {
             ("claude-3-5-sonnet-20241022", "Sonnet 3.5"),
             ("anthropic/claude-opus-5.6", "Opus 5.6"),
             ("claude-opus-5-6-high", "Opus 5.6 high"),
-            ("gpt-6.1-sol", "GPT-6.1-Sol"),
-            ("gpt-6-1-sol-xhigh-fast", "GPT-6.1-Sol extra high, fast"),
-            ("gpt-5.1-codex-max", "GPT-5.1-Codex-Max"),
+            ("gpt-6.3-astra", "GPT-6.3-Astra"),
+            ("gpt-6-3-astra-xhigh-fast", "GPT-6.3-Astra extra high, fast"),
             ("gemini-4-neon-low", "Gemini 4 Neon low"),
             ("gemini-3.1-pro", "Gemini 3.1 Pro"),
             ("grok-4.7", "Grok 4.7"),
@@ -426,7 +424,7 @@ mod tests {
         let list = Listed {
             at: 1,
             models: Map::from([
-                ("default".into(), used("gpt-6.1-sol", "medium", None)),
+                ("default".into(), used("gpt-6.3-astra", "medium", None)),
                 ("opus".into(), used("claude-opus-5-5", "", None)),
             ]),
         };
@@ -441,7 +439,7 @@ mod tests {
         assert_eq!(show(&opus, &[]), ("Opus 5.5".into(), json!("list")));
         assert_eq!(
             show(&none, &[]),
-            ("GPT-6.1-Sol medium".into(), json!("list"))
+            ("GPT-6.3-Astra medium".into(), json!("list"))
         );
         let settings = said(From::Settings, used("", "high", Some(true)));
         let tool = said(From::Tool, used("claude-opus-5-6", "", Some(false)));
@@ -456,10 +454,10 @@ mod tests {
             ("Sonnet 5.6 high".into(), json!("tool"))
         );
         // The command asks for less than the list, but it counts more.
-        let asked = used("gpt-6.1-sol", "xhigh", Some(true));
+        let asked = used("gpt-6.3-astra", "xhigh", Some(true));
         assert_eq!(
             show(&asked, &[]),
-            ("GPT-6.1-Sol extra high, fast".into(), json!("command"))
+            ("GPT-6.3-Astra extra high, fast".into(), json!("command"))
         );
     }
 

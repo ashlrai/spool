@@ -179,7 +179,7 @@ class StepTests(unittest.TestCase):
         self.assertEqual(self.said, [])
         # Spool starts Codex without the settings of its user.
         (self.home / ".codex").mkdir()
-        (self.home / ".codex/config.toml").write_text('model = "gpt-6.1-sol"\nmodel_reasoning_effort = "xhigh"\n')
+        (self.home / ".codex/config.toml").write_text('model = "gpt-6.3-astra"\nmodel_reasoning_effort = "xhigh"\n')
         self.call("codex", [*CODEX[:2], item("completed", id="e", type="agent_message", text=REPLY), CODEX[-1]])
         self.assertEqual(self.said, [])
 

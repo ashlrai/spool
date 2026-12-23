@@ -42,7 +42,7 @@ const never:Account[]=[
 const all=[claude,codex,...more,duet,credit,here,...never]
 
 const uses=(name:string,more='',from:Uses['from']['model']='tool'):Uses=>({name,more:more||null,words:(name+' '+more).trim(),title:(name+' '+more).trim(),exact:true,mark:'claude',model:'id-of-'+name,effort:more||null,fast:false,from:{model:from}})
-const runs:Record<string,Partial<Worker>>={claude:{uses:uses('Opus 5.6','high')},'claude-fable':{uses:uses('Fable 5.2')},codex:{uses:{...uses('GPT-6.1-Sol','extra high, fast','list'),mark:'openai'}},
+const runs:Record<string,Partial<Worker>>={claude:{uses:uses('Opus 5.6','high')},'claude-fable':{uses:uses('Fable 5.2')},codex:{uses:{...uses('GPT-6.3-Astra','extra high, fast','command'),mark:'openai'}},
   antigravity:{uses:{...uses('Gemini 4 Neon','low','command'),mark:'gemini'}},'devin-air':{uses:{...uses('SWE 2.1','max','command'),mark:'devin'},peer:'air'},'devin-studio':{uses:{...uses('SWE 2.1','high','command'),mark:'devin'},peer:'studio'},
   grok:{uses:{...uses('Model not known yet'),words:'Model not known yet',title:null,exact:false,mark:null,model:null,from:{}}},
   local:{kind:'local_api',provider:null,billing:'local',uses:{...uses('Model "fast"','','command'),exact:false,mark:null,model:'fast'}}}
@@ -350,7 +350,7 @@ test('without accounts there is a way to connect one, and an older engine has no
   expect(next.errors).toEqual([])
 })
 
-for(const [busy,text] of [['codex','Codex subscriptionGPT-6.1-Sol extra high, fast'],['local','Local serverModel "fast"']])test('who works now has the name of the account, and below it the model in full: '+busy,async({page})=>{
+for(const [busy,text] of [['codex','Codex subscriptionGPT-6.3-Astra extra high, fast'],['local','Local serverModel "fast"']])test('who works now has the name of the account, and below it the model in full: '+busy,async({page})=>{
   await page.setViewportSize({width:1280,height:1400})
   await open(page,{busy})
   const now=page.getByRole('region',{name:'Working now'}),label=now.locator('.agentLabel')
@@ -377,7 +377,7 @@ test('the fleet map gives each model its version, its effort and its speed',asyn
   await open(page,{busy:'claude'})
   const models=page.getByRole('region',{name:'Fleet map'}).locator('.tpModel')
   await expect.poll(async()=>(await models.allInnerTexts()).map(text=>text.replace(/\n+/g,', ')).sort()).toEqual(
-    ['Fable 5.2','GPT-6.1-Sol, extra high, fast','Gemini 4 Neon, low','Model "fast"','Model not known yet','Opus 5.6, high','SWE 2.1, high','SWE 2.1, max'])
+    ['Fable 5.2','GPT-6.3-Astra, extra high, fast','Gemini 4 Neon, low','Model "fast"','Model not known yet','Opus 5.6, high','SWE 2.1, high','SWE 2.1, max'])
   expect(await cutOff(models.locator('b,small'))).toEqual([])
   // Only Spool counts the units of a group. They are not what the account has left.
   await expect(page.getByRole('region',{name:'Fleet map'}).getByRole('button',{name:/^Devin, on air/})).toHaveAccessibleName('Devin, on air, Ready')

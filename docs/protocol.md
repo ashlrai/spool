@@ -239,7 +239,7 @@ A line without `n` says what the call works with, so that every view can name th
 in full. Each part is optional, and a later line adds to the ones before it.
 
 ```json
-{"from":"tool","model":"gpt-6.1-sol","effort":"xhigh","fast":true}
+{"from":"tool","model":"gpt-6.3-astra","effort":"xhigh","fast":true}
 ```
 
 - `from` is `tool` when the program behind the worker said it during this call, and
