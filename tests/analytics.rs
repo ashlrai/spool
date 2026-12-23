@@ -1018,7 +1018,10 @@ fn pool_changed_keeps_earlier_dispatches_on_their_previous_pool() {
                 json!({"step":1,"role":"writer","workers":["a"],"units":7,
                     "groups":{"a":"pre_move"},"worker_units":{"a":7}}),
             ),
-            ("quota_paused", json!({"step":1,"role":"writer","worker":"a"})),
+            (
+                "quota_paused",
+                json!({"step":1,"role":"writer","worker":"a"}),
+            ),
             ("joined", json!({"step":1,"role":"writer","elapsed_ms":10})),
             ("pool_changed", json!({"pool_sha256":p.current})),
             (
