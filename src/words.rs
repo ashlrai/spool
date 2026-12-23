@@ -190,7 +190,7 @@ impl Names {
         // Paths, links and addresses mean what they say. Between two words
         // there is only a space.
         let exact = phrase.contains(['/', '\\', '@', '~'])
-            || core.split(' ').any(|w| w.trim_matches(edge) != w);
+            || core.split(' ').any(|w| w.contains(edge));
         (!plain && !exact).then(|| phrase.replacen(core, name, 1))
     }
 }

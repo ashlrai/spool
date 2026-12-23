@@ -1098,3 +1098,20 @@ fn a_broken_words_symlink_is_reported_as_an_error() {
     let error = wrong["error"].as_str().unwrap();
     assert!(error.contains("words.json"), "{error}");
 }
+
+#[test]
+fn a_dot_or_underscore_is_not_a_space_between_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let words = |args: &[&str]| {
+        let args = [&["--pool", "demo/pool.json", "words"], args].concat();
+        let (code, shown) = run(dir.path(), false, &args);
+        assert_eq!(code, 0, "{shown}");
+        serde_json::from_str::<Value>(&shown).unwrap()
+    };
+    words(&["add", "GitHub", "--heard", "git hub"]);
+    words(&["add", "fix-auth", "--heard", "fix auth"]);
+    let fixed = words(&["fix", "see git.hub and fix_auth, then git hub"]);
+    assert_eq!(fixed["text"], "see git.hub and fix_auth, then GitHub");
+}
