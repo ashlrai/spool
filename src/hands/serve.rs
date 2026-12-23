@@ -126,9 +126,7 @@ fn reply(hands: &mut Hands, method: &str, params: &Value) -> Option<Value> {
     Some(match method {
         "ping" => json!({}),
         "initialize" => {
-            let asked = VERSIONS
-                .iter()
-                .find(|v| params["protocolVersion"] == **v);
+            let asked = VERSIONS.iter().find(|v| params["protocolVersion"] == **v);
             json!({
                 "protocolVersion": asked.unwrap_or(&VERSIONS[0]), "serverInfo": server(),
                 "capabilities": {"tools":{}}, "instructions": DATA,
