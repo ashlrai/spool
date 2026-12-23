@@ -75,6 +75,7 @@ def parse(panel, now):
         # A blank Duet or Fable cell must not hide the separate weekly meter.
         require(all(row) or row[0] != "This week")
         keys[row[0]] = row
+    require("This week" in keys)
     weekly = keys["This week"]
     require(weekly[1].endswith("% used"))
     bps = METER["claude_meter"](weekly[1])
