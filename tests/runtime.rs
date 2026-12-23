@@ -1213,3 +1213,36 @@ fn unknown_action_names_the_request_and_available_actions() {
         "{error}"
     );
 }
+
+#[test]
+fn path_search_skips_a_file_that_this_user_cannot_execute() {
+    let mut p = Project::new();
+    let first = p.root().join("first");
+    let second = p.root().join("second");
+    fs::create_dir(&first).unwrap();
+    fs::create_dir(&second).unwrap();
+    let blocked = first.join("worker");
+    fs::write(&blocked, "#!/bin/sh\nexit 9\n").unwrap();
+    fs::set_permissions(&blocked, fs::Permissions::from_mode(0o001)).unwrap();
+    let runnable = second.join("worker");
+    fs::write(
+        &runnable,
+        "#!/bin/sh\nprintf '%s' '{\"brief\":\"fixed\",\"edits\":{\"code\":\"new\"}}'\n",
+    )
+    .unwrap();
+    fs::set_permissions(&runnable, fs::Permissions::from_mode(0o700)).unwrap();
+    p.pool["resources"]["a"]["command"] = json!(["worker"]);
+    let path = format!(
+        "{}:{}:{}",
+        first.display(),
+        second.display(),
+        std::env::var("PATH").unwrap()
+    );
+    let out = p
+        .command(&["run", "m.json", "--id", "test"])
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(parse(&out.stdout)["status"], "verified");
+}
