@@ -3,6 +3,47 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.13 (2026-12-23)
+
+What changed since v0.1.12, in the words of those who did it.
+
+### Changed
+
+- `Say how long pull requests stand green but in conflict`
+- `Say when a pool needs a newer Spool, and offer the update`
+- `Show every account and every persistent agent of the pool at once`
+- `Say what local models take, and run Ollama only while it is needed`
+- `Count the packages of a release from their names`
+- `Name the fixed versions of a known vulnerability`
+- `Say first what stands still, why and what Spool does about it`
+- `Let the leader look things up in the map before it answers`
+- `Run checks on another computer when this one is full`
+- `Give what no judge read to another account, and rest who ends at once`
+- `Say facts with commas and words, and show a limit with its account's mark`
+- `Connect a plan or an organization in one dialog, and enter its credit there`
+- `Tell a paired phone that something waits while its page is closed`
+- `Let a local model step in only when no plan is left, not when all are busy`
+- `Tell the leader how each account is paid and who is idle`
+- `Count a job that nobody began as overtaken, not as a failed try`
+- `Find out by lot what helps a second try`
+- `Begin a list of jobs with 25 rows`
+- `Ask for more changes while places of plans stay empty`
+- `Let tests that need the Mac itself leave themselves out in a sandbox`
+- `Order the sheets, and keep texts in one line apart`
+- `Say that a job waits for an agent with room`
+- `Say what a job takes of each account`
+- `Say how to continue a held or already-passing job`
+- `Report malformed state.json structures as invalid_state`
+- `Say how to restore calls spent against an expiring grant`
+- `Tell the operator to delete an incomplete release draft`
+- `Skip IMAP search on idle polls when UIDNEXT has not moved`
+- `Keep an index of open plans so queue work skips finished ones`
+- `Put the latest changes in order`
+
+[Every change](https://github.com/ashlrai/spool/compare/v0.1.12...v0.1.13)
+
+Spool made 178 of the changes since v0.1.12 by itself.
+
 ## v0.1.12 (2026-12-23)
 
 What changed since v0.1.11, in the words of those who did it.

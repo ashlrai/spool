@@ -234,7 +234,7 @@ function Inspector({row,rows,snapshot,select,close,onWorker}:InspectorProps) {
     onKeyDown={e=>e.stopPropagation()} onCancel={e=>{e.preventDefault();close()}}
     onClick={e=>{if(e.target===e.currentTarget)close()}}>
     <div className="modalContent">
-      <div className="modalTitle"><h2 className="cnSheetTitle"><ProductMark row={row} size={25}/><span>{row.name}</span></h2>
+      <div className="modalTitle"><h2 className="cnSheetTitle"><ProductMark row={row} size={24}/><span>{row.name}</span></h2>
         <IconButton text="Close" icon={X} run={close}/>
       </div>
       <div className="body" ref={body}>

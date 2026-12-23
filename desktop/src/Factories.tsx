@@ -80,7 +80,7 @@ function doing({state,running,waiting,finished_at}:FactoryRow,now:number){
 function Row({app,row,rename}:{app:App;row:FactoryRow;rename:()=>void}){
   const name=displayName(row),Icon=row.open?Check:ChevronRight
   return <div className="radioItem factoryRow">
-    <Layers3 size={21}/>
+    <Layers3 size={20}/>
     <button title={row.pool} aria-current={row.open||undefined} disabled={app.pendingOp} onClick={()=>row.open?app.close():app.openFactory(row.id)}>
       <strong>{name}</strong><small><Dot tone={row.state==='working'?'good':/^(resting|unread)$/.test(row.state)?'dim':'warn'}/>{doing(row,app.now)}</small><small>{place(row.pool)}</small></button>
     <span><Icon size={16}/><IconButton icon={Pencil} text={'Rename '+name} run={rename}/></span>
