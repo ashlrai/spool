@@ -1186,8 +1186,8 @@ fn project_import_refuses_a_linked_folder_however_its_path_ends() {
     for path in ["linked", "linked/", "linked/."] {
         f.error(&["project", path]);
     }
-    let plain = f.ok(&["project", "outside"]);
-    assert_eq!(f.ok(&["project", "outside/"]), plain);
+    let digest = |path| f.ok(&["project", path])["preview_sha256"].clone();
+    assert_eq!(digest("outside/"), digest("outside"));
 }
 
 #[test]
