@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
-import { CheckCheck, Copy, Plus, X } from 'lucide-react'
+import { useRef, useState } from 'react'
+import { CheckCheck, Copy, Plus } from 'lucide-react'
 import { Brand, identityMark } from './brands'
-import { IconButton, openDialog } from './ui'
+import { DialogFrame } from './dialog'
 import type { TeamReport } from './Team'
 import type { App } from './useSpool'
 
@@ -33,7 +33,6 @@ export function TeamClient({team,app,refresh,close,accepted}:Props){
   const current=team.pool_sha256===app.snapshot?.pool_sha256&&app.session?.access.trusted
   const ready=creating?available:!!member&&team.share_all
   const config=current&&member&&team.share_all&&request?.id===member.id&&request.write===grant?request.json:''
-  useEffect(()=>openDialog(box.current!),[])
   function reset(){
     setNotice('');setIssue('');setRequest(null)
   }
@@ -68,11 +67,8 @@ export function TeamClient({team,app,refresh,close,accepted}:Props){
     catch{output.current?.select();setIssue('Clipboard unavailable. Copy the selected configuration manually.')}
     finally{lock.current=false;setBusy(false)}
   }
-  return <dialog ref={box} aria-label="MCP setup" className="tmDialog tmClient"
-    onCancel={e=>{e.preventDefault();if(!busy)close()}} onKeyDown={e=>e.stopPropagation()}>
-    <div className="modalContent">
-      <div className="modalTitle"><h2><Brand id="mcp" size={23}/>MCP setup</h2>
-        <IconButton icon={X} text="Close MCP setup" disabled={busy} run={close}/></div>
+  return <DialogFrame box={box} label="MCP setup" className="tmDialog tmClient" close={close} closeText="Close MCP setup" disabled={busy}
+    title={<><Brand id="mcp" size={23}/>MCP setup</>}>
       <div className="body">
         <p>Give a local agent its own inbox on this computer. The client starts Spool over standard input and output.</p>
         {clients.length>0&&<div className="tmTabs" role="group" aria-label="Setup step">
@@ -119,6 +115,5 @@ export function TeamClient({team,app,refresh,close,accepted}:Props){
             {creating?<><Plus size={15}/>Create mailbox</>:'Show configuration'}
           </button>}
       </div>
-    </div>
-  </dialog>
+  </DialogFrame>
 }
