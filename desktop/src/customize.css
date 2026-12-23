@@ -18,6 +18,8 @@
 .leaderSides .segmented{width:100%}
 .leaderSides .segmented span{display:none}
 [aria-label="Leader position"] button{flex:1;gap:4px;padding:0 4px}
+/* Four words fill the row in a small window. */
+.customizeBody [aria-label="Leader position"] svg{display:none}
 .resizing{cursor:col-resize;user-select:none;-webkit-user-select:none}
 /* Where it goes when the pointer is let go at an edge. */
 .resizing .leaderTitle{cursor:grabbing}
