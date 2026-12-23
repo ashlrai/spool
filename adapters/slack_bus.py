@@ -80,7 +80,8 @@ def api(token, method, params):
     """The origin and method set are fixed. Redirects and retries are disabled."""
     check(method in ("auth.test", "conversations.info", "chat.postMessage",
                      "conversations.history", "conversations.replies"))
-    check(token and token.isascii() and token.isprintable() and len(token) < 2048, "missing_oauth")
+    check(isinstance(token, str) and token and token.isascii() and token.isprintable()
+          and not any(c.isspace() for c in token) and len(token) < 2048, "missing_oauth")
     conn = http.client.HTTPSConnection(ORIGIN, 443, timeout=15, context=_context())
     try:
         headers = {"Authorization": "Bearer " + token, "Accept": "application/json"}
