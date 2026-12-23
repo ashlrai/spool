@@ -643,6 +643,7 @@ fn only_what_counts_now_has_a_forecast() {
         (&rolling, row(None), false, false),
         (&credit(end), ends(end, 5000, false), true, false),
         (&credit(NOW), ends(NOW, 0, true), false, false),
+        (&credit(u64::MAX), ends(u64::MAX, 5000, false), false, false),
     ] {
         let window = serde_json::from_value(window.clone()).unwrap();
         pool.windows.insert("google-week".into(), window);
@@ -658,6 +659,16 @@ fn only_what_counts_now_has_a_forecast() {
         let silent = data["leftover"]["no_forecast"].as_array().unwrap();
         assert_eq!(silent.contains(&json!("google-week")), missed, "{data:#}");
     }
+    // What Spool counts itself always has a reading, but not from the start a forecast.
+    let window = serde_json::from_value(credit(end)).unwrap();
+    pool.windows.insert("google-week".into(), window);
+    let mut data = json!({"as_of":NOW,"windows":{"google-week":ends(end, 5000, false)}});
+    report(&pool, History::new(), &mut data, |at| at);
+    assert_eq!(data["leftover"]["no_forecast"].as_array().unwrap().len(), 4);
+    assert_eq!(
+        summary(&data, "google-week"),
+        "It is too early to say how much of Google's week will be left on Tuesday at 2 AM."
+    );
 }
 
 #[test]
@@ -728,6 +739,7 @@ fn a_broken_line_does_not_cost_the_others() {
         good[..30].into(),
         line(4500, 100),
         line(10_001, 900),
+        line(4500, u64::MAX),
         good,
     ];
     fs::write(dir.path().join(FILE), lines.join("\n")).unwrap();

@@ -27,6 +27,9 @@ const FULL: u64 = 10_000;
 const LITTLE: u64 = 100;
 /// Readings go up and down a little by themselves. This much was given back.
 const GIVEN: u64 = 500;
+/// Some pools give a limit that never ends an enormous end. No sum with one before this
+/// is too large to count.
+const FAR: u64 = 1 << 40;
 /// How many ended periods are kept of each limit, and how many a report shows.
 const PERIODS: usize = 30;
 const SHOWN: usize = 5;
@@ -55,7 +58,7 @@ impl Level {
     }
 
     fn makes_sense(&self) -> bool {
-        self.left_bps <= FULL && self.at < self.ends_at
+        self.left_bps <= FULL && self.at < self.ends_at && self.ends_at < FAR
     }
 
     /// When the period of this reading ended, if `next` is from a later one. A free
@@ -448,13 +451,12 @@ fn share(bps: f64) -> String {
 /// The reading behind a row of the usage report, if it counts now.
 fn current(window: &Window, row: &Value, at: u64) -> Option<Level> {
     // What a rolling limit gives back comes bit by bit. Nothing of it ends at once.
-    if !row["error"].is_null() || row["expired"] == true || matches!(window, Window::Rolling { .. })
-    {
+    if !row["error"].is_null() || matches!(window, Window::Rolling { .. }) {
         return None;
     }
     let number = |key: &str| row[key].as_u64();
     let ends_at = number("reset_at").or_else(|| number("expires_at"))?;
-    Some(match window {
+    let level = match window {
         Window::Observed { .. } => Level::new(
             number("observed_at")?,
             number("observed_remaining_bps")?,
@@ -464,7 +466,8 @@ fn current(window: &Window, row: &Value, at: u64) -> Option<Level> {
             let (left, all) = (u128::from(number("remaining")?), window.limit());
             Level::new(at, (left * 10_000 / u128::from(all)) as u64, ends_at)
         }
-    })
+    };
+    level.makes_sense().then_some(level)
 }
 
 struct View<'a> {
@@ -633,10 +636,8 @@ fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64) {
             text.push(format!(
                 "{limit} has not started. Its time begins with the first request."
             ));
-        } else if !matches!(window, Window::Rolling { .. })
-            && (row["expired"] != true || !row["error"].is_null())
-        {
-            // One is missed here. Of a credit that ended there is nothing to say.
+        } else if view.now.contains(id.as_str()) || matches!(window, Window::Observed { .. }) {
+            // The others give back bit by bit, ended already or never do.
             if paid {
                 silent.push(id);
             }
