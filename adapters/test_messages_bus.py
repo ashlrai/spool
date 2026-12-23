@@ -87,6 +87,7 @@ class PacketTests(unittest.TestCase):
                 self.assertEqual(result["reason"], "local_hold")
                 self.assertIn("sent nothing", result["next"])
                 self.assertIn("bus --expect-pool POOL_SHA256 preview --id ID", result["next"])
+                self.assertIn("binary given as --spool: SPOOL --pool POOL", result["next"])
                 self.assertNotIn("PRIVATE", stdout.getvalue())
                 self.assertEqual(runner.call_count, 1)
 

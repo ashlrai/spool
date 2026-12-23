@@ -147,8 +147,9 @@ def main(argv=None):
     except Hold as reason:
         code, result = 2, {"state": "held", "reason": str(reason), "check_local_receipt": True}
         if str(reason) == "local_hold":
-            result["next"] = ("The engine refused and this run sent nothing. To see why, run: spool --pool POOL "
-                              "bus --expect-pool POOL_SHA256 preview --id ID")
+            result["next"] = ("The engine refused and this run sent nothing. To see why, run the trusted "
+                              "binary given as --spool: SPOOL --pool POOL bus --expect-pool "
+                              "POOL_SHA256 preview --id ID")
         if str(reason) == "engine_unavailable":
             result["next"] = ("The engine could not be started or did not answer in time, so this run "
                               "wrote no claim and sent nothing. Confirm that the trusted spool binary "
