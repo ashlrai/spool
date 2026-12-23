@@ -120,7 +120,7 @@ static TABLE: LazyLock<Map<Known>> = LazyLock::new(|| {
 
 /// The maker's name, without what a tool puts behind it: the size of its context,
 /// an effort or the day of a snapshot.
-pub(crate) fn plain(model: &str) -> String {
+fn plain(model: &str) -> String {
     const ADDED: [&str; 8] = [
         "none", "minimal", "low", "medium", "high", "xhigh", "max", "preview",
     ];

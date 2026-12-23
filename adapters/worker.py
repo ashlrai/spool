@@ -253,7 +253,7 @@ def at_the_end(event):
     model there, with all its helpers. Its `usage` leaves those out."""
     models = event.get("modelUsage") or {}
     rows = [counts(usage, model=name) for name, usage in models.items()]
-    return list(filter(None, rows or [counts(event.get("usage"))]))
+    return list(filter(None, rows if any(rows) else [counts(event.get("usage"))]))
 
 
 def total(rows):
