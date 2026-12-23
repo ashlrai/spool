@@ -614,6 +614,7 @@ pub struct Record {
     pub units: u64,
     pub events: Vec<Value>,
     pub candidate_sha256: Option<String>,
+    /// Reports stop reading here, so what one of them needs stands above.
     pub replies: Map<Reply>,
     // Stage zero is the baseline. Keep selected IDs in the private
     // checkpoint, separate from metadata-only trace events.
