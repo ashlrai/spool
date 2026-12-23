@@ -636,6 +636,7 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
         attempts: 1,
         requires: vec![],
         allow_resources: by.to_vec(),
+        verify_output: false,
         last_time: String::new(),
         revision: None,
     };

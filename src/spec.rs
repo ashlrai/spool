@@ -307,6 +307,9 @@ pub struct Mission {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 512))]
     pub verify_failure_line: Option<String>,
+    /// Let the next attempt read what the check gives as `output` beside a hint.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub verify_output: bool,
     #[schemars(range(min = 1))]
     pub budget: u32,
     #[schemars(range(min = 1, max = 3600000))]

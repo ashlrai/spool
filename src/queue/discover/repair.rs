@@ -143,6 +143,7 @@ impl Options {
             attempts: self.attempts,
             requires: vec![],
             allow_resources: self.resource,
+            verify_output: false,
             last_time: String::new(),
             revision: None,
         })
