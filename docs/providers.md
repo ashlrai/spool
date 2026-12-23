@@ -256,6 +256,20 @@ still pass requests on, so switch its cloud features off. If answers of an Ollam
 model cannot be used, add `"--response-schema"` to the worker's `command`, which asks
 for a fixed form of answer, or `"--no-think"`, which asks for a direct one.
 
+Ollama can run only while a job needs it. Give the worker a port that nothing else
+uses, and the folder with the models:
+
+```json
+"command": ["python3", "-I", "/absolute/path/to/worker.py", "ollama", "--model", "NAME",
+            "--port", "11435", "--models", "~/.ollama/models"]
+```
+
+When nothing answers on that port, the worker starts Ollama there, with room for 65,536
+tokens in each request. It ends about eight minutes after the last answer. Between jobs
+the model then takes space on the disk only. A server that somebody else started is used
+and never ended. On Windows the server ends with each call, so every job loads the model
+again.
+
 ## Let an agent use its own tools
 
 By default an agent sees only the files a job names and answers with text. Coding

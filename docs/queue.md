@@ -244,6 +244,36 @@ else has to show that the job can be done, because the agent has not even read i
 rest stays at ten minutes until somebody else answers, as this computer may be offline.
 `spool status` says until when an agent rests, and `spool pool --on ID` ends that at once.
 
+## When everything stands still
+
+Every ten seconds, a shift or a loop of [`spool improve`](improve.md) looks at itself. If
+something stands still, `spool status` and `spool queue status` begin with it:
+
+```text
+Nothing landed for 40 minutes: these checks failed with it: style. Spool set that change
+aside and goes on with the others.
+```
+
+| What stands still | It counts after | Spool's own repair has failed after |
+| --- | --- | --- |
+| Changes wait and none lands | 15 minutes | 1 hour |
+| The loop | 10 minutes | 30 minutes |
+| A pull request of the loop | 90 minutes | 4 hours |
+| The command that follows a merge | 30 minutes | 30 minutes |
+| An agent whose calls only break off | 20 minutes | 4 hours |
+| The shift | 3 minutes | 15 minutes |
+
+A loop that usually lands less often gets three times as long as usual. Nothing counts
+while this computer sleeps, or from before the shift began. When all goes on, you see
+nothing.
+
+If Spool's own repair has failed, a loop that improves Spool itself gets the cause as its
+next idea, at most once a day for each kind. With `--json`, each entry of `still` has an
+`id` that stays while this one lasts, how many agents wait (`places`), the cause (`why`),
+what a check or GitHub said (`said`), what Spool does about it (`does`), what else can
+help (`helps`) and whether that is needed now (`turn`). When it has ended, it goes into
+`stills.jsonl` in the state folder.
+
 ## Keep computers awake
 
 While `queue work` runs, even if it only waits, Spool keeps this computer awake, and
@@ -283,7 +313,8 @@ beside it. `spool check --jobs 4` uses its own four cores and waits for nobody.
 
 A model server can hold much memory long after its last answer. If one that Spool knows,
 such as Ollama, did not work for two hours, `spool compute` names it and says how to get
-the memory back. The samples of a shift tell. Spool itself stops no server.
+the memory back. The samples of a shift tell. Spool stops no server but
+[one that it started itself](providers.md#local-models).
 
 ## Learn from results
 

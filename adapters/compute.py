@@ -322,6 +322,13 @@ class Mac:
         lib.IOPSGetTimeRemainingEstimate.restype = c.c_double
         return lib.IOPSGetTimeRemainingEstimate() != -2  # kIOPSTimeRemainingUnlimited
 
+    def idle(self):
+        """Seconds since somebody used the keyboard or the mouse, also when asked over SSH."""
+        argv = ["ioreg", "-c", "IOHIDSystem", "-d", "4", "-r"]
+        said = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              timeout=5).stdout
+        return min(map(int, re.findall(rb'"HIDIdleTime" = (\d+)', said))) // 10**9
+
 
 class Performance(c.Structure):
     # psapi.h PERFORMANCE_INFORMATION. All memory counts are in pages.
@@ -500,7 +507,8 @@ def sample(machine):
         "disk_total_bytes": size, "disk_free_bytes": free, "disk_available_bytes": room, "disk_pressure": storage,
         "pressure": strongest(host, storage) if storage in ("critical", "elevated") else host,
         "model_servers": optional(lambda: model_servers(programs())) or [],
-        "on_battery": optional(lambda: machine.on_battery()), **memory,
+        "on_battery": optional(lambda: machine.on_battery()),
+        "idle_seconds": optional(lambda: machine.idle()), **memory,
     }
 
 
