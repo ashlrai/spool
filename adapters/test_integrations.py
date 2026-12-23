@@ -731,6 +731,28 @@ class Integrations(unittest.TestCase):
             raw = scan.run_cli(command, cwd, {}, scan.time.monotonic() + 5)
         self.assertEqual(raw, b"done\n")
 
+    @unittest.skipIf(os.name == "nt", "executable mode bits are Unix only")
+    def test_executable_ignores_relative_path_entries(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            real = root / "real"
+            local = root / "local"
+            real.mkdir()
+            local.mkdir()
+            for directory in (real, local):
+                binary = directory / "codex"
+                binary.write_text("#!/bin/sh\n", encoding="utf-8")
+                binary.chmod(0o700)
+            old_cwd = os.getcwd()
+            os.chdir(local)
+            try:
+                with patch.dict(
+                    os.environ, {"PATH": os.pathsep.join([".", "", str(real)])}
+                ):
+                    self.assertEqual(scan.executable("codex"), str(real / "codex"))
+            finally:
+                os.chdir(old_cwd)
+
     def test_windows_only_allows_native_executables(self):
         with (
             patch("integrations.WINDOWS", True),
@@ -738,7 +760,7 @@ class Integrations(unittest.TestCase):
             patch("integrations.os.path.realpath", return_value=os.path.abspath("codex.cmd")),
         ):
             self.assertIsNone(scan.executable("codex"))
-            find.assert_called_once_with("codex.exe")
+            find.assert_called_once_with("codex.exe", path=scan.search_path())
 
     def test_windows_node_sdks_check_default_npm_appdata_prefix(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -253,8 +253,15 @@ def python_sdks():
     )
 
 
+def search_path():
+    path = os.environ.get("PATH")
+    if path is not None:
+        path = os.pathsep.join(p for p in path.split(os.pathsep) if os.path.isabs(p))
+    return path or os.defpath
+
+
 def executable(name):
-    path = shutil.which(name + (".exe" if WINDOWS else ""))
+    path = shutil.which(name + (".exe" if WINDOWS else ""), path=search_path())
     if path and os.path.isabs(path):
         if WINDOWS:
             path = os.path.realpath(path)
@@ -418,10 +425,7 @@ def scan(cli, binary, keys, deadline):
             home = pwd.getpwuid(os.getuid()).pw_dir
         require(home and os.path.isabs(home))
         # Relative or empty entries resolve against the scratch directory below.
-        path = os.environ.get("PATH")
-        if path is not None:
-            path = os.pathsep.join(p for p in path.split(os.pathsep) if os.path.isabs(p))
-        env = {"HOME": home, "PATH": path or os.defpath}
+        env = {"HOME": home, "PATH": search_path()}
         if WINDOWS:
             env.update(USERPROFILE=home, SYSTEMROOT=os.environ["SYSTEMROOT"])
         with tempfile.TemporaryDirectory(prefix="spool-integrations-") as cwd:
