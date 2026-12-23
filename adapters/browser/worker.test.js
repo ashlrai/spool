@@ -29,7 +29,7 @@ function area(data) {
 function worker(opts = {}) {
   const { local = {}, session = {} } = opts;
   const tabs = new Map();
-  const log = { opened: [], closed: [], reads: [], sent: [], badges: [], titles: [], local, session };
+  const log = { opened: [], closed: [], reads: [], sent: [], badges: [], titles: [], loading: 0, local, session };
   let alarm;
   let now = 2_000_000_000_000;
   const timers = new Map();
@@ -73,11 +73,12 @@ function worker(opts = {}) {
         log.opened.push(structuredClone(options));
         const id = log.opened.length;
         const tab = { ...options, id, windowId: 17, status: "complete" };
-        opts.open?.(tab);
+        opts.open?.(tab, { chrome, wait });
         tabs.set(id, tab);
         return { ...tab };
       },
       get: async id => {
+        if (!log.reads.length) log.loading++;
         const tab = tabs.get(id);
         if (!tab) throw Error("closed");
         opts.get?.(tab);
@@ -177,12 +178,18 @@ test("fresh tabs per approved source, no account information in native messages"
 });
 
 test("waits for complete and requires consecutive matching readings across dynamic loading", async () => {
-  let gets = 0;
+  let complete = false;
   const w = worker({
-    open: tab => { tab.status = "loading"; },
-    get: tab => { if (++gets === 3) Object.assign(tab, { status: "complete", url: redirect }); },
+    open: (tab, { chrome, wait }) => {
+      tab.status = "loading";
+      wait(1000).then(() => {
+        complete = true;
+        Object.assign(tab, { status: "complete", url: redirect });
+        chrome.tabs.onUpdated.fire(tab.id, { status: "complete" }, { ...tab });
+      });
+    },
     read: ({ result, n }) => {
-      if (gets < 3) throw Error("premature");
+      if (!complete) throw Error("premature");
       if (n === 2) result.result = null;
       if (n === 3) result.result = [[rows[0][0], "13% used", rows[0][2]]];
     },
@@ -192,6 +199,21 @@ test("waits for complete and requires consecutive matching readings across dynam
   assert.deepEqual(w.sent[0].payload.rows, rows);
   assert.equal(w.sent[0].payload.observed_at, 2_000_000_003);
   assert.deepEqual(w.closed, [1]);
+});
+
+test("a loading tab waits for Chrome events instead of ownership polling", async () => {
+  const w = worker({
+    open: (tab, { chrome, wait }) => {
+      tab.status = "loading";
+      wait(4900).then(() => {
+        tab.status = "complete";
+        chrome.tabs.onUpdated.fire(tab.id, { status: "complete" }, { ...tab });
+      });
+    },
+  });
+  await w.click();
+  assert.deepEqual(w.sent[0].payload.rows, rows);
+  assert.equal(w.loading, 1);
 });
 
 test("a busy computer may take seconds to look at the page", async () => {

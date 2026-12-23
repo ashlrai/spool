@@ -12,6 +12,7 @@ const alarmName = "spool-usage";
 const marker = source => "paused." + source;
 const paused = "paused. Check sign-in, then toggle off and on.";
 const owned = new Map();
+const waiting = new Map();
 let generation = 0;
 let polling = null;
 let settings = Promise.resolve(true);
@@ -38,16 +39,40 @@ function inspect(state, tab) {
   return true;
 }
 
-chrome.tabs.onActivated.addListener(({ tabId }) => owned.delete(tabId));
-chrome.tabs.onRemoved.addListener(id => owned.delete(id));
-chrome.tabs.onMoved.addListener(id => owned.delete(id));
-chrome.tabs.onDetached.addListener(id => owned.delete(id));
-chrome.tabs.onReplaced.addListener((_, oldId) => owned.delete(oldId));
+function wake(id) {
+  waiting.get(id)?.();
+}
+
+function release(id) {
+  owned.delete(id);
+  wake(id);
+}
+
+function waitForTab(id, ms) {
+  return new Promise(resolve => {
+    const timer = setTimeout(() => {
+      waiting.delete(id);
+      resolve();
+    }, ms);
+    waiting.set(id, () => {
+      clearTimeout(timer);
+      waiting.delete(id);
+      resolve();
+    });
+  });
+}
+
+chrome.tabs.onActivated.addListener(({ tabId }) => release(tabId));
+chrome.tabs.onRemoved.addListener(id => release(id));
+chrome.tabs.onMoved.addListener(id => release(id));
+chrome.tabs.onDetached.addListener(id => release(id));
+chrome.tabs.onReplaced.addListener((_, oldId) => release(oldId));
 chrome.tabs.onUpdated.addListener((id, change, tab) => {
   const state = owned.get(id);
   if (!state) return;
   if ("groupId" in change || "pinned" in change || "mutedInfo" in change) owned.delete(id);
   else inspect(state, tab);
+  wake(id);
 });
 
 async function current(state) {
@@ -80,12 +105,19 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
   owned.set(tab.id, state);
   try {
     if (!inspect(state, tab)) return null;
-    let previous, documentId;
+    let previous, documentId, waits = 0;
     const deadline = Date.now() + 15000;
     for (let attempt = 0; attempt < 24; attempt++) {
-      if (attempt) await new Promise(resolve => setTimeout(resolve, 500));
-      if (ticket !== generation || !await current(state) || ticket !== generation ||
-          Date.now() >= deadline) return null;
+      if (attempt) {
+        if (state.loaded) await new Promise(resolve => setTimeout(resolve, 500));
+        else {
+          waits += 1;
+          await waitForTab(tab.id, waits === 1 ? 5000 : 1000);
+        }
+      }
+      if (ticket !== generation) return null;
+      if ((attempt || state.loaded) && !await current(state)) return null;
+      if (ticket !== generation || Date.now() >= deadline) return null;
       if (!state.loaded) continue;
       const target = documentId ? { tabId: tab.id, documentIds: [documentId] } :
         { tabId: tab.id, frameIds: [0] };
@@ -197,6 +229,7 @@ function configure(toggle) {
   // A click invalidates in-flight reads synchronously, before touching storage.
   // A start or update of Chrome joins the read that an overdue alarm began.
   const ticket = toggle ? ++generation : generation;
+  if (toggle) for (const done of [...waiting.values()]) done();
   settings = settings.then(async () => {
     const stored = await chrome.storage.local.get("enabled");
     const enabled = toggle ? stored.enabled !== true : stored.enabled === true;
