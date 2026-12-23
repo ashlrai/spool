@@ -843,3 +843,38 @@ fn an_unready_proposal_step_says_what_to_do_next() {
     }
     t.clean();
 }
+
+#[test]
+fn closing_proposals_removes_their_lock_files() {
+    let t = Lab::new();
+    let dir = t.path(".spool/team").join(&t.scope);
+    let locks = || {
+        fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with("code-"))
+            .count()
+    };
+    for n in 0..10 {
+        let id = format!("closed{n}");
+        let offer = t.get(&["offer", "mission.json", "--id", &id, "--agent", "peer"]);
+        let pin = offer["offer_sha256"].as_str().unwrap();
+        let row = t.get(&[
+            "offer",
+            "mission.json",
+            "--id",
+            &id,
+            "--agent",
+            "peer",
+            "--expect",
+            pin,
+        ]);
+        let close = row["close_sha256"].as_str().unwrap();
+        assert_eq!(
+            t.get(&["close", "--id", &id, "--expect", close])["status"],
+            "closed"
+        );
+    }
+    assert_eq!(locks(), 0);
+    t.clean();
+}

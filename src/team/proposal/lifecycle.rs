@@ -354,13 +354,17 @@ impl Hub<'_> {
     // The team lock guards atomic transitions, never long-running commands.
     // A separate lease permits closing an interrupted claim only after its
     // verifier process has given up this exact proposal's lock.
+    fn lease_path(&self, id: &str) -> Result<PathBuf> {
+        let root = state::directory(self.state, self.pool, false)?;
+        Ok(root.join(format!("code-{}.lock", digest(id.as_bytes()))))
+    }
+
     fn lease(&self, id: &str) -> Result<fs::File> {
         ensure!(key(id), "invalid proposal ID");
         let team = get(self.pool, self.state)?;
         let p = team.proposals.get(id).context("unknown proposal")?;
         ensure!(p.status != Status::Closed, "proposal closed");
-        let root = state::directory(self.state, self.pool, false)?;
-        let file = root.join(format!("code-{}.lock", digest(id.as_bytes())));
+        let file = self.lease_path(id)?;
         if let Ok(meta) = file.symlink_metadata() {
             ensure!(meta.is_file(), "invalid proposal lock")
         }
@@ -443,8 +447,8 @@ impl Hub<'_> {
             p.row(id)?["close_sha256"] == expected,
             "proposal changed, review the latest state before closing"
         );
-        let _lease = self.lease(id)?;
-        self.update(|team| {
+        let lease = self.lease(id)?;
+        let row = self.update(|team| {
             let p = team.proposals.get_mut(id).context("unknown proposal")?;
             ensure!(
                 p.status != Status::Closed && p.row(id)?["close_sha256"] == expected,
@@ -452,6 +456,11 @@ impl Hub<'_> {
             );
             p.close();
             Ok((true, p.row(id)?))
-        })
+        })?;
+        drop(lease);
+        if let Ok(path) = self.lease_path(id) {
+            let _ = fs::remove_file(path);
+        }
+        Ok(row)
     }
 }
