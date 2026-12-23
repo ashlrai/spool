@@ -169,6 +169,67 @@ impl Policy {
     fn empty(&self) -> bool {
         !(self.integrations || self.cleanup || self.news || self.spool_cli) && self.tools.is_empty()
     }
+    /// The files of every version of the pool, the newest last.
+    fn all(state: &Path) -> Vec<PathBuf> {
+        let files = fs::read_dir(state).into_iter().flatten().flatten();
+        let policy = |file: &fs::DirEntry| {
+            let name = file.file_name();
+            name.to_string_lossy().starts_with("upkeep-policy-")
+        };
+        let written = |file: &fs::DirEntry| file.metadata().and_then(|m| m.modified()).ok();
+        let mut files: Vec<_> = files.filter(policy).collect();
+        files.sort_by_key(written);
+        files.iter().map(fs::DirEntry::path).collect()
+    }
+    /// The command that approves the same again.
+    fn command(&self) -> Vec<String> {
+        let mut out = vec!["upkeep".to_owned(), "configure".into()];
+        match &self.hosts[..] {
+            [host] => out.extend(["--host".into(), host.clone()]),
+            _ => out.push("--fleet".into()),
+        }
+        for (flag, names) in [
+            ("--tool", &self.tools),
+            ("--news-reader", &self.news_readers),
+        ] {
+            if !names.is_empty() {
+                out.extend([flag.into(), names.join(",")]);
+            }
+        }
+        if let Some(improve) = &self.improve {
+            let mission = improve.with.mission.to_string_lossy();
+            out.extend(["--improve".into(), mission.into()]);
+            for file in &improve.with.test_file {
+                out.extend(["--improve-test".into(), file.clone()]);
+            }
+        }
+        for (flag, on) in [
+            ("--integrations", self.integrations),
+            ("--cleanup", self.cleanup),
+            ("--news", self.news),
+            ("--spool-cli", self.spool_cli),
+            ("--spool-desktop", self.spool_desktop),
+            ("--source", self.source),
+        ] {
+            if on {
+                out.push(flag.into());
+            }
+        }
+        out.extend(["--interval-hours".into(), self.interval_hours.to_string()]);
+        out
+    }
+    /// What it does, in words for people.
+    fn words(&self) -> String {
+        let parts = [
+            (!self.tools.is_empty(), "tool updates"),
+            (self.integrations, "connections"),
+            (self.cleanup, "cleaning up"),
+            (self.news, "news"),
+            (self.spool_cli, "updates of Spool"),
+        ];
+        let parts = parts.iter().filter(|(on, _)| *on).map(|(_, name)| *name);
+        parts.collect::<Vec<_>>().join(", ")
+    }
     fn validate(&self, pool: &Pool) -> Result<()> {
         ensure!(
             self.version == 1
@@ -244,6 +305,48 @@ struct Last {
     #[serde(default, skip_serializing_if = "Value::is_null")]
     storage: Value,
     releases: Value,
+}
+
+/// Something that a person approved and that does not count any more.
+pub(crate) struct Lapsed {
+    /// The same until it is approved again.
+    pub(crate) key: String,
+    pub(crate) ask: &'static str,
+    pub(crate) why: String,
+    /// The command that approves it again. Empty if a person has to look first.
+    pub(crate) again: Vec<String>,
+}
+
+pub(crate) fn lapsed(state: &Path, pool: &Pool) -> Result<Option<Lapsed>> {
+    if let Some(policy) = Policy::load(state, pool)? {
+        let changed = policy.improve.filter(|improve| !improve.unchanged());
+        return Ok(changed.map(|improve| Lapsed {
+            key: digest(&fs::read(improve.with.mission).unwrap_or_default())[..12].into(),
+            ask: "Look at the mission for what is new again.",
+            why: "It changed after you approved it, so Spool adds no jobs from it.".into(),
+            again: vec![],
+        }));
+    }
+    let Some(path) = Policy::all(state).pop() else {
+        return Ok(None);
+    };
+    let mut policy: Policy = read(&path)?;
+    if policy.empty() {
+        return Ok(None);
+    }
+    let key = policy.pool_sha256[..12].into();
+    policy.pool_sha256 = hash(pool)?;
+    let same = policy.validate(pool).is_ok() && policy.improve.iter().all(Improve::unchanged);
+    let again = if same { policy.command() } else { vec![] };
+    Ok(Some(Lapsed {
+        key,
+        ask: "Approve the maintenance again?",
+        why: format!(
+            "You approved it for an earlier version of the pool: {}.",
+            policy.words()
+        ),
+        again,
+    }))
 }
 
 fn configure(pool: &Pool, state: &Path, c: Configure) -> Result<Value> {
@@ -583,11 +686,11 @@ pub fn run(pool: &Pool, state: &Path, cmd: Action) -> Result<Value> {
         Action::Configure(policy) => configure(pool, state, policy),
         Action::Disable => {
             let _admin = admin(state)?;
-            let path = Policy::path(state, pool)?;
-            if path.try_exists()? {
+            // One of an earlier pool would only ask to be approved again.
+            for path in Policy::all(state) {
                 fs::remove_file(path)?;
-                crate::store::sync_directory(state)?;
             }
+            crate::store::sync_directory(state)?;
             Ok(json!({"version":1,"status":"disabled"}))
         }
         Action::Maintain {

@@ -1,7 +1,7 @@
 // Measures every view against the rules in desktop/DESIGN.md, light and dark, in a narrow and a wide window.
 import type { Page } from '@playwright/test'
 import { expect, test, visit } from './app'
-import { demo, offered } from './demo'
+import { calm, demo, offered } from './demo'
 import { views } from '../src/model'
 
 const rules={
@@ -27,7 +27,7 @@ const today:Record<string,Partial<Record<Rule,number>>>={
   Compute:{size:17, weight:11, distance:12},
   'Shared memory':{size:5, weight:4, distance:7},
   Network:{size:10, weight:3, distance:22, press:1},
-  Analytics:{size:4, weight:3, distance:24, line:1, press:8},
+  Analytics:{size:3, weight:3, distance:21, line:1, press:8},
   Improve:{size:13, weight:6, distance:19, line:1},
   Updates:{size:12, weight:1, distance:29},
   Mailbox:{size:5, weight:4, distance:8},
@@ -35,7 +35,7 @@ const today:Record<string,Partial<Record<Rule,number>>>={
   Trace:{size:3, weight:3, distance:9},
 }
 /** What the factory says otherwise in a view. */
-const others:Record<string,Record<string,unknown>>={Welcome:{bootstrap:null},'Choose who answers':{snapshot:offered}}
+const others:Record<string,Record<string,unknown>>={Welcome:{bootstrap:null},'Nothing waits':calm,'Choose who answers':{snapshot:offered}}
 
 /** A folder for a picture of every view, so before and after can be compared. */
 const pictures=process.env.SPOOL_PICTURES
@@ -47,12 +47,14 @@ const dialog='dialog[open]'
 const all:[name:string,part:string,open:(page:Page)=>Promise<void>][]=[
   ['Frame','.rail,.topbar,.tabs,.leader',page=>visit(page,'Everything')],
   ...Object.values(views).map(name=>[name,'main',(page:Page)=>visit(page,name)] as typeof all[number]),
+  ['Nothing waits','main',page=>visit(page,'Home')],
   ['Sign-ins','main',then('Connections','Sign-ins')],
   ['Mailbox','main',then('Shared memory',/^Local mailbox/)],
   ['Members','main',then('Shared memory',/^Members/)],
   ...['New job','Settings','Phone access','Switch factory','Leader order','Choose who answers'].map(name=>[name,dialog,(page:Page)=>visit(page,name)] as typeof all[number]),
   ['Agent',dialog,page=>visit(page,'opus')],
   ['Search',dialog,page=>press(page,'Search and commands')],
+  ['By itself',dialog,then('Home',/by itself$/)],
   ['Queue controls',dialog,page=>press(page,'Stop')],
   ['Job',dialog,page=>visit(page,'fix-the-rounding')],
   ['Notes',dialog,then('fix-the-rounding',/^Notes/)],

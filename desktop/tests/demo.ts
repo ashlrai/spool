@@ -1,6 +1,7 @@
 import type { Page } from '@playwright/test'
 import type { ComputeSample } from '../src/Compute'
-import type { Account, ActivityCall, Did, Job, Limit, Model, Operation, Reading, Snapshot, Trace, TraceCall, Uses, Worker } from '../src/types'
+import type { Account, ActivityCall, Did, Inbox, Job, Limit, Model, Operation, Reading, Snapshot, Trace, TraceCall, Uses, Worker } from '../src/types'
+import { kinds, now as today, several } from './waiting'
 
 // A made-up factory that has something to show on every page, always at the same moment. No engine, account or provider is contacted.
 const now=1_790_000_000, minute=60, hour=3600, day=86400, gb=2**30
@@ -48,7 +49,8 @@ const over=Array.from({length:70},(_,i)=>job(20+i,i%11===4?'failed':'verified',9
 const jobs=[...running,...waiting,job(16,'held',400,{writer:'agy',units:2,reason:'execution_error'}),{...job(17,'verified',700,{writer:'opus',units:2,notes:2}),id:'fix-the-rounding-of-totals'},...over]
 const solo=Object.fromEntries(Object.keys(workers).map(writer=>[writer,{readers:[],writer}]))
 const slots=(billing:string,used:number,limit:number,windows:string[]=[])=>({active:1,slots:4,used,limit,billing,windows,expires_at:null,paused_until:null})
-const snapshot:Snapshot={...head,all_in:true,live:true,status:'ok',message:'',next:'',pending_reservations:0,updates:2,recovery_windows:[],collectors:{},
+const inbox:Inbox={done:[],always:kinds.map((k,i)=>({...k,on:!i})),entries:several.map(e=>({...e,since:e.since&&e.since+now-today}))}
+const snapshot:Snapshot={...head,inbox,all_in:true,live:true,status:'ok',message:'',next:'',pending_reservations:0,updates:2,recovery_windows:[],collectors:{},
   accounts,windows,
   groups:{claude:slots('subscription',420,9000,['claude-week','claude-short']),openai:slots('subscription',610,9000,['codex-primary']),xai:slots('subscription',120,9000,['grok-week']),
     google:slots('subscription',75,9000,['google-week','google-short']),cognition:slots('subscription',40,9000,['devin-pro-week']),zai:slots('subscription',0,9000,['glm-week']),studio:slots('local',900,0),cedar:slots('local',300,0)},
@@ -113,7 +115,17 @@ const providers={...head,settings:{grok_build:{configured:true}},machines:each(h
 
 const stats=(n:number)=>({runs:n,reader_runs:n>>2,writer_runs:n,calls:n*2,writer_calls:n+(n>>1),reader_calls:n>>1,replies:n*2,checks:n,verified:Math.floor(n*.9),units:n*2,previous_calls:n,handoffs:n>>4,handoffs_in:n>>5,handoffs_out:n>>5,
   quota_pauses:n>>5,rejected:n>>4,uncertain:0,tokens:n*21_000,token_samples:n,latency_samples:n,p50_ms:74_000+n*40,p95_ms:310_000})
-const analytics=(days:number)=>({...head,days,since:now-days*day,workload:stats(900),current:stats(900),previous:stats(640),lead:stats(4),trend:Array.from({length:days},(_,i)=>({...stats(60+(i*37)%90),day_start:(Math.floor(now/day)-days+1+i)*day})),
+// What work cost: tokens, millionths of a dollar and jobs that passed, of which each took what failed too.
+const costs=(tokens:number,micro:number,finished:number,lost=micro*.12,kind='included_micro_usd')=>({calls:finished+(finished>>2)+1,tokens,[kind]:Math.round(micro),...finished&&{finished,per_finished_micro_usd:Math.round(micro/finished),
+  per_finished_added_lines:18+finished%23,per_finished_removed_lines:finished%7},lost_micro_usd:Math.round(lost),from_cache_bps:9140})
+const spend=(days:number)=>({summary:'',total:{...costs(212e6,184.2e6,601,21.4e6),paid_micro_usd:3.1e6,unpriced_calls:41},outcomes:{},per_finished_change:{},
+  accounts:{claude:costs(98e6,96.1e6,262),openai:costs(41e6,52.3e6,131),xai:costs(22e6,19.7e6,98),google:costs(48e6,16.1e6,92),mistral:costs(3e6,3.1e6,18,2e5,'paid_micro_usd'),cognition:{calls:41,finished:29,unpriced_calls:41}},
+  models:([['Opus 5.6 high','claude','claude-opus-5-6','high',costs(82e6,88.4e6,214)],['GPT-6.3-Astra extra high, fast','openai','gpt-6.3-astra','xhigh',costs(41e6,52.3e6,131)],['Grok 4.7','grok','grok-4.7',null,costs(22e6,19.7e6,98)],
+    ['Gemini 4 Neon low','gemini','gemini-4-neon-low','low',costs(48e6,16.1e6,92)],['Sonnet 5.6 high','claude','claude-sonnet-5-6','high',costs(14e6,7.5e6,48)],['Devstral Medium','mistral','devstral-medium-latest',null,costs(3e6,3.1e6,18,2e5,'paid_micro_usd')],
+    ['Haiku 5.5','claude','claude-haiku-5-5',null,costs(2e6,2e5,0)],['SWE-2.1 high','devin','swe-2-1-high','high',{calls:41,finished:29,unpriced_calls:41}]] as const).map(([name,mark,model,effort,row])=>({name,mark,model,effort,...row})),
+  jobs:{improve:costs(121e6,117e6,298),review:costs(71e6,52.6e6,281,3e6),leader:costs(20e6,14.6e6,0,1e6)},per_landed_change:{landed:148,included_micro_usd:1.12e6,added_lines:24,removed_lines:3},
+  unpriced:{'The tool told nothing.':{unpriced_calls:41}},days:Array.from({length:days},(_,i)=>({...costs(3e7,(14+(i*37)%23)*1e6,60,(1+(i*5)%7)*7e5),day_start:(Math.floor(now/day)-days+1+i)*day}))})
+const analytics=(days:number)=>({...head,spend:spend(days),days,since:now-days*day,workload:stats(900),current:stats(900),previous:stats(640),lead:stats(4),trend:Array.from({length:days},(_,i)=>({...stats(60+(i*37)%90),day_start:(Math.floor(now/day)-days+1+i)*day})),
   workers:Object.fromEntries(writers.map((id,i)=>[id,stats(300>>i)])),groups:Object.fromEntries(['claude','xai','google','cognition','studio'].map((id,i)=>[id,stats(320>>i)])),models:Object.fromEntries(['claude-made-up-5','qwen-coder-30b'].map((id,i)=>[id,stats(300>>i)])),
   coverage:{records:900,unreadable:0,truncated:false,ungrouped_calls:0,unmodeled_calls:0,unattributed_units:0}})
 const traceSummary={...head,since:now-7*day,runs:420,unreadable:0,truncated:false,
@@ -169,6 +181,8 @@ function answer(r:Operation):unknown{
   }
 }
 
+/** The same factory while nothing in it needs a person. */
+export const calm={snapshot:{...snapshot,inbox:{...inbox,entries:[]}}}
 /** Opens the app in this factory. Some answers can be others. */
 export async function demo(page:Page,others:Record<string,unknown>={}){
   await page.clock.setFixedTime(now*1000)

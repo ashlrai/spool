@@ -220,6 +220,12 @@ impl Way<'_> {
         }
     }
 
+    /// Whether its worker, which now works like this row, would only think less hard.
+    pub(crate) fn eases(&self, now: &Value) -> bool {
+        let level = |effort: Option<&str>| EFFORTS.iter().position(|step| Some(*step) == effort);
+        now["name"] == *self.name && level(self.effort.as_deref()) < level(now["effort"].as_str())
+    }
+
     /// Whether only one thing would be new for its worker, which now works like this row
     /// of `name::fleet`: another model, a step more or less effort, or what its tool
     /// would do by itself.

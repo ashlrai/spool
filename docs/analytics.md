@@ -56,8 +56,8 @@ replies are not.
 ## See what it costs
 
 **Spend** adds up the tokens of all calls, also those of the leader and of tests, and what
-they cost at the public prices of the models' makers. Different kinds of money are never
-one number:
+they cost at the public prices of the models' makers. The app shows it in
+**Insights → Spend**. Different kinds of money are never one sum:
 
 - **Included** is an estimate. Your plans include this work, and with an API key it would
   have cost about that much. With it you can compare models, and see what a plan is worth.
@@ -74,6 +74,8 @@ one number:
 | **Unpriced** | Calls without a price, and why |
 | **Days** | A row for each day, in UTC. Only with `--all` |
 
+In a row, **Per finished** is what each job that passed took, with the tries that failed,
+and **Lost** went into calls that brought nothing. Both are at API prices, whoever paid.
 **Input** is new input. **Cached** came from the cache, **Written** went into it, and **From
 cache** is the share of the first in all input. **Thinking** is a part of **Output**.
 
@@ -93,8 +95,8 @@ What is known depends on the tool:
 - Of a call that was stopped, only what it had told until then is counted.
 - A price for long contexts goes by the size of one request. Agents make many and tell
   the sum, so for them the usual price counts, and it can be too low.
-- A call can use several models and then counts in the row of each. Its effort stands
-  only with its own model, not with those of its helpers.
+- A call can use several models and then counts in the row of each. Its effort and its job
+  stand only with its own model, not with those of its helpers.
 - An average leaves out jobs with a call that has no price.
 - Calls of older versions have only a total. Without its parts, or without the name of the
   model, there is no price.

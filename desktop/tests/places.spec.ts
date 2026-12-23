@@ -16,7 +16,7 @@ test('five places hold every page, and each old number key still leads to its pa
   await native.trust(true)
   await native.load(page)
   await expect.poll(()=>places(page)).toEqual(['Home','Live','Work','Resources','Insights'])
-  for(const [place,names] of [['Work',['Queue','Changes']],['Resources',['Everything','Usage','Compute','Connections']],['Insights',['Analytics','Improve']]] as const){
+  for(const [place,names] of [['Work',['Queue','Changes']],['Resources',['Everything','Usage','Compute','Connections']],['Insights',['Analytics','Spend','Improve']]] as const){
     await go(page,place)
     await expect.poll(()=>tabs(page)).toEqual(names)
     await expect(page.locator('.tabs [aria-current=page]')).toHaveText(names[0])
@@ -60,7 +60,7 @@ test('an arrangement saved by the older version moves to the places and their ta
     nav:{order:['overview','analytics','usage','agents','live','changes','queue','improve','compute','models','integrations','updates','community'],
       hidden:['live','compute','analytics','improve','community']}})
   await native.load(page)
-  // Live and both pages of Insights were hidden, so those places are.
+  // Live and both pages that Insights had then were hidden, so those places are.
   await expect.poll(()=>places(page)).toEqual(['Home','Resources','Work'])
   await expect(page.locator('html')).toHaveAttribute('data-accent','walnut')
   await expect(page.locator('main .view h2').first()).toHaveText('Recent work')
@@ -85,7 +85,7 @@ for(const [version,order] of [['0.1.5',every.filter(p=>p!=='improve')],['the las
     await native.load(page)
     await expect.poll(()=>places(page)).toEqual(['Home','Live','Work','Resources','Insights'])
     await go(page,'Insights')
-    await expect.poll(()=>tabs(page)).toEqual(['Analytics','Improve'])
+    await expect.poll(()=>tabs(page)).toEqual(['Analytics','Spend','Improve'])
     await go(page,'Resources')
     await expect.poll(()=>tabs(page)).toEqual(['Everything','Usage','Compute','Connections'])
   })

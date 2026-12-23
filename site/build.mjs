@@ -117,7 +117,10 @@ function toHtml(file) {
         : `<h${block.level} id="${name}"><a href="#${name}">${line(block.text)}</a></h${block.level}>`
     }
     if (block.type === 'paragraph') return `<p>${line(block.text)}</p>`
-    if (block.type === 'code') return `<div class="${!block.info || block.info === 'sh' ? 'copy"><pre' : 'code"><pre tabindex="0"'}><code>${safe(block.text)}</code></pre></div>`
+    if (block.type === 'code') {
+      const typed = !block.info || block.info === 'sh', text = safe(block.text)
+      return `<div class="${typed ? 'copy"><pre' : 'code"><pre tabindex="0"'}><code>${typed ? text.replace(/\S*-\S*/g, '<span>$&</span>') : text}</code></pre></div>`
+    }
     if (block.type === 'quote') return `<blockquote>${html(block.blocks)}</blockquote>`
     if (block.type === 'table') return `<div class="scroll"><table><thead>${row(block.rows[0], 'th scope="col"')}</thead><tbody>${block.rows.slice(1).map(cells => row(cells, 'td')).join('')}</tbody></table></div>`
     if (block.type === 'list') {
@@ -180,6 +183,19 @@ const data = [
   { '@type': 'SoftwareSourceCode', name: 'Spool', codeRepository: REPO, programmingLanguage: ['Rust', 'Python', 'TypeScript'], license: `${REPO}/blob/main/LICENSE`, targetProduct: { '@id': `${SITE}/#spool` } },
 ]
 const graph = nodes => JSON.stringify({ '@context': 'https://schema.org', '@graph': nodes }).replace(/</g, '\\u003c')
+
+/* Every coding agent that Spool can start, from the table it starts them by. Those without
+   a `kind` have an adapter of their own, and `tried` says that another one did a job. */
+const agents = JSON.parse(read('adapters/agents.json')).filter(({ program }, i, all) => program && i === all.findIndex(one => one.program === program))
+const row = ({ mark, name }) => {
+  const picture = read(`desktop/public/brands/${mark}.svg`)
+  write(`marks/${mark}.svg`, picture)
+  return `<li><img${picture.includes('currentColor') ? ' class="ink"' : ''} src="/marks/${mark}.svg" alt="" width="28" height="28" loading="lazy">${safe(name)}</li>`
+}
+Object.assign(facts, {
+  'coding agents': agents.map(row).join(''), tried: agents.filter(({ kind, tried }) => !kind || tried).length,
+  'personal agents': [['chatgpt-dot', 'ChatGPT dot'], ['claude-duet', 'Claude Duet'], ['grokbot', 'Grok Bot'], ['devin', 'Devin Bot']].map(([mark, name]) => row({ mark, name })).join(''),
+})
 
 /** Writes a page, its Markdown and the picture that stands beside a link to it.
     The first page, without its middle, is the frame of all others. */

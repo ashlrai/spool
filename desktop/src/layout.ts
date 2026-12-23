@@ -9,7 +9,7 @@ export type Place=keyof typeof places
 export const pagesOf:Record<Place,Page[]>={
   home:['overview'],live:['live'],work:['queue','changes'],
   resources:['agents','usage','compute','integrations','routes','memory','network'],
-  insights:['analytics','improve'],
+  insights:['analytics','spend','improve'],
 }
 const placeIds=Object.keys(places) as Place[]
 export const placeOf=(page:Page)=>placeIds.find(id=>pagesOf[id].includes(page))
@@ -50,7 +50,7 @@ const sidebar:Page[]=[...numbered.slice(0,6),'improve',...numbered.slice(6)]
 function upgrade(v:Partial<Layout>):Partial<Layout>{
   if(!v.nav||v.tabs)return v
   const old=arrange(v.nav,sidebar,'overview')
-  const gone=placeIds.filter(id=>pagesOf[id].every(p=>old.hidden.includes(p)||quiet.includes(p)))
+  const gone=placeIds.filter(id=>pagesOf[id].every(p=>old.hidden.includes(p)||!sidebar.includes(p)))
   const tabs=placeIds.flatMap(id=>{
     const [was,now]=[sidebar,old.order].map(list=>list.filter(p=>pagesOf[id].includes(p)))
     return was.join()===now.join()?pagesOf[id]:[...now,...pagesOf[id].filter(p=>!now.includes(p))]
