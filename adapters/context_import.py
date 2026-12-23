@@ -82,7 +82,10 @@ def decode(raw):
     def invalid(_):
         raise Refused("unsupported_format")
 
-    return json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique, parse_constant=invalid)
+    try:
+        return json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique, parse_constant=invalid)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise Refused("unsupported_format")
 
 
 def safe_text(text):
@@ -235,7 +238,10 @@ def selected_text(args, raw):
         source = args.source
         if source == "project":
             source += "-" + Path(args.input).stem.lower()
-        text = raw.decode("utf-8-sig")
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            raise Refused("unsupported_format")
     lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     if args.lines is not None:
         bounds = re.fullmatch(r"([1-9][0-9]{0,5})-([1-9][0-9]{0,5})", args.lines)

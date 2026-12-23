@@ -334,6 +334,19 @@ class Import(unittest.TestCase):
         self.run_adapter(args, ok=False)
         self.assertFalse(self.output.exists())
 
+    def test_malformed_json_and_invalid_utf8_report_unsupported_format(self):
+        chat_args = self.args("chatgpt", self.chat, *SCOPE)
+        for bad in (b"{PRIVATE_BROKEN", b"\xffPRIVATE_DATA"):
+            self.chat.write_bytes(bad)
+            with self.subTest(bad=bad), self.assertRaisesRegex(converter.Refused, "unsupported_format"):
+                self.convert(*chat_args)
+            self.assertEqual(self.run_adapter(chat_args, ok=False)["reason"], "unsupported_format")
+        self.note.write_bytes(b"\xffPRIVATE_NOTE")
+        note_args = self.args("markdown", self.note)
+        with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
+            self.convert(*note_args)
+        self.assertEqual(self.run_adapter(note_args, ok=False)["reason"], "unsupported_format")
+
     def test_failed_packet_write_removes_incomplete_output(self):
         args = self.args("markdown", self.note, "--lines", "2-2")
         key = self.convert(*args)["preview_sha256"]
