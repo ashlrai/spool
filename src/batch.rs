@@ -273,6 +273,7 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     // A bare file name has an empty parent, which cannot be resolved.
     let home = base.join(".").canonicalize()?;
     let mut seen = BTreeSet::new();
+    let mut roots: Vec<(PathBuf, &str)> = vec![];
     let mut missions = vec![];
     for job in &batch.jobs {
         identifier(&job.id)?;
@@ -310,6 +311,15 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             "root of job {} is outside the batch file's folder",
             job.id
         );
+        for (other, other_id) in &roots {
+            ensure!(
+                !root.starts_with(other) && !other.starts_with(&root),
+                "root of job {} overlaps job {}",
+                job.id,
+                other_id
+            );
+        }
+        roots.push((root, &job.id));
         mission.check_public(dir)?;
         missions.push((mission, real));
     }
