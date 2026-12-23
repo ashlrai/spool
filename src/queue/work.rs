@@ -1347,10 +1347,14 @@ fn consume(
                     let mut seen = BTreeSet::new();
                     let mut observed = Ledger::load(queue.state)?;
                     let mut actual = hash(&observed)?;
-                    let early = if opts.permissions.all_in {
-                        crate::leftover::early(pool, queue.state, &observed, now())
+                    let (early, given) = if opts.permissions.all_in {
+                        let at = now();
+                        (
+                            crate::leftover::early(pool, queue.state, &observed, at),
+                            crate::leftover::given(pool, queue.state, &observed, at),
+                        )
                     } else {
-                        BTreeSet::new()
+                        Default::default()
                     };
                     let project = |observed: &Ledger, slots: &[Slot<'_>]| {
                         let mut ledger = observed.clone();
@@ -1360,6 +1364,7 @@ fn consume(
                         // After the jobs that already run, which may finish.
                         ledger.full = signals.disks.full();
                         ledger.early = early.clone();
+                        ledger.given = given.clone();
                         ledger
                     };
                     let mut ledger = project(&observed, &active);

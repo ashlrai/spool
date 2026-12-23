@@ -1635,6 +1635,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     }
     p.sound()?;
     let mut watch = ship::Watch::default();
+    let mut requests = None;
     let mut found = issues::Watch::default();
     let end = Instant::now() + Duration::from_secs(opts.for_seconds);
     crate::store::patient(opts.for_seconds);
@@ -1700,6 +1701,11 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         // A pause finishes what is already out and asks for nothing new.
         let held = p.paused()?;
         moved |= issues::step(&mut p, &mut found, held || queue.paused()?)?;
+        if p.program.ship.is_some() {
+            // Without an answer only a number is missing.
+            let looked = flow::requests::look(&p.tree.dir, queue.state, &mut requests);
+            looked.unwrap_or_else(|error| eprintln!("{error:#}"));
+        }
         while !queue.paused()? && !held && p.ask()?.is_some() {
             moved = true;
         }

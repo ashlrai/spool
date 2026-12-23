@@ -1,11 +1,14 @@
 //! A worker whose calls break off one after the other, while others do the same
 //! kind of job, gets no more work for a while. Then one job tries it again. It is
 //! kept with the ledger, so whoever starts a call next knows it.
-use crate::store::{Ledger, now};
+use crate::{
+    spec::Map,
+    store::{Ledger, now},
+};
 use serde::{Deserialize, Serialize};
 
 /// So many calls in a row are no bad luck any more.
-const CALLS: u32 = 3;
+pub(crate) const CALLS: u32 = 3;
 /// Whoever ends within so many milliseconds has not read what it was asked. So that
 /// says nothing about the job, only about the worker or the way to it.
 pub(crate) const UNREAD_MS: u64 = 5000;
@@ -32,6 +35,28 @@ pub struct Rest {
     /// Its one job after a rest runs now.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     tries: bool,
+    /// How many of these calls went out with the pool of now, and how many
+    /// milliseconds the longest of them took.
+    #[serde(default)]
+    pub lately: (u32, u64),
+}
+
+/// What tells why calls break off: whether the pool changed, and who answers.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Calls {
+    /// The pool of the newest calls, the one before, and when the first call with the
+    /// newest went out. A job that began before the change still brings the other one.
+    pool: String,
+    before: String,
+    pub changed_at: u64,
+    /// When each worker last answered, and whether that was with the newest pool.
+    pub answered: Map<(u64, bool)>,
+}
+
+impl Calls {
+    pub fn is_empty(&self) -> bool {
+        self.pool.is_empty()
+    }
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -45,7 +70,20 @@ pub(crate) fn until<'a>(ledger: &'a Ledger, id: &str, at: u64) -> Option<&'a Res
 
 /// A call goes to these workers, and nobody knows before `end` how it went. One that
 /// comes from a rest gets no second one until then.
-pub(crate) fn sent(ledger: &mut Ledger, ids: &[String], end: u64) {
+pub(crate) fn sent(ledger: &mut Ledger, pool: &str, ids: &[String], end: u64) {
+    let last = &mut ledger.calls;
+    if ![&last.pool, &last.before]
+        .iter()
+        .any(|known| *known == pool)
+    {
+        last.before = std::mem::replace(&mut last.pool, pool.into());
+        // Nobody knows since when the first one is in use.
+        last.changed_at = if last.before.is_empty() { 0 } else { now() };
+        let rests = ledger.rests.values_mut();
+        rests.for_each(|rest| rest.lately = (0, 0));
+        let answered = ledger.calls.answered.values_mut();
+        answered.for_each(|(_, newest)| *newest = false);
+    }
     for id in ids {
         if let Some(rest) = ledger.rests.get_mut(id).filter(|rest| rest.seconds > 0) {
             (rest.until, rest.tries) = (end, true);
@@ -53,8 +91,16 @@ pub(crate) fn sent(ledger: &mut Ledger, ids: &[String], end: u64) {
     }
 }
 
-/// Keep how a call of this worker went, and after how long. None says nothing about it.
-pub(crate) fn heard(ledger: &mut Ledger, id: &str, family: &str, answered: Option<bool>, ms: u64) {
+/// Keep how a call of this worker with this pool went, and after how long. None says
+/// nothing about it.
+pub(crate) fn heard(
+    ledger: &mut Ledger,
+    pool: &str,
+    id: &str,
+    family: &str,
+    answered: Option<bool>,
+    ms: u64,
+) {
     let at = now();
     let Some(answered) = answered else {
         // The next job may try it.
@@ -64,6 +110,9 @@ pub(crate) fn heard(ledger: &mut Ledger, id: &str, family: &str, answered: Optio
         return;
     };
     if answered {
+        let newest = ledger.calls.pool == pool;
+        let last = ledger.calls.answered.entry(id.into()).or_default();
+        *last = (at, last.1 || newest);
         ledger.rests.remove(id);
         let same = ledger.rests.values_mut().filter(|r| r.family == family);
         same.for_each(|rest| rest.others = true);
@@ -77,8 +126,12 @@ pub(crate) fn heard(ledger: &mut Ledger, id: &str, family: &str, answered: Optio
         until: 0,
         seconds: 0,
         tries: false,
+        lately: (0, 0),
     });
     rest.calls += 1;
+    if ledger.calls.pool == pool {
+        rest.lately = (rest.lately.0 + 1, rest.lately.1.max(ms));
+    }
     rest.family = family.into();
     // Calls that ran already when the rest began do not make it longer.
     let sure = rest.others || ms < UNREAD_MS;
@@ -105,16 +158,16 @@ mod tests {
         let mut ledger = Ledger::default();
         let calls = |ledger: &mut Ledger, n: u32| {
             for _ in 0..n {
-                heard(ledger, "slow", "improve", Some(false), 60_000);
+                heard(ledger, "", "slow", "improve", Some(false), 60_000);
             }
         };
         // Nobody else shows that such a job can be done.
         calls(&mut ledger, 5);
-        heard(&mut ledger, "other", "review", Some(true), 60_000);
+        heard(&mut ledger, "", "other", "review", Some(true), 60_000);
         calls(&mut ledger, 1);
         assert_eq!(rest(&ledger, "slow"), 0);
         // Now somebody does.
-        heard(&mut ledger, "other", "improve", Some(true), 60_000);
+        heard(&mut ledger, "", "other", "improve", Some(true), 60_000);
         assert_eq!(rest(&ledger, "slow"), 0);
         calls(&mut ledger, 1);
         assert_eq!(rest(&ledger, "slow"), FIRST);
@@ -125,21 +178,26 @@ mod tests {
         // After the rest it gets one job, and no second one while that runs.
         ledger.rests.get_mut("slow").unwrap().until = now();
         assert_eq!(rest(&ledger, "slow"), 0);
-        sent(&mut ledger, &["slow".into(), "other".into()], now() + 300);
+        sent(
+            &mut ledger,
+            "",
+            &["slow".into(), "other".into()],
+            now() + 300,
+        );
         assert_eq!(rest(&ledger, "slow"), 300);
         // Its plan was used up, so the next job tries it.
-        heard(&mut ledger, "slow", "improve", None, 60_000);
+        heard(&mut ledger, "", "slow", "improve", None, 60_000);
         assert_eq!(rest(&ledger, "slow"), 0);
-        sent(&mut ledger, &["slow".into()], now() + 300);
+        sent(&mut ledger, "", &["slow".into()], now() + 300);
         calls(&mut ledger, 1);
         assert_eq!(rest(&ledger, "slow"), 2 * FIRST);
         for _ in 0..5 {
-            sent(&mut ledger, &["slow".into()], now() + 300);
+            sent(&mut ledger, "", &["slow".into()], now() + 300);
             calls(&mut ledger, 1);
         }
         assert_eq!(rest(&ledger, "slow"), LONGEST);
         // An answer ends it, and what was before counts no more.
-        heard(&mut ledger, "slow", "improve", Some(true), 60_000);
+        heard(&mut ledger, "", "slow", "improve", Some(true), 60_000);
         calls(&mut ledger, 2);
         assert_eq!(rest(&ledger, "slow"), 0);
     }
@@ -149,10 +207,10 @@ mod tests {
         let mut ledger = Ledger::default();
         for _ in 0..4 {
             for _ in 0..CALLS - 1 {
-                heard(&mut ledger, "a", "improve", Some(false), 60_000);
-                heard(&mut ledger, "b", "improve", Some(true), 60_000);
+                heard(&mut ledger, "", "a", "improve", Some(false), 60_000);
+                heard(&mut ledger, "", "b", "improve", Some(true), 60_000);
             }
-            heard(&mut ledger, "a", "improve", Some(true), 60_000);
+            heard(&mut ledger, "", "a", "improve", Some(true), 60_000);
         }
         assert_eq!(rest(&ledger, "a"), 0);
         // One that never failed is not even kept.
@@ -162,19 +220,19 @@ mod tests {
     #[test]
     fn whoever_ends_at_once_rests_without_a_comparison_but_never_long() {
         let mut ledger = Ledger::default();
-        let call = |ledger: &mut Ledger| heard(ledger, "away", "improve", Some(false), 400);
+        let call = |ledger: &mut Ledger| heard(ledger, "", "away", "improve", Some(false), 400);
         for expected in [0, 0, FIRST, FIRST] {
             call(&mut ledger);
             assert_eq!(rest(&ledger, "away"), expected);
         }
         for _ in 0..5 {
-            sent(&mut ledger, &["away".into()], now() + 300);
+            sent(&mut ledger, "", &["away".into()], now() + 300);
             call(&mut ledger);
             assert_eq!(rest(&ledger, "away"), FIRST);
         }
         // Once somebody else shows that the job can be done, it is this worker.
-        heard(&mut ledger, "other", "improve", Some(true), 60_000);
-        sent(&mut ledger, &["away".into()], now() + 300);
+        heard(&mut ledger, "", "other", "improve", Some(true), 60_000);
+        sent(&mut ledger, "", &["away".into()], now() + 300);
         call(&mut ledger);
         assert_eq!(rest(&ledger, "away"), 2 * FIRST);
     }
