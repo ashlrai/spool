@@ -306,7 +306,10 @@ Spool reads `--model` and `--effort` from the command itself. What was said come
 then the command, then the settings, then what the tool's own list has as the default,
 then the default that the maker documents. A model whose maker names no default has none.
 The record of a call keeps `model`, `effort` and `fast`. Under `uses`, `spool status` has
-the words for people beside the exact ID.
+the words for people beside the exact ID: for each worker what it works with now, and for
+each job what its writer worked with when it answered last. A job with a running call has
+them under `calling`, for each worker in it. So a job keeps its model when the worker gets
+another one. One from before Spool wrote that down has none.
 
 Where somebody [chose a model](lead.md#choose-a-model) for one call, Spool puts `--model`,
 `--effort` and `--fast` at the end of the command, in place of those that were in it. A
