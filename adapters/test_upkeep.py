@@ -889,6 +889,23 @@ class UpkeepTests(unittest.TestCase):
         with patch.object(u.platform, "machine", return_value="x86_64"), self.assertRaises(u.Refusal):
             u.package_source(app, "1.14.0", meta)
 
+    def test_macos_minimum_version_ignores_trailing_zeros(self):
+        app = u.Install("grok-bot", "1.13.0", "app", u.MAC_APPS / "Grok Bot.app")
+        meta = {
+            "version": "1.14.0",
+            "url": "https://downloads.cursor.com/sand/stable/darwin-arm64/1.14.0/Grok_Bot_1.14.0.dmg",
+            "sha256": "e" * 64,
+            "depends_on": {"macos": {">=": ["14.0.0"]}},
+        }
+        with patch.object(u.platform, "machine", return_value="arm64"):
+            with patch.object(u.platform, "mac_ver", return_value=("14.0", ("", "", ""), "")):
+                self.assertEqual(u.package_source(app, "1.14.0", meta)[0], "downloads.cursor.com")
+            with (
+                patch.object(u.platform, "mac_ver", return_value=("13.9", ("", "", ""), "")),
+                self.assertRaisesRegex(u.Refusal, "unsupported_platform"),
+            ):
+                u.package_source(app, "1.14.0", meta)
+
     def test_fetch_rejects_wrong_digest_redirect_or_unbounded_length(self):
         source = ("downloads.claude.ai", "/fake.zip", "d" * 64)
         for i, (code, size) in enumerate([(200, 3), (302, 3), (200, u.MAX_ARCHIVE + 1), (200, 0)]):

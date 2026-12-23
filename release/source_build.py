@@ -341,9 +341,15 @@ class SourceBuild:
                 yield None
                 return
 
-            build = directory(parent, name)
-            target = base / name
-            info = os.fstat(build)
+            try:
+                build = directory(parent, name)
+                target = base / name
+                info = os.fstat(build)
+            except OSError:
+                with suppress(OSError):
+                    os.rmdir(name, dir_fd=parent)
+                yield None
+                return
             try:
                 same = os.path.samestat(info, target.lstat())
             except OSError:
