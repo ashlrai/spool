@@ -14,7 +14,7 @@ import sys
 import tempfile
 import unittest
 import zlib
-from datetime import datetime
+from datetime import datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path
 from xml.etree import ElementTree
@@ -93,7 +93,29 @@ change(2, "docs/phone.md", "\nOne more line.\n", "Say more")
 git(REPO, 3, "switch", "--quiet", "main")
 git(REPO, 3, "merge", "--quiet", "--no-ff", "--no-edit", "other")
 change(4, "docs/live.md", "\n## Again\n\nFirst.\n\n## Again\n\n[Second](#again-1).\n", "Say it twice\n\nWritten-By: codex")
-DAYS = {"/docs/phone": "2026-01-02", "/docs/live": "2026-01-04"}
+DAYS = {"/docs/phone": "2026-01-02", "/docs/live": "2026-01-04", "/numbers": "2026-01-03"}
+# What GitHub counted stands on a branch of its own.
+AGENTS = [{"id": "claude", "name": "Claude Code", "mark": "claude-code", "changes": 1200}, {"id": "own", "name": "<b>own</b>", "mark": None, "changes": 3}]
+COUNTED = {
+    "version": 1, "repository": "ashlrai/spool", "branch": "main", "commit": "c" * 40, "read_at": "2026-01-03T06:30:00Z", "started_at": "2026-01-01T09:20:00Z",
+    "days": 1, "changes": 1500, "verified": 1234, "verified_since": "2026-01-02T01:00:00Z", "written_by_loop": 1000, "last_7_days": {"changes": 1500, "verified": 1234},
+    "merges": 9, "verified_merges": 8, "required_checks": ["Verified"], "minutes_to_land": 38, "releases": 5, "stars": 1, "agents": AGENTS,
+    "people": ["somebody"], "people_without_account": 0, "lent": [], "topic": "built-with-spool", "projects_with_topic": 0,
+    "history": {"step": "hour", "rows": [["2026-01-01T09:00:00Z", 0, 0, 0], ["2026-01-02T00:00:00Z", 40, 0, 0], ["2026-01-02T12:00:00Z", 900, 700, 0],
+                                         ["2026-01-03T00:00:00Z", 1100, 900, 1], ["2026-01-03T06:30:00Z", 1500, 1234, 1]]}}
+
+
+def count(folder, numbers):
+    """What the counting on GitHub leaves behind."""
+    git(folder, 5, "switch", "--quiet", "--orphan", "numbers")
+    (folder / "numbers.json").write_text(json.dumps(numbers))
+    git(folder, 5, "add", "numbers.json")
+    git(folder, 5, "commit", "--quiet", "--message=Numbers")
+    git(folder, 5, "update-ref", "refs/remotes/origin/numbers", "numbers")
+    git(folder, 5, "switch", "--quiet", "main")
+
+
+count(REPO, COUNTED)
 OUT = build(REPO)
 
 
@@ -164,7 +186,7 @@ class Site(unittest.TestCase):
     def test_every_page_says_what_it_is(self):
         # A page of `docs` is here as soon as the index lists it, and `tests/docs.py` asks for that.
         listed = set(re.findall(r"\]\(([\w-]+)\.md", (ROOT / "docs/README.md").read_text()))
-        self.assertEqual(LISTED.keys(), {"/", "/agents", "/changelog", "/docs", *(f"/docs/{name}" for name in listed)})
+        self.assertEqual(LISTED.keys(), {"/", "/agents", "/changelog", "/docs", "/numbers", *(f"/docs/{name}" for name in listed)})
         for words in ("title", "about"):
             found = {}
             for address, page in LISTED.items():
@@ -231,7 +253,7 @@ class Site(unittest.TestCase):
                 self.assertRegex(link, "^https://", twin)
                 if link.startswith(OURS):
                     path, _, part = link[len(OURS):].partition("#")
-                    self.assertTrue((OUT / path[1:]).is_file() or path == "/", f"{twin}: {link}")
+                    self.assertTrue((OUT / path[1:]).is_file() or path in PAGES, f"{twin}: {link}")
                     # The first page has a face of its own. As Markdown it is the README.
                     ids = {re.sub(r"[^\w -]", "", line).strip().lower().replace(" ", "-") for line in
                            re.findall("^#+(.*)", (ROOT / "README.md").read_text(), re.M)} if path == "/index.md" else (
@@ -364,8 +386,7 @@ class Site(unittest.TestCase):
         told = subprocess.check_output(["node", "-e", ask, json.dumps([who for who, _ in said])], text=True)
         self.assertEqual(json.loads(told), [name for _, name in said])
 
-    def test_the_numbers_come_from_the_history(self):
-        self.assertRegex(HOME.source, r"agents wrote <a [^>]*>1 of its 3 changes</a> so far")
+    def test_a_page_says_when_it_changed(self):
         dated = (OUT / "sitemap.xml").read_text()
         # Vercel has only the newest commits, and gets the others.
         short = REPO.with_name("short")
@@ -379,7 +400,54 @@ class Site(unittest.TestCase):
             made = build(short, name, **env)
             self.assertEqual((made / "sitemap.xml").read_text(),
                              dated if same else re.sub("<lastmod>.*?</lastmod>", "", dated), name)
-            self.assertIn("1 of its 3 changes" if same else "Agents write most of Spool.", (made / "index.html").read_text())
+            first, told = (made / "index.html").read_text(), (made / "numbers.md").read_text()
+            self.assertIn("1,000 of its 1,500 changes" if same else "Agents write most of Spool.", first)
+            self.assertIn(">1,234 changes proven by a check so far</a>" if same else ">What a check has proven</a>", first)
+            self.assertIn("# 1,234 verified changes\n" if same else "made without the numbers of Spool", told)
+            self.assertEqual((made / "numbers.json").exists(), same)
+
+    def test_the_page_of_the_numbers_says_what_was_counted(self):
+        page, text = PAGES["/numbers"], (OUT / "numbers.md").read_text()
+        self.assertEqual(json.loads((OUT / "numbers.json").read_text()), COUNTED)
+        self.assertIn("1,234 verified changes", "".join(page.text))
+        # The same words for people and for agents, and when somebody looked.
+        for words in ("Of 1,500 changes since then, 1,234 can show that.", "made from the count of January 3, 2026 at 06:30 UTC", "1 person has given Spool a star.",
+                      "38 minutes or less for half of them", "No project has said yet"):
+            self.assertIn(words, "".join(page.text))
+            self.assertIn(words, text)
+        # Whoever repeats it gets the same, also when more has landed since.
+        proof = git(REPO, 5, "rev-parse", "--short=12", "numbers")
+        for command in (f"git show {proof}:verified.tsv | sed 1d", f"git rev-list --count --no-merges {'c' * 12}\n", f"--grep '^Spool-Job: ' {'c' * 12}\n"):
+            self.assertIn(command, text)
+        # Each day has what landed on it. Midnight ends the day before.
+        self.assertIn("| January 3 | 400 | 334 |\n| January 2 | 1,060 | 900 |\n| January 1 | 40 | 0 |\n", text)
+        self.assertIn("GitHub first checked a change that landed on January 2, 2026.", page.source)
+        # The thread ends at its number, and every moment tells its own.
+        self.assertIn(f'<circle class="end" cx="100%" cy="{round(100 - 1234 / 15, 2)}%"', page.source)
+        self.assertEqual(re.findall(r'dy="-22">(.*?)</text>', page.source)[2:4],
+                         ["Jan 2, 12:00 UTC: 700 of 900 verified", "Jan 3, 00:00 UTC: 900 of 1,100 verified"])
+        self.assertEqual(re.findall(r'<li><(?:img .*?src="/marks/([\w-]+).svg".*?|i></i)><b>(.*?)</b><svg[^>]*><rect width="([\d.]+)%"', page.source),
+                         [("claude-code", "Claude Code", "100"), ("", "&#60;b&#62;own&#60;/b&#62;", "0.25")])
+        self.assertIn('<a href="https://github.com/somebody">somebody</a>', page.source)
+
+    def test_the_page_of_the_numbers_grows_with_them(self):
+        weeks = [[f"{datetime.fromtimestamp(1767571200 + week * 604800, timezone.utc):%Y-%m-%dT00:00:00Z}", week * 10, week * 9, week] for week in range(40)]
+        more = COUNTED | {
+            "started_at": "2026-01-05T00:00:01Z", "read_at": weeks[-1][0], "changes": 390, "verified": 351, "verified_since": "2026-01-05T00:00:01Z",
+            "stars": 39, "minutes_to_land": 400, "people": ["somebody", "else"], "people_without_account": 2, "projects_with_topic": 1,
+            "lent": [{"login": "kim", "requests": 1, "changes": 2, "agents": ["Codex"]}], "history": {"step": "week", "rows": weeks}}
+        file = REPO.with_name("more.json")
+        file.write_text(json.dumps(more))
+        subprocess.run(["node", REPO / "site/build.mjs", REPO.with_name("more"), file], env=ENV, check=True, stdout=subprocess.DEVNULL)
+        page, text = ((REPO.with_name("more") / f"numbers.{end}").read_text() for end in ("html", "md"))
+        self.assertIn("## Week by week\n\n| Week from | Changes | Verified |\n| --- | --- | --- |\n| September 28 | 10 | 9 |\n", text)
+        self.assertEqual(text.count("| 10 | 9 |"), 28)
+        self.assertIn("| [kim](https://github.com/kim) | Codex | 2 |", text)
+        for words in ("7 hours or less", "2 people beside them", "and 2 without an account", "39 people have given Spool a star", "1 project says"):
+            self.assertIn(words, text)
+        self.assertEqual(page.count('<figure class="curve">'), 2)
+        self.assertIn(">Mar 2, 2026: 8 stars</text>", page)
+        self.assertNotIn("GitHub first checked", page)
 
     def test_the_server_gives_markdown_to_agents_and_builds_only_what_changed(self):
         config = json.loads((SITE / "vercel.json").read_text())
