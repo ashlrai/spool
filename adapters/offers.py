@@ -109,10 +109,9 @@ def parse(panel, now):
         # for them, and this reading only stands in until the next one.
         unused = bool(used) and not end and METER["claude_meter"](used) == 10000
         if all(day) or unused:
-            windows = ["Claude Duet credit=duet-week", "24-hour limit=duet-day"]
             duet_rows = [credit] if unused else [credit, day]
-            duet = METER["normalize"]("claude", duet_rows, zone, now,
-                                           windows[:1] if unused else windows)["windows"]
+            windows = ["Claude Duet credit=duet-week", "24-hour limit=duet-day"][:len(duet_rows)]
+            duet = METER["normalize"]("claude", duet_rows, zone, now, windows)["windows"]
             if unused:
                 duet["duet-day"] = {"remaining_bps": 10000, "reset_at": now + 900}
     return {"version": 1, "observed_at": now, "remaining_bps": bps, "reset_at": reset,
