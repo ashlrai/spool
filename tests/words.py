@@ -20,6 +20,9 @@ WRONG = re.compile(
 # A maker lists these models as free. That is its price, and Spool asks again before each prompt.
 LISTED = re.compile(r"free on (?:some|your) plans?|still free|as free\b|free variants?|\bfree in devin", re.I)
 
+# Its cases are published with a hash, so their words stay as they are.
+PINNED = "src/community/cases.rs"
+
 
 def plain(text):
     """One line, without marks of comments, quotes and emphasis."""
@@ -39,6 +42,7 @@ for text in ("no free slots in own", "a free Claude reset", "Spool is free and o
     assert not wrong(text), text
 
 bad = [f"{path.relative_to(ROOT)}: {found}" for form in TEXTS for path in sorted(ROOT.glob(form))
+       if path != ROOT / PINNED
        for found in wrong(path.read_text(encoding="utf-8"))]
 if bad:
     sys.exit("\n".join([*bad, "An agent has room, or nothing to do. What it costs is a plan, money, or your computer."]))
