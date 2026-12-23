@@ -622,3 +622,32 @@ class Dashboard(unittest.TestCase):
         for source in ("unknown", "", None):
             with self.subTest(source=source), self.assertRaises(ValueError):
                 D["destinations"](source, ["credit=main"])
+
+    def test_spring_forward_search_reads_lower_bound_offset_once(self):
+        class CountedZone(datetime.tzinfo):
+            def __init__(self, inner):
+                self.inner = inner
+                self.offsets = 0
+
+            def utcoffset(self, dt):
+                self.offsets += 1
+                return self.inner.utcoffset(dt)
+
+            def dst(self, dt):
+                return self.inner.dst(dt)
+
+            def tzname(self, dt):
+                return self.inner.tzname(dt)
+
+            def fromutc(self, dt):
+                return self.inner.fromutc(dt.replace(tzinfo=self.inner)).replace(
+                    tzinfo=self
+                )
+
+        zone = CountedZone(ZONE)
+        now = int(datetime.datetime(2030, 3, 10, 3, 15, tzinfo=ZONE).timestamp())
+        self.assertEqual(
+            D["next_reset"]("Resets at 2:30 AM", zone, now),
+            int(datetime.datetime(2030, 3, 11, 2, 30, tzinfo=ZONE).timestamp()),
+        )
+        self.assertLessEqual(zone.offsets, 22)

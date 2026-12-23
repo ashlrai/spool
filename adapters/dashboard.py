@@ -114,12 +114,10 @@ def next_reset(line, zone, now):
                     continue
             else:
                 lo, hi = min(bounds), max(bounds)
+                base = datetime.fromtimestamp(lo, zone).utcoffset()
                 while hi - lo > 1:
                     mid = (lo + hi) // 2
-                    same = (
-                        datetime.fromtimestamp(mid, zone).utcoffset()
-                        == datetime.fromtimestamp(lo, zone).utcoffset()
-                    )
+                    same = datetime.fromtimestamp(mid, zone).utcoffset() == base
                     lo, hi = (mid, hi) if same else (lo, mid)
                 if hi // 60 <= now // 60:
                     continue
