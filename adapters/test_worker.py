@@ -327,19 +327,26 @@ class AdapterTests(unittest.TestCase):
     def test_a_call_can_ask_for_an_effort_and_codex_for_its_fast_mode(self):
         for name, extra, passed in [
             ("claude", ["--effort", "max"], ["--effort", "max"]),
+            ("glm", ["--effort", "high"], ["--effort", "high"]),
             ("grok", ["--effort", "high"], ["--reasoning-effort", "high"]),
             ("codex", ["--effort", "xhigh", "--fast"], ["-c", 'model_reasoning_effort="xhigh"', "-c", 'service_tier="fast"']),
         ]:
             with self.subTest(provider=name):
-                self.fake_cli(name, FAKE_CLI)
+                self.fake_cli("claude" if name == "glm" else name, FAKE_CLI)
+                if name == "glm":
+                    self.env["ZAI_CODING_PLAN_KEY"] = "KEY_STUB"
                 self.expect_ok(self.invoke(name, "--allow-remote", "--model", "test", *extra))
                 argv = json.loads((self.home / "called").read_text())[1]
                 at = argv.index("--model")
                 self.assertEqual(argv[at:at + 2 + len(passed)], ["--model", "test", *passed])
                 (self.home / "called").unlink()
+        self.assertEqual(
+            worker.agy_command("gemini-4-neon", "high")[worker.agy_command("gemini-4-neon", "high").index("--effort"):][:2],
+            ["--effort", "high"],
+        )
         # What a tool does not know, or could read as more than one word, never reaches it.
         for name, *extra in [
-            ("agy", "--model", "gemini-4-test", "--effort", "high"),
+            ("agy", "--model", "gemini-4-test", "--effort", 'high" x="'),
             ("claude", "--fast"),
             ("codex", "--effort", 'high" x="'),
             ("codex", "--effort", ""),

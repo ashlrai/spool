@@ -1263,7 +1263,7 @@ def claude_result(text, code, *, reading=None, expected_model=None):
 AGY_EVENTS = ("init", "step_update", "result", "error", None)
 
 
-def agy_command(model):
+def agy_command(model, effort=None):
     # Session-only settings. The CLI can still load host hooks and plugins,
     # so use a trusted profile dedicated to this worker.
     settings = {
@@ -1281,7 +1281,8 @@ def agy_command(model):
     }
     return [
         "agy", "--no-server", "--sandbox", "--disable-slash-commands",
-        "--model", model, "--settings", json.dumps(settings, separators=(",", ":")),
+        "--model", model, *(["--effort", effort] if effort else []),
+        "--settings", json.dumps(settings, separators=(",", ":")),
         "--input-format", "stream-json", "--output-format", "stream-json",
     ]
 
@@ -1361,11 +1362,13 @@ def agy_model(args, tmp, env):
 
 def agy_request(args, tmp, env, prompt, *, strict=False):
     args.model = agy_model(args, tmp, env)
+    with suppress(Exception):
+        args.steps.tell("settings", **own_settings(args, Path(tmp), env))
     args.steps.tell(model=args.model)
     # Wait for configuration acknowledgement before handing over any code.
     # The outer worker alarm covers the handshake, streaming and exit.
     with subprocess.Popen(
-        cli_argv(agy_command(args.model)), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        cli_argv(agy_command(args.model, args.effort)), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL, cwd=tmp, env=env,
     ) as cli:
         if WINDOWS:
@@ -1728,24 +1731,116 @@ def stream_reply(provider, output):
     return said, total(steps.used())
 
 
+def effort_word(value):
+    """A level a tool would take, or nothing. `auto` and `unset` name none."""
+    if isinstance(value, str) and value not in ("auto", "unset") and re.fullmatch(r"[a-z]{1,16}", value):
+        return value
+    return None
+
+
+def read_json(path):
+    with suppress(OSError, ValueError, AttributeError):
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    return {}
+
+
+def bare_model(model):
+    if not isinstance(model, str):
+        return ""
+    model = model.rsplit("/", 1)[-1]
+    return model[:-4] if model.endswith("[1m]") else model
+
+
+def same_model(saved, asked):
+    """Claude Code matches an alias, a date and `[1m]` to one saved model."""
+    saved, asked = bare_model(saved), bare_model(asked)
+    if not saved or not asked:
+        return False
+    if saved == asked or saved.startswith(asked + "-") or asked.startswith(saved + "-"):
+        return True
+    family = saved[7:] if saved.startswith("claude-") else saved
+    return asked in ("opus", "sonnet", "haiku", "fable") and family.startswith(asked)
+
+
+# User settings ignore a top-level effortLevel for these, and for later models.
+# https://code.claude.com/docs/en/settings-reference
+USER_EFFORT_IGNORED = (
+    "claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-5", "claude-sonnet-5-6",
+    "claude-haiku-5-5", "claude-fable-5-2",
+)
+
+
+def ignores_user_effort(model):
+    """Whether Claude Code ignores `effortLevel` in the user settings file."""
+    asked = bare_model(model)
+    if not asked or asked in ("opus", "sonnet", "haiku", "fable"):
+        # An alias of a current model, or none named yet: never guess.
+        return True
+    return any(asked == name or asked.startswith(name + "-") for name in USER_EFFORT_IGNORED)
+
+
+def claude_file_effort(data, model, user_file):
+    saved = None
+    rows = data.get("modelSettings")
+    if isinstance(rows, dict) and model:
+        for key, row in rows.items():
+            if isinstance(row, dict) and same_model(key, model):
+                saved = effort_word(row.get("effortLevel"))
+                break
+    top = effort_word(data.get("effortLevel"))
+    if user_file and ignores_user_effort(model):
+        top = None
+    return saved or top
+
+
+def claude_settings(args, room, env):
+    """The effort Claude Code would take from the settings this call loads.
+    https://code.claude.com/docs/en/model-config lists the order."""
+    if env.get("CLAUDE_CODE_EFFORT_LEVEL") in ("auto", "unset"):
+        return {}
+    level = effort_word(env.get("CLAUDE_CODE_EFFORT_LEVEL"))
+    files = []
+    if args.project:
+        files += [(room / ".claude" / "settings.local.json", False), (room / ".claude" / "settings.json", False)]
+    home = Path(env.get("CLAUDE_CONFIG_DIR") or Path(env["HOME"], ".claude"))
+    files += [(home / "settings.local.json", True), (home / "settings.json", True)]
+    for path, user_file in files:
+        level = level or claude_file_effort(read_json(path), args.model, user_file)
+    return {"effort": level} if level else {}
+
+
+def grok_settings(args, env):
+    """The model and the effort in Grok Build's config, where this call uses them.
+    https://docs.grok.com/build/settings/reference"""
+    text = (Path(env.get("GROK_HOME") or Path(env["HOME"], ".grok")) / "config.toml").read_text(encoding="utf-8")
+    found = {}
+    with suppress(ValueError):
+        (part,) = re.findall(r"(?ms)^\[models\][ \t]*$(.*?)(?=^\[|\Z)", text)
+        found = dict(re.findall(r"""(?m)^(\w+)[ \t]*=[ \t]*["']([^"'\n]+)["']""", part))
+    if not args.model:
+        return {"model": found.get("default"), "effort": effort_word(found.get("default_reasoning_effort"))}
+    # A named model keeps its own saved effort, where the file has one.
+    key = re.escape(args.model)
+    match = re.search(rf'(?ms)^\[model\.{key}\][ \t]*$(.*?)(?=^\[|\Z)', text)
+    if match:
+        row = dict(re.findall(r"""(?m)^(\w+)[ \t]*=[ \t]*["']([^"'\n]+)["']""", match.group(1)))
+        return {"effort": effort_word(row.get("reasoning_effort"))}
+    return {}
+
+
 def own_settings(args, room, env):
     """What the agent's settings say about its model, where this call loads them.
     Nothing else is taken from these files."""
     if args.provider in ANY:
         named = dict(zip(args.program, args.program[1:]))
         return {"model": named.get("--model") or named.get("-m") or env.get("GOOSE_MODEL")}
-    if args.provider == "grok" and not args.model:
-        text = (Path(env.get("GROK_HOME") or Path(env["HOME"], ".grok")) / "config.toml").read_text(encoding="utf-8")
-        (part,) = re.findall(r"(?ms)^\[models\][ \t]*$(.*?)(?=^\[|\Z)", text)
-        found = dict(re.findall(r"""(?m)^(\w+)[ \t]*=[ \t]*["']([^"'\n]+)["']""", part))
-        return {"model": found.get("default"), "effort": found.get("default_reasoning_effort")}
-    if args.provider == "claude" and args.project:
-        level = env.get("CLAUDE_CODE_EFFORT_LEVEL")
-        for folder in (room / ".claude", Path(env.get("CLAUDE_CONFIG_DIR") or Path(env["HOME"], ".claude"))):
-            for name in ("settings.local.json", "settings.json"):
-                with suppress(OSError, ValueError, AttributeError):
-                    level = level or json.loads((folder / name).read_text(encoding="utf-8")).get("effortLevel")
-        return {"effort": level if level not in ("auto", "unset") else None}
+    if args.provider == "grok":
+        return grok_settings(args, env)
+    if args.provider == "claude":
+        return claude_settings(args, room, env)
+    # Codex starts with --ignore-user-config. GLM has its own empty settings
+    # folder. Antigravity and Devin keep no documented effort key in settings.
     return {}
 
 
@@ -2366,7 +2461,7 @@ def options():
         require(args.models_in.is_absolute(), "--models needs a full path, or one that starts with ~/")
     require(
         args.effort is None or re.fullmatch("[a-z]{1,16}", args.effort)
-        and (args.provider in ("claude", "codex", "grok") or "{effort}" in program),
+        and (args.provider in ("claude", "glm", "codex", "grok", "agy") or "{effort}" in program),
         "--effort needs an agent that takes one, and one of its words",
     )
     require(not args.fast or args.provider == "codex", "--fast needs Codex")
