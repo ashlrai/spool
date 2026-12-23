@@ -358,6 +358,17 @@ pub enum Request {
     Notes {
         id: String,
     },
+    /// A button or words for what waits. Several entries are comma-separated.
+    Answer {
+        ids: String,
+        answer: Option<String>,
+        text: Option<String>,
+    },
+    /// Leave a kind of it to Spool, or take that back.
+    Always {
+        kind: String,
+        on: bool,
+    },
     Revise {
         id: String,
         new_id: String,

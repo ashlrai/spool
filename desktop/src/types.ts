@@ -44,6 +44,12 @@ export type Job = {
   calling?:{workers:string[];role:string;step:number;at:number}
 }
 export type Counts = Record<string,number|undefined>
+/** What a person can answer. `open` is a page here or a link, where they do it themselves. */
+export type Answer = {id:string;label:string;run?:string[];says?:string;doing?:string;done?:string;open?:string;away:boolean}
+/** Something that waits for a person. `src/inbox.rs` says what each part means. */
+export type Entry = {id:string;kind:string;ask:string;why:string;from?:string;job?:string;account?:string;provider?:string;host?:string
+  waiting:number;since?:number;due?:number;doing?:{says:string;since:number};failed?:string;answers:Answer[];text?:{label:string;run?:string[]}}
+export type Inbox = {entries:Entry[];done:{id:string;says:string;at:number}[];always:{kind:string;says:string;on:boolean}[]}
 export type Snapshot = {
   as_of:number; all_in:boolean; pool_sha256:string; live:boolean; status:string; message:string; next:string; pending_reservations:number; updates?:number;
   model_sources:string[]; recovery_windows:string[]; windows:Record<string,Reading>; collectors:Record<string,boolean>; groups:Record<string,{active:number;slots:number;used:number;limit:number;billing:string;windows:string[];expires_at:number|null;paused_until:number|null}>;
@@ -55,6 +61,7 @@ export type Snapshot = {
     kept?:{error:string|null}|null
     // Computers whose disk holds new jobs back.
     storage?:Record<string,{status:'cleaning'|'full';words:string}>}
+  inbox?:Inbox
   // Another factory that works while this one rests.
   elsewhere?:FactoryRow|null
 }
@@ -204,6 +211,8 @@ export type Operation =
   | {op:'revise';id:string;newId:string;text:string}
   | {op:'trace';run:string}
   | {op:'describe'|'notes'|'export'|'patch'|'resumeLead';id:string}
+  | {op:'answer';ids:string;answer?:string;text?:string}
+  | {op:'always';kind:string;on:boolean}
   | {op:'save';kind:'patch'|'contribution'|'contributionPatch';id:string}
   | {op:'saveCheckedCase';caseSha256:string;format:'json'|'patch'}
   | {op:'lead';id:string;focus?:LeadFocus;message:string;resources:string[];history:{role:string;text:string}[]}

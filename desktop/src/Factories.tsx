@@ -12,7 +12,7 @@ const parts:Record<string,string>={windows:'plans',collectors:'how usage is read
 const kinds:[keyof Changed,string,(id:string)=>string][]=[['added','New agents',called],['removed','No longer there',called],
   ['commands','Runs differently',called],['higher','Higher limits',called],['other','Also different',id=>parts[id]??id]]
 /** What a person has to know before they allow the new version of a pool file. */
-function differences(changed:Changed){
+export function differences(changed:Changed){
   const most=8
   return kinds.flatMap(([kind,title,name])=>{
     const all=changed[kind]
