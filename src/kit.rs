@@ -3,6 +3,7 @@
 //! repaired one would never reach a pool that is already there.
 use crate::{
     peer,
+    queue::improve::newest,
     spec::{Map, digest, read},
     store::{lock, replace, save},
 };
@@ -137,6 +138,11 @@ pub(crate) fn changed(dir: &Path) -> Vec<(&'static str, String)> {
 /// What to tell a person, if anything changed. While an agent works, or
 /// somebody asks an account, all stays as it is until later.
 fn check(dir: &Path, state: &Path, seen: bool) -> Result<Vec<String>> {
+    // The app and an installed Spool are older than what the loop built, and would put
+    // theirs back.
+    if newest::leads(state) {
+        return Ok(vec![]);
+    }
     let path = dir.join(NOTES);
     let mut notes: Notes = match path.is_file() {
         true => read(&path)?,
@@ -258,6 +264,37 @@ mod tests {
 
     fn notes(old: &Old) -> Notes {
         read(&old.dir().join(NOTES)).unwrap()
+    }
+
+    #[test]
+    fn while_the_shift_works_with_a_version_of_the_loop_its_scripts_stay() {
+        let old = Old::new();
+        let state = old.dir().join(".spool");
+        for folder in ["newest", "again", "queue"] {
+            fs::create_dir_all(state.join(folder)).unwrap();
+        }
+        let built = state.join("newest/spool-1234");
+        fs::write(&built, "").unwrap();
+        let built = built.canonicalize().unwrap();
+        let record = serde_json::json!({"stage":"kept","to":built});
+        save(&state.join("newest/record.json"), &record).unwrap();
+        let works = |program: &Path| {
+            let note = serde_json::json!({"program":program});
+            save(&state.join("again/queue.json"), &note).unwrap();
+        };
+        works(&built);
+        let shift = lock(&state.join("queue/worker.lock")).unwrap();
+        assert_eq!(old.renew(), [""; 0]);
+        assert_ne!(old.has("usage.py"), ours("usage.py"));
+        // Somebody started the factory from a release again.
+        works(&old.dir().join("pool.json"));
+        assert_eq!(old.renew().len(), 1);
+        assert_eq!(old.has("usage.py"), ours("usage.py"));
+        // Without a shift nothing needs those of the other version.
+        works(&built);
+        assert!(newest::leads(&state));
+        drop(shift);
+        assert!(!newest::leads(&state));
     }
 
     #[test]

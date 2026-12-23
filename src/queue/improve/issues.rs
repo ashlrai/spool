@@ -581,7 +581,7 @@ fn hear(p: &mut Round) -> Result<bool> {
     let Some((number, job)) = out else {
         return Ok(false);
     };
-    let Some(ended) = p.over(&job)? else {
+    let Some(ended) = p.over(&job, false)? else {
         return Ok(false);
     };
     let area = match ended {

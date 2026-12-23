@@ -143,6 +143,7 @@ impl<'a> See<'a> {
             let retry = Answer::new("retry", "", &["queue", "retry", id]);
             let run = format!("q-{id}");
             out.push(match (status, reason) {
+                ("held", "lost_calls") => continue,
                 // It goes on by itself in any case.
                 ("uncertain", _) if self.book.all_in => continue,
                 ("uncertain", _) if row["until"].as_u64().is_some_and(|end| end > self.at) => {

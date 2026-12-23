@@ -427,6 +427,17 @@ pub fn left_out(pool: &Pool, m: &Mission, mut excluded: Map<String>) -> Map<Stri
 }
 
 /// Why nobody can take a job, for the person who added it.
+#[derive(Debug)]
+pub(crate) struct NoEligibleAction(pub(crate) String);
+
+impl std::fmt::Display for NoEligibleAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NoEligibleAction {}
+
 fn nobody(pool: &Pool, m: &Mission, excluded: Map<String>) -> String {
     let switch = "To switch one on, name it with spool init --connect in a new folder, or take \
                   \"disabled\" from it in pool.json.";
@@ -1144,7 +1155,7 @@ impl Engine<'_> {
         ensure!(pool.actions.contains_key(&name), "unknown proposed action");
         if let Some(reason) = excluded.get(&name) {
             ensure!(pin.is_none(), "{name} cannot take this job now: {reason}");
-            bail!(nobody(pool, self.mission, excluded));
+            bail!(NoEligibleAction(nobody(pool, self.mission, excluded)));
         }
         Ok(Choice {
             why: match pin {
@@ -1647,6 +1658,9 @@ impl Engine<'_> {
             rec.event(dir, "paused", why)?;
             return Ok(None);
         }
+        if self.too_many_lost(attempt, rec)? {
+            return Ok(None);
+        }
         if (role == "reader" || ids.iter().all(|id| !rec.replies.contains_key(id)))
             && !attempt.checkpoint_requested()?
         {
@@ -2015,18 +2029,27 @@ impl Engine<'_> {
                 previous.all_in() == self.permissions.all_in,
                 "resume requires the original --all-in mode"
             );
-            if previous.status != "running" && previous.status != "paused" {
+            if previous.status == "held" {
+                if !previous.worker_recovered(&Ledger::load(self.state)?) {
+                    return Ok(previous);
+                }
+            } else if previous.status != "running" && previous.status != "paused" {
                 return Ok(previous);
             }
             ensure!(
                 !previous.live || self.permissions.live,
                 "resume requires --live"
             );
-            Record {
+            let recovered = previous.status == "held";
+            let mut record = Record {
                 live: self.permissions.live,
                 status: "running".into(),
                 ..previous
+            };
+            if recovered {
+                record.event(dir, "worker_recovered", json!({}))?;
             }
+            record
         };
         // A resume may come after a restart, so its sandbox is tried again too.
         sandbox::prove(self.pool)?;
@@ -2062,8 +2085,7 @@ impl Engine<'_> {
         }
         let action = &self.pool.actions[&rec.action];
         let attempts = action.attempts(self.mission);
-        // A committed rejection and its selected hints are one checkpoint. An
-        // attempt without any usable answer is over as well.
+        // A committed rejection and its selected hints are one checkpoint.
         let over = |rec: &Record, step| {
             rec.events.iter().any(|e| {
                 matches!(

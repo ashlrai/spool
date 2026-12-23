@@ -1934,18 +1934,23 @@ fn a_worker_whose_calls_only_break_off_rests_until_one_job_tries_it_again() {
 }
 
 #[test]
-fn a_crashed_agent_passes_its_job_on_at_once_or_gets_the_next_attempt() {
-    for (workers, second) in [(&["a", "b"][..], "b"), (&["a"], "a")] {
+fn a_crashed_agent_passes_its_job_on_in_the_same_attempt_or_holds_it() {
+    for workers in [&["a", "b"][..], &["a"]] {
         let q = Queue::new();
         q.define("crash", workers);
         let path = q.root().join("crash/m.json");
         let mut m: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        m["attempts"] = json!(2);
+        m["attempts"] = json!(1);
         fs::write(path, m.to_string()).unwrap();
         q.json(&["add", "crash/m.json", "--id", "crash"]);
         q.json(&["work", "--all-in"]);
-        q.status("crash", "verified", 2);
-        assert_eq!(q.calls(), format!("crash a\ncrash {second}\n"));
+        if workers.len() == 2 {
+            q.status("crash", "verified", 2);
+            assert_eq!(q.calls(), "crash a\ncrash b\n");
+        } else {
+            q.status("crash", "held", 1);
+            assert_eq!(q.calls(), "crash a\n");
+        }
         let events = q.events("crash");
         let ended = |e: &&Value| e["event"] == "worker_stopped";
         let why = &events.iter().find(ended).unwrap()["detail"]["why"];
