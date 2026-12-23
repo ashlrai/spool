@@ -302,7 +302,11 @@ def observe(argv):
             elif os.path.isfile(sys.stdin.fileno()):
                 problem = "Standard input is a saved file, not a fresh quota response."
             else:
-                raw = sys.stdin.buffer.read(MAX_BYTES + 1)
+                try:
+                    raw = background(lambda: sys.stdin.buffer.read(MAX_BYTES + 1)).result(timeout=10)
+                except FutureTimeout:
+                    # An idle pipe must not hold the one-shot process open, as with --fetch.
+                    raw = b""
                 problem = None if raw else "No quota response arrived on stdin."
         except (AttributeError, OSError, ValueError):
             problem = "Could not read standard input."

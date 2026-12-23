@@ -513,6 +513,17 @@ class GlmTests(unittest.TestCase):
             },
         )
 
+    def test_idle_stdin_does_not_wait_forever(self):
+        class Pending:
+            def result(self, timeout):
+                raise glm_usage.FutureTimeout(PRIVATE)
+
+        with patch.object(glm_usage, "background", lambda work: Pending()):
+            self.invoke(envelope(SHORT), reason="arrived on stdin")
+            self.invoke(envelope(SHORT), "--summary", reason="arrived on stdin")
+            self.invoke(envelope(SHORT), *MAPS, reason="arrived on stdin")
+        self.stdin.buffer.read.assert_not_called()
+
     def test_terminal_stdin_is_refused_before_waiting_for_input(self):
         self.stdin.isatty.return_value = True
         self.invoke(b"", reason="terminal")
