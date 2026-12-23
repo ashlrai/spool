@@ -86,7 +86,15 @@ class UsageScan:
     def feed(self, chunk):
         if self.found:
             return
-        for byte in chunk:
+        pos = 0
+        while pos < len(chunk):
+            if self.state == 5:
+                # The rest of this line cannot matter. Jump to its end.
+                pos = chunk.find(10, pos)
+                if pos < 0:
+                    return
+            byte = chunk[pos]
+            pos += 1
             if byte == 10:
                 if self.plan == 4:
                     self.found = True
@@ -95,8 +103,6 @@ class UsageScan:
                 self.at = 0
                 self.plan = 0
                 self.gap = False
-                continue
-            if self.state == 5:
                 continue
             if self.state == 0:
                 self.state = 1 if byte in b" \t" else 5

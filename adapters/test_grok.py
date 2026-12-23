@@ -326,6 +326,16 @@ print(commands[tuple(sys.argv[2:])])
                 self.data = data
                 self.steps = 0
 
+            def __len__(self):
+                return len(self.data)
+
+            def find(self, needle, at=0):
+                return self.data.find(needle, at)
+
+            def __getitem__(self, at):
+                self.steps += 1
+                return self.data[at]
+
             def __iter__(self):
                 for byte in self.data:
                     self.steps += 1
@@ -349,6 +359,37 @@ print(commands[tuple(sys.argv[2:])])
         self.assertTrue(json_scan.end())
         self.assertLess(json_head.steps, 32)
         self.assertEqual(json_tail.steps, 0)
+
+    def test_rejected_help_lines_are_jumped_not_walked(self):
+        class Counted:
+            # Counts each byte the scanner touches, by index or by iteration.
+            def __init__(self, data):
+                self.data = data
+                self.steps = 0
+
+            def __len__(self):
+                return len(self.data)
+
+            def find(self, needle, at=0):
+                return self.data.find(needle, at)
+
+            def __getitem__(self, at):
+                self.steps += 1
+                return self.data[at]
+
+            def __iter__(self):
+                for byte in self.data:
+                    self.steps += 1
+                    yield byte
+
+        # A deep help: noise lines, then the plan line at the very end.
+        line = b"  --verbose    Log every tool call with its input and output\n"
+        noise = line * 2048
+        walked = Counted(noise + b"  usage    Show the plan\n")
+        scan = grok.UsageScan()
+        scan.feed(walked)
+        self.assertTrue(scan.done())
+        self.assertLess(walked.steps * 10, len(noise))
 
     def test_help_probes_stop_reading_at_the_flag_line(self):
         class Pipe(io.BytesIO):
