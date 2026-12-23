@@ -595,13 +595,24 @@ impl Queue<'_> {
     }
 
     fn view(&self, e: &Entry, ledger: &Ledger, active: bool) -> Result<Value> {
-        let mut view = serde_json::to_value(e)?;
-        // Only a count. A damaged notes file must not hide the whole queue.
-        if let Ok(notes) = self.notes(&e.id)
+        let mut view = self.bare_view(e, ledger, active)?;
+        self.count_notes(&mut view);
+        Ok(view)
+    }
+
+    /// Only a count. A damaged notes file must not hide the whole queue.
+    fn count_notes(&self, view: &mut Value) {
+        if let Some(id) = view["id"].as_str()
+            && let Ok(notes) = self.notes(id)
             && !notes.is_empty()
         {
             view["notes"] = json!(notes.len());
         }
+    }
+
+    /// A view that has not read the notes.
+    fn bare_view(&self, e: &Entry, ledger: &Ledger, active: bool) -> Result<Value> {
+        let mut view = serde_json::to_value(e)?;
         // Only a call whose agent may still work is in there.
         let call = ledger.pending.get(&e.run);
         view["pending"] = json!(call.is_some());
@@ -645,46 +656,28 @@ impl Queue<'_> {
         let ledger = Ledger::load(self.state)?;
         let (entries, unreadable) = self.entries_at(&Default::default(), Some(&ledger))?;
         let active = self.consumer_active()?;
-        // Without `all`, those that ended longer ago are only counted. While a
-        // call may still be open, the ledger knows more than the receipt.
-        let mut shown: Vec<_> = entries.iter().collect();
-        let ended = |e: &&Entry| e.status.finished() && !e.in_hand(&ledger);
-        let older = if all {
-            0
-        } else {
-            show::latest(&mut shown, |e| ended(e).then_some(e.updated_at))
-        };
-        let shown: BTreeSet<_> = shown.into_iter().map(|e| &e.id).collect();
-        let rows = spread(&entries, |e| {
-            if shown.contains(&e.id) {
-                self.view(e, &ledger, active)
-            } else {
-                Ok(json!({"status":e.status,"units":e.units}))
-            }
-        });
         let mut counts = Map::<usize>::new();
         let mut jobs = Vec::new();
         let mut units = 0u64;
-        for (e, row) in entries.iter().zip(rows) {
-            let row = row?;
-            let key = row["status"].as_str().context("invalid receipt status")?;
+        for view in spread(&entries, |e| self.bare_view(e, &ledger, active)) {
+            let view = view?;
+            let key = view["status"].as_str().context("invalid receipt status")?;
             *counts.entry(key.into()).or_default() += 1;
             units = units
-                .checked_add(row["units"].as_u64().context("invalid units")?)
+                .checked_add(view["units"].as_u64().context("invalid units")?)
                 .context("unit overflow")?;
-            if shown.contains(&e.id) {
-                jobs.push(row);
-            }
+            jobs.push(view);
         }
         let mut report = json!({"version":1,"paused":self.paused()?,"consumer_active":active,"stopping":active && self.stopping()?,"counts":counts,
             "units":units,"unreadable":unreadable});
         report["jobs"] = Value::Array(jobs);
-        advance::inbox::summarize(self, &mut report, |id| {
-            let e = entries.iter().find(|e| e.id == id)?;
-            self.view(e, &ledger, active).ok()
-        })?;
+        advance::inbox::summarize(self, &mut report)?;
         if !all {
-            brief(&mut report, older);
+            brief(&mut report);
+        }
+        // Only now is it clear which jobs are shown.
+        for job in report["jobs"].as_array_mut().into_iter().flatten() {
+            self.count_notes(job);
         }
         self.computers(active, &mut report);
         // The lock, not a leftover report from a previous process, establishes liveness.
@@ -1052,13 +1045,16 @@ impl Queue<'_> {
     }
 }
 
-/// Leaves of each job what tells what to do about it.
-fn brief(report: &mut Value, older: usize) {
+/// Leaves every job that is not finished and the latest that are, each with what
+/// tells what to do about it.
+fn brief(report: &mut Value) {
     let Value::Array(mut jobs) = report["jobs"].take() else {
         return;
     };
     let finished =
         |job: &Value| serde_json::from_value(job["status"].clone()).is_ok_and(Status::finished);
+    let ended = |job: &Value| finished(job).then(|| job["updated_at"].as_u64().unwrap_or(0));
+    let older = show::latest(&mut jobs, ended);
     if older > 0 {
         report["older"] = json!(older);
         report["more"] = json!("spool queue status --all");

@@ -243,11 +243,36 @@ const TAILSCALE: [&str; 2] = [
     "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
 ];
 
+/// The account's own home directory, even when HOME points elsewhere.
+/// macOS terminates the sandboxed Tailscale app when given another HOME.
+#[cfg(unix)]
+fn account_home() -> Option<String> {
+    let out = Command::new("/bin/sh")
+        .args(["-c", "u=$(id -un) && eval \"h=~$u\" && printf %s \"$h\""])
+        .output()
+        .ok()?;
+    let home = String::from_utf8(out.stdout).ok()?;
+    (out.status.success() && Path::new(&home).is_absolute()).then_some(home)
+}
+
+#[cfg(not(unix))]
+fn account_home() -> Option<String> {
+    None
+}
+
+fn tailscale_command(program: &str, args: &[&str]) -> Command {
+    let mut command = Command::new(program);
+    command.args(args);
+    if let Some(home) = account_home() {
+        command.env("HOME", home);
+    }
+    command
+}
+
 /// The first installed program that answers, with its answer.
 fn tailscale(args: &[&str]) -> Option<(&'static str, Value)> {
     TAILSCALE.into_iter().find_map(|program| {
-        let mut command = Command::new(program);
-        command.args(args);
+        let command = tailscale_command(program, args);
         let out = transport::run(command, b"", 5_000, 4 << 20).ok()?;
         Some((program, transport::object(&out.stdout)?))
     })
@@ -298,8 +323,7 @@ fn front(host: &str) -> Option<Front> {
 /// Run a serve change, but stop at once if Tailscale asks for its one-time
 /// approval, which only the network's owner can give on Tailscale's own page.
 fn change(program: &str, args: &[&str]) -> Result<Option<String>> {
-    let mut child = Command::new(program)
-        .args(args)
+    let mut child = tailscale_command(program, args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

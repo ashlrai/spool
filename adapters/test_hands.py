@@ -85,6 +85,9 @@ class HandsTests(unittest.TestCase):
     def refused(self, reason, *options):
         """The agent never starts, and nobody takes that for a wrong answer."""
         done = self.start("pass", options=options, env={"LC_SPOOL_TRACE": "1"})
+        return self.stopped(done, reason)
+
+    def stopped(self, done, reason):
         self.assertEqual((done.returncode, done.stdout), (68, '{"version":1,"status":"worker_stopped","stage":"setup"}'))
         self.assertIsNone(self.seen)
         # Someone who starts the worker by hand reads why.
@@ -368,12 +371,18 @@ pathlib.Path('new.py').write_text('x')
         self.refused("setup failed", "--setup", "touch made.txt; exit 3")
         self.refused("setup failed", "--setup", "no-such-program")
         hang = 'echo $$ > "$HOME/shell"; sleep 60 & echo $! > "$HOME/helper"; wait'
-        step = self.refused("setup took too long", "--setup", hang, "--setup-timeout", "1")
-        self.assertLess(step["end"] - step["at"], 5000)
-        self.assertTrue(self.gone("shell") and self.gone("helper"))
         # The whole call has a limit too.
-        self.refused("setup took too long", "--setup", hang, "--timeout", "1")
-        self.assertTrue(self.gone("shell") and self.gone("helper"))
+        for limit in ("--setup-timeout", "--timeout"):
+            with self.subTest(limit):
+                # On a busy computer the time can be up before setup has begun.
+                for seconds in (1, 5, 25):
+                    done = self.start("pass", options=("--setup", hang, limit, str(seconds)), env={"LC_SPOOL_TRACE": "1"})
+                    if (self.home / "helper").exists():
+                        break
+                step = self.stopped(done, "setup took too long")
+                self.assertLess(step["end"] - step["at"], seconds * 1000 + 4000)
+                self.assertTrue(self.gone("shell") and self.gone("helper"))
+                (self.home / "helper").unlink()
 
     def test_nothing_setup_started_outlives_it(self):
         leave = """pwd > "$HOME/pwd"; sh -c 'trap "" TERM HUP; sleep 1; echo late > sum.py; sleep 60' & echo $! > "$HOME/helper" """

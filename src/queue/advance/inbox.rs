@@ -219,20 +219,21 @@ fn ids(q: &Queue) -> Result<BTreeSet<String>> {
     Ok(names)
 }
 
-/// Adds a row for each plan. `job` finds what is known of its latest job.
-pub(in crate::queue) fn summarize(
-    q: &Queue,
-    summary: &mut Value,
-    job: impl Fn(&str) -> Option<Value>,
-) -> Result<()> {
+pub(in crate::queue) fn summarize(q: &Queue, summary: &mut Value) -> Result<()> {
     let mut plans = Map::new();
+    let jobs: Map<_> = summary["jobs"]
+        .as_array()
+        .context("missing jobs")?
+        .iter()
+        .filter_map(|j| Some((j["id"].as_str()?.to_owned(), j)))
+        .collect();
     for id in ids(q)? {
         let Ok(t) = ticket(q, &id) else {
             plans.insert(id, json!({"status":"invalid"}));
             continue;
         };
         let mut row = t.report();
-        if let Some(job) = t.progress.job.as_deref().and_then(&job) {
+        if let Some(job) = t.progress.job.as_ref().and_then(|name| jobs.get(name)) {
             row["job_status"] = job["status"].clone();
             if let (Some(spent), Some(units)) = (t.progress.promoted_units, job["units"].as_u64()) {
                 row["units"] = json!(spent.saturating_add(units));

@@ -536,6 +536,39 @@ fn a_note_reads_the_steps_of_a_call_once() {
 }
 
 #[test]
+#[cfg(unix)]
+fn a_note_reads_no_old_file_that_the_job_does_not_have() {
+    let f = Factory::new();
+    fs::write(f.root().join("answer"), "wrong\n").unwrap();
+    fs::write(f.root().join("app/ahead"), CODE).unwrap();
+    let path = f.root().join("app/mission.json");
+    let only_code = fs::read_to_string(&path).unwrap();
+    let mut both: Value = serde_json::from_str(&only_code).unwrap();
+    both["files"] = json!(["ahead", "code"]);
+    both["writable"] = json!(["ahead", "code"]);
+    fs::write(&path, both.to_string()).unwrap();
+    f.work("app", "one");
+    fs::write(&path, only_code).unwrap();
+    let old = f.root().join(".spool/queue/jobs/one/source/ahead");
+    fs::remove_file(&old).unwrap();
+    let made = Command::new("mkfifo").arg(&old).status().unwrap();
+    assert!(made.success());
+    let (read, reads) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        // This opens when somebody reads, who then waits until it is counted.
+        while let Ok(_to) = fs::OpenOptions::new().write(true).open(&old) {
+            if read.send(()).is_err() {
+                return;
+            }
+        }
+    });
+    f.work("app", "two");
+    let note = &f.goals()[1];
+    assert!(note.contains("Recorded by Spool"), "{note}");
+    assert_eq!(reads.try_iter().count(), 0);
+}
+
+#[test]
 fn a_note_names_the_agent_when_an_undone_edit_has_no_name() {
     let f = Factory::new();
     fs::write(f.root().join("answer"), "wrong\n").unwrap();

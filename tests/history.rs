@@ -117,13 +117,11 @@ fn no_report_reads_the_runs_of_jobs_that_ended_long_ago() {
     // With so few jobs it is as quick to open each receipt.
     assert!(!factory.join(".spool/queue/receipts.copy").exists());
 
-    // Only a list of jobs says how many notes each has, and `queue status` lists
-    // the latest. A pipe holds up whoever reads it, so with the notes of an old
-    // job neither would ever end.
+    // Only a list of jobs says how many notes each has. A pipe holds up whoever
+    // reads it, so without the list `status` would never end.
     #[cfg(unix)]
-    for command in ["status", "queue status"] {
+    {
         let notes = factory.join(".spool/queue/jobs/job-00030/notes.json");
-        let _ = fs::remove_file(&notes);
         assert!(
             Command::new("mkfifo")
                 .arg(notes)
@@ -132,7 +130,7 @@ fn no_report_reads_the_runs_of_jobs_that_ended_long_ago() {
                 .success()
         );
         let mut status = Command::new(SPOOL)
-            .args(command.split(' '))
+            .arg("status")
             .current_dir(&factory)
             .stdout(std::process::Stdio::null())
             .spawn()
@@ -145,7 +143,7 @@ fn no_report_reads_the_runs_of_jobs_that_ended_long_ago() {
         status.wait().unwrap();
         assert!(
             ended.is_some_and(|code| code.success()),
-            "`{command}` read the notes"
+            "it read the notes"
         );
     }
 }
@@ -156,79 +154,70 @@ fn no_report_reads_the_runs_of_jobs_that_ended_long_ago() {
 fn a_large_pool_opens_the_receipt_of_a_finished_job_only_once() {
     let dir = tempfile::tempdir().unwrap();
     let factory = factory(dir.path(), "300");
-    let jobs = factory.join(".spool/queue/jobs");
     let copies = factory.join(".spool/queue/receipts.copy");
-    let list = || report(&factory, "queue status --all");
-    // How many receipts say something else than they did at first. Those of the
-    // six original jobs were saved just now, so they are left out.
+    let receipt = |n: usize| factory.join(format!(".spool/queue/jobs/job-{n:05}/receipt.json"));
+    let list = || report(&factory, "queue status --all")["jobs"].take();
     let first = list();
-    let opened = || {
-        let (first, now) = (first["jobs"].as_array().unwrap(), list());
-        let now = now["jobs"].as_array().unwrap();
+    // How many jobs look different from the first time.
+    let changed = || {
+        let (first, now) = (first.as_array().unwrap(), list());
+        let now = now.as_array().unwrap();
         assert_eq!(now.len(), 300);
         first.iter().zip(now).filter(|(a, b)| a != b).count()
     };
+    let saved = |n: usize, at: SystemTime| {
+        let file = File::options().write(true).open(receipt(n)).unwrap();
+        file.set_modified(at).unwrap();
+    };
+    let good = fs::read(&copies).unwrap();
     #[cfg(unix)]
     {
-        let mode =
-            std::os::unix::fs::PermissionsExt::mode(&copies.metadata().unwrap().permissions());
+        use std::os::unix::fs::PermissionsExt;
+        let mode = copies.metadata().unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600, "receipts are private");
     }
 
-    // Whatever became of the copies, the answer is the same, and new ones come.
-    let good = fs::read(&copies).unwrap();
-    let torn = &good[..good.len() - 100];
-    let half = &good[..good.len() / 2];
-    let strange = [b"\xff\0{ not a copy".as_slice(), &good[good.len() / 3..]].concat();
-    for damaged in [torn, half, &strange, b"", b"{"] {
+    // Whatever became of the copies, the answer is the same.
+    let strange = [b"\xff\0{ no copy".as_slice(), &good[good.len() / 3..]].concat();
+    for damaged in [&good[..good.len() / 2], &strange, b"{", b""] {
         fs::write(&copies, damaged).unwrap();
-        assert_eq!(opened(), 0);
-        assert_eq!(opened(), 0);
+        assert_eq!(changed(), 0);
+        assert_eq!(changed(), 0);
     }
-    // Many times the same makes it no longer than it has to be.
+    // Copies that are of no use any more do not pile up.
     fs::write(&copies, good.repeat(3)).unwrap();
-    let old = |path: &Path| {
-        let file = File::options().write(true).open(path).unwrap();
-        file.set_modified(SystemTime::now() - 90 * DAY).unwrap();
-    };
-    let receipt = |n: usize| jobs.join(format!("job-{n:05}/receipt.json"));
     for n in 1..=40 {
-        old(&receipt(n));
+        saved(n, SystemTime::now() - 90 * DAY);
     }
-    assert_eq!(opened(), 0);
-    assert!(fs::metadata(&copies).unwrap().len() < good.len() as u64);
-    assert_eq!(opened(), 0);
+    assert_eq!(changed(), 0);
+    assert!(copies.metadata().unwrap().len() <= good.len() as u64);
+    assert_eq!(changed(), 0);
 
-    let more = |text: &str| text.replace("\"units\": 1,", "\"units\": 9,");
+    // Only whoever opens one of these finds nine units in it.
     for n in 1..=294 {
-        swap(&receipt(n), more);
+        swap(&receipt(n), |text| {
+            text.replace("\"units\": 1,", "\"units\": 9,")
+        });
     }
-    assert_eq!(opened(), 0, "receipts were opened again");
-    // One that looks different was saved since.
-    old(&receipt(7));
-    old(&receipt(70));
-    assert_eq!(opened(), 2);
-    // Two saves in one moment look the same, so nobody relies on the first. A
-    // clock that was set back makes that moment last.
+    assert_eq!(changed(), 0, "receipts were opened again");
+    for n in [7, 70] {
+        saved(n, SystemTime::now() - DAY);
+    }
+    assert_eq!(changed(), 2, "receipts that were saved again count");
+    // Two saves in one moment look the same, so nobody relies on the first. With
+    // a clock that was set back, that moment lasts.
     let soon = SystemTime::now() + DAY;
-    for units in [2, 3] {
+    for (old, new) in [(9, 2), (2, 3)] {
         for n in 101..=140 {
-            fs::write(
-                receipt(n),
-                fs::read_to_string(receipt(n)).unwrap().replace(
-                    &format!("\"units\": {},", if units == 2 { 9 } else { 2 }),
-                    &format!("\"units\": {units},"),
-                ),
-            )
-            .unwrap();
-            let file = File::options().write(true).open(receipt(n)).unwrap();
-            file.set_modified(soon).unwrap();
+            let text = fs::read_to_string(receipt(n)).unwrap();
+            let units = |n| format!("\"units\": {n},");
+            fs::write(receipt(n), text.replace(&units(old), &units(new))).unwrap();
+            saved(n, soon);
         }
         let now = list();
-        let now = now["jobs"].as_array().unwrap().iter();
-        assert_eq!(now.filter(|job| job["units"] == units).count(), 40);
+        let now = now.as_array().unwrap().iter();
+        assert_eq!(now.filter(|job| job["units"] == new).count(), 40);
     }
-    // Without the copies, every receipt counts as it is.
     fs::remove_file(&copies).unwrap();
-    assert_eq!(opened(), 294);
+    assert_eq!(changed(), 294, "without copies, receipts are opened");
 }

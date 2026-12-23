@@ -184,15 +184,8 @@ pub(crate) fn trace(record: &Record, alive: bool) -> (Vec<Call>, Vec<Mark>) {
                     call.elapsed_ms = call.elapsed_ms.or(detail["elapsed_ms"].as_u64());
                 }
             }
-            "check" => mark(
-                if detail["passed"] == true {
-                    "passed"
-                } else {
-                    "failed"
-                },
-                None,
-                None,
-            ),
+            "check" if detail["passed"] == true => mark("passed", None, None),
+            "check" => mark("failed", None, None),
             "handoff" => mark("handoff", text("writer"), text("original_writer")),
             "paused" => mark("paused", None, None),
             _ => {}
@@ -321,20 +314,18 @@ pub fn run(state: &Path, options: &Options) -> Result<Value> {
 /// For a person: who is at work, then how the calls ended.
 pub fn table(report: &Value) -> String {
     let (mut work, mut done) = (vec![], vec![]);
-    let mut failed: Option<(Option<u64>, String)> = None;
+    let mut failed = None;
     let as_of = report["as_of"].as_u64().unwrap_or_default();
     for run in report["runs"].as_array().into_iter().flatten() {
         let job = run["job"].as_str().or(run["run"].as_str());
         for call in run["calls"].as_array().into_iter().flatten() {
-            let mut row = json!({"agent":call["worker"], "job":job});
             if call["end"].is_null() {
                 let start = call["start"].as_u64().unwrap_or(as_of);
-                row["for_seconds"] = json!(as_of.saturating_sub(start));
-                work.push(row);
+                let seconds = as_of.saturating_sub(start);
+                work.push(json!({"agent":call["worker"], "job":job, "for_seconds":seconds}));
             } else {
-                row["ended_at"] = call["end"].clone();
-                row["outcome"] = call["outcome"].clone();
-                row["took_ms"] = call["elapsed_ms"].clone();
+                let row = json!({"agent":call["worker"], "job":job, "ended_at":call["end"],
+                    "outcome":call["outcome"], "took_ms":call["elapsed_ms"]});
                 if let Some(why) = call["why"].as_str() {
                     let agent = call["worker"].as_str().unwrap_or_default();
                     let id = run["run"].as_str().unwrap_or_default();
@@ -348,9 +339,8 @@ pub fn table(report: &Value) -> String {
     done.sort_by_key(|row| Reverse(row["ended_at"].as_u64()));
     let mut shown = json!({"at_work":work, "done_lately":done,
         "older":report["older"], "more":report["more"]});
-    let unreadable = report["unreadable"].as_u64().unwrap_or_default();
-    if unreadable > 0 {
-        shown["unreadable_runs"] = json!(unreadable);
+    if report["unreadable"].as_u64() > Some(0) {
+        shown["unreadable_runs"] = report["unreadable"].clone();
     }
     if let Some((_, told)) = failed {
         shown["last_failure"] = json!(told);
