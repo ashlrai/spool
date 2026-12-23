@@ -117,7 +117,7 @@ pub fn ask(p: &mut Round) -> Result<bool> {
     let mut piles: BTreeMap<(Vec<String>, bool), Vec<usize>> = BTreeMap::new();
     for (index, change) in p.progress.log.iter().enumerate() {
         if change.unread() {
-            let pile = piles.entry((p.judges(&change.by), change.again));
+            let pile = piles.entry((p.judges(&change.by), change.first_judge.is_some()));
             pile.or_default().push(index);
         }
     }
@@ -231,11 +231,13 @@ pub fn hear(p: &mut Round) -> Result<bool> {
                 change.judged_by.clone_from(&by);
                 change.fault = Some(fault).filter(|f| !f.is_empty());
                 faults.0 += usize::from(change.fault.is_some());
-            } else if began && change.again {
+            } else if began && change.first_judge.is_some() {
                 change.why = Some(UNFINISHED.into());
             } else {
-                change.again |= began;
-                change.judge = None;
+                let judge = change.judge.take();
+                if began {
+                    change.first_judge = judge;
+                }
             }
         }
         p.save()?;
