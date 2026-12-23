@@ -19,6 +19,7 @@ mod hands;
 mod health;
 mod help;
 mod holdings;
+mod inbox;
 mod init;
 mod integrations;
 mod kit;
@@ -42,6 +43,7 @@ mod prove;
 mod providers;
 mod queue;
 mod quota;
+mod rehearsal;
 mod remote;
 mod report;
 mod sandbox;
@@ -205,6 +207,10 @@ enum Command {
     },
     /// Run a program as the right account for this repository.
     As(accounts::As),
+    /// See what waits for you, and answer it.
+    Inbox(inbox::Options),
+    /// Ask whoever runs this factory, and go on meanwhile.
+    Ask(inbox::Asked),
     /// See what every agent is doing and how its recent calls ended.
     Activity(activity::Options),
     /// See new models and try them before they get work.
@@ -607,6 +613,9 @@ fn app(cli: Cli) -> Result<Value> {
     if let Command::Words { action } = cmd {
         return words::run(action, state);
     }
+    if let Command::Ask(asked) = cmd {
+        return inbox::ask(state, asked);
+    }
     let mut pool: Pool = read(&path)?;
     pool.validate()?;
     if let Command::Bus(options) = cmd {
@@ -634,6 +643,9 @@ fn app(cli: Cli) -> Result<Value> {
         return models::run(&pool, state, options);
     }
     models::attach(&mut pool, state)?;
+    if let Command::Inbox(options) = cmd {
+        return inbox::run(&pool, state, &path, options);
+    }
     if let Command::News { action } = cmd {
         return news::run(&pool, state, action);
     }
@@ -963,6 +975,7 @@ fn serve() -> std::process::ExitCode {
             options.table.then_some(overview::table)
         }
         Some(Command::Activity(_)) if person => Some(activity::table),
+        Some(Command::Inbox(_)) if person => Some(inbox::text),
         // These go into a file as they are.
         Some(Command::Schema { .. } | Command::Mcp(_)) if person => Some(|out| format!("{out:#}")),
         Some(Command::Community {

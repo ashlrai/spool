@@ -97,6 +97,7 @@ const reasons:[RegExp,string,string?][]=[
   [/billing_mismatch/,'Its billing does not match','Correct the billing of its group in the pool file.'],
   [/target_unconfirmed|--live/,'Its computer is not confirmed','Check now asks it.'],
   [/probe_unsupported/,'It has no check'],
+  [/does not understand$/,'','It goes on by itself once a new version of one of the two fits.'],
   [/inventory_unknown/,'Its models could not be listed'],
   [/probe_failed|invalid_probe/,'The last check failed','Choose Check now to try again.'],
 ]
@@ -112,7 +113,7 @@ export function why(s:Snapshot,id:string,w:Worker,state=workerState(s,id,w)):[st
 }
 function reasonOf(said:string):[string?,string?]{
   const [,text,help]=reasons.find(([sign])=>sign.test(said))??[,said?pretty(said):undefined]
-  return [text,help]
+  return [text||said,help]
 }
 /** Why an allowance has no number now. */
 export const unread=(r:Reading)=>reasonOf(r.error??(r.expired?'expired':'stale observation'))[0]!

@@ -9,6 +9,7 @@ import { Empty, IconButton, Mark, WorkerMark } from './ui'
 import { find, manner, obstacle, order, Picker, useAsked, Who } from './Picker'
 import { kinds, openTrace } from './Trace'
 import { Markdown } from './Reading'
+import { Inbox } from './Inbox'
 
 /** Opens the leader and gives this part of it, at once, so what is typed next goes there. */
 export function leaderPart(app:App,id:'leader-message'|'leader-model'){flushSync(()=>app.setPanel(true));return document.getElementById(id)}
@@ -158,6 +159,7 @@ export function Leader({app,state,close}:{app:App;state:LayoutState;close:()=>vo
       <IconButton text="Reload conversation" icon={RefreshCw} run={()=>app.pullHistory().catch(app.report)} disabled={!app.session?.access.trusted}/>
       <IconButton text="Close leader" icon={X} run={close}/>
     </div>
+    <Inbox app={app} first/>
     <div className="thread" ref={ref} onScroll={e=>{follows.current=Math.abs(e.currentTarget.scrollTop-place())<32}}>
       {app.history.unreadable>0&&<p className="caption warn">{app.history.unreadable===1?'1 answer':app.history.unreadable+' answers'} could not be read.</p>}
       {shown.length>0&&app.history.turns.length>4&&<button className="link" onClick={()=>setAll(!all)}>{all?'Show only recent questions':'Show earlier questions'}</button>}
@@ -166,7 +168,7 @@ export function Leader({app,state,close}:{app:App;state:LayoutState;close:()=>vo
       {shown.filter(t=>t.id!==app.pending?.id).map(t=><Reply app={app} key={t.id} turn={t}/>)}
       {app.pending&&<Growing app={app} key={app.pending.id} grew={follow}/>}
     </div>
-    <div className="composeArea">
+    {app.session?.access.trusted&&<div className="composeArea">
       {ready&&!app.sending&&!input&&prompts.length>0&&<div className="suggestions">{prompts.map(t=><button key={t} onClick={()=>{setInput(t);box.current?.focus()}}>{t}</button>)}</div>}
       {ready&&shown.length>0&&<label className="inlineCheck"><input type="checkbox" checked={useContext} onChange={e=>setContext(e.target.checked)}/>Include up to 4 recent questions and answers{app.history.turns.some(t=>t.focus)&&' (excludes message reviews)'}</label>}
       {asked.gone&&<p className="caption">{asked.gone} is no longer offered, so {who?who.m.name+' answers':'Spool picks'}.</p>}
@@ -183,7 +185,7 @@ export function Leader({app,state,close}:{app:App;state:LayoutState;close:()=>vo
           <button className="send" aria-label="Send message" onClick={send} disabled={!input.trim()||app.sending}><ArrowUp size={18}/></button>
         </div>
         {picking&&<Picker app={app} state={state} asked={asked} near={picking} close={picked}/>}
-      </div>:<button className="btn wideButton" onClick={pickRoute}><ListRestart size={16}/>{app.session?.access.trusted?'Set up a leader':'Review access'}</button>}
+      </div>:<button className="btn wideButton" onClick={pickRoute}><ListRestart size={16}/>Set up a leader</button>}
       {ready&&<details className="disclosure">
         <summary>{next.length?next[0]+' answers.':'Nobody can answer now.'}{next[1]&&' Then '+next[1]+'.'} Data on your fleet and any notes you share with a team go along. <span className="link">Details</span></summary>
         {who&&<p>Nobody else gets it, even if {next[0]} cannot answer.</p>}
@@ -193,6 +195,6 @@ export function Leader({app,state,close}:{app:App;state:LayoutState;close:()=>vo
         <p>Fleet data is how many jobs are in which state, your agents and accounts by name, who can work now, what is left of each limit and what is new in your tools.</p>
         <p>Team sharing may add project notes, pending leader handoffs and a network summary.</p>
         <p>No code, goals, commands, paths or computer names are in it, unless your notes say them.</p></details>}
-    </div>
+    </div>}
   </aside>
 }
