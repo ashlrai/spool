@@ -725,6 +725,29 @@ fn a_full_disk_stays_cleaning_when_another_sweep_is_already_at_work() {
 }
 
 #[test]
+fn a_full_disk_keeps_to_the_next_sweep_while_another_is_at_work() {
+    let place = Place::new();
+    place.stand_ins();
+    let disk = json!({"left":GIB,"frees":0,"busy":true,"checks":0,"leftovers":0});
+    place.write("disk-local.json", disk.to_string());
+    place.disk("studio", 500, 0);
+    place.add("mine", "here");
+    let mut shift = place.work(&["--for-seconds", "120"]);
+    let sweeps = || {
+        place.sweeps().iter().filter(|line| line.starts_with("local ")).count()
+    };
+    until("sweep", || sweeps() == 1);
+    // The disk is read every minute, but the next sweep is due in five.
+    thread::sleep(Duration::from_secs(65));
+    assert_eq!(sweeps(), 1, "{:?}", place.sweeps());
+    let text = fs::read_to_string(place.path("pool/.spool/queue/storage.json")).unwrap();
+    let told: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(told["local"]["status"], "cleaning", "{told}");
+    place.json("pool", &["queue", "stop"]);
+    assert!(shift.wait().unwrap().success());
+}
+
+#[test]
 fn a_full_disk_that_could_not_be_cleaned_says_that_cleaning_failed() {
     let place = Place::new();
     place.stand_ins();
