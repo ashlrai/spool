@@ -44,7 +44,7 @@ const job=(i:number,status:string,ago:number,more:Partial<Job>={}):Job=>{
     pending:false,binding:sha(i),candidate_sha256:null,evidence_recorded:false,learned:false,reason:null,...more}
 }
 const running=Array.from({length:7},(_,i)=>job(i,'running',30+i*50,{writer:pick(writers,i),units:1,calling:i===5?undefined:{workers:[pick(writers,i)],role:i%4===3?'reader':'writer',step:1+i%2,at:now-40-i*70}}))
-const waiting=Array.from({length:9},(_,i)=>job(7+i,'queued',20+i*8,{why:i%3?'Waits for opus, which is busy but should deliver in about '+(1+i)+' min, sooner than qwen, which is free (4 min).':'Everyone who may do it is busy.'}))
+const waiting=Array.from({length:9},(_,i)=>job(7+i,'queued',20+i*8,{why:i%3?'Waits for opus, which is busy but should deliver in about '+(1+i)+' min, sooner than qwen, which has room (4 min).':'Everyone who may do it is busy.'}))
 const over=Array.from({length:70},(_,i)=>job(20+i,i%11===4?'failed':'verified',90+i*i*22,{writer:pick(writers,i*5+2),units:1+i%3,candidate_sha256:i%11===4?null:sha(i),evidence_recorded:true}))
 const jobs=[...running,...waiting,job(16,'held',400,{writer:'agy',units:2,reason:'execution_error'}),{...job(17,'verified',700,{writer:'opus',units:2,notes:2}),id:'fix-the-rounding-of-totals'},...over]
 const solo=Object.fromEntries(Object.keys(workers).map(writer=>[writer,{readers:[],writer}]))
@@ -170,7 +170,7 @@ function answer(r:Operation):unknown{
   switch(r.op){
     case 'bootstrap':return {name:'Workshop',file:'/work/workshop/pool.json',token:'a'.repeat(64),access:{trusted:true,allIn:true,autoRefresh:false,monitorCompute:true,rolling:[]},maintenance:sha(2)}
     case 'catalog':return {open:2,covered:1,challenges:['open','open','covered'].map((status,i)=>({id:'case-'+i,title:['An empty list','A very long line','Two equal names'][i],description:'What a reader of tables does with it.',goal:'Say what is wrong instead of failing.',status}))}
-    case 'history':return {unreadable:0,turns:[{id:'t1',message:'What should run next?',answer:'Nine jobs wait, most of them for Claude Opus. **Grok** and **Qwen** are free, so let them take the small ones.',at:now-900,action:'status',writer:'opus',units:1,handoffs:0,status:'verified',resume:null}]}
+    case 'history':return {unreadable:0,turns:[{id:'t1',message:'What should run next?',answer:'Nine jobs wait, most of them for Claude Opus. **Grok** and **Qwen** have room, so let them take the small ones.',at:now-900,action:'status',writer:'opus',units:1,handoffs:0,status:'verified',resume:null}]}
     case 'snapshot':return snapshot
     case 'activity':return activity
     case 'trace':return trace(r.run)

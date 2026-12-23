@@ -18,8 +18,9 @@ export type Spending = {
   per_landed_change:Row|null; days:(Row&{day_start:number})[]|null
 }
 const paid = Object.keys(kinds) as (keyof typeof kinds)[]
-/** At API prices, whoever paid. A computer of your own costs nothing, and what has no price is unknown. */
-const cost = (r:Row)=>paid.some(k=>r[k])?paid.reduce((n,k)=>n+(r[k]??0),0):r.unpriced_calls?null:0
+/** At API prices, whoever paid. Nobody sends a bill for work on your own computer, and it still takes memory, power and time. */
+const own = (r:Row)=>!r.unpriced_calls&&!paid.some(k=>r[k])
+const cost = (r:Row)=>paid.some(k=>r[k])?paid.reduce((n,k)=>n+(r[k]??0),0):null
 export const short = (n:number)=>n<100_000?formatNum(n):n.toLocaleString('en-US',{notation:'compact',maximumFractionDigits:1})
 const lines = (r:Row)=>r.per_finished_added_lines==null?null:'+'+formatNum(r.per_finished_added_lines)+' −'+formatNum(r.per_finished_removed_lines??0)
 
@@ -38,7 +39,7 @@ export function spent(calls:Pick<ActivityCall,'end'|'tokens'|'micro_usd'|'billin
 function answer(s:Spending,when:string){
   const {total}=s, [first,...rest]=phrases(total)
   if(first)return [first[0].toUpperCase()+first.slice(1),'For the work of '+when+(total.included_micro_usd||total.credit_micro_usd?', at API prices.':'.')+(rest.length?' Also '+rest.join(' and ')+'.':'')]
-  if(!total.unpriced_calls)return ['$0, all on your own computers','For the work of '+when+'.']
+  if(own(total))return [(total.tokens?short(total.tokens)+' tokens':'All')+' on your own computers','For the work of '+when+'. No bill comes for it, but it takes memory, power and time.']
   return [total.tokens?short(total.tokens)+' tokens, without a price':'Nobody told what it cost','For the work of '+when+'.']
 }
 
@@ -88,7 +89,7 @@ function Where({spend,snapshot}:{spend:Spending}&Pick<ReportProps,'snapshot'>){
     <div className="tableWrap"><table className="spendRows" aria-label={tables[by]}>
       <thead><tr><th scope="col">{tables[by].slice(0,-1)}</th><th scope="col">{priced?'Cost':'Tokens'}</th>{cells.map(([name])=><th scope="col" key={name}>{name}</th>)}</tr></thead>
       <tbody>{rows.slice(0,shown).map(([id,name,r])=><tr key={id}><td>{name}</td>
-        <td><div className="barCell"><MetricBar value={Math.max(0,size(r))*100/most}/><b>{size(r)<0?'—':show(size(r))}</b></div></td>
+        <td><div className="barCell"><MetricBar value={Math.max(0,size(r))*100/most}/><b>{size(r)>=0?show(size(r)):own(r)?'Local':'—'}</b></div></td>
         {cells.map(([name,of])=><td key={name}>{of(r)??'—'}</td>)}</tr>)}</tbody></table></div>
     {more(rows.length)}
   </section>

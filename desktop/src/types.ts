@@ -87,7 +87,7 @@ export type Snapshot = {
   teammates?:Record<string,Teammate>
 }
 /** An agent with a computer of its own. Its state comes only from what it left, and `seen` says what that was. */
-export type Teammate = {kind:string;state:'working'|'waits'|'free'|'unseen';seen_at?:number;seen?:string;url?:string
+export type Teammate = {kind:string;state:'working'|'waits'|'idle'|'unseen';seen_at?:number;seen?:string;url?:string
   asks?:string;open:{number:number;title:string;url:string}[];checked_at?:number;failed?:string}
 export type PhonePolicy = {start:boolean;leaders:string[]}
 export type PhoneStatus = {policy:PhonePolicy|null;running:boolean;error:string|null;address:string|null;pairing_expires_at:number|null

@@ -142,7 +142,7 @@ impl Seen {
             _ if !since(WEEK) => "unseen",
             Some(sign) if sign.asks.is_some() => "waits",
             _ if !self.open.is_empty() && since(DAY) => "working",
-            _ => "free",
+            _ => "idle",
         }
     }
 }

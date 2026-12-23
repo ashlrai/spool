@@ -159,7 +159,7 @@ job if not. Two other ways:
   [readings of its limits](usage.md#devin-from-another-source). On-demand credits can still be charged
   when a plan runs out, so check that setting with Devin.
 - `--devin-preview UID` with `--follow-models` tries another model for as long as
-  it is free.
+  Devin lists it as free.
 
 Its models sometimes think for minutes and end without a word. The worker then asks for
 the answer once more in the same session, so that the thinking is not lost.

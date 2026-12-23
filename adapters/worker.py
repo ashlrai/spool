@@ -2294,8 +2294,8 @@ def local_inventory(args):
 
 def grok_signed_out(args):
     """Grok's desktop apps keep their own sign-in, so an installed CLI often has
-    none. A call would then end without an answer. Listing models is free and
-    says so. Only that exact sentence counts."""
+    none. A call would then end without an answer. Listing models asks
+    none and says so. Only that exact sentence counts."""
     result = subprocess.run(
         cli_argv(["grok", "models"]),
         env={"HOME": key("HOME"), "PATH": key("PATH"), "LC_ALL": "en_US.UTF-8"},

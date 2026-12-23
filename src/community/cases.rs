@@ -320,7 +320,7 @@ impl Challenge {
             }
             Turn => {
                 return format!(
-                    "Workers A and B are both free, and A's plan ends first. A passed its last c \
+                    "Workers A and B both have room, and A's plan ends first. A passed its last c \
                      tries at this kind of job in a minutes each, and B its last d tries in b \
                      minutes each (a and b are 1..250, c and d are 1..8). Let m be the mean of all \
                      these tries, (a*c + b*d)/(c + d). Spool counts one more try of m minutes for \

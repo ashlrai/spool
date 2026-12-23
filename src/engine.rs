@@ -824,7 +824,7 @@ impl Engine<'_> {
             work: costs.ms[id],
             until: at + still.div_ceil(1000),
             why: format!(
-                "Waits for {}, which is busy but should deliver in about {}, sooner than {}, which is free: {good} such jobs succeeded at about {slow} each.",
+                "Waits for {}, which is busy but should deliver in about {}, sooner than {}, which has room: {good} such jobs succeeded at about {slow} each.",
                 called(self.pool, id, ledger),
                 long(done),
                 called(pool, free, ledger)

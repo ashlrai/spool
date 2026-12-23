@@ -140,7 +140,7 @@ spool teammates --refresh
 | --- | --- |
 | **working** | A sign of the last day, and an open pull request or an issue it took |
 | **waits** | Its last comment begins with `Waiting for` |
-| **free** | A sign of the last seven days, and nothing open |
+| **idle** | A sign of the last seven days, and nothing open |
 | **unseen** | Nothing in the last seven days |
 
 A sign is something it left itself: a branch that begins with its name and a slash, such as

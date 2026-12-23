@@ -117,7 +117,7 @@ fn each_is_what_it_left_on_github() {
     let states = ["dot", "instinct", "bots", "dev", "duet", "old"].map(|name| pick(name, "state"));
     assert_eq!(
         json!(states),
-        json!(["working", "waits", "free", "working", "unseen", "unseen"])
+        json!(["working", "waits", "idle", "working", "unseen", "unseen"])
     );
     // The merge of somebody else a moment ago is nothing the dot did.
     assert_eq!(pick("dot", "seen"), "Pushed to #5");
@@ -178,7 +178,7 @@ fn a_file_of_its_own_is_a_sign_too_and_the_app_gets_it() {
     let duet = &with["teammates"]["duet"];
     assert_eq!(
         (&duet["state"], &duet["seen"]),
-        (&json!("free"), &json!("Wrote in its file"))
+        (&json!("idle"), &json!("Wrote in its file"))
     );
     assert!(
         !place.root().join("asked").exists(),

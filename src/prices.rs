@@ -96,7 +96,7 @@ impl Bill {
             used.model = used.model.or_else(|| self.model.clone());
             cost(&used, at).ok()
         });
-        // A computer of your own takes no money for a token.
+        // Nobody sends a bill for a token of your own computer. It takes memory, power and time.
         let paid = self.billing.as_deref().filter(|who| *who != "local");
         self.micro_usd = paid.and_then(|_| costs.sum());
     }

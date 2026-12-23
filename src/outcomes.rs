@@ -515,7 +515,7 @@ impl History {
         picked
     }
 
-    /// Something new for one job in a few, from who is free and costs nothing extra: the
+    /// Something new for one job in a few, from who has room and needs no more money: the
     /// action, the pool in which its worker does it that way, and why.
     pub(crate) fn untried(
         &self,
@@ -1138,7 +1138,7 @@ mod tests {
             assert_eq!(
                 found.why,
                 "Waits for fast, which is busy but should deliver in about 37 s, sooner than \
-                 slow, which is free: 4 of 4 such jobs succeeded at about 100 s each."
+                 slow, which has room: 4 of 4 such jobs succeeded at about 100 s each."
             );
             // It decides again once that call took so long that slow would win.
             let spare = costs.ms["slow"] - costs.ms["fast"];
