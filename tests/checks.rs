@@ -1561,6 +1561,25 @@ fn a_first_plan_ignores_workflow_install_flags_with_values() {
     assert_eq!(said["checks"][0]["first"], "npm ci");
 }
 
+#[test]
+fn a_first_plan_prepares_node_packages_for_direct_js_tools() {
+    let package = json!({"devDependencies":{"eslint":"1"}});
+    let repo = Repo::plain(&[
+        ("package.json", &package.to_string()),
+        ("package-lock.json", "{}\n"),
+        ("pyproject.toml", "[tool.pytest.ini_options]\n"),
+        (
+            ".github/workflows/ci.yml",
+            "steps:\n  - run: |\n      eslint .\n      vitest run\n",
+        ),
+    ]);
+    let (ok, said) = repo.check(&["--write", "--list"]);
+    assert!(ok, "{said}");
+    assert_eq!(ids(&said), ["eslint", "vitest-run", "pytest"]);
+    assert_eq!(said["checks"][0]["first"], "npm ci");
+    assert_eq!(said["checks"][1]["first"], "npm ci");
+}
+
 fn holding(repo: &Repo) {
     repo.write("hold.sh", &repo.hold());
 }

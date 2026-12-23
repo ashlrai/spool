@@ -305,7 +305,8 @@ fn manifest(program: &str) -> &'static str {
     match program {
         "cargo" => "Cargo.toml",
         "go" | "staticcheck" | "golangci-lint" => "go.mod",
-        "npm" | "npx" | "pnpm" | "yarn" | "bun" | "bunx" | "node" => "package.json",
+        "npm" | "npx" | "pnpm" | "yarn" | "bun" | "bunx" | "node" | "eslint" | "tsc"
+        | "prettier" | "vitest" | "jest" | "mocha" => "package.json",
         "make" => "Makefile",
         _ => "pyproject.toml",
     }
