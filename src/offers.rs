@@ -204,7 +204,7 @@ impl Evidence {
         {
             return &c.status;
         }
-        if !self.fresh(at) {
+        if !self.fresh(at) || self.reset_at <= at {
             return "stale";
         }
         if !self.matched {

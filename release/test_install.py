@@ -575,6 +575,10 @@ class UpdateTests(unittest.TestCase):
         result = self.app("1.1.0").run("replace-local", None, **newer)
         self.assertEqual(result["status"], "adopted")
         self.assertEqual((result["installed"], result["previous"]), ("1.1.0", "0.9.0"))
+        self.assertIsNone(result["staged"])
+        status = self.app("1.1.0").run("status", None)
+        self.assertEqual((status["tag"], status["path"]), ("v1.1.0", result["path"]))
+        self.assertFalse(Path(staged["path"]).parent.exists())
         self.assertEqual(self.install("v1.2.0")["previous"], "1.1.0")
         self.assertFalse(Path(staged["path"]).exists())
 
