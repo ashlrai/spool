@@ -523,12 +523,10 @@ def desktop_package(tool, cwd):
 
 def catalog(install):
     token = install.package
-    if install.manager == "homebrew-formula":
-        meta = decode(public("formulae.brew.sh", f"/api/formula/{token}.json"))
-        require(meta.get("name") == token and meta.get("tap") == "homebrew/core")
-    else:
-        meta = decode(public("formulae.brew.sh", f"/api/cask/{token}.json"))
-        require(meta.get("token") == token and meta.get("tap") == "homebrew/cask")
+    formula = install.manager == "homebrew-formula"
+    kind, key, tap = ("formula", "name", "homebrew/core") if formula else ("cask", "token", "homebrew/cask")
+    meta = decode(public("formulae.brew.sh", f"/api/{kind}/{token}.json"))
+    require(meta.get(key) == token and meta.get("tap") == tap)
     require(not any(meta.get(k) for k in ("disabled", "deprecated", "pinned")), "unsupported_package")
     return meta
 
