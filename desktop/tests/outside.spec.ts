@@ -95,6 +95,28 @@ test('one switch in the settings turns it off, for every factory',async({page})=
   await expect(line(page)).toHaveCount(0)
 })
 
+test('the fleet map shows what the person does with an account beside what Spool may do with it',async({page})=>{
+  const [claude,codex]=beside.sessions,own=page.locator('.tpMap .tpYou'),card=(name:string)=>page.locator('.tpSpot').filter({has:page.locator('b',{hasText:name})}).first()
+  await demo(page,{outside:{...beside,sessions:[claude,{...codex,seen:claude.seen,working:true,agents:2}]}})
+  await visit(page,'Connections')
+  // Spool cannot use Codex now, and the person works there all the same. Both can be read.
+  await expect(card('Codex')).toContainText('You work here')
+  await expect(card('Codex')).toContainText(/2 agents, jobs [a-z]/)
+  await expect(card('Codex')).toHaveAttribute('title',/shop, Codex in a terminal, For 1h 0m, last sign .*, 2 agents of its own at work/)
+  await expect(own).toHaveCount(1)
+  // Where a job of Spool runs, its thread is there already, and the card names both.
+  await expect(card('Claude')).toContainText('and you')
+  await expect(card('Grok')).not.toContainText(/you/i)
+})
+
+test('a session without a sign of life leaves the account on the map as it is',async({page})=>{
+  await demo(page,{outside:beside})
+  await visit(page,'Connections')
+  await expect(page.locator('.tpSpot').filter({hasText:'and you'})).not.toHaveCount(0)
+  await expect(page.locator('.tpMap .tpYou')).toHaveCount(0)
+  await expect(page.locator('.tpSpot').filter({hasText:'You work here'})).toHaveCount(0)
+})
+
 real('the engine answers both questions of the app',async({page:_,native})=>{
   const ws=await native.invoke<{token:string}>({token:'',request:{op:'bootstrap'}}).catch(()=>null),token=ws?.token??''
   // A test never looks at the sessions of whoever runs it.
