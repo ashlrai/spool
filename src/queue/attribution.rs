@@ -181,6 +181,14 @@ fn scan(queue: &Queue<'_>, pool: &Pool, ledger: &Ledger) -> Result<Evidence> {
                     && job.join("source").symlink_metadata()?.is_dir(),
                 "invalid frozen root"
             );
+            // A frozen file with a second name can be changed from outside, or
+            // be the input of another job.
+            for name in &mission.files {
+                let path = job.join("source").join(name);
+                if !absent(&path) {
+                    open_receipt(&path)?;
+                }
+            }
             // A file deleted from the frozen source proves nothing either.
             let files = match mission.snapshot(&job) {
                 Err(_)
@@ -194,14 +202,6 @@ fn scan(queue: &Queue<'_>, pool: &Pool, ledger: &Ledger) -> Result<Evidence> {
                 }
                 other => other?,
             };
-            // A frozen file with a second name can be changed from outside, or
-            // be the input of another job.
-            for name in &mission.files {
-                let path = job.join("source").join(name);
-                if !absent(&path) {
-                    open_receipt(&path)?;
-                }
-            }
             // Reconstruct each snapshot without running a command or following
             // today's verifier paths. The original checks are in the trace.
             let engine = Engine {

@@ -66,9 +66,10 @@ print(json.dumps(dict(brief='PRIVATE',edits=dict(value=answer))))
         "actions":{"repair":{"writer":"writer"}}});
     write(&root.join("pool.json"), &pool);
     fs::write(root.join("value"), "PRIVATE").unwrap();
+    fs::write(root.join("extra"), "PRIVATE").unwrap();
     for id in ["good", "bad"] {
         let mission = json!({"version":1,"family":"repair","root":".","goal":format!("PRIVATE {id}"),
-            "files":["value"],"writable":["value"],"budget":4,"attempts":1,"timeout_ms":5000,
+            "files":["value","extra"],"writable":["value"],"budget":4,"attempts":1,"timeout_ms":5000,
             "verify":["python3","-I","-S",worker,"check"],"verify_files":[worker]});
         write(&root.join("task.json"), &mission);
         cli(root, &["queue", "add", "task.json", "--id", id], 0);
@@ -301,6 +302,19 @@ fn a_frozen_source_file_shared_with_another_path_is_refused() {
     cli(root, INSPECT, 2);
     fs::remove_file(&link).unwrap();
     assert_eq!(cli(root, INSPECT, 0), full);
+}
+
+#[test]
+fn an_aliased_frozen_source_file_is_refused_even_when_another_is_gone() {
+    let tmp = fixture();
+    let root = tmp.path();
+    let source = root.join(".spool/queue/jobs/good/source");
+    let link = root.join("outside");
+    fs::hard_link(source.join("value"), &link).unwrap();
+    fs::remove_file(source.join("extra")).unwrap();
+    cli(root, INSPECT, 2);
+    fs::remove_file(&link).unwrap();
+    assert_eq!(cli(root, INSPECT, 0)["accepted_jobs"], 1);
 }
 
 #[test]
