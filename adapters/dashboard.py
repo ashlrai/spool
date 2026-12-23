@@ -259,8 +259,14 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None):
             if key == "24-hour limit":
                 require(end <= now + 86400)
         elif source == "grok":
-            require(len(rows) == 1)
-            label, value, reset = rows[0]
+            require(isinstance(rows, (list, tuple)) and len(rows) == 1)
+            row = rows[0]
+            require(
+                isinstance(row, (list, tuple))
+                and len(row) == 3
+                and all(isinstance(cell, str) for cell in row)
+            )
+            label, value, reset = row
             require(label == "weekly" and value.endswith("% used"))
             match = re.fullmatch(
                 r"Resets ([A-Z][a-z]{2} [0-9]{1,2}, [0-9]{4}) \(UTC\)", reset

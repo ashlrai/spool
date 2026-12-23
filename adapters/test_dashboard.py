@@ -501,3 +501,14 @@ class Dashboard(unittest.TestCase):
         ):
             with self.subTest(rows=rows), self.assertRaises(ValueError):
                 D["normalize"]("claude", rows, ZONE, NOW, ["This week=main"])
+
+    def test_grok_malformed_rows_raise_value_error(self):
+        for rows in (
+            {"weekly": 1},
+            [None],
+            [["weekly", None, "Resets Jan 7, 2030 (UTC)"]],
+            [["weekly", "1% used", None]],
+            ["abc"],
+        ):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                D["normalize"]("grok", rows, ZONE, NOW, ["weekly=plan"])
