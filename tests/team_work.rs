@@ -1352,6 +1352,33 @@ fn an_offline_worker_is_checked_once_however_many_requests_are_queued() {
 }
 
 #[test]
+fn an_offline_multi_slot_worker_is_checked_once_in_a_parallel_pass() {
+    let mut checks = Vec::new();
+    for count in [1, 4] {
+        let mut f = Fixture::new();
+        f.pool["groups"]["l"]["slots"] = json!(4);
+        f.init();
+        for n in 0..count {
+            f.send(&format!("a{n}"), "operator", "a", None);
+        }
+        f.send("b", "operator", "b", None);
+        f.write("a.offline", "");
+        let out = f.ok(&[
+            "work", "--agent", "a,b", "--live", "--jobs", "4", "--limit", "8",
+        ]);
+        assert_eq!(out["attempted"], 2, "{out}");
+        assert_eq!(out["verified"], 1, "{out}");
+        assert_eq!(out["held"], count, "{out}");
+        assert_eq!(out["deferred"], 0, "{out}");
+        assert_eq!(f.events("calls"), ["b"]);
+        let probes = f.events("probes");
+        checks.push(probes.iter().filter(|name| *name == "a").count());
+    }
+    assert!(checks[0] > 0);
+    assert_eq!(checks[0], checks[1]);
+}
+
+#[test]
 fn a_worker_that_runs_out_during_a_pass_does_not_use_the_remaining_allowance() {
     let mut f = Fixture::new();
     f.pool["windows"]["shared"] = json!({"kind":"expires","limit":1,"expires_at":u64::MAX});
