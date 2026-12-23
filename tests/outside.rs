@@ -75,7 +75,8 @@ if what == "issue" and verb == "create":
     print(f"https://github.com/acme/app/issues/{number}")
 elif what == "issue" and verb == "comment":
     said = next(i for i in issues if i["number"] == int(argv[2]))["comments"]["nodes"]
-    said.append(dict(createdAt=f"2026-01-02T12:00:{len(said):02}Z", bodyText=after("--body")))
+    said.append(dict(createdAt=f"2026-01-02T12:00:{len(said):02}Z", bodyText=after("--body"),
+                     authorAssociation="OWNER", author=dict(login="keeper")))
     save("issues", issues)
 elif what == "issue" and verb == "view":
     here = [i for i in issues if i["number"] == int(argv[2]) and not (root / "shut").exists()]
@@ -313,6 +314,12 @@ impl Outside {
         }
         all[number.to_string()] = pull;
         self.write("pulls", &all);
+    }
+    /// The agent of a teammate, who shares the account, takes the first job.
+    fn take(&self) {
+        let take = ["issue", "comment", "41", "--body", "Taking this. codex"];
+        let gh = Command::new(self.root().join("bin/gh")).args(take).status();
+        assert!(gh.unwrap().success());
     }
     fn state(&self, number: u64) -> String {
         let pulls = self.read("pulls");
@@ -725,7 +732,7 @@ fn a_session_gets_one_job_and_a_place_of_its_own() {
     assert!(task.contains(&main));
     // Others see that it is taken, and the second job waits for the one place.
     let comments = &f.read("issues")[0]["comments"]["nodes"];
-    assert_eq!(comments[0]["bodyText"], "Taking this.");
+    assert_eq!(comments[0]["bodyText"], "Taking this. Spool");
     assert_eq!(
         (f.status(41).as_str(), f.status(42).as_str()),
         ("A session works on it.", "Open for others.")
@@ -888,19 +895,48 @@ fn a_session_stops_with_its_job_and_a_paused_loop_starts_none() {
 fn a_job_that_somebody_took_gets_no_session_for_a_day() {
     let f = Outside::new(json!({}));
     f.pass();
-    let gh = f.root().join("bin/gh");
-    let take = ["issue", "comment", "41", "--body", "Taking this."];
-    assert!(Command::new(gh).args(take).status().unwrap().success());
+    f.take();
     fs::write(f.root().join("sky.start"), STARTED).unwrap();
     f.program(json!({"cloud":["sky"]}));
     f.pass();
     assert_eq!(
         (f.started().len(), f.status(41).as_str()),
-        (0, "Somebody took it.")
+        (0, "It is taken.")
     );
     f.later(DAY);
     f.pass();
     assert_eq!(f.started().len(), 1);
+}
+
+#[test]
+fn agents_that_share_an_account_are_told_apart() {
+    let f = Outside::new(json!({}));
+    f.pass();
+    f.take();
+    f.pass();
+    assert_eq!(f.row(41)["by"], "@keeper codex");
+    // Who takes back their word leaves the job to others.
+    let mut issues = f.read("issues");
+    issues[0]["comments"]["nodes"] = json!([]);
+    f.write("issues", &issues);
+    f.pass();
+    let row = f.row(41);
+    assert_eq!(
+        (&row["status"], &row["by"]),
+        (&json!("Open for others."), &Value::Null)
+    );
+    f.take();
+    // What comes from another account is not theirs.
+    f.hand_in(50, json!({"isDraft":true}), good);
+    f.pass();
+    assert_eq!(f.row(41)["by"], "@helper");
+    f.hand_in(50, json!({"author":{"login":"keeper"}}), good);
+    f.pass();
+    assert_eq!(f.row(41)["by"], "@keeper codex");
+    f.pass();
+    let done = f.pass();
+    assert_eq!(done["landings"][0]["by"], "@keeper codex");
+    assert_eq!(done["workers"][0]["id"], "@keeper codex");
 }
 
 #[test]
@@ -917,7 +953,8 @@ fn whoever_takes_an_issue_says_so_and_the_loop_does_too() {
             "timelineItems":{"nodes":[{"createdAt":"2026-01-01T12:00:00Z",
                 "label":{"name":"agent ready"},"actor":{"login":"keeper"}}]}})
     };
-    let theirs = json!([{"createdAt":"2026-01-02T12:00:00Z","bodyText":"Taking this."}]);
+    let theirs = json!([{"createdAt":"2026-01-02T12:00:00Z","bodyText":"Taking this. grok",
+        "authorAssociation":"COLLABORATOR","author":{"login":"helper"}}]);
     let issues = json!([issue(12, "mean", theirs), issue(13, "low", json!([]))]);
     f.write("issues", &issues);
     let words = |number: u64| {
@@ -932,7 +969,8 @@ fn whoever_takes_an_issue_says_so_and_the_loop_does_too() {
     f.pass();
     f.pass();
     f.pass();
-    assert_eq!((f.status(12).as_str(), words(12)), ("Somebody took it.", 1));
+    assert_eq!((f.status(12).as_str(), words(12)), ("It is taken.", 1));
+    assert_eq!(f.row(12)["by"], "@helper grok");
     assert_eq!(
         (f.status(13).as_str(), words(13)),
         ("It is being worked on.", 1)
@@ -945,6 +983,7 @@ fn whoever_takes_an_issue_says_so_and_the_loop_does_too() {
         (f.status(12).as_str(), words(12)),
         ("It is being worked on.", 2)
     );
+    assert_eq!(f.row(12)["by"], Value::Null);
     assert_eq!(f.called("issue", "comment"), 2);
     // Its own word does not hold it up once the text is another one.
     let mut all = f.read("issues");

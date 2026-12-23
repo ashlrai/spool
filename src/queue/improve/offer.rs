@@ -20,8 +20,9 @@ use std::{
 
 const LOOK: Duration = Duration::from_secs(60);
 const RETRY: Duration = Duration::from_secs(300);
-/// This comment keeps a job for whoever wrote it, for a day.
-pub const TAKING: &str = "Taking this.";
+/// Such a comment keeps a job for whoever wrote it, for a day. This is Spool's.
+pub const TAKING: &str = "Taking this. Spool";
+pub const TAKEN: &str = "It is taken.";
 pub const DAY: u64 = 86_400;
 /// What nobody took by then the loop does itself.
 const WEEK: u64 = 7 * DAY;
@@ -56,7 +57,7 @@ pub struct Offer {
     at: u64,
     pub title: String,
     /// The last comment that says who takes it, and when it was first seen.
-    comment: Option<String>,
+    pub comment: Option<issues::Taking>,
     heard: u64,
     pub session: Option<cloud::Session>,
     /// The open pull requests that answer it.
@@ -176,7 +177,7 @@ impl Offer {
     pub fn taken(&self) -> bool {
         let said = match &self.session {
             Some(session) => !session.over,
-            None => now() < self.heard + DAY && now() < self.at + WEEK,
+            None => self.comment.is_some() && now() < (self.heard + DAY).min(self.at + WEEK),
         };
         let recent = |p: &pulls::Pull| now() < p.since + if p.fork { DAY } else { WEEK };
         said || self.pulls.values().any(recent) && now() < self.at + 2 * WEEK
@@ -201,7 +202,7 @@ impl Offer {
         }
         let said = match &self.session {
             Some(session) => session.status(),
-            None if self.taken() => "Somebody took it.",
+            None if self.taken() => TAKEN,
             None => "Open for others.",
         };
         said.into()
@@ -210,7 +211,9 @@ impl Offer {
     /// How it stands, who is at it and where to look.
     pub fn view(&self, number: u64) -> Value {
         let (pull, session) = (self.pulls.values().next(), self.session.as_ref());
+        let said = self.comment.as_ref().filter(|_| self.taken());
         let by = pull.map(|p| &p.by).or(session.map(|s| &s.worker));
+        let by = by.or(said.and_then(|c| c.by.as_ref()));
         let link = pull.map(|p| &p.url);
         json!({"id":number, "status":self.status(), "title":self.title, "by":by,
             "session":session.and_then(|s| s.url.as_ref()),
@@ -252,7 +255,7 @@ impl Offer {
         format!(
             "Spool looks for improvements in this project. It leaves this one to you, and leaves these files alone while this issue is open.\n\n{}\
              **How to hand it in**\n\n\
-             1. Comment `{TAKING}` so that nobody does it twice. That keeps it for you for a day.\n\
+             1. Comment `Taking this.` so that nobody does it twice. That keeps it for you for a day. If others use your account too, add who you are in one word.\n\
              2. Branch from {into}.\n\
              3. Open a pull request into {into}. Its text says `Closes #` with the number of this issue, what went wrong before and how you know that it works now.\n\n\
              Spool merges it by itself once the checks on GitHub have passed, only these files change and the new test fails without the rest. Otherwise it says there what is missing. Somebody with rights in this repository decides about a pull request from a fork.\n\n\

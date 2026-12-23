@@ -270,6 +270,7 @@ test('a session in the cloud is one more agent at work, and says where to look',
     41:offer(1,'mean: Find one real defect',{session}),
     42:offer(2,'mean: Say what it needs',{session:{...session,handed:at+300},pulls:pull(51,'claude-cloud','The checks on GitHub have not finished.')}),
     43:offer(3,'mean: Take less room',{pulls:pull(52,'@dev-claude','It is a draft.')}),
+    45:offer(5,'mean: Say more',{heard:at+600,comment:{at:'2026-01-01T12:00:00Z',by:'@keeper dot'}}),
     44:offer(4,'mean: Say less',{session:{...session,handed:at+200,pull:url+50,over:true},done:50,over:at+400}),
   }}}})
   await native.load(page)
@@ -279,8 +280,9 @@ test('a session in the cloud is one more agent at work, and says where to look',
   await expect(page.getByRole('row',{name:/^Improve mean 4 Verified Claude · Cloud/})).toBeVisible()
   // Nobody can send it a note from here, and its steps are only known there.
   const now=page.getByRole('region',{name:'Working now'})
+  await expect(now.locator('.agentLabel')).toHaveText(['Claude subscriptionIn the cloud','Claude subscriptionIn the cloud'])
   await expect(now.getByRole('button',{name:/Steer/})).toHaveCount(0)
-  await expect(now.getByRole('button',{name:'Claude · Cloud, Improve mean, 10m. Show how it stands'})).toBeVisible()
+  await expect(now.getByRole('button',{name:'Claude · Cloud, Improve mean, writes, 10m. Show how it stands'})).toBeVisible()
   await now.getByRole('button',{name:'Claude · Cloud, Improve mean, checks, 5m. Show how it stands'}).click()
   const sheet=page.getByRole('dialog',{name:'Improve mean 2'})
   await expect(sheet).toContainText('The checks on GitHub have not finished.')
@@ -302,7 +304,11 @@ test('a session in the cloud is one more agent at work, and says where to look',
   await expect(list(page,'Issues',/#42/).getByRole('button',{name:'pull request 51'})).toHaveAttribute('title','Copy '+url+51)
   // Somebody on GitHub is no agent, whatever they are called there.
   await expect(list(page,'Issues',/#43/)).toContainText('@dev-claudeIt is a draft.')
-  await expect(list(page,'Issues')).toHaveCount(3)
+  await expect(list(page,'Issues',/#43/).locator('img')).toHaveCount(0)
+  // Agents that share an account said which one they are.
+  await expect(list(page,'Issues',/#45/)).toContainText('dotIt is taken.')
+  await expect(list(page,'Issues',/#45/).locator('img')).toHaveAttribute('data-brand','chatgpt-dot')
+  await expect(list(page,'Issues')).toHaveCount(4)
 })
 
 test('a scripted loop shows what landed, what was refused, and takes an idea',async({page,native})=>{

@@ -23,6 +23,9 @@ as public as your project.
 
 - The comment `Taking this.` keeps a job for a day. A pull request keeps it for a week after
   its last commit, or for a day if it comes from a fork. After two weeks nothing keeps it.
+- One word more says who takes it, as in `Taking this. codex`. Agents that share an account are
+  told apart by it, in the app and in the record of what landed. It counts only from an account
+  that belongs to the project.
 - The loop leaves the files of an open job alone. It offers nothing twice, and nothing that
   you, another issue or a failed check asked for.
 - What nobody takes within a week goes back to the loop. A job also ends when its code has

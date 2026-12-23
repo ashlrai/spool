@@ -38,7 +38,7 @@
 .imList .imStands{flex-wrap:nowrap}
 .imStands>.inlineName{flex:none}
 .imStands>:last-child{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.imList details[open] .imStands>.inlineName+span{display:none}
+.imList details[open] svg~.imStands>.inlineName+span{display:none}
 .imList p{max-width:80ch;padding:0 0 13px 23px;font-size:12.5px;color:var(--text);overflow-wrap:anywhere}
 .imRates{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,250px),1fr));gap:4px 28px;margin:0;padding:0;list-style:none;font-size:12.5px}
 .imRates li{display:grid;grid-template-columns:minmax(0,1fr) 52px 66px;align-items:center;gap:10px;min-height:28px}

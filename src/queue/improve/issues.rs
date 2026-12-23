@@ -32,6 +32,7 @@ const RIGHTS: [&str; 3] = ["OWNER", "MEMBER", "COLLABORATOR"];
 pub const AREAS: &str = "areas.json";
 const AREA: &str = "area.json";
 const NONE: &str = "none";
+const TAKES: &str = "taking this";
 const FAILED: &str =
     "`gh` could not list the issues of this project. See what `gh auth status` says.";
 const QUERY: &str = "query($owner: String!, $name: String!, $label: String!, $endCursor: String) {
@@ -41,7 +42,7 @@ const QUERY: &str = "query($owner: String!, $name: String!, $label: String!, $en
       nodes {
         number title bodyText lastEditedAt authorAssociation author { login }
         labels(first: 100) { nodes { name } }
-        comments(last: 20) { nodes { createdAt bodyText } }
+        comments(last: 20) { nodes { createdAt bodyText authorAssociation author { login } } }
         timelineItems(last: 100, itemTypes: [LABELED_EVENT, RENAMED_TITLE_EVENT]) {
           nodes {
             ... on LabeledEvent { createdAt label { name } actor { login } }
@@ -78,9 +79,9 @@ struct Issue {
     /// The job of its change, and how far that got.
     change: Option<String>,
     state: Option<State>,
-    /// When somebody was first seen to take it, or zero for the loop itself.
+    /// When somebody was first seen to take it, and who. Zero is the loop itself.
     #[serde(default)]
-    taken: Option<u64>,
+    taken: Option<(u64, Option<String>)>,
     /// What to tell about it while it is open and has the label.
     status: Option<String>,
 }
@@ -99,7 +100,9 @@ impl Tracker {
     pub fn view(&self) -> Option<Value> {
         let row = |(id, i): (&u64, &Issue)| {
             let status = i.status.as_ref()?;
-            Some(json!({"id":id, "status":status, "title":line(&i.title, 80)}))
+            let taken = i.taken.as_ref().filter(|_| status == offer::TAKEN);
+            let by = taken.and_then(|(_, by)| by.as_ref());
+            Some(json!({"id":id, "status":status, "title":line(&i.title, 80), "by":by}))
         };
         let mut open: Vec<_> = self.issues.iter().filter_map(row).collect();
         open.extend(self.offers.view());
@@ -134,8 +137,15 @@ pub struct Found {
     labels: Vec<String>,
     /// What keeps the label from being an approval of this text.
     pub doubt: Option<&'static str>,
-    /// When somebody last wrote that they take it, as `AGENTS.md` asks.
-    pub taking: Option<String>,
+    /// The last word of somebody who takes it, as `AGENTS.md` asks.
+    pub taking: Option<Taking>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Taking {
+    at: String,
+    /// Their account, and behind it who they are, for agents that share one.
+    pub by: Option<String>,
 }
 
 /// What GitHub answers.
@@ -163,6 +173,8 @@ struct Listed {
 struct Comment {
     created_at: String,
     body_text: String,
+    author_association: Option<String>,
+    author: Option<Actor>,
 }
 /// A label was set, or else the title was changed.
 #[derive(Deserialize)]
@@ -179,6 +191,36 @@ struct Label {
 #[derive(PartialEq, Deserialize)]
 struct Actor {
     login: String,
+}
+
+/// Somebody on GitHub, never to be taken for a worker of the pool.
+pub fn account(login: &str) -> String {
+    format!("@{}", line(login, 60))
+}
+
+impl Comment {
+    /// Whether it takes the issue, and for whom. One word more says who that is,
+    /// but not for a stranger, who could call itself like an agent of the operator.
+    fn taking(&self) -> Option<Taking> {
+        let (start, rest) = self.body_text.trim().split_at_checked(TAKES.len())?;
+        if !start.eq_ignore_ascii_case(TAKES) {
+            return None;
+        }
+        let words = rest.split(|c: char| !(c.is_alphanumeric() || "-_.".contains(c)));
+        let words = words.map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()));
+        let mut words = words.filter(|w| !w.is_empty());
+        let rights = self.author_association.as_deref();
+        let known = rights.is_some_and(|r| RIGHTS.contains(&r));
+        let name = words.next().filter(|_| known && words.next().is_none());
+        let by = self.author.as_ref().map(|a| account(&a.login));
+        Some(Taking {
+            at: self.created_at.clone(),
+            by: by.map(|by| match name {
+                Some(name) => format!("{by} {}", line(name, 40)),
+                None => by,
+            }),
+        })
+    }
 }
 
 impl Listed {
@@ -219,14 +261,13 @@ fn listed(raw: &[u8], label: &str) -> Result<BTreeMap<u64, Found>> {
             let text = format!("{title}\n\n{}", seen(&issue.body_text));
             let doubt = issue.doubt(label);
             let labels = issue.labels.nodes.into_iter().map(|l| l.name).collect();
-            let takes = |c: &Comment| c.body_text.trim().to_lowercase().starts_with("taking this");
-            let taking = issue.comments.nodes.into_iter().filter(takes);
+            let taking = issue.comments.nodes.iter().filter_map(Comment::taking);
             let one = Found {
                 title,
                 text,
                 labels,
                 doubt,
-                taking: taking.map(|c| c.created_at).max(),
+                taking: taking.max_by(|a, b| a.at.cmp(&b.at)),
             };
             found.insert(issue.number, one);
         }
@@ -360,13 +401,14 @@ pub fn line_up(p: &mut Round, watch: &Watch) -> Option<u64> {
                 text,
                 area,
                 sorted,
-                taken: issue.taken,
+                taken: issue.taken.take(),
                 ..Issue::default()
             };
         }
         issue.title.clone_from(&found.title);
-        if issue.taken.is_none() && found.taking.is_some() {
-            issue.taken = Some(now());
+        if issue.taken.is_none() {
+            let taking = found.taking.as_ref();
+            issue.taken = taking.map(|t| (now(), t.by.clone()));
         }
         if let Some(change) = log.iter().find(|c| Some(&c.job) == issue.change.as_ref()) {
             issue.state = Some(change.state);
@@ -382,7 +424,7 @@ pub fn line_up(p: &mut Round, watch: &Watch) -> Option<u64> {
                 "No change for it landed. Edit it, then set the label again.".into()
             }
             // Only the first word counts, or anybody could keep it for good.
-            _ if issue.taken.is_some_and(|at| now() < at + DAY) => "Somebody took it.".into(),
+            _ if issue.taken.as_ref().is_some_and(|t| now() < t.0 + DAY) => offer::TAKEN.into(),
             _ if found.text.len() > longest => {
                 format!("It is longer than {longest} bytes. Split it up.")
             }
@@ -414,9 +456,9 @@ pub fn line_up(p: &mut Round, watch: &Watch) -> Option<u64> {
 /// for work there too. It says it once, whatever GitHub makes of it.
 fn take(p: &mut Round) {
     let mut issues = p.progress.tracker.issues.iter_mut();
-    let begun = |i: &Issue| i.state.is_some_and(State::open) && i.taken != Some(0);
+    let begun = |i: &Issue| i.state.is_some_and(State::open) && i.taken != Some((0, None));
     if let Some((number, issue)) = issues.find(|(_, i)| begun(i)) {
-        issue.taken = Some(0);
+        issue.taken = Some((0, None));
         let argv = ["gh", "issue", "comment", &number.to_string(), "--body"];
         _ = Hub::call(&p.tree.dir, &[&argv[..], &[offer::TAKING]].concat(), &[]);
     }
@@ -594,7 +636,11 @@ mod tests {
         let found = listed(two.as_bytes(), label).unwrap();
         assert_eq!(found.keys().collect::<Vec<_>>(), [&12, &13]);
         assert_eq!(found[&12].labels, ["Agent ready", "mean"]);
-        assert_eq!(found[&12].taking.as_deref(), Some("2026-01-02T08:00:00Z"));
+        let taking = found[&12].taking.as_ref().unwrap();
+        assert_eq!(
+            (taking.at.as_str(), &taking.by),
+            ("2026-01-02T08:00:00Z", &None)
+        );
         assert!(listed(format!("{two}{{").as_bytes(), label).is_err());
 
         for field in [
@@ -613,6 +659,31 @@ mod tests {
     }
 
     #[test]
+    fn one_word_says_which_agent_of_an_account_takes_an_issue() {
+        let by = |text: &str, rights: &str| {
+            let comment = json!({"createdAt":"", "bodyText":text, "authorAssociation":rights,
+                "author":{"login":"keeper"}});
+            let comment: Comment = serde_json::from_value(comment).unwrap();
+            comment.taking().map(|t| t.by.unwrap())
+        };
+        for (text, expected) in [
+            ("Taking this.", Some("@keeper")),
+            ("Taking this. codex", Some("@keeper codex")),
+            ("taking this\n\n(my-agent.2)", Some("@keeper my-agent.2")),
+            // More than a word is no name.
+            ("Taking this. I begin today.", Some("@keeper")),
+            ("I am taking this. codex", None),
+            ("Taking", None),
+            ("Täking this. codex", None),
+        ] {
+            assert_eq!(by(text, "MEMBER").as_deref(), expected, "{text}");
+        }
+        assert_eq!(by("Taking this. codex", "NONE").as_deref(), Some("@keeper"));
+        let long = by(&format!("Taking this. {}", "a".repeat(500)), "OWNER");
+        assert_eq!(long.unwrap().len(), "@keeper ".len() + 40);
+    }
+
+    #[test]
     fn what_was_found_is_forgotten_when_it_can_no_longer_be_seen() {
         let (mut tracker, mut watch) = (Tracker::default(), Watch::default());
         let page = page().to_string();
@@ -626,7 +697,7 @@ mod tests {
         watch.next = None;
         look(&mut tracker, &mut watch, || Err(anyhow!("No answer.")));
         assert!(watch.found.is_empty());
-        let row = json!({"id":12,"status":"In line for mean.","title":""});
+        let row = json!({"id":12,"status":"In line for mean.","title":"","by":null});
         assert_eq!(
             tracker.view(),
             Some(json!({"why":"No answer.","open":[row]}))

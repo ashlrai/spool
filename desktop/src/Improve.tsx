@@ -198,9 +198,9 @@ export function Improve({app}:{app:App}){
       {shown.issues&&<section aria-label="Issues"><div className="sectionHead"><h2>Issues</h2><span className="secondary">{shown.issues.open.length}</span></div>
         {shown.issues.why&&<p className="caption warnText">{shown.issues.why}</p>}
         <ul className="imList">{shown.issues.open.map(item=><li key={item.id}><details>
-          <summary>{item.by?<ChevronRight size={14}/>:<i/>}<b>{item.title}</b><small>#{item.id}</small>
+          <summary>{item.session||item.pull?<ChevronRight size={14}/>:<i/>}<b>{item.title}</b><small>#{item.id}</small>
             <span className="imStands">{item.by&&<WorkerLabel id={item.by}/>}<span title={item.status}>{item.status}</span></span></summary>
-          {item.by&&<p>{item.status} <Phrase app={app} text={[item.session&&'[session]('+item.session+')',
+          {(item.session||item.pull)&&<p>{item.status} <Phrase app={app} text={[item.session&&'[session]('+item.session+')',
             item.pull&&'[pull request '+item.pull.split('/').pop()+']('+item.pull+')'].filter(Boolean).join(', ')}/></p>}</details></li>)}</ul>
       </section>}
     </>}

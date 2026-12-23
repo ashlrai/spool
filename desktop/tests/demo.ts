@@ -33,7 +33,8 @@ const jobs=[...running,...waiting,job(16,'held',400,{writer:'agy',units:2,reason
 const pull='https://github.com/example/workshop/pull/', session='https://claude.ai/code/session_'
 const issues:Issue[]=[{id:52,title:'search: Compare the code with its own comments, help text and documentation',status:'A session works on it.',by:'claude-cloud',session:session+1},
   {id:49,title:'invoices: Find one failure this code handles badly',status:'The checks on GitHub have not finished.',by:'claude-cloud',session:session+2,pull:pull+53},
-  {id:31,title:'printer: Say what a page costs',status:'It comes from a copy of the project. A worker would merge it: It says what each page costs, and its test fails without the change.',by:'@newcomer',pull:pull+50},{id:12,title:'The export forgets the last row',status:'Open for others.'}]
+  {id:31,title:'printer: Say what a page costs',status:'It comes from a copy of the project. A worker would merge it: It says what each page costs, and its test fails without the change.',by:'@newcomer',pull:pull+50},
+  {id:27,title:'units: Find one real defect',status:'It is taken.',by:'@workshop dot'},{id:12,title:'The export forgets the last row',status:'Open for others.'}]
 /** What two sessions of the same agent do on its maker's computers. */
 const away=issues.slice(0,2).map((issue,i)=>({...job(92+i,'running',i*400+130,{writer:'claude-cloud',units:1,calling:i?undefined:{workers:['claude-cloud'],role:'writer',step:1,at:now-1100}}),pool_sha256:undefined,away:issue}) as unknown as Job)
 const solo=Object.fromEntries(Object.keys(workers).map(writer=>[writer,{readers:[],writer}]))

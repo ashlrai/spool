@@ -25,8 +25,8 @@ export function worksWith(id:string,account?:string|null){
 /** The name of an agent in its pool. Several of one kind say which they are: "devin-air" is Devin · Air, and "studio-qwen" is Qwen · Studio. */
 export function ownName(id:string){
   if(Object.hasOwn(providers,id))return providers[id]
-  // Somebody on GitHub can have the name of an agent in theirs.
-  if(id.startsWith('@'))return id
+  // Somebody on GitHub can have the name of an agent in theirs. Behind it an agent says who it is.
+  if(id.startsWith('@')){const name=id.split(' ')[1];return name?ownName(name):id}
   const words=id.split('-'),of=(kind:string,own:string[])=>own.join('')&&Object.hasOwn(providers,kind)&&providers[kind]+' · '+pretty(own.join('-'))
   return of(words[0],words.slice(1))||of(words[words.length-1],words.slice(0,-1))||id
 }

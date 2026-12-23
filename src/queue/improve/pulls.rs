@@ -4,7 +4,9 @@
 //! what is missing. Its words are data, and the code of somebody who may not
 //! push to the project never runs here.
 use super::{
-    Area, Change, DIFF, FORM, Round, State, VERDICT, checks, line,
+    Area, Change, DIFF, FORM, Round, State, VERDICT, checks,
+    issues::account,
+    line,
     offer::{DAY, Offer, code, files},
     patch,
     ship::{Hub, named, result, running},
@@ -37,7 +39,8 @@ type Tried = std::result::Result<(), String>;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Pull {
-    /// The worker whose session opened it, or the name on GitHub after an `@`.
+    /// The worker whose session opened it, or the account on GitHub after an `@`
+    /// with the name that its agent gave.
     pub by: String,
     pub url: String,
     title: String,
@@ -268,7 +271,13 @@ impl Desk<'_, '_> {
                     session.handed = Some(pull.since);
                     session.worker.clone()
                 }
-                (None, Some(author)) => format!("@{}", line(&author.login, 60)),
+                (None, Some(author)) => {
+                    let account = account(&author.login);
+                    // Who shares it said where it took the job which one it is.
+                    let said = offer.comment.as_ref().and_then(|c| c.by.clone());
+                    let same = |by: &String| by.split(' ').next() == Some(&account);
+                    said.filter(same).unwrap_or(account)
+                }
                 (None, None) => "somebody".into(),
             };
             pull.url.clone_from(&there.url);
