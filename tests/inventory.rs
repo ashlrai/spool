@@ -699,6 +699,26 @@ fn new_connector_readings_are_reported_when_they_cannot_be_saved() {
 
 #[cfg(unix)]
 #[test]
+fn a_connector_reading_from_the_future_never_replaces_the_saved_one() {
+    let p = Pool::new();
+    let path = p.cache("integrations", PEER);
+    let saved = integrations(p.now);
+    write(&path, saved.to_string());
+    let refresh = ["integrations", "--host", PEER, "--refresh"];
+    p.stub("ssh", &integrations(p.now + 3600));
+    let report = p.ok(&refresh);
+    let peer = &report["machines"][PEER];
+    assert_eq!(peer["scan_failed"], true);
+    assert_eq!(peer["connectors"], saved);
+    p.stub("ssh", &integrations(p.now + 10));
+    let report = p.ok(&refresh);
+    let peer = &report["machines"][PEER];
+    assert_eq!(peer["scan_failed"], false);
+    assert_eq!(peer["connectors"]["observed_at"], p.now + 10);
+}
+
+#[cfg(unix)]
+#[test]
 fn a_failed_connector_scan_says_how_to_recover() {
     let p = Pool::new();
     let offline = ["integrations", "--host", PEER];
