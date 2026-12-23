@@ -6,8 +6,10 @@ use super::*;
 use crate::{
     Permissions,
     awake::Awake,
-    engine::{Choice, Desk, Engine, Running, Waits},
-    factories, health, meter, outcomes,
+    engine::{self, Choice, Desk, Engine, Running, Waits},
+    factories, health, meter,
+    models::pick,
+    outcomes,
     storage::Keeper,
     upkeep,
 };
@@ -391,23 +393,18 @@ impl Queue<'_> {
 struct Slot<'a> {
     entry: Entry,
     family: String,
+    way: Option<String>,
     releases_at_start: usize,
     resume_group: Option<String>,
     handle: thread::ScopedJoinHandle<'a, Entry>,
 }
 
 // Counted from the claim, so a job in its second try soon looks overdue.
-fn running(
-    slot: &Slot,
-    history: &outcomes::History,
-    pool: &Pool,
-    ledger: &Ledger,
-    at: u64,
-) -> Option<Running> {
+fn running(slot: &Slot, history: &outcomes::History, ledger: &Ledger, at: u64) -> Option<Running> {
     Some(Running {
         groups: ledger.pending.get(&slot.entry.run)?.groups.clone(),
         past: at.saturating_sub(slot.entry.updated_at) * 1000,
-        usual: history.usual(pool, &slot.family, slot.entry.action.as_ref()?, at)?,
+        usual: history.usual(&slot.family, slot.way.as_ref()?, at)?,
     })
 }
 
@@ -550,15 +547,18 @@ fn prepare(
             queue.defer(e, Status::Held, "run_conflict")?;
             return Ok(None);
         }
-        let engine = Engine {
+        let (at, family) = (now(), &task.mission.family);
+        let open = pick::open(pool, ledger, at);
+        let picked = cache.history.picked(pool, &open, ledger, family, at);
+        let tried;
+        let mut engine = Engine {
             state: queue.state,
-            pool,
+            pool: &picked,
             permissions: &opts.permissions,
             mission: &task.mission,
             files: std::mem::take(&mut task.files),
             verifier: std::mem::take(&mut task.verifier),
         };
-        let at = now();
         let mut choose =
             |ledger: &Ledger| engine.choose_on(None, None, false, ledger, &mut cache.live, at);
         let Ok(mut choice) = choose(ledger) else {
@@ -584,9 +584,25 @@ fn prepare(
                 .insert(e.id.clone(), Blocked::new(&engine, ledger, at, at + 30));
             return Ok(None);
         };
-        if let Some(costs) = cache.history.costs(pool, &task.mission.family, at) {
+        let history = &cache.history;
+        let known = |pool| history.costs(&outcomes::ways(pool, ledger), family, at);
+        // Nobody waits for a job without a priority, so it may try something new. A judge
+        // has one: every verdict it gives counts as good, which says nothing about it.
+        let open = if e.priority == 0 { &open[..] } else { &[] };
+        if let Some((action, pool, why)) =
+            history.untried(&engine, open, &choice.excluded, ledger, &e.id, at)
+        {
+            tried = pool;
+            engine.pool = &tried;
+            choice.best = known(&tried).and_then(|costs| engine.best(&costs));
+            choice.learning = Some(json!({"default_action":choice.action,"preferred":action}));
+            choice.why = why;
+            engine.update_choice(&mut choice, action, ledger, at);
+        } else if let Some(costs) = known(&picked) {
             engine.rank_queue_choice(&mut choice, &costs, ledger, at)?;
             choice.best = engine.best(&costs);
+            let more = history.took_over((pool, &picked), &choice.action, ledger, family, at);
+            choice.why += &more.unwrap_or_default();
             let desk = &mut cache.desk;
             if let Some(waits) = engine.worth_waiting(&choice, &costs, ledger, at, desk)? {
                 let mut next = e.clone();
@@ -1205,7 +1221,7 @@ fn consume(
                         }
                         cache.desk.running = active
                             .iter()
-                            .filter_map(|slot| running(slot, &cache.history, pool, &ledger, at))
+                            .filter_map(|slot| running(slot, &cache.history, &ledger, at))
                             .collect();
                         let peers = placement::Lookahead {
                             entries: jobs.as_slice(),
@@ -1258,14 +1274,17 @@ fn consume(
                         }
                         meter_keys.remove(&e.id);
                         reserve_projection(queue, &mut ledger, pool, &task.entry, now());
+                        let planned = engine::planned(pool, &ledger, queue.state, &task.entry.run);
+                        let mut ways = outcomes::ways(&planned, &ledger);
                         active.push(Slot {
                             entry: task.entry.clone(),
                             family: task.mission.family.clone(),
+                            way: task.entry.action.as_ref().and_then(|id| ways.remove(id)),
                             releases_at_start: releases,
                             resume_group,
                             handle: scope.spawn(move || {
                                 let _notice = Completion(signal);
-                                task.execute(queue, pool, opts)
+                                task.execute(queue, &planned, opts)
                             }),
                         });
                         started = true;

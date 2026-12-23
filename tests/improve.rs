@@ -1863,7 +1863,7 @@ fn a_failed_delivery_keeps_the_loop_from_resting() {
 fn a_shipped_change_is_merged_and_released_without_anyone() {
     let f = on_github();
     let root = f.root().to_owned();
-    let release = "echo \"$SPOOL_COMMIT $(git rev-parse HEAD)\" >> ../../../../released";
+    let release = "\"$SPOOL_BIN\" --version && echo \"$SPOOL_COMMIT $(git rev-parse HEAD)\" >> ../../../../released";
     f.program(json!({"ship":{"every_minutes":0,"then":["sh","-c",release]}}));
     let ci = |state: &str| {
         let check = json!([{"name":"Windows","status":"COMPLETED","conclusion":state,
@@ -2677,7 +2677,7 @@ time.sleep(10)
         .unwrap();
     assert!(!out.status.success());
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("tests-fail"), "{stdout}");
+    assert!(stdout.contains("tests-hang"), "{stdout}");
     std::thread::sleep(std::time::Duration::from_secs(1));
     assert!(!work.join("escaped").exists());
 }

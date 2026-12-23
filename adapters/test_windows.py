@@ -37,7 +37,7 @@ class WindowsAdapters(unittest.TestCase):
 
     def test_cli_requires_native_program_and_only_allowed_environment(self):
         args = SimpleNamespace(
-            provider="codex", model=None, timeout=4, quota_events=False, replace=False,
+            provider="codex", model=None, effort=None, fast=False, timeout=4, quota_events=False, replace=False,
             shell=False, devin_workspace=None, steps=worker.Steps(), reading=worker.Reading(),
         )
         with (

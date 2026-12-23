@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useMemo, useState } from 'react'
-import { ArrowUpRight, BookOpen, Check, ChevronRight, ClipboardCheck, FileCode2, FileDiff, Gauge, ListTodo, MessageSquareText, Plus, RefreshCw } from 'lucide-react'
-import { absolute, count, currentJobs, elapsed, ended, failing, formatNum, headline, jobName, jobSays, jobWaits, needsYou, recent, running, time, toReview, until, views, waitingJobs, waits, workerName } from './model'
+import { ArrowUpRight, BookOpen, Check, ClipboardCheck, FileDiff, Gauge, Hourglass, ListTodo, MessageSquareText, Plus, RefreshCw } from 'lucide-react'
+import { absolute, count, currentJobs, duration, elapsed, ended, failing, formatNum, headline, jobName, jobSays, needsYou, recent, running, time, toReview, until, views, waiting, waitingJobs, waits, workerName, type Wait } from './model'
 import type { Job, Page, Snapshot } from './types'
 import type { App } from './useSpool'
 import { Bars } from './Bars'
@@ -9,7 +9,7 @@ import { Empty, JobName, MetricBar, SearchBox, Status, useMore, WorkerLabel, Wor
 import { FleetMap } from './Topology'
 import { Loop } from './Loop'
 import { SpoolRack } from './Spools'
-import { WorkingNow } from './Live'
+import { doing, WorkingNow } from './Live'
 import type { Panel } from './layout'
 
 function More({app,page}:{app:App;page:Page}){
@@ -45,9 +45,16 @@ function Results({app}:{app:App}){
     <td title={absolute(j.updated_at)}>{elapsed(j.updated_at,app.now)}</td></tr>)}</tbody></table></div>
 }
 
+/** One line for all jobs that wait for the same. */
+function WaitLine({wait:{says,worker,first,jobs:{length:n}}}:{wait:Wait}){
+  return <p className="markLine">{worker?<WorkerMark id={worker} size={19}/>:<Hourglass size={16}/>}<span><b>{formatNum(n)+(n===1?' waits ':' wait ')+says}</b>
+    {first&&', and '+(n===1?'':'the first ')+'should be done in about '+first.text}</span></p>
+}
+
 export function Home({app,left,panels,customize}:{app:App;left:number;panels:Panel[];customize:()=>void}){
   const s=app.snapshot!,{navigate}=app
   const agents=useMemo(()=>inventory(s,null).filter(r=>r.worker&&!r.disabled),[s]),all=useMemo(()=>atWork(s,agents),[s,agents])
+  const later=useMemo(()=>waiting(s,s.queue.jobs),[s])
   const pick=useCallback((query:string)=>navigate('agents',query),[navigate]),queue=useCallback(()=>navigate('queue'),[navigate])
   const {jobs,signIn}=needsYou(s),title=headline(agents.length,jobs+signIn.length,all.length)
   const needs:[string,()=>void][]=[],busy=running(s)||app.working
@@ -77,27 +84,34 @@ export function Home({app,left,panels,customize}:{app:App;left:number;panels:Pan
     {!app.session?.access.trusted&&!app.session?.changed&&<button className="noticeRow" onClick={()=>app.open({type:'access'})}>You can only look at this factory until you trust its pool file. Review access to run agents or check usage.</button>}
     {needs.length>0&&<div className="needs">{needs.map(([text,go])=><button key={text} className="noticeRow warn" onClick={go}>{text}</button>)}</div>}
     {busy&&<WorkingNow app={app} all={all}/>}
+    {later.length>0&&<section aria-label="Waiting"><div className="sectionHead"><h2>Waiting</h2><More page="queue" app={app}/></div>
+      {later.map(wait=><WaitLine key={wait.says} wait={wait}/>)}</section>}
     {panels.map(id=><Fragment key={id}>{sections[id]}</Fragment>)}
     {!panels.length&&<Empty title="Every Home panel is hidden" body="Choose which panels to show and in what order."><button className="btn" onClick={customize}>Customize</button></Empty>}
   </div>
 }
 
-function JobList({app,jobs,changes=false,of}:{app:App;jobs:Job[];changes?:boolean;of?:string}){
-  const [shown,more]=useMore(50,50,of)
-  if(!jobs.length)return <Empty icon={changes?FileDiff:ListTodo} title={app.query?'No matches':changes?'No changes here':'No jobs here'}
-    body={app.query?'Try another job, agent or status.':changes?'A change appears once it passed its check.':'Say what to change and how to check it. An agent does the rest.'}>
-    {!app.query&&<button className="btn" onClick={()=>app.open({type:'add'})}><Plus size={15}/>New job</button>}
-  </Empty>
-  return <><div className="tableWrap"><table className="jobs">
-    <thead><tr><th>Job</th>{!changes&&<th>Status</th>}<th>Writer</th><th>Units</th><th>Updated</th><th/></tr></thead>
-    <tbody>{jobs.slice(0,shown).map(j=><tr key={j.id} onClick={()=>{if(app.requireTrust())app.open({type:'job',id:j.id,diff:changes})}}>
+const since=(j:Job)=>j.calling?.at??j.updated_at
+/** A line for each job. One at work says who is on it, one that waits how long it has, and one that is over how it went. */
+function Jobs({app,jobs,name,changes=false}:{app:App;jobs:Job[];name:string;changes?:boolean}){
+  const s=app.snapshot!
+  return <div className="tableWrap"><table className="jobs" aria-label={name}><tbody>{jobs.map(j=>{
+    const works=j.status==='running',later=waits.includes(j.status),says=jobSays(s,j)
+    const at=works?since(j):later&&j.submitted_ns?j.submitted_ns/1e9:j.updated_at
+    return <tr key={j.id} title={later?says:undefined} onClick={()=>{if(app.requireTrust())app.open({type:'job',id:j.id,diff:changes})}}>
       <td><button className="rowButton" title={j.id}><JobName id={j.id}/></button>
-        {!!j.notes&&<span className="noteCount" title={j.notes+(j.notes===1?' note':' notes')+' to its agents'}><MessageSquareText size={12}/>{j.notes}</span>}<small title={jobSays(app.snapshot!,j)}>{jobWaits(app.snapshot!,j)}</small></td>
-      {!changes&&<td><Status state={j.status}/></td>}
-      <td>{j.calling?<WorkerNames ids={j.calling.workers}/>:<WorkerLabel id={j.writer}/>}</td><td className="number">{j.units}</td><td title={absolute(j.updated_at)}>{elapsed(j.updated_at,app.now)}</td>
-      <td>{changes?<FileCode2 size={16}/>:<ChevronRight size={14}/>}</td>
-    </tr>)}</tbody></table></div>
-    {more(jobs.length)}</>
+        {!!j.notes&&<span className="noteCount" title={j.notes+(j.notes===1?' note':' notes')+' to its agents'}><MessageSquareText size={12}/>{j.notes}</span>}
+        {toReview(s,j)&&<small title={says}>{says}</small>}</td>
+      <td>{works?doing(j.calling):!later&&!changes&&<Status state={j.status}/>}</td>
+      <td>{j.calling?<WorkerNames ids={j.calling.workers}/>:j.writer&&<WorkerLabel id={j.writer}/>}</td>
+      <td>{!works&&!later&&count(j.units,'unit')}</td>
+      <td title={absolute(at)}>{works?duration(app.now-at):elapsed(at,app.now)}</td>
+    </tr>})}</tbody></table></div>
+}
+/** The first of them, and more on request. */
+function Some({few=50,of,jobs,...rest}:Parameters<typeof Jobs>[0]&{few?:number;of:string}){
+  const [shown,more]=useMore(few,50,of)
+  return <><Jobs jobs={jobs.slice(0,shown)} {...rest}/>{more(jobs.length)}</>
 }
 
 function Timeline({s,now}:{s:Snapshot;now:number}){
@@ -118,17 +132,15 @@ function Timeline({s,now}:{s:Snapshot;now:number}){
   </section>
 }
 
-/** What the queue does now, in one sentence. */
-function queueSays(s:Snapshot){
+/** What the queue does now, and what is to know about it. */
+function queueSays(s:Snapshot):[string,string?]{
   const q=s.queue, at=q.counts.running??0, left=waitingJobs(s), wait=left===1?' waits':' wait'
-  const kept=q.kept?'The queue runs until you stop it. ':''
-  if(q.paused)return 'New work is paused. Jobs at work go on, and no other starts.'
-  if(q.hold&&q.hold.until>s.as_of)return 'New jobs wait while a program is updated, for '+until(q.hold.until,s.as_of)+' at the latest. Jobs at work go on.'
-  if(failing(s))return 'The queue failed, and Spool keeps trying until you stop it: '+failing(s)
-  if(!running(s))return 'The queue is not running. '+(left?count(left,'job')+wait+' for it.':'No job waits.')
-  if(q.stopping)return 'The queue stops once the agents at work are done.'
-  if(!at)return (kept||'The queue is running. ')+(left?count(left,'job')+wait+' for an agent.':'It waits for a job.')
-  return kept+count(at,'job')+(at===1?' is':' are')+' at work. '+(left?formatNum(left)+wait+' for an agent.':'No other waits.')
+  if(q.paused)return ['New work is paused','Jobs at work go on, and no other starts.']
+  if(q.hold&&q.hold.until>s.as_of)return ['New jobs wait while a program is updated','Jobs at work go on, for '+until(q.hold.until,s.as_of)+' at the latest.']
+  if(failing(s))return ['The queue failed','Spool keeps trying until you stop it: '+failing(s)]
+  if(!running(s))return ['The queue is not running',left?count(left,'job')+wait+' for it.':'No job waits.']
+  if(!at&&!left)return ['Nothing to do',q.kept?'The queue waits for a job, and runs until you stop it.':'The queue waits for a job.']
+  return [(at?formatNum(at):'Nothing')+' at work'+(left?', '+formatNum(left)+wait:''),q.stopping?'The queue stops once the agents at work are done.':q.kept?'The queue runs until you stop it.':undefined]
 }
 export function Work({app,changes=false}:{app:App;changes?:boolean}){
   const s=app.snapshot!, q=s.queue
@@ -142,13 +154,18 @@ export function Work({app,changes=false}:{app:App;changes?:boolean}){
     const is=(...states:string[])=>All.filter(j=>states.includes(j.status)&&!toReview(s,j))
     return {All,Active:is('running',...waits),Review:All.filter(j=>toReview(s,j)),Failed:is('failed','abandoned'),Verified:is('verified')}
   },[s,list,app.query])
+  const jobs=parts[filter],of=filter+app.query,every=filter==='All'&&!app.query
+  const [review,now,later,over]=useMemo(()=>{
+    const go=jobs.filter(j=>!toReview(s,j)),now=go.filter(j=>j.status==='running')
+    return [jobs.filter(j=>toReview(s,j)),now.sort((a,b)=>since(a)-since(b)),waiting(s,go),go.filter(j=>j.status!=='running'&&!waits.includes(j.status))]
+  },[s,jobs])
   const plans=q.other_pool_pending-q.jobs.filter(j=>j.pool_sha256!==s.pool_sha256&&(j.status==='running'||toReview(s,j))).length
+  const [says,more]=changes?[count(list.length,'change')+' passed','Each passed its check. Open one to read it and save it as a patch.']:queueSays(s)
+  const part=(title:string,n:number,body:React.ReactNode)=>n>0&&<section><div className="sectionHead"><h2>{title}</h2><span className="secondary">{formatNum(n)}</span><span className="push"/></div>{body}</section>
   return <div className="view">
-    <div className="intro"><div><h1>{changes?'Changes':'Queue'}</h1>
-      <p>{changes?'Each of these passed its check. Open one to read it and save it as a patch.':queueSays(s)}</p></div>
+    <div className="intro"><div><h1>{changes?'Changes':'Queue'}</h1><p className="lead">{says}</p>{more&&<p>{more}</p>}</div>
       {!changes&&<button className="btn" onClick={()=>app.control(q.paused?'resume':'pause')}>{q.paused?'Allow new work':'Pause new work'}</button>}
     </div>
-    {!changes&&q.jobs.length>0&&<Timeline s={s} now={app.now}/>}
     {!changes&&q.unreadable>0&&<p className="errorBox">{count(q.unreadable,'job')} cannot be read. <code>spool queue status</code> says which.</p>}
     {!changes&&plans>0&&<p className="hint warn">{count(plans,'plan')} of an earlier pool will not start. <code>spool queue status</code> says which.</p>}
     <div className="filterRow">
@@ -159,7 +176,16 @@ export function Work({app,changes=false}:{app:App;changes?:boolean}){
     </div>
     {!list.length&&old>0&&!earlier?<Empty icon={ListTodo} title="Nothing since the pool changed" body={count(old,'job')+' from before can still be read.'}>
         <button className="btn" onClick={()=>setEarlier(true)}>Show earlier jobs</button></Empty>:
-      <JobList of={filter+app.query} app={app} jobs={parts[filter]} changes={changes}/>}
+      !jobs.length?<Empty icon={changes?FileDiff:ListTodo} title={app.query?'No matches':changes?'No changes here':'No jobs here'}
+        body={app.query?'Try another job, agent or status.':changes?'A change appears once it passed its check.':'Say what to change and how to check it. An agent does the rest.'}>
+        {!app.query&&<button className="btn" onClick={()=>app.open({type:'add'})}><Plus size={15}/>New job</button>}</Empty>:
+      changes?<section><Some app={app} name="Changes" jobs={jobs} of={of} changes/></section>:<>
+        {part('Needs your review',review.length,<Some app={app} name="Needs your review" jobs={review} of={of}/>)}
+        {part('Working now',now.length,<Some app={app} name="Working now" jobs={now} of={of}/>)}
+        {part('Waiting',later.reduce((n,w)=>n+w.jobs.length,0),later.map(wait=><div className="waits" key={wait.says}><WaitLine wait={wait}/>
+          <Some app={app} name={'Waiting '+wait.says} jobs={wait.jobs} few={wait.jobs.length>8?5:8} of={of}/></div>))}
+        {every&&<Timeline s={s} now={app.now}/>}
+        {part('Done',over.length,<Some app={app} name="Done" jobs={over} of={of}/>)}</>}
   </div>
 }
 

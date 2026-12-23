@@ -138,7 +138,7 @@ export function jobSays(s:Snapshot,j:Job){
   const {paused,hold}=s.queue,on=running(s)
   const again=paused?'It goes on when you allow new work.':on?'It goes on by itself.':'It goes on when you run the queue.'
   switch(j.status){
-    case 'queued':return j.why?named(j.why,s):paused?'It starts when you allow new work.':hold&&hold.until>s.as_of?'It starts after the update, in '+until(hold.until,s.as_of)+' at the latest.':on?'It waits for its turn.':'It starts when you run the queue.'
+    case 'queued':return paused?'It starts when you allow new work.':hold&&hold.until>s.as_of?'It starts after the update, in '+until(hold.until,s.as_of)+' at the latest.':!on?'It starts when you run the queue.':j.why?named(j.why,s):'It waits for its turn.'
     case 'paused':return (j.reason==='checkpoint_requested'?'You stopped the queue. ':'No account has room for it now. ')+again
     case 'blocked':return j.reason==='disk_full'?'The computers that could take it have no space left. It goes on once there is room.'
       :'No agent may or can take it now. Resources says what each one waits for.'
@@ -155,9 +155,28 @@ export function jobSays(s:Snapshot,j:Job){
   }
   return ''
 }
-/** Why it does not go on, for a list. */
-export function jobWaits(s:Snapshot,j:Job){
-  return toReview(s,j)||waits.includes(j.status)&&(j.status!=='queued'||j.why)?jobSays(s,j).replace(/\. .*/,'.'):''
+/** Why jobs wait, as it follows "3 wait". For the one agent they wait for it also says when that should have the first one done. */
+export type Wait={says:string;worker?:string;first?:{seconds:number;text:string};jobs:Job[]}
+function waitsFor(s:Snapshot,j:Job):Omit<Wait,'jobs'>{
+  switch(j.status){
+    case 'paused':return {says:j.reason==='checkpoint_requested'?'since you stopped the queue':'for room on an account'}
+    case 'blocked':return {says:j.reason==='disk_full'?'for space on a computer':'for an agent that may do this work'}
+    case 'uncertain':return {says:'since a call broke off'}
+    case 'interrupted':return {says:'since the queue stopped in the middle'}
+  }
+  if(s.queue.paused||!running(s))return {says:s.queue.paused?'until you allow new work':'until the queue runs'}
+  const [,id,text,n,unit]=/^Waits for ([\w-]+), .*? in about ((\d+) (\w+))/.exec(j.why??'')??[], worker=s.actions[id]?.writer??id
+  return id?{says:'for '+workerName(worker),worker,first:{text,seconds:unit==='min'?+n*60:unit==='s'?+n:0}}:{says:j.why?.startsWith('Everyone')?'for a free agent':'in line'}
+}
+/** The jobs that go on by themselves, by what they wait for: the most first, and among each the next one first. */
+export function waiting(s:Snapshot,jobs:Job[]):Wait[]{
+  const all=new Map<string,Wait>()
+  for(const j of jobs.filter(j=>waits.includes(j.status)&&!toReview(s,j)).sort((a,b)=>b.priority-a.priority||a.submitted_ns-b.submitted_ns)){
+    const why=waitsFor(s,j),wait=all.get(why.says)??{...why,jobs:[]}
+    if(why.first&&why.first.seconds<wait.first!.seconds)wait.first=why.first
+    wait.jobs.push(j);all.set(wait.says,wait)
+  }
+  return [...all.values()].sort((a,b)=>b.jobs.length-a.jobs.length)
 }
 /** The name of a model. One that is a folder on this computer is called like that folder. */
 export function modelName(id:string){

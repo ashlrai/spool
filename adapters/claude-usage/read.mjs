@@ -130,16 +130,30 @@ function inventory(rows, now) {
   return { version: 1, observed_at: now, models };
 }
 
-// What opus, sonnet and the others stand for today. The limits count without it.
+// What opus, sonnet and the others stand for today, and how hard each can think.
+// The limits count without it.
 async function aliases(stream) {
   try {
-    const { models } = inventory(await stream.supportedModels(), 0);
+    const rows = await stream.supportedModels();
+    const efforts = (name) => rows.find((row) => row.value === name)?.supportedEffortLevels;
     return Object.fromEntries(
-      models.flatMap(({ id, channels }) => channels.map((name) => [name, { model: id }])),
+      inventory(rows, 0).models.flatMap(({ id, channels }, place) =>
+        (channels.length ? channels : [id]).map((name) => [
+          name,
+          { model: id, place, efforts: efforts(name) },
+        ]),
+      ),
     );
   } catch {
     return undefined;
   }
+}
+
+// New versions of Claude Code add lines for a display, even before the first event.
+// A report, an answer or a cost never comes in one, so all others are still checked.
+function showsOnly({ type, subtype }) {
+  if (type === "system") return subtype && !["init", "api_retry"].includes(subtype);
+  return type && !["assistant", "user", "result", "rate_limit_event"].includes(type);
 }
 
 export async function collect(query, options, config) {
@@ -196,6 +210,7 @@ export async function collect(query, options, config) {
     let report;
     let observed;
     for await (const event of stream) {
+      if (showsOnly(event)) continue;
       if (!session) {
         check(
           typeof event.session_id === "string" &&

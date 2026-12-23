@@ -162,6 +162,11 @@ impl Sample {
         at: u64,
         poll: Option<&Ledger>,
     ) -> Result<()> {
+        ledger.heard.extend(self.windows.iter().map(|(id, r)| {
+            let left = r.remaining_bps.into();
+            let level = crate::leftover::Level::new(self.observed_at, left, r.reset_at);
+            (id.clone(), level)
+        }));
         let mut usage = ledger.usage.clone();
         // A reservation can span a poll, or complete between its start
         // and commit. Never open another grant across either case.
@@ -309,7 +314,7 @@ struct Collected {
     disabled_windows: Vec<String>,
     /// What the models of a tool are called, for each tool and alias.
     #[serde(default)]
-    models: Map<Map<name::Use>>,
+    models: Map<Map<name::Offer>>,
 }
 
 impl Collected {
@@ -350,8 +355,8 @@ impl Collected {
         }
         .apply(pool, ledger, at, Some(before))?;
         for (tool, models) in self.models {
-            let plain = |uses: name::Use| uses.shown(|text| trace::shown(text, &[]));
-            let models = models.into_iter().map(|(id, uses)| (id, plain(uses)));
+            let plain = |offer: name::Offer| offer.shown(|text| trace::shown(text, &[]));
+            let models = models.into_iter().map(|(id, offer)| (id, plain(offer)));
             let (at, models) = (self.observed_at, models.collect());
             ledger.listed.insert(tool, name::Listed { at, models });
         }
@@ -685,6 +690,7 @@ pub fn usage(
     let collectors = collect_usage(pool, state, collect, recovery, rolling, selected)?;
     let ledger = Ledger::load(state)?;
     let mut usage = snapshot(pool, &ledger, now(), collectors)?;
+    crate::leftover::add_report(pool, state, &mut usage);
     let signed_out = crate::access::signed_out(pool, state);
     usage["accounts"] = crate::holdings::list(
         pool,

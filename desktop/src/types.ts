@@ -43,7 +43,12 @@ export type Limit = {id:string; name:string; state:'current'|'used_up'|'old'|'st
 export type Account = {id:string; name:string; kind:string; maker?:string; mark?:string; tool?:string; about?:string; state:string; note?:string; paused_until?:number
   /** Nobody ever read a number of it. What helps is one of these. */
   never_read?:boolean; needs_key?:string; fix?:'key'|'turn_on'|'sign_in'|'refresh'|'offers'|'page'|'program'
-  free_reset?:{use_by:number;read_at:number}; groups:string[]; workers:string[]; limits:Limit[]}
+  free_reset?:{use_by:number;read_at:number}; groups:string[]; workers:string[]; limits:Limit[]; models?:Model[]}
+/** Whom a message is for: a worker, and what it is told where another model is asked for than its own. */
+export type Asked = {worker:string; pick?:{model:string;effort?:string;fast?:boolean}}
+/** A model of an account, with every way to ask for it. The engine takes only these. */
+export type Model = {name:string; mark?:string; window?:string; ways:Way[]}
+export type Way = Asked & {effort?:string; fast?:boolean; usual?:boolean}
 export type ExecutionTarget = {kind:'hosted_session'|'vm'|'serverless'|'computer'; provider:string; accelerator?:string}
 export type Worker = WorkerInfo & {
   target?:ExecutionTarget|null
@@ -122,7 +127,7 @@ export type Case = {challenge:string; values:number[]; case_sha256:string;eviden
 export type Control = 'pause'|'resume'|'drain'|'checkpoint'|'retry'|'cancel'|'handsStop'|'handsResume'
 export type Action = 'status'|'queue'|'agents'|'usage'|'changes'|'refresh'|'none'|'pause'|'resume'|'checkpoint'|'drain'
 export type LeadFocus = {id:string;revision:number;sha256:string;poolSha256:string}
-export type Turn = {id:string;focus?:{id:string;from:string};message:string;answer:string|null;at:number;action:Action|null;writer:string|null;units:number;handoffs:number;status:string;resume:{allIn:boolean;live:boolean}|null}
+export type Turn = {id:string;uses?:Omit<Uses,'from'>;focus?:{id:string;from:string};message:string;answer:string|null;at:number;action:Action|null;writer:string|null;units:number;handoffs:number;status:string;resume:{allIn:boolean;live:boolean}|null}
 export type History = {turns:Turn[];unreadable:number}
 export type StarterProvider = 'codex'|'claude'|'devin'|'agy'
 export type Setup = {workspace:Workspace;enabled:string[];tracking:boolean;steps:{id:string;why:string;command:string;contacts:string[]}[]}
@@ -225,4 +230,4 @@ export type Operation =
   | {op:'describe'|'notes'|'export'|'patch'|'resumeLead';id:string}
   | {op:'save';kind:'patch'|'contribution'|'contributionPatch';id:string}
   | {op:'saveCheckedCase';caseSha256:string;format:'json'|'patch'}
-  | {op:'lead';id:string;focus?:LeadFocus;message:string;resources:string[];history:{role:string;text:string}[]}
+  | {op:'lead';id:string;focus?:LeadFocus;message:string;resources:string[];pick?:Asked['pick'];history:{role:string;text:string}[]}

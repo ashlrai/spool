@@ -3,8 +3,9 @@
 `spool improve` keeps a project getting better without being asked. Each round
 takes one part of it and one question, such as "find an input this handles
 wrong". A worker proposes a single change with a test that fails before it and
-passes after it. A worker **on another account** reads the change and says land
-or refuse, and why.
+passes after it. A test that takes four times as long as the last time, and five
+minutes more, counts as one that fails. A worker **on another account** reads the
+change and says land or refuse, and why.
 
 What is accepted runs through every check of the project, together with everything
 accepted so far, and becomes one commit. Several that wait share one run, while the
@@ -122,9 +123,10 @@ no change.
    workflows, all of them run here before the merge, and what fails is left out. From
    then on they all run before a change lands, until GitHub has checks for it again.
 4. `then` runs in a clean copy of what was merged, for example to release it.
-   `SPOOL_COMMIT` holds the commit. It may take three hours and runs again after a
-   failure or a crash, so it must be safe to repeat. It has your environment,
-   keys included, and so has any merged code that it builds or runs.
+   `SPOOL_COMMIT` holds the commit and `SPOOL_BIN` the program that runs the loop, for
+   example to give this factory another job. It may take three hours and runs again after
+   a failure or a crash, so it must be safe to repeat. It has your environment, keys
+   included, and so has any merged code that it builds or runs.
 5. When checks fail on GitHub, Spool reads the log of each. If it names a file of a
    change and shows words that are new in that file, such as the name of a test, that
    change is left out. The rest runs again and ships, so several faults cost one more

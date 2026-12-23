@@ -11,9 +11,11 @@ says how to start the worker, which account pays and how much may be used.
 
 ```sh
 spool init my-pool --all-in --track claude-cli,codex --connect claude,codex
+cd my-pool
 ```
 
-This writes the files and contacts nobody. Then follow the steps it prints.
+The first command writes the files and contacts nobody. Enter the new folder before
+running commands that use `pool.json`. Then follow the steps printed by `spool init`.
 [Start](start.md) shows the whole way with real output.
 
 ## Choose the accounts
@@ -65,7 +67,7 @@ for your other computers.
 | Codex | `codex login` | `signed_in` or `signed_out` |
 | Devin CLI | `devin auth login` | `signed_in` or `signed_out` |
 | Antigravity | `agy login` | `signed_in` or `signed_out` |
-| Grok Build | `grok login` | `unknown` once it is installed. The [check of a worker](#check-one-worker) tells more |
+| Grok Build | `grok login` | `signed_in` or `signed_out` |
 | Gemini CLI | `gemini`, then `/auth` | `unknown` once it is installed |
 | Cursor, OpenCode, GitHub Copilot, Goose, Qwen Code, Kimi, Kiro, Cline, Droid, Pi, Aider | its own way | `unknown` once it is installed |
 
@@ -73,6 +75,9 @@ Gemini CLI and those in the last row need [a worker added by hand](#use-any-othe
 
 `missing` means the tool is not on the path. `unknown` means it gave no clear
 answer. A sign-in says nothing about the plan, its limits or its models.
+
+Claude Code also tells when its sign-in ends, however much you use it. `ends_at` is the
+moment from which that can happen. Sign in again before it.
 
 People sign in themselves, on the computer that does the work. Spool copies no
 sign-in, opens no credential store and prints no account names.
@@ -104,8 +109,8 @@ when it comes back. An account that is blocked for another reason gets none.
 ### Antigravity
 
 Spool reads the five-hour and the weekly limit of the **Gemini Models** group and
-starts with `gemini-4-neon-low`. You can name another Gemini model of that group
-in `pool.json`. `python3 -I usage.py agy --inventory --fetch` lists all groups.
+starts with the newest `gemini-neon`. You can name another Gemini model of that group
+in `pool.json`, with its version or without. `python3 -I usage.py agy --inventory --fetch` lists all groups.
 The worker switches off paid credits, commands, files and links for its session.
 
 ### Devin
@@ -118,8 +123,8 @@ spool init my-devin --all-in --track devin-max --connect devin \
   --devin-workspace /absolute/path/to/empty-folder
 ```
 
-This uses SWE High, which is free on some plans. Before every prompt the worker
-asks the signed-in CLI whether that exact model is still free, and declines the
+This uses the newest `swe-high`, which is free on some plans. Before every prompt the
+worker asks the signed-in CLI whether that exact model is still free, and declines the
 job if not. Two other ways:
 
 - `--devin-model UID` uses a model that counts against your plan. Spool then needs

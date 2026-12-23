@@ -1,7 +1,11 @@
 //! Evidence for open-ended work. "Use this new feature" has no failing check
 //! to start from, so the change must bring one: a test that fails without it.
 //! "Say this in less code" is measured instead.
-use crate::{checks, cores, spec::Map, storage::Folder};
+use crate::{
+    checks, cores,
+    spec::{Map, hash},
+    storage::Folder,
+};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -11,6 +15,9 @@ use std::{
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
+
+/// Seconds that a build from nothing on a busy computer can add to a test run.
+const SPARE: u64 = if cfg!(test) { 1 } else { 300 };
 
 #[derive(clap::Args)]
 pub struct Options {
@@ -50,6 +57,10 @@ pub fn hints() -> Map<String> {
         (
             "tests-fail",
             "The test command fails with your change. Fix the change or its new test.",
+        ),
+        (
+            "tests-hang",
+            "The test command does not come to an end with your change. Something in it waits for what never happens.",
         ),
         (
             "test-proves-nothing",
@@ -139,7 +150,16 @@ fn stop(child: &mut Child) {
     let _ = child.wait();
 }
 
-fn passes(command: &[String], dir: &Path, seconds: Option<u64>) -> Result<bool> {
+/// Whether the tests pass, or nothing when their time was up. `last` is how
+/// many seconds they took when they last passed. A test that hangs would hold
+/// its place until the job ends.
+fn passes(
+    opts: &Options,
+    command: &[String],
+    dir: &Path,
+    last: Option<u64>,
+) -> Result<Option<bool>> {
+    let limit = opts.seconds.or(last.map(|last| 4 * last + SPARE));
     // Output could carry text from the change.
     let mut run = Command::new(&command[0]);
     run.args(&command[1..])
@@ -148,30 +168,30 @@ fn passes(command: &[String], dir: &Path, seconds: Option<u64>) -> Result<bool> 
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .envs(cores::given());
+    // Without it, whoever began the proof ends all of it together.
     #[cfg(unix)]
-    if seconds.is_some() {
+    if opts.seconds.is_some() {
         use std::os::unix::process::CommandExt;
         run.process_group(0);
     }
     let mut child = run
         .spawn()
         .with_context(|| format!("cannot run {}", command[0]))?;
-    let Some(seconds) = seconds else {
-        return Ok(child
-            .wait()
-            .with_context(|| format!("cannot run {}", command[0]))?
-            .success());
+    let Some(limit) = limit else {
+        let status = child.wait();
+        let status = status.with_context(|| format!("cannot run {}", command[0]))?;
+        return Ok(Some(status.success()));
     };
-    let end = Instant::now() + Duration::from_secs(seconds);
+    let end = Instant::now() + Duration::from_secs(limit);
     loop {
         if let Some(status) = child.try_wait()? {
             // What it left running could reach into the next run or another job.
             stop_tree(&mut child);
-            return Ok(status.success());
+            return Ok(Some(status.success()));
         }
         if Instant::now() >= end {
             stop(&mut child);
-            return Ok(false);
+            return Ok(None);
         }
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -252,6 +272,21 @@ fn alone(
     Some(short.into_iter().map(str::to_owned).chain(names).collect())
 }
 
+/// Run the tests with the change. Says how many seconds they took, or why they
+/// refuse it.
+fn with(
+    opts: &Options,
+    dir: &Path,
+    last: Option<u64>,
+) -> Result<std::result::Result<u64, &'static str>> {
+    let began = Instant::now();
+    Ok(match passes(opts, &opts.command, dir, last)? {
+        Some(true) => Ok(began.elapsed().as_secs()),
+        Some(false) => Err("tests-fail"),
+        None => Err("tests-hang"),
+    })
+}
+
 /// The change, then the same without it, inside one commit of the project. The
 /// second build starts from the first, so only what differs is built again.
 fn within(opts: &Options, here: &Path) -> Result<Option<&'static str>> {
@@ -264,9 +299,14 @@ fn within(opts: &Options, here: &Path) -> Result<Option<&'static str>> {
     let mut kept = checks::Kept::take(memory, "proof", &keep)?;
     let own = gather(here)?;
     kept.lay(&source, &files, &own)?;
-    if !passes(&opts.command, &kept.dir, opts.seconds)? {
-        return Ok(Some("tests-fail"));
-    }
+    let known = kept.dir.with_file_name(hash(&opts.command)? + ".time");
+    let last = fs::read_to_string(&known).ok();
+    let last = last.and_then(|s| s.parse().ok());
+    let took = match with(opts, &kept.dir, last.filter(|s| *s < 86_400))? {
+        Ok(took) => took,
+        Err(why) => return Ok(Some(why)),
+    };
+    fs::write(&known, took.to_string())?;
     if opts.shorter {
         return Ok(None);
     }
@@ -278,7 +318,7 @@ fn within(opts: &Options, here: &Path) -> Result<Option<&'static str>> {
     kept.lay(&source, &files, &without)?;
     // They can pass where an older test fails that uses a changed helper.
     for command in alone.iter().chain([&opts.command]) {
-        if !passes(command, &kept.dir, opts.seconds)? {
+        if passes(opts, command, &kept.dir, Some(took))? != Some(true) {
             return Ok(None);
         }
     }
@@ -309,9 +349,10 @@ fn refusal(opts: &Options) -> Result<Option<&'static str>> {
     if opts.project.is_some() {
         return within(opts, &here);
     }
-    if !passes(&opts.command, &here, opts.seconds)? {
-        return Ok(Some("tests-fail"));
-    }
+    let took = match with(opts, &here, None)? {
+        Ok(took) => took,
+        Err(why) => return Ok(Some(why)),
+    };
     if opts.shorter {
         return Ok(None);
     }
@@ -323,7 +364,8 @@ fn refusal(opts: &Options) -> Result<Option<&'static str>> {
         fs::create_dir_all(to.parent().context("missing test directory")?)?;
         place(&here.join(name), &to)?;
     }
-    Ok(passes(&opts.command, without.path(), opts.seconds)?.then_some("test-proves-nothing"))
+    let also = passes(opts, &opts.command, without.path(), Some(took))?;
+    Ok((also == Some(true)).then_some("test-proves-nothing"))
 }
 
 pub fn run(opts: &Options) -> Result<Value> {
@@ -338,6 +380,47 @@ pub fn run(opts: &Options) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_test_that_hangs_ends_the_proof_long_before_its_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let [app, original, work, memory] =
+            ["app", "original", "work", "memory"].map(|n| dir.path().join(n));
+        for at in [&app, &original, &work] {
+            fs::create_dir(at).unwrap();
+            fs::write(at.join("code"), "old").unwrap();
+            fs::write(at.join("check"), "").unwrap();
+        }
+        let git = "git init -qb main && git add -A && git -c user.name=Op \
+            -c user.email=op@localhost -c commit.gpgsign=false commit -qm Start";
+        let mut start = Command::new("sh");
+        start.args(["-c", git]).current_dir(&app);
+        assert!(start.status().unwrap().success());
+        let opts = Options {
+            original,
+            test_file: vec!["check".into()],
+            shorter: false,
+            project: Some(app),
+            at: Some("main".into()),
+            memory: Some(memory),
+            seconds: None,
+            command: ["sh", "check"].map(str::to_owned).into(),
+        };
+        fs::write(work.join("code"), "new").unwrap();
+        for (check, said) in [
+            // To wait for the change forever shows as well that it is missing.
+            ("grep -q new code || exec sleep 60", None),
+            ("exec sleep 60", Some("tests-hang")),
+            ("exit 1", Some("tests-fail")),
+            ("", Some("test-proves-nothing")),
+        ] {
+            fs::write(work.join("check"), check).unwrap();
+            let began = Instant::now();
+            assert_eq!(within(&opts, &work).unwrap(), said, "{check}");
+            assert!(began.elapsed().as_secs() < 30, "{check}");
+        }
+    }
 
     #[test]
     fn placed_files_look_new_to_a_build_tool_and_keep_their_mode() {

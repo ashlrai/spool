@@ -316,13 +316,12 @@ fn find(asked: &str) -> (Value, String) {
         let title = words(&format!("{} {}", one.path, one.about));
         [title, vec![], words(&one.more)]
     });
-    // One that stands in these places is likelier to be meant.
+    // One that stands in these places is likelier to be meant, above all in the first.
     let shown = |n: usize| {
         let path = &every[n].path;
-        let here = found
-            .iter()
-            .any(|(at, _)| shows(&parts[*at], path).is_some());
-        if here { 0.3 } else { 0. }
+        let mut places = found.iter();
+        let here = places.position(|(at, _)| shows(&parts[*at], path).is_some());
+        here.map_or(0., |place| 0.35 - 0.1 * place as f64)
     };
     let mut commands = vec![];
     // A wrong command is worse than none.

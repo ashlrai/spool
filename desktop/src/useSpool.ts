@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Theme } from './layout'
 import { invoke } from '@tauri-apps/api/core'
-import type { Access, Catalog, Control, Draft, Factory, FactoryRow, History, LeadFocus, Maintenance, Operation, Page, Setup, Sheet, Snapshot, Turn, Workspace } from './types'
+import type { Access, Asked, Catalog, Control, Draft, Factory, FactoryRow, History, LeadFocus, Maintenance, Operation, Page, Setup, Sheet, Snapshot, Turn, Workspace } from './types'
 import { leaderRouting, learnNames, workerName } from './model'
 
 function dispatch<T>(token:string,request:Operation){
@@ -260,10 +260,11 @@ export function useSpool(){
     localStorage.setItem('route:'+token,JSON.stringify(list));setChosen(list);close()
   }
   const leadFirst=(id:string)=>{saveRouting([id,...leaders.filter(x=>x!==id)].slice(0,16));tell(workerName(id)+' is asked first.')}
-  async function ask(message:string,context:boolean,resume?:string,review?:{id:string;focus:LeadFocus}){
+  async function ask(message:string,context:boolean,{resume,review,of}:{resume?:string;review?:{id:string;focus:LeadFocus};of?:Asked}={}){
     const focus=review?.focus
     if(!requireTrust()||asking.current)return false
-    if(!resume&&!leaders.length){open({type:'route'});return false}
+    const resources=of?[of.worker]:leaders
+    if(!resume&&!resources.length){open({type:'route'});return false}
     if(!resume&&(!message.trim()||new TextEncoder().encode(message).length>8192)){report('Enter a message of up to 8,192 bytes.');return false}
     const id=resume??review?.id??'lead-'+crypto.randomUUID()
     // A focused answer may quote an inbox message. Its audience was
@@ -273,7 +274,7 @@ export function useSpool(){
     while(new TextEncoder().encode(JSON.stringify(prior)).byteLength>42000)prior.splice(0,2)
     setError('');setPending({id,message});setSending(true);asking.current=true
     try{
-      const turn=await call<Turn>(resume?{op:'resumeLead',id}:{op:'lead',id,message,resources:leaders,history:prior,...(focus?{focus}:{})})
+      const turn=await call<Turn>(resume?{op:'resumeLead',id}:{op:'lead',id,message,resources,pick:of?.pick,history:prior,...(focus?{focus}:{})})
       if(focus&&(turn.id!==id||turn.focus?.id!==focus.id||!turn.status))throw Error('Leader receipt could not be matched.')
       if(turn.status!=='verified')tell('Leader turn '+turn.status+'. Review its receipt before continuing.')
       await pullHistory().catch(report)
@@ -287,6 +288,7 @@ export function useSpool(){
   }
   return {session,loading,catalog,snapshot,history,page,panel,setPanel,theme,setTheme,notice,error,readError,now,
     sheet,open,close,refreshing,working,pendingOp,leaders,pending,sending,query,setQuery,navigate,
-    call,report,tell,pull,pullHistory,perform,requireTrust,choose,openFactory,nameFactory,dismissFactory,allow,practice,create,settings,configureMaintenance,monitorUsage,preview,submit,control,turn,work,saveRouting,leadFirst,ask,copy}
+    /** When the last live check began. */
+    checked:()=>lastLive.current,call,report,tell,pull,pullHistory,perform,requireTrust,choose,openFactory,nameFactory,dismissFactory,allow,practice,create,settings,configureMaintenance,monitorUsage,preview,submit,control,turn,work,saveRouting,leadFirst,ask,copy}
 }
 export type App=ReturnType<typeof useSpool>

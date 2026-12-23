@@ -14,7 +14,7 @@ type Spot={key:string;column:0|1|2;name:string;more?:string|null;query:string;ro
 type Wire={key:string;from:Spot;to:Spot;rows:Row[]}
 
 const clamp=(low:number,value:number,high:number)=>Math.min(high,Math.max(low,value))
-const card=58,pill=46,tallest=580
+const card=60,pill=52,tallest=600
 function draw(rows:Row[]){
   const spots=new Map<string,Spot>(),wires=new Map<string,Wire>()
   const spot=(column:Spot['column'],name:string,query:string,row:Row)=>{
