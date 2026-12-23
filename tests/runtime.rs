@@ -1074,7 +1074,8 @@ fn each_worker_call_and_probe_makes_only_one_folder() {
 
 #[test]
 fn a_file_in_the_current_folder_is_never_found_as_a_program() {
-    for entry in [".", ""] {
+    // A pool that names PATH does not bring the current folder back.
+    for (entry, env) in [(".", json!([])), ("", json!([])), (".", json!(["PATH"]))] {
         let mut p = Project::new();
         let script = r#"
             printf '#!/bin/sh\n' > planted
@@ -1082,6 +1083,7 @@ fn a_file_in_the_current_folder_is_never_found_as_a_program() {
             if planted 2> /dev/null; then exit 4; fi
             printf '%s' '{"brief":"fixed","edits":{"code":"new"}}'"#;
         p.pool["resources"]["a"]["command"] = json!(["sh", "-c", script]);
+        p.pool["resources"]["a"]["env"] = env;
         let path = format!("{entry}:{}", std::env::var("PATH").unwrap());
         let run = ["run", "m.json", "--id", "test"];
         let out = p.command(&run).env("PATH", path).output().unwrap();
