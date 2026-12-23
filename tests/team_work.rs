@@ -1521,3 +1521,21 @@ fn stale_inbox_revision_reports_current_revision() {
     );
     assert!(message.contains("restart from the first page"), "{message}");
 }
+
+#[test]
+fn stale_pool_expectation_reports_current_pool_and_status_command() {
+    let f = Fixture::new();
+    f.init();
+    let current = f.ok(&["status"])["pool_sha256"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let out = f
+        .child(&["--expect-pool", "stale", "status"], None)
+        .wait_with_output()
+        .unwrap();
+    let message = String::from_utf8_lossy(&out.stderr).into_owned();
+    Fixture::result(out, false);
+    assert!(message.contains(&current), "{message}");
+    assert!(message.contains("spool team status"), "{message}");
+}

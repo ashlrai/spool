@@ -193,7 +193,8 @@ pub fn run(pool: &Pool, state: &Path, opts: Options, path: &Path) -> Result<Valu
     let scope = hash(pool)?;
     ensure!(
         opts.expect_pool.as_ref().is_none_or(|s| s == &scope),
-        "pool changed, review the connected team"
+        "pool changed (now {}); run `spool team status` to review the connected team",
+        scope
     );
     match opts.command {
         Action::Proposal(command) => proposal::run(pool, state, path, command),
