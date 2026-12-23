@@ -1083,6 +1083,13 @@ fn demo_constructs_a_changed_file_example_directly() {
 }
 
 #[test]
+fn demo_constructs_a_paused_account_example_directly() {
+    let tmp = tempfile::tempdir().unwrap();
+    let record = cli(tmp.path(), &["community", "demo", "pause-1"]);
+    assert_eq!(record["values"], json!([9, 8, 1, 16]));
+}
+
+#[test]
 fn checks_prompts_state_the_file_count_range() {
     let tmp = tempfile::tempdir().unwrap();
     let raw = invoke(tmp.path(), &["community", "prompt", "checks-2"], 0);

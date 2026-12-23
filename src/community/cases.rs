@@ -484,6 +484,13 @@ impl Challenge {
                 .ok()
                 .map(|a| [a, 2, (self.n * 2 - 1) as u8, (self.n * 2) as u8])
                 .filter(|&v| self.rule.covers(v) && fits(v)),
+            Pause => u8::try_from(self.n)
+                .ok()
+                .map(|n| match n {
+                    150 => [17, 8, 75, 24],
+                    _ => [9, 8, n, 16],
+                })
+                .filter(|&v| self.rule.covers(v) && fits(v)),
             _ => self.rule.inputs(fits),
         }
     }
@@ -905,6 +912,21 @@ mod tests {
             c.rule.expected(v).is_some_and(|(n, _)| n == c.n)
         });
         assert_eq!(found, Some([150, 2, 99, 100]));
+        assert_eq!(checked, 1);
+    }
+
+    #[test]
+    fn pause_example_does_not_scan_the_input_space() {
+        let c = Challenge {
+            rule: Pause,
+            n: 1,
+        };
+        let mut checked = 0;
+        let found = c.find_example(|v| {
+            checked += 1;
+            c.rule.expected(v).is_some_and(|(n, _)| n == c.n)
+        });
+        assert_eq!(found, Some([9, 8, 1, 16]));
         assert_eq!(checked, 1);
     }
 }
