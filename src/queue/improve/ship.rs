@@ -103,23 +103,22 @@ struct Search {
     base: String,
     /// Commits to try: no change, the first one, the first two and so on.
     steps: Vec<String>,
-    /// Those just before and after a change to a file that the log names.
-    likely: Vec<usize>,
+    /// How many of them change no file that the log names. The others are last.
+    #[serde(default)]
+    others: usize,
     /// All before `low` pass, and `high` fails.
     low: usize,
     high: usize,
 }
 
 impl Search {
-    /// What to try next. A log often names the culprit's own files, and then
-    /// two answers are enough. Without that, half of them drop out each time.
+    /// What to try next. A log often names the culprit's own files, and then it
+    /// passes with all the others. Without that, half of them drop out each time.
     fn next(&self) -> usize {
-        let middle = (self.low + self.high) / 2;
-        let left = self
-            .likely
-            .iter()
-            .filter(|n| (self.low..self.high).contains(n));
-        *left.min_by_key(|n| n.abs_diff(middle)).unwrap_or(&middle)
+        match self.others {
+            others if others > 0 && (self.low..self.high).contains(&others) => others,
+            _ => (self.low + self.high) / 2,
+        }
     }
 }
 
@@ -423,7 +422,7 @@ impl Hub<'_> {
         }
         self.tree.take(&self.there())?;
         // It may have landed with only the quick ones, and now all of them count.
-        if !self.tree.failing(&self.tree.head()?, &[])?.is_empty() {
+        if !self.tree.elsewhere && !self.tree.failing(&self.tree.head()?, &[])?.is_empty() {
             self.tree.sift(&self.there())?;
         }
         let head = self.tree.head()?;
@@ -613,19 +612,25 @@ impl Hub<'_> {
         if bad.is_empty() || d.in_vain.as_ref() == Some(&base) {
             return Ok(None);
         }
-        let Some(steps) = self.tree.steps(&base, &d.commit)? else {
-            return Ok(None);
-        };
         let said = self.said(bad[0]);
         let made = self.tree.made(&format!("{base}..{}", d.commit))?;
-        let mut likely = vec![];
-        for (n, (change, _)) in made.iter().enumerate() {
+        let mut last = vec![];
+        for (change, _) in &made {
             let args = ["diff-tree", "-r", "--no-commit-id", "--name-only", change];
             let files = self.tree.text(&args)?;
             if files.lines().any(|file| mentions(&said, file)) {
-                likely.extend([n, n + 1]);
+                last.push(change.clone());
             }
         }
+        let mut steps = self.tree.steps(&base, &d.commit, &last)?;
+        if steps.is_none() && !last.is_empty() {
+            // One of the others needs them.
+            last.clear();
+            steps = self.tree.steps(&base, &d.commit, &last)?;
+        }
+        let Some(steps) = steps else {
+            return Ok(None);
+        };
         let checks: BTreeSet<_> = bad.iter().map(|c| named(c).to_owned()).collect();
         Ok(Some(Search {
             base,
@@ -634,7 +639,7 @@ impl Hub<'_> {
             low: 0,
             high: made.len(),
             steps,
-            likely,
+            others: made.len() - last.len(),
         }))
     }
 
@@ -684,8 +689,10 @@ impl Hub<'_> {
         let why = format!("{failed} with it. The log ends with: {said}");
         let base = search.base.clone();
         let made = self.tree.made(&format!("{base}..{}", d.commit))?;
-        let last = search.high.checked_sub(1);
-        let found = last.and_then(|n| made.into_iter().nth(n));
+        // What was put on last to get there, or nothing.
+        let step = &search.steps[search.high];
+        let text = self.tree.text(&["show", "-s", "--format=%s%n%n%b", step])?;
+        let found = made.into_iter().find(|(_, own)| *own == text);
         // What somebody else pushed there is not for us to take back.
         let Some((change, _)) = found.filter(|(_, text)| text.contains("\nSpool-Job: ")) else {
             self.send(d)?;

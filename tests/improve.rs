@@ -1206,10 +1206,11 @@ impl Factory {
 #[cfg(unix)]
 #[test]
 fn a_change_that_fails_only_on_github_is_found_there_and_left_out() {
-    // The log can name its file, as Windows does it. Then two tries are enough.
+    // The log can name its file, as Windows does it. Then one try is enough,
+    // with all the others.
     let named = "2026-01-01T12:00:00.1Z   File \"D:\\a\\app\\app\\a.py\", line 2";
     let long = "It goes on.\n".repeat(99) + "KeyError: 'nt'";
-    for (culprit, log, tries) in [("c", long.as_str(), 2), ("a", named, 2)] {
+    for (culprit, log, tries) in [("c", long.as_str(), 2), ("a", named, 1)] {
         let f = four_go_out(culprit, log);
         let done = f.until("merged", json!(1));
         assert_eq!((&done["landed"], &done["broke"]), (&json!(3), &json!(1)));

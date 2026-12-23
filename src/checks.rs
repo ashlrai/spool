@@ -88,8 +88,9 @@ pub(crate) struct Choice<'a> {
     pub(crate) part: Option<(usize, usize)>,
     /// One failure is enough. A check in `only` that is not there cannot fail.
     pub(crate) quick: bool,
-    /// Only what waits for no shared build, and one whose time is up does not
-    /// count. Somebody else runs them all.
+    /// Only what waits for no shared build, and of the tests those that were
+    /// quick the last time. One whose time is up does not count. Somebody else
+    /// runs them all.
     pub(crate) light: bool,
 }
 
@@ -1063,6 +1064,10 @@ pub(crate) fn run_all(
             let name = hash(&c.id).expect("a name is text");
             name.bytes().map(usize::from).sum::<usize>() % n == k - 1
         });
+    }
+    if light {
+        let quick = |c: &Check| habits.get(&c.id).is_none_or(|h| h.seconds < QUICK);
+        checks.retain(|c| c.group.each.is_none() || quick(c));
     }
     if choice.again {
         checks.iter_mut().for_each(|c| c.known = false);

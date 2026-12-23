@@ -1082,9 +1082,10 @@ impl Round<'_> {
     }
 
     /// With a check that already fails, every change would look like the cause.
+    /// Unless GitHub checks them.
     fn sound(&mut self) -> Result<()> {
         let head = self.tree.head()?;
-        if self.progress.sound == head {
+        if self.tree.elsewhere || self.progress.sound == head {
             return Ok(());
         }
         let failing = self.tree.failing(&head, &[])?;

@@ -212,11 +212,19 @@ impl Tree {
     }
 
     /// What makes `head` out of `base`, change by change: a commit without any
-    /// of them, with the first one, with the first two and so on. None if the
-    /// last is not the same as `head`, because then they say nothing about it.
-    pub(super) fn steps(&self, base: &str, head: &str) -> Result<Option<Vec<String>>> {
-        let own = self.made(&format!("{base}..{head}"))?.into_iter();
+    /// of them, with the first one, with the first two and so on, and those in
+    /// `last` on top. None if the end is not the same as `head`, because then
+    /// they say nothing about it.
+    pub(super) fn steps(
+        &self,
+        base: &str,
+        head: &str,
+        last: &[String],
+    ) -> Result<Option<Vec<String>>> {
+        let mut own = self.made(&format!("{base}..{head}"))?;
+        own.sort_by_key(|(change, _)| last.contains(change));
         let own = own
+            .into_iter()
             .map(|(change, text)| Ok((self.patch(&change)?, text)))
             .collect::<Result<Vec<_>>>()?;
         let files = |commit: &str| self.text(&["rev-parse", &format!("{commit}^{{tree}}")]);
@@ -357,7 +365,8 @@ impl Tree {
         }
         Ok(match high.checked_sub(1) {
             Some(first) => Trial::Broke(commits[first].0, failing),
-            None if self.strict => Trial::Unsound(failing),
+            // It can be this computer that is to blame. GitHub will tell.
+            None if self.strict && !self.elsewhere => Trial::Unsound(failing),
             None => Trial::Passed,
         })
     }
