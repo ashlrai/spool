@@ -62,7 +62,8 @@ While the answer of an agent is checked, that agent already works on the next jo
 agents have work as long as jobs wait. By default they work on as many jobs at once as
 your pool has places, the `slots` of all accounts together. `--jobs 3` allows fewer. As
 many jobs again can be checked meanwhile. If more of them wait for your computer, nothing
-new begins, because another answer would only wait too.
+new begins, because another answer would only wait too. With `--jobs 1` there is one job
+at a time, and the next begins when its check is over.
 
 Whoever can write to the queue decides which programs run as checks and which files
 leave this computer. Keep the pool to yourself. Read [what all-in may
@@ -104,10 +105,10 @@ first word. To keep two of a kind, name one: `spool service start --name nights`
 the command. The same name again replaces what it stood for.
 
 They run in rounds of four hours, or as long as the longest `--for-seconds` says. Between
-two rounds nothing runs. Then Spool [updates the agents' programs and
-itself](integrations.md#let-it-happen-by-itself), if you allowed that, and goes on with the
-new version. A command that fails at once is tried again after 10 seconds, and then waits
-twice as long each time, up to ten minutes. `status` says why it failed.
+two rounds nothing runs. Then Spool [updates itself](releases.md#keep-spool-up-to-date), and
+the agents' programs too if you [allowed that](integrations.md#let-it-happen-by-itself). It
+goes on with the new versions. A command that fails at once is tried again after 10 seconds,
+and then waits twice as long each time, up to ten minutes. `status` says why it failed.
 
 ```sh
 spool service stop improve

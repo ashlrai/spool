@@ -3,6 +3,7 @@ import {
   ArrowUpRight, Check, ChevronLeft, ChevronRight, CircleAlert, Copy, KeyRound,
   Monitor, Network, RefreshCw, Search, X,
 } from 'lucide-react'
+import { useLasting } from './lasting'
 import { Brand, brandKey } from './brands'
 import { absolute, elapsed, formatNum, pretty, workerName } from './model'
 import { hostName } from './names'
@@ -143,11 +144,11 @@ function Variant({model,devin,onCopy,scope,now,change}:{
 }
 
 function DevinCatalog({devin,scope,onCopy,now}:{devin:Devin;scope:Scope;onCopy:Props['onCopy'];now:number}) {
-  const [query,setQuery]=useState('')
-  const [cost,setCost]=useState<Tier|'changes'|''>('')
-  const [family,setFamily]=useState('')
-  const [chosen,setChosen]=useState('')
-  const [page,setPage]=useState(0)
+  const [query,setQuery]=useLasting('devin.query','')
+  const [cost,setCost]=useLasting<Tier|'changes'|''>('devin.cost','')
+  const [family,setFamily]=useLasting('devin.family','')
+  const [chosen,setChosen]=useLasting('devin.model','')
+  const [page,setPage]=useLasting('devin.page',0)
   const list=useRef<HTMLDivElement>(null)
   const rows=useMemo(()=>devin.families.flatMap(f=>tiers.flatMap(tier=>
     (f.tiers[tier]??[]).map(uid=>({uid,family:f.id,tier})))),[devin])
@@ -285,7 +286,7 @@ function GrokAccess({scope,grok,cloud,now,allIn,busy,onCloud,onSettings,onGrok}:
 }
 
 export function Providers({data,snapshot,busy,onCloud,onWorker,onCopy,allIn,onSettings,onGrok}:Props) {
-  const [selected,setSelected]=useState(local)
+  const [selected,setSelected]=useLasting('providers.host',local)
   const hosts=Object.keys(data?.machines??{}).sort((a,b)=>a===local?-1:b===local?1:a.localeCompare(b))
   const host=hosts.includes(selected)?selected:hosts[0]
   const current=data?.machines[host]
