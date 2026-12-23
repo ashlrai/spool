@@ -50,11 +50,16 @@
 @media (max-width: 900px) {
   .doc {display: block; padding-top: 104px; font-size: 16.5px}
   .doc h2 {margin-top: 44px; font-size: 24px}
-  .doc dl {grid-template-columns: 1fr; gap: 4px}
-  .doc dd {margin-bottom: 14px}
-  .pages {position: static; max-height: none; margin-top: 56px; columns: 2 150px}
-  .pages li li {display: none}
-  .pages p {break-after: avoid}
+  .doc dl {grid-template-columns: 1fr; gap: 0; margin-bottom: 24px}
+  .doc dt a {display: inline-block; padding: 12px 0 6px}
+  .doc dd {margin-bottom: 8px}
+  /* What a program prints keeps its columns. It moves to the side instead. */
+  .doc .code pre {white-space: pre; overflow-wrap: normal}
+  /* Below a page stand the others of its subject. "All pages" leads to the rest. */
+  .pages {position: static; max-height: none; margin-top: 56px; padding-bottom: 0}
+  .pages li li, .pages ul:not(:first-child):not(:has([aria-current])), .pages p:not(:has(+ ul [aria-current])) {display: none}
+  .pages a {padding: 12px 0 12px 16px}
+  .pages [aria-current]::before {top: 16px}
 }
 @media (max-width: 600px) {
   .doc .copy pre {padding-right: 18px}
