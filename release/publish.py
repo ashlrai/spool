@@ -85,8 +85,15 @@ def wait(what, look, minutes):
     """Look until there is an answer. Only a run that ended well is one."""
     say(f"Waiting for {what}")
     end = time.monotonic() + minutes * 60
+    failed = 0
     while time.monotonic() < end:
-        row = look()
+        try:
+            row, failed = look(), 0
+        except (OSError, ValueError, ReleaseError, subprocess.SubprocessError):
+            # One lost answer does not end a long wait. Many in a row do.
+            row, failed = None, failed + 1
+            if failed == 15:
+                raise
         if row and row["status"] == "completed":
             require(row["conclusion"] == "success", f"{what} ended with {row['conclusion']}: {row['html_url']}")
             return row

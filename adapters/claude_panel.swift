@@ -19,6 +19,7 @@ func text(_ node: AXUIElement, _ key: String) -> String {
     (attr(node, key) as? String ?? "").split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
 }
 func role(_ node: AXUIElement) -> String { text(node, "AXRole") }
+func address(_ node: AXUIElement) -> String? { (attr(node, "AXURL") as? URL)?.absoluteString }
 func named(_ node: AXUIElement, _ label: String) -> Bool {
     text(node,"AXDescription") == label || text(node,"AXTitle") == label
 }
@@ -46,8 +47,8 @@ enum UsageSite: String {
     }
 }
 func permitted(_ n: AXUIElement, site: UsageSite = .claude) -> Bool {
-    guard let url = attr(n, "AXURL") as? URL else { return false }
-    return site.urls.contains(url.absoluteString) || (site == .claude && url.absoluteString == "https://claude.ai/new")
+    guard let url = address(n) else { return false }
+    return site.urls.contains(url) || (site == .claude && url == "https://claude.ai/new")
 }
 func areas(_ site: UsageSite = .claude) throws -> [AXUIElement] {
     try check(AXIsProcessTrusted())
@@ -88,10 +89,7 @@ func descendants(_ root: AXUIElement, findDialogs: Bool = false) throws -> [AXUI
 }
 func usage(at url: String? = nil) throws -> (area:AXUIElement, panel:AXUIElement, nodes:[AXUIElement]) {
     var matches = [(AXUIElement, AXUIElement, [AXUIElement])]()
-    let candidates = try areas().filter { area in
-        guard let url else { return true }
-        return (attr(area,"AXURL") as? URL)?.absoluteString == url
-    }
+    let candidates = try areas().filter { url == nil || address($0) == url }
     // A refresh must be unambiguous even when another dialog (for example a
     // confirmation) covers Usage. Do not dismiss it or reload underneath it.
     if url != nil { try check(candidates.count == 1) }
@@ -106,7 +104,7 @@ func usage(at url: String? = nil) throws -> (area:AXUIElement, panel:AXUIElement
         }
     }
     let match = try only(matches)
-    if let url { try check((attr(match.0,"AXURL") as? URL)?.absoluteString == url) }
+    if let url { try check(address(match.0) == url) }
     return match
 }
 
@@ -201,7 +199,7 @@ struct View {
         boost=bonus
         deadline=claimBy
         try check(permitted(area))
-        if let url { try check((attr(area,"AXURL") as? URL)?.absoluteString == url) }
+        if let url { try check(address(area) == url) }
     }
     func payload() -> [String:Any] {
         ["rows":rows,"weekly_reset":expiration,"boost_until":boost,"claim_by":deadline,"timezone":TimeZone.current.identifier]
@@ -606,10 +604,7 @@ struct ChromeUsage {
 
     func openMissing() throws -> UsageTab {
         try check(allowOpen)
-        try check(try !areas(site).contains {
-            guard let url = attr($0,"AXURL") as? URL else { return false }
-            return site.urls.contains(url.absoluteString)
-        })
+        try check(try !areas(site).contains { site.urls.contains(address($0) ?? "") })
         try check(try lookup() == nil)
         let created = try execute(site.createUsageWindow)
         guard created.numberOfItems == 2, let window = created.atIndex(1)?.stringValue,
@@ -777,9 +772,7 @@ func reloadUsage(focusIfNeeded: Bool = false, site: UsageSite = .claude, account
         })
     }
     try check(!target.loading)
-    if focusIfNeeded, try !areas(site).contains(where: {
-        (attr($0,"AXURL") as? URL)?.absoluteString == target.url
-    }) {
+    if focusIfNeeded, try !areas(site).contains(where: { address($0) == target.url }) {
         try rememberApp()
         try chrome.bringForward(target)
     }

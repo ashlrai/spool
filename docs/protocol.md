@@ -28,13 +28,14 @@ files change. All of this needs no account.
 - In a pipe a command prints one JSON object, and in a terminal text for people.
   `--json` prints the JSON there too. Pass it if you are an agent whose shell is a
   terminal. `spool trace RUN` and `usage --watch` print one object per line. Where a
-  command has `--table`, it prints the text in a pipe.
+  command has `--table`, it prints the text in a pipe. `spool docs` and `spool changelog`
+  print Markdown there, and JSON only with `--json`.
 - A report that grows with the work is short. It has what is open and the last 20 that
   ended, without fields that have no value. `older` counts the rest and `more` says how
   to get it. A program that needs everything passes `--all`.
 - An error in a pipe is one JSON object on standard error. After a wrong command or
-  option, `closest`, `example` and `help` say what to type instead. Help is always
-  text.
+  option, `closest`, `example` and `help` say what to type instead. `docs` is the command
+  that prints the page about it. Help is always text.
 - An option you can repeat also takes a list, as in `check --only unit,lint`. Only
   options for files and `--hint` do not, because a comma can be part of those.
 - 0 means the command did its work. Read `status` for the result, because the
@@ -198,7 +199,8 @@ the job fails if that was the last one. Without `attempts` there is only one. Th
 of the call stay spent.
 
 - `stage` is optional and tells people where it got stuck: `deadline`, `setup`,
-  `transport`, `session`, `usage` or `reply_size`.
+  `transport`, `session`, `usage`, `reply_size` or `no_answer`, when a model ended its turn
+  without a word.
 - Any other end counts like 68, and a reply that cannot be used, such as one without
   edits, like 66. `why` in the trace names the exit code or what was wrong.
 - A worker that starts its agent on another computer has to say 70 whenever it cannot
@@ -232,6 +234,24 @@ follow](live.md#follow-a-call-step-by-step). Other lines are ignored.
 A line holds up to 1,023 bytes. After 2,000 steps or 1 MiB the call is marked
 `truncated` and the rest is dropped. SSH servers on macOS, Debian and Ubuntu accept
 this variable. Where one does not, only the whole call is timed.
+
+### Say which model does the work
+
+A line without `n` says what the call works with, so that every view can name the model
+in full. Each part is optional, and a later line adds to the ones before it.
+
+```json
+{"from":"tool","model":"gpt-6.3-astra","effort":"xhigh","fast":true}
+```
+
+- `from` is `tool` when the program behind the worker said it during this call, and
+  `settings` when it stands in settings that this call really uses.
+- `model` and `effort` are the maker's own words. Leave out what you only expect.
+
+Spool reads `--model` and `--effort` from the command itself. What was said comes first,
+then the command, then the settings, then what the tool's own list has as the default.
+The record of a call keeps `model`, `effort` and `fast`. Under `uses`, `spool status` has
+the words for people beside the exact ID.
 
 ### Say whether it is ready
 

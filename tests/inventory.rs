@@ -730,6 +730,26 @@ fn new_connector_readings_are_reported_when_they_cannot_be_saved() {
 
 #[cfg(unix)]
 #[test]
+fn a_connector_reading_from_the_future_never_replaces_the_saved_one() {
+    let p = Pool::new();
+    let path = p.cache("integrations", PEER);
+    let saved = integrations(p.now);
+    write(&path, saved.to_string());
+    let refresh = ["integrations", "--host", PEER, "--refresh"];
+    p.stub("ssh", &integrations(p.now + 3600));
+    let report = p.ok(&refresh);
+    let peer = &report["machines"][PEER];
+    assert_eq!(peer["scan_failed"], true);
+    assert_eq!(peer["connectors"], saved);
+    p.stub("ssh", &integrations(p.now + 10));
+    let report = p.ok(&refresh);
+    let peer = &report["machines"][PEER];
+    assert_eq!(peer["scan_failed"], false);
+    assert_eq!(peer["connectors"]["observed_at"], p.now + 10);
+}
+
+#[cfg(unix)]
+#[test]
 fn a_failed_connector_scan_says_how_to_recover() {
     let p = Pool::new();
     let offline = ["integrations", "--host", PEER];
@@ -1996,4 +2016,20 @@ fn an_ended_hold_does_not_keep_the_queue_waiting() {
     let done = p.ok(&["queue", "work", "--jobs", "1"]);
     assert_eq!(done["finished"], 2);
     assert!(p.ok(&["queue", "status"]).get("hold").is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn cached_inventory_never_follows_a_symlink_to_another_file() {
+    let p = Pool::new();
+    let target = p.root().join("outside.json");
+    write(&target, sign_ins(p.now).to_string());
+    let path = p.cache("access", "local");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+    let report = p.ok(&["access"]);
+    let local = &report["machines"]["local"];
+    assert_eq!(local["scan_failed"], true);
+    assert_eq!(local["fresh"], false);
+    assert_eq!(local["providers"]["devin"]["state"], "unknown");
 }

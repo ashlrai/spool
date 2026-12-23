@@ -64,15 +64,16 @@ pub(super) fn reason(rec: &Record) -> Option<&'static str> {
 }
 
 /// Why a job cannot be sent back yet, and where its comment can go instead.
-/// A failed revision leaves the verified change that it started from.
+/// A revision that failed or was dropped leaves the verified change that it
+/// started from.
 fn unready(job: &str, status: &Status, first: Option<&str>) -> String {
     let status = serde_json::json!(status);
     let status = status.as_str().unwrap_or_default();
     let next = match status {
-        "queued" | "blocked" | "paused" | "running" => {
+        "queued" | "blocked" | "paused" | "running" | "uncertain" => {
             format!("To tell its next agent, use `spool queue note {job}`.")
         }
-        "failed" => match first {
+        "failed" | "cancelled" | "abandoned" => match first {
             Some(first) => format!(
                 "Send {first} back again with `spool queue revise {first} --id NEW`, \
                  and say all that should change."

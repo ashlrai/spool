@@ -9,6 +9,7 @@ mod checks;
 mod community;
 mod compute;
 mod cores;
+mod docs;
 mod engine;
 mod factories;
 mod feedback;
@@ -16,6 +17,7 @@ mod fleet;
 mod hands;
 mod health;
 mod help;
+mod holdings;
 mod init;
 mod integrations;
 mod kit;
@@ -76,7 +78,7 @@ struct Cli {
     /// Let computers sleep while agents work.
     #[arg(long, global = true)]
     allow_sleep: bool,
-    /// Print JSON in a terminal too. A pipe always gets it.
+    /// Print JSON, also in a terminal.
     #[arg(long, global = true)]
     json: bool,
     /// For `spool service`. Finish what runs and end once stdin closes.
@@ -137,6 +139,8 @@ enum Command {
     Compute(compute::Options),
     /// See what fills the disk of each computer, and free space.
     Storage(storage::Options),
+    /// Read how to do something. Works offline and fits this version.
+    Docs(docs::Options),
     /// See on which computers your agents are signed in.
     Access(access::Options),
     /// Check or set up the worker on a computer you reach by SSH.
@@ -162,6 +166,8 @@ enum Command {
         #[command(subcommand)]
         command: upkeep::Action,
     },
+    /// See what is new in Spool since the version you had before.
+    Changelog(docs::Changes),
     /// Follow the changelogs of your tools and act on what matters.
     News {
         #[command(subcommand)]
@@ -406,6 +412,8 @@ fn app(cli: Cli) -> Result<Value> {
         Command::Account { action } => return accounts::run(action),
         Command::As(options) => return accounts::act(options),
         Command::Factories(options) => return factories::run(options, &cli.pool),
+        Command::Docs(options) => return docs::run(&options, cli.json),
+        Command::Changelog(options) => return docs::changes(&options, cli.json),
         other => other,
     };
     if matches!(cmd, Command::CheckVerdict) {
@@ -1003,10 +1011,12 @@ fn serve() -> std::process::ExitCode {
         }
         Err(err) if person => {
             use std::io::Write;
+            let more = help::after_error().map(|page| format!("\nMore with {page}"));
             let _ = writeln!(
                 std::io::stderr().lock(),
-                "spool: {}",
-                show::plain(&format!("{err:#}"))
+                "spool: {}{}",
+                show::plain(&format!("{err:#}")),
+                more.unwrap_or_default()
             );
             2.into()
         }
@@ -1016,7 +1026,7 @@ fn serve() -> std::process::ExitCode {
             let why = if hands {
                 why.trim_end().into()
             } else {
-                json!({"error":why}).to_string()
+                json!({"error":why,"docs":help::after_error()}).to_string()
             };
             // Only stdout may be a pipe. JSON leaves some hidden characters as they are.
             let why = if std::io::IsTerminal::is_terminal(&std::io::stderr()) {

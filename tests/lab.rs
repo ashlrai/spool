@@ -120,6 +120,32 @@ fn a_used_output_directory_is_refused_before_any_check_runs() {
 }
 
 #[test]
+fn an_experiment_refused_for_quota_runs_no_checks() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    // Too little quota, so this only writes the files.
+    assert!(!run(root, false, 3, false).status.success());
+    let log = root.join("checks");
+    let script = format!("echo x >> '{}'; grep -qx pass answer", log.display());
+    for name in ["train.json", "test.json"] {
+        let mut mission: Value =
+            serde_json::from_slice(&fs::read(root.join(name)).unwrap()).unwrap();
+        mission["verify"] = json!(["sh", "-c", script]);
+        fs::write(root.join(name), mission.to_string()).unwrap();
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .args(["experiment", "spec.json", "--out", "result"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("insufficient panel quota"), "{err}");
+    let checks = fs::read_to_string(&log).unwrap_or_default();
+    assert_eq!(checks.lines().count(), 0);
+}
+
+#[test]
 fn paired_report_accounts_for_training_and_confirmation() {
     let root = tempfile::tempdir().unwrap();
     let out = run(root.path(), false, 4, false);

@@ -131,18 +131,19 @@ impl Feedback {
             return Ok(Self::default());
         }
         // Validate persisted IDs against the hash-bound mission on resume.
-        ensure!(ids.len() <= 4, "invalid verifier checkpoint");
-        let hints = ids
-            .iter()
-            .map(|id| {
-                m.verify_hints
-                    .get(id)
-                    .context("invalid verifier checkpoint")
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let hints = |ids: &[String]| -> Result<Vec<_>> {
+            ensure!(ids.len() <= 4, "invalid verifier checkpoint");
+            ids.iter()
+                .map(|id| {
+                    m.verify_hints
+                        .get(id)
+                        .context("invalid verifier checkpoint")
+                })
+                .collect()
+        };
         let mut message = json!({
             "version":1, "stage":if prior == 0 {"baseline"} else {"retry"},
-            "hints": hints,
+            "hints": hints(ids)?,
         });
         // The engine does not check files again that it already turned down.
         let repeated = prior > 0
@@ -162,6 +163,15 @@ impl Feedback {
                 "The checks rejected the previous proposal without naming a cause. \
                  Try a different approach."
             );
+        }
+        // Every attempt starts from the original files, so what the baseline
+        // named still holds when the last check named nothing.
+        if let Some(known) = rec.hint_ids.get(&0).filter(|_| ids.is_empty()) {
+            let mut fuller = message.clone();
+            fuller["hints_for_original_files"] = json!(hints(known)?);
+            if fuller.to_string().len() <= LIMIT {
+                message = fuller;
+            }
         }
         let reader = message.to_string();
         ensure!(reader.len() <= LIMIT, "verifier feedback exceeds limit");

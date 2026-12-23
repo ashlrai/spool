@@ -177,11 +177,11 @@ pub(in crate::queue) fn cancel(q: &Queue, id: &str) -> Result<Value> {
     ensure!(
         matches!(
             t.progress.status,
-            State::Queued | State::Waiting | State::Stopped | State::Cancelled
+            State::Queued | State::Waiting | State::Stopped | State::Cancelled | State::Invalid
         ),
         "plan is already terminal"
     );
-    if t.progress.status != State::Cancelled {
+    if !matches!(t.progress.status, State::Cancelled | State::Invalid) {
         t.progress.status = State::Cancelled;
         save(&path(q, id)?, &t)?;
     }

@@ -14,9 +14,32 @@ import sys
 LIST = Path("target/tests.json")
 
 
+def selected():
+    """Targets this runner is about to run, from SPOOL_CHECK_IDS."""
+    raw = os.environ.get("SPOOL_CHECK_IDS", "").strip()
+    if not raw:
+        return None
+    ids = [part.strip() for part in raw.split(",") if part.strip()]
+    targets = []
+    if "unit" in ids:
+        targets.extend(["--bin", "spool"])
+    for item in ids:
+        if item.startswith("engine/"):
+            targets.extend(["--test", item.split("/", 1)[1]])
+    return targets
+
+
 def build(only):
     # The program itself too, also when no test in this folder starts it.
-    what = ["test", "--no-run", *only] if only else ["build", "--bins", "--tests"]
+    picked = only if only else selected()
+    if picked is not None and not picked:
+        out = subprocess.run(["cargo", "build", "--bin", "spool", "--locked"])
+        if out.returncode:
+            return out.returncode
+        LIST.parent.mkdir(parents=True, exist_ok=True)
+        LIST.write_text("{}")
+        return 0
+    what = ["test", "--no-run", *picked] if picked else ["build", "--bins", "--tests"]
     out = subprocess.run(
         ["cargo", *what, "--locked", "--message-format", "json-render-diagnostics"],
         stdout=subprocess.PIPE)
@@ -25,6 +48,7 @@ def build(only):
     rows = [json.loads(line) for line in out.stdout.splitlines() if line.startswith(b"{")]
     found = {row["target"]["name"]: row["executable"] for row in rows
              if row["reason"] == "compiler-artifact" and row["profile"]["test"] and row["executable"]}
+    LIST.parent.mkdir(parents=True, exist_ok=True)
     LIST.write_text(json.dumps(found))
     return 0
 

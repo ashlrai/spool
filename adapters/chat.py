@@ -600,7 +600,12 @@ class Email:
         letter, server = self.letter(chat, text, reply), self.outgoing()
         try:
             server.send_message(letter)
-        except (smtplib.SMTPException, OSError):
+        except (smtplib.SMTPException, OSError) as e:
+            codes = [code for code, _ in getattr(e, "recipients", {}).values()]
+            # A 4xx answer means later, and that the letter was not taken. A
+            # dropped connection has no code, and the letter may have arrived.
+            if all(400 <= code < 500 for code in codes or [getattr(e, "smtp_code", 0)]):
+                raise Trouble("slow_down", 30) from None
             raise Trouble("offline") from None
         finally:
             server.close()

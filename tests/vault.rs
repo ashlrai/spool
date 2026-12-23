@@ -1033,3 +1033,21 @@ fn ambient_git_config_entries_do_not_reach_an_account() {
         .env("GIT_CONFIG_VALUE_2", "Authorization: Basic secret");
     assert_eq!(text(command.output().unwrap()), "[][]\n");
 }
+
+#[test]
+fn a_folder_is_not_accepted_as_an_ssh_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let add = [
+        "account",
+        "add",
+        "work",
+        "--owner",
+        "acme",
+        "--ssh-key",
+        home.to_str().unwrap(),
+    ];
+    let out = spool(home, &add).output().unwrap();
+    assert!(!out.status.success());
+    assert!(text(out).contains("expected an SSH key file"));
+}

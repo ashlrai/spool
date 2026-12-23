@@ -193,7 +193,7 @@ pub(in crate::queue) fn run(
     let job = campaign.repair_job()?;
     ensure!(
         submit.as_ref().is_none_or(|id| id == &job),
-        "repair inputs changed since preview"
+        "repair inputs changed since preview; run without --submit to preview the current job"
     );
     let mut report = json!({
         "version":1, "preview":submit.is_none(), "files":mission.files,

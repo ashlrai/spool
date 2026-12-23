@@ -368,6 +368,15 @@ impl Producer<'_> {
             "plan, source, verifier or pool changed; restore it or start over with a new --id"
         );
         let (mut files, mut spent) = restore(queue, suite, &opts.id, &history)?;
+        // A crash may hide a published job. Adopt it instead of repeating the checks.
+        let mut adopted = false;
+        if !opts.patch && history.pending.is_none() && suite.next(history.passing()).is_some() {
+            let id = key(&opts.id, history.promotions.len());
+            if queue.path(&id).try_exists()? {
+                history.pending = Some(id);
+                adopted = true;
+            }
+        }
         if let Some(id) = &history.pending {
             ensure!(!opts.patch, "plan incomplete");
             ensure!(
@@ -385,6 +394,9 @@ impl Producer<'_> {
                     && (!opts.enqueue || e.plan.as_ref() == Some(&opts.id)),
                 "pending job changed"
             );
+            if adopted {
+                self.persist(&history)?;
+            }
             if e.status == Status::Verified {
                 let after = candidate(queue, &e, &job)?;
                 let Some(passing) = classify(&after)? else {

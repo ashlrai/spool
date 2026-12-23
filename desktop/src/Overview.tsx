@@ -52,7 +52,9 @@ export function Home({app,left,panels,customize}:{app:App;left:number;panels:Pan
   const {jobs,signIn}=needsYou(s),title=headline(agents.length,jobs+signIn.length,all.length)
   const needs:[string,()=>void][]=[],busy=running(s)||app.working
   if(jobs)needs.push([jobs+(jobs===1?' job needs':' jobs need')+' your review.',()=>navigate('queue',s.queue.jobs.some(j=>toReview(s,j))?'review':'')])
-  if(signIn.length===1)needs.push([workerName(signIn[0])+' needs you to sign in again.',()=>app.open({type:'agent',id:signIn[0]})])
+  // Several agents of one account need only one sign-in.
+  const accounts=new Set(signIn.map(id=>s.workers[id].account??workerName(id)))
+  if(accounts.size===1)needs.push([[...accounts][0]+' needs you to sign in again.',()=>app.open({type:'agent',id:signIn[0]})])
   else if(signIn.length)needs.push([signIn.length+' agents need you to sign in again.',()=>pick('"needs sign-in"')])
   for(const {words} of Object.values(s.queue.storage??{}))needs.push([words,()=>navigate('compute')])
   const sections:Record<Panel,React.ReactNode>={
