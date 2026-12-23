@@ -200,8 +200,9 @@ learns how long each check takes on each computer. `--away` leaves everything th
 them, also when there is room here.
 
 A factory with this pool also lets them [prove its changes](improve.md#checks) while this
-computer is full, unless its checks run [in a sandbox](sandbox.md). A change that is not
-proven there is proven here before anything is said about it.
+computer is full, unless its checks run [in a sandbox](sandbox.md). Once the same tests have
+passed there, a change that fails them there has failed, and its agent hears why. Before that,
+after five failures in a row and when the time was up, it is proven here again.
 
 - **What it needs there.** The same system and kind of processor, Python, Git and an SSH
   connection that asks for nothing. Spool sends itself and the files that the checks use,
