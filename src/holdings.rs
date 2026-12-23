@@ -665,7 +665,7 @@ impl View<'_> {
     }
 }
 
-const OWN: &str = "own";
+pub(crate) const OWN: &str = "own";
 
 /// Spool's own limit for a group.
 fn own(group: &Value) -> Value {

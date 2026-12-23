@@ -225,6 +225,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         &doctor["resources"],
         &crate::vault::has,
     );
+    crate::cost::add(pool, state, at, &mut accounts);
     pick::offer(pool, &ledger, &mut accounts);
     let mut uses = name::fleet(pool, &ledger);
     // A model on a computer of one's own has none.
