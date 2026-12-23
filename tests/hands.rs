@@ -947,6 +947,49 @@ fn target_only_quotes_the_name_on_error() {
     assert_eq!(team::proposal::CHECKS.with(|n| n.get()), 0);
 }
 
+#[test]
+fn matching_stays_within_the_window_of_each_match() {
+    let text = |value: &str| view::Part {
+        role: "StaticText".into(),
+        value: Some(value.into()),
+        ..Default::default()
+    };
+    let window = |name: &str, prefix: &str, count: usize| view::Part {
+        role: "Window".into(),
+        name: name.into(),
+        kids: (0..count).map(|i| text(&format!("{prefix} {i}"))).collect(),
+        ..Default::default()
+    };
+    let look = view::Look {
+        windows: vec![
+            window("Empty", "", 0),
+            window("First", "Alpha", 12),
+            window("Second", "Beta", 12),
+        ],
+        ..Default::default()
+    };
+    let view = view::View::new(look, 200);
+    assert_eq!(view.matching("Empty"), ["window \"Empty\""]);
+    assert_eq!(
+        view.matching("Alpha 11"),
+        [
+            "window \"First\"",
+            "  text \"Alpha 9\"",
+            "  text \"Alpha 10\"",
+            "  text \"Alpha 11\"",
+        ]
+    );
+    assert_eq!(
+        view.matching("Beta 0"),
+        [
+            "window \"Second\"",
+            "  text \"Beta 0\"",
+            "  text \"Beta 1\"",
+            "  text \"Beta 2\"",
+        ]
+    );
+}
+
 /// A shop with a field, a password, a popup, a button, a text, a page, a list
 /// that is longer than what one look reads, and a second window.
 #[cfg(target_os = "macos")]

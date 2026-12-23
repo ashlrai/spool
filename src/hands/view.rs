@@ -644,7 +644,11 @@ impl View {
             let mut around = self.parts.iter().filter(|p| p.contains(&i) && p.len() > 1);
             let beside = match around.next() {
                 Some(part) if part.len() <= 10 => part.clone(),
-                _ => i.saturating_sub(2)..self.lines.len().min(i + 3),
+                Some(part) => {
+                    let window = around.last().unwrap_or(part);
+                    i.saturating_sub(2).max(window.start)..window.end.min(i + 3)
+                }
+                None => i..i + 1,
             };
             keep[beside].fill(true);
             self.around(i).for_each(|above| keep[above] = true);
