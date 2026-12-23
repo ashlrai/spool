@@ -21,6 +21,9 @@ pub struct Options {
     /// Include the queue's job receipts in the same JSON snapshot.
     #[arg(long, conflicts_with = "table")]
     pub jobs: bool,
+    /// Of the jobs that are over, include only those that changed at this Unix time or later.
+    #[arg(long, requires = "jobs", value_name = "SECONDS", default_value_t = 0)]
+    pub since: u64,
     /// Show a compact operator view instead of JSON.
     #[arg(long)]
     pub table: bool,
@@ -142,6 +145,7 @@ impl Options {
         Self {
             id: None,
             jobs: true,
+            since: 0,
             table: false,
             refresh: false,
             recover_window: vec![],
@@ -193,7 +197,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         state,
         &ledger,
         usage["pool_sha256"].as_str().unwrap(),
-        opts.jobs,
+        opts.jobs.then_some(opts.since),
     )?;
     let mut workers = Map::new();
     let mut available = Map::new();

@@ -53,8 +53,8 @@ with `spool --pool POOL`.
 | Which workers do well | `analytics` |
 
 Where work adds up, they show what is open and the last 20 that ended.
-`older` counts the rest and `more` says how to get it. With `--all`, and with
-`status --jobs`, you get everything, which can be hundreds of kilobytes.
+`older` counts the rest and `more` says how to get it. With `--all` you get
+everything, and with `status --jobs` the last 10,000. That can be megabytes.
 Leave that to programs, or filter it:
 
 ```sh

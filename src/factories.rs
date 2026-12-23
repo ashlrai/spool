@@ -189,7 +189,7 @@ impl Factory {
         let state = self.state();
         let jobs = || -> Result<Value> {
             let pool: Pool = read(&self.pool)?;
-            queue::activity(&state, &Ledger::load(&state)?, &hash(&pool)?, false)
+            queue::activity(&state, &Ledger::load(&state)?, &hash(&pool)?, None)
         };
         // A newer Spool can work with a pool that this one cannot read. Then
         // nobody here knows its jobs.
