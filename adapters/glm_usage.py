@@ -290,7 +290,7 @@ def observe(argv):
             is_tty = sys.stdin.isatty()
             is_file = False if is_tty else os.path.isfile(sys.stdin.fileno())
             raw = b"" if is_tty or is_file else sys.stdin.buffer.read(MAX_BYTES + 1)
-        except (OSError, ValueError):
+        except (AttributeError, OSError, ValueError):
             raise QuotaError(
                 "Could not read standard input. Pipe in a fresh response or add --fetch."
             )

@@ -526,6 +526,13 @@ class GlmTests(unittest.TestCase):
                 self.invoke(b"", *args, reason="standard input")
         self.https.assert_not_called()
 
+    def test_missing_stdin_reports_standard_input_error(self):
+        with patch.object(glm_usage.sys, "stdin", None):
+            for args in ((), ("--summary",), MAPS):
+                with self.subTest(args=args):
+                    self.invoke(b"", *args, reason="standard input")
+        self.https.assert_not_called()
+
     def test_unrecognized_model_unit_is_not_spent_or_called_missing(self):
         extra = {
             "type": "TOKENS_LIMIT",
