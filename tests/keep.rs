@@ -11,7 +11,7 @@ use std::{
     process::{Child, Command, Output, Stdio},
     sync::OnceLock,
     thread::sleep,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 const OLD: &str = env!("CARGO_PKG_VERSION");
@@ -29,6 +29,16 @@ elif words[2:3] == ["-c"] and "sys.stdin.buffer.read" in words[3]:
 else:
     os.execv(real, [real, *words])
 sys.argv = words[2:]
+if b"\ndef downloaded(" in source:
+    tools = {"__name__": "tools"}
+    exec(compile(source, "upkeep.py", "exec"), tools)
+    # The agents of whoever runs this test are none of its business.
+    os.environ["PATH"] = str(root / "bin")
+    tools.update(MAC_APPS=root / "Applications", BREW_ROOTS=(), release=None)
+    with (root / "looks").open("a") as log:
+        print(pathlib.Path(os.environ["HOME"]).name, *sys.argv[1:], file=log)
+    tools["main"]()
+    sys.exit()
 if b"class Keeper" not in source:
     exec(compile(source, "sent", "exec"), {"__name__": "__main__"})
     sys.exit()
@@ -297,6 +307,12 @@ impl Computer {
             "writable":["code"],"verify":["grep","-qx","fixed","code"],"budget":2,"timeout_ms":60000});
         fs::write(self.path("m.json"), mission.to_string()).unwrap();
         fs::create_dir_all(self.path(".spool")).unwrap();
+        // Only one test is about the agents' own programs.
+        fs::write(self.looked(), "").unwrap();
+    }
+
+    fn looked(&self) -> PathBuf {
+        self.path(".spool/software-looked")
     }
 }
 
@@ -711,6 +727,35 @@ fn a_rollback_stays_until_the_next_version() {
     let status = computer.json(&tool, &["--pool", "pool.json", "upkeep", "status"]);
     let answer = status["spool"]["answer"].as_str().unwrap();
     assert!(answer.contains("You went back"), "{answer}");
+}
+
+#[test]
+fn what_waits_on_each_computer_is_known_without_anybody_asking() {
+    let computer = Computer::new();
+    let tool = computer.tool("home");
+    computer.factory(Some("reader.invalid"));
+    computer.json(&tool, &["--pool", "pool.json", "status"]);
+    let looks = || fs::read_to_string(computer.path("looks")).unwrap_or_default();
+    let hour = SystemTime::now() - Duration::from_secs(3700);
+    let file = fs::File::open(computer.looked()).unwrap();
+    file.set_modified(hour).unwrap();
+    // Any command finds that it is time.
+    computer.json(&tool, &["--pool", "pool.json", "status"]);
+    wait("both looks", || looks().lines().count() == 2);
+    let mut seen: Vec<_> = looks().lines().map(str::to_owned).collect();
+    seen.sort();
+    assert_eq!(seen, ["home --check", "there --check"]);
+    let known = || {
+        let status = computer.json(
+            &tool,
+            &["--pool", "pool.json", "upkeep", "status", "--fleet"],
+        );
+        let here = |id: &str| status["machines"][id]["tools"]["codex"]["state"] == "missing";
+        here("local") && here("reader.invalid")
+    };
+    wait("the answer", known);
+    computer.json(&tool, &["--pool", "pool.json", "upkeep", "keep"]);
+    assert_eq!(looks().lines().count(), 2);
 }
 
 #[test]

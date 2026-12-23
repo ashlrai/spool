@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import Future, TimeoutError as FutureTimeout, wait
-from contextlib import closing
+from contextlib import closing, suppress
 from dataclasses import dataclass
 import hashlib
 import http.client
@@ -32,6 +32,7 @@ import tarfile
 import tempfile
 from threading import Lock, Thread
 import time
+from urllib.parse import unquote, urlsplit
 
 PLATFORM = "windows" if os.name == "nt" else "macos" if sys.platform == "darwin" else "linux"
 HOME = Path.home()
@@ -311,6 +312,32 @@ def mac_app(tool):
                 if len(markers) == 1 and not markers[0].is_symlink():
                     return Install(tool, current, "homebrew-cask", path, prefix, markers[0].name)
     return Install(tool, current, "app", path)
+
+
+def downloaded(install):
+    """The newer version that an app's own updater has ready, and since when.
+    The app shows "Restart to update" then, and the new one goes in once it ends."""
+    bundle = APPS[install.tool][1]
+    caches = HOME / "Library/Caches"
+    order = caches / (bundle + ".ShipIt") / "ShipItState.plist"
+    # Sparkle unpacks the app. Squirrel also writes down which one it replaces.
+    apps = [(app, app.parent) for app in
+            (caches / bundle / "org.sparkle-project.Sparkle/Installation").glob("*/*/*.app")]
+    with suppress(Exception):
+        said = decode(bounded(order))
+        app, goal = (Path(unquote(urlsplit(said[key]).path)) for key in ("updateBundleURL", "targetBundleURL"))
+        if goal == install.path and app.is_relative_to(order.parent):
+            apps.append((app, order))
+    ready = []
+    for app, mark in apps:
+        # What an earlier update left behind is not newer, and one that comes in can be half there.
+        with suppress(Exception):
+            info = plistlib.loads(bounded(app / "Contents/Info.plist"))
+            require(info.get("CFBundleIdentifier") == bundle)
+            new = version(install.tool, info.get("CFBundleShortVersionString"))
+            if number(new) > number(install.current):
+                ready.append((number(new), new, int(mark.stat().st_mtime)))
+    return max(ready)[1:] if ready else None
 
 
 def npm_install(tool, root, launcher):
@@ -1275,14 +1302,15 @@ def verify(install, cwd):
         require(probed(install.tool, install.path, cwd) == install.current)
 
 
-def report(state, detail, install=None, target=None):
-    return {
+def report(state, detail, install=None, target=None, since=None):
+    row = {
         "current": install.current if install else None,
         "available": target,
         "manager": install.manager if install else ("none" if state == "missing" else "unknown"),
         "state": state,
         "detail": detail,
     }
+    return {**row, "since": since} if since else row
 
 
 def inspect(tool, args, scan):
@@ -1296,6 +1324,13 @@ def inspect(tool, args, scan):
                 return None, report("missing", "not_found")
             if not install.current:
                 return install, report("manual", "version_not_reported", install)
+            ready = downloaded(install) if install.app and not args.apply else None
+            if ready:
+                try:
+                    ensure_stopped(install, cwd, scan)
+                except Refusal as exc:
+                    require(str(exc) == "process_running", str(exc))
+                    return install, report("available", "restart_to_update", install, *ready)
             if not args.check and not args.apply:
                 return install, report("installed", "inventory", install)
             if native_package(install):

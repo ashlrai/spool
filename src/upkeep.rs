@@ -438,7 +438,7 @@ fn maintain(
         let found = fleet::parallel(&policy.hosts, |host| {
             let report = tools::check(state, pool, host, &policy.tools).ok()?;
             let newer = |(id, row): (String, tools::Tool)| {
-                (row.state == "available").then_some((
+                (row.state == "available" && !row.restarts()).then_some((
                     id,
                     row.current.clone()?,
                     row.available.clone()?,

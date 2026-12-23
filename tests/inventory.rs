@@ -1149,6 +1149,52 @@ fn ambiguous_tool_update_holds_until_observed_and_is_never_replayed() {
 
 #[cfg(unix)]
 #[test]
+fn an_update_waits_since_it_was_first_seen() {
+    let p = Pool::new();
+    let row = |current: &str, available: &str, more: Value| {
+        let mut said = software(p.now);
+        let row = &mut said["tools"]["codex"];
+        (row["current"], row["available"]) = (json!(current), json!(available));
+        for (key, value) in more.as_object().unwrap() {
+            row[key] = value.clone();
+        }
+        said
+    };
+    let check = |said: &Value| {
+        p.stub("ssh", said);
+        let args = ["upkeep", "check", "--host", PEER, "--tool", "codex"];
+        p.ok(&args)["machines"][PEER]["tools"]["codex"]["since"].clone()
+    };
+    // Its own updater says since when.
+    let fetched = json!({"detail":"restart_to_update","since":p.now - 500});
+    assert_eq!(check(&row("1.0.0", "1.1.0", fetched)), p.now - 500);
+    // Somebody uses it. It still waits as long.
+    let used = json!({"state":"running","detail":"process_running"});
+    assert_eq!(check(&row("1.0.0", "1.1.0", used.clone())), p.now - 500);
+    // That is another one.
+    assert_eq!(check(&row("1.0.0", "1.2.0", used)), p.now);
+    let done = json!({"state":"current"});
+    assert_eq!(check(&row("1.2.0", "1.2.0", done)), Value::Null);
+}
+
+#[cfg(unix)]
+#[test]
+fn maintenance_leaves_an_app_alone_that_waits_for_its_restart() {
+    let p = Pool::new();
+    let args = ["upkeep", "configure", "--host", PEER, "--tool", "grok-bot"];
+    p.ok(&args);
+    let mut said = software(p.now);
+    let mut row = said["tools"]["codex"].take();
+    row["detail"] = json!("restart_to_update");
+    said["tools"] = json!({"grok-bot":row});
+    p.stub("ssh", &said);
+    let done = p.ok(&["upkeep", "maintain"]);
+    let machine = &done["last"]["updates"][PEER];
+    assert_eq!(machine, &json!({"status":"checked","actions":[]}));
+}
+
+#[cfg(unix)]
+#[test]
 fn a_failed_provider_scan_keeps_the_last_catalog() {
     let p = Pool::new();
     let known = providers(p.now);
