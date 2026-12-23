@@ -431,19 +431,21 @@ test('each state of a job says what it means and what to do',async({page,fixture
   const job=(id:string,status:string,more:Partial<Job>={}):Job=>({id,run:'q-'+id,priority:0,status,action:null,writer:null,handoffs:0,units:0,
     submitted_ns:0,updated_at:s.as_of,pending:false,binding:null,candidate_sha256:null,evidence_recorded:false,learned:false,reason:null,pool_sha256:pool,...more})
   queue.jobs=[job('next','queued'),job('later','queued',{why:'studio gets this job, and it should be free in about 4 minutes.'}),
-    job('no-room','paused',{reason:'waiting_for_capacity'}),job('nobody','blocked',{reason:'no_eligible_route'}),job('no-space','blocked',{reason:'disk_full'}),
+    job('no-room','paused',{reason:'waiting_for_capacity'}),job('nobody','blocked',{reason:'no_eligible_route',why:'Nobody can take this job now.\n  local: no free slots'}),job('no-space','blocked',{reason:'disk_full'}),
+    job('no-sign-in','blocked',{reason:'signed_out'}),
     job('odd-check','held',{reason:'execution_error'}),job('cut-off','interrupted'),job('no-luck','failed'),job('done','verified',{why:'Only local can start this job now.'}),
     job('left','queued',{pool_sha256:'9'.repeat(64)}),job('old','verified',{pool_sha256:'9'.repeat(64)})]
-  queue.counts={queued:2,paused:1,blocked:2,held:1,interrupted:1,failed:1,verified:1}
+  queue.counts={queued:2,paused:1,blocked:3,held:1,interrupted:1,failed:1,verified:1}
   queue.other_pool_pending=1
   await page.goto('/')
   await visit(page,'Work queue')
   const rows=page.locator('table.jobs tbody tr'), row=(id:string)=>rows.filter({has:page.getByRole('button',{name:id,exact:true})})
-  await expect(page.locator('.intro p')).toHaveText(['The queue is not running','6 jobs wait for it.'])
+  await expect(page.locator('.intro p')).toHaveText(['The queue is not running','7 jobs wait for it.'])
   for(const [id,why] of [['odd-check','The check itself broke. Repair it, then try again.'],['left','The pool changed after it was added, so nobody takes it.']])await expect(row(id)).toContainText(why)
   // Those that wait stand under what they wait for, and all of it is a word away.
   for(const [id,on,why] of [['next','until the queue runs','It starts when you run the queue.'],['later','until the queue runs','It starts when you run the queue.'],['no-room','for room on an account','No account has room for it now.'],
     ['nobody','for an agent that may do this work','No agent may or can take it now.'],['no-space','for space on a computer','The computers that could take it have no space left.'],
+    ['no-sign-in','for you to sign in','An agent that could take it is signed out.'],
     ['cut-off','since the queue stopped in the middle','The queue stopped in the middle.']]){
     await expect(page.getByRole('table',{name:'Waiting '+on,exact:true}).getByRole('row').filter({hasText:id})).toHaveAttribute('title',new RegExp('^'+why))
   }
@@ -478,6 +480,11 @@ test('each state of a job says what it means and what to do',async({page,fixture
   await row('done').getByRole('button').click()
   await expect(sheet).toContainText('Why this agentOnly local can start this job now.')
   await expect(sheet.locator('.hint')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  // Nobody got this one, so there is no agent to explain.
+  await row('nobody').getByRole('button').click()
+  await expect(sheet).toContainText('Budget')
+  await expect(sheet).not.toContainText('Why this agent')
   await page.keyboard.press('Escape')
   await page.getByLabel('Earlier jobs').uncheck()
   queue.jobs=[job('old','verified',{pool_sha256:'9'.repeat(64)})]

@@ -22,7 +22,7 @@ export function worksWith(id:string,account?:string|null){
   const uses=usesOf(id),own=workerName(id)
   return uses?.title??(!uses?own:account?.startsWith(own)?uses.name:own+', model not known yet')
 }
-/** The name of an agent in its pool. Several of one kind say which they are: "devin-air" is Devin · Air, and "studio-qwen" is Qwen · Studio. */
+/** The name of a tool, a maker or a group, and of an agent in its pool. Several of one kind say which they are: "devin-air" is Devin · Air, and "studio-qwen" is Qwen · Studio. */
 export function ownName(id:string){
   if(Object.hasOwn(providers,id))return providers[id]
   const words=id.split('-'),of=(kind:string,own:string[])=>own.join('')&&Object.hasOwn(providers,kind)&&providers[kind]+' · '+pretty(own.join('-'))
@@ -141,6 +141,7 @@ export function jobSays(s:Snapshot,j:Job){
     case 'queued':return paused?'It starts when you allow new work.':!on?'It starts when you run the queue.':j.why?named(j.why,s):'It waits for its turn.'
     case 'paused':return (j.reason==='checkpoint_requested'?'You stopped the queue. ':'No account has room for it now. ')+again
     case 'blocked':return j.reason==='disk_full'?'The computers that could take it have no space left. It goes on once there is room.'
+      :j.reason==='signed_out'?'An agent that could take it is signed out. Sign in to it again under Connections.'
       :'No agent may or can take it now. Resources says what each one waits for.'
     case 'held':return j.reason==='input_changed'?'A file it names changed after it was added. Put it back and try again, or cancel this job and add it anew.'
       :'The check itself broke. Repair it, then try again.'
@@ -160,7 +161,7 @@ export type Wait={says:string;worker?:string;first?:{seconds:number;text:string}
 function waitsFor(s:Snapshot,j:Job):Omit<Wait,'jobs'>{
   switch(j.status){
     case 'paused':return {says:j.reason==='checkpoint_requested'?'since you stopped the queue':'for room on an account'}
-    case 'blocked':return {says:j.reason==='disk_full'?'for space on a computer':'for an agent that may do this work'}
+    case 'blocked':return {says:j.reason==='disk_full'?'for space on a computer':j.reason==='signed_out'?'for you to sign in':'for an agent that may do this work'}
     case 'uncertain':return {says:'since a call broke off'}
     case 'interrupted':return {says:'since the queue stopped in the middle'}
   }

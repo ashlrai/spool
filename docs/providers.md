@@ -1,4 +1,4 @@
-# Connect what you have
+# Connect your coding agents and models
 
 Spool works with the coding agents, plans, API credits and models you already
 have. Each one becomes a **worker** in your **pool**, the file `pool.json`. It
@@ -40,9 +40,8 @@ Leave out `--connect` to see what is left of your plans and start nothing.
 | Another local server, such as LM Studio | | | `--model NAME --port 8000` |
 | More computers | | | `--model NAME --peer ALIAS=MODEL`, see [several computers](three-macs.md) |
 
-A worker whose limits cannot be read gets no work. If a row stays `unavailable`
-in `spool usage --refresh`, the tool is missing or signed out, or your plan has other
-limits than you named.
+A worker whose limits cannot be read gets no work. `spool usage --refresh` says why
+and what to do.
 
 `--connect` needs `--all-in`. The pool then lets Spool use a plan to its end, so
 read [what all-in may spend](all-in.md) first. Without both, workers for plans and
@@ -78,6 +77,11 @@ answer. A sign-in says nothing about the plan, its limits or its models.
 
 Claude Code also tells when its sign-in ends, however much you use it. `ends_at` is the
 moment from which that can happen. Sign in again before it.
+
+Spool also asks by itself. It does so when a call ended and nobody knows why, and now and
+then while `queue work` runs. Where nobody is signed in, no more calls go until somebody
+has signed in, and the jobs that wait for it say so. A key that its provider refuses
+gets one more call after a minute, and then one each hour.
 
 People sign in themselves, on the computer that does the work. Spool copies no
 sign-in, opens no credential store and prints no account names.
@@ -330,7 +334,7 @@ begins, or the job fails if that was its last one. These go into the worker's `c
 
 | Option | For | What it does |
 | --- | --- | --- |
-| `--quota-events` | Claude Code, Z.ai | Notices when the plan refuses a call. The account then rests, and with `--all-in` the job passes on. `spool init --all-in` adds it |
+| `--quota-events` | Claude Code, Z.ai | Checks every line that the tool writes before its answer counts. When the plan refuses a call, the account rests, and with `--all-in` the job passes on. Claude Code tells that without this too. `spool init --all-in` adds it |
 | `--timeout 300` | all | Gives an answer at most 300 seconds, also when the job allows more |
 | `--replace` | all | Asks for exact replacements instead of whole files. Saves output on long files |
 | `--max-tokens 8000` | API and local servers | Limits an answer. 4096 without it |

@@ -331,6 +331,8 @@ impl Tree {
     fn tidy(&self, since: &str) -> Result<()> {
         let args = [
             "diff",
+            "--no-ext-diff",
+            "--no-textconv",
             "--cached",
             "--name-only",
             "-z",
