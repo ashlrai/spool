@@ -319,6 +319,13 @@ impl Costs {
         self.sums.get(action).is_some_and(failed)
     }
 
+    /// Whether at least half of its results of this kind were good lately. One without
+    /// any gets the chance.
+    pub(crate) fn mostly_good(&self, action: &str) -> bool {
+        let sum = self.sums.get(action);
+        sum.is_none_or(|sum| 2 * sum.passed >= sum.jobs)
+    }
+
     pub(crate) fn told(&self, action: &str) -> (String, String) {
         self.sums.get(action).copied().unwrap_or_default().told()
     }
