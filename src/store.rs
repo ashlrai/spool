@@ -866,7 +866,11 @@ impl Record {
 
     pub fn event(&mut self, dir: &Path, kind: &str, detail: Value) -> Result<()> {
         self.note(kind, detail);
-        save(&dir.join("record.json"), self)
+        save(&dir.join("record.json"), self)?;
+        if !self.open() {
+            crate::trace::remember_finished(dir, self);
+        }
+        Ok(())
     }
 
     /// An event that is saved together with the next one.

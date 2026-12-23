@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use std::{
     cmp::Reverse,
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
 
@@ -277,9 +277,6 @@ pub(crate) fn scan<T: Send>(
     most: usize,
     read: impl Fn(&Path, Record, bool) -> T + Sync,
 ) -> Result<(Vec<T>, usize, bool)> {
-    let floor = SystemTime::UNIX_EPOCH + Duration::from_secs(since);
-    // The longest time that a job gives a call.
-    let hour = Duration::from_secs(3600);
     let runs = state.join("runs");
     let mut dirs = Vec::new();
     if runs.try_exists()? {
@@ -288,7 +285,19 @@ pub(crate) fn scan<T: Send>(
             crate::io_counts::entry(false, true);
         }
     }
-    let found = spread(&dirs, |dir| {
+    Ok(scan_dirs(&dirs, since, most, read))
+}
+
+pub(crate) fn scan_dirs<T: Send>(
+    dirs: &[PathBuf],
+    since: u64,
+    most: usize,
+    read: impl Fn(&Path, Record, bool) -> T + Sync,
+) -> (Vec<T>, usize, bool) {
+    let floor = SystemTime::UNIX_EPOCH + Duration::from_secs(since);
+    // The longest time that a job gives a call.
+    let hour = Duration::from_secs(3600);
+    let found = spread(dirs, |dir| {
         let path = dir.join("record.json");
         // Leftover files and half-made runs are not worth an error here.
         let meta = path.symlink_metadata().ok().filter(|m| m.is_file())?;
@@ -327,7 +336,7 @@ pub(crate) fn scan<T: Send>(
     });
     let rows: Vec<_> = rows.into_iter().flatten().collect();
     unreadable += paths.len() - rows.len();
-    Ok((rows, unreadable, truncated))
+    (rows, unreadable, truncated)
 }
 
 pub fn run(state: &Path, options: &Options) -> Result<Value> {
