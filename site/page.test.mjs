@@ -183,6 +183,10 @@ describe('site pages', { concurrency: 6 }, () => {
       return [Math.round(code.getBoundingClientRect().height / line), code.textContent.trimEnd().split('\n').length]
     })
     assert.equal(wraps, lines)
+    // A command wraps between its words, not inside an option.
+    for (const word of await page.locator('.copy code span').filter({ hasText: /^--/ }).all()) {
+      assert.ok((await word.boundingBox()).height < 30, `${await word.textContent()} is broken in two`)
+    }
   }))
 
   test('A phone hands the sentence for an agent to another app', () => withPage({ hasTouch: true }, async page => {
