@@ -15,7 +15,7 @@
 .nowList .jobName{flex:none}
 .nowCall time{font-weight:600;color:var(--brand)}
 .nowCall:hover .jobName{color:var(--ink)}
-.handsNow{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;font-size:13px;color:var(--soft)}
+.handsNow{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;max-width:none;font-size:13px;color:var(--soft)}
 .lanePanel{border:1px solid var(--rule);border-radius:12px;background:var(--paper)}
 .lanePanel+.caption{margin-top:10px}
 .laneHead,.laneBody{display:grid;position:relative;grid-template-columns:clamp(136px,20%,190px) minmax(0,1fr) 18px}

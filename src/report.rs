@@ -1,5 +1,6 @@
 //! Text presentation of the same snapshot consumed by agents. Never derive
 //! observed percentages from locally reserved dispatch units.
+use crate::show;
 use serde_json::Value;
 use std::fmt::Write;
 
@@ -153,8 +154,16 @@ pub fn table(report: &Value) -> String {
     let mut unread = false;
     let mut unobserved = false;
     let width = rows.iter().map(|(id, _)| id.len()).fold(12, usize::max);
+    let sum = report["leftover"]["summary"].as_str();
+    let sum = sum.map_or(String::new(), |sum| show::wrap(sum) + "\n");
+    let mut sentences = String::new();
+    for (id, row) in &rows {
+        if let Some(summary) = row["summary"].as_str() {
+            write!(sentences, "\n{id:width$}  {summary}").unwrap();
+        }
+    }
     let mut text = format!(
-        "{:width$}  {:>8}  {:>8}  {:>10}  {:>10}  {}",
+        "{sum}{:width$}  {:>8}  {:>8}  {:>10}  {:>10}  {}",
         "Window", "Used", "Left", "Units left", "Reset/end", "Reading"
     );
     for (id, row) in rows {
@@ -264,6 +273,9 @@ pub fn table(report: &Value) -> String {
             )
             .unwrap(),
         }
+    }
+    if !sentences.is_empty() {
+        write!(text, "\n{}", show::wrap(&sentences).trim_end()).unwrap();
     }
     if let Some(pace) = report.get("pace").filter(|p| p.is_object()) {
         pace_table(&mut text, pace, now);

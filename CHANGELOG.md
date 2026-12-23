@@ -3,6 +3,35 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.11 (2026-12-23)
+
+This version keeps every limit in view, names each account and its exact model, and lets you choose who answers you as leader. It also works with Claude Code 2.1.355, which older versions of Spool cannot read.
+
+**If you use Claude Code, update.** Since 2.1.355 it writes a line that Spool did not expect. Its answers were thrown away after they had cost their share of your plan, and its limits could stay unknown.
+
+### New
+
+- **What is left, always in view.** The sidebar lists every plan, key and persistent agent, with how much of each limit is left and when it starts over. Point at one to see its pace and what draws from it. Group the list by kind or by maker, change the order, or hide what you do not need.
+- **Accounts first, then the exact model.** "Claude subscription" stands above "Opus 5.6 high", and "Devin" above "SWE 2.1 max", while they work, on the fleet map and in the results. An account has the mark of its tool, a model the mark of its maker.
+- **Choose who leads.** Pick any connected agent, its model, how hard it thinks and its fast mode for the leader, or let Spool choose. The lists come from the tools themselves, so a new model is there on its first day. [More](https://github.com/ashlrai/spool/blob/v0.1.11/docs/lead.md#choose-a-model)
+- **The docs and this changelog in your terminal.** `spool docs` reads every page and finds a word in all of them, `spool changelog` shows what came since your last version. Help and errors name the page that explains more. Agents get the same over MCP.
+- **Spool keeps going until you stop it.** `spool service start` runs your factory in the background, also after the computer restarts. [More](https://github.com/ashlrai/spool/blob/v0.1.11/docs/queue.md#keep-it-running)
+- **All your factories in one list.** The app and `spool factories` show every factory of this computer, the one at work first.
+- **Changes reach your project in minutes.** When GitHub runs the checks of a project, Spool no longer runs all of them on your computer first. The first 42 changes of its own that went out this way took three minutes in place of an hour.
+- **It leaves you a quarter of your computer.** Checks and builds share three quarters of the cores and step back when you need them. `spool compute --cores` changes the share.
+- **Home says what is going on.** "2 need you" leads there, otherwise it is "11 at work" or "All at rest". Recent work shows results with a name in place of an ID.
+- **It says when a sign-in ends.** Grok Build is now known as signed in or signed out, and an end that comes in the next seven days stands in amber before work stops.
+
+### Repaired
+
+- A second try got the whole files again and often ran out of room. Now it gets what the first one changed.
+- Devin sometimes ends without a word. Spool asks it once more in place of failing the job.
+- A test that never ends no longer holds up a proof and with it everything after it.
+- A check whose own program crashed counted as a failed change. It runs once more now.
+- The installers gave up when GitHub refused for a moment.
+- An open Home still took 5 to 6% of one processor while agents worked. Now it takes 1 to 2%.
+- A job was called stuck when the computer was only busy.
+
 ## v0.1.10 (2026-12-23)
 
 This version gives the app its own look and needs far less of your computer while it is open. It also keeps more of your agents busy.
