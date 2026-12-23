@@ -386,6 +386,17 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual(len(children), 4)
         self.assertEqual([children[1].stdout.reads, children[2].stdout.reads], [1, 1])
 
+    def test_capitalized_plan_in_help_output_is_recognized(self):
+        usage = grok.UsageScan()
+        usage.feed(b"  usage    Plan usage\n")
+        self.assertTrue(usage.end())
+        prefix = grok.UsageScan()
+        prefix.feed(b"  usage    Planning\n")
+        self.assertFalse(prefix.end())
+        json_scan = grok.JsonScan()
+        json_scan.feed(b"  --json   Print Plan JSON\n")
+        self.assertTrue(json_scan.end())
+
 
 if __name__ == "__main__":
     unittest.main()

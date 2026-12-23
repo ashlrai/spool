@@ -58,7 +58,9 @@ def bounded(fn, seconds):
 
 def plan_step(byte, at):
     # 4 waits for a boundary, 5 accepts the word, and 6 skips a longer token.
-    token = 48 <= byte <= 57 or 65 <= byte <= 90 or 97 <= byte <= 122 or byte == 95
+    if 65 <= byte <= 90:
+        byte += 32
+    token = 48 <= byte <= 57 or 97 <= byte <= 122 or byte == 95
     if at == 5:
         return 5
     if at == 4:
