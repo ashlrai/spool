@@ -252,7 +252,8 @@ def serve(folders, room):
         print(json.dumps({"jsonrpc": "2.0", "id": request, **more}), flush=True)
 
     def take(frame):
-        method, given = frame.get("method"), frame.get("params") or {}
+        method, given = frame.get("method"), frame.get("params")
+        given = given if isinstance(given, dict) else {}
         if method == "notifications/cancelled":
             target = given.get("requestId")
             for call in calls:

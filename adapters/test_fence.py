@@ -183,6 +183,17 @@ class CommandTests(unittest.TestCase):
                 self.assertEqual(json.loads(said.getvalue()), {"jsonrpc": "2.0", "id": 1, "result": {
                     "content": [{"type": "text", "text": "Follow the schema of the tool."}], "isError": True}})
 
+    def test_a_call_without_an_object_for_its_params_is_answered(self):
+        for given in "true", ["true"], 7:
+            line = json.dumps(dict(id=1, method="tools/call", params=given)).encode() + b"\n"
+            said = io.StringIO()
+            with self.subTest(given), patch("select.select", return_value=([0], [], [])), \
+                    patch("os.read", side_effect=[line, b""]), redirect_stdout(said):
+                fence.serve({}, 0)
+            with self.subTest(given):
+                self.assertEqual(json.loads(said.getvalue()), {"jsonrpc": "2.0", "id": 1, "result": {
+                    "content": [{"type": "text", "text": "Follow the schema of the tool."}], "isError": True}})
+
     def test_a_call_with_true_for_its_seconds_follows_the_schema(self):
         call = dict(id=1, method="tools/call", params=dict(name="run", arguments=dict(command="true", seconds=True)))
         line = json.dumps(call).encode() + b"\n"
