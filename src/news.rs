@@ -131,9 +131,9 @@ pub enum Action {
         #[arg(long, conflicts_with = "source")]
         all: bool,
     },
-    /// Look up exact npm, RubyGems or crates.io versions in OSV. No account or pool is needed.
+    /// Look up exact npm, RubyGems, crates.io or Go versions in OSV. No account or pool is needed.
     Advisories {
-        /// An npm, Bundler or Cargo lockfile. Sends registry names and versions to OSV.
+        /// An npm, Bundler or Cargo lockfile, go.mod or go.sum. Sends names and versions to OSV.
         lockfile: PathBuf,
         /// Also report fixed versions listed in each advisory.
         #[arg(long)]

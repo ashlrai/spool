@@ -46,7 +46,14 @@ CARGO_SOURCES = (
     'source = "registry+https://github.com/rust-lang/crates.io-index"',
     'source = "sparse+https://index.crates.io/"',
 )
-VERSION_PATTERN = {"npm": SEMVER_VERSION, "RubyGems": GEM_FIX_VERSION, "crates.io": SEMVER_VERSION}
+GO_MODULE = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:/[a-zA-Z0-9_.~-]+)*")
+GO_VERSION = re.compile(rf"v{SEMVER_VERSION.pattern}")
+GO_FIX_VERSION = re.compile(rf"v?{SEMVER_VERSION.pattern}")
+GO_MOD_TOKEN = re.compile(
+    r'\s*(?://.*|([()]|(?:"(?:[^"\\]|\\.)*"|`[^`]*`|(?:[^/\s()"`]|/(?!/))+)(?=\s|[()]|//|$)))'
+)
+VERSION_PATTERN = {"npm": SEMVER_VERSION, "RubyGems": GEM_FIX_VERSION, "crates.io": SEMVER_VERSION,
+                   "Go": GO_FIX_VERSION}
 ADVISORY_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}")
 SOURCES = {
     "claude-code": "https://code.claude.com/docs/en/changelog.md",
@@ -325,12 +332,88 @@ def cargo_versions(raw):
     return versions, skipped
 
 
+def go_pair(fields):
+    if len(fields) == 2 and GO_MODULE.fullmatch(fields[0]) and GO_VERSION.fullmatch(fields[1]):
+        return fields[0], fields[1][1:]
+    raise ValueError("expected an exact Go module version")
+
+
+def go_sum_versions(raw):
+    versions, skipped = set(), 0
+    for line in raw.decode("utf-8").splitlines():
+        fields = line.split()
+        if not fields:
+            continue
+        if len(fields) != 3:
+            raise ValueError("invalid entry in go.sum")
+        name, version, _ = fields
+        if version.endswith("/go.mod"):
+            skipped += 1
+        else:
+            versions.add(go_pair((name, version)))
+    return versions, skipped
+
+
+def go_mod_versions(raw):
+    required, excluded, replaced = set(), set(), {}
+    block = None
+    for line in raw.decode("utf-8").splitlines():
+        fields, end = [], 0
+        for token in GO_MOD_TOKEN.finditer(line):
+            if token.start() != end:
+                raise ValueError("invalid go.mod directive")
+            end = token.end()
+            if token[1] is not None:
+                fields.append(token[1][1:-1] if token[1].startswith(('"', "`")) else token[1])
+        if line[end:].strip():
+            raise ValueError("invalid go.mod directive")
+        if not fields:
+            continue
+        if block and fields == [")"]:
+            block = None
+            continue
+        if block:
+            directive = block
+        else:
+            directive, *fields = fields
+            if fields == ["(", ")"]:
+                continue
+            if fields == ["("]:
+                block = directive
+                continue
+        if directive in ("require", "exclude"):
+            if len(fields) != 2:
+                raise ValueError("expected an exact Go module version")
+            (required if directive == "require" else excluded).add(tuple(fields))
+        elif directive == "replace":
+            if fields.count("=>") != 1:
+                raise ValueError("invalid Go module replacement")
+            arrow = fields.index("=>")
+            left, right = fields[:arrow], fields[arrow + 1:]
+            if len(left) not in (1, 2) or len(right) not in (1, 2):
+                raise ValueError("invalid Go module replacement")
+            key = tuple(left) if len(left) == 2 else (left[0], None)
+            replaced[key] = tuple(right) if len(right) == 2 else None
+    if block:
+        raise ValueError("unterminated go.mod block")
+    versions, skipped = set(), len(required & excluded)
+    for name, version in required - excluded:
+        target = replaced.get((name, version), replaced.get((name, None), (name, version)))
+        if target is None:
+            skipped += 1
+        else:
+            versions.add(go_pair(target))
+    return versions, skipped
+
+
 def advisories(path, fixes=False):
     filename = Path(path).name
     if filename in ("Gemfile.lock", "gems.locked"):
         kind, ecosystem, parse = "Bundler", "RubyGems", gem_versions
     elif filename == "Cargo.lock":
         kind, ecosystem, parse = "Cargo", "crates.io", cargo_versions
+    elif filename in ("go.sum", "go.mod"):
+        kind, ecosystem, parse = "Go", "Go", go_sum_versions if filename == "go.sum" else go_mod_versions
     else:
         kind, ecosystem, parse = "npm", "npm", npm_versions
     limit = 32 * 1024 * 1024

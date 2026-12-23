@@ -305,7 +305,20 @@ pub fn table(report: &Value) -> String {
     for (name, says) in known {
         write!(takes, "\n{name:width$}  {says}").unwrap();
     }
-    for lines in [sentences, takes].iter().filter(|lines| !lines.is_empty()) {
+    let accounts = report["accounts"].as_array().into_iter().flatten();
+    let chosen = accounts.filter(|a| a["may_use"]["how"].as_str().is_some_and(|how| how != "all"));
+    let chosen = chosen.filter_map(|a| Some((a["name"].as_str()?, a["may_use"]["says"].as_str()?)));
+    let chosen: Vec<_> = chosen.collect();
+    let width = chosen.iter().map(|(name, _)| name.chars().count()).max();
+    let width = width.unwrap_or(0);
+    let mut uses = String::new();
+    for (name, says) in chosen {
+        write!(uses, "\n{name:width$}  Spool may use: {says}.").unwrap();
+    }
+    for lines in [sentences, uses, takes]
+        .iter()
+        .filter(|lines| !lines.is_empty())
+    {
         write!(text, "\n{}", show::wrap(lines).trim_end()).unwrap();
     }
     if let Some(pace) = report.get("pace").filter(|p| p.is_object()) {
