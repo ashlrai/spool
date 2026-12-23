@@ -759,13 +759,17 @@ pub fn cycle(
         let round = load_round(pool, &parent.join(name), &mut seen)?;
         for task in round.train.iter().chain(&round.test) {
             check_panel(pool, state, permissions, task)?;
-            check_failing(pool, state, permissions, task)?;
         }
         rounds.push(round);
     }
     let work = load(parent, &spec.work, &mut seen)?;
     for task in &work {
         check_work(pool, state, permissions, task)?;
+    }
+    for round in &rounds {
+        for task in round.train.iter().chain(&round.test) {
+            check_failing(pool, state, permissions, task)?;
+        }
     }
     fs::create_dir(out).context("use a fresh cycle output directory")?;
     let mut active = incumbent;
