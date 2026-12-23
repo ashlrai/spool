@@ -220,7 +220,8 @@ impl Receipt {
             ensure!(event.seq == seq && event.run == id && event.at > 0 && !verified);
             let d = &event.detail;
             match event.event.as_str() {
-                "pool_changed" | "plan" if event.event == "pool_changed" || seq == 0 => {
+                "pool_changed" | "plan" => {
+                    ensure!(event.event == "pool_changed" || seq == 0);
                     let sha = d
                         .pool_sha256
                         .as_deref()
