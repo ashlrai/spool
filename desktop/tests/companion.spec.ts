@@ -42,6 +42,37 @@ async function open(page:Page,scene:Scene){
 const wishes=(page:Page)=>page.evaluate(()=>(window as unknown as {wishes:string[]}).wishes.filter(w=>w!=='look'))
 const drawn=(page:Page)=>page.locator('canvas').evaluate(c=>Number(c.dataset.drawn))
 
+test('the signs leave the wallpaper visible and change contrast with appearance',async({page})=>{
+  await page.emulateMedia({colorScheme:'light',reducedMotion:'reduce'})
+  await open(page,{...work,threads:[]})
+  const picture=page.getByRole('img',{name:work.tip})
+  await expect(picture).toBeVisible()
+  const ink=()=>picture.evaluate((element:HTMLCanvasElement)=>{
+    const scale=window.devicePixelRatio
+    // The first cell of (!), including the space around the glyph.
+    const {data}=element.getContext('2d')!.getImageData(8*scale,0,7*scale,12*scale)
+    const counts={clear:0,dark:0,light:0,solidDark:0,solidLight:0}
+    for(let i=0;i<data.length;i+=4){
+      const alpha=data[i+3],light=data[i]>150
+      if(!alpha)counts.clear++
+      if(alpha>100)counts[light?'light':'dark']++
+      if(alpha===255)counts[light?'solidLight':'solidDark']++
+    }
+    return counts
+  })
+  await expect.poll(async()=>(await ink()).solidDark).toBeGreaterThan(0)
+  const light=await ink()
+  expect(light.clear).toBeGreaterThan(0)
+  expect(light.light).toBeGreaterThan(0)
+  const before=await drawn(page)
+  await page.emulateMedia({colorScheme:'dark'})
+  await expect.poll(async()=>(await ink()).solidLight).toBeGreaterThan(0)
+  const dark=await ink()
+  expect(dark.clear).toBe(light.clear)
+  expect(dark.dark).toBeGreaterThan(0)
+  expect(await drawn(page)).toBe(before+1)
+})
+
 test('it says in words what it shows, a click opens Spool and a drag moves it',async({page})=>{
   await open(page,work)
   const picture=page.getByRole('img',{name:/^Spool: 2 running\. Needs you/})
