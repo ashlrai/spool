@@ -406,3 +406,29 @@ class Dashboard(unittest.TestCase):
             D["main"]()
         self.assertEqual(raised.exception.code, 0)
         self.assertIn("credit=WINDOW", output.getvalue())
+
+    def test_claude_normalize_scans_rows_once_for_multiple_mappings(self):
+        scans = 0
+
+        class Rows(list):
+            def __iter__(self):
+                nonlocal scans
+                scans += 1
+                return super().__iter__()
+
+        rows = Rows(
+            [
+                ["This week", "36.123% used", "Resets Thursday 6:00 PM"],
+                ["Claude Duet credit", "$3.48 / $15 USD used", "Resets Thu 6:00 PM"],
+                ["24-hour limit", "$3.21 / $20 USD used", "Resets at 9:08 AM"],
+            ]
+        )
+        result = D["normalize"](
+            "claude",
+            rows,
+            ZONE,
+            NOW,
+            ["This week=main", "Claude Duet credit=duet", "24-hour limit=day"],
+        )
+        self.assertEqual(set(result["windows"]), {"main", "duet", "day"})
+        self.assertEqual(scans, 1)
