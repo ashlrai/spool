@@ -208,7 +208,12 @@ fn candidate(rec: &Record, mission: &Mission, before: &Map<String>) -> Result<Ma
         .candidate_sha256
         .as_deref()
         .context("missing candidate digest")?;
-    let check = rec.events.last().context("missing check")?;
+    let check = rec
+        .events
+        .iter()
+        .rev()
+        .find(|event| event["event"] == "check")
+        .context("missing check")?;
     ensure!(
         check["run"] == id
             && check["event"] == "check"

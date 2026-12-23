@@ -431,6 +431,29 @@ fn unverified_runs_say_how_to_continue() {
 }
 
 #[test]
+fn later_non_check_events_do_not_hide_the_passing_check() {
+    let tmp = project();
+    let root = tmp.path();
+    let expected = spool(root, "patch");
+    assert!(expected.status.success());
+    let path = root.join(RECORD);
+    let original = fs::read(&path).unwrap();
+    let mut modified: Value = serde_json::from_slice(&original).unwrap();
+    modified["events"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"run":"repair","event":"export","detail":{}}));
+    fs::write(&path, modified.to_string()).unwrap();
+    let out = spool(root, "patch");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.stdout, expected.stdout);
+}
+
+#[test]
 fn refuses_unverified_runs_and_mismatched_receipts() {
     let tmp = project();
     let root = tmp.path();
