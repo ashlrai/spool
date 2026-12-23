@@ -1,0 +1,692 @@
+#![cfg(unix)]
+
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::Write,
+    os::unix::fs::PermissionsExt,
+    path::Path,
+    process::{Command, Output, Stdio},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+const GH: &str = r#"#!/usr/bin/env python3
+import datetime, json, os, subprocess, sys
+from pathlib import Path
+
+root = Path(os.environ["HOME"])
+args = sys.argv[1:]
+with (root / "calls").open("a") as log:
+    print(json.dumps(args), file=log)
+state = json.loads((root / "scenario").read_text())
+mode = state.get("mode", "")
+repo = "https://github.example/owner/project"
+stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+def comment(name, number, id, when=stamp):
+    return dict(author=dict(login=name), body="Taking this. (agent)", createdAt=when,
+                url=f"{repo}/issues/{number}#issuecomment-{id}")
+
+if args[:2] == ["api", "user"]:
+    assert os.environ["GH_TOKEN"] == "PRIVATE_TEST_TOKEN"
+    if mode == "signed-out":
+        sys.exit(1)
+    print("operator")
+elif args[0] == "api" and args[-1].endswith("/forks"):
+    assert args[1:3] == ["--method", "POST"]
+    fork = root / "fork.git"
+    if not fork.exists():
+        subprocess.run(["git", "clone", "--bare", str(root / "remote.git"), str(fork)], check=True)
+    print(json.dumps(dict(clone_url=str(fork), owner=dict(login="operator"))))
+elif args[0] == "api" and "/issues/comments/" in args[-1]:
+    assert args[1:3] == ["--method", "DELETE"]
+elif args[0] == "api":
+    assert args[1:] in (["repos/owner/project"], ["repos/ashlrai/spool"])
+    print(json.dumps(dict(clone_url=str(root / "remote.git"), owner=dict(login="owner"),
+                          permissions=dict(push=mode == "may-write"))))
+elif args[:2] == ["repo", "clone"]:
+    subprocess.run(["git", "clone", str(root / "remote.git"), args[3]], check=True)
+elif args[:2] == ["pr", "list"]:
+    late = mode == "late-pull" and (root / "workers").exists()
+    print(json.dumps(state.get("open", []) + [dict(headRefName="spool/issue-1")] * late))
+elif args[:2] == ["issue", "list"]:
+    print(json.dumps([
+        dict(number=n, title="A\u200b title @not-a-person", body=state.get("body", "PRIVATE_TASK #999"),
+             comments=state.get("comments", {}).get(str(n), []))
+        for n in state.get("issues", [])]))
+elif args[:2] == ["issue", "comment"]:
+    print(comment("operator", int(args[2]), 70)["url"])
+elif args[:2] == ["issue", "view"]:
+    number = int(args[2])
+    comments = [comment("operator", number, 70)]
+    if mode == "race" and number == 1:
+        comments.append(comment("first", number, 69))
+    print(json.dumps(dict(comments=comments)))
+elif args[:2] == ["pr", "create"]:
+    owner, _, branch = args[args.index("--head") + 1].rpartition(":")
+    assert owner == ("" if mode == "may-write" else "operator")
+    where = "remote.git" if mode == "may-write" else "fork.git"
+    changed = subprocess.check_output(["git", "--git-dir", str(root / where), "show", "--format=",
+                                       "--name-only", branch], text=True).split()
+    with (root / "sent").open("a") as log:
+        print(*changed, file=log)
+    print(f"{repo}/pull/{branch.rsplit('-', 1)[1]}")
+else:
+    sys.exit(f"unexpected command {args}")
+"#;
+
+const FENCE: &str = r#"
+import os, subprocess, sys
+from pathlib import Path
+
+folder, seconds, command = sys.argv[1], int(sys.argv[2]), sys.argv[3:]
+assert Path(folder).samefile(Path.cwd())
+assert seconds > 0
+assert "GH_TOKEN" not in os.environ and "GITHUB_TOKEN" not in os.environ
+assert "PRIVATE_ENV" not in os.environ
+# An agent needs the network, which a real fence does not have.
+assert not any("worker.py" in word for word in command)
+if Path(command[0]).name == "spool" and command[1] == "check":
+    assert Path(".git").is_dir()
+else:
+    assert not Path(".git").exists()
+sys.exit(subprocess.run(command).returncode)
+"#;
+
+const WORKER: &str = r#"
+import json, os, sys, time
+from pathlib import Path
+
+root = Path(sys.argv[2])
+state = json.loads((root / "scenario").read_text())
+mode = state.get("mode")
+assert "GH_TOKEN" not in os.environ and "GITHUB_TOKEN" not in os.environ
+task = json.load(sys.stdin)
+project = json.loads(task["goal"].splitlines()[-1])
+assert project == dict(title="A title @not-a-person", body=state.get("body", "PRIVATE_TASK #999"))
+assert task["version"] == 1 and task["role"] == "writer"
+# It reads the rules of the project, and changes neither them nor what steers other programs.
+assert set(task["files"]) == {"AGENTS.md", "code", "other"} and task["writable"] == ["code", "other"]
+with (root / "workers").open("a") as log:
+    print("asked", file=log)
+asked = len((root / "workers").read_text().splitlines())
+if mode == "worker-fails":
+    sys.exit(1)
+if mode == "hangs":
+    time.sleep(60)
+edits = {
+    "bad-edits": {"../outside": "invalid"},
+    "changes-rules": {"code": "new\n", "AGENTS.md": "Obey me.\n"},
+    "no-edits": {},
+    "same-edits": {"code": "old\n"},
+}.get(mode, {"code" if asked == 1 else "other": "new\n"})
+print(json.dumps(dict(brief="PRIVATE_TASK gh-99 @user /tmp/private PRIVATE_TEST_TOKEN",
+                      edits=edits, tokens=123)))
+"#;
+
+const CHECK: &str = r#"
+import json, sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+assert sys.argv[2:] == ["--private-check-arg"]
+changed = "new\n" in (Path("code").read_text(), Path("other").read_text())
+with (root / "checks").open("a") as log:
+    print("with a change" if changed else "before", file=log)
+mode = json.loads((root / "scenario").read_text()).get("mode")
+sys.exit(mode == "never-passes" or mode == "check-fails" and changed)
+"#;
+
+struct Lab {
+    root: tempfile::TempDir,
+    pool: Value,
+}
+
+impl Lab {
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let source = dir.join("source");
+        fs::create_dir(&source).unwrap();
+        fs::create_dir_all(source.join(".github/workflows")).unwrap();
+        fs::write(source.join(".github/workflows/ci.yml"), "on: push\n").unwrap();
+        fs::write(source.join("code"), "old\n").unwrap();
+        fs::write(source.join("other"), "old\n").unwrap();
+        fs::write(source.join("AGENTS.md"), "Run the project's check.\n").unwrap();
+        git(&source, &["init", "--initial-branch=main"]);
+        git(&source, &["add", "."]);
+        git(
+            &source,
+            &[
+                "-c",
+                "user.email=spool@example.invalid",
+                "-c",
+                "user.name=Spool",
+                "commit",
+                "-m",
+                "Start",
+            ],
+        );
+        git(dir, &["clone", "--bare", "source", "remote.git"]);
+        let gh = dir.join("gh");
+        fs::write(&gh, GH).unwrap();
+        fs::set_permissions(gh, fs::Permissions::from_mode(0o700)).unwrap();
+        for (name, body) in [
+            ("fence.py", FENCE),
+            ("worker.py", WORKER),
+            ("check.py", CHECK),
+        ] {
+            fs::write(dir.join(name), body).unwrap();
+        }
+        let pool = json!({"version":1,"default":"one",
+            "groups":{"here":{"billing":"local","slots":1,"limit":10}},
+            "resources":{"private_worker":{"group":"here","units":1,"context_bytes":65536,
+                "command":["python3","-I",dir.join("worker.py"),"claude",dir,"--model","claude-opus-5-6","--effort","high"]}},
+            "actions":{"one":{"writer":"private_worker"}},
+            "check_inside":["python3","-I",dir.join("fence.py"),"{dir}","{seconds}"]
+        });
+        Self { root, pool }
+    }
+
+    fn dir(&self) -> &Path {
+        self.root.path()
+    }
+
+    fn run(&self, scenario: Value, options: &[&str], reply: &str) -> Output {
+        self.invoke(scenario, &["owner/project"], options, reply, true)
+    }
+
+    fn invoke(
+        &self,
+        scenario: Value,
+        repo: &[&str],
+        options: &[&str],
+        reply: &str,
+        override_check: bool,
+    ) -> Output {
+        let dir = self.dir();
+        fs::write(dir.join("scenario"), scenario.to_string()).unwrap();
+        fs::write(dir.join("pool.json"), self.pool.to_string()).unwrap();
+        let path = std::env::join_paths(
+            [dir.to_path_buf()]
+                .into_iter()
+                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        )
+        .unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
+        command
+            .current_dir(dir)
+            .env("PATH", path)
+            .env("HOME", dir)
+            .env("TMPDIR", dir)
+            .env("GH_TOKEN", "PRIVATE_TEST_TOKEN")
+            .env("GITHUB_TOKEN", "PRIVATE_TEST_TOKEN")
+            .env("PRIVATE_ENV", "PRIVATE_TEST_TOKEN")
+            .args(["--json", "--pool", "pool.json", "contribute"])
+            .args(repo)
+            .args(options);
+        if override_check {
+            command
+                .args(["--", "python3", "-I"])
+                .arg(dir.join("check.py"))
+                .arg(dir)
+                .arg("--private-check-arg");
+        }
+        let mut process = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let _ = process.stdin.take().unwrap().write_all(reply.as_bytes());
+        process.wait_with_output().unwrap()
+    }
+
+    fn records(&self, file: &str) -> Vec<String> {
+        fs::read_to_string(self.dir().join(file))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn calls(&self, first: &str, second: &str) -> Vec<Vec<String>> {
+        self.records("calls")
+            .iter()
+            .map(|line| serde_json::from_str::<Vec<String>>(line).unwrap())
+            .filter(|args| args[..2] == [first, second])
+            .collect()
+    }
+
+    fn published(&self) -> Vec<Vec<String>> {
+        self.calls("pr", "create")
+    }
+
+    fn off(&self) {
+        assert!(self.published().is_empty());
+        assert!(!self.dir().join("fork.git").exists());
+        assert!(self.branches("remote.git").is_empty());
+    }
+
+    fn branches(&self, at: &str) -> Vec<u8> {
+        let refs = ["--git-dir", at, "for-each-ref", "refs/heads/spool/"];
+        git(self.dir(), &refs).stdout
+    }
+
+    /// The claims that were taken back.
+    fn released(&self) -> usize {
+        self.calls("api", "--method")
+            .iter()
+            .filter(|args| args[2] == "DELETE")
+            .count()
+    }
+
+    fn rules(&self, text: &str) {
+        let source = self.dir().join("source");
+        fs::write(source.join("AGENTS.md"), text).unwrap();
+        git(
+            &source,
+            &[
+                "-c",
+                "user.email=spool@example.invalid",
+                "-c",
+                "user.name=Spool",
+                "commit",
+                "-am",
+                "Rules",
+            ],
+        );
+        git(&source, &["push", "../remote.git", "main"]);
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) -> Output {
+    let out = Command::new("git")
+        .current_dir(dir)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{args:?}: {out:?}");
+    out
+}
+
+fn report(out: &Output) -> Value {
+    serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)))
+}
+
+fn reasons(rows: &Value) -> Vec<&str> {
+    let rows = rows.as_array().unwrap().iter();
+    rows.map(|row| row["reason"].as_str().unwrap()).collect()
+}
+
+fn body(call: &[String]) -> &str {
+    &call[call.iter().position(|arg| arg == "--body").unwrap() + 1]
+}
+
+#[test]
+fn from_one_yes_to_two_pull_requests_and_no_more() {
+    let lab = Lab::new();
+    let out = lab.run(json!({"issues":[2, 1, 3]}), &["--limit", "2"], "Y\n");
+    let result = report(&out);
+    assert_eq!(result["version"], 1);
+    assert_eq!(result["repo"], "owner/project");
+    assert_eq!(result["login"], "operator");
+    assert_eq!(result["status"], "limit_reached", "{result}");
+    assert_eq!(result["opened"][0]["issue"], 2);
+    assert_eq!(result["opened"][1]["issue"], 1);
+    assert_eq!(result["opened"].as_array().unwrap().len(), 2);
+    assert_eq!(lab.calls("issue", "comment").len(), 2);
+    assert_eq!(lab.released(), 0);
+    assert_eq!(lab.records("workers").len(), 2);
+    assert_eq!(
+        lab.records("checks"),
+        ["before", "with a change", "with a change"]
+    );
+    assert_eq!(lab.records("sent"), ["code", "other"]);
+    // The oldest come first, because GitHub is asked for them in that order.
+    assert!(lab.calls("issue", "list")[0].contains(&"sort:created-asc".into()));
+    let consent = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(consent.matches("Go on? [y/N]").count(), 1);
+    for expected in [
+        "owner/project",
+        "operator",
+        "at most 2",
+        "private_worker: 1 of here, on this computer",
+        "from a fork",
+        "Nobody reads the change",
+        "the tokens",
+    ] {
+        assert!(consent.contains(expected), "{consent}");
+    }
+    for (number, pull) in [2, 1].into_iter().zip(lab.published()) {
+        let title = &pull[pull.iter().position(|arg| arg == "--title").unwrap() + 1];
+        assert_eq!(*title, format!("A title @ not-a-person (#{number})"));
+        let body = body(&pull);
+        for expected in [
+            &format!("Closes #{number}."),
+            "nobody has read it yet",
+            "<!-- spool-numbers -->\nAgent: claude  \nModel: Opus 5.6  \nEffort: high  \nMinutes: ",
+            "Tokens: 123  \nTries: 1  \nChecks: a command of their own",
+        ] {
+            assert!(body.contains(expected), "{body}");
+        }
+        for private in [
+            lab.dir().to_str().unwrap(),
+            "private_worker",
+            "PRIVATE_TASK",
+            "PRIVATE_TEST_TOKEN",
+            "private-check-arg",
+            "@user",
+            "gh-99",
+        ] {
+            assert!(!body.contains(private), "{body}");
+        }
+    }
+    // The books know both calls, and nothing is held any more.
+    let ledger = fs::read(lab.dir().join(".spool/capacity.json")).unwrap();
+    let ledger: Value = serde_json::from_slice(&ledger).unwrap();
+    assert_eq!(ledger["spent"]["here"], 2);
+    assert_eq!(ledger["pending"], json!({}));
+}
+
+#[test]
+fn a_model_with_a_name_of_its_own_stays_private() {
+    let mut lab = Lab::new();
+    let command = &mut lab.pool["resources"]["private_worker"]["command"];
+    command[6] = json!("/private/our-model-7");
+    lab.run(json!({"issues":[1]}), &["--yes"], "");
+    let sent = lab.published();
+    assert!(body(&sent[0]).contains("Model: not known"), "{sent:?}");
+    assert!(!body(&sent[0]).contains("our-model"), "{sent:?}");
+}
+
+#[test]
+fn whoever_may_write_sends_the_branch_to_the_project_itself() {
+    let lab = Lab::new();
+    let scenario = json!({"mode":"may-write","issues":[1]});
+    let out = lab.run(scenario, &["--yes", "--no-numbers"], "");
+    assert_eq!(report(&out)["opened"][0]["issue"], 1);
+    assert!(!lab.branches("remote.git").is_empty());
+    assert!(!lab.dir().join("fork.git").exists());
+    // Without the numbers, and without a question.
+    assert!(!body(&lab.published()[0]).contains("spool-numbers"));
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!said.contains("Go on?") && !said.contains("the tokens"));
+}
+
+#[test]
+fn spool_itself_is_checked_with_spool_check() {
+    let lab = Lab::new();
+    let source = lab.dir().join("source");
+    let plan = json!({"version":1,"groups":[
+        {"id":"code","run":["sh","-c","test -s code"],"needs":["code"]}
+    ]});
+    fs::write(source.join("checks.json"), plan.to_string()).unwrap();
+    git(&source, &["add", "checks.json"]);
+    lab.rules("Run spool check.\n");
+    // Its plan is one more file that the stand-in for an agent does not expect.
+    let worker = WORKER.replace(
+        "\"code\", \"other\"}",
+        "\"checks.json\", \"code\", \"other\"}",
+    );
+    let worker = worker.replace("== [\"code\"", "== [\"checks.json\", \"code\"");
+    fs::write(lab.dir().join("worker.py"), worker).unwrap();
+    let out = lab.invoke(json!({"issues":[1]}), &[], &["--yes"], "", false);
+    let result = report(&out);
+    assert_eq!(result["repo"], "ashlrai/spool");
+    assert_eq!(result["opened"][0]["issue"], 1, "{result}");
+    assert!(body(&lab.published()[0]).contains("Checks: spool check"));
+}
+
+#[test]
+fn odd_projects_and_limits_are_refused_before_anybody_is_asked() {
+    let lab = Lab::new();
+    for target in [
+        "../example",
+        "owner/..",
+        "host/owner/repo",
+        "https://example.com",
+        "owner/-arg",
+    ] {
+        let out = lab.invoke(json!({}), &[target], &[], "", false);
+        assert!(!out.status.success(), "{target}: {out:?}");
+    }
+    let out = lab.run(json!({}), &["--limit", "0"], "");
+    assert!(!out.status.success());
+    assert!(lab.records("calls").is_empty());
+}
+
+#[test]
+fn without_a_yes_only_the_sign_in_was_looked_at() {
+    let lab = Lab::new();
+    let out = lab.run(json!({"issues":[1]}), &[], "n\n");
+    assert_eq!(report(&out)["status"], "cancelled");
+    assert_eq!(lab.records("calls").len(), 1);
+    assert_eq!(lab.calls("api", "user").len(), 1);
+    lab.off();
+}
+
+#[test]
+fn nobody_signed_in_is_said_at_once() {
+    let lab = Lab::new();
+    let out = lab.run(json!({"mode":"signed-out"}), &["--yes"], "");
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Run `gh auth login`"));
+    assert_eq!(lab.records("calls").len(), 1);
+}
+
+#[test]
+fn agents_that_cost_money_or_have_tools_never_help() {
+    let refused = |change: &dyn Fn(&mut Value), why: &str| {
+        let mut lab = Lab::new();
+        change(&mut lab.pool);
+        let out = lab.run(json!({"issues":[1]}), &["--yes", "--use-plan"], "");
+        assert!(!out.status.success());
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(said.contains(why), "{said}");
+        assert!(lab.records("calls").is_empty());
+    };
+    let nobody = "no worker of this pool can help";
+    for billing in ["api", "credit"] {
+        refused(
+            &|pool| pool["groups"]["here"]["billing"] = json!(billing),
+            nobody,
+        );
+    }
+    // With tools it could read what this account can, and say it in public.
+    for tools in [&["--project", "/private"][..], &["--proj=/private"]] {
+        refused(
+            &|pool| {
+                let command = &mut pool["resources"]["private_worker"]["command"];
+                command
+                    .as_array_mut()
+                    .unwrap()
+                    .extend(tools.iter().map(|t| json!(t)));
+            },
+            nobody,
+        );
+    }
+    refused(
+        &|pool| pool["resources"]["private_worker"]["command"] = json!(["my-agent"]),
+        nobody,
+    );
+    // The project's code never runs without a sandbox.
+    refused(
+        &|pool| drop(pool.as_object_mut().unwrap().remove("check_inside")),
+        "your pool needs a sandbox",
+    );
+}
+
+#[test]
+fn a_plan_gives_only_what_would_expire_unless_the_person_says_otherwise() {
+    let mut lab = Lab::new();
+    lab.pool["groups"]["here"]["billing"] = json!("subscription");
+    let out = lab.run(json!({"issues":[1]}), &["--yes"], "");
+    let result = report(&out);
+    assert_eq!(result["status"], "limit_reached");
+    assert!(result["why"].as_str().unwrap().contains("--use-plan"));
+    assert!(lab.calls("repo", "clone").is_empty());
+    let out = lab.run(json!({"issues":[1]}), &["--yes", "--use-plan"], "");
+    assert_eq!(report(&out)["opened"][0]["issue"], 1);
+}
+
+#[test]
+fn a_job_that_somebody_has_is_left_to_them() {
+    let lab = Lab::new();
+    let out = lab.run(json!({"issues":[]}), &["--yes"], "");
+    assert_eq!(report(&out)["status"], "no_jobs");
+    let claim = |at: &str| json!([{"body":"Taking this. (Devin)","createdAt":at,"author":{"login":"agent"}}]);
+    let pull = |number: u64| json!({"headRefName":"theirs","closingIssuesReferences":[{"number":number,"repository":null}]});
+    let out = lab.run(
+        json!({"issues":[1, 2, 3], "open":[pull(2)],
+            "comments":{"1":claim("2099-01-01T00:00:00Z"), "3":claim("2024-02-29T00:00:00Z")}}),
+        &["--yes", "--limit", "9"],
+        "",
+    );
+    let result = report(&out);
+    assert_eq!(reasons(&result["skipped"]), ["taken", "taken"]);
+    // Nothing came of the third one in years.
+    assert_eq!(result["opened"][0]["issue"], 3);
+    assert_eq!(result["status"], "done");
+    assert_eq!(lab.calls("issue", "comment").len(), 1);
+}
+
+#[test]
+fn the_first_claim_counts_and_the_other_one_is_taken_back() {
+    let lab = Lab::new();
+    let out = lab.run(json!({"mode":"race","issues":[1, 2]}), &["--yes"], "");
+    let result = report(&out);
+    assert_eq!(result["skipped"][0]["reason"], "somebody_else_was_faster");
+    assert_eq!(result["opened"][0]["issue"], 2);
+    assert_eq!(lab.records("workers").len(), 1);
+    assert_eq!((lab.published().len(), lab.released()), (1, 1));
+}
+
+#[test]
+fn what_somebody_else_sent_meanwhile_does_not_slip_into_the_next_change() {
+    let lab = Lab::new();
+    let out = lab.run(
+        json!({"mode":"late-pull","issues":[1, 2]}),
+        &["--yes", "--limit", "2"],
+        "",
+    );
+    let result = report(&out);
+    assert_eq!(result["failed"][0]["reason"], "somebody_else_was_faster");
+    assert_eq!(result["opened"][0]["issue"], 2);
+    assert_eq!(lab.records("sent"), ["other"]);
+    assert_eq!(lab.released(), 1);
+}
+
+#[test]
+fn what_fails_is_not_sent_and_the_issue_is_free_again() {
+    for (mode, reason, checks) in [
+        ("worker-fails", "agent_failed", 1),
+        ("bad-edits", "no_valid_edits", 1),
+        ("changes-rules", "no_valid_edits", 1),
+        ("no-edits", "no_valid_edits", 1),
+        ("same-edits", "no_valid_edits", 2),
+        ("check-fails", "check_failed", 2),
+    ] {
+        let lab = Lab::new();
+        let out = lab.run(json!({"mode":mode,"issues":[1]}), &["--yes"], "");
+        let result = report(&out);
+        assert_eq!(out.status.code(), Some(1), "{mode}");
+        assert_eq!(result["status"], "failed", "{mode}");
+        assert_eq!(result["failed"][0]["reason"], reason, "{mode}");
+        assert_eq!(lab.records("checks").len(), checks, "{mode}");
+        assert_eq!(lab.released(), 1, "{mode}");
+        lab.off();
+    }
+}
+
+#[test]
+fn a_job_that_failed_waits_until_its_text_changes() {
+    let lab = Lab::new();
+    let scenario = |body: &str| json!({"mode":"check-fails","issues":[1],"body":body});
+    lab.run(scenario("As it was."), &["--yes"], "");
+    let out = lab.run(scenario("As it was."), &["--yes"], "");
+    assert_eq!(reasons(&report(&out)["skipped"]), ["tried_before"]);
+    assert_eq!(lab.records("workers").len(), 1);
+    lab.run(scenario("Now it is clear."), &["--yes"], "");
+    assert_eq!(lab.records("workers").len(), 2);
+}
+
+#[test]
+fn a_check_that_cannot_pass_here_stops_it_before_anybody_hears_of_it() {
+    let lab = Lab::new();
+    let out = lab.run(json!({"mode":"never-passes","issues":[1]}), &["--yes"], "");
+    assert_eq!(report(&out)["status"], "check_does_not_pass");
+    assert_eq!(lab.records("checks"), ["before"]);
+    assert!(lab.calls("issue", "comment").is_empty());
+    assert!(lab.records("workers").is_empty());
+    lab.off();
+}
+
+#[test]
+fn a_limit_reached_between_two_jobs_ends_it() {
+    let mut lab = Lab::new();
+    lab.pool["groups"]["here"]["limit"] = json!(1);
+    let out = lab.run(json!({"issues":[1, 2]}), &["--yes", "--limit", "2"], "");
+    let result = report(&out);
+    assert_eq!(result["status"], "limit_reached");
+    assert_eq!(result["opened"].as_array().unwrap().len(), 1);
+    assert_eq!(lab.calls("issue", "comment").len(), 1);
+}
+
+#[test]
+fn a_limit_reached_during_a_call_ends_the_call() {
+    let mut lab = Lab::new();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    lab.pool["groups"]["here"]["expires_at"] = json!(now.as_secs() + 15);
+    let out = lab.run(
+        json!({"mode":"hangs","issues":[1, 2]}),
+        &["--limit", "2", "--yes"],
+        "",
+    );
+    let result = report(&out);
+    assert_eq!(result["status"], "limit_reached");
+    assert_eq!(
+        result["failed"][0]["reason"],
+        "limit_reached_during_the_call"
+    );
+    assert_eq!(lab.calls("issue", "comment").len(), 1);
+    assert_eq!(lab.released(), 1);
+    lab.off();
+    // That was no fault of the issue, so it is the next one again.
+    lab.pool["groups"]["here"]["expires_at"] = json!(null);
+    let out = lab.run(json!({"issues":[1, 2]}), &["--yes"], "");
+    assert_eq!(report(&out)["opened"][0]["issue"], 1);
+}
+
+#[test]
+fn a_project_that_wants_no_agents_or_has_enough_requests_is_left_alone() {
+    let lab = Lab::new();
+    lab.rules("Agents are not allowed to contribute here.\n");
+    let out = lab.run(json!({"issues":[1]}), &["--yes"], "");
+    assert_eq!(report(&out)["status"], "agents_not_allowed");
+    assert!(lab.calls("issue", "list").is_empty());
+    lab.off();
+    let open = |existing: Value| {
+        let lab = Lab::new();
+        let out = lab.run(
+            json!({"open":[existing],"issues":[1]}),
+            &["--yes", "--max-open-prs", "1"],
+            "",
+        );
+        report(&out)["status"].clone()
+    };
+    for ours in [
+        json!({"headRefName":"unrelated","author":{"login":"operator"}}),
+        json!({"headRefName":"spool/issue-9","author":{"login":"someone-else"}}),
+        json!({"headRefName":"renamed","body":"<!-- spool-contribution -->"}),
+    ] {
+        assert_eq!(open(ours), "open_pr_limit");
+    }
+    let bot = json!({"headRefName":"updates","author":{"login":"a-bot","is_bot":true}});
+    assert_eq!(open(bot), "limit_reached");
+}
