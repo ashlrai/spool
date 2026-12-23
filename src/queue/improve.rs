@@ -20,7 +20,8 @@ use super::{
     *,
 };
 use crate::{checks, transport};
-pub(super) use issues::unlinked;
+pub(crate) use issues::{seen, unlinked};
+pub(crate) use ship::Hub;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::mpsc::{Receiver, channel},
@@ -519,11 +520,6 @@ pub fn check_verdict() -> Result<Value> {
     Ok(json!({"version":1,"status":"judged"}))
 }
 
-/// Ask GitHub something as the operator.
-pub(crate) fn gh(dir: &Path, argv: &[&str]) -> Result<transport::Output> {
-    ship::Hub::call(dir, argv, &[])
-}
-
 /// One plain line. A worker's words become a commit title or part of a request.
 pub(crate) fn line(text: &str, max: usize) -> String {
     let words: Vec<_> = text
@@ -826,6 +822,7 @@ impl Round<'_> {
             requires: area.requires.clone(),
             allow_resources: vec![],
             last_time: String::new(),
+            limits: Map::new(),
             revision: None,
         };
         (mission, tests)
@@ -1012,6 +1009,7 @@ impl Round<'_> {
             requires: vec![],
             allow_resources: workers,
             last_time: String::new(),
+            limits: Map::new(),
             revision: None,
         };
         self.progress.granted += 2;

@@ -643,6 +643,7 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
         requires: vec![],
         allow_resources: by.to_vec(),
         last_time: String::new(),
+        limits: Map::new(),
         revision: None,
     };
     let engine = Engine {

@@ -11,6 +11,7 @@ use std::{
     collections::BTreeSet,
     fs,
     path::Path,
+    process::Command,
     thread::JoinHandle,
     time::{Duration, Instant},
 };
@@ -190,7 +191,7 @@ impl Delivery {
 
     /// The record, and in the words of its commits what waits and what went
     /// out last, or only how many those are.
-    pub fn view(&self, tree: &Tree, words: bool) -> Value {
+    pub(super) fn view(&self, tree: &Tree, words: bool) -> Value {
         let own = Self {
             search: None,
             out: vec![],
@@ -325,7 +326,7 @@ pub struct Hub<'a> {
 
 impl<'a> Hub<'a> {
     /// For what others hand in, which has nothing to do with our own log.
-    pub fn new(ship: &'a Ship, tree: &'a Tree) -> Self {
+    pub(super) fn new(ship: &'a Ship, tree: &'a Tree) -> Self {
         let log = &[];
         Self { ship, tree, log }
     }
@@ -349,6 +350,9 @@ impl<'a> Hub<'a> {
     /// Git and gh act as the operator here, on the account the repository
     /// belongs to when one was added.
     pub fn call(dir: &Path, argv: &[&str], input: &[u8]) -> Result<transport::Output> {
+        transport::run(Self::command(dir, argv)?, input, 120_000, 8 << 20)
+    }
+    pub fn command(dir: &Path, argv: &[&str]) -> Result<Command> {
         let mut full: Vec<String> = vec![];
         if accounts::covers(dir) {
             let me = crate::upkeep::program()?;
@@ -384,7 +388,7 @@ impl<'a> Hub<'a> {
             .env("GH_PROMPT_DISABLED", "1")
             .env("NO_COLOR", "1")
             .env("GIT_ATTR_NOSYSTEM", "1");
-        transport::run(command, input, 120_000, 8 << 20)
+        Ok(command)
     }
     fn run(&self, argv: &[&str], input: &[u8]) -> Result<transport::Output> {
         Self::call(&self.tree.dir, argv, input)
@@ -754,7 +758,10 @@ impl<'a> Hub<'a> {
         let mut out = vec![];
         for check in bad {
             let said = self.said(check);
-            if let Some(change) = self.tree.pointed(&said, made.iter().map(|(c, _)| c))? {
+            if let Some(change) =
+                self.tree
+                    .pointed(&said, &d.commit, made.iter().map(|(c, _)| c))?
+            {
                 out.push(Out {
                     change: change.clone(),
                     why: why(named(check), &said),

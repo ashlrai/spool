@@ -319,7 +319,7 @@ fn listed(raw: &[u8], label: &str) -> Result<BTreeMap<u64, Found>> {
 
 /// A text without what nobody sees. It could tell an agent something that
 /// whoever set the label never read. Unicode calls most of these ignorable.
-fn seen(text: &str) -> String {
+pub fn seen(text: &str) -> String {
     let ignorable = |c| {
         matches!(c, '\u{ad}' | '\u{34f}' | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}'
             | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{2060}'..='\u{206f}'
