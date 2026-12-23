@@ -29,7 +29,7 @@ NAME = re.compile(r"(?!.*\.\.)[a-z0-9][a-z0-9._-]{0,126}")
 PRICE = {"Free": "free", "Low cost": "low", "Med cost": "medium", "High cost": "high"}
 PLANS = {"max", "pro", "free", "teams", "team", "enterprise", "trial"}
 INCLUDED_PLANS = {"max", "pro", "team", "teams"}
-SWE = re.compile(r"swe-(\d{1,3})(?:-(\d{1,3}))?(-flash)?(?:-(low|medium|high|xhigh|max))?")
+SWE = re.compile(r"swe-(\d{1,3})(?:-(\d{1,3}))?(-flash)?(?:-(low|medium|high|xhigh|max))?", re.ASCII)
 SWE_FAMILY = re.compile(r"swe(?:-flash)?(?:-(?:low|medium|high|xhigh|max))?")
 
 
