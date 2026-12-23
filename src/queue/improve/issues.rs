@@ -11,7 +11,7 @@ use crate::{
     show,
     spec::{Map, digest, read},
     store::now,
-    transport,
+    teammates, transport,
 };
 use anyhow::{Context, Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
@@ -35,8 +35,12 @@ const NONE: &str = "none";
 const TAKES: &str = "taking this";
 const FAILED: &str =
     "`gh` could not list the issues of this project. See what `gh auth status` says.";
+const ODD: &str = "`gh` answered with something else than issues.";
 const QUERY: &str = "query($owner: String!, $name: String!, $label: String!, $endCursor: String) {
   repository(owner: $owner, name: $name) {
+    refs(refPrefix: \"refs/heads/\", query: \"spool-\", first: 100) {
+      nodes { name target { ... on Commit { committedDate } } }
+    }
     issues(first: 100, after: $endCursor, states: OPEN, labels: [$label]) {
       pageInfo { hasNextPage endCursor }
       nodes {
@@ -358,10 +362,42 @@ pub fn unlinked(text: &str) -> String {
 /// Ask GitHub, as the operator. `-f` takes a value as it is, whatever it starts
 /// with, and `gh` puts the names of this project in the braces.
 fn ask(dir: &Path, label: &str) -> Result<BTreeMap<u64, Found>> {
+    let raw = asked(dir, ["-F", "owner={owner}", "-F", "name={repo}"], label)?;
+    listed(&raw, label).context(ODD)
+}
+
+/// The issues of any project that somebody can begin with now, the oldest first.
+pub fn ready(dir: &Path, project: &str, label: &str) -> Result<Vec<u64>> {
+    let (owner, name) = project.split_once('/').context("project")?;
+    let (owner, name) = (format!("owner={owner}"), format!("name={name}"));
+    let raw = asked(dir, ["-f", &owner, "-f", &name], label)?;
+    let mut found = listed(&raw, label).context(ODD)?;
+    let since = |at: &Value, age| teammates::seconds(at).is_some_and(|at| at + age > now());
+    found.retain(|_, f| {
+        let taken = f.taking.as_ref().is_some_and(|t| since(&json!(t.at), DAY));
+        f.doubt.is_none() && !taken
+    });
+    // Not every agent may comment. A branch says the same.
+    let page = serde_json::Deserializer::from_slice(&raw)
+        .into_iter::<Value>()
+        .next();
+    let page = page.context(ODD)??;
+    let refs = &page["data"]["repository"]["refs"]["nodes"];
+    for row in refs.as_array().context(ODD)? {
+        if let Some((number, _)) = row["name"].as_str().and_then(branch)
+            && since(&row["target"]["committedDate"], 7 * DAY)
+        {
+            found.remove(&number);
+        }
+    }
+    Ok(found.into_keys().collect())
+}
+
+fn asked(dir: &Path, project: [&str; 4], label: &str) -> Result<Vec<u8>> {
     let (with, query) = (format!("label={label}"), format!("query={QUERY}"));
     let argv = [
         &["gh", "api", "graphql", "--paginate"][..],
-        &["-F", "owner={owner}", "-F", "name={repo}"],
+        &project,
         &["-f", &with, "-f", &query],
     ];
     let out = Hub::call(dir, &argv.concat(), &[]).map_err(|error| {
@@ -374,7 +410,7 @@ fn ask(dir: &Path, label: &str) -> Result<BTreeMap<u64, Found>> {
         }
     })?;
     ensure!(out.success, FAILED);
-    listed(&out.stdout, label).context("`gh` answered with something else than issues.")
+    Ok(out.stdout)
 }
 
 /// See which issues are open and have the label, every ten minutes.
