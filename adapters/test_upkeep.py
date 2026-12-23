@@ -99,6 +99,20 @@ class UpkeepTests(unittest.TestCase):
             self.assertIn("Nothing was updated.", err.getvalue())
             self.assertIn(advice, err.getvalue())
 
+    def test_invalid_cli_arguments_confirm_no_update_and_point_to_help(self):
+        for args in (["--tool", "PRIVATE"], ["--app", "--tool", "claude"]):
+            err = io.StringIO()
+            with (
+                self.subTest(args=args),
+                contextlib.redirect_stderr(err),
+                self.assertRaises(SystemExit) as exc,
+            ):
+                u.parse(args)
+            self.assertEqual(exc.exception.code, 2)
+            self.assertNotIn("PRIVATE", err.getvalue())
+            self.assertIn("Nothing was updated.", err.getvalue())
+            self.assertIn("--help for valid options and tool names", err.getvalue())
+
     def test_help_explains_apply_expectations_and_claude_channel(self):
         out = io.StringIO()
         with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as exc:
@@ -463,8 +477,10 @@ class UpkeepTests(unittest.TestCase):
             images = ["/usr/bin/true"]
             self.assertEqual({row["state"] for row in self.cli(*look).values()}, {"installed"})
             images = [str(bot / "Contents/MacOS/main")]
+            self.bundle(caches / "other/Grok Bot.app", "grok-bot", "1.16.0")
             for other in ({**said, "targetBundleURL": "file:///elsewhere/Grok%20Bot.app/"},
                           {**said, "updateBundleURL": (order.parent / "gone.app").as_uri()},
+                          {**said, "updateBundleURL": order.parent.as_uri() + "/../other/Grok%20Bot.app/"},
                           {**said, "updateBundleURL": bot.as_uri()}, {}):
                 order.write_text(json.dumps(other))
                 self.assertEqual(self.cli("--tool", "grok-bot")["grok-bot"]["state"], "installed", other)
@@ -922,6 +938,22 @@ class UpkeepTests(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(u.Refusal, "unsupported_package"):
                         u.validate_zip(archive, "Claude.app")
+
+    def test_validate_zip_checks_link_ancestors_without_building_paths(self):
+        import zipfile
+
+        archive = self.root / "payload"
+        with zipfile.ZipFile(archive, "w") as z:
+            link = zipfile.ZipInfo("Claude.app/Contents/link")
+            link.external_attr = 0o120777 << 16
+            z.writestr(link, "inside")
+            for i in range(50):
+                file = zipfile.ZipInfo(f"Claude.app/Contents/Resources/file-{i}")
+                file.external_attr = 0o100644 << 16
+                z.writestr(file, b"data")
+        with patch.object(u, "Path", wraps=Path) as path:
+            u.validate_zip(archive, "Claude.app")
+        self.assertEqual(path.call_count, 0)
 
     def test_grok_dmg_reads_only_its_private_mount_and_always_detaches(self):
         stage = self.root / "stage"

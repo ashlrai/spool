@@ -111,17 +111,21 @@ impl Options {
                 .canonicalize()
                 .with_context(|| format!("invalid repair pin {name:?}"))?;
             ensure!(
+                file.starts_with(&root),
+                "keep checker pins inside the repair root: {name:?}"
+            );
+            ensure!(
                 !files
                     .iter()
                     .any(|p| root.join(p).canonicalize().is_ok_and(|p| p == file)),
                 "keep checker pins separate from worker files: {name:?}"
             );
             let path = file.to_str().context("expected a UTF-8 checker path")?;
-            for arg in self
-                .verify
-                .iter_mut()
-                .filter(|arg| root.join(arg.as_str()) == root.join(name))
-            {
+            for arg in self.verify.iter_mut().filter(|arg| {
+                root.join(arg.as_str())
+                    .canonicalize()
+                    .is_ok_and(|p| p == file)
+            }) {
                 *arg = path.into();
             }
             ensure!(pins.insert(file), "duplicate repair pin {name:?}");
@@ -256,9 +260,14 @@ pub(in crate::queue) fn run(
             check_errors: Default::default(),
             added: vec![],
         };
-        let item = scanner.inspect(&campaign, 0, &mut Capacity::default())?;
-        // Refuse inputs that changed while the checks ran.
-        scanner.reload()?;
+        let item = scanner
+            .inspect(&campaign, 0, &mut Capacity::default())
+            .and_then(|item| {
+                // Refuse inputs that changed while the checks ran.
+                scanner.reload()?;
+                Ok(item)
+            })
+            .map_err(|e| anyhow::anyhow!("repair stopped during preview, nothing queued: {e:#}"))?;
         json!({"items":[item],"granted_units":0})
     } else {
         super::run(q, pool, pool_path, opts)?

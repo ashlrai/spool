@@ -247,7 +247,12 @@ pub(super) fn dispatch(
     }
     ensure!(
         opts.resume == has_turn,
-        "review the existing response and use --resume only for its original turn"
+        "{}",
+        if opts.resume {
+            "no saved team response to resume; omit --resume to start it"
+        } else {
+            "review the existing response and use --resume only for its original turn"
+        }
     );
     let _lease = crate::upkeep::using_tools(state)?;
     let mut initial_charges = Map::new();

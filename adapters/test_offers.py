@@ -70,6 +70,22 @@ class OfferReaderTests(unittest.TestCase):
         self.assertFalse(result["holiday_weekly"])
         self.assertEqual(result["duet"], {})
 
+    def test_missing_duet_rows_skip_meter_normalization(self):
+        calls = 0
+        original = D["METER"]["normalize"]
+
+        def counted(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return original(*args, **kwargs)
+
+        D["METER"]["normalize"] = counted
+        self.addCleanup(D["METER"].__setitem__, "normalize", original)
+        panel = labels()
+        panel["rows"] = panel["rows"][:1]
+        self.assertEqual(D["parse"](panel, START)["duet"], {})
+        self.assertEqual(calls, 0)
+
     def test_blank_duet_label_does_not_hide_the_weekly_meter(self):
         for row in (1, 2):
             for cell in (1, 2):
@@ -122,6 +138,7 @@ class OfferReaderTests(unittest.TestCase):
     def test_changed_contested_or_expired_dates_fail_closed(self):
         for update in (
             {"claim_by": "Dec 24, 2:59 AM EST"},
+            {"weekly_reset": "Dec 25, 02:59 AM EST"},
             {"weekly_reset": "Dec 25, 2:59 AM EDT"},
             {"weekly_reset": "Dec 25, 2:59 AM PT"},
             {"weekly_reset": "Dec 15, 2:59 AM EST"},
@@ -220,6 +237,16 @@ class OfferReaderTests(unittest.TestCase):
                 self.assertEqual(bad.stdout, b"")
                 self.assertIn(message, bad.stderr)
                 self.assertNotIn(b"PRIVATE", bad.stderr)
+
+    def test_unconfirmed_labels_say_what_to_do_next(self):
+        payload = json.dumps(dict(labels(), extra="PRIVATE")).encode()
+        bad = subprocess.run([sys.executable, "-I", "-S", "-O", SCRIPT],
+                             input=payload, capture_output=True, timeout=10)
+        self.assertEqual(bad.returncode, 1)
+        self.assertEqual(bad.stdout, b"")
+        self.assertIn(b"Could not confirm Claude offer labels.", bad.stderr)
+        self.assertIn(b"Usage dialog", bad.stderr)
+        self.assertNotIn(b"PRIVATE", bad.stderr)
 
 
 if __name__ == "__main__":

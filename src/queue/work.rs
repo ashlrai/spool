@@ -962,6 +962,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         } else {
             None
         };
+        inbox::begin(queue.state, opts.permissions.all_in)?;
         if opts.for_seconds == 0 {
             // What it needs a person for stays in the list.
             let _ = inbox::by_itself(pool, queue.state, pool_path);

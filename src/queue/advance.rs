@@ -85,6 +85,16 @@ impl Suite {
             } else {
                 files = selected;
             }
+            for rel in &m.verify_files {
+                ensure!(
+                    rel.is_relative()
+                        && !rel
+                            .components()
+                            .any(|c| matches!(c, std::path::Component::ParentDir)),
+                    "verifier file {} escapes the mission",
+                    rel.display()
+                );
+            }
             let inputs = m.verifier(parent)?;
             m.verify_files = inputs.keys().map(PathBuf::from).collect();
             verifier.extend(inputs);
@@ -599,9 +609,6 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: Options) -
             thread::sleep(
                 Duration::from_millis(100).min(end.saturating_duration_since(Instant::now())),
             );
-        }
-        if Instant::now() >= end {
-            return producer.advance(Some(end));
         }
     }
 }

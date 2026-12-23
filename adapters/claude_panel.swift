@@ -18,7 +18,14 @@ func attr(_ node: AXUIElement, _ key: String) -> CFTypeRef? {
 func text(_ node: AXUIElement, _ key: String) -> String {
     (attr(node, key) as? String ?? "").split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
 }
-func role(_ node: AXUIElement) -> String { text(node, "AXRole") }
+// Roles already read for this snapshot. Each one is a call to Chrome.
+var knownRoles = [AXUIElement: String]()
+func role(_ node: AXUIElement) -> String {
+    if let known = knownRoles[node] { return known }
+    let value = text(node, "AXRole")
+    knownRoles[node] = value
+    return value
+}
 func address(_ node: AXUIElement) -> String? { (attr(node, "AXURL") as? URL)?.absoluteString }
 func named(_ node: AXUIElement, _ label: String) -> Bool {
     text(node,"AXDescription") == label || text(node,"AXTitle") == label
@@ -90,6 +97,8 @@ func descendants(_ root: AXUIElement, findDialogs: Bool = false) throws -> [AXUI
     throw PanelError.unavailable
 }
 func usage(at url: String? = nil) throws -> (area:AXUIElement, panel:AXUIElement, nodes:[AXUIElement]) {
+    // A previous reading must not answer this one.
+    knownRoles.removeAll()
     var matches = [(AXUIElement, AXUIElement, [AXUIElement])]()
     let candidates = try areas().filter { url == nil || address($0) == url }
     // A refresh must be unambiguous even when another dialog (for example a
@@ -98,6 +107,9 @@ func usage(at url: String? = nil) throws -> (area:AXUIElement, panel:AXUIElement
     for area in candidates {
         let dialogs = try descendants(area,findDialogs:true)
         if url != nil { try check(dialogs.count == 1) }
+        // Drop roles from the dialog search. The next walk is the snapshot
+        // reused for the heading, meters and offers.
+        knownRoles.removeAll()
         for dialog in dialogs {
             let nodes = try descendants(dialog)
             if nodes.contains(where: { role($0) == "AXHeading" && (named($0,"Usage") || text($0,"AXValue") == "Usage") }) {
@@ -888,6 +900,11 @@ enum PanelAction: Equatable {
     }
 }
 
+func panelFailure(_ arguments: [String]) -> String {
+    let site = ["--grok":"Grok", "--grant":"organization grant"][arguments.first ?? ""] ?? "Claude"
+    return "No unique \(site) Usage panel. Run `spool browser access`, then leave only one signed-in copy of that page, in English, alone in a normal Chrome window that is not minimized.\n"
+}
+
 #if !SPOOL_RELOAD_TEST
 do {
     let action = try PanelAction(Array(CommandLine.arguments.dropFirst()))
@@ -903,8 +920,7 @@ do {
         FileHandle.standardOutput.write(try reloadUsage(focusIfNeeded:open,site:site,account:readPanelAccount()))
     }
 } catch {
-    let site = ["--grok":"Grok", "--grant":"organization grant"][CommandLine.arguments.dropFirst().first ?? ""] ?? "Claude"
-    FileHandle.standardError.write(Data("No unique \(site) Usage panel.\n".utf8))
+    FileHandle.standardError.write(Data(panelFailure(Array(CommandLine.arguments.dropFirst())).utf8))
     exit(1)
 }
 #endif

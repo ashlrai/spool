@@ -687,6 +687,14 @@ class PublishTests(unittest.TestCase):
             self.run_all()
         self.assertEqual(self.out, [])
 
+    def test_a_malformed_tag_cannot_reach_gh_or_the_homebrew_formula(self):
+        for bad in ("--help", 'v1.0.0"#{system("id")}"', "v1.0.0\n  system 'id'"):
+            with self.assertRaisesRegex(publish.ReleaseError, "Unexpected release tag"):
+                publish.formula_text(bad, {})
+            with patch.object(publish, "run", side_effect=AssertionError("ran gh")):
+                with self.assertRaisesRegex(publish.ReleaseError, "Unexpected release tag"):
+                    publish.checksums(bad)
+
 
 if __name__ == "__main__":
     unittest.main()
