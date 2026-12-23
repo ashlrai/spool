@@ -65,7 +65,7 @@ function hostsOf(report:Report){return ['local',...Object.keys(report.machines).
 function prior(item:Inventory){return item?.scan_failed?item.previous:item}
 function scopeSummary(p:Policy){
   return [p.tools.length?count(p.tools.length,'tool'):'',p.models?p.qualify?'Model checks':'Model catalog':'',
-    p.news?p.improve?'Changelogs and improvements':p.news_readers?.length?'Changelog reading':'Changelogs':'',p.integrations?'Integrations':'',p.cleanup?'Cleanup':'',p.spool_cli?'Your own builds':''].filter(Boolean).join(' · ')
+    p.news?p.improve?'Changelogs and improvements':p.news_readers?.length?'Changelog reading':'Changelogs':'',p.integrations?'Integrations':'',p.cleanup?'Cleanup':'',p.spool_cli?'Your own builds':''].filter(Boolean).join(', ')
 }
 function interval(hours:number){return hours===1?'Every hour':'Every '+hours+' hours'}
 
@@ -93,7 +93,7 @@ function Editor({app,report,allIn,busy,cancel,save}:{app:App;report:Report;allIn
         {Array.from({length:24},(_,i)=><option key={i} value={i+1}>{interval(i+1)}</option>)}
       </select></label>
       <CheckRow title="Include connected machines" disabled={!allIn||hosts.length<2} checked={draft.fleet}
-        detail={!allIn?'Requires all-in access.':hosts.length<2?'No remote machines configured.':hosts.slice(1).join(' · ')} onChange={fleet=>patch({fleet})}/>
+        detail={!allIn?'Requires all-in access.':hosts.length<2?'No remote machines configured.':hosts.slice(1).join(', ')} onChange={fleet=>patch({fleet})}/>
     </div>
     <div className="upChoices">
       <div className="upGroup">
@@ -134,7 +134,7 @@ function Editor({app,report,allIn,busy,cancel,save}:{app:App;report:Report;allIn
     </div>
     <div className="upFooter">
       <div>
-        <b>{targets.map(hostName).join(' · ')}</b>
+        <b>{targets.map(hostName).join(', ')}</b>
         {differentHosts&&<p className="warn">This replaces the machine list in the saved policy.</p>}
         <p>{enabled?'Approval enables recurring maintenance while Spool is open.':'Choose at least one task or tool to continue.'}</p>
       </div>
@@ -158,7 +158,7 @@ function Receipt({last}:{last:Last}){
   if(!total)return null
   const issues=[...actions,...storage].filter(row=>!['observed','updated','current'].includes(row.status)).length
   return <details className="upReceipts">
-    <summary><History size={14}/>Last run · {count(total,'result')}{issues>0&&<span className="warn">{issues} to review</span>}<ChevronDown size={14}/></summary>
+    <summary><History size={14}/>Last run, {count(total,'result')}{issues>0&&<span className="warn">{issues} to review</span>}<ChevronDown size={14}/></summary>
     {storage.map(({host,status,text})=><div className="upLine" key={host+'/storage'}>
       <span className="inlineName"><Host name={host==='local'?null:host}/>Storage</span>
       <State state={status} text={text}/>
@@ -186,7 +186,7 @@ function Schedule({app,report,now,allIn,busy,running,onSave,onRun}:Administratio
         p?<State state="held" text="Review required"/>:<State state="missing" text="Off"/>}
     </div>
     {p?<div className="upFacts">
-      <div><small>Scope</small><b>{scopeSummary(p)}</b><small>{p.hosts.map(hostName).join(' · ')}</small></div>
+      <div><small>Scope</small><b>{scopeSummary(p)}</b><small>{p.hosts.map(hostName).join(', ')}</small></div>
       <div><small>Frequency</small><b>{interval(p.interval_hours)}</b></div>
       <div><small>Last run</small><b title={last?absolute(last.at):undefined}>{last?elapsed(last.at,now):'Never'}</b></div>
       <div><small>{last?.retry?'Next retry':'Next run'}</small>
@@ -266,7 +266,7 @@ function ToolInventory({report,now}:Data){
   return <section className="upInventory">
     <div className="sectionHead">
       <h2>Provider software</h2>
-      {seen&&<span className="secondary" title={absolute(seen)}>Last scan · {elapsed(seen,now)}</span>}
+      {seen&&<span className="secondary" title={absolute(seen)}>Last scan, {elapsed(seen,now)}</span>}
     </div>
     <div className="upMachines" role="group" aria-label="Machines">
       {hosts.map(h=><button key={h} aria-pressed={h===host} onClick={()=>select(h)}>
@@ -296,7 +296,7 @@ function ToolInventory({report,now}:Data){
               const extra=tool&&hint(tool,now)
               const checked=tool?.observed_at
               return <tr key={id}>
-                <td><ToolName id={id}/><small>{tool&&(managers[tool.manager]??tool.manager)}</small></td>
+                <td><div className="upSoftware"><ToolName id={id}/><small title={tool?(managers[tool.manager]??tool.manager):undefined}>{tool&&(managers[tool.manager]??tool.manager)}</small></div></td>
                 <td className="upInstalled">{tool?.current??'—'}</td>
                 <td className="upTarget"><ArrowRight size={13} aria-hidden/><span className={state==='available'?'blue':''}>{tool?.available??'—'}</span></td>
                 <td className="upStatus">{tool?<State state={state} text={restarts(tool)?'Waits for a restart':undefined}/>:<span className="secondary">Not checked</span>}
