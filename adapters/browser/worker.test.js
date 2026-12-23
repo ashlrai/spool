@@ -656,3 +656,67 @@ test("loaded tab waits wake on stop or tab loss and stay within the capture dead
   assert.deepEqual(capped.closed, [1]);
   assert.equal(capped.sent[0].payload.observed_at, 2_000_000_015);
 });
+
+test("in-flight page reads wake on stop, tab loss, or allowed redirect", async () => {
+  const taken = worker({
+    read: ({ tab, chrome, wait, n }) => {
+      if (n !== 1) return;
+      wait(100).then(() => chrome.tabs.onActivated.fire({ tabId: tab.id }));
+      return new Promise(() => {});
+    },
+  });
+  await taken.click();
+  assert.equal(taken.reads.length, 1);
+  assert.deepEqual(taken.closed, []);
+  assert.equal(taken.sent[0].payload.rows, null);
+  assert.equal(taken.session["paused.claude"], true);
+  assert.equal(taken.sent[0].payload.observed_at, 2_000_000_000);
+
+  let stopped, closedEarly;
+  const off = worker({
+    read: ({ wait, n }) => {
+      if (n !== 1) return;
+      wait(100).then(() => { stopped = off.click(); });
+      closedEarly = wait(200).then(() => [...off.closed]);
+      return new Promise(() => {});
+    },
+  });
+  await off.click();
+  await stopped;
+  assert.deepEqual(await closedEarly, [1]);
+  assert.deepEqual(off.sent, []);
+
+  const redirected = worker({
+    read: ({ tab, chrome, wait, n }) => {
+      if (n !== 1) return;
+      wait(100).then(() => {
+        tab.status = "loading";
+        tab.pendingUrl = redirect;
+        chrome.tabs.onUpdated.fire(tab.id, { status: "loading" }, { ...tab });
+      });
+      wait(200).then(() => {
+        tab.url = redirect;
+        tab.status = "complete";
+        delete tab.pendingUrl;
+        chrome.tabs.onUpdated.fire(tab.id, { status: "complete", url: redirect }, { ...tab });
+      });
+      return new Promise(() => {});
+    },
+  });
+  await redirected.click();
+  assert.deepEqual(redirected.sent[0].payload.rows, rows);
+  assert.deepEqual(redirected.closed, [1]);
+  assert.equal(redirected.reads.length, 3);
+
+  const steady = worker({
+    read: ({ tab, chrome, wait, n }) => {
+      if (n !== 1) return;
+      wait(100).then(() => chrome.tabs.onUpdated.fire(tab.id, { title: "Usage" }, { ...tab }));
+      return wait(400);
+    },
+  });
+  await steady.click();
+  assert.deepEqual(steady.sent[0].payload.rows, rows);
+  assert.deepEqual(steady.closed, [1]);
+  assert.equal(steady.reads.length, 2);
+});

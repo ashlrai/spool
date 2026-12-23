@@ -124,13 +124,19 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
       // that a reset in between cannot move old usage into the next window.
       const observed_at = Math.floor(Date.now() / 1000);
       const page = state.url;
+      const cancel = waitForTab(tab.id, deadline - Date.now()).then(() => null);
       let result;
       try {
-        result = await bounded(chrome.scripting.executeScript({
-          target, func: readDashboard, args: offers ? [source, account, labels, true] : [source, account, labels],
-        }), deadline - Date.now());
+        result = await Promise.race([
+          Promise.resolve(chrome.scripting.executeScript({
+            target, func: readDashboard, args: offers ? [source, account, labels, true] : [source, account, labels],
+          })).catch(() => null),
+          cancel,
+        ]);
       } catch {
         result = null;
+      } finally {
+        wake(tab.id);
       }
       if (ticket !== generation || !await current(state) || ticket !== generation) return null;
       if (!state.loaded || state.url !== page) {
