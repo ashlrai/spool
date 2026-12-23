@@ -384,7 +384,10 @@ fn a_check_hears_only_the_cores_set_aside_for_it() {
     assert_eq!(place.json("app", &["check", "--all"])["ran"], 2);
     let start = format!("check {} {}", all.div_ceil(2), nice().max(5));
     let log = place.log();
-    let starts: Vec<_> = log.iter().filter(|line| line.starts_with("check")).collect();
+    let starts: Vec<_> = log
+        .iter()
+        .filter(|line| line.starts_with("check"))
+        .collect();
     assert_eq!(starts.len(), 2);
     assert!(starts.iter().all(|line| *line == &start), "{log:?}");
 }
