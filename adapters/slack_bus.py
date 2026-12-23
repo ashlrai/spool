@@ -66,12 +66,22 @@ def service_time(header):
 
 
 
+_CONTEXT = None
+
+
+def _context():
+    global _CONTEXT
+    if _CONTEXT is None:
+        _CONTEXT = trust()
+    return _CONTEXT
+
+
 def api(token, method, params):
     """The origin and method set are fixed. Redirects and retries are disabled."""
     check(method in ("auth.test", "conversations.info", "chat.postMessage",
                      "conversations.history", "conversations.replies"))
     check(token and token.isascii() and token.isprintable() and len(token) < 2048, "missing_oauth")
-    conn = http.client.HTTPSConnection(ORIGIN, 443, timeout=15, context=trust())
+    conn = http.client.HTTPSConnection(ORIGIN, 443, timeout=15, context=_context())
     try:
         headers = {"Authorization": "Bearer " + token, "Accept": "application/json"}
         path = "/api/" + method

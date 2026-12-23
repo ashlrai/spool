@@ -243,6 +243,17 @@ class SlackTests(unittest.TestCase):
                     bus.api(TOKEN, "auth.test", {})
                 conn.close.assert_called_once()
 
+    def test_api_reuses_one_tls_context_across_calls(self):
+        with patch.object(bus, "_CONTEXT", None, create=True), \
+                patch.object(bus, "trust", wraps=bus.trust) as trust, \
+                patch.object(bus.http.client, "HTTPSConnection") as http:
+            response = http.return_value.getresponse.return_value
+            response.status = 200
+            response.read.return_value = b'{"ok":true}'
+            for _ in range(20):
+                bus.api(TOKEN, "auth.test", {})
+            self.assertEqual(trust.call_count, 1)
+
     def test_malformed_json_or_utf8_bodies_hold_as_invalid_receipt(self):
         for body in (b"", b"<html>error</html>", b'{"ok":', b"\xff"):
             with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
