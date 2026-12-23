@@ -51,6 +51,10 @@ class Reset(ValueError):
     pass
 
 
+class HelperOutput(ValueError):
+    pass
+
+
 TOOLS_ERROR = (
     "No display reading. Apple developer tools are not ready. Run xcode-select --install."
 )
@@ -68,6 +72,8 @@ ERRORS = {
     FileNotFoundError: TOOLS_ERROR,
     # The tools check or Swift helper never finished, so the panel may be fine.
     subprocess.TimeoutExpired: "No display reading. The macOS reader timed out. Try again.",
+    # Oversized helper output is a desktop.swift problem, not a panel problem.
+    HelperOutput: "No display reading. desktop.swift printed more than 512 bytes.",
 }
 
 
@@ -115,7 +121,8 @@ def read_rows():
                 pass
             raise
         raw = os.read(child.stdout.fileno(), 513)
-    require(len(raw) <= 512)
+    if len(raw) > 512:
+        raise HelperOutput()
     return json.loads(raw.decode("utf-8"))
 
 

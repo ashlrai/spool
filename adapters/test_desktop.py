@@ -220,6 +220,17 @@ class DesktopTests(unittest.TestCase):
                 "No display reading. desktop.swift did not print one UTF-8 JSON document.\n",
             )
 
+    def test_oversized_helper_output_is_named(self):
+        self.read.return_value = b" " * 513
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(desktop.main(["devin"]), 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(
+            err.getvalue(),
+            "No display reading. desktop.swift printed more than 512 bytes.\n",
+        )
+
     def test_displayed_reset_fits_its_quota_period(self):
         for label, key, good, bad in (
             ("Daily quota", "daily", ("1 day", "25 hours"), ("4 days", "26 hours")),
