@@ -183,7 +183,7 @@ function readDashboard(source, account, labels, offers) {
             rows.some(old => row.every((v, i) => old[i] === v))) return null;
         if (openai && !["Active", "Expired", "Inactive"].includes(row[1])) return null;
         // A row that gives no work still reaches the host. Keep other page text out of it.
-        if (openai && (!date.test(row[0]) || !(date.test(row[3]) || /^[-–—]$/.test(row[3])))) return null;
+        if (openai && (!date.test(row[0]) || !(date.test(row[3]) || /^(?:[-–—]|Never|None|N\/A)$/.test(row[3])))) return null;
         const left = openai ? balance(row[2], " / ") : balance(row[1], " of ");
         if (left === null) return null;
         if (!openai || row[1] === "Active") {

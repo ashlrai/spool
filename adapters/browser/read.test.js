@@ -305,3 +305,17 @@ test("an old OpenAI grant row carries only dates or a dash to the host", () => {
     }
   }
 });
+
+test("an old OpenAI grant row allows fixed no-expiry words only when inactive", () => {
+  for (const expires of ["Never", "None", "N/A"]) {
+    for (const state of ["Expired", "Inactive"]) {
+      const old = ["Oct 1, 2030", state, "$0 / $10", expires];
+      assert.deepEqual(run("openai", [button(), table([old, credit])]), [old, credit]);
+      assert.equal(run("openai", [button(), table([old.with(0, expires), credit])]), null);
+    }
+    assert.equal(run("openai", [button(), table([credit.with(3, expires)])]), null);
+  }
+  for (const bad of ["never", "Nevermind", "N/A note"]) {
+    assert.equal(run("openai", [button(), table([["Oct 1, 2030", "Expired", "$0 / $10", bad], credit])]), null);
+  }
+});
