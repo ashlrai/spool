@@ -3,6 +3,7 @@ another server, and what it shows is what is really in this repository."""
 import base64
 import gzip
 import hashlib
+import html
 import itertools
 import json
 import math
@@ -55,7 +56,7 @@ ROOM = tempfile.TemporaryDirectory()
 REPO = Path(ROOM.name).resolve() / "repo"
 for part in ("site", "docs", "skills/spool", "desktop/public/brands"):
     shutil.copytree(ROOT / part, REPO / part, ignore=shutil.ignore_patterns("out"))
-for part in ("README.md", "desktop/src/markdown.mjs", "adapters/agents.json"):
+for part in ("README.md", "desktop/src/markdown.mjs", "desktop/src/brands/catalog.ts", "adapters/agents.json", "adapters/workbenches.json", "adapters/works.json"):
     (REPO / part).parent.mkdir(parents=True, exist_ok=True)
     shutil.copy(ROOT / part, REPO / part)
 RELEASE = json.loads((SITE / "release.json").read_text())
@@ -435,24 +436,28 @@ class Site(unittest.TestCase):
         thread = {a["data-mark"]: a.get("data-thread") for _, a in HOME.tags if "data-mark" in a}
         self.assertEqual(thread["claude"], thread["claude-code"], "Claude is orange, as an agent and as a model")
 
-    def test_every_agent_that_can_join_is_on_the_front_page(self):
-        part = re.search('<section class="any">(.*?)</section>', (OUT / "index.html").read_text(), re.S)[1]
-        rows = re.findall('src="/(marks/[^"]+)"[^>]*>([^<]+)</li>', part)
-        table = [row for row in json.loads((REPO / "adapters/agents.json").read_text()) if row.get("program")]
-        names = {row["program"]: row["name"] for row in reversed(table)}
-        coding = rows[:len(names)]
-        self.assertEqual({name for _, name in coding}, set(names.values()))
-        self.assertEqual(len({mark for mark, _ in coding}), len(names), "two agents have the same mark")
-        alone = {row["name"]: row for row in json.loads((REPO / "adapters/agents.json").read_text()) if row.get("kind") == "persistent"}
-        personal = {name for _, name in rows[len(names):]}
-        self.assertLessEqual(personal, set(alone))
-        for name in set(alone) - personal:
-            self.assertNotIn("tried", alone[name], name)
-        self.assertIn(f"Of these, {sum('tried' in alone[name] for name in personal)} have", part.partition("<h3>")[2])
-        for mark, name in rows:
-            self.assertTrue((OUT / mark).is_file(), name)
-        known = {row["program"] for row in table if "kind" not in row or "tried" in row}
-        self.assertIn(f"Of these, {len(known)} have", part)
+    def test_the_front_page_and_the_text_for_agents_name_all_it_works_with(self):
+        page, text = (OUT / "index.html").read_text(), (OUT / "llms.txt").read_text()
+        read = lambda name: json.loads((REPO / f"adapters/{name}.json").read_text())
+        table, others = read("agents"), read("works")
+        programs = {row["program"]: row["name"] for row in reversed(table) if row.get("program")}
+        alone = [row for row in table if row.get("kind") == "persistent"]
+        wanted = [list(programs.values()), alone, read("workbenches"), others["models"], others["chat"], others["places"]]
+        parts = re.findall("<section><div><h3>([^<]+)</h3><p>([^<]+)</p></div><ul>(.*?)</ul></section>", page)
+        self.assertEqual(len(parts), len(wanted))
+        for (title, about, rows), names in zip(parts, wanted):
+            found = re.findall(r'src="/marks/([^"]+)"[^>]*>([^<]+)<span>(.+?)</span>', rows)
+            self.assertEqual(sorted(name for _, name, _ in found), sorted(row if isinstance(row, str) else row["name"] for row in names))
+            said = text.partition(f"### {title}\n\n{about}\n\n")[2].partition("\n\n")[0]
+            plain = [f"- {name}: {re.sub('</?code>', '`', how)}" for _, name, how in found]
+            self.assertEqual(said, html.unescape("\n".join(plain)))
+            for mark, name, how in found:
+                self.assertTrue((OUT / "marks" / mark).is_file(), name)
+        self.assertEqual(len(set(re.findall('/marks/([^"]+)', parts[0][2]))), len(programs), "two agents have the same mark")
+        known = {row["program"] for row in table if row.get("program") and ("kind" not in row or "tried" in row)}
+        for part, count in zip(parts, (len(known), sum("tried" in row for row in alone))):
+            self.assertIn(f" {count} of these have ", part[1])
+            self.assertEqual(part[2].count("Has finished jobs here."), count)
 
     def test_the_night_says_the_times_it_draws(self):
         times = HOME.times

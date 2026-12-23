@@ -208,14 +208,22 @@ td:nth-child(n + 2) {min-width: 130px; color: var(--soft)}
 .views img {width: 100%; border: 1px solid var(--line); border-radius: 16px}
 figcaption {margin-top: 14px; color: var(--soft); font-size: 16px}
 
-/* Marks in a column of their own, so that the names stand in line. */
-.any ul {display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 22px 24px; margin: 56px var(--edge) 32px; padding: 0; font-weight: 600; list-style: none}
-.any li {display: flex; align-items: center; gap: 14px}
-.any li img {width: 28px; height: 28px; object-fit: contain}
+/* A list to look something up in. What one of them does stands below its group, where
+   nothing has to move for it. */
+.works {margin: 64px var(--edge) 0}
+.works section {display: grid; grid-template-columns: minmax(200px, 1fr) 3.4fr; gap: 20px 56px; padding: 30px 0 22px; border-top: 1px solid var(--line)}
+.works h3 {margin: 0 0 8px; font-size: 21px; line-height: 1.3}
+.works p {margin: 0; color: var(--soft); font-size: 15px}
+.works ul {position: relative; display: grid; grid-template-columns: repeat(auto-fill, minmax(164px, 1fr)); gap: 2px 8px; align-content: start; margin: -8px 0 0 -12px; padding: 0 0 44px; list-style: none}
+.works a {display: flex; align-items: center; gap: 12px; padding: 8px 12px; border-radius: 10px; color: inherit; font-size: 16px; font-weight: 600; text-decoration: none; white-space: nowrap; transition: background .15s}
+.works img {width: 24px; height: 24px; object-fit: contain; transition: transform .25s}
+.works a span {position: absolute; right: 0; bottom: 6px; left: 12px; color: var(--soft); font-size: 15px; font-weight: 400; opacity: 0; white-space: normal; pointer-events: none; transition: opacity .15s}
+.works a:hover, .works a:focus-visible {background: var(--wash)}
+.works a:hover img, .works a:focus-visible img {transform: scale(1.18)}
+.works a:hover span, .works a:focus-visible span {opacity: 1}
+.works ul:hover a:focus-visible:not(:hover) span {opacity: 0}
+.yours {margin: 34px var(--edge) 10px; font-size: 21px; font-weight: 600}
 .any > .small {margin: 0 var(--edge)}
-.any h3 {margin: 0; font-size: 28px; line-height: 1.25}
-.any .beside + ul {margin-top: 40px}
-.any .small + .beside {margin-top: 72px}
 
 /* The thread on a reel is as long as what is left of the plan. */
 .defs {position: absolute; width: 0; height: 0}
@@ -306,10 +314,11 @@ footer .small {max-width: 52em; margin: 24px 0 40px}
   .turns .gap {stroke-width: 25}
   .turns img {left: 14px; top: 14px; width: 48px; height: 48px; padding: 9px}
   .app, .any, .pool, .pair, .get, .help {padding-top: 80px}
-  .any ul {grid-template-columns: repeat(auto-fill, minmax(126px, 1fr)); gap: 18px 12px; margin-top: 36px; font-size: 16px}
-  .any li {gap: 10px}
-  .any .beside {gap: 20px}
-  .any .small + .beside {margin-top: 56px}
+  .works {margin-top: 40px}
+  .works section {grid-template-columns: minmax(0, 1fr); padding-top: 24px}
+  .works ul {grid-template-columns: repeat(auto-fill, minmax(142px, 1fr)); margin-top: 0; padding-bottom: 8px}
+  .works a span {display: none}
+  .works a {gap: 10px; padding: 8px 6px 8px 12px; font-size: 15px}
   .phone picture {height: 340px}
   .ways {gap: 44px; margin-top: 32px}
   .systems {--bead-size: 76px; margin-bottom: 24px}
