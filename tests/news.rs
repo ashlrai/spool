@@ -294,7 +294,14 @@ fn go_repair_dispatches_both_modes_without_a_pool_or_network() {
     let go = root.path().join("go");
     fs::write(
         &go,
-        "#!/bin/sh\n[ \"$*\" = 'mod edit -json' ] || exit 1\nprintf '%s\\n' '{\"Require\":null}'\n",
+        r#"#!/bin/sh
+[ "$*" = 'mod edit -json' ] || exit 1
+[ -z "$HOME" ] || exit 1
+for dir in "$GOPATH" "$GOCACHE" "$GOMODCACHE"; do
+    [ "${dir%/*}" = "${PWD%/*}" ] || exit 1
+done
+printf '%s\n' '{"Require":null}'
+"#,
     )
     .unwrap();
     fs::set_permissions(&go, fs::Permissions::from_mode(0o755)).unwrap();

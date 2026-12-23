@@ -934,8 +934,10 @@ def repair_cause(project, finding, ecosystem, test):
     return {**finding, "status": "no_tested_repair", "attempts": attempts}
 
 
-def go_repair_command(root, args, **options):
+def go_repair_command(root, workspace, args, **options):
     env = dict(os.environ, GO111MODULE="on", GOENV="off", GOFLAGS="", GOWORK="off", GOTOOLCHAIN="local",
+               GOPATH=str(workspace / "go"), GOCACHE=str(workspace / "go-build"),
+               GOMODCACHE=str(workspace / "go-modules"),
                GOPROXY="https://proxy.golang.org", GOPRIVATE="", GONOPROXY="none",
                GONOSUMDB="none", GOSUMDB="sum.golang.org")
     return repair_command(root, ["go", *args], env=env, **options)
@@ -955,20 +957,21 @@ def go_repair_files(root):
     return result
 
 
-def go_selected(root):
-    out = go_repair_command(root, ["list", "-mod=readonly", "-m", "all"], capture=True).stdout
+def go_selected(root, workspace):
+    out = go_repair_command(root, workspace, ["list", "-mod=readonly", "-m", "all"], capture=True).stdout
     return dict(line.split() for line in out.decode("utf-8").splitlines()[1:])
 
 
-def go_direct(root):
+def go_direct(clone, relative):
+    root = clone / relative
     manifest, sums = go_repair_files(root)
-    mod = json.loads(go_repair_command(root, ["mod", "edit", "-json"], capture=True).stdout)
+    mod = json.loads(go_repair_command(root, clone.parent, ["mod", "edit", "-json"], capture=True).stdout)
     if mod.get("Replace"):
         raise ValueError("Go repair does not support go.mod replacements")
     required = mod.get("Require") or []
     direct = {entry["Path"]: entry["Version"] for entry in required if not entry.get("Indirect")
               and GO_MODULE.fullmatch(entry["Path"]) and GO_VERSION.fullmatch(entry["Version"])}
-    selected = go_selected(root) if direct else {}
+    selected = go_selected(root, clone.parent) if direct else {}
     if go_repair_files(root) != [manifest, sums]:
         raise ValueError("Go repair needs a baseline that does not change module files on listing")
     return {name: version[1:] for name, version in direct.items() if selected.get(name) == version}, len(required)
@@ -981,7 +984,7 @@ def go_sum_rows(raw):
 def go_test_pin(clone, relative, name, fixed):
     root = clone / relative
     manifest, sums = go_repair_files(root)
-    selected = go_selected(root)
+    selected = go_selected(root, clone.parent)
     old = selected.get(name)
     if old is None or old == f"v{fixed}":
         raise ValueError("Go repair needs a different fixed version of a selected direct module")
@@ -994,9 +997,9 @@ def go_test_pin(clone, relative, name, fixed):
     if count != 1:
         raise ValueError("Go repair needs one editable direct require")
     (root / "go.mod").write_bytes(expected)
-    go_repair_command(root, ["mod", "download", f"{name}@v{fixed}"])
+    go_repair_command(root, clone.parent, ["mod", "download", f"{name}@v{fixed}"])
     selected[name] = f"v{fixed}"
-    if go_selected(root) != selected:
+    if go_selected(root, clone.parent) != selected:
         raise ValueError("Go changed more than the selected module version")
     new_manifest, new_sums = go_repair_files(root)
     old_rows, rows = go_sum_rows(sums), go_sum_rows(new_sums)
@@ -1014,7 +1017,7 @@ def go_test_pin(clone, relative, name, fixed):
     patch = repair_command(clone, diff, capture=True).stdout
     if not patch or len(patch) > 1024 * 1024:
         raise ValueError("expected a small repair diff")
-    result = go_repair_command(root, ["test", "-mod=readonly", "-count=1", "-json", "./..."],
+    result = go_repair_command(root, clone.parent, ["test", "-mod=readonly", "-count=1", "-json", "./..."],
                                capture=True, check=False)
     if result.returncode:
         return {"status": "tests_failed", "test_exit": result.returncode}
@@ -1031,7 +1034,7 @@ def go_repair(project, name, advisory, fixed):
         raise ValueError("expected a Go module, advisory ID and exact fixed version")
     fixed = fixed.removeprefix("v")
     with repair_checkout(project) as (clone, relative):
-        versions, _ = go_direct(clone / relative)
+        versions, _ = go_direct(clone, relative)
         version = versions.get(name)
         if version is None:
             raise ValueError("Go repair needs a selected direct module in go.mod")
@@ -1054,7 +1057,7 @@ def go_repair_all(project):
     with repair_checkout(project) as (clone, relative):
         base = repair_command(clone, ["git", "rev-parse", "HEAD"], capture=True).stdout.decode("ascii").strip()
         root = clone / relative
-        versions, total = go_direct(root)
+        versions, total = go_direct(clone, relative)
         findings = advisory_findings(sorted(versions.items()), "Go")
         add_fix_evidence(findings, "Go", GO_REPAIR_MITIGATION)
         repairs = [repair_cause(root, finding, "Go", go_test_pin) for finding in findings]

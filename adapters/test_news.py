@@ -103,6 +103,9 @@ class GoRepairTests(unittest.TestCase):
         self.assertNotEqual(root, self.root)
         self.assertEqual(options["env"]["GOWORK"], "off")
         self.assertEqual(options["env"]["GOTOOLCHAIN"], "local")
+        caches = [Path(options["env"][key]) for key in ("GOPATH", "GOCACHE", "GOMODCACHE")]
+        self.assertEqual({path.parent for path in caches}, {root.parents[1]})
+        self.assertEqual(len(set(caches)), 3)
         manifest = (root / "go.mod").read_text(encoding="utf-8")
         entries = [(name, version, "// indirect" in line) for line in manifest.splitlines()
                    if "example.org/" in line and " v1." in line
