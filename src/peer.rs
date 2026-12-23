@@ -278,7 +278,13 @@ fn process(
     mut invoke: impl FnMut(&Report, bool) -> Result<Receipt>,
 ) -> Result<Value> {
     let mut report = Report::plan(pool, opts)?;
-    if report.workers.is_empty() || (!opts.check && !opts.install) {
+    if report.workers.is_empty() {
+        if opts.install {
+            report.held("changed");
+        }
+        return Ok(json!(report));
+    }
+    if !opts.check && !opts.install {
         return Ok(json!(report));
     }
     if let Some(expect) = opts.expect.as_deref()
