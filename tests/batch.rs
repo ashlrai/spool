@@ -1247,3 +1247,49 @@ fn batch_id_is_named_when_missing_on_resume_or_already_present() {
     );
     assert_eq!(batch.calls(), "a writer\n");
 }
+
+#[test]
+fn invalid_batch_policy_says_why_it_was_rejected() {
+    let batch = Batch::new(&[("one", "")]);
+    fs::write(
+        batch.root().join("queue/jobs.json"),
+        json!({"version":1,"jobs":batch.jobs}).to_string(),
+    )
+    .unwrap();
+    let pool = batch.inspect("pool");
+    let policy_path = batch.root().join("policy.json");
+    let cases = [
+        (
+            json!({"version":2,"pool_sha256":pool["pool_sha256"],"routes":{"repair":"b"}}),
+            "expected policy v1, got v2",
+        ),
+        (
+            json!({"version":1,"pool_sha256":"0".repeat(64),"routes":{"repair":"b"}}),
+            "batch policy does not match the current pool, regenerate it",
+        ),
+        (
+            json!({"version":1,"pool_sha256":pool["pool_sha256"],"routes":{"repair":"missing"}}),
+            "batch policy routes family repair to unknown action missing",
+        ),
+    ];
+    for (policy, expected) in cases {
+        fs::write(&policy_path, policy.to_string()).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(batch.root())
+            .args([
+                "batch",
+                "queue/jobs.json",
+                "--id",
+                "tasks",
+                "--policy",
+                "policy.json",
+            ])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{stderr}");
+        assert!(stderr.contains(expected), "{stderr}");
+    }
+    assert!(!batch.root().join(".spool").exists());
+    assert!(!batch.root().join("calls").exists());
+}

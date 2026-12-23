@@ -262,12 +262,19 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     );
     let policy: Option<Policy> = options.policy.as_deref().map(read).transpose()?;
     if let Some(p) = &policy {
+        ensure!(p.version == 1, "expected policy v1, got v{}", p.version);
         ensure!(
-            p.version == 1
-                && p.pool_sha256 == hash(pool)?
-                && p.routes.values().all(|a| pool.actions.contains_key(a)),
-            "invalid batch policy"
+            p.pool_sha256 == hash(pool)?,
+            "batch policy does not match the current pool, regenerate it"
         );
+        for (family, action) in &p.routes {
+            ensure!(
+                pool.actions.contains_key(action),
+                "batch policy routes family {} to unknown action {}",
+                family,
+                action
+            );
+        }
     }
     let base = options.file.parent().unwrap();
     // A bare file name has an empty parent, which cannot be resolved.
