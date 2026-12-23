@@ -337,6 +337,12 @@ test("reject mixed sessions, tools, credit fallback and any model execution", as
       e[2].usage.input_tokens = 1;
     },
     (e) => {
+      e[2].usage.cache_creation_input_tokens = 1;
+    },
+    (e) => {
+      e[2].usage.cache_read_input_tokens = 1;
+    },
+    (e) => {
       e[2].duration_api_ms = 1;
     },
     (e) => e.pop(),
