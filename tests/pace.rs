@@ -922,7 +922,11 @@ fn a_later_charge_forgets_rolling_debits_after_they_expire() {
                     .and_then(Value::as_array)
                     .map_or(0, |events| events.len());
             }
-            count + map.values().map(|child| rows(child, seconds)).sum::<usize>()
+            count
+                + map
+                    .values()
+                    .map(|child| rows(child, seconds))
+                    .sum::<usize>()
         } else if let Some(items) = value.as_array() {
             items.iter().map(|child| rows(child, seconds)).sum()
         } else {
