@@ -252,7 +252,9 @@ fn restore(
         let target = suite.next(prior).context("unexpected extra promotion")?;
         monotone(prior, &promotion.passing, target, count)?;
         ensure!(promotion.job == key(id, index), "unexpected job");
-        let entry = queue.get(&promotion.job)?;
+        let entry = queue
+            .get(&promotion.job)
+            .with_context(|| format!("missing promoted job {}", promotion.job))?;
         let job = suite.job(target, prior, u64::from(suite.plan.budget) - spent, &files)?;
         files = candidate(queue, &entry, &job)?;
         ensure!(
