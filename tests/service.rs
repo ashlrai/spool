@@ -888,3 +888,22 @@ fn a_kept_command_ends_kindly_once_nobody_holds_its_input() {
         assert!(kept.wait().unwrap().success(), "{command}");
     }
 }
+
+#[test]
+fn starting_a_waiting_command_again_keeps_it_waiting() {
+    let place = Place::new();
+    place.hold();
+    place.start("queue work --live");
+    place.until("worker", || place.at("started").exists());
+
+    let first = place.start("queue work --live --all-in");
+    assert_eq!(first["status"], "waiting");
+    let second = place.start("queue work --live --all-in");
+    assert_eq!(second["status"], "waiting");
+    let stop = place.json(&["service", "stop", "queue"]);
+    assert_eq!(stop["finishing"], json!(["queue"]));
+
+    fs::remove_file(place.at("hold")).unwrap();
+    place.until("end of the queue", || place.kept().is_empty());
+    place.end();
+}

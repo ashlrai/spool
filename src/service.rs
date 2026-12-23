@@ -354,7 +354,10 @@ fn start(name: &str, mut order: Order, entry: &Entry, state: &Path, pool: &Path)
     book.program = absolute(env::current_exe()?)?;
     let old = book.commands.remove(name);
     order.turn = old.as_ref().map_or(0, |old| old.order.turn);
-    let runs = alive && old.as_ref().is_some_and(|old| old.since.is_some());
+    let runs = alive
+        && old
+            .as_ref()
+            .is_some_and(|old| old.since.is_some() || old.after);
     let kept = match old {
         Some(same) if runs && !same.stopped && same.order == order => same,
         // Whoever asks again does not want to wait either.
