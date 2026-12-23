@@ -365,6 +365,10 @@ def publish(given, every=0):
         # A tag never goes away, so none is made for what cannot be released.
         require(every, f"main is red: {failed}")
         return say(f"main is red, so {tag} waits: {failed}")
+    # Spool's own loop begins this once a judge has read what it made up to here.
+    seen = os.environ.get("SPOOL_COMMIT")
+    if not at and seen and run("git", "log", "--format=%h", "--grep=^Spool-Job: ", f"{seen}..{head}"):
+        return say(f"More came in since {seen[:12]} that no judge has read yet, so {tag} waits.")
     found = changelog.find((ROOT / CHANGELOG).read_text(encoding="utf-8"), tag)
     if not at and not (found and tag == "v" + version(ROOT) and listed()):
         # The program tells what is new in it, so its source has to say it before the tag.

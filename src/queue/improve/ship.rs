@@ -1,7 +1,7 @@
 //! The last stretch, with nobody in between: accepted changes go to GitHub as
 //! one pull request, are merged once its checks pass, and are released. A change
 //! that fails there is looked for, and left out.
-use super::{Change, Idea, Program, State, Tree, line, unlinked};
+use super::{Change, Idea, Program, State, Tree, line, look, unlinked};
 use crate::queue::tree::{Landing, ORDER, mentions};
 use crate::{accounts, checks, store, transport};
 use anyhow::{Context, Result, bail, ensure};
@@ -166,6 +166,10 @@ pub struct Delivery {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     in_vain: Option<String>,
     merged: u64,
+    /// Merged commits that wait until a judge has read what is new in them, and
+    /// what was wrong is repaired. The oldest comes first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    due: Vec<String>,
     /// A merged commit whose follow-up has not finished.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     then: Option<String>,
@@ -208,7 +212,7 @@ impl Delivery {
         };
         let before = |merge: &String| format!("{merge}^");
         // What is merged and not released yet still waits.
-        let from = match (&self.then, &self.last) {
+        let from = match (self.then.as_ref().or(self.due.first()), &self.last) {
             (None, _) => self.there.clone(),
             (Some(_), Some((last, _))) => last.clone(),
             (Some(first), None) => before(first),
@@ -922,7 +926,7 @@ impl Hub<'_> {
         if self.ship.then.is_empty() {
             d.last = Some((commit.into(), store::now()));
         } else {
-            d.then = Some(commit.into());
+            d.due.push(commit.into());
         }
         Ok(true)
     }
@@ -1096,6 +1100,16 @@ impl Hub<'_> {
         Ok(None)
     }
 
+    /// Whether a judge has read every change in this commit, and what was wrong
+    /// with one is repaired in it too.
+    fn sound(&self, commit: &str) -> Result<bool> {
+        let all = self.tree.text(&["rev-list", commit])?;
+        let all: BTreeSet<_> = all.lines().collect();
+        let within = |c: &&Change| c.commit.as_deref().is_some_and(|c| all.contains(c));
+        let log: Vec<_> = self.log.iter().filter(within).cloned().collect();
+        Ok(!log.iter().any(|c| c.unread() || look::faulty(&log, c)))
+    }
+
     /// A clean copy of what was merged, for the follow-up to run in.
     fn then(&self, commit: &str, dir: &Path) -> Result<JoinHandle<Result<bool>>> {
         let room = dir.join("shipped");
@@ -1130,8 +1144,7 @@ fn ended(d: &mut Delivery, dir: &Path, watch: &mut Watch) {
         return;
     };
     if matches!(run.join(), Ok(Ok(true))) {
-        // A merge that came in the meantime still needs its own.
-        d.then = d.then.take().filter(|next| *next != commit);
+        d.then = None;
         d.released = Some(commit.clone());
         d.last = Some((commit, store::now()));
         d.why = None;
@@ -1312,6 +1325,14 @@ pub fn step(
                 d.why = Some(line(&error.to_string(), 400));
                 watch.next = Some(Instant::now() + RETRY);
             }
+        }
+    }
+    if watch.then.is_none() && !d.due.is_empty() {
+        // The newest one has all that the others have.
+        let sound = |commit: &String| hub.sound(commit).unwrap_or(false);
+        if let Some(last) = d.due.iter().rposition(sound) {
+            d.then = d.due.drain(..=last).next_back();
+            watch.next = None;
         }
     }
     if matches!(d.stage, Stage::Idle | Stage::Closed) {
