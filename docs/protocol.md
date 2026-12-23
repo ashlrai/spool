@@ -145,7 +145,9 @@ else to do the same work.
 
 That ends by itself: on this computer when the agent has ended, and elsewhere a minute
 after the time that the call had. This is `timeout_ms`, or the `--timeout` of the worker
-if that is longer. `until` in `spool status RUN` is that moment, in seconds since 1970.
+if that is longer. If the shift is gone and every worker of the call said `ends`, the
+next shift ends a leftover `ssh` and the place comes back a minute later. `until` in
+`spool status RUN` is that moment, in seconds since 1970.
 The units of the call stay spent.
 
 To free the account sooner, look at the computer and at the provider and end the

@@ -149,6 +149,19 @@ pub(crate) fn ended(note: &Path) -> bool {
         && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
 }
 
+/// End the group that was noted there, if it still runs.
+pub(crate) fn end(note: &Path) {
+    if ended(note) {
+        return;
+    }
+    let group = std::fs::read_to_string(note).ok();
+    let group = group.and_then(|id| id.parse().ok()).filter(|id| *id > 1);
+    if let Some(id) = group {
+        // SAFETY: the note is the group this Spool started for that call.
+        unsafe { libc::killpg(id, libc::SIGKILL) };
+    }
+}
+
 fn nonblocking(pipe: &impl AsRawFd) -> io::Result<()> {
     let fd = pipe.as_raw_fd();
     // SAFETY: the borrowed pipe keeps its descriptor live for both calls.
