@@ -9,7 +9,7 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Subcommand};
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeSet, HashMap},
@@ -25,6 +25,7 @@ use std::{
 };
 use view::{Line, Look, PRESS, Part, View, list, quote, reference};
 
+mod folder;
 #[cfg(target_os = "macos")]
 mod mac;
 mod serve;
@@ -109,6 +110,10 @@ pub struct Options {
     /// the variables that say where it is.
     #[arg(long, value_name = "DIR", global = true, hide = true)]
     shared: Option<PathBuf>,
+    /// A folder that an agent can write to from inside its sandbox. Each request and
+    /// its answer pass through it.
+    #[arg(long, value_name = "DIR", global = true, hide = true)]
+    through: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
@@ -130,7 +135,7 @@ enum Command {
 // One definition for the command line, the tools an agent sees and what they
 // accept. The comments are what a person and an agent read about each verb. A
 // list of commands has room for the first line only.
-#[derive(Subcommand, Deserialize, JsonSchema)]
+#[derive(Subcommand, Serialize, Deserialize, JsonSchema)]
 #[serde(
     tag = "name",
     content = "arguments",
@@ -340,6 +345,8 @@ struct Hands {
     client: Option<Arc<Client>>,
     /// The request of the client that is being answered.
     request: String,
+    /// The request that came through a folder. Whoever waits for it has it locked.
+    asker: Option<File>,
 }
 
 /// Text, and a picture when one was asked for.
@@ -369,6 +376,7 @@ impl Hands {
             held: HashMap::new(),
             client: None,
             request: String::new(),
+            asker: None,
         })
     }
 
@@ -438,11 +446,12 @@ impl Hands {
             !stopped(&self.shared)?,
             "The operator stopped all hands. Finish without using apps."
         );
-        if let Some(client) = &self.client {
+        let left = self.asker.as_ref().is_some_and(|f| f.try_lock().is_ok());
+        let over = self.client.as_ref().is_some_and(|client| {
             let cancelled = client.cancelled.lock().expect("nobody panics with it");
-            let over = client.closed.load(Relaxed) || cancelled.contains(&self.request);
-            ensure!(!over, "Nobody waits for this any more.");
-        }
+            client.closed.load(Relaxed) || cancelled.contains(&self.request)
+        });
+        ensure!(!left && !over, "Nobody waits for this any more.");
         Ok(())
     }
 
@@ -925,25 +934,33 @@ pub fn record(run: &Path) -> Vec<Value> {
 pub fn run(options: Options, pool: &Path, state: &Path) -> Result<Value> {
     let shared = options.shared.clone().map_or_else(home, Ok)?;
     let stop = shared.join(STOP);
-    match &options.command {
-        Command::Do(verb) => {
-            let (text, picture) = Hands::new(&options, pool, state)?.call(verb)?;
+    match (&options.command, &options.through) {
+        (Command::Do(verb), through) => {
+            let (text, picture) = match through {
+                Some(folder) => folder::ask(folder, verb)?,
+                None => Hands::new(&options, pool, state)?.call(verb)?,
+            };
             print!("{text}");
             if let Some(file) = picture {
                 println!("{}", file.display());
             }
             return Ok(Value::Null);
         }
-        Command::Serve => {
-            serve::serve(Hands::new(&options, pool, state)?)?;
+        (Command::Serve, through) => {
+            let hands = Hands::new(&options, pool, state)?;
+            match through {
+                Some(folder) => folder::serve(hands, folder)?,
+                None => serve::serve(hands)?,
+            }
             return Ok(Value::Null);
         }
-        Command::Stop => {
+        (_, Some(_)) => bail!("An agent can only see, press, type, open, wait, picture and close."),
+        (Command::Stop, None) => {
             fs::create_dir_all(&shared)?;
             fs::write(&stop, "")?;
         }
-        Command::Resume if stopped(&shared)? => fs::remove_file(&stop)?,
-        Command::Resume | Command::Status => (),
+        (Command::Resume, None) if stopped(&shared)? => fs::remove_file(&stop)?,
+        (Command::Resume | Command::Status, None) => (),
     }
     let mut workers = json!({});
     for (id, r) in read::<Pool>(pool)?.resources {
