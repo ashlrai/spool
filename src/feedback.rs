@@ -1,12 +1,13 @@
 //! A verifier can select from explanations fixed before the run. It never
 //! gets an arbitrary text channel to a worker, even across a resume.
 use crate::{
-    spec::{Map, Mission, Reply, compact},
+    patch,
+    spec::{Map, Mission, Reply},
     store::Record,
 };
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 const LIMIT: usize = 4096;
@@ -67,6 +68,13 @@ fn with_earlier(
     writer
 }
 
+/// What a proposal changed. An answer is mostly whole files, too long to repeat.
+fn changed(files: &Map<String>, edits: &Map<String>) -> Option<String> {
+    let mut after = files.clone();
+    after.extend(edits.clone());
+    String::from_utf8(patch::diff(files, &after).ok()?).ok()
+}
+
 #[derive(Default)]
 pub struct Feedback {
     pub reader: String,
@@ -75,7 +83,12 @@ pub struct Feedback {
 
 impl Feedback {
     /// `last` is the latest proposal that was checked, and its attempt.
-    pub fn for_attempt(m: &Mission, rec: &Record, last: Option<(u8, &Reply)>) -> Result<Self> {
+    pub fn for_attempt(
+        m: &Mission,
+        files: &Map<String>,
+        rec: &Record,
+        last: Option<(u8, &Reply)>,
+    ) -> Result<Self> {
         // A saved reply skips the check of a fresh one. Its edits must still
         // stay within the hash-bound mission on resume.
         let mut edited = rec.replies.values().flat_map(|reply| reply.edits.keys());
@@ -89,23 +102,17 @@ impl Feedback {
             // Keep v1 writer feedback and old input digests compatible.
             // A reader has no need for another worker's full proposed files.
             return Ok(if let Some(edits) = previous {
-                let mut writer = format!(
-                    "Previous proposal failed. Try a different edit. Previous edits: {}",
-                    serde_json::to_string(edits)?
-                );
-                // A cut object would look like the whole previous edit.
-                if writer.len() > LIMIT {
-                    let short = "Previous proposal failed. Try a different edit. \
-                                 Previous edits were too long to include.";
-                    writer = format!(
-                        "{short} Files edited: {}",
-                        serde_json::to_string(&edits.keys().collect::<Vec<_>>())?
-                    );
-                    // A cut list would look like all the edited files.
-                    if writer.len() > LIMIT {
-                        writer = short.into();
-                    }
-                }
+                let say = |what: &str| {
+                    format!("Previous proposal failed. Try a different edit. Previous edits{what}")
+                };
+                // Never cut. A part would look like the whole edit or all the files.
+                let fits = |what: String| Some(say(&what)).filter(|text| text.len() <= LIMIT);
+                let long = " were too long to include.";
+                let names = json!(edits.keys().collect::<Vec<_>>());
+                let writer = fits(format!(": {}", json!(edits)))
+                    .or_else(|| fits(format!(" as a diff:\n{}", changed(files, edits)?)))
+                    .or_else(|| fits(format!("{long} Files edited: {names}")))
+                    .unwrap_or_else(|| say(long));
                 let writer = with_earlier(rec, prior, edits, writer.clone(), |earlier| {
                     format!(
                         "{writer} Earlier edits that also failed: {}",
@@ -114,7 +121,7 @@ impl Feedback {
                 });
                 Self {
                     reader: "Previous proposal failed. Try a different approach.".into(),
-                    writer: compact(writer),
+                    writer,
                 }
             } else {
                 Self::default()
@@ -160,20 +167,18 @@ impl Feedback {
         ensure!(reader.len() <= LIMIT, "verifier feedback exceeds limit");
         let mut writer = reader.clone();
         if let Some(edits) = previous {
-            // Never truncate an encoded object. The last one that fits wins,
-            // so edits that are too long still leave their file names.
-            let names = edits.keys().collect::<Vec<_>>();
-            let mut told = message.clone();
-            for (key, value) in [
-                ("previous_edits_omitted", json!(names)),
-                ("previous_edits", json!(edits)),
-            ] {
+            // Never truncate an encoded object. Edits that are too long still leave
+            // what they changed, or their file names.
+            let fits = |key: &str, value: Value| {
                 let mut fuller = message.clone();
                 fuller[key] = value;
-                if fuller.to_string().len() <= LIMIT {
-                    told = fuller;
-                }
-            }
+                (fuller.to_string().len() <= LIMIT).then_some(fuller)
+            };
+            let names = edits.keys().collect::<Vec<_>>();
+            let mut told = fits("previous_edits", json!(edits))
+                .or_else(|| fits("previous_diff", json!(changed(files, edits)?)))
+                .or_else(|| fits("previous_edits_omitted", json!(names)))
+                .unwrap_or_else(|| message.clone());
             writer = with_earlier(rec, prior, edits, told.to_string(), |earlier| {
                 told["earlier_edits"] = json!(earlier);
                 told.to_string()

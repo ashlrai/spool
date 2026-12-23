@@ -386,6 +386,70 @@ fn long_previous_edits_are_named_instead_of_cut_without_hints() {
 }
 
 #[test]
+fn a_long_file_comes_back_as_the_lines_that_changed() {
+    for hints in [true, false] {
+        let mut p = Project::new();
+        let long: String = (0..900).map(|n| format!("line {n}\n")).collect();
+        p.write("long", &long);
+        for list in ["files", "writable"] {
+            p.mission[list] = json!(["code", "long"]);
+        }
+        for resource in ["reader", "writer"] {
+            p.pool["resources"][resource]["context_bytes"] = json!(65536);
+        }
+        let mut worker = WORKER.replace(
+            r#"    hints = feedback.get("hints", [])"#,
+            r#"    hints = feedback.get("hints", [])
+    edits["long"] = req["files"]["long"].replace("line 7\n", "line seven\n")"#,
+        );
+        if !hints {
+            p.mission.as_object_mut().unwrap().remove("verify_hints");
+            worker = worker.replace(
+                r#"json.loads(req["feedback"])"#,
+                r#"dict(hints=["Guard empty ranges."])"#,
+            );
+        }
+        p.write("worker.py", &worker);
+        assert_eq!(p.call(RUN, 0)["status"], "verified");
+        let requests = p.requests();
+        let told = |n: usize| requests[n]["feedback"].as_str().unwrap();
+        assert!(!told(2).contains("line seven"), "{}", told(2));
+        let diff = if hints {
+            parse(told(3))["previous_diff"].as_str().unwrap().to_owned()
+        } else {
+            let start =
+                "Previous proposal failed. Try a different edit. Previous edits as a diff:\n";
+            told(3).strip_prefix(start).unwrap().to_owned()
+        };
+        assert!(diff.contains("\n-line 7\n+line seven\n"), "{diff}");
+        assert!(
+            diff.contains("b/code") && !diff.contains("line 100"),
+            "{diff}"
+        );
+    }
+}
+
+#[test]
+fn a_tight_context_drops_previous_edits_without_hints_too() {
+    let mut p = Project::new();
+    p.mission.as_object_mut().unwrap().remove("verify_hints");
+    p.pool["resources"]["writer"]["context_bytes"] = json!(900);
+    let worker = WORKER
+        .replace(
+            r#"json.loads(req["feedback"])"#,
+            r#"dict(hints=["Guard empty ranges."])"#,
+        )
+        .replace(r#""unassisted""#, r#""x" * 1000"#);
+    p.write("worker.py", &worker);
+    assert_eq!(p.call(RUN, 0)["status"], "verified");
+    p.charges(4);
+    assert_eq!(
+        p.requests()[3]["feedback"],
+        "Previous proposal failed. Try a different approach."
+    );
+}
+
+#[test]
 fn a_list_of_edited_files_that_is_too_long_is_left_out_instead_of_cut() {
     let mut p = Project::new();
     p.mission.as_object_mut().unwrap().remove("verify_hints");
