@@ -302,13 +302,13 @@ class SourceBuild:
 
     @classmethod
     @contextmanager
-    def targets(cls, home, root, row):
+    def targets(cls, home, root, row, flags=None):
         # Only direct compiler targets into a private, disposable tree.
         # Keep Cargo discovery, the unpacked checkout, profiles, package
         # verification and the final archive inside the isolated workspace.
         if (os.name != "posix" or not shutil.rmtree.avoids_symlink_attacks
                 or b"SPOOL_ENGINE_TARGET_DIR" not in (root / "desktop/scripts/engine.mjs").read_bytes()
-                or b"--release" not in cls.bundle_flags(root)):
+                or b"--release" not in (flags if flags is not None else cls.bundle_flags(root))):
             yield None
             return
         import fcntl
@@ -401,7 +401,9 @@ class SourceBuild:
             cls.preflight(root, home, fresh, env)
             # Ask Tauri to sign ONLY the new local build for local use. No
             # downloaded executable or previously installed app is re-signed.
-            with cls.targets(home, root, row) as targets:
+            # The private targets and the smoke checks share one read of the options.
+            flags = cls.bundle_flags(root)
+            with cls.targets(home, root, row, flags) as targets:
                 local = dict(env, APPLE_SIGNING_IDENTITY="-")
                 extra = []
                 engine = "target/desktop-engine/release/spool"
@@ -412,7 +414,6 @@ class SourceBuild:
                     engine = targets / "engine/release/spool"
                 # Older archives still run both smoke tests. Only pass the
                 # extra header checks to versions of the checker that accept them.
-                flags = cls.bundle_flags(root)
                 if b"--target" in flags:
                     extra.extend(["--target", "aarch64-apple-darwin"])
                 if b"--standalone" in flags:

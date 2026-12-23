@@ -584,6 +584,27 @@ class SourceTests(unittest.TestCase):
         self.source.write_bytes(Builder.pack(self.files, TAG, SHA))
 
     @unittest.skipUnless(os.name == "posix" and sys.version_info >= (3, 11), "macOS source build")
+    def test_the_checker_options_are_read_once_per_build(self):
+        self.prepare_targets()
+        package = b"fixture-local-zip"
+        digest = hashlib.sha256(package).hexdigest()
+
+        def simulate(root, env, argv, reason, timeout):
+            if "tests/desktop_bundle.py" in argv:
+                self.assertIn("--release", argv)  # The private targets were used.
+                folder = Path(argv[-1])
+                folder.mkdir()
+                (folder / "Spool.app.zip").write_bytes(package)
+                (folder / "SHA256SUMS").write_text(f"{digest}  Spool.app.zip\n", newline="\n")
+
+        with patch.object(source.sys, "platform", "darwin"), patch.object(Builder, "preflight"), \
+                patch.object(Builder, "run", side_effect=simulate), \
+                patch.object(Builder, "bundle_flags", wraps=Builder.bundle_flags) as options:
+            Builder.build(self.root, self.source, {"sha": SHA, "tag": TAG}, self.output)
+        self.assertEqual(options.call_count, 1)
+        self.assertEqual(self.output.read_bytes(), package)
+
+    @unittest.skipUnless(os.name == "posix" and sys.version_info >= (3, 11), "macOS source build")
     def test_targets_hold_a_private_lease_and_leave_sources_profiles_and_final_packages_isolated(self):
         import fcntl
         self.prepare_targets()
