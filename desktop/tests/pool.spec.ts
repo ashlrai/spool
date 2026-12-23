@@ -167,8 +167,8 @@ for(const width of [1280,1920])test('every account has one row under the places,
   await expect(account('Antigravity')).toHaveText('Antigravity100%47h')
   expect(await cutOff(pool.locator('.account>:not(.threads,:first-child)'))).toEqual([])
   const apart=await headings(pool).first().evaluate(h=>{
-    const name=document.createRange();name.selectNode(h.firstChild!)
-    return h.children[0].getBoundingClientRect().left-name.getBoundingClientRect().right
+    const name=document.createRange();name.selectNode(h.firstChild!.firstChild!)
+    return h.children[1].getBoundingClientRect().left-name.getBoundingClientRect().right
   })
   expect(apart).toBeGreaterThan(0)
   expect(errors).toEqual([])
@@ -253,7 +253,7 @@ test('the keyboard and a finger open the same tooltip',async({page})=>{
   await page.setViewportSize({width:1280,height:860})
   const {pool,account,tip}=await open(page)
   // One stop for all accounts. The arrows go from one to the next.
-  await pool.getByRole('button',{name:'Arrange the resource pool'}).focus()
+  await pool.getByRole('button',{name:'Subscriptions'}).focus()
   await page.keyboard.press('Tab')
   await expect(account('Claude subscription')).toBeFocused()
   await expect(tip).toContainText('Claude subscription')
@@ -262,7 +262,7 @@ test('the keyboard and a finger open the same tooltip',async({page})=>{
   await expect(tip).toContainText('Codex subscription')
   await page.keyboard.press('Tab')
   await expect(tip.filter({hasText:'subscription'})).toHaveCount(0)
-  await expect(pool.locator(':focus')).toHaveCount(0)
+  await expect(pool.locator('.account:focus')).toHaveCount(0)
   // A finger that stays opens it, and is no click on what is below.
   const touch=(type:string)=>account('Devin').dispatchEvent(type,{pointerType:'touch',bubbles:true})
   await touch('pointerdown')
@@ -477,7 +477,7 @@ test('accounts move with the pointer and with Alt and an arrow',async({page})=>{
   await page.keyboard.press('Alt+ArrowDown')
   await expect.poll(plans).toEqual(['codex','claude','grok','devin'])
   await expect(account('Claude subscription')).toBeFocused()
-  await account('Devin').dragTo(account('Codex subscription'),{targetPosition:{x:20,y:4}})
+  await account('Devin').dragTo(account('Codex subscription'),{targetPosition:{x:20,y:8}})
   await expect.poll(plans).toEqual(['devin','codex','claude','grok'])
   await page.reload()
   await expect.poll(plans).toEqual(['devin','codex','claude','grok'])
@@ -503,6 +503,70 @@ test('folded, each account is a ring around its mark, with the same tooltip',asy
   await account('Claude Duet').hover()
   await expect(tip).toContainText('Weekly credit74% left')
   await shot(page,'folded')
+})
+
+test('the pool closes to the one fact that matters, shows one line for each account or every limit, and stays so',async({page})=>{
+  await page.setViewportSize({width:1372,height:877})
+  const {rail,pool,account}=await open(page,{accounts:full})
+  const less=pool.locator('.poolStep').last(),more=pool.getByRole('button',{name:'Show every limit'}),line=pool.locator('.poolFact'),fits=()=>cutOff(pool.locator('h2 b,h2 span,h3 button,h3 span,.account>:not(.threads,:first-child),.line>*'))
+  const small=await box(pool)
+  await less.click()
+  // Who waits for the person comes before the plan that runs out first.
+  await expect(line).toHaveText('Grok Botasks you')
+  await expect(line).toHaveAccessibleName('Open the resource pool. Grok Bot, asks you')
+  await expect(line).toBeFocused()
+  await expect(pool.locator('.account,.poolMore,.poolList')).toHaveCount(0)
+  expect((await box(pool)).height).toBe(28)
+  await shot(page,'closed')
+  expect(await fits()).toEqual([])
+  await page.reload()
+  await line.click()
+  await expect(account('Claude subscription')).toHaveText('Claude54%3d')
+  expect(await box(pool)).toEqual(small)
+  await expect(more).toBeFocused()
+  await more.click()
+  await expect(account('Claude subscription')).toHaveText('Claude5 hours82%3hWeekly54%3dFable weekly0%3d')
+  await expect(account('Codex subscription')).toHaveText('Codexout in 28hWeekly31%4d')
+  await expect(account('OpenAI Dot')).toContainText(/ ago$/)
+  await expect(pool.locator('.poolMore')).toContainText('more below')
+  expect(await fits()).toEqual([])
+  // It scrolls only once the window has no more height to give.
+  const end=await box(pool)
+  expect((await box(rail.locator('.railTools'))).y-end.y-end.height).toBeLessThanOrEqual(16)
+  await shot(page,'every-limit')
+  await page.reload()
+  await expect(more).toHaveCount(0)
+  await less.click()
+  await expect(account('Claude subscription')).toHaveText('Claude54%3d')
+  // Folded there are no words to open it with, so the rings stay.
+  await less.click()
+  await page.getByRole('button',{name:'Collapse sidebar'}).click()
+  await expect(rail.locator('.account')).toHaveCount(full.length)
+})
+
+test('a limit of one model does not speak for the account',async({page})=>{
+  const only=claude.limits.map(l=>l.only_for?{...l,runs_out_at:l.resets_at!-3600}:l)
+  expect(only.some(l=>l.only_for&&l.percent_left===0)).toBe(true)
+  const {pool,account}=await open(page,{layout:{version:2,pool:{shut:true,full:true}},accounts:[{...claude,limits:only}]})
+  await expect(pool.locator('.poolFact')).toHaveText('Claude54% left')
+  await pool.locator('.poolFact').click()
+  await expect(account('Claude subscription').locator('.account>em,b+em')).toHaveCount(0)
+})
+
+test('each group closes on its own and says what matters in it',async({page})=>{
+  const {pool,account}=await open(page,{accounts:full}),group=(name:string)=>pool.getByRole('button',{name,exact:true})
+  await group('Subscriptions').click();await group('Persistent agents').click();await group('Organizations').click()
+  await expect(headings(pool)).toHaveText(['Subscriptionsout in 2h','Persistent agentsasks you','Organizations2','Local models'])
+  await expect(pool.locator('.account')).toHaveText(['This computerready'])
+  await shot(page,'groups-closed')
+  await page.reload()
+  await expect(group('Subscriptions')).toHaveAttribute('aria-expanded','false')
+  await group('Organizations').click()
+  await expect(headings(pool).nth(2)).toHaveText('Organizationsleftends')
+  // The arrow keys go from one row in sight to the next.
+  await account('OpenAI organization').focus()
+  await page.keyboard.press('ArrowDown');await page.keyboard.press('ArrowDown')
+  await expect(account('This computer')).toBeFocused()
 })
 
 test('numbers that change move nothing',async({page})=>{

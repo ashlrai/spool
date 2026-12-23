@@ -58,8 +58,9 @@ The command after `--` checks the change. Without one, Spool checks itself with
 | `Cargo.toml` | `cargo test --locked` |
 | `go.mod` | `go test ./...` |
 | `package.json` | `npm test` |
-| `pyproject.toml` or `pytest.ini` | `pytest` |
+| `pytest.ini` or `pyproject.toml` with a `[tool.pytest]` table or subtable | `python3 -m pytest` |
 | `Makefile` | `make test` |
+| Other `pyproject.toml` | `python3 -m pytest` |
 
 A check may take 30 minutes.
 
