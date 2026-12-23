@@ -98,12 +98,25 @@ impl Feedback {
         );
         let (prior, previous) = last.map_or((0, None), |(n, reply)| (n, Some(&reply.edits)));
         let ids = rec.hint_ids.get(&prior).map_or(&[][..], Vec::as_slice);
+        // The engine does not check files again that it already turned down.
+        let repeated = prior > 0
+            && rec.events.iter().any(|e| {
+                e["event"] == "check"
+                    && e["detail"]["step"] == prior
+                    && e["detail"]["changed"] == false
+            });
         if m.verify_hints.is_empty() {
             // Keep v1 writer feedback and old input digests compatible.
             // A reader has no need for another worker's full proposed files.
             return Ok(if let Some(edits) = previous {
+                let lead = if repeated {
+                    "The previous proposal was not checked because it repeats a version \
+                     that was already turned down."
+                } else {
+                    "Previous proposal failed."
+                };
                 let say = |what: &str| {
-                    format!("Previous proposal failed. Try a different edit. Previous edits{what}")
+                    format!("{lead} Try a different edit. Previous edits{what}")
                 };
                 // Never cut. A part would look like the whole edit or all the files.
                 let fits = |what: String| Some(say(&what)).filter(|text| text.len() <= LIMIT);
@@ -113,14 +126,16 @@ impl Feedback {
                     .or_else(|| fits(format!(" as a diff:\n{}", changed(files, edits)?)))
                     .or_else(|| fits(format!("{long} Files edited: {names}")))
                     .unwrap_or_else(|| say(long));
+                let earlier_lead = if repeated {
+                    "Earlier edits that failed"
+                } else {
+                    "Earlier edits that also failed"
+                };
                 let writer = with_earlier(rec, prior, edits, writer.clone(), |earlier| {
-                    format!(
-                        "{writer} Earlier edits that also failed: {}",
-                        json!(earlier)
-                    )
+                    format!("{writer} {earlier_lead}: {}", json!(earlier))
                 });
                 Self {
-                    reader: "Previous proposal failed. Try a different approach.".into(),
+                    reader: format!("{lead} Try a different approach."),
                     writer,
                 }
             } else {
@@ -145,13 +160,6 @@ impl Feedback {
             "version":1, "stage":if prior == 0 {"baseline"} else {"retry"},
             "hints": hints(ids)?,
         });
-        // The engine does not check files again that it already turned down.
-        let repeated = prior > 0
-            && rec.events.iter().any(|e| {
-                e["event"] == "check"
-                    && e["detail"]["step"] == prior
-                    && e["detail"]["changed"] == false
-            });
         // An empty list alone does not say that anything failed.
         if repeated {
             message["message"] = json!(

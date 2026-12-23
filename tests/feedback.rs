@@ -588,6 +588,38 @@ fn a_third_attempt_without_hints_does_not_repeat_the_first_failed_edit() {
 }
 
 #[test]
+fn a_third_attempt_without_hints_after_an_unchanged_proposal_says_it_was_not_checked() {
+    let mut p = Project::new();
+    p.mission.as_object_mut().unwrap().remove("verify_hints");
+    p.mission["attempts"] = json!(3);
+    p.mission["budget"] = json!(6);
+    p.pool["groups"]["machine"]["limit"] = json!(6);
+    let worker = WORKER
+        .replace(
+            r#"json.loads(req["feedback"])"#,
+            r#"dict(hints=["Guard empty ranges."])"#,
+        )
+        .replace(r#""unassisted""#, r#""first""#)
+        .replace(
+            r#"edits["code"] = "fixed""#,
+            r#"edits["code"] = "fixed" if "not checked" in req["feedback"] else "original""#,
+        );
+    p.write("worker.py", &worker);
+    assert_eq!(p.call(RUN, 0)["status"], "verified");
+    assert_eq!(p.read("checks"), "original\nfirst\nfixed\n");
+    p.charges(6);
+    let requests = p.requests();
+    assert_eq!(
+        requests[4]["feedback"],
+        "The previous proposal was not checked because it repeats a version that was already turned down. Try a different approach."
+    );
+    assert_eq!(
+        requests[5]["feedback"],
+        r#"The previous proposal was not checked because it repeats a version that was already turned down. Try a different edit. Previous edits: {"code":"original"} Earlier edits that failed: [{"code":"first"}]"#
+    );
+}
+
+#[test]
 fn an_oversized_earlier_edit_does_not_hide_smaller_older_ones() {
     let mut p = Project::new();
     p.mission["attempts"] = json!(4);
