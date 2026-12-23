@@ -213,11 +213,16 @@ impl Delivery {
             (Some(_), Some((last, _))) => last.clone(),
             (Some(first), None) => before(first),
         };
-        all["waits"] = titles(&from, "HEAD");
+        let (waits, sent) = std::thread::scope(|scope| {
+            let sent = self.last.as_ref();
+            let sent = sent.map(|(last, _)| scope.spawn(|| titles(&before(last), last)));
+            let waits = titles(&from, "HEAD");
+            (waits, sent.map(|sent| sent.join().expect("titles")))
+        });
+        all["waits"] = waits;
         if let Some((last, at)) = &self.last {
             let released = self.released.as_ref() == Some(last);
-            let titles = titles(&before(last), last);
-            all["last"] = json!({"titles":titles, "at":at, "released":released});
+            all["last"] = json!({"titles":sent, "at":at, "released":released});
         }
         all
     }
@@ -231,6 +236,8 @@ pub struct Watch {
     then: Option<(String, JoinHandle<Result<bool>>)>,
     /// A search on this computer, and what was sent when it began.
     here: Option<(String, JoinHandle<Result<Option<Search>>>)>,
+    /// All checks of what was sent, because none ran there.
+    all: Option<(String, JoinHandle<Result<bool>>)>,
     /// What was sent and failed, and its repair while that runs.
     mend: Option<(String, Option<Mending>)>,
 }
@@ -1056,15 +1063,25 @@ impl Hub<'_> {
         d.why = None;
         if checks.is_empty() && !d.unchecked {
             // Nobody has looked at all of it yet, so that happens here first.
-            let tree = &Tree {
+            let tree = Tree {
                 elsewhere: false,
                 ..self.tree.clone()
             };
-            if head != d.commit || !tree.failing(head, &[])?.is_empty() {
-                Hub { tree, ..*self }.send(d)?;
-                return Ok(None);
+            if head != d.commit {
+                Hub {
+                    tree: &tree,
+                    ..*self
+                }
+                .send(d)?;
+            } else {
+                d.why = Some("GitHub ran no check, so all of them run here first".into());
+                watch.all.get_or_insert_with(|| {
+                    let sent = d.commit.clone();
+                    let run = move || Ok(tree.failing(&sent, &[])?.is_empty());
+                    (d.commit.clone(), std::thread::spawn(run))
+                });
             }
-            d.unchecked = true;
+            return Ok(None);
         }
         // Only the exact commit whose checks were read here.
         self.text(
@@ -1130,6 +1147,28 @@ fn ended(d: &mut Delivery, dir: &Path, watch: &mut Watch) {
     }
 }
 
+/// Take in whether all checks passed here, waiting for them if they still run.
+fn tried(d: &mut Delivery, watch: &mut Watch) {
+    let Some((sent, run)) = watch.all.take() else {
+        return;
+    };
+    watch.next = None;
+    let passed = run.join();
+    if sent != d.commit || d.stage != Stage::Checking {
+        return;
+    }
+    match passed {
+        Ok(Ok(true)) => d.unchecked = true,
+        // It goes out once more, without what fails.
+        Ok(Ok(false)) => d.commit.clear(),
+        Ok(Err(error)) => {
+            d.why = Some(line(&error.to_string(), 400));
+            watch.next = Some(Instant::now() + RETRY);
+        }
+        Err(_) => watch.next = Some(Instant::now() + RETRY),
+    }
+}
+
 /// Take in what a search here found, waiting for it if it still runs.
 fn found(d: &mut Delivery, watch: &mut Watch) {
     if let Some((sent, run)) = watch.here.take()
@@ -1151,6 +1190,7 @@ pub fn checked(program: &Program, progress: &super::Progress) -> bool {
 pub fn finish(dir: &Path, progress: &mut super::Progress, watch: &mut Watch) {
     ended(&mut progress.delivery, dir, watch);
     found(&mut progress.delivery, watch);
+    tried(&mut progress.delivery, watch);
     // The next run repairs it again.
     if let Some((_, Some(run))) = watch.mend.take() {
         let _ = run.join();
@@ -1191,6 +1231,9 @@ pub fn step(
         .is_some_and(|(_, run)| run.is_finished())
     {
         found(&mut d, watch);
+    }
+    if watch.all.as_ref().is_some_and(|(_, run)| run.is_finished()) {
+        tried(&mut d, watch);
     }
     let mended = |(_, run): &(String, Option<Mending>)| {
         let run = run.as_ref();
