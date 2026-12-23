@@ -50,7 +50,7 @@ const full=[...all.slice(0,6),{...duet,teammate:{kind:'claude-duet',state:'idle'
   bot('chatgpt-dot','OpenAI Dot','chatgpt-dot','OpenAI',{state:'working',seen:'Pushed to #12',seen_at:now-720,url:pull(12,'').url,open:[pull(12,'Read the page in one step'),pull(14,'Say which file is missing')]}),
   bot('instinct','Instinct','instinct','Instinct',{seen:'Opened #9',seen_at:now-5*hour}),
   bot('grok-bot','Grok Bot','grokbot','xAI',{state:'waits',asks:'Waiting for a key of the test server',seen:'Wrote in #5',seen_at:now-hour},'grok'),
-  bot('devin-bot','Devin Bot','devin','Cognition',{state:'unseen',seen:'Opened #2',seen_at:now-9*day},'devin'),...all.slice(8)]
+  bot('devin-bot','Devin Bot','devin-bot','Cognition',{state:'unseen',seen:'Opened #2',seen_at:now-9*day},'devin'),...all.slice(8)]
 
 const uses=(name:string,more='',from:Uses['from']['model']='tool'):Uses=>({name,more:more||null,words:(name+' '+more).trim(),title:(name+' '+more).trim(),exact:true,mark:'claude',model:'id-of-'+name,effort:more||null,fast:false,from:{model:from}})
 const runs:Record<string,Partial<Worker>>={claude:{uses:uses('Opus 5.6','high')},'claude-fable':{uses:uses('Fable 5.2')},codex:{uses:{...uses('GPT-6.3-Astra','extra high, fast','command'),mark:'openai'}},
@@ -221,6 +221,17 @@ test('a row has the thread of the limit to watch, and below it that of one more 
   expect(await threads('Claude Duet')).toEqual([[74,3]])
   expect(await threads('Grok subscription')).toEqual([[0,3]])
   expect(await threads('OpenAI Dot')).toEqual([])
+})
+
+test('a count of the sidebar has its word, and in a narrow one stands alone',async({page})=>{
+  const {rail}=await open(page,{busy:'claude'})
+  const live=rail.getByRole('button',{name:'Live',exact:true}),badge=live.locator('.badge')
+  await expect(badge).toHaveText(/^\d+ at work$/)
+  const seen=()=>badge.evaluate(b=>{const r=b.getBoundingClientRect(),[n,word]=[...b.children].map(e=>[...e.getClientRects()].at(-1)!)
+    return [n.top>=r.top-1&&n.right<=r.right+1,word.top<r.bottom-2]})
+  expect(await seen()).toEqual([true,true])
+  await page.evaluate(()=>document.querySelector<HTMLElement>('.shell')!.style.setProperty('--rail','150px'))
+  expect(await seen()).toEqual([true,false])
 })
 
 test('a tooltip beside the sidebar says all there is to know',async({page})=>{
@@ -542,6 +553,49 @@ test('the pool closes to the one fact that matters, shows one line for each acco
   await less.click()
   await page.getByRole('button',{name:'Collapse sidebar'}).click()
   await expect(rail.locator('.account')).toHaveCount(full.length)
+})
+
+test('the sidebar gets wider and narrower at its edge, shows only icons when it is very narrow, and stays so',async({page})=>{
+  await page.setViewportSize({width:1372,height:877})
+  const long={...codex,name:'A subscription with a long name'}
+  const {rail,pool,account}=await open(page,{accounts:[claude,long]})
+  const edge=page.getByRole('separator',{name:'Resize sidebar'}),width=async()=>Math.round((await box(rail)).width)
+  const drag=async(by:number)=>{
+    const b=await box(edge)
+    await page.mouse.move(b.x+4,600);await page.mouse.down();await page.mouse.move(b.x+4+by,600,{steps:6});await page.mouse.up()
+  }
+  const name=account('A subscription with a long name').locator('b'),start=await width()
+  expect(await cutOff(name)).toHaveLength(1)
+  await drag(110)
+  expect(await width()).toBe(start+110)
+  expect(await cutOff(name)).toEqual([])
+  await shot(page,'wide')
+  await page.reload()
+  await expect(pool).toBeVisible()
+  expect(await width()).toBe(start+110)
+  await drag(900)
+  expect(await width()).toBe(360)
+  await edge.press('ArrowLeft')
+  expect(await width()).toBe(344)
+  // Between its least width and the icons it holds on, so that nobody folds it by accident.
+  await drag(-190)
+  expect(await width()).toBe(180)
+  await expect(name).toBeVisible()
+  await edge.press('ArrowLeft')
+  expect(await width()).toBe(60)
+  await edge.press('ArrowRight')
+  expect(await width()).toBe(180)
+  await drag(-120)
+  expect(await width()).toBe(60)
+  await expect(name).toHaveCount(0)
+  await page.reload()
+  await expect(pool).toBeVisible()
+  expect(await width()).toBe(60)
+  // It opens with the width it had.
+  await page.getByRole('button',{name:'Expand sidebar'}).click()
+  expect(await width()).toBe(180)
+  await edge.dblclick()
+  expect(await width()).toBe(start)
 })
 
 test('a limit of one model does not speak for the account',async({page})=>{
