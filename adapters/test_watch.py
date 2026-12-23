@@ -194,6 +194,23 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(first["event"], "queued")
         self.assertEqual(self.calls.read_text().count("add"), 1)
 
+    def test_touch_during_inspection_settles_without_rehashing(self):
+        self.mock_spool(after="if action == 'inspect': source.touch()")
+        ticks = iter(range(1, 5))
+        clock = SimpleNamespace(sleep=lambda _: next(ticks))
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(output):
+            with patch.object(watch, "time", clock), patch.object(
+                watch.hashlib, "sha256", wraps=watch.hashlib.sha256
+            ) as digest:
+                with self.assertRaises(StopIteration):
+                    watch.main()
+        # 5 startup fingerprints + 1 content hash + 1 post-touch fingerprint + 1 job id.
+        self.assertEqual(digest.call_count, 8)
+        self.assertEqual(
+            [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"]
+        )
+
     def test_drift_stops_submission(self):
         for path in (self.guard, self.pool, self.mission, self.controller):
             with self.subTest(path=path.name):

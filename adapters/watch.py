@@ -281,7 +281,7 @@ class Mission:
         except (ValueError, KeyError, TypeError):
             raise Refused("invalid_reply", "spool") from None
         self.sent.add(contents)
-        self.settled = current
+        self.previous = self.settled = after
         event("duplicate" if receipt["duplicate"] else "queued", mission=index, id=job)
         return None, 0
 
