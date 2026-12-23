@@ -24,7 +24,7 @@ const duet:Account={id:'claude-duet',name:'Claude Duet',kind:'Persistent agent',
   about:'Its promotional credit is spent before the plan. When it or its 24-hour part is used up, Duet draws from the same Claude plan as chat and Claude Code. What is left at the weekly reset is lost. The offer ends on January 8, 2027.',
   limits:[limit('duet-day','24-hour credit',0,-hour,{state:'started_over',percent_left:undefined,read_at:now-21*hour,help:"Spool reads it on Claude's usage page in Google Chrome when it checks for offers."}),
     limit('duet-week','Weekly credit',74,2*day+23*hour,{state:'old',read_at:now-21*hour,tightest:true,help:"Spool reads it on Claude's usage page in Google Chrome when it checks for offers."})]}
-const credit:Account={id:'anthropic',name:'Anthropic organization',kind:'API credit',maker:'Anthropic',mark:'anthropic',state:'ready',groups:['anthropic'],workers:['anthropic'],
+const credit:Account={id:'anthropic',name:'Anthropic organization',kind:'Organization',maker:'Anthropic',mark:'anthropic',state:'ready',groups:['anthropic'],workers:['anthropic'],
   about:'It pays for calls with an API key and is not part of a subscription.',
   limits:[{id:'anthropic-grant',name:'Credit',state:'current',percent_left:62,ends_at:now+12*day+5*hour,read_at:now-40,tightest:true}]}
 const here:Account={id:'local',name:'This computer',kind:'Local model',state:'ready',groups:['local'],workers:['local'],limits:[]}
@@ -34,10 +34,10 @@ const more:Account[]=[
   {id:'devin',name:'Devin',kind:'Subscription',maker:'Cognition',mark:'devin',tool:'Devin',state:'ready',groups:['devin'],workers:['devin-air','devin-studio'],limits:[limit('devin-max-week','Weekly',78,5*day+5*hour,{lasts_until_reset:true,tightest:true})]},
 ]
 const never:Account[]=[
-  {id:'grok',name:'Grok subscription',kind:'Subscription',maker:'xAI',mark:'grok',tool:'Grok Build',state:'unread',never_read:true,fix:'page',groups:['grok'],workers:['grok'],limits:[unread('grok-week','Weekly',{tightest:true})]},
-  {id:'glm',name:'GLM Lite',kind:'Subscription',maker:'Z.ai',mark:'zai',tool:'Claude Code',state:'needs_key',never_read:true,needs_key:'ZAI_CODING_PLAN_KEY',fix:'key',groups:['glm'],workers:[],limits:[],
+  {id:'grok',name:'Grok subscription',kind:'Subscription',maker:'xAI',mark:'grok',tool:'Grok Build',state:'unread',fix:'page',groups:['grok'],workers:['grok'],limits:[unread('grok-week','Weekly',{tightest:true})]},
+  {id:'glm',name:'GLM Lite',kind:'Subscription',maker:'Z.ai',mark:'zai',tool:'Claude Code',state:'needs_key',needs_key:'ZAI_CODING_PLAN_KEY',fix:'key',groups:['glm'],workers:[],limits:[],
     note:'It needs the key ZAI_CODING_PLAN_KEY, and Spool has none.',about:'It runs inside Claude Code, pointed at Z.ai. Its terms allow only supported tools such as that.'},
-  {id:'openai',name:'OpenAI organization',kind:'API credit',maker:'OpenAI',mark:'openai',state:'unread',never_read:true,fix:'page',groups:[],workers:[],limits:[unread('openai-grant','Credit',{tightest:true})]},
+  {id:'openai',name:'OpenAI organization',kind:'Organization',maker:'OpenAI',mark:'openai',state:'unread',fix:'page',groups:[],workers:[],limits:[unread('openai-grant','Credit',{tightest:true})]},
 ]
 const all=[claude,codex,...more,duet,credit,here,...never]
 
@@ -253,7 +253,7 @@ test('what has no number says why, and one click does what helps',async({page})=
 
 test('nothing was read yet, and the pool says it once for each',async({page})=>{
   await page.setViewportSize({width:1280,height:860})
-  const blank=[claude,codex,...more].map(a=>({...a,state:'unread',never_read:true,fix:'refresh',limits:[unread('x','Weekly')]}) as Account)
+  const blank=[claude,codex,...more].map(a=>({...a,state:'unread',fix:'refresh',limits:[unread('x','Weekly')]}) as Account)
   const {pool,account}=await open(page,{accounts:[...blank,here]})
   await expect(headings(pool)).toHaveText(['Local models','Not read yet'])
   await expect(account('Claude subscription')).toHaveText('Claude subscriptionRead it now')

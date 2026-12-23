@@ -41,8 +41,8 @@ export type Limit = {id:string; name:string; state:'current'|'used_up'|'old'|'st
   only_for?:string[]; tightest?:boolean}
 /** What somebody pays for, was given or owns. The engine names it and its limits. */
 export type Account = {id:string; name:string; kind:string; maker?:string; mark?:string; tool?:string; about?:string; state:string; note?:string; paused_until?:number
-  /** Nobody ever read a number of it. What helps is one of these. */
-  never_read?:boolean; needs_key?:string; fix?:'key'|'turn_on'|'sign_in'|'refresh'|'offers'|'page'|'program'
+  /** What helps, where it is signed out or nobody ever read a number of it. */
+  needs_key?:string; fix?:'key'|'turn_on'|'sign_in'|'refresh'|'offers'|'page'|'program'
   free_reset?:{use_by:number;read_at:number}; groups:string[]; workers:string[]; limits:Limit[]; models?:Model[]}
 /** Whom a message is for: a worker, and what it is told where another model is asked for than its own. */
 export type Asked = {worker:string; pick?:{model:string;effort?:string;fast?:boolean}}

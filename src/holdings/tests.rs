@@ -129,8 +129,8 @@ fn every_account_and_limit_has_the_name_people_know() {
             "Devin | Subscription | Devin | Cognition | devin | Daily, Weekly",
             "GLM Lite | Subscription | Claude Code | Z.ai | zai | 5 hours, Weekly",
             "Claude Duet | Persistent agent | - | Anthropic | claude-duet | 24-hour credit, Weekly credit",
-            "Anthropic organization | API credit | - | Anthropic | anthropic | Credit",
-            "OpenAI organization | API credit | - | OpenAI | openai | Credit",
+            "OpenAI organization | Organization | - | OpenAI | openai | Credit",
+            "Anthropic organization | Organization | - | Anthropic | anthropic | Credit",
         ]
     );
     // Nobody has to know what `fable` means to see that it holds for one worker only.
@@ -435,7 +435,7 @@ fn a_dot_has_no_limit_to_read_and_says_what_counts_instead() {
         );
         assert_eq!(dot["state"], "no_limit");
         // It waits for no reading, so it does not stand among those that do.
-        for nothing in ["never_read", "note", "fix"] {
+        for nothing in ["note", "fix"] {
             assert!(dot[nothing].is_null(), "{nothing}: {dot:#}");
         }
         let about = dot["about"].as_str().unwrap();
@@ -598,7 +598,7 @@ fn an_account_nobody_can_use_says_why() {
 }
 
 #[test]
-fn what_was_never_read_comes_last_and_says_what_helps() {
+fn what_was_never_read_keeps_its_place_and_says_what_helps() {
     let mut glm = worker("glm", "glm");
     glm["env"] = json!(["HOME", "ZAI_CODING_PLAN_KEY"]);
     glm["disabled"] = json!(true);
@@ -637,34 +637,21 @@ fn what_was_never_read_comes_last_and_says_what_helps() {
         .collect()
     };
     // A count of Spool is no reading of the plan, and a computer that is off is no account.
-    let unread = [
-        "Antigravity | unread | refresh | -",
-        "Grok subscription | unread | page | -",
-    ];
-    let others = [
-        "Kimi | unread | program | -",
-        "Claude Duet | unread | offers | -",
-        "OpenAI organization | unread | page | -",
-    ];
     assert_eq!(
         rows(&[]),
         [
-            &[
-                "Codex subscription | ready | - | -",
-                "Anthropic organization | needs_key | key | ANTHROPIC_API_KEY",
-                "This computer | unchecked | - | -",
-            ][..],
-            &unread,
-            &["GLM Lite | needs_key | key | ZAI_CODING_PLAN_KEY"],
-            &others,
+            "Codex subscription | ready | - | -",
+            "Grok subscription | unread | page | -",
+            "Antigravity | unread | refresh | -",
+            "GLM Lite | needs_key | key | ZAI_CODING_PLAN_KEY",
+            "Kimi | unread | program | -",
+            "Claude Duet | unread | offers | -",
+            "OpenAI organization | unread | page | -",
+            "Anthropic organization | needs_key | key | ANTHROPIC_API_KEY",
+            "This computer | unchecked | - | -",
         ]
-        .concat()
     );
     let ready = rows(&["ANTHROPIC_API_KEY", "ZAI_CODING_PLAN_KEY"]);
-    assert_eq!(ready[1], "Anthropic organization | ready | - | -");
-    assert_eq!(ready[5], "GLM Lite | off | turn_on | -");
-    let list = accounts(&p, &l, NOW);
-    let last = |name| &one(&list, name)["never_read"];
-    assert_eq!(last("Grok subscription"), true);
-    assert!(last("Codex subscription").is_null());
+    assert_eq!(ready[7], "Anthropic organization | ready | - | -");
+    assert_eq!(ready[3], "GLM Lite | off | turn_on | -");
 }

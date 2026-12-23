@@ -20,9 +20,10 @@ const WEEK: u64 = 168 * HOUR;
 /// The end of January 8, 2027, in California.
 const DUET_OFFER: u64 = 1_799_481_600;
 /// In this order they are listed.
-const KINDS: [&str; 6] = [
+const KINDS: [&str; 7] = [
     "Subscription",
     "Persistent agent",
+    "Organization",
     "API credit",
     "API key",
     "Local model",
@@ -50,16 +51,16 @@ const KNOWN: [Known; 16] = [
     Known { ids: &["claude-duet", "duet"], name: "Claude Duet", maker: "Anthropic", mark: "claude-duet", tool: None, key: None },
     Known { ids: &["chatgpt-dot", "openai-dot", "dot"], name: "OpenAI Dot", maker: "OpenAI", mark: "chatgpt-dot", tool: None, key: None },
     Known { ids: &["codex", "chatgpt"], name: "Codex subscription", maker: "OpenAI", mark: "codex", tool: Some("Codex"), key: None },
-    Known { ids: &["antigravity", "agy", "google", "gemini"], name: "Antigravity", maker: "Google", mark: "antigravity", tool: Some("Antigravity"), key: None },
     Known { ids: &["grok"], name: "Grok subscription", maker: "xAI", mark: "grok", tool: Some("Grok Build"), key: None },
     Known { ids: &["devin", "devin-pro", "devin-max", "devin-included"], name: "Devin", maker: "Cognition", mark: "devin", tool: Some("Devin"), key: None },
+    Known { ids: &["antigravity", "agy", "google", "gemini"], name: "Antigravity", maker: "Google", mark: "antigravity", tool: Some("Antigravity"), key: None },
     Known { ids: &["glm", "zai"], name: "GLM Lite", maker: "Z.ai", mark: "zai", tool: Some("Claude Code"), key: Some("ZAI_CODING_PLAN_KEY") },
     Known { ids: &["cursor", "cursor-cli"], name: "Cursor", maker: "Cursor", mark: "cursor", tool: Some("Cursor"), key: None },
     Known { ids: &["copilot"], name: "GitHub Copilot", maker: "GitHub", mark: "github-copilot", tool: Some("GitHub Copilot"), key: None },
     Known { ids: &["kimi"], name: "Kimi", maker: "Moonshot AI", mark: "kimi", tool: Some("Kimi"), key: None },
     Known { ids: &["kiro", "kiro-cli"], name: "Kiro", maker: "AWS", mark: "kiro", tool: Some("Kiro"), key: None },
-    Known { ids: &["anthropic"], name: "Anthropic organization", maker: "Anthropic", mark: "anthropic", tool: None, key: Some("ANTHROPIC_API_KEY") },
     Known { ids: &["openai"], name: "OpenAI organization", maker: "OpenAI", mark: "openai", tool: None, key: Some("OPENAI_API_KEY") },
+    Known { ids: &["anthropic"], name: "Anthropic organization", maker: "Anthropic", mark: "anthropic", tool: None, key: Some("ANTHROPIC_API_KEY") },
     Known { ids: &["xai"], name: "xAI organization", maker: "xAI", mark: "xai", tool: None, key: Some("XAI_API_KEY") },
     Known { ids: &["openrouter"], name: "OpenRouter", maker: "OpenRouter", mark: "openrouter", tool: None, key: Some("OPENROUTER_API_KEY") },
 ];
@@ -83,9 +84,9 @@ fn known(id: &str) -> Option<(usize, &str)> {
 /// of that name. What runs out on it says which plan it is.
 fn plan<'a>(pool: &'a Pool, id: &'a str) -> Option<(usize, &'a str)> {
     let found = known(id)?;
-    let organization = KNOWN[found.0].tool.is_none() && KNOWN[found.0].key.is_some();
+    let by_key = KNOWN[found.0].tool.is_none() && KNOWN[found.0].key.is_some();
     match pool.groups.get(id) {
-        Some(group) if organization && group.billing == "subscription" => {
+        Some(group) if by_key && group.billing == "subscription" => {
             let mut windows = group.windows.iter();
             windows.find_map(|window| known(parts(window).0))
         }
@@ -323,9 +324,9 @@ struct Account<'a> {
     name: String,
     /// Whether the pool says what it is, and not only what draws from it.
     named: bool,
-    /// What has a number first. Then by kind, as in the table, and this computer
-    /// before others.
-    order: (bool, usize, usize, bool),
+    /// By what it is, then as in the table, and this computer before others. What
+    /// nobody read keeps its place.
+    order: (usize, usize, bool),
     row: Value,
 }
 
@@ -472,6 +473,7 @@ impl View<'_> {
         let model = |r: &Resource| r.follow.is_some() || r.argument(|a| a == "--model").is_some();
         let kind = match billing {
             _ if matches!(mark, Some("claude-duet" | "chatgpt-dot")) => "Persistent agent",
+            _ if row.is_some_and(|k| k.name.ends_with(" organization")) => "Organization",
             Some("credit") => "API credit",
             Some("api") => "API key",
             Some("local") if members.iter().any(|(_, r)| model(r)) => "Local model",
@@ -489,10 +491,11 @@ impl View<'_> {
             ("Persistent agent", _) => {
                 "When its credit is used up, Duet draws from the same Claude plan as chat and Claude Code. The offer was to end on January 8, 2027."
             }
-            ("API credit", _) => {
+            ("Organization", _) if billing == Some("api") => PAID,
+            ("API key", _) => PAID,
+            ("Organization" | "API credit", _) => {
                 "It pays for calls with an API key and is not part of a subscription."
             }
-            ("API key", _) => "Each call costs money. It is not part of a subscription.",
             ("Subscription", Some("claude-code")) => {
                 "Chat and Claude Code share this plan. Claude Duet draws from it too, once its own credit is used up."
             }
@@ -525,7 +528,6 @@ impl View<'_> {
             name,
             named,
             order: (
-                never,
                 KINDS.iter().position(|k| *k == kind).unwrap_or(KINDS.len()),
                 what.map_or(KNOWN.len(), |(n, _)| n),
                 place != Some(LOCAL),
@@ -534,7 +536,7 @@ impl View<'_> {
                 "id":id,"kind":kind,"maker":row.map(|k| k.maker),"mark":mark.or(provider),
                 "tool":row.and_then(|k| k.tool).filter(|_| kind == "Subscription"),
                 "about":(!about.is_empty()).then_some(about),"state":state,
-                "note":(!note.is_empty()).then_some(note),"never_read":never.then_some(true),
+                "note":(!note.is_empty()).then_some(note),
                 "needs_key":key,"fix":fix,
                 "paused_until":paused.filter(|_| state == "paused"),
                 "free_reset":offer.and_then(|offer| offer.free_reset(sha, self.at)),
@@ -625,6 +627,7 @@ impl View<'_> {
 }
 
 const OWN: &str = "own";
+const PAID: &str = "Each call costs money. It is not part of a subscription.";
 
 /// Spool's own limit for a group.
 fn own(group: &Value) -> Value {

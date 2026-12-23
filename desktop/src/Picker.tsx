@@ -97,7 +97,7 @@ export function Picker({app,state,asked,near,close}:{app:App;state:LayoutState;a
     const rows=(a.models??[]).flatMap(m=>row(a.id,a,m,asked.last.find(old=>old.m===m)?.way)).sort((x,y)=>Number(!!x.dim)-Number(!!y.dim)),more=rows.length-4
     if(!rows.length)continue
     // One that cannot answer at all is a single line at the end, which leads to what helps.
-    if(rows[0].dim)out.push({...rows[0],id:a.id,name:a.name,mark:a.mark??'local',note:resting(a)?standing(a,now,used):rows[0].note,run:helpFor(a)?()=>helpFor(a)![1](app,a):rows[0].run})
+    if(rows[0].dim)out.push({...rows[0],id:a.id,name:a.name,mark:a.mark??'local',note:resting(a)?standing(a,now,used):rows[0].note,run:helpFor(a)?()=>helpFor(a)![2](app,a):rows[0].run})
     else groups.push({name:a.name,a,rows:words.length||wide===a.id||more<2?rows:[...rows.slice(0,4),{id:a.id+'-more',name:more+' more models',dim:true,run:()=>{setWide(a.id);setAt(rows[4].id)}}]})
   }
   if(out.length)groups.push({name:'Cannot answer now',rows:out})
