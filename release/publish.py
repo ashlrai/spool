@@ -19,10 +19,10 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "release"))
 import changelog  # noqa: E402
-from spool_release import PLATFORMS, REPO, ReleaseError, api, check_versions, names, require, run  # noqa: E402
+from spool_release import PLATFORMS, REPO, ReleaseError, api, asset_names, check_versions, names, require, run  # noqa: E402
 
-# Two files per system, the source, the checksums and the provenance.
-ASSETS = 2 * len(PLATFORMS) + 3
+# What the build of each system leaves, the source, the checksums and the provenance.
+ASSETS = sum(len(asset_names("v0.0.0", target)) for target in PLATFORMS) + 3
 VERSIONED = ("Cargo.toml", "Cargo.lock", "desktop/src-tauri/Cargo.toml", "desktop/src-tauri/Cargo.lock",
              "desktop/src-tauri/tauri.conf.json", "desktop/package.json", "desktop/package-lock.json",
              "docs/releases.md")
