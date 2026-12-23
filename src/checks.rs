@@ -26,7 +26,7 @@ mod draft;
 pub(crate) const FILE: &str = "checks.json";
 const DAY: u64 = 86_400;
 /// Seconds for one of many tests in a quick look.
-const BRIEF: u64 = 15;
+const BRIEF: u64 = if cfg!(test) { 1 } else { 15 };
 const NAME: &str = "{name}";
 
 #[derive(clap::Args)]
@@ -93,7 +93,8 @@ pub(crate) struct Choice<'a> {
     /// One failure is enough. A check in `only` that is not there cannot fail.
     pub(crate) quick: bool,
     /// Only what waits for no shared build. One of many tests gets `BRIEF`, and
-    /// whose time is up does not count. Somebody else runs them all.
+    /// whose time is up does not count and is not started again. Somebody else
+    /// runs them all.
     pub(crate) light: bool,
 }
 
@@ -291,9 +292,18 @@ fn objects(repo: &Path) -> Result<PathBuf> {
 impl Source<'_> {
     fn git(&self, args: &[&str], input: &[u8], limit: usize) -> Result<Vec<u8>> {
         let mut cmd = transport::project_command(&self.repo, args)?;
-        cmd.env("GIT_INDEX_FILE", self.memory.join("index"))
-            .env("GIT_OBJECT_DIRECTORY", self.memory.join("objects"))
-            .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", &self.objects);
+        cmd.env(
+            "GIT_INDEX_FILE",
+            transport::for_git(&self.memory.join("index")),
+        )
+        .env(
+            "GIT_OBJECT_DIRECTORY",
+            transport::for_git(&self.memory.join("objects")),
+        )
+        .env(
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            transport::for_git(&self.objects),
+        );
         let out = transport::run(cmd, input, 300_000, limit)?;
         ensure!(out.success, "git {} failed", args[0]);
         Ok(out.stdout)
@@ -385,7 +395,11 @@ impl Source<'_> {
             #[cfg(unix)]
             if mode == "120000" {
                 use std::os::unix::ffi::OsStrExt;
-                let target = std::ffi::OsStr::from_bytes(body);
+                let target = Path::new(std::ffi::OsStr::from_bytes(body));
+                ensure!(
+                    stays_inside(dir, &to, target),
+                    "check symlink leaves its folder: {path}"
+                );
                 std::os::unix::fs::symlink(target, &to)?;
                 continue;
             }
@@ -400,6 +414,35 @@ impl Source<'_> {
         }
         Ok(())
     }
+}
+
+/// A link in a check folder may only name a place still inside that folder.
+#[cfg(unix)]
+fn stays_inside(root: &Path, link: &Path, target: &Path) -> bool {
+    if target.is_absolute() {
+        return false;
+    }
+    let mut held = Vec::new();
+    let Some(parent) = link.parent() else {
+        return false;
+    };
+    let Ok(rel) = parent.strip_prefix(root) else {
+        return false;
+    };
+    held.extend(rel.components());
+    for part in target.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if held.pop().is_none() {
+                    return false;
+                }
+            }
+            std::path::Component::Normal(name) => held.push(std::path::Component::Normal(name)),
+            std::path::Component::RootDir | std::path::Component::Prefix(_) => return false,
+        }
+    }
+    true
 }
 
 /// The files each file names. A name counts where it is written in full, or on
@@ -1126,6 +1169,8 @@ pub(crate) fn run_all(
         });
     }
     if light {
+        let short = |c: &Check| habits.get(&c.id).is_none_or(|h| h.seconds < BRIEF as f64);
+        checks.retain(|c| c.group.each.is_none() || short(c));
         let many = checks.iter_mut().filter(|c| c.group.each.is_some());
         many.for_each(|c| c.limit = c.limit.min(BRIEF));
     }
@@ -1200,6 +1245,10 @@ pub(crate) fn run_all(
                 .lock()
                 .expect("habits")
                 .insert(check.id.clone(), habit);
+        } else if light && late {
+            // How long it takes is not known, only that it is too long.
+            let mut habits = habits.lock().expect("habits");
+            habits.entry(check.id.clone()).or_default().seconds = check.group.seconds as f64;
         }
         Ok(Outcome {
             id: check.id.clone(),
@@ -1495,6 +1544,56 @@ mod tests {
     use super::*;
 
     #[test]
+    fn git_is_given_a_path_it_can_open() {
+        assert_eq!(transport::for_git(Path::new("repo")), Path::new("repo"));
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                transport::for_git(Path::new(r"\\?\C:\work\repo")),
+                Path::new(r"C:\work\repo")
+            );
+            assert_eq!(
+                transport::for_git(Path::new(r"\\?\UNC\host\share\repo")),
+                Path::new(r"\\host\share\repo")
+            );
+        }
+    }
+
+    #[test]
+    fn the_worktree_can_be_read_after_its_path_is_resolved() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("app");
+        let memory = dir.path().join("memory");
+        fs::create_dir(&repo).unwrap();
+        fs::write(repo.join("a.txt"), "a\n").unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(&repo)
+                .args([
+                    "-c",
+                    "user.name=Op",
+                    "-c",
+                    "user.email=op@localhost",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{args:?} {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&["init", "-q"]);
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "Start"]);
+        let tree = source(&repo, &memory).unwrap().tree(None).unwrap();
+        assert_eq!(tree.len(), 40);
+    }
+
+    #[test]
     fn patterns_stay_inside_folders_unless_told_otherwise() {
         let hit = |p: &str, f: &str| matches(p.as_bytes(), f.as_bytes());
         assert!(hit("src/*.rs", "src/main.rs") && !hit("src/*.rs", "src/a/b.rs"));
@@ -1594,6 +1693,41 @@ mod tests {
             (&said["status"], &said["ran"]),
             (&json!("passed"), &json!(1))
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_quick_look_waits_only_once_for_what_takes_too_long() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, memory) = (dir.path().join("app"), dir.path().join("memory"));
+        fs::create_dir(&repo).unwrap();
+        let group =
+            json!({"id":"many","each":"{name}.sh","run":["sh","{name}.sh"],"needs":["*.sh"]});
+        fs::write(
+            repo.join(FILE),
+            json!({"version":1,"groups":[group]}).to_string(),
+        )
+        .unwrap();
+        fs::write(repo.join("long.sh"), "sleep 3").unwrap();
+        fs::write(repo.join("short.sh"), "exit 1").unwrap();
+        assert!(
+            transport::project_git(&repo, &["init", "-q"], &[], None)
+                .unwrap()
+                .success
+        );
+        let look = |light| {
+            let choice = Choice {
+                light,
+                ..Choice::default()
+            };
+            let said = run_all(&repo, None, None, &memory, 2, choice).unwrap();
+            (said["checks"].clone(), said["status"].clone())
+        };
+        assert_eq!(look(true), (json!(2), json!("failed")));
+        assert_eq!(look(true), (json!(1), json!("failed")));
+        // A real run still has time for it.
+        fs::write(repo.join("short.sh"), "exit 0").unwrap();
+        assert_eq!(look(false), (json!(2), json!("passed")));
     }
 
     #[test]

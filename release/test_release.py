@@ -249,11 +249,18 @@ exit "$RESULT"
         self.assertIn("../tests/desktop_launch.py ${{ matrix.bundle }} --hosted-runner", text)
 
     def test_the_gate_waits_for_every_job_that_checks_a_change(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("ci_plan", release.ROOT / "tests/ci_plan.py")
+        ci_plan = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ci_plan)
         text = (release.ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         rows = re.findall(r"\{name: ([\w ]+), .*part: (\d)/(\d)", text)
-        count = len(re.search(r"part: \[(.*?)\]", text)[1].split(","))
+        for shard in ci_plan.LINUX_SHARDS:
+            k, n = shard["part"].split("/")
+            rows.append((shard["name"], k, n))
+        count = len(ci_plan.WINDOWS_PARTS)
         self.assertIn(f"tests/windows.py ${{{{ matrix.part }}}}/{count}", text)
-        rows += [(f"Windows {k}", k, count) for k in range(1, count + 1)]
+        rows += [(f"Windows {k}", k, count) for k in ci_plan.WINDOWS_PARTS]
         self.assertEqual(release.REQUIRED_CI, {name for name, *_ in rows})
         # No share of the checks is left out.
         for where in ("Linux", "macOS", "Interface", "Windows"):

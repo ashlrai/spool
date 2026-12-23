@@ -1,9 +1,9 @@
 //! One operator view. Probe first, then take a single capacity snapshot for
 //! the queue, workers, coupled actions and next-hour estimates.
 use crate::{
-    Permissions, access, health, holdings, integrations, meter,
+    Permissions, health, holdings, integrations, meter,
     models::{name, pick},
-    pace, queue, report, show,
+    pace, queue, report, show, sign_ins,
     spec::{Map, Pool},
     store::{Ledger, now},
     upkeep,
@@ -203,7 +203,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let mut workers = Map::new();
     let mut available = Map::new();
     let mut disabled = Map::new();
-    let signed_out = access::signed_out(pool, state);
+    let signed_out = sign_ins::needed(pool, &ledger);
     let mut accounts = holdings::list(
         pool,
         &ledger,
@@ -316,9 +316,8 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         "actions":pool.actions,"eligible_actions":actions,"mix":mix,"next":next,"message":message,
         "updates":upkeep::tools::waiting(state, pool),
     });
-    for (id, row) in snapshot["windows"].as_object_mut().into_iter().flatten() {
-        // Whether Spool reads it, or waits until another program does.
-        row["reads"] = json!(meter::collected(pool, id));
+    if let Some(failed) = usage.get("failed") {
+        snapshot["failed"] = failed.clone();
     }
     snapshot["queue"] = queue;
     if !opts.jobs {

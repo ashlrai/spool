@@ -1474,24 +1474,40 @@ fn sign_ins(at: u64) -> Value {
 }
 
 #[test]
-fn status_tells_who_must_sign_in_and_how_many_updates_wait() {
+fn status_tells_how_many_updates_wait() {
     let p = Pool::new();
     let status = p.ok(&["status"]);
     assert_eq!(status["updates"], 0);
     assert_eq!(status["workers"]["cli"]["signed_out"], false);
-    let mut data = sign_ins(p.now);
-    data["providers"]["devin"]["state"] = json!("signed_out");
-    write(&p.cache("access", "local"), data.to_string());
     write(&p.cache("software", "local"), software(p.now).to_string());
     write(&p.cache("software", PEER), software(p.now).to_string());
-    let status = p.ok(&["status"]);
-    assert_eq!(status["updates"], 2);
-    assert_eq!(status["workers"]["cli"]["signed_out"], true);
-    assert_eq!(status["workers"]["remote"]["signed_out"], false);
-    // An old answer says nothing about now.
-    data["observed_at"] = json!(p.now - DAY);
-    write(&p.cache("access", "local"), data.to_string());
-    assert_eq!(p.ok(&["status"])["workers"]["cli"]["signed_out"], false);
+    assert_eq!(p.ok(&["status"])["updates"], 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn status_tells_who_must_sign_in_until_the_tool_says_that_somebody_did() {
+    let p = Pool::new();
+    let mut data = sign_ins(p.now);
+    for (state, out) in [
+        ("signed_out", true),
+        ("unknown", true),
+        ("signed_in", false),
+    ] {
+        let evidence = if state == "unknown" {
+            "unavailable"
+        } else {
+            "status"
+        };
+        data["providers"]["devin"] = json!({"state":state,"evidence":evidence});
+        p.stub("python3", &data);
+        p.ok(&["access", "--refresh"]);
+        // It is known without the report, which counts for a quarter of an hour.
+        fs::remove_file(p.cache("access", "local")).unwrap();
+        let workers = &p.ok(&["status"])["workers"];
+        assert_eq!(workers["cli"]["signed_out"], out, "{state}");
+        assert_eq!(workers["remote"]["signed_out"], false);
+    }
 }
 
 #[cfg(unix)]

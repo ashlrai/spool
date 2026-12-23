@@ -205,6 +205,26 @@ test('the keyboard and a finger open the same tooltip',async({page})=>{
   await expect(tip).toBeVisible()
 })
 
+test('a dot has no limit to show, and says what is free and what is not',async({page})=>{
+  await page.setViewportSize({width:1280,height:860})
+  const dot:Account={id:'chatgpt-dot',name:'OpenAI Dot',kind:'Persistent agent',maker:'OpenAI',mark:'chatgpt-dot',state:'no_limit',groups:['dot'],workers:[],limits:[],
+    about:'Talking to it takes nothing from the limits of ChatGPT.'}
+  const {pool,account,tip}=await open(page,{accounts:[claude,duet,dot,...never]})
+  await expect(headings(pool)).toHaveText(['Subscriptionsleftresets','Persistent agents','Not read yet'])
+  await expect(account('OpenAI Dot')).toHaveText('OpenAI Dotno limit for conversations')
+  // It stands alone below the name, so it begins like a sentence.
+  expect(await account('OpenAI Dot').locator('small').evaluate(e=>getComputedStyle(e,'::first-letter').textTransform)).toBe('uppercase')
+  expect(await cutOff(pool.locator('.account b,.account small'))).toEqual([])
+  await account('OpenAI Dot').hover()
+  await expect(tip).toContainText('Persistent agent from OpenAI')
+  await expect(tip).toContainText('takes nothing from the limits of ChatGPT')
+  await shot(page,'tooltip-dot')
+  // One line has no room for it, and "no limit" alone would not be true.
+  await pool.getByRole('button',{name:'Arrange the resource pool'}).click()
+  await page.getByRole('button',{name:'One line'}).click()
+  await expect(account('OpenAI Dot')).toHaveText('OpenAI Dot')
+})
+
 test('what has no number says why, and one click does what helps',async({page})=>{
   await page.setViewportSize({width:1280,height:1000})
   const {pool,account,tip}=await open(page,{accounts:[{...claude,state:'unread',limits:claude.limits.map(({id,name,tightest})=>({...unread(id,name),tightest,help:undefined}))},{...codex,state:'signed_out',fix:'sign_in'},...never],

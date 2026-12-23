@@ -179,6 +179,54 @@ fn jobs_wait_for_a_busy_agent_that_would_still_be_first() {
 }
 
 #[test]
+fn what_the_loop_writes_starts_at_once_on_a_free_plan() {
+    // Who gets the second job while the quick one is busy.
+    let second = |family: &str, priority: &str, billing: &str, slow: &[bool]| {
+        let f = Fleet::new(&["slow", "quick"]);
+        let path = f.root().join("pool.json");
+        let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        pool["groups"]["slow"]["billing"] = json!(billing);
+        fs::write(&path, pool.to_string()).unwrap();
+        let quick = [("quick", 10, true), ("quick", 10, true)];
+        let slow = slow.iter().map(|passed| ("slow", 600, *passed));
+        f.remember(&quick.into_iter().chain(slow).collect::<Vec<_>>());
+        // Both the results and the jobs are of this kind.
+        let results = f.root().join(".spool/queue/results.jsonl");
+        let kind =
+            |text: String| text.replace(r#""family":"fix""#, &format!(r#""family":"{family}""#));
+        fs::write(&results, kind(fs::read_to_string(&results).unwrap())).unwrap();
+        for id in ["one", "two"] {
+            f.mission(id);
+            let mission = f.root().join("m.json");
+            fs::write(&mission, kind(fs::read_to_string(&mission).unwrap())).unwrap();
+            f.json(&["queue", "add", "m.json", "--id", id, "--priority", priority]);
+        }
+        fs::write(f.root().join("hold"), "").unwrap();
+        let mut work = f.command(&WORK).stdout(Stdio::null()).spawn().unwrap();
+        let job = f.until(&["queue", "status", "two"], |job| job["why"].is_string());
+        fs::remove_file(f.root().join("hold")).unwrap();
+        assert!(work.wait().unwrap().success());
+        let calls = f.calls();
+        assert!(calls.contains("one quick\n"), "{calls}");
+        let waited = job["why"].as_str().unwrap().starts_with("Waits for quick");
+        let who = if waited { "quick" } else { "slow" };
+        assert!(calls.contains(&format!("two {who}\n")), "{job} {calls}");
+        who
+    };
+    let (good, half) = (&[true; 2][..], &[true, true, true, false, false, false][..]);
+    assert_eq!(second("improve-rs", "0", "subscription", good), "slow");
+    assert_eq!(second("improve", "0", "subscription", half), "slow");
+    // Somebody waits for these: a person, and the change that a judge reads.
+    assert_eq!(second("fix", "0", "subscription", good), "quick");
+    assert_eq!(second("improve-rs", "1", "subscription", good), "quick");
+    // An agent that mostly fails would only make the work twice.
+    let bad = &[true, false, false, false, false][..];
+    assert_eq!(second("improve-rs", "0", "subscription", bad), "quick");
+    // A model of your own loses nothing when it rests.
+    assert_eq!(second("improve-rs", "0", "local", good), "quick");
+}
+
+#[test]
 fn a_job_stops_waiting_for_a_call_that_hangs() {
     let f = Fleet::new(&["slow", "quick"]);
     f.remember(&[("quick", 1, true), ("slow", 5, true)].repeat(2));
@@ -275,12 +323,92 @@ fn a_job_that_cannot_start_any_more_says_no_longer_what_it_waited_for() {
     f.until(&two, |job| job["why"].is_string());
     f.json(&["pool", "--off", "slow", "--off", "quick"]);
     let job = f.until(&two, |job| job["status"] == "blocked");
+    let nobody =
+        "Nobody can take this job now.\n  quick: quick is turned off\n  slow: slow is turned off";
     assert_eq!(
         (&job["reason"], &job["why"]),
-        (&json!("no_eligible_route"), &json!(null))
+        (&json!("no_eligible_route"), &json!(nobody))
+    );
+    // The list has no room for that, so it says where to read it.
+    assert_eq!(
+        f.json(&["queue", "status"])["more"],
+        "spool queue status ID"
     );
     fs::remove_file(f.root().join("hold")).unwrap();
     assert!(work.wait().unwrap().success());
+    let gone = f.json(&["queue", "cancel", "two"]);
+    assert_eq!(
+        (&gone["status"], &gone["why"]),
+        (&json!("cancelled"), &Value::Null)
+    );
+}
+
+#[test]
+fn if_nobody_can_take_a_job_those_who_are_on_say_why() {
+    let f = Fleet::new(&["a", "b", "template"]);
+    f.mission("job");
+    let off = |name: &str| {
+        f.change("pool.json", |pool| {
+            pool["resources"][name]["disabled"] = json!(true)
+        })
+    };
+    let refused = |args: &[&str]| {
+        let args = [&["plan", "m.json"], args].concat();
+        let out = f.command(&args).output().unwrap();
+        assert!(!out.status.success());
+        let said: Value = serde_json::from_slice(&out.stderr).unwrap();
+        said["error"].as_str().unwrap().to_owned()
+    };
+    off("template");
+    let ask = "requires --allow subscription";
+    assert_eq!(
+        refused(&[]),
+        format!("Nobody can take this job now.\n  a: {ask}\n  b: {ask}")
+    );
+    assert_eq!(
+        refused(&["--action", "b"]),
+        format!("b cannot take this job now: {ask}")
+    );
+    let allowed = ["--allow", "subscription"];
+    let plan = f.json(&[&["plan", "m.json"][..], &allowed].concat());
+    assert_eq!(plan["excluded"], json!({}));
+    off("b");
+    f.change("pool.json", |pool| {
+        pool["windows"] = json!({"week":{"kind":"observed","limit":100,"max_age_seconds":300}});
+        pool["groups"]["a"]["windows"] = json!(["week"]);
+    });
+    assert_eq!(
+        refused(&allowed),
+        "Nobody can take this job now.\n  a: missing observation for week\n\
+         spool usage --refresh says why a reading is missing."
+    );
+    // A job that asks for somebody by name learns that this one is off.
+    f.change("m.json", |m| m["allow_resources"] = json!(["b"]));
+    let on = "To switch one on, name it with spool init --connect in a new folder, or take \
+              \"disabled\" from it in pool.json.";
+    assert_eq!(
+        refused(&allowed),
+        format!(
+            "Nobody can take this job now.\n  a: outside mission allowlist: a\n  \
+             b: resource disabled: b\n{on}"
+        )
+    );
+    f.change("m.json", |m| m["allow_resources"] = json!([]));
+    // Here one is on, but every action also needs one that is not.
+    f.change("pool.json", |pool| {
+        pool["actions"]["a"]["readers"] = json!(["template"])
+    });
+    let said = refused(&allowed);
+    assert!(
+        said.starts_with("Nobody can take this job now.\n  a: resource disabled: template\n"),
+        "{said}"
+    );
+    off("a");
+    let said = refused(&allowed);
+    assert_eq!(
+        said,
+        format!("Every worker in the pool is switched off. {on}")
+    );
 }
 
 /// What a case changes in the pool and in the mission.
@@ -500,8 +628,8 @@ fn another_try_goes_back_to_its_agent_once_that_has_a_place() {
             });
         }
         fs::remove_file(f.root().join("hold-wrong")).unwrap();
-        // This answer takes a while too.
-        thread::sleep(Duration::from_secs(2));
+        // This answer takes a while too, but less long than "one" waits for it.
+        thread::sleep(Duration::from_secs(1));
         assert_eq!(f.calls(), "one mine\ntwo mine\n", "{how}");
         // While it is checked, a new job may have its agent. So keep that agent
         // until the check is over.
