@@ -20,6 +20,13 @@
     ]
   },
   {
+    "id": "load-the-delayed-preview",
+    "steps": [
+      {"args": ["press", "Load preview"], "contains": ["button \"Load preview\" disabled"]},
+      {"args": ["wait", "Preview ready"], "contains": ["button \"Preview ready\" @"]}
+    ]
+  },
+  {
     "id": "read-the-empty-order",
     "steps": [
       {"args": ["see"], "contains": ["window \"Shop\"", "text \"Empty\""]}

@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import hands
 
@@ -16,8 +16,30 @@ class WorkloadTests(unittest.TestCase):
         jobs = hands.load(hands.WORKLOAD)
         self.assertEqual([j["id"] for j in jobs],
                          ["add-an-order", "read-the-size-menu", "read-the-embedded-page",
-                          "read-the-empty-order", "find-the-last-item", "replace-the-order-summary",
+                          "load-the-delayed-preview", "read-the-empty-order", "find-the-last-item",
+                          "replace-the-order-summary",
                           "update-the-details-window", "cancel-an-order", "confirm-an-order"])
+
+    def test_delayed_preview_requires_the_loaded_control(self):
+        job = next(job for job in hands.load(hands.WORKLOAD)
+                   if job["id"] == "load-the-delayed-preview")
+        for reply, outcome in [
+            (("ok", 'button "Preview ready" @preview'), "ok"),
+            (("ok", ""), "missing_observation"),
+            (("command_failed", ""), "command_failed"),
+        ]:
+            with self.subTest(outcome=outcome):
+                call = Mock(side_effect=[
+                    ("ok", ""), ("ok", '+   button "Load preview" disabled'),
+                    reply, ("ok", ""),
+                ])
+                report = hands.measure([job], call)
+                self.assertEqual([args[0] for args, _ in call.call_args_list],
+                                 [["open"], ["press", "Load preview"],
+                                  ["wait", "Preview ready"], ["close"]])
+                self.assertEqual(report["passed"], int(outcome == "ok"))
+                self.assertEqual([step["outcome"] for step in report["jobs"][0]["steps"]],
+                                 ["ok", outcome])
 
     def test_rejects_empty_workloads_and_non_fixture_steps(self):
         with tempfile.TemporaryDirectory() as directory:

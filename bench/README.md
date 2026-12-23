@@ -146,15 +146,16 @@ of the Shop test app from `tests/hands.rs`:
 python3 -B bench/hands.py target/debug/spool /path/to/Demo.app
 ```
 
-The nine jobs in `hands-shop.json` are smoke cases, not the twenty-job target.
+The jobs in `hands-shop.json` are smoke cases, not the twenty-job target.
 They check the empty order, the size popup, the embedded page, finding the
 last item beyond the short view, adding and replacing an order summary,
 updating the details window, and cancelling and confirming in the sheet.
 The opt-in native test also checks that the Shop's second window shows
 updates from the main window, that cancelling in the Shop's confirmation
 sheet leaves the summary unchanged, and that confirming updates it.
-It also checks that Hands can wait for delayed page content loaded from
-local HTML, without a server.
+The benchmark and native test both press **Load preview** and wait for
+**Preview ready** in the embedded page. The fixture loads local HTML after
+two seconds, without a server; the benchmark counts time spent waiting.
 In a visible Shop window, drag **Sample parcel** onto **Drop here** to update
 the status. The native test checks the controls and sample payload handling,
 but does not move the pointer.
