@@ -349,6 +349,23 @@ class VaultTests(unittest.TestCase):
         # An earlier test may have loaded them already.
         self.assertLessEqual(load.call_count, 1)
 
+    def test_key_encodings_are_built_once_for_the_keys(self):
+        n = 0
+        real = vault.forms
+
+        def wrap(secret):
+            nonlocal n
+            n += 1
+            return real(secret)
+
+        vault.table.cache_clear()
+        with patch.object(vault, "forms", wrap):
+            for _ in range(10):
+                reply = self.ask(Authorization=TICKET)
+                self.assertEqual(reply.status, 200)
+                reply.read()
+        self.assertEqual(n, 2)
+
     def test_a_service_that_is_down_says_so_without_details(self):
         with patch.object(vault, "connect", side_effect=OSError(SECRET)):
             reply = self.ask(Authorization=TICKET)

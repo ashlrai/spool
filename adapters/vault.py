@@ -71,11 +71,17 @@ def forms(secret):
     return [form for form in found if len(form) >= 6]
 
 
+@functools.cache
+def table(pairs):
+    """Every encoding of these keys. A reply used to rebuild this for each header."""
+    return tuple((form, f"[{name}]".encode()) for name, secret in pairs for form in forms(secret.encode()))
+
+
 class Scrub:
     """Replace keys in a stream. Only an ending that may start a key waits."""
 
     def __init__(self, keys):
-        self.keys = [(form, f"[{k['name']}]".encode()) for k in keys for form in forms(k["secret"].encode())]
+        self.keys = table(tuple((k["name"], k["secret"]) for k in keys))
         self.rest = b""
 
     def feed(self, data, last=False):
