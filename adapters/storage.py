@@ -121,7 +121,7 @@ def opened():
     own = str(os.getpid()), key(os.stat("."))
     try:
         listed = set(open_on_mac() if MAC else open_on_linux())
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, ValueError):
         return None
     # A list that lacks this program itself cannot be trusted.
     return {item for pid, item in listed if pid != own[0]} if own in listed else None
@@ -133,11 +133,11 @@ def open_on_mac():
                          timeout=60).stdout
     pid = disk = None
     for line in out.decode("ascii", "replace").splitlines():
-        if line[0] == "p":
+        if line.startswith("p"):
             pid = line[1:]
-        elif line[0] == "D":
+        elif line.startswith("D"):
             disk = int(line[1:], 16)
-        elif line[0] == "i" and line[1:].isdigit():
+        elif line.startswith("i") and line[1:].isdigit():
             yield pid, (disk, int(line[1:]))
 
 
