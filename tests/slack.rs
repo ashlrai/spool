@@ -1046,4 +1046,24 @@ sys.exit(code)
         assert_eq!(f.call(&reconcile, "ok", 1), hold("sender_unbound"));
         assert!(!f.root.path().join("runtime/starts").exists());
     }
+
+    #[test]
+    fn a_reply_scan_on_a_delivered_followup_holds_without_starting_the_adapter() {
+        let f = Fixture::simulated();
+        let digest = f.followup();
+        let post = format!("post --sender {SENDER} --expect {digest}");
+        assert_eq!(f.call_for("next", &post, "ok", 0)["state"], "delivered");
+        let starts = fs::read_to_string(f.root.path().join("runtime/starts"))
+            .unwrap()
+            .lines()
+            .count();
+        assert_eq!(f.call_for("next", "replies", "ok", 1), hold("local_hold"));
+        assert_eq!(
+            fs::read_to_string(f.root.path().join("runtime/starts"))
+                .unwrap()
+                .lines()
+                .count(),
+            starts
+        );
+    }
 }
