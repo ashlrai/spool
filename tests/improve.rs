@@ -1668,6 +1668,8 @@ elif verb == "view":
     now["statusCheckRollup"] = [result(check, head) for check in json.loads((root / "ci").read_text())]
     fits = subprocess.run(["git", "-C", str(hub), "merge-tree", "--write-tree", "main", "spool/improve"], capture_output=True)
     now["mergeable"] = "CONFLICTING" if fits.returncode else "MERGEABLE"
+    if (root / "unknown").exists():
+        now["mergeable"] = "UNKNOWN"
     print(json.dumps(now))
 elif verb == "edit":
     now.update(title=argv[argv.index("--title") + 1], body=sys.stdin.read())
@@ -2193,9 +2195,17 @@ fn the_next_request_begins_right_after_a_merge() {
 #[cfg(unix)]
 #[test]
 fn a_request_is_merged_while_a_landing_is_checked() {
-    // What somebody else added to the project meanwhile can be in its way.
-    for (theirs, landed, overtaken) in [("", 2, 0), ("OTHER = 1\n", 1, 1)] {
+    // What somebody else added to the project meanwhile can be in its way. GitHub
+    // does not always know that yet.
+    for (theirs, known, landed, overtaken) in [
+        ("", true, 2, 0),
+        ("OTHER = 1\n", true, 1, 1),
+        ("OTHER = 1\n", false, 1, 1),
+    ] {
         let f = on_github();
+        if !known {
+            fs::write(f.root().join("unknown"), "").unwrap();
+        }
         // With the second change in, this waits until the first request is merged.
         let whole = "import code_, time\nend = time.time() + 20\n\
             while hasattr(code_, 'ANY') and '\"merge\"' not in open(CALLS).read():\n    \

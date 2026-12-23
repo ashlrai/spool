@@ -461,6 +461,18 @@ impl<'a> Hub<'a> {
         Ok(())
     }
 
+    /// Whether this commit no longer fits what they have there. GitHub works that
+    /// out only when asked, and again after each merge. Until then Git tells here.
+    fn clashes(&self, said: &Value, head: &str) -> Result<bool> {
+        if said != "UNKNOWN" {
+            return Ok(said == "CONFLICTING");
+        }
+        self.fetch_target()?;
+        let args = ["merge-tree", "--write-tree", &self.there(), head];
+        // It has no answer without that commit, or before Git 2.38.
+        Ok(self.tree.git(&args, &[])?.code == Some(1))
+    }
+
     /// Send the branch and open its pull request, or bring the open one up to date.
     fn send(&self, d: &mut Delivery) -> Result<()> {
         let branch = &self.tree.branch;
@@ -981,7 +993,8 @@ impl<'a> Hub<'a> {
             Some("OPEN") => {}
             _ => bail!("GitHub gave no state for the pull request"),
         }
-        if now["mergeable"] == "CONFLICTING" {
+        let head = now["headRefOid"].as_str().context("missing commit")?;
+        if self.clashes(&now["mergeable"], head)? {
             // Someone else's merge came in between. Checks do not even start.
             self.fetch_target()?;
             self.send(d)?;
