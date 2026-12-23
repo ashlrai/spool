@@ -211,9 +211,8 @@ def claude_shape_cases():
     init, reply, result = claude_completed("PRIVATE_STDERR")
     message = reply["message"]
     yield "event_shape", [init, {}, reply, result]
-    yield "event_kind", [init, dict(type="PRIVATE_KIND"), reply, result]
-    yield "event_system_status", [init, dict(type="system", subtype="status"), reply, result]
-    yield "event_system_other", [init, dict(type="system", subtype="PRIVATE_SUBTYPE"), reply, result]
+    yield "event_kind", [init, dict(type="user", message="PRIVATE_KIND"), reply, result]
+    yield "event_system_other", [init, dict(init), reply, result]
     yield "event_retry", [init, reply, dict(type="system", subtype="api_retry"), result]
     yield "event_rate_status", [
         init, dict(type="rate_limit_event", rate_limit_info=dict(status="PRIVATE_STATUS")), reply, result
@@ -321,6 +320,29 @@ class AdapterTests(unittest.TestCase):
                     self.invoke(name, "--allow-remote", "--model", "test", "--replace", *more)
                 )
 
+    def test_a_call_can_ask_for_an_effort_and_codex_for_its_fast_mode(self):
+        for name, extra, passed in [
+            ("claude", ["--effort", "max"], ["--effort", "max"]),
+            ("grok", ["--effort", "high"], ["--reasoning-effort", "high"]),
+            ("codex", ["--effort", "xhigh", "--fast"], ["-c", 'model_reasoning_effort="xhigh"', "-c", 'service_tier="fast"']),
+        ]:
+            with self.subTest(provider=name):
+                self.fake_cli(name, FAKE_CLI)
+                self.expect_ok(self.invoke(name, "--allow-remote", "--model", "test", *extra))
+                argv = json.loads((self.home / "called").read_text())[1]
+                at = argv.index("--model")
+                self.assertEqual(argv[at:at + 2 + len(passed)], ["--model", "test", *passed])
+                (self.home / "called").unlink()
+        # What a tool does not know, or could read as more than one word, never reaches it.
+        for name, *extra in [
+            ("agy", "--model", "gemini-test", "--effort", "high"),
+            ("claude", "--fast"),
+            ("codex", "--effort", 'high" x="'),
+            ("codex", "--effort", ""),
+        ]:
+            self.expect_failure(self.invoke(name, "--allow-remote", *extra))
+        self.assertFalse((self.home / "called").exists())
+
     @unittest.skipIf(worker.WINDOWS, "fake CLIs are scripts")
     def test_a_devin_model_that_ended_without_a_word_is_asked_once_more_in_its_session(self):
         (self.home / "trusted").mkdir()
@@ -393,7 +415,7 @@ else:
             ANTHROPIC_BASE_URL="https://example.invalid",
             ZAI_CODING_PLAN_KEY="glm-stub",
         )
-        args = SimpleNamespace(provider="claude", model=None, timeout=2, quota_events=False, replace=False, steps=worker.Steps(), reading=worker.Reading())
+        args = SimpleNamespace(provider="claude", model=None, effort=None, fast=False, timeout=2, quota_events=False, replace=False, steps=worker.Steps(), reading=worker.Reading())
         with (
             patch.dict(os.environ, self.env, clear=True),
             patch.object(sys, "platform", "darwin"),
@@ -423,7 +445,7 @@ else:
             lookup.assert_not_called()
 
     def test_invalid_macos_username_is_private_and_stops_before_dispatch(self):
-        args = SimpleNamespace(provider="claude", model=None, timeout=2, quota_events=True, replace=False)
+        args = SimpleNamespace(provider="claude", model=None, effort=None, fast=False, timeout=2, quota_events=True, replace=False)
         with (
             patch.dict(os.environ, self.env, clear=True),
             patch.object(sys, "platform", "darwin"),
@@ -481,6 +503,8 @@ if sys.stdin.readline():
                     response=json.dumps(ANSWER), usage=dict(total_tokens=123))
         final = dict(event="result", result=data)
         self.assertEqual(parse([user, done, final]), (data["response"], 123))
+        display = dict(event="PRIVATE_KIND")
+        self.assertEqual(parse([display, user, display, done, display, final]), (data["response"], 123))
         for bad in (
             [user, done], [user, final], [done, final], [user, user, done, final],
             [user, done, final, final], [user, done, final, done],
@@ -498,6 +522,7 @@ if sys.stdin.readline():
     def test_agy_replacements_after_strict_handshake(self):
         self.fake_cli("agy", """
 import json, os, sys
+print(json.dumps(dict(event="redraw")), flush=True)
 print(json.dumps(dict(event="init",conversation_id="c",init=dict(
     cwd=os.getcwd(), model="gemini-test", permission_mode="strict"))), flush=True)
 prompt = json.loads(sys.stdin.readline())["message"]["content"]
@@ -812,7 +837,6 @@ sys.exit({code})
             ("init_policy", [dict(init, mcp_servers=["x"]), reply, result]),
             *claude_shape_cases(),
             ("event_shape", [init, "null", reply, result]),
-            ("event_kind", [init, dict(type="user"), reply, result]),
             ("event_kind", [init, reply, result, result]),
             ("event_parent", [init, dict(reply, agent_id="PRIVATE_AGENT"), result]),
             ("event_error_flags", [init, dict(reply, message=dict(message, is_error=True)), result]),
@@ -910,10 +934,25 @@ sys.exit({code})
         for progress in (claude_progress(), claude_progress(1, 0, 0)):
             self.expect_stopped(self.invoke_claude_stream([init, progress, *rest]), "terminal")
 
-    def test_an_unknown_event_is_no_pause_even_before_a_quota_refusal(self):
+    def test_lines_for_a_display_cost_no_answer_and_no_pause(self):
+        # Claude Code 2.1.355 writes the first two of these, the first one before "init".
+        redraw = dict(type="system", subtype="ui_invalidate", event="ui.render")
+        status = dict(type="system", subtype="status", status="requesting")
+        unknown = dict(type="system", subtype="PRIVATE_SUBTYPE"), dict(type="PRIVATE_KIND")
+        init, reply, result = claude_completed(json.dumps(REPLACEMENT))
+        for stream in (
+            [redraw, init, reply, result], [redraw, redraw, init, status, reply, redraw, result, redraw],
+            [*unknown, init, *unknown, reply, *unknown, result, *unknown], [init, *[claude_progress()] * 400, reply, result],
+        ):
+            self.expect_ok(self.invoke_claude_stream(stream, code=0, replace=True), tokens=21)
+        self.expect_stopped(self.invoke_claude_stream([redraw, dict(init, tools=["x"]), reply, result], code=0), "init_policy")
+        self.expect_stopped(self.invoke_claude_stream([redraw, reply, result], code=0), "init_policy")
+        self.expect_stopped(self.invoke_claude_stream([redraw, status], code=0), "stream_decode")
+        # A refusal at the limit is a pause only while nothing says that more happened.
         init, *rest = claude_refusal()
-        unknown = dict(type="system", subtype="PRIVATE_SUBTYPE")
-        self.expect_stopped(self.invoke_claude_stream([init, unknown, *rest], code=1), "event_system_other")
+        self.expect_pause(self.invoke_claude_stream([redraw, init, status, *rest]))
+        for line in unknown:
+            self.expect_stopped(self.invoke_claude_stream([redraw, init, line, *rest]), "terminal")
 
     def test_a_missing_agent_a_deadline_and_too_much_output_say_so(self):
         args = ("claude", "--allow-remote", "--quota-events")
@@ -1438,6 +1477,17 @@ print("You are not authenticated.")
         self.observe("subscription", "unavailable", "signed_out", "grok", "--allow-remote")
         self.fake_cli("grok", 'print("You are logged in.")')
         self.observe("subscription", "available", "cli_present", "grok", "--allow-remote")
+
+    def test_the_free_check_of_grok_names_its_models_when_spool_asks(self):
+        rows = ["* grok-4.7 (default)", "- grok-4.7-build-fast", "- PRIVATE grok-4"]
+        text = "\n  ".join(["Default model: grok-4.7\n\nAvailable models:", *rows])
+        self.fake_cli("grok", f"print({text!r})")
+        # An older Spool would not know what to do with more than this.
+        self.observe("subscription", "available", "cli_present", "grok", "--allow-remote")
+        self.env["SPOOL_MODELS"] = "1"
+        said = json.loads(self.invoke("grok", "--allow-remote", "--probe").stdout)
+        first, fast = ({"model": name, "place": n} for n, name in enumerate(["grok-4.7", "grok-4.7-build-fast"]))
+        self.assertEqual(said["models"], {"default": first, "grok-4.7": first, "grok-4.7-build-fast": fast})
 
     @patch.dict(os.environ, {}, clear=True)
     def test_api_probe_reports_presence_only(self):

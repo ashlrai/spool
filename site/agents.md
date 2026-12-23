@@ -65,8 +65,11 @@ npx skills add ashlrai/spool
 In a pipe, Spool answers in JSON, and a wrong command says what to type instead.
 [How commands answer](../docs/protocol.md#how-commands-answer) has the exit codes.
 
-`spool mcp` is a local MCP server for the notes and requests of a team. It can start no
-work. The person [adds you to the team](../docs/team.md#connect-an-agent), and this prints
+`spool docs --find "use two accounts"` finds the place in the documentation that says how, and
+the commands for it. It needs no network.
+
+`spool mcp` is a local MCP server for the notes and requests of a team, and for these pages.
+It can start no work. The person [adds you to the team](../docs/team.md#connect-an-agent), and this prints
 the entry for your list of servers:
 
 ```sh

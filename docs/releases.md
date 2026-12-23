@@ -23,6 +23,12 @@ If there is no file for your computer, or it does not open, build Spool yourself
 [command line](start.md#1-install-it) takes one command, the
 [app](../desktop/README.md#run-from-source) three.
 
+## See what is new
+
+`spool changelog` shows what came since the version that worked on this computer before. If
+Spool does not know that one, it shows the newest changes. `spool changelog 0.1.9` shows one
+version and `--all` every one. They are the same as in [CHANGELOG.md](../CHANGELOG.md).
+
 ## What an update brings to your pool
 
 `spool init` puts scripts beside your `pool.json` that talk to agents and accounts. The
