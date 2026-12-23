@@ -368,7 +368,7 @@ fn a_leader_probes_a_rested_worker_even_when_jobs_cannot_use_it() {
     let f = Fixture::new();
     let job =
         json!({"groups":["paid"],"step":1,"role":"writer","total_units":1,"until":4102444800u64});
-    let ledger = json!({"pending":{"job":job},"off":["primary"],"rests":{
+    let ledger = json!({"spent":{},"pending":{"job":job},"off":["primary"],"rests":{
         "primary":{"calls":3,"since":1,"family":"lead","others":false,"until":1,"seconds":600}
     }});
     fs::create_dir_all(f.dir.path().join(".spool")).unwrap();
@@ -378,7 +378,7 @@ fn a_leader_probes_a_rested_worker_even_when_jobs_cannot_use_it() {
     let result = f.cli(&args, TURN, 0);
     assert_eq!(result["status"], "verified");
     assert_eq!(result["writer"], "primary");
-    assert_eq!(f.calls(), "primary.probe\nprimary\n");
+    assert_eq!(f.calls(), "primary.probe\nprimary.probe\nprimary\n");
     assert_eq!(f.read(".spool/capacity.json")["rests"], Value::Null);
 }
 

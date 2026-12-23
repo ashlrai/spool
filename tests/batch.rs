@@ -288,7 +288,7 @@ fn planning_a_batch_does_not_probe_a_worker_whose_rest_expired() {
     let state = batch.root().join(".spool");
     fs::create_dir(&state).unwrap();
     let capacity = state.join("capacity.json");
-    let ledger = json!({"rests":{
+    let ledger = json!({"spent":{},"pending":{},"rests":{
         "a":{"calls":3,"since":1,"family":"repair","others":false,"until":1,"seconds":600}
     }});
     fs::write(&capacity, ledger.to_string()).unwrap();
