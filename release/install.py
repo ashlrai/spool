@@ -223,40 +223,43 @@ def published(kind, target, tag=None, source=False):
         require(key in PARCEL["rows"], "not_sent")
         return PARCEL["rows"][key]
     wanted = tag
-    repository = api("")
-    require(repository.get("id") == REPO_ID and repository.get("full_name") == REPO
-            and repository.get("private") is False and repository.get("default_branch") == "main",
-            "unexpected_repository")
-    release = api("/releases/" + (f"tags/{wanted}" if wanted else "latest"))
-    if release is None:
-        return None
-    # A release that was withdrawn still says what somebody installed.
-    require(release["draft"] is False and (wanted or release["prerelease"] is False)
-            and release["published_at"], "not_stable")
-    tag = release["tag_name"]
-    tag_version(tag)
-    require(wanted in (None, tag), "tag_mismatch")
-    ref = api(f"/git/ref/tags/{tag}")
-    require(ref["ref"] == f"refs/tags/{tag}", "tag_mismatch")
-    obj = ref["object"]
-    if obj["type"] == "tag":
-        require(re.fullmatch("[0-9a-f]{40}", obj["sha"]), "invalid_metadata")
-        annotated = api("/git/tags/" + obj["sha"])
-        require(annotated["tag"] == tag, "tag_mismatch")
-        obj = annotated["object"]
-    require(obj["type"] == "commit" and re.fullmatch("[0-9a-f]{40}", obj["sha"]),
-            "tag_mismatch")
-    row = {"tag": tag, "sha": obj["sha"], "source": source}
-    for key, name in zip(("asset", "bundle"), names(kind, target, tag, source)):
-        items = [a for a in release["assets"] if a["name"] == name]
-        require(len(items) == 1 and items[0]["state"] == "uploaded", "asset_missing")
-        item = items[0]
-        maximum = (2 if key == "bundle" else 32 if source else 192) * MIB
-        require(type(item["size"]) is int and 0 < item["size"] <= maximum, "download_limit")
-        require(re.fullmatch("sha256:[a-f0-9]{64}", item["digest"] or ""), "digest_missing")
-        row[key] = item["digest"][7:]
-        row[key + "_size"] = item["size"]
-    return row
+    try:
+        repository = api("")
+        require(repository.get("id") == REPO_ID and repository.get("full_name") == REPO
+                and repository.get("private") is False and repository.get("default_branch") == "main",
+                "unexpected_repository")
+        release = api("/releases/" + (f"tags/{wanted}" if wanted else "latest"))
+        if release is None:
+            return None
+        # A release that was withdrawn still says what somebody installed.
+        require(release["draft"] is False and (wanted or release["prerelease"] is False)
+                and release["published_at"], "not_stable")
+        tag = release["tag_name"]
+        tag_version(tag)
+        require(wanted in (None, tag), "tag_mismatch")
+        ref = api(f"/git/ref/tags/{tag}")
+        require(ref["ref"] == f"refs/tags/{tag}", "tag_mismatch")
+        obj = ref["object"]
+        if obj["type"] == "tag":
+            require(re.fullmatch("[0-9a-f]{40}", obj["sha"]), "invalid_metadata")
+            annotated = api("/git/tags/" + obj["sha"])
+            require(annotated["tag"] == tag, "tag_mismatch")
+            obj = annotated["object"]
+        require(obj["type"] == "commit" and re.fullmatch("[0-9a-f]{40}", obj["sha"]),
+                "tag_mismatch")
+        row = {"tag": tag, "sha": obj["sha"], "source": source}
+        for key, name in zip(("asset", "bundle"), names(kind, target, tag, source)):
+            items = [a for a in release["assets"] if a["name"] == name]
+            require(len(items) == 1 and items[0]["state"] == "uploaded", "asset_missing")
+            item = items[0]
+            maximum = (2 if key == "bundle" else 32 if source else 192) * MIB
+            require(type(item["size"]) is int and 0 < item["size"] <= maximum, "download_limit")
+            require(re.fullmatch("sha256:[a-f0-9]{64}", item["digest"] or ""), "digest_missing")
+            row[key] = item["digest"][7:]
+            row[key + "_size"] = item["size"]
+        return row
+    except (AttributeError, KeyError, TypeError) as error:
+        raise Stop("invalid_metadata") from error
 
 
 def regular(path):

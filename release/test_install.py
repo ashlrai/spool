@@ -1544,6 +1544,24 @@ class UpdateTests(unittest.TestCase):
             self.assertEqual(updater.PARCEL["folder"], folder)
         self.assertEqual((folder / "asset.bin").read_bytes(), b"abcd")
 
+    def test_malformed_release_metadata_reports_invalid_metadata(self):
+        repo = {"id": updater.REPO_ID, "full_name": updater.REPO,
+                "private": False, "default_branch": "main"}
+        release = {"draft": False, "prerelease": False, "published_at": "2026-01-01T00:00:00Z",
+                   "tag_name": "v1.0.0", "assets": []}
+        ref = {"ref": "refs/tags/v1.0.0", "object": {"type": "commit", "sha": "a" * 40}}
+        cases = (
+            {"": []},
+            {"": repo, "/releases/latest": {}},
+            {"": repo, "/releases/latest": {**release, "assets": None}, "/git/ref/tags/v1.0.0": ref},
+            {"": repo, "/releases/latest": release, "/git/ref/tags/v1.0.0": {}},
+        )
+        for responses in cases:
+            with self.subTest(responses=responses), \
+                 patch.object(updater, "api", side_effect=responses.__getitem__):
+                with self.assertRaisesRegex(updater.Stop, "invalid_metadata"):
+                    self.app().run("check", None)
+
 
 if __name__ == "__main__":
     unittest.main()
