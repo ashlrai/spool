@@ -122,6 +122,9 @@ If the folder holds only a few files of a larger project, `--project` names the 
 repository to put them in, `--at` the commit and `--memory` a folder for what the
 tests build.
 
+If the test command fails with the change, Spool runs it once more in the same
+folder, reusing what it built. A timeout is reported without a retry.
+
 ## Let it run by itself
 
 ```sh
