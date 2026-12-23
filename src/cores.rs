@@ -235,7 +235,11 @@ fn wait(
         let allowed = allowed();
         // One test that hangs must not keep all others from starting.
         let need = cores.clamp(1, allowed.div_ceil(2));
+        let want = if short() { allowed } else { need };
         for n in 0..allowed {
+            if mine.len() >= want {
+                break;
+            }
             if mine.contains_key(&n) {
                 continue;
             }
@@ -245,7 +249,7 @@ fn wait(
             }
         }
         // Whoever has all of them is alone, and waiting would free no memory.
-        if mine.len() >= allowed || mine.len() >= need && !short() {
+        if mine.len() >= want {
             return Ok(mine.into_values().take(need).collect());
         }
         thread::sleep(Duration::from_millis(100));
@@ -414,5 +418,18 @@ mod tests {
         assert_eq!(told().as_deref(), Some("1"));
         drop(turn);
         assert_eq!(told(), None);
+    }
+
+    #[test]
+    fn wait_only_locks_the_cores_it_needs() {
+        let dir = tempfile::tempdir().unwrap();
+        let locks = wait(dir.path(), 1, || 32, || false).unwrap();
+        assert_eq!(locks.len(), 1);
+        let created = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| name != "door")
+            .count();
+        assert_eq!(created, 1);
     }
 }

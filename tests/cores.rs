@@ -327,3 +327,21 @@ fn waiting_check_tells_how_to_skip_the_wait_or_raise_the_limit() {
     assert!(told.contains("--jobs"), "{told}");
     assert!(told.contains("spool compute --cores"), "{told}");
 }
+
+#[test]
+fn a_single_check_only_creates_the_core_locks_it_needs() {
+    let place = Place::new();
+    fs::remove_file(place.path("app/b.txt")).unwrap();
+    let all = std::thread::available_parallelism().unwrap().get();
+    place.json("pool", &["compute", "--cores", &all.to_string()]);
+    assert_eq!(place.json("app", &["check", "--all"])["ran"], 1);
+    let locks = fs::read_dir(place.path("cache/spool/cores"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|name| name != "door")
+        .count();
+    assert!(
+        locks <= all.div_ceil(2),
+        "created {locks} core lock files for {all} allowed cores"
+    );
+}
