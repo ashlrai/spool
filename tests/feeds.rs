@@ -681,6 +681,20 @@ fn persisted_clean_verdicts_after_the_first_target_are_shared_across_feeds() {
 }
 
 #[test]
+fn symlinked_discovery_clean_dir_is_rejected() {
+    let d = Fixture::new();
+    d.profile("one", &["a"], 2);
+    d.write("a", "good");
+    let outside = d.0.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    let queue = d.0.path().join(".spool/queue");
+    fs::create_dir_all(&queue).unwrap();
+    std::os::unix::fs::symlink(&outside, queue.join("discovery-clean")).unwrap();
+    d.invoke(&["work", "--feed", "a=one"], 2);
+    assert!(!outside.join("a.json").exists());
+}
+
+#[test]
 fn symlinked_discovery_dir_names_the_path_and_the_way_forward() {
     let d = Fixture::new();
     d.profile("one", &["a"], 2);

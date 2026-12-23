@@ -98,6 +98,16 @@ pub(in crate::queue) fn prepare<'a>(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.into()),
     }
+    let clean_dir = q.dir.join("discovery-clean");
+    match clean_dir.symlink_metadata() {
+        Ok(meta) => ensure!(
+            meta.is_dir(),
+            "discovery clean cache {} is not a directory; remove it or replace it with a real directory",
+            clean_dir.display()
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
     let mut new = vec![];
     for feed in &mut feeds {
         let path = dir.join(format!("{}.json", feed.scanner.opts.id));
