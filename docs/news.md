@@ -77,25 +77,33 @@ Add `--fixes` to look up the matched advisories. Each finding then includes a
   that it is absent from the lockfile.
 - `unavailable`: the advisory could not be read or did not describe that package.
 
-## Test one npm repair
+## Test npm repairs
 
 ```sh
 spool news repair path/to/project example-package GHSA-xxxx-yyyy-zzzz 1.2.3
+spool news repair path/to/project --all
 ```
 
-Pick a package, advisory and exact fixed version from `advisories --fixes`.
+Pick a package, advisory and exact fixed version from `advisories --fixes`, or
+use `--all` to find and try repairs for every eligible direct pin.
 This opt-in step needs Git and npm on Linux or macOS. It uses the project's
 committed files, without touching its checkout. The npm project may be inside
-a larger Git repository. It supports one exact direct
-public npm dependency or dev dependency in a standalone project with a version
+a larger Git repository. It supports exact direct public npm dependencies
+and dev dependencies in a standalone project with a version
 3 lockfile. It checks both versions with OSV and rejects a pin that would
 change another dependency. Installation scripts are disabled; run this only
 on a project whose own `npm test` command you trust.
 
-The result reports the test exit code and the number of tested repairs (zero
-or one). Only a passing test returns the patch. Nothing is applied, committed,
-queued, opened as a pull request or merged. This proves one candidate locally;
-it does not yet feed repairs into an `improve.json` area.
+`--all` groups advisories by vulnerable pin. Each candidate is checked against
+OSV and tested on the same committed baseline, independently of other fixes.
+The report includes at most one passing patch per pin and counts those patches
+as `tested_repairs`. If OSV lists no fixed version, it reports that and suggests
+removing or replacing the dependency; unavailable fix evidence and failed
+attempts are reported separately. A patch that passes alone is not proof that
+it works in combination with the other patches.
+
+Nothing is applied, committed, queued, opened as a pull request or merged.
+This does not yet feed repairs into an `improve.json` area.
 
 ## Have it read for you
 
