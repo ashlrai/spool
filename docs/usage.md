@@ -115,21 +115,24 @@ Antigravity          A job takes at most about 0.04% of Antigravity's week, from
                      jobs.
 OpenAI organization  A job costs about $0.12, from 7 jobs.
 This computer        A job keeps the computer busy for about 15 min, from 13 jobs. Its
-                     model server held 18.0 GB of memory. The size on disk is not known.
+                     model server held 22.4 GB of memory. The model takes 37.0 GB on
+                     disk.
 ```
 
 - **A plan** gives a share of its longest limit. It comes from the readings before and
   after the jobs. You may use the same plan meanwhile, so a job took at most that much.
   Fewer than five jobs say too little.
 - **An API key or a credit** gives money, at the [prices of the maker](analytics.md).
-- **A model on your own computer** gives the time it kept the computer busy, and the
-  memory that its server held. Spool does not know how much power it took.
+- **A model on your own computer** gives the time it kept the computer busy, the memory
+  that its server held, and the space it takes on the disk once a shift or
+  [`spool storage`](storage.md#see-what-local-models-take) has seen it. Spool does not
+  know how much power it took.
 
 These are averages of the last two weeks. What nobody measured is not known, and the
 account says that. In `spool usage` and `spool status` as JSON it is `cost` of each
 account: `says` is the sentence, and beside it stand `jobs`, `percent_per_job` with its
-`limit`, `micro_usd_per_job`, `seconds_per_job` and `memory_bytes`, as far as they are
-known. For a plan the money is what the job would have cost at API prices.
+`limit`, `micro_usd_per_job`, `seconds_per_job`, `memory_bytes` and `disk_bytes`, as far
+as they are known. For a plan the money is what the job would have cost at API prices.
 
 ## Limits of your own
 
@@ -241,18 +244,21 @@ tell Spool once:
 
 ```sh
 spool credit anthropic --left 180 --of 200 --ends 2030-01-20 --monthly
-spool credit openai --left 0 --of 300 --ends 2030-02-01
+spool credit openai --left 0 --of 300 --monthly --next 400
 spool credit anthropic --left 180 --of 200 --ends 2030-01-20 --monthly \
   --blocked-until 2030-01-01 --because "its own spending limit"
 ```
 
 - `--ends` is the last day. Spool stops when that day begins in UTC, which can be more than
   a day before the credit ends. For the exact time, write it in UNIX seconds. If there are
-  several credits, name the one that ends first.
-- `--monthly` says that a new one comes when this one ends. Then its row in the pool says so,
-  until you enter it.
+  several credits, name the one that ends first. It may be missing if nothing is left.
+- `--monthly` says that a new one comes when this one ends, or with the next month if no end
+  is known. `--next` is how much it is, if it differs. When it has come, its row in the pool
+  says so until you enter it.
 - `--blocked-until` is for a page that says you reached a limit of the organization. Until
   then no call goes there, also if there is credit.
+
+In the app, press the row of the organization in the pool.
 
 From then on Spool takes off what its own calls cost at the prices of the provider, and
 says "about". It cannot see what other programs use. Say it again whenever you look.

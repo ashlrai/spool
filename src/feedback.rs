@@ -96,6 +96,13 @@ impl Feedback {
             edited.all(|path| m.writable.contains(path)),
             "invalid proposal checkpoint"
         );
+        if !rec.looked.is_empty() {
+            let told = crate::lead::told(m, rec);
+            return Ok(Self {
+                reader: told.clone(),
+                writer: told,
+            });
+        }
         let (prior, previous) = last.map_or((0, None), |(n, reply)| (n, Some(&reply.edits)));
         let ids = rec.hint_ids.get(&prior).map_or(&[][..], Vec::as_slice);
         if m.verify_hints.is_empty() {
@@ -185,8 +192,11 @@ impl Feedback {
                 (fuller.to_string().len() <= LIMIT).then_some(fuller)
             };
             let names = edits.keys().collect::<Vec<_>>();
+            let plan = rec.events.first();
+            let as_before = plan.is_some_and(|plan| plan["detail"]["as_before"] == true);
+            let diff = || changed(files, edits).filter(|_| !as_before);
             let mut told = fits("previous_edits", json!(edits))
-                .or_else(|| fits("previous_diff", json!(changed(files, edits)?)))
+                .or_else(|| fits("previous_diff", json!(diff()?)))
                 .or_else(|| fits("previous_edits_omitted", json!(names)))
                 .unwrap_or_else(|| message.clone());
             writer = with_earlier(rec, prior, edits, told.to_string(), |earlier| {

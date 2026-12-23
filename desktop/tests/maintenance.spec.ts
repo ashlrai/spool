@@ -58,7 +58,11 @@ function factory(){
   const kept=(freed=0)=>({leftovers:false,since:now-7200,grew:{checks:3*gb,work:-gb},look:{version:1,observed_at:now,complete:true,busy:false,
     refused:{'~/old':'is not there'},kinds:{checks:{items:9,bytes:23*gb,removable:20*gb,freed},caches:{items:0,bytes:0,removable:0,freed:0},
       work:{items:2,bytes:gb,removable:gb,freed:0},leftovers:{items:80,bytes:210*gb,removable:36*gb,freed:0}}}})
-  const stores={local:kept(),studio:kept(),offline:{leftovers:false,look:null}}
+  const resting={memory_bytes:null,used_at:null,used_by:[] as string[]}
+  const ofOwn=[{...resting,name:'qwen:35b',keeper:'Ollama',bytes:34*gb,memory_bytes:21*gb,used_at:now-7200,used_by:['qwen'],removal:'ollama rm qwen:35b'},
+    {...resting,name:'maker/coder-30b-instruct-4bit',keeper:'Hugging Face',bytes:15*gb,removal:'hf cache rm model/maker/coder-30b-instruct-4bit'},
+    {...resting,name:'Earlier prompts',keeper:'oMLX',bytes:16*gb,removal:'delete the SSD cache in the dashboard of oMLX'}]
+  const stores={local:{...kept(),models:ofOwn},studio:kept(),offline:{leftovers:false,look:null}}
   const compute={...header,machines:{local:machine,studio:{...machine,sample:sample(130),trend:[sample(130)],workers:[],fresh:false}} as Record<string,object>,
     spool:{cores_in_use:5,cores_allowed:6,cores_left:2,work_waits:true}}
   const calls:Operation[]=[]
@@ -199,7 +203,7 @@ test('model checks bind a single reviewed channel candidate and leave public lis
   expect(fixture.calls.some(c=>c.op==='models'&&c.qualify)).toBe(false)
   await review.click()
   await button(page,'Start the check').click()
-  await expect(page.getByText('Codex · Passed · 1 unit')).toBeVisible()
+  await expect(page.getByText('Codex: Passed, 1 unit')).toBeVisible()
   await expect(channel).toContainText('New modelNone')
   await expect(review).toHaveCount(0)
   expect(fixture.calls.filter(c=>c.op==='models'&&c.qualify)).toEqual([qualify])
@@ -645,6 +649,15 @@ test('storage tells what takes the space and frees it on one computer when asked
   await expect(studio.getByRole('row',{name:/^What others left/})).toContainText('210 GiB')
   await expect(page.getByText('Not searched: ~/old is not there.')).toHaveCount(2)
   await expect(page.getByText('"storage": {"studio": {"leftovers": true}}')).toBeVisible()
+  const models=page.getByRole('table',{name:/^Local models of/})
+  await expect(models).toHaveCount(1)
+  await expect(models.getByRole('row')).toHaveText(['Local modelSize',
+    'qwen:35bOllama, 21 GiB of memory while it runs, last worked 2h 0m ago34 GiB',
+    'maker/coder-30b-instruct-4bitHugging Face, not used. To remove it: hf cache rm model/maker/coder-30b-instruct-4bit15 GiB',
+    'Earlier promptsoMLX, not used. To remove it: delete the SSD cache in the dashboard of oMLX16 GiB'])
+  await expect(page.getByText('What the pool does not use takes 31 GiB. Spool never removes a model.')).toBeVisible()
+  await models.scrollIntoViewIfNeeded()
+  await shot(page,'storage-models')
   await page.getByText(/Could not be read/).scrollIntoViewIfNeeded()
   await shot(page,'storage')
   // What others left is not in the offer until the pool file allows it.
@@ -687,13 +700,13 @@ test('a queue with thousands of jobs shows the newest and more on request',async
   await page.goto('/')
   await visit(page,'Work queue')
   const rows=page.locator('table.jobs tbody tr')
-  await expect(rows).toHaveCount(50)
+  await expect(rows).toHaveCount(25)
   await expect(rows.first()).toContainText('job-0')
   await button(page,'Show 50 more').click()
-  await expect(rows).toHaveCount(100)
+  await expect(rows).toHaveCount(75)
   // Another view of the list starts at its top again.
   await page.getByRole('button',{name:/^Verified/}).click()
-  await expect(rows).toHaveCount(50)
+  await expect(rows).toHaveCount(25)
   await expect(rows.first()).toContainText('job-1')
 })
 

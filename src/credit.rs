@@ -4,6 +4,7 @@
 use crate::{
     holdings, integrations, meter,
     prices::{Used, cost, day},
+    quota::month,
     report::countdown,
     show::{plain, usd},
     spec::{Pool, Resource},
@@ -25,11 +26,16 @@ pub(crate) struct Credit {
     /// In millionths of a dollar, without what calls cost since somebody said it.
     left: u64,
     of: u64,
-    pub(crate) ends_at: u64,
+    /// Nobody knows it if nothing is left.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ends_at: Option<u64>,
     said_at: u64,
     /// Whether the next one comes when this one ends.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     monthly: bool,
+    /// How much that one is, if it is not as much as this one was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    next: Option<u64>,
     /// Until when its provider refuses every call, and why.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     blocked: Option<(u64, String)>,
@@ -89,7 +95,8 @@ impl Credit {
         if let Some(until) = self.blocked_until(at) {
             bail!("{id} is blocked for another {}", countdown(until - at));
         }
-        ensure!(at + LONGEST < self.ends_at, "{id} ends before a call would");
+        let lasts = self.ends_at.is_none_or(|end| at + LONGEST < end);
+        ensure!(lasts, "{id} ends before a call would");
         let most = most(r, at)?;
         let left = self.left.checked_sub(most);
         self.left = left.with_context(|| format!("{id} may not cover another call"))?;
@@ -114,6 +121,7 @@ impl Credit {
         json!({
             "left_micro_usd":self.left,"of_micro_usd":self.of,"said_at":self.said_at,
             "counted":self.counted,"monthly":self.monthly,
+            "next_micro_usd":self.monthly.then(|| self.next.unwrap_or(self.of)),
             "blocked_until":blocked.map(|(until, _)| until),"blocked_by":blocked.map(|(_, why)| why),
         })
     }
@@ -160,12 +168,16 @@ pub struct Options {
     /// How much it was at first.
     #[arg(long, value_name = "DOLLARS", value_parser = dollars)]
     of: Option<u64>,
-    /// Its last day, or a UNIX time. Spool uses it until that day begins in UTC.
+    /// Its last day, or a UNIX time. Spool uses it until that day begins in UTC. It may be
+    /// missing if nothing is left.
     #[arg(long, value_name = "DAY", value_parser = moment)]
-    ends: u64,
+    ends: Option<u64>,
     /// The next one comes when this one ends.
     #[arg(long)]
     monthly: bool,
+    /// How much the next one is, if it is not as much as this one was.
+    #[arg(long, value_name = "DOLLARS", value_parser = dollars, requires = "monthly")]
+    next: Option<u64>,
     /// The provider refuses every call until then.
     #[arg(long, value_name = "DAY", value_parser = moment)]
     blocked_until: Option<u64>,
@@ -181,6 +193,7 @@ pub fn run(options: Options, pool: &Pool, state: &Path) -> Result<Value> {
         of,
         ends,
         monthly,
+        next,
         blocked_until,
         because,
     } = options;
@@ -200,7 +213,13 @@ pub fn run(options: Options, pool: &Pool, state: &Path) -> Result<Value> {
         })?;
     let (at, of) = (now(), of.unwrap_or(left));
     ensure!(of > 0 && left <= of, "--left cannot be more than --of");
-    ensure!(ends > at, "it has ended");
+    ensure!(ends.is_some() || left == 0, "--ends is missing");
+    // Its page may say no end of what is used up. The next one then comes with the next month.
+    let ends = match ends {
+        None if monthly => Some(month(at)?.1),
+        ends => ends,
+    };
+    ensure!(ends.is_none_or(|end| end > at), "it has ended");
     let because = because.map(|text| plain(&text)).unwrap_or_default();
     ensure!(
         because.chars().count() <= 120,
@@ -212,17 +231,26 @@ pub fn run(options: Options, pool: &Pool, state: &Path) -> Result<Value> {
         ends_at: ends,
         said_at: at,
         monthly,
+        next,
         blocked: blocked_until.map(|until| (until, because)),
         held: 0,
         counted: false,
     };
     let mut text = format!(
-        "{}: {} of {} left, ends in {}.",
+        "{}: {} of {} left",
         holdings::called(pool, id),
         usd(left),
         usd(of),
-        countdown(ends - at)
     );
+    let end = ends.map(|end| countdown(end - at));
+    text += &match end {
+        Some(end) if left > 0 => format!(", ends in {end}."),
+        Some(end) if monthly => format!(
+            ". The next one is {} and comes in {end}.",
+            usd(next.unwrap_or(of))
+        ),
+        _ => ".".into(),
+    };
     if let Some(until) = credit.blocked_until(at) {
         text += &format!(" Blocked for another {}.", countdown(until - at));
     }
@@ -248,9 +276,10 @@ mod tests {
         let entered = |left, said_at| Credit {
             left,
             of: 9_000_000,
-            ends_at: 1_800_000_000,
+            ends_at: Some(1_800_000_000),
             said_at,
             monthly: false,
+            next: None,
             blocked: None,
             held: 0,
             counted: false,

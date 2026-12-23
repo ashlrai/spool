@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { ArrowUpRight, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, Laptop, Server, Terminal } from 'lucide-react'
+import { Check, ChevronDown, ChevronLeft, ChevronRight, Copy, Laptop, Server, Terminal } from 'lucide-react'
 import { useLasting } from './lasting'
 import { Brand } from './brands'
 import { PeerSetup } from './PeerSetup'
@@ -190,7 +190,7 @@ function SignIns({app,report:{data,error,busy}}:Props){
                 const value=result(m,s,app.now)
                 return <td key={id}>
                   <button className={'amCell '+value.tone} aria-pressed={s.id===service.id&&current[0]===id}
-                    aria-label={s.label+' · '+hostName(id)+' · '+value.name} title={value.detail}
+                    aria-label={s.label+', '+hostName(id)+', '+value.name} title={value.detail}
                     onClick={()=>pick({service:s,host:id})}>
                     <Dot tone={value.tone}/>{value.name}
                   </button>
@@ -219,13 +219,13 @@ function SignIns({app,report:{data,error,busy}}:Props){
             {routes.length?routes.map(route=>
               <button key={route.id} className="amRoute" aria-label={'Inspect '+route.id+' on '+hostName(route.host)}
                 onClick={()=>app.open({type:'agent',id:route.id})}>
-                <span><b>{route.label}</b>{!route.label.endsWith(' · '+hostName(route.host))&&<small>{hostName(route.host)}</small>}</span>
-                <small>{route.state}</small><ArrowUpRight size={14}/>
+                <span><b>{route.label}</b>{!route.label.endsWith(' '+hostName(route.host))&&<small>{hostName(route.host)}</small>}</span>
+                <small>{route.state}</small>
               </button>):starter?<div className="amStarter">
                 <p>No agent here uses it. A new factory can start with this account.</p>
                 <button className="btn" disabled={app.pendingOp||app.working} title={app.working?'Finish the active queue before switching factories.':undefined}
                   onClick={()=>app.open({type:'factory',starter})}>
-                  <Brand id={service.mark} size={20}/>Create factory with {service.label}<ArrowUpRight size={14}/>
+                  <Brand id={service.mark} size={20}/>Create factory with {service.label}
                 </button>
               </div>:<p>{outcome.works?'No agent here uses it.':'None is known to be signed in.'}</p>}
           </div>

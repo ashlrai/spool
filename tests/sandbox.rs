@@ -1,6 +1,10 @@
 //! Every check runs inside the sandbox that the pool names, and a sandbox that
 //! does not start costs nothing. A small stand-in writes down what it was given
 //! and runs the rest. The examples in the docs run where their tool is installed.
+#[path = "support/fenced.rs"]
+mod fenced;
+
+use fenced::skipped;
 use serde_json::{Value, json};
 use std::{fs, path::Path, process::Command};
 
@@ -570,14 +574,6 @@ sys.exit(3 if wrote or linked else Path("code").read_text() != "new")
     }
 }
 
-/// Written past the test runner, which hides what a passing test prints.
-#[cfg(unix)]
-fn skipped(why: &str) {
-    use std::io::Write;
-    let line = format!("skipped: {why}\n");
-    std::io::stderr().write_all(line.as_bytes()).unwrap();
-}
-
 #[cfg(target_os = "linux")]
 #[test]
 fn the_bubblewrap_example_holds() {
@@ -621,11 +617,8 @@ fn the_container_example_holds() {
 #[cfg(target_os = "macos")]
 #[test]
 fn the_mac_example_holds() {
-    let nested = Command::new("sandbox-exec")
-        .args(["-p", "(version 1) (allow default)", "true"])
-        .status();
-    match nested.unwrap().success() {
-        true => holds(example("sandbox-exec"), 1),
-        false => skipped("this test is inside a sandbox already"),
+    if fenced::fenced() {
+        return skipped("this test is inside a sandbox already");
     }
+    holds(example("sandbox-exec"), 1);
 }
