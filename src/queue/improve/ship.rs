@@ -232,7 +232,7 @@ pub struct Watch {
     here: Option<(String, JoinHandle<Result<Option<Search>>>)>,
 }
 
-fn shorten(text: &mut String, max: usize) {
+pub(super) fn shorten(text: &mut String, max: usize) {
     let mut end = text.len().min(max);
     while !text.is_char_boundary(end) {
         end -= 1;
@@ -473,7 +473,7 @@ impl Hub<'_> {
             (Some(one), 1) => one.to_owned(),
             (Some(one), all) => format!("{one} and {} more", all - 1),
         };
-        let mut body = "Written, judged and tested by Spool.".to_owned();
+        let mut body = "Written and tested by Spool.".to_owned();
         // Not in the commits, because one that is left out later stays in the
         // history. And first, where a long text cannot push it out.
         for (commit, _) in &made {

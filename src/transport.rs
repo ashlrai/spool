@@ -300,6 +300,24 @@ fn git_null() -> &'static str {
     if cfg!(windows) { "NUL" } else { "/dev/null" }
 }
 
+/// Git for Windows cannot open the `\\?\` path that `canonicalize` returns.
+/// The plain spelling names the same file.
+pub(crate) fn for_git(path: &Path) -> std::path::PathBuf {
+    #[cfg(windows)]
+    {
+        let text = path.to_string_lossy();
+        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+            return std::path::PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = text.strip_prefix(r"\\?\")
+            && rest.as_bytes().get(1) == Some(&b':')
+        {
+            return std::path::PathBuf::from(rest);
+        }
+    }
+    path.to_path_buf()
+}
+
 /// Flags that keep a repository from starting a program of its own. Command
 /// line `-c` wins over `.git/config`, including settings an include brings in.
 pub(crate) fn git_guard(repo: &Path, isolate: bool) -> Result<Vec<String>> {
@@ -332,6 +350,7 @@ pub(crate) fn git_guard(repo: &Path, isolate: bool) -> Result<Vec<String>> {
 /// that, and a clean or smudge filter would run as the operator.
 fn filter_blanks(repo: &Path, isolate: bool) -> Result<Vec<String>> {
     let null = git_null();
+    let repo = for_git(repo);
     let argv = [
         "git".into(),
         "-c".into(),
@@ -343,7 +362,7 @@ fn filter_blanks(repo: &Path, isolate: bool) -> Result<Vec<String>> {
         "--get-regexp".into(),
         r"^filter\.".into(),
     ];
-    let mut cmd = command(&argv, repo, &[])?;
+    let mut cmd = command(&argv, &repo, &[])?;
     cmd.env("GIT_TERMINAL_PROMPT", "0");
     if isolate {
         cmd.env("GIT_CONFIG_NOSYSTEM", "1")
@@ -377,8 +396,9 @@ fn filter_blanks(repo: &Path, isolate: bool) -> Result<Vec<String>> {
 /// settings, hooks, filters, signing and prompts stay out of it.
 pub(crate) fn project_command(repo: &Path, args: &[&str]) -> Result<Command> {
     let null = git_null();
-    let mut cmd = command(&["git".into()], repo, &[])?;
-    cmd.args(git_guard(repo, true)?)
+    let repo = for_git(repo);
+    let mut cmd = command(&["git".into()], &repo, &[])?;
+    cmd.args(git_guard(&repo, true)?)
         .args(args)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", null)
@@ -399,7 +419,7 @@ pub(crate) fn project_git(
 ) -> Result<Output> {
     let mut cmd = project_command(repo, args)?;
     if let Some(index) = index {
-        cmd.env("GIT_INDEX_FILE", index);
+        cmd.env("GIT_INDEX_FILE", for_git(index));
     }
     run(cmd, input, 120_000, crate::spec::MAX)
 }
