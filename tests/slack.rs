@@ -964,6 +964,26 @@ sys.exit(code)
     }
 
     #[test]
+    fn an_interrupted_state_write_holds_reconcile_without_starting_the_adapter() {
+        let f = Fixture::simulated();
+        fs::write(
+            f.root
+                .path()
+                .join(".spool/team")
+                .join(&f.pool)
+                .join("state.json"),
+            "{",
+        )
+        .unwrap();
+        let reconcile = format!(
+            "reconcile --sender {SENDER} --expect {} --timestamp 1800000000.000100",
+            f.digest
+        );
+        assert_eq!(f.call(&reconcile, "ok", 1), hold("state_unreadable"));
+        assert!(!f.root.path().join("runtime/starts").exists());
+    }
+
+    #[test]
     fn arbitrary_output_and_nonadvancing_cursors_are_never_forwarded() {
         let f = Fixture::simulated();
         for m in ["unknown", "malformed", "large"] {

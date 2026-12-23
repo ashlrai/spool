@@ -363,10 +363,11 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
                 }
                 false
             }
-            Err(_) => load(pool, &state)
-                .ok()
-                .flatten()
-                .is_some_and(|t| !t.bus.outgoing(&opts.id)),
+            Err(_) => match load(pool, &state) {
+                Ok(Some(t)) => !t.bus.outgoing(&opts.id),
+                Ok(None) => true,
+                Err(_) => return Ok(hold("state_unreadable")),
+            },
         },
         Action::Replies { .. } => {
             !delivered(pool, &state, scope, &opts.id)
