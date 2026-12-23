@@ -42,6 +42,10 @@ as soon as nothing uses them. A script that you changed stays as it is, and in a
 Spool names it once. Delete it, and the new one takes its place. `pool.json`, limits and
 jobs stay as they are. Your [other computers](three-macs.md#keep-them-up-to-date) follow.
 
+A newer Spool can write something into your pool that an older one does not know. The older
+one then says what it is and does nothing with that pool. `spool upkeep self update` brings
+the newer one, and so does the button **Update Spool** in the app.
+
 ## Choose a download
 
 The [website](https://spool.ashlr.ai/#get) has the newest app for each system. The
