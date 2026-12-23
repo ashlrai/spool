@@ -957,7 +957,10 @@ fn self_build_and_install_require_an_exact_release_tag() {
         let out = run(&[action]);
         assert!(!out.status.success(), "{action} succeeded without --tag");
         let err = String::from_utf8_lossy(&out.stderr);
-        assert!(err.contains("--tag is required to build or install"), "{err}");
+        assert!(
+            err.contains("--tag is required to build or install"),
+            "{err}"
+        );
     }
     for bad in ["latest", "1.2.3", "v1.2", "v1.2.3-rc1", "v01.2.3"] {
         let out = run(&["install", "--tag", bad]);
