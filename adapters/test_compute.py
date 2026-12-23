@@ -829,6 +829,28 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(err.getvalue(), "Compute sampling does not support this system. Retrying will not help. "
                                          "Use a macOS, Linux or Windows computer.\n")
 
+    def test_missing_cpu_or_memory_totals_explain_what_failed_on_stderr(self):
+        for threads, total, expected in (
+            (0, 8 * m.GIB, "CPU thread count"),
+            (4, None, "total memory"),
+            (0, None, "CPU thread count or total memory"),
+        ):
+            host = Fixture()
+            host.threads = threads
+            host.memory = lambda total=total: dict(
+                ram_total_bytes=total, ram_available_bytes=None,
+                swap_total_bytes=None, swap_used_bytes=None, memory_pressure="unknown")
+            err = io.StringIO()
+            with patch.object(m.os, "sysconf", side_effect=OSError, create=True), \
+                    contextlib.redirect_stderr(err):
+                with self.assertRaises(ValueError):
+                    sample(host)
+            self.assertEqual(
+                err.getvalue(),
+                f"Compute sampling could not read {expected}. "
+                "Check that system counters are readable (such as /proc on Linux) and try again.\n",
+            )
+
     def test_sysconf_ram_fallback_computes_memory_pressure(self):
         host = Fixture()
         host.memory = lambda: dict(ram_total_bytes=None, ram_available_bytes=m.GIB,

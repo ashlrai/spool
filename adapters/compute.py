@@ -629,7 +629,14 @@ def sample(machine):
     memory = machine.memory()
     total = memory.get("ram_total_bytes") or optional(
         lambda: pages(os.sysconf("SC_PHYS_PAGES"), os.sysconf("SC_PAGE_SIZE")))
-    if not machine.threads or machine.threads < 1 or not total or total < 1:
+    missing = []
+    if not machine.threads or machine.threads < 1:
+        missing.append("CPU thread count")
+    if not total or total < 1:
+        missing.append("total memory")
+    if missing:
+        print(f"Compute sampling could not read {' or '.join(missing)}. "
+              "Check that system counters are readable (such as /proc on Linux) and try again.", file=sys.stderr)
         raise ValueError
     memory["ram_total_bytes"] = total
     available = memory.get("ram_available_bytes")
