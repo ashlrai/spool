@@ -13,7 +13,7 @@ const named=(s:Snapshot,group:string)=>(s.accounts??[]).find(a=>a.groups.include
 /** What a plan would lose goes to the queue first, and then where its person said. */
 export function Leftovers({app,s}:{app:App;s:Snapshot}){
   const all=s.leftovers,yes=all?.yes,took=Object.entries(all?.took??{}).filter(([,percent])=>percent>0)
-  return <section><div className="sectionHead"><h2>Where leftovers go</h2>
+  return <section className="leftovers"><div className="sectionHead"><h2>Where leftovers go</h2>
       {yes?<button className="btn" disabled={app.pendingOp} onClick={()=>app.leftovers()}>Stop</button>:
         <button className="btn" onClick={()=>app.open({type:'leftovers'})}>Give them to a project</button>}</div>
     <p>{yes?'What your own jobs leave goes to '+yes.projects.join(', then ')+', at most '+yes.most+'% of each plan in a week.':
