@@ -14,6 +14,7 @@ use anyhow::{Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
 };
@@ -331,13 +332,22 @@ impl History {
         }
         Self::load(&Self::path(state, pool).ok()?).ok()
     }
-    /// Whether a computer had no room for a model a moment ago: it was busy, short
-    /// of memory or on its battery. A shift takes a sample every minute.
-    pub(crate) fn crowded(&self, host: &str, at: u64) -> bool {
+    /// The computers that had no room for more work a moment ago.
+    pub(crate) fn all_crowded(state: &Path, pool: &Pool, at: u64) -> BTreeSet<String> {
+        let seen = Self::for_route(state, pool).unwrap_or_default();
+        let hosts = seen.machines.keys().filter(|host| seen.crowded(host, at));
+        hosts.cloned().collect()
+    }
+    /// Whether a computer had no room for more work a moment ago: it was busy, had more
+    /// to run than cores, was short of memory or on its battery. A shift takes a sample
+    /// every minute.
+    fn crowded(&self, host: &str, at: u64) -> bool {
         let last = self.machines.get(host).and_then(|m| m.trend.last());
         let last = last.filter(|s| at.saturating_sub(s.observed_at) <= 120);
         last.is_some_and(|s| {
             s.cpu_busy_bps.is_some_and(|busy| busy >= 9000)
+                || s.load_1m
+                    .is_some_and(|load| load > f64::from(s.cpu_threads))
                 || matches!(s.memory_pressure, Pressure::Elevated | Pressure::Critical)
                 || s.on_battery == Some(true)
         })
@@ -350,44 +360,6 @@ impl History {
         let one = servers.windows(2).all(|two| two[0].name == two[1].name);
         let most = servers.iter().map(|server| server.memory_bytes).max();
         most.filter(|_| one)
-    }
-    fn metric(&self, host: &str, at: u64) -> Option<(Pressure, u16)> {
-        let s = self.machines.get(host)?.current(at)?;
-        let cpu = s.cpu_busy_bps?;
-        if s.pressure == Pressure::Unknown || s.memory_pressure == Pressure::Unknown {
-            return None;
-        }
-        let disk = s
-            .disk_pressure
-            .filter(|p| *p != Pressure::Unknown)
-            .unwrap_or(Pressure::Normal);
-        Some((s.pressure.max(s.memory_pressure).max(disk), cpu))
-    }
-    // Require a material difference before moving an otherwise equivalent
-    // action away from its default. No speculative moves to unknown hosts.
-    pub fn prefer<'a>(
-        &self,
-        default: &'a String,
-        peers: impl Iterator<Item = &'a String>,
-        pool: &Pool,
-        at: u64,
-    ) -> Option<(&'a String, Value)> {
-        let host = |id: &String| pool.resources[&pool.actions[id].writer].computer();
-        let from = host(default)?;
-        let first = self.metric(from, at)?;
-        let (score, id) = peers
-            .filter_map(|id| Some((self.metric(host(id)?, at)?, id)))
-            .min()?;
-        if score.0 >= first.0 && (score.0 != first.0 || first.1.saturating_sub(score.1) < 1500) {
-            return None;
-        }
-        let to = host(id)?;
-        Some((
-            id,
-            json!({"default_action":default,"preferred":id,"from":from,"to":to,
-            "from_pressure":first.0,"to_pressure":score.0,"from_cpu_bps":first.1,"to_cpu_bps":score.1,
-            "from_at":self.machines[from].current(at)?.observed_at,"to_at":self.machines[to].current(at)?.observed_at}),
-        ))
     }
 }
 
