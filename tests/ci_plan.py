@@ -2,9 +2,10 @@
 """Plan which CI jobs need to run for this commit.
 
 Uses `spool check --list` (the engine itself) to see which Linux and Interface
-shards still have unpassed checks, checks Windows cache hits, and skips Linux,
-Interface, and Windows on `main` when a green same-repo PR already verified
-the exact Git tree (`HEAD^{tree}`).
+shards still have unpassed checks, and skips them on `main` when a green same-repo
+PR already verified the exact Git tree (`HEAD^{tree}`). Windows runs on `main`, for
+what has not passed there. In the merge queue only the first shard runs: whether
+requests that are green alone still fit together shows when everything is compiled.
 """
 import concurrent.futures
 import json
@@ -21,10 +22,10 @@ ENGINE_GROUPS = (
     "--except style --except lint --except app "
     "--except ui --except page --except types --except bridge"
 )
-INTERFACE_GROUPS = "--only ui --only page --only types --only bridge"
+INTERFACE_GROUPS = "--only ui --only page --only bridge"
 
 LINUX_SHARDS = [
-    {"name": "Linux 1", "os": "ubuntu-latest", "build": "lint", "part": "1/1", "groups": "--only style --only lint"},
+    {"name": "Linux 1", "os": "ubuntu-latest", "build": "lint", "part": "1/1", "groups": "--only style --only lint --only types"},
     {"name": "Linux 2", "os": "ubuntu-latest", "build": "engine", "part": "1/3", "groups": ENGINE_GROUPS},
     {"name": "Linux 3", "os": "ubuntu-latest", "build": "engine", "part": "2/3", "groups": ENGINE_GROUPS},
     {"name": "Linux 4", "os": "ubuntu-latest", "build": "engine", "part": "3/3", "groups": ENGINE_GROUPS},
@@ -85,20 +86,6 @@ def api_get(path: str, token: str):
         return json.loads(resp.read().decode("utf-8"))
 
 
-def queue_verified(repo: str, sha: str, token: str, fetch=api_get) -> bool:
-    """Whether GitHub's merge queue saw this very commit pass before `main` moved to it."""
-    if not repo or not sha or not token:
-        return False
-    try:
-        checks = fetch(f"/repos/{repo}/commits/{sha}/check-runs?check_name=Verified&filter=all", token)
-    except (urllib.error.URLError, TimeoutError, ValueError):
-        return False
-    return any(
-        check.get("conclusion") == "success" and (check.get("app") or {}).get("slug") == "github-actions"
-        for check in checks.get("check_runs", [])
-    )
-
-
 def same_tree_verified(repo: str, sha: str, tree: str, token: str, fetch=api_get) -> bool:
     if not repo or not sha or not tree or not token:
         return False
@@ -149,15 +136,13 @@ def main() -> int:
     same_tree = (
         event == "push"
         and ref == "refs/heads/main"
-        and (queue_verified(repo, sha, token) or same_tree_verified(repo, sha, tree, token))
+        and same_tree_verified(repo, sha, tree, token)
     )
-    if same_tree:
-        check_matrix: list[dict] = []
-        windows_matrix: list[int] = []
-    else:
-        check_matrix = needed_linux_shards(spool_bin, memory_dir, ROOT)
-        win_hits = {p: os.environ.get(f"WIN_HIT_{p}") == "true" for p in WINDOWS_PARTS}
-        windows_matrix = needed_windows_parts(win_hits)
+    check_matrix = [] if same_tree else needed_linux_shards(spool_bin, memory_dir, ROOT)
+    if event == "merge_group":
+        check_matrix = [shard for shard in check_matrix if shard == LINUX_SHARDS[0]]
+    win_hits = {p: os.environ.get(f"WIN_HIT_{p}") == "true" for p in WINDOWS_PARTS}
+    windows_matrix = needed_windows_parts(win_hits) if event == "push" else []
 
     outputs = {
         "same_tree": "true" if same_tree else "false",

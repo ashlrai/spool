@@ -1,8 +1,8 @@
-.updatesView .intro,.updatesView .sectionHead,.upLine,.upActions,.upFooter{flex-wrap:wrap}
+.updatesView .sectionHead,.upLine,.upActions,.upFooter{flex-wrap:wrap}
 .updatesView .sectionHead{row-gap:5px}
-.upLine,.upActions,.upFooter,.upMachines,.upMachines button,.upReceipts summary,.upToolPicker label,.upSchedule>label:first-child,.upVersion{display:flex;align-items:center;gap:10px}
+.upLine,.upActions,.upFooter,.upMachines,.upMachines button,.upReceipts summary,.upToolPicker label,.upSchedule>label:first-child{display:flex;align-items:center;gap:10px}
 .upLine,.upFooter{justify-content:space-between}
-.updatesView :is(.upLine,.upFooter,.upSchedule,.upFacts,.upChoices,.upRelease)>*{min-width:0;overflow-wrap:anywhere}
+.updatesView :is(.upLine,.upFooter,.upSchedule,.upFacts,.upChoices)>*{min-width:0;overflow-wrap:anywhere}
 .updatesView :is(.upError,.upMessage,.upAttention){font-size:12.5px;padding:9px 12px;border-radius:8px;overflow-wrap:anywhere}
 .updatesView .upAttention{background:var(--warn-bg);color:var(--warn)}
 .updatesView .upError{background:var(--bad-bg);color:var(--bad)}
@@ -10,7 +10,7 @@
 .upScheduleBox{display:grid;gap:13px;padding:17px 18px;border:1px solid var(--edge);border-radius:12px;box-shadow:var(--shadow)}
 .upScheduleBox h2{font-size:15px}
 .upScheduleBox h2 svg{color:var(--brand)}
-.upFacts,.upSchedule,.upChoices,.upToolPicker,.upRelease{display:grid;align-items:start;gap:15px}
+.upFacts,.upSchedule,.upChoices,.upToolPicker{display:grid;align-items:start;gap:15px}
 .upFacts{grid-template-columns:minmax(0,2fr) repeat(3,minmax(0,1fr));font-size:12.5px}
 .upFacts>div,.upScheduleBox .upGroup{display:flex;flex-direction:column;gap:3px}
 .upFacts>div+div{border-left:1px solid var(--rule);padding-left:15px}
@@ -38,14 +38,24 @@
 .upToolPicker label:has(input:checked){border-color:var(--tint-edge);background:var(--haze);color:var(--ink)}
 .upFooter{font-size:12px}
 .upFooter>div:first-child{flex:1 1 260px}
-.upReleases{border:1px solid var(--rule);border-radius:10px;margin-bottom:8px}
-.upRelease{grid-template-columns:minmax(135px,1fr) minmax(0,2fr) minmax(120px,1fr);align-items:center;padding:11px 14px;font-size:12.5px}
-.upRelease+.upRelease{border-top:1px solid var(--rule)}
-.upRelease small,.upTable small{display:block;margin-top:1px}
-.upRelease>div:last-child{text-align:right}
-.upRelease .status{white-space:normal}
-.upVersion{gap:4px 13px;flex-wrap:wrap;font-size:12px;color:var(--soft);font-variant-numeric:tabular-nums}
-.upVersion .blue b{color:inherit}
+.renewal{position:sticky;top:0;z-index:2;display:flex;align-items:center;flex-wrap:wrap;gap:4px 16px;padding:8px var(--pad);background:var(--haze);font-size:13px}
+.renewal>span{flex:1 1 260px;min-width:0;overflow-wrap:anywhere}
+.renewal .link,.upReceipts summary{min-height:28px}
+/* The answer, then the list. Only the list has lines. */
+.upItself{display:grid;gap:16px}
+.upItself h1+p{margin-top:8px;max-width:60ch}
+.upItself .upLine{gap:16px}
+.upItself :is(.upActions,summary){gap:8px}
+.upItself :is(.upControls,.upReceipts){border:0;padding:0}
+.upItself .upControls{justify-content:flex-start;flex-wrap:nowrap}
+.upItself :is(.upComputers,.upReceipts *){font-size:13px}
+.upComputers{list-style:none;margin:0;padding:0}
+.upComputers :is(li,p){line-height:20px}
+.upComputers li{display:grid;grid-template-columns:minmax(130px,1fr) repeat(2,minmax(0,1.5fr));gap:16px;padding:8px 0}
+.upComputers li+li{border-top:1px solid var(--rule)}
+.upComputers .inlineName{color:var(--ink);font-weight:550;white-space:nowrap}
+.upReceipts ul{margin:4px 0 0;padding-left:16px;line-height:1.6;overflow-wrap:anywhere}
+.upTable small{display:block;margin-top:1px}
 .upMachines{border-bottom:1px solid var(--rule);margin-bottom:12px;overflow:auto;gap:18px}
 .upMachines button{gap:7px;padding:5px 2px 11px;border-bottom:2px solid transparent;border-radius:0;color:var(--soft);font-size:12.5px;white-space:nowrap;flex-shrink:0}
 .upMachines button:focus-visible{outline-offset:-2px}
@@ -78,9 +88,6 @@
   .upScheduleBox{padding:14px}
   .upSchedule,.upChoices{grid-template-columns:minmax(0,1fr);gap:15px}
   .upFooter .upActions{gap:7px}
-  .upRelease{grid-template-columns:1fr 1fr;gap:5px 10px}
-  .upVersion{grid-row:2;grid-column:1/-1}
-  .upVersion:empty{display:none}
   .upTable thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
   .upTable table,.upTable tbody{display:block}
   .upTable tr{display:grid;grid-template-columns:auto minmax(0,1fr) minmax(94px,36%);align-items:center;gap:6px 9px;padding:12px}
@@ -95,7 +102,6 @@
   .upTable .upStatus{grid-area:1/3}
 }
 @container(max-width:480px){
-  .updatesView .intro{flex-wrap:wrap}
   .upFacts{grid-template-columns:repeat(2,minmax(0,1fr))}
   .upFacts>div+div:not(:nth-child(2)){border-left:none;padding-left:0}
   .upFilters .segmented{width:100%;justify-content:space-between}
