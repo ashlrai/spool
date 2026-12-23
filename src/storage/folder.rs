@@ -137,9 +137,10 @@ mod tests {
             told.display()
         );
         for (rest, seconds, fine) in [
-            ("", 20, true),
-            ("; exit 1", 20, false),
-            ("; sleep 30", 3, false),
+            ("", 60, true),
+            ("; exit 1", 60, false),
+            // Long enough to get as far as the sleep on a full computer.
+            ("; sleep 60", 10, false),
         ] {
             let _ = fs::remove_file(&told);
             assert_eq!(sh(&format!("{make}{rest}"), seconds).is_ok(), fine);
