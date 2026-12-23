@@ -6,7 +6,7 @@ import type { VaultAccount, VaultKey } from './types'
 export const known:Record<string,string>={
   ANTHROPIC_API_KEY:'api.anthropic.com', CLOUDFLARE_API_TOKEN:'api.cloudflare.com', DEEPSEEK_API_KEY:'api.deepseek.com',
   GEMINI_API_KEY:'generativelanguage.googleapis.com', GH_TOKEN:'api.github.com', GITHUB_TOKEN:'api.github.com',
-  GROQ_API_KEY:'api.groq.com', HF_TOKEN:'huggingface.co', LINEAR_API_KEY:'api.linear.app', MISTRAL_API_KEY:'api.mistral.ai',
+  GROQ_API_KEY:'api.groq.com', HF_TOKEN:'huggingface.co', LINEAR_API_KEY:'api.linear.app', META_API_KEY:'api.meta.ai', MISTRAL_API_KEY:'api.mistral.ai',
   NOTION_API_KEY:'api.notion.com', OPENAI_API_KEY:'api.openai.com', OPENROUTER_API_KEY:'openrouter.ai', RESEND_API_KEY:'api.resend.com',
   SENTRY_AUTH_TOKEN:'sentry.io', SLACK_BOT_TOKEN:'slack.com', STRIPE_SECRET_KEY:'api.stripe.com', SUPABASE_ACCESS_TOKEN:'api.supabase.com',
   VERCEL_TOKEN:'api.vercel.com', XAI_API_KEY:'api.x.ai', ZAI_CODING_PLAN_KEY:'api.z.ai',
