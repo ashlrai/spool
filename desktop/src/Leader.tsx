@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { ArrowUp, Check, ChevronDown, CircleAlert, ListRestart, LoaderCircle, MessageSquareText, RefreshCw, Search, X } from 'lucide-react'
-import { count, ms, ownName, pretty, time, usesOf, workerName } from './model'
+import { ArrowUp, Check, ChevronDown, CircleAlert, CircleDashed, ListRestart, LoaderCircle, MessageSquareText, RefreshCw, Search, Undo2, X } from 'lucide-react'
+import { count, ms, named, ownName, pretty, time, usesOf, workerName } from './model'
 import type { Action, Trace, TraceCall, Turn } from './types'
 import { useSeconds, type App } from './useSpool'
 import { leaderRange, type LayoutState } from './layout'
@@ -37,6 +37,24 @@ function took({elapsed_ms,bills,units,handoffs}:Turn){
 /** What it asked the map before it answered, in words. */
 function Looked({up}:{up?:string[]|null}){
   return up?.length?<div className="turnMeta"><Search size={13}/><span>Looked up: {up.join(', ')}</span></div>:null
+}
+
+/** What it does, each with its reason, and what a person can do about it. */
+function Steps({app,turn}:{app:App;turn:Turn}){
+  const {steps=[],quoted}=turn,words=(text:string)=>app.snapshot?named(text,app.snapshot):text
+  if(!steps.length)return null
+  return <><ul className="steps">{steps.map(s=><li key={s.id} className={s.state}>
+      {s.state==='done'?<Check size={16}/>:s.state==='failed'?<CircleAlert size={16}/>:s.state==='undone'?<Undo2 size={16}/>:s.state==='began'?<LoaderCircle size={16}/>:<CircleDashed size={16}/>}
+      <div><b>{s.says?words(s.says):'Something it cannot do'}</b>
+        {s.text&&<q>{s.text}</q>}
+        <p>{s.why}{s.state==='offered'&&s.asks&&' '+s.asks}</p>
+        {s.state==='undone'&&<p>You took this back.</p>}
+        {s.state==='began'&&<p>Nobody knows yet how it ended.</p>}
+        {s.failed&&<p className="bad">That did not work: {s.failed}</p>}</div>
+      {s.state==='offered'?<button className="btn" disabled={app.pendingOp} aria-label={words(s.says)} onClick={()=>app.leadStep(turn.id,s.n,false)}>Do it</button>:
+        s.undo&&<button className="btn" disabled={app.pendingOp} aria-label={'Undo: '+words(s.says)} onClick={()=>app.leadStep(turn.id,s.n,true)}>Undo</button>}
+    </li>)}</ul>
+    {quoted&&steps.some(s=>s.state==='offered')&&<p className="caption">It has read what others wrote, so it does nothing of this by itself.</p>}</>
 }
 
 /** An answer while it grows. It has the shape of the finished one, so nothing jumps when that comes. */
@@ -93,11 +111,12 @@ function Reply({app,turn}:{app:App;turn:Turn}){
           <button className="link" onClick={()=>app.ask(turn.message,false,{resume:turn.id})} disabled={app.sending}>Resume turn</button>:
           <p>Review the original access and resume with <code>spool lead --id {turn.id} --resume</code> using the original flags.</p>)}</div>
     </div>}
+    <Steps app={app} turn={turn}/>
     <div className="turnMeta">
       {turn.status==='verified'&&<Check size={13}/>}<span title={turn.bills?.some(b=>b.micro_usd)?'The amount is at API prices.':undefined}>{turn.status==='verified'&&'Checked, '}{took(turn)}</span>
     </div>
     <div className="turnNext">
-      {turn.status==='verified'&&known&&<button className="link" disabled={app.pendingOp} onClick={()=>run(action)}>{actions[action]}</button>}
+      {turn.status==='verified'&&known&&!turn.steps?.length&&<button className="link" disabled={app.pendingOp} onClick={()=>run(action)}>{actions[action]}</button>}
       {turn.writer&&<button className="link" onClick={()=>openTrace(app,turn.id)}>How it went</button>}
     </div>
   </div>

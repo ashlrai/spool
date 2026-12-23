@@ -84,6 +84,9 @@ pub struct Pick {
 pub struct Message {
     pub role: String,
     pub text: String,
+    /// Whether it was made from what others wrote.
+    #[serde(default)]
+    pub quoted: bool,
 }
 
 #[derive(Deserialize)]
@@ -521,6 +524,11 @@ pub enum Request {
     },
     ResumeLead {
         id: String,
+    },
+    LeadStep {
+        id: String,
+        n: u8,
+        undo: bool,
     },
     Work {
         jobs: u8,

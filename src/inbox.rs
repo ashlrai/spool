@@ -106,6 +106,7 @@ const CLOSED: &str = "closed";
 const SCRIPT: &str = "script";
 const MESSAGE: &str = "message";
 const FAILING: &str = "failing";
+const STEP: &str = "step";
 /// The kinds that a person can leave to Spool, and what it does then. Nothing
 /// that signs in, spends, sends, cancels or permits something is in here.
 const SAFE: [(&str, &str); 6] = [
@@ -354,6 +355,9 @@ pub(crate) struct Question {
     at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     answer: Option<(u64, String)>,
+    /// Whether it was asked after reading what others wrote.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) quoted: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -587,7 +591,7 @@ fn act(state: &Path, path: &Path, entry: &Entry, run: &[String], text: Option<&s
 }
 
 /// This program again, just as a person would start it.
-fn spool(path: &Path, run: &[String], text: Option<String>) -> Result<()> {
+pub(crate) fn spool(path: &Path, run: &[String], text: Option<String>) -> Result<()> {
     let mut command = Command::new(std::env::current_exe()?);
     command
         .current_dir(path.parent().context("pool folder")?)
@@ -672,6 +676,7 @@ impl Question {
                 .collect(),
             at: now(),
             answer: None,
+            quoted: false,
         }
     }
 
@@ -767,10 +772,13 @@ impl Question {
 pub(crate) fn answers(state: &Path, from: &str) -> Vec<Value> {
     let book = Book::load(state).unwrap_or_default();
     let mine = book.questions.into_values().filter(|q| q.from == from);
-    let answered = mine.filter_map(|q| q.answer.map(|(at, answer)| (at, q.text, answer)));
+    let answered = mine.filter_map(|q| q.answer.map(|(at, answer)| (at, q.text, answer, q.quoted)));
     let mut answered: Vec<_> = answered.collect();
     answered.sort_unstable_by(|a, b| b.cmp(a));
-    let row = |(at, asked, answer)| json!({"asked":asked,"answer":answer,"at":at});
+    let row = |(at, asked, answer, quoted)| match quoted {
+        true => json!({"asked":asked,"answer":answer,"at":at,"quoted":true}),
+        false => json!({"asked":asked,"answer":answer,"at":at}),
+    };
     answered.into_iter().take(MAX_OPEN).map(row).collect()
 }
 
@@ -784,7 +792,7 @@ pub(crate) fn away(state: &Path, inbox: &Value, reviewed: bool) -> Value {
         ];
         let mut out = show::pick(entry, &keys);
         // The rest are Spool's own words.
-        let theirs = [QUESTION, MESSAGE, FAILING].map(|kind| entry["kind"] == kind);
+        let theirs = [QUESTION, MESSAGE, FAILING, STEP].map(|kind| entry["kind"] == kind);
         let theirs = theirs.contains(&true);
         let clean = |row: &Value, key: &str| {
             json!(match said(row, key) {

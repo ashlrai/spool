@@ -1256,7 +1256,7 @@ impl Bridge {
                     writers.as_str(),
                     "--live",
                 ];
-                ws.flags(&mut args);
+                ws.leads(&mut args);
                 // One word each, so none of them can be read as an option.
                 let model = pick.as_ref().map(|p| format!("--model={}", p.model));
                 let effort = pick.as_ref().and_then(|p| p.effort.as_ref());
@@ -1267,7 +1267,7 @@ impl Bridge {
                 }
                 let history: Vec<_> = history
                     .into_iter()
-                    .map(|h| json!({"role":h.role,"text":h.text}))
+                    .map(|h| json!({"role":h.role,"text":h.text,"quoted":h.quoted}))
                     .collect();
                 ws.rolling(&mut args);
                 let mut body = json!({"version":1,"message":message,"history":history});
@@ -1296,9 +1296,14 @@ impl Bridge {
                 // The CLI checks the original pool, input, leader binding
                 // and grants, including turns created outside the desktop.
                 let mut args = vec!["lead", "--id", identifier(&id)?, "--resume", "--live"];
-                ws.flags(&mut args);
+                ws.leads(&mut args);
                 ws.rolling(&mut args);
                 call(&args)
+            }
+            Request::LeadStep { id, n, undo } => {
+                ws.trusted()?;
+                let how = if undo { "--undo" } else { "--do" };
+                call(&["lead", "--id", identifier(&id)?, how, &n.to_string()])
             }
             Request::Work {
                 jobs,

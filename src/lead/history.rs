@@ -183,6 +183,9 @@ fn project(
         row["message"] = json!(s.request.message);
         row["answer"] = value["answer"].clone();
     }
+    if s.quotes(&r) {
+        row["quoted"] = json!(true);
+    }
     Ok(Some((at, modified, row)))
 }
 
@@ -194,6 +197,7 @@ pub(super) fn list(pool: &Pool, state: &Path, limit: usize, include_text: bool) 
         ensure!(runs.symlink_metadata()?.is_dir(), "invalid run directory");
         let ledger = Ledger::load(state)?;
         let revision = hash(pool)?;
+        let steps = acts::rows(state);
         // Newest first, so older turns can skip their receipts. The runs of jobs
         // are no turns, and there can be thousands of them.
         let mut files = fs::read_dir(runs)?.collect::<std::io::Result<Vec<_>>>()?;
@@ -223,7 +227,11 @@ pub(super) fn list(pool: &Pool, state: &Path, limit: usize, include_text: bool) 
             match project(pool, &revision, &ledger, &dir, &id, include_text, oldest) {
                 Err(_) => unreadable += 1,
                 Ok(None) => {}
-                Ok(Some((at, modified, row))) => {
+                Ok(Some((at, modified, mut row))) => {
+                    let steps = acts::of(&steps, &id);
+                    if include_text && !steps.is_empty() {
+                        row["steps"] = json!(steps);
+                    }
                     turns.insert((at, modified, id), row);
                     if turns.len() > limit {
                         turns.pop_first();
