@@ -46,6 +46,7 @@ mod quota;
 mod rehearsal;
 mod remote;
 mod report;
+mod rests;
 mod sandbox;
 mod service;
 mod show;
@@ -777,6 +778,8 @@ fn app(cli: Cli) -> Result<Value> {
                     l.off
                         .retain(|id| pool.resources.contains_key(id) && !on.contains(id));
                     l.off.extend(off);
+                    // Whoever switches one on wants it to work now.
+                    l.rests.retain(|id, _| !on.contains(id));
                     Ok(())
                 })?;
             }
