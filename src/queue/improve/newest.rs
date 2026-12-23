@@ -538,3 +538,62 @@ fn copy(state: &Path, to: &Path) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_hour_is_worse_only_if_chance_is_no_reason() {
+        let hour = |landed, calls, failed| Hour {
+            landed,
+            calls,
+            failed,
+            accounts: 3,
+        };
+        let worse = |now: Hour, before: Hour| now.worse(&before).unwrap_or_default();
+        let all = "2 changes landed in an hour, and 9 before";
+        assert_eq!(worse(hour(2, 30, 0), hour(9, 30, 0)), all);
+        assert_eq!(worse(hour(5, 30, 0), hour(9, 30, 0)), "");
+        // Few changes come and go by themselves.
+        assert_eq!(worse(hour(0, 30, 0), hour(3, 30, 0)), "");
+        let broke = "60 % of the calls of an hour broke off, and 10 % before";
+        assert_eq!(worse(hour(5, 10, 6), hour(5, 10, 1)), broke);
+        assert_eq!(worse(hour(5, 10, 6), hour(5, 10, 4)), "");
+        assert_eq!(worse(hour(5, 4, 4), hour(5, 10, 0)), "");
+    }
+
+    #[test]
+    fn only_the_programs_whose_place_it_takes_change_and_the_shift_is_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str| {
+            let path = dir.path().join(name);
+            fs::write(&path, name).unwrap();
+            path
+        };
+        let [first, old, new, own] = ["first", "old", "new", "own"].map(file);
+        let mut record = Record {
+            to: new.clone(),
+            former: vec![(first.clone(), stamp(&first)), (old.clone(), stamp(&old))],
+            ..Record::default()
+        };
+        let mut aims = |stage: Stage, program: &Path| {
+            record.stage = stage;
+            [true, false].map(|shift| record.aim(program, shift).map(Path::to_owned))
+        };
+        let to = |path: &PathBuf| Some(path.clone());
+        assert_eq!(aims(Stage::Rest, &old), [None, None]);
+        assert_eq!(aims(Stage::Ready, &old), [to(&new), None]);
+        assert_eq!(aims(Stage::Shift, &old), [to(&new), None]);
+        assert_eq!(aims(Stage::Loop, &old), [to(&new), to(&new)]);
+        assert_eq!(aims(Stage::Kept, &first), [to(&new), to(&new)]);
+        assert_eq!(aims(Stage::Kept, &new), [None, None]);
+        assert_eq!(aims(Stage::Back, &new), [to(&old), to(&old)]);
+        assert_eq!(aims(Stage::Back, &old), [None, None]);
+        // Somebody started another build by hand, or put a release in the place of one.
+        assert_eq!(aims(Stage::Kept, &own), [None, None]);
+        let release = File::options().write(true).open(&first).unwrap();
+        release.set_modified(UNIX_EPOCH).unwrap();
+        assert_eq!(aims(Stage::Kept, &first), [None, None]);
+    }
+}
