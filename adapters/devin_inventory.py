@@ -198,10 +198,12 @@ def newest(report, name):
     """The newest model of a family that Devin lists as free. A name without a version is one, such as swe-high."""
     if not SWE_FAMILY.fullmatch(name):
         return name
+    suffix = name[3:]
     free = (uid for family in report["families"] for uid in family["tiers"].get("free", []))
     swe = filter(None, map(SWE.fullmatch, free))
-    same = [m for m in swe if re.sub(r"(-\d{1,3}){1,2}", "", m[0], count=1) == name]
-    return max(same, key=lambda m: (int(m[1]), int(m[2] or 0)))[0] if same else name
+    same = (m for m in swe if (m[3] or "") + (f"-{m[4]}" if m[4] else "") == suffix)
+    best = max(same, key=lambda m: (int(m[1]), int(m[2] or 0)), default=None)
+    return best[0] if best else name
 
 
 def permit(uid, preview=None):

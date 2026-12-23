@@ -324,6 +324,21 @@ class DevinCatalogTests(unittest.TestCase):
             self.assertEqual(devin.newest(report, "swe-high"), "swe-100-high")
             self.assertEqual(calls, 100)
 
+    def test_newest_matches_family_without_rescanning_uids_with_regex(self):
+        models = [model(f"swe-{i}-high") for i in range(1, 101)]
+        report = devin.project(payload(family("swe", *models)), "max")
+        calls = 0
+        real = devin.re.sub
+
+        def count_sub(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return real(*args, **kwargs)
+
+        with patch.object(devin.re, "sub", side_effect=count_sub):
+            self.assertEqual(devin.newest(report, "swe-high"), "swe-100-high")
+        self.assertEqual(calls, 0)
+
     def test_eligible_skips_catalog_scan_for_ineligible_plan_or_model(self):
         class CountingList(list):
             def __init__(self, items):
