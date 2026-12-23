@@ -120,7 +120,7 @@ class CommandTests(unittest.TestCase):
         a, b = held = [os.open(os.path.dirname(__file__), os.O_RDONLY) for _ in "ab"]
         self.addCleanup(lambda: [os.close(one) for one in held])
         for local, hidden, binds in (
-            (False, "/run/user", "--bind /tmp/a /tmp/a --bind /b /b"),
+            (False, "/run/user --ro-bind /dev/null /run/docker.sock", "--bind /tmp/a /tmp/a --bind /b /b"),
             (True, "/run", f"--unshare-net --bind-fd {a} /tmp/a --bind-fd {b} /b"),
         ):
             with self.subTest(local=local), patch("shutil.which", return_value="/usr/bin/bwrap"), patch("os.path.exists", return_value=True), \
@@ -132,7 +132,7 @@ class CommandTests(unittest.TestCase):
                 # A later place covers an earlier one.
                 self.assertEqual(" ".join(argv), (
                     f"/usr/bin/bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs {hidden}"
-                    f" --ro-bind /dev/null /run/docker.sock {binds}"
+                    f" {binds}"
                     f" --unshare-pid --die-with-parent --new-session --json-status-fd {ours} -- tool --flag"))
                 self.assertEqual([os.get_inheritable(one) for one in held], [local, local])
 

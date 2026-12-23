@@ -180,7 +180,7 @@ def on_linux(folders, program, local=False):
     for folder, held in folders.items():
         os.set_inheritable(held, local)
         binds += ("--bind-fd", str(held), folder) if local else ("--bind", folder, folder)
-    if os.path.exists("/run/docker.sock"):
+    if not local and os.path.exists("/run/docker.sock"):
         hidden += ["--ro-bind", "/dev/null", "/run/docker.sock"]
     return [
         shutil.which("bwrap"), "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", *hidden,
