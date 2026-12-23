@@ -3,8 +3,7 @@
 //! decides what counts: one row, no new link, and no amount that the page does not show.
 use super::table::{self, Offer, table};
 use crate::{
-    news::hidden,
-    queue::Queue,
+    queue::{Queue, improve::seen},
     spec::{Map, Mission, Pool, hash},
     transport,
 };
@@ -15,6 +14,7 @@ use std::{collections::BTreeSet, fs, path::Path};
 
 const LIST: &str = "docs/offers.md";
 const PAGE: &str = "page.json";
+const FAMILY: &str = "offers";
 
 /// What the job is about. The agent reads it, and the check reads its own copy.
 #[derive(Deserialize, Serialize)]
@@ -58,10 +58,14 @@ fn order_with(
 ) -> Result<Option<String>> {
     let approved: Mission = serde_json::from_slice(&fs::read(with)?)?;
     let project = with.parent().context("missing parent")?;
-    let Ok(list) = fs::read_to_string(project.join(&approved.root).join(LIST)) else {
+    let home = project.join(&approved.root);
+    let Ok(list) = fs::read_to_string(home.join(LIST)) else {
         return Ok(None);
     };
     let (looks, queue) = (table::looks(state), Queue::new(state));
+    if queue.unfinished_of(FAMILY)? {
+        return Ok(None);
+    }
     let mut next = None;
     for offer in table(&list) {
         let gone = looks.get(offer.page).map_or(&[][..], |look| &look.gone);
@@ -70,23 +74,24 @@ fn order_with(
         if !gone.iter().any(|word| must.contains(word.as_str())) {
             continue;
         }
-        let id = format!("offer-{}", &hash(&(offer.line, gone))?[..16]);
-        if queue.unfinished(&id) {
-            return Ok(None);
+        let page = read(offer.page)?;
+        // It shows everything again, or nobody could read it.
+        if page.text.is_empty() || must.iter().all(|word| shows(&page.text, word)) {
+            continue;
         }
-        if next.is_none() && !queue.has_job(&id)? {
-            next = Some((id, offer));
+        // Other words change every day. Another amount can be one that an agent solves.
+        let amounts: BTreeSet<_> = numbers(&page.text)
+            .filter(|word| word.contains(['$', '€', '£', '%']))
+            .collect();
+        let id = format!("offer-{}", &hash(&(offer.line, gone, amounts))?[..16]);
+        if !queue.has_job(&id)? {
+            next = Some((id, offer, page));
+            break;
         }
     }
-    let Some((id, offer)) = next else {
+    let Some((id, offer, Page { text, day })) = next else {
         return Ok(None);
     };
-    let Page { text, day } = read(offer.page)?;
-    let must = offer.must_show();
-    // It shows everything again, or nobody could read it.
-    if text.is_empty() || must.iter().all(|word| shows(&text, word)) {
-        return Ok(None);
-    }
     let dir = state.join("offer-jobs").join(&id);
     fs::create_dir_all(dir.join("docs"))?;
     let dir = dir.canonicalize()?;
@@ -97,7 +102,7 @@ fn order_with(
     let exe = std::env::current_exe()?;
     let words = |path: &Path| Ok::<_, anyhow::Error>(path.to_str().context("UTF-8")?.to_owned());
     let mission = Mission {
-        family: "offers".into(),
+        family: FAMILY.into(),
         goal: format!(
             "{LIST} lists what makers give to people who already pay. The page of one offer has \
              changed. {PAGE} holds the row of that offer, the text of its page and the day on \
@@ -124,7 +129,8 @@ fn order_with(
         // Who may do it and what it may cost is what the person approved.
         ..approved
     };
-    queue.hand_in(&id, pool, mission, &dir)?;
+    // It lands where the list is.
+    queue.hand_in(&id, pool, mission, &dir, home.canonicalize()?)?;
     Ok(Some(id))
 }
 
@@ -172,10 +178,11 @@ fn refusal(old: &str, new: &str, asked: &Asked) -> Option<&'static str> {
     if fixed(&was) != fixed(&is) || cells(was.line) != cells(is.line) {
         return Some("other-cells");
     }
-    let marks = ["](", "://", "www.", "<", "&", "`"];
+    let marks = ["](", "://", "www.", "<", "&", "`", "@"];
     let more = |mark: &&str| is.line.matches(*mark).count() > was.line.matches(*mark).count();
     if marks.iter().any(more)
-        || is.line.chars().any(hidden)
+        || unseen(is.line) > unseen(was.line)
+        || sites(is.line).any(|site| sites(was.line).all(|old| old != site))
         || links(is.line).any(|link| links(was.line).all(|old| old != link))
     {
         return Some("new-link");
@@ -197,6 +204,22 @@ fn refusal(old: &str, new: &str, asked: &Asked) -> Option<&'static str> {
     .then_some("not-on-page")
 }
 
+/// How much of it nobody sees.
+fn unseen(line: &str) -> usize {
+    line.len() - seen(line).len()
+}
+
+/// Words like maker.example, which some programs turn into a link.
+fn sites(line: &str) -> impl Iterator<Item = &str> {
+    let part = |c: char| c.is_alphanumeric() || c == '-' || c == '.';
+    line.split(move |c| !part(c)).filter(|word| {
+        let end = word.trim_end_matches('.').rsplit_once('.');
+        // No address ends in one letter, but e.g. does.
+        let top = |end: &str| end.chars().take_while(|c| c.is_alphabetic()).count() > 1;
+        end.is_some_and(|(name, end)| !name.is_empty() && top(end))
+    })
+}
+
 fn links(line: &str) -> impl Iterator<Item = &str> {
     let ends = line.split("](").skip(1);
     ends.map(|rest| rest.split(')').next().unwrap_or(rest))
@@ -205,7 +228,7 @@ fn links(line: &str) -> impl Iterator<Item = &str> {
 fn numbers(text: &str) -> impl Iterator<Item = &str> {
     text.split(|c: char| c.is_whitespace() || "*()[]|".contains(c))
         .map(|word| word.trim_matches(['.', ',', ';', ':']))
-        .filter(|word| word.contains(|c: char| c.is_ascii_digit()))
+        .filter(|word| word.contains(char::is_numeric))
 }
 
 /// As `gone` in adapters/news.py: $100 is not in $100,000, and not in US$100.
@@ -257,7 +280,17 @@ mod tests {
             ("No data", "[More](https://evil.example)", Some("new-link")),
             ("usage.md", "https://evil.example", Some("new-link")),
             ("No data", "No\u{200b} data", Some("new-link")),
+            ("No data", "No\u{3164} data", Some("new-link")),
             ("No data", "<b>No</b> data", Some("new-link")),
+            ("No data", "Tell me@evil.example", Some("new-link")),
+            ("No data", "See evil.example.", Some("new-link")),
+            ("No data", "No data, e.g. names.", None),
+            ("No data", "Only ٣٠ days", Some("not-on-page")),
+            (
+                "$1,200 each month",
+                "Endless credits ****",
+                Some("not-on-page"),
+            ),
             ("a.example", "evil.example", Some("other-cells")),
             ("Anthropic", "OpenAI", Some("other-cells")),
             ("2027-01-09", "2028-01-09", Some("other-cells")),
@@ -325,12 +358,17 @@ mod tests {
             fs::read_to_string(job.join("source").join(LIST))?,
             list(ROW)
         );
+        let root: std::path::PathBuf = serde_json::from_slice(&fs::read(job.join("root.json"))?)?;
+        assert_eq!(root, project.canonicalize()?, "it lands where the list is");
         assert_eq!(order(TEXT)?, None, "it has not ended");
+        assert_eq!(order("$2,000 now")?, None, "nor may a second one begin");
         let receipt = job.join("receipt.json");
         let mut entry: Value = serde_json::from_slice(&fs::read(&receipt)?)?;
         entry["status"] = json!("failed");
         fs::write(&receipt, entry.to_string())?;
         assert_eq!(order(TEXT)?, None, "once is enough for the same change");
+        assert_eq!(order(&format!("{TEXT} Today is Monday."))?, None);
+        assert!(order("$2,000 now")?.is_some(), "this is another change");
         Ok(())
     }
 }

@@ -246,7 +246,8 @@ With the same permission, an [offer](offers.md) whose page no longer shows the s
 becomes a job too. An agent gets the text of that page and may change only the row of that
 offer in `docs/offers.md`. A program checks that no other line changed, that no link came in
 and that the page shows each new number. The same change is tried once, and what an agent
-could not solve stays in `spool offers` for you.
+could not solve stays in `spool offers` for you, until the day under Until has passed. Look at
+that day yourself, because no job may change it.
 
 ## Why this is safe
 

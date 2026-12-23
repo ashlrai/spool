@@ -1006,16 +1006,29 @@ impl Queue<'_> {
         self.publish(id.into(), 0, snapshot)
     }
 
-    /// Add a job that Spool wrote itself. Its files are in a folder of its own.
+    /// Add a job that Spool wrote itself. Its files are in a folder of its own, and what it
+    /// changes belongs into `root`.
     pub(crate) fn hand_in(
         &self,
         id: &str,
         pool: &Pool,
         mission: Mission,
         parent: &Path,
+        root: PathBuf,
     ) -> Result<Value> {
         fs::create_dir_all(&self.dir)?;
-        self.publish(id.into(), 0, Snapshot::frozen(mission, parent, pool)?)
+        let mut snapshot = Snapshot::frozen(mission, parent, pool)?;
+        snapshot.root = root;
+        self.publish(id.into(), 0, snapshot)
+    }
+
+    /// Whether a job of this family has not ended.
+    pub(crate) fn unfinished_of(&self, family: &str) -> Result<bool> {
+        let mut open = self.entries()?.0.into_iter();
+        Ok(open.any(|entry| {
+            let job = || self.stored_snapshot(&entry);
+            !entry.status.finished() && job().is_ok_and(|job| job.mission.family == family)
+        }))
     }
 
     pub(crate) fn unfinished(&self, id: &str) -> bool {

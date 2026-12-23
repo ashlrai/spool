@@ -541,7 +541,7 @@ struct Pick {
 }
 
 /// Characters a person can't see, but an agent given the finding would read.
-pub(crate) fn hidden(c: char) -> bool {
+fn hidden(c: char) -> bool {
     c.is_control()
         || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{feff}'
             | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'

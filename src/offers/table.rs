@@ -63,7 +63,8 @@ impl<'a> Offer<'a> {
             .split_whitespace()
             .filter(|word| word.starts_with('$'))
             .map(|word| word.trim_end_matches(['.', ',']));
-        bold.chain(amounts).collect()
+        let shown = bold.chain(amounts);
+        shown.filter(|word| !word.trim().is_empty()).collect()
     }
 
     fn row(&self, look: Option<&Look>, at: u64) -> Value {
