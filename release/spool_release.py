@@ -152,8 +152,16 @@ def check_ci(sha):
             "Incomplete or ambiguous Verify job list.")
     passed = {j["name"] for j in jobs["jobs"]
               if j["head_sha"] == sha and j["status"] == "completed" and j["conclusion"] == "success"}
-    missing = REQUIRED_CI - passed
-    require(not missing, "Missing successful checks: " + ", ".join(sorted(missing)))
+    bad = [j["name"] for j in jobs["jobs"]
+           if j["head_sha"] == sha and (j["status"] != "completed" or j["conclusion"] not in ("success", "skipped"))]
+    if "Verified" in job_names:
+        require("Verified" in passed and not bad,
+                "Missing successful checks: " + ", ".join(sorted({"Verified"} - passed) + sorted(bad)))
+        mac_missing = {name for name in REQUIRED_CI if name.startswith("macOS ")} - passed
+        require(not mac_missing, "Missing successful checks: " + ", ".join(sorted(mac_missing)))
+    else:
+        missing = REQUIRED_CI - passed
+        require(not missing, "Missing successful checks: " + ", ".join(sorted(missing)))
     print(f"Verified CI run {latest['id']} for {sha}")
 
 

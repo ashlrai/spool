@@ -26,7 +26,7 @@ mod draft;
 pub(crate) const FILE: &str = "checks.json";
 const DAY: u64 = 86_400;
 /// Seconds for one of many tests in a quick look.
-const BRIEF: u64 = 15;
+const BRIEF: u64 = if cfg!(test) { 1 } else { 15 };
 const NAME: &str = "{name}";
 
 #[derive(clap::Args)]
@@ -93,7 +93,8 @@ pub(crate) struct Choice<'a> {
     /// One failure is enough. A check in `only` that is not there cannot fail.
     pub(crate) quick: bool,
     /// Only what waits for no shared build. One of many tests gets `BRIEF`, and
-    /// whose time is up does not count. Somebody else runs them all.
+    /// whose time is up does not count and is not started again. Somebody else
+    /// runs them all.
     pub(crate) light: bool,
 }
 
@@ -1135,6 +1136,8 @@ pub(crate) fn run_all(
         });
     }
     if light {
+        let short = |c: &Check| habits.get(&c.id).is_none_or(|h| h.seconds < BRIEF as f64);
+        checks.retain(|c| c.group.each.is_none() || short(c));
         let many = checks.iter_mut().filter(|c| c.group.each.is_some());
         many.for_each(|c| c.limit = c.limit.min(BRIEF));
     }
@@ -1209,6 +1212,10 @@ pub(crate) fn run_all(
                 .lock()
                 .expect("habits")
                 .insert(check.id.clone(), habit);
+        } else if light && late {
+            // How long it takes is not known, only that it is too long.
+            let mut habits = habits.lock().expect("habits");
+            habits.entry(check.id.clone()).or_default().seconds = check.group.seconds as f64;
         }
         Ok(Outcome {
             id: check.id.clone(),
@@ -1653,6 +1660,41 @@ mod tests {
             (&said["status"], &said["ran"]),
             (&json!("passed"), &json!(1))
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_quick_look_waits_only_once_for_what_takes_too_long() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, memory) = (dir.path().join("app"), dir.path().join("memory"));
+        fs::create_dir(&repo).unwrap();
+        let group =
+            json!({"id":"many","each":"{name}.sh","run":["sh","{name}.sh"],"needs":["*.sh"]});
+        fs::write(
+            repo.join(FILE),
+            json!({"version":1,"groups":[group]}).to_string(),
+        )
+        .unwrap();
+        fs::write(repo.join("long.sh"), "sleep 3").unwrap();
+        fs::write(repo.join("short.sh"), "exit 1").unwrap();
+        assert!(
+            transport::project_git(&repo, &["init", "-q"], &[], None)
+                .unwrap()
+                .success
+        );
+        let look = |light| {
+            let choice = Choice {
+                light,
+                ..Choice::default()
+            };
+            let said = run_all(&repo, None, None, &memory, 2, choice).unwrap();
+            (said["checks"].clone(), said["status"].clone())
+        };
+        assert_eq!(look(true), (json!(2), json!("failed")));
+        assert_eq!(look(true), (json!(1), json!("failed")));
+        // A real run still has time for it.
+        fs::write(repo.join("short.sh"), "exit 0").unwrap();
+        assert_eq!(look(false), (json!(2), json!("passed")));
     }
 
     #[test]
