@@ -139,8 +139,9 @@ This starts Shop in a separate process and reads only its accessibility tree.
 It checks the roles and names of the input, popup, buttons and scrolling list.
 It also activates **Show details** and **Add order** through AT-SPI to check
 that both windows show **Enter a name** when the form is empty, then uses
-the confirmation dialog to cancel and confirm a sample order. It selects
-**Item 60** through AT-SPI and checks the selection and order summary.
+the confirmation dialog to cancel and confirm a sample order. It chooses
+**Order → Reset summary** and checks that both windows show **No order**.
+Finally, it selects **Item 60** and checks the selection and order summary.
 It does not send mouse or keyboard input.
 
 ## Time steps in a Hands fixture
@@ -217,7 +218,9 @@ appears without changing the order status, then invokes **Show details** and
 **Add order** and checks that both windows show **Enter a name** for an empty
 form. It then checks that **Cancel** closes the confirmation dialog without
 changing the status and **Confirm** closes it and records the sample order.
-It sends no mouse or keyboard input and closes Shop when the test ends:
+Finally, it chooses **Order → Reset summary** and checks that both windows
+show **No order**. It sends no mouse or keyboard input and closes Shop when
+the test ends:
 
 ```powershell
 $env:SPOOL_TEST_UIA = '1'
