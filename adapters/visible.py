@@ -138,14 +138,13 @@ _DASHBOARD = _PREAMBLE.replace("EXTRA_HIDDEN", "style.display === 'none'") + r""
 """
 
 _TABLE = r"""
-    const expected = HEADERS, plain = c => visible(c) && c.colSpan === 1 && c.rowSpan === 1;
+    const expected = HEADERS, plain = c => c.colSpan === 1 && c.rowSpan === 1 && visible(c);
     const tables = Array.from(document.querySelectorAll('table')).filter(table => {
-        if (!visible(table) || !table.tHead || table.tHead.rows.length !== 1) return false;
+        if (!table.tHead || table.tHead.rows.length !== 1) return false;
         const headers = Array.from(table.tHead.rows[0].cells);
         return headers.length === expected.length && headers.every((cell, i) =>
-            plain(cell) &&
             (expected[i] === null ? /^Applies to(?:$|\s|…|\.\.\.)/.test(text(cell))
-                                  : text(cell) === expected[i]));
+                                  : text(cell) === expected[i]) && plain(cell)) && visible(table);
     });
     if (tables.length !== 1) return '';
     const table = tables[0];

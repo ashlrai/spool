@@ -307,6 +307,35 @@ for (const bad of [
 """
         self.node(harness, body)
 
+    def test_non_matching_tables_skip_visibility_checks(self):
+        body = visible._TABLE.replace("HEADERS", '["Received","State","Balance","Expires"]')
+        body = body.replace("ACCOUNT_CHECK", "")
+        harness = r"""
+function project() {
+    let checks = 0;
+    const cell = value => ({value, colSpan:1, rowSpan:1, querySelector:()=>null});
+    const makeTable = headers => ({
+        tHead:{rows:[{cells:headers.map(cell)}]},
+        tBodies:[{rows:[{cells:["Jan 1, 2031","Active","$4 / $10","Feb 1, 2031"].map(cell),
+            getAttribute:()=>null, querySelector:()=>null}]}],
+        closest:()=>null, querySelector:()=>null, getAttribute:()=>null
+    });
+    const visible = () => { checks++; return true; };
+    const text = item => item.value;
+    const rows = [], accounts = [], list = [];
+    for (let i = 0; i < 20; i++) list.push(makeTable(["Date", "Amount", "Status", "Notes"]));
+    list.push(makeTable(["Received", "State", "Balance", "Expires"]));
+    const document = {querySelectorAll:s => s === "table" ? list : []};
+    BODY
+    return {checks, count:rows.length};
+}
+const {checks, count} = project();
+if (count !== 1) process.exit(1);
+// 4 header cells, 1 table, 1 body row, and 4 body cells for the matching table only.
+if (checks !== 10) process.exit(2);
+"""
+        self.node(harness, body)
+
     def test_account_offered_in_an_open_menu_is_not_the_selected_one(self):
         harness = r"""
 const button = (value, role) => ({value, getAttribute:()=>null, querySelector:()=>null,
