@@ -1,6 +1,8 @@
 //! Makes the map from the records that exist. What a question does not need is not read.
 mod changes;
 
+pub(super) use changes::decision_id;
+
 use super::{broken::broken, words::Relation};
 use crate::{
     Permissions, activity, compute, fleet, health, holdings, integrations, leftover, meter,
