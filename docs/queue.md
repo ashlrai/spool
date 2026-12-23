@@ -1,4 +1,4 @@
-# Give out jobs
+# Give jobs to your coding agents
 
 Write down what you want and how to tell that it is done. Spool finds someone to
 do it, checks the result and keeps it as a patch. You can add jobs at any time, and
