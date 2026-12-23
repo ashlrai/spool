@@ -202,6 +202,13 @@ impl Part {
         self.label(longest) + &state + &marks
     }
 
+    fn text(&self) -> &str {
+        self.value
+            .as_deref()
+            .filter(|v| self.role == "StaticText" && !v.is_empty())
+            .unwrap_or(&self.name)
+    }
+
     /// The text inside, without what belongs to a control of its own.
     fn texts(kids: &[Part], to: &mut Vec<String>) {
         for kid in kids {
@@ -209,13 +216,9 @@ impl Part {
                 continue;
             }
             if kid.role == "StaticText" {
-                let text = kid
-                    .value
-                    .as_ref()
-                    .filter(|v| !v.is_empty())
-                    .unwrap_or(&kid.name);
-                if !text.is_empty() && !to.contains(text) {
-                    to.push(text.clone());
+                let text = kid.text();
+                if !text.is_empty() && !to.iter().any(|t| t == text) {
+                    to.push(text.into());
                 }
             } else if !kid.usable() {
                 Self::texts(&kid.kids, to);
@@ -228,15 +231,13 @@ impl Part {
         if self.foreign {
             return None;
         }
-        let holds = self.role == "StaticText" || self.takes_text();
-        let own = self
-            .value
-            .as_deref()
-            .filter(|v| holds && !v.is_empty())
-            .or_else(|| {
-                (self.role == "StaticText" && !self.name.is_empty()).then_some(self.name.as_str())
-            });
-        own.or_else(|| self.kids.iter().find_map(Part::first))
+        let own = if self.role == "StaticText" {
+            Some(self.text())
+        } else {
+            self.value.as_deref().filter(|_| self.takes_text())
+        };
+        own.filter(|t| !t.is_empty())
+            .or_else(|| self.kids.iter().find_map(Part::first))
     }
 
     /// All that is called something in here. A list in it is left out, because
@@ -246,11 +247,7 @@ impl Part {
         if self.foreign || self.lists() || !buttons && self.role.ends_with("Button") {
             return;
         }
-        let text = self
-            .value
-            .as_deref()
-            .filter(|v| self.role == "StaticText" && !v.is_empty());
-        let text = text.unwrap_or(&self.name);
+        let text = self.text();
         if !text.is_empty() {
             to.push(text);
         }
