@@ -132,6 +132,9 @@ impl Route {
         }
         Ok(digest)
     }
+    fn matches(&self, d: &Observation) -> bool {
+        self.transport == d.transport && self.workspace == d.workspace && self.target == d.target
+    }
     pub fn status(&self, at: u64) -> &'static str {
         match self.checked_at {
             None => "configured",
@@ -474,12 +477,7 @@ fn apply(
         !t.bus.deliveries.iter().any(|(key, d)| key != id
             && (d.external_id.as_ref() == Some(&data.external_id)
                 || d.received.contains_key(&data.external_id))
-            && t.bus
-                .routes
-                .get(&d.agent)
-                .is_some_and(|r| r.transport == data.transport
-                    && r.workspace == data.workspace
-                    && r.target == data.target)),
+            && t.bus.routes.get(&d.agent).is_some_and(|r| r.matches(&data))),
         "service message already bound to another delivery"
     );
     let route = t.bus.routes.get_mut(&m.to).context("missing route")?;
@@ -489,11 +487,7 @@ fn apply(
         .get_mut(id)
         .context("no submitted delivery")?;
     ensure!(
-        d.digest == expect
-            && route.transport == data.transport
-            && route.workspace == data.workspace
-            && route.target == data.target
-            && remote_id(&d.transport, &data.external_id),
+        d.digest == expect && route.matches(&data) && remote_id(&d.transport, &data.external_id),
         "receipt does not match the pinned route"
     );
     if d.transport == "slack" {
@@ -591,9 +585,7 @@ fn own_response(t: &Team, root: &str, expect: &str, data: &Observation) -> Resul
     ensure!(
         t.share_all
             && delivery.digest == expect
-            && data.transport == "slack"
-            && data.target == route.target
-            && data.workspace == route.workspace
+            && route.matches(data)
             && data.thread.is_some()
             && data.thread == delivery.external_id,
         "unverified reply route"
