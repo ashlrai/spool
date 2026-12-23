@@ -25,7 +25,6 @@ type Breaks=Record<string,{rule:Rule;where:string;say:string}>
 const today:Record<string,Partial<Record<Rule,number>>>={
   Frame:{size:1, weight:4, distance:6, rows:1},
   Live:{size:7, weight:6, distance:9, rows:1, box:1, press:3},
-  Everything:{size:7, weight:1, contrast:2, distance:12, press:4},
   Models:{size:2, weight:2, distance:9, press:1},
   Compute:{size:17, weight:11, distance:17},
   Connections:{size:6, weight:1, distance:9},
