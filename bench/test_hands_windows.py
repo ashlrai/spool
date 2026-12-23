@@ -26,6 +26,7 @@ class ShopTests(unittest.TestCase):
             self.assertEqual(named[control].get("AutomationProperties.Name"), label)
         self.assertEqual([item.get("Content") for item in named["SizeEntry"]], ["Small", "Large"])
         self.assertEqual(named["Items"].get("ScrollViewer.VerticalScrollBarVisibility"), "Auto")
+        self.assertEqual(named["Status"].get("AutomationProperties.AutomationId"), "Status")
 
     def test_drag_controls_are_labeled_and_only_the_target_accepts_drops(self):
         window = ElementTree.parse(FIXTURE).getroot()
@@ -66,7 +67,7 @@ class ShopTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt" and os.environ.get("SPOOL_TEST_UIA") == "1",
                          "requires an isolated interactive Windows desktop")
-    def test_external_uia_client_reads_and_loads_the_fixture_preview(self):
+    def test_external_uia_client_reads_preview_and_details_window(self):
         shop_script = FIXTURE.with_suffix(".ps1").resolve()
         probe_script = FIXTURE.with_name("test-hands-uia.ps1").resolve()
         with tempfile.TemporaryDirectory() as scratch, subprocess.Popen(

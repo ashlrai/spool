@@ -136,8 +136,10 @@ HOME="$scratch" XDG_CONFIG_HOME="$scratch" XDG_CACHE_HOME="$scratch" \
 ```
 
 This starts Shop in a separate process and reads only its accessibility tree.
-It checks the roles and names of the input, popup, buttons and scrolling list
-without sending any input.
+It checks the roles and names of the input, popup, buttons and scrolling list.
+It also activates **Show details** and **Add order** through AT-SPI to check
+that both windows show **Enter a name** when the form is empty. It does not
+send mouse or keyboard input.
 
 ## Time steps in a Hands fixture
 
@@ -207,9 +209,11 @@ python -B -m unittest discover -s bench -p test_hands_windows.py
 ```
 
 On an interactive Windows test desktop, opt into the separate UI Automation
-check. It displays Shop and uses only that process's window to invoke
-**Load preview**. It checks that **Preview ready** appears without changing
-the order status, then closes Shop. It does not send mouse or keyboard input:
+check. It displays Shop and uses only that process's windows. It invokes
+**Load preview** through UI Automation and checks that **Preview ready**
+appears without changing the order status, then invokes **Show details** and
+**Add order** and checks that both windows show **Enter a name** for an empty
+form. It sends no mouse or keyboard input and closes Shop when the test ends:
 
 ```powershell
 $env:SPOOL_TEST_UIA = '1'
