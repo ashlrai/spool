@@ -182,6 +182,20 @@ fn cargo_lockfiles_need_no_project_code_or_pool() {
 }
 
 #[test]
+#[cfg(unix)]
+fn npm_repair_needs_no_pool_and_rejects_invalid_versions_offline() {
+    let root = tempfile::tempdir().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root.path())
+        .args(["news", "repair", ".", "example", "OSV-fixture", "^1.0.0"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("expected an npm package"));
+    assert!(!root.path().join(".spool").exists());
+}
+
+#[test]
 fn go_module_files_need_no_project_code_or_pool() {
     let root = tempfile::tempdir().unwrap();
     for (name, content) in [

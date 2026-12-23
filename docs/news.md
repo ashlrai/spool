@@ -77,6 +77,26 @@ Add `--fixes` to look up the matched advisories. Each finding then includes a
   that it is absent from the lockfile.
 - `unavailable`: the advisory could not be read or did not describe that package.
 
+## Test one npm repair
+
+```sh
+spool news repair path/to/project example-package GHSA-xxxx-yyyy-zzzz 1.2.3
+```
+
+Pick a package, advisory and exact fixed version from `advisories --fixes`.
+This opt-in step needs Git and npm on Linux or macOS. It uses the project's
+committed files, without touching its checkout. The npm project may be inside
+a larger Git repository. It supports one exact direct
+public npm dependency or dev dependency in a standalone project with a version
+3 lockfile. It checks both versions with OSV and rejects a pin that would
+change another dependency. Installation scripts are disabled; run this only
+on a project whose own `npm test` command you trust.
+
+The result reports the test exit code and the number of tested repairs (zero
+or one). Only a passing test returns the patch. Nothing is applied, committed,
+queued, opened as a pull request or merged. This proves one candidate locally;
+it does not yet feed repairs into an `improve.json` area.
+
 ## Have it read for you
 
 ```sh
