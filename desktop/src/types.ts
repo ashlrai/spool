@@ -33,7 +33,7 @@ export type Worker = WorkerInfo & {
 }
 export type Job = {
   id:string; run:string; priority:number; status:string; action:string|null; writer:string|null; handoffs:number; units:number; submitted_ns:number; updated_at:number; pending:boolean;
-  binding:string|null; candidate_sha256:string|null; evidence_recorded:boolean; learned:boolean; recovery_recorded?:boolean; reason:string|null; why?:string|null; pool_sha256:string; notes?:number; revises?:string
+  binding:string|null; candidate_sha256:string|null; evidence_recorded:boolean; learned:boolean; reason:string|null; why?:string|null; pool_sha256:string; notes?:number; revises?:string
   /** When the agent of a call that broke off has ended at the latest. */
   until?:number|null
   // Agents on a call this moment. Only a live consumer reports it.

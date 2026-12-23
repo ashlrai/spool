@@ -50,12 +50,6 @@
       "from": "engine"
     },
     {
-      "id": "recovery",
-      "run": ["python3", "-B", "examples/recovery.py", "target/debug/spool"],
-      "needs": ["examples/recovery.py"],
-      "from": "engine"
-    },
-    {
       "id": "proposals",
       "run": ["sh", "-c", "SPOOL_BIN=target/debug/spool python3 -I -S -O examples/proposals.py"],
       "needs": ["examples/proposals.py"],

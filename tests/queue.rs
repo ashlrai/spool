@@ -1974,27 +1974,25 @@ fn a_shift_that_died_in_a_call_leaves_the_reservation_and_its_run_can_be_settled
 }
 
 #[test]
-fn local_outcomes_break_ties_only_when_supported_by_real_terminal_checks() {
+fn results_break_ties_only_when_supported_by_real_terminal_checks() {
     let q = Queue::new();
-    for (name, action) in [
-        ("study-a1", "a"),
-        ("study-a2", "a"),
-        ("study-b1", "b"),
-        ("study-b2", "b"),
-    ] {
-        q.add(name, &[action], 1);
+    for n in 1..=5 {
+        q.add(&format!("study-a{n}"), &["a"], 1);
+    }
+    // What happens without --learn counts later as well.
+    let report = q.json(&["work", "--jobs", "1", "--live"]);
+    assert_eq!(report["counts"], json!({"failed":5}));
+    for name in ["study-b1", "study-b2"] {
+        q.add(name, &["b"], 1);
     }
     q.add("study-transfer", &["a", "b"], 0);
     let report = q.json(&["work", "--learn", "--jobs", "1", "--live"]);
-    assert_eq!(report["counts"], json!({"failed":2,"verified":3}));
-    assert_eq!(report["units"], 5);
-    assert!(
-        q.all()
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|j| j["evidence_recorded"] == true)
-    );
+    assert_eq!(report["counts"], json!({"failed":5,"verified":3}));
+    assert_eq!(report["units"], 8);
+    for job in q.all().as_array().unwrap() {
+        let learning = !job["id"].as_str().unwrap().starts_with("study-a");
+        assert_eq!(job["evidence_recorded"], learning, "{job}");
+    }
     let win = q.json(&["status", "study-transfer"]);
     assert_eq!(win["learned"], true);
     assert_eq!(win["writer"], "b");
@@ -2003,18 +2001,14 @@ fn local_outcomes_break_ties_only_when_supported_by_real_terminal_checks() {
     let learning = &rec["events"][0]["detail"]["learning"];
     assert_eq!(learning["default_action"], "a");
     assert_eq!(learning["preferred"], "b");
-    assert_eq!(learning["evidence"]["actions"]["a"]["verified"], 0);
-    assert_eq!(learning["evidence"]["actions"]["b"]["verified"], 2);
+    assert_eq!(learning["evidence"]["actions"]["a"]["succeeded"], 0);
+    assert_eq!(learning["evidence"]["actions"]["b"]["succeeded"], 2);
     let why = win["why"].as_str().unwrap();
-    assert!(
-        why.starts_with("b usually delivers this kind of job sooner ("),
-        "{why}"
-    );
-    q.add("study-only-a", &["a"], 1);
-    q.json(&["work", "--learn", "--live"]);
-    q.status("study-only-a", "failed", 1);
+    let measured = "b goes first: 2 of 2 such jobs succeeded at about ";
+    assert!(why.starts_with(measured), "{why}");
+    assert!(why.contains(", a 0 of 5 at about "), "{why}");
     q.add("study-fresh", &["a", "b"], 1);
-    q.json(&["work", "--learn"]);
+    q.json(&["work"]);
     q.status("study-fresh", "failed", 1);
     let off = q.json(&["status", "study-fresh"]);
     assert_eq!(off["learned"], false);
@@ -2200,25 +2194,15 @@ fn checkpoint_stop_keeps_verified_and_uncertain_calls_in_their_final_states() {
 }
 
 #[test]
-fn a_damaged_run_is_left_out_of_what_agents_needed() {
+fn results_that_cannot_be_kept_or_read_stop_no_job() {
     let q = Queue::new();
-    for (id, action) in [("study-a", "a"), ("study-b", "b")] {
-        q.add(id, &[action], 1);
-    }
-    q.json(&["work", "--learn"]);
-    // Without its own run, b counts as untried and the default decides.
-    fs::write(
-        q.root().join(".spool/runs/q-study-b/record.json"),
-        b"PRIVATE_DAMAGE",
-    )
-    .unwrap();
-    q.add("study-next", &["a", "b"], 0);
-    q.json(&["work", "--learn"]);
-    let next = q.json(&["status", "study-next"]);
-    assert_eq!(
-        (&next["writer"], &next["learned"]),
-        (&json!("a"), &json!(false))
-    );
+    // A folder is no file.
+    fs::create_dir_all(q.root().join(".spool/queue/results.jsonl")).unwrap();
+    q.add("plain", &["a", "b"], 0);
+    assert_eq!(q.json(&["work", "--learn"])["finished"], 1);
+    q.status("plain", "verified", 1);
+    assert_eq!(q.json(&["status", "plain"])["learned"], false);
+    assert_eq!(q.calls(), "plain a\n");
 }
 
 #[test]

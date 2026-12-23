@@ -281,7 +281,9 @@ pub struct Choice {
     pub compute: Option<serde_json::Value>,
     pub learning: Option<serde_json::Value>,
     pub placement: Option<serde_json::Value>,
-    pub learn_retries: bool,
+    /// Who does best at this kind of job alone. Each try after a failed check goes
+    /// there first. Kept with the plan, so that a resume decides the same.
+    pub best: Option<String>,
     pub next_reset: Option<u64>,
     pub pace: Option<pace::Pace>,
     pub action: String,
@@ -291,7 +293,7 @@ pub struct Choice {
 }
 
 /// Everyone an action asks, the writer last.
-fn workers(action: &Action) -> impl Iterator<Item = &String> {
+pub(crate) fn workers(action: &Action) -> impl Iterator<Item = &String> {
     action.readers.iter().chain([&action.writer])
 }
 
@@ -491,9 +493,23 @@ impl Engine<'_> {
         }
     }
 
+    /// Who needs the least time for each good result of this kind of job, alone and
+    /// without a paid API.
+    pub(crate) fn best(&self, costs: &Costs) -> Option<String> {
+        let solo = self.pool.actions.iter().filter(|(id, a)| {
+            a.readers.is_empty()
+                && !self.paid(a)
+                && costs.delivers(id)
+                && self.allowed(&a.writer).is_ok()
+        });
+        solo.map(|(id, _)| (costs.ms[id], id))
+            .min()
+            .map(|(_, id)| id.clone())
+    }
+
     /// An action that lately needed more than twice as long as the best for
-    /// each checked result of this kind of job goes after the others. Among
-    /// the rest the usual order decides. This never moves work to a paid API.
+    /// each good result of this kind of job goes after the others. Among the
+    /// rest the usual order decides. This never moves work to a paid API.
     pub(crate) fn rank_queue_choice(
         &self,
         choice: &mut Choice,
@@ -520,15 +536,17 @@ impl Engine<'_> {
         let id = self.first(&out, ledger, at).clone();
         let usual = choice.action.clone();
         let other = if usual == id { *slowest } else { &usual };
-        let (quick, slow) = (costs.told(&id), costs.told(other));
+        let ((good, quick), (other_good, slow)) = (costs.told(&id), costs.told(other));
         choice.why = if costs.delivers(&id) {
             format!(
-                "{id} usually delivers this kind of job sooner ({quick}) than {other} ({slow})."
+                "{id} goes first: {good} such jobs succeeded at about {quick} each, {other} {other_good} at about {slow}."
             )
         } else {
-            format!("{id} gets a try at this kind of job before {other} ({slow}).")
+            format!(
+                "{id} gets a try first: with {other}, {other_good} such jobs succeeded at about {slow} each."
+            )
         };
-        choice.policy = hash(&("queue-tries-v1", &choice.policy, &costs.evidence, &id))?;
+        choice.policy = hash(&("queue-results-v1", &choice.policy, &costs.evidence, &id))?;
         choice.learning = Some(json!({"evidence":costs.evidence, "default_action":usual,
             "preferred":id}));
         self.update_choice(choice, id, ledger, at);
@@ -578,14 +596,14 @@ impl Engine<'_> {
                 *done < now && self.eligible(id, idle.clone(), at, sizes).is_ok()
             })
             .min();
+        let (good, slow) = costs.told(free);
         Ok(best.map(|(done, id, group, still)| Waits {
             group: group.clone(),
             work: costs.ms[id],
             until: at + still.div_ceil(1000),
             why: format!(
-                "Waits for {id}, which is busy but should deliver in about {}, sooner than {free}, which is free ({}).",
-                long(done),
-                costs.told(free)
+                "Waits for {id}, which is busy but should deliver in about {}, sooner than {free}, which is free: {good} such jobs succeeded at about {slow} each.",
+                long(done)
             ),
         }))
     }
@@ -804,7 +822,7 @@ impl Engine<'_> {
             compute,
             placement: None,
             learning: None,
-            learn_retries: false,
+            best: None,
             next_reset: self.deadline(&pool.actions[&name], ledger, at),
             pace: self
                 .permissions
@@ -1332,8 +1350,8 @@ impl Engine<'_> {
         if let Some(hint) = c.compute {
             plan["compute"] = hint;
         }
-        if c.learn_retries {
-            plan["learn_retries"] = json!(true);
+        if let Some(best) = c.best {
+            plan["best"] = json!(best);
         }
         record.event(dir, "plan", plan)?;
         Ok(record)
@@ -1573,16 +1591,6 @@ impl Engine<'_> {
             }
             if let Some(how) = crash {
                 detail["crashed"] = json!(how);
-            }
-            // Freeze the recommendation with the rejection. A resume must
-            // not recalculate it against another job's newer history.
-            if step == 1
-                && !passed
-                && changed
-                && attempts >= 2
-                && let Ok(Some(retry)) = crate::outcomes::recovery::recommend(self, &rec)
-            {
-                detail["retry"] = retry;
             }
             rec.event(dir, "check", detail)?;
             if passed {

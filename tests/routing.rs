@@ -86,41 +86,18 @@ impl Fleet {
         self.json(&["queue", "add", "m.json", "--id", id]);
     }
 
-    /// Runs that ended just now: which action, how many seconds, and whether
-    /// it delivered a checked result or stopped.
+    /// Jobs that ended just now: who did them, how many seconds they took, and
+    /// whether they went well.
     fn remember(&self, tries: &[(&str, u64, bool)]) {
-        self.mission("plan");
-        let pool = self.json(&["plan", "m.json", "--allow", "subscription"])["pool_sha256"].clone();
-        let at = now();
-        for (n, (action, seconds, passed)) in tries.iter().enumerate() {
-            let event = |kind: &str, detail| json!({"event":kind,"at":at,"detail":detail});
-            let mut events = vec![
-                event("plan", json!({"action":action})),
-                event(
-                    "dispatch",
-                    json!({"family":"fix","step":1,"role":"writer","workers":[action]}),
-                ),
-            ];
-            events.push(if *passed {
-                event("reply", json!({"step":1,"worker":action}))
-            } else {
-                event("worker_stopped", json!({"step":1,"worker":action}))
-            });
-            events.push(event(
-                "joined",
-                json!({"step":1,"elapsed_ms":seconds * 1000}),
-            ));
-            if *passed {
-                events.push(event("check", json!({"step":1,"passed":true})));
-            }
-            let id = format!("q-earlier-{n}");
-            let record = json!({"id":id,"batch_sha256":"queue","pool_sha256":pool,"action":action,
-                "input_sha256":"","policy_sha256":"","live":false,"units":1,"events":events,
-                "status":if *passed {"verified"} else {"failed"},"candidate_sha256":null,"replies":{}});
-            let dir = self.root().join(".spool/runs").join(id);
-            fs::create_dir_all(&dir).unwrap();
-            fs::write(dir.join("record.json"), record.to_string()).unwrap();
-        }
+        let line = |(n, (way, seconds, passed)): (usize, &(&str, u64, bool))| {
+            let line = json!({"job":format!("earlier-{n}"),"family":"fix","way":way,"at":now(),
+                "ms":seconds * 1000,"passed":passed});
+            format!("{line}\n")
+        };
+        let lines: String = tries.iter().enumerate().map(line).collect();
+        let dir = self.root().join(".spool/queue");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("results.jsonl"), lines).unwrap();
     }
 
     fn calls(&self) -> String {
@@ -175,8 +152,8 @@ fn jobs_wait_for_a_busy_agent_that_would_still_be_first() {
         assert_eq!(job["status"], "queued", "{job}");
         let why = job["why"].as_str().unwrap();
         let until = why.strip_prefix("Waits for quick, which is busy but should deliver in about ");
-        let free =
-            ", sooner than slow, which is free (2 of 2 recent calls passed, about 10 min each).";
+        let free = ", sooner than slow, which is free: 2 of 2 such jobs succeeded at about \
+            10 min each.";
         let until = until.and_then(|rest| rest.strip_suffix(free));
         assert!(until.is_some_and(|t| t.ends_with(time)), "{why}");
     };
@@ -193,8 +170,8 @@ fn jobs_wait_for_a_busy_agent_that_would_still_be_first() {
         (&one["status"], &one["learned"]),
         (&json!("verified"), &json!(true))
     );
-    let why = "quick usually delivers this kind of job sooner (2 of 2 recent calls passed, \
-        about 10 s each) than slow (2 of 2 recent calls passed, about 10 min each).";
+    let why = "quick goes first: 2 of 2 such jobs succeeded at about 10 s each, \
+        slow 2 of 2 at about 10 min.";
     assert_eq!(one["why"], why);
     let run = fs::read(f.root().join(".spool/runs/q-one/record.json")).unwrap();
     let run: Value = serde_json::from_slice(&run).unwrap();
@@ -224,7 +201,7 @@ fn an_agent_that_keeps_stopping_goes_after_the_others() {
     let f = Fleet::new(&["flaky", "steady"]);
     // The default gives up at once, so counting only its time would favor it.
     let both = [("flaky", 1, false), ("steady", 60, true)];
-    f.remember(&both.repeat(3));
+    f.remember(&both.repeat(5));
     f.add("fix");
     f.json(&WORK);
     let job = f.json(&["queue", "status", "fix"]);
@@ -233,8 +210,8 @@ fn an_agent_that_keeps_stopping_goes_after_the_others() {
         (&json!("verified"), &json!(1))
     );
     assert_eq!(f.calls(), "fix steady\n");
-    let why = "steady usually delivers this kind of job sooner (3 of 3 recent calls passed, \
-        about 60 s each) than flaky (0 of 3 recent calls passed, about 1 s each).";
+    let why = "steady goes first: 5 of 5 such jobs succeeded at about 60 s each, \
+        flaky 0 of 5 at about 1 s.";
     assert_eq!(job["why"], why);
 }
 
@@ -543,4 +520,55 @@ fn another_try_goes_back_to_its_agent_once_that_has_a_place() {
             "{how} {calls}"
         );
     }
+}
+
+#[test]
+fn what_failed_its_check_goes_to_whoever_does_best() {
+    let f = Fleet::new(&["usual", "best"]);
+    // The usual one is quick enough to begin.
+    f.remember(&[("usual", 15, true), ("best", 10, true)].repeat(2));
+    fs::write(f.root().join("twice"), "").unwrap();
+    f.add_slow_check("one", 2);
+    fs::write(f.root().join("hold-wrong"), "").unwrap();
+    let args = [&WORK[..], &["--all-in"]].concat();
+    let mut work = f.command(&args).stdout(Stdio::null()).spawn().unwrap();
+    f.wait("saw-wrong");
+    f.json(&["queue", "stop", "--checkpoint"]);
+    fs::remove_file(f.root().join("hold-wrong")).unwrap();
+    assert!(work.wait().unwrap().success());
+    assert_eq!(f.calls(), "one usual\n");
+    // The job goes on as it was planned, whatever others did meanwhile.
+    f.remember(&[("usual", 1, true)]);
+    f.json(&args);
+    assert_eq!(f.calls(), "one usual\none best\n");
+    assert_eq!(f.json(&["queue", "status", "one"])["status"], "verified");
+    // Only the first one had no help from a check.
+    let results = fs::read_to_string(f.root().join(".spool/queue/results.jsonl")).unwrap();
+    let results: Vec<Value> = results
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(results.len(), 2);
+    assert_eq!(
+        (
+            &results[1]["job"],
+            &results[1]["way"],
+            &results[1]["passed"]
+        ),
+        (&json!("one"), &json!("usual"), &json!(false))
+    );
+}
+
+#[test]
+fn whoever_does_best_comes_next_when_somebody_gives_no_answer() {
+    let f = Fleet::new(&["flaky", "other", "quick"]);
+    let tries = [
+        ("flaky", 12, true),
+        ("other", 15, true),
+        ("quick", 10, true),
+    ];
+    f.remember(&tries.repeat(2));
+    f.add("one");
+    f.json(&[&WORK[..], &["--all-in"]].concat());
+    assert_eq!(f.calls(), "one flaky\none quick\n");
 }
