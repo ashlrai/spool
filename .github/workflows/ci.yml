@@ -6,7 +6,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-${{ github.ref }}
+  # A release waits for its own commit, so nothing that comes after it stops that run.
+  group: verify-${{ startsWith(github.event.head_commit.message, 'Spool v') && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   CARGO_TERM_COLOR: never
@@ -28,21 +29,22 @@ jobs:
           - {name: Linux 2, os: ubuntu-latest, build: engine, part: 1/3, groups: &engine --except style --except lint --except app --except ui --except page --except types --except bridge}
           - {name: Linux 3, os: ubuntu-latest, build: engine, part: 2/3, groups: *engine}
           - {name: Linux 4, os: ubuntu-latest, build: engine, part: 3/3, groups: *engine}
-          # What differs on a Mac. Only `app` is missing, which a release builds.
-          - {name: macOS 1, os: macos-latest, build: engine, part: 1/2, groups: &macos --only unit --only smoke --only installer --only engine/awake --only engine/browser --only engine/checks --only engine/hands --only engine/sandbox --only engine/schema --only engine/service --only engine/vault --only adapters/access --only adapters/vault}
-          - {name: macOS 2, os: macos-latest, build: engine, part: 2/2, groups: *macos}
           - {name: Interface 1, os: ubuntu-latest, build: ui, part: 1/5, groups: &interface --only ui --only page --only types --only bridge}
           - {name: Interface 2, os: ubuntu-latest, build: ui, part: 2/5, groups: *interface}
           - {name: Interface 3, os: ubuntu-latest, build: ui, part: 3/5, groups: *interface}
           - {name: Interface 4, os: ubuntu-latest, build: ui, part: 4/5, groups: *interface}
           - {name: Interface 5, os: ubuntu-latest, build: ui, part: 5/5, groups: *interface}
-    steps:
+    steps: &steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # And the commit of `main` before it.
+          fetch-depth: 2
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
+      - if: matrix.build == 'lint'
+        run: python3 tests/last_worker.py HEAD^1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
@@ -82,9 +84,18 @@ jobs:
           cargo build --locked --target-dir "$built"
           mkdir -p target/debug
           cp "$built/debug/spool" target/debug/spool
-      - run: target/debug/spool check --jobs 6 --memory "$RUNNER_TEMP/checks" --part ${{ matrix.part }} ${{ matrix.groups }}
+      - run: |
+          set -o pipefail
+          target/debug/spool check --jobs 6 --memory "$RUNNER_TEMP/checks" --part ${{ matrix.part }} ${{ matrix.groups }} | tee "$RUNNER_TEMP/check-report-${{ matrix.name }}.json"
         env:
           SPOOL_TEST_CHROME: ${{ runner.os == 'Linux' && '/usr/bin/google-chrome' || '' }}
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: check-report-${{ matrix.name }}
+          path: ${{ runner.temp }}/check-report-${{ matrix.name }}.json
+          if-no-files-found: ignore
+          retention-days: 1
       # Keep compiled artifacts fresh on main so every PR starts from main's build.
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && (matrix.part == '1/1' || matrix.part == '1/2' || matrix.part == '1/3' || matrix.part == '1/5')
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -103,6 +114,22 @@ jobs:
             ${{ runner.temp }}/checks/passed
             ${{ runner.temp }}/checks/habits.json
           key: passed-${{ matrix.name }}-${{ github.sha }}-${{ github.run_attempt }}
+
+  # The organization gets five Macs at once, for everybody's requests. So they check
+  # what is on `main`: a release needs them green, and a red one becomes a job.
+  mac:
+    name: ${{ matrix.name }}
+    if: github.event_name == 'push'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # What differs on a Mac. Only `app` is missing, which a release builds.
+          - {name: macOS 1, os: macos-latest, build: engine, part: 1/2, groups: &macos --only unit --only smoke --only installer --only engine/awake --only engine/browser --only engine/checks --only engine/hands --only engine/sandbox --only engine/schema --only engine/service --only engine/vault --only adapters/access --only adapters/vault}
+          - {name: macOS 2, os: macos-latest, build: engine, part: 2/2, groups: *macos}
+    steps: *steps
 
   windows:
     name: Windows ${{ matrix.part }}
@@ -154,6 +181,15 @@ jobs:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
           SPOOL_WINDOWS_MEMORY: ${{ runner.temp }}/windows-passed
+          SPOOL_CHECK_REPORT: ${{ runner.temp }}/check-report-Windows ${{ matrix.part }}.json
+          SPOOL_CHECK_JOB: Windows ${{ matrix.part }}
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: check-report-Windows ${{ matrix.part }}
+          path: ${{ runner.temp }}/check-report-Windows ${{ matrix.part }}.json
+          if-no-files-found: ignore
+          retention-days: 1
       - if: always() && steps.seen.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -170,3 +206,38 @@ jobs:
       - if: steps.seen.outputs.cache-hit != 'true'
         shell: bash
         run: echo yes > .passed
+
+  # The one check that `main` asks for. If a request is red, one comment says what
+  # failed. If `main` is, one issue does, and it is closed when `main` is green again.
+  verified:
+    name: Verified
+    needs: [check, mac, windows]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    env:
+      FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+    steps:
+      - if: env.FAILED == 'true' || github.event_name == 'push'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: env.FAILED == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          pattern: check-report-*
+          path: ${{ runner.temp }}/check-reports
+      - if: env.FAILED == 'true' || github.event_name == 'push'
+        run: python3 -B tests/ci_verified.py "${{ runner.temp }}/check-reports"
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          NEEDS: ${{ toJSON(needs) }}
+      - if: env.FAILED == 'true'
+        run: exit 1

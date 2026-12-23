@@ -262,6 +262,29 @@ exit "$RESULT"
         for action in re.findall(r"uses: (\S+)", text):
             self.assertRegex(action, r"^actions/[\w-]+(/\w+)?@[0-9a-f]{40}$")
 
+    def test_verified_job_gates_every_check_and_scopes_pr_comment_permission(self):
+        text = (release.ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        head, jobs_body = text.split("\njobs:\n", 1)
+        self.assertNotIn("pull-requests:", head)
+        job_blocks = re.split(r"(?=^  [\w-]+:$)", jobs_body, flags=re.M)
+        jobs = {}
+        for block in job_blocks:
+            match = re.match(r"^  ([\w-]+):$", block, re.M)
+            if match:
+                jobs[match[1]] = block
+        self.assertIn("verified", jobs)
+        verified = jobs["verified"]
+        self.assertIn("    name: Verified\n", verified)
+        self.assertIn("    if: always()\n", verified)
+        needs_match = re.search(r"^    needs: \[(.*?)\]$", verified, re.M)
+        self.assertIsNotNone(needs_match)
+        needs = {name.strip() for name in needs_match[1].split(",") if name.strip()}
+        self.assertEqual(needs, set(jobs) - {"verified"})
+        self.assertIn("      pull-requests: write\n", verified)
+        for name, block in jobs.items():
+            if name != "verified":
+                self.assertNotIn("pull-requests:", block)
+
     def test_stage_selects_only_builds_under_the_extracted_checkout(self):
         target = self.root / "target"
         archive = target / "release-source"
@@ -462,24 +485,38 @@ exit "$RESULT"
                            ("head_branch", "fork"), ("event", "pull_request"), ("path", "other.yml")]:
             with self.subTest(key=key), patch.dict(self.workflow, {key: value}):
                 with self.assertRaises(release.ReleaseError):
-                    release.gate(TAG, SHA)
+                    release.check_ci(SHA)
         for job in self.jobs:
             for key, value in [("conclusion", "skipped"), ("head_sha", MOVED), ("status", "queued")]:
                 with self.subTest(name=job["name"], key=key), patch.dict(job, {key: value}):
                     with self.assertRaisesRegex(release.ReleaseError, "Missing successful"):
-                        release.gate(TAG, SHA)
+                        release.check_ci(SHA)
         self.jobs.append(self.jobs[0])
         with self.assertRaisesRegex(release.ReleaseError, "ambiguous"):
-            release.gate(TAG, SHA)
+            release.check_ci(SHA)
         self.assertIsNone(self.uploaded)
 
     def test_a_failed_verify_run_says_to_fix_or_rerun_instead_of_waiting(self):
         with patch.dict(self.workflow, {"conclusion": "failure"}):
             with self.assertRaisesRegex(release.ReleaseError, "ended with failure.*Fix or rerun"):
-                release.gate(TAG, SHA)
+                release.check_ci(SHA)
         with patch.dict(self.workflow, {"status": "in_progress", "conclusion": None}):
-            with self.assertRaisesRegex(release.ReleaseError, "Wait for the latest Verify"):
-                release.gate(TAG, SHA)
+            with self.assertRaisesRegex(release.Unfinished, "has not finished"):
+                release.wait_ci(SHA, minutes=0)
+
+    def test_a_draft_waits_for_the_checks_of_its_commit(self):
+        running = dict(self.workflow, status="in_progress", conclusion=None)
+        done, tries = dict(self.workflow), []
+
+        def sleep(_):
+            tries.append(self.uploaded)
+            self.workflow.update(done)
+
+        self.workflow.update(running)
+        with patch.object(release.time, "sleep", sleep):
+            release.draft(TAG, SHA, self.root)
+        self.assertEqual(tries, [None])
+        self.assertIsNotNone(self.uploaded)
 
     def test_tag_moving_after_build_stops_before_create(self):
         self.tag_object["sha"] = MOVED

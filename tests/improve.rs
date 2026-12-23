@@ -442,7 +442,11 @@ fn a_review_that_ends_without_a_verdict_is_asked_for_once_more() {
     );
     f.verdict("land", REASON);
     f.json(&["queue", "work", "--live"]);
-    assert_eq!(f.pass()["landed"], 1);
+    let done = f.pass();
+    assert_eq!(done["landed"], 1);
+    // Both reviews cost something, so both stay in the log.
+    let change = &done["recent"][0];
+    assert!(change["first_judge"].is_string() && change["first_judge"] != change["judge"]);
 
     let f = Factory::new();
     f.verdict("land", "Fine.");
@@ -1865,7 +1869,7 @@ fn a_failed_delivery_keeps_the_loop_from_resting() {
 fn a_shipped_change_is_merged_and_released_without_anyone() {
     let f = on_github();
     let root = f.root().to_owned();
-    let release = "echo \"$SPOOL_COMMIT $(git rev-parse HEAD)\" >> ../../../../released";
+    let release = "\"$SPOOL_BIN\" --version && echo \"$SPOOL_COMMIT $(git rev-parse HEAD)\" >> ../../../../released";
     f.program(json!({"ship":{"every_minutes":0,"then":["sh","-c",release]}}));
     let ci = |state: &str| {
         let check = json!([{"name":"Windows","status":"COMPLETED","conclusion":state,
