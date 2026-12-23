@@ -258,6 +258,7 @@ mod tests {
             candidate_sha256: None,
             replies: Default::default(),
             hint_ids: Default::default(),
+            looked: Default::default(),
         }
     }
 

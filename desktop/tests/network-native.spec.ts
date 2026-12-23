@@ -93,7 +93,7 @@ test('desktop reviews two worker requests and keeps unselected mail pending thro
   await expect(dialog).toContainText('verify-capacity')
   await expect(dialog).not.toContainText('next-release')
   await expect(dialog).not.toContainText(requests[0].text)
-  await expect(dialog).toContainText('2 of 8 selected · Up to 2 units')
+  await expect(dialog).toContainText('2 of 8 selected, up to 2 units')
   // The test runner is a generic Python adapter. Its bound worker keys
   // still identify which icon belongs to each row in this review.
   await expect(dialog.locator('.tmRequest').filter({hasText:'review-checkpoint'}).locator('[data-brand=codex]')).toBeVisible()
@@ -102,10 +102,10 @@ test('desktop reviews two worker requests and keeps unselected mail pending thro
   if(process.env.SPOOL_TEST_SHOTS)await page.screenshot({path:join(process.env.SPOOL_TEST_SHOTS,'team-review.png'),animations:'disabled'})
   await button('Run 2 replies').click()
   // Both real CLI runs include independent worker startup and verification.
-  await expect(dialog).toContainText('2 verified · 0 restored · 0 held · 0 deferred',{timeout:30_000})
-  await expect(dialog).toContainText('2 attempted · 2 units')
+  await expect(dialog).toContainText('2 verified, 0 restored, 0 held, 0 deferred',{timeout:30_000})
+  await expect(dialog).toContainText('2 attempted, 2 units')
   await button('Open reply to review-checkpoint').click()
-  await expect(dialog).toContainText('Verified reply · Codex')
+  await expect(dialog).toContainText('Verified reply from Codex')
   await expect(dialog).toContainText('The local worker can take the next job.')
   await button('Close').click()
   await button('Review worker replies').click()

@@ -133,7 +133,7 @@ pub(crate) fn run(pool: &Pool, state: &Path, host: &str, row: &Value) -> Result<
         }
         if misread.is_empty() && before(&tool).is_some_and(|last| last.version == version) {
             // Somebody else repaired it.
-            let _ = fs::remove_file(defect(state, &tool, &version));
+            let _ = fs::remove_file(path(state, &defect(&tool, &version)));
         }
         // It is tried again next time where nothing is certain.
         if !misread.is_empty() || !seen.iter().any(|(_, seen)| matches!(seen, Seen::Unknown)) {
@@ -176,12 +176,22 @@ fn note(
         kinds.join(", "),
         lines.join(" ")
     );
-    fs::create_dir_all(state.join(DEFECTS))?;
-    save(&defect(state, tool, version), &(READER, text))
+    leave(state, &defect(tool, version), READER, &text)
 }
 
-fn defect(state: &Path, tool: &str, version: &str) -> PathBuf {
-    state.join(DEFECTS).join(format!("{tool}-{version}.json"))
+fn defect(tool: &str, version: &str) -> String {
+    format!("{tool}-{version}")
+}
+
+fn path(state: &Path, name: &str) -> PathBuf {
+    state.join(DEFECTS).join(format!("{name}.json"))
+}
+
+/// Leave a defect of Spool to a loop that improves Spool itself, with the file that a
+/// change has to repair. One of the same name that still waits gives way to it.
+pub(crate) fn leave(state: &Path, name: &str, file: &str, text: &str) -> Result<()> {
+    fs::create_dir_all(state.join(DEFECTS))?;
+    save(&path(state, name), &(file, text))
 }
 
 /// Hand over the defects that Spool found in itself, each with the file that a change

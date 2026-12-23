@@ -139,6 +139,7 @@ fn page(result: &Value, width: usize) -> String {
     if out.is_empty() {
         out = "Nothing yet.".into();
     }
+    out = wrapped(&crate::still::lines(result), width) + &out;
     let mut ends = vec![];
     if page.left_out > 0 {
         ends.push(format!("{} more with --json", page.left_out));
@@ -254,6 +255,8 @@ fn label(key: &str) -> (String, Option<Unit>) {
 fn hidden(map: &Map<String, Value>, key: &str) -> bool {
     match key {
         "version" | "binding" | "funding" | "ledger" => true,
+        // It stands above all else.
+        "still" => true,
         // A sentence for the app. The other fields of its row say the same.
         "says" => true,
         // The last line says it.
@@ -459,6 +462,20 @@ fn rows(value: &Value) -> Option<Vec<(&str, &Map<String, Value>)>> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn what_stands_still_comes_before_all_else() {
+        let says = "Nothing landed for 40 minutes: a check fails. Spool set it aside.";
+        let still = json!([{"kind":"landing", "turn":false, "says":says}]);
+        let text = page(&json!({"counts": {"queued": 2}, "still": still}), 40);
+        assert!(
+            text.starts_with(
+                "Nothing landed for 40 minutes: a check\nfails. Spool set it aside.\n\nCounts"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("Still"), "{text}");
+    }
 
     #[test]
     fn a_unit_in_a_name_goes_to_the_value() {

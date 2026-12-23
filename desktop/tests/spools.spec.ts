@@ -134,9 +134,9 @@ test('limits of the pool file stand below, the tightest first',async({page})=>{
   await expect(page.getByRole('button',{name:'Check usage'})).toHaveCount(0)
   await expect(page.getByRole('group',{name:'Usage views'})).toHaveCount(0)
   const limits=page.locator('section',{has:page.getByRole('heading',{name:'Spool’s own limits'})})
-  await expect(limits.locator('.mixList>div')).toHaveText(['Grok15 of 300 left','Devin · Air, Devin · Mini180 of 400 left'])
-  await limits.getByRole('button',{name:'Devin · Air'}).click()
-  await expect(page.locator('.rsName')).toHaveText(['Devin · Air','Devin · Mini'])
+  await expect(limits.locator('.mixList>div')).toHaveText(['Grok15 of 300 left','Devin Air, Devin Mini180 of 400 left'])
+  await limits.getByRole('button',{name:'Devin Air'}).click()
+  await expect(page.locator('.rsName')).toHaveText(['Devin Air','Devin Mini'])
 })
 
 test('without a plan, a credit or a limit the page says so and nothing else',async({page})=>{

@@ -181,6 +181,9 @@ function answer(r:Operation):unknown{
     case 'notes':return {job:r.id,open:true,remaining:4,max_bytes:2000,notes:[{id:1,at:now-300,text:'Leave dates before 1970 as they are.',state:'sent',recipients:[{worker:'opus',role:'writer',step:1,at:now-280,replied:true}]}]}
     case 'patch':return {patch}
     case 'factories':return [row('f1','workshop',true),row('f2','website',false)]
+    case 'teamRead':return {id:r.id,pool_sha256:team.pool_sha256,sha256:sha(7),text:'The export writes four digits now. Its test passes, and the **old files** stay as they are.'}
+    case 'chooseMission':return {id:'round-the-totals',token:sha(8),file:'/work/workshop/mission.json',poolHash:sha(3),inputHash:sha(9),root:'/work/workshop',family:'repair',goal:'Round each total once, after it is added up.',
+      files:['src/totals.py','tests/test_totals.py'],writable:['src/totals.py'],resources:null,attempts:3,budget:3,guards:1,verify:['python3','-m','unittest','tests.test_totals'],verifyFiles:['tests/test_totals.py'],guardCommands:[['python3','-m','compileall','src']]}
     case 'proposalList':return {proposals:[]}
     default:return ({traceSummary,topology,integrations,accessReport,compute,models,providers,improve,team,bus,news,upkeep,storage,keys,phone,chatApps} as Record<string,unknown>)[r.op]??null
   }

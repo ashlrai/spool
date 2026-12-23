@@ -11,7 +11,7 @@ import { RowMark } from './Resources'
 import { AddJob, LeaderOrder, NewFactory, Review, Settings, SetupGuide, WorkControls } from './Factory'
 import { SwitchFactory } from './Factories'
 import { leaderPart, whoAnswers } from './Leader'
-import { CheckRow, Detail, Dot, Empty, Host, JobName, Kbd, Modal, Spin, State, Status, Switch, WorkerLabel, WorkerMark, WorkerNames, ResourceName, patchTone, placeIcons } from './ui'
+import { CheckRow, Detail, Dot, Empty, Host, JobName, Kbd, MeterName, Modal, Spin, State, Status, Switch, WorkerLabel, WorkerMark, WorkerNames, ResourceName, patchTone, placeIcons } from './ui'
 import { PhoneAccess } from './Phone'
 import { Alone } from './Inbox'
 import { NoteBar, NoteList, ReviseBar, takesNotes, useNotes } from './Notes'
@@ -71,7 +71,7 @@ function AgentDetail({app,id,report}:{app:App;id:string;report?:TopologyReport|n
       {(w.model||w.channel)&&<Detail label="Model">{w.model?<code title={w.model}>{modelName(w.model)}</code>:'None has passed a check yet'}{w.channel&&(w.channel==='default'?', follows the default model':', follows '+w.channel)}</Detail>}
       {w.windows.length>0&&<Detail label="Allowances"><span className="resourceNames">{w.windows.map(k=>{
         const r=s.windows[k],used=r?lastUsed(r,app.now):null,end=r?.reset_at??r?.expires_at,old=used!==null&&!readingValid(r,app.now)
-        return <ResourceName key={k} id={k}>{meterName(k).replace(' · ',' ')}{used===null?', no reading':', '+percent(100-used)+' left'+(old?', '+readAt(r,app.now).toLowerCase():'')+(end&&end>app.now?(isCredit(k,r)?', ends in ':', resets in ')+until(end,app.now):'')}</ResourceName>})}</span></Detail>}
+        return <MeterName key={k} id={k} s={s}>{meterName(k)}{used===null?', no reading':', '+percent(100-used)+' left'+(old?', '+readAt(r,app.now).toLowerCase():'')+(end&&end>app.now?(isCredit(k,r)?', ends in ':', resets in ')+until(end,app.now):'')}</MeterName>})}</span></Detail>}
       {own&&<Detail label="Spool’s own limit">{own.text} left</Detail>}
       {near.length>0&&<Detail label="Shares limits with"><WorkerNames ids={near}/></Detail>}
       {jobs.length>0&&<Detail label="Jobs">{formatNum(jobs.filter(j=>j.status==='verified').length)} verified of {formatNum(jobs.length)}</Detail>}
