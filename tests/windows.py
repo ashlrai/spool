@@ -18,7 +18,7 @@ TESTS = ("community team_work lead declined models bus overview team_cases mcp i
          " analytics grants init_devin peer repair schema slack").split()
 ADAPTERS = "windows access cloud_inventory storage context_import team_mcp slack_bus".split()
 RELEASES = "script install newcomer publish release source".split()
-SPOOL = Path("target/debug/spool.exe").resolve()
+SPOOL = Path("target/debug/spool.exe" if os.name == "nt" else "target/debug/spool").resolve()
 FAIL_PREFIXES = ("not ok ", "FAIL: ", "ERROR: ", "--- FAIL: ", "FAILED ", "error: ", "error[")
 
 ENGINE_PREFIXES = ("src/", "tests/support/", "brand/", "examples/", "bench/", "desktop/public/")
@@ -136,6 +136,7 @@ def build_jobs():
         ("models", ([sys.executable, "-B", "tests/rust.py", "run", "models"], ".")),
         ("smoke", ([*python, "tests/platform_smoke.py", str(SPOOL)], ".")),
         ("proposals", ([*python, "examples/proposals.py"], ".")),
+        ("check-stop", ([*python, "tests/windows.py", "check-stop"], ".")),
     ]
     seen = {name for name, _ in ordered}
     for name in RELEASES:
@@ -177,7 +178,7 @@ def main(part=1, parts=1):
     build_args = ["--bin", "spool", *own] if ("spool" in jobs or own) else []
     if build_args:
         subprocess.run([sys.executable, "-B", "tests/rust.py", "build", *build_args], check=True)
-    elif "smoke" in jobs or "proposals" in jobs:
+    elif "smoke" in jobs or "proposals" in jobs or "check-stop" in jobs:
         subprocess.run(["cargo", "build", "--bin", "spool", "--locked"], check=True)
     env = dict(os.environ, SPOOL_BIN=str(SPOOL))
 
@@ -218,5 +219,74 @@ def main(part=1, parts=1):
     return bool(failed)
 
 
+def alive(pid):
+    """Whether this process is still running."""
+    if os.name == "nt":
+        import ctypes
+        handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return False
+        code = ctypes.c_ulong()
+        ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+        ctypes.windll.kernel32.CloseHandle(handle)
+        return code.value == 259
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def check_stop():
+    """A job object ends what a check started when Spool is ended."""
+    import tempfile
+    root = Path(tempfile.mkdtemp())
+    app = root / "app"
+    app.mkdir()
+    leader, child = root / "leader.pid", root / "child.pid"
+    (app / "hold.py").write_text(
+        "import os, subprocess, sys, time\n"
+        f"open(r'{leader}', 'w').write(str(os.getpid()))\n"
+        "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        f"open(r'{child}', 'w').write(str(c.pid))\n"
+        "time.sleep(60)\n"
+    )
+    plan = {"version": 1, "groups": [{"id": "hold", "run": [sys.executable, "hold.py"], "needs": ["hold.py"], "seconds": 60}]}
+    (app / "checks.json").write_text(json.dumps(plan))
+    git = ["git", "-c", "user.name=Op", "-c", "user.email=op@localhost", "-c", "commit.gpgsign=false"]
+    subprocess.run(["git", "init", "-q"], cwd=app, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=app, check=True)
+    subprocess.run([*git, "commit", "-qm", "Start"], cwd=app, check=True)
+    env = dict(os.environ, XDG_CACHE_HOME=str(root / "cache"), LOCALAPPDATA=str(root / "cache"))
+    spool = subprocess.Popen([str(SPOOL), "check", "--jobs", "1"], cwd=app, env=env)
+    began = time.monotonic()
+    while time.monotonic() - began < 15 and not (leader.exists() and child.exists()):
+        time.sleep(0.05)
+    if not (leader.exists() and child.exists()):
+        spool.kill()
+        raise SystemExit("the check did not start")
+    ids = [int(leader.read_text()), int(child.read_text())]
+    spool.terminate()
+    try:
+        spool.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        spool.kill()
+        raise SystemExit("Spool is still running")
+    began = time.monotonic()
+    while time.monotonic() - began < 2 and any(alive(pid) for pid in ids):
+        time.sleep(0.05)
+    left = [pid for pid in ids if alive(pid)]
+    if left:
+        for pid in left:
+            try:
+                os.kill(pid, 9)
+            except OSError:
+                pass
+        raise SystemExit("a check is still running")
+    return 0
+
+
 if __name__ == "__main__":
+    if sys.argv[1:] == ["check-stop"]:
+        sys.exit(check_stop())
     sys.exit(main(*map(int, sys.argv[1].split("/"))) if sys.argv[1:] else main())
