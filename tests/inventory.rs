@@ -13,6 +13,14 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+#[cfg(unix)]
+use std::{
+    io::Read,
+    process::{Child, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
 const DAY: u64 = 86_400;
 const PEER: &str = "peer.invalid";
 const DISABLED: &str = "disabled.invalid";
@@ -311,6 +319,36 @@ impl Pool {
             "{args:?} {out:?}"
         );
         serde_json::from_slice(&out.stdout).unwrap()
+    }
+
+    #[cfg(unix)]
+    fn spawn(&self, args: &[&str]) -> Child {
+        let root = self.root();
+        #[cfg(unix)]
+        let root = &root.canonicalize().unwrap();
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_spool"));
+        cmd.current_dir(root)
+            .args(args)
+            .env_clear()
+            .env("OPENAI_API_KEY", "PRIVATE_API_KEY")
+            .env("ANTHROPIC_WORKSPACE_ID", "PRIVATE_ORGANIZATION")
+            .env("ZAI_CODING_PLAN_KEY", "PRIVATE_PLAN")
+            .env("PATH", root.join("bin"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for name in [
+            "HOME",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "TMP",
+            "TEMP",
+            "TMPDIR",
+        ] {
+            cmd.env(name, root);
+        }
+        cmd.spawn().unwrap()
     }
 
     fn reject(&self, args: &[&str], expected: &str) {
@@ -1784,6 +1822,228 @@ fn new_sign_in_readings_are_reported_when_they_cannot_be_saved() {
     assert_eq!(peer["providers"]["devin"]["state"], "signed_in");
     assert!(peer.get("cache_error").is_none());
     assert!(path.is_file());
+}
+
+#[cfg(unix)]
+fn wait_until(limit: Duration, mut ready: impl FnMut() -> bool) {
+    let end = Instant::now() + limit;
+    while Instant::now() < end {
+        if ready() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    panic!("waited too long");
+}
+
+#[cfg(unix)]
+fn finish(child: &mut Child, limit: Duration) -> Value {
+    wait_until(limit, || child.try_wait().unwrap().is_some());
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_end(&mut stdout)
+        .unwrap();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_end(&mut stderr)
+        .unwrap();
+    let out = child.wait().unwrap();
+    assert!(
+        out.success() && stderr.is_empty(),
+        "{out:?} {stderr:?} {stdout:?}"
+    );
+    serde_json::from_slice(&stdout).unwrap()
+}
+
+#[cfg(unix)]
+fn shop(p: &Pool) {
+    p.ok(&[
+        "upkeep",
+        "configure",
+        "--tool",
+        "codex",
+        "--host",
+        PEER,
+        "--interval-hours",
+        "3",
+    ]);
+    let available = software(p.now).to_string();
+    let mut updated = software(p.now);
+    updated["tools"]["codex"]["state"] = json!("updated");
+    updated["tools"]["codex"]["current"] = json!("1.1.0");
+    updated["tools"]["codex"]["available"] = json!("1.1.0");
+    let updated = updated.to_string();
+    assert!(!available.contains('\'') && !updated.contains('\''));
+    let bin = p.root().join("bin/ssh");
+    write(
+        &bin,
+        format!(
+            "#!/bin/sh\nwhile IFS= read -r line; do :; done\n\
+             printf '%s\\n' \"$*\" >> \"$HOME/calls\"\n\
+             case \" $* \" in *\" --apply \"*) printf 'update\\n' >> \"$HOME/order\"; \
+             printf '%s\\n' '{updated}';; *) printf '%s\\n' '{available}';; esac\n"
+        ),
+    );
+    private(&bin, 0o700);
+    let worker = p.root().join("bin/PRIVATE_worker");
+    let home = p.root().canonicalize().unwrap();
+    write(
+        &worker,
+        format!(
+            "#!/bin/sh\ncat >/dev/null\n\
+             n=$(cat \"{home}/calls-n\" 2>/dev/null || echo 0)\n\
+             n=$((n+1))\n\
+             echo \"$n\" > \"{home}/calls-n\"\n\
+             printf 'job%s\\n' \"$n\" >> \"{home}/order\"\n\
+             if [ \"$n\" = 1 ] && [ -e \"{home}/slow\" ]; then\n\
+               touch \"{home}/first.started\"\n\
+               while [ ! -e \"{home}/go\" ]; do /bin/sleep 0.02; done\n\
+             fi\n\
+             printf 'done%s\\n' \"$n\" >> \"{home}/order\"\n\
+             printf '%s\\n' '{{\"brief\":\"ok\",\"edits\":{{\"code\":\"fixed\\n\"}}}}'\n",
+            home = home.display()
+        ),
+    );
+    private(&worker, 0o700);
+    fs::write(p.root().join("slow"), "").unwrap();
+    #[cfg(unix)]
+    for name in ["sh", "cat", "grep", "touch", "sleep"] {
+        let to = p.root().join("bin").join(name);
+        let _ = fs::remove_file(&to);
+        std::os::unix::fs::symlink(format!("/bin/{name}"), &to).unwrap();
+    }
+    for (id, priority) in [("first", "2"), ("second", "1")] {
+        let dir = p.root().join(id);
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("code"), "open\n").unwrap();
+        let mission = json!({"version":1,"family":"repair","goal":id,"root":".",
+            "files":["code"],"writable":["code"],"budget":2,"timeout_ms":20000,
+            "verify":["sh","-c","grep -qx fixed code"]});
+        fs::write(dir.join("m.json"), mission.to_string()).unwrap();
+        p.ok(&[
+            "queue",
+            "add",
+            &format!("{id}/m.json"),
+            "--id",
+            id,
+            "--priority",
+            priority,
+        ]);
+    }
+}
+
+#[cfg(unix)]
+fn order(p: &Pool) -> String {
+    fs::read_to_string(p.root().join("order")).unwrap_or_default()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_busy_shift_holds_new_jobs_until_an_update_is_in_place() {
+    let p = Pool::new();
+    shop(&p);
+    let mut shift = p.spawn(&["queue", "work", "--jobs", "1", "--for-seconds", "40"]);
+    wait_until(Duration::from_secs(10), || {
+        p.root().join("first.started").exists()
+    });
+    let mut pass = p.spawn(&["upkeep", "maintain"]);
+    wait_until(Duration::from_secs(10), || {
+        p.ok(&["queue", "status"])["hold"]["reason"] == "update"
+    });
+    let status = p.ok(&["queue", "status"]);
+    let until = status["hold"]["until"].as_u64().unwrap();
+    assert!(until > p.now, "{status}");
+    let job = |id: &str| {
+        status["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|job| job["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(job("first")["status"], "running");
+    assert_eq!(job("second")["status"], "queued");
+    assert_eq!(status["counts"]["held"].as_u64().unwrap_or(0), 0);
+    let report = p.ok(&["status", "--jobs"]);
+    assert_eq!(report["queue"]["hold"], status["hold"]);
+    assert_eq!(report["next"], "holding");
+    // The running call still holds the software lock with the shift.
+    let lock = File::open(p.state().join("software.lock")).unwrap();
+    assert!(lock.try_lock().is_err());
+    fs::write(p.root().join("go"), "").unwrap();
+    wait_until(Duration::from_secs(15), || order(&p).contains("update"));
+    wait_until(Duration::from_secs(10), || order(&p).contains("job2"));
+    let seen = order(&p);
+    let done1 = seen.find("done1").unwrap();
+    let update = seen.find("update").unwrap();
+    let job2 = seen.find("job2").unwrap();
+    assert!(done1 < update && update < job2, "{seen}");
+    wait_until(Duration::from_secs(10), || order(&p).contains("done2"));
+    // The same shift took the lock again before the second job.
+    assert!(lock.try_lock().is_err());
+    let receipt = finish(&mut pass, Duration::from_secs(10));
+    assert_eq!(
+        receipt["last"]["updates"][PEER]["actions"][0]["status"],
+        "updated"
+    );
+    p.ok(&["queue", "stop"]);
+    let done = finish(&mut shift, Duration::from_secs(10));
+    assert_eq!(done["finished"], 2);
+    assert!(p.ok(&["queue", "status"]).get("hold").is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pass_that_dies_lets_the_queue_go_on_after_the_end_time() {
+    let p = Pool::new();
+    shop(&p);
+    let mut shift = p.spawn(&["queue", "work", "--jobs", "2", "--for-seconds", "50"]);
+    wait_until(Duration::from_secs(10), || {
+        p.root().join("first.started").exists()
+    });
+    let mut pass = p.spawn(&["upkeep", "maintain"]);
+    wait_until(Duration::from_secs(10), || {
+        p.ok(&["queue", "status"])["hold"]["until"]
+            .as_u64()
+            .is_some()
+    });
+    assert!(!order(&p).contains("job2"));
+    pass.kill().unwrap();
+    let _ = pass.wait();
+    wait_until(Duration::from_secs(25), || {
+        p.ok(&["queue", "status"]).get("hold").is_none() && order(&p).contains("job2")
+    });
+    assert!(p.root().join("first.started").exists());
+    assert!(!p.root().join("go").exists());
+    fs::write(p.root().join("go"), "").unwrap();
+    wait_until(Duration::from_secs(10), || order(&p).contains("done2"));
+    p.ok(&["queue", "stop"]);
+    let done = finish(&mut shift, Duration::from_secs(10));
+    assert_eq!(done["finished"], 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_ended_hold_does_not_keep_the_queue_waiting() {
+    let p = Pool::new();
+    shop(&p);
+    fs::create_dir_all(p.state().join("queue")).unwrap();
+    fs::write(
+        p.state().join("queue/hold.json"),
+        json!({"reason":"update","until":1}).to_string(),
+    )
+    .unwrap();
+    fs::write(p.root().join("go"), "").unwrap();
+    let done = p.ok(&["queue", "work", "--jobs", "1"]);
+    assert_eq!(done["finished"], 2);
+    assert!(p.ok(&["queue", "status"]).get("hold").is_none());
 }
 
 #[cfg(unix)]
