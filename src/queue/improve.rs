@@ -17,6 +17,7 @@ pub(crate) mod newest;
 mod offer;
 mod others;
 mod pulls;
+pub(crate) mod repairs;
 mod ship;
 pub(crate) mod still;
 mod trial;
@@ -94,6 +95,11 @@ const RETRY: Duration = Duration::from_secs(300);
 pub enum Action {
     /// Queue, land and review improvements until the time is up or nothing is left to do.
     Run(Run),
+    /// Prepare independent local branches for opt-in tested npm repairs.
+    Repairs {
+        /// The improvement program that opts into npm repairs.
+        program: PathBuf,
+    },
     /// Show what landed, what was refused and why, and what is being worked on.
     Status {
         #[arg(long, default_value = "main")]
@@ -162,6 +168,9 @@ pub struct Program {
     aim: String,
     #[schemars(length(min = 1, max = 256))]
     areas: Vec<Area>,
+    /// Area allowed to propose tested repairs to the root npm pins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    npm_repairs: Option<String>,
     /// Workers who may judge a change. Always on another account than its writer.
     #[serde(default)]
     judges: Vec<String>,
@@ -267,7 +276,7 @@ struct Area {
 }
 
 impl Program {
-    fn load(path: &Path, pool: &Pool) -> Result<(Self, PathBuf)> {
+    fn project(path: &Path) -> Result<(Self, PathBuf)> {
         let path = path.canonicalize().context("cannot find the program")?;
         let p: Self = read(&path)?;
         ensure!(p.version == 1, "unsupported program version");
@@ -279,6 +288,22 @@ impl Program {
             repo.join(".git").exists(),
             "`repo` must be the top folder of a Git repository"
         );
+        if let Some(id) = &p.npm_repairs {
+            let area = p
+                .area(id)
+                .with_context(|| format!("unknown npm repair area: {id}"))?;
+            ensure!(
+                repairs::FILES
+                    .iter()
+                    .all(|file| area.files.iter().any(|name| name == file)),
+                "npm repair area {id} must allow package.json and package-lock.json"
+            );
+        }
+        Ok((p, repo))
+    }
+
+    fn load(path: &Path, pool: &Pool) -> Result<(Self, PathBuf)> {
+        let (p, repo) = Self::project(path)?;
         let command = |c: &Vec<String>| crate::spec::command_ok(c);
         ensure!(
             (1..=256).contains(&p.areas.len())
@@ -1833,6 +1858,7 @@ pub(crate) fn closed(state: &Path) -> Vec<(bool, Vec<String>)> {
 
 pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let id = match &action {
+        Action::Repairs { program } => return repairs::run(program),
         Action::Run(Run { id, .. })
         | Action::Status { id, .. }
         | Action::Idea { id, .. }
@@ -1844,6 +1870,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let dir = state.join("improve").join(id);
     let name = format!("improve-{id}");
     let opts = match action {
+        Action::Repairs { .. } => unreachable!(),
         Action::Status { all, .. } => {
             let mut out = view(&load(&dir)?, None, &dir, pool, running(&dir), all)?;
             if let Some(newest) = newest::view(state) {

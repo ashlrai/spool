@@ -861,6 +861,40 @@ pub fn advisories(lockfile: &Path, fixes: bool) -> Result<Value> {
 }
 
 pub fn repair(options: &Repair) -> Result<Value> {
+    if options.all {
+        return repair_all(&options.project);
+    }
+    let (Some(package), Some(advisory), Some(fixed)) =
+        (&options.package, &options.advisory, &options.fixed)
+    else {
+        anyhow::bail!("the npm repair needs a package, advisory and fixed version, or --all");
+    };
+    npm_repair(
+        &options.project,
+        "--npm-repair",
+        &[package, advisory, fixed],
+        20 * 60_000,
+        4 * 1024 * 1024,
+    )
+}
+
+pub(crate) fn repair_all(project: &Path) -> Result<Value> {
+    npm_repair(
+        project,
+        "--npm-repair-all",
+        &[],
+        60 * 60_000,
+        32 * 1024 * 1024,
+    )
+}
+
+fn npm_repair(
+    project: &Path,
+    flag: &str,
+    pins: &[&str],
+    timeout: u64,
+    limit: usize,
+) -> Result<Value> {
     ensure!(
         cfg!(unix),
         "the npm repair needs Git and npm on macOS or Linux"
@@ -868,33 +902,9 @@ pub fn repair(options: &Repair) -> Result<Value> {
     let path = std::env::var_os("PATH").context("the npm repair needs Git and npm on PATH")?;
     let path = std::env::join_paths(std::env::split_paths(&path).filter(|dir| dir.is_absolute()))?;
     ensure!(!path.is_empty(), "the npm repair needs Git and npm on PATH");
-    let (flag, pins, timeout, limit) = if options.all {
-        (
-            "--npm-repair-all",
-            Vec::new(),
-            60 * 60_000,
-            32 * 1024 * 1024,
-        )
-    } else {
-        let (Some(package), Some(advisory), Some(fixed)) =
-            (&options.package, &options.advisory, &options.fixed)
-        else {
-            anyhow::bail!("the npm repair needs a package, advisory and fixed version, or --all");
-        };
-        (
-            "--npm-repair",
-            vec![package, advisory, fixed],
-            20 * 60_000,
-            4 * 1024 * 1024,
-        )
-    };
     security_report(
         |child| {
-            child
-                .env("PATH", path)
-                .arg(flag)
-                .arg(&options.project)
-                .args(pins);
+            child.env("PATH", path).arg(flag).arg(project).args(pins);
         },
         timeout,
         limit,
