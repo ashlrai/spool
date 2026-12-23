@@ -12,7 +12,7 @@ use crate::{
 use anyhow::{Context, Error, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{io, path::Path};
+use std::{collections::BTreeMap, io, path::Path};
 
 /// So many lines are kept of each conversation.
 const KEPT: usize = 400;
@@ -40,6 +40,8 @@ struct Line {
     /// The issue it is about.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     issue: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project: Option<String>,
     #[serde(default)]
     step: Step,
     /// Whether it went out. Nothing means that nobody knows.
@@ -51,12 +53,13 @@ struct Line {
 }
 
 impl Line {
-    fn new(text: String, issue: u64, step: Step) -> Self {
+    fn new(text: String, project: &str, issue: u64, step: Step) -> Self {
         Self {
             at: now(),
             by: "spool".into(),
             text,
             issue: Some(issue),
+            project: Some(project.into()),
             step,
             sent: None,
             why: None,
@@ -65,13 +68,13 @@ impl Line {
 }
 
 /// The issue it has from Spool, when that was last said, and how often Spool asked.
-fn has(lines: &[Line]) -> Option<(u64, u64, usize)> {
+fn has(lines: &[Line]) -> Option<(u64, &Line, usize)> {
     let told = |l: &&Line| l.issue.is_some() && l.sent != Some(false);
     let mut told = lines.iter().rev().filter(told).peekable();
     let last = *told.peek()?;
     let asked = told.take_while(|l| l.step == Step::Again).count();
     let open = matches!(last.step, Step::Hand | Step::Again);
-    open.then_some((last.issue?, last.at, asked))
+    open.then_some((last.issue?, last, asked))
 }
 
 type Talks = Map<Vec<Line>>;
@@ -82,6 +85,45 @@ fn talks(state: &Path) -> Result<Talks> {
         true => read(&path),
         false => Ok(Talks::new()),
     }
+}
+
+pub(crate) fn claims(pool: &Pool, state: &Path, project: &str) -> Result<BTreeMap<u64, String>> {
+    let mut claimed = BTreeMap::new();
+    if !pool.teammates.values().any(|of| {
+        of.project
+            .as_ref()
+            .is_some_and(|repo| repo.eq_ignore_ascii_case(project))
+    }) {
+        return Ok(claimed);
+    }
+    let all = talks(state).context("cannot read persistent teammate handoffs")?;
+    for (name, lines) in &all {
+        let Some(repo) = pool
+            .teammates
+            .get(name)
+            .and_then(|of| of.project.as_deref())
+        else {
+            continue;
+        };
+        if !repo.eq_ignore_ascii_case(project) {
+            continue;
+        }
+        if let Some((issue, line, _)) = has(lines) {
+            let same = line.project.as_ref().map_or_else(
+                || {
+                    let url = format!("https://github.com/{repo}/issues/{issue}");
+                    line.text
+                        .lines()
+                        .any(|text| text.eq_ignore_ascii_case(&url))
+                },
+                |sent_to| sent_to.eq_ignore_ascii_case(repo),
+            );
+            if same {
+                claimed.entry(issue).or_insert_with(|| name.clone());
+            }
+        }
+    }
+    Ok(claimed)
 }
 
 /// A phone number with its country, or a mail address. It becomes part of a script, so
@@ -255,7 +297,7 @@ pub fn hand(pool: &Pool, state: &Path, name: &String, issue: u64, out: bool) -> 
         !lines.iter().any(lately),
         "{name} was handed issue {issue} within the last day"
     );
-    let line = Line::new(text, issue, Step::Hand);
+    let line = Line::new(text, project, issue, Step::Hand);
     let told = json!({"to":name,"text":line.text,"sent":true});
     post(state, &mut all, name, to, line)?;
     Ok(told)
@@ -312,8 +354,8 @@ fn supply(
     };
     let mut line = None;
     match own {
-        Some((issue, since, asked)) if is_open(issue) => {
-            let quiet = at.saturating_sub(since.max(sign));
+        Some((issue, last, asked)) if is_open(issue) => {
+            let quiet = at.saturating_sub(last.at.max(sign));
             // It is at work, or somebody else has to answer or to merge.
             let others = !of.merges && seen.open.iter().any(|work| work["green"] == true);
             let busy = matches!(seen.state(at), "waits" | "working") || others;
@@ -327,11 +369,12 @@ fn supply(
             if asked == 2 {
                 let text = format!("No sign of it for {quiet}. Others may take the issue now.");
                 let lines = all.entry(name.into()).or_default();
-                lines.push(Line::new(text, issue, Step::Back));
+                lines.push(Line::new(text, project, issue, Step::Back));
                 return save(&state.join("talks.json"), all);
             }
             line = Some(Line::new(
                 again(name, project, issue, &quiet, asked),
+                project,
                 issue,
                 Step::Again,
             ));
@@ -360,13 +403,14 @@ fn supply(
         match (next, over) {
             (Some(next), _) => {
                 let text = words(name, of, project, next, lines, over);
-                Some(Line::new(text, next, Step::Hand))
+                Some(Line::new(text, project, next, Step::Hand))
             }
             (None, Some(over)) => Some(Line::new(
                 format!(
                     "This is Spool. Issue #{over} is closed, thank you. Nothing else is ready for \
                      you now. I write when there is."
                 ),
+                project,
                 over,
                 Step::Done,
             )),
