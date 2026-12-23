@@ -183,6 +183,22 @@ class PeerSetupTests(unittest.TestCase):
             self.call("current", current=AFTER)
         self.assertEqual(self.worker.read_bytes(), NEW)
 
+    def test_a_symlink_in_home_cannot_name_another_folder(self):
+        outside = self.home / "outside"
+        place = outside / "place"
+        outside.mkdir()
+        place.mkdir()
+        os.chmod(outside, 0o700)
+        os.chmod(place, 0o700)
+        via = self.home / "via"
+        via.symlink_to(outside)
+        with patch.dict(os.environ, {"HOME": str(via / "place")}):
+            self.call("unsafe")
+            self.call("unsafe", "absent", PAYLOAD)
+        self.assertEqual(list(place.iterdir()), [])
+        self.assertEqual(set(outside.iterdir()), {place})
+        self.assertFalse((self.home / "spool-home").exists())
+
     def test_directory_guards_and_lock(self):
         import fcntl
         self.folder.symlink_to(self.home)

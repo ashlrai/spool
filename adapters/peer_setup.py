@@ -189,8 +189,15 @@ def setup(worker_sha256, expected, payload_hex):
             require(info.st_mode & 0o500 == 0o500)
             return fd
 
+        # A symlink in any part would name a different folder.
         require(lookup(None, home) is not None)
-        root = directory(home)
+        parent = os.open("/", os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+        handles.callback(os.close, parent)
+        parts = home.split("/")
+        for part in parts[1:-1]:
+            parent = os.open(part, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW, dir_fd=parent)
+            handles.callback(os.close, parent)
+        root = directory(parts[-1], parent)
         initial = lookup(root, FOLDER)
         if initial is None:
             if not install:
