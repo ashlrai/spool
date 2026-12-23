@@ -300,7 +300,8 @@ class Steps:
         self.spent, self.said = {}, []
         self.start, self.room = time.monotonic(), os.sep
         self.count, self.open, self.changed, self.edits, self.calls, self.model = 0, {}, [], set(), {}, None
-        self.begin("model", "waiting")
+        # The first line also says that this worker ends once nobody waits, see watch().
+        self.begin("model", "waiting", ends=not WINDOWS)
         self.flush()
 
     def begin(self, key, kind, target=None, **more):

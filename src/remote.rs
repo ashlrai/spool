@@ -959,6 +959,7 @@ impl Server {
         let hour = activity::Options {
             minutes: 60,
             all: true,
+            still: false,
         };
         // The calls first. So the job of each one that works already names it.
         let live = activity::run(&self.state, &hour)?;
@@ -989,6 +990,7 @@ impl Server {
                         "handoffs",
                         "pending",
                         "until",
+                        "cancels",
                         "updated_at",
                     ],
                 )
@@ -1055,11 +1057,28 @@ impl Server {
             row["trouble"] = json!(ship["why"].is_string());
             row
         });
+        // Only Spool's own words. Those of a check can name private files.
+        let still = report["still"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|event| {
+                let mut row = pick(event, &["id", "kind", "since", "what"]);
+                let says = |key: &str| event[key].as_str().unwrap_or_default();
+                row["says"] = json!(format!(
+                    "{}: {}. {}",
+                    says("what"),
+                    says("why"),
+                    says("does")
+                ));
+                row
+            });
+        let still: Vec<_> = still.collect();
         let (name, elsewhere) = factories::beside(&self.pool);
         Ok(json!({
             "version":1, "as_of":report["as_of"], "name":name, "elsewhere":elsewhere,
             "queue":pick(queue, &["counts","units","paused","stopping","consumer_active","awake","storage","hold"]),
-            "inbox":inbox::away(&self.state, &report["inbox"], reviewed),
+            "still":still, "inbox":inbox::away(&self.state, &report["inbox"], reviewed),
             "jobs":jobs, "allowances":allowances, "runs":live["runs"],
             "workers":rows("workers", &["group","billing","kind","provider","windows","peer","signed_out"]),
             "groups":rows("groups", &["limit","remaining","expires_at","paused_until"]),
@@ -1116,8 +1135,9 @@ impl Server {
             _ => bail!("Unknown action"),
         };
         self.log(&device.id, action, target.as_deref());
-        self.queue(command)?;
-        Ok(json!({"done":action}))
+        let told = self.queue(command)?;
+        // An agent at work has to end first.
+        Ok(json!({"done":action, "soon":told["cancels"].is_string()}))
     }
 
     /// Pausing the loop stops new requests. What was accepted still goes out.
