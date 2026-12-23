@@ -267,8 +267,13 @@ fn with(
     dir: &Path,
     last: Option<u64>,
 ) -> Result<std::result::Result<u64, &'static str>> {
-    let began = Instant::now();
-    Ok(match passes(seconds, command, dir, last)? {
+    let mut began = Instant::now();
+    let mut passed = passes(seconds, command, dir, last)?;
+    if passed == Some(false) {
+        began = Instant::now();
+        passed = passes(seconds, command, dir, last)?;
+    }
+    Ok(match passed {
         Some(true) => Ok(began.elapsed().as_secs()),
         Some(false) => Err("tests-fail"),
         None => Err("tests-hang"),

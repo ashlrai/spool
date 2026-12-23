@@ -4140,7 +4140,13 @@ fn without_a_change_only_its_own_tests_are_built_and_run() {
             "proven",
             vec![alone, whole],
         ),
-        ("sum", "tests/one.rs", new("mean"), "tests-fail", vec![]),
+        (
+            "sum",
+            "tests/one.rs",
+            new("mean"),
+            "tests-fail",
+            vec![whole],
+        ),
     ] {
         let f = Factory::new();
         let cargo = f.root().join("cargo");
