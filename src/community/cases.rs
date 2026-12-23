@@ -477,12 +477,24 @@ impl Rule {
 }
 
 impl Challenge {
+    fn search(self, mut check: impl FnMut(Numbers) -> bool) -> Option<Numbers> {
+        if self.rule == Checks
+            && let Ok(n) = u8::try_from(self.n)
+            && let Some(a) = n.checked_mul(3)
+            && let Some(d) = n.checked_mul(2)
+            && let Some(c) = d.checked_sub(1)
+        {
+            let values = [a, 2, c, d];
+            return (self.rule.covers(values) && check(values)).then_some(values);
+        }
+        self.rule.inputs(check)
+    }
+
     // The bundled offline worker searches the public input space. It never
     // runs the engine, reads the answer file or supplies expected results.
     pub(super) fn example(self) -> Result<Numbers> {
         let fits = |v| self.rule.expected(v).is_some_and(|(n, _)| n == self.n);
-        let found = self.rule.inputs(fits);
-        found.context("no example for this challenge")
+        self.search(fits).context("no example for this challenge")
     }
 
     pub(super) fn replay(self, values: Numbers) -> Result<Option<Evidence>> {
@@ -881,5 +893,20 @@ mod tests {
         assert_eq!(conflicts, 0);
         let merged = parse(&text).unwrap();
         assert_eq!([merged[&one], merged[&other]], [Some(first), Some([1; 4])]);
+    }
+
+    #[test]
+    fn changed_file_examples_are_constructed_without_scanning_the_input_space() {
+        let (first, last) = Checks.sizes();
+        for n in [first, last] {
+            let c = Challenge { rule: Checks, n };
+            let mut checks = 0_usize;
+            let found = c.search(|v| {
+                checks += 1;
+                Checks.expected(v).is_some_and(|(size, _)| size == n)
+            });
+            assert_eq!(checks, 1, "scanned {checks} inputs for {}", c.id());
+            assert_eq!(found, Some(c.example().unwrap()));
+        }
     }
 }

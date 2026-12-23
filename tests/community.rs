@@ -994,3 +994,13 @@ fn prepare_does_not_read_the_pool_when_the_directory_exists() {
     let reply: Value = serde_json::from_str(&stderr).unwrap();
     assert_eq!(reply["error"], "choose a new directory for this challenge");
 }
+
+#[test]
+fn changed_file_demo_returns_the_direct_example() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let record = cli(root, &["community", "demo", "checks-4"]);
+    assert_eq!(record["values"], json!([12, 2, 7, 8]));
+    assert_eq!(record["evidence"]["before"], json!([4, 8]));
+    assert_eq!(record["evidence"]["after"], json!([8, 4]));
+}
