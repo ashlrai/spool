@@ -24,6 +24,7 @@ use super::{
     *,
 };
 use crate::{checks, cores, engine::billing, flow, pace, transport};
+pub(crate) use issues::ready;
 pub(crate) use issues::{seen, unlinked};
 pub(crate) use ship::Hub;
 use std::{
