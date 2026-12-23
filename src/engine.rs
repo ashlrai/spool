@@ -603,9 +603,16 @@ impl Engine<'_> {
         (rank, deadline.unwrap_or(u64::MAX), all_in && !included)
     }
 
+    /// The ledger, as it stands for who asks here.
+    pub(crate) fn books(&self) -> Result<Ledger> {
+        let mut ledger = Ledger::load(self.state)?;
+        ledger.first = self.leads();
+        Ok(ledger)
+    }
+
     /// The ledger and, when all plans are to be used up, which of them end too early.
     fn ledger(&self, at: u64) -> Result<Ledger> {
-        let mut ledger = Ledger::load(self.state)?;
+        let mut ledger = self.books()?;
         if self.permissions.all_in {
             ledger.early = crate::leftover::early(self.pool, self.state, &ledger, at);
             ledger.given = crate::leftover::given(self.pool, self.state, &ledger, at);
@@ -1321,7 +1328,7 @@ impl Engine<'_> {
             // A probe starts a program, maybe on another computer. Do not ask
             // a worker whose account cannot take the call anyway.
             if !waits {
-                let mut ledger = Ledger::load(self.state)?;
+                let mut ledger = self.books()?;
                 stage_dispatch(&mut ledger, self.pool, keys, projected_writer, now())?;
             }
         }
@@ -1354,6 +1361,7 @@ impl Engine<'_> {
             // Stage against a clone so a declined handoff cannot commit
             // half a reader group or bill a worker that never started.
             let mut trial = l.clone();
+            trial.first = self.leads();
             let admission = health::require(checked, self.permissions, required())
                 .and_then(|_| stage_dispatch(&mut trial, self.pool, keys, projected_writer, now()));
             let groups = match admission {
@@ -1375,6 +1383,7 @@ impl Engine<'_> {
                     role: role.to_string(),
                     total_units: rec.units + units,
                     until: Some(until),
+                    first: self.leads(),
                 },
             );
             Ok(())

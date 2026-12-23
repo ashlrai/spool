@@ -110,7 +110,7 @@ every repository.
    each Mac build says `Signed with a Developer ID and notarized by Apple.`, and
    the draft says so too. The very first time, Apple can need hours. The build
    then stops after half an hour, so start it again later.
-9. Download the Mac app from that draft with a browser, unzip it and open it.
+9. Download the Mac app from that draft with a browser, drag it into Applications and open it.
    Publish the draft if macOS only asks whether you want to open a download.
    Later releases need none of these steps.
 
@@ -121,7 +121,8 @@ secrets. It signs the app and the engine inside it. With the key of the project 
 stops if macOS would not know the next release by the result. With a Developer ID it
 sends the app to Apple and attaches Apple's ticket. The standalone command line is a copy of that engine.
 It can't carry a ticket itself, so macOS looks it up online. All later checks
-and the provenance cover these final files.
+and the provenance cover these final files. The disk image gets a copy of the finished app. The
+image itself has no signature: macOS looks at the app inside.
 
 A [trial](releases.md#try-a-change-of-the-build) gets no secret. It signs with a key made for it
 alone, so what is wrong with this way shows before a release.

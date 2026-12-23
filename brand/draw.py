@@ -232,8 +232,11 @@ def seal(svg, png):
         if kind == b"IDAT":
             parts.append(png[at + 8:at + 8 + size])
         at += size + 12
-    chunk = b"tEXtDrawing\0" + hashlib.sha256(svg.encode() + b"".join(parts)).hexdigest().encode()
-    return struct.pack(">I", len(chunk) - 4) + chunk + struct.pack(">I", zlib.crc32(chunk))
+    return chunk(b"tEXtDrawing\0" + hashlib.sha256(svg.encode() + b"".join(parts)).hexdigest().encode())
+
+
+def chunk(body):
+    return struct.pack(">I", len(body) - 4) + body + struct.pack(">I", zlib.crc32(body))
 
 
 def draw(svg):
