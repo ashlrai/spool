@@ -935,6 +935,46 @@ fn target_only_quotes_the_name_on_error() {
 #[cfg(target_os = "macos")]
 const APP: &str = r#"
 import WebKit
+
+private let sampleType = NSPasteboard.PasteboardType("org.example.shop.sample-parcel")
+private let sampleParcel = "Sample parcel"
+
+final class SampleDragSource: NSTextField, NSDraggingSource {
+    override func mouseDown(with event: NSEvent) {}
+
+    override func mouseDragged(with event: NSEvent) {
+        let data = NSPasteboardItem()
+        data.setString(sampleParcel, forType: sampleType)
+        let item = NSDraggingItem(pasteboardWriter: data)
+        item.setDraggingFrame(bounds, contents: NSImage(named: NSImage.actionTemplateName))
+        beginDraggingSession(with: [item], event: event, source: self)
+    }
+
+    func draggingSession(_ session: NSDraggingSession,
+                         sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        context == .withinApplication ? .copy : []
+    }
+}
+
+final class SampleDropTarget: NSTextField {
+    var onDrop: (() -> Void)?
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        sender.draggingSource is SampleDragSource ? .copy : []
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard sender.draggingSource is SampleDragSource else { return false }
+        return receive(sender.draggingPasteboard.string(forType: sampleType))
+    }
+
+    func receive(_ value: String?) -> Bool {
+        guard value == sampleParcel else { return false }
+        onDrop?()
+        return true
+    }
+}
+
 final class Shop: NSObject, NSApplicationDelegate, NSTableViewDataSource, NSTableViewDelegate {
     let name = NSTextField(), secret = NSSecureTextField(), size = NSPopUpButton()
     let count = NSTextField(labelWithString: "Empty"), window = NSWindow(), page = WKWebView()
@@ -959,7 +999,12 @@ final class Shop: NSObject, NSApplicationDelegate, NSTableViewDataSource, NSTabl
         items.addTableColumn(NSTableColumn())
         (items.dataSource, items.delegate, items.menu) = (self, self, menu)
         window.styleMask = [.titled, .closable]
-        window.contentView = NSStackView(views: [name, secret, size, add, count, show, review, load, page, items])
+        let source = SampleDragSource(labelWithString: sampleParcel)
+        let target = SampleDropTarget(labelWithString: "Drop here")
+        target.registerForDraggedTypes([sampleType])
+        target.onDrop = { [weak self] in self?.status("Sample parcel dropped") }
+        let drag = NSStackView(views: [source, target])
+        window.contentView = NSStackView(views: [name, secret, size, add, count, show, review, load, page, drag, items])
         window.title = "Shop"
         detailWindow.title = "Order details"
         detailWindow.isReleasedWhenClosed = false
@@ -994,10 +1039,21 @@ final class Shop: NSObject, NSApplicationDelegate, NSTableViewDataSource, NSTabl
     }
     @objc func drop() { status("Dropped \(items.selectedRow)") }
 }
-let shop = Shop()
 NSApplication.shared.setActivationPolicy(.accessory)
-NSApp.delegate = shop
-NSApp.run()
+if CommandLine.arguments.dropFirst().contains("--check-drop") {
+    let target = SampleDropTarget(labelWithString: "Drop here")
+    var drops = 0
+    target.onDrop = { drops += 1 }
+    precondition(!target.receive(nil))
+    precondition(!target.receive("Other parcel"))
+    precondition(drops == 0)
+    precondition(target.receive(sampleParcel))
+    precondition(drops == 1)
+} else {
+    let shop = Shop()
+    NSApp.delegate = shop
+    NSApp.run()
+}
 "#;
 
 /// Leaves no app behind, also when a test fails halfway.
@@ -1043,6 +1099,16 @@ fn a_real_app_is_read_and_used_out_of_sight() {
         .arg(app.join("MacOS/Demo"))
         .arg(project.path().join("demo.swift"));
     assert!(swift.status().unwrap().success());
+    assert!(
+        Command::new(app.join("MacOS/Demo"))
+            .arg("--check-drop")
+            .current_dir(project.path())
+            .env("HOME", project.path())
+            .env("CFFIXED_USER_HOME", project.path())
+            .status()
+            .unwrap()
+            .success()
+    );
 
     let hands = |args: &[&str]| {
         let all = [&["hands", "--worker", "maker", "--in", "."], args].concat();
@@ -1063,6 +1129,10 @@ fn a_real_app_is_read_and_used_out_of_sight() {
         "{view}"
     );
     assert!(!view.contains("row \"Item 59\""), "{view}");
+    let source = done(&["see", "Demo", "Sample parcel"]);
+    assert!(source.contains("text \"Sample parcel\""), "{source}");
+    let target = done(&["see", "Demo", "Drop here"]);
+    assert!(target.contains("text \"Drop here\""), "{target}");
     assert!(done(&["see", "Demo", "Item 59"]).contains("row \"Item 59\""));
     // Another process draws the page, but it belongs to the app.
     assert!(done(&["wait", "Demo", "Order"]).contains("button \"Order\" @"));

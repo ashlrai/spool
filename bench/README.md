@@ -155,6 +155,9 @@ updates from the main window, that cancelling in the Shop's confirmation
 sheet leaves the summary unchanged, and that confirming updates it.
 It also checks that Hands can wait for delayed page content loaded from
 local HTML, without a server.
+In a visible Shop window, drag **Sample parcel** onto **Drop here** to update
+the status. The native test checks the controls and sample payload handling,
+but does not move the pointer.
 Run it on a Mac with Hands allowed:
 
 ```sh
