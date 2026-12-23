@@ -156,9 +156,9 @@ pub(crate) fn scan(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -
                         (Some(saved), Some(prior)) if prior < u64::MAX => saved.observed_at > prior,
                         // The unreadable sentinel is above every observation time. The replacement
                         // is the cache file written after that marker.
-                        (Some(_), Some(_)) => {
-                            modified(&path).zip(modified(&failed)).is_some_and(|(a, b)| a > b)
-                        }
+                        (Some(_), Some(_)) => modified(&path)
+                            .zip(modified(&failed))
+                            .is_some_and(|(a, b)| a > b),
                         _ => false,
                     };
                     Ok((row, finished))
