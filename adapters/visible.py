@@ -43,13 +43,11 @@ PAGES = (
 
 # Each allowed URL has a fixed program. No argument becomes JavaScript.
 # Project only short, visible balance rows, never the page body or form data.
-_CAPTURE = r"""
+_PREAMBLE = r"""
 (function () {
     const focused = () => location.href === EXPECTED_URL && window === top &&
         document.visibilityState === 'visible' && document.hasFocus();
     if (!focused()) return '';
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-    const rows = [];
     const concealed = new Map();
     const hidden = el => {
         let result = false;
@@ -59,11 +57,15 @@ _CAPTURE = r"""
             path.push(p);
             const style = getComputedStyle(p);
             if (style.visibility !== 'visible' || Number(style.opacity) === 0 ||
-                style.color === 'rgba(0, 0, 0, 0)') { result = true; break; }
+                EXTRA_HIDDEN) { result = true; break; }
         }
         for (const p of path) concealed.set(p, result);
         return result;
     };
+"""
+
+_CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "style.color === 'rgba(0, 0, 0, 0)'") + r"""    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    const rows = [];
     const range = document.createRange();
     let previous = null, count = 0, node;
     while ((node = walker.nextNode())) {
@@ -114,26 +116,7 @@ _PROFILES = {
                " https://claude.ai/settings/usage", 3),
 }
 _LABELS = ("This week", "Claude Duet credit", "24-hour limit", "Fable", "Claude Fable")
-_DASHBOARD = r"""
-(function () {
-    const focused = () => location.href === EXPECTED_URL && window === top &&
-        document.visibilityState === 'visible' && document.hasFocus();
-    if (!focused()) return '';
-    const concealed = new Map();
-    const hidden = el => {
-        let result = false;
-        const path = [];
-        for (let p = el; p; p = p.parentElement) {
-            if (concealed.has(p)) { result = concealed.get(p); break; }
-            path.push(p);
-            const style = getComputedStyle(p);
-            if (style.visibility !== 'visible' || style.display === 'none' ||
-                Number(style.opacity) === 0) { result = true; break; }
-        }
-        for (const p of path) concealed.set(p, result);
-        return result;
-    };
-    function visible(el) {
+_DASHBOARD = _PREAMBLE.replace("EXTRA_HIDDEN", "style.display === 'none'") + r"""    function visible(el) {
         if (!el || el.closest('[hidden],[inert],[aria-hidden="true"],[contenteditable]')) return false;
         if (hidden(el)) return false;
         const r = el.getBoundingClientRect();
