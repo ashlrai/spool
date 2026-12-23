@@ -1830,6 +1830,34 @@ fn a_request_says_what_matters_in_the_project_and_then_in_this_part() {
 }
 
 #[test]
+fn what_the_project_wants_now_reaches_everybody_once_it_is_committed() {
+    let f = Factory::new();
+    let says = |text: &str| {
+        let text = format!("# Rules\n\n## What we want now\n\n{text}\n\n## Style\n\nShort.\n");
+        fs::write(f.root().join("app/AGENTS.md"), text).unwrap();
+    };
+    says("Fewer steps.");
+    f.commit("Say what we want");
+    says("More steps.");
+    f.turns(1);
+    f.pass();
+    f.json(&["queue", "work", "--live"]);
+    let start = "About this project: Small, exact sums.\n\nWhat we want now: Fewer steps.\n\n";
+    for judge in [false, true] {
+        let asked = f.asked(judge).remove(0);
+        let goal = asked["goal"].as_str().unwrap();
+        assert!(goal.starts_with(start), "{goal}");
+        assert!(!goal.contains("More steps.") && !goal.contains("Short."));
+    }
+    // The next request has what was committed since, without a new start.
+    f.commit("Want something else");
+    f.turns(2);
+    let asked = f.asked(false).pop().unwrap();
+    let goal = asked["goal"].as_str().unwrap();
+    assert!(goal.contains("What we want now: More steps.\n\n"), "{goal}");
+}
+
+#[test]
 fn an_area_goes_only_to_a_worker_that_can_do_what_it_requires() {
     let f = Factory::new();
     let pool = fs::read(f.root().join("pool.json")).unwrap();

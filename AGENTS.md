@@ -22,7 +22,9 @@ job.
 
    [This is what it needs](CONTRIBUTING.md#verify-a-change). It remembers what
    passed, so a second run is short. `--list` shows all checks and `--only ID` runs
-   one.
+   one. Take `--only engine/NAME` instead of `cargo test --test NAME`, and `--only lint`
+   instead of `cargo clippy`. Then it is remembered, and it waits its turn when others
+   use the same computer.
 4. Open a pull request that closes the issue. Say how you know it works and what
    you are not sure of.
 5. Can you write to this repository? Then run `gh pr merge --auto --merge` right

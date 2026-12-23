@@ -94,6 +94,10 @@ the workers that [use their own tools](providers.md#let-an-agent-use-its-own-too
 `"capabilities": ["tools"]` in the pool and that area `"requires": ["tools"]`.
 An area can have its own `aim`.
 
+If the project has an `AGENTS.md` with a section `## What we want now`, every request and
+every judge gets that too, from the newest commit on the loop's branch. So agents that
+work there by themselves and those of the loop want the same, and one commit changes it.
+
 Have an idea of your own? It goes first:
 
 ```sh
