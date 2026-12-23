@@ -26,7 +26,7 @@
   --thread-width:4px;--thread-left:var(--brand);--thread-used:var(--tint-edge);--thread-low:#c9770c;
   /* How things move. An answer to a press or a hover, a thing that goes somewhere, and one that opens. */
   --fast:.12s;--move:.18s;--slow:.24s;--ease:cubic-bezier(.2,.8,.2,1);
-  --rail:210px;--leader:324px;--bar:60px;--pad:32px;--page:1420px;
+  --wide:210px;--leader:324px;--bar:60px;--pad:32px;--page:1420px;
   accent-color:var(--solid);
   text-rendering:optimizeLegibility;-webkit-font-smoothing:antialiased;
 }
@@ -145,7 +145,7 @@ textarea{resize:vertical}
 .link:hover{text-decoration:underline;text-underline-offset:3px}
 .divider{width:1px;height:20px;background:var(--rule);margin:0 4px}
 .wideButton{width:100%}
-.shell{height:100%;display:grid;grid-template-columns:var(--rail) minmax(0,1fr);isolation:isolate}
+.shell{--rail:min(var(--wide),30vw);height:100%;display:grid;grid-template-columns:var(--rail) minmax(0,1fr);isolation:isolate}
 .shell.showLeader{grid-template-columns:var(--rail) minmax(0,1fr) min(var(--leader),44vw)}
 /* Both sides stand back behind the page, so no line has to part them. */
 .rail{display:flex;flex-direction:column;background:var(--bg);padding:0 12px;gap:4px;overflow:auto}

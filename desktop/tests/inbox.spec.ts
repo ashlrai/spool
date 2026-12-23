@@ -182,6 +182,21 @@ test('what only a person can do is one press away and waits until it is done',as
   await codex.getByRole('button',{name:'Sign in'}).click()
   await expect(codex.getByRole('alert')).toHaveText('That did not work: somebody does this already')
   await page.keyboard.press('Escape')
+  list.entries=[...several,{id:'credit-1',kind:'credit',ask:'Is Anthropic’s credit there again?',why:'The last one is over, so its agents rest. The billing page says it.',account:'codex',provider:'anthropic',waiting:0,
+    answers:[{id:'came',label:'Yes, $4.00',away:true},{id:'open',label:'Enter what is left',open:'credit',away:false},{id:'go',label:'Not yet',away:true}]}]
+  await pick('Is Anthropic’s credit there again?')
+  await shots(page,'credit-again')
+  await button(page,'Enter what is left').click()
+  await expect(page.getByRole('dialog',{name:'Credit of Codex subscription'})).toBeVisible()
+  await page.keyboard.press('Escape')
+  list.entries=[...several,{id:'page-1',kind:'page',ask:'Read what Claude Duet has left.',why:'Google Chrome is closed. Spool reads this on Claude’s usage page there.',account:'claude-duet',provider:'claude',waiting:0,
+    answers:[{id:'read',label:'Read it now',doing:'Reading Claude’s usage page…',done:'Duet’s credit is read.',away:false},{id:'open',label:'See what it needs',open:'offers',away:false},{id:'go',label:'Do without it',away:true}]}]
+  await pick('Read what Claude Duet has left.')
+  await expect(page.getByLabel('From now on, read Duet’s credit on Claude’s usage page, once an hour, behind your other windows.')).not.toBeChecked()
+  await shots(page,'page')
+  await button(page,'See what it needs').click()
+  await expect(title(page)).toHaveText('Usage')
+  await place(page,'Home').click()
   await pick('Let this failed job go?')
   await expect(button(page,'See what happened')).toBeVisible()
   await pick('Approve the maintenance again?')
