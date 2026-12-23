@@ -29,7 +29,7 @@ type Props = {
 }
 
 const systems = {macos:'macOS',windows:'Windows',linux:'Linux'}
-const tones = {normal:'good',elevated:'warn',critical:'bad',unknown:'dim'}
+export const pressureTones = {normal:'good',elevated:'warn',critical:'bad',unknown:'dim'} as const
 const tracks = [
   {id:'cpu',label:'CPU busy'},
   {id:'ram',label:'RAM used'},
@@ -65,7 +65,7 @@ function fresh(m:Machine,now:number){
 function state(m:Machine,now:number){
   if(m.scan_failed)return {label:'Check failed',tone:'warn'}
   if(!m.sample)return {label:'Not checked',tone:'dim'}
-  return {label:pretty(m.sample.pressure),tone:fresh(m,now)?tones[m.sample.pressure]:'dim'}
+  return {label:pretty(m.sample.pressure),tone:fresh(m,now)?pressureTones[m.sample.pressure]:'dim'}
 }
 
 function position(rows:ComputeSample[],i:number){
@@ -182,8 +182,8 @@ function History({rows,latest,forecast}:{rows:ComputeSample[];latest:boolean;for
     <div className="computeFacts">
       <span className="computeNarrow">RAM <b>{bytes(row.ram_total_bytes)}</b></span>
       <span className="computeNarrow">Disk capacity <b>{bytes(row.disk_total_bytes)}</b></span>
-      <span>Memory pressure <b className={tones[row.memory_pressure]}>{pretty(row.memory_pressure)}</b></span>
-      <span>Disk pressure <b className={tones[row.disk_pressure??'unknown']}>{pretty(row.disk_pressure??'unknown')}</b></span>
+      <span>Memory pressure <b className={pressureTones[row.memory_pressure]}>{pretty(row.memory_pressure)}</b></span>
+      <span>Disk pressure <b className={pressureTones[row.disk_pressure??'unknown']}>{pretty(row.disk_pressure??'unknown')}</b></span>
       {forecast?.full_at!=null&&<span>Disk full in <b className="warn">{duration(forecast.full_at-rows[end].observed_at)}</b> at {bytes(forecast.bytes_per_hour)} an hour</span>}
       {row.compressed_bytes!=null&&<span>Compressed <b>{bytes(row.compressed_bytes)}</b></span>}
       {row.commit_used_bytes!=null&&<span>Commit <b>{bytes(row.commit_used_bytes)} / {bytes(row.commit_limit_bytes)}</b></span>}

@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { Building2, KeyRound, Plus, Trash2 } from 'lucide-react'
 import { Brand } from './brands'
-import { absolute, elapsed } from './model'
+import { absolute, count, elapsed } from './model'
 import type { Vault, VaultAccount, VaultKey } from './types'
 import { CheckRow, Detail, Dot, IconButton, Modal } from './ui'
 import type { App } from './useSpool'
@@ -10,7 +10,6 @@ import { known, markOf, servicesOf } from './vault'
 type Item=VaultKey|VaultAccount
 const nameOf=(item:Item)=>'account' in item?item.account:item.name
 const list=(text:string)=>text.split(/[\s,]+/).filter(Boolean)
-const count=(n:number,what:string)=>n+' '+what+(n===1?'':'s')
 /** The day, or the month if that was in another year. */
 const day=(at:number)=>{
   const date=new Date(at*1000),old=date.getFullYear()!==new Date().getFullYear()

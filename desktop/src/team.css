@@ -119,8 +119,6 @@ dialog.tmWork{width:min(610px,94vw)}
 .tmGrant input{margin:2px 0 0}
 .tmGrant small{display:block;margin-top:4px}
 
-.tmRelay>.btn{justify-self:start}
-.tmOrigin,.tmOrigin h3{display:flex;align-items:center;gap:8px}
 .tmOrigin{flex-wrap:wrap;justify-content:space-between}
 .tmOrigin details{color:var(--soft);font-size:12px;max-width:100%}
 .tmOrigin details[open]{width:100%}

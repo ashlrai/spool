@@ -1,15 +1,16 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  Activity, BookOpen, Bot, Check, CheckCheck, Cloud, Cpu, HardDrive, Inbox, Link2, LockKeyhole,
+  Activity, BookOpen, Check, CheckCheck, Cloud, Cpu, HardDrive, Inbox, Link2, LockKeyhole,
   Mail, MemoryStick, MessageSquare, Monitor, Network, Pause, Play, RefreshCw, Send, UserRound,
   ChevronDown, Users, X, type LucideIcon,
 } from 'lucide-react'
-import { Brand, brandKey, identityMark } from './brands'
-import { absolute, count, elapsed, formatNum, ownName, pretty } from './model'
+import { Brand, brandKey } from './brands'
+import { MemberMark, memberName } from './members'
+import { absolute, count, elapsed, formatNum, pretty } from './model'
 import { bytes } from './Storage'
 import { DeviceEditor } from './DeviceEditor'
 import { SlackReview, type OpenReview } from './SlackReview'
-import type { ComputeSample } from './Compute'
+import { pressureTones, type ComputeSample } from './Compute'
 import { Dot, Empty, IconButton, Spin, useMore } from './ui'
 import type { App } from './useSpool'
 import type { InboxThread } from './types'
@@ -72,13 +73,7 @@ const labels=new Map([
   ['reported','Reported'],['observed','Observed'],['stale','Stale'],['verified','Verified'],['configured','Configured'],
 ])
 
-function name(id:string){
-  if(id==='operator')return 'You'
-  if(id==='leader')return 'Leader'
-  if(/^gb-[a-f0-9]{32}$/.test(id))return 'Grok Bot · '+id.slice(3,9)
-  const title=ownName(id)
-  return typeof title==='string'?title:id
-}
+const name=memberName
 function Transport({id}:{id:string}){
   const label=transports.get(id)
   return <span className="bsTransport">{label&&brandKey(id)?<Brand id={id} size={20}/>:<MessageSquare size={16}/>}
@@ -87,10 +82,9 @@ function Transport({id}:{id:string}){
 function Person({id,people}:{id:string; people:People}){
   const agent=people.agents.get(id)
   if(!agent)return <span className="secondary">Unknown member</span>
-  const brand=identityMark(agent.provider,agent.worker)
   return <button className="bsPerson" aria-label={'Focus '+name(id)} aria-pressed={id===people.selected}
     title={'Focus '+name(id)} onClick={()=>people.choose(id)}>
-    {id==='operator'?<UserRound size={16}/>:brand?<Brand id={brand} size={20}/>:<Bot size={16}/>}
+    <MemberMark id={id} provider={agent.provider} worker={agent.worker} size={20} fallback={16}/>
     <span>{name(id)}</span>
   </button>
 }
@@ -203,7 +197,6 @@ function Delivery({row,people,controls,saved}:{row:Receipt; people:People; contr
 }
 
 const percent=new Intl.NumberFormat(undefined,{style:'percent',maximumFractionDigits:2})
-const pressureTones={normal:'good',elevated:'warn',critical:'bad',unknown:'dim'}
 const pageSize=6
 
 function Gauge({label,value,ratio}:{label:string; value:string; ratio?:number}){

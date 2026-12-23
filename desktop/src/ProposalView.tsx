@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { Archive, Bot, CheckCheck, Copy, Download, FileDiff, FileUp, FolderOpen, Plus, RefreshCw, ShieldCheck, X } from 'lucide-react'
+import { Archive, Bot, CheckCheck, Copy, Download, FileDiff, FileUp, FolderOpen, Plus, RefreshCw, ShieldCheck } from 'lucide-react'
 import { Brand, identityMark } from './brands'
 import { absolute, elapsed, formatNum, pretty } from './model'
-import { CheckRow, Dot, Empty, IconButton, Spin, openDialog, useMore } from './ui'
+import { CheckRow, Dot, Empty, IconButton, Spin, useMore } from './ui'
+import { DialogFrame } from './dialog'
 import { useReport } from './useReport'
 import type { App } from './useSpool'
 import type { TeamReport } from './Team'
@@ -53,7 +54,6 @@ export function ProposalView({app,team}:{app:App;team:TeamReport}){
     mounted.current=true
     return ()=>{mounted.current=false}
   },[])
-  useEffect(()=>box.current?openDialog(box.current):undefined,[panel?.kind])
   useEffect(()=>{
     if(manual){selection.current?.focus();selection.current?.select()}
   },[manual])
@@ -216,11 +216,8 @@ export function ProposalView({app,team}:{app:App;team:TeamReport}){
       </div>)}
     {ready&&more(rows.length)}
     {ready&&rows.some(row=>row.status==='checking')&&<p className="caption">Refresh to see whether checks finished. If a check was interrupted, close the proposal and use a new ID.</p>}
-    {panel&&<dialog key={panel.kind} ref={box} aria-label={titles[panel.kind]} className={'tmDialog proposalDialog'+(packet||review?' wide':'')}
-      onCancel={e=>{e.preventDefault();if(!working)show(null)}} onKeyDown={e=>e.stopPropagation()}>
-      <div className="modalContent">
-        <div className="modalTitle"><h2>{titles[panel.kind]}</h2>
-          <IconButton icon={X} text="Dismiss proposal" disabled={working} run={()=>show(null)}/></div>
+    {panel&&<DialogFrame box={box} dialogKey={panel.kind} label={titles[panel.kind]} className={'tmDialog proposalDialog'+(packet||review?' wide':'')}
+      close={()=>show(null)} closeText="Dismiss proposal" disabled={working} title={titles[panel.kind]}>
         <div className="body">
           {feedback}
           {stale?<p role="alert" className="errorBox">The proposal or recipient changed. Dismiss and refresh this list.</p>:<>
@@ -295,7 +292,6 @@ export function ProposalView({app,team}:{app:App;team:TeamReport}){
           </>}
           {panel.kind==='close'&&<button className="btn bad" disabled={disabled} onClick={()=>void run(()=>close(panel.row))}>Close proposal</button>}
         </div>
-      </div>
-    </dialog>}
+    </DialogFrame>}
   </section>
 }
