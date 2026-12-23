@@ -303,11 +303,30 @@ pub fn invoke_git(
     run(cmd, input, timeout_ms, limit)
 }
 
+/// Git for Windows cannot open the `\\?\` path that `canonicalize` returns.
+/// The plain spelling names the same file.
+pub(crate) fn for_git(path: &Path) -> std::path::PathBuf {
+    #[cfg(windows)]
+    {
+        let text = path.to_string_lossy();
+        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+            return std::path::PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = text.strip_prefix(r"\\?\")
+            && rest.as_bytes().get(1) == Some(&b':')
+        {
+            return std::path::PathBuf::from(rest);
+        }
+    }
+    path.to_path_buf()
+}
+
 /// Work in a real repository of the operator's, as Spool. Personal and system
 /// settings, hooks, signing and prompts stay out of it.
 pub(crate) fn project_command(repo: &Path, args: &[&str]) -> Result<Command> {
     let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
-    let mut cmd = command(&["git".into()], repo, &[])?;
+    let repo = for_git(repo);
+    let mut cmd = command(&["git".into()], &repo, &[])?;
     cmd.args(["-c", &format!("core.hooksPath={null}")])
         .args(["-c", "core.fsmonitor=false"])
         .args(["-c", "commit.gpgsign=false"])
@@ -331,7 +350,7 @@ pub(crate) fn project_git(
 ) -> Result<Output> {
     let mut cmd = project_command(repo, args)?;
     if let Some(index) = index {
-        cmd.env("GIT_INDEX_FILE", index);
+        cmd.env("GIT_INDEX_FILE", for_git(index));
     }
     run(cmd, input, 120_000, crate::spec::MAX)
 }
