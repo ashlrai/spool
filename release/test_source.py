@@ -584,6 +584,24 @@ class SourceTests(unittest.TestCase):
         self.assertIsNone(source._BUILD_LEASE.get())
 
     @unittest.skipUnless(os.name == "posix" and sys.version_info >= (3, 11), "macOS source build")
+    def test_a_target_that_cannot_be_opened_is_removed_and_falls_back(self):
+        self.prepare_targets()
+        Builder.unpack(self.source, TAG, SHA, self.output)
+        cache = self.root / "Library/Application Support/Spool/build-cache/v1"
+        opening = os.open
+
+        def refuse_target(path, *args, **kwargs):
+            if isinstance(path, str) and re.fullmatch(r"build-[0-9a-f]{32}", path):
+                raise OSError("cannot open")
+            return opening(path, *args, **kwargs)
+
+        with patch("os.open", side_effect=refuse_target):
+            with Builder.targets(self.root, self.output, {"sha": SHA, "tag": TAG}) as targets:
+                self.assertIsNone(targets)
+        self.assertIsNone(source._BUILD_LEASE.get())
+        self.assertEqual(list(cache.iterdir()), [])
+
+    @unittest.skipUnless(os.name == "posix" and sys.version_info >= (3, 11), "macOS source build")
     def test_a_cache_that_cannot_hold_a_lease_falls_back_and_leaves_nothing(self):
         self.prepare_targets()
         Builder.unpack(self.source, TAG, SHA, self.output)
