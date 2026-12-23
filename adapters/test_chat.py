@@ -976,6 +976,17 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(got[-1]["text"], "m500")
         self.assertEqual(calls, 1)
 
+    def test_mail_without_a_message_id_does_not_overwrite_the_default_subject(self):
+        box = chat.Email(EMAIL)
+        m = EmailMessage()
+        m["From"], m["To"] = "Me <me@gmail.com>", box.tagged
+        m["Date"] = format_datetime(datetime.now(timezone.utc))
+        m["Subject"] = "Fix auth"
+        m.set_content("status\n")
+        self.assertEqual(box.parse(bytes(m))["text"], "status")
+        reply = box.letter("me@gmail.com", "Two jobs left.", "")
+        self.assertEqual(reply["Subject"], "Spool")
+
 
 if __name__ == "__main__":
     unittest.main()

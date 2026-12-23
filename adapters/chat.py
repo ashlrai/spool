@@ -605,9 +605,10 @@ class Email:
             return None
         if sender != [self.me] or self.tagged not in to or "dmarc=fail" in verdict or automatic:
             return None
-        self.subjects[key] = subject
-        if len(self.subjects) > 64:
-            self.subjects.pop(next(iter(self.subjects)))
+        if key:
+            self.subjects[key] = subject
+            if len(self.subjects) > 64:
+                self.subjects.pop(next(iter(self.subjects)))
         return dict(id=key, sender=self.me, chat=self.me, at=at,
                     text=self.fresh(text) or subject)
 
