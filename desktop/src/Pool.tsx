@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
 import { ChevronDown, ChevronUp, Ellipsis } from 'lucide-react'
-import { arranged, drawn, glance, helpFor, resting, roughly, said, spoken, tightest, mood } from './accounts'
+import { arranged, drawn, glance, lacks, resting, roughly, said, spoken, tightest, mood } from './accounts'
 import { Brand } from './brands'
 import { PoolSettings, useSort } from './Customize'
 import type { LayoutState } from './layout'
@@ -84,7 +84,7 @@ export function Pool({app,state}:{app:App;state:LayoutState}){
 }
 
 function Row({app,a,mini,used,quiet,stop,onStop}:{app:App;a:Account;mini:boolean;used:boolean;quiet:boolean;stop:boolean;onStop:()=>void}){
-  const {now}=app,s=app.snapshot!,l=tightest(a),mate=a.teammate,help=helpFor(a),threads=drawn(a)
+  const {now}=app,s=app.snapshot!,l=tightest(a),mate=a.teammate,help=lacks(a),threads=drawn(a)
   const busy=a.groups.reduce((n,id)=>n+(s.groups[id]?.active??0),0),{known,word,number,time}=glance(a,now,used,busy)
   const {on,tip}=useTip(()=><AccountTip s={s} a={a} now={now} used={used}/>,quiet)
   const open=()=>help?help[2](app,a):mate?.url?app.copy(mate.url):a.limits.length?app.navigate('usage'):a.workers.length===1?app.open({type:'agent',id:a.workers[0]}):app.navigate('agents')
@@ -151,7 +151,8 @@ function AccountTip({s,a,now,used}:{s:Snapshot;a:Account;now:number;used:boolean
         <h4>{l.name}<b className={l.state==='used_up'?'warn':undefined}>{said(l,used)}</b></h4>
         <Strand l={l}/>
         <p>{l.units_left!=null&&formatNum(l.units_left)+' of '+formatNum(l.units??0)+' units are left, by Spool’s own count. '}
-          {end&&(l.resets_at?over?'Reset ':'Resets ':over?'Ended ':'Ends ')+clock(end,now)+(over?'. ':', in '+duration(end-now)+'. ')}
+          {end&&(l.state==='blocked'?'Opens again ':l.resets_at?over?'Reset ':'Resets ':over?'Ended ':'Ends ')+clock(end,now)+(over?'. ':', in '+duration(end-now)+'. ')}
+          {l.dollars!=null&&'It was $'+formatNum(l.dollars)+' at first. '}
           {l.runs_out_at&&<span className="warn">At this pace it runs out {clock(l.runs_out_at,now)}, in {duration(l.runs_out_at-now)}. </span>}
           {l.lasts_until_reset&&'At this pace it lasts until then. '}
           {l.only_for&&'Only for '+l.only_for.map(workerName).join(', ')+'. '}

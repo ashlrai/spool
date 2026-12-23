@@ -11,7 +11,7 @@ use std::{fs, path::Path, process::Command};
 
 const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
 const WORKER: &str = r#"
-import json, sys
+import json, sys, time
 from pathlib import Path
 root, name = Path(__file__).parent, sys.argv[1]
 if "--probe" in sys.argv:
@@ -23,6 +23,7 @@ kind = next((k for k in ("verdict", "area", "faults") if k + ".json" in request[
 with (root / "asked").open("a") as log:
     print(json.dumps(dict(request, by=name, kind=kind)), file=log)
 answer = json.loads((root / kind).read_text())
+time.sleep(answer.get("seconds", 0))
 if kind == "faults":
     diffs = {n: text for n, text in request["files"].items() if n.endswith(".diff")}
     found = lambda text: [n for n in diffs if text and text in diffs[n]]
@@ -233,6 +234,15 @@ fn an_accepted_change_lands_on_its_own_branch_and_the_checkout_never_moves() {
     assert_eq!(done["workers"][0]["landed"], 1);
     assert_eq!(done["workers"][0]["closed"], 1);
     assert_eq!(done["pool_sha256"].as_str().unwrap().len(), 64);
+    // Without a pull request its way ends here.
+    let way = &f.json(&["analytics"])["way"];
+    assert_eq!(way["changes"], 1, "{way}");
+    assert!(
+        way["says"]
+            .as_str()
+            .unwrap()
+            .contains(" to spool/improve. ")
+    );
 
     let log = f.git(&["log", "--format=%an|%s", "spool/improve"]);
     assert_eq!(log, "Spool|Return zero for an empty list\nOp|Start");
@@ -2696,6 +2706,49 @@ fn a_shipped_change_is_merged_and_released_without_anyone() {
     assert_eq!(status["delivery"]["waits"], Value::Null);
     // Nobody asked for issues, so GitHub was not asked for them either.
     assert_eq!(calls("graphql"), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_change_that_arrived_says_what_it_waited_for() {
+    let f = on_github();
+    f.program(json!({"ship":{"every_minutes":0}}));
+    let mac = |status: &str, conclusion: &str| {
+        f.checks(json!([{"name":"Mac","status":status,"conclusion":conclusion}]));
+    };
+    let answer = fs::read_to_string(f.root().join("change")).unwrap();
+    let mut slow: Value = serde_json::from_str(&answer).unwrap();
+    slow["seconds"] = json!(4);
+    fs::write(f.root().join("change"), slow.to_string()).unwrap();
+    // GitHub has no computer for it at first.
+    mac("QUEUED", "");
+    f.round();
+    f.pass();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    mac("IN_PROGRESS", "");
+    assert_eq!(f.pass()["delivery"]["merged"], 0);
+    assert_eq!(f.json(&["analytics"])["way"], Value::Null);
+    mac("COMPLETED", "SUCCESS");
+    assert_eq!(f.pass()["delivery"]["merged"], 1);
+
+    let line = fs::read_to_string(f.root().join(".spool/queue/arrived.jsonl")).unwrap();
+    let way: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!((&way["area"], &way["to"]), (&json!("mean"), &json!("main")));
+    assert!(way["took"]["computer"].as_u64() >= Some(1), "{way}");
+    let said = f.json(&["analytics"]);
+    assert_eq!(said["way"]["changes"], 1);
+    let first = said["says"].as_str().unwrap();
+    assert!(first.starts_with("A change takes "), "{first}");
+    assert!(
+        first.contains(" from the idea to main. The longest part is "),
+        "{first}"
+    );
+    // The shift saw one agent at work, and its other places without a job.
+    let places = said["places"]["places"].as_array().unwrap();
+    let ms = |does: &str| places.iter().find(|row| row["does"] == does)?["ms"].as_u64();
+    assert!(ms("works") >= Some(1000), "{places:?}");
+    assert!(ms("no_job") > ms("works"), "{places:?}");
+    assert_eq!(said["places"]["accounts"].as_array().unwrap().len(), 2);
 }
 
 #[cfg(unix)]

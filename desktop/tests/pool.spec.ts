@@ -29,7 +29,7 @@ const credit:Account={id:'anthropic',name:'Anthropic organization',kind:'Organiz
   limits:[{id:'anthropic-grant',name:'Credit',state:'current',percent_left:62,ends_at:now+12*day+5*hour,read_at:now-40,tightest:true}]}
 /** A persistent agent. Without a sign of it, there is a way to connect it. */
 const bot=(id:string,name:string,mark:string,maker:string,teammate?:Partial<Teammate>,uses?:string):Account=>({id,name,kind:'Persistent agent',maker,mark,state:'no_limit',groups:[],workers:[],limits:[],uses,
-  ...teammate?{teammate:{kind:id,state:'free',open:[],checked_at:now-60,...teammate}}:{fix:'agent'}})
+  ...teammate?{teammate:{kind:id,state:'idle',open:[],checked_at:now-60,...teammate}}:{fix:'agent'}})
 const here:Account={id:'local',name:'This computer',kind:'Local model',state:'ready',groups:['local'],workers:['local'],limits:[]}
 const more:Account[]=[
   {id:'antigravity',name:'Antigravity',kind:'Subscription',maker:'Google',mark:'antigravity',tool:'Antigravity',state:'ready',groups:['google'],workers:['antigravity'],
@@ -46,7 +46,7 @@ const [antigravity,devin]=more,[grok,glm,openai]=never
 const all=[claude,codex,grok,devin,antigravity,glm,duet,bot('chatgpt-dot','OpenAI Dot','chatgpt-dot','OpenAI'),openai,credit,here]
 /** What the owner of a full pool has: every plan, agent, organization and computer at once. */
 const pull=(number:number,title:string)=>({number,title,url:'https://github.com/OWNER/REPO/pull/'+number})
-const full=[...all.slice(0,6),{...duet,teammate:{kind:'claude-duet',state:'free' as const,open:[],checked_at:now-60,seen:'Pushed to #7',seen_at:now-2*hour}},
+const full=[...all.slice(0,6),{...duet,teammate:{kind:'claude-duet',state:'idle' as const,open:[],checked_at:now-60,seen:'Pushed to #7',seen_at:now-2*hour}},
   bot('chatgpt-dot','OpenAI Dot','chatgpt-dot','OpenAI',{state:'working',seen:'Pushed to #12',seen_at:now-720,url:pull(12,'').url,open:[pull(12,'Read the page in one step'),pull(14,'Say which file is missing')]}),
   bot('instinct','Instinct','instinct','Instinct',{seen:'Opened #9',seen_at:now-5*hour}),
   bot('grok-bot','Grok Bot','grokbot','xAI',{state:'waits',asks:'Waiting for a key of the test server',seen:'Wrote in #5',seen_at:now-hour},'grok'),
@@ -115,6 +115,28 @@ const cutOff=(all:Locator)=>all.evaluateAll(all=>all.filter(e=>{
   return text.getBoundingClientRect().width>e.getBoundingClientRect().width+.1
 }).map(e=>e.textContent))
 const headings=(pool:Locator)=>pool.getByRole('heading',{level:3})
+
+test('a credit that somebody entered shows its dollars, what blocks it and its next step',async({page})=>{
+  const entered=(extra:Partial<Account>,limit:Partial<Limit>)=>({...credit,workers:[],groups:[],...extra,limits:[{...credit.limits[0],percent_left:75,dollars_left:150,dollars:200,...limit}]})
+  const accounts=[
+    entered({state:'needs_key',needs_key:'ANTHROPIC_API_KEY',fix:'key',note:'It needs the key ANTHROPIC_API_KEY, and Spool has none.'},{ends_at:now+28*day}),
+    entered({id:'openai',name:'OpenAI organization',maker:'OpenAI',mark:'openai'},{percent_left:.5,dollars_left:1.5,dollars:300,estimated:true}),
+    entered({id:'anthropic-2',name:'Second organization',state:'blocked'},{state:'blocked',resets_at:now+9*day,ends_at:now+28*day,note:'What blocks it: its own spending limit.'}),
+  ]
+  const {account,tip,errors}=await open(page,{accounts})
+  await expect(account('Anthropic organization')).toHaveText('Anthropic$15028d')
+  await expect(account('OpenAI organization')).toHaveText('OpenAI$1.5012d')
+  await expect(account('Second organization')).toHaveText('Secondblocked 9d')
+  await account('OpenAI organization').hover()
+  await expect(tip).toContainText('about $1.50 left')
+  await expect(tip).toContainText('It was $300 at first.')
+  await account('Second organization').hover()
+  await expect(tip).toContainText('blocked')
+  await expect(tip).toContainText('Opens again December 24')
+  await expect(tip).toContainText('What blocks it: its own spending limit.')
+  await shot(page,'credit')
+  expect(errors).toEqual([])
+})
 
 for(const width of [1280,1920])test('every account has one row under the places, with what is left and when it starts over, '+width+' pixels wide',async({page})=>{
   await page.setViewportSize({width,height:1000})

@@ -118,7 +118,7 @@ pub fn collected(pool: &Pool, id: &str) -> bool {
     collected_windows(pool).any(|w| w == id)
 }
 
-fn is_observed(pool: &Pool, id: &str) -> bool {
+pub(crate) fn is_observed(pool: &Pool, id: &str) -> bool {
     matches!(pool.windows.get(id), Some(Window::Observed { .. }))
 }
 
