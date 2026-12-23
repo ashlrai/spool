@@ -183,7 +183,7 @@ impl Observation {
 
 /// How many calls of this group are in flight, and how many units it still has.
 fn room(ledger: &Ledger, pool: &Pool, group: &str) -> (usize, u64) {
-    let busy = ledger.taken().filter(|&name| name == group).count();
+    let busy = ledger.busy(pool, group);
     let spent = ledger.spent.get(group).copied().unwrap_or(0);
     (busy, pool.groups[group].limit.saturating_sub(spent))
 }
@@ -310,21 +310,26 @@ pub(crate) fn diagnose(
     for (id, r) in pool.resources.iter().filter(|(_, r)| !r.disabled) {
         let g = &pool.groups[&r.group];
         let (busy, remaining) = room(ledger, pool, &r.group);
-        let blocked = authorize(pool, permissions, id)
-            .and_then(|_| {
-                ledger
-                    .clone()
-                    .stage_at(pool, std::slice::from_ref(id), at)
-                    .map(|_| ())
-            })
-            .and_then(|_| require(reports, permissions, std::iter::once(id)))
-            .err()
-            .map(|e| e.to_string());
+        let why = |first| {
+            let mut ledger = ledger.clone();
+            ledger.first = first;
+            authorize(pool, permissions, id)
+                .and_then(|_| ledger.stage_at(pool, std::slice::from_ref(id), at))
+                // Nobody probes one that is off or full. The leader does before it asks.
+                .and_then(|_| match first && !reports.contains_key(id) {
+                    true => Ok(()),
+                    false => require(reports, permissions, std::iter::once(id)),
+                })
+                .err()
+                .map(|e| e.to_string())
+        };
+        let blocked = why(false);
+        let leads = blocked.as_ref().and_then(|_| why(true));
         resources.insert(
             id.clone(),
             json!({
                 "group":r.group, "billing":g.billing, "host":r.host,
-                "probe":r.probe, "blocked":blocked,
+                "probe":r.probe, "blocked":blocked, "leader_blocked":leads,
                 "observation":reports.get(id), "free_slots":(g.slots as usize).saturating_sub(busy),
                 "remaining_units":remaining,"expires_at":g.expires_at,
                 "funding":crate::pace::writer(pool,ledger,at,id),

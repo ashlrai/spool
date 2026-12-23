@@ -87,6 +87,29 @@ class TableTests(unittest.TestCase):
         self.assertEqual({row["id"] for row in TABLE.values() if "tried" in row and "program" in row} - {path.stem for path in RECORDINGS}, {"cursor"})
 
 
+class WorkbenchTests(Desk):
+    def test_where_each_app_keeps_its_workspaces(self):
+        rows = json.loads(Path(__file__).with_name("workbenches.json").read_text(encoding="utf-8"))
+        self.assertEqual(len({row["id"] for row in rows} - set(TABLE)), len(rows))
+        for row in rows:
+            self.assertTrue(row["name"] and row["mark"] and row["docs"].startswith("https://") and row["folder"].startswith("~/"), row)
+
+    def test_an_agent_goes_on_from_a_workspace_of_another_app(self):
+        there = self.home / "conductor/workspaces/repo/oslo"
+        name = "-c", "user.name=a", "-c", "user.email=a@b", "-c", "commit.gpgsign=false"
+        for where, *args in ((self.repo, "worktree", "add", "-qb", "oslo", there), (there, *name, "commit", "-qam", "Second")):
+            if where == there:
+                (there / "sum.py").write_text("theirs\n")
+            subprocess.run(["git", *args], cwd=where, check=True, capture_output=True)
+        (there / "tool.py").write_text("not committed\n")
+        first, self.repo = self.repo, there
+        code, reply = self.work('found = [pathlib.Path(n).read_text() for n in ("sum.py", "tool.py")]\n' + FIX + 'talk(repr(found))\n',
+                                files={"sum.py": "theirs\n"}, writable=["sum.py"])
+        self.assertEqual((code, reply["edits"]), (0, {"sum.py": "a + b\n"}))
+        self.assertIn("['theirs\\n', 'helper\\n']", reply["brief"])
+        self.assertEqual([(place / "sum.py").read_text() for place in (first, there)], ["old\n", "theirs\n"])
+
+
 class MuseTests(Desk):
     def muse(self, do, *words):
         self.program("muse", MUSE)

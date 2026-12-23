@@ -263,7 +263,11 @@ fn open_ids(q: &Queue) -> Result<BTreeSet<String>> {
     Ok(names)
 }
 
-pub(in crate::queue) fn summarize(q: &Queue, summary: &mut Value) -> Result<()> {
+pub(in crate::queue) fn summarize(
+    q: &Queue,
+    summary: &mut Value,
+    omitted: impl Fn(&str) -> Result<Option<Value>>,
+) -> Result<()> {
     let mut plans = Map::new();
     let jobs: Map<_> = summary["jobs"]
         .as_array()
@@ -277,10 +281,22 @@ pub(in crate::queue) fn summarize(q: &Queue, summary: &mut Value) -> Result<()> 
             continue;
         };
         let mut row = t.report();
-        if let Some(job) = t.progress.job.as_ref().and_then(|name| jobs.get(name)) {
-            row["job_status"] = job["status"].clone();
-            if let (Some(spent), Some(units)) = (t.progress.promoted_units, job["units"].as_u64()) {
-                row["units"] = json!(spent.saturating_add(units));
+        if let Some(name) = t.progress.job.as_ref() {
+            let extra;
+            let job = match jobs.get(name) {
+                Some(job) => Some(*job),
+                None => {
+                    extra = omitted(name)?;
+                    extra.as_ref()
+                }
+            };
+            if let Some(job) = job {
+                row["job_status"] = job["status"].clone();
+                if let (Some(spent), Some(units)) =
+                    (t.progress.promoted_units, job["units"].as_u64())
+                {
+                    row["units"] = json!(spent.saturating_add(units));
+                }
             }
         }
         plans.insert(id, row);

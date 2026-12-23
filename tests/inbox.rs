@@ -564,7 +564,7 @@ fn a_kind_can_be_left_to_spool_and_taken_back() {
 
     // Money, sign-ins and what others may do stay with a person.
     for kind in [
-        "signin", "allow", "off", "policy", "outbox", "proposal", "start",
+        "signin", "credit", "allow", "off", "policy", "outbox", "proposal", "start",
     ] {
         let why = f.refused(&["inbox", "always", kind]);
         assert!(
@@ -837,6 +837,13 @@ fn a_key_that_was_refused_is_replaced_and_no_answer_claims_that_it_works() {
             &json!("The next call shows whether OpenAI works on this computer.")
         )
     );
+    // This plan works in Claude Code, and still with a key.
+    f.change("pool.json", |pool| {
+        pool["resources"]["b"]["command"] = json!(["python3", "worker.py", "glm"]);
+    });
+    signed_out(&f, "glm", false);
+    let ask = f.entry("signin")["ask"].take();
+    assert_eq!(ask, "Replace the key of Z.ai on this computer.");
 }
 
 /// A stand-in for the tool itself. It answers while no file `wait` is there.

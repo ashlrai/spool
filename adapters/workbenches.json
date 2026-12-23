@@ -1,0 +1,6 @@
+[
+  {"id": "conductor", "name": "Conductor", "maker": "Meta", "mark": "conductor", "folder": "~/conductor/workspaces", "docs": "https://www.conductor.build/docs/concepts/git-worktrees"},
+  {"id": "paradev", "name": "Paradev", "mark": "paradev", "folder": "~/.paradev/worktrees", "docs": "https://docs.paradev.com/migrate-from-conductor"},
+  {"id": "emdash", "name": "Emdash", "mark": "emdash", "folder": "~/emdash/worktrees", "docs": "https://github.com/generalaction/emdash"},
+  {"id": "t3code", "name": "T3 Code", "mark": "t3code", "folder": "~/.t3/worktrees", "docs": "https://github.com/pingdotgg/t3code"}
+]
