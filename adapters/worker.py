@@ -1754,6 +1754,10 @@ def run_cli(args, argv, prompt, cwd, env, tmp, errors=subprocess.DEVNULL):
     if args.provider == "grok":
         # Its windows can share a background service, which goes on without this call.
         env = {**env, "GROK_SHARED_DAEMON": "0"}
+    if args.release:
+        # The installer clears old ones away. Then the one of today has to do.
+        old = Path(key("HOME"), ".local/share/claude/versions", args.release)
+        argv = [str(old), *argv[1:]] if os.access(old, os.X_OK) else argv
     # Stay in Spool's process group so the supervisor can terminate descendants.
     with tempfile.TemporaryFile(dir=tmp) as output:
         with args.steps.follow(output, cwd):
@@ -2318,6 +2322,7 @@ def options():
         "Spool's own fence holds it, so the agent's settings, such as folders it must not read, do not count in there",
     )
     parser.add_argument("--timeout", type=int, default=3600, help="seconds, 1 to 3600, never longer than the job allows")
+    parser.add_argument("--release", metavar="VERSION", help="an earlier Claude Code that its installer kept. Spool sets this itself")
     parser.add_argument("--max-tokens", type=int, help="output token cap for HTTP, default 4096, and for --console, default 32768")
     parser.add_argument(
         "--keep", action="append", default=[], metavar="FOLDER",
@@ -2362,6 +2367,8 @@ def options():
         "--effort needs an agent that takes one, and one of its words",
     )
     require(not args.fast or args.provider == "codex", "--fast needs Codex")
+    require(args.release is None or args.provider in ("claude", "glm") and re.fullmatch(r"\d+\.\d+\.\d+", args.release),
+            "--release needs Claude Code and a version")
     require(not args.require_account or args.provider in ("openai", "anthropic"), "invalid grant scope")
     if args.console is not None:
         args.console = re.sub("^~(?=/)", lambda _: key("HOME"), args.console)

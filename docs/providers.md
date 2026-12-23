@@ -118,6 +118,10 @@ goes on by itself once a new version of the tool or of Spool fits. An
 [`improve`](improve.md) program with `adapters/worker.py` in one of its areas gets the
 defect as its next idea.
 
+The installer of Claude Code keeps the version before for a while. If Spool understands
+that one, its own jobs go on with it until a new version fits, and the agent does not rest.
+The `claude` that you start yourself stays the newest.
+
 This covers Claude Code, also with Z.ai, Codex and Grok Build, on macOS and Linux.
 Antigravity and Devin cannot be led to a stand-in. How a tool behaves on a whole project,
 at a limit or signed out is not tried. On a Mac the tool can reach nothing but the
