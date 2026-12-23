@@ -7,6 +7,7 @@
 use super::{
     Policy, hosts,
     self_update::{VERSION, script},
+    tools,
 };
 use crate::{
     awake::Awake,
@@ -175,7 +176,8 @@ fn look(pool: Option<&Path>) -> Result<()> {
     // Only a factory that somebody works with has other computers to look after.
     let pool = pool.and_then(|pool| pool.canonicalize().ok());
     let pool = pool.filter(|pool| pool.with_file_name(".spool").is_dir());
-    if Record::load(&base).due() || pool.as_ref().is_some_and(|pool| hosts::due(pool)) {
+    let others = |pool: &PathBuf| hosts::due(pool) || tools::due(&pool.with_file_name(".spool"));
+    if Record::load(&base).due() || pool.as_ref().is_some_and(others) {
         start(&base, pool.as_deref())?;
     }
     Ok(())
@@ -459,6 +461,8 @@ pub(super) fn keep(known: Option<(&Pool, &Path)>) -> Value {
     apart("keep");
     let own = pass("due", known);
     let others = known.map(|(pool, state)| hosts::renew(pool, state, false));
+    // Whoever cannot be asked keeps what was known, with its time.
+    let _ = known.map(|(pool, state)| tools::look(pool, state));
     json!({"version":1,"status":own["status"],"spool":own,"computers":others})
 }
 
