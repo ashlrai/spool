@@ -157,6 +157,12 @@ class Import(unittest.TestCase):
             self.convert(*args)
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_archive")
 
+    def test_empty_member_flag_is_refused_for_regular_file(self):
+        args = self.args("markdown", self.note, "--member", "")
+        with self.assertRaisesRegex(converter.Refused, "select_one_member"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_one_member")
+
     def test_truncated_archive_reports_unsupported_format(self):
         bundle = self.root / "export.zip"
         bundle.write_bytes(archive([("summary.md", ANS)])[:20])
