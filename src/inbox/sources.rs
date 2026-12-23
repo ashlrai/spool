@@ -2,8 +2,8 @@
 //! contacts nobody.
 use super::*;
 use crate::{
-    access, fleet::LOCAL, hands, kit, queue, report::countdown, service, sign_ins, store::Ledger,
-    team, topology, upkeep,
+    access, fleet::LOCAL, hands, holdings, kit, queue, report::countdown, service, show::usd,
+    sign_ins, store::Ledger, team, topology, upkeep,
 };
 use std::{cell::OnceCell, collections::BTreeMap, time::UNIX_EPOCH};
 
@@ -37,6 +37,7 @@ pub(super) fn all(pool: &Pool, state: &Path, book: &Book, data: &Value) -> Vec<E
         See::queue,
         See::computers,
         See::sign_ins,
+        See::credits,
         See::agents,
         See::team,
         See::deliveries,
@@ -546,6 +547,41 @@ impl<'a> See<'a> {
         };
         let places: BTreeSet<_> = places.collect();
         places.into_iter().filter_map(entry).collect()
+    }
+
+    /// A monthly credit that is over asks for the next one, once a day.
+    fn credits(&self) -> Vec<Entry> {
+        let ledger = Ledger::load(self.state).unwrap_or_default();
+        let entry = |id: &String| {
+            let (next, comes) = ledger.usage.credit(id)?.next()?;
+            let mut workers = self.pool.resources.iter();
+            let used = workers.any(|(name, worker)| {
+                self.data["workers"][name]["off"] == false
+                    && self.pool.limits(worker).any(|limit| limit == id)
+            });
+            if comes > self.at || !used {
+                return None;
+            }
+            let account = holdings::parts(id).0;
+            let yes = format!("Yes, {}", usd(next));
+            Some(Entry {
+                since: Some(comes),
+                account: Some(account.into()),
+                provider: Some(account.into()),
+                answers: vec![
+                    Answer::new("came", &yes, &["credit", id, "--came"]),
+                    Answer::open("Enter what is left", "credit", &["credit", "--help"]),
+                    Answer::go("Not yet"),
+                ],
+                ..Entry::new(
+                    "credit",
+                    &format!("{id}-{}", self.at / (24 * HOUR)),
+                    format!("Is {} there again?", holdings::called(self.pool, id)),
+                    "The last one is over, so its agents rest. The billing page says it.",
+                )
+            })
+        };
+        self.pool.windows.keys().filter_map(entry).collect()
     }
 
     /// One entry for all jobs that the same would help.

@@ -274,7 +274,7 @@ impl Usage {
         self.0.is_empty()
     }
 
-    fn credit(&self, id: &str) -> Option<&Credit> {
+    pub(crate) fn credit(&self, id: &str) -> Option<&Credit> {
         self.0.get(id)?.credit.as_ref()
     }
 

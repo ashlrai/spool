@@ -8,7 +8,7 @@ use crate::{
     report::countdown,
     show::{plain, usd},
     spec::{Pool, Resource},
-    store::{LONGEST, change, now},
+    store::{LONGEST, Ledger, change, now},
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -23,6 +23,7 @@ const ANSWER: u64 = 4_096;
 /// for the rest, and each time it sends all of it again.
 const CODE_ANSWER: u64 = 32_768;
 const CODE_CALLS: u64 = 4;
+const DAY: u64 = 86_400;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -87,6 +88,12 @@ impl Credit {
         (*until > at).then_some(*until)
     }
 
+    /// How much the next one is and when it comes, if there is one.
+    pub(crate) fn next(&self) -> Option<(u64, u64)> {
+        let comes = self.ends_at.filter(|_| self.monthly)?;
+        Some((self.next.unwrap_or(self.of), comes))
+    }
+
     /// Of ten thousand.
     pub(crate) fn share(&self) -> u16 {
         (u128::from(self.left) * 10_000 / u128::from(self.of.max(1))) as u16
@@ -123,7 +130,7 @@ impl Credit {
         json!({
             "left_micro_usd":self.left,"of_micro_usd":self.of,"said_at":self.said_at,
             "counted":self.counted,"monthly":self.monthly,
-            "next_micro_usd":self.monthly.then(|| self.next.unwrap_or(self.of)),
+            "next_micro_usd":self.next().map(|(next, _)| next),
             "blocked_until":blocked.map(|(until, _)| until),"blocked_by":blocked.map(|(_, why)| why),
         })
     }
@@ -165,8 +172,9 @@ pub struct Options {
     /// The organization, such as `anthropic` or `openai`, or the window in the pool.
     account: String,
     /// What is left, in dollars.
-    #[arg(long, value_name = "DOLLARS", value_parser = dollars, allow_hyphen_values = true)]
-    left: u64,
+    #[arg(long, value_name = "DOLLARS", value_parser = dollars, allow_hyphen_values = true,
+        required_unless_present = "came")]
+    left: Option<u64>,
     /// How much it was at first.
     #[arg(long, value_name = "DOLLARS", value_parser = dollars)]
     of: Option<u64>,
@@ -186,6 +194,9 @@ pub struct Options {
     /// What blocks it, in a few words.
     #[arg(long, value_name = "WORDS", requires = "blocked_until")]
     because: Option<String>,
+    /// The next monthly credit is there, as much as was expected and for another 30 days.
+    #[arg(long, conflicts_with_all = ["left", "of", "ends", "monthly", "blocked_until"])]
+    came: bool,
 }
 
 pub fn run(options: Options, pool: &Pool, state: &Path) -> Result<Value> {
@@ -198,6 +209,7 @@ pub fn run(options: Options, pool: &Pool, state: &Path) -> Result<Value> {
         next,
         blocked_until,
         because,
+        came,
     } = options;
     let credits = pool.windows.keys().filter(|id| {
         meter::is_observed(pool, id) && !meter::collected(pool, id) && holdings::is_credit(pool, id)
@@ -213,7 +225,20 @@ pub fn run(options: Options, pool: &Pool, state: &Path) -> Result<Value> {
                 all.join(", ")
             ),
         })?;
-    let (at, of) = (now(), of.unwrap_or(left));
+    let at = now();
+    let (left, of, ends, monthly) = if came {
+        let ledger = Ledger::load(state)?;
+        let last = ledger.usage.credit(id);
+        let (next, comes) = last
+            .and_then(Credit::next)
+            .context("no next one is known")?;
+        let over = last.is_some_and(|last| last.left == 0) || comes <= at;
+        ensure!(over, "the last one is not used up. Enter what is left");
+        (next, Some(next), Some(comes + 30 * DAY), true)
+    } else {
+        (left.context("--left is missing")?, of, ends, monthly)
+    };
+    let of = of.unwrap_or(left);
     ensure!(of > 0 && left <= of, "--left cannot be more than --of");
     ensure!(ends.is_some() || left == 0, "--ends is missing");
     // Its page may say no end of what is used up. The next one then comes with the next month.

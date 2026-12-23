@@ -77,7 +77,8 @@ test('one key answers and one goes on, but not while somebody types and not twic
   await native.load(page)
   await expect(title(page)).toHaveText('Which name?')
   await page.clock.pauseAt(Date.now()+minute*1000)
-  const press=async(key:string)=>{await page.clock.runFor(500);await page.keyboard.press(key)}
+  // A key counts once the page has drawn that somebody could read the question.
+  const press=async(key:string)=>{await page.clock.runFor(500);await expect(page.locator('.inbox.fresh')).toHaveCount(0);await page.keyboard.press(key)}
   await press('n');await expect(title(page)).toHaveText('Which color?')
   await press('n');await expect(title(page)).toHaveText('Which size?')
   await press('n');await expect(title(page)).toHaveText('Which name?')
@@ -180,6 +181,13 @@ test('what only a person can do is one press away and waits until it is done',as
   await answer(page,'answer','somebody does this already',true)
   await codex.getByRole('button',{name:'Sign in'}).click()
   await expect(codex.getByRole('alert')).toHaveText('That did not work: somebody does this already')
+  await page.keyboard.press('Escape')
+  list.entries=[...several,{id:'credit-1',kind:'credit',ask:'Is Anthropic’s credit there again?',why:'The last one is over, so its agents rest. The billing page says it.',account:'codex',provider:'anthropic',waiting:0,
+    answers:[{id:'came',label:'Yes, $4.00',away:true},{id:'open',label:'Enter what is left',open:'credit',away:false},{id:'go',label:'Not yet',away:true}]}]
+  await pick('Is Anthropic’s credit there again?')
+  await shots(page,'credit-again')
+  await button(page,'Enter what is left').click()
+  await expect(page.getByRole('dialog',{name:'Credit of Codex subscription'})).toBeVisible()
   await page.keyboard.press('Escape')
   await pick('Let this failed job go?')
   await expect(button(page,'See what happened')).toBeVisible()
