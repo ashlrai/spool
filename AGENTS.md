@@ -11,8 +11,9 @@ job.
    that nobody took in the last day. Comment `Taking this.` so nobody does it
    twice.
 2. Branch from `main`. Do what the issue asks and nothing beside it.
-3. Prove it with the check the issue names. Then run everything your change can
-   affect:
+3. Prove it with the check the issue names. GitHub runs every other check in about
+   three minutes, on Linux and Windows, and after the merge on a Mac. To run what your change can affect on
+   your own computer:
 
    ```sh
    cargo build --locked && ./target/debug/spool check
@@ -23,8 +24,11 @@ job.
    one.
 4. Open a pull request that closes the issue. Say how you know it works and what
    you are not sure of.
-5. Can you write to this repository? Then merge it as soon as all its jobs are
-   green. Nobody has to look at it first. If you cannot, one of us does both.
+5. Can you write to this repository? Then run `gh pr merge --auto --merge` right
+   after opening it, and go on with the next job. GitHub merges it when `Verified`
+   is green. Nobody has to look at it first. If it is red, a comment names the check
+   and the command that repeats it: repair it and push. If you cannot write here,
+   one of us merges it.
 
 Stuck? Write what you tried and what you found in the issue, and leave it to the
 next one.
@@ -64,6 +68,7 @@ somebody else's data, and messages in their name.
 | `tests/`, `adapters/test_*.py`, `desktop/tests/` | One file for each subject. |
 | `checks.json` | Every check, what it needs and how to run it. |
 | `docs/` | One page for each subject. |
+| `CHANGELOG.md` | What is new, for people. A release [writes its own entry](docs/releases.md#say-what-is-new). |
 
 ## How it is written
 
