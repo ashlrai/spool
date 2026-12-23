@@ -177,7 +177,7 @@ test('how much of the plans Spool may use is one choice, and an account can have
   await expect.poll(()=>chosen().accounts.anthropic).toMatchObject({how:'share',percent:50,own:true})
   await page.getByRole('combobox',{name:/^How much of Codex/}).selectOption('leftover')
   await expect.poll(()=>chosen().accounts.openai).toMatchObject({how:'leftover',own:true})
-  await expect(page.locator('.shares')).toContainText('Nothing would be lost now.')
+  await expect(page.locator('.shares')).toContainText('Spool knows of nothing that would be lost.')
   await shot(page,'shares')
   await claude.selectOption('pool')
   await expect.poll(()=>chosen().accounts.anthropic).toMatchObject({percent:65,own:false})
