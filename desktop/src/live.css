@@ -1,10 +1,10 @@
-.nowList{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(400px,100%),1fr));gap:0 32px;list-style:none;margin:0;padding:0}
+.nowList{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(440px,100%),1fr));gap:0 32px;list-style:none;margin:0;padding:0}
 .nowList li,.laneNow li{display:flex;align-items:center;gap:4px;min-width:0}
 .nowList li{height:48px}
 .nowList li[aria-hidden]{visibility:hidden}
 .nowCall{flex:1;min-width:0;height:100%;justify-content:flex-start;gap:12px;text-align:left;color:var(--soft);font-weight:430;border-radius:5px}
 /* Who, on what and for how long are three columns. Only a very long name of a model takes more. */
-.agentLabel{flex:none;min-width:168px;max-width:62%;display:flex;align-items:center;gap:8px;color:var(--ink)}
+.agentLabel{flex:none;width:min(54%,232px);display:flex;align-items:center;gap:8px;color:var(--ink)}
 .agentLabel>span:last-child{display:flex;flex-direction:column;min-width:0;line-height:17px}
 .agentLabel b{font-size:13px;font-weight:550;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .agentLabel small{font-size:12px;color:var(--soft)}
