@@ -64,6 +64,12 @@ export type Job = {
   calling?:{workers:string[];role:string;step:number;at:number}
 }
 export type Counts = Record<string,number|undefined>
+/** What a person can answer. `open` is a page here or a link, where they do it themselves. */
+export type Answer = {id:string;label:string;run?:string[];says?:string;doing?:string;done?:string;open?:string;away:boolean}
+/** Something that waits for a person. `src/inbox.rs` says what each part means. */
+export type Entry = {id:string;kind:string;ask:string;why:string;from?:string;job?:string;account?:string;provider?:string;host?:string
+  waiting:number;since?:number;due?:number;doing?:{says:string;since:number};failed?:string;answers:Answer[];text?:{label:string;run?:string[]}}
+export type Inbox = {entries:Entry[];done:{id:string;says:string;at:number}[];always:{kind:string;says:string;on:boolean}[]}
 export type Snapshot = {
   as_of:number; all_in:boolean; pool_sha256:string; live:boolean; status:string; message:string; next:string; pending_reservations:number; updates?:number;
   accounts?:Account[]; model_sources:string[]; recovery_windows:string[]; windows:Record<string,Reading>; collectors:Record<string,boolean>; groups:Record<string,{active:number;slots:number;used:number;limit:number;billing:string;windows:string[];expires_at:number|null;paused_until:number|null}>;
@@ -72,9 +78,8 @@ export type Snapshot = {
   mix:{calls:Record<string,number>};
   queue:{counts:Counts; all_counts:Counts; units:number; consumer_active:boolean; stopping:boolean; paused:boolean; other_pool_pending:number; unreadable:number; ready_plans:number; last_verified_at:number|null; jobs:Job[]; awake?:Awake
     // Starts again after each shift, until somebody stops it. The last one can have failed.
-    kept?:{error:string|null}|null
-    // Computers whose disk holds new jobs back.
-    storage?:Record<string,{status:'cleaning'|'full';words:string}>}
+    kept?:{error:string|null}|null}
+  inbox?:Inbox
   // Another factory that works while this one rests.
   elsewhere?:FactoryRow|null
   teammates?:Record<string,Teammate>
@@ -135,7 +140,7 @@ export type StarterProvider = 'codex'|'claude'|'devin'|'agy'
 export type Setup = {workspace:Workspace;enabled:string[];tracking:boolean;steps:{id:string;why:string;command:string;contacts:string[]}[]}
 export type Factory = {name:string;model:string;port:number|null;peers:string[];track:string[];connect:string[];glmModel:string;devinModel?:string;openaiModel?:string;anthropicModel?:string;allIn:boolean;followModels?:boolean}
 export type Sheet =
-  | {type:'access'|'work'|'add'|'command'|'route'|'phone'|'switch'}
+  | {type:'access'|'work'|'add'|'command'|'route'|'phone'|'switch'|'alone'}
   | {type:'factory';starter?:StarterProvider}
   | {type:'agent'; id:string; report?:TopologyReport|null}
   | {type:'node'; id:string; report:TopologyReport}
@@ -231,6 +236,8 @@ export type Operation =
   | {op:'revise';id:string;newId:string;text:string}
   | {op:'trace';run:string}
   | {op:'describe'|'notes'|'export'|'patch'|'resumeLead';id:string}
+  | {op:'answer';ids:string;answer?:string;text?:string}
+  | {op:'always';kind:string;on:boolean}
   | {op:'save';kind:'patch'|'contribution'|'contributionPatch';id:string}
   | {op:'saveCheckedCase';caseSha256:string;format:'json'|'patch'}
   | {op:'lead';id:string;focus?:LeadFocus;message:string;resources:string[];pick?:Asked['pick'];history:{role:string;text:string}[]}

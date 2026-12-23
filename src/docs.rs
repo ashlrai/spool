@@ -24,7 +24,7 @@ const CHANGELOG: &str = include_str!("../CHANGELOG.md");
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Where to read about the commands that have no page of their name.
-const ELSEWHERE: [(&str, &str); 18] = [
+const ELSEWHERE: [(&str, &str); 19] = [
     ("start", "up init access factories"),
     ("releases", "changelog"),
     ("three-macs", "compute peer"),
@@ -32,6 +32,7 @@ const ELSEWHERE: [(&str, &str); 18] = [
     ("usage", "offers observe"),
     ("integrations", "topology upkeep"),
     ("queue", "service batch"),
+    ("inbox", "ask"),
     ("checks", "check"),
     ("news", "prove"),
     ("live", "activity"),

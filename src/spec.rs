@@ -378,6 +378,15 @@ impl Mission {
             None => (&self.goal).into(),
         }
     }
+
+    /// Whether this worker may write or review it.
+    pub(crate) fn permits(&self, id: &str, r: &Resource) -> bool {
+        (self.allow_resources.is_empty() || self.allow_resources.iter().any(|x| x == id))
+            && self
+                .requires
+                .iter()
+                .all(|need| r.capabilities.contains(need))
+    }
 }
 
 fn once() -> u8 {
