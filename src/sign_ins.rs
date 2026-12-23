@@ -295,7 +295,15 @@ fn command(pool: &Pool, tool: &str, host: &str, code: bool) -> Result<String> {
         });
         let folder = folder.context("no worker there has --console")?;
         let plain = |c: char| c.is_ascii_alphanumeric() || "/~._-".contains(c);
-        ensure!(folder.chars().all(plain), "sign in to {folder} yourself");
+        let folder = if folder.chars().all(plain) {
+            folder.to_owned()
+        } else {
+            ensure!(
+                host == LOCAL && Path::new(folder).is_absolute(),
+                "sign in to {folder} yourself"
+            );
+            format!("'{}'", folder.replace('\'', "'\\''"))
+        };
         command = format!(
             "CLAUDE_CONFIG_DIR={folder}; ANTHROPIC_CONFIG_DIR={folder}; \
              export CLAUDE_CONFIG_DIR ANTHROPIC_CONFIG_DIR; {command}"
