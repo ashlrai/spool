@@ -214,6 +214,14 @@ fn empty_examples_are_refused() {
 }
 
 #[test]
+fn odd_text_generates_pieces_when_given_no_valid_examples() {
+    let mut rng = odd::Odd::new(1);
+    let empty: &[&[u8]] = &[];
+    let any_non_empty = (0..32).any(|_| !rng.text(empty).is_empty());
+    assert!(any_non_empty);
+}
+
+#[test]
 fn odd_each_does_not_rescan_valid_examples_for_every_seen_text() {
     use std::sync::{
         Arc,

@@ -61,7 +61,7 @@ impl Odd {
     /// to three changes, because that gets further into a reader.
     pub(crate) fn text<S: AsRef<[u8]>>(&mut self, valid: &[S]) -> Vec<u8> {
         let mut text = Vec::new();
-        if self.below(16) == 0 {
+        if valid.is_empty() || self.below(16) == 0 {
             for _ in 0..self.below(12) {
                 text.extend(self.pick(&PIECES).bytes());
                 text.push(self.below(256) as u8);
