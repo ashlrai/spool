@@ -924,6 +924,8 @@ test('usage lists every plan and computer by maker, and says why a reading is mi
   const server=await serve(native.root)
   const {page,close}=await phone(browser)
   await paired(page,server.address,native)
+  let asked=0
+  page.on('request',request=>{if(request.url().endsWith('/api/cost'))asked++})
   await tab(page,'Usage')
   const row=(name:string|RegExp)=>page.locator('.spools li').filter({hasText:name})
   // The reading of one plan is only good for a second. It stays, with its age.
@@ -938,9 +940,15 @@ test('usage lists every plan and computer by maker, and says why a reading is mi
   await expect(row('Main computer')).toContainText('9 agents')
   await expect(row('studio-in-the-back-room')).toContainText('1 agentNot checked yet.')
 
-  // What the last day cost comes on its own, and stays while the page looks again.
+  // What the last day cost comes on its own. It is asked for once, however often the page looks again.
   const cost=page.locator('main section').last()
   await expect(cost).toHaveText('Last 24 hoursCost: about $2.00 at API prices, included in your plans; $2.00 paid with keys.')
+  for(const _ of 'ab'){
+    const seen=page.waitForResponse('**/api/state')
+    await page.evaluate(()=>dispatchEvent(new Event('online')))
+    await seen
+  }
+  expect(asked).toBe(1)
 
   // The reel of the app: as thick as the reading, pale when it is old, bare without one.
   const thread=row('Claude weekly').locator('.thread rect').first()
