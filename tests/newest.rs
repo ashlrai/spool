@@ -37,6 +37,12 @@ case "$1 ${2-}" in
             echo "Cannot read the queue"
             exit 2
         fi ;;
+    'activity ')
+        test ! -e .spool/runs/working/record.json
+        if [ -f .spool/runs/legacy/record.json ]; then
+            echo "Cannot read the old run"
+            exit 2
+        fi ;;
     'up example')
         test -f .spool/known
         echo "Tried the job" > "$TEST_ROOT/tried" ;;
@@ -391,6 +397,23 @@ fn a_program_that_cannot_read_the_state_never_gets_work() {
     );
     success(f.shift());
     assert!(f.changed().is_empty());
+}
+
+#[test]
+fn a_trial_reads_old_runs_without_taking_live_ones() {
+    let f = Factory::new();
+    for id in ["legacy", "working"] {
+        f.save(&format!(".spool/runs/{id}/record.json"), json!({}));
+    }
+    let lock = File::create(f.root().join(".spool/runs/working/lock")).unwrap();
+    lock.lock().unwrap();
+    f.build();
+    let record = f.newest();
+    assert_eq!(record["stage"], "rest");
+    assert_eq!(
+        record["why"],
+        "`spool activity` failed: Cannot read the old run"
+    );
 }
 
 #[test]

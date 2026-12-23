@@ -617,15 +617,35 @@ fn copy(state: &Path, to: &Path) -> Result<()> {
     for from in all(state).filter(|from| !from.path().extension().is_some_and(|e| e == "lock")) {
         file(&from.path(), &to.join(from.file_name()))?;
     }
+    let mut open_runs = BTreeSet::new();
     for (folder, name) in [("queue/jobs", "receipt.json"), ("improve", "progress.json")] {
         for from in all(&state.join(folder)) {
             let path = from.path().join(name);
-            let open = |entry: Entry| entry.open();
-            if name == "receipt.json" && read(&path).is_ok_and(open) {
+            if name == "receipt.json"
+                && let Ok(entry) = read::<Entry>(&path)
+                && entry.open()
+            {
+                open_runs.insert(entry.run);
                 continue;
             }
             file(&path, &to.join(folder).join(from.file_name()).join(name))?;
         }
+    }
+    for run in activity::run_dirs(state)? {
+        let Some(id) = run.file_name() else { continue };
+        if open_runs.contains(id.to_string_lossy().as_ref()) {
+            continue;
+        }
+        let _finished = match File::open(run.join("lock")) {
+            Ok(lock) if lock.try_lock_shared().is_ok() => Some(lock),
+            Ok(_) => continue,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(err) => return Err(err.into()),
+        };
+        file(
+            &run.join("record.json"),
+            &to.join("runs").join(id).join("record.json"),
+        )?;
     }
     Ok(())
 }
