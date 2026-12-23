@@ -312,6 +312,19 @@ fn repeated_prepare_is_refused_without_starting_python() {
 }
 
 #[test]
+fn prepare_refuses_a_linked_profile_and_does_not_quote_it() {
+    let f = Reader::new();
+    let profile = f.root.join("profile.json");
+    std::os::unix::fs::symlink(&profile, f.root.join("linked.json")).unwrap();
+    f.cli(&["browser", "prepare", "linked.json", "--out", READER], 2);
+    assert!(!f.root.join(READER).exists());
+
+    fs::write(&profile, br#""PRIVATE_PROFILE""#).unwrap();
+    f.cli(PREPARE, 2);
+    assert!(!f.root.join(READER).exists());
+}
+
+#[test]
 fn status_is_a_private_read_only_check_and_never_guesses_extension_state() {
     let f = Reader::new();
     let status = || f.cli(&["browser", "status"], 0);
@@ -1027,6 +1040,23 @@ fn access_says_when_the_pool_cannot_be_opened() {
     fs::remove_file(&path).unwrap();
     std::os::unix::fs::symlink(f.root.join("moved.json"), &path).unwrap();
     check();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn access_says_when_the_pool_path_is_a_folder() {
+    let f = Reader::new();
+    let out = f
+        .command(Path::new(env!("CARGO_BIN_EXE_spool")))
+        .args(["browser", "access", "--pool", "."])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty());
+    let body: Value = serde_json::from_slice(&out.stderr).unwrap();
+    let error = body["error"].as_str().unwrap();
+    assert!(error.contains("is a folder, not a pool file"), "{error}");
+    assert!(error.contains("--pool"), "{error}");
 }
 
 #[test]

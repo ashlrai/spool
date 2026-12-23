@@ -583,7 +583,9 @@ impl View<'_> {
         // Until its first use, the day of Duet has no end. Its reading has one soon.
         let waits = id == "duet-day"
             && left == Some(100.0)
-            && end.zip(read).is_some_and(|(end, read)| end - read < HOUR);
+            && end
+                .zip(read)
+                .is_some_and(|(end, read)| end.checked_sub(read).is_some_and(|left| left < HOUR));
         let over = !waits && end.is_some_and(|end| end <= self.at);
         // What a person read on the page, less what calls cost since.
         let said = &row["credit"];
@@ -663,7 +665,7 @@ impl View<'_> {
     }
 }
 
-const OWN: &str = "own";
+pub(crate) const OWN: &str = "own";
 
 /// Spool's own limit for a group.
 fn own(group: &Value) -> Value {

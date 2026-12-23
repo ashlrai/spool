@@ -43,6 +43,22 @@ class Dashboard(unittest.TestCase):
         with self.assertRaises(ValueError):
             D["next_reset"]("Resets at 1:15 AM", ZONE, int(fold.timestamp()))
 
+    def test_spring_forward_skip_is_over_when_the_clock_has_jumped(self):
+        # 2:30 AM does not occur. Once the clock shows 3:15, that reset is finished.
+        jumped = datetime.datetime(2030, 3, 10, 3, 15, tzinfo=ZONE)
+        now = int(jumped.timestamp())
+        self.assertEqual(
+            D["next_reset"]("Resets at 2:30 AM", ZONE, now),
+            int(datetime.datetime(2030, 3, 11, 2, 30, tzinfo=ZONE).timestamp()),
+        )
+        self.assertEqual(
+            D["next_reset"]("Resets Sunday 2:30 AM", ZONE, now),
+            int(datetime.datetime(2030, 3, 17, 2, 30, tzinfo=ZONE).timestamp()),
+        )
+        pending = datetime.datetime(2030, 3, 10, 1, 45, tzinfo=ZONE)
+        with self.assertRaises(ValueError):
+            D["next_reset"]("Resets at 2:30 AM", ZONE, int(pending.timestamp()))
+
     def test_claude_daily_reset_never_borrows_a_weekly_deadline(self):
         def read(key, label):
             rows = [[key, "0% used", label]]
@@ -115,6 +131,9 @@ class Dashboard(unittest.TestCase):
 
         for source, *mappings in (
             ("claude", "This week"),
+            ("claude", "=main"),
+            ("claude", " =main"),
+            ("claude", "This week\n=main"),
             ("claude", "This week=bad name"),
             ("claude", "This week=main", "This week=other"),
             ("claude", "This week=main", "24-hour limit=main"),
