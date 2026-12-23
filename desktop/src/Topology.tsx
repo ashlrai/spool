@@ -1,10 +1,16 @@
 import { memo, useMemo, useState, type KeyboardEvent } from 'react'
-import { Box, ChevronsDownUp, ChevronsUpDown, CircleAlert, Cpu, Laptop, Server } from 'lucide-react'
+import { Box, ChevronsDownUp, ChevronsUpDown, CircleAlert, Cpu, Monitor } from 'lucide-react'
 import { Brand, brandKey } from './brands'
+import { type ComputeReport, type ComputeSample } from './Compute'
 import { bestMode, inventory, stateOf, tally, type Row } from './inventory'
-import { duration, jobName, jobsOf, modes, nextStatus, tones, type Mode } from './model'
+import { duration, effortSays, jobName, jobsOf, modes, nextStatus, tones, type Mode } from './model'
+import { AccountTip } from './Pool'
+import { bytes } from './Storage'
+import { useTip } from './Tip'
 import type { Snapshot } from './types'
 import { Dot, IconButton, Mark, useWidth, WorkerMark } from './ui'
+import { useReport } from './useReport'
+import type { App } from './useSpool'
 import './topology.css'
 
 // The fleet as threads: Spool sends work to a computer, a tool there runs it
@@ -77,18 +83,73 @@ function bend(x:number,y:number,x2:number,y2:number){
   return 'C'+k+' '+y+' '+k+' '+y2+' '+x2+' '+y2
 }
 const agents=(n:number)=>n===1?'1 agent':n+' agents'
+const systems={macos:'apple',linux:'linux',windows:'windows'} as const
+const hostId=(name:string)=>name==='This computer'?'local':name
+const unread='This computer was not read.'
+const notRead='Not read'
 
-type Props={s:Snapshot;query?:string;shown?:Set<string>;onPick:(query:string)=>void;onQueue:()=>void}
-export const FleetMap=memo(function FleetMap({s,query='',shown,onPick,onQueue}:Props){
+function ComputerTip({name,sample,fresh,failed,runs,spool}:{name:string;sample:ComputeSample|null;fresh:boolean;failed:boolean;runs:string;spool?:string|null}){
+  if(!sample||failed||!fresh)return <div className="accountTip"><header><Monitor size={20}/><span><b>{name}</b><small>{unread}</small></span></header></div>
+  const mark=systems[sample.platform]
+  const load=sample.load_1m!=null?sample.load_1m.toFixed(2):sample.cpu_busy_bps!=null?(sample.cpu_busy_bps/100).toFixed(0)+'% busy':null
+  const disk=sample.disk_available_bytes??sample.disk_free_bytes
+  return <div className="accountTip">
+    <header>{mark?<Brand id={mark} size={20}/>:<Monitor size={20}/>}<span><b>{sample.model??name}</b>
+      <small>{[name,sample.processor].filter(Boolean).join(', ')}</small></span></header>
+    <p>{[sample.processor&&'Processor '+sample.processor,sample.cpu_threads+' cores',
+      'Memory '+bytes(sample.ram_total_bytes),
+      sample.ram_available_bytes!=null&&bytes(sample.ram_available_bytes)+' of memory left',
+      disk!=null&&bytes(disk)+' of disk left',
+      load&&'Load '+load,
+      runs&&'Runs '+runs,
+      (sample.spool??spool)&&'Spool '+(sample.spool??spool)].filter(Boolean).join('. ')}.</p>
+  </div>
+}
+
+function MapSpot({n,i,active,query,s,now,used,sample,fresh,failed,spool,slim,at,faded,say,onPick,setOver,setActive}:{
+  n:Spot;i:number;active:number;query:string;s:Snapshot;now:number;used:boolean
+  sample:ComputeSample|null;fresh:boolean;failed:boolean;spool?:string|null
+  slim:boolean;at:{x:number;width:number};faded:string
+  say:(n:Spot)=>{mode:Mode;state:string;brief:string;text:string;since?:string;bad?:Row[]}
+  onPick:(query:string)=>void;setOver:(n:Spot|null)=>void;setActive:(i:number)=>void
+}){
+  const {mode,state,brief,text,since,bad=[]}=say(n),on=new Set(n.rows.map(r=>r.host)),look=tally(bad)
+  const [first]=n.rows,own=first.kind==='local'
+  const tool=n.column===1&&first.account&&first.tool!==first.account?'through '+first.tool:''
+  const maker=n.column===2?brandKey(first.uses?.mark??n.name)??(own?brandKey(first.mark):null):own?brandKey(n.name):null
+  const account=n.column===1?s.accounts?.find(a=>a.name===first.account||a.id===first.account||a.workers.includes(first.worker!)):undefined
+  const model=n.column===0?sample?.model:null
+  const known=n.column===0&&!!sample&&fresh&&!failed
+  const os=known&&sample?systems[sample.platform]:null
+  const title=n.column===2?[first.uses?.name??n.name,first.uses?.more,first.uses?.model??first.model,first.worker&&effortSays(first.worker,first.tool)].filter(Boolean).join('\n')
+    :n.column===0?[model??n.name,n.name,known?sample?.processor:unread,text].filter(Boolean).join('\n')
+    :[n.name,tool,state,text,since,look].filter(Boolean).join(', ')
+  const tip=useTip(()=>n.column===0?<ComputerTip name={n.name} sample={sample} fresh={fresh} failed={failed} runs={agents(n.rows.length)} spool={spool}/>
+    :<AccountTip s={s} a={account!} now={now} used={used}/>,!(n.column===0||account))
+  return <button data-spot={i} data-os={os??undefined} tabIndex={i===active?0:-1} className={'tpSpot tp-'+mode+(n.column===2?' tpModel':'')+faded}
+    style={{left:at.x,top:n.y,width:at.width}} aria-pressed={!!query&&query===n.query}
+    aria-label={[n.column===2?first.model:n.name,model,tool,n.column===1?'on '+(on.size>1?on.size+' computers':first.host):'',n.column===2?'used by '+agents(n.rows.length):text,state,since,look,n.column===0&&!known?'not read':''].filter(Boolean).join(', ')}
+    title={title} {...tip} onPointerEnter={()=>setOver(n)} onFocus={()=>{setActive(i);setOver(n)}} onBlur={()=>setOver(null)} onClick={()=>onPick(query===n.query?'':n.query)}>
+    {!n.column&&slim?null:n.column===0?(os?<Brand id={os} size={16}/>:<Monitor size={16}/>):n.column===1&&!(own&&first.model)?<WorkerMark id={first.worker!} of="account" size={20}/>:maker?<Brand id={maker} size={n.column===1?20:16}/>:n.column===2?<Cpu size={16}/>:<Box size={20}/>}
+    <span><b>{n.column===0?(model??n.name):n.name}</b>{n.column===0&&(model||!known)?<small>{model?n.name:notRead}{text&&!slim&&<>, <i>{text}</i></>}</small>
+      :(state||text)&&<small>{state&&<em className={tones[mode]}><Dot tone={tones[mode]}/>{brief}</em>}{text&&!(state&&slim)&&<i>{text}</i>}</small>}</span>
+    {look&&<em className="warn"><CircleAlert size={12}/>{bad.length}</em>}
+  </button>
+}
+
+type Props={app:App;s:Snapshot;query?:string;shown?:Set<string>;onPick:(query:string)=>void;onQueue:()=>void}
+export const FleetMap=memo(function FleetMap({app,s,query='',shown,onPick,onQueue}:Props){
   const rows=useMemo(()=>inventory(s,null).filter(r=>r.worker&&!r.disabled),[s])
   const {spots,wires,shared,height}=useMemo(()=>draw(rows),[rows])
   const [box,width]=useWidth<HTMLDivElement>(900)
   const [active,setActive]=useState(0),[over,setOver]=useState<Spot|null>(null),[open,setOpen]=useState(false)
+  const {data:compute}=useReport<ComputeReport>(app,{op:'compute',refresh:false},15000)
   const place=columns(width,spots.some(n=>n.column===2),shared),mid=height/2,slim=width<700
   const live=rows.filter(r=>r.mode==='working'),used=new Set<Mode>(rows.map(r=>r.mode==='busy'?'ready':r.mode))
   const lit=over&&new Set(over.rows.map(r=>r.key))
   const faded=(list:Row[])=>(lit&&!list.some(r=>lit.has(r.key)))||(shown&&!list.some(r=>shown.has(r.worker!)))?' tpFade':''
   const at=(n:Spot)=>place[n.column]
+  const spool=app.spool?.version
   /** The state that matters most, what else needs a look, and what is going on. */
   function say({column,more,rows}:Spot){
     const [row]=rows,mode=bestMode(rows),same=rows.filter(r=>r.mode===mode),all=same.length===rows.length
@@ -130,19 +191,10 @@ export const FleetMap=memo(function FleetMap({s,query='',shown,onPick,onQueue}:P
         <button className="tpSpool" style={{top:mid}} onClick={onQueue} aria-label={'Spool, '+nextStatus(s).toLowerCase()+'. Open the queue'}>
           <Mark size={38}/><small>{nextStatus(s)}</small></button>
         {spots.map((n,i)=>{
-          const {mode,state,brief,text,since,bad=[]}=say(n),on=new Set(n.rows.map(r=>r.host)),look=tally(bad)
-          const [first]=n.rows,own=first.kind==='local',Icon=n.column===2?Cpu:n.column===1?Box:n.name==='This computer'?Laptop:Server
-          const tool=n.column===1&&first.account&&first.tool!==first.account?'through '+first.tool:''
-          // A local server has no maker. The model it runs has one.
-          const maker=n.column===2?brandKey(first.uses?.mark??n.name)??(own?brandKey(first.mark):null):own?brandKey(n.name):null
-          return <button key={n.key} data-spot={i} tabIndex={i===Math.min(active,spots.length-1)?0:-1} className={'tpSpot tp-'+mode+(n.column===2?' tpModel':'')+faded(n.rows)}
-            style={{left:at(n).x,top:n.y,width:at(n).width}} aria-pressed={!!query&&query===n.query}
-            aria-label={[n.column===2?first.model:n.name,tool,n.column===1?'on '+(on.size>1?on.size+' computers':first.host):'',n.column===2?'used by '+agents(n.rows.length):text,state,since,look].filter(Boolean).join(', ')}
-            title={[n.column===2?first.uses?.model??first.model:n.name,tool,state,n.column===2?'':text,since,look].filter(Boolean).join(', ')} onPointerEnter={()=>setOver(n)} onFocus={()=>{setActive(i);setOver(n)}} onBlur={()=>setOver(null)} onClick={()=>onPick(query===n.query?'':n.query)}>
-            {!n.column&&slim?null:n.column===1&&!(own&&first.model)?<WorkerMark id={first.worker!} of="account" size={20}/>:maker?<Brand id={maker} size={n.column===1?20:16}/>:<Icon size={n.column===1?20:16}/>}
-            <span><b>{n.name}</b>{(state||text)&&<small>{state&&<em className={tones[mode]}><Dot tone={tones[mode]}/>{brief}</em>}{text&&!(state&&slim)&&<i>{text}</i>}</small>}</span>
-            {look&&<em className="warn"><CircleAlert size={12}/>{bad.length}</em>}
-          </button>
+          const host=n.column===0?compute?.machines[hostId(n.name)]:undefined
+          return <MapSpot key={n.key} n={n} i={i} active={Math.min(active,spots.length-1)} query={query} s={s} now={app.now} used={false}
+            sample={host?.sample??null} fresh={!!host?.fresh} failed={!!host?.scan_failed} spool={spool}
+            slim={slim} at={at(n)} faded={faded(n.rows)} say={say} onPick={onPick} setOver={setOver} setActive={setActive}/>
         })}
       </div>
     </div>

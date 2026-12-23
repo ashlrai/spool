@@ -61,6 +61,18 @@ pub(crate) enum Pressure {
     Unknown,
 }
 
+fn plain_label(value: &Option<String>) -> bool {
+    value.as_deref().is_none_or(|text| {
+        let lower = text.to_ascii_lowercase();
+        !text.is_empty()
+            && text.len() <= 80
+            && text.chars().all(|c| !c.is_control())
+            && !lower.contains("serial")
+            && !lower.contains("uuid")
+            && !lower.contains("username")
+    })
+}
+
 /// A program that keeps models in memory for others.
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -110,6 +122,12 @@ pub(crate) struct Sample {
     // Only true at that moment, so no history keeps it.
     #[serde(default, skip_serializing)]
     idle_seconds: Option<u64>,
+    /// The model a person knows, such as "MacBook Pro, M5 Max". Never a serial.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) model: Option<String>,
+    /// The processor, as the system names it. Never a serial or a user name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) processor: Option<String>,
 }
 impl Sample {
     /// Disk that work for another computer may fill.
@@ -163,6 +181,8 @@ impl Sample {
                 .is_none_or(|v| v.len() <= 32 && v.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
             && self.model_servers.len() <= 16
             && self.model_servers.iter().all(|s| s.name.len() <= 64)
+            && plain_label(&self.model)
+            && plain_label(&self.processor)
     }
     pub(crate) fn live_metrics(&self, at: u64) -> Option<serde_json::Map<String, Value>> {
         if !self.fresh(at) {

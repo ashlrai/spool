@@ -14,6 +14,10 @@ from pathlib import Path
 import sys
 import threading
 import time
+try:
+    import winreg
+except ImportError:
+    winreg = None
 
 SAMPLE_SECONDS = 0.25
 GIB = 1024**3
@@ -117,6 +121,109 @@ def home():
 
 def strongest(*levels):
     return max(levels, key=("unknown", "normal", "elevated", "critical").index)
+
+
+# Keys and files that name a person or a machine. Never open or keep them.
+PRIVATE = re.compile(
+    r"serial|uuid|udid|username|user.?name|hostname|computer.?name|registered.?owner|"
+    r"logon|account.?name|product_serial|board_serial|chassis_serial|product_uuid",
+    re.I)
+BLANK = re.compile(
+    r"^(to be filled by o\.?e\.?m\.?|default string|system product name|not specified|"
+    r"none|n/?a|unknown|null|0+)$",
+    re.I)
+
+
+def label(text, limit=80):
+    # A name a person knows. Anything that looks private is dropped whole.
+    if text is None:
+        return None
+    text = " ".join(str(text).split())
+    if not text or len(text) > limit or PRIVATE.search(text) or BLANK.match(text):
+        return None
+    if any(ord(c) < 32 for c in text):
+        return None
+    return text
+
+
+def named(model, chip):
+    model, chip = label(model), label(chip)
+    if chip and chip.lower().startswith("apple "):
+        chip = chip[6:].strip() or chip
+    if model and chip and chip.lower() not in model.lower():
+        return label(model + ", " + chip) or model
+    return model or chip
+
+
+def read_label(path):
+    try:
+        return label(Path(path).read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return None
+
+
+def linux_processor(raw):
+    for line in (raw or "").splitlines():
+        key, _, value = line.partition(":")
+        if key.strip().lower() in ("model name", "cpu model", "hardware"):
+            found = label(value)
+            if found:
+                return found
+    return None
+
+
+def linux_identity(root=Path("/")):
+    # product_name is the model. Serial, UUID and asset tags stay unread.
+    model = read_label(root / "sys/class/dmi/id/product_name")
+    vendor = read_label(root / "sys/class/dmi/id/sys_vendor")
+    if vendor and model and vendor.lower() not in model.lower() and vendor.lower() not in (
+            "qemu", "bochs", "xen", "innotek gmbh", "vmware, inc.", "microsoft corporation"):
+        model = label(vendor + " " + model) or model
+    processor = None
+    try:
+        processor = linux_processor((root / "proc/cpuinfo").read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        pass
+    return dict(model=named(model, processor), processor=processor)
+
+
+def mac_profile(text):
+    # Only the lines a person uses to name the Mac. Serial and UUID lines are skipped.
+    found = {}
+    for line in (text or "").splitlines():
+        key, _, value = line.partition(":")
+        key = key.strip()
+        if key in ("Model Name", "Chip", "Processor Name"):
+            found[key] = label(value)
+    return found
+
+
+def mac_identity(sysctl=None, profile=None):
+    chip = label(sysctl("machdep.cpu.brand_string") if sysctl else None)
+    said = mac_profile(profile) if profile is not None else {}
+    model = said.get("Model Name")
+    chip = said.get("Chip") or said.get("Processor Name") or chip
+    if chip and chip.lower().startswith("apple "):
+        chip = chip[6:].strip() or chip
+    if not model:
+        # The identifier is not the name a person knows, but it is better than nothing.
+        model = label(sysctl("hw.model") if sysctl else None)
+    return dict(model=named(model, chip), processor=chip)
+
+
+def windows_identity(read=None):
+    # BIOS product name and the processor. Serial, owner and user stay unread.
+    def value(path, name):
+        return label(read(path, name) if read else None)
+    bios = r"HARDWARE\DESCRIPTION\System\BIOS"
+    cpu = r"HARDWARE\DESCRIPTION\System\CentralProcessor\0"
+    model = value(bios, "SystemProductName")
+    maker = value(bios, "SystemManufacturer")
+    processor = value(cpu, "ProcessorNameString")
+    if maker and model and maker.lower() not in model.lower() and maker.lower() not in (
+            "microsoft corporation", "o.e.m.", "to be filled by o.e.m."):
+        model = label(maker + " " + model) or model
+    return dict(model=named(model, processor), processor=processor)
 
 
 def pressure(memory, cpu, load, threads):
@@ -259,6 +366,9 @@ class Linux:
         return any(told(supply, "type") == "Battery" and told(supply, "status") == "Discharging"
                    and told(supply, "scope") != "Device" for supply in self.supplies.iterdir())
 
+    def identity(self):
+        return linux_identity()
+
 
 class MachVM(c.Structure):
     # mach/vm_statistics.h, vm_statistics64 rev2. The first four counts
@@ -306,6 +416,26 @@ class Mac:
         if self.lib.sysctlbyname(name, c.byref(record), c.byref(size), None, SIZE(0)) != 0:
             return None
         return record if size.value == c.sizeof(record) else None
+
+    def sysctl_text(self, name):
+        size = SIZE(0)
+        key = name if isinstance(name, bytes) else name.encode()
+        if self.lib.sysctlbyname(key, None, c.byref(size), None, SIZE(0)) != 0 or not size.value:
+            return None
+        buf = c.create_string_buffer(size.value)
+        if self.lib.sysctlbyname(key, buf, c.byref(size), None, SIZE(0)) != 0:
+            return None
+        return label(buf.value.decode("utf-8", "replace").rstrip("\x00"))
+
+    def identity(self):
+        said = None
+        try:
+            said = subprocess.run(
+                ["system_profiler", "SPHardwareDataType"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, timeout=5, env=PROBE_ENV).stdout.decode("utf-8", "replace")
+        except (OSError, subprocess.SubprocessError):
+            said = None
+        return mac_identity(self.sysctl_text, said)
 
     def statistics(self, fn, flavor, record, minimum):
         count = UINT(c.sizeof(record) // c.sizeof(UINT))
@@ -464,6 +594,19 @@ class Windows:
             raise OSError
         return shutil.disk_usage(path)._replace(free=free.value)
 
+    def identity(self):
+        def read(path, name):
+            if winreg is None:
+                return None
+            key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path)
+            try:
+                value, _ = winreg.QueryValueEx(key, name)
+                return value
+            finally:
+                winreg.CloseKey(key)
+
+        return windows_identity(read)
+
 
 def sample(machine):
     before = machine.snapshot()
@@ -518,7 +661,11 @@ def sample(machine):
         "pressure": strongest(host, storage) if storage in ("critical", "elevated") else host,
         "model_servers": optional(lambda: model_servers(programs())) or [],
         "on_battery": optional(lambda: machine.on_battery()),
-        "idle_seconds": optional(lambda: machine.idle()), **memory,
+        "idle_seconds": optional(lambda: machine.idle()),
+        "model": None, "processor": None,
+        **{k: v for k, v in (optional(getattr(machine, "identity", lambda: {})) or {}).items()
+           if k in ("model", "processor")},
+        **memory,
     }
 
 

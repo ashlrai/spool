@@ -93,6 +93,7 @@ async function boot(page:Page,prepare:(s:Snapshot)=>void=fleet,trusted=true,chan
     if(r.op==='snapshot')return snapshot
     if(r.op==='models')return {work:[]}
     if(r.op==='keys'&&trusted)return {keys:[],accounts:[]}
+    if(r.op==='compute')return {version:1,as_of:now,pool_sha256:hash,machines:{}}
     if(r.op!=='topology'&&r.op!=='integrations'){errors.push(r.op);return null}
     calls.push(r)
     if(r.op==='integrations')return null

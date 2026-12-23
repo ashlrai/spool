@@ -152,7 +152,7 @@ function Signs({a,now}:{a:Account;now:number}){
 }
 
 /** All there is to know about an account. There is nothing in it to click. */
-function AccountTip({s,a,now,used}:{s:Snapshot;a:Account;now:number;used:boolean}){
+export function AccountTip({s,a,now,used}:{s:Snapshot;a:Account;now:number;used:boolean}){
   const first=s.workers[a.workers[0]],login=first&&loginOf(first.provider,first.peer)
   // What holds for all limits is said once.
   const same=<K extends 'read_at'|'help'>(key:K)=>a.limits.every(l=>l[key]===a.limits[0][key])?a.limits[0]?.[key]:undefined
