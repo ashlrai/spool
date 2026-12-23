@@ -157,6 +157,7 @@ def normalize(data, plan, now):
     included = data["included"]
     require(isinstance(included, dict) and included.keys() == PLANS[plan].keys())
     windows = {}
+    ended = False
     for period, name in PLANS[plan].items():
         row = included[period]
         require(isinstance(row, dict) and row.keys() == {"remaining_bps", "reset_at"})
@@ -164,9 +165,12 @@ def normalize(data, plan, now):
         require(type(remaining) is int and 0 <= remaining <= 10_000)
         require(type(reset) is int)
         if observed <= reset <= now:
-            raise Reset()
-        require(now < reset <= observed + MAX_PERIOD[period])
-        windows[name] = {"remaining_bps": remaining, "reset_at": reset}
+            ended = True
+        else:
+            require(now < reset <= observed + MAX_PERIOD[period])
+            windows[name] = {"remaining_bps": remaining, "reset_at": reset}
+    if ended:
+        raise Reset()
     return {"version": 1, "observed_at": observed, "windows": windows}
 
 

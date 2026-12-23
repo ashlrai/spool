@@ -454,6 +454,19 @@ class IncludedTests(unittest.TestCase):
         for reset in (NOW - 10, NOW - 5, NOW):
             self.read(reading(reset), "max", error=message)
         self.read(reading(NOW - 11), "max", error=general)
+        day = dict(remaining_bps=0, reset_at=NOW)
+        week = dict(remaining_bps=0, reset_at=NOW + 3600)
+        pro = dict(
+            version=1, plan="pro", observed_at=NOW - 10, included=dict(daily=day, weekly=week)
+        )
+        self.read(pro, "pro", error=message)
+        for bad_week in (
+            dict(week, remaining_bps=-1),
+            dict(week, reset_at=NOW - 11),
+            dict(week, reset_at=NOW + 169 * 3600 + 1),
+            None,
+        ):
+            self.read(dict(pro, included=dict(daily=day, weekly=bad_week)), "pro", error=general)
 
     def test_offline_modes_never_load_panel_arithmetic(self):
         script = (
