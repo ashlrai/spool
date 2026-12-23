@@ -163,14 +163,14 @@ fn jobs_wait_for_a_busy_agent_that_would_still_be_first() {
     f.until(&["queue", "status", "one"], |j| {
         j["calling"]["workers"][0] == "quick"
     });
-    // The others leave the free but slow agent alone and say why. Each counts
+    // The others leave the slow agent alone, which has room, and say why. Each counts
     // the work of those before it, also when it comes later.
     let waits = |id, time: &str| {
         let job = f.until(&["queue", "status", id], |j| j["why"].is_string());
         assert_eq!(job["status"], "queued", "{job}");
         let why = job["why"].as_str().unwrap();
         let until = why.strip_prefix("Waits for quick, which is busy but should deliver in about ");
-        let free = ", sooner than slow, which is free: 2 of 2 such jobs succeeded at about \
+        let free = ", sooner than slow, which has room: 2 of 2 such jobs succeeded at about \
             10 min each.";
         let until = until.and_then(|rest| rest.strip_suffix(free));
         assert!(until.is_some_and(|t| t.ends_with(time)), "{why}");

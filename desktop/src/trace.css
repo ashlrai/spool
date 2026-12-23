@@ -24,6 +24,7 @@
 .traceCall>summary .split{width:clamp(56px,24%,180px);height:8px;border-radius:4px}
 .traceCall>summary time{min-width:52px;text-align:right;font-weight:550;color:var(--ink)}
 .traceCall>.caption{padding:0 0 12px 24px}
+.traceCall>.thought{margin:0 0 16px 24px;max-width:72ch;max-height:240px;overflow-y:auto;white-space:pre-wrap;font-size:13px;line-height:1.6;color:var(--soft)}
 
 .steps{--name:42%;--took:60px;padding:0 0 16px 24px;font-size:12px}
 .steps ul{margin:0;padding:0;list-style:none;border-radius:6px}
@@ -61,8 +62,8 @@
 .waste th:nth-child(3),.waste th:nth-child(4),.waste td:nth-child(3),.waste td:nth-child(4){text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 .wasteName{display:flex;gap:8px;color:var(--ink)}
 .wasteName svg{margin-top:2px;color:var(--quiet)}
-.wasteRuns{display:flex;flex-wrap:wrap;gap:2px 12px}
-.wasteRuns .link{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wasteRuns{display:flex;flex-wrap:wrap;gap:0 12px;margin-block:-4px}
+.wasteRuns .link{max-width:100%;min-width:0;min-height:28px}
 .waste .btn{margin-top:12px}
 .steps .btn,.timeSpent>.caption{margin-top:12px}
 .stepName code{font-size:12px}

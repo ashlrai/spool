@@ -22,13 +22,13 @@ SSH = "SSH_CONNECTION" in os.environ
 PLATFORM = "windows" if WINDOWS else "macos" if MAC else "linux"
 DEADLINE = 12
 VERSION = r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}"
-# Those that have a free command which tells it.
+# Those that have a command which tells it and asks no model.
 COMMANDS = {
     "codex": ("login", rf"codex-cli {VERSION}"),
     "claude": ("auth", rf"{VERSION} \(Claude Code\)"),
     "devin": ("auth", rf"devin {VERSION}(?: \([0-9a-f]{{5,40}}\))?"),
     "agy": ("login", VERSION),
-    # The first line of its list of models tells it, and the list is free.
+    # The first line of its list of models tells it, and asks no model.
     "grok": ("models", rf"grok {VERSION}(?: \([0-9a-f]{{5,40}}\))?(?: \[[a-z]+\])?"),
 }
 # Nested shells often repeat PATH entries. Every provider would search them again.
