@@ -13,7 +13,7 @@ use crate::{
     report::countdown,
     sign_ins,
     storage::Keeper,
-    teammates,
+    teammates, upkeep,
 };
 use std::{
     collections::BTreeSet,
@@ -262,6 +262,7 @@ impl Task {
         if !matches!(mission.family.split('-').next(), Some("improve" | "review")) {
             mission.last_time = crate::trace::last_time(queue.state, &entry.run, &mission, &files);
         }
+        mission.limits = outcomes::limits(queue.state, pool, &mission.family);
         let engine = Engine {
             state: queue.state,
             pool,
@@ -350,7 +351,7 @@ impl Queue<'_> {
         staged: Option<&tempfile::TempDir>,
     ) -> Result<bool> {
         let _lock = self.edit()?;
-        if admission.is_some() && (self.paused()? || self.stopping()?) {
+        if admission.is_some() && (self.paused()? || self.stopping()? || self.holding()?) {
             return Ok(false);
         }
         let current = self.get(&old.id)?;
@@ -977,6 +978,14 @@ impl Drop for Completion<'_> {
     }
 }
 
+fn take_tools(state: &Path) -> Result<Option<File>> {
+    match upkeep::existing_lease(state)? {
+        Some(file) => Ok(Some(file)),
+        // The first shift on a pool makes the lock, as a call would.
+        None => Ok(Some(upkeep::using_tools(state)?)),
+    }
+}
+
 fn consume(
     queue: &Queue,
     pool: &Pool,
@@ -989,6 +998,8 @@ fn consume(
     let cancelled = &signals.cancelled;
     let began = Instant::now();
     let (mut stopping, mut pause) = (false, false);
+    // Held together with other shifts, and let go while new jobs wait for an update.
+    let mut tools = take_tools(queue.state)?;
     // Terminal IDs are immutable. Avoid reopening and decoding their
     // receipts twice a second throughout a long-running shift.
     let mut terminal = BTreeSet::new();
@@ -1122,6 +1133,12 @@ fn consume(
             if stopping && active.is_empty() {
                 break;
             }
+            let holding = queue.holding()?;
+            if holding && active.is_empty() && producers.is_empty() {
+                tools = None;
+            } else if !holding && tools.is_none() {
+                tools = take_tools(queue.state)?;
+            }
             let cleaning = signals.disks.cleaning();
             // A new job, a new plan, a changed ledger or room on a disk is worth
             // a look at once.
@@ -1136,6 +1153,7 @@ fn consume(
                 && room(&active) > 0
                 && (!timed || Instant::now() < end)
                 && !queue.paused()?
+                && !queue.holding()?
             {
                 // Windows reset on whole seconds, so always look right then.
                 next_scan = Instant::now() + next_second().min(Duration::from_millis(500));
@@ -1263,6 +1281,7 @@ fn consume(
                         Ok((timed && Instant::now() >= end)
                             || cancelled.load(Ordering::Acquire)
                             || queue.paused()?
+                            || queue.holding()?
                             || queue.stopping()?)
                     };
                     let mut jobs = jobs.into_iter();
@@ -1431,7 +1450,7 @@ fn consume(
             } else {
                 !(left && cleaning)
             };
-            if active.is_empty() && producers.is_empty() && over {
+            if active.is_empty() && producers.is_empty() && over && !holding {
                 break;
             }
             if !started && let Ok(id) = notices.recv_timeout(Duration::from_millis(75)) {

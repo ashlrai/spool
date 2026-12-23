@@ -4,7 +4,7 @@
    installed. Run `node site/build.mjs FOLDER` to look at the result. */
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { cpSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parse, plain } from '../desktop/src/markdown.mjs'
@@ -186,15 +186,20 @@ const graph = nodes => JSON.stringify({ '@context': 'https://schema.org', '@grap
 
 /* Every coding agent that Spool can start, from the table it starts them by. Those without
    a `kind` have an adapter of their own, and `tried` says that another one did a job. */
-const agents = JSON.parse(read('adapters/agents.json')).filter(({ program }, i, all) => program && i === all.findIndex(one => one.program === program))
+const table = JSON.parse(read('adapters/agents.json'))
+const agents = table.filter(({ program }, i, all) => program && i === all.findIndex(one => one.program === program))
+// Its maker does not say whether Muse works with GitHub. So it waits for its first job here.
+const personal = table.filter(({ kind, id, tried }) => kind === 'persistent' && (tried || id !== 'meta-muse'))
+// Whose maker keeps the mark for itself gets a message, as in the app.
+const message = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>'
 const row = ({ mark, name }) => {
-  const picture = read(`desktop/public/brands/${mark}.svg`)
+  const file = `desktop/public/brands/${mark}.svg`, picture = existsSync(join(ROOT, file)) ? read(file) : message
   write(`marks/${mark}.svg`, picture)
   return `<li><img${picture.includes('currentColor') ? ' class="ink"' : ''} src="/marks/${mark}.svg" alt="" width="28" height="28" loading="lazy">${safe(name)}</li>`
 }
 Object.assign(facts, {
   'coding agents': agents.map(row).join(''), tried: agents.filter(({ kind, tried }) => !kind || tried).length,
-  'personal agents': [['chatgpt-dot', 'ChatGPT dot'], ['claude-duet', 'Claude Duet'], ['grokbot', 'Grok Bot'], ['devin', 'Devin Bot']].map(([mark, name]) => row({ mark, name })).join(''),
+  'personal agents': personal.map(row).join(''), 'personal tried': personal.filter(({ tried }) => tried).length,
 })
 
 /** Writes a page, its Markdown and the picture that stands beside a link to it.

@@ -447,6 +447,32 @@ impl Queue<'_> {
     fn paused(&self) -> Result<bool> {
         self.dir.join("paused").try_exists().map_err(Into::into)
     }
+    /// Why new jobs wait, and until when. An end time in the past is over, even
+    /// if the file is still there.
+    pub(crate) fn hold(&self) -> Result<Option<Value>> {
+        let path = self.dir.join("hold.json");
+        if !path.try_exists()? {
+            return Ok(None);
+        }
+        // A damaged request must not stop a factory.
+        let Ok(hold) = read::<Value>(&path) else {
+            return Ok(None);
+        };
+        let until = hold["until"].as_u64().unwrap_or(0);
+        if until <= now() || hold["reason"].as_str() != Some("update") {
+            return Ok(None);
+        }
+        Ok(Some(json!({"reason":"update","until":until})))
+    }
+    pub(crate) fn holding(&self) -> Result<bool> {
+        Ok(self.hold()?.is_some())
+    }
+    fn tell_hold(&self, report: &mut Value) -> Result<()> {
+        if let Some(hold) = self.hold()? {
+            report["hold"] = hold;
+        }
+        Ok(())
+    }
     fn stopping(&self) -> Result<bool> {
         self.dir.join("stop").try_exists().map_err(Into::into)
     }
@@ -671,6 +697,7 @@ impl Queue<'_> {
         }
         let mut report = json!({"version":1,"paused":self.paused()?,"consumer_active":active,"stopping":active && self.stopping()?,"counts":counts,
             "units":units,"unreadable":unreadable});
+        self.tell_hold(&mut report)?;
         report["jobs"] = Value::Array(jobs);
         advance::inbox::summarize(self, &mut report)?;
         if !all {
@@ -1202,6 +1229,7 @@ pub(crate) fn activity(
         "last_finished_at":last_finished,
         "other_pool_pending":other_pending + skipped.len(), "unreadable":unreadable.len()
     });
+    q.tell_hold(&mut report)?;
     q.computers(active, &mut report);
     report["jobs"] = Value::Array(jobs);
     if since.is_some() && older > 0 {
