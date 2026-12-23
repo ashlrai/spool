@@ -222,9 +222,10 @@ class Door(BaseHTTPRequestHandler):
         # Some clients send letters outside ASCII as they are.
         path = "/" + re.sub(r"[^\x00-\x7f]", lambda c: f"%{ord(c[0]):02X}", rest)
         chunked = "chunked" in self.headers.get("Transfer-Encoding", "").lower()
-        length = self.headers.get("Content-Length")
-        if length is not None and not re.fullmatch(r"[0-9]+", length):
+        lengths = self.headers.get_all("Content-Length", ())
+        if len(set(lengths)) > 1 or any(not re.fullmatch(r"[0-9]+", v) for v in lengths):
             raise Refused(400, "the Content-Length header is not valid")
+        length = lengths[0] if lengths else None
         # This notes the key as used, so every other refusal comes first.
         headers, pairs = unlock(self.keys, host, kept)
         upstream = connect(host)
