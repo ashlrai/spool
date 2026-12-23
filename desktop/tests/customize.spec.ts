@@ -273,7 +273,7 @@ test('lists and empty boxes look the same on every system',async({page,native})=
   for(const list of [days,accept]){
     await expect(list).toHaveCSS('appearance','none')
     await expect(list).toHaveCSS('background-image',/svg/)
-    await expect(list).toHaveCSS('padding-right','26px')
+    await expect(list).toHaveCSS('padding-right','24px')
   }
   await page.keyboard.press('Escape')
   await button(page,'Switch theme').click()
@@ -283,7 +283,7 @@ test('lists and empty boxes look the same on every system',async({page,native})=
   ] as const){
     await visit(page,name)
     await expect(box).toHaveCSS('appearance','none')
-    expect(await box.boundingBox()).toMatchObject({width:14,height:14})
+    expect(await box.boundingBox()).toMatchObject({width:16,height:16})
     await box.check()
     await expect(box).not.toHaveCSS('appearance','none')
   }
@@ -305,7 +305,8 @@ test('lists and empty boxes look the same on every system',async({page,native})=
 
 test('names, states and boxes line up with the words around them, whatever their icon',async({page,native})=>{
   createFleet(native.root)
-  native.cli('queue','add','mission.json','--id','waiting-job')
+  native.cli('queue','add','mission.json','--id','done-job')
+  native.cli('queue','work')
   await native.trust(true)
   await native.load(page)
   // How far apart the middles, or the left edges, of these elements are.
@@ -319,8 +320,8 @@ test('names, states and boxes line up with the words around them, whatever their
   expect(await apart(names)).toBeLessThan(1)
   expect(await apart(page.locator('.workspace b,.railLink>span:not(.badge)'),true)).toBeLessThan(1)
   await visit(page,'Queue')
-  expect(await apart(page.locator('.intro').locator('p,.btn'))).toBeLessThan(1)
-  expect(await apart(page.locator('.jobs tbody').locator('.rowButton,.status'))).toBeLessThan(.4)
+  expect(await apart(page.locator('.intro').locator('.lead,.btn'))).toBeLessThan(1)
+  expect(await apart(page.getByRole('table',{name:'Done'}).locator('.rowButton,.status'))).toBeLessThan(.4)
   await button(page,'Settings').click()
   await expect(page.getByLabel('Trust this pool')).toBeVisible()
   for(const row of await page.locator('.checkRow').all())expect(await apart(row.locator('input,b'))).toBeLessThan(2)
