@@ -468,7 +468,7 @@ mod brief {
         tool(
             &home,
             "claude",
-            r#"echo '{"result":" The cart is **done**.\n","is_error":false}'"#,
+            r#"printf '%s' '{"result":" The cart is **done**.\n","is_error":false}'"#,
         );
         let (good, said) = brief(&home, ID);
         assert!(good, "{said}");
