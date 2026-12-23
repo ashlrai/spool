@@ -396,11 +396,13 @@ fn maintain(
 ) -> Result<Value> {
     let policy = Policy::load(state, pool)?;
     // In a pause of the service nothing stands in the way of what waited. The app
-    // has none, and it ends for an update by itself.
-    let app = std::env::var_os("SPOOL_FROM_APP").is_some();
-    let own = keep::pass(if app { "due" } else { "pause" }, Some((pool, state)));
-    let spool = json!({"status":own["status"],"reason":own["reason"],
-        "computers":hosts::renew(pool, state, true)["status"]});
+    // has none. It looks after Spool each minute, and after other computers only
+    // with all-in access.
+    let spool = std::env::var_os("SPOOL_FROM_APP").is_none().then(|| {
+        let own = keep::pass("pause", Some((pool, state)));
+        json!({"status":own["status"],"reason":own["reason"],
+            "computers":hosts::renew(pool, state, true)["status"]})
+    });
     let _admin = admin(state)?;
     let Some(policy) = policy else {
         return Ok(json!({"version":1,"status":"disabled","spool":spool}));

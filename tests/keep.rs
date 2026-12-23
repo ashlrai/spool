@@ -115,7 +115,10 @@ const OPEN: &str = r#"#!/bin/sh
 echo "$@" >> ROOT/opened
 ROOT/home/Applications/Spool.app/Contents/MacOS/spool --version >> ROOT/opened
 [ -e ROOT/broken ] || rm -f ROOT/saved.json
-exit 0
+[ -e ROOT/empty ] || exit 0
+exec > /dev/null 2>&1
+sleep 60 | ROOT/home/Applications/Spool.app/Contents/MacOS/spool-desktop &
+echo $! > ROOT/empty
 "#;
 
 const WORKER: &str = r#"
@@ -485,6 +488,43 @@ fn an_app_that_does_not_open_gives_way_to_the_one_before() {
     assert!(said["ready"].is_null());
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn a_new_app_whose_window_stays_empty_gives_way_once_somebody_closes_it() {
+    let computer = Computer::new();
+    let app = computer.open_app();
+    computer.update(&computer.engine());
+    for name in ["broken", "empty"] {
+        fs::write(computer.path(name), "").unwrap();
+    }
+    let _ = fs::remove_file(computer.path("asked"));
+    // It runs and may only take its time, so nobody takes it away.
+    assert_eq!(computer.restart(app), [newer()]);
+    assert_eq!(version(&computer.engine()), newer());
+    let number = fs::read_to_string(computer.path("empty")).unwrap();
+    fs::remove_file(computer.path("empty")).unwrap();
+
+    let (app, saved) = (computer.app(), computer.path("saved.json"));
+    let words = ["upkeep", "finish-desktop", "--failed", "--reopen"];
+    let words = [&words[..], &[app.to_str().unwrap()]].concat();
+    let words = [&words[..], &["--saved", saved.to_str().unwrap()]].concat();
+    let mut helper = Ended(
+        computer
+            .command(&computer.engine(), &words)
+            .spawn()
+            .unwrap(),
+    );
+    let tries = || fs::read_to_string(computer.path("asked")).unwrap();
+    let before = tries().matches("rollback").count();
+    wait("a try", || tries().matches("rollback").count() > before);
+    let mut close = Command::new("kill");
+    assert!(close.arg(number.trim()).status().unwrap().success());
+    assert!(helper.0.wait().unwrap().success());
+    assert_eq!(version(&computer.engine()), OLD);
+    let opened = fs::read_to_string(computer.path("opened")).unwrap();
+    assert!(opened.ends_with(&format!("spool {OLD}\n")), "{opened}");
+}
+
 fn version(program: &Path) -> String {
     let out = Command::new(program).arg("--version").output().unwrap();
     let said = String::from_utf8(out.stdout).unwrap();
@@ -816,45 +856,60 @@ fn the_other_computers_follow_once_this_one_has_the_new_version() {
     fs::remove_file(computer.path("processes")).unwrap();
     fs::write(computer.path("away"), "").unwrap();
     let pause = ["--pool", "pool.json", "upkeep", "maintain", "--if-due"];
+    let calls = || fs::read_to_string(computer.path("calls")).unwrap();
+    // The app asks for this each minute, and only its own look may go elsewhere.
+    let before = calls();
+    let mut asks = computer.command(&tool, &pause);
+    assert!(asks.env("SPOOL_FROM_APP", "1").status().unwrap().success());
+    assert_eq!(calls(), before);
     computer.json(&tool, &pause);
     assert_eq!(row()["waits"], "It does not answer");
+    // No agent was in the way, so the next pause does not wait for it again.
+    let before = calls();
+    computer.json(&tool, &pause);
+    assert_eq!(calls(), before);
+    let record = computer.path(".spool/hosts.json");
+    let look = || {
+        let mut hosts: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+        hosts["next_at"] = json!(0);
+        fs::write(&record, hosts.to_string()).unwrap();
+        computer.json(&tool, &pause);
+    };
     assert_eq!(version(&there), OLD);
     assert!(!home.join("fence.py").exists());
 
     fs::remove_file(computer.path("away")).unwrap();
     fs::write(computer.path("old"), "").unwrap();
-    computer.json(&tool, &pause);
+    look();
     let waits = row()["waits"].as_str().unwrap().to_owned();
     assert!(waits.contains("needs Python 3.9"), "{waits}");
     fs::remove_file(computer.path("old")).unwrap();
     fs::write(computer.path("offline"), "").unwrap();
-    computer.json(&tool, &pause);
+    look();
     // Only this computer asks GitHub, so nothing can be fetched now.
     assert_eq!(row()["waits"], "GitHub cannot be reached");
     assert!(home.join("fence.py").exists());
     fs::remove_file(computer.path("offline")).unwrap();
     fs::write(computer.path("full"), "").unwrap();
-    computer.json(&tool, &pause);
+    look();
     assert_eq!(row()["waits"], "The disk has too little room");
     assert_eq!(version(&there), OLD);
     fs::remove_file(computer.path("full")).unwrap();
-    computer.json(&tool, &pause);
+    look();
     assert_eq!(row()["waits"], Value::Null, "{}", row());
     assert_eq!(version(&there), newer());
     let has = row()["has"].as_str().unwrap().to_owned();
     assert_eq!(has, format!("Worker {0}, command line {0}", newer()));
 
     // Everything is there, so nobody asks again.
-    let calls = || fs::read_to_string(computer.path("calls")).unwrap();
     let before = calls();
     computer.json(&tool, &pause);
     assert_eq!(calls(), before);
 
     // A newer Spool that does not get there yet does not say that its worker did.
     fs::write(computer.path("away"), "").unwrap();
-    let record = computer.path(".spool/hosts.json");
     let old = fs::read_to_string(&record).unwrap();
-    fs::write(record, old.replace(&newer(), "0.0.1")).unwrap();
+    fs::write(&record, old.replace(&newer(), "0.0.1")).unwrap();
     computer.json(&tool, &pause);
     assert_eq!(row()["has"], "Worker 0.0.1, command line 0.0.1");
     fs::remove_file(computer.path("away")).unwrap();
@@ -862,7 +917,7 @@ fn the_other_computers_follow_once_this_one_has_the_new_version() {
     // Whoever turned it off there is left alone, and so is the worker.
     fs::write(computer.path("there/.local/share/spool/updates/off"), "").unwrap();
     fs::remove_file(home.join("fence.py")).unwrap();
-    fs::remove_file(computer.path(".spool/hosts.json")).unwrap();
+    fs::remove_file(&record).unwrap();
     computer.json(&tool, &pause);
     assert_eq!(row()["has"], "Updates are turned off there");
     assert_eq!(row()["waits"], Value::Null);

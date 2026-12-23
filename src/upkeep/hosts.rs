@@ -34,9 +34,9 @@ struct Record {
 #[serde(default)]
 struct Host {
     at: u64,
-    /// Why something is still to do there.
+    /// Why nobody could look or change something there, in one word.
     #[serde(skip_serializing_if = "Option::is_none")]
-    waits: Option<String>,
+    reason: Option<String>,
     /// What `spool peer` would say about the worker, or `off`.
     worker: String,
     /// The Spool that saw it, whose worker that is.
@@ -67,6 +67,18 @@ struct Found {
     busy: bool,
 }
 
+impl Host {
+    /// Whether another look can bring more, before there is a next version.
+    fn open(&self) -> bool {
+        self.reason.is_some() || self.places.iter().any(Place::open)
+    }
+    /// Whether agents were in the way. Then it needs the moment in which they rest.
+    fn busy(&self) -> bool {
+        let of = |place: &Place| place.reason.as_deref() == Some("at_work");
+        self.reason.as_deref() == Some("agent_works") || self.places.iter().any(of)
+    }
+}
+
 impl Record {
     fn load(state: &Path) -> Self {
         fs::read(state.join(FILE))
@@ -84,26 +96,32 @@ pub(super) fn due(pool: &Path) -> bool {
     Record::load(&pool.with_file_name(".spool")).due()
 }
 
-/// Look at every computer if it is time. In a pause of the service, also at
-/// those that had to wait until their agents were done.
+/// Look at every computer if it is time. In a pause of the service, look at
+/// those at once that had to wait until their agents were done.
 pub(super) fn renew(pool: &Pool, state: &Path, pause: bool) -> Value {
     let renew = || -> Result<Value> {
         let _one = lock(&state.join("hosts.lock"))?;
         let mut record = Record::load(state);
-        let waits = record.hosts.values().any(|host| host.waits.is_some());
-        if !(record.due() || pause && waits) {
+        let due = record.due();
+        let busy = |name: &String| pause && record.hosts.get(name).is_some_and(Host::busy);
+        let hosts = fleet::hosts(pool).into_iter();
+        let hosts: Vec<_> = hosts.filter(|name| due || busy(name)).collect();
+        if hosts.is_empty() && !due {
             return Ok(json!({"status":"not_due"}));
         }
         // If this breaks off, the next one comes soon, but not at once.
         record.version = VERSION.into();
         record.next_at = now() + 900;
         save(&state.join(FILE), &record)?;
-        let hosts: Vec<_> = fleet::hosts(pool).into_iter().collect();
         if !hosts.is_empty() && !keep::exact() {
             return Ok(json!({"status":"waiting"}));
         }
-        record.hosts = fleet::parallel(&hosts, |host| visit(pool, host, &record.hosts));
-        if record.hosts.values().all(|host| host.waits.is_none()) {
+        let seen = fleet::parallel(&hosts, |host| visit(pool, host, &record.hosts));
+        if due {
+            record.hosts.clear();
+        }
+        record.hosts.extend(seen);
+        if !record.hosts.values().any(Host::open) {
             record.next_at = now() + 6 * 3600;
         }
         save(&state.join(FILE), &record)?;
@@ -116,26 +134,26 @@ fn visit(pool: &Pool, name: &str, known: &Map<Host>) -> Host {
     // What was there stays known while a computer is out of reach.
     let mut host = known.get(name).cloned().unwrap_or_default();
     host.at = now();
-    host.waits = look_after(pool, name, &mut host).err();
+    host.reason = look_after(pool, name, &mut host).err();
     host
 }
 
 fn look_after(pool: &Pool, name: &str, host: &mut Host) -> Result<(), String> {
-    let because = |reason: &str| keep::why(reason);
+    let away = |_| "unreachable".to_owned();
     let args = |action: &str| [action, "--current", VERSION].map(String::from);
     let ask = || fleet::invoke_script(pool, name, INSTALL.as_bytes(), &args("look"), 60_000);
-    let look: Look = ask().map_err(|_| because("unreachable"))?;
-    if let Some(reason) = &look.reason {
-        return Err(because(reason));
+    let look: Look = ask().map_err(away)?;
+    if let Some(reason) = look.reason {
+        return Err(reason);
     }
     if look.status == "off" {
         // Its owner said no, and that goes for all of Spool there.
         (host.worker, host.places) = ("off".into(), vec![]);
         return Ok(());
     }
-    let worker = peer::follow(pool, name).map_err(|_| because("unreachable"))?;
+    let worker = peer::follow(pool, name).map_err(away)?;
     if worker == "busy" {
-        return Err(because("agent_works"));
+        return Err("agent_works".into());
     }
     (host.worker, host.version) = (worker.into(), VERSION.into());
     host.places = look
@@ -148,12 +166,12 @@ fn look_after(pool: &Pool, name: &str, host: &mut Host) -> Result<(), String> {
         return Ok(());
     }
     if look.status == "busy" {
-        return Err(because("agent_works"));
+        return Err("agent_works".into());
     }
     // One that is in use and has the new version beside it needs nothing more.
     if behind.iter().any(|found| !(found.staged && found.busy)) {
         let target = look.target.unwrap_or_default();
-        let parcel = pack(&target, &behind).map_err(|why| because(&why))?;
+        let parcel = pack(&target, &behind)?;
         let sent: Value = fleet::deliver(
             pool,
             name,
@@ -162,16 +180,12 @@ fn look_after(pool: &Pool, name: &str, host: &mut Host) -> Result<(), String> {
             &args("receive"),
             1_800_000,
         )
-        .map_err(|_| because("unreachable"))?;
+        .map_err(away)?;
         let places: Map<Place> = serde_json::from_value(sent["places"].clone())
-            .map_err(|_| because(sent["reason"].as_str().unwrap_or("interrupted")))?;
+            .map_err(|_| sent["reason"].as_str().unwrap_or("interrupted").to_owned())?;
         host.places = places.into_values().collect();
     }
-    let waits: Vec<_> = host.places.iter().filter_map(keep::told).collect();
-    if waits.is_empty() {
-        return Ok(());
-    }
-    Err(waits.join(". "))
+    Ok(())
 }
 
 /// Everything that computer needs, checked here: one line that says what
@@ -237,9 +251,10 @@ pub(super) fn rows(pool: &Pool, state: &Path) -> Vec<Value> {
                 let nothing = ["nothing of Spool", "not looked at yet"][usize::from(never)];
                 has.push(nothing.into());
             }
-            json!({"id":name,"has":keep::first_upper(&has.join(", ")),"at":host.at,
-                "state":if host.waits.is_some() { "waiting" } else { "current" },
-                "waits":host.waits})
+            let places: Vec<_> = host.places.iter().collect();
+            let mut row = keep::row(&name, &has.join(", "), &places, host.reason.as_deref());
+            row["at"] = json!(host.at);
+            row
         })
         .collect()
 }

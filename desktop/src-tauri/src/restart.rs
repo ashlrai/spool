@@ -9,11 +9,16 @@ use serde_json::{Value, json};
 use std::{
     env,
     path::PathBuf,
-    sync::{Arc, atomic::Ordering},
-    thread,
-    time::Duration,
+    sync::{Arc, OnceLock, atomic::Ordering},
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
 };
 use tauri::{App, AppHandle, Manager, WebviewWindow, WebviewWindowBuilder};
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// By then every page has shown itself.
+const BLANK: Duration = Duration::from_secs(20);
+static OPENED: OnceLock<Instant> = OnceLock::new();
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
@@ -49,6 +54,7 @@ impl Place {
 /// Open the window. After a restart it stands where it stood, behind what is in
 /// front now, and the page finds what it showed.
 pub fn open(app: &App) -> tauri::Result<()> {
+    let _ = OPENED.set(Instant::now());
     let mut config = app.config().app.windows[0].clone();
     let Some(stood) = app.state::<Arc<Bridge>>().stood() else {
         WebviewWindowBuilder::from_config(app, &config)?.build()?;
@@ -83,14 +89,20 @@ pub fn open(app: &App) -> tauri::Result<()> {
 pub fn watch(app: &AppHandle) -> std::io::Result<()> {
     let app = app.clone();
     let look = move || {
-        thread::sleep(Duration::from_secs(3));
+        let mut last: Option<JoinHandle<()>> = None;
         loop {
+            // A slow computer can take long, and the page waits for none of them.
+            if last.as_ref().is_none_or(JoinHandle::is_finished) {
+                let bridge = Arc::clone(&app.state::<Arc<Bridge>>());
+                last = Some(thread::spawn(move || {
+                    let allowed = bridge.selected().ok().flatten();
+                    let allowed = allowed.filter(|ws| ws.access.trusted && ws.access.all_in);
+                    let pool = allowed.as_ref().map(|ws| ws.file.as_path());
+                    let _ = bridge.engine.bytes(pool, &["upkeep", "keep"], None);
+                }));
+            }
+            thread::sleep(Duration::from_secs(3));
             let bridge = app.state::<Arc<Bridge>>();
-            let allowed = bridge.selected().ok().flatten();
-            let allowed = allowed.filter(|ws| ws.access.trusted && ws.access.all_in);
-            let pool = allowed.as_ref().map(|ws| ws.file.as_path());
-            // On Windows this only starts it. The next look then says more.
-            let _ = bridge.engine.bytes(pool, &["upkeep", "keep"], None);
             if let Ok(report) = bridge.engine.json(None, &["upkeep", "status"], None)
                 && let Some(window) = app.get_webview_window("main")
             {
@@ -99,7 +111,7 @@ pub fn watch(app: &AppHandle) -> std::io::Result<()> {
                     "dispatchEvent(new CustomEvent('spool-update',{{detail:{news}}}))"
                 ));
             }
-            thread::sleep(Duration::from_secs(60));
+            thread::sleep(Duration::from_secs(57));
         }
     };
     let thread = thread::Builder::new().name("spool-update".into());
@@ -111,7 +123,7 @@ pub fn watch(app: &AppHandle) -> std::io::Result<()> {
 pub fn leave(window: &WebviewWindow, bridge: &Bridge, page: Value, seen: bool) -> Result<()> {
     let mut place = Place::of(window)?;
     place.fullscreen &= seen;
-    bridge.leave(&json!({"page":page,"window":place}))?;
+    bridge.leave(&json!({"page":page,"window":place,"version":VERSION}))?;
     window.app_handle().exit(0);
     Ok(())
 }
@@ -121,17 +133,36 @@ pub fn leave(window: &WebviewWindow, bridge: &Bridge, page: Value, seen: bool) -
 pub fn finish(bridge: &Bridge) {
     let ws = bridge.selected().ok().flatten();
     let pool = ws.filter(|ws| ws.access.trusted).map(|ws| ws.file);
-    let (program, note) = (program(), bridge.note());
-    let mut args = vec!["upkeep", "finish-desktop"];
-    if !bridge.leaving.load(Ordering::Relaxed) {
+    let open = OPENED.get().map(Instant::elapsed).unwrap_or_default();
+    let args = order(bridge, open, program());
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    let _ = bridge.engine.outlive(pool.as_deref(), &args);
+}
+
+/// What the engine shall do once this app has ended.
+fn order(bridge: &Bridge, open: Duration, program: Option<PathBuf>) -> Vec<String> {
+    let mut args = vec!["upkeep".to_owned(), "finish-desktop".into()];
+    let leaving = bridge.leaving.load(Ordering::Relaxed);
+    let new = |stood: Value| {
+        stood["version"]
+            .as_str()
+            .is_some_and(|last| last != VERSION)
+    };
+    // The page of a new version never came, so somebody closed an empty window.
+    let failed = !leaving && open > BLANK && bridge.stood().is_some_and(new);
+    if !leaving && !failed {
         // Whoever opened it after the last restart must not take this for a crash.
         let _ = bridge.resumed();
-    } else if let (Some(program), Some(note)) =
-        (program.as_deref().and_then(|p| p.to_str()), note.to_str())
-    {
-        args.extend(["--reopen", program, "--saved", note]);
+        return args;
     }
-    let _ = bridge.engine.outlive(pool.as_deref(), &args);
+    if let (Some(program), Some(note)) = (
+        program.as_deref().and_then(|p| p.to_str()),
+        bridge.note().to_str(),
+    ) {
+        args.extend(["--reopen", program, "--saved", note].map(String::from));
+        args.extend(failed.then(|| "--failed".into()));
+    }
+    args
 }
 
 /// What a person opens: this program, or on a Mac the folder that it is in.
@@ -152,7 +183,7 @@ mod tests {
     use crate::engine::Engine;
 
     #[test]
-    fn only_a_restart_leaves_a_note_for_the_app_that_follows() -> Result<()> {
+    fn the_app_that_follows_ends_as_a_good_one_unless_its_page_never_came() -> Result<()> {
         let root = tempfile::tempdir()?;
         let data = root.path().join("app");
         let app = Bridge::new(
@@ -160,13 +191,25 @@ mod tests {
             data,
             root.path().join("pool.json"),
         );
-        app.leave(&json!({"page":null}))?;
-        finish(&app);
-        assert!(app.stood().is_some());
-        // The next one is closed by a person before its page is there.
+        let note = app.note().display().to_string();
+        let ends =
+            |open| order(&app, Duration::from_secs(open), Some("Spool.app".into())).join(" ");
+        let reopen =
+            |rest: &str| format!("upkeep finish-desktop --reopen Spool.app --saved {note}{rest}");
+        let leave = |version| app.leave(&json!({"page":null,"version":version}));
+        leave("0.0.1")?;
+        assert_eq!(ends(600), reopen(""));
+        // The next one is closed by a person while its window is still empty.
         app.leaving.store(false, Ordering::Relaxed);
-        finish(&app);
-        assert!(app.stood().is_none());
+        assert_eq!(ends(600), reopen(" --failed"));
+        assert!(app.stood().is_some());
+        // Nobody can say that so soon, nor of the version that was there before.
+        for (version, open) in [("0.0.1", 2), (VERSION, 600)] {
+            leave(version)?;
+            app.leaving.store(false, Ordering::Relaxed);
+            assert_eq!(ends(open), "upkeep finish-desktop");
+            assert!(app.stood().is_none());
+        }
         Ok(())
     }
 }

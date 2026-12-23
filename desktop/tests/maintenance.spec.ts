@@ -62,12 +62,13 @@ function factory(){
   const compute={...header,machines:{local:machine,studio:{...machine,sample:sample(130),trend:[sample(130)],workers:[],fresh:false}} as Record<string,object>}
   const calls:Operation[]=[]
   const state={workspace,snapshot,models,spool,compute,calls,policy:policy as Maintenance|null,changed:false,maintenanceBusy:false,lost:false,last:null as unknown,
-    halfDone:false,answer:Promise.resolve() as Promise<unknown>,
+    halfDone:false,gone:false,answer:Promise.resolve() as Promise<unknown>,
     news:{checked_at:0,unread:0,findings:[],sources:[]} as News}
   function invoke(req:Operation){
     calls.push(req)
     switch(req.op){
-      case 'bootstrap':return workspace
+      case 'bootstrap':return state.gone?null:workspace
+      case 'choose':return workspace
       case 'catalog':return {open:0,covered:0,challenges:[]}
       case 'menuBar':return true
       case 'history':return {turns:[],unreadable:0}
@@ -147,7 +148,7 @@ const test=base.extend<{fixture:ReturnType<typeof factory>['state']}>({
       return route.abort()
     })
     await page.exposeFunction('fixtureDispatch',({token,request}:Frame)=>{
-      if(token!==(['bootstrap','catalog','restart','resumed'].includes(request.op)?'':state.workspace.token))violations.push('Wrong workspace')
+      if(token!==(['bootstrap','catalog','choose','restart','resumed'].includes(request.op)?'':state.workspace.token))violations.push('Wrong workspace')
       try{return invoke(request)}catch(e){
         if(!state.lost&&!state.halfDone&&(!state.changed||request.op!=='models'||!request.qualify))violations.push(String(e))
         throw e
@@ -453,6 +454,17 @@ test('a restart that brought nothing is not repeated for an hour',async({page,fi
   await minutes(page,20)
   await tell(page,{...fixture.spool,ready:'0.2.0'})
   await expect.poll(restarts).toBe(1)
+})
+
+test('what somebody wrote for one factory does not come up in another',async({page,fixture})=>{
+  // The disk with the first one is not there any more.
+  fixture.gone=true
+  await stood(page,{page:'queue','leader.text':'Half a question','queue.filter':'Failed',panel:true})
+  await page.goto('/')
+  await button(page,'Open pool').click()
+  await expect(page.getByRole('textbox',{name:'Message the leader'})).toHaveValue('')
+  await visit(page,'Queue')
+  await expect(page.getByRole('button',{name:/^Failed/})).toHaveAttribute('aria-pressed','false')
 })
 
 test('after a restart the app stands where it stood and says what is new',async({page,fixture})=>{

@@ -131,8 +131,9 @@ starts with `DISABLE_UPDATES=1` in its environment, that counts as `off` too.
 - **While agents work** nothing is replaced, because a shift starts its program again for
   every job. What you [keep running](queue.md#keep-it-running) makes a pause between two
   rounds. A shift of more than four hours makes one when an update waits. Then it goes on as
-  the new version, with the time it had left. On Windows the update waits until the shift
-  is over. A long `run`, `lead` or `queue discover` always holds it up.
+  the new version, with the time it had left. `queue stop` still counts during the pause,
+  and if you start another shift then, the first one ends. On Windows the update waits until
+  the shift is over. A long `run`, `lead` or `queue discover` always holds it up.
 - **The app** has to close for it. That happens once nobody has used it for five minutes, or
   for one minute while its window is hidden. A dialog, something that is being sent and a
   text that would be lost hold it up. It opens again behind your other windows, on the same
@@ -142,8 +143,8 @@ starts with `DISABLE_UPDATES=1` in its environment, that counts as `off` too.
   the command for it.
 - **The command line** changes together with the app, or after a day if the app stays in use.
 - **If it fails,** the old version stays or comes back. For an app that does not open, that
-  takes about two minutes, also while agents work. After two tries, Spool waits for the next
-  version.
+  takes about two minutes, also while agents work. If its window stays empty, close it, and
+  the old one opens. After two tries, Spool waits for the next version.
 - **Apple's check.** A release that Apple has not [notarized](signing.md) only replaces an
   app that macOS did not approve either. It never replaces an approved one.
 

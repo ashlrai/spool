@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Theme } from './layout'
 import { dispatch } from './dispatch'
-import { stood, useLasting } from './lasting'
+import { forget, stood, useLasting } from './lasting'
 import { useRenewal } from './Renewal'
 import type { Access, Catalog, Control, Draft, Factory, FactoryRow, History, LeadFocus, Maintenance, Operation, Page, Setup, Sheet, Snapshot, Turn, Workspace } from './types'
 import { leaderRouting, workerName } from './model'
@@ -91,7 +91,7 @@ export function useSpool(){
     setError('');setReadError('');setNotice('')
     setSheet(null);setSnapshot(null);setHistory(emptyHistory);setChosen(null)
     lastLive.current=0
-    if(reset)navigate('overview')
+    if(reset){forget();navigate('overview')}
     try {
       const list=JSON.parse(localStorage.getItem('route:'+ws.token)??'null')
       if(Array.isArray(list)&&list.every(x=>typeof x==='string'))setChosen(list)

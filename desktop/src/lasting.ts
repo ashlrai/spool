@@ -10,6 +10,8 @@ const [load]=performance.getEntriesByType('navigation') as PerformanceNavigation
 export const stood=load?.type==='reload'?null:told.spoolStood
 
 const before=new Map(Object.entries(stood?.kept??{}))
+/** It was another factory that the page showed. */
+export const forget=()=>before.clear()
 /** What the page would have to find again if it ended now. */
 export const lasting:Record<string,unknown>={}
 

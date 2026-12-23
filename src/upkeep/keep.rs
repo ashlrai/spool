@@ -86,6 +86,13 @@ pub(super) struct Place {
     pub exact: bool,
 }
 
+impl Place {
+    /// Whether another try can bring more, before there is a next version.
+    pub fn open(&self) -> bool {
+        matches!(self.state.as_str(), "ready" | "waiting")
+    }
+}
+
 impl Record {
     fn load(base: &Path) -> Self {
         // It only times and reports. Another version may have written it.
@@ -371,12 +378,25 @@ pub struct Finish {
     /// What the app wrote down before it ended. Whoever takes it removes it.
     #[arg(long, requires = "reopen")]
     saved: Option<PathBuf>,
+    /// This version is new and never showed its page, so the last one comes back.
+    #[arg(long, requires = "saved")]
+    failed: bool,
 }
 
 /// The app is about to end. Exchange it and, if asked, open it again, whichever
 /// version is there then.
 pub(super) fn finish(app: &Finish, known: Option<(&Pool, &Path)>) -> Result<Value> {
     apart("finish");
+    if let (Some(app), true) = (&app.reopen, app.failed) {
+        // It asks for this while it ends.
+        for _ in 0..60 {
+            let done = back(app)?;
+            if done["reason"] != "desktop_running" {
+                return Ok(done);
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
     let done = pass("finish", known);
     let (Some(app), Some(saved)) = (&app.reopen, &app.saved) else {
         return Ok(done);
@@ -394,17 +414,20 @@ pub(super) fn finish(app: &Finish, known: Option<(&Pool, &Path)>) -> Result<Valu
         left -= 1;
     }
     if left == 0 && there().is_some_and(|now| now != VERSION) {
-        // It stops if the app still runs and only takes its time. Agents can be at
-        // work again by now, but nobody has an app, so this does not wait for them.
-        let program = program()?;
-        let back = ["rollback", "--kind", "desktop", "--running-cli"];
-        let back = script(
-            &[&back[..], &[utf8(&program)?, "--failed"]].concat(),
-            420_000,
-        )?;
-        if back["status"] == "rolled_back" {
-            reopen(app)?;
-        }
+        back(app)?;
+    }
+    Ok(done)
+}
+
+/// The new app did not open, so the last one comes back. This stops while it
+/// runs, as it may only take its time. Agents can be at work again by now, but
+/// nobody has an app, so it does not wait for them.
+fn back(app: &Path) -> Result<Value> {
+    let program = program()?;
+    let args = ["rollback", "--kind", "desktop", "--failed", "--running-cli"];
+    let done = script(&[&args[..], &[utf8(&program)?]].concat(), 420_000)?;
+    if done["status"] == "rolled_back" {
+        reopen(app)?;
     }
     Ok(done)
 }
@@ -595,14 +618,23 @@ fn computer(id: &str, places: &Map<Place>, on: Option<bool>) -> Value {
     if names.is_empty() {
         names.push(format!("Spool {VERSION}"));
     }
-    let waits: Vec<_> = rows.iter().filter_map(|place| told(place)).collect();
-    let state = if on != Some(true) || waits.is_empty() {
-        "current"
-    } else {
-        "waiting"
-    };
-    json!({"id":id,"has":first_upper(&names.join(", ")),"state":state,
-        "waits":(state == "waiting").then(|| waits.join(". "))})
+    if on != Some(true) {
+        rows.clear();
+    }
+    row(id, &names.join(", "), &rows, None)
+}
+
+/// One computer, and what its places say. A build of one's own stays as it is,
+/// so nothing waits there.
+pub(super) fn row(id: &str, has: &str, places: &[&Place], reason: Option<&str>) -> Value {
+    let mut waits: Vec<_> = places.iter().filter_map(|place| told(place)).collect();
+    if let Some(reason) = reason {
+        waits = vec![why(reason)];
+    }
+    let still = |place: &&Place| matches!(place.state.as_str(), "current" | "own");
+    let state = ["waiting", "current"][usize::from(reason.is_none() && places.iter().all(still))];
+    json!({"id":id,"has":first_upper(has),"state":state,
+        "waits":(!waits.is_empty()).then(|| waits.join(". "))})
 }
 
 /// The first sentence is the head of the page. The rest says why.
