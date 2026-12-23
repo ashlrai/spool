@@ -47,8 +47,14 @@ and what to do.
 read [what all-in may spend](all-in.md) first. Without both, workers for plans and
 keys stay off, and each account is limited to five calls until you edit the pool.
 
-To give one worker no new calls for a while, run `spool pool --off codex`, and later
-`spool pool --on codex`. A call that already runs finishes.
+To give one worker no new calls for a while, and to let it go on later:
+
+```sh
+spool pool --off codex
+spool pool --on codex
+```
+
+A call that already runs finishes.
 
 ## See who is signed in
 
