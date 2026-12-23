@@ -11,6 +11,7 @@ async function openFactory(page:Page){
   await page.exposeFunction('fixtureDispatch',({request}:{request:Operation})=>{
     if(request.op==='bootstrap')return null
     if(request.op==='catalog')return {open:0,covered:0,challenges:[]}
+    if(request.op==='outside')return {on:false,sessions:[]}
     if(request.op==='create'){requests.push(request.factory);return null}
     unexpected.push(request.op)
     return null

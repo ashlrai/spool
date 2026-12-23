@@ -204,6 +204,10 @@ function answer(r:Operation):unknown{
   }
 }
 
+/** What the person works on outside Spool, of which the first is where they typed last. */
+export const beside={version:1,as_of:now,on:true,sessions:[
+  {id:'chat-1',tool:'Claude Code',mark:'claude-code',app:'desktop',folder:'website',title:'New prices on the website and in the shop',since:now-3*hour,seen:now-20,asked:now-130,agents:3,working:true,steered:true},
+  {id:'chat-2',tool:'Codex',mark:'codex',app:'terminal',folder:'shop',since:now-hour,seen:now-1500,asked:now-1600,agents:0,working:false}]}
 /** The same factory while nothing in it needs a person. */
 export const calm={snapshot:{...snapshot,inbox:{...inbox,entries:[]}}}
 /** The same factory before its person gave leftovers to anybody. */

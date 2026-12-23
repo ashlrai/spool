@@ -487,6 +487,7 @@ spool teammates
 spool teammates --refresh
 spool teammates --hand dot --issue 12
 spool outside
+spool outside --brief ID
 spool outside --off
 spool team proposal offer mission.json --agent desk --id slots
 spool team proposal list

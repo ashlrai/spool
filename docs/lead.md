@@ -157,6 +157,11 @@ The last command lists the questions since `pool.json` last changed and contacts
 nobody. A question that had to wait for capacity goes on with `spool lead --id ID
 --resume` and the same permissions.
 
+## Come from another tool
+
+You still talk to Claude Code, Codex or Grok yourself? The leader says so at the top, and one
+press lets it [go on where that chat is](outside.md#go-on-with-it-in-spool).
+
 ## What the leader sees
 
 - Your question and the history you gave.
