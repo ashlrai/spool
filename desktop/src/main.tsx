@@ -16,10 +16,10 @@ import { BarredPage, Notices } from './Factories'
 import { Customize } from './Customize'
 import { numbered, placeOf, places, tabsOf, useLayout, type LayoutState, type Place } from './layout'
 import { Mode } from './Mode'
-import { asks } from './Inbox'
+import { asks, want } from './Inbox'
 import { useLasting, stood } from './lasting'
 import { Pool } from './Pool'
-import { RenewalLine } from './Renewal'
+import { RenewalLine, UpdateFor } from './Renewal'
 import { Dot, IconButton, Kbd, Mark, placeIcons, Spin, Workers } from './ui'
 import './style.css'
 // These views change the base, so they come after it.
@@ -181,9 +181,9 @@ function Desktop(){
   // A row of the item in the menu bar opens its place here.
   useEffect(()=>{
     function go(e:Event){
-      const {page,sheet,factory}=(e as CustomEvent<{page?:Page;sheet?:Sheet;factory?:string}>).detail
+      const {page,sheet,factory,ask}=(e as CustomEvent<{page?:Page;sheet?:Sheet;factory?:string;ask?:string}>).detail
       if(factory)void app.openFactory(factory)
-      else if(page)app.navigate(page)
+      else if(page){app.navigate(page);if(ask)want(ask)}
       else if(sheet&&(sheet.type!=='job'||app.requireTrust()))app.open(sheet)
     }
     window.addEventListener('spool-open',go);return()=>window.removeEventListener('spool-open',go)
@@ -206,7 +206,7 @@ function Desktop(){
     {app.sheet&&<Sheets key={app.sheet.type} app={app} sheet={app.sheet}/>}
     {message&&!app.sheet&&<div className={'toast '+(app.error?'toastError':'')} role={app.error?'alert':'status'}>
       {app.error?<CircleHelp size={18}/>:<CircleCheck size={18}/>}<span>{message}</span>
-      <IconButton icon={X} text="Dismiss" run={()=>app.tell('')}/></div>}
+      <UpdateFor app={app} why={app.error}/><IconButton icon={X} text="Dismiss" run={()=>app.tell('')}/></div>}
   </Workers.Provider>
 }
 
