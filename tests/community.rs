@@ -1008,3 +1008,29 @@ fn busy_prompts_name_units_for_the_cost_gap() {
         "{prompt}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn prepare_below_a_dangling_symlink_refuses_before_reading_the_pool() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let id = open(root);
+    std::os::unix::fs::symlink("PRIVATE missing", root.join("PRIVATE link")).unwrap();
+    assert_eq!(
+        refusal(
+            root,
+            &[
+                "--pool",
+                "PRIVATE missing-pool.json",
+                "community",
+                "prepare",
+                &id,
+                "PRIVATE link/work",
+                "--resource",
+                "search",
+            ]
+        ),
+        "cannot create the parent directory. Choose another path for the challenge."
+    );
+    assert!(!root.join("PRIVATE missing").exists());
+}

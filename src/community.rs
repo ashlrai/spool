@@ -410,7 +410,9 @@ fn fresh(dir: &Path) -> Result<()> {
     }
     match folder(dir).metadata() {
         Ok(meta) if meta.is_dir() => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound && folder(dir).symlink_metadata().is_err() => {
+            Ok(())
+        }
         _ => bail!("cannot create the parent directory. Choose another path for the challenge."),
     }
 }
