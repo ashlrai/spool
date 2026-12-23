@@ -618,6 +618,35 @@ fn a_find_that_is_too_broad_says_how_to_narrow_it() {
     );
 }
 
+#[test]
+fn a_long_parent_name_is_not_copied_into_every_child_place() {
+    let button = view::Part {
+        role: "Button".into(),
+        name: "Go".into(),
+        does: vec!["Press".into()],
+        ..Default::default()
+    };
+    let row = view::Part {
+        role: "Row".into(),
+        name: "x".repeat(1000),
+        kids: vec![button; 50],
+        ..Default::default()
+    };
+    let window = view::Part {
+        role: "Window".into(),
+        name: "Shop".into(),
+        kids: vec![row],
+        ..Default::default()
+    };
+    let look = view::Look {
+        windows: vec![window],
+        ..Default::default()
+    };
+    let view = view::View::new(look, 200);
+    let kept: usize = view.lines.iter().map(|l| l.place.len()).sum();
+    assert!(kept < 3_000, "{kept}");
+}
+
 /// A window with a field, a password, a popup, a button, a text, a page and a list
 /// that is longer than what one look reads.
 #[cfg(target_os = "macos")]

@@ -502,6 +502,11 @@ impl View {
                 // The titles of windows and pages are left out, because they
                 // change while the controls inside stay the same. So do numbers.
                 let name = part.name.replace(char::is_numeric, "");
+                let name = if name.len() > 32 {
+                    reference(&name)
+                } else {
+                    name
+                };
                 here += &format!("{} {name}", part.word());
             }
             let line = self.line(depth, here.clone(), part);
