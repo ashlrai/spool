@@ -1644,6 +1644,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     }
     p.sound()?;
     let mut watch = ship::Watch::default();
+    let mut requests = None;
     let mut found = issues::Watch::default();
     let end = Instant::now() + Duration::from_secs(opts.for_seconds);
     let generation = queue.stop_generation()?;
@@ -1710,6 +1711,11 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         moved |= issues::step(&mut p, &mut found, held || queue.paused()?)?;
         if let Some(ship) = p.program.ship.as_ref().filter(|_| !held) {
             p.others.look(&p.tree, ship);
+        }
+        if p.program.ship.is_some() {
+            // Without an answer only a number is missing.
+            let looked = flow::requests::look(&p.tree.dir, queue.state, &mut requests);
+            looked.unwrap_or_else(|error| eprintln!("{error:#}"));
         }
         while !queue.paused()? && !held && p.ask()?.is_some() {
             moved = true;
