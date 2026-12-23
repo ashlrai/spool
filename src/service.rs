@@ -334,7 +334,10 @@ pub(crate) fn keeps(state: &Path, name: &str) -> bool {
 /// What is started again and again without success: its name, why it failed,
 /// and whether it is the queue.
 pub(crate) fn failing(state: &Path) -> Vec<(String, String, bool)> {
-    let book = alive(state).then(|| load(state).ok()).flatten().unwrap_or_default();
+    let book = alive(state)
+        .then(|| load(state).ok())
+        .flatten()
+        .unwrap_or_default();
     // One that only just started can fail as it did before.
     let bad = |kept: &Kept| kept.since.is_none_or(|at| now() < at + SOON);
     let bad = |(name, kept): (&String, &Kept)| {
