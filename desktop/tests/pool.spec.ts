@@ -27,6 +27,7 @@ const duet:Account={id:'claude-duet',name:'Claude Duet',kind:'Persistent agent',
 const credit:Account={id:'anthropic',name:'Anthropic organization',kind:'Organization',maker:'Anthropic',mark:'anthropic',state:'ready',groups:['anthropic'],workers:['anthropic'],
   about:'It pays for calls with an API key and is not part of a subscription.',
   limits:[{id:'anthropic-grant',name:'Credit',state:'current',percent_left:62,ends_at:now+12*day+5*hour,read_at:now-40,tightest:true}]}
+const bot=(id:string,name:string,mark:string,maker:string):Account=>({id,name,kind:'Persistent agent',maker,mark,state:'no_limit',groups:[],workers:[],limits:[]})
 const here:Account={id:'local',name:'This computer',kind:'Local model',state:'ready',groups:['local'],workers:['local'],limits:[]}
 const more:Account[]=[
   {id:'antigravity',name:'Antigravity',kind:'Subscription',maker:'Google',mark:'antigravity',tool:'Antigravity',state:'ready',groups:['google'],workers:['antigravity'],
@@ -39,7 +40,10 @@ const never:Account[]=[
     note:'It needs the key ZAI_CODING_PLAN_KEY, and Spool has none.',about:'It runs inside Claude Code, pointed at Z.ai. Its terms allow only supported tools such as that.'},
   {id:'openai',name:'OpenAI organization',kind:'Organization',maker:'OpenAI',mark:'openai',state:'unread',fix:'page',groups:[],workers:[],limits:[unread('openai-grant','Credit',{tightest:true})]},
 ]
-const all=[claude,codex,...more,duet,credit,here,...never]
+const [antigravity,devin]=more,[grok,glm,openai]=never
+const all=[claude,codex,grok,devin,antigravity,glm,duet,bot('chatgpt-dot','OpenAI Dot','chatgpt-dot','OpenAI'),openai,credit,here]
+/** What the owner of a full pool has: every plan, agent, organization and computer at once. */
+const full=[...all.slice(0,8),bot('instinct','Instinct','instinct','Instinct'),bot('grok-bot','Grok Bot','grok','xAI'),bot('devin-bot','Devin Bot','devin','Cognition'),...all.slice(8)]
 
 const uses=(name:string,more='',from:Uses['from']['model']='tool'):Uses=>({name,more:more||null,words:(name+' '+more).trim(),title:(name+' '+more).trim(),exact:true,mark:'claude',model:'id-of-'+name,effort:more||null,fast:false,from:{model:from}})
 const runs:Record<string,Partial<Worker>>={claude:{uses:uses('Opus 5.6','high')},'claude-fable':{uses:uses('Fable 5.2')},codex:{uses:{...uses('GPT-6.3-Astra','extra high, fast','command'),mark:'openai'}},
@@ -105,35 +109,33 @@ const cutOff=(all:Locator)=>all.evaluateAll(all=>all.filter(e=>{
 }).map(e=>e.textContent))
 const headings=(pool:Locator)=>pool.getByRole('heading',{level:3})
 
-for(const [width,height] of [[1280,1400],[1920,1400]])test('every account stands under the places with what is left and when it starts over, '+width+' pixels wide',async({page})=>{
-  await page.setViewportSize({width,height})
-  const {rail,pool,account,snapshot,look,errors}=await open(page,{busy:'claude'})
+for(const width of [1280,1920])test('every account has one row under the places, with what is left and when it starts over, '+width+' pixels wide',async({page})=>{
+  await page.setViewportSize({width,height:1000})
+  const {rail,pool,account,snapshot,look,errors}=await open(page,{busy:'grok'})
   const last=await box(rail.getByRole('button',{name:'Insights',exact:true})),mine=await box(pool)
   expect(mine.y-last.y-last.height).toBeLessThan(24)
-  // The columns are the same everywhere, so they have their names only once.
-  await expect(headings(pool)).toHaveText(['Subscriptionsleftresets','Persistent agents','API credit','Local models','Not read yet'])
-  await expect(account('Claude subscription')).toHaveText('Claude subscription5 hours82%3hWeekly54%3dFable weeklyback in 3d')
-  // What runs out early, is old, unknown or used up says so. No color has to.
-  await expect(account('Codex subscription')).toHaveText('Codex subscriptionruns out in 28hWeekly31%4d')
-  await expect(account('Claude Duet')).toHaveText('Claude Duetread 21h ago24h creditstarted overWeekly credit74%3d')
-  await expect(account('Anthropic organization')).toHaveText('Anthropic organizationends in 12dCredit62%')
-  await expect(account('This computer')).toHaveText('This computerready')
-  expect(await cutOff(pool.locator('h2,.account b,.account small,.limit>*'))).toEqual([])
-  // Names start where the names of the places do. Numbers, times and threads end at one edge each.
-  const edges=(of:Locator,side:'left'|'right')=>of.evaluateAll((all,side)=>[...new Set(all.map(e=>{
+  // The groups say what an account is. The columns are named once, and again where they mean something else.
+  await expect(headings(pool)).toHaveText(['Subscriptionsleftresets','Persistent agents','Organizationsleftends','Local models'])
+  await expect(pool.locator('.account')).toHaveText(['Claude54%3d','Codex31%4d','Grok1 busyConnect','Devin78%5d','Antigravity2%4d','GLM LiteAdd key','Duet74%, 21h old','Dot','OpenAIConnect','Anthropic62%12d','This computerready'])
+  // The row has little room, but who cannot see it hears all of it.
+  await expect(account('Codex subscription')).toHaveAccessibleName('Codex subscription, Weekly 31% left, resets in 4 d, out in 28h')
+  await expect(account('Grok subscription')).toHaveAccessibleName('Grok subscription, Weekly not read. Connect its usage page')
+  expect(await cutOff(pool.locator('h2,.account>:not(.threads,:first-child)'))).toEqual([])
+  // Every row is equally high. Names start where the names of the places do. Numbers, times and threads end at one edge each.
+  const edges=(of:Locator,side:'left'|'right'|'height')=>of.evaluateAll((all,side)=>[...new Set(all.map(e=>{
     const text=document.createRange();text.selectNodeContents(e)
-    return Math.round((e.textContent?text:e).getBoundingClientRect()[side])
+    return Math.round((e.textContent&&side!=='height'?text:e).getBoundingClientRect()[side])
   }))],side)
-  expect(await edges(rail.locator('.railLink>span:not(.badge),.account>b,.account>small,.limit>:first-child,.strand'),'left')).toHaveLength(1)
-  expect(await edges(pool.locator('.limit>span:nth-child(2)'),'right')).toHaveLength(1)
-  expect(await edges(pool.locator('h3>span:last-child,.limit>time:not(:empty),.limit>em,.strand'),'right')).toHaveLength(1)
+  expect(await edges(pool.locator('.account'),'height')).toEqual([28])
+  expect(await edges(rail.locator('.railLink>span:not(.badge),.account>b,.strand'),'left')).toHaveLength(1)
+  expect(await edges(pool.locator('.account>span:not(.threads)'),'right')).toHaveLength(1)
+  expect(await edges(pool.locator('h3>span:last-child,.account>time:not(:empty),.account>em:not(:empty),.strand'),'right')).toHaveLength(1)
   await shot(page,'pool-'+width)
   // Not even with the widest numbers.
-  const wide=(a:Account,time:number)=>({...a,limits:a.limits.map(l=>({...l,state:'current' as const,percent_left:100,resets_at:now+time}))})
-  snapshot.accounts=[wide(claude,47*hour),wide(duet,47*hour),credit]
+  snapshot.accounts=snapshot.accounts!.map(a=>({...a,fix:undefined,state:'ready',limits:[limit('x','Weekly',100,47*hour,{tightest:true})]}))
   await look()
-  await expect(account('Claude Duet')).toHaveText('Claude Duet24h credit100%47hWeekly credit100%47h')
-  expect(await cutOff(pool.locator('.account b,.limit>*'))).toEqual([])
+  await expect(account('Antigravity')).toHaveText('Antigravity100%47h')
+  expect(await cutOff(pool.locator('.account>:not(.threads,:first-child)'))).toEqual([])
   const apart=await headings(pool).first().evaluate(h=>{
     const name=document.createRange();name.selectNode(h.firstChild!)
     return h.children[0].getBoundingClientRect().left-name.getBoundingClientRect().right
@@ -142,16 +144,31 @@ for(const [width,height] of [[1280,1400],[1920,1400]])test('every account stands
   expect(errors).toEqual([])
 })
 
-test('a thread is as long as what is left, and the one of Claude Duet is double',async({page})=>{
-  await page.setViewportSize({width:1280,height:1400})
+test('every account of a full pool is in sight at once in a usual window',async({page})=>{
+  await page.setViewportSize({width:1372,height:877})
+  const {pool,errors}=await open(page,{accounts:full,busy:['claude','grok']})
+  await expect(headings(pool)).toHaveText(['Subscriptionsleftresets','Persistent agents','Organizationsleftends','Local models'])
+  await expect(pool.locator('.account')).toHaveCount(14)
+  for(const row of await pool.locator('.account').all())await expect(row).toBeInViewport({ratio:1})
+  await expect(pool.locator('.poolMore')).toHaveCount(0)
+  expect(await pool.locator('.poolList').evaluate(e=>e.scrollHeight<=e.clientHeight)).toBe(true)
+  await shot(page,'full')
+  expect(errors).toEqual([])
+})
+
+test('a row has the thread of the limit to watch, and below it that of one more for the whole account',async({page})=>{
   const {account}=await open(page)
   const threads=(name:string)=>account(name).locator('.strand').evaluateAll(all=>all.map(e=>{
     const left=e.querySelector('i')
-    return [left?Math.round(100*left.getBoundingClientRect().width/e.getBoundingClientRect().width):0,left?getComputedStyle(left).backgroundImage.startsWith('linear-gradient'):null]
+    return [left?Math.round(100*left.getBoundingClientRect().width/e.getBoundingClientRect().width):0,e.getBoundingClientRect().height]
   }))
-  expect(await threads('Claude subscription')).toEqual([[82,false],[54,false],[0,null]])
-  // Nobody knows how much of its 24 hours is left.
-  expect(await threads('Claude Duet')).toEqual([[0,null],[74,true]])
+  // The week of one model is only in the tooltip.
+  expect(await threads('Claude subscription')).toEqual([[54,3],[82,2]])
+  expect(await threads('Codex subscription')).toEqual([[31,3]])
+  // Nobody knows how much of its 24 hours is left, or anything of Grok.
+  expect(await threads('Claude Duet')).toEqual([[74,3]])
+  expect(await threads('Grok subscription')).toEqual([[0,3]])
+  expect(await threads('OpenAI Dot')).toEqual([])
 })
 
 test('a tooltip beside the sidebar says all there is to know',async({page})=>{
@@ -183,12 +200,10 @@ test('a tooltip beside the sidebar says all there is to know',async({page})=>{
 test('the keyboard and a finger open the same tooltip',async({page})=>{
   await page.setViewportSize({width:1280,height:860})
   const {pool,account,tip}=await open(page)
-  // From top to bottom: what comes first, then one stop for all accounts. The arrows go from one to the next.
+  // One stop for all accounts. The arrows go from one to the next.
   await pool.getByRole('button',{name:'Arrange the resource pool'}).focus()
-  for(const next of [...['Runs out first','Resets next'].map(name=>pool.getByRole('button',{name:new RegExp('^'+name)})),account('Claude subscription')]){
-    await page.keyboard.press('Tab')
-    await expect(next).toBeFocused()
-  }
+  await page.keyboard.press('Tab')
+  await expect(account('Claude subscription')).toBeFocused()
   await expect(tip).toContainText('Claude subscription')
   await page.keyboard.press('ArrowDown')
   await expect(account('Codex subscription')).toBeFocused()
@@ -210,29 +225,24 @@ test('a dot has no limit to show, and says what is free and what is not',async({
   const dot:Account={id:'chatgpt-dot',name:'OpenAI Dot',kind:'Persistent agent',maker:'OpenAI',mark:'chatgpt-dot',state:'no_limit',groups:['dot'],workers:[],limits:[],
     about:'Talking to it takes nothing from the limits of ChatGPT.'}
   const {pool,account,tip}=await open(page,{accounts:[claude,duet,dot,...never]})
-  await expect(headings(pool)).toHaveText(['Subscriptionsleftresets','Persistent agents','Not read yet'])
-  await expect(account('OpenAI Dot')).toHaveText('OpenAI Dotno limit for conversations')
-  // It stands alone below the name, so it begins like a sentence.
-  expect(await account('OpenAI Dot').locator('small').evaluate(e=>getComputedStyle(e,'::first-letter').textTransform)).toBe('uppercase')
-  expect(await cutOff(pool.locator('.account b,.account small'))).toEqual([])
+  await expect(headings(pool)).toHaveText(['Subscriptionsleftresets','Persistent agents','Organizations'])
+  await expect(account('OpenAI Dot')).toHaveText('Dot')
+  await expect(account('OpenAI Dot')).toHaveAccessibleName('OpenAI Dot, no limit for conversations')
   await account('OpenAI Dot').hover()
   await expect(tip).toContainText('Persistent agent from OpenAI')
   await expect(tip).toContainText('takes nothing from the limits of ChatGPT')
   await shot(page,'tooltip-dot')
-  // One line has no room for it, and "no limit" alone would not be true.
-  await pool.getByRole('button',{name:'Arrange the resource pool'}).click()
-  await page.getByRole('button',{name:'One line'}).click()
-  await expect(account('OpenAI Dot')).toHaveText('OpenAI Dot')
 })
 
 test('what has no number says why, and one click does what helps',async({page})=>{
   await page.setViewportSize({width:1280,height:1000})
   const {pool,account,tip}=await open(page,{accounts:[{...claude,state:'unread',limits:claude.limits.map(({id,name,tightest})=>({...unread(id,name),tightest,help:undefined}))},{...codex,state:'signed_out',fix:'sign_in'},...never],
     workers:{codex:{signed_out:true}}})
-  await expect(account('Claude subscription')).toHaveText('Claude subscription5 hoursnot readWeeklynot readFable weeklynot read')
-  expect(await cutOff(pool.locator('.account b,.account small,.limit>*'))).toEqual([])
-  await expect(account('Codex subscription')).toHaveText('Codex subscriptionsigned outWeekly31%4d')
-  // What was never read stands last and small.
+  await expect(account('Claude subscription')).toHaveText('Claudenot read')
+  // What is known stays beside what helps.
+  await expect(account('Codex subscription')).toHaveText('Codex31%Sign in')
+  expect(await cutOff(pool.locator('.account>:not(.threads,:first-child)'))).toEqual([])
+  // What was never read keeps its place.
   expect(await order(pool)).toEqual(['claude','codex','grok','glm','openai'])
   await account('Codex subscription').hover()
   await expect(tip).toContainText('It needs a sign-in. Run codex login on this computer.')
@@ -240,78 +250,86 @@ test('what has no number says why, and one click does what helps',async({page})=
   await account('Codex subscription').click()
   await expect(page.getByRole('dialog')).toContainText('codex login')
   await page.keyboard.press('Escape')
-  await expect(account('GLM Lite')).toHaveText('GLM LiteAdd its key')
+  await expect(account('GLM Lite')).toHaveText('GLM LiteAdd key')
   await account('GLM Lite').hover()
   await expect(tip).toContainText('Its terms allow only supported tools such as that.')
   await account('GLM Lite').click()
   await expect(page.getByRole('dialog').getByLabel('Name',{exact:true})).toHaveValue('ZAI_CODING_PLAN_KEY')
   await page.keyboard.press('Escape')
-  await expect(account('Grok subscription')).toHaveText('Grok subscriptionConnect its usage page')
+  await expect(account('Grok subscription')).toHaveText('GrokConnect')
   await account('Grok subscription').click()
   await expect(page.getByRole('button',{name:'Grok',exact:true})).toHaveAttribute('aria-pressed','true')
 })
 
-test('nothing was read yet, and the pool says it once for each',async({page})=>{
+test('nothing was read yet, and every account stands where it belongs',async({page})=>{
   await page.setViewportSize({width:1280,height:860})
   const blank=[claude,codex,...more].map(a=>({...a,state:'unread',fix:'refresh',limits:[unread('x','Weekly')]}) as Account)
   const {pool,account}=await open(page,{accounts:[...blank,here]})
-  await expect(headings(pool)).toHaveText(['Local models','Not read yet'])
-  await expect(account('Claude subscription')).toHaveText('Claude subscriptionRead it now')
+  await expect(headings(pool)).toHaveText(['Subscriptions','Local models'])
+  await expect(account('Claude subscription')).toHaveText('ClaudeRead now')
   await shot(page,'nothing-read')
 })
 
-test('in a low window the pool scrolls, says what comes first, and everything else stays',async({page})=>{
-  await page.setViewportSize({width:1280,height:700})
-  const fourteen=[...all,...['one','two','three','four'].map(id=>({...codex,id,name:'Account '+id}))]
-  expect(fourteen).toHaveLength(14)
-  const {rail,pool,account}=await open(page,{accounts:fourteen,busy:'claude'})
+for(const [width,height] of [[1280,700],[790,580]])test('in a low window the pool scrolls where one can see it, says how many are out of sight, and everything else stays, '+width+' pixels wide',async({page})=>{
+  await page.setViewportSize({width,height})
+  const {rail,pool,account}=await open(page,{accounts:full,busy:'claude',layout:{version:2,rail:'open'}})
   const stays=[...['Home','Live','Work','Resources','Insights','Customize','Settings'].map(name=>rail.getByRole('button',{name:new RegExp('^'+name)}).first()),rail.locator('.modeButton')]
   for(const it of stays){
-    const {y,height}=await box(it)
-    expect(y).toBeGreaterThanOrEqual(0);expect(y+height).toBeLessThanOrEqual(700)
+    const {y,height:high}=await box(it)
+    expect(y).toBeGreaterThanOrEqual(0);expect(y+high).toBeLessThanOrEqual(height)
   }
   expect(await rail.evaluate(e=>e.scrollHeight<=e.clientHeight)).toBe(true)
-  const first=pool.locator('.poolFirst button')
-  await expect(first).toHaveText(['Weeklyruns out in 2h','5 hoursresets in 3h'])
-  await expect(first.first()).toHaveAccessibleName('Runs out first: Antigravity, Weekly, in 2h')
-  await expect(first.last()).toHaveAccessibleName('Resets next: Claude subscription, 5 hours, in 3h')
-  // They stand in the same columns as the rows below them.
-  const edges=(it:Locator)=>it.evaluate(e=>[...e.children].slice(0,2).map(e=>{const {x,width}=e.getBoundingClientRect();return Math.round(e.tagName==='SPAN'?x:x+width/2)}))
-  expect(await edges(first.first())).toEqual(await account('Claude subscription').evaluate(e=>[e.children[0],e.children[1]].map((e,i)=>{const {x,width}=e.getBoundingClientRect();return Math.round(i?x:x+width/2)})))
-  await shot(page,'fourteen')
-  await expect(account('Antigravity')).not.toBeInViewport({ratio:.9})
-  await first.first().click()
-  await expect(account('Antigravity')).toBeFocused()
-  await expect(account('Antigravity')).toBeInViewport({ratio:.9})
-  // With room for all of it, nothing has to come first.
-  await page.setViewportSize({width:1280,height:1800})
-  await expect(first).toHaveCount(0)
+  const list=pool.locator('.poolList'),more=pool.locator('.poolMore'),out=()=>list.evaluate(e=>{
+    const end=e.getBoundingClientRect().bottom
+    return [...e.querySelectorAll('.account')].filter(row=>{const r=row.getBoundingClientRect();return r.top+r.height/2>end}).length
+  })
+  expect(await out()).toBeGreaterThan(0)
+  await expect(more).toHaveText(await out()+' more below')
+  // Its bar has a place of its own and is always there, so the rows are as wide as with room for all.
+  const wide=await list.evaluate((e:HTMLElement)=>[e.offsetWidth-e.clientWidth,e.clientWidth])
+  expect(wide[0]).toBe(4)
+  await shot(page,'low-'+width)
+  await expect(account('This computer')).not.toBeInViewport()
+  await expect(async()=>{
+    if(/below/.test(await more.innerText()))await more.click()
+    await expect(more).toHaveText(/^[0-9]+ more above$/,{timeout:900})
+  }).toPass()
+  await expect(account('This computer')).toBeInViewport({ratio:1})
+  await more.click()
+  await expect(account('Claude subscription')).toBeInViewport({ratio:.9})
+  // The arrow keys bring a row into sight.
+  await account('Claude subscription').focus()
+  await page.keyboard.press('End')
+  await expect(account('This computer')).toBeInViewport({ratio:1})
+  // With room for all of it there is nothing to say.
+  await page.setViewportSize({width,height:1100})
+  await expect(more).toHaveCount(0)
+  expect(await list.evaluate(e=>e.clientWidth)).toBe(wide[1])
 })
 
 test('the pool is arranged from its menu, and stays so',async({page})=>{
   await page.setViewportSize({width:1280,height:1400})
   const {pool,account}=await open(page,{layout:{version:2,rail:'open'}})
-  await expect(headings(pool)).toHaveCount(5)
+  await expect(headings(pool)).toHaveCount(4)
   const arrange=pool.getByRole('button',{name:'Arrange the resource pool'}),menu=pool.getByRole('group',{name:'Arrange the resource pool'})
   const press=(name:string)=>menu.getByRole('button',{name,exact:true}).click()
   await arrange.click()
   await press('Maker')
-  await expect(headings(pool).filter({hasNotText:/pool/})).toHaveText(['Anthropicleftresets','OpenAI','Google','Cognition','Your computers','Not read yet'].map(text=>new RegExp('^'+text)))
+  await expect(headings(pool).filter({hasNotText:/pool/})).toHaveText(['Anthropic','OpenAI','xAI','Cognition','Google','Z.ai','Your computers'].map(text=>new RegExp('^'+text)))
   await press('Hide Devin')
   await expect(account('Devin')).toHaveCount(0)
   await press('Show Devin');await press('Hide Antigravity')
-  await press('One line');await press('Used')
+  await press('Used');await press('Ends first')
   await shot(page,'arranging')
+  // In each group stands first what ends or runs out next. What nobody knows comes last.
+  expect((await order(pool)).slice(0,3)).toEqual(['claude','claude-duet','anthropic'])
+  await press('Kind')
+  expect((await order(pool)).slice(0,5)).toEqual(['claude','codex','devin','grok','glm'])
   await page.keyboard.press('Escape')
   await expect(menu).toHaveCount(0)
   await expect(arrange).toBeFocused()
-  // One line has the limit that ends first, and counts what is used. A warning is worth more than its number.
   await expect(account('Claude subscription')).toHaveText('Claude46%3d')
-  await expect(account('Codex subscription')).toHaveText('Codexout in 28h')
-  await expect(account('Claude Duet')).toHaveText('Claude Duet21h old')
-  await expect(account('Devin')).toHaveText('Devin22%5d')
   await expect(account('Anthropic organization')).toHaveText('Anthropic38%12d')
-  expect(await cutOff(pool.locator('.limit>*'))).toEqual([])
   const before=await order(pool)
   await page.reload()
   await expect(account('Claude subscription')).toHaveText('Claude46%3d')
@@ -323,23 +341,30 @@ test('accounts move with the pointer and with Alt and an arrow',async({page})=>{
   await page.setViewportSize({width:1280,height:1400})
   const {pool,account}=await open(page)
   const plans=async()=>(await order(pool)).slice(0,4)
-  expect(await plans()).toEqual(['claude','codex','antigravity','devin'])
+  expect(await plans()).toEqual(['claude','codex','grok','devin'])
   await account('Claude subscription').focus()
   await page.keyboard.press('Alt+ArrowDown')
-  await expect.poll(plans).toEqual(['codex','claude','antigravity','devin'])
+  await expect.poll(plans).toEqual(['codex','claude','grok','devin'])
   await expect(account('Claude subscription')).toBeFocused()
   await account('Devin').dragTo(account('Codex subscription'),{targetPosition:{x:20,y:4}})
-  await expect.poll(plans).toEqual(['devin','codex','claude','antigravity'])
+  await expect.poll(plans).toEqual(['devin','codex','claude','grok'])
   await page.reload()
-  await expect.poll(plans).toEqual(['devin','codex','claude','antigravity'])
+  await expect.poll(plans).toEqual(['devin','codex','claude','grok'])
+  // Who moves one by hand wants an order of their own.
+  await pool.getByRole('button',{name:'Arrange the resource pool'}).click()
+  await pool.getByRole('button',{name:'Ends first'}).click()
+  await expect.poll(plans).toEqual(['claude','codex','antigravity','devin'])
+  await pool.getByRole('button',{name:'Move Codex subscription up'}).click()
+  await expect(pool.getByRole('button',{name:'As below'})).toHaveAttribute('aria-pressed','true')
+  await expect.poll(plans).toEqual(['codex','claude','antigravity','devin'])
 })
 
 test('folded, each account is a ring around its mark, with the same tooltip',async({page})=>{
   await page.setViewportSize({width:1280,height:860})
   const {rail,pool,account,tip}=await open(page,{layout:{version:2,rail:'mini'},accounts:[claude,{...codex,state:'signed_out',fix:'sign_in'},duet,here,...never],workers:{codex:{signed_out:true}}})
   const rings=(name:string)=>account(name).locator('.left').evaluateAll(all=>all.map(e=>e.getAttribute('stroke-dasharray')))
-  expect(await rings('Claude subscription')).toEqual(['54 100'])
-  expect(await rings('Claude Duet')).toEqual(['74 100','74 100'])
+  expect(await rings('Claude subscription')).toEqual(['54 100','82 100'])
+  expect(await rings('Claude Duet')).toEqual(['74 100'])
   await expect(account('Codex subscription')).toHaveText('!')
   // Every mark stands in the middle of the sidebar.
   const side=await box(rail),middles=await pool.locator('.account .ring>:not(.ringThread,em)').evaluateAll(all=>all.map(e=>{const r=e.getBoundingClientRect();return (r.left+r.right)/2}))
@@ -352,12 +377,12 @@ test('folded, each account is a ring around its mark, with the same tooltip',asy
 test('numbers that change move nothing',async({page})=>{
   await page.setViewportSize({width:1280,height:1400})
   const {pool,account,snapshot,look}=await open(page)
-  const places=()=>pool.locator('.account,.limit,.limit>:not(:first-child)').evaluateAll(all=>all.map(e=>{const r=e.getBoundingClientRect();return [Math.round(r.right),Math.round(r.top),Math.round(r.bottom)]}))
+  const places=()=>pool.locator('.account,.account>:not(b)').evaluateAll(all=>all.map(e=>{const r=e.getBoundingClientRect();return [Math.round(r.right),Math.round(r.top),Math.round(r.bottom)]}))
   const before=await places()
   const [first]=snapshot.accounts!
   snapshot.accounts=[{...first,limits:first.limits.map((l,i)=>i===1?{...l,percent_left:9,resets_at:now+40*60}:l)},...snapshot.accounts!.slice(1)]
   await look()
-  await expect(account('Claude subscription')).toContainText('Weekly9%40m')
+  await expect(account('Claude subscription')).toHaveText('Claude9%40m')
   expect(await places()).toEqual(before)
 })
 
