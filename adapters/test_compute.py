@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tracemalloc
 import unittest
 from unittest.mock import Mock, patch
 
@@ -51,6 +52,10 @@ def sample(machine, seconds=0.25, programs=()):
         result = m.sample(machine)
     sleep.assert_called_once_with(0.25)
     return result
+
+
+def listing(text=b""):
+    return contextlib.nullcontext(Mock(stdout=io.BytesIO(text), returncode=0))
 
 
 class ComputeTests(unittest.TestCase):
@@ -220,10 +225,27 @@ class ComputeTests(unittest.TestCase):
     def test_programs_are_read_as_macos_and_linux_print_them(self):
         text = (b"  1024     0:01.50 /sbin/launchd\n1048576   90:12.42 omlx-server  -a b\n"
                 b"  2048 1-02:03:04 ollama serve\n     0 00:00:00 \n")
-        with patch.object(m.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, text)):
+        with patch.object(m.subprocess, "Popen", return_value=listing(text)):
             rows = list(m.running())
         self.assertEqual(rows, [(1024**2, 1.5, "/sbin/launchd"), (m.GIB, 5412.42, "omlx-server  -a b"),
                                 (2 * 1024**2, 93784, "ollama serve"), (0, 0, "")])
+
+    def test_the_list_of_programs_is_never_held_whole(self):
+        child = "for _ in range(4000): print('1024 0:01.00 cc ' + 'x' * 1000)"
+        real = subprocess.Popen
+
+        def ps(_command, **kwargs):
+            kwargs.pop("env")
+            return real([sys.executable, "-I", "-S", "-c", child], **kwargs)
+
+        tracemalloc.start()
+        try:
+            with patch.object(m.subprocess, "Popen", side_effect=ps):
+                self.assertEqual(sum(1 for _ in m.running()), 4000)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertLess(peak, 400_000)
 
     def test_system_probes_do_not_inherit_the_callers_environment(self):
         seen = []
@@ -232,8 +254,13 @@ class ComputeTests(unittest.TestCase):
             seen.append((argv[0], kwargs.get("env", "inherited")))
             return subprocess.CompletedProcess([], 0, b"")
 
+        def popen(argv, **kwargs):
+            run(argv, **kwargs)
+            return listing()
+
         mac = m.Mac.__new__(m.Mac)
-        with patch.object(m.subprocess, "run", side_effect=run):
+        with patch.object(m.subprocess, "run", side_effect=run), \
+                patch.object(m.subprocess, "Popen", side_effect=popen):
             self.assertEqual(list(m.running()), [])
             self.assertIsNone(m.optional(mac.idle))
         clean = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}
