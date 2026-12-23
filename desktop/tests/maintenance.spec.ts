@@ -838,7 +838,7 @@ test('the queue can go on until somebody stops it',async({page,fixture})=>{
   queue.consumer_active=false
   // It keeps the access that it started with.
   await page.getByRole('button',{name:/^Spending mode/}).click()
-  await expect(page.getByRole('group',{name:'Spending mode'})).toContainText('Stop the queue before switching.')
+  await expect(page.getByRole('group',{name:'Spending mode'})).toContainText('Stop the queue before switching to or from local only.')
   await expect(page.getByRole('button',{name:/^Local only/})).toBeDisabled()
   await button(page,'More settings').click()
   for(const name of [/^Trust this pool/,/^All-in mode/])await expect(sheet.getByRole('checkbox',{name})).toBeDisabled()

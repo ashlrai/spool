@@ -456,33 +456,40 @@ class Storage:
 
     def checks(self):
         """The caches of `spool check`: a whole one when its repository is gone,
-        else its builds. For a peer, only builds."""
-        def builds(cache, peer=False):
+        else its builds."""
+        if not self.base or not os.path.lexists(self.base):
+            return
+        if os.path.realpath(self.base) != self.base:
+            self.refused[self.base] = "is a link to " + os.path.realpath(self.base)
+            return
+        for cache in folders(self.base):
+            if ASIDE.fullmatch(cache.name):
+                yield Row("checks", cache.path, dead=True)
+            elif re.fullmatch("[0-9a-f]{16}", cache.name):
+                if gone(cache.path, cache.name):
+                    yield Row("checks", cache.path, lambda path, name=cache.name: gone(path, name), 600, dead=True)
+                    continue
+                for group in folders(os.path.join(cache.path, "built")):
+                    for build in folders(group.path):
+                        if ASIDE.fullmatch(build.name):
+                            yield Row("checks", build.path, dead=True)
+                        elif build.name.isdigit():
+                            # Several were in use at once. The first is enough again.
+                            extra = build.name != "0" and laid(build.path) < time.time() - 2 * HOUR
+                            yield Row("checks", build.path, build=True, dead=extra)
+                yield Row("checks", cache.path, stays=True)
+
+    def peer_builds(self):
+        """Only builds, not the rest of what a peer keeps for checks."""
+        for cache in folders(self.peer_base):
+            if not re.fullmatch("[0-9a-fA-F]{16}", cache.name):
+                continue
             for group in folders(os.path.join(cache.path, "built")):
                 for build in folders(group.path):
                     if ASIDE.fullmatch(build.name):
                         yield Row("checks", build.path, dead=True)
                     elif re.fullmatch("[0-9]+", build.name):
-                        # Several were in use at once. The first is enough again.
-                        dead = peer or build.name != "0" and laid(build.path) < time.time() - 2 * HOUR
-                        yield Row("checks", build.path, quiet=PEER_BUILD_AGE * peer, build=True, dead=dead)
-
-        if self.base and os.path.lexists(self.base):
-            if os.path.realpath(self.base) != self.base:
-                self.refused[self.base] = "is a link to " + os.path.realpath(self.base)
-            else:
-                for cache in folders(self.base):
-                    if ASIDE.fullmatch(cache.name):
-                        yield Row("checks", cache.path, dead=True)
-                    elif re.fullmatch("[0-9a-f]{16}", cache.name):
-                        if gone(cache.path, cache.name):
-                            yield Row("checks", cache.path, lambda path, name=cache.name: gone(path, name), 600, dead=True)
-                            continue
-                        yield from builds(cache)
-                        yield Row("checks", cache.path, stays=True)
-        for cache in folders(self.peer_base):
-            if re.fullmatch("[0-9a-fA-F]{16}", cache.name):
-                yield from builds(cache, peer=True)
+                        yield Row("checks", build.path, quiet=PEER_BUILD_AGE, build=True, dead=True)
 
     def caches(self):
         """The outermost tagged folders below the roots. In one that is in use, look on."""
@@ -651,7 +658,7 @@ def main():
                 kinds[row.kind]["freed"] += done
                 freed += done
 
-    own = [*storage.work(), *storage.checks()]
+    own = [*storage.work(), *storage.checks(), *storage.peer_builds()]
     sweep(lambda: map(storage.look, [row for row in own if row.dead]))
     if want != 0:
         sweep(lambda: [*map(storage.look, [row for row in own if not row.dead]), *storage.caches()])

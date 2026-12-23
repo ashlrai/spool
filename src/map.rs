@@ -2,7 +2,7 @@
 //! runs and how it goes. Each question makes it anew from the records that exist, so
 //! nothing is kept twice. It changes nothing, starts no program and asks no network.
 //! A person, an agent and the leader ask it in the same words.
-mod broken;
+pub(crate) mod broken;
 mod read;
 mod words;
 

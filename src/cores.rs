@@ -41,8 +41,7 @@ pub(crate) fn begin(shift: bool, work: bool) {
         .filter(|&n| n > 0);
     let terminal = || stdin().is_terminal() || stdout().is_terminal() || stderr().is_terminal();
     let ci = || {
-        std::env::var_os("CI").is_some_and(|value| {
-            let value = value.to_string_lossy();
+        std::env::var("CI").is_ok_and(|value| {
             let value = value.trim();
             !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
         })
@@ -146,11 +145,10 @@ pub(crate) fn take(cores: Option<usize>) -> Turn {
             // Without a place for the locks, the work still has to be done.
             locks = turn.unwrap_or_default();
         }
-        MINE.set(if locks.is_empty() {
-            cores.clamp(1, jobs())
-        } else {
-            locks.len()
-        });
+        while crate::crashes::closed() {
+            thread::sleep(Duration::from_secs(1));
+        }
+        MINE.set(cores.clamp(1, jobs()));
     }
     Turn {
         before,
@@ -168,6 +166,9 @@ pub(crate) fn take_unless(cores: usize, gone: impl Fn() -> bool) -> Option<Turn>
     let (tell, told) = mpsc::channel();
     thread::spawn(move || {
         let turn = folder().and_then(|dir| wait(&dir, cores, allowed, short));
+        while crate::crashes::closed() {
+            thread::sleep(Duration::from_secs(1));
+        }
         let _ = tell.send(turn.unwrap_or_default());
     });
     let locks = loop {
@@ -230,32 +231,17 @@ fn wait(
         let allowed = allowed();
         // One test that hangs must not keep all others from starting.
         let need = cores.clamp(1, allowed.div_ceil(2));
-        let mut room = false;
-        let mut known = false;
         for n in 0..allowed {
             if mine.contains_key(&n) {
                 continue;
-            }
-            if mine.len() >= need {
-                if !known {
-                    // The cores past this are locked and given straight back.
-                    room = !short();
-                    known = true;
-                }
-                if room {
-                    break;
-                }
             }
             let core = lock_file(&dir.join(n.to_string()))?;
             if core.try_lock().is_ok() {
                 mine.insert(n, core);
             }
         }
-        if !known && mine.len() >= need && mine.len() < allowed {
-            room = !short();
-        }
         // Whoever has all of them is alone, and waiting would free no memory.
-        if mine.len() >= allowed || room {
+        if mine.len() >= allowed || mine.len() >= need && !short() {
             return Ok(mine.into_values().take(need).collect());
         }
         thread::sleep(Duration::from_millis(100));

@@ -22,7 +22,7 @@ const GROUPS: [(&str, &str); 9] = [
     ("Work", "queue service run plan patch batch resume settle"),
     (
         "Watch",
-        "status map inbox activity factories trace analytics numbers remote",
+        "status map inbox activity outside factories trace analytics numbers remote",
     ),
     ("Talk", "lead team teammates ask words"),
     (
@@ -415,6 +415,7 @@ spool queue reconcile google-week
 spool queue pause
 spool queue stop
 spool queue resume
+spool queue again
 spool queue cancel first
 spool queue cancel-plan bounds
 spool queue retry first
@@ -490,6 +491,8 @@ spool team --expect-pool=DIGEST promote --id ask --mission mission.json --revisi
 spool teammates
 spool teammates --refresh
 spool teammates --hand dot --issue 12
+spool outside
+spool outside --off
 spool team proposal offer mission.json --agent desk --id slots
 spool team proposal list
 spool team proposal review --id slots
@@ -510,6 +513,8 @@ spool credit anthropic --left 180 --of 200 --ends 2030-01-20 --monthly
 spool pool
 spool pool --off codex
 spool pool --on codex
+spool pool --use 80%
+spool pool --use claude=leftover
 spool pool --connect opencode --project /absolute/path/to/repository
 spool providers
 spool providers --refresh --fleet

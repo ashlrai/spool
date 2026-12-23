@@ -186,13 +186,9 @@ impl Lookahead<'_> {
                 )
             })
             .skip_while(|(peer, actions)| match actions {
-                Some(all) => !all.iter().any(|a| {
+                Some(all) => all.iter().all(|a| {
                     let costs = pace::costs(pool, ledger, at, a);
-                    let keys = || a.readers.iter().chain([&a.writer]);
-                    !costs.iter().any(|(_, left, cost)| left < cost)
-                        && (!engine.permissions.live
-                            || keys().all(|id| choice.observations.contains_key(id)))
-                        && health::require(&choice.observations, engine.permissions, keys()).is_ok()
+                    costs.iter().any(|(_, left, cost)| left < cost)
                 }),
                 None => Task::load(queue, (*peer).clone()).is_err(),
             })
