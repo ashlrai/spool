@@ -530,6 +530,31 @@ fn a_foreign_menu_hides_its_items() {
     assert!(view.target("Secret").unwrap().is_none());
 }
 
+#[test]
+fn target_only_quotes_the_name_on_error() {
+    let button = view::Part {
+        role: "Button".into(),
+        name: "Add".into(),
+        does: vec!["Press".into()],
+        ..Default::default()
+    };
+    let window = view::Part {
+        role: "Window".into(),
+        name: "Shop".into(),
+        kids: vec![button],
+        ..Default::default()
+    };
+    let look = view::Look {
+        windows: vec![window],
+        ..Default::default()
+    };
+    let view = view::View::new(look, 200);
+    team::proposal::CHECKS.with(|n| n.set(0));
+    assert!(view.target("Add").unwrap().is_some());
+    assert!(view.target("Missing").unwrap().is_none());
+    assert_eq!(team::proposal::CHECKS.with(|n| n.get()), 0);
+}
+
 /// A window with a field, a password, a popup, a button, a text, a page and a list
 /// that is longer than what one look reads.
 #[cfg(target_os = "macos")]
