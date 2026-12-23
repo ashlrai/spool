@@ -90,9 +90,10 @@ pub struct Serve {
     /// Let a paired phone start a shift with the permissions given here.
     #[arg(long)]
     start: bool,
-    /// Concurrent jobs in a shift started from a phone.
-    #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u8).range(1..=16))]
-    jobs: u8,
+    /// How many jobs agents work on at once in a shift started from a phone, by default as
+    /// many as the pool has places.
+    #[arg(long, value_parser = clap::value_parser!(u8).range(1..))]
+    jobs: Option<u8>,
     /// Longest shift a phone may start.
     #[arg(long, default_value_t = 8, value_parser = clap::value_parser!(u8).range(1..=24))]
     max_hours: u8,
@@ -1133,8 +1134,6 @@ impl Server {
         let mut command = self.spool(&[
             "queue",
             "work",
-            "--jobs",
-            &self.options.jobs.to_string(),
             "--for-seconds",
             &seconds(hours),
             // Without hours it ends when the queue is empty, or here.
@@ -1142,6 +1141,9 @@ impl Server {
             &seconds(self.options.max_hours),
             "--learn",
         ])?;
+        if let Some(jobs) = self.options.jobs {
+            command.args(["--jobs", &jobs.to_string()]);
+        }
         self.permit(&mut command);
         let log = self.state.join("remote-shift.log");
         let mut child = command

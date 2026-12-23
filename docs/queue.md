@@ -49,7 +49,7 @@ the same job again changes nothing. A changed job needs a new ID.
 ## Keep going for hours
 
 ```sh
-spool queue work --all-in --live --learn --jobs 3 --for-seconds 28800
+spool queue work --all-in --live --learn --for-seconds 28800
 ```
 
 This takes new jobs for eight hours and up to three at a time. When all plans are
@@ -59,8 +59,10 @@ up, it finishes what it began. To have a next shift each time, [keep it
 running](#keep-it-running).
 
 While the answer of an agent is checked, that agent already works on the next job. So
-`--jobs` can be higher than the number of calls your accounts allow at once, as far as
-your computer has room for the checks.
+agents have work as long as jobs wait. By default they work on as many jobs at once as
+your pool has places, the `slots` of all accounts together. `--jobs 3` allows fewer. As
+many jobs again can be checked meanwhile. If more of them wait for your computer, nothing
+new begins, because another answer would only wait too.
 
 Whoever can write to the queue decides which programs run as checks and which files
 leave this computer. Keep the pool to yourself. Read [what all-in may
@@ -91,7 +93,7 @@ A shift ends with its time, with its terminal and when the computer restarts. To
 until you say stop, run these next to your `pool.json`:
 
 ```sh
-spool service start queue work --all-in --live --learn --jobs 6
+spool service start queue work --all-in --live --learn
 spool service start improve run improve.json
 spool service status
 ```
@@ -254,7 +256,12 @@ spool compute --cores 8
 
 This lets them use eight cores from now on, and `auto` goes back to the usual share.
 **Spool** in the answer says how many are in use, how many always stay free and whether
-work waits. `spool check --jobs 4` uses its own four cores and waits for nobody.
+work waits. In the app this is the first line of the page Compute, with the number to choose
+beside it. `spool check --jobs 4` uses its own four cores and waits for nobody.
+
+A model server can hold much memory long after its last answer. If one that Spool knows,
+such as Ollama, did not work for two hours, `spool compute` names it and says how to get
+the memory back. The samples of a shift tell. Spool itself stops no server.
 
 ## Learn from results
 
@@ -285,12 +292,12 @@ A job went well when its check passed. In a [loop of improvements](improve.md) i
 must not have broken the project either, nor had a fault that somebody had to repair, and
 each language is a `family` of its own.
 
-None of this moves a job past a limit or to a paid API you did not allow. Spool leaves out
-what says nothing about an agent: a used-up plan, a refusal, an unknown end, a job with a
-note or one you sent back, and an attempt that already had help from a failed check. An
-agent counts by its name and model. A new model begins anew, another limit in the pool
-changes nothing. An agent that got the longer jobs of a `family` still looks slower than
-it is.
+None of this moves a job past a limit, to a paid API you did not allow or from a plan to a
+[model of your own](all-in.md#models-of-your-own). Spool leaves out what says nothing about
+an agent: a used-up plan, a refusal, an unknown end, a job with a note or one you sent
+back, and an attempt that already had help from a failed check. An agent counts by its name
+and model. A new model begins anew, another limit in the pool changes nothing. An agent
+that got the longer jobs of a `family` still looks slower than it is.
 
 **Why** in `spool queue status ID` says what decided, with the model and its effort: what
 gets a try, or what took over and how it did before and after. **Learned** there

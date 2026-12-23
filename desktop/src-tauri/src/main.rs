@@ -52,9 +52,10 @@ fn observe(app: &Arc<Bridge>, monitor: Monitor) -> std::io::Result<()> {
                         Monitor::Readings if ws.access.auto_refresh && app.unattended() => {
                             Some(Request::Snapshot { refresh: true })
                         }
-                        Monitor::Compute if ws.access.monitor_compute => {
-                            Some(Request::Compute { refresh: true })
-                        }
+                        Monitor::Compute if ws.access.monitor_compute => Some(Request::Compute {
+                            refresh: true,
+                            cores: None,
+                        }),
                         Monitor::Offers if ws.access.monitor_offers => Some(Request::Offers {
                             refresh: true,
                             open_usage: false,

@@ -27,9 +27,10 @@ use std::{
 
 #[derive(clap::Args)]
 pub struct Options {
-    /// Number of concurrent repairs. The pool can impose a lower limit.
-    #[arg(long,default_value_t=3,value_parser=clap::value_parser!(u8).range(1..=16))]
-    jobs: u8,
+    /// How many jobs agents work on at once, by default as many as the pool has places. As
+    /// many again can be checked meanwhile.
+    #[arg(long,value_parser=clap::value_parser!(u8).range(1..))]
+    jobs: Option<u8>,
     /// Accept arrivals and reconsider blocked work for this long, then drain in-flight jobs.
     #[arg(long,default_value_t=0,value_parser=clap::value_parser!(u64).range(0..=604800),overrides_with="for_seconds")]
     for_seconds: u64,
@@ -425,7 +426,7 @@ fn running(slot: &Slot, history: &outcomes::History, ledger: &Ledger, at: u64) -
     Some(Running {
         groups: ledger.pending.get(&slot.entry.run)?.groups.clone(),
         past: at.saturating_sub(slot.entry.updated_at) * 1000,
-        usual: history.usual(&slot.family, slot.way.as_ref()?, at)?,
+        usual: history.usual(&slot.family, slot.way.as_ref()?, at),
     })
 }
 
@@ -607,11 +608,12 @@ fn prepare(
                 .insert(e.id.clone(), Blocked::new(&engine, ledger, at, at + 30));
             return Ok(None);
         };
-        let history = &cache.history;
+        let (history, desk) = (&cache.history, &mut cache.desk);
         let known = |pool| history.costs(&outcomes::ways(pool, ledger), family, at);
         // Nobody waits for a job without a priority, so it may try something new. A judge
         // has one: every verdict it gives counts as good, which says nothing about it.
         let open = if e.priority == 0 { &open[..] } else { &[] };
+        let mut waits = None;
         if let Some((action, pool, why)) =
             history.untried(&engine, open, &choice.excluded, ledger, &e.id, at)
         {
@@ -621,31 +623,37 @@ fn prepare(
             choice.learning = Some(json!({"default_action":choice.action,"preferred":action}));
             choice.why = why;
             engine.update_choice(&mut choice, action, ledger, at);
-        } else if let Some(costs) = known(&picked) {
-            engine.rank_queue_choice(&mut choice, &costs, ledger, at)?;
-            choice.best = engine.best(&costs);
-            let more = history.took_over((pool, &picked), &choice.action, ledger, family, at);
-            choice.why += &more.unwrap_or_default();
-            let desk = &mut cache.desk;
-            // Nobody waits for what the improvement loop writes, but a place of a plan that
-            // stays empty is lost.
-            let at_once = e.priority == 0
-                && family.split('-').next() == Some("improve")
-                && engine.included(&pool.actions[&choice.action])
-                && costs.mostly_good(&choice.action);
-            if !at_once
-                && let Some(waits) = engine.worth_waiting(&choice, &costs, ledger, at, desk)?
-            {
-                let mut next = e.clone();
-                next.set(Status::Queued, None);
-                next.why = Some(waits.why.clone());
-                queue.replace(e, &next, None, None)?;
-                *desk.waiting.entry(waits.group.clone()).or_default() += waits.work;
-                let mut blocked = Blocked::new(&engine, ledger, at, waits.until);
-                blocked.waits = Some(waits);
-                cache.blocked.insert(e.id.clone(), blocked);
-                return Ok(None);
+        } else {
+            let costs = known(&picked);
+            if let Some(costs) = &costs {
+                engine.rank_queue_choice(&mut choice, costs, ledger, at)?;
+                choice.best = engine.best(costs);
+                let more = history.took_over((pool, &picked), &choice.action, ledger, family, at);
+                choice.why += &more.unwrap_or_default();
+                // Nobody waits for what the improvement loop writes, but a place of a plan
+                // that stays empty is lost.
+                let at_once = e.priority == 0
+                    && family.split('-').next() == Some("improve")
+                    && engine.included(&pool.actions[&choice.action])
+                    && costs.mostly_good(&choice.action);
+                if !at_once {
+                    waits = engine.worth_waiting(&choice, costs, ledger, at, desk)?;
+                }
             }
+            if waits.is_none() {
+                waits = engine.stands_back(&choice, costs.as_ref(), ledger, at, desk)?;
+            }
+        }
+        if let Some(waits) = waits {
+            let mut next = e.clone();
+            next.set(Status::Queued, None);
+            next.why = Some(waits.why.clone());
+            queue.replace(e, &next, None, None)?;
+            *desk.waiting.entry(waits.group.clone()).or_default() += waits.work;
+            let mut blocked = Blocked::new(&engine, ledger, at, waits.until);
+            blocked.waits = Some(waits);
+            cache.blocked.insert(e.id.clone(), blocked);
+            return Ok(None);
         }
         peers.place(queue, &engine, &mut choice, ledger, at)?;
         task.entry.action = Some(choice.action.clone());
@@ -690,7 +698,7 @@ struct Checks {
 // Include projected debits and slots. An already-passing peer releases its
 // slot without changing the durable ledger at all.
 struct Blocked {
-    /// Set when the job could start, but waits for a quicker agent.
+    /// Set when the job could start, but waits for a better agent.
     waits: Option<Waits>,
     until: u64,
     off: BTreeSet<String>,
@@ -997,7 +1005,18 @@ fn consume(
     let mut final_rescan = false;
     let mut finished = 0usize;
     let mut inbox = advance::inbox::Inbox::default();
-    let (sender, notices) = mpsc::sync_channel(usize::from(opts.jobs) + MAX_PRODUCERS);
+    let places = || pool.groups.values().map(|group| group.slots as usize).sum();
+    let most = opts.jobs.map_or_else(places, usize::from);
+    // A job that is only checked needs no agent. If as many of them wait here as agents
+    // work, this computer is what holds up the rest, and more answers would not help.
+    let room = |active: &[Slot]| {
+        let checking = queue.checking.lock().expect("runs between calls");
+        let checked = |slot: &&Slot| checking.contains(&slot.entry.run);
+        let checked = active.iter().filter(checked).count();
+        most.saturating_sub(active.len() - checked)
+            .min(2 * most - active.len())
+    };
+    let (sender, notices) = mpsc::sync_channel(2 * most + MAX_PRODUCERS);
     thread::scope(|scope| -> Result<()> {
         let mut active: Vec<Slot> = Vec::new();
         let mut producers: Vec<(String, thread::ScopedJoinHandle<'_, Result<()>>)> = vec![];
@@ -1099,7 +1118,7 @@ fn consume(
             let mut started = false;
             if !stopping
                 && Instant::now() >= next_scan
-                && active.len() < usize::from(opts.jobs)
+                && room(&active) > 0
                 && (!timed || Instant::now() < end)
                 && !queue.paused()?
             {
@@ -1229,7 +1248,7 @@ fn consume(
                     };
                     let mut jobs = jobs.into_iter();
                     while let Some(e) = jobs.next() {
-                        if active.len() >= usize::from(opts.jobs) || interrupted()? {
+                        if room(&active) == 0 || interrupted()? {
                             break;
                         }
                         if refresh {
@@ -1300,7 +1319,7 @@ fn consume(
                             .collect();
                         let peers = placement::Lookahead {
                             entries: jobs.as_slice(),
-                            slots: usize::from(opts.jobs) - active.len(),
+                            slots: room(&active),
                         };
                         let Some(task) =
                             prepare(queue, pool, opts, &e, &ledger, &mut cache, peers)?

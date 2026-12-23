@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, type CSSProperties } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, type CSSProperties } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Activity, ArrowRight, Boxes, ChartNoAxesCombined, ChevronDown, ChevronsUpDown, CircleCheck, CircleHelp, FolderOpen, GitFork, House, Layers3, ListTodo, Moon, PanelLeft, PanelRight, Play, Plus, RefreshCw, Search, Settings2, SlidersHorizontal, Smartphone, Square, Sun, X, type LucideIcon } from 'lucide-react'
 import { displayName, elapsed, failing, needsYou, nextStatus, running, views } from './model'
@@ -127,6 +127,10 @@ function Content({app,state,left,customize}:{app:App;state:LayoutState;left:numb
     }
   }
 }
+const aside:(keyof App)[]=['sheet','panel','theme','notice']
+/** No page shows what is aside, so opening a dialog or the leader draws none again. The functions of the app do not read it either. */
+const View=memo(Content,(a,b)=>a.state.layout===b.state.layout&&a.left===b.left&&
+  (Object.keys(b.app) as (keyof App)[]).every(key=>aside.includes(key)||typeof b.app[key]==='function'||a.app[key]===b.app[key]))
 const BREAK=1800, seenKey='spool.seen'
 /** When this person last did something here, and when they did before their last long break. */
 function lastSeen():[number,number]{try{const [seen,left]=JSON.parse(localStorage.getItem(seenKey)??'[]');return [Number(seen)||0,Number(left)||0]}catch{return [0,0]}}
@@ -195,7 +199,7 @@ function Desktop(){
         <div className="workbench"><Topbar app={app} state={state} leader={app.panel?hideLeader:showLeader}/>
           <Notices app={app}/>
           <Tabs app={app} state={state}/>
-          <main ref={main}><RenewalLine app={app}/><Content app={app} state={state} left={left} customize={customize}/></main>
+          <main ref={main}><RenewalLine app={app}/><View app={app} state={state} left={left} customize={customize}/></main>
         </div>
         {app.panel&&<><button className="panelBackdrop" aria-label="Dismiss leader" onClick={hideLeader}/><Leader key={app.session.token} app={app} state={state} close={hideLeader}/></>}
         {editing&&<Customize app={app} state={state} close={stopEditing}/>}

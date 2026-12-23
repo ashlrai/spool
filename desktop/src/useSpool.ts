@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Theme } from './layout'
 import { dispatch } from './dispatch'
 import { forget, stood, useLasting } from './lasting'
@@ -103,7 +103,7 @@ export function useSpool(){
   const asking=useRef(false)
   const lastLive=useRef(0)
   const token=session?.token??''
-  const leaders=snapshot?leaderRouting(snapshot,chosen):[]
+  const leaders=useMemo(()=>snapshot?leaderRouting(snapshot,chosen):[],[snapshot,chosen])
   const call=useCallback(async<T,>(request:Operation)=>{await opened.catch(()=>null);return dispatch<T>(token,request)},[opened,token])
   const report=useCallback((e:unknown)=>{setNotice('');setError(errorText(e))},[])
   const tell=useCallback((txt:string)=>{setError('');setNotice(txt)},[])
