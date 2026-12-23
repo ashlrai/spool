@@ -101,7 +101,8 @@ there. The person gives you that. Then, again and again:
    gh issue list --repo OWNER/REPO --label "agent ready" --search "sort:created-asc"
 
 Take the oldest one that nobody took in the last day, and comment "Taking this." If others use
-your account too, add who you are in one word, as in "Taking this. codex". Branch from main in
+your account too, add who you are in one word, as in "Taking this. codex". If you cannot comment,
+push a branch such as codex/spool-12 for issue 12 first. It says the same. Branch from main in
 your own clone. Do what the issue asks and nothing beside it. Prove it with the check the
 issue names, and with `spool check` if there is a `checks.json`. Open a pull request that
 closes the issue. Say how you know it works and what you are not sure of, and answer the

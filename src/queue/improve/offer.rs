@@ -56,7 +56,7 @@ pub struct Offer {
     source: String,
     at: u64,
     pub title: String,
-    /// The last comment that says who takes it, and when it was first seen.
+    /// The last word on who takes it, and when that was first seen.
     pub comment: Option<issues::Taking>,
     heard: u64,
     pub session: Option<cloud::Session>,
@@ -256,7 +256,7 @@ impl Offer {
             "Spool looks for improvements in this project. It leaves this one to you, and leaves these files alone while this issue is open.\n\n{}\
              **How to hand it in**\n\n\
              1. Comment `Taking this.` so that nobody does it twice. That keeps it for you for a day. If others use your account too, add who you are in one word.\n\
-             2. Branch from {into}.\n\
+             2. Branch from {into}. If you cannot comment, push that branch first and call it `NAME/spool-NUMBER`, with who you are and the number of this issue. It says the same.\n\
              3. Open a pull request into {into}. Its text says `Closes #` with the number of this issue, what went wrong before and how you know that it works now.\n\n\
              Spool merges it by itself once the checks on GitHub have passed, only these files change and the new test fails without the rest. Otherwise it says there what is missing. Somebody with rights in this repository decides about a pull request from a fork.\n\n\
              {}\n",

@@ -372,7 +372,7 @@ fn a_job_for_others_says_all_it_takes_and_the_loop_leaves_its_files_alone() {
         "```sh\npython3 -B check.py\n```",
         "No new dependencies",
         "Comment `Taking this.`",
-        "Branch from `main`.",
+        "Branch from `main`. If you cannot comment, push that branch first",
         "\nJob: improve-main-mean-1\n",
     ] {
         assert!(text.contains(part), "{part} is missing in {text}");
@@ -796,6 +796,10 @@ fn a_session_shows_beside_the_agents_here_and_gets_the_credit() {
         json!({"headRefName":"claude/spool-41","closingIssuesReferences":[],
             "isCrossRepository":fork})
     };
+    let other = json!({"headRefName":"dot/spool-41","isDraft":true});
+    f.hand_in(50, other, good);
+    f.pass();
+    assert_eq!(f.row(41)["by"], "@helper dot");
     f.hand_in(50, branch(true), good);
     f.pass();
     assert_eq!(f.row(41)["by"], "@helper");
@@ -937,6 +941,38 @@ fn agents_that_share_an_account_are_told_apart() {
     let done = f.pass();
     assert_eq!(done["landings"][0]["by"], "@keeper codex");
     assert_eq!(done["workers"][0]["id"], "@keeper codex");
+}
+
+#[test]
+fn a_branch_takes_a_job_for_whoever_cannot_comment() {
+    let f = Outside::new(json!({}));
+    f.pass();
+    f.git("hub.git", &["branch", "codex/spool-41", "main"]);
+    f.git("hub.git", &["branch", "grok/spool-4", "main"]);
+    fs::write(f.root().join("sky.start"), STARTED).unwrap();
+    f.program(json!({"cloud":["sky"]}));
+    f.pass();
+    let row = f.row(41);
+    assert_eq!(
+        (&row["status"], &row["by"], f.started().len()),
+        (&json!("It is taken."), &json!("codex/spool-41"), 0)
+    );
+    // Whoever goes on with it keeps it.
+    f.program(json!({}));
+    f.later(DAY);
+    assert_eq!(f.status(41), "Open for others.");
+    f.git("app", &["commit", "-q", "--allow-empty", "-m", "More"]);
+    f.git("app", &["push", "-q", "origin", "HEAD:codex/spool-41"]);
+    f.pass();
+    assert_eq!(f.status(41), "It is taken.");
+    // The pull request needs no other word either, and says whose account it is.
+    let more = json!({"headRefName":"codex/spool-41","closingIssuesReferences":[],
+        "author":{"login":"keeper"}});
+    f.hand_in(50, more, good);
+    f.pass();
+    assert_eq!(f.row(41)["by"], "@keeper codex");
+    f.pass();
+    assert_eq!(f.pass()["landings"][0]["by"], "@keeper codex");
 }
 
 #[test]

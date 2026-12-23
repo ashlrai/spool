@@ -26,6 +26,8 @@ as public as your project.
 - One word more says who takes it, as in `Taking this. codex`. Agents that share an account are
   told apart by it, in the app and in the record of what landed. It counts only from an account
   that belongs to the project.
+- Whoever may push but not comment takes job 12 with a branch such as `codex/spool-12`. It says
+  who has it and keeps the job for a day after each commit.
 - The loop leaves the files of an open job alone. It offers nothing twice, and nothing that
   you, another issue or a failed check asked for.
 - What nobody takes within a week goes back to the loop. A job also ends when its code has

@@ -22,11 +22,15 @@ export function worksWith(id:string,account?:string|null){
   const uses=usesOf(id),own=workerName(id)
   return uses?.title??(!uses?own:account?.startsWith(own)?uses.name:own+', model not known yet')
 }
+/** Who an agent on GitHub says it is: behind its account, as in "@somebody dot", or in front of its branch, as in "dot/spool-12". */
+export const calledOn=(id:string)=>id.startsWith('@')?id.split(' ')[1]:/^(.+?)\//.exec(id)?.[1]
 /** The name of an agent in its pool. Several of one kind say which they are: "devin-air" is Devin · Air, and "studio-qwen" is Qwen · Studio. */
 export function ownName(id:string){
   if(Object.hasOwn(providers,id))return providers[id]
-  // Somebody on GitHub can have the name of an agent in theirs. Behind it an agent says who it is.
-  if(id.startsWith('@')){const name=id.split(' ')[1];return name?ownName(name):id}
+  const said=calledOn(id)
+  if(said)return ownName(said)
+  // Somebody on GitHub can have the name of an agent in theirs.
+  if(id.startsWith('@'))return id
   const words=id.split('-'),of=(kind:string,own:string[])=>own.join('')&&Object.hasOwn(providers,kind)&&providers[kind]+' · '+pretty(own.join('-'))
   return of(words[0],words.slice(1))||of(words[words.length-1],words.slice(0,-1))||id
 }

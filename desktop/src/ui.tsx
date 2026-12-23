@@ -3,7 +3,7 @@ import { createContext, useContext, useLayoutEffect, useRef, useState, type Reac
 import { flushSync } from 'react-dom'
 import { Check, ChevronRight, CircleDot, Command, LoaderCircle, Monitor, Network, Search, X, type LucideIcon } from 'lucide-react'
 import { toolOf, why } from './inventory'
-import { agentColor, jobName, jobNumber, jobState, pretty, usesOf, workerName, workerState, worksWith } from './model'
+import { agentColor, calledOn, jobName, jobNumber, jobState, pretty, usesOf, workerName, workerState, worksWith } from './model'
 import type { Snapshot } from './types'
 import type { App } from './useSpool'
 
@@ -35,7 +35,7 @@ export const Workers=createContext<Snapshot['workers']>({})
 /** The tool a worker drives. Where there is room, its model's maker too. */
 export function WorkerMark({id,size=22}:{id:string;size?:number}){
   const workers=useContext(Workers), worker=Object.hasOwn(workers,id)?workers[id]:undefined
-  const {tool,maker}=workerMarks(id.split(' ').pop()!,worker?.provider??worker?.tool,worker?.model)
+  const {tool,maker}=workerMarks(calledOn(id)??id,worker?.provider??worker?.tool,worker?.model)
   const mark=<Brand id={tool??id} size={size}/>
   return maker&&size>20?<span className="workerMark" title={worker?.model??undefined}>{mark}<span><Brand id={maker} size={Math.round(size*.5)}/></span></span>:mark
 }
@@ -47,7 +47,7 @@ export function WorkerNames({ids}:{ids:string[]}){
   return <span className="resourceNames">{ids.map(id=><WorkerLabel id={id} key={id}/>)}</span>
 }
 export function WorkerLabel({id}:{id:string|null|undefined}){
-  return id?<span className="inlineName" title={id.startsWith('@')?id:undefined}><WorkerMark id={id} size={19}/><span>{workerName(id)}</span></span>:<span className="secondary">Unassigned</span>
+  return id?<span className="inlineName" title={calledOn(id)&&id}><WorkerMark id={id} size={19}/><span>{workerName(id)}</span></span>:<span className="secondary">Unassigned</span>
 }
 /** Who works and with what: the account first, then the model it runs just now. That of a session is chosen where it runs. */
 export function AgentLabel({id}:{id:string}){

@@ -137,7 +137,7 @@ pub struct Found {
     labels: Vec<String>,
     /// What keeps the label from being an approval of this text.
     pub doubt: Option<&'static str>,
-    /// The last word of somebody who takes it, as `AGENTS.md` asks.
+    /// Who takes it, as `AGENTS.md` asks: the last such comment and the branch.
     pub taking: Option<Taking>,
 }
 
@@ -145,6 +145,7 @@ pub struct Found {
 pub struct Taking {
     at: String,
     /// Their account, and behind it who they are, for agents that share one.
+    /// Or else their branch, which begins with that.
     pub by: Option<String>,
 }
 
@@ -198,6 +199,50 @@ pub fn account(login: &str) -> String {
     format!("@{}", line(login, 60))
 }
 
+/// The one word with which an agent says who it is. More than that is no name.
+fn name(text: &str) -> Option<String> {
+    let words = text.split(|c: char| !(c.is_alphanumeric() || "-_.".contains(c)));
+    let words = words.map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()));
+    let mut words = words.filter(|w| !w.is_empty());
+    let word = words.next().filter(|_| words.next().is_none());
+    word.map(|word| line(word, 40))
+}
+
+/// The issue that a branch such as `codex/spool-12` is for, and who has it.
+pub fn branch(text: &str) -> Option<(u64, Option<String>)> {
+    let (before, number) = text.rsplit_once("spool-")?;
+    let who = before.split_once('/').and_then(|(who, _)| name(who));
+    Some((number.parse().ok()?, who))
+}
+
+/// Not every agent may comment. A branch says the same, and only those who may
+/// push to the project can make one.
+fn branches(hub: &Hub, found: &mut BTreeMap<u64, Found>) -> Result<()> {
+    if found.is_empty() {
+        return Ok(());
+    }
+    let argv = ["git", "ls-remote", "--heads", hub.remote(), "*spool-*"];
+    for row in hub.text(&argv, &[])?.lines() {
+        let Some((commit, there)) = row.split_once("\trefs/heads/") else {
+            continue;
+        };
+        if let Some((number, who)) = branch(there)
+            && let Some(found) = found.get_mut(&number)
+        {
+            let (at, by) = found
+                .taking
+                .take()
+                .map(|t| (t.at, t.by))
+                .unwrap_or_default();
+            found.taking = Some(Taking {
+                at: format!("{at} {commit}"),
+                by: who.map(|_| line(there, 80)).or(by),
+            });
+        }
+    }
+    Ok(())
+}
+
 impl Comment {
     /// Whether it takes the issue, and for whom. One word more says who that is,
     /// but not for a stranger, who could call itself like an agent of the operator.
@@ -206,17 +251,14 @@ impl Comment {
         if !start.eq_ignore_ascii_case(TAKES) {
             return None;
         }
-        let words = rest.split(|c: char| !(c.is_alphanumeric() || "-_.".contains(c)));
-        let words = words.map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()));
-        let mut words = words.filter(|w| !w.is_empty());
         let rights = self.author_association.as_deref();
         let known = rights.is_some_and(|r| RIGHTS.contains(&r));
-        let name = words.next().filter(|_| known && words.next().is_none());
+        let name = name(rest).filter(|_| known);
         let by = self.author.as_ref().map(|a| account(&a.login));
         Some(Taking {
             at: self.created_at.clone(),
             by: by.map(|by| match name {
-                Some(name) => format!("{by} {}", line(name, 40)),
+                Some(name) => format!("{by} {name}"),
                 None => by,
             }),
         })
@@ -524,7 +566,13 @@ fn hear(p: &mut Round) -> Result<bool> {
 pub fn step(p: &mut Round, watch: &mut Watch, held: bool) -> Result<bool> {
     let mut moved = hear(p)?;
     look(&mut p.progress.tracker, watch, || match &p.program.issues {
-        Some(label) => ask(&p.tree.dir, label),
+        Some(label) => {
+            let mut found = ask(&p.tree.dir, label)?;
+            if let Some(ship) = &p.program.ship {
+                branches(&Hub::new(ship, &p.tree), &mut found)?;
+            }
+            Ok(found)
+        }
         None => Ok(BTreeMap::new()),
     });
     let unsorted = line_up(p, watch);

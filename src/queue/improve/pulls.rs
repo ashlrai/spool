@@ -5,7 +5,7 @@
 //! push to the project never runs here.
 use super::{
     Area, Change, DIFF, FORM, Round, State, VERDICT, checks,
-    issues::account,
+    issues::{account, branch},
     line,
     offer::{DAY, Offer, code, files},
     patch,
@@ -100,8 +100,7 @@ impl Listed {
         let closes = self.closing_issues_references.iter();
         // The same number in another project is another issue.
         let closes = closes.filter(|i| i.url == format!("{project}/issues/{}", i.number));
-        let named = self.head_ref_name.rsplit_once("spool-");
-        let named = named.and_then(|(_, number)| number.parse().ok());
+        let named = branch(&self.head_ref_name).map(|(number, _)| number);
         let mine = |o: &Offer| o.session.as_ref().and_then(|s| s.pull.as_ref()) == Some(&self.url);
         let told = jobs.iter().filter(|(_, o)| mine(o)).map(|(n, _)| *n);
         let mut all = closes.map(|i| i.number).chain(named).chain(told);
@@ -259,11 +258,14 @@ impl Desk<'_, '_> {
                 continue;
             }
             pull.looked = now();
-            let branch = format!("/spool-{number}");
+            // In a copy of the project anybody can name a branch like that.
+            let named = branch(&there.head_ref_name).filter(|_| !there.is_cross_repository);
             let session = offer.session.as_mut().filter(|s| {
+                let worker = self.p.pool.resources.get(&s.worker);
+                let target = worker.and_then(|w| w.target.as_ref());
+                let own = target.map(|t| (number, Some(t.provider.clone())));
                 !there.is_cross_repository
-                    && (s.pull.as_ref() == Some(&there.url)
-                        || there.head_ref_name.ends_with(&branch))
+                    && (s.pull.as_ref() == Some(&there.url) || own.is_some() && own == named)
             });
             pull.by = match (session, &there.author) {
                 (Some(session), _) => {
@@ -273,10 +275,12 @@ impl Desk<'_, '_> {
                 }
                 (None, Some(author)) => {
                     let account = account(&author.login);
-                    // Who shares it said where it took the job which one it is.
+                    // Who shares it says which one it is, with the branch or
+                    // where it took the job.
+                    let named = named.and_then(|(_, who)| Some(format!("{account} {}", who?)));
                     let said = offer.comment.as_ref().and_then(|c| c.by.clone());
                     let same = |by: &String| by.split(' ').next() == Some(&account);
-                    said.filter(same).unwrap_or(account)
+                    named.or(said.filter(same)).unwrap_or(account)
                 }
                 (None, None) => "somebody".into(),
             };

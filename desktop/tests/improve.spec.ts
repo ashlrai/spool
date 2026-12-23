@@ -271,6 +271,7 @@ test('a session in the cloud is one more agent at work, and says where to look',
     42:offer(2,'mean: Say what it needs',{session:{...session,handed:at+300},pulls:pull(51,'claude-cloud','The checks on GitHub have not finished.')}),
     43:offer(3,'mean: Take less room',{pulls:pull(52,'@dev-claude','It is a draft.')}),
     45:offer(5,'mean: Say more',{heard:at+600,comment:{at:'2026-01-01T12:00:00Z',by:'@keeper dot'}}),
+    46:offer(6,'mean: Say it once',{heard:at+600,comment:{at:'c0ffee',by:'dot/spool-46'}}),
     44:offer(4,'mean: Say less',{session:{...session,handed:at+200,pull:url+50,over:true},done:50,over:at+400}),
   }}}})
   await native.load(page)
@@ -306,9 +307,11 @@ test('a session in the cloud is one more agent at work, and says where to look',
   await expect(list(page,'Issues',/#43/)).toContainText('@dev-claudeIt is a draft.')
   await expect(list(page,'Issues',/#43/).locator('img')).toHaveCount(0)
   // Agents that share an account said which one they are.
-  await expect(list(page,'Issues',/#45/)).toContainText('dotIt is taken.')
-  await expect(list(page,'Issues',/#45/).locator('img')).toHaveAttribute('data-brand','chatgpt-dot')
-  await expect(list(page,'Issues')).toHaveCount(4)
+  for(const job of [/#45/,/#46/]){
+    await expect(list(page,'Issues',job)).toContainText('dotIt is taken.')
+    await expect(list(page,'Issues',job).locator('img')).toHaveAttribute('data-brand','chatgpt-dot')
+  }
+  await expect(list(page,'Issues')).toHaveCount(5)
 })
 
 test('a scripted loop shows what landed, what was refused, and takes an idea',async({page,native})=>{
