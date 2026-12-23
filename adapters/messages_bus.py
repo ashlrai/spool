@@ -153,6 +153,12 @@ def main(argv=None):
             result["next"] = ("The reviewed values were not confirmed, so this run sent nothing. "
                               "Run preview again, then pass its expect digest as --expect "
                               "and its target as --confirm.")
+        if str(reason) == "shortcuts_unavailable":
+            result["next"] = ("The Shortcut could not be verified before claiming, so no claim was "
+                              "written and nothing was sent. This bridge requires macOS. Confirm "
+                              "that /usr/bin/shortcuts list completes and prints a line exactly "
+                              "'Spool iMessage - %s'; create or rename that Shortcut if needed, "
+                              "then submit again." % args.target)
     except (Exception, KeyboardInterrupt):
         code, result = 2, {"state": "unavailable", "check_local_receipt": True}
     try:

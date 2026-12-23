@@ -234,7 +234,12 @@ class PacketTests(unittest.TestCase):
                         redirect_stdout(stdout):
                     self.assertEqual(bus.main(cmd), 2)
                 self.assertEqual(json.loads(stdout.getvalue()), {
-                    "state": "held", "reason": "shortcuts_unavailable", "check_local_receipt": True})
+                    "state": "held", "reason": "shortcuts_unavailable", "check_local_receipt": True,
+                    "next": ("The Shortcut could not be verified before claiming, so no claim was "
+                             "written and nothing was sent. This bridge requires macOS. Confirm "
+                             "that /usr/bin/shortcuts list completes and prints a line exactly "
+                             "'Spool iMessage - instinct'; create or rename that Shortcut if needed, "
+                             "then submit again.")})
                 self.assertEqual(runner.call_count, 2)
                 self.assertEqual(runner.call_args[0][0], [bus.SHORTCUTS, "list"])
 
