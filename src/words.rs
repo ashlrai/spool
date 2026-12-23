@@ -99,10 +99,14 @@ fn known(mut book: Book, state: &Path) -> Book {
         let line = line.trim_start_matches("- ");
         let value = |s: &str| s.trim().trim_matches(['"', '\'']).to_owned();
         if let Some(canonical) = line.strip_prefix("canonical:") {
-            aliases = Some(book.entry(value(canonical)).or_default());
+            let canonical = value(canonical);
+            aliases = (!canonical.is_empty()).then(|| book.entry(canonical).or_default());
         } else if listing && !line.contains(": ") && !line.ends_with(':') {
-            if let Some(aliases) = &mut aliases {
-                aliases.insert(value(line));
+            let alias = value(line);
+            if !alias.is_empty() {
+                if let Some(aliases) = &mut aliases {
+                    aliases.insert(alias);
+                }
             }
             continue;
         }
