@@ -260,7 +260,7 @@ def local(source, port):
         # cloud-backed models as local. Ollama also serves /v1/models, so check
         # both sources. Keep the exact advertised tag.
         if (
-            model.startswith(("/", "~/", "~\\", "\\\\"))
+            model.startswith(("/", "~", "\\\\"))
             or re.match(r"^[A-Za-z]:[\\/]", model)
             or model == "default_model"
         ):
