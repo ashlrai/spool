@@ -364,15 +364,12 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
         {
             return Ok(hold("sender_unbound"));
         }
-        load(pool, &state)
-            .ok()
-            .flatten()
-            .is_some_and(|t| {
-                t.bus
-                    .deliveries
-                    .get(opts.id.as_str())
-                    .is_none_or(|record| record.delivered.is_some())
-            })
+        load(pool, &state).ok().flatten().is_some_and(|t| {
+            t.bus
+                .deliveries
+                .get(opts.id.as_str())
+                .is_none_or(|record| record.delivered.is_some())
+        })
     } else if matches!(opts.action, Action::Check { pending: true, .. }) {
         match delivery::pending(pool, &state, &opts.id) {
             Ok(pending) => {
