@@ -1451,6 +1451,20 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(reply["status"], "error")
         self.assertNotIn("PRIVATE_RAW_DATA", json.dumps(reply))
 
+    def test_look_checks_factory_locks_at_most_once_across_places(self):
+        for folder in (self.home / ".local/share/spool/bin", self.home / ".local/bin"):
+            folder.mkdir(parents=True)
+            binary = folder / "spool"
+            binary.write_bytes(native_binary(self.target, b"spool 1.0.0\n"))
+            binary.chmod(0o700)
+        keeper = updater.Keeper(self.home, self.target)
+        with patch.object(updater, "worker_active", return_value=False), \
+             patch.object(keeper, "works", return_value=False) as works:
+            report = keeper.look("1.1.0")
+        self.assertEqual(report["status"], "ready")
+        self.assertEqual(len(report["places"]), 2)
+        self.assertEqual(works.call_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()
