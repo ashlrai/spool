@@ -867,6 +867,28 @@ sys.exit(code)
     }
 
     #[test]
+    fn a_pending_check_requires_an_unresolved_attempt_without_starting_the_adapter() {
+        let f = Fixture::simulated();
+        assert_eq!(f.call("check --pending", "ok", 1), hold("local_hold"));
+        assert!(!f.root.path().join("runtime/starts").exists());
+        assert_eq!(f.call(&f.post(), "ok", 0)["state"], "delivered");
+        let starts = fs::read_to_string(f.root.path().join("runtime/starts"))
+            .unwrap()
+            .lines()
+            .count();
+        assert_eq!(starts, 1);
+        assert_eq!(f.call("check --pending", "ok", 1), hold("local_hold"));
+        assert_eq!(
+            fs::read_to_string(f.root.path().join("runtime/starts"))
+                .unwrap()
+                .lines()
+                .count(),
+            starts
+        );
+        assert_eq!(f.attempts(), 1);
+    }
+
+    #[test]
     fn a_recorded_post_is_delivered_even_when_the_adapter_stops_early() {
         let f = Fixture::simulated();
         assert_eq!(
