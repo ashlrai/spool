@@ -66,8 +66,13 @@ export function roughly(seconds:number){
   return minutes<100?minutes+'m':hours<48?hours+'h':Math.round(hours/24)+'d'
 }
 /** The share of a limit that is left or used, or its dollars. */
-export const share=(l:Limit,used:boolean)=>l.dollars_left!=null&&l.dollars!=null?dollars(used?l.dollars-l.dollars_left:l.dollars_left):
-  l.percent_left==null?'':about(used?100-l.percent_left:l.percent_left)
+export const share=(l:Limit,used:boolean)=>{
+  if(l.dollars_left!=null){
+    if(!used)return dollars(l.dollars_left)
+    if(l.dollars!=null)return dollars(l.dollars-l.dollars_left)
+  }
+  return l.percent_left==null?'':about(used?100-l.percent_left:l.percent_left)
+}
 /** Cents say nothing about hundreds of dollars. */
 const dollars=(n:number)=>'$'+n.toFixed(n>=100||!n?0:2)
 const states:Record<string,string>={signed_out:'signed out',too_new:'too new for this Spool',unread:'not read yet',unchecked:'not checked yet',needs_key:'not connected',no_limit:'no limit for conversations'}

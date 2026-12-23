@@ -62,11 +62,13 @@ function WaitLine({wait:{says,worker,first,jobs:{length:n}}}:{wait:Wait}){
 export function Home({app,left,panels,customize}:{app:App;left:number;panels:Panel[];customize:()=>void}){
   const s=app.snapshot!,{navigate}=app
   const agents=useMemo(()=>inventory(s,null).filter(r=>r.worker&&!r.disabled),[s]),all=useMemo(()=>atWork(s,agents),[s,agents])
+  const mates=(s.accounts??[]).filter(a=>a.teammate?.state==='working'),active=all.length+mates.length,total=agents.length+mates.length
   const later=useMemo(()=>waiting(s,s.queue.jobs),[s])
   const pick=useCallback((query:string)=>navigate('agents',query),[navigate]),queue=useCallback(()=>navigate('queue'),[navigate])
-  const here=agents.filter(r=>s.workers[r.worker!].target?.kind!=='hosted_session'),cloud=agents.length-here.length
+  const here=agents.filter(r=>s.workers[r.worker!].target?.kind!=='hosted_session'),cloud=total-here.length
   const where=[here.length&&rangeCount(here.length,'agent')+' on '+rangeCount(new Set(here.map(r=>r.host)).size,'computer'),cloud&&rangeCount(cloud,'agent')+' in the cloud']
-  const busy=running(s)||app.working||all.some(w=>w.job.away),loop=<Loop app={app} agents={agents} all={all}/>,out=<Summary app={app} left={left}/>
+  const states=[working(agents,all.length),mates.length&&rangeCount(mates.length,'persistent agent')+' working'].filter(Boolean)
+  const busy=running(s)||app.working||all.some(w=>w.job.away),loop=<Loop app={app} agents={agents} all={all} mates={mates}/>,out=<Summary app={app} left={left}/>
   const sections:Record<Panel,React.ReactNode>={
     map:agents.length>0&&<section aria-label="Fleet map"><div className="sectionHead"><h2>Fleet map</h2><More page="agents" app={app}/></div>
       <FleetMap app={app} s={s} outside={app.outside} onPick={pick} onQueue={queue}/></section>,
@@ -77,8 +79,8 @@ export function Home({app,left,panels,customize}:{app:App;left:number;panels:Pan
   return <div className="view">
     <Standstill app={app}/>
     {asks(app).length?<Inbox app={app}>{loop}{out}</Inbox>:<div className="intro hero">
-      <div><h1>{agents.length&&all.length?<><Count n={all.length}>{formatNum(all.length)}</Count> at work</>:headline(agents.length,all.length)}</h1>
-        {agents.length?<><Calm app={app}>{out}</Calm><p>{where.filter(Boolean).join(' and ')}. <span>{working(agents,all.length)}.</span></p></>:
+      <div><h1>{active?<><Count n={active}>{formatNum(active)}</Count> at work</>:headline(total,0)}</h1>
+        {total?<><Calm app={app}>{out}</Calm><p>{where.filter(Boolean).join(' and ')}. <span>{states.join(', ')}.</span></p></>:
           <><p>Connect an account, or turn one on in Resources.</p>
             <button className="btn primary" onClick={()=>app.open({type:'factory'})}>Connect an account</button>
             {out}</>}</div>

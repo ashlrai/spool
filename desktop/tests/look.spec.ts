@@ -80,29 +80,107 @@ test('who works is a bead on the loop, who could stands beside it, and both lead
   await expect(page.getByRole('dialog',{name:'Codex'})).toBeVisible()
 })
 
+test('the rings name the accounts, what is left and when it resets',async({page})=>{
+  await boot(page,s=>{
+    s.workers['sonnet-two']=agent('claude',{windows:['claude-week']})
+    s.workers.api=agent('api',{provider:'claude-console',billing:'credit',model:'Opus 5.6'})
+    s.workers.openai=agent('openai',{account:'OpenAI organization',provider:'codex',billing:'credit',model:'GPT-6.3-Astra'})
+    s.accounts=[
+      {id:'claude',name:'Claude subscription',kind:'Subscription',mark:'claude-code',state:'ready',groups:['claude'],workers:['claude','sonnet','sonnet-two'],limits:[
+        {id:'claude-short',name:'5 hours',state:'current',percent_left:80,resets_at:now+10900},
+        {id:'claude-week',name:'Weekly',state:'current',percent_left:54,resets_at:now+176500,tightest:true}]},
+      {id:'anthropic',name:'Anthropic organization',kind:'Organization',mark:'anthropic',state:'ready',groups:['api'],workers:['api'],limits:[
+        {id:'anthropic-grant',name:'Credit',state:'current',percent_left:64,dollars_left:192,dollars:300,tightest:true}]},
+      {id:'openai',name:'OpenAI organization',kind:'Organization',mark:'openai',state:'blocked',groups:['openai'],workers:['openai'],limits:[
+        {id:'openai-grant',name:'Credit',state:'blocked',percent_left:0,dollars_left:0,tightest:true}]},
+    ]
+  })
+  await expect(beside(page)).toHaveCount(4)
+  const plan=beside(page).and(page.getByRole('button',{name:/^Claude subscription, ready, Weekly: 54% left, resets in 2d 1h, 5 hours: 80% left, resets in 3h/}))
+  await expect(plan.locator('img')).toHaveAttribute('data-brand','claude-code')
+  await expect(plan.locator('.left').first()).toHaveAttribute('stroke-dasharray','54 100')
+  await expect(plan.locator('.left').last()).toHaveAttribute('stroke-dasharray','80 100')
+  const credit=beside(page).and(page.getByRole('button',{name:'Anthropic organization, ready, $192 left',exact:true}))
+  await expect(credit.locator('img')).toHaveAttribute('data-brand','anthropic')
+  await expect(credit.locator('.left')).toHaveAttribute('stroke-dasharray','64 100')
+  await credit.hover()
+  await expect(page.getByRole('tooltip')).toContainText('Anthropic organization')
+  await expect(page.getByRole('tooltip')).toContainText('$192 left')
+  const blocked=beside(page).and(page.getByRole('button',{name:'OpenAI organization, blocked, $0 left',exact:true}))
+  await expect(blocked.locator('img')).toHaveAttribute('data-brand','openai')
+  await expect(blocked.locator('.left')).toHaveCount(0)
+})
+
+test('persistent agents work on the loop even without a local agent or job',async({page})=>{
+  await page.emulateMedia({reducedMotion:'no-preference'})
+  const {snapshot}=await boot(page,s=>{
+    s.workers={};s.windows={};s.queue.jobs=[];s.queue.consumer_active=false
+    s.accounts=[
+      {id:'duet',name:'Claude Duet',kind:'Persistent agent',mark:'claude-duet',state:'ready',groups:[],workers:[],limits:[],
+        teammate:{kind:'claude-duet',state:'working',seen:'Pushed a fix to #17',open:[]}},
+      {id:'dot',name:'OpenAI Dot',kind:'Persistent agent',mark:'chatgpt-dot',state:'no_limit',groups:[],workers:[],limits:[],
+        teammate:{kind:'chatgpt-dot',state:'idle',open:[]}},
+    ]
+  })
+  await expect(page.getByRole('heading',{name:'1 at work',level:1})).toBeVisible()
+  await expect(beads(page)).toHaveCount(1)
+  await expect(page.locator('.bead.free')).toHaveCount(0)
+  const duet=beads(page).and(page.getByRole('button',{name:'Claude Duet, Pushed a fix to #17',exact:true}))
+  await expect(duet.locator('img')).toHaveAttribute('data-brand','claude-duet')
+  await expect.poll(()=>moves(page)).toBe(true)
+  await home(page).hover()
+  await duet.hover()
+  await expect(page.getByRole('tooltip')).toContainText('Pushed a fix to #17')
+  snapshot.accounts![0].teammate!.state='idle'
+  await page.getByRole('button',{name:'Refresh usage and probes'}).click()
+  await expect(beads(page)).toHaveCount(0)
+})
+
 test('every bead stays on the thread, on top of it, all the way round',async({page})=>{
   await page.emulateMedia({reducedMotion:'no-preference'})
   await page.clock.install()
   await boot(page)
   const seen=new Set<string>()
   for(let part=0;part<8;part++){
-    const [on,at]=await page.locator('.bead').evaluateAll(all=>{
-      const svg=document.querySelector<SVGSVGElement>('.loopTrack>svg')!,at=all.map(b=>{const {left,top,width,height}=b.getBoundingClientRect();return [left+width/2,top+height/2]})
-      return [all.map((b,i)=>{
-        const [x,y]=at[i],here=new DOMPoint(x,y).matrixTransform(svg.getScreenCTM()!.inverse())
-        // The middle of a bead is at most a unit from the middle of the thread, which is 26 wide.
-        const near=[...svg.querySelectorAll<SVGPathElement>('.loopFront,.loopBack')].some(path=>{
-          for(let s=0,n=path.getTotalLength();s<=n;s+=.5){const p=path.getPointAtLength(s);if(Math.hypot(p.x-here.x,p.y-here.y)<1)return true}
-          return false
-        })
-        return near&&b.contains(document.elementFromPoint(x,y))
-      }),at.join()] as const
-    })
-    expect(on,'part '+part).toEqual([true,true,true])
-    seen.add(at)
-    await page.clock.runFor(33_750)
+    await expect.poll(async()=>{
+      const [on,at]=await page.locator('.bead').evaluateAll(all=>{
+        const svg=document.querySelector<SVGSVGElement>('.loopTrack>svg')!,at=all.map(b=>{const {left,top,width,height}=b.getBoundingClientRect();return [left+width/2,top+height/2]})
+        return [all.map((b,i)=>{
+          const [x,y]=at[i],here=new DOMPoint(x,y).matrixTransform(svg.getScreenCTM()!.inverse())
+          // The middle of a bead is at most a unit from the middle of the thread, which is 26 wide.
+          const near=[...svg.querySelectorAll<SVGPathElement>('.loopFront,.loopBack')].some(path=>{
+            for(let s=0,n=path.getTotalLength();s<=n;s+=.5){const p=path.getPointAtLength(s);if(Math.hypot(p.x-here.x,p.y-here.y)<1)return true}
+            return false
+          })
+          return near&&b.contains(document.elementFromPoint(x,y))
+        }),at.join()] as const
+      })
+      if(on.length===3&&on.every(Boolean))seen.add(at)
+      return on
+    },{message:'part '+part}).toEqual([true,true,true])
+    await page.clock.fastForward(33_750)
   }
   expect(seen.size).toBe(8)
+})
+
+test('the loop moves between old timer ticks and keeps pace after a missed frame',async({page})=>{
+  await page.emulateMedia({reducedMotion:'no-preference'})
+  await page.clock.install()
+  await boot(page)
+  const bead=beads(page).first()
+  const at=()=>bead.evaluate(b=>{const {x,y}=b.getBoundingClientRect();return [x,y]})
+  await expect.poll(async()=>{const before=await at();await page.clock.runFor(48);return at().then(after=>after.join()!==before.join())}).toBe(true)
+  await page.clock.pauseAt(await page.evaluate(()=>Date.now()+250))
+  const steps=new Set<string>()
+  for(let i=0;i<4;i++){
+    steps.add((await at()).join())
+    await page.clock.runFor(32)
+  }
+  expect(steps.size).toBe(4)
+  const [x,y]=await at()
+  await page.clock.fastForward(10_000)
+  const [u,v]=await at()
+  expect(Math.hypot(x-u,y-v)).toBeGreaterThan(10)
 })
 
 test('the loop moves only while agents work and somebody can see it',async({page})=>{
@@ -191,6 +269,7 @@ test('a session in the cloud goes on without the queue, and one that has nothing
   })
   await expect(beads(page)).toHaveCount(1)
   expect(await moves(page)).toBe(true)
+  await home(page).hover()
   await beads(page).click()
   // Its maker may not have said yet where it is.
   await expect(page.getByRole('dialog',{name:'Improve mean 1'})).toContainText('A session works on it.')
@@ -256,6 +335,7 @@ test('jobs that can be told apart are a bead each, and more are one bead for eac
   await expect(beads(page)).toHaveCount(11)
   // It grows where it is under the pointer, and does not leave its place.
   await page.emulateMedia({reducedMotion:'no-preference'})
+  await home(page).hover()
   const rest=page.getByRole('button',{name:'+4',exact:true}),middle=()=>rest.evaluate(b=>{const r=b.getBoundingClientRect();return r.x+r.width/2})
   const was=await middle()
   await rest.hover()
