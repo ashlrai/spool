@@ -4,6 +4,11 @@ Write down what you want and how to tell that it is done. Spool finds someone to
 do it, checks the result and keeps it as a patch. You can add jobs at any time, and
 your files stay as they are until you take a patch.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/queue-dark.webp">
+  <img src="images/queue.webp" alt="The work queue in the app. A chart shows when jobs passed or failed in the last 24 hours. Below it, each job has a row with its status, its writer, what it cost in units and its age.">
+</picture>
+
 ## Your first job
 
 This uses `my-project` and `spool-home` from [Start](start.md). If you merged the
