@@ -281,7 +281,7 @@ fn starter_pool(
         "agy",
         "agy",
         None,
-        &["agy", "--allow-remote", "--model", "gemini-4-neon-low"],
+        &["agy", "--allow-remote", "--model", "gemini-neon"],
         &["HOME"],
     );
     add(
@@ -855,7 +855,7 @@ pub fn init(options: Options) -> Result<Value> {
         let uid = devin_model
             .as_deref()
             .or(devin_preview.as_deref())
-            .unwrap_or("swe-2-1-high");
+            .unwrap_or("swe-high");
         r.command.extend(["--model".into(), uid.into()]);
         if devin_model.is_none() {
             // Keep observing the paid windows. Only the worker whose CLI rechecks
@@ -1077,7 +1077,7 @@ mod tests {
         assert_eq!(r.env, ["HOME"]);
         assert_eq!(
             &r.command[3..],
-            ["agy", "--allow-remote", "--model", "gemini-4-neon-low"]
+            ["agy", "--allow-remote", "--model", "gemini-neon"]
         );
         assert!(r.probe && !r.disabled && r.host.is_none());
         assert_eq!(pool.actions["agy"].writer, "agy");

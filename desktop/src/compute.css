@@ -8,11 +8,7 @@
   font-variant-numeric:tabular-nums;
 }
 .computeView .intro {flex-wrap:wrap}
-.computeShare {display:flex;flex-wrap:wrap;align-items:baseline;gap:12px 24px}
-.computeShare>div {flex:1 1 300px}
-.computeShare h2 {font-size:28px;margin-bottom:8px}
-.computeShare span {white-space:nowrap}
-.computeShare p {font-size:13px}
+.computeView .intro>div:first-child {flex-basis:300px}
 .computeInspect,.computeFacts,.computeWarning {display:flex;align-items:center}
 .computeFleet {border:1px solid var(--rule);border-radius:12px;overflow:hidden}
 .computeGrid {display:grid;grid-template-columns:var(--compute-cols);align-items:center;gap:14px;padding:0 16px}

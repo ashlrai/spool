@@ -3,7 +3,10 @@ mod refresh;
 
 use crate::{
     cores, feedback, hands, health,
-    models::name,
+    models::{
+        name,
+        pick::{self, Pick},
+    },
     outcomes::Costs,
     pace,
     queue::{Queue, notes::Note},
@@ -238,7 +241,7 @@ pub struct Engine<'a> {
 
 /// An action that needs more than this many times as long as the best one goes
 /// after the others. Closer than that, the usual order decides.
-const SLOW: u64 = 2;
+pub(crate) const SLOW: u64 = 2;
 
 /// A small job has at most this much to read, in bytes.
 const SMALL: usize = 48 << 10;
@@ -300,6 +303,39 @@ pub struct Choice {
 /// Everyone an action asks, the writer last.
 pub(crate) fn workers(action: &Action) -> impl Iterator<Item = &String> {
     action.readers.iter().chain([&action.writer])
+}
+
+/// What a person calls an action: the model of who works alone and how hard it thinks.
+/// Its own name where nobody knows that, or where several work together.
+pub(crate) fn called(pool: &Pool, id: &str, ledger: &Ledger) -> String {
+    let action = &pool.actions[id];
+    let row = &name::fleet(pool, ledger)[&action.writer];
+    let known = action.readers.is_empty() && row["exact"] == true;
+    let title = row["title"].as_str().filter(|_| known);
+    title.unwrap_or(id).to_owned()
+}
+
+/// The pool as the plan of a run has it, so that a resume asks the same models. One
+/// that can no longer be asked is left out, and its worker goes on as the pool says.
+pub(crate) fn planned<'a>(
+    pool: &'a Pool,
+    ledger: &Ledger,
+    state: &Path,
+    run: &str,
+) -> Cow<'a, Pool> {
+    let file = run_dir(state, run).map(|dir| dir.join("record.json"));
+    let plan = file.and_then(|file| read::<Record>(&file)).ok();
+    let picks = plan.and_then(|rec| rec.events.first().map(|e| e["detail"]["picks"].clone()));
+    let picks = picks.and_then(|picks| serde_json::from_value::<Map<Pick>>(picks).ok());
+    let mut planned = Cow::Borrowed(pool);
+    if let Some(picks) = picks {
+        for way in pick::open(pool, ledger, now()) {
+            if way.pick.as_ref() == picks.get(way.worker) {
+                way.take(planned.to_mut());
+            }
+        }
+    }
+    planned
 }
 
 /// How the account of this worker is paid.
@@ -444,7 +480,7 @@ impl Engine<'_> {
         )
     }
 
-    fn paid(&self, action: &Action) -> bool {
+    pub(crate) fn paid(&self, action: &Action) -> bool {
         workers(action).any(|key| billing(self.pool, key) == "api")
     }
 
@@ -460,7 +496,7 @@ impl Engine<'_> {
     }
 
     /// Whether it goes before the models that are spare. A paid API does not.
-    fn plan(&self, action: &Action) -> bool {
+    pub(crate) fn plan(&self, action: &Action) -> bool {
         !self.spare(action) && !self.paid(action)
     }
 
@@ -515,25 +551,29 @@ impl Engine<'_> {
 
     // What sets this action apart from the one that would be next.
     fn reason(&self, id: &String, excluded: &Map<String>, ledger: &Ledger, at: u64) -> String {
+        let who = called(self.pool, id, ledger);
         let spare = |id: &String| self.spare(&self.pool.actions[id]);
         if spare(id) && self.planned(excluded) {
-            return format!("{id} takes this small job, which only has to leave less code.");
+            return format!("{who} takes this small job, which only has to leave less code.");
         } else if spare(id) {
-            return format!("{id} steps in because no plan can take this job now.");
+            return format!("{who} steps in because no plan can take this job now.");
         }
         if let Some(first) = self.next(excluded, ledger, at).filter(|first| *first != id) {
-            return format!("{id} has more allowance to use up soon than {first}.");
+            let first = called(self.pool, first, ledger);
+            return format!("{who} has more allowance to use up soon than {first}.");
         }
         let mut others = excluded.clone();
         others.insert(id.clone(), String::new());
         let Some(next) = self.next(&others, ledger, at) else {
-            return format!("Only {id} can start this job now.");
+            return format!("Only {who} can start this job now.");
         };
         let ((late, end, extra), other, units) = self.order(id, ledger, at);
         let ((next_late, next_end, next_extra), _, next_units) = self.order(next, ledger, at);
-        if (late, end) != (next_late, next_end) && !spare(next) {
+        let spare = spare(next);
+        let (id, next) = (who, called(self.pool, next, ledger));
+        if (late, end) != (next_late, next_end) && !spare {
             format!("{id} goes first because its allowance resets soonest.")
-        } else if extra != next_extra || spare(next) {
+        } else if extra != next_extra || spare {
             format!("{id} draws on a plan that is already paid for, {next} does not.")
         } else if !other {
             format!("{id} is the usual first choice.")
@@ -591,13 +631,14 @@ impl Engine<'_> {
         let usual = choice.action.clone();
         let other = if usual == id { *slowest } else { &usual };
         let ((good, quick), (other_good, slow)) = (costs.told(&id), costs.told(other));
+        let (who, other) = (called(pool, &id, ledger), called(pool, other, ledger));
         choice.why = if costs.delivers(&id) {
             format!(
-                "{id} goes first: {good} such jobs succeeded at about {quick} each, {other} {other_good} at about {slow}."
+                "{who} goes first: {good} such jobs succeeded at about {quick} each, {other} {other_good} at about {slow}."
             )
         } else {
             format!(
-                "{id} gets a try first: with {other}, {other_good} such jobs succeeded at about {slow} each."
+                "{who} gets a try first: with {other}, {other_good} such jobs succeeded at about {slow} each."
             )
         };
         choice.policy = hash(&("queue-results-v1", &choice.policy, &costs.evidence, &id))?;
@@ -652,8 +693,10 @@ impl Engine<'_> {
             work: costs.ms[id],
             until: at + still.div_ceil(1000),
             why: format!(
-                "Waits for {id}, which is busy but should deliver in about {}, sooner than {free}, which is free: {good} such jobs succeeded at about {slow} each.",
-                long(done)
+                "Waits for {}, which is busy but should deliver in about {}, sooner than {}, which is free: {good} such jobs succeeded at about {slow} each.",
+                called(self.pool, id, ledger),
+                long(done),
+                called(pool, free, ledger)
             ),
         }))
     }
@@ -673,6 +716,7 @@ impl Engine<'_> {
         if !self.spare(own) {
             return Ok(None);
         }
+        let who = called(pool, &choice.action, ledger);
         let group = |key: &String| &pool.resources[key].group;
         let waits = |key: &String, work, why| {
             Ok(Some(Waits {
@@ -696,16 +740,13 @@ impl Engine<'_> {
         if let Some((plan, a)) = plans.min_by_key(|(id, _)| self.order(id, ledger, at)) {
             let work = costs.map_or(0, |costs| costs.ms[plan]);
             let why = format!(
-                "Waits for {plan}, which is only busy. {} steps in when no plan can take the job.",
-                choice.action
+                "Waits for {}, which is only busy. {who} steps in when no plan can take the job.",
+                called(pool, plan, ledger)
             );
             return waits(&a.writer, work, why);
         }
         if self.crowded(own, at) {
-            let why = format!(
-                "Waits until the computer of {} has room for it.",
-                choice.action
-            );
+            let why = format!("Waits until the computer of {who} has room for it.");
             return waits(&own.writer, 0, why);
         }
         Ok(None)
@@ -926,7 +967,10 @@ impl Engine<'_> {
         Ok(Choice {
             why: match (pin, &compute) {
                 (Some(pin), _) => format!("{name} {pin}."),
-                (_, Some(_)) => format!("{name} runs on the least busy computer."),
+                (_, Some(_)) => format!(
+                    "{} runs on the least busy computer.",
+                    called(pool, &name, ledger)
+                ),
                 _ => self.reason(&name, &excluded, ledger, at),
             },
             policy: if let Some(evidence) = &compute {
@@ -1513,6 +1557,13 @@ impl Engine<'_> {
         }
         if let Some(best) = c.best {
             plan["best"] = json!(best);
+        }
+        let workers = self.pool.resources.iter();
+        let picks: Map<_> = workers
+            .filter_map(|(id, r)| Some((id.clone(), r.pick.as_ref()?)))
+            .collect();
+        if !picks.is_empty() {
+            plan["picks"] = json!(picks);
         }
         record.event(dir, "plan", plan)?;
         Ok(record)

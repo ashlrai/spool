@@ -274,6 +274,13 @@ decides who gets the next one:
   that agent takes much longer than usual, the free one gets the job after all.
 - **What failed its check goes to the best.** In all-in mode, whoever does best at such
   jobs alone gets the next attempt, if a call costs no more than one of the first agent.
+- **An agent goes on with the model that did best.** This holds for one whose command names
+  no exact model: none at all, or a family such as `opus` or `gemini-neon`. It keeps to the
+  models and efforts that its tool lists. One in `pool.json` such as `gpt-6.2-sol` stays.
+- **One such job in 20 tries something new**, such as a model that came out today. It
+  changes one thing at a time: the model, or the effort by one step. Judging and other
+  urgent jobs are left out. After 5 tries Spool compares, and what takes more than twice
+  as long as the best gets no more. After 20 tries it counts like everything else.
 
 A job went well when its check passed. In a [loop of improvements](improve.md) its change
 must not have broken the project either, and each language is a `family` of its own.
@@ -285,7 +292,8 @@ back, and an attempt that already had help from a failed check. An agent counts 
 and model. A new model begins anew, another limit in the pool changes nothing. An agent
 that got the longer jobs of a `family` still looks slower than it is.
 
-**Why** in `spool queue status ID` says in one sentence what decided. **Learned** there
+**Why** in `spool queue status ID` says what decided, with the model and its effort: what
+gets a try, or what took over and how it did before and after. **Learned** there
 means that somebody went after the others for being slow. The history stays on this
 computer.
 

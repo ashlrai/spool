@@ -208,9 +208,9 @@ function History({rows,latest,forecast}:{rows:ComputeSample[];latest:boolean;for
 function Work({share,busy,onCores}:{share:Share;busy:boolean;onCores:(cores:number)=>void}){
   const {cores_in_use:used,cores_allowed:allowed,cores_left:left}=share
   const all=allowed+left,usual=all-Math.floor(all/4)
-  return <section className="computeShare" aria-label="What Spool uses">
-    <div><h2>Spool uses {used} of {count(allowed,'core')}{left>0&&<>, <span>{left} {left===1?'stays':'stay'} yours</span></>}</h2>
-      <p>For checks and builds on this computer.{share.work_waits&&' Some wait until there is room.'} What you do yourself goes first.</p></div>
+  return <section className="intro" aria-label="What Spool uses">
+    <div><p className="lead">Spool uses {used} of {count(allowed,'core')}{left>0&&`, ${left}\u00a0${left===1?'stays':'stay'}\u00a0yours`}</p>
+      <p>For checks and builds here.{share.work_waits&&' Some wait until there is room.'} What you do yourself goes first.</p></div>
     <select aria-label="Cores that Spool may use" disabled={busy} value={allowed===usual?0:allowed} onChange={e=>onCores(Number(e.target.value))}>
       {Array.from({length:all},(_,i)=>i+1).map(n=>
         <option key={n} value={n===usual?0:n}>{count(n,'core')}{n===usual&&', as usual'}</option>)}
