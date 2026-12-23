@@ -295,7 +295,8 @@ def main():
     app.spool, app.pool = pins.pin(app.spool, "spool"), pins.pin(app.pool, "pool")
     seen = {}
     missions = [Mission(path, pins, seen) for path in app.mission]
-    require(len({m.path for m in missions}) == len(missions))
+    if len({m.path for m in missions}) != len(missions):
+        cli.error("mission")
     while True:
         time.sleep(app.interval)
         pins.check()

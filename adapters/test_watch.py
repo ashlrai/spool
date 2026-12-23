@@ -258,6 +258,23 @@ class WatchTests(unittest.TestCase):
                 )
         self.assertFalse(self.calls.exists())
 
+    def test_duplicate_mission_option_is_explained(self):
+        alias = self.root / "alias.json"
+        alias.symlink_to(self.mission)
+        for duplicate in (self.mission, alias):
+            with self.subTest(duplicate=duplicate.name):
+                (refusal,) = self.once("--mission", duplicate, code=2)
+                self.assertEqual(
+                    refusal,
+                    dict(
+                        version=1,
+                        event="refused",
+                        reason="invalid_options",
+                        action="run watch --help, correct the options, then restart watch",
+                    ),
+                )
+        self.assertFalse(self.calls.exists())
+
     def test_undecodable_mission_is_named(self):
         for text in ('{"version": 1,', "[]", '{"version": 2}', '{"PRIVATE": 1}'):
             with self.subTest(text=text):
