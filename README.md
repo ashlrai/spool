@@ -89,7 +89,7 @@ change.
 **It knows what you have.** Every agent, account, model and computer is on one
 map, with what it can do, what it costs and [what is left of it](docs/usage.md).
 
-**It hands out the work.** A job goes to whoever suits it and is free. When a
+**It hands out the work.** A job goes to whoever suits it and has room. When a
 plan runs dry or an agent gives up, [the next one takes
 over](docs/all-in.md#what-a-handoff-preserves) with what was found so far. It can
 [go on until you say stop](docs/queue.md#keep-it-running), also after a restart. Four
@@ -154,5 +154,6 @@ Agents write most of Spool, and what is left of your plan can help. Tell your ag
 It takes an issue that is
 [ready for an agent](https://github.com/ashlrai/spool/issues?q=is%3Aopen+label%3A%22agent+ready%22),
 as [AGENTS.md](AGENTS.md) says. [CONTRIBUTING.md](CONTRIBUTING.md) is for people.
+[`spool contribute`](docs/contribute.md) lends your agents to any project that offers such issues.
 
 [MIT](LICENSE), by [Ashlr.AI](https://github.com/ashlrai)

@@ -171,9 +171,11 @@ jobs:
           codesign --verify --strict "$CLI"
           codesign --verify --deep --strict "$APP"
         working-directory: target/release-checkout/desktop
-      - name: Sign and notarize the Mac app if the maintainer has added the secrets
-        if: runner.os == 'macOS' && inputs.tag
+      # Without a tag there is no environment and so no secret. That signs with a key of its own.
+      - name: Sign the Mac app with what the maintainer has added
+        if: runner.os == 'macOS'
         env:
+          SPOOL_SIGNING_KEY: ${{ secrets.SPOOL_SIGNING_KEY }}
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}

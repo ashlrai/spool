@@ -60,6 +60,12 @@ pub struct Look {
     /// that out, and the window remembers it for a while too.
     pub checked: Value,
     pub view: View,
+    /// What waits for the person, whether the engine has something new to say
+    /// about it, and what the notification stands for that is on the screen.
+    /// Nobody knows either before the first look.
+    pub waits: Option<Vec<String>>,
+    pub news: bool,
+    pub shown: Option<Vec<String>>,
 }
 impl Default for Look {
     fn default() -> Self {
@@ -68,6 +74,9 @@ impl Default for Look {
             alone: false,
             checked: Value::Null,
             view: only("No factory is open"),
+            waits: None,
+            news: false,
+            shown: None,
         }
     }
 }
@@ -366,6 +375,11 @@ impl Bridge {
                     look.checked = report["workers"].clone();
                 }
                 look.view = view(report, &look.checked, trusted);
+                let inbox = &report["inbox"];
+                let waits = inbox["entries"].as_array().into_iter().flatten();
+                let ids = waits.map(|entry| text(&entry["id"]).to_owned());
+                look.waits = Some(ids.collect());
+                look.news = inbox["tell"]["news"] == true;
             }
             // The queue can still be read when only a live check failed.
             Err(_) if live => {}

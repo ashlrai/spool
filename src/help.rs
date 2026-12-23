@@ -27,11 +27,11 @@ const GROUPS: [(&str, &str); 9] = [
     ("Talk", "lead team teammates ask words"),
     (
         "Resources",
-        "usage pool providers models integrations offers topology browser hands",
+        "usage credit pool providers models integrations offers topology browser hands",
     ),
     (
         "Improve",
-        "improve check prove news upkeep changelog experiment cycle community",
+        "improve check prove news upkeep changelog experiment cycle community contribute",
     ),
     ("Keys and accounts", "vault account as"),
     ("Computers", "compute storage peer"),
@@ -439,6 +439,7 @@ spool inbox answer held-first 1
 spool inbox answer question-0a1b2c3d4e5f "Keep the old name"
 spool inbox always held
 spool inbox always held --off
+spool inbox tell --about stops --quiet 22:00-07:00
 spool activity
 spool activity --minutes 60
 spool factories
@@ -494,6 +495,7 @@ spool words remove Ashlr.AI
 spool usage
 spool usage --table --refresh
 spool usage --refresh --watch 120
+spool credit anthropic --left 180 --of 200 --ends 2030-01-20 --monthly
 spool pool
 spool pool --off codex
 spool pool --on codex
@@ -567,6 +569,7 @@ spool community prompt alias-3
 spool community prepare alias-3 pilot --practice
 spool community check case.json
 spool community export first --out replay.json
+spool contribute OWNER/REPO -- python3 -m unittest
 spool vault set OPENAI_API_KEY
 spool vault run -- claude
 spool vault list

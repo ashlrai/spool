@@ -152,6 +152,14 @@ env -i HOME="$HOME" PATH="$PATH" USER="$USER" claude auth status
 
 An API key has [workers of its own](providers.md#api-credits).
 
+### Work without a reading
+
+`"estimate": true` in an `observed` window lets work go on while nobody can read it. Until
+the known reset, Spool counts on from the last reading. After that it takes the limit for
+full, until the provider says that it is used up. Spool allows this only for a group with
+`"billing": "subscription"`, and it cannot see whether such a plan charges for extra usage.
+So turn that off at the provider first.
+
 ## When a limit comes back early
 
 Some plans give capacity back before the time is up. Without your permission Spool
@@ -200,9 +208,36 @@ within the hour. Until then Spool takes the week for used up.
 
 ## Credits that expire
 
-OpenAI and Anthropic give credits with an end date. Spool reads the grant that ends
-first and counts what is left of that one. It does not add grants up. When one is used
-up, the next one takes over only if a fresh reading shows the old one at zero.
+OpenAI and Anthropic give credits with an end date, and offer no way to ask for what is
+left. Look on [Anthropic's](https://platform.claude.com/spending/billing) or
+[OpenAI's page](https://platform.openai.com/settings/organization/billing/credit-grants) and
+tell Spool once:
+
+```sh
+spool credit anthropic --left 180 --of 200 --ends 2030-01-20 --monthly
+spool credit openai --left 0 --of 300 --ends 2030-02-01
+spool credit anthropic --left 180 --of 200 --ends 2030-01-20 --monthly \
+  --blocked-until 2030-01-01 --because "its own spending limit"
+```
+
+- `--ends` is the last day. Spool stops when that day begins in UTC. For a time, write it
+  in UNIX seconds. If there are several credits, name the one that ends first.
+- `--monthly` says that a new one comes when this one ends. Then its row in the pool says so,
+  until you enter it.
+- `--blocked-until` is for a page that says you reached a limit of the organization. Until
+  then no call goes there, also if there is credit.
+
+From then on Spool takes off what its own calls cost at the prices of the provider, and
+says "about". It cannot see what other programs use. Say it again whenever you look.
+
+A call goes out only if the credit covers the most that it can cost, which is all the text
+it may have and the longest answer. What it did not need comes back when it ends. Spool
+also needs [the key](providers.md#api-credits) and a worker of the group. The credit that
+ends first is used first, like any other limit.
+
+A reader in Chrome can [read the same page](browser.md) instead. It takes the grant that ends
+first and does not add grants up. When one is used up, the next one takes over only if a
+fresh reading shows the old one at zero.
 
 Check that your key belongs to the organization on the page, because Spool cannot see
 that. When the credits are gone, the provider may charge your card. Set a hard limit
@@ -222,14 +257,15 @@ python3 -I screen_usage.py devin --map weekly=devin-max-week --host studio
 
 `--host` reads it on another computer, by the name that `ssh` has for it. Devin starts in
 the empty folder that it trusts there, `~/spool-home/devin` or the one after `--folder`.
-To let Spool do this, put the command under `collectors`, as in
-[your own source](#your-own-source), and add `HOME` to its `env`, for another computer also
-`SSH_AUTH_SOCK`. If a new version of a tool shows it in another way, the last reading counts
-until it is too old, and `spool usage --refresh` says why.
+A new pool has these commands with `--track grok-cli` and `devin-max-cli`. In another one,
+put them under `collectors`, as in [your own source](#your-own-source), with
+`"every_seconds": 600`. Add `HOME` to `env`, and `SSH_AUTH_SOCK` for another computer. If a
+new version of a tool shows it in another way, the last reading counts until it is too old,
+and `spool usage --refresh` says why.
 
 ## Devin from another source
 
-Models that are free on your plan need no reading. If you have an exact source of your own
+Models that Devin lists as free on your plan need no reading. If you have an exact source of your own
 for the others, pass it on, in the folder of a pool made with `--track devin-pro` or
 `devin-max`. This shows the form, with an old example that gives no capacity:
 
@@ -270,6 +306,9 @@ and all windows of a source come from the same one. If it fails, its windows giv
 until the next good reading. If it only takes too long or ends with exit code 75, the
 last reading counts until it is `max_age_seconds` old. Numbers from elsewhere go in the
 same form to `spool observe`.
+
+With `every_seconds`, Spool asks a slow source only once in that time and repeats its last
+answer until then. `max_age_seconds` of its windows has to be longer.
 
 A source that has no reading ends with an error and can say why. `spool usage --refresh`
 shows that sentence, and nothing else that a source writes:

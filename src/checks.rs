@@ -841,7 +841,9 @@ impl Kept {
         unreachable!()
     }
 
-    /// The folders that were last laid out more than two days ago.
+    /// The folders nobody laid out for two days. All but the first of a group are from a
+    /// time when several were in use at once, and go after two hours, as in
+    /// adapters/storage.py.
     fn unused(memory: &Path) -> Vec<PathBuf> {
         let inside = |at: &Path| -> Vec<PathBuf> {
             let items = fs::read_dir(at).into_iter().flatten().flatten();
@@ -855,7 +857,8 @@ impl Kept {
             let last = if list.exists() { list } else { lock };
             let at = last.metadata().and_then(|m| m.modified()).ok();
             let age = at.and_then(|at| at.elapsed().ok()).unwrap_or_default();
-            dir.is_dir() && age.as_secs() > 2 * DAY
+            let first = dir.ends_with("0");
+            dir.is_dir() && age.as_secs() > if first { 2 * DAY } else { 2 * 3600 }
         });
         found
     }
