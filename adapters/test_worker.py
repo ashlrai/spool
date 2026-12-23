@@ -211,9 +211,8 @@ def claude_shape_cases():
     init, reply, result = claude_completed("PRIVATE_STDERR")
     message = reply["message"]
     yield "event_shape", [init, {}, reply, result]
-    yield "event_kind", [init, dict(type="PRIVATE_KIND"), reply, result]
-    yield "event_system_status", [init, dict(type="system", subtype="status"), reply, result]
-    yield "event_system_other", [init, dict(type="system", subtype="PRIVATE_SUBTYPE"), reply, result]
+    yield "event_kind", [init, dict(type="user", message="PRIVATE_KIND"), reply, result]
+    yield "event_system_other", [init, dict(init), reply, result]
     yield "event_retry", [init, reply, dict(type="system", subtype="api_retry"), result]
     yield "event_rate_status", [
         init, dict(type="rate_limit_event", rate_limit_info=dict(status="PRIVATE_STATUS")), reply, result
@@ -529,6 +528,8 @@ Path.home().joinpath("asked").write_text(sys.argv[sys.argv.index("--model") + 1]
                     response=json.dumps(ANSWER), usage=dict(total_tokens=123))
         final = dict(event="result", result=data)
         self.assertEqual(parse([user, done, final]), (data["response"], 123))
+        display = dict(event="PRIVATE_KIND")
+        self.assertEqual(parse([display, user, display, done, display, final]), (data["response"], 123))
         for bad in (
             [user, done], [user, final], [done, final], [user, user, done, final],
             [user, done, final, final], [user, done, final, done],
@@ -546,6 +547,7 @@ Path.home().joinpath("asked").write_text(sys.argv[sys.argv.index("--model") + 1]
     def test_agy_replacements_after_strict_handshake(self):
         self.fake_cli("agy", """
 import json, os, sys
+print(json.dumps(dict(event="redraw")), flush=True)
 print(json.dumps(dict(event="init",conversation_id="c",init=dict(
     cwd=os.getcwd(), model="gemini-4-test", permission_mode="strict"))), flush=True)
 prompt = json.loads(sys.stdin.readline())["message"]["content"]
@@ -860,7 +862,6 @@ sys.exit({code})
             ("init_policy", [dict(init, mcp_servers=["x"]), reply, result]),
             *claude_shape_cases(),
             ("event_shape", [init, "null", reply, result]),
-            ("event_kind", [init, dict(type="user"), reply, result]),
             ("event_kind", [init, reply, result, result]),
             ("event_parent", [init, dict(reply, agent_id="PRIVATE_AGENT"), result]),
             ("event_error_flags", [init, dict(reply, message=dict(message, is_error=True)), result]),
@@ -958,10 +959,25 @@ sys.exit({code})
         for progress in (claude_progress(), claude_progress(1, 0, 0)):
             self.expect_stopped(self.invoke_claude_stream([init, progress, *rest]), "terminal")
 
-    def test_an_unknown_event_is_no_pause_even_before_a_quota_refusal(self):
+    def test_lines_for_a_display_cost_no_answer_and_no_pause(self):
+        # Claude Code 2.1.355 writes the first two of these, the first one before "init".
+        redraw = dict(type="system", subtype="ui_invalidate", event="ui.render")
+        status = dict(type="system", subtype="status", status="requesting")
+        unknown = dict(type="system", subtype="PRIVATE_SUBTYPE"), dict(type="PRIVATE_KIND")
+        init, reply, result = claude_completed(json.dumps(REPLACEMENT))
+        for stream in (
+            [redraw, init, reply, result], [redraw, redraw, init, status, reply, redraw, result, redraw],
+            [*unknown, init, *unknown, reply, *unknown, result, *unknown], [init, *[claude_progress()] * 400, reply, result],
+        ):
+            self.expect_ok(self.invoke_claude_stream(stream, code=0, replace=True), tokens=21)
+        self.expect_stopped(self.invoke_claude_stream([redraw, dict(init, tools=["x"]), reply, result], code=0), "init_policy")
+        self.expect_stopped(self.invoke_claude_stream([redraw, reply, result], code=0), "init_policy")
+        self.expect_stopped(self.invoke_claude_stream([redraw, status], code=0), "stream_decode")
+        # A refusal at the limit is a pause only while nothing says that more happened.
         init, *rest = claude_refusal()
-        unknown = dict(type="system", subtype="PRIVATE_SUBTYPE")
-        self.expect_stopped(self.invoke_claude_stream([init, unknown, *rest], code=1), "event_system_other")
+        self.expect_pause(self.invoke_claude_stream([redraw, init, status, *rest]))
+        for line in unknown:
+            self.expect_stopped(self.invoke_claude_stream([redraw, init, line, *rest]), "terminal")
 
     def test_a_missing_agent_a_deadline_and_too_much_output_say_so(self):
         args = ("claude", "--allow-remote", "--quota-events")
