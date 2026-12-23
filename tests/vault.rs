@@ -1143,3 +1143,39 @@ fn an_ambient_ssh_askpass_does_not_reach_an_account() {
     command.env("SSH_ASKPASS", "/tmp/other-askpass");
     assert_eq!(text(command.output().unwrap()), "[]\n");
 }
+
+#[test]
+fn a_key_set_again_unchanged_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let list = home.join("config/spool/vault.json");
+    let stored = home.join("config/spool/vault/MY_KEY");
+    // Each write puts a new file in place of the old one.
+    let inodes = || {
+        (
+            fs::metadata(&list).map(|m| m.ino()).ok(),
+            fs::metadata(&stored).map(|m| m.ino()).ok(),
+        )
+    };
+    let mut list_writes = 0;
+    let mut value_writes = 0;
+    for _ in 0..20 {
+        let before = inodes();
+        keep(home, &["MY_KEY", "--for", "a.dev"], KEY);
+        let after = inodes();
+        if after.0 != before.0 {
+            list_writes += 1;
+        }
+        if after.1 != before.1 {
+            value_writes += 1;
+        }
+    }
+    assert_eq!((list_writes, value_writes), (1, 1));
+    // A real change to the value or hosts is still written.
+    let before = inodes();
+    keep(home, &["MY_KEY", "--for", "b.dev"], KEY);
+    assert_ne!(inodes().0, before.0);
+    let before = inodes();
+    keep(home, &["MY_KEY", "--for", "b.dev"], "sk-real-9876543210");
+    assert_ne!(inodes().1, before.1);
+}

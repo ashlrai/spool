@@ -307,6 +307,11 @@ impl Vault {
     }
 
     fn put(&mut self, name: &str, value: &str, hosts: Vec<String>) -> Result<()> {
+        if self.list.keys.get(name).is_some_and(|k| k.hosts == hosts)
+            && self.value(name).ok().as_deref() == Some(value)
+        {
+            return Ok(());
+        }
         // Cut short after the value, the list must not send it to the old hosts.
         let old = self
             .list
