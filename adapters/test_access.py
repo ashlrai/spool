@@ -172,6 +172,20 @@ class Readiness(unittest.TestCase):
             with patch.object(access, "run", side_effect=[(0, VERSIONS["devin"]), (0, wrong)]):
                 self.assertEqual(access.inspect("devin", 100), UNSUPPORTED)
 
+    def test_only_devin_help_is_scanned_for_capital_headings(self):
+        text = "Usage: codex [OPTIONS]\nCommands:\n  login  Sign in"
+        substitutions = []
+        real = access.re.sub
+
+        def substitute(pattern, repl, string, count=0, flags=0):
+            substitutions.append(pattern)
+            return real(pattern, repl, string, count=count, flags=flags)
+
+        with patch.object(access, "WINDOWS", False), \
+                patch.object(access.re, "sub", side_effect=substitute):
+            self.assertTrue(access.advertised(text, "codex", "login"))
+        self.assertEqual(len(substitutions), 0)
+
     def test_each_probe_starts_in_an_empty_folder(self):
         self.stub("codex")
         steps = iter([VERSIONS["codex"], "Usage: codex\nCommands:\n  login  Sign in",
