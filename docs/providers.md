@@ -108,8 +108,8 @@ when it comes back. An account that is blocked for another reason gets none.
 ### Antigravity
 
 Spool reads the five-hour and the weekly limit of the **Gemini Models** group and
-starts with `gemini-4-neon-low`. You can name another Gemini model of that group
-in `pool.json`. `python3 -I usage.py agy --inventory --fetch` lists all groups.
+starts with the newest `gemini-neon`. You can name another Gemini model of that group
+in `pool.json`, with its version or without. `python3 -I usage.py agy --inventory --fetch` lists all groups.
 The worker switches off paid credits, commands, files and links for its session.
 
 ### Devin
@@ -122,8 +122,8 @@ spool init my-devin --all-in --track devin-max --connect devin \
   --devin-workspace /absolute/path/to/empty-folder
 ```
 
-This uses SWE High, which is free on some plans. Before every prompt the worker
-asks the signed-in CLI whether that exact model is still free, and declines the
+This uses the newest `swe-high`, which is free on some plans. Before every prompt the
+worker asks the signed-in CLI whether that exact model is still free, and declines the
 job if not. Two other ways:
 
 - `--devin-model UID` uses a model that counts against your plan. Spool then needs

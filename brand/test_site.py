@@ -53,9 +53,13 @@ unittest.addModuleCleanup(ROOM.cleanup)
 REPO = Path(ROOM.name).resolve() / "repo"
 for part in ("site", "docs", "skills/spool"):
     shutil.copytree(ROOT / part, REPO / part, ignore=shutil.ignore_patterns("out"))
-for part in ("README.md", "desktop/src/markdown.mjs"):
+for part in ("README.md", "CHANGELOG.md", "desktop/src/markdown.mjs"):
     (REPO / part).parent.mkdir(parents=True, exist_ok=True)
     shutil.copy(ROOT / part, REPO / part)
+# One version is not out yet, and there were many before.
+LOG = (ROOT / "CHANGELOG.md").read_text().replace("\n## v", "\n## v99.0.0 (2030-01-01)\n\nNot yet.\n\n## v", 1) + "".join(
+    f"\n## v0.0.{n} (2025-01-01)\n\n[Gone](https://github.com/ashlrai/spool/blob/v0.0.{n}/docs/gone.md).\n" for n in range(40, 0, -1))
+(REPO / "CHANGELOG.md").write_text(LOG)
 
 
 def change(day, name, more, title):
@@ -136,7 +140,7 @@ class Site(unittest.TestCase):
                     self.leads_somewhere(attrs["content"], page)
 
     def test_every_page_says_what_it_is(self):
-        self.assertEqual(len(LISTED), len(list((ROOT / "docs").glob("*.md"))) + 2)
+        self.assertEqual(len(LISTED), len(list((ROOT / "docs").glob("*.md"))) + 3)
         for words in ("title", "about"):
             found = {}
             for address, page in LISTED.items():
@@ -163,7 +167,8 @@ class Site(unittest.TestCase):
             self.assertEqual(twin, "/index.md" if address == "/" else f"{address}.md")
             text = (OUT / twin[1:]).read_text()
             self.assertTrue(text.startswith(f"> Every page of Spool: {OURS}/llms.txt\n\n"), twin)
-            self.assertIn(text.split("\n\n", 1)[1], full)
+            # What was new once is no help with what is there now.
+            self.assertEqual(text.split("\n\n", 1)[1] in full, address != "/changelog", twin)
             if address not in ("/", "/docs"):
                 self.assertIn(f"]({OURS}{twin})", lists)
             self.assertNotIn("<picture>", text)
@@ -183,6 +188,29 @@ class Site(unittest.TestCase):
         self.assertIn(f"{round(len(full) / 1000)} KB", lists)
         for link in re.findall(r"https://[^\s)>\"'`]+", lists):
             self.leads_somewhere(link.rstrip(".,"), HOME)
+
+    def test_the_changelog_has_the_versions_that_are_out(self):
+        page, feed = PAGES["/changelog"], ElementTree.parse(OUT / "changelog.atom").getroot()
+        out = re.findall(r"^## (v[\d.]+) \((.*)\)$", LOG, re.M)
+        while out[0][0] != f"v{RELEASE['version']}":
+            out.pop(0)
+        out = out[:30]
+        self.assertEqual([name for name in page.ids if name[0] == "v"], [version for version, _ in out])
+        self.assertEqual(page.times, [(day, f"{datetime.fromisoformat(day):%B %-d, %Y}") for _, day in out])
+        self.assertIn('<h3>New</h3>', page.source)
+        # A link leads to the page as it is today, or to where it was.
+        self.assertIn('<a href="/docs/phone">How to connect a phone</a>', page.source)
+        self.assertIn(f'<a href="{HUB}/blob/v0.0.40/docs/gone.md">Gone</a>', page.source)
+        name = "{http://www.w3.org/2005/Atom}"
+        rows = [[row.find(name + part) for part in ("id", "title", "updated", "link", "content")] for row in feed.iter(f"{name}entry")]
+        self.assertEqual([(at.text, title.text, updated.text) for at, title, updated, _, _ in rows],
+                         [(f"{OURS}/changelog#{version}", f"Spool {version}", f"{day}T00:00:00Z") for version, day in out])
+        for at, _, _, link, text in rows:
+            self.assertEqual((link.get("href"), text.get("type")), (at.text, "html"))
+            self.assertRegex(text.text, "^\\s*<p>")
+            self.assertNotIn('href="/', text.text)
+        self.assertEqual(feed.find(name + "updated").text, rows[0][2].text)
+        self.assertEqual([a["href"] for a in page.all("link") if a.get("type") == "application/atom+xml"], ["/changelog.atom"])
 
     def test_agents_find_the_skill(self):
         folder = OUT / ".well-known/agent-skills"
@@ -234,7 +262,7 @@ class Site(unittest.TestCase):
             self.assertIn(f"  {logo}.svg ", (SITE / "systems/NOTICE.txt").read_text())
         sizes = [round(file["size"] / 1e6) for file in RELEASE["apps"].values()]
         day = datetime.fromisoformat(RELEASE["date"])
-        self.assertIn(f"Version {RELEASE['version']}, {day:%B} {day.day}, {day.year}, {min(sizes)} to {max(sizes)} MB.", text)
+        self.assertIn(f">Version {RELEASE['version']}</a>, {day:%B} {day.day}, {day.year}, {min(sizes)} to {max(sizes)} MB.", text)
 
     def test_the_first_start_is_told_as_it_is(self):
         self.assertIn("then <a href=\"https://support.apple.com/en-us/102445\">Open Anyway</a>", HOME.source)
@@ -307,7 +335,7 @@ class Site(unittest.TestCase):
             done = subprocess.run(["sh", "-c", config["ignoreCommand"]], cwd=REPO / "site", stderr=subprocess.DEVNULL,
                                   env=ENV | {"VERCEL_GIT_PREVIOUS_SHA": before}, check=False)
             self.assertEqual(done.returncode, 0 if skips else 1, before)
-        for name in ("README.md", "docs", "skills", "desktop/src/markdown.mjs"):
+        for name in ("README.md", "CHANGELOG.md", "docs", "skills", "desktop/src/markdown.mjs"):
             self.assertIn(f" ../{name}", config["ignoreCommand"])
 
     def test_nothing_comes_from_another_server(self):

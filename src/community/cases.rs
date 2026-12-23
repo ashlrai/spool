@@ -3,7 +3,7 @@
 use crate::{
     Permissions, checks,
     engine::Engine,
-    outcomes::History,
+    outcomes::{self, History},
     pace,
     quota::Usage,
     spec::{Map, Pool},
@@ -647,9 +647,10 @@ fn job([a, b, c, d]: Numbers, changed: bool) -> Result<[u64; 2]> {
         ("a", minutes(u64::from(a) + u64::from(changed)), c),
         ("b", minutes(b.into()), d),
     ];
-    let history = History::passed(&pool, "job", 0, tries);
-    let costs = history.costs(&pool, "job", 0).context("no recent try")?;
     let ledger = Ledger::default();
+    let ways = outcomes::ways(&pool, &ledger);
+    let history = History::passed(&ways, "job", 0, tries);
+    let costs = history.costs(&ways, "job", 0).context("no recent try")?;
     let mut choice = engine.choose_on(None, None, false, &ledger, &mut Map::new(), 0)?;
     ensure!(
         choice.action == "a",

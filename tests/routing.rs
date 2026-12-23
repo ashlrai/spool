@@ -18,7 +18,7 @@ from pathlib import Path
 root, name = Path(__file__).parent, sys.argv[1]
 job = json.load(sys.stdin)['goal'].splitlines()[0]
 with (root/'calls').open('a') as log:
-    log.write(job + ' ' + name + '\n')
+    log.write(' '.join([job, *sys.argv[1:]]) + '\n')
 end = time.monotonic() + 15
 while any((root/h).exists() for h in ('hold', 'hold-'+job)) and time.monotonic() < end:
     time.sleep(0.02)
@@ -662,4 +662,95 @@ fn whoever_does_best_comes_next_when_somebody_gives_no_answer() {
     f.add("one");
     f.json(&[&WORK[..], &["--all-in"]].concat());
     assert_eq!(f.calls(), "one flaky\none quick\n");
+}
+
+/// Codex without a model in the pool. Its tool lists these and takes the first.
+fn codex(models: &[&str]) -> Fleet {
+    let f = Fleet::new(&["codex"]);
+    list(&f, models);
+    f
+}
+
+fn list(f: &Fleet, models: &[&str]) {
+    let offer = |id: &&str| json!({"model":id,"effort":"low","efforts":["low"]});
+    let mut all = json!({"default":offer(&models[0])});
+    for id in models {
+        all[id] = offer(id);
+    }
+    let ledger = json!({"spent":{},"pending":{},"listed":{"codex":{"at":now(),"models":all}}});
+    fs::create_dir_all(f.root().join(".spool")).unwrap();
+    fs::write(f.root().join(".spool/capacity.json"), ledger.to_string()).unwrap();
+}
+
+const SOL: (&str, u64, bool) = ("codex gpt-6.2-sol low", 60, true);
+const ASTRA: (&str, u64, bool) = ("codex gpt-6.3-astra low", 10, true);
+
+#[test]
+fn a_worker_without_a_model_works_with_what_did_best() {
+    for gone in [false, true] {
+        let f = codex(&["gpt-6.2-sol", "gpt-6.3-astra"]);
+        f.remember(&[SOL, ASTRA].repeat(5));
+        fs::write(f.root().join("twice"), "").unwrap();
+        f.add_slow_check("one", 2);
+        fs::write(f.root().join("hold-wrong"), "").unwrap();
+        let args = [&WORK[..], &["--all-in"]].concat();
+        let mut work = f.command(&args).stdout(Stdio::null()).spawn().unwrap();
+        f.wait("saw-wrong");
+        f.json(&["queue", "stop", "--checkpoint"]);
+        fs::remove_file(f.root().join("hold-wrong")).unwrap();
+        assert!(work.wait().unwrap().success());
+        let first = "one codex --model gpt-6.3-astra --effort low\n";
+        assert_eq!(f.calls(), first);
+        let job = f.json(&["queue", "status", "one"]);
+        assert_eq!(
+            job["why"],
+            "Only GPT-6.3-Astra low can start this job now. It took over from GPT-6.2-Sol low: \
+             5 of 5 such jobs succeeded at about 10 s each, before that 5 of 5 at about 60 s."
+        );
+        // The job goes on as it was planned, whatever the results say now. Only what the
+        // tool has no more is replaced by what it takes itself.
+        f.remember(&[SOL].repeat(5));
+        if gone {
+            list(&f, &["gpt-6.2-sol"]);
+        }
+        f.json(&args);
+        let second = if gone { "one codex\n" } else { first };
+        assert_eq!(f.calls(), [first, second].concat());
+        assert_eq!(f.json(&["queue", "status", "one"])["status"], "verified");
+    }
+}
+
+#[test]
+fn a_new_model_gets_one_job_in_twenty() {
+    let f = codex(&["gpt-6.2-sol", "gpt-6.3-astra"]);
+    f.remember(&[SOL].repeat(5));
+    // The name decides, so this one is always drawn, but not when somebody waits for it.
+    for (id, priority) in [("new-8", "0"), ("new-9", "0"), ("new-12", "1")] {
+        f.mission(id);
+        f.json(&["queue", "add", "m.json", "--id", id, "--priority", priority]);
+    }
+    f.json(&WORK);
+    let calls = f.calls();
+    let mut calls: Vec<_> = calls.lines().collect();
+    calls.sort_unstable();
+    let new = "new-8 codex --model gpt-6.3-astra --effort low";
+    assert_eq!(calls, ["new-12 codex", new, "new-9 codex"]);
+    let job = f.json(&["queue", "status", "new-8"]);
+    assert_eq!(
+        job["why"],
+        "GPT-6.3-Astra low gets a try, like one such job in 20. This is its first."
+    );
+    // It counts for what was asked.
+    let results = fs::read_to_string(f.root().join(".spool/queue/results.jsonl")).unwrap();
+    let ways = |job: &str| -> Vec<Value> {
+        let lines = results
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap());
+        lines
+            .filter(|line| line["job"] == job)
+            .map(|line| line["way"].clone())
+            .collect()
+    };
+    assert_eq!(ways("new-8"), [ASTRA.0]);
+    assert_eq!(ways("new-9"), [SOL.0]);
 }

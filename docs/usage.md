@@ -12,10 +12,18 @@ spool usage --refresh
 ```
 
 ```text
+At this pace 20% of Codex's week would expire on Sunday at 10 AM.
+
 Window             Used      Left  Units left   Reset/end  Reading
-claude-week      42.00%    58.00%        5800      3d 14h  1s ago
-codex-primary    31.00%    69.00%        6900      4d 14h  1s ago
+claude-week      42.00%    58.00%        5800      3d 13h  1s ago
+codex-primary    31.00%    69.00%        6900      4d 13h  1s ago
 Percentages come from providers. Units include local reservations.
+
+claude-week    At this pace Claude's week is used up on Friday at about 1 PM, 21 hours
+               before it starts over. Its last periods ended with 0%, 12% left, the
+               latest first.
+codex-primary  At this pace 20% of Codex's week is left on Sunday at 10 AM. Its last
+               period ended with 31% left.
 ```
 
 This starts no model. Without `--refresh` you see the last readings. `--watch 120`
@@ -52,6 +60,29 @@ reads what it needs before it starts an agent.
 [Connect what you have](providers.md) says how to switch each one on. Several workers on
 one account belong in one group, on whatever computer they run. Otherwise the same plan
 counts twice. For the same reason, use only one folder with a pool for an account.
+
+## What will be left
+
+What a plan still has when its week starts over is lost. So Spool keeps the readings, in
+`.spool/usage.jsonl`, and says ahead of time how much that will be. The first line is
+about all plans together, and each limit has its own sentence below the table.
+
+- A forecast goes on as fast as the last day went, or as much time as is still ahead if
+  that is less. If the last hours lead somewhere else, it says so.
+- It needs an hour, or a twentieth of the time that is still ahead if that is more. Until
+  then it says that it is too early.
+- The first reading tells how fast it went since the limit started over. The forecast is
+  not sure before it saw the last hours. It stays for an hour if a reader fails.
+- Where one limit is part of another, as five hours are of a week, you see which one
+  holds the work back. Only what the longer one has left in the end counts as lost.
+- A reset that comes early ends a period too. You see when it came and what was left. If
+  it brought a new end, Spool gives no work there until the old one has passed.
+
+In JSON, `leftover` has the first line, and each window its `summary`, its `forecast` and
+its `past` periods. Shares are in hundredths of a percent, so 2000 is 20 percent.
+`left_bps` is what the last day leads to. That and what the last hours lead to lie
+between `low_bps` and `high_bps`, and `sure` says that both are known and close.
+`used_up_at` is when nothing is left, and `held_by` the window that holds the work back.
 
 ## What to use first
 
