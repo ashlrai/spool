@@ -479,6 +479,10 @@ impl Queue<'_> {
         }
         Ok(())
     }
+    /// Whether the shift keeps what a newer Spool writes. It says so while it runs.
+    pub(crate) fn speaks(&self) -> bool {
+        self.dir.join("worker.json").exists()
+    }
     fn stopping(&self) -> Result<bool> {
         self.dir.join("stop").try_exists().map_err(Into::into)
     }

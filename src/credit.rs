@@ -20,7 +20,6 @@ const INSTRUCTIONS: u64 = 16_384;
 const ANSWER: u64 = 4_096;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct Credit {
     /// In millionths of a dollar, without what calls cost since somebody said it.
     left: u64,

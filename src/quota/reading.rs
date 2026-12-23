@@ -31,7 +31,6 @@ struct GrantProof {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct GrantAnchor {
     binding: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -39,7 +38,6 @@ pub(super) struct GrantAnchor {
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct GrantRollover {
     depleted_reset_at: u64,
     observed_at: u64,

@@ -202,7 +202,6 @@ pub(crate) fn estimates(pool: &Pool, id: &str) -> bool {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Counter {
     window: Window,
     last_at: u64,
@@ -220,7 +219,6 @@ struct Counter {
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Observation {
     observed_at: u64,
     reset_at: u64,
