@@ -1633,10 +1633,11 @@ class Keeper:
             elif self.target in MAC_CPU and any(self.home.glob("Library/LaunchAgents/ai.ashlr.spool.*.plist")):
                 # What the system starts asks for itself. Elsewhere the terminal or the app has the permission.
                 app.lasting = lasts(path, app.package(staged))
-        row.update(slot=staged["slot"], asks=(old.get("asks") if known else not app.lasting) and not self.asked)
+        asks = old.get("asks") if known else not app.lasting
+        row.update(slot=staged["slot"], asks=asks, agreed=bool(asks and (self.asked or known and old.get("agreed"))))
         if app.destination is None and self.target in DEB_ARCH:
             return {**row, "state": "manual", "reason": "package", "package": str(app.package(staged))}
-        if row["asks"]:
+        if asks and not row["agreed"]:
             # Until somebody answers macOS, the new one would only hang.
             return {**row, "state": "manual", "reason": "asks_again"}
         ready = {**row, "state": "ready", "reason": "in_use"}

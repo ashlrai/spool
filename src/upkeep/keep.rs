@@ -81,6 +81,9 @@ pub(super) struct Place {
     pub to: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub package: Option<String>,
+    /// A person said yes to what macOS asks about the next version.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub agreed: bool,
     /// Compared with the release of its version, and the same.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub exact: bool,
@@ -566,6 +569,14 @@ pub(super) fn told(place: &Place) -> Option<String> {
     })
 }
 
+/// The version for which macOS will ask what it may read. Until somebody
+/// answers, a new app only hangs, so it comes while a person is here.
+pub fn asks() -> Option<String> {
+    let base = folder().filter(|base| !base.join("off").exists())?;
+    let mut places = Record::load(&base).places.into_values();
+    places.find(Place::asks)?.to
+}
+
 /// The page Updates and `spool upkeep status` begin with this.
 pub(super) fn report(pool: Option<(&Pool, &Path)>) -> Value {
     let base = folder();
@@ -590,11 +601,12 @@ pub(super) fn report(pool: Option<(&Pool, &Path)>) -> Value {
     let answer = answer(on, &record, &computers);
     let here = record.here().filter(|_| on == Some(true));
     let ready = here.filter(|p| p.state == "ready");
+    let agreed = ready.is_some_and(|p| p.agreed);
     let ready = ready.and_then(|p| p.to.clone());
     json!({"answer":answer,"on":on,"version":VERSION,"latest":record.latest,"notes":record.notes,
         "checked_at":record.checked_at,"next_at":record.next_at,"updated":record.updated,
         "works":works,"ready":ready,
-        "asks":on == Some(true) && record.places.values().any(Place::asks),
+        "agreed":agreed,"asks":asks().is_some(),
         "failed":here.filter(|p| p.state == "failed" || p.reason.as_deref() == Some("did_not_open")).and_then(told),
         "registered":record.places.values().any(|p| p.state == "own"),
         "computers":computers})

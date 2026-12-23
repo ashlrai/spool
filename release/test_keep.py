@@ -471,7 +471,7 @@ class KeepTests(unittest.TestCase):
         # Somebody says yes while the app is open. That holds until it ends.
         self.running = [app / "Contents/MacOS/spool-desktop"]
         row = self.row(self.keep("now", engine), app)
-        self.assertEqual((row["state"], row["reason"]), ("ready", "in_use"))
+        self.assertEqual((row["state"], row["reason"], row["agreed"]), ("ready", "in_use", True))
         self.running = []
         self.assertEqual(self.row(self.keep("finish", engine), app)["version"], "1.1.0")
         # That yes was for one version.

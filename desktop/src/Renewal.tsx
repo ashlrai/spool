@@ -10,8 +10,8 @@ export type Renewal={
   answer:string; on:boolean|null; version:string; latest:string|null; notes:string[]
   /** `works` if agents are at work, so what is `ready` has to wait for them. */
   ready:string|null; works:boolean
-  /** macOS will ask what the new version may read, so it only comes while a person is here. */
-  asks:boolean; failed:string|null; registered:boolean
+  /** macOS will ask what a new version may read, so it only comes once a person said yes. */
+  asks:boolean; agreed:boolean; failed:string|null; registered:boolean
   computers:{id:string;has:string;waits:string|null}[]
 }
 
@@ -25,7 +25,7 @@ const unsaved=()=>[...document.querySelectorAll<HTMLInputElement>(
 export function useRenewal(loading:boolean,settled:boolean,tell:(text:string)=>void,report:(e:unknown)=>void){
   const [spool,setSpool]=useState<Renewal|null>(null)
   const [renewed,setRenewed]=useState(false)
-  const touched=useRef(Date.now()),going=useRef(false),agreed=useRef(false)
+  const touched=useRef(Date.now()),going=useRef(false)
   const hear=useCallback((next:Renewal)=>{
     setSpool(next)
     const before=localStorage.getItem('spool.version')
@@ -53,21 +53,20 @@ export function useRenewal(loading:boolean,settled:boolean,tell:(text:string)=>v
     tell('Spool installs its update.')
     try{
       const next=await dispatch<Renewal>('',{op:'updateItself'})
-      agreed.current=true
       hear(next)
       if(next.ready&&!next.works)void restart()
     }catch(e){report(e)}
   },[tell,hear,restart,report])
   useEffect(()=>{
     const here=()=>{touched.current=Date.now()}
-    // Whoever said yes is still near after a minute, and has to answer macOS.
-    const rests=()=>Date.now()-touched.current>=(document.hidden||agreed.current?MINUTE:5*MINUTE)&&!document.querySelector('dialog[open]')&&!unsaved()
+    const rests=(soon:boolean)=>Date.now()-touched.current>=(soon||document.hidden?MINUTE:5*MINUTE)&&!document.querySelector('dialog[open]')&&!unsaved()
     const news=(e:Event)=>{
       const next=(e as CustomEvent<Renewal>).detail
       hear(next)
-      // If the last restart brought nothing, the next one has time.
+      // If the last restart brought nothing, the next one has time. Whoever said
+      // yes has to answer macOS, and is still near after a minute.
       const early=restarted&&Date.now()-opened<60*MINUTE
-      if(next.ready&&!next.works&&!early&&rests())void restart(rests)
+      if(next.ready&&!next.works&&!early&&rests(next.agreed))void restart(()=>rests(next.agreed))
     }
     signs.forEach(e=>window.addEventListener(e,here,true));window.addEventListener('spool-update',news)
     return()=>{signs.forEach(e=>window.removeEventListener(e,here,true));window.removeEventListener('spool-update',news)}
@@ -96,11 +95,9 @@ const RestartNow=({app,spool,kind}:{app:App;spool:Renewal;kind:string})=>spool.a
 /** Above every page but Updates, which says more. */
 export function RenewalLine({app}:{app:App}){
   const {spool,renewed,seeRenewed}=app
-  if(!spool||app.page==='updates'||!spool.ready&&!spool.asks&&!renewed)return null
+  if(!spool||app.page==='updates'||!spool.ready&&!renewed)return null
   const [first]=spool.latest===spool.version?spool.notes:[]
-  return <div className="renewal" role="status">{spool.asks?<>
-    <span>Spool {spool.latest} is ready. macOS asks once more what Spool may read, so install it while you are here.</span>
-    <RestartNow app={app} spool={spool} kind="link"/></>:spool.ready?<>
+  return <div className="renewal" role="status">{spool.ready?<>
     <span>Spool {spool.ready} is ready. It restarts by itself once {spool.works?'the agents make a pause':'nobody uses it'}.</span>
     <RestartNow app={app} spool={spool} kind="link"/></>:<>
     <span>This is Spool {spool.version} now.{first&&' New: '+first}</span>
