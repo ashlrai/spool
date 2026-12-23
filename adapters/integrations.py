@@ -396,9 +396,15 @@ def scan(cli, binary, keys, deadline):
     found = {}
     try:
         # Background services may start without HOME; use the account's own.
-        home = os.environ.get("HOME", os.path.expanduser("~")) or (
-            os.environ.get("USERPROFILE") if WINDOWS else None
+        home = (
+            os.environ.get("HOME")
+            or os.path.expanduser("~")
+            or (os.environ.get("USERPROFILE") if WINDOWS else None)
         )
+        if not home and not WINDOWS:
+            import pwd
+
+            home = pwd.getpwuid(os.getuid()).pw_dir
         require(home and os.path.isabs(home))
         # Relative or empty entries resolve against the scratch directory below.
         path = os.environ.get("PATH")
