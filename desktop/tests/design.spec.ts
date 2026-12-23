@@ -24,11 +24,8 @@ type Breaks=Record<string,{rule:Rule;where:string;say:string}>
 // A new view begins with what the parts it uses still break.
 const today:Record<string,Partial<Record<Rule,number>>>={
   Frame:{size:1, weight:4, distance:6, rows:1},
-  Home:{size:7, weight:11, distance:16, press:1},
-  Live:{size:7, weight:7, distance:9, rows:1, box:1, press:3},
-  Queue:{rows:1},
+  Live:{size:7, weight:6, distance:9, rows:1, box:1, press:3},
   Everything:{size:7, weight:1, contrast:2, distance:12, press:4},
-  Usage:{size:2, weight:7, distance:6},
   Models:{size:2, weight:2, distance:9, press:1},
   Compute:{size:17, weight:11, distance:17},
   Connections:{size:6, weight:1, distance:9},

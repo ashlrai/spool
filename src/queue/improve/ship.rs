@@ -1117,6 +1117,8 @@ impl<'a> Hub<'a> {
         let keep: Vec<String> = std::env::vars().map(|(name, _)| name).collect();
         let mut command = transport::command(&self.ship.then, &room, &keep)?;
         command.env("SPOOL_COMMIT", commit);
+        // It can hand a job to this factory, whatever `spool` its path has.
+        command.env("SPOOL_BIN", std::env::current_exe()?);
         let log = fs::File::create(dir.join("shipped.log"))?;
         Ok(std::thread::spawn(move || {
             transport::run_logged(command, THEN_MS, log)
