@@ -28,8 +28,8 @@ jobs:
           - {name: Linux 2, os: ubuntu-latest, build: engine, part: 1/3, groups: &engine --except style --except lint --except app --except ui --except page --except types --except bridge}
           - {name: Linux 3, os: ubuntu-latest, build: engine, part: 2/3, groups: *engine}
           - {name: Linux 4, os: ubuntu-latest, build: engine, part: 3/3, groups: *engine}
-          # Everything else runs on the Mac a change is made on, before it lands.
-          - {name: macOS, os: macos-latest, build: engine, part: 1/1, groups: --only unit --only smoke --only installer --only engine/awake --only engine/browser --only engine/vault --only adapters/access --only adapters/vault}
+          # What differs on a Mac. Only `app` is missing, which a release builds.
+          - {name: macOS, os: macos-latest, build: engine, part: 1/1, groups: --only unit --only smoke --only installer --only engine/awake --only engine/browser --only engine/checks --only engine/hands --only engine/sandbox --only engine/schema --only engine/vault --only adapters/access --only adapters/vault}
           - {name: Interface 1, os: ubuntu-latest, build: ui, part: 1/5, groups: &interface --only ui --only page --only types --only bridge}
           - {name: Interface 2, os: ubuntu-latest, build: ui, part: 2/5, groups: *interface}
           - {name: Interface 3, os: ubuntu-latest, build: ui, part: 3/5, groups: *interface}

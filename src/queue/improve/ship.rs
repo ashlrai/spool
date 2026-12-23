@@ -38,8 +38,9 @@ pub struct Ship {
     /// The branch there that changes are merged into.
     #[serde(default = "into")]
     into: String,
-    /// Deliver at most this often. Changes in between go out together.
-    #[serde(default = "hourly")]
+    /// Begin a request at most this often, and only once the last one is merged.
+    /// Changes in between go out together.
+    #[serde(default = "often")]
     #[schemars(range(max = 10080))]
     every_minutes: u64,
     /// Run after each merge in a clean copy of what was merged, for example to
@@ -57,8 +58,8 @@ fn remote() -> String {
 fn into() -> String {
     "main".into()
 }
-fn hourly() -> u64 {
-    60
+fn often() -> u64 {
+    5
 }
 
 impl Ship {
@@ -144,6 +145,10 @@ pub struct Delivery {
     again: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     search: Option<Search>,
+    /// The last request got no checks there. So all of them run here, before
+    /// anything lands or goes out.
+    #[serde(default, skip_serializing_if = "crate::spec::is_false")]
+    unchecked: bool,
     /// What they had there when a search found none of our changes to blame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     in_vain: Option<String>,
@@ -416,14 +421,11 @@ impl Hub<'_> {
             self.tree.take(theirs)?;
         }
         self.tree.take(&self.there())?;
+        // It may have landed with only the quick ones, and now all of them count.
+        if !self.tree.failing(&self.tree.head()?, &[])?.is_empty() {
+            self.tree.sift(&self.there())?;
+        }
         let head = self.tree.head()?;
-        let failing = self.tree.failing(&head, &[])?;
-        ensure!(
-            failing.is_empty(),
-            "with the latest commits from {} these checks fail: {}",
-            self.ship.into,
-            failing.join(", ")
-        );
         self.push(&head, seen.as_deref())?;
         let made = self.tree.made(&format!("{}..{head}", self.there()))?;
         let first = made.first().and_then(|(_, text)| text.lines().next());
@@ -519,6 +521,7 @@ impl Hub<'_> {
         d.why = None;
         d.again = false;
         d.search = None;
+        d.unchecked = !self.tree.elsewhere;
         Ok(())
     }
 
@@ -691,38 +694,40 @@ impl Hub<'_> {
         end(&tail.join(" | "), 1400)
     }
 
+    /// Take in that the pull request was merged, if it was.
+    fn merged(&self, d: &mut Delivery, now: &Value) -> Result<bool> {
+        if now["state"] != "MERGED" {
+            return Ok(false);
+        }
+        let commit = now["mergeCommit"]["oid"]
+            .as_str()
+            .context("missing merge commit")?;
+        self.fetch(&self.ship.into)?;
+        self.tree.take(&self.there())?;
+        d.stage = Stage::Idle;
+        d.merged += 1;
+        d.why = None;
+        d.search = None;
+        if self.ship.then.is_empty() {
+            d.last = Some((commit.into(), store::now()));
+        } else {
+            d.then = Some(commit.into());
+        }
+        Ok(true)
+    }
+
     /// Look at the open pull request.
     fn look(&self, d: &mut Delivery) -> Result<Heard> {
         let number = d.number.context("missing number")?.to_string();
-        let now = self.hub(
-            &[
-                "gh",
-                "pr",
-                "view",
-                &number,
-                "--json",
-                "state,headRefOid,mergeCommit,mergeable,statusCheckRollup",
-            ],
-            &[],
-        )?;
+        let view = || {
+            let what = "state,headRefOid,mergeCommit,mergeable,statusCheckRollup";
+            self.hub(&["gh", "pr", "view", &number, "--json", what], &[])
+        };
+        let now = view()?;
+        if self.merged(d, &now)? {
+            return Ok(Heard::Nothing);
+        }
         match now["state"].as_str() {
-            Some("MERGED") => {
-                let commit = now["mergeCommit"]["oid"]
-                    .as_str()
-                    .context("missing merge commit")?;
-                self.fetch(&self.ship.into)?;
-                self.tree.take(&self.there())?;
-                d.stage = Stage::Idle;
-                d.merged += 1;
-                d.why = None;
-                d.search = None;
-                if self.ship.then.is_empty() {
-                    d.last = Some((commit.into(), store::now()));
-                } else {
-                    d.then = Some(commit.into());
-                }
-                return Ok(Heard::Nothing);
-            }
             Some("CLOSED") => {
                 d.stage = Stage::Closed;
                 d.why = Some("Closed on GitHub without merging.".into());
@@ -754,6 +759,7 @@ impl Hub<'_> {
             return self.narrow(d, Some(&seen));
         }
         let checks = &seen.checks;
+        d.unchecked &= checks.is_empty();
         let mut bad: Vec<_> = checks.iter().copied().filter(|c| failed(c)).collect();
         // One failure can end the others early, and those say nothing.
         let real = |c: &&Value| result(c) != "CANCELLED";
@@ -800,6 +806,18 @@ impl Hub<'_> {
             return Ok(Heard::Failed((*first).clone()));
         }
         d.why = None;
+        if checks.is_empty() && !d.unchecked {
+            // Nobody has looked at all of it yet, so that happens here first.
+            let tree = &Tree {
+                elsewhere: false,
+                ..self.tree.clone()
+            };
+            if head != d.commit || !tree.failing(head, &[])?.is_empty() {
+                Hub { tree, ..*self }.send(d)?;
+                return Ok(Heard::Nothing);
+            }
+            d.unchecked = true;
+        }
         // Only the exact commit whose checks were read here.
         self.text(
             &[
@@ -813,6 +831,8 @@ impl Hub<'_> {
             ],
             &[],
         )?;
+        // Mostly it is merged by now. If not, the next look will tell.
+        _ = view().and_then(|now| self.merged(d, &now));
         Ok(Heard::Nothing)
     }
 
@@ -860,6 +880,12 @@ fn ended(d: &mut Delivery, dir: &Path, watch: &mut Watch) {
     }
 }
 
+/// Whether everything is checked on GitHub before it is merged. That counts
+/// until a request got no checks there.
+pub fn checked(program: &Program, progress: &super::Progress) -> bool {
+    program.ship.is_some() && !progress.delivery.unchecked
+}
+
 /// A release that has begun is finished before the loop goes home.
 pub fn finish(dir: &Path, progress: &mut super::Progress, watch: &mut Watch) {
     ended(&mut progress.delivery, dir, watch);
@@ -901,7 +927,11 @@ pub fn step(
                 watch.then = Some((commit.clone(), hub.then(commit, dir)?));
             }
             if d.stage == Stage::Checking {
-                return hub.look(&mut d);
+                let heard = hub.look(&mut d)?;
+                // The next request begins right after a merge.
+                if d.stage != Stage::Idle {
+                    return Ok(heard);
+                }
             }
             hub.fetch_target()?;
             let head = tree.head()?;
@@ -934,7 +964,7 @@ pub fn step(
                 d.asked = store::now();
                 let log = hub.said(&bad);
                 let said = format!(
-                    "The check {:?} passes here and fails on GitHub. Its log ends with: {log}",
+                    "The check {:?} fails on GitHub. Its log ends with: {log}",
                     named(&bad)
                 );
                 // Whoever has a file that the log names is asked to make it right,
