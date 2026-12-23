@@ -41,6 +41,7 @@ if not globals().get("READY"):
 
 LIMIT = 2 * 1024 * 1024
 PYTEST_REPORT_LIMIT = 32 * 1024 * 1024
+REPAIR_DIFF = ("git", "diff", "--binary", "--no-ext-diff", "--no-color", "HEAD", "--")
 TIMEOUT = 25
 ENTRIES, TEXT, TITLE = 8, 6000, 160
 NPM_NAME = re.compile(r"(?:@[a-zA-Z0-9_.-]+/)?[a-zA-Z0-9_.-]+")
@@ -862,7 +863,7 @@ def npm_test_pin(clone, relative, before, name, fixed):
     if (npm_pin(after, name) != (group, fixed)
             or npm_without_pin(before, name, group) != npm_without_pin(after, name, group)):
         raise ValueError("npm changed more than the selected dependency pin")
-    diff = ["git", "diff", "--binary", "--no-ext-diff", "HEAD", "--"]
+    diff = REPAIR_DIFF
     changed = repair_command(clone, ["git", "diff", "--name-only", "-z", "HEAD", "--"], capture=True).stdout
     expected = {os.fsencode((relative / file).as_posix()) for file in ("package.json", "package-lock.json")}
     if set(changed.split(b"\0")) != expected | {b""}:
@@ -1025,7 +1026,7 @@ def go_test_pin(clone, relative, name, fixed):
             or any(len(row) != 3 or row[0] != name or row[1] not in (f"v{fixed}", f"v{fixed}/go.mod")
                    for row in added)):
         raise ValueError("Go changed more than the selected module and its checksums")
-    diff = ["git", "diff", "--binary", "--no-ext-diff", "HEAD", "--"]
+    diff = REPAIR_DIFF
     changed = repair_command(clone, ["git", "diff", "--name-only", "-z", "HEAD", "--"], capture=True).stdout
     allowed = {os.fsencode((relative / file).as_posix()) for file in ("go.mod", "go.sum")}
     if set(changed.split(b"\0")) - {b""} - allowed:
@@ -1190,7 +1191,7 @@ def cargo_test_pin(clone, relative, name, fixed):
             or [(version, public) for package, version, public, _ in new_packages if package == name]
             != [(fixed, True)]):
         raise ValueError("Cargo changed more than the selected locked crate")
-    diff = ["git", "diff", "--binary", "--no-ext-diff", "HEAD", "--"]
+    diff = REPAIR_DIFF
     changed = repair_command(clone, ["git", "diff", "--name-only", "-z", "HEAD", "--"], capture=True).stdout
     allowed = {os.fsencode((relative / file).as_posix()) for file in ("Cargo.toml", "Cargo.lock")}
     if set(changed.split(b"\0")) != allowed | {b""}:
@@ -1362,7 +1363,7 @@ def pipenv_test_pin(clone, relative, name, fixed):
     lock["_meta"]["hash"] = lock_hash
     if updated != lock:
         raise ValueError("Pipenv changed more than the selected locked package")
-    diff = ["git", "diff", "--binary", "--no-ext-diff", "HEAD", "--"]
+    diff = REPAIR_DIFF
     changed = repair_command(clone, ["git", "diff", "--name-only", "-z", "HEAD", "--"], capture=True).stdout
     allowed = {os.fsencode((relative / file).as_posix()) for file in ("Pipfile", "Pipfile.lock")}
     if set(changed.split(b"\0")) != allowed | {b""}:

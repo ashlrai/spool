@@ -239,6 +239,14 @@ class PypiRepairTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "pytest report exceeds the repair size limit"):
                 news.pipenv_passing_tests(report)
 
+    def test_pipenv_patch_applies_even_with_git_color_always(self):
+        config = self.repo / "gitconfig"
+        config.write_text("[color]\nui = always\n", encoding="utf-8")
+        with patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(config)}):
+            result = self.single()
+        self.assertNotIn("\x1b[", result["patch"])
+        subprocess.run(["git", "apply", "--check", "-"], cwd=self.repo, input=result["patch"].encode(), check=True)
+
     def test_pipenv_can_load_user_site_packages_with_an_isolated_home(self):
         home = self.repo / "home"
         workspace = self.repo / "workspace"
