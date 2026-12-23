@@ -6,7 +6,7 @@ use crate::{
     pace, queue, report, show, sign_ins,
     spec::{Map, Pool},
     store::{Ledger, now},
-    upkeep,
+    teammates, upkeep,
 };
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -184,6 +184,10 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         &opts.rolling_return,
         &[],
     )?;
+    if opts.refresh {
+        // What went wrong there is said with each of them.
+        let _ = teammates::look(pool, state);
+    }
     let ledger = Ledger::load(state)?;
     let at = now();
     let mut usage = meter::snapshot(pool, &ledger, at, collectors)?;
@@ -309,7 +313,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         "leftover":usage["leftover"],
         "pending_reservations":ledger.pending.len(),"workers":workers,"disabled_workers":disabled,
         "actions":pool.actions,"eligible_actions":actions,"mix":mix,"next":next,"message":message,
-        "updates":upkeep::tools::waiting(state, pool),
+        "updates":upkeep::tools::waiting(state, pool),"teammates":teammates::view(pool, state, at),
     });
     if let Some(failed) = usage.get("failed") {
         snapshot["failed"] = failed.clone();

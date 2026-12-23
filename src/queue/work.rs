@@ -13,6 +13,7 @@ use crate::{
     report::countdown,
     sign_ins,
     storage::Keeper,
+    teammates,
 };
 use std::{
     collections::BTreeSet,
@@ -842,6 +843,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
     }
     let awake = Awake::shift(pool, &opts.permissions, queue.dir.join("awake.json"));
     let _sign_ins = sign_ins::follow(pool, &opts.permissions, queue.state);
+    let _teammates = teammates::follow(pool, queue.state);
     let file = queue.dir.join("storage.json");
     let signals = Signals {
         disks: Keeper::shift(pool, &opts.permissions, queue.state, file),

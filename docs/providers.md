@@ -156,7 +156,7 @@ worker asks the signed-in CLI whether that exact model is still free, and declin
 job if not. Two other ways:
 
 - `--devin-model UID` uses a model that counts against your plan. Spool then needs
-  [readings of its limits](usage.md#devin). On-demand credits can still be charged
+  [readings of its limits](usage.md#devin-from-another-source). On-demand credits can still be charged
   when a plan runs out, so check that setting with Devin.
 - `--devin-preview UID` with `--follow-models` tries another model for as long as
   it is free.
