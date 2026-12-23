@@ -558,6 +558,9 @@ class UpkeepTests(unittest.TestCase):
             for said in ("person_at_work", "app_in_front", "not_open_once"):
                 self.assertEqual(go(), ("available", said))
                 self.assertEqual(calls, [words])
+            said = "PRIVATE"
+            self.assertEqual(go(), ("failed", "restart_failed"))
+            self.assertEqual(calls, [words])
             said, stays = "10", True
             self.assertEqual(go(), ("failed", "app_stays_open"))
             self.assertEqual(calls, [words])

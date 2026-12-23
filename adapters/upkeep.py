@@ -362,8 +362,10 @@ def restart(install, target, now):
             words = ["/usr/bin/osascript", "-l", "JavaScript", "-e", QUIT, APPS[install.tool][1]]
             asked = True
             said = command([*words, "now"] if now else words, cwd, timeout=30).decode().strip()
-            asked = said.isdecimal()
-            require(asked, said)
+            if said in {"not_open_once", "person_at_work", "app_in_front"}:
+                asked = False
+                raise Refusal(said)
+            require(said.isdecimal(), "restart_failed")
             deadline = time.monotonic() + PATIENCE / 3
             while alive(int(said)):
                 require(time.monotonic() < deadline, "app_stays_open")
