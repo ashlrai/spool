@@ -633,7 +633,7 @@ fn prepare(
                 // Nothing is wrong. It takes the next place that gets free.
                 let mut next = e.clone();
                 next.set(Status::Queued, None);
-                next.why = Some("Everyone who may do it is busy.".into());
+                next.why = Some(BUSY.into());
                 queue.replace(e, &next, None, None)?;
             }
             cache
@@ -1046,6 +1046,8 @@ impl PoolStamp {
         })
     }
 }
+
+pub(super) const BUSY: &str = "Everyone who may do it is busy.";
 
 /// How many agents could take a job now and have none.
 fn idle(pool: &Pool, ledger: &Ledger) -> u32 {

@@ -432,9 +432,6 @@ fn the_list_has_all_that_goes_on_and_the_latest_that_ended() {
         json!({"status":"held","reason":"execution_error","why":why}),
     );
     put("waits", json!({"status":"queued","why":why}));
-    // Who is busy only a shift can know, and here one runs.
-    let shift = fs::File::create(q.root().join(".spool/queue/worker.lock")).unwrap();
-    shift.lock().unwrap();
 
     let list = q.json(&["status"]);
     assert_eq!(list["counts"], json!({"held":1,"queued":1,"verified":25}));
@@ -461,11 +458,14 @@ fn the_list_has_all_that_goes_on_and_the_latest_that_ended() {
     let one = q.json(&["status", "waits"]);
     assert_eq!(one["why"], why);
     assert_eq!(one["input_sha256"], seed["input_sha256"]);
-    shift.unlock().unwrap();
-    let list = q.json(&["status"]);
-    let waits = &list["jobs"].as_array().unwrap()[1];
-    assert_eq!(waits["id"], "waits");
-    assert!(waits["why"].is_null(), "{waits}");
+
+    // Without a shift nobody is busy.
+    let busy = "Everyone who may do it is busy.";
+    put("late", json!({"status":"queued","why":busy}));
+    assert_eq!(q.json(&["status", "late"])["why"], Value::Null);
+    let shift = fs::File::create(q.root().join(".spool/queue/worker.lock")).unwrap();
+    shift.lock().unwrap();
+    assert_eq!(q.json(&["status", "late"])["why"], busy);
 }
 
 #[test]

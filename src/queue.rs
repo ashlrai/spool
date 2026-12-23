@@ -786,8 +786,8 @@ impl Queue<'_> {
         let mut view = serde_json::to_value(e)?;
         // The map answers for it. In a list of thousands it would only take time.
         view.as_object_mut().map(|row| row.remove("spent"));
-        // The last shift left it, and who is busy now it cannot know.
-        if !active && e.status == Status::Queued {
+        // The last shift left it, and without one nobody is busy.
+        if !active && e.why.as_deref() == Some(work::BUSY) {
             view.as_object_mut().map(|row| row.remove("why"));
         }
         // Only a call whose agent may still work is in there.
