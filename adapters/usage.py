@@ -60,13 +60,10 @@ def integer(text):
 
 
 def decode(raw):
-    def invalid():
-        raise ValueError()
-
     return decode_object(
         raw,
         MAX_BYTES,
-        invalid,
+        lambda: require(False),
         empty=True,
         parse_int=integer,
         parse_float=Decimal,
@@ -462,10 +459,8 @@ def stop(child):
         return True
 
     for sig in (signal.SIGTERM, signal.SIGKILL):
-        try:
+        with suppress(subprocess.TimeoutExpired):
             child.wait(timeout=0.5)
-        except subprocess.TimeoutExpired:
-            pass
         if not group_exists():
             return
         with suppress(ProcessLookupError, PermissionError):
@@ -574,8 +569,7 @@ def main():
     args = parser.parse_args()
     require(not args.limit_id or (args.provider == "codex" and len(args.limit_id) == 1))
     require(not args.inventory or args.provider in ("codex", "agy"))
-    if args.inventory and args.provider == "codex":
-        require(args.limit_id is None or args.limit_id == ["codex"])
+    require(not args.inventory or args.limit_id in (None, ["codex"]))
     require((args.group is not None) == (args.provider == "agy" and not args.inventory))
     require(not args.group or len(args.group) == 1)
     require(args.timeout is None or (args.fetch and 1 <= args.timeout <= 30))
