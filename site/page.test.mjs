@@ -12,7 +12,14 @@ import { fileURLToPath } from 'node:url'
 const { expect, ...engines } = createRequire(new URL('../desktop/', import.meta.url))('@playwright/test')
 const at = name => fileURLToPath(new URL(name, import.meta.url))
 const out = mkdtempSync(join(tmpdir(), 'spool-site-'))
-execFileSync('node', [at('build.mjs'), out])
+// Numbers as large as they may get, one moment for each week of two years.
+const rows = Array.from({ length: 105 }, (_, week) => [new Date(Date.UTC(2026, 0, 5) + week * 7 * 864e5).toISOString(), week * 900, week * 850, week * 90])
+writeFileSync(join(out, 'counted.json'), JSON.stringify({
+  repository: 'ashlrai/spool', commit: 'c'.repeat(40), started_at: rows[0][0], read_at: rows.at(-1)[0], changes: 93600, verified: 88400, verified_since: rows[1][0],
+  written_by_loop: 70000, last_7_days: { changes: 900, verified: 850 }, minutes_to_land: 38, releases: 120, stars: 9360, projects_with_topic: 3, people: ['somebody'], people_without_account: 0,
+  agents: [{ id: 'claude', name: 'Claude Code', changes: 60000 }, { id: 'agy', name: 'Antigravity', changes: 30 }], lent: [], history: { step: 'week', rows },
+}))
+execFileSync('node', [at('build.mjs'), out, join(out, 'counted.json')])
 // Every system has a text face of its own, and a wide one leaves less room. The
 // tests bring one along, so that they find the same everywhere.
 const text = readFileSync(at('../desktop/src/fonts.css'), 'utf8').match(/"Hanken Grotesk".*?base64,([^)]+)/)[1]
@@ -198,6 +205,23 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect(page.getByRole('button', { name: 'Send' })).toHaveCount(2)
   }, `Object.defineProperties(navigator, {
     share: {value: async ({ text }) => { window.shared = text }}, maxTouchPoints: {value: 5}})`))
+
+  test('The thread of the numbers has its words in the window and says each moment', () => withPage({ reducedMotion: 'reduce' }, async page => {
+    await page.goto('/numbers')
+    for (const width of [320, 390, 768, 1440]) {
+      await page.setViewportSize({ width, height: 900 })
+      for (const word of await page.locator('.curve').first().locator('.label, time').all()) {
+        const box = await word.boundingBox()
+        assert.ok(box.x >= 0 && box.x + box.width <= width && box.height < 30, `${await word.textContent()} at ${width}: ${JSON.stringify(box)}`)
+      }
+    }
+    const curve = page.locator('.curve > svg').first(), told = curve.locator('.at text')
+    const { width, height } = await curve.boundingBox()
+    assert.equal(await curve.locator('.at').nth(52).evaluate(el => getComputedStyle(el).opacity), '0')
+    await curve.hover({ position: { x: width / 2, y: height / 2 } })
+    assert.equal(await curve.locator('.at').nth(52).evaluate(el => getComputedStyle(el).opacity), '1')
+    await expect(told.nth(52)).toHaveText('Jan 4, 2027: 44,200 of 46,800 verified')
+  }))
 
   test('One click copies a line, and the button says so', () => withPage({}, async page => {
     for (const path of ['/', '/docs/start']) {
