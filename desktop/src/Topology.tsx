@@ -10,11 +10,11 @@ import './topology.css'
 // The fleet as threads: Spool sends work to a computer, a tool there runs it
 // and the tool calls a model. Every link is a worker of this pool. A thread
 // is as thick as the allowance behind it, and moves only during a call.
-type Spot={key:string;column:0|1|2;name:string;query:string;rows:Row[];y:number}
+type Spot={key:string;column:0|1|2;name:string;more?:string|null;query:string;rows:Row[];y:number}
 type Wire={key:string;from:Spot;to:Spot;rows:Row[]}
 
 const clamp=(low:number,value:number,high:number)=>Math.min(high,Math.max(low,value))
-const card=58,pill=40,tallest=580
+const card=58,pill=46,tallest=580
 function draw(rows:Row[]){
   const spots=new Map<string,Spot>(),wires=new Map<string,Wire>()
   const spot=(column:Spot['column'],name:string,query:string,row:Row)=>{
@@ -25,14 +25,18 @@ function draw(rows:Row[]){
     const key=from.key+to.key,at=wires.get(key)??{key,from,to,rows:[]}
     at.rows.push(row);wires.set(key,at)
   }
-  // A tool has a card on each computer while those fit on a screen. In a large
-  // fleet it has one card, and its threads say where it runs.
-  const here=(r:Row)=>'"'+r.tool+'" "'+r.host+'"',shared=new Set(rows.map(here)).size>9
+  // An account, or a tool that needs none, has a card on each computer while those
+  // fit on a screen. In a large fleet it has one card, and its threads say where it runs.
+  const who=(r:Row)=>r.account??r.tool,through=(r:Row)=>[r.account,r.tool].filter(Boolean).map(text=>'"'+text+'"').join(' ')
+  const here=(r:Row)=>through(r)+' "'+r.host+'"',shared=new Set(rows.map(here)).size>9
   const local=(r:Row)=>Number(r.host!=='This computer')
-  for(const row of [...rows].sort((a,b)=>local(a)-local(b)||a.host!.localeCompare(b.host!)||a.tool.localeCompare(b.tool))){
-    const host=spot(0,row.host!,'"'+row.host+'"',row),tool=spot(1,row.tool,shared?'"'+row.tool+'"':here(row),row)
+  for(const row of [...rows].sort((a,b)=>local(a)-local(b)||a.host!.localeCompare(b.host!)||who(a).localeCompare(who(b)))){
+    const host=spot(0,row.host!,'"'+row.host+'"',row),tool=spot(1,who(row),shared?through(row):here(row),row)
     wire(host,tool,row)
-    if(row.model)wire(tool,spot(2,row.model,'"'+row.model+'"',row),row)
+    if(row.model){
+      const model=spot(2,row.uses?.name??row.model,'"'+row.model+'"',row)
+      model.more=row.uses?.more;wire(tool,model,row)
+    }
   }
   const [hosts,tools,models]=[0,1,2].map(c=>[...spots.values()].filter(s=>s.column===c)),ties=[...wires.values()]
   if(shared)tools.sort((a,b)=>a.name.localeCompare(b.name))
@@ -86,16 +90,16 @@ export const FleetMap=memo(function FleetMap({s,query='',shown,onPick,onQueue}:P
   const faded=(list:Row[])=>(lit&&!list.some(r=>lit.has(r.key)))||(shown&&!list.some(r=>shown.has(r.worker!)))?' tpFade':''
   const at=(n:Spot)=>place[n.column]
   /** The state that matters most, what else needs a look, and what is going on. */
-  function say({column,rows}:Spot){
+  function say({column,more,rows}:Spot){
     const [row]=rows,mode=bestMode(rows),same=rows.filter(r=>r.mode===mode),all=same.length===rows.length
     const jobs=currentJobs(s).filter(j=>rows.some(r=>j.calling?.workers.includes(r.worker!)))
-    if(column===2)return {mode,state:'',brief:'',text:''}
+    if(column===2)return {mode,state:'',brief:'',text:more??''}
     const state=!column&&mode!=='working'?'':all?stateOf(row):same.length+' of '+rows.length+' '+same[0].state.toLowerCase()
     // Two numbers do not fit on a card of a narrow map.
     const brief=width<900?state.replace(/ of \d+/,''):state
     if(!column)return {mode,state,brief,text:state?'':agents(rows.length)}
     const bad=rows.filter(r=>tones[r.mode]==='warn'&&r.mode!==mode)
-    const left=row.left?.old||row.mode==='signin'?'':row.left?.share==null?row.left?.text??'No limit set':row.left.text+' left'
+    const left=row.left?.old||row.left?.own||row.mode==='signin'||(row.mode==='limited'&&row.until)?'':row.left?.share==null?row.left?.text??'No limit set':row.left.text+' left'
     return {mode,state,brief,bad,text:jobs.length>1?jobs.length+' jobs':jobs.length?jobName(jobs[0].id):rows.length===1?left:all?agents(rows.length):'',
       since:jobs.length===1?'for '+duration(s.as_of-jobs[0].calling!.at):''}
   }
@@ -128,13 +132,14 @@ export const FleetMap=memo(function FleetMap({s,query='',shown,onPick,onQueue}:P
         {spots.map((n,i)=>{
           const {mode,state,brief,text,since,bad=[]}=say(n),on=new Set(n.rows.map(r=>r.host)),look=tally(bad)
           const [first]=n.rows,own=first.kind==='local',Icon=n.column===2?Cpu:n.column===1?Box:n.name==='This computer'?Laptop:Server
+          const tool=n.column===1&&first.account&&first.tool!==first.account?'through '+first.tool:''
           // A local server has no maker. The model it runs has one.
-          const maker=n.column===2?brandKey(n.name)??(own?brandKey(first.mark):null):null
+          const maker=n.column===2?brandKey(first.uses?.mark??n.name)??(own?brandKey(first.mark):null):null
           return <button key={n.key} data-spot={i} tabIndex={i===Math.min(active,spots.length-1)?0:-1} className={'tpSpot tp-'+mode+(n.column===2?' tpModel':'')+faded(n.rows)}
             style={{left:at(n).x,top:n.y,width:at(n).width}} aria-pressed={!!query&&query===n.query}
-            aria-label={[n.name,n.column===1?'on '+(on.size>1?on.size+' computers':first.host):'',n.column===2?'used by '+agents(n.rows.length):text,state,since,look].filter(Boolean).join(', ')}
-            title={[n.name,state,text,since,look].filter(Boolean).join(', ')} onPointerEnter={()=>setOver(n)} onFocus={()=>{setActive(i);setOver(n)}} onBlur={()=>setOver(null)} onClick={()=>onPick(query===n.query?'':n.query)}>
-            {!n.column&&slim?null:n.column===1&&!(own&&first.model)?<WorkerMark id={first.worker!} size={20}/>:maker?<Brand id={maker} size={17}/>:<Icon size={17}/>}
+            aria-label={[n.column===2?first.model:n.name,tool,n.column===1?'on '+(on.size>1?on.size+' computers':first.host):'',n.column===2?'used by '+agents(n.rows.length):text,state,since,look].filter(Boolean).join(', ')}
+            title={[n.column===2?first.uses?.model??first.model:n.name,tool,state,n.column===2?'':text,since,look].filter(Boolean).join(', ')} onPointerEnter={()=>setOver(n)} onFocus={()=>{setActive(i);setOver(n)}} onBlur={()=>setOver(null)} onClick={()=>onPick(query===n.query?'':n.query)}>
+            {!n.column&&slim?null:n.column===1&&!(own&&first.model)?<WorkerMark id={first.worker!} size={20}/>:maker?<Brand id={maker} size={17}/>:<Icon size={n.column===1?20:17}/>}
             <span><b>{n.name}</b>{(state||text)&&<small>{state&&<em className={tones[mode]}><Dot tone={tones[mode]}/>{brief}</em>}{text&&!(state&&slim)&&<i>{text}</i>}</small>}</span>
             {look&&<em className="warn"><CircleAlert size={12}/>{bad.length}</em>}
           </button>

@@ -23,7 +23,7 @@ export function nativeBridge(root:string,extra:Record<string,string>={}) {
     XDG_CACHE_HOME:join(root,'..','cache'),XDG_CONFIG_HOME:join(root,'..','config')}
   const child=spawn(bridge,[],{cwd:root,env:{...env,SPOOL_TEST_ENGINE:engine,...extra},stdio:['pipe','pipe','inherit']})
   const pending=new Map<number,Ticket>()
-  let seq=0
+  let seq=0,closing=false
   function rejectAll(err:Error){
     for(const ticket of pending.values())ticket.reject(err)
     pending.clear()
@@ -34,6 +34,8 @@ export function nativeBridge(root:string,extra:Record<string,string>={}) {
   })
   child.stdin.on('error',rejectAll)
   createInterface({input:child.stdout}).on('line',line=>{
+    // The bridge ends with its input, even in the middle of an answer.
+    if(closing)return
     const {seq,data,error}=JSON.parse(line)
     const ticket=pending.get(seq)
     if(!ticket)throw new Error('Unknown bridge reply')
@@ -69,7 +71,7 @@ export function nativeBridge(root:string,extra:Record<string,string>={}) {
     root,load,invoke,trust,
     cli:(...args:string[])=>JSON.parse(execFileSync(engine,args,{cwd:root,env,encoding:'utf8'})),
     input:(body:unknown,...args:string[])=>JSON.parse(execFileSync(engine,args,{cwd:root,env,input:JSON.stringify(body),encoding:'utf8'})),
-    async close(){child.stdin.end();await closed},
+    async close(){closing=true;child.stdin.end();await closed},
   }
 }
 

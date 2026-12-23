@@ -161,12 +161,12 @@ pub(crate) fn holder(argv: &[String], pass_env: &[String]) -> Result<Command> {
 
 /// A probe shares the exact route with dispatch. No mission bytes are
 /// accessible through this variant and its output limit is independent. A call
-/// can keep the worker's steps in a file, and beside it who works on it here. It
-/// can also give the worker hands.
+/// can keep the worker's steps in a file, and beside it who works on it here,
+/// and hear which model it names. It can also give the worker hands.
 pub fn worker(
     r: &crate::spec::Resource,
     request: Option<(&[u8], u64)>,
-    steps: Option<std::path::PathBuf>,
+    steps: Option<(std::path::PathBuf, crate::trace::Hear)>,
     hands: Option<String>,
 ) -> Result<Output> {
     let mut argv = vec![];
@@ -194,7 +194,7 @@ pub fn worker(
     if let Some(hands) = hands {
         command.env("SPOOL_APPS", hands);
     }
-    let Some(steps) = steps else {
+    let Some((steps, hear)) = steps else {
         return watch(command, input, timeout_ms, limit, None);
     };
     let (told, tells) = {
@@ -207,7 +207,7 @@ pub fn worker(
     if let Some(folder) = note.as_ref().and_then(|note| note.parent()) {
         std::fs::create_dir_all(folder)?;
     }
-    let all_read = crate::trace::record(told, steps, crate::trace::secrets(r));
+    let all_read = crate::trace::record(told, steps, crate::trace::secrets(r), hear);
     let out = watch(command, input, timeout_ms, limit, note.as_deref());
     // Its last steps may still be in the pipe. A program it left behind can
     // hold the pipe open, so do not wait for long.
@@ -224,6 +224,19 @@ pub fn invoke(
     pass_env: &[String],
 ) -> Result<Output> {
     run(command(argv, cwd, pass_env)?, input, timeout_ms, limit)
+}
+
+/// Run a reader of usage. It may also say what models its tool lists.
+pub(crate) fn reader(
+    argv: &[String],
+    cwd: &Path,
+    timeout_ms: u64,
+    limit: usize,
+    pass_env: &[String],
+) -> Result<Output> {
+    let mut command = command(argv, cwd, pass_env)?;
+    command.env("SPOOL_MODELS", "1");
+    run(command, &[], timeout_ms, limit)
 }
 
 /// Run a Swift program for a reader on a Mac. Without Apple's developer tools its

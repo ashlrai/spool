@@ -1,10 +1,11 @@
 //! Read-only commands translate a provider's public usage signal to a small
 //! allowlisted envelope. They never receive the mission, ledger, or other meters.
 use crate::{
+    models::name,
     quota::{Reading, Window, recovery::Policy},
     spec::*,
     store::*,
-    transport,
+    trace, transport,
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -311,6 +312,9 @@ struct Collected {
     windows: Map<Reading>,
     #[serde(default)]
     disabled_windows: Vec<String>,
+    /// What the models of a tool are called, for each tool and alias.
+    #[serde(default)]
+    models: Map<Map<name::Use>>,
 }
 
 impl Collected {
@@ -350,6 +354,12 @@ impl Collected {
             windows: self.windows,
         }
         .apply(pool, ledger, at, Some(before))?;
+        for (tool, models) in self.models {
+            let plain = |uses: name::Use| uses.shown(|text| trace::shown(text, &[]));
+            let models = models.into_iter().map(|(id, uses)| (id, plain(uses)));
+            let (at, models) = (self.observed_at, models.collect());
+            ledger.listed.insert(tool, name::Listed { at, models });
+        }
         for id in self.disabled_windows {
             ledger.block_window(
                 &id,
@@ -369,7 +379,7 @@ fn fetch(c: &Collector, limit: Duration) -> Result<Option<Collected>> {
     let wd = tempfile::tempdir()?;
     let (start, began) = (now(), Instant::now());
     let ms = limit.as_millis() as u64;
-    let result = match transport::invoke(&c.command, wd.path(), &[], ms, MAX_BYTES, &c.env) {
+    let result = match transport::reader(&c.command, wd.path(), ms, MAX_BYTES, &c.env) {
         Err(_) if began.elapsed() >= limit => return Ok(None),
         result => result?,
     };
@@ -678,8 +688,18 @@ pub fn usage(
     selected: &[String],
 ) -> Result<Value> {
     let collectors = collect_usage(pool, state, collect, recovery, rolling, selected)?;
-    let mut usage = snapshot(pool, &Ledger::load(state)?, now(), collectors)?;
+    let ledger = Ledger::load(state)?;
+    let mut usage = snapshot(pool, &ledger, now(), collectors)?;
     crate::leftover::add_report(pool, state, &mut usage);
+    let signed_out = crate::access::signed_out(pool, state);
+    usage["accounts"] = crate::holdings::list(
+        pool,
+        &ledger,
+        &usage,
+        &signed_out,
+        &Value::Null,
+        &crate::vault::has,
+    );
     Ok(usage)
 }
 

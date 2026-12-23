@@ -1,7 +1,9 @@
 //! One operator view. Probe first, then take a single capacity snapshot for
 //! the queue, workers, coupled actions and next-hour estimates.
 use crate::{
-    Permissions, access, health, integrations, meter, pace, queue, report, show,
+    Permissions, access, health, holdings, integrations, meter,
+    models::name,
+    pace, queue, report, show,
     spec::{Map, Pool},
     store::{Ledger, now},
     upkeep,
@@ -196,11 +198,33 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let mut available = Map::new();
     let mut disabled = Map::new();
     let signed_out = access::signed_out(pool, state);
+    let accounts = holdings::list(
+        pool,
+        &ledger,
+        &usage,
+        &signed_out,
+        &doctor["resources"],
+        &crate::vault::has,
+    );
+    let mut uses = name::fleet(pool, &ledger);
+    // A model on a computer of one's own has none.
+    let account = |group: &String| {
+        let own = |a: &&Value| matches!(a["kind"].as_str(), Some("Local model" | "Computer"));
+        let mut all = accounts.as_array().into_iter().flatten();
+        let of = |a: &&Value| {
+            a["groups"]
+                .as_array()
+                .is_some_and(|g| g.contains(&json!(group)))
+        };
+        all.find(of).filter(|a| !own(a)).map(|a| a["name"].clone())
+    };
     for (key, r) in &pool.resources {
         let g = &pool.groups[&r.group];
         let (kind, provider) = integrations::adapter(r, &g.billing);
-        // Another program's arguments are private, even if its name ends alike.
-        let tool = r.argument(|a| a.rsplit(['/', '\\']).next() == Some("worker.py"));
+        // A program that Spool does not know may have no model at all.
+        let thinks = provider.is_some() && r.target.is_none();
+        let uses = uses.remove(key).filter(|u| thinks || !u["model"].is_null());
+        let tool = r.tool();
         let model = r
             .follow
             .as_ref()
@@ -218,7 +242,8 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
             disabled.insert(
                 key.clone(),
                 json!({"group":r.group,"billing":g.billing,"windows":windows,"remote":r.host.is_some(),
-                    "peer":r.host,"kind":kind,"provider":provider,"tool":tool,"model":model}),
+                    "peer":r.host,"kind":kind,"provider":provider,"tool":tool,"model":model,"uses":uses,
+                    "account":account(&r.group)}),
             );
             continue;
         }
@@ -236,8 +261,8 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
                 "observation":row["observation"],"funding":row["funding"],"windows":windows,"remote":r.host.is_some(),
                 "peer":r.host,"target":r.target,"capabilities":r.capabilities,"slot_limit":g.slots,
                 "probe":r.probe,"context_bytes":r.input_limit(),"units":r.units,
-                "kind":kind,"provider":provider,"tool":tool,"model":model,
-                "channel":r.follow.as_ref().map(|t| &t.channel),
+                "kind":kind,"provider":provider,"tool":tool,"model":model,"uses":uses,
+                "account":account(&r.group),"channel":r.follow.as_ref().map(|t| &t.channel),
                 "off":ledger.off.contains(key),"signed_out":signed_out.contains(key)
             }),
         );
@@ -275,7 +300,8 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let mut snapshot = json!({
         "version":1,"as_of":at,"pool_sha256":usage["pool_sha256"],"status":usage["status"],
         "live":p.live,"all_in":p.all_in,"refreshed":opts.refresh,"dispatched":false,
-        "collectors":usage["collectors"],"windows":usage["windows"],"groups":usage["groups"],
+        "collectors":usage["collectors"],"accounts":accounts,
+        "windows":usage["windows"],"groups":usage["groups"],
         "recovery_windows":crate::quota::recovery::Policy::supported_windows(pool),
         "model_sources":pool.model_sources.keys().collect::<Vec<_>>(),
         "leftover":usage["leftover"],

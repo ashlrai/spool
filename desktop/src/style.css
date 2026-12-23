@@ -28,7 +28,7 @@
      left, done or here is in front, what is used or to come is the lighter one behind.
      A provider's own dye goes into --thread-left. */
   --thread-width:4px;--thread-left:var(--brand);--thread-used:var(--tint-edge);--thread-low:#c9770c;
-  --rail:192px;--leader:324px;--bar:60px;--pad:clamp(22px,2.2vw,38px);
+  --rail:210px;--leader:324px;--bar:60px;--pad:clamp(22px,2.2vw,38px);
   accent-color:var(--solid);
   text-rendering:optimizeLegibility;-webkit-font-smoothing:antialiased;
 }
@@ -81,6 +81,8 @@ kbd{height:20px;background:var(--float);border:1px solid var(--edge);border-radi
   align-items:center;gap:2px;font-size:11px;color:var(--soft);font-family:inherit}
 .push{flex:1}
 .between,.inlineName,.miniHeader,.sectionHead,.filterRow,.inlineCheck,.jobMeta{display:flex;align-items:center;gap:9px}
+.modelLine{display:flex;align-items:center;gap:5px;min-width:0}
+.modelLine>span:last-child{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .between,.filterRow,.sectionHead{justify-content:space-between}
 .between{min-width:0}
 .secondary,.caption{color:var(--soft);font-size:12px}
@@ -263,8 +265,8 @@ tr:has(.rowButton):hover td{background-color:var(--float)}
 .loading{height:100%}
 .spin{animation:spin .88s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
-@media(min-width:1550px){:root{--rail:206px;--leader:360px;--pad:40px}}
-@media(max-width:1300px){:root{--rail:178px;--leader:304px;--pad:26px}.rail{padding:0 10px}}
+@media(min-width:1550px){:root{--leader:360px;--pad:40px}}
+@media(max-width:1300px){:root{--rail:206px;--leader:304px;--pad:26px}.rail{padding:0 10px}}
 @media(max-width:1200px){:root{--pad:22px}}
 .shell.mini{--rail:65px}
 .mini .rail{padding:0 14px}.mini .rail .brand{padding:0;justify-content:center}.mini .modeButton{justify-content:center;padding:8px}
