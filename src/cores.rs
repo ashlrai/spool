@@ -151,23 +151,27 @@ fn ready(cores: usize, shared: bool) -> Vec<File> {
     turn.flatten().unwrap_or_default()
 }
 
+fn turn(cores: usize, locks: Vec<File>) -> Turn {
+    MINE.set(match locks.len() {
+        0 => cores.clamp(1, jobs()),
+        locked => locked,
+    });
+    Turn {
+        before: 0,
+        _cores: locks,
+    }
+}
+
 /// Wait until there is room for work that keeps so many cores busy. A quarter of
 /// them is a fair guess for a check that does not say.
 pub(crate) fn take(cores: Option<usize>) -> Turn {
-    let (before, mut locks) = (MINE.get(), vec![]);
-    if before == 0 {
-        let own = OWN.load(Ordering::Relaxed);
-        let cores = cores.unwrap_or(if own > 0 { own } else { all() / 4 });
-        locks = ready(cores, own == 0);
-        MINE.set(match locks.len() {
-            0 => cores.clamp(1, jobs()),
-            locked => locked,
-        });
+    let before = MINE.get();
+    if before > 0 {
+        return Turn { before, _cores: vec![] };
     }
-    Turn {
-        before,
-        _cores: locks,
-    }
+    let own = OWN.load(Ordering::Relaxed);
+    let cores = cores.unwrap_or(if own > 0 { own } else { all() / 4 });
+    turn(cores, ready(cores, own == 0))
 }
 
 /// Wait like `take`, for work that another computer may do meanwhile. None when
@@ -188,14 +192,7 @@ pub(crate) fn take_unless(cores: usize, gone: impl Fn() -> bool) -> Option<Turn>
             other => break other.unwrap_or_default(),
         }
     };
-    MINE.set(match locks.len() {
-        0 => cores.clamp(1, jobs()),
-        locked => locked,
-    });
-    Some(Turn {
-        before: 0,
-        _cores: locks,
-    })
+    Some(turn(cores, locks))
 }
 
 /// Whether this computer has no room for more work: some of it waits for cores, or
