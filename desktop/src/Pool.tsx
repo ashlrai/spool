@@ -151,7 +151,7 @@ function AccountTip({s,a,now,used}:{s:Snapshot;a:Account;now:number;used:boolean
         <h4>{l.name}<b className={l.state==='used_up'?'warn':undefined}>{said(l,used)}</b></h4>
         <Strand left={l.percent_left}/>
         <p>{l.units_left!=null&&formatNum(l.units_left)+' of '+formatNum(l.units??0)+' units are left, by Spool’s own count. '}
-          {end&&(l.state==='blocked'?'Open again ':l.resets_at?over?'Reset ':'Resets ':over?'Ended ':'Ends ')+clock(end,now)+(over?'. ':', in '+duration(end-now)+'. ')}
+          {end&&(l.state==='blocked'?'Opens again ':l.resets_at?over?'Reset ':'Resets ':over?'Ended ':'Ends ')+clock(end,now)+(over?'. ':', in '+duration(end-now)+'. ')}
           {l.dollars!=null&&'It was $'+formatNum(l.dollars)+' at first. '}
           {l.runs_out_at&&<span className="warn">At this pace it runs out {clock(l.runs_out_at,now)}, in {duration(l.runs_out_at-now)}. </span>}
           {l.lasts_until_reset&&'At this pace it lasts until then. '}

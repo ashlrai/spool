@@ -121,7 +121,7 @@ test('a credit that somebody entered shows its dollars, what blocks it and its n
   await expect(tip).toContainText('It was $300 at first.')
   await account('Second organization').hover()
   await expect(tip).toContainText('blocked')
-  await expect(tip).toContainText('Open again December 24')
+  await expect(tip).toContainText('Opens again December 24')
   await expect(tip).toContainText('What blocks it: its own spending limit.')
   await shot(page,'credit')
   expect(errors).toEqual([])
