@@ -244,11 +244,12 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None):
     mapped = destinations(source, mappings)
     by_label = {}
     if source == "claude":
+        require(isinstance(rows, (list, tuple)))
         for row in rows:
             require(
                 isinstance(row, (list, tuple))
                 and len(row) == 3
-                and isinstance(row[0], str)
+                and all(isinstance(cell, str) for cell in row)
             )
             by_label.setdefault(row[0], []).append(row)
     for key, dest in mapped.items():

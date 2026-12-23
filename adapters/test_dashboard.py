@@ -512,3 +512,12 @@ class Dashboard(unittest.TestCase):
         ):
             with self.subTest(rows=rows), self.assertRaises(ValueError):
                 D["normalize"]("grok", rows, ZONE, NOW, ["weekly=plan"])
+
+    def test_claude_non_string_meter_cells_raise_value_error(self):
+        for rows in (
+            [["This week", None, "Resets Thursday 6:00 PM"]],
+            [["This week", "0% used", None]],
+            123,
+        ):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                D["normalize"]("claude", rows, ZONE, NOW, ["This week=main"])
