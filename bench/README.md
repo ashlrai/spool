@@ -54,3 +54,24 @@ python3 -B -m unittest discover -s bench -p test_reply_clock.py
 ```
 
 Fixtures are synthetic, use no account and make no network requests. Weekly collection, human review and posting are not automated by this command.
+
+## A Linux window fixture for Hands
+
+`hands_linux.py` opens a local GTK Shop with a size popup, a scrolling list
+of sixty items, a confirmation dialog and a second window that reflects the
+current status. It uses synthetic data and needs no account or network.
+Run it with `python3 -B bench/hands_linux.py` on X11 or Wayland. On Debian
+and Ubuntu the program needs `python3-gi` and `gir1.2-gtk-3.0`; use
+`/usr/bin/python3` if those packages are installed for the system Python.
+
+The fixture is for future AT-SPI checks; Spool does not drive it yet.
+To exercise the GTK controls without using your desktop, run the smoke
+tests in a virtual display with a temporary home (`xvfb` and `xauth`):
+
+```sh
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+HOME="$scratch" XDG_CONFIG_HOME="$scratch" XDG_CACHE_HOME="$scratch" \
+  XDG_DATA_HOME="$scratch" NO_AT_BRIDGE=1 SPOOL_TEST_GTK_FIXTURE=1 \
+  xvfb-run -a /usr/bin/python3 -B -m unittest discover -s bench -p test_hands_linux.py
+```
