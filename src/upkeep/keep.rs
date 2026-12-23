@@ -91,6 +91,9 @@ impl Place {
     pub fn open(&self) -> bool {
         matches!(self.state.as_str(), "ready" | "waiting")
     }
+    fn asks(&self) -> bool {
+        self.reason.as_deref() == Some("asks_again")
+    }
 }
 
 impl Record {
@@ -475,6 +478,9 @@ pub(super) fn why(reason: &str) -> String {
         "in_use" => "It starts once nobody uses the old one",
         "at_work" => "It starts once the agents make a pause",
         "with_app" => "It comes together with the app",
+        "asks_again" => {
+            "macOS asks once more what Spool may read, so install it while you are at this computer"
+        }
         "gh_required" => {
             "GitHub's command line proves where a release comes from, and it is missing. Get gh from cli.github.com, no sign-in needed"
         }
@@ -588,6 +594,7 @@ pub(super) fn report(pool: Option<(&Pool, &Path)>) -> Value {
     json!({"answer":answer,"on":on,"version":VERSION,"latest":record.latest,"notes":record.notes,
         "checked_at":record.checked_at,"next_at":record.next_at,"updated":record.updated,
         "works":works,"ready":ready,
+        "asks":on == Some(true) && record.places.values().any(Place::asks),
         "failed":here.filter(|p| p.state == "failed" || p.reason.as_deref() == Some("did_not_open")).and_then(told),
         "registered":record.places.values().any(|p| p.state == "own"),
         "computers":computers})

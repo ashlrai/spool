@@ -563,7 +563,7 @@ pub fn standalone(action: Action, path: &Path) -> Result<Value> {
         Action::Keep => return Ok(keep::keep(known)),
         Action::FinishDesktop(app) => return keep::finish(&app, known),
         Action::Status(_) => Value::Null,
-        Action::SelfUpdate(opts) if opts.updates() => keep::pass("now", known),
+        Action::SelfUpdate(opts) if opts.updates() => keep::pass(opts.when(), known),
         Action::SelfUpdate(opts) => {
             // A step by hand uses the same idle barrier as tools in the selected
             // coordinator. Whoever has only the command line has nothing to wait for.
