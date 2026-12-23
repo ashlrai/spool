@@ -19,6 +19,10 @@ use std::path::Path;
 /// for, unless its command says otherwise. See `api_request` in `adapters/worker.py`.
 const INSTRUCTIONS: u64 = 16_384;
 const ANSWER: u64 = 4_096;
+/// The same for Claude Code. After an answer that is too long it asks up to three times
+/// for the rest, and each time it sends all of it again.
+const CODE_ANSWER: u64 = 32_768;
+const CODE_CALLS: u64 = 4;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Credit {
@@ -47,22 +51,29 @@ pub(crate) struct Credit {
 }
 
 /// The most that a call can cost: all the text that it may have, of which each token is
-/// at least one byte, and the longest answer. Only calls of an API have such an end.
+/// at least one byte, and the longest answer. An agent with tools has no such end.
 fn most(r: &Resource, at: u64) -> Result<u64> {
-    let bound = matches!(
-        integrations::adapter(r, ""),
-        ("api", Some("openai" | "anthropic"))
-    );
-    ensure!(bound, "nothing bounds what a call of this worker costs");
-    let answer = r.argument(|a| a == "--max-tokens");
+    let (answer, calls) = match integrations::adapter(r, "") {
+        ("api", Some("openai" | "anthropic")) => (ANSWER, 1),
+        ("cli", Some("claude-console")) => (CODE_ANSWER, CODE_CALLS),
+        _ => bail!("nothing bounds what a call of this worker costs"),
+    };
+    let said = r.argument(|a| a == "--max-tokens");
+    let answer = said.map_or(Ok(answer), str::parse)?;
+    let input = Some(r.input_limit() as u64 + INSTRUCTIONS + (calls - 1) * answer);
+    // Claude Code keeps what it sends in the cache, which costs more.
+    let kept = input.filter(|_| calls > 1);
     let used = Used {
         model: r.argument(|a| a == "--model").map(str::to_owned),
-        input: Some(r.input_limit() as u64 + INSTRUCTIONS),
-        output: Some(answer.map_or(Ok(ANSWER), str::parse)?),
+        input: input.filter(|_| kept.is_none()),
+        written: kept,
+        written_long: kept,
+        output: Some(answer),
         requests: Some(1),
         ..Used::default()
     };
-    cost(&used, at).map_err(anyhow::Error::msg)
+    let one = cost(&used, at).map_err(anyhow::Error::msg)?;
+    Ok(calls * one)
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -297,8 +308,19 @@ mod tests {
         credit.settle(&r, at + 9, Some(1000));
         assert_eq!(credit.left, 3_998_000);
 
+        // Claude Code can send all of it four times, each time with what it has said so far.
         let mut cli = r;
-        cli.command[2] = "codex".into();
+        let words = [
+            "claude",
+            "--console",
+            "/made/up",
+            "--model",
+            "claude-sonnet-5-6",
+        ];
+        cli.command.splice(2..5, words.map(str::to_owned));
+        let one = (8192 + INSTRUCTIONS + 3 * 1000) * 4 + 1000 * 10;
+        assert_eq!(super::most(&cli, at).unwrap(), 4 * one);
+        cli.command.truncate(3);
         let why = credit.take("it", &cli, at).unwrap_err().to_string();
         assert!(why.starts_with("nothing bounds"), "{why}");
     }

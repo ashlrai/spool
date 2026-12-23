@@ -100,6 +100,7 @@ pub fn save<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     let raw = serde_json::to_vec_pretty(value)?;
     let mut temp = tempfile::NamedTempFile::new_in(dir)?;
     std::io::Write::write_all(&mut temp, &raw)?;
+    crate::io_counts::written(raw.len());
     replace(temp, path)?;
     sync_directory(dir)
 }
@@ -185,7 +186,10 @@ pub(crate) fn lock_file(path: &Path) -> std::io::Result<File> {
 pub fn lock(path: &Path) -> Result<File> {
     let f = lock_file(path)?;
     match patiently(|| f.try_lock()) {
-        Ok(()) => Ok(f),
+        Ok(()) => {
+            crate::io_counts::locked();
+            Ok(f)
+        }
         Err(fs::TryLockError::WouldBlock) => bail!(BUSY),
         Err(e) => Err(e.into()),
     }
@@ -195,6 +199,7 @@ pub fn lock(path: &Path) -> Result<File> {
 pub(crate) fn wait(path: &Path) -> Result<File> {
     let f = lock_file(path)?;
     f.lock()?;
+    crate::io_counts::locked();
     Ok(f)
 }
 
@@ -205,7 +210,9 @@ pub(crate) fn held(path: &Path) -> bool {
 
 /// Hold a lock file together with other readers.
 pub fn share(f: &File) -> Result<(), fs::TryLockError> {
-    patiently(|| f.try_lock_shared())
+    patiently(|| f.try_lock_shared())?;
+    crate::io_counts::locked();
+    Ok(())
 }
 
 /// A program being started holds a copy of every descriptor until it runs, so a
@@ -563,6 +570,7 @@ impl Ledger {
         let path = state.join(LEDGER);
         if path.try_exists()? {
             let raw = fs::read(&path)?;
+            crate::io_counts::read(raw.len());
             let before: Self = serde_json::from_slice(&raw)?;
             if serde_json::to_vec_pretty(&before)? != raw {
                 let mut new = json!(self);
@@ -771,6 +779,7 @@ pub(crate) fn change_authorized(
             }
         }
     };
+    crate::io_counts::locked();
     let known = ledger.usage.credited();
     f(&mut ledger)?;
     // A shift of 0.1.12 or older refuses the whole file for one new field, and ends.
@@ -839,9 +848,11 @@ pub(crate) fn record_head<T: serde::de::DeserializeOwned>(path: &Path, most: u64
             && let head = [&raw[..from + at], b"\"replies\": {}}"].concat()
             && let Ok(record) = serde_json::from_slice(&head)
         {
+            crate::io_counts::read(end);
             return Ok(record);
         }
         if got == 0 {
+            crate::io_counts::read(end);
             ensure!(end as u64 <= most, "run is too large");
             return Ok(serde_json::from_slice(&raw[..end])?);
         }
