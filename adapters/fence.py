@@ -246,7 +246,7 @@ class Call:
 
 def serve(folders, room):
     """Give an agent the tool until its input ends. Commands start in the room."""
-    calls, rest, cancelled = set(), b"", object()
+    calls, by_id, rest, cancelled = set(), {}, b"", object()
 
     def say(request, **more):
         print(json.dumps({"jsonrpc": "2.0", "id": request, **more}), flush=True)
@@ -256,8 +256,8 @@ def serve(folders, room):
         given = given if isinstance(given, dict) else {}
         if method == "notifications/cancelled":
             target = given.get("requestId")
-            for call in calls:
-                if target is not None and type(call.request) is type(target) and call.request == target:
+            if isinstance(target, (str, int, float)):
+                for call in by_id.pop((type(target), target), ()):
                     call.request = cancelled
                     call.stop()
         if "id" not in frame:
@@ -277,7 +277,11 @@ def serve(folders, room):
             text = "Follow the schema of the tool."
             if given.get("name") == "run" and isinstance(command, str) and type(seconds) in (int, float) and 1 <= seconds <= LONGEST:
                 try:
-                    calls.add(Call(frame["id"], folders, room, command, seconds))
+                    call = Call(frame["id"], folders, room, command, seconds)
+                    calls.add(call)
+                    request = call.request
+                    if isinstance(request, (str, int, float)):
+                        by_id.setdefault((type(request), request), set()).add(call)
                     return
                 except OSError as error:  # No process or open file is left. The other calls go on.
                     text = f"The command did not start: {error}"
@@ -298,9 +302,17 @@ def serve(folders, room):
             for call in ready:
                 if call != 0 and not call.read():
                     calls.remove(call)
+                    request = call.request
+                    if isinstance(request, (str, int, float)):
+                        key = (type(request), request)
+                        group = by_id.get(key)
+                        if group:
+                            group.discard(call)
+                            if not group:
+                                del by_id[key]
                     result = call.result()
-                    if call.request is not cancelled:
-                        say(call.request, result=result)
+                    if request is not cancelled:
+                        say(request, result=result)
             if 0 in ready:
                 said = os.read(0, 1 << 16)
                 if not said:
