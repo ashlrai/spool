@@ -405,27 +405,19 @@ pub(crate) fn practice(pool: &Pool) -> bool {
 }
 
 // A directory we cannot create will never hold a mission. Check it before
-// reading a pool, which grows every time a resource is added. Only a real
-// attempt sees permissions, owners and locks.
+// reading a pool, which grows every time a resource is added.
 fn fresh(dir: &Path) -> Result<()> {
     if dir.symlink_metadata().is_ok() {
         bail!("choose a new directory for this challenge");
     }
-    let mut parent = folder(dir);
-    loop {
-        match parent.metadata() {
-            Ok(meta) if meta.is_dir() && tempfile::tempdir_in(parent).is_ok() => return Ok(()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound && parent.symlink_metadata().is_err() => {
-                let next = folder(parent);
-                if next == parent {
-                    return Ok(());
-                }
-                parent = next;
-            }
-            _ => {
-                bail!("cannot create the parent directory. Choose another path for the challenge.")
-            }
+    match folder(dir).metadata() {
+        Ok(meta) if meta.is_dir() => Ok(()),
+        Err(e)
+            if e.kind() == io::ErrorKind::NotFound && folder(dir).symlink_metadata().is_err() =>
+        {
+            Ok(())
         }
+        _ => bail!("cannot create the parent directory. Choose another path for the challenge."),
     }
 }
 

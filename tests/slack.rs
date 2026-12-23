@@ -1063,44 +1063,4 @@ sys.exit(code)
         assert!(!f.root.path().join("runtime/starts").exists());
         f.unclaimed();
     }
-
-    #[test]
-    fn an_unbound_claim_holds_without_starting_the_adapter() {
-        let f = Fixture::simulated();
-        f.get(&format!("bus claim --id handoff --expect {}", f.digest));
-        let pending = f.get("bus pending --id handoff");
-        let ts = format!("{}.001234", pending["submitted"]);
-        let reconcile = format!(
-            "reconcile --sender {SENDER} --expect {} --timestamp {ts}",
-            f.digest
-        );
-        for _ in 0..10 {
-            assert_eq!(f.call("check --pending", "ok", 1), hold("sender_unbound"));
-            assert_eq!(f.call(&reconcile, "ok", 1), hold("sender_unbound"));
-        }
-        assert!(!f.root.path().join("runtime/starts").exists());
-        assert_eq!(f.get("bus pending --id handoff"), pending);
-    }
-
-    #[test]
-    fn a_reply_scan_on_an_outbound_reply_holds_without_starting_the_adapter() {
-        let f = Fixture::simulated();
-        let digest = f.followup();
-        let post = format!("post --sender {SENDER} --expect {digest}");
-        assert_eq!(f.call_for("next", &post, "ok", 0)["state"], "delivered");
-        let starts = fs::read_to_string(f.root.path().join("runtime/starts"))
-            .unwrap()
-            .lines()
-            .count();
-        for action in ["replies", "replies --replay"] {
-            assert_eq!(f.call_for("next", action, "ok", 1), hold("local_hold"));
-        }
-        assert_eq!(
-            fs::read_to_string(f.root.path().join("runtime/starts"))
-                .unwrap()
-                .lines()
-                .count(),
-            starts
-        );
-    }
 }

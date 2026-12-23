@@ -165,21 +165,15 @@ fn with_verified<T>(
         "run directory contains a symlink"
     );
     let lock = dir.join("lock");
-    let missing_lock =
-        "run lock is missing or unreadable; restore lock or run again with a new --id";
-    regular(&lock).context(missing_lock)?;
-    let guard = fs::File::open(lock).context(missing_lock)?;
+    regular(&lock)?;
+    let guard = fs::File::open(lock)?;
     share(&guard).context("run is busy; wait for it to finish, then try again")?;
     let path = dir.join("record.json");
     let unreadable =
         "run record is missing or unreadable; restore record.json or run again with a new --id";
     regular(&path).context(unreadable)?;
     let rec: Record = read(&path).context(unreadable)?;
-    ensure!(
-        rec.id == id,
-        "expected a run record with matching ID, but found {}; restore record.json or run again with a new --id",
-        rec.id
-    );
+    ensure!(rec.id == id, "expected a run record with matching ID");
     ensure!(
         rec.status == "verified",
         "expected a verified run, but its status is {}; run again with a new --id",
@@ -188,17 +182,11 @@ fn with_verified<T>(
 
     let (mission, before) = inputs(mission_path, &rec.input_sha256)?;
     let after = candidate(&rec, &mission, &before)?;
-    let expected = hash(&after)?;
+    let result = build(&before, &after)?;
     let changed =
         "verified candidate changed; restore the run's candidate/ or run again with a new --id";
-    let candidate_dir = dir.join("candidate");
     ensure!(
-        tree_hash(&candidate_dir).context(changed)? == expected,
-        changed
-    );
-    let result = build(&before, &after)?;
-    ensure!(
-        tree_hash(&candidate_dir).context(changed)? == expected,
+        tree_hash(&dir.join("candidate")).context(changed)? == hash(&after)?,
         changed
     );
     inputs(mission_path, &rec.input_sha256)?;

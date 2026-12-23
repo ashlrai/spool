@@ -326,7 +326,6 @@ class Native:
         self.actor, self.scope, self.contribute = args.actor, args.expect_pool, args.contribute
         self.proposal = getattr(args, "proposal", None)
         require(self.proposal is None or (matches(self.proposal, KEY) and self.actor != "leader"))
-        self.public_cache = {}
 
     def call(self, command, body, fields, cancelled):
         public = command[0] in PUBLIC
@@ -334,12 +333,6 @@ class Native:
         require(program(self.spool) and self.spool.resolve(strict=True) == self.spool
                 and self.pool.resolve(strict=True) == self.pool
                 and self.pool.is_file() and not cancelled.is_set())
-        cache_key = None
-        if public:
-            info = self.spool.stat()
-            cache_key = (tuple(command), info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size)
-            if cache_key in self.public_cache:
-                return self.public_cache[cache_key]
         env = {"SYSTEMROOT": os.environ["SYSTEMROOT"]} if os.name == "nt" else {}
         child = subprocess.Popen(argv, cwd=self.spool.parent, env=env, shell=False, stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -368,11 +361,7 @@ class Native:
                 thread.join(timeout=0.05)
             require(output and not cancelled.is_set())
             if public:
-                text = output[0].decode("utf8")
-                if len(self.public_cache) >= 64:
-                    self.public_cache.pop(next(iter(self.public_cache)))
-                self.public_cache[cache_key] = text
-                return text
+                return output[0].decode("utf8")
             row = decode(output[0])
             if self.proposal is not None:
                 return proposal_view(row, self.actor, self.proposal, fields)

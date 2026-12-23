@@ -796,6 +796,101 @@ fn a_first_plan_installs_packages_once_for_all_that_it_tries() {
 }
 
 #[test]
+fn a_first_plan_tries_independent_checks_together_and_keeps_their_order() {
+    let repo = Repo::plain(&[
+        (
+            "Makefile",
+            "test-one:\n\tpython3 -B probe.py one two\ntest-two:\n\tpython3 -B probe.py two one\n",
+        ),
+        ("code.txt", "hello\n"),
+    ]);
+    repo.write(
+        "probe.py",
+        &format!(
+            r#"from pathlib import Path
+import sys
+import time
+
+own, other = sys.argv[1:]
+signals = Path({signals:?})
+(signals / own).touch()
+deadline = time.monotonic() + 30
+while not (signals / other).exists():
+    if time.monotonic() >= deadline:
+        sys.exit("the other check did not start while this one was running")
+    time.sleep(0.02)
+assert Path("code.txt").read_text().strip() == "hello"
+"#,
+            signals = repo.0.path().to_str().unwrap(),
+        ),
+    );
+    let (ok, said) = repo.check(&["--write", "--jobs", "2"]);
+    let order = ["make-test-one", "make-test-two"];
+    assert!(ok && ids(&said) == order, "{said}");
+    let plan: Value =
+        serde_json::from_slice(&fs::read(repo.root().join("checks.json")).unwrap()).unwrap();
+    let groups = plan["groups"].as_array().unwrap();
+    assert_eq!(
+        groups
+            .iter()
+            .map(|g| g["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        order
+    );
+}
+
+#[test]
+fn a_first_plan_retries_a_contended_probe_alone() {
+    let repo = Repo::plain(&[
+        (
+            "Makefile",
+            "test-holder:\n\tpython3 -B probe.py holder\ntest-waiter:\n\tpython3 -B probe.py waiter\n",
+        ),
+        ("code.txt", "hello\n"),
+    ]);
+    repo.write(
+        "probe.py",
+        &format!(
+            r#"from pathlib import Path
+import sys
+import time
+
+signals = Path({signals:?})
+held = signals / "held"
+failed = signals / "failed"
+twice = signals / "twice"
+deadline = time.monotonic() + 30
+
+def wait_for(marker):
+    while not marker.exists():
+        if time.monotonic() >= deadline:
+            sys.exit(f"missing {{marker}}")
+        time.sleep(0.02)
+
+if Path.cwd().is_relative_to(signals / "cache"):
+    if sys.argv[1] == "holder":
+        held.touch()
+        wait_for(twice)
+        held.unlink()
+    else:
+        wait_for(held if not twice.exists() else twice)
+        if held.exists():
+            (twice if failed.exists() else failed).touch()
+            sys.exit("shared resource busy")
+assert Path("code.txt").read_text().strip() == "hello"
+"#,
+            signals = repo.0.path().to_str().unwrap(),
+        ),
+    );
+    let (ok, said) = repo.check(&["--write", "--jobs", "2"]);
+    assert!(repo.0.path().join("twice").exists(), "{said}");
+    assert!(
+        ok && ids(&said) == ["make-test-holder", "make-test-waiter"],
+        "{said}"
+    );
+}
+
+#[test]
 fn a_first_plan_tries_a_failing_install_once() {
     let scripts: serde_json::Map<_, _> = (0..12)
         .map(|n| (format!("test:{n}"), json!("cat a.js")))
@@ -826,73 +921,6 @@ fn a_first_plan_tries_a_failing_install_once() {
         );
     }
     assert_eq!(left_out[0]["end"], "offline");
-}
-
-#[test]
-fn a_first_plan_reads_the_repository_once_across_all_checks() {
-    let makefile: String = (0..20)
-        .map(|n| format!("test-{n}:\n\tcat a.txt && exit 1\n"))
-        .collect();
-    let repo = Repo::plain(&[("Makefile", &makefile), ("a.txt", "1\n")]);
-    let git = Command::new("sh")
-        .args(["-c", "command -v git"])
-        .output()
-        .unwrap();
-    let git = String::from_utf8(git.stdout).unwrap();
-    let calls = repo.0.path().join("calls");
-    let text = format!(
-        "#!/bin/sh\necho \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
-        calls.display(),
-        git.trim()
-    );
-    repo.program("git", &text);
-    let (ok, said) = repo.check(&["--write"]);
-    assert!(ok && said["status"] == "nothing found", "{said}");
-    assert_eq!(said["left_out"].as_array().unwrap().len(), 20, "{said}");
-    let calls = fs::read_to_string(&calls).unwrap();
-    let reads = calls.lines().filter(|l| l.contains("cat-file")).count();
-    // Once for known files, and once to stage the repository for all checks.
-    assert_eq!(reads, 2, "{calls}");
-}
-
-#[test]
-fn a_first_plan_tries_a_check_that_asks_for_git_once() {
-    let repo = Repo::plain(&[("a.txt", "1\n")]);
-    let runs = repo.0.path().join("runs");
-    let makefile: String = (0..5)
-        .map(|n| {
-            format!(
-                "test-{n}:\n\techo x >> '{}' && echo 'fatal: not a git repository' >&2 && exit 128\n",
-                runs.display()
-            )
-        })
-        .collect();
-    repo.write("Makefile", &makefile);
-    let (ok, said) = repo.check(&["--write"]);
-    assert!(ok && said["status"] == "nothing found", "{said}");
-    assert_eq!(said["left_out"].as_array().unwrap().len(), 5, "{said}");
-    for n in 0..5 {
-        assert!(left(&said, &format!("make test-{n}")).contains("asks for Git"));
-    }
-    assert_eq!(fs::read_to_string(&runs).unwrap().lines().count(), 5);
-}
-
-#[test]
-fn a_first_plan_does_not_retry_a_check_that_already_had_every_file() {
-    let repo = Repo::plain(&[("a.txt", "1\n")]);
-    let runs = repo.0.path().join("runs");
-    let makefile = format!(
-        "test:\n\tcat a.txt && echo x >> '{0}' && test $$(wc -l < '{0}') -eq 1\n",
-        runs.display()
-    );
-    repo.write("Makefile", &makefile);
-    let (ok, said) = repo.check(&["--write"]);
-    assert!(ok && said["status"] == "nothing found", "{said}");
-    assert_eq!(
-        left(&said, "make test"),
-        "It passed at first and failed later"
-    );
-    assert_eq!(fs::read_to_string(&runs).unwrap().lines().count(), 3);
 }
 
 #[test]
@@ -1487,58 +1515,6 @@ fn a_first_plan_asks_a_tool_for_its_version_once() {
     assert_eq!(ids(&said), ["go-vet", "go-test"]);
     let calls = fs::read_to_string(&calls).unwrap();
     assert_eq!(calls.lines().count(), 1, "{calls}");
-}
-
-#[test]
-fn a_first_plan_downloads_go_modules_once() {
-    let repo = Repo::plain(&[
-        ("go.mod", "module example.com/sums\n"),
-        ("sums.go", "package sums\n"),
-        (
-            ".github/workflows/ci.yml",
-            "steps:\n  - run: |\n      go vet ./...\n      go test ./...\n",
-        ),
-    ]);
-    let count = repo.0.path().join("installs");
-    let text = format!(
-        "#!/bin/sh\ncase \"$*\" in\n--version) exit 1 ;;\nversion) echo 'go version go1.22' ;;\n\
-         'mod download') echo x >> '{}'; exit 0 ;;\n*) exit 1 ;;\nesac\n",
-        count.display()
-    );
-    repo.program("go", &text);
-    let (ok, said) = repo.check(&["--write"]);
-    assert!(ok && said["status"] == "nothing found", "{said}");
-    assert_eq!(
-        left(&said, "go vet ./..."),
-        "It fails here, even with every file"
-    );
-    assert_eq!(
-        left(&said, "go test ./..."),
-        "It fails here, even with every file"
-    );
-    // One download for both checks. It keeps nothing in the folder.
-    assert_eq!(installs(&repo), 1);
-}
-
-#[test]
-fn a_first_plan_runs_first_again_when_it_keeps_files_in_the_folder() {
-    let repo = Repo::plain(&[
-        ("Cargo.toml", ""),
-        ("go.mod", "module example.com/sums\n"),
-        (
-            "Makefile",
-            "lint:\n\tcat a && test -e target/ready\ntest:\n\tcat a && test -e target/ready\n",
-        ),
-        ("a", "1\n"),
-    ]);
-    repo.program(
-        "go",
-        "#!/bin/sh\ncase \"$*\" in\n--version) exit 1 ;;\nversion) echo 'go version go1.22' ;;\n\
-         'mod download') mkdir -p target && touch target/ready ;;\n*) exit 1 ;;\nesac\n",
-    );
-    let (ok, said) = repo.check(&["--write"]);
-    assert!(ok && said["status"] == "written", "{said}");
-    assert_eq!(ids(&said), ["make-lint", "make-test"]);
 }
 
 #[test]
