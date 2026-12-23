@@ -229,7 +229,12 @@ def main(argv):
             message = "No display reading. It needs macOS and desktop.swift beside this adapter. See --help."
             require(sys.platform == "darwin" and regular_file(HELPER))
             message = "No display reading. Check Devin's focused Usage & limits panel and --help."
-            result = report(read_rows(), int(time.time()), plan)
+            try:
+                rows = read_rows()
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                message = "No display reading. desktop.swift did not print one UTF-8 JSON document."
+                raise
+            result = report(rows, int(time.time()), plan)
         print(json.dumps(result, separators=(",", ":")))
         return 0
     except Exception as exc:

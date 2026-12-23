@@ -208,6 +208,18 @@ class DesktopTests(unittest.TestCase):
         ):
             self.display([DAY, [WEEK[0], WEEK[1], hint]])
 
+    def test_malformed_helper_output_is_named(self):
+        for payload in (b"\xff", b"{"):
+            self.read.return_value = payload
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(desktop.main(["devin"]), 1)
+            self.assertEqual(out.getvalue(), "")
+            self.assertEqual(
+                err.getvalue(),
+                "No display reading. desktop.swift did not print one UTF-8 JSON document.\n",
+            )
+
     def test_displayed_reset_fits_its_quota_period(self):
         for label, key, good, bad in (
             ("Daily quota", "daily", ("1 day", "25 hours"), ("4 days", "26 hours")),
