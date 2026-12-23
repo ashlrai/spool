@@ -265,6 +265,8 @@ esac
             root.join("remote.git").to_str().unwrap(),
         ])?;
         let base = git(&["rev-parse", "HEAD"])?.trim().to_owned();
+        git(&["tag", "-a", "-m", "Local only", "local-only"])?;
+        git(&["config", "push.followTags", "true"])?;
         let first = patch("a 1.0.1\nb 1.0.0\n", true)?;
         let second = patch("a 1.0.0\nb 1.0.1\n", true)?;
         let scan = |_: &Path| {
@@ -295,6 +297,9 @@ esac
         let report = prepare(&program, scan)?;
         assert_eq!(report["opened"], 2);
         assert_eq!(branch_count()?, 2);
+        let tags = git(&["ls-remote", "--tags", "origin"])?;
+        assert!(tags.is_empty(), "{tags}");
+        git(&["config", "--unset", "push.followTags"])?;
         for (row, advisory) in report["proposals"]
             .as_array()
             .unwrap()

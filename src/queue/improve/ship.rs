@@ -561,12 +561,16 @@ impl<'a> Hub<'a> {
 
     /// Put a commit on our branch there, in place of what was just seen there
     /// and of nothing newer.
-    fn push(&self, branch: &str, commit: &str, seen: Option<&str>) -> Result<()> {
+    fn push(&self, branch: &str, commit: &str, seen: Option<&str>, options: &[&str]) -> Result<()> {
         let name = format!("refs/heads/{branch}");
         let lease = format!("--force-with-lease={name}:{}", seen.unwrap_or_default());
         let spec = format!("{commit}:{name}");
-        let argv = ["git", "push", "--quiet", &lease, &self.ship.remote, &spec];
-        self.text(&argv, &[]).map(|_| ())
+        let argv = [
+            &["git", "push", "--quiet"][..],
+            options,
+            &[&lease, &self.ship.remote, &spec],
+        ];
+        self.text(&argv.concat(), &[]).map(|_| ())
     }
 
     fn pull(&self, repo: &[&str], branch: &str, state: &str) -> Result<Option<Value>> {
@@ -666,7 +670,7 @@ impl<'a> Hub<'a> {
                     "remote repair branch {branch} has a different commit"
                 );
             }
-            self.push(branch, commit, seen.as_deref())?;
+            self.push(branch, commit, seen.as_deref(), &["--no-follow-tags"])?;
             self.tree.text(&["update-ref", &receipt, commit])?;
         }
         let (_, url) = self.open(&forge, branch, title, body)?;
@@ -733,7 +737,7 @@ impl<'a> Hub<'a> {
             self.text(&["gh", "pr", "close", &number, "--comment", &said], &[])?;
             return self.closed(d, "Every change in it failed a check.");
         }
-        self.push(branch, &head, seen.as_deref())?;
+        self.push(branch, &head, seen.as_deref(), &[])?;
         let first = made.first().and_then(|(_, text)| text.lines().next());
         let title = match (first, made.len()) {
             (None, _) => "Bring the branches together".into(),
@@ -1070,7 +1074,7 @@ impl<'a> Hub<'a> {
             }
             // GitHub can be slow to show what is there already.
             if there.as_ref() != Some(next) {
-                self.push(&self.tree.branch, next, there.as_deref())?;
+                self.push(&self.tree.branch, next, there.as_deref(), &[])?;
                 d.at = store::now();
             }
             let left = count(search.high + 1 - search.low.max(1));
