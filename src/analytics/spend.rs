@@ -39,9 +39,9 @@ fn settle(call: &mut Sums) -> bool {
     unpriced
 }
 
-/// What only a whole row can say: how much of the input came from the cache, and what
-/// each job that passed took, with the tries that failed. That is at API prices,
-/// whoever paid.
+/// What only a whole row can say: how much of the input came from the cache, what each
+/// job that passed took, with the tries that failed, and how many lines it changed. The
+/// money is at API prices, whoever paid.
 fn finish(sums: &mut Sums) {
     let part = |name| sums.get(name).copied().unwrap_or_default();
     let all = part("input_tokens") + part("cached_tokens") + part("written_tokens");
@@ -57,12 +57,21 @@ fn finish(sums: &mut Sums) {
         let all: u64 = money.into_iter().sum();
         sums.insert("per_finished_micro_usd", all / finished);
     }
+    // An older record does not say how many lines a change has.
+    let counted = sums.remove("counted").unwrap_or_default();
+    for (name, each) in [
+        ("added_lines", "per_finished_added_lines"),
+        ("removed_lines", "per_finished_removed_lines"),
+    ] {
+        let lines = sums.get(name).and_then(|n| n.checked_div(counted));
+        sums.extend(lines.map(|n| (each, n)));
+    }
 }
 
 /// What one of those that `name` counts took on average.
 fn each(mut sums: Sums, name: &'static str) -> Option<Sums> {
     let count = sums.remove(name).filter(|n| *n > 0)?;
-    sums.retain(|name, _| !["calls", "finished"].contains(name));
+    sums.retain(|name, _| !["calls", "finished", "counted"].contains(name));
     for sum in sums.values_mut() {
         *sum /= count;
     }
@@ -120,6 +129,7 @@ impl Spend {
             if let Some(check) = call.check.as_ref().filter(|_| call.verified) {
                 base.insert("finished", 1);
                 base.extend(check.added.map(|n| ("added_lines", n)));
+                base.extend(check.added.map(|_| ("counted", 1)));
                 base.extend(check.removed.map(|n| ("removed_lines", n)));
                 // An older record does not say it.
                 gap |= check.added.is_none();
@@ -186,10 +196,14 @@ impl Spend {
                     let effort = effort.filter(|e| own && identifier(e).is_ok());
                     let model = model.strip_suffix("[1m]").unwrap_or(&model).to_owned();
                     if let Some(row) = row(&mut self.models, (model, effort, used.fast), full) {
-                        let mut own = base.clone();
-                        add(&mut own, &parts);
-                        settle(&mut own);
-                        add(row, &own);
+                        // The job is not the work of a helper.
+                        let mut one = Sums::from([("calls", 1)]);
+                        if own {
+                            one = base.clone();
+                        }
+                        add(&mut one, &parts);
+                        settle(&mut one);
+                        add(row, &one);
                     }
                 }
             }

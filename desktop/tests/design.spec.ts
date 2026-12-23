@@ -29,7 +29,7 @@ const today:Record<string,Partial<Record<Rule,number>>>={
   Connections:{size:6, weight:1, distance:9},
   'Shared memory':{size:5, weight:4, distance:7},
   Network:{size:10, weight:3, distance:22, press:1},
-  Analytics:{size:4, weight:3, distance:24, line:1, press:8},
+  Analytics:{size:3, weight:3, distance:21, line:1, press:8},
   Improve:{size:15, weight:8, distance:21, line:1},
   Updates:{size:12, weight:1, distance:29},
   'Sign-ins':{size:6, weight:2, distance:13},

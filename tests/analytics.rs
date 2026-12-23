@@ -784,7 +784,8 @@ fn the_work_of_each_account_model_and_kind_has_its_price() {
     let expected = json!({"calls":2,"tokens":10*M+M/5,"input_tokens":3*M,"cached_tokens":4*M,
         "written_tokens":3*M,"output_tokens":M/5,"thinking_tokens":M/10,"from_cache_bps":4000,
         "included_micro_usd":12_900_000,"finished":1,"added_lines":30,"removed_lines":10,
-        "per_finished_micro_usd":12_900_000,"lost_micro_usd":8_000_000});
+        "per_finished_micro_usd":12_900_000,"lost_micro_usd":8_000_000,
+        "per_finished_added_lines":30,"per_finished_removed_lines":10});
     assert_eq!(*plan, expected);
     assert_eq!(spend["jobs"]["fix"], *plan);
     let same = [
@@ -887,7 +888,8 @@ fn a_call_without_a_price_says_why_and_is_in_no_average() {
         (
             "helper",
             json!({}),
-            json!({"used":[own,{"model":"new-1","input":3},{"model":"new-1","input":1,"fast":true}],"effort":"high"}),
+            json!({"used":[own,{"model":"new-1","input":3},{"model":"new-1","input":1,"fast":true}],
+                "model":"claude-haiku-4-5","effort":"PRIVATE effort"}),
             "No price for new-1.",
         ),
         (
@@ -933,7 +935,9 @@ fn a_call_without_a_price_says_why_and_is_in_no_average() {
     let total = json!({"calls":10,"unpriced_calls":6,"finished":7,"added_lines":180,"removed_lines":60,
         "tokens":2*M+74,"input_tokens":2*M+9,"included_micro_usd":M,
         // Of seven, four have no price, and two ran at home for nothing.
-        "per_finished_micro_usd":M/3});
+        "per_finished_micro_usd":M/3,
+        // And one is older than the counting of lines.
+        "per_finished_added_lines":30,"per_finished_removed_lines":10});
     assert_eq!(spend["total"], total);
     assert_eq!(
         spend["summary"],
@@ -955,6 +959,7 @@ fn a_call_without_a_price_says_why_and_is_in_no_average() {
                 m["fast"] == true,
                 &m["tokens"],
                 &m["unpriced_calls"],
+                m["finished"].as_u64(),
             )
         })
         .collect();
@@ -962,11 +967,12 @@ fn a_call_without_a_price_says_why_and_is_in_no_average() {
     assert_eq!(
         models,
         [
-            ("claude-haiku-4-5", false, &json!(2 * M), one),
-            ("claude-haiku-4-5", true, &json!(7), one),
-            ("new-1", false, &json!(3), one),
-            ("new-1", true, one, one),
-            ("vendor/model", false, &Value::Null, one),
+            ("claude-haiku-4-5", false, &json!(2 * M), one, Some(2)),
+            ("claude-haiku-4-5", true, &json!(7), one, Some(1)),
+            // They only helped, so the job is not theirs.
+            ("new-1", false, &json!(3), one, None),
+            ("new-1", true, one, one, None),
+            ("vendor/model", false, &Value::Null, one, Some(1)),
         ]
     );
     for outcome in ["answered", "bad_answer", "failed_check"] {

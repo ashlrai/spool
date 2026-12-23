@@ -1,10 +1,10 @@
 .analytics {font-variant-numeric:tabular-nums}
-.analytics .sectionHead {margin-bottom:3px}
+.analytics .sectionHead {margin-bottom:4px;flex-wrap:wrap}
 .analytics .sectionHead+.caption {margin:0;max-width:80ch}
 .analytics section>.sectionHead+.caption {margin-bottom:12px}
 .analytics .intro {flex-wrap:wrap}
-.anTools {display:flex;align-items:center;gap:6px}
-.anTools select {font-size:12.5px;padding:6px 8px;min-height:32px;color:var(--text)}
+.anTools {display:flex;align-items:center;gap:8px}
+.anTools select {font-size:13px;padding:4px 8px;min-height:32px;color:var(--text)}
 .anPartial {display:flex;align-items:center;gap:8px;background:var(--warn-bg);color:var(--warn);border-radius:8px;padding:9px 12px;font-size:12px}
 
 .anResults {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));border:1px solid var(--rule);border-radius:12px}
