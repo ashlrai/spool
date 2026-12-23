@@ -11,9 +11,11 @@ says how to start the worker, which account pays and how much may be used.
 
 ```sh
 spool init my-pool --all-in --track claude-cli,codex --connect claude,codex
+cd my-pool
 ```
 
-This writes the files and contacts nobody. Then follow the steps it prints.
+The first command writes the files and contacts nobody. Enter the new folder before
+running commands that use `pool.json`. Then follow the steps printed by `spool init`.
 [Start](start.md) shows the whole way with real output.
 
 ## Choose the accounts
@@ -76,6 +78,11 @@ answer. A sign-in says nothing about the plan, its limits or its models.
 
 Claude Code also tells when its sign-in ends, however much you use it. `ends_at` is the
 moment from which that can happen. Sign in again before it.
+
+Spool also asks by itself. It does so when a call ended and nobody knows why, and now and
+then while `queue work` runs. Where nobody is signed in, no more calls go until somebody
+has signed in, and the jobs that wait for it say so. A key that its provider refuses
+gets one more call after a minute, and then one each hour.
 
 People sign in themselves, on the computer that does the work. Spool copies no
 sign-in, opens no credential store and prints no account names.

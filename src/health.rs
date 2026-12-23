@@ -1,9 +1,11 @@
 //! Short-lived observations are advisory until rechecked at reservation.
 //! Never carry readiness across runs or expose a worker's raw diagnostics.
 use crate::{
-    Permissions, sign_ins,
+    Permissions,
+    models::name::{self, Listed, Offer},
+    sign_ins,
     spec::*,
-    store::{Ledger, now},
+    store::{Ledger, change, now},
     transport,
 };
 use anyhow::{Context, Result, ensure};
@@ -58,6 +60,9 @@ struct Reply {
     billing_class: Option<String>,
     #[serde(default, deserialize_with = "crate::topology::optional_target")]
     target: Option<crate::topology::Target>,
+    /// What its tool can use, where the check costs nothing and says so.
+    #[serde(default)]
+    models: Map<Offer>,
 }
 
 #[derive(Clone, Serialize)]
@@ -67,6 +72,8 @@ pub struct Observation {
     checked_at: u64,
     #[serde(skip)]
     started: Instant,
+    #[serde(skip)]
+    models: Map<Offer>,
 }
 
 impl Observation {
@@ -76,6 +83,7 @@ impl Observation {
             evidence: reason.to_owned(),
             checked_at: now(),
             started: Instant::now(),
+            models: Map::new(),
         }
     }
 
@@ -138,6 +146,9 @@ impl Observation {
         }
         result.state = reply.state;
         result.evidence = reply.evidence;
+        let plain = |offer: Offer| offer.shown(|text| crate::trace::shown(text, &[]));
+        let models = reply.models.into_iter();
+        result.models = models.map(|(id, offer)| (id, plain(offer))).collect();
         result
     }
 
@@ -151,6 +162,29 @@ impl Observation {
         );
         Ok(())
     }
+}
+
+/// Keep the lists of models that came along, where they are news.
+fn keep_lists(pool: &Pool, state: &Path, reports: &Map<Observation>) -> Result<()> {
+    let mut news: Vec<_> = reports
+        .iter()
+        .filter(|(_, seen)| !seen.models.is_empty())
+        .filter_map(|(id, seen)| Some((name::tool(&pool.resources[id])?, &seen.models)))
+        .collect();
+    if !news.is_empty() {
+        let known = Ledger::load(state)?.listed;
+        news.retain(|(tool, models)| known.get(*tool).is_none_or(|old| old.models != **models));
+    }
+    if news.is_empty() {
+        return Ok(());
+    }
+    change(state, |l| {
+        for (tool, models) in news {
+            let models = models.clone();
+            l.listed.insert(tool.into(), Listed { at: now(), models });
+        }
+        Ok(())
+    })
 }
 
 /// Only probe eligible resources, once per snapshot, with bounded parallelism.
@@ -188,6 +222,8 @@ pub fn inspect<'a>(
         .iter()
         .filter(|(_, seen)| seen.evidence == "signed_out");
     sign_ins::none_for(pool, state, out.map(|(id, _)| id));
+    // One that cannot be kept now comes along with the next check.
+    let _ = keep_lists(pool, state, &reports);
     reports
 }
 

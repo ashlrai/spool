@@ -39,7 +39,8 @@ pub(crate) struct Call {
     pub(crate) event: usize,
     pub(crate) worker: String,
     pub(crate) role: String,
-    /// The model that did it, how hard it thought and how fast it was, once it ended.
+    /// The model that did it, how hard it thought and how fast it was. Known once it
+    /// ended, or from the start where somebody picked it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) uses: Option<String>,
     pub(crate) step: u64,
@@ -127,6 +128,10 @@ fn why(kind: &str, detail: &Value) -> Option<String> {
     Some(words.to_owned())
 }
 
+fn uses(detail: &Value) -> Option<String> {
+    Some(name::noted(detail)?["words"].as_str()?.to_owned())
+}
+
 pub(crate) fn trace(record: &Record, alive: bool) -> (Vec<Call>, Vec<Mark>) {
     let mut calls: Vec<Call> = Vec::new();
     let mut marks = Vec::new();
@@ -154,7 +159,7 @@ pub(crate) fn trace(record: &Record, alive: bool) -> (Vec<Call>, Vec<Mark>) {
             {
                 call.outcome = outcome;
                 call.why = why(kind, detail);
-                call.uses = name::noted(detail);
+                call.uses = uses(detail).or(call.uses.take());
                 call.tokens = detail["tokens"].as_u64();
                 call.elapsed_ms = detail["elapsed_ms"].as_u64();
                 call.end = Some(match call.elapsed_ms {
@@ -176,7 +181,7 @@ pub(crate) fn trace(record: &Record, alive: bool) -> (Vec<Call>, Vec<Mark>) {
                         tokens: None,
                         worker: worker.as_str().unwrap_or("").into(),
                         role: text("role").unwrap_or_default(),
-                        uses: None,
+                        uses: uses(&detail["picked"][worker.as_str().unwrap_or("")]),
                         step,
                         start: at,
                         end: None,

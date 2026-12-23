@@ -142,6 +142,13 @@ class HandsTests(unittest.TestCase):
             # Grok's windows can share a background service, which goes on after the call.
             self.assertEqual(self.seen["env"].get("GROK_SHARED_DAEMON"), "0" if agent == "grok" else None)
 
+    def test_an_effort_for_one_call_counts_more_than_the_one_around_it(self):
+        do, around = "pathlib.Path('new.py').write_text('x')", {"CLAUDE_CODE_EFFORT_LEVEL": "low"}
+        for options, level in ([], "low"), (["--effort", "max"], None):
+            self.assertEqual(self.work(do, "claude", options=options, env=around)[0], 0)
+            self.assertEqual(self.seen["env"].get("CLAUDE_CODE_EFFORT_LEVEL"), level)
+            self.assertEqual(self.seen["argv"][-len(options):] if options else [], options)
+
     def test_an_agent_with_apps_gets_that_one_server_and_no_other(self):
         spool = ["/opt/my spool", "--pool", '/a "b"/pool.json', "hands", "--worker", "w"]
         do = "pathlib.Path('new.py').write_text('x')"

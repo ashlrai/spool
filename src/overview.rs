@@ -2,7 +2,7 @@
 //! the queue, workers, coupled actions and next-hour estimates.
 use crate::{
     Permissions, health, holdings, integrations, meter,
-    models::name,
+    models::{name, pick},
     pace, queue, report, show, sign_ins,
     spec::{Map, Pool},
     store::{Ledger, now},
@@ -198,7 +198,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let mut available = Map::new();
     let mut disabled = Map::new();
     let signed_out = sign_ins::needed(pool, &ledger);
-    let accounts = holdings::list(
+    let mut accounts = holdings::list(
         pool,
         &ledger,
         &usage,
@@ -206,6 +206,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         &doctor["resources"],
         &crate::vault::has,
     );
+    pick::offer(pool, &ledger, &mut accounts);
     let mut uses = name::fleet(pool, &ledger);
     // A model on a computer of one's own has none.
     let account = |group: &String| {

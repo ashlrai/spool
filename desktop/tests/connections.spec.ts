@@ -43,7 +43,7 @@ const names=(page:Page)=>page.locator('.cnEntry .cnTitle strong')
 
 test('what needs somebody stands first, and the table of computers filters the list',async({page})=>{
   const {view,errors}=await connections(page,{local:machine(),studio:machine()})
-  await expect(names(page)).toHaveText(['Supabase','Supabase','GitHub','Browser','Playwright','Codex','GitHub','Browser','Playwright','Codex'])
+  await expect(names(page)).toHaveText(['Supabase','Supabase','GitHub','Browser','Playwright','GitHub','Browser','Playwright'])
   await expect(view.getByRole('combobox')).toHaveCount(1)
   // A tool that is not there has no plugins to list. Nothing is wrong with that.
   await expect(view).not.toContainText('Not everything was read')
@@ -69,7 +69,7 @@ test('what needs somebody stands first, and the table of computers filters the l
 
 test('one computer needs no column for it',async({page})=>{
   const {view,errors}=await connections(page,{local:machine()})
-  await expect(names(page)).toHaveText(['Supabase','GitHub','Browser','Playwright','Codex'])
+  await expect(names(page)).toHaveText(['Supabase','GitHub','Browser','Playwright'])
   await expect(view.locator('.cnColumns span')).toHaveText(['Tool','Source','State'])
   await expect(view.locator('.cnEntries')).not.toContainText('This computer')
   expect(errors).toEqual([])
