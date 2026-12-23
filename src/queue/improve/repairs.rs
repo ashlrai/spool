@@ -26,6 +26,9 @@ fn prepare(path: &Path, scan: impl FnOnce(&Path) -> Result<Value>) -> Result<Val
     }
     report["proposed"] = json!(proposed);
     if program.npm_repair_prs.is_some() {
+        if proposals.iter().any(|row| row["status"] == "failed") {
+            report["status"] = json!("error");
+        }
         report["opened"] = json!(
             proposals
                 .iter()
@@ -181,6 +184,7 @@ case "$1 $2" in
   'repo view') echo '{"url":"https://github.example/fixture/project"}';;
   'pr list'|'pr create')
     op=$2
+    target=
     shift 2
     while [ "$#" -gt 0 ]; do
       case "$1" in
@@ -192,11 +196,13 @@ case "$1 $2" in
     done
     id=${branch##*/}
     if [ "$op" = list ]; then
-      if [ -f "$target.$id.body" ]; then
-        echo '[{"number":7,"url":"https://github.example/fixture/project/pull/7","isCrossRepository":false}]'
-      else
-        echo '[]'
-      fi
+      for file in ${target:-*}."$id".body; do
+        if [ -f "$file" ]; then
+          printf '[{"number":7,"url":"https://github.example/fixture/project/pull/7","isCrossRepository":false,"baseRefName":"%s"}]\n' "${file%%.*}"
+          exit 0
+        fi
+      done
+      echo '[]'
     else
       git --git-dir=remote.git show-ref --quiet --verify "refs/heads/$branch"
       test ! -f "$target.$id.body"
@@ -324,6 +330,15 @@ esac
         assert_eq!(prepare(&program, scan)?["opened"], 0);
         assert_eq!(branch_count()?, 2);
         assert!(git(&["ls-remote", "--heads", "origin", "main"])?.starts_with(&base));
+        let head = report["proposals"][0]["delivery"]["branch"]
+            .as_str()
+            .unwrap();
+        let previous = git(&["ls-remote", "--heads", "origin", head])?;
+        let id = head.rsplit('/').next().unwrap();
+        fs::rename(
+            root.join(format!("main.{id}.body")),
+            root.join(format!("maintainer.{id}.body")),
+        )?;
         git(&["commit", "--allow-empty", "-qm", "New baseline"])?;
         git(&["push", "-q", "origin", "main"])?;
         let newer = git(&["rev-parse", "HEAD"])?.trim().to_owned();
@@ -335,6 +350,10 @@ esac
         assert_eq!(updated["proposed"], 2);
         assert_eq!(updated["opened"], 0);
         assert_eq!(branch_count()?, 2);
+        assert_eq!(git(&["ls-remote", "--heads", "origin", head])?, previous);
+        assert_eq!(updated["proposals"][0]["delivery"]["status"], "retargeted");
+        assert_eq!(updated["proposals"][0]["delivery"]["base"], "maintainer");
+        assert!(!root.join(format!("main.{id}.body")).exists());
 
         git(&["push", "-q", "origin", "HEAD:other"])?;
         config["npm_repair_prs"] = json!("other");
@@ -359,6 +378,7 @@ esac
         assert_eq!(mixed["proposals"][0]["status"], "failed");
         assert_eq!(mixed["proposals"][0]["package"], "a");
         assert_eq!(mixed["opened"], 1);
+        assert_eq!(mixed["status"], "error");
         assert_eq!(branch_count()?, 5);
 
         git(&["push", "-q", "origin", "HEAD:retry"])?;
@@ -367,6 +387,7 @@ esac
         fs::write(root.join("retry.fail"), "")?;
         let failed = prepare(&program, against_other)?;
         assert_eq!(failed["opened"], 0);
+        assert_eq!(failed["status"], "error");
         assert_eq!(failed["proposals"][0]["reason"], "`gh pr` failed");
         assert_eq!(branch_count()?, 7);
         fs::remove_file(root.join("retry.fail"))?;
@@ -379,6 +400,7 @@ esac
             Ok(report)
         })?;
         assert_eq!(retry["opened"], 2, "{retry}");
+        assert_ne!(retry["status"], "error");
         assert_eq!(branch_count()?, 7);
         Ok(())
     }
