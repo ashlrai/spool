@@ -99,3 +99,22 @@ The JSON report says which jobs passed and which steps took strictly less
 than 500 ms. Step times include starting the Spool command but exclude the
 separate app launch and close. A failed command or missing observation fails
 the job, even if it was fast. The report does not include window text.
+
+## A Windows window fixture for Hands
+
+The WPF Shop has a size popup, a scrolling list of sixty items, a modal
+confirmation window, and a second window that shows the current status.
+It uses only synthetic data. From the repository folder on Windows, launch
+it with the built-in Windows PowerShell:
+
+```powershell
+powershell.exe -NoProfile -STA -File bench/hands-windows.ps1
+```
+
+The fixture is for future UI Automation checks; Spool does not drive it yet.
+The Windows smoke test exercises the native controls without displaying a
+window:
+
+```powershell
+python -B -m unittest discover -s bench -p test_hands_windows.py
+```
