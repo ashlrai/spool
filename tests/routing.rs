@@ -938,6 +938,8 @@ fn only_what_an_agent_works_on_counts_as_a_job() {
     begin(&["--jobs", "2"], 2, "hold-fixed", 5);
     // Unless as many jobs again wait for this computer.
     begin(&["--jobs", "2"], 5, "hold-fixed", 4);
+    // One at a time is over when its check is.
+    begin(&["--jobs", "1"], 5, "hold-fixed", 1);
 }
 
 #[test]

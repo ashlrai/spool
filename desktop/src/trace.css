@@ -12,16 +12,17 @@
 .splitList i{width:9px;height:9px;border-radius:2.5px;background:var(--hover);box-shadow:inset 0 0 0 1px #0000000d}
 .target{display:flex;min-width:0;overflow:hidden;white-space:nowrap;color:var(--soft)}
 
-.trace{margin-top:16px;display:flex;flex-direction:column;gap:20px}
+.trace{margin-top:16px;display:flex;flex-direction:column;gap:24px}
+.traceTotal{display:grid;gap:8px}
 .traceTotal p b{font-size:19px;font-weight:620;letter-spacing:-.4px;margin-right:2px}
-.trace h3{display:flex;align-items:center;gap:12px;font-size:13px;margin-bottom:7px}
+.trace h3{display:flex;align-items:center;gap:12px;font-size:13px;margin-bottom:8px}
 .trace h3>span:last-child:not(.status){font-size:12px;font-weight:430;color:var(--soft);letter-spacing:0}
 .traceCall>summary,.record>summary{display:flex;align-items:center;gap:8px;min-height:40px;padding:4px 2px;cursor:pointer;list-style:none;color:var(--soft)}
 .traceCall>summary .inlineName{color:var(--ink);font-weight:560}
 .traceCall>summary .blue{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .traceCall>summary .split{width:clamp(56px,24%,180px);height:6px;border-radius:3px}
 .traceCall>summary time{min-width:52px;text-align:right;font-weight:560;color:var(--ink)}
-.traceCall>.caption{padding:0 0 12px 25px}
+.traceCall>.caption{padding:0 0 12px 24px}
 .traceCall>.thought{margin:0 0 16px 24px;max-width:72ch;max-height:240px;overflow-y:auto;white-space:pre-wrap;font-size:13px;line-height:1.6;color:var(--soft)}
 
 .steps{--name:42%;--took:60px;padding:0 0 14px 23px;font-size:12px}

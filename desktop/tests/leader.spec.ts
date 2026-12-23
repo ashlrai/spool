@@ -148,7 +148,7 @@ test('an answer can be read while it grows, and stays where it is when it is don
   const places=()=>Promise.all(['.question','.speaker b','.answer','.turnMeta'].map(async part=>(await turn.locator(part).boundingBox())!.y))
   const before=await places()
   say({text:'ck**.\\"'},{used:[{model:'claude-opus-5-6',input:1000,output:2000}]},'done')
-  await expect(turn.locator('.turnMeta')).toContainText(/^Checked, .+, 3,000 tokens, about \$0\.\d\d$/)
+  await expect(turn.locator('.turnMeta')).toContainText(/^Checked, .+, 3,000 tokens, about \$0\.\d\d, included in your plans$/)
   await expect(turn.locator('.answer strong')).toHaveText('stuck')
   expect(await places()).toEqual(before)
   await turn.getByRole('button',{name:'How it went'}).click()

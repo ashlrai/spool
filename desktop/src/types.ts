@@ -82,7 +82,11 @@ export type Snapshot = {
   inbox?:Inbox
   // Another factory that works while this one rests.
   elsewhere?:FactoryRow|null
+  teammates?:Record<string,Teammate>
 }
+/** An agent with a computer of its own. Its state comes only from what it left, and `seen` says what that was. */
+export type Teammate = {kind:string;state:'working'|'waits'|'free'|'unseen';seen_at?:number;seen?:string;url?:string
+  asks?:string;open:{number:number;title:string;url:string}[];checked_at?:number;failed?:string}
 export type PhonePolicy = {start:boolean;leaders:string[]}
 export type PhoneStatus = {policy:PhonePolicy|null;running:boolean;error:string|null;address:string|null;pairing_expires_at:number|null
   devices:{id:string;name:string;login:string|null;chat:boolean;paired_at:number;seen_at:number}[]}
@@ -104,7 +108,9 @@ export type Awake = {here:string;hosts:Record<string,string>}
 export type ActivityCall = {worker:string;role:string;step:number;start:number;end:number|null;elapsed_ms:number|null;notes:number
   outcome:'working'|'replied'|'quota'|'declined'|'rejected'|'stopped'|'lost';why?:string
   /** What it worked with, once it ended. */
-  uses?:string}
+  uses?:string
+  /** What its tool told until now, in millionths of a dollar at API prices, and who pays: a plan, a credit or a key. */
+  tokens?:number|null;micro_usd?:number;billing?:string}
 export type ActivityMark = {at:number;kind:'passed'|'failed'|'handoff'|'paused';step:number;worker?:string;from?:string}
 export type ActivityRun = {run:string;job:string|null;status:string;units:number;calls:ActivityCall[];marks:ActivityMark[]
   hands?:{app:string;at:number;actions:number}}
@@ -115,7 +121,7 @@ export type Notes = {job:string;open:boolean;notes:Note[];remaining:number;max_b
 export type StepKind = 'thinking'|'replying'|'reading'|'searching'|'editing'|'command'|'testing'|'waiting'
 // Times are milliseconds from the start of the call.
 export type Step = {n:number;kind:StepKind;at:number;end:number|null;target?:string;failed?:boolean;undone?:boolean;tokens?:number}
-export type TraceCall = ActivityCall & {tokens:number|null;steps:Step[]|null;truncated:boolean
+export type TraceCall = ActivityCall & {steps:Step[]|null;truncated:boolean
   /** What its model thinks, and its answer as far as it goes. Only for the leader. */
   thought?:string;text?:string}
 export type Trace = {event:string; at:number; seq:number; run:string; detail:Record<string,unknown>; calls?:TraceCall[]}
@@ -132,7 +138,7 @@ export type Case = {challenge:string; values:number[]; case_sha256:string;eviden
 export type Control = 'pause'|'resume'|'drain'|'checkpoint'|'retry'|'cancel'|'handsStop'|'handsResume'
 export type Action = 'status'|'queue'|'agents'|'usage'|'changes'|'refresh'|'none'|'pause'|'resume'|'checkpoint'|'drain'
 export type LeadFocus = {id:string;revision:number;sha256:string;poolSha256:string}
-export type Turn = {id:string;uses?:Omit<Uses,'from'>;focus?:{id:string;from:string};message:string;answer:string|null;at:number;action:Action|null;writer:string|null;units:number;elapsed_ms?:number|null;tokens?:number|null;micro_usd?:number|null;billing?:string|null;handoffs:number;status:string;resume:{allIn:boolean;live:boolean}|null}
+export type Turn = {id:string;uses?:Omit<Uses,'from'>;focus?:{id:string;from:string};message:string;answer:string|null;at:number;action:Action|null;writer:string|null;units:number;elapsed_ms?:number|null;bills?:Pick<ActivityCall,'tokens'|'micro_usd'|'billing'>[]|null;handoffs:number;status:string;resume:{allIn:boolean;live:boolean}|null}
 export type History = {turns:Turn[];unreadable:number}
 export type StarterProvider = 'codex'|'claude'|'devin'|'agy'
 export type Setup = {workspace:Workspace;enabled:string[];tracking:boolean;steps:{id:string;why:string;command:string;contacts:string[]}[]}

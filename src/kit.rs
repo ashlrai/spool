@@ -14,7 +14,7 @@ use std::{
     path::Path,
 };
 
-pub(crate) const SCRIPTS: [(&str, &str); 14] = [
+pub(crate) const SCRIPTS: [(&str, &str); 15] = [
     ("runtime.py", include_str!("../adapters/runtime.py")),
     ("worker.py", include_str!("../adapters/worker.py")),
     ("fence.py", include_str!("../adapters/fence.py")),
@@ -26,6 +26,10 @@ pub(crate) const SCRIPTS: [(&str, &str); 14] = [
         include_str!("../adapters/devin_inventory.py"),
     ),
     ("glm_usage.py", include_str!("../adapters/glm_usage.py")),
+    (
+        "screen_usage.py",
+        include_str!("../adapters/screen_usage.py"),
+    ),
     ("grok.py", include_str!("../adapters/grok.py")),
     ("desktop.py", include_str!("../adapters/desktop.py")),
     ("watch.py", include_str!("../adapters/watch.py")),

@@ -7,6 +7,7 @@ import { useSeconds, type App } from './useSpool'
 import { leaderRange, type LayoutState } from './layout'
 import { Empty, IconButton, Mark, WorkerMark } from './ui'
 import { find, manner, obstacle, order, Picker, useAsked, Who } from './Picker'
+import { spent } from './Spend'
 import { kinds, openTrace } from './Trace'
 import { Markdown } from './Reading'
 import { Inbox } from './Inbox'
@@ -26,10 +27,10 @@ function Speaker({id,uses,at}:{id?:string|null;uses?:{name:string;mark?:string|n
   return <div className="speaker">{uses?<Who mark={uses.mark} name={uses.name} way={uses} size={19}/>:
     <>{id?<WorkerMark id={id} size={20}/>:<Mark size={16}/>}<b>{id?workerName(id):'Leader'}</b></>}<small>{at}</small></div>
 }
-/** What an answer took: "42 s, 3,210 tokens, about $0.04". */
-function took({elapsed_ms,tokens,micro_usd,units,handoffs}:Turn){
-  const cost=micro_usd!=null&&(micro_usd<10_000?'under $0.01':'about $'+(micro_usd/1e6).toFixed(2))
-  return [elapsed_ms==null?count(units,'unit'):ms(elapsed_ms<1000?elapsed_ms:Math.round(elapsed_ms/1000)*1000),tokens&&count(tokens,'token'),cost,handoffs>0&&count(handoffs,'handoff')].filter(Boolean).join(', ')
+/** What an answer took: "42 s, 3,210 tokens, about $0.04, included in your plans". */
+function took({elapsed_ms,bills,units,handoffs}:Turn){
+  return [elapsed_ms==null?count(units,'unit'):ms(elapsed_ms<1000?elapsed_ms:Math.round(elapsed_ms/1000)*1000),
+    spent((bills??[]).map(b=>({...b,end:1}))),handoffs>0&&count(handoffs,'handoff')].filter(Boolean).join(', ')
 }
 
 /** An answer while it grows. It has the shape of the finished one, so nothing jumps when that comes. */
@@ -84,7 +85,7 @@ function Reply({app,turn}:{app:App;turn:Turn}){
           <p>Review the original access and resume with <code>spool lead --id {turn.id} --resume</code> using the original flags.</p>)}</div>
     </div>}
     <div className="turnMeta">
-      {turn.status==='verified'&&<Check size={13}/>}<span title={turn.micro_usd==null?undefined:'What this costs at API prices'+(turn.billing==='subscription'?'. Your plan includes it.':turn.billing==='api'?', paid with your key.':'.')}>{turn.status==='verified'&&'Checked, '}{took(turn)}</span>
+      {turn.status==='verified'&&<Check size={13}/>}<span title={turn.bills?.some(b=>b.micro_usd)?'The amount is at API prices.':undefined}>{turn.status==='verified'&&'Checked, '}{took(turn)}</span>
     </div>
     <div className="turnNext">
       {turn.status==='verified'&&known&&<button className="link" disabled={app.pendingOp} onClick={()=>run(action)}>{actions[action]}</button>}

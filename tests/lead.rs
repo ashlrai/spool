@@ -232,7 +232,7 @@ fn ordered_solo_writer_sees_frozen_fleet_and_private_conversation_only() {
     assert_eq!(
         result,
         json!({"version":1,"status":"verified","id":"turn","writer":"primary",
-        "elapsed_ms":result["elapsed_ms"],"units":1,"handoffs":0,"answer":"The approved reply.","action":"pause","billing":"subscription"})
+        "elapsed_ms":result["elapsed_ms"],"units":1,"handoffs":0,"answer":"The approved reply.","action":"pause"})
     );
     let request = f.read("primary.input");
     let raw = request.to_string();
@@ -2662,12 +2662,12 @@ fn what_the_leader_thinks_and_says_can_be_followed_while_it_works() {
     assert_eq!(call().unwrap()["text"], "The approved reply.");
     let costs = |receipt: &Value| {
         assert!(receipt["elapsed_ms"].as_u64().unwrap() > 0);
-        assert_eq!(receipt["billing"], "subscription");
-        (receipt["tokens"].clone(), receipt["micro_usd"].clone())
+        receipt["bills"].clone()
     };
+    let bill = json!([{"tokens":3000,"micro_usd":44_000,"billing":"subscription"}]);
     let receipt: Value = serde_json::from_slice(&done.stdout).unwrap();
-    assert_eq!(costs(&receipt), (json!(3000), json!(44_000)));
-    // The app reads it from the history. A sum without a part of it is no cost.
+    assert_eq!(costs(&receipt), bill);
+    // The app reads it from the history. A cost without a part of it is none.
     f.write("go", "someone-elses-model");
     let next: Vec<_> = LEAD.iter().map(|s| s.replace("turn", "later")).collect();
     let mut next = spool(&next.iter().map(String::as_str).collect::<Vec<_>>());
@@ -2677,6 +2677,9 @@ fn what_the_leader_thinks_and_says_can_be_followed_while_it_works() {
     drop(input);
     assert!(next.wait().unwrap().success());
     let history = f.cli(&["lead", "--history"], "", 0);
-    assert_eq!(costs(&history["turns"][0]), (json!(3005), Value::Null));
-    assert_eq!(costs(&history["turns"][1]), (json!(3000), json!(44_000)));
+    assert_eq!(
+        costs(&history["turns"][0]),
+        json!([{"tokens":3005,"billing":"subscription"}])
+    );
+    assert_eq!(costs(&history["turns"][1]), bill);
 }
