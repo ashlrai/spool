@@ -1,7 +1,8 @@
 /* Makes the website in `out`: the page with the newest downloads, every page of
    `docs`, all of it again as Markdown for agents, and the lists that search
    engines read. Vercel runs this before it publishes. It needs Node and nothing
-   installed. Run `node site/build.mjs FOLDER` to look at the result. */
+   installed. Run `node site/build.mjs FOLDER` to look at the result, or with a file
+   of numbers after it, for others than those that GitHub counted last. */
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { cpSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -9,6 +10,7 @@ import { dirname, join, posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parse, plain } from '../desktop/src/markdown.mjs'
 import { card } from './card.mjs'
+import { NOTHING, draw, line, tell } from './numbers.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const OUT = process.argv[2] ?? join(ROOT, 'site/out')
@@ -32,22 +34,15 @@ const fill = (text, values) => text.replace(/\{\{([\w -]+)\}\}/g, (_, name) => {
   return values[name]
 })
 
-/* What only the history can tell: when a page changed, and how many changes
-   Spool wrote itself. Vercel brings the last few commits, so get the others.
-   Without them the page leaves this out. */
+/* What only the history can tell: when a page changed. Vercel brings the last few
+   commits, so get the others. */
 const changed = {}
-let all = 0, written = 0
 if (process.env.VERCEL && git('rev-parse', '--is-shallow-repository') === 'true') git('fetch', '--quiet', '--unshallow', REPO, 'HEAD')
 if (git('rev-parse', '--is-shallow-repository') === 'false') {
   let day
-  const trailer = '%(trailers:key=Written-By,valueonly,separator=%x2C)'
-  for (const line of git('log', '--no-merges', '--name-only', `--format=@%cs${trailer}`).split('\n')) {
-    if (line[0] !== '@') changed[line] ??= day
-    else {
-      day = line.slice(1, 11)
-      all++
-      if (line[11]) written++
-    }
+  for (const line of git('log', '--no-merges', '--name-only', '--format=@%cs').split('\n')) {
+    if (line[0] === '@') day = line.slice(1)
+    else changed[line] ??= day
   }
 }
 
@@ -60,13 +55,23 @@ const named = name => {
 }
 const files = { styles: named('site.css'), script: named('site.js') }
 
+/* What is proven, as GitHub counted it last. That stands on a branch of its own. */
+const NUMBERS = 'site/numbers.md', COUNTED = 'refs/remotes/origin/numbers'
+if (process.env.VERCEL) git('fetch', '--quiet', '--depth=1', REPO, `+refs/heads/numbers:${COUNTED}`)
+const counted = process.argv[3] ? readFileSync(process.argv[3], 'utf8') : git('show', `${COUNTED}:numbers.json`)
+const numbers = counted && JSON.parse(counted), proof = numbers ? tell(numbers, git('rev-parse', '--verify', '--quiet', '--short=12', COUNTED) || 'origin/numbers') : NOTHING
+if (numbers) {
+  changed[NUMBERS] = numbers.read_at.slice(0, 10)
+  write('numbers.json', counted)
+}
+
 /* The changelog up to the version that people can get. A newer one is in the file
    while its packages are built. */
 const release = JSON.parse(read('site/release.json')), CHANGELOG = 'CHANGELOG.md'
 const long = date => new Date(date).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
 const [lead, ...versions] = read(CHANGELOG).split(/^(?=## v)/m)
 const newest = Math.max(0, versions.findIndex(text => text.startsWith(`## v${release.version} `)))
-const source = file => file === CHANGELOG ? lead + versions.slice(newest, newest + 30).join('') : read(file)
+const source = file => file === CHANGELOG ? lead + versions.slice(newest, newest + 30).join('') : file === NUMBERS ? proof : read(file)
 
 /* Every page: the Markdown it is made from, its address and its place in the list. */
 const list = parse(read('docs/README.md')).find(block => block.type === 'table').rows.slice(1).map(([subject, links]) => ({
@@ -74,7 +79,7 @@ const list = parse(read('docs/README.md')).find(block => block.type === 'table')
   pages: links.filter(node => node.type === 'link').map(node => ({ file: `docs/${node.to}`, name: plain(node.children) })),
 }))
 const pages = new Map([
-  ['README.md', '/'], ['site/agents.md', '/agents'], [CHANGELOG, '/changelog'], ['docs', '/docs'], ['docs/README.md', '/docs'],
+  ['README.md', '/'], ['site/agents.md', '/agents'], [NUMBERS, '/numbers'], [CHANGELOG, '/changelog'], ['docs', '/docs'], ['docs/README.md', '/docs'],
   ...list.flatMap(({ pages }) => pages.map(({ file }) => [file, `/${file.slice(0, -3)}`])),
 ])
 
@@ -172,9 +177,10 @@ const facts = {
   'macos first': (apps[0][1].url.endsWith('.dmg') ? 'Open it and drag Spool into Applications. ' : 'Unzip it and move Spool to Applications. ') + (release.notarized
     ? 'macOS asks once whether you want to open it.'
     : `Apple has not checked this app, so macOS stops it once: open Spool, click <b>Done</b>, then <a href="https://support.apple.com/en-us/102445">Open Anyway</a> in System Settings, under Privacy &amp; Security.`),
-  written: written
-    ? `Spool’s own agents wrote <a href="${REPO}/commits/main?author=spool@localhost">${written.toLocaleString('en-US')} of its ${all.toLocaleString('en-US')} changes</a> so far.`
+  written: numbers
+    ? `Spool’s own agents wrote <a href="/numbers">${numbers.written_by_loop.toLocaleString('en-US')} of its ${numbers.changes.toLocaleString('en-US')} changes</a> so far.`
     : 'Agents write most of Spool.',
+  proven: numbers ? line(numbers) : '<a href="/numbers">What a check has proven</a>',
 }
 
 const made = { '@type': 'Organization', '@id': `${SITE}/#maker`, name: 'Ashlr', url: 'https://ashlr.ai/', sameAs: ['https://github.com/ashlrai'] }
@@ -201,11 +207,12 @@ const table = JSON.parse(read('adapters/agents.json'))
 const agents = table.filter(({ program }, i, all) => program && i === all.findIndex(one => one.program === program))
 // Its maker does not say whether Muse works with GitHub. So it waits for its first job here.
 const personal = table.filter(({ kind, id, tried }) => kind === 'persistent' && (tried || id !== 'meta-muse'))
-const row = ({ mark, name }) => {
+const logo = mark => {
   const picture = read(`desktop/public/brands/${mark}.svg`)
   write(`marks/${mark}.svg`, picture)
-  return `<li><img${picture.includes('currentColor') ? ' class="ink"' : ''} src="/marks/${mark}.svg" alt="" width="28" height="28" loading="lazy">${safe(name)}</li>`
+  return `<img${picture.includes('currentColor') ? ' class="ink"' : ''} src="/marks/${mark}.svg" alt="" width="28" height="28" loading="lazy">`
 }
+const row = ({ mark, name }) => `<li>${logo(mark)}${safe(name)}</li>`
 Object.assign(facts, {
   'coding agents': agents.map(row).join(''), tried: agents.filter(({ kind, tried }) => !kind || tried).length,
   'personal agents': personal.map(row).join(''), 'personal tried': personal.filter(({ tried }) => tried).length,
@@ -262,6 +269,13 @@ for (const [file, text] of texts) {
     nodes: crumbs(['Spool', '/'], ...address === '/agents' ? [] : [['Documentation', '/docs']], [title, address]),
   })
 }
+/* What is proven has a page of its own kind. */
+const markOf = id => table.filter(one => one.id === id && one.mark).map(({ mark }) => logo(mark))[0] ?? '<i></i>'
+const told = toHtml(NUMBERS)
+page(NUMBERS, '/numbers', {
+  words: told.title, title: `${told.title} in Spool`, about: told.about, nodes: crumbs(['Spool', '/'], [told.title, '/numbers']),
+  main: `<link rel="stylesheet" href="/docs.css">\n<main id="content" class="doc numbers">\n${numbers ? draw(numbers, told.body, markOf) : told.body}\n</main>`,
+})
 /* The list of pages gets a line about each. */
 const front = toHtml('docs/README.md')
 page('docs/README.md', '/docs', {
@@ -294,7 +308,7 @@ ${entries.join('\n')}
 
 /* What the pages show, and the rest of the folder as it is. */
 const pictures = new Set([...pages.keys()].filter(file => file.endsWith('.md')).flatMap(file =>
-  [...read(file).matchAll(/(?:src|srcset)="([^"]+)"/g)].map(([, to]) => place(to, file))).filter(to => to.startsWith('/docs/')))
+  [...source(file).matchAll(/(?:src|srcset)="([^"]+)"/g)].map(([, to]) => place(to, file))).filter(to => to.startsWith('/docs/')))
 for (const name of pictures) cpSync(join(ROOT, name), join(OUT, name))
 for (const name of readdirSync(join(ROOT, 'site'))) {
   if (kept(name)) cpSync(join(ROOT, 'site', name), join(OUT, name), { recursive: true })

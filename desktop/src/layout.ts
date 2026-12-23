@@ -28,7 +28,7 @@ export type Theme='light'|'dim'|'dark'
 export const groupings={kind:'Kind',maker:'Maker',none:'Nothing'} as const
 type Order<T>={order:T[];hidden:T[]}
 export type Layout={version:2;night:'dim'|'dark';prompts:string[];rail:'open'|'mini'|null;side:'left'|'right';leader:number|null;accent:Accent;roomy:boolean;
-  pool:Order<string>&{by:keyof typeof groupings;soon:boolean;used:boolean}
+  pool:Order<string>&{by:keyof typeof groupings;soon:boolean;used:boolean;full:boolean;shut:boolean;closed:string[]}
   nav:Order<Place>;tabs:Order<Page>;overview:Order<Panel>;resources:Order<Owner>&{grid:boolean;map:boolean}}
 export const leaderRange=[280,620] as const
 export const starters=['What should run next?','Which limits could block work?','Summarize this factory.']
@@ -70,7 +70,8 @@ export function clean(value:unknown):Layout{
     leader:width===null?null:Math.round(Math.min(leaderRange[1],Math.max(leaderRange[0],width))),
     accent:accents.includes(v.accent as Accent)?v.accent as Accent:'indigo',roomy:v.roomy!==false,
     // Another pool has other accounts, so what this one does not know stays.
-    pool:{order:texts(v.pool?.order),hidden:texts(v.pool?.hidden),by:Object.hasOwn(groupings,String(v.pool?.by))?v.pool!.by:'kind',soon:v.pool?.soon===true,used:v.pool?.used===true},
+    pool:{order:texts(v.pool?.order),hidden:texts(v.pool?.hidden),by:Object.hasOwn(groupings,String(v.pool?.by))?v.pool!.by:'kind',soon:v.pool?.soon===true,used:v.pool?.used===true,
+      full:v.pool?.full===true,shut:v.pool?.shut===true,closed:texts(v.pool?.closed)},
     nav:arrange(v.nav,placeIds,'home'),tabs:arrange(v.tabs??{hidden:quiet},placeIds.flatMap(id=>pagesOf[id])),overview:arrange(overview,panels),
     resources:{...arrange(v.resources,Object.keys(owners) as Owner[]),grid:v.resources?.grid===true,map:v.resources?.map===true},
   }
