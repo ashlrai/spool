@@ -1024,6 +1024,20 @@ fn a_program_that_is_there_but_cannot_start_is_not_called_missing() {
 }
 
 #[test]
+fn a_script_with_a_missing_interpreter_is_not_called_missing() {
+    let mut p = Project::new();
+    let script = p.root().join("worker");
+    fs::write(&script, "#!/no/such/interpreter\n").unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+    p.pool["resources"]["a"]["command"] = json!([&script]);
+    assert_eq!(p.run(1)["status"], "failed");
+    let trace = String::from_utf8(p.out(&["trace", "test"], 0).stdout).unwrap();
+    let why = format!(r#""why":"could not start command {}"#, script.display());
+    assert!(trace.contains(&why), "{trace}");
+    assert!(!trace.contains("Check that it is installed"), "{trace}");
+}
+
+#[test]
 fn managed_environments_require_exact_fresh_probe_and_explicit_billing() {
     for kind in ["hosted_session", "vm", "serverless", "computer"] {
         let mut p = Project::new();

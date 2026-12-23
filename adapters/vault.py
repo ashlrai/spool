@@ -71,11 +71,17 @@ def forms(secret):
     return [form for form in found if len(form) >= 6]
 
 
+@functools.cache
+def table(pairs):
+    """Every encoding of these keys. A reply used to rebuild this for each header."""
+    return tuple((form, f"[{name}]".encode()) for name, secret in pairs for form in forms(secret.encode()))
+
+
 class Scrub:
     """Replace keys in a stream. Only an ending that may start a key waits."""
 
     def __init__(self, keys):
-        self.keys = [(form, f"[{k['name']}]".encode()) for k in keys for form in forms(k["secret"].encode())]
+        self.keys = table(tuple((k["name"], k["secret"]) for k in keys))
         self.rest = b""
 
     def feed(self, data, last=False):
@@ -216,9 +222,10 @@ class Door(BaseHTTPRequestHandler):
         # Some clients send letters outside ASCII as they are.
         path = "/" + re.sub(r"[^\x00-\x7f]", lambda c: f"%{ord(c[0]):02X}", rest)
         chunked = "chunked" in self.headers.get("Transfer-Encoding", "").lower()
-        length = self.headers.get("Content-Length")
-        if length is not None and not re.fullmatch(r"[0-9]+", length):
+        lengths = self.headers.get_all("Content-Length", ())
+        if len(set(lengths)) > 1 or any(not re.fullmatch(r"[0-9]+", v) for v in lengths):
             raise Refused(400, "the Content-Length header is not valid")
+        length = lengths[0] if lengths else None
         # This notes the key as used, so every other refusal comes first.
         headers, pairs = unlock(self.keys, host, kept)
         upstream = connect(host)
@@ -232,12 +239,29 @@ class Door(BaseHTTPRequestHandler):
             elif length:
                 upstream.putheader("Content-Length", str(int(length)))
             upstream.endheaders()
+            gone = False
+
+            def send(data):
+                # A service may answer and hang up mid-upload, as when a limit is reached.
+                nonlocal gone
+                if not gone:
+                    try:
+                        upstream.send(data)
+                    except (ConnectionError, ssl.SSLEOFError):
+                        gone = True
+
+            # The whole upload is still read, so the program can hear that answer.
             for data in self.body(chunked):
-                upstream.send(b"%x\r\n%s\r\n" % (len(data), data) if chunked else data)
+                send(b"%x\r\n%s\r\n" % (len(data), data) if chunked else data)
             if chunked:
-                upstream.send(b"0\r\n\r\n")
+                send(b"0\r\n\r\n")
+            try:
+                answer = upstream.getresponse()
+            except (ConnectionError, http.client.HTTPException):
+                # It was reached, so asking again could repeat work.
+                raise Refused(502, "the service gave no answer, and may still have acted on the request") from None
             # A service may quote any key it knows, not only the one it was sent.
-            self.back(upstream.getresponse(), host, [*self.keys, *pairs])
+            self.back(answer, host, [*self.keys, *pairs])
         finally:
             upstream.close()
 

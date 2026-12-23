@@ -125,6 +125,30 @@ fn odd_pools_are_refused_or_can_be_used() {
 }
 
 #[test]
+fn a_pool_that_still_names_where_models_come_from_hears_what_to_do() {
+    let check = |sources: &str, follow: &str| {
+        let text = format!(
+            r#"{{"version":1,"default":"solo",{sources}
+            "groups":{{"g":{{"slots":1,"limit":9,"billing":"local"}}}},
+            "resources":{{"w":{{"group":"g",{follow}
+                "command":["work"],"units":1,"context_bytes":4096}}}},
+            "actions":{{"solo":{{"writer":"w"}}}}}}"#
+        );
+        serde_json::from_str::<Pool>(&text).map_err(|why| why.to_string())
+    };
+    let saved = serde_json::to_string(&check("", "").unwrap()).unwrap();
+    assert!(!saved.contains("follow") && !saved.contains("model_sources"));
+    for (sources, follow, line) in [
+        (r#""model_sources":{"codex":{}},"#, "", "line 1 "),
+        ("", r#""follow":{"source":"codex"},"#, "line 3 "),
+    ] {
+        let why = check(sources, follow).unwrap_err();
+        assert!(why.contains("Take out model_sources and every follow at"));
+        assert!(why.contains(line), "{why}");
+    }
+}
+
+#[test]
 fn only_a_model_of_ones_own_can_be_spare_and_that_leaves_the_pool_as_it_is() {
     let pool = |billing, spare: Option<bool>| {
         let mut pool = json!({

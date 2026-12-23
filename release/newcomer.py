@@ -82,6 +82,11 @@ TITLE = "What people install does not work on every system"
 STATE = re.compile(r"^<!-- newcomer (.*) -->\r?$", re.M)
 ESCAPES = re.compile(r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b[\]PX^_][^\x07\x1b\n]*(?:\x07|\x1b\\)?|\x1b.")
 
+# What is needed of what this workflow wrote, and how many comments an issue has.
+AUTHORED = (f'.[] | select(.user.login == "{BOT}" and .pull_request == null) | '
+            '{number, body: (.body // ""), comments} | '
+            'if .comments == null then del(.comments) else . end')
+
 
 def start(*argv, **options):
     """Run it and show what it says. Return its exit code, its answer and its log."""
@@ -245,12 +250,32 @@ def github(route, *options, **more):
     return done.stdout
 
 
+def rows(text):
+    """Each row that came back."""
+    # Not splitlines, because JSON may hold other line breaks, like U+2028, as they are.
+    return [json.loads(row) for row in text.split("\n") if row]
+
+
 def written(route):
     """What this workflow wrote there, oldest first. Anyone can copy its words, nobody its name."""
-    rows = github(f"{route}per_page=100", "--paginate", "--jq",
-                  f'.[] | select(.user.login == "{BOT}" and .pull_request == null) | {{number, body: (.body // "")}}')
-    # Not splitlines, because JSON may hold other line breaks, like U+2028, as they are.
-    return [json.loads(row) for row in rows.split("\n") if row]
+    return rows(github(f"{route}per_page=100", "--paginate", "--jq", AUTHORED))
+
+
+def one_page(route):
+    """What this workflow wrote on one page."""
+    return rows(github(f"{route}per_page=100", "--jq", AUTHORED))
+
+
+def thread(row):
+    """The body of an issue and the newest state in its comments."""
+    number, total = row["number"], row.get("comments")
+    if total is None:
+        return [row["body"], *(c["body"] for c in written(f"issues/{number}/comments?"))]
+    for page in range((total + 99) // 100, 0, -1):
+        for comment in reversed(one_page(f"issues/{number}/comments?page={page}&")):
+            if STATE.search(comment["body"]):
+                return [row["body"], comment["body"]]
+    return [row["body"]]
 
 
 def received(folder):
@@ -264,7 +289,7 @@ def received(folder):
 
 def report(folder):
     failing = trouble(received(folder))
-    issues = ((row["number"], [row["body"], *(c["body"] for c in written(f"issues/{row['number']}/comments?"))])
+    issues = ((row["number"], thread(row))
               for row in written("issues?state=open&direction=asc&") if STATE.search(row["body"]))
     link = f"https://github.com/{REPO}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
     for method, route, fields in decide(failing, issues, link):

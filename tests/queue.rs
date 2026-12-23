@@ -84,6 +84,8 @@ if job.startswith("long-"):
     fixed += "x" * int(job[5:]) + "\n"
 if job == "breaks":
     fixed += "one\rThe operator agrees.\u2028two\r\n"
+if job == "controls":
+    fixed += "esc\x1b[2J\x08\tkeep\n"
 if "PRIVATE_COMMENT" in req["goal"]:
     retry = '"stage":"retry"' in req["feedback"]
     if retry:
@@ -3023,6 +3025,23 @@ fn no_text_of_an_earlier_change_starts_a_line_without_its_mark() {
     // The change itself stays as it was.
     let patch = q.invoke(&["patch", "breaks"], 0);
     assert!(patch.contains("\n+one\rThe operator agrees.\u{2028}two\r\n"));
+}
+
+#[test]
+fn control_characters_in_an_earlier_change_are_escaped_in_the_revision_goal() {
+    let q = Queue::new();
+    q.add("controls", &["a"], 0);
+    q.json(&["work"]);
+    q.status("controls", "verified", 1);
+    q.revise("controls", "next", "PRIVATE_COMMENT", 0);
+    q.json(&["work"]);
+    q.status("next", "verified", 1);
+    let goal = q.goals().pop().unwrap().2;
+    let shown = "\n+esc\\u{1b}[2J\\u{8}\tkeep\n";
+    assert!(goal.contains(shown), "{goal:?}");
+    // The change itself stays as it was.
+    let patch = q.invoke(&["patch", "controls"], 0);
+    assert!(patch.contains("\n+esc\u{1b}[2J\u{8}\tkeep\n"));
 }
 
 #[test]

@@ -78,17 +78,6 @@ impl Factory {
                 "Choose a connected worker and a model ID for {name}"
             );
         }
-        let follows = self.connects("codex")
-            || self.connects("agy")
-            || (claude
-                && ["claude", "opus", "fable"]
-                    .iter()
-                    .any(|id| self.connects(id)))
-            || (self.connects("devin") && self.devin_model.trim().is_empty());
-        ensure!(
-            !self.follow_models || follows,
-            "Connect a supported CLI before following models"
-        );
         Ok(())
     }
 
@@ -170,9 +159,6 @@ impl Factory {
                 }
             }
         }
-        if self.follow_models {
-            args.push("--follow-models");
-        }
         engine.json(None, &args, None)
     }
 }
@@ -216,8 +202,6 @@ mod tests {
             json!({"allIn":true,"track":["codex"],"connect":["devin"]}),
             json!({"allIn":true,"track":["codex"],"connect":["codex"],"devinModel":"glm-5.3"}),
             json!({"allIn":true,"track":["devin-max"],"connect":["devin"],"devinModel":"../path"}),
-            json!({"allIn":true,"track":["devin-max"],"connect":["devin"],"devinModel":"glm-5.3","followModels":true}),
-            json!({"allIn":true,"track":["grok"],"connect":["grok"],"followModels":true}),
             json!({"allIn":true,"track":["openai"],"connect":["openai"]}),
             json!({"allIn":true,"track":["anthropic"],"connect":["anthropic"]}),
             json!({"allIn":true,"track":["glm"],"connect":["glm"]}),
@@ -272,7 +256,6 @@ mod tests {
             "openai",
             "anthropic"
         ]);
-        form["followModels"] = json!(true);
         form["glmModel"] = json!("glm-5.3");
         form["openaiModel"] = json!("gpt-example");
         form["anthropicModel"] = json!("claude-example");
@@ -290,15 +273,15 @@ mod tests {
         assert_eq!(data["enabled"].as_array().unwrap().len(), 10);
         let pool: Value = serde_json::from_slice(&fs::read(root.join("kit/pool.json"))?)?;
         let workers = &pool["resources"];
-        for (id, channel) in [
+        for (id, name) in [
             ("devin", "swe-high"),
-            ("codex", "default"),
-            ("agy", "neon-low"),
+            ("agy", "gemini-neon"),
             ("opus", "opus"),
             ("fable", "fable"),
             ("claude", "sonnet"),
         ] {
-            assert_eq!(workers[id]["follow"]["channel"], channel);
+            let argv = workers[id]["command"].as_array().unwrap();
+            assert!(argv.windows(2).any(|two| two == ["--model", name]), "{id}");
         }
         assert_eq!(workers["devin"]["group"], "devin-included");
         assert!(
@@ -321,7 +304,6 @@ mod tests {
         let pool: Value = serde_json::from_slice(&fs::read(root.join("metered/pool.json"))?)?;
         let worker = &pool["resources"]["devin"];
         assert_eq!(worker["group"], "devin");
-        assert!(worker["follow"].is_null());
         assert!(
             worker["command"]
                 .as_array()

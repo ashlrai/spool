@@ -21,6 +21,8 @@ import { Markdown } from './Reading'
 import type { App } from './useSpool'
 import { LeftoversForm } from './Leftovers'
 import type { Case, Challenge, Details, Issue, Job, Page, Sheet, TopologyReport } from './types'
+import type { Did } from './types'
+import { useReport, type Report } from './useReport'
 
 function Ties({app,id,report}:{app:App;id:string;report?:TopologyReport|null}){
   const s=app.snapshot!,links=report?linksOf(report).get(id)??[]:[]
@@ -66,6 +68,15 @@ function SignIn({app,provider,host}:{app:App;provider?:string|null;host?:string|
   }
   return <p className="hint">Sign in again in a terminal on {hostIn(hostName(host))}, then choose Check now. {command&&<><code>{command}</code> <button className="link" onClick={async()=>setCopied(await app.copy(command))}>{copied?'Copied':'Copy'}</button></>}</p>
 }
+/** With which model this agent does which kind of work, and what it tries beside that. */
+function LatestWork({app,id}:{app:App;id:string}){
+  const {data}=useReport<Report&{work:Did[]}>(app,{op:'models'})
+  const rows=data?.work.filter(r=>r.worker===id&&r.state!=='left')??[]
+  const say=(r:Did)=>(r.model??'Model not known')+': '+formatNum(r.succeeded)+' of '+formatNum(r.jobs)+' went well, about '+duration(r.usual_ms/1000)+' each'
+  return rows.length>0&&<div className="formSection"><h3>Latest work</h3>{[...new Set(rows.map(r=>r.kind))].map(kind=>
+    <Detail key={kind} label={kind.startsWith('improve-')?'Improve .'+kind.slice(8)+' files':pretty(kind)}>
+      {rows.filter(r=>r.kind===kind).map(r=><div key={r.model}>{r.state==='tried'&&'Tries '}{say(r)}</div>)}</Detail>)}</div>
+}
 function AgentDetail({app,id,report}:{app:App;id:string;report?:TopologyReport|null}){
   const s=app.snapshot!, w=s.workers[id]
   if(!w)return s.disabled_workers[id]?<Modal app={app} own title={workerName(id)}><div className="body"><p>Turned off in the pool file. Remove <code>"disabled": true</code> from <code>{id}</code> there to use it again.</p>
@@ -75,6 +86,7 @@ function AgentDetail({app,id,report}:{app:App;id:string;report?:TopologyReport|n
   const routes=Object.entries(s.actions).filter(([name,a])=>(a.readers.length||name!==id)&&(a.writer===id||a.readers.includes(id)))
   const row=inventory(s,null).find(r=>r.worker===id)!,g=s.groups[w.group],near=Object.keys(s.workers).filter(k=>k!==id&&s.workers[k].group===w.group)
   const capabilities=otherCapabilities(w),[reason,help]=why(s,id,w),own=ownLimit(s,w.group),now=jobsOf(s,id)
+  const offers=s.accounts?.find(a=>a.workers.includes(id))?.models?.map(m=>m.name)??[]
   return <Modal app={app} own title={workerName(id)}>
     <div className="body">
       <div className="between"><span className="inlineName"><WorkerMark id={id} of="account" size={20}/>{kinds[row.kind]} {w.target?.kind==='hosted_session'?'in the cloud':'on '+hostIn(row.host!)}</span><span className="inlineName"><State id={id} s={s}/><Switch name={workerName(id)} on={!w.off} run={on=>void app.turn(id,on)}/></span></div>
@@ -83,13 +95,15 @@ function AgentDetail({app,id,report}:{app:App;id:string;report?:TopologyReport|n
       {now.length>0&&<Detail label="Works on"><span className="resourceNames">{now.map(j=><button className="link" key={j.id} title={j.id} onClick={()=>{if(app.requireTrust())app.open({type:'job',id:j.id})}}><JobName id={j.id}/></button>)}</span></Detail>}
       {w.target&&<><Detail label="Launch host"><Host name={w.peer}/></Detail><Detail label="Execution target">{targetLabel(w.target)}</Detail></>}
       {w.target?.accelerator&&<Detail label="Hardware request">{w.target.accelerator}, {targetReady(s,w)?'matched by probe':'unconfirmed'}</Detail>}
-      {(w.model||w.channel)&&<Detail label="Model">{w.model?<code title={w.model}>{modelName(w.model)}</code>:'None has passed a check yet'}{w.channel&&(w.channel==='default'?', follows the default model':', follows '+w.channel)}</Detail>}
+      {(w.uses?.words??w.model)&&<Detail label="Model"><span title={w.uses?.model??w.model??undefined}>{w.uses?.words??modelName(w.model!)}</span></Detail>}
+      {offers.length>1&&<Detail label="Its account offers">{offers.slice(0,8).join(', ')}{offers.length>8&&' and '+(offers.length-8)+' more'}</Detail>}
       {w.windows.length>0&&<Detail label="Allowances"><span className="resourceNames">{w.windows.map(k=>{
         const r=s.windows[k],used=r?lastUsed(r,app.now):null,end=r?.reset_at??r?.expires_at,old=used!==null&&!readingValid(r,app.now)
         return <MeterName key={k} id={k} s={s}>{meterName(k)}{used===null?', no reading':', '+percent(100-used)+' left'+(old?', '+readAt(r,app.now).toLowerCase():'')+(end&&end>app.now?(isCredit(k,r)?', ends in ':', resets in ')+until(end,app.now):'')}</MeterName>})}</span></Detail>}
       {own&&<Detail label="Your limit for Spool">{own.text} left</Detail>}
       {near.length>0&&<Detail label="Shares limits with"><WorkerNames ids={near}/></Detail>}
       {jobs.length>0&&<Detail label="Jobs">{formatNum(jobs.filter(j=>j.status==='verified').length)} verified of {formatNum(jobs.length)}</Detail>}
+      <LatestWork app={app} id={id}/>
       {routes.length>0&&<div className="formSection"><h3>Routes</h3>
         {routes.map(([name,a])=><div className="routeSummary" key={name}><b>{name}</b>
           <span className="resourceNames">{a.readers.length>0&&<><WorkerNames ids={a.readers}/> → </>}<WorkerLabel id={a.writer}/></span>

@@ -175,13 +175,15 @@ pub(super) fn run(
     let timeout = Duration::from_millis(timeout_ms);
     let mut group = Group {
         child: super::spawn(&mut command).map_err(|e| {
-            let program = Path::new(command.get_program()).display();
-            let hint = if e.kind() == io::ErrorKind::NotFound {
+            let program = Path::new(command.get_program());
+            let hint = if e.kind() == io::ErrorKind::NotFound
+                && !(program.is_absolute() && program.exists())
+            {
                 ". Check that it is installed and on PATH"
             } else {
                 ""
             };
-            let what = format!("could not start command {program}{hint}");
+            let what = format!("could not start command {}{hint}", program.display());
             anyhow::Error::new(e).context(what)
         })?,
         stopped: false,

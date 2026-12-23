@@ -853,48 +853,6 @@ fn a_default_fence_without_a_writable_cache_does_not_check() {
     assert!(lab.calls("repo", "clone").is_empty());
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-#[test]
-fn a_default_fence_does_not_lose_qualified_models() {
-    let mut lab = Lab::new();
-    lab.pool.as_object_mut().unwrap().remove("check_inside");
-    lab.pool["model_sources"]["lab"]["command"] = json!([
-        "python3",
-        "-I",
-        "-c",
-        "import json,time; print(json.dumps(dict(version=1, models=[dict(id='claude-opus-5-7', channels=['stable'])], observed_at=int(time.time()))))"
-    ]);
-    let worker = &mut lab.pool["resources"]["private_worker"];
-    worker["follow"] = json!({"source":"lab","channel":"stable","prefix":"claude-opus-"});
-    worker["probe"] = json!(true);
-    let dir = lab.dir();
-    fs::write(dir.join("pool.json"), lab.pool.to_string()).unwrap();
-    let qualified = Command::new(env!("CARGO_BIN_EXE_spool"))
-        .current_dir(dir)
-        .env("HOME", dir)
-        .env("TMPDIR", dir)
-        .args([
-            "--json",
-            "--pool",
-            "pool.json",
-            "models",
-            "--refresh",
-            "--qualify",
-            "--live",
-        ])
-        .output()
-        .unwrap();
-    assert_eq!(
-        report(&qualified)["checks"]["private_worker"]["status"],
-        "verified"
-    );
-
-    default_fence(&lab, DEFAULT_FENCE);
-    let out = lab.run(json!({"issues":[1]}), &["--yes"], "");
-    assert_eq!(report(&out)["opened"][0]["issue"], 1);
-    assert_eq!(lab.records("default-fence"), ["sh", "python3", "python3"]);
-}
-
 #[test]
 fn a_plan_gives_only_what_would_expire_unless_the_person_says_otherwise() {
     let mut lab = Lab::new();

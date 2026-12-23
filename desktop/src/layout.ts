@@ -8,13 +8,13 @@ export type Place=keyof typeof places
 /** A place with more than one page shows them as tabs. The first is where it opens. */
 export const pagesOf:Record<Place,Page[]>={
   home:['overview'],live:['live'],work:['queue','changes'],
-  resources:['agents','usage','models','compute','integrations','routes','memory','network'],
+  resources:['agents','usage','compute','integrations','routes','memory','network'],
   insights:['analytics','spend','improve'],
 }
 const placeIds=Object.keys(places) as Place[]
 export const placeOf=(page:Page)=>placeIds.find(id=>pagesOf[id].includes(page))
-/** Every page that has a number key, from 1 to 0. */
-export const numbered:Page[]=['overview','live','queue','agents','usage','changes','analytics','compute','models','integrations']
+/** Every page that has a number key, from 1. */
+export const numbered:Page[]=['overview','live','queue','agents','usage','changes','analytics','compute','integrations']
 // Everything and the command search lead to these. They can be tabs too.
 const quiet:Page[]=['routes','memory','network']
 export const owners={anthropic:'Anthropic',openai:'OpenAI',google:'Google',xai:'xAI',cognition:'Cognition',zai:'Z.ai',meta:'Meta',other:'Other providers',local:'Local models',computers:'Your computers'} as const

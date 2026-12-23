@@ -161,7 +161,7 @@ test('compact app keeps navigation, dialogs and leader keyboard access',async({p
   await page.setViewportSize({width:790,height:580})
   await native.load(page)
   await expect(home(page)).toBeVisible()
-  for(const [name,...tabs] of [['Live'],['Work','Queue','Changes'],['Resources','Everything','Usage','Models','Compute','Connections'],['Insights','Analytics','Improve']]){
+  for(const [name,...tabs] of [['Live'],['Work','Queue','Changes'],['Resources','Everything','Usage','Compute','Connections'],['Insights','Analytics','Improve']]){
     await nav(page,name).click()
     for(const tab of tabs)await page.getByRole('navigation',{name}).getByRole('button',{name:tab,exact:true}).click()
     expect(await page.locator('main').evaluate(e=>e.scrollWidth-e.clientWidth),name).toBeLessThan(3)

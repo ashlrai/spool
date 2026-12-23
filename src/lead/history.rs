@@ -76,7 +76,13 @@ fn status(dir: &Path, r: &Record, ledger: &Ledger) -> Result<(&'static str, u64)
         "failed" if hold.is_none() => "failed",
         "abandoned" if hold.is_none() => "abandoned",
         "held" if hold.is_none() => "held",
-        "uncertain" if hold.is_some() => "uncertain",
+        "uncertain" if hold.is_some() => {
+            if idle(dir)? {
+                "uncertain"
+            } else {
+                "running"
+            }
+        }
         "running" | "paused" | "uncertain" if r.status == "running" || hold.is_none() => {
             if !idle(dir)? {
                 "running"

@@ -880,7 +880,7 @@ impl Drop for Cancel<'_> {
 
 pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) -> Result<Value> {
     let profiles = opts.profiles()?;
-    let source = Source::new(pool_path, queue.state, opts, pool)?;
+    let source = Source::new(pool_path, opts, pool)?;
     let meters = meter::QueueMeters::new(pool, &opts.recover_window, &opts.rolling_return)?;
     fs::create_dir_all(&queue.dir)?;
     let (consumer, stops) = {

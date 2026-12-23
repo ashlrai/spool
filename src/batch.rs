@@ -290,9 +290,19 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             "mission of job {} is outside the batch file's folder",
             job.id
         );
-        let mission: Mission = read(&path)?;
-        mission.check_public(path.parent().context("invalid mission path")?)?;
-        missions.push((mission, path));
+        let mission: Mission = read(&real)?;
+        let dir = real.parent().context("invalid mission path")?;
+        let root = dir
+            .join(&mission.root)
+            .canonicalize()
+            .with_context(|| format!("cannot find the root of job {}", job.id))?;
+        ensure!(
+            root.starts_with(&home),
+            "root of job {} is outside the batch file's folder",
+            job.id
+        );
+        mission.check_public(dir)?;
+        missions.push((mission, real));
     }
     let mut tasks = vec![];
     let mut bytes = 0;
@@ -385,18 +395,15 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             );
         }
     }
-    let _new = if !options.resume && !options.plan {
+    let new = !options.resume && !options.plan;
+    if new {
         fs::create_dir_all(dir.parent().unwrap())?;
         fs::create_dir(&dir)?;
-        let guard = lock(&dir.join("lock"))?;
+    }
+    let _new = new.then(|| lock(&dir.join("lock"))).transpose()?;
+    if new || (options.resume && !path.try_exists()?) {
         save(&path, &manifest)?;
-        Some(guard)
-    } else if options.resume && !path.try_exists()? {
-        save(&path, &manifest)?;
-        None
-    } else {
-        None
-    };
+    }
     let refresh = !options.plan && (options.refresh || all_in);
     let mut refreshed: Option<Instant> = None;
     let mut projection = initial;

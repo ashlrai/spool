@@ -182,8 +182,7 @@ job if not. Two other ways:
 - `--devin-model UID` uses a model that counts against your plan. Spool then needs
   [readings of its limits](usage.md#devin-from-another-source). On-demand credits can still be charged
   when a plan runs out, so check that setting with Devin.
-- `--devin-preview UID` with `--follow-models` tries another model for as long as
-  Devin lists it as free.
+- `--devin-preview UID` uses that model for as long as Devin lists it as free.
 
 Its models sometimes think for minutes and end without a word. The worker then asks for
 the answer once more in the same session, so that the thinking is not lost.
@@ -620,23 +619,24 @@ the edit, so [add those again](queue.md#when-a-job-does-not-get-done).
 
 ## Follow new models
 
-The pool names no version for Claude, Codex and Grok, so the installed tool decides.
-With `--follow-models` beside `--connect`, Spool picks it for Claude, Codex, Antigravity and
-the included Devin model, and moves to a newer one of the same kind once that has
-proved itself:
+A worker that names no exact model follows by itself. The pool names none for Codex and
+Grok, `opus` or `sonnet` for Claude, `gemini-neon` for Antigravity and `swe-high` for
+Devin, so the newest of that kind is used as soon as the account's tool lists it. One that
+the tool no longer lists is replaced in the same way. With `--all-in --learn`, the queue
+also [tries models it does not know](queue.md#learn-from-results) and goes on with those
+that do best.
 
 ```sh
-spool models --refresh
-spool models --qualify --all-in --live
+spool models
 ```
 
-The first command reads which models your sign-ins offer. The second gives each
-new one a tiny repair, which costs one call. A worker that follows gets no work
-until its first model has passed, and none when the last good list is older than a
-day. Add `--retry-failed --resource ID` to the second command to try one again.
+**Offered** holds the models that each account's tool listed last, and their efforts.
+**Work** holds a row for each kind of job, agent and model of the last two weeks, with how
+many went well and the usual time. Its **state** says whether the queue uses this model,
+still tries it or has left it. The app shows the same in the details of an agent.
 
-`spool models --releases` reads the public model pages of five vendors and
-changes no worker.
+To keep an agent on one model, put its exact name behind `--model` in the worker's
+`command`.
 
 ## Check one worker
 
