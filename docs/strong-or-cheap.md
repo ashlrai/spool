@@ -15,7 +15,8 @@ spool usage --refresh
 ```
 
 In `pool.json`, set `"default": "claude"`. The default begins where nothing else decides.
-A [model on your own computer](providers.md#local-models) can begin in the same way.
+A model on your own computer costs nothing, but it does not begin. It [gets what your plans
+leave](all-in.md#models-of-your-own).
 
 ## Let Spool get to know them
 
