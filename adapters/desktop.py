@@ -120,9 +120,6 @@ def read_rows():
 
 
 def report(rows, now, plan=None):
-    # Only panel readings need this. Offline modes run often and never use it.
-    from fractions import Fraction
-
     require(isinstance(rows, list) and 1 <= len(rows) <= 2)
     windows = {}
     for row in rows:
@@ -130,14 +127,14 @@ def report(rows, now, plan=None):
         label, value, hint = row
         key = LABELS[label]
         require(key not in windows)
-        match = re.fullmatch(r"((?:0|[1-9][0-9]{0,2})(?:\.[0-9]{1,6})?)% used", value)
+        match = re.fullmatch(r"(0|[1-9][0-9]{0,2})(?:\.([0-9]{1,6}))?% used", value)
         require(match)
-        used = Fraction(match[1])
-        require(used <= 100)
+        used = int(match[1]) * 1_000_000 + int((match[2] or "").ljust(6, "0"))
+        require(used <= 100_000_000)
         timing = re.fullmatch(r"Resets in ([1-9][0-9]{0,2}) (day|hour|minute)(s?)", hint)
         require(timing and bool(timing[3]) == (timing[1] != "1"))
         require(int(timing[1]) * UNITS[timing[2]] <= MAX_PERIOD[key])
-        windows[key] = {"remaining_bps": int((100 - used) * 100), "reset_hint": hint}
+        windows[key] = {"remaining_bps": (100_000_000 - used) // 10_000, "reset_hint": hint}
     require(plan is None or windows.keys() == PLANS[plan].keys())
     return {"version": 1, "source": "devin-desktop", "observed_at": now, "windows": windows}
 

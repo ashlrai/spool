@@ -477,6 +477,21 @@ class IncludedTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stderr.split(), [])
 
+    def test_panel_report_loads_no_extra_modules(self):
+        script = (
+            "import sys; sys.path.insert(0, sys.argv[1]); import desktop; "
+            "before = set(sys.modules); "
+            "desktop.report([['Daily quota', '12.345% used', 'Resets in 1 hour']], 1798700000); "
+            "print(*sorted(set(sys.modules) - before), file=sys.stderr)"
+        )
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", "-c", script, str(desktop.HELPER.parent)],
+            capture_output=True,
+            timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr.split(), [])
+
     def test_exact_window_shape_and_freshness(self):
         day = dict(remaining_bps=0, reset_at=NOW + 3600)
         week = dict(remaining_bps=10000, reset_at=NOW + 7 * 86400)
