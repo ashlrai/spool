@@ -1050,6 +1050,21 @@ fn what_failed_its_check_goes_to_whoever_does_best() {
 }
 
 #[test]
+fn in_a_trial_a_second_try_can_be_as_it_was_before() {
+    for (as_before, second) in [(true, "usual"), (false, "best")] {
+        let f = Fleet::new(&["usual", "best"]);
+        f.remember(&[("usual", 15, true), ("best", 10, true)].repeat(2));
+        fs::write(f.root().join("twice"), "").unwrap();
+        f.add_slow_check("one", 2);
+        f.change(".spool/queue/jobs/one/receipt.json", |job| {
+            job["as_before"] = json!(as_before);
+        });
+        f.json(&[&WORK[..], &["--all-in"]].concat());
+        assert_eq!(f.calls(), format!("one usual\none {second}\n"));
+    }
+}
+
+#[test]
 fn while_nobody_is_good_at_it_somebody_new_gets_the_next_try() {
     let f = Fleet::new(&["bad", "good"]);
     let args = [&WORK[..], &["--all-in"]].concat();

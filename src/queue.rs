@@ -174,6 +174,9 @@ pub(crate) struct Identity {
     revises: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     revision_sha256: Option<String>,
+    // In a trial of second tries, whether this job has one as it was before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    as_before: Option<bool>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -340,6 +343,7 @@ impl Snapshot {
             team_revision: None,
             revises: None,
             revision_sha256: None,
+            as_before: None,
         };
         Ok(Self {
             mission,
@@ -744,7 +748,7 @@ impl Queue<'_> {
         mission: &Path,
         tests: &[String],
         note: &str,
-        project: Option<[&Path; 3]>,
+        project: Option<([&Path; 3], Option<bool>)>,
     ) -> Result<Value> {
         let path = find(mission)?;
         let mut mission: Mission = read(&path)?;
@@ -770,7 +774,7 @@ impl Queue<'_> {
         ];
         for (flag, value) in ["--project", "--at", "--memory"]
             .iter()
-            .zip(project.iter().flatten())
+            .zip(project.iter().flat_map(|(paths, _)| paths))
         {
             verify.extend([(*flag).into(), text(value)?]);
         }
@@ -789,7 +793,9 @@ impl Queue<'_> {
         mission.timeout_ms = mission.timeout_ms.saturating_mul(2).min(3_600_000);
         mission.goal.push_str(note);
         let parent = path.parent().context("missing parent")?;
-        self.publish(id.into(), 0, Snapshot::frozen(mission, parent, pool)?)
+        let mut snapshot = Snapshot::frozen(mission, parent, pool)?;
+        snapshot.identity.as_before = project.and_then(|(_, as_before)| as_before);
+        self.publish(id.into(), 0, snapshot)
     }
 
     pub(crate) fn unfinished(&self, id: &str) -> bool {
