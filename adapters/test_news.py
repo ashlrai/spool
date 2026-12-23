@@ -164,6 +164,24 @@ class NpmRepairTests(unittest.TestCase):
                                  capture_output=True)
         self.assertEqual(applied.returncode, 0, applied.stderr.decode())
 
+    def test_includes_dev_dependencies_when_the_project_omits_them(self):
+        (self.root / ".npmrc").write_text("omit=dev\n", encoding="utf-8")
+        self.command(self.root, ["git", "add", "--", ".npmrc"])
+        self.command(self.root, ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                                 "commit", "-qm", "Omit development dependencies by default"])
+
+        original_commands = self.commands
+
+        def commands(root, args, **options):
+            if args[:2] == ["npm", "ci"]:
+                self.assertEqual((root / ".npmrc").read_text(), "omit=dev\n")
+                if "--include=dev" not in args:
+                    (root / "fail-test").touch()
+            return original_commands(root, args, **options)
+
+        with patch.object(self, "commands", wraps=commands):
+            self.assertEqual(self.repair()["tested_repairs"], 1)
+
     def test_batch_repairs_pins_independently_and_reports_no_fix(self):
         manifest, lock = news.npm_repair_files(self.root)
         for name in ("other", "broken", "unfixed", "unknown"):

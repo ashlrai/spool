@@ -570,7 +570,7 @@ def npm_test_pin(clone, relative, before, name, fixed):
     patch = repair_command(clone, diff, capture=True).stdout
     if not patch or len(patch) > 1024 * 1024:
         raise ValueError("expected a small repair diff")
-    repair_command(root, ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"])
+    repair_command(root, ["npm", "ci", "--include=dev", "--ignore-scripts", "--no-audit", "--no-fund"])
     result = repair_command(root, ["npm", "test", "--if-present=false"], check=False)
     if result.returncode:
         return {"status": "tests_failed", "test_exit": result.returncode}
