@@ -32,7 +32,10 @@ thread_local!(static MINE: Cell<usize> = const { Cell::new(0) });
 /// priority for each. A `shift` goes on by itself. For other `work` somebody
 /// can wait, and then a terminal shows it. A computer for CI does nothing else.
 pub(crate) fn begin(shift: bool, work: bool) {
-    let given = std::env::var(GIVEN).ok().and_then(|n| n.parse().ok());
+    let given = std::env::var(GIVEN)
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .filter(|&n| n > 0);
     let terminal = || stdin().is_terminal() || stdout().is_terminal() || stderr().is_terminal();
     let watched = || terminal() || std::env::var_os("CI").is_some();
     if given.is_none() && (shift || work && !watched()) {

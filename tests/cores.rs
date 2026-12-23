@@ -240,3 +240,30 @@ fn a_job_that_waits_for_cores_does_not_keep_its_agent() {
     let worker = format!("worker  {nice}");
     assert_eq!(log, [&*check, &check, &check, &check, &worker, &worker]);
 }
+
+#[test]
+fn zero_given_cores_does_not_make_ci_wait_for_shared_cores() {
+    let place = Place::new();
+    place.json("pool", &["compute", "--cores", "1"]);
+    let _core = place.hold("0");
+    let mut ci = Command::new(env!("CARGO_BIN_EXE_spool"));
+    place.set(&mut ci, "app", &["check", "--all"]);
+    let mut child = ci
+        .env("CI", "true")
+        .env("SPOOL_CORES", "0")
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    let done = loop {
+        if child.try_wait().unwrap().is_some() {
+            break true;
+        }
+        if start.elapsed() > Duration::from_secs(5) {
+            let _ = child.kill();
+            break false;
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert!(done, "CI check with SPOOL_CORES=0 waited for shared cores");
+    assert_eq!(end(child)["ran"], 2);
+}
