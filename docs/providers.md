@@ -335,7 +335,7 @@ begins, or the job fails if that was its last one. These go into the worker's `c
 
 | Option | For | What it does |
 | --- | --- | --- |
-| `--quota-events` | Claude Code, Z.ai | Notices when the plan refuses a call. The account then rests, and with `--all-in` the job passes on. `spool init --all-in` adds it |
+| `--quota-events` | Claude Code, Z.ai | Checks every line that the tool writes before its answer counts. When the plan refuses a call, the account rests, and with `--all-in` the job passes on. Claude Code tells that without this too. `spool init --all-in` adds it |
 | `--timeout 300` | all | Gives an answer at most 300 seconds, also when the job allows more |
 | `--replace` | all | Asks for exact replacements instead of whole files. Saves output on long files |
 | `--max-tokens 8000` | API and local servers | Limits an answer. 4096 without it |

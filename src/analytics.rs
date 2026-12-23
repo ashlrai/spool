@@ -1,7 +1,10 @@
 //! Read-only summaries of dispatches. The private reply map, source trees,
 //! mission text, command arguments and conversation history are never decoded.
+mod spend;
+
 use crate::{
     init,
+    prices::Used,
     spec::{Map, Pool, hash, identifier, unique_map},
     store::{now, record_head, spread},
 };
@@ -9,6 +12,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
+    collections::BTreeMap,
     fs,
     path::Path,
     time::{Duration, SystemTime},
@@ -45,7 +49,7 @@ struct Receipt {
     events: Vec<Event>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Event {
     seq: usize,
     run: String,
@@ -54,7 +58,7 @@ struct Event {
     detail: Detail,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(default)]
 struct Detail {
     pool_sha256: Option<String>,
@@ -70,9 +74,17 @@ struct Detail {
     elapsed_ms: Option<u32>,
     passed: Option<bool>,
     changed: Option<bool>,
+    added: Option<u64>,
+    removed: Option<u64>,
     snapshot_sha256: Option<String>,
+    used: Vec<Used>,
+    model: Option<String>,
+    effort: Option<String>,
+    fast: bool,
     #[serde(deserialize_with = "unique_map")]
     groups: Map<String>,
+    #[serde(deserialize_with = "unique_map")]
+    billing: Map<String>,
     #[serde(deserialize_with = "unique_map")]
     models: Map<String>,
     #[serde(deserialize_with = "unique_map")]
@@ -87,11 +99,15 @@ fn digest(s: &str) -> bool {
 struct Route {
     worker: String,
     group: Option<String>,
+    billing: Option<String>,
     model: Option<String>,
 }
 
 struct Call {
     route: Route,
+    family: Option<String>,
+    ended: Option<Event>,
+    check: Option<Detail>,
     at: u64,
     writer: bool,
     units: Option<u64>,
@@ -103,7 +119,6 @@ struct Call {
     outcome: Option<Outcome>,
     tokens: Option<u32>,
     elapsed: Option<u32>,
-    checked: bool,
     verified: bool,
 }
 
@@ -121,9 +136,11 @@ impl Detail {
         ensure!((1..=16).contains(&count) && (1..=8).contains(&self.step));
         ensure!(self.role == "reader" || (self.role == "writer" && count == 1));
         ensure!((count as u64..=count as u64 * u64::from(u32::MAX)).contains(&self.units));
+        self.family.as_deref().map_or(Ok(()), identifier)?;
         for key in self
             .groups
             .keys()
+            .chain(self.billing.keys())
             .chain(self.models.keys())
             .chain(self.worker_units.keys())
         {
@@ -145,6 +162,7 @@ impl Detail {
                 identifier(group)?;
                 ensure!(current.is_none_or(|r| r.group == *group));
             }
+            let paid = pool.and_then(|p| Some(&p.groups.get(group?)?.billing));
             let model = self.models.get(worker);
             ensure!(model.is_none_or(|id| crate::models::clean_id(id)));
             let units = if !self.worker_units.is_empty() {
@@ -163,6 +181,7 @@ impl Detail {
                 Route {
                     worker: worker.clone(),
                     group: group.cloned(),
+                    billing: self.billing.get(worker).or(paid).cloned(),
                     model: model.cloned(),
                 },
                 units,
@@ -262,6 +281,7 @@ impl Receipt {
                                             group: pool
                                                 .and_then(|p| p.resources.get(original))
                                                 .map(|r| r.group.clone()),
+                                            billing: None,
                                             model: None,
                                         });
                                     }
@@ -275,6 +295,9 @@ impl Receipt {
                         }
                         calls.push(Call {
                             route,
+                            family: d.family.clone(),
+                            ended: None,
+                            check: None,
                             at: event.at,
                             writer: is_writer,
                             units,
@@ -288,7 +311,6 @@ impl Receipt {
                             outcome: None,
                             tokens: None,
                             elapsed: None,
-                            checked: false,
                             verified: false,
                         });
                     }
@@ -306,6 +328,7 @@ impl Receipt {
                         .find(|c| c.route.worker == d.worker)
                         .context("unexpected worker")?;
                     ensure!(call.outcome.is_none());
+                    call.ended = Some(event.clone());
                     call.outcome = Some(match event.event.as_str() {
                         "reply" => {
                             call.tokens = d.tokens;
@@ -335,7 +358,7 @@ impl Receipt {
                     let (index, step) = writer.take().context("unbound check")?;
                     ensure!(step == d.step);
                     let call = &mut calls[index];
-                    call.checked = true;
+                    call.check = Some(d.clone());
                     verified = d.passed.context("invalid check")?;
                     if verified {
                         ensure!(
@@ -410,7 +433,7 @@ impl Stats {
             self.units += c.unsplit;
             self.handoffs_out += u64::from(c.source.is_some());
         }
-        self.checks += u64::from(c.checked);
+        self.checks += u64::from(c.check.is_some());
         self.verified += u64::from(c.verified);
         self.handoffs += u64::from(c.handoff);
         self.handoffs_in += u64::from(c.handoff);
@@ -473,6 +496,19 @@ struct Report {
     models: Map<Stats>,
     trend: Vec<Day>,
     coverage: Coverage,
+    #[serde(skip)]
+    spend: spend::Spend,
+}
+
+/// A row of a table, unless the table is full.
+fn row<'a, K: Ord, T: Default>(
+    table: &'a mut BTreeMap<K, T>,
+    key: K,
+    full: &mut bool,
+) -> Option<&'a mut T> {
+    let room = table.len() < MAX_SERIES || table.contains_key(&key);
+    *full |= !room;
+    room.then(|| table.entry(key).or_default())
 }
 
 impl Report {
@@ -502,11 +538,7 @@ impl Report {
             (&mut self.models, route.model.as_ref()),
         ] {
             let Some(id) = id else { continue };
-            if map.len() >= MAX_SERIES && !map.contains_key(id) {
-                self.coverage.truncated = true;
-                continue;
-            }
-            f(map.entry(id.clone()).or_default());
+            row(map, id.clone(), &mut self.coverage.truncated).map(&mut f);
         }
     }
 
@@ -524,6 +556,7 @@ impl Report {
         }
         self.coverage.records += 1;
         let serial = self.coverage.records;
+        self.spend.add(&calls, &mut self.coverage.truncated);
         for c in &calls {
             if lead {
                 self.lead.add(serial, c, previous, true);
@@ -673,7 +706,9 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
 pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let mut report = Report::new(pool, opts.days)?;
     scan(&mut report, pool, state)?;
+    let spend = std::mem::take(&mut report.spend).report(state, opts.all);
     let mut report = report.finalize()?;
+    report["spend"] = spend;
     if !opts.all {
         report.as_object_mut().map(|row| row.remove("trend"));
         report["more"] = "trend with --all".into();

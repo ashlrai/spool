@@ -770,7 +770,8 @@ impl Record {
             .map(str::to_owned)
             .collect();
         for id in silent {
-            let detail = json!({"worker":id,"step":sent["step"],"role":sent["role"]});
+            let mut detail = json!({"worker":id,"step":sent["step"],"role":sent["role"]});
+            crate::trace::note_used(&mut detail, dir, call, &id);
             self.event(dir, "unknown", detail)?;
         }
         self.event(
