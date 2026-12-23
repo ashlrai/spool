@@ -26,7 +26,7 @@ const actions:Record<Exclude<Action,'none'>,string>={
 /** Who answers: its model, or its own name as long as nobody knows that. */
 function Speaker({id,uses,at}:{id?:string|null;uses?:{name:string;mark?:string|null;effort?:string|null;fast?:boolean};at:string}){
   return <div className="speaker">{uses?<Who mark={uses.mark} name={uses.name} way={uses} size={19}/>:
-    <>{id?<WorkerMark id={id} size={20}/>:<Mark size={16}/>}<b>{id?workerName(id):'Leader'}</b></>}<small>{at}</small></div>
+    <>{id?<WorkerMark id={id} of="model" size={20}/>:<Mark size={16}/>}<b>{id?workerName(id):'Leader'}</b></>}<small>{at}</small></div>
 }
 /** What an answer took: "42 s, 3,210 tokens, about $0.04, included in your plans". */
 function took({elapsed_ms,bills,units,handoffs}:Turn){
