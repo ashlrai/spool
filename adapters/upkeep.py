@@ -136,10 +136,18 @@ def read_bounded(stream):
     return read_upto(stream, LIMIT)
 
 
+def online(step, *args, **options):
+    # A refused, slow or dropped line is one fixed reason, never its text.
+    try:
+        return step(*args, **options)
+    except (OSError, http.client.HTTPException) as exc:
+        raise Refusal("release_unavailable") from exc
+
+
 def get(conn, path):
     # No ambient proxy, cookies, bearer token, user-supplied URL or redirects.
-    conn.request("GET", path, headers={"User-Agent": "Spool-Upkeep/1"})
-    response = conn.getresponse()
+    online(conn.request, "GET", path, headers={"User-Agent": "Spool-Upkeep/1"})
+    response = online(conn.getresponse)
     require(response.status == 200, "release_unavailable")
     return response
 
@@ -147,7 +155,7 @@ def get(conn, path):
 def public(host, path):
     with closing(http.client.HTTPSConnection(host, timeout=8, context=trust())) as conn:
         response = get(conn, path)
-        raw = read_bounded(response)
+        raw = online(read_bounded, response)
         require(len(raw) <= LIMIT, "release_unavailable")
         require(not isinstance(response.length, int) or response.length <= 0, "release_unavailable")
         return raw
@@ -957,7 +965,7 @@ def fetch_package(source, output, deadline):
         with output.open("xb") as package:
             while package.tell() < length:
                 require(time.monotonic() < deadline, "preflight_timeout")
-                block = response.read(min(LIMIT, length - package.tell()))
+                block = online(response.read, min(LIMIT, length - package.tell()))
                 require(block, "release_unavailable")
                 digest.update(block)
                 package.write(block)

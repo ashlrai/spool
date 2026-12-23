@@ -202,6 +202,32 @@ class UpkeepTests(unittest.TestCase):
             with self.assertRaises(u.Refusal):
                 u.public("downloads.claude.ai", "/claude-code-releases/stable")
 
+    def test_refused_slow_or_dropped_connections_are_named(self):
+        failures = (ConnectionRefusedError, TimeoutError, u.http.client.RemoteDisconnected)
+        for failure in failures:
+            with self.subTest(failure=failure.__name__):
+                with patch.object(u.http.client, "HTTPSConnection") as http:
+                    http.return_value.request.side_effect = failure("PRIVATE")
+                    with self.assertRaisesRegex(u.Refusal, "release_unavailable"):
+                        u.public("downloads.claude.ai", "/claude-code-releases/stable")
+                    http.return_value.close.assert_called_once()
+                with patch.object(u.http.client, "HTTPSConnection") as http:
+                    response = http.return_value.getresponse.return_value
+                    response.status = 200
+                    response.getheader.return_value = "3"
+                    response.read.side_effect = failure("PRIVATE")
+                    source = ("downloads.claude.ai", "/fake.zip", "d" * 64)
+                    with self.assertRaisesRegex(u.Refusal, "release_unavailable"):
+                        u.fetch_package(source, self.root / failure.__name__, u.time.monotonic() + 10)
+                    http.return_value.close.assert_called_once()
+        with (
+            patch.object(u, "discover", return_value=self.claude),
+            patch.object(u.http.client, "HTTPSConnection") as http,
+        ):
+            http.return_value.getresponse.side_effect = u.http.client.RemoteDisconnected("PRIVATE")
+            row = self.cli("--check", "--tool", "claude")["claude"]
+        self.assertEqual((row["state"], row["detail"]), ("blocked", "release_unavailable"))
+
     def test_grok_validates_local_identity_channel_and_native_version(self):
         row = {
             "installer": "internal",
