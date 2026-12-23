@@ -418,3 +418,45 @@ test("Claude usage counts meters once instead of rescanning the dialog per meter
   const mixed = element("section", { role: "dialog" }, [element("h2", {}, [], "Usage"), shared]);
   assert.equal(run("claude", [mixed]), null);
 });
+
+test("billing reads each page button once and does not rescan the grant table for buttons", () => {
+  let textReads = 0, ancestorWalks = 0, tableButtonScans = 0, rowButtonRects = 0;
+  const nav = Array.from({ length: 20 }, (_, i) => {
+    const b = button("Nav " + i);
+    const label = b.innerText;
+    Object.defineProperty(b, "innerText", { get() { textReads++; return label; } });
+    const origClosest = b.closest;
+    b.closest = function (selector) {
+      ancestorWalks++;
+      return origClosest.call(this, selector);
+    };
+    return b;
+  });
+  const rows = Array.from({ length: 20 }, (_, i) => [String(i), ...promo.slice(1)]);
+  const t = table(rows, true);
+  for (const tr of t.tBodies[0].rows) {
+    const details = button("Details");
+    const origRect = details.getBoundingClientRect;
+    details.getBoundingClientRect = function () {
+      rowButtonRects++;
+      return origRect.call(this);
+    };
+    details.parentElement = tr.cells[0];
+    tr.cells[0].children.push(details);
+  }
+  const origQuery = t.querySelectorAll;
+  t.querySelectorAll = function (selector) {
+    if (selector.includes("button")) tableButtonScans++;
+    return origQuery.call(this, selector);
+  };
+  assert.deepEqual(run("anthropic", [button(), ...nav, t], { labels: [] }), rows);
+  assert.equal(textReads, nav.length);
+  assert.equal(ancestorWalks, nav.length);
+  assert.equal(tableButtonScans, 1);
+  assert.equal(rowButtonRects, rows.length);
+
+  const foot = element("tfoot", {}, [button("Load more")]);
+  foot.parentElement = t;
+  t.children.push(foot);
+  assert.equal(run("anthropic", [button(), ...nav, t], { labels: [] }), null);
+});
