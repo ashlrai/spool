@@ -287,6 +287,11 @@ class Import(unittest.TestCase):
             self.convert(*args)
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "control_characters")
 
+    def test_hexadecimal_topic_slug_is_not_mistaken_for_a_secret(self):
+        topic = "0123456789abcdef0123456789abcdef"
+        result = self.convert(*self.args("markdown", self.note, "--topic", topic))
+        self.assertEqual(result["memories"][0]["id"], "ctx-markdown-" + topic)
+
     def test_manual_transcripts_require_a_single_selected_answer(self):
         self.note.write_text("**User**: PRIVATE_QUESTION\n**Assistant**: " + ANS)
         with self.assertRaisesRegex(converter.Refused, "select_one_note"):

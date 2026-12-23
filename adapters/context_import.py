@@ -302,7 +302,6 @@ def write_packet(path, packet):
 
 def convert(args):
     require(TOPIC.fullmatch(args.topic) and KEY.fullmatch(args.author), "invalid_provenance")
-    safe_text(args.topic)
     # Spool can assign a 32-hex-character opaque alias to an observed
     # member or a worker whose resource name cannot be a team member ID.
     if not re.fullmatch(r"(?:gb|w)-[a-f0-9]{32}", args.author):
