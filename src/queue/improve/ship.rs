@@ -144,8 +144,8 @@ pub struct Delivery {
     sent: Vec<u64>,
     /// Seconds since then in which its checks only waited for a computer, and
     /// since when they do.
-    #[serde(default)]
-    queued: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    queued_seconds: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     queued_at: Option<u64>,
     /// When somebody was last asked to fix a check that failed there.
@@ -194,7 +194,7 @@ impl Delivery {
         if queued {
             self.queued_at.get_or_insert(now);
         } else if let Some(since) = self.queued_at.take() {
-            self.queued += now.saturating_sub(since);
+            *self.queued_seconds.get_or_insert(0) += now.saturating_sub(since);
         }
     }
 
@@ -208,6 +208,7 @@ impl Delivery {
         let own = Self {
             search: None,
             out: vec![],
+            sent: vec![],
             ..self.clone()
         };
         let mut all = json!(own);
@@ -924,7 +925,7 @@ impl Hub<'_> {
         ensure!(!times.is_empty(), "nobody knows when it was sent");
         let sent = Sent {
             times: &times,
-            queued: d.queued,
+            queued: d.queued_seconds.unwrap_or(0),
             merged: store::now(),
         };
         let state = self.dir.ancestors().nth(2).context("missing state")?;
@@ -1323,7 +1324,7 @@ pub fn step(
     }
     if d.at != progress.delivery.at {
         d.sent.push(d.at);
-        (d.queued, d.queued_at) = (0, None);
+        (d.queued_seconds, d.queued_at) = (None, None);
     }
     let changed = json!(d) != before;
     progress.delivery = d;

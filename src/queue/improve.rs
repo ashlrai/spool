@@ -380,11 +380,11 @@ struct Change {
     state: State,
     /// When somebody had the idea, when it became a job, and when a judge accepted it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    idea: Option<u64>,
-    #[serde(default)]
-    asked: u64,
+    idea_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    approved: Option<u64>,
+    asked_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    approved_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     issue: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -417,7 +417,7 @@ struct Change {
 impl Change {
     fn turn(&mut self, state: State) {
         if (self.state, state) == (State::Judging, State::Landing) {
-            self.approved = Some(now());
+            self.approved_at = Some(now());
         }
         self.state = state;
         self.at = now();
@@ -426,17 +426,17 @@ impl Change {
     /// Write down how long each part of its way took. `sent` is the request that
     /// brought it to the branch `to`, if it did not only land here.
     fn arrived(&self, state: &Path, to: &str, sent: Option<flow::Sent>) -> Result<()> {
-        // One from before this was measured says nothing.
-        if self.asked == 0 {
+        let Some(asked) = self.asked_at else {
+            // From before this was measured.
             return Ok(());
-        }
+        };
         let way = flow::Way {
             job: &self.job,
             area: &self.area,
             to,
-            idea: self.idea,
-            asked: self.asked,
-            approved: self.approved,
+            idea: self.idea_at,
+            asked,
+            approved: self.approved_at,
             landed: self.at,
             sent,
         };
@@ -803,9 +803,9 @@ impl Round<'_> {
             angle: next.angle.into(),
             at: now(),
             state: State::Writing,
-            idea: idea.at,
-            asked: now(),
-            approved: None,
+            idea_at: idea.at,
+            asked_at: Some(now()),
+            approved_at: None,
             issue,
             judge: None,
             first_judge: None,

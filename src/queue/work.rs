@@ -921,6 +921,11 @@ fn look(
     let answers = |id: &String| cache.live.get(id).is_none_or(health::Observation::ready);
     let group = |id: &String| &pool.resources[id].group;
     let accounts: BTreeSet<_> = used.iter().map(|id| group(id)).collect();
+    // A call can also belong to a run that somebody started by hand.
+    let here = |run: &&String| {
+        let works = || run_dir(queue.state, run).is_ok_and(|dir| crate::activity::alive(&dir));
+        active.iter().any(|slot| slot.entry.run == **run) || works()
+    };
     let speaking: BTreeSet<_> = used
         .iter()
         .filter(|id| answers(id))
@@ -931,7 +936,7 @@ fn look(
         ledger: &ledger,
         silent: &accounts - &speaking,
         accounts,
-        running: active.iter().map(|slot| &slot.entry.run).collect(),
+        running: ledger.pending.keys().filter(here).collect(),
         waiting: waiting.collect(),
         paused: queue.paused()?,
         full: active.len() >= usize::from(opts.jobs),

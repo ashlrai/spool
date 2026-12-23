@@ -161,7 +161,7 @@ pub(crate) struct Look<'a> {
     /// The accounts that this shift may use, and those that do not answer.
     pub(crate) accounts: BTreeSet<&'a String>,
     pub(crate) silent: BTreeSet<&'a String>,
-    /// The runs that somebody here works on.
+    /// The runs that somebody still works on.
     pub(crate) running: BTreeSet<&'a String>,
     pub(crate) waiting: Vec<Waiting>,
     pub(crate) paused: bool,
