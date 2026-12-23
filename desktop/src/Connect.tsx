@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import { ArrowUpRight } from 'lucide-react'
-import { said } from './accounts'
+import { hasConsole, said } from './accounts'
 import { until } from './model'
 import type { Account, ProviderPage } from './types'
 import { CheckRow, Detail, Modal, Spin } from './ui'
@@ -19,13 +19,32 @@ function Page({app,page,at}:{app:App;page:ProviderPage;at:string}){
   return <button type="button" className="btn" onClick={()=>void app.perform(()=>app.call({op:'openPage',page}))}>Open {at}<ArrowUpRight size={14}/></button>
 }
 
-/** An account that has no command to sign in with. Its provider hands out a key, and Spool tries it at once. */
 export function ConnectSheet({app,account,replacement}:Props&{replacement?:string}){
-  const [name]=useState(replacement??account.needs_key!),[kept,setKept]=useState(false),[round,setRound]=useState(0)
+  const [name]=useState(replacement??account.needs_key),[kept,setKept]=useState(false),[round,setRound]=useState(0)
+  const [key,setKey]=useState(false)
   const a=app.snapshot?.accounts?.find(a=>a.id===account.id)??account,way=ways[a.mark??'']
+  const consoleWorker=hasConsole(app,a),busy=app.pendingOp||app.refreshing
   const read=a.limits.filter(l=>l.percent_left!=null)
+  function signIn(e:FormEvent<HTMLFormElement>){
+    e.preventDefault()
+    const model=String(new FormData(e.currentTarget).get('model')??'').trim()
+    void app.perform(async()=>{
+      if(!consoleWorker){
+        await app.call({op:'prepareConsole',model})
+        await app.pull()
+        app.close()
+        app.tell('Review the pool change, then open Connect again to sign in.')
+        return
+      }
+      await app.call({op:'signInConsole'})
+      await app.pull()
+      if(!a.limits[0]?.dollars&&a.limits.length)app.open({type:'credit',account:a})
+      else {app.close();app.tell('Signed in to Claude Console.')}
+    })
+  }
   function save(e:FormEvent<HTMLFormElement>){
     e.preventDefault()
+    if(!name)return
     // As in Keys.tsx, the value leaves the page before the call starts and React never holds it.
     const field=e.currentTarget.elements.namedItem('secret') as HTMLInputElement,secret=field.value.trim()
     field.value='';setRound(round+1)
@@ -42,7 +61,22 @@ export function ConnectSheet({app,account,replacement}:Props&{replacement?:strin
       setKept(true)
     })
   }
-  const busy=app.pendingOp||app.refreshing
+  const canPrepare=!navigator.platform.startsWith('Win')&&a.kind==='Organization'&&a.mark==='anthropic'&&a.groups.includes('anthropic')&&name==='ANTHROPIC_API_KEY'
+  if(!replacement&&!key&&(consoleWorker||canPrepare))return <Modal app={app} title={'Connect '+a.name}>
+    <form onSubmit={signIn}>
+      <div className="body">
+        <p>Sign in to the Claude Console with Claude Code. It uses a separate folder from your personal sign-in.</p>
+        {consoleWorker?<p>Spool opens a terminal and goes on when you finish there.</p>:
+          <label className="field">Exact Claude model<input name="model" required placeholder="claude-sonnet-5-6" data-focus autoComplete="off"/></label>}
+      </div>
+      <div className="modalActions">
+        <button type="button" className="btn" onClick={app.close}>Cancel</button>
+        {name&&<button type="button" className="btn" disabled={busy} onClick={()=>setKey(true)}>Use a key</button>}
+        {!name&&a.fix==='credit'&&<button type="button" className="btn" disabled={busy} onClick={()=>app.open({type:'credit',account:a})}>Enter credit</button>}
+        <button className="btn primary" disabled={busy}>{busy?<Spin text={consoleWorker?'Signing in':'Preparing sign-in'}/>:consoleWorker?'Sign in':'Prepare sign-in'}</button>
+      </div>
+    </form>
+  </Modal>
   return <Modal app={app} title={replacement?'Replace the key of '+a.name:'Connect '+a.name}>
     {kept&&!busy&&read.length?<><div className="body">
         <p>It is connected.</p>

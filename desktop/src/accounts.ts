@@ -22,11 +22,18 @@ export function grouped(accounts:Account[],{order,by,soon}:Pick<Layout['pool'],'
   const list=[...groups].map(([name,accounts])=>({name,accounts:soon?accounts.sort((x,y)=>soonest(x,now)-soonest(y,now)||0):accounts}))
   return by==='kind'?list.sort((x,y)=>rank.indexOf(x.name)-rank.indexOf(y.name)):list
 }
+export function hasConsole(app:App,a:Account){
+  return a.mark==='anthropic'&&a.kind==='Organization'&&!navigator.platform.startsWith('Win')&&a.workers.some(id=>{
+    const w=app.snapshot?.workers[id]
+    return w?.provider==='claude-console'&&(!w.peer||w.peer==='local')
+  })
+}
+
 /** What helps an account, in a word or two for its row and in full, and doing it. */
 const fixes:Record<NonNullable<Account['fix']>,[string,string,(app:App,a:Account)=>void]>={
   key:['Connect','Connect it',(app,account)=>app.requireTrust()&&app.open({type:'connect',account})],
-  credit:['Connect','Enter what is left',(app,account)=>app.requireTrust()&&app.open({type:'credit',account})],
-  sign_in:['Sign in','Sign in',(app,a)=>app.open({type:'agent',id:a.workers[0]})],
+  credit:['Connect','Enter what is left',(app,account)=>app.requireTrust()&&app.open({type:hasConsole(app,account)&&!account.limits[0]?.dollars?'connect':'credit',account})],
+  sign_in:['Sign in','Sign in',(app,a)=>hasConsole(app,a)?app.requireTrust()&&app.open({type:'connect',account:a}):app.open({type:'agent',id:a.workers[0]})],
   turn_on:['Turn on','See how to turn it on',app=>app.navigate('agents')],
   refresh:['Read now','Read it now',app=>void app.pull(true)],
   offers:['Connect','Connect its usage page',app=>app.navigate('usage','Offers')],
