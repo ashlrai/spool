@@ -332,8 +332,8 @@ def normalize(data, provider, mappings, limit_id, group, now, *, require_complet
         require(isinstance(limits, dict))
         # Meta says when it counted, which is not always now.
         require(type(limits["observedAtMs"]) is int)
-        observed = min(now, limits["observedAtMs"] // 1000)
-        require(observed > 0)
+        observed = limits["observedAtMs"] // 1000
+        require(0 < observed <= now)
     else:
         limits = data["rate_limits" if provider == "claude" else "quota"]
     require(isinstance(limits, dict))
