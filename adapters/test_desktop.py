@@ -391,6 +391,17 @@ class IncludedTests(unittest.TestCase):
             self.read(payload, error=message)
         self.read([], error="No reading. Check the plan and fresh included limits against --demo.")
 
+    def test_oversized_stdin_is_named(self):
+        message = (
+            f"No reading. The input is larger than {desktop.MAX_BYTES} bytes. "
+            "Send only the included balance shown in --demo."
+        )
+        week = dict(remaining_bps=6300, reset_at=NOW + 86400)
+        obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
+        body = json.dumps(obj).encode()
+        self.read(b" " * (desktop.MAX_BYTES - len(body)) + body, "max", valid=True)
+        self.read(b" " * (desktop.MAX_BYTES + 1 - len(body)) + body, "max", error=message)
+
     def test_stale_reading_is_named(self):
         message = (
             "No reading. observed_at is not within the last 30 seconds. "

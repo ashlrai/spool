@@ -198,7 +198,12 @@ def main(argv):
                 result = demo(plan)
             elif argv[3] == "--stdin":
                 raw = sys.stdin.buffer.read(MAX_BYTES + 1)
-                require(len(raw) <= MAX_BYTES)
+                if len(raw) > MAX_BYTES:
+                    message = (
+                        f"No reading. The input is larger than {MAX_BYTES} bytes. "
+                        "Send only the included balance shown in --demo."
+                    )
+                    raise ValueError()
                 try:
                     data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
                 except (UnicodeDecodeError, json.JSONDecodeError):
