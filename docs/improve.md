@@ -259,7 +259,8 @@ and the landed changes, calls and failed calls in the hours before and after.
 Going back also appears in `spool status` and becomes an idea for the loop.
 
 Only this factory changes programs. It does not replace an installed Spool or
-send the build to other computers. The switch does nothing on Windows or when
+send the build to other computers. While the shift works with a version of the loop, the
+app and an older Spool leave its scripts beside the pool as they are. The switch does nothing on Windows or when
 automatic updates are turned off with `spool upkeep`. To turn it off, take `newest`
 out and start the loop again. The shift and the loop then go back to the former
 program.
