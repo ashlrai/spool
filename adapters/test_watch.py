@@ -291,6 +291,25 @@ class WatchTests(unittest.TestCase):
         self.mock_spool(after="if action == 'add': reply['duplicate'] = 1")
         self.assertEqual(self.once(code=2)[0]["event"], "refused")
 
+    def test_invalid_spool_reply_is_explained(self):
+        for after in (
+            "reply['input_sha256'] = 'PRIVATE'",
+            "if action == 'add': reply['duplicate'] = 1",
+        ):
+            with self.subTest(after=after):
+                self.mock_spool(after=after)
+                (refusal,) = self.once(code=2)
+                self.assertEqual(
+                    refusal,
+                    dict(
+                        version=1,
+                        event="refused",
+                        reason="invalid_reply",
+                        component="spool",
+                        action="point --spool at a compatible spool executable, then restart watch",
+                    ),
+                )
+
     def test_definition_drift_is_fatal_even_with_a_stable_manifest(self):
         self.mock_spool(
             after="if source.read_text() == 'changed': reply['definition_sha256'] = '0' * 64"

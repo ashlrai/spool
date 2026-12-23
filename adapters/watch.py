@@ -27,6 +27,7 @@ REFUSALS = {
     "missing": "restore it or correct its path, then restart watch",
     "invalid": "correct its JSON or version, then restart watch",
     "trusted_input_changed": "review or revert the change, then restart watch",
+    "invalid_reply": "point --spool at a compatible spool executable, then restart watch",
 }
 
 
@@ -200,9 +201,12 @@ class Mission:
                 pins.check()
             if result.returncode:
                 return None, result.returncode if result.returncode > 0 else 128 - result.returncode
-            require(len(result.stdout) <= 65536)
-            data = decode(result.stdout)
-            require(all(re.fullmatch("[0-9a-f]{64}", data[k]) for k in FIELDS))
+            try:
+                require(len(result.stdout) <= 65536)
+                data = decode(result.stdout)
+                require(all(re.fullmatch("[0-9a-f]{64}", data[k]) for k in FIELDS))
+            except (ValueError, KeyError, TypeError):
+                raise Refused("invalid_reply", "spool") from None
             return data, 0
 
         data, code = queue("inspect")
@@ -235,8 +239,11 @@ class Mission:
         )
         if code:
             return "add_failed", code
-        require(receipt["id"] == job and all(receipt[k] == data[k] for k in FIELDS))
-        require(receipt["accepted"] is True and type(receipt["duplicate"]) is bool)
+        try:
+            require(receipt["id"] == job and all(receipt[k] == data[k] for k in FIELDS))
+            require(receipt["accepted"] is True and type(receipt["duplicate"]) is bool)
+        except (ValueError, KeyError, TypeError):
+            raise Refused("invalid_reply", "spool") from None
         self.sent.add(contents)
         self.settled = current
         event("duplicate" if receipt["duplicate"] else "queued", mission=index, id=job)
