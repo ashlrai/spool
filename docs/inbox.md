@@ -62,6 +62,7 @@ below the first of them. In a terminal, put commas between the IDs.
 | The [improvement loop](improve.md) | Leave a pull request closed, or look at why a release or a check fails |
 | [Updates](integrations.md) that you approved, and that something has changed since | Approve them again |
 | A [new version of Spool](releases.md#keep-spool-up-to-date) about which macOS asks you something | Install it while you are at the computer |
+| An app of an agent that [waits for a restart](integrations.md#keep-tools-up-to-date) for a day | Restart it |
 | A script of Spool that you changed | Keep yours |
 | A pool file that changed | Allow the new version |
 
