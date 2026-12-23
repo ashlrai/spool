@@ -11,7 +11,7 @@ const rules={
   distance:'Padding, margins and gaps are 4, 8, 12, 16, 24, 32, 48 or 64 px. 1 or 2 may correct what the eye sees.',
   rows:'All rows of a list are equally high, and their text begins at one edge.',
   cut:'No text is cut or covered. If a name can be too long, it ends in … and its title says all of it. Nothing scrolls sideways.',
-  apart:'Two texts in one line never touch. There are 4 px between them, or a space.',
+  apart:'Two texts in one line never touch. There are 4 px between them, or a space. No dot stands between two facts: a comma, a column or room does.',
   line:'A line of text has at most 72 letters.',
   box:'No box stands in a box. Space or a line is enough.',
   filled:'One button in the window is filled: New job, or the main action of the dialog in front.',
@@ -24,7 +24,7 @@ type Breaks=Record<string,{rule:Rule;where:string;say:string}>
 // How often a view breaks a rule today. A number may only go down: whoever repairs something writes the lower one here.
 // A new view begins with what the parts it uses still break.
 const today:Record<string,Partial<Record<Rule,number>>>={
-  Updates:{size:12, weight:1, distance:29},
+  Updates:{size:9, weight:1, distance:25, apart:4},
 }
 /** What the factory says otherwise in a view. */
 const others:Record<string,Record<string,unknown>>={Welcome:{bootstrap:null},'Nothing waits':calm,'Choose who answers':{snapshot:offered},
@@ -57,6 +57,13 @@ const all:[name:string,part:string,open:(page:Page)=>Promise<void>][]=[
   ['New key',dialog,then('Everything','Add a key or an account')],
   ['New factory',dialog,then('Switch factory',/^Create a factory/)],
   ['Challenge',dialog,then('Contribute',/^An empty list/)],
+  ['New message',dialog,async page=>{await visit(page,'Shared memory');await press(page,/^Local mailbox/);await press(page,'New message')}],
+  ['New memory',dialog,then('Shared memory','New memory')],
+  ['MCP setup',dialog,async page=>{await visit(page,'Shared memory');await press(page,/^Members/);await press(page,'MCP setup')}],
+  ['Mail',dialog,async page=>{await visit(page,'Shared memory');await press(page,/^Local mailbox/);await press(page,/^Read message/)}],
+  ['Connection',dialog,async page=>{await visit(page,'Connections');await page.locator('.cnEntry').first().click()}],
+  ['Computer',dialog,then('Network','Link computer')],
+  ['Mission',dialog,async page=>{await visit(page,'New job');await press(page,/^Open mission/);await page.getByText('I trust this mission').waitFor()}],
   ['Customize','[aria-label="Customize Spool"]',page=>press(page,'Customize')],
   ['Resource pool','.poolMenu',page=>press(page,'Arrange the resource pool')],
   ['Account','.tip',async page=>{await page.mouse.move(0,0);await page.locator('.pool .account').first().hover()}],
@@ -112,16 +119,18 @@ test('each rule finds what breaks it, and only that',async({page})=>{
   expect(found.map(b=>b.rule).sort()).toEqual(Object.keys(rules).sort())
 })
 
-test('a mark says what the name beside it names: an account its tool, a model its maker',async({page})=>{
+test('a mark says what the name beside it names: an account and its limits their tool, a model its maker',async({page})=>{
   const marks:[name:RegExp,mark:string][]=[[/^Claude subscription/,'claude-code'],[/^(Opus|Sonnet|Haiku|Fable) \d/,'claude'],
+    [/^Claude( weekly| 5 hours|$)/,'claude-code'],[/^Google( weekly| 5 hours|$)/,'antigravity'],
     [/^Codex subscription/,'codex'],[/^GPT-/,'openai'],[/^Antigravity/,'antigravity'],[/^Gemini \d/,'gemini']]
   await demo(page)
   const seen=new Set<string>()
-  for(const view of ['Home','Live','Work','Everything','Usage','Analytics','Spend']){
+  for(const view of ['Home','Live','Work','Everything','Usage','Analytics','Spend','opus','Settings']){
+    await page.keyboard.press('Escape')
     await visit(page,view)
     await expect(page.locator('main img[data-brand]').first()).toBeVisible()
     // The name is the text after the mark. A mark that stands alone says it in its title.
-    const pairs=await page.locator('main img[data-brand],.leader img[data-brand],.rail img[data-brand]').evaluateAll(all=>all.map(img=>{
+    const pairs=await page.locator('main img[data-brand],dialog[open] img[data-brand],.leader img[data-brand],.rail img[data-brand]').evaluateAll(all=>all.map(img=>{
       let e:Element|null=img
       while(e&&!e.nextElementSibling?.textContent?.trim())e=e.parentElement?.matches('button,li,td,tr')?null:e.parentElement
       return [e?.nextElementSibling?.textContent??img.closest('[title]')?.getAttribute('title')??'',(img as HTMLElement).dataset.brand!]
@@ -133,7 +142,7 @@ test('a mark says what the name beside it names: an account its tool, a model it
       seen.add(mark)
     }
   }
-  expect([...seen].sort()).toEqual(marks.map(([,mark])=>mark).sort())
+  expect([...seen].sort()).toEqual([...new Set(marks.map(([,mark])=>mark))].sort())
 })
 
 /** Runs in the page, so it can use nothing from outside. */
@@ -214,6 +223,7 @@ async function look(part:string):Promise<Breaks>{
 
   const read=[...texts].sort((a,b)=>a.n.compareDocumentPosition(b.n)&4?-1:1)
   read.forEach(({e,says,lines},i)=>{
+    if(/\s·\s|^·|·$/.test(says))note('apart',e,'has a dot between two facts',says)
     const next=read[i+1], a=lines.at(-1), b=next?.lines[0]
     // A mark such as a comma or a bracket belongs to its word.
     if(a&&b&&e!==next.e&&/[\w%)]$/.test(says)&&/^[\w$(]/.test(next.says)&&Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>a.height/2&&b.left>=a.right-2&&b.left<a.right+2)

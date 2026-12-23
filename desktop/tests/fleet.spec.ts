@@ -75,7 +75,7 @@ test('trust, two checks, queue and verified leader suggestion through the produc
   await expect(dialog).toHaveCount(0)
   await button(page,'Run queue').click()
   await button(page,'Start queue').click()
-  await expect(page.getByText(/Queue stopped · 1 finished/)).toBeVisible()
+  await expect(page.getByText(/Queue stopped, 1 finished/)).toBeVisible()
   await visit(page,'Changes')
   await page.locator('table.jobs button',{hasText:'patch-work'}).click()
   await expect(dialog.getByRole('region')).toContainText('+after')

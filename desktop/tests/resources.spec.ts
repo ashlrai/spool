@@ -65,7 +65,7 @@ test('several agents of one kind are told apart by their names',async({page,nati
   await native.trust()
   await native.load(page)
   await visit(page,'Everything')
-  for(const name of ['Claude Sonnet','Devin · Air','Qwen · Studio','helper-one'])await expect(row(page,name)).toBeVisible()
+  for(const name of ['Claude Sonnet','Devin Air','Qwen Studio','helper-one'])await expect(row(page,name)).toBeVisible()
 })
 
 test('an agent is turned off, asked first and opened in place',async({page,native})=>{

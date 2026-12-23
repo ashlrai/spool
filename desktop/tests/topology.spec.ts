@@ -123,14 +123,14 @@ test('launch hosts, execution targets and shared slots stay distinct on the map 
   await expect(page.getByText(/3 agents on 2 computers\. 3 ready\./)).toBeVisible()
   await expect(spot(/^This computer, 2 agents/)).toBeVisible()
   await expect(spot(/^Studio, 1 agent/)).toBeVisible()
-  await expect(spot(/^Hosted session · Example, on Studio, Ready/)).toBeVisible()
+  await expect(spot(/^Example hosted session, on Studio, Ready/)).toBeVisible()
   expect(calls).toEqual([])
-  await spot(/^VM · Devin, on This computer/).press('Enter')
-  await expect(page.getByRole('searchbox',{name:'Filter accounts'})).toHaveValue('"VM · Devin" "This computer"')
+  await spot(/^Devin VM, on This computer/).press('Enter')
+  await expect(page.getByRole('searchbox',{name:'Filter accounts'})).toHaveValue('"Devin VM" "This computer"')
   await expect(page.locator('.rsRow')).toHaveCount(1)
   await open('Devin')
   await expect(sheet).toContainText('Launch hostThis computer')
-  await expect(sheet).toContainText('Execution targetVM · Devin')
+  await expect(sheet).toContainText('Execution targetDevin VM')
   await expect(sheet).toContainText('Shares limits withclireviewer')
   await expect(sheet).toContainText('Group slots1 of 2 free')
   await expect(sheet).toContainText('T4, matched by probe')
@@ -154,7 +154,7 @@ test('a detected CLI, mismatched target or cached observation cannot confirm har
     s.workers.devin.observation={state:'available',evidence:'cli_present',checked_at:s.as_of}
   })
   const details=async(state:string)=>{
-    await expect(spot(new RegExp('^VM · Devin.*'+state))).toBeVisible()
+    await expect(spot(new RegExp('^Devin VM.*'+state))).toBeVisible()
     await visit(page,'Devin')
     await expect(sheet).toContainText('T4, unconfirmed')
   }

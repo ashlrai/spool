@@ -190,7 +190,7 @@ function SignIns({app,report:{data,error,busy}}:Props){
                 const value=result(m,s,app.now)
                 return <td key={id}>
                   <button className={'amCell '+value.tone} aria-pressed={s.id===service.id&&current[0]===id}
-                    aria-label={s.label+' · '+hostName(id)+' · '+value.name} title={value.detail}
+                    aria-label={s.label+', '+hostName(id)+', '+value.name} title={value.detail}
                     onClick={()=>pick({service:s,host:id})}>
                     <Dot tone={value.tone}/>{value.name}
                   </button>
@@ -219,7 +219,7 @@ function SignIns({app,report:{data,error,busy}}:Props){
             {routes.length?routes.map(route=>
               <button key={route.id} className="amRoute" aria-label={'Inspect '+route.id+' on '+hostName(route.host)}
                 onClick={()=>app.open({type:'agent',id:route.id})}>
-                <span><b>{route.label}</b>{!route.label.endsWith(' · '+hostName(route.host))&&<small>{hostName(route.host)}</small>}</span>
+                <span><b>{route.label}</b>{!route.label.endsWith(' '+hostName(route.host))&&<small>{hostName(route.host)}</small>}</span>
                 <small>{route.state}</small>
               </button>):starter?<div className="amStarter">
                 <p>No agent here uses it. A new factory can start with this account.</p>
