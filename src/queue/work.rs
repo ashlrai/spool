@@ -8,10 +8,12 @@ use crate::{
     awake::Awake,
     engine::{Choice, Desk, Engine, Running, Waits},
     factories, health, meter, outcomes,
+    report::countdown,
     storage::Keeper,
 };
 use std::{
     collections::BTreeSet,
+    io::IsTerminal,
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc,
@@ -781,6 +783,13 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         guard
     };
     factories::remember(pool_path, pool);
+    if opts.for_seconds != 0 && std::io::stderr().is_terminal() {
+        eprintln!(
+            "Taking jobs for {}. In another terminal, spool queue status shows them\n\
+             and spool queue stop ends this after those that run.",
+            countdown(opts.for_seconds)
+        );
+    }
     let awake = Awake::shift(pool, &opts.permissions, queue.dir.join("awake.json"));
     let file = queue.dir.join("storage.json");
     let signals = Signals {
@@ -1095,10 +1104,19 @@ fn consume(
                             None,
                         )?;
                     }
-                    match other {
-                        Some(why) => drop(skipped.insert(e.id, why.into())),
-                        None => jobs.push(e),
+                    let Some(why) = other else {
+                        jobs.push(e);
+                        continue;
+                    };
+                    // The summary comes only when a long shift is over.
+                    if timed
+                        && why == "pool_changed"
+                        && !skipped.values().any(|known| known == why)
+                        && std::io::stderr().is_terminal()
+                    {
+                        eprintln!("{OTHER_POOL}");
                     }
+                    skipped.insert(e.id, why.into());
                 }
                 left = !jobs.is_empty();
                 // A job skipped for its pool can mean that ours is the old one.

@@ -305,6 +305,41 @@ fn fixed_routes_do_not_offer_all_in() {
 }
 
 #[test]
+fn a_queue_that_waits_says_so_and_how_to_end_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let queue = |terminal, args: &[&str]| {
+        let args = [&["--pool", "demo/pool.json", "queue"], args].concat();
+        run(dir.path(), terminal, &args)
+    };
+    let shift = ["work", "--for-seconds", "1"];
+    let (code, shown) = queue(true, &shift);
+    assert_eq!(code, 0, "{shown}");
+    let line = "Taking jobs for 1s. In another terminal, spool queue status shows them\n\
+                and spool queue stop ends this after those that run.\n";
+    assert!(shown.starts_with(line), "{shown}");
+    // A program gets its answer and nothing else.
+    let (_, shown) = queue(false, &shift);
+    assert!(serde_json::from_str::<Value>(&shown).is_ok(), "{shown}");
+    // A kept queue rests between two rounds, and this ends it all the same.
+    let nothing = "No queue is running now. If spool service or spool improve was going to start \
+                   one, it no longer does.\n";
+    assert_eq!(queue(true, &["stop"]), (0, nothing.into()));
+    // Nobody should learn only at the end of a long shift that a job is skipped.
+    let (code, shown) = queue(false, &["add", "demo/next/mission.json", "--id", "early"]);
+    assert_eq!(code, 0, "{shown}");
+    let pool = dir.path().join("demo/pool.json");
+    let mut edited: Value = serde_json::from_slice(&fs::read(&pool).unwrap()).unwrap();
+    edited["groups"]["cpu"]["limit"] = json!(99);
+    fs::write(&pool, edited.to_string()).unwrap();
+    let (_, shown) = queue(true, &shift);
+    let note = "Some jobs are skipped, because the pool changed after they were added. Add them \
+                again\nwith new IDs, or undo the edit.\n";
+    assert!(shown.starts_with(&format!("{line}{note}")), "{shown}");
+}
+
+#[test]
 fn a_worker_cannot_be_switched_off_and_on_at_once() {
     let dir = tempfile::tempdir().unwrap();
     let (code, shown) = run(dir.path(), false, &["up", "demo"]);

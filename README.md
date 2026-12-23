@@ -46,7 +46,7 @@ It kept the second way and used it on a new bug. The test passed:
 +    return max((t for t in times if t >= 0), default=0)
 ```
 
-In a terminal, every command prints text for you. In a pipe, most print JSON for
+In a terminal, most commands print text for you. In a pipe, most print JSON for
 your agents.
 
 An agent can also do all of it for you. Tell yours:

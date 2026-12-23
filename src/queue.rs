@@ -999,7 +999,8 @@ impl Queue<'_> {
         if retry {
             ensure!(
                 e.status == Status::Held,
-                "only held infrastructure failures are retryable"
+                "only a held job can be tried again. One that waits goes on with spool queue \
+                 work, one that has ended needs a new ID"
             );
         } else {
             ensure!(e.open(), "only a job that waits can be cancelled");
@@ -1175,6 +1176,13 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
             if checkpoint || requested {
                 result["checkpoint"] = json!(requested);
             }
+            result["summary"] = json!(match (active, requested) {
+                (false, _) =>
+                    "No queue is running now. If spool service or spool improve was going to \
+                     start one, it no longer does.",
+                (_, true) => "The queue ends after the calls that run. Start it again to go on.",
+                _ => "The queue ends after the jobs that run.",
+            });
             Ok(result)
         }
         Command::Pause | Command::Resume => {

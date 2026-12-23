@@ -186,6 +186,8 @@ print(json.dumps(dict(brief="proposal", edits=dict(code="new" if "wrong" in req[
     let failed = p.run(1);
     assert_eq!(failed["units"], 1);
     assert_eq!(failed["status"], "failed");
+    // Its log says what went wrong.
+    assert_eq!(failed["more"], "spool trace test");
     p.mission["budget"] = json!(2);
     let passed = parse(&p.out(&["run", "m.json", "--id", "retry"], 0).stdout);
     assert_eq!(passed["units"], 2);

@@ -794,6 +794,10 @@ impl Record {
         if let Some(stage) = self.uncertain_stage() {
             out["stage"] = json!(stage);
         }
+        if self.status == "failed" {
+            // Only its log says what went wrong.
+            out["more"] = json!(format!("spool trace {}", self.id));
+        }
         out
     }
 }
