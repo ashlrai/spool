@@ -8,7 +8,7 @@ import { Wordmark } from './Spools'
 import { FleetView, UsageView } from './FleetView'
 import { Community, Home, Work } from './Overview'
 import { Resources, Routes, Together } from './Resources'
-import { Leader, whoAnswers } from './Leader'
+import { Leader, leaderPart, whoAnswers } from './Leader'
 import { Live } from './Live'
 import { Improve } from './Improve'
 import { Sheets } from './Sheets'
@@ -154,7 +154,7 @@ function Desktop(){
   const customize=()=>setEditing(true)
   const stopEditing=()=>{setEditing(false);document.getElementById('customize')?.focus()}
   // In a small window it lies over the page, so the focus goes into it and back to its button.
-  const showLeader=()=>{app.setPanel(true);requestAnimationFrame(()=>document.getElementById('leader-message')?.focus())}
+  const showLeader=()=>leaderPart(app,'leader-message')?.focus()
   const hideLeader=()=>{app.setPanel(false);document.querySelector<HTMLElement>('.topbar>:last-child')?.focus()}
   const main=useRef<HTMLElement>(null)
   useEffect(()=>{main.current?.scrollTo(0,0)},[app.page])
