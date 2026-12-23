@@ -610,6 +610,25 @@ fn a_second_try_uses_the_build_that_is_there() {
 }
 
 #[test]
+fn a_build_reads_files_the_check_is_not_said_to_need() {
+    let repo = Repo::new(
+        json!([{"id":"b","run":["cmp","-s","lock","out/built"],"needs":["app"],
+            "first":["sh","-c","mkdir -p out && cat lock > out/built"],
+            "first_needs":["lock"],"keep":["out"]}]),
+        &[("app", "\n"), ("lock", "1\n")],
+    );
+    let (ok, said) = repo.check(&[]);
+    assert!(ok, "{said}");
+    assert_eq!(repo.check(&[]).1["ran"], 0);
+    // The lock is not in `needs`, but the build is made from it.
+    repo.write("lock", "2\n");
+    let (ok, said) = repo.check(&[]);
+    assert!(ok && said["ran"] == 1, "{said}");
+    repo.write("lock", "1\n");
+    assert_eq!(repo.check(&[]).1["ran"], 0);
+}
+
+#[test]
 fn a_group_uses_what_another_one_built_and_sees_only_its_own_files() {
     let repo = Repo::new(
         json!([{"id":"own","each":"{name}.test","run":["sh","{name}.test"],"keep":["out"],
