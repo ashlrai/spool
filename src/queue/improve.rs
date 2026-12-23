@@ -390,6 +390,9 @@ struct Change {
     /// Lines of code the project gained with it. Fewer than zero is good news.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lines: Option<i64>,
+    /// The queue knows that it broke the project, for its choice of later writers.
+    #[serde(default, skip_serializing_if = "crate::spec::is_false")]
+    told: bool,
 }
 
 impl Change {
@@ -397,6 +400,14 @@ impl Change {
         self.state = state;
         self.at = now();
     }
+}
+
+/// How well an agent does depends most on the language, so each is a kind of job.
+fn kind(area: &Area) -> String {
+    let language = area.files.first().map(Path::new).and_then(Path::extension);
+    let kind = language.map(|language| format!("improve-{}", language.to_string_lossy()));
+    kind.filter(|kind| identifier(kind).is_ok())
+        .unwrap_or_else(|| "improve".into())
 }
 
 #[derive(Deserialize)]
@@ -699,7 +710,7 @@ impl Round<'_> {
         read.retain(|name| self.tree.dir.join(name).is_file());
         let mission = Mission {
             version: 1,
-            family: "improve".into(),
+            family: kind(area),
             goal: self.goal(next),
             root: self.tree.dir.clone(),
             files: [&area.files[..], &area.tests, &read].concat(),
@@ -753,6 +764,7 @@ impl Round<'_> {
             judged_by: None,
             commit: None,
             lines: None,
+            told: false,
         });
         self.save()?;
         let at = self.tree.head()?;
@@ -1374,6 +1386,13 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         for change in landed.filter(|c| c.state == State::Landed) {
             if change.commit.as_ref().is_some_and(|c| left.contains(c)) {
                 change.state = State::Overtaken;
+            }
+        }
+        // A change that broke the project was no good result. A refusal says as
+        // much about who judges as about who wrote.
+        for change in &mut p.progress.log {
+            if !change.told && change.state == State::Broke {
+                change.told = crate::outcomes::lost(state, &change.job).is_ok();
             }
         }
         let extra = p.progress.log.len().saturating_sub(LOG);
