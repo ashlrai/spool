@@ -294,7 +294,7 @@ class DevinCatalogTests(unittest.TestCase):
                 for uid in ("swe-2-1-medium", "swe-2-1-priority-high", "gpt-6.2", "named-model"):
                     with self.assertRaises(ValueError):
                         devin.permit(uid)
-                self.assertEqual(load.call_count, 6)
+                self.assertEqual(load.call_count, 3)
 
     def test_a_name_without_a_version_is_the_newest_free_model(self):
         free = [*map(model, ("swe-2-high", HIGH, "swe-10-high", "swe-3", "swe-2-flash-high"))]
@@ -369,6 +369,21 @@ class DevinCatalogTests(unittest.TestCase):
         self.assertEqual(report["families"].scans, 0)
         self.assertTrue(devin.eligible(report, "swe-1-high", None))
         self.assertEqual(report["families"].scans, 1)
+
+    def test_permit_skips_inventory_for_ineligible_model_or_preview(self):
+        with patch("devin_inventory.inventory") as load:
+            for uid, preview in (
+                ("gpt-6.2", None),
+                ("swe-2-1-priority-high", None),
+                ("glm-5.3", None),
+                ("glm-5.3", "glm-5.4"),
+                ("glm-latest", "glm-latest"),
+                (HIGH, HIGH),
+                ("swe-high", "swe-high"),
+            ):
+                with self.assertRaises(ValueError):
+                    devin.permit(uid, preview=preview)
+            self.assertEqual(load.call_count, 0)
 
 
 class DevinCommandTests(unittest.TestCase):

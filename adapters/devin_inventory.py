@@ -208,6 +208,10 @@ def newest(report, name):
 
 def permit(uid, preview=None):
     """The model that may be used now, and how this version of the CLI is started."""
+    if preview is None:
+        require(SWE.fullmatch(uid) or SWE_FAMILY.fullmatch(uid))
+    else:
+        require(uid == preview and preview_uid(uid))
     report, modern = inventory(included_only=True)
     uid = newest(report, uid)
     require(eligible(report, uid, preview))
