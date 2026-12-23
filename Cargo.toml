@@ -1,6 +1,6 @@
 [package]
 name = "ashlr-spool"
-version = "0.1.10"
+version = "0.1.11"
 edition = "2024"
 build = "src/build.rs"
 rust-version = "1.89"
