@@ -585,6 +585,22 @@ fn weekly_prompts_state_that_the_hourly_budget_covers_a_call_of_b() {
 }
 
 #[test]
+fn size_one_prompts_use_singular_units() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (id, phrase) in [
+        ("alias-1", "exactly 1 call from c."),
+        ("tie-1", "lose exactly 1 call in"),
+        ("weekly-1", "gets exactly 1 call from"),
+        ("pause-1", "exactly 1 minute after"),
+        ("turn-1", "exactly 1 minute longer"),
+    ] {
+        let raw = invoke(tmp.path(), &["community", "prompt", id], 0);
+        let prompt = String::from_utf8(raw).unwrap();
+        assert!(prompt.contains(phrase), "{id}: {prompt}");
+    }
+}
+
+#[test]
 fn covered_challenges_allow_offline_practice_but_never_generate_a_duplicate_patch() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
