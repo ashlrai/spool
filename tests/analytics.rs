@@ -424,7 +424,7 @@ fn ignores_aliased_or_inconsistent_receipts_without_leaking_their_contents() {
     let p = Fleet::new();
     let malformed = p.save("PRIVATE_malformed", &json!({"private":"PRIVATE_contents"}));
     fs::write(malformed.join("record.json"), b"{PRIVATE").unwrap();
-    for i in 0..9 {
+    for i in 0..10 {
         let id = format!("bad_{i}");
         let mut rec = one(&id, &p.current, p.now);
         match i {
@@ -436,6 +436,7 @@ fn ignores_aliased_or_inconsistent_receipts_without_leaking_their_contents() {
             5 => rec["events"][2]["detail"]["models"] = json!({"a":"PRIVATE arg"}),
             6 => rec["events"][2]["detail"]["billing"] = json!({"PRIVATE":"api"}),
             7 => rec["events"][2]["detail"]["family"] = json!("PRIVATE kind"),
+            8 => rec["events"][2]["detail"]["billing"] = json!({"a":"api"}),
             _ => rec["events"][4]["event"] = json!("unknown_thing"),
         }
         p.save(&id, &rec);
@@ -445,7 +446,7 @@ fn ignores_aliased_or_inconsistent_receipts_without_leaking_their_contents() {
     p.save("good", &one("good", &p.current, p.now));
     let r = p.analytics(&[]);
     assert_eq!(r["coverage"]["records"], 1);
-    assert_eq!(r["coverage"]["unreadable"], 11);
+    assert_eq!(r["coverage"]["unreadable"], 12);
     assert_eq!(r["workload"]["calls"], 1);
     assert_eq!(r["workload"]["verified"], 1);
 }

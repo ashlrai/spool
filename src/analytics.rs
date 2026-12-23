@@ -163,6 +163,10 @@ impl Detail {
                 ensure!(current.is_none_or(|r| r.group == *group));
             }
             let paid = pool.and_then(|p| Some(&p.groups.get(group?)?.billing));
+            let billing = self.billing.get(worker).or(paid);
+            if let Some(billing) = billing {
+                ensure!(paid.is_none_or(|p| p == billing));
+            }
             let model = self.models.get(worker);
             ensure!(model.is_none_or(|id| crate::models::clean_id(id)));
             let units = if !self.worker_units.is_empty() {
@@ -181,7 +185,7 @@ impl Detail {
                 Route {
                     worker: worker.clone(),
                     group: group.cloned(),
-                    billing: self.billing.get(worker).or(paid).cloned(),
+                    billing: billing.cloned(),
                     model: model.cloned(),
                 },
                 units,

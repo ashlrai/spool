@@ -18,13 +18,17 @@ pub(super) fn inspect(queue: &Queue<'_>, pool: &Pool, ledger: &Ledger) -> Result
 }
 
 fn stored<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
+    Ok(serde_json::from_slice(&read_intact(path)?)?)
+}
+
+fn read_intact(path: &Path) -> Result<Vec<u8>> {
     // Check and read a single handle. A second open by path could consume a
     // different receipt after checking its link count.
     ensure!(path.symlink_metadata()?.is_file(), "aliased receipt");
     let mut file = open_receipt(path)?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
-    Ok(serde_json::from_slice(&bytes)?)
+    Ok(bytes)
 }
 
 #[cfg(unix)]
@@ -108,7 +112,17 @@ fn scan(queue: &Queue<'_>, pool: &Pool, ledger: &Ledger) -> Result<Evidence> {
                 continue;
             }
             validate_id(&id)?;
-            let e: Entry = stored(&receipt)?;
+            // A receipt left half-written proves nothing. Its units stay in
+            // the bound, and the other jobs can still be credited.
+            let raw = read_intact(&receipt)?;
+            let e: Entry = match serde_json::from_slice(&raw) {
+                Ok(entry) => entry,
+                Err(_) if !ledger.pending.contains_key(&format!("q-{id}")) => {
+                    skipped += 1;
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
+            };
             ensure!(
                 e.id == id
                     && e.identity.version == 1

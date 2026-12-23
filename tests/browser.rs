@@ -312,6 +312,19 @@ fn repeated_prepare_is_refused_without_starting_python() {
 }
 
 #[test]
+fn prepare_refuses_a_linked_profile_and_does_not_quote_it() {
+    let f = Reader::new();
+    let profile = f.root.join("profile.json");
+    std::os::unix::fs::symlink(&profile, f.root.join("linked.json")).unwrap();
+    f.cli(&["browser", "prepare", "linked.json", "--out", READER], 2);
+    assert!(!f.root.join(READER).exists());
+
+    fs::write(&profile, br#""PRIVATE_PROFILE""#).unwrap();
+    f.cli(PREPARE, 2);
+    assert!(!f.root.join(READER).exists());
+}
+
+#[test]
 fn status_is_a_private_read_only_check_and_never_guesses_extension_state() {
     let f = Reader::new();
     let status = || f.cli(&["browser", "status"], 0);

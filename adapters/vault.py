@@ -75,11 +75,7 @@ class Scrub:
     """Replace keys in a stream. Only an ending that may start a key waits."""
 
     def __init__(self, keys):
-        self.keys = []
-        for item in keys:
-            secret, name = item["secret"].encode(), f"[{item['name']}]".encode()
-            for form in forms(secret):
-                self.keys.append((form, name))
+        self.keys = [(form, f"[{k['name']}]".encode()) for k in keys for form in forms(k["secret"].encode())]
         self.rest = b""
 
     def feed(self, data, last=False):
