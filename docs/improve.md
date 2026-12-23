@@ -131,9 +131,21 @@ Every branch starts from the same tested commit and contains only its own
 repair. A repeat does not overwrite an existing proposal. Pins without a
 tested repair still appear in the report, including mitigation when available.
 
-This command does not need workers, run the improvement loop, push, open a
-pull request, or merge, even when the program sets `ship`. Review each branch
-before deciding what to send. The patches were tested separately, not together.
+The command does not need workers or run the improvement loop. By default it
+only creates local branches, even when the program sets `ship`. To also push
+each proposal to GitHub and open a separate pull request, add:
+
+```json
+"npm_repair_prs": "main"
+```
+
+Name the target branch on `origin` and run from its exact committed tip. Sign in
+to GitHub with `gh` before running the command. Each pull request lists the
+advisories, the fixed version, and the test result, and says reachability is
+unknown. Each affected pin has a stable branch on GitHub, so testing against a
+newer commit does not reopen or replace its pull request.
+This command never queues or merges repair pull requests, even with `ship`.
+The patches were tested separately, not together.
 
 ## Judge after or before
 

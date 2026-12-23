@@ -149,6 +149,7 @@ pub(crate) enum Status {
     Verified,
     AlreadyPassing,
     Failed,
+    Unanswered,
     Abandoned,
 }
 
@@ -160,6 +161,7 @@ impl Status {
                 | Self::Verified
                 | Self::AlreadyPassing
                 | Self::Failed
+                | Self::Unanswered
                 | Self::Abandoned
         )
     }
@@ -1482,7 +1484,9 @@ pub(crate) fn activity(
     for (e, row) in entries.iter().zip(rows) {
         let row = row?;
         // A person cancels a job or gives it up, so that is no work of a factory.
-        if let Status::Verified | Status::AlreadyPassing | Status::Failed = e.status {
+        if let Status::Verified | Status::AlreadyPassing | Status::Failed | Status::Unanswered =
+            e.status
+        {
             last_finished = last_finished.max(Some(e.updated_at));
         }
         let status = row["status"].as_str().context("invalid receipt status")?;
