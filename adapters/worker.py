@@ -779,15 +779,12 @@ def devin_options(args, env):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     try:
-        modern = (
-            module.permit(args.model)
-            if args.devin_preview is None
-            else module.permit(args.model, preview=args.devin_preview)
-        )
+        args.model, modern = module.permit(args.model, args.devin_preview)
     except (TimeoutError, subprocess.TimeoutExpired):
         raise
     except Exception:
         raise Refusal("Devin model or included plan could not be verified") from None
+    args.steps.tell(model=args.model)
     # Recent CLI versions renamed auto to normal. The read and write deny
     # list applies to both versions. Never disable workspace trust.
     if modern:
@@ -1105,7 +1102,26 @@ def agy_result(stream, session, *, strict=False, steps=None):
     return result["response"], result.get("usage", {}).get("total_tokens")
 
 
+def agy_model(args, tmp, env):
+    """The newest model with all words of a name without a version, such as gemini-neon."""
+    if re.search("[0-9]", args.model):
+        return args.model
+    said = subprocess.run(
+        cli_argv(["agy", "models"]), cwd=tmp, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL, timeout=args.timeout, check=True,
+    ).stdout[:LIMIT].decode()
+    names = re.findall(r"(?m)^[ \t]*(gemini-[a-z0-9-]{1,80})[ \t]+\S", said)
+    words = {*args.model.split("-")}
+    same = [name for name in names if words <= {*name.split("-")} and "orchestrator" not in name]
+    require(same, "Antigravity has no such Gemini model")
+    # Some have no version. Of one version the CLI names the one first that it likes best.
+    version = lambda name: (name == args.model, [int(part) for part in name.split("-") if part.isdigit()])
+    return max(same, key=version)
+
+
 def agy_request(args, tmp, env, prompt, *, strict=False):
+    args.model = agy_model(args, tmp, env)
+    args.steps.tell(model=args.model)
     # Wait for configuration acknowledgement before handing over any code.
     # The outer worker alarm covers the handshake, streaming and exit.
     with subprocess.Popen(
@@ -1295,7 +1311,7 @@ def cli_request(args, task, role, tmp):
                 str(path),
                 "--config",
                 str(policy),
-                *model,
+                *model_options(args),
             ]
             return devin_answer(args, argv, path, cwd, env, tmp)
 
@@ -2002,7 +2018,7 @@ def options():
         require(
             not args.devin_included or (
                 args.provider == "devin" and args.model
-                and re.fullmatch(r"swe-[0-9]{1,3}(?:-[0-9]{1,3})?(?:-flash)?(?:-(?:low|medium|high|xhigh|max))?", args.model)
+                and re.fullmatch(r"swe(?:-[0-9]{1,3}){0,2}(?:-flash)?(?:-(?:low|medium|high|xhigh|max))?", args.model)
             ),
             "choose an included SWE variant for Devin CLI",
         )

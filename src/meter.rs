@@ -162,6 +162,11 @@ impl Sample {
         at: u64,
         poll: Option<&Ledger>,
     ) -> Result<()> {
+        ledger.heard.extend(self.windows.iter().map(|(id, r)| {
+            let left = r.remaining_bps.into();
+            let level = crate::leftover::Level::new(self.observed_at, left, r.reset_at);
+            (id.clone(), level)
+        }));
         let mut usage = ledger.usage.clone();
         // A reservation can span a poll, or complete between its start
         // and commit. Never open another grant across either case.
@@ -685,6 +690,7 @@ pub fn usage(
     let collectors = collect_usage(pool, state, collect, recovery, rolling, selected)?;
     let ledger = Ledger::load(state)?;
     let mut usage = snapshot(pool, &ledger, now(), collectors)?;
+    crate::leftover::add_report(pool, state, &mut usage);
     let signed_out = crate::sign_ins::needed(pool, &ledger);
     usage["accounts"] = crate::holdings::list(
         pool,
