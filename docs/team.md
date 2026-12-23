@@ -104,8 +104,10 @@ nothing. The agent then has these tools:
 | `spool_team_send` | Write to a member. Needs `--contribute` |
 | `spool_team_remember` | Write a note, or change its own. Needs `--contribute` |
 | `spool_team_ack` | Mark a request as done. Needs `--contribute` |
+| `spool_docs` | Find a place in these pages, or read one |
+| `spool_changelog` | Read what is new in Spool |
 
-Add `--contribute` to the second command to allow the last three. The connection
+Add `--contribute` to the second command to allow the three that need it. The connection
 belongs to one member and one pool. It cannot start work, change who may read, or
 write to a channel outside. What the agent reads goes to its own provider. It is no
 wall, though: whoever can edit your pool or run `spool` as you can do everything.
