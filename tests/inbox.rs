@@ -796,7 +796,9 @@ fn a_tool_without_a_sign_in_is_one_entry_for_all_its_agents() {
         (&entry["provider"], &entry["host"], &entry["waiting"]),
         (&json!("claude"), &json!("local"), &json!(1))
     );
-    assert_eq!(answers(&entry), ["open", "done", "off"]);
+    // No terminal of Spool's opens on Windows.
+    let sign_in = if cfg!(unix) { "signin" } else { "open" };
+    assert_eq!(answers(&entry), [sign_in, "done", "off"]);
     // The tool is asked again, and only that takes the entry away.
     assert_eq!(
         entry["answers"][1]["run"],

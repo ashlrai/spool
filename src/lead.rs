@@ -710,6 +710,7 @@ impl Snapshot {
             attempts: 1 + self.rounds,
             requires: vec![],
             allow_resources: self.resources.clone(),
+            public: false,
             last_time: String::new(),
             limits: Map::new(),
             revision: None,

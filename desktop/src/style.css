@@ -1,12 +1,8 @@
+@import './fonts.css';
 @import './fleet.css';
 @import './leader.css';
 @import './dialogs.css';
 @import './accents.css';
-
-/* Spool's own letters and one text face, so the app looks the same on every
-   system. NOTICE.txt beside them says where they are from. */
-@font-face{font-family:Spool;src:url(/fonts/spool.woff2) format("woff2");font-display:block}
-@font-face{font-family:"Hanken Grotesk";src:url(/fonts/hanken-grotesk.woff2) format("woff2");font-weight:400 700;font-display:block}
 
 /* The rest is for signs that the text face lacks. WebKitGTK hands system-ui to
    fontconfig, which often picks a wide fallback. The -webkit name gives the
