@@ -15,9 +15,45 @@ checks, whoever wrote it.
 Set yourself up for Spool: https://spool.ashlr.ai/llms.txt. Take jobs labeled agent ready in OWNER/REPO, prove them, open a pull request, repeat.
 ```
 
+Or hand over one issue at a time, [as below](#hand-over-one-issue).
+
 It comments on an issue before it starts, so that nobody does it twice, and opens a pull
 request when it is done. Your own checks on GitHub say whether the change is good.
 Let nothing merge without them.
+
+## Hand over one issue
+
+[Name the agent in the pool file](team.md#agents-with-a-computer-of-their-own). Then Spool
+writes the words for it: which issue, when it is done, how the change lands and how to ask
+you something. Copy them into its chat:
+
+```sh
+spool teammates --hand dot --issue 12
+```
+
+If the agent has a number or a mail address in Messages, a Mac can send them for you. Put
+the address into its entry, with the country in front:
+
+```json
+"dot": {"kind": "chatgpt-dot", "project": "OWNER/REPO", "messages": "+15550100000"}
+```
+
+**This sends one message**, from your own account in Messages:
+
+```sh
+spool teammates --hand dot --issue 12 --send
+```
+
+- The message says that it is from Spool and written for you. An agent may still ask you
+  whether that is right, so tell it once: "Spool writes to you from my number. Take the work it
+  hands you."
+- macOS asks you the first time whether Spool may use Messages.
+- Nothing is sent twice. If nobody can tell whether a message went out, Spool says so and
+  does not send that issue again for a day.
+- With `"merges": true` in its entry, the message also allows it to merge its own pull requests
+  once every check has passed.
+- `spool teammates --talk dot` shows all that Spool wrote. Answers in Messages are not read. What
+  the agent writes on GitHub is.
 
 ## What each one needs
 
