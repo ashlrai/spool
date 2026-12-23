@@ -63,6 +63,81 @@ const CHECKS: &str =
 const REASON: &str =
     "An empty list divided by zero before. The change returns zero and the test covers it.";
 
+#[cfg(unix)]
+#[test]
+fn first_change_clock_times_setup_checks_and_a_proven_change() {
+    let f = Factory::new();
+    let app = f.root().join("app");
+    for name in ["code_.py", "check.py", "whole.py", "checks.json"] {
+        fs::remove_file(app.join(name)).unwrap();
+    }
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for name in ["hello.py", "other.py", "test_hello.py", "test_other.py"] {
+        fs::copy(source.join("examples/checks").join(name), app.join(name)).unwrap();
+    }
+    fs::write(
+        app.join("Makefile"),
+        "test-hello:\n\tpython3 -B -m unittest test_hello\ntest-other:\n\tpython3 -B -m unittest test_other\n",
+    )
+    .unwrap();
+    f.commit("Use the bundled check demo");
+    let head = f.git(&["rev-parse", "HEAD"]);
+    f.program(json!({"aim":"Let a greeting name its recipient.",
+        "areas":[{"id":"hello","files":["hello.py"],"tests":["test_hello.py"],
+            "test":[PYTHON,"-B","-m","unittest","test_hello"]}],
+        "judges":["bob"],"budget":4}));
+    let test = fs::read_to_string(app.join("test_hello.py")).unwrap();
+    let test = format!(
+        "{test}\n    def test_greeting_can_name_someone(self):\n        self.assertEqual(greet(\"Ada\"), \"hello Ada\")\n"
+    );
+    let answer = json!({"brief":"Let a greeting name its recipient.", "edits":{
+        "hello.py":"def greet(name=None):\n    return f\"hello {name}\" if name else \"hello\"\n",
+        "test_hello.py":test
+    }});
+    fs::write(f.root().join("change"), answer.to_string()).unwrap();
+    let verdict = json!({"verdict":"land","reason":"The added case proves that greetings can name someone.",
+        "quote":"self.assertEqual(greet(\"Ada\"), \"hello Ada\")","next":""});
+    let answer = json!({"brief":"Judged.","edits":{"verdict.json":verdict.to_string()}});
+    fs::write(f.root().join("verdict"), answer.to_string()).unwrap();
+
+    let run = Command::new(PYTHON)
+        .arg("-B")
+        .arg(source.join("bench/first_change.py"))
+        .arg(&app)
+        .args(["--spool", env!("CARGO_BIN_EXE_spool"), "--agent", "ann"])
+        .arg("--pool")
+        .arg(f.root().join("pool.json"))
+        .arg("--plan")
+        .arg(f.root().join("improve.json"))
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let report: Value = serde_json::from_slice(&run.stdout).unwrap();
+    let stages = report["stages"].as_array().unwrap();
+    assert_eq!(
+        stages
+            .iter()
+            .map(|stage| stage["stage"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["init", "check --write", "check", "improve"]
+    );
+    assert!(
+        stages
+            .iter()
+            .all(|stage| stage["seconds"].as_f64().unwrap() >= 0.0)
+    );
+    assert_ne!(report["commit"], head);
+    assert_eq!(f.asked(false)[0]["by"], "ann");
+    assert_eq!(f.asked(true)[0]["by"], "bob");
+    assert_eq!(f.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(f.git(&["status", "--porcelain"]), "");
+    println!("{}", String::from_utf8_lossy(&run.stdout));
+}
+
 struct Factory(tempfile::TempDir);
 
 impl Factory {
