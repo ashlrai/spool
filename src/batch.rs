@@ -289,9 +289,19 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             "mission of job {} is outside the batch file's folder",
             job.id
         );
-        let mission: Mission = read(&path)?;
-        mission.check_public(path.parent().context("invalid mission path")?)?;
-        missions.push((mission, path));
+        let mission: Mission = read(&real)?;
+        let dir = real.parent().context("invalid mission path")?;
+        let root = dir
+            .join(&mission.root)
+            .canonicalize()
+            .with_context(|| format!("cannot find the root of job {}", job.id))?;
+        ensure!(
+            root.starts_with(&home),
+            "root of job {} is outside the batch file's folder",
+            job.id
+        );
+        mission.check_public(dir)?;
+        missions.push((mission, real));
     }
     let mut tasks = vec![];
     let mut bytes = 0;

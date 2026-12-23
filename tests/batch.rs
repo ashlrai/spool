@@ -716,6 +716,31 @@ fn missions_outside_the_batch_folder_are_refused() {
 }
 
 #[test]
+#[cfg(unix)]
+fn mission_roots_outside_the_batch_folder_are_refused() {
+    let batch = Batch::new(&[("one", "a")]);
+    let outside = batch.root().join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("code"), "broken-outside").unwrap();
+    let link = batch.root().join("queue/one/link");
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    let path = batch.root().join("queue/one/m.json");
+    let mut mission: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    // A parent path, an absolute path and a linked root all escape.
+    for root in [json!("../../outside"), json!(&outside), json!("link")] {
+        mission["root"] = root;
+        fs::write(&path, mission.to_string()).unwrap();
+        batch.run(&[], 2);
+        assert!(!batch.root().join(".spool").exists());
+        assert!(!batch.root().join("calls").exists());
+    }
+    mission["root"] = json!(".");
+    fs::write(&path, mission.to_string()).unwrap();
+    assert_eq!(batch.run(&[], 0)["status"], "verified");
+    assert_eq!(batch.calls(), "a writer\n");
+}
+
+#[test]
 fn already_passing_and_failed_verification_are_distinct() {
     let passing = Batch::new(&[("unchanged", "a")]);
     fs::write(passing.root().join("queue/unchanged/code"), "fixed").unwrap();
