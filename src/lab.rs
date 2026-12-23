@@ -102,31 +102,36 @@ fn contained(base: &Path, path: &Path) -> Result<PathBuf> {
     Ok(resolved)
 }
 
+fn load_task(path: &Path, label: PathBuf) -> Result<Task> {
+    let mission: Mission = read(path)?;
+    let dir = path.parent().unwrap();
+    let files = mission.snapshot(dir)?;
+    let verifier = mission.verifier(dir)?;
+    let id = hash(&files)?;
+    Ok(Task {
+        path: label,
+        mission,
+        files,
+        verifier,
+        id,
+    })
+}
+
 fn load(base: &Path, paths: &[PathBuf], seen: &mut BTreeSet<String>) -> Result<Vec<Task>> {
     paths
         .iter()
         .map(|p| {
-            let path = contained(base, p)?;
-            let mission: Mission = read(&path)?;
-            let files = mission.snapshot(path.parent().unwrap())?;
-            let verifier = mission.verifier(path.parent().unwrap())?;
+            let task = load_task(&contained(base, p)?, p.clone())?;
             // Keep the path-sensitive ID for audit, but compare multisets of
             // contents to catch renames and reorderings between splits.
-            let id = hash(&files)?;
-            let mut contents: Vec<_> = files.values().map(|v| digest(v.as_bytes())).collect();
+            let mut contents: Vec<_> = task.files.values().map(|v| digest(v.as_bytes())).collect();
             contents.sort_unstable();
             ensure!(
                 seen.insert(hash(&contents)?),
                 "repeated source snapshot across experiment: {}",
                 p.display()
             );
-            Ok(Task {
-                path: p.clone(),
-                mission,
-                files,
-                verifier,
-                id,
-            })
+            Ok(task)
         })
         .collect()
 }
@@ -639,15 +644,8 @@ pub fn up(dir: &Path, model: Option<&str>, port: Option<u16>, probe: bool) -> Re
     ] {
         let task: Value = serde_json::from_str(text)?;
         let path = write_task(&root, &task, live)?;
-        let m: Mission = read(&path)?;
-        let e = Engine {
-            mission: &m,
-            pool: &pool,
-            state: &state,
-            permissions: &permissions,
-            files: m.snapshot(path.parent().unwrap())?,
-            verifier: m.verifier(path.parent().unwrap())?,
-        };
+        let loaded = load_task(&path, path.clone())?;
+        let e = engine(&pool, &state, &permissions, &loaded);
         for (field, expected) in [("reference", true), ("mutant", false), ("source", false)] {
             let files = Map::from([("solution.py".into(), task[field].as_str().unwrap().into())]);
             ensure!(e.check(&files)? == expected, "demo check failed on {field}");
@@ -671,15 +669,8 @@ pub fn up(dir: &Path, model: Option<&str>, port: Option<u16>, probe: bool) -> Re
         "cases":[{"args":[[]],"expected":0},{"args":[[3,8,5]],"expected":8},{"args":[[-1,5,9]],"expected":9}]}),
         live,
     )?;
-    let mission: Mission = read(&next)?;
-    let e = Engine {
-        mission: &mission,
-        pool: &pool,
-        state: &state,
-        permissions: &permissions,
-        files: mission.snapshot(next.parent().unwrap())?,
-        verifier: mission.verifier(next.parent().unwrap())?,
-    };
+    let loaded = load_task(&next, next.clone())?;
+    let e = engine(&pool, &state, &permissions, &loaded);
     let r = e.execute("next", Some(e.choose(None, Some(&active), false)?))?;
     ensure!(
         report["active_sha256"] == r.policy_sha256,
