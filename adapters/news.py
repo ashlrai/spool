@@ -1169,8 +1169,10 @@ def cargo_test_pin(clone, relative, name, fixed):
     cargo_repair_command(root, clone.parent, ["update", "--package", name, "--precise", fixed])
     after, updated = cargo_repair_files(clone, relative)
     new_header, new_packages = cargo_lock_sections(updated)
+    upgraded = header != new_header and new_header == re.sub(
+        r"(?m)^([ \t]*version = )3(?=[ \t]*\r?$)", r"\g<1>4", header)
     unchanged = lambda rows: sorted(row for row in rows if row[0] != name)
-    if (after != expected or header != new_header or unchanged(packages) != unchanged(new_packages)
+    if (after != expected or (header != new_header and not upgraded) or unchanged(packages) != unchanged(new_packages)
             or [(version, public) for package, version, public, _ in new_packages if package == name]
             != [(fixed, True)]):
         raise ValueError("Cargo changed more than the selected locked crate")
@@ -1190,7 +1192,10 @@ def cargo_test_pin(clone, relative, name, fixed):
         raise ValueError("Cargo repair needs at least one passing project test")
     if repair_command(clone, diff, capture=True).stdout != patch:
         raise ValueError("the project tests changed the repair diff")
-    return {"status": "tested", "test_exit": result.returncode, "patch": patch.decode("utf-8")}
+    repair = {"status": "tested", "test_exit": result.returncode, "patch": patch.decode("utf-8")}
+    if upgraded:
+        repair["lockfile_version_upgrade"] = {"from": 3, "to": 4}
+    return repair
 
 
 def cargo_repair(project, name, advisory, fixed):

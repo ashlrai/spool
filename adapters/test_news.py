@@ -195,6 +195,28 @@ class CargoRepairTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "vendored"):
                 repair()
 
+    def test_cargo_accepts_only_the_lockfile_format_upgrade(self):
+        lock = self.root / "Cargo.lock"
+        lock.write_text(self.lock.replace("version = 4", "version = 3", 1), encoding="utf-8")
+        self.commit(self.root.parent, ["Cargo.lock"])
+
+        def commands(root, args, **options):
+            result = self.commands(root, args, **options)
+            if args[:2] == ["cargo", "update"]:
+                lock = root / "Cargo.lock"
+                header = "version = 4" if self.drift != "header" else "# unrelated\nversion = 4"
+                lock.write_text(lock.read_text(encoding="utf-8").replace("version = 3", header, 1), encoding="utf-8")
+            return result
+
+        with patch.object(news, "repair_command", side_effect=commands):
+            single = self.single()
+            self.assertEqual(single["lockfile_version_upgrade"], {"from": 3, "to": 4})
+            self.assertIn("+version = 4", single["patch"])
+            for self.drift in ("header", "lock"):
+                with self.subTest(drift=self.drift), self.assertRaisesRegex(ValueError, "selected locked crate"):
+                    self.single()
+        self.assertEqual(self.tested, ["good"])
+
 
 class GoRepairTests(unittest.TestCase):
     def setUp(self):
