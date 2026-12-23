@@ -339,6 +339,41 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(refusal["component"], "source_root")
         self.assertFalse(self.calls.exists())
 
+    def test_directory_as_startup_file_is_named(self):
+        folder = self.root / "folder"
+        folder.mkdir()
+        for more, kind in (
+            (("--spool", folder), "spool"),
+            (("--pool", folder), "pool"),
+            (("--mission", folder), "mission"),
+        ):
+            with self.subTest(kind=kind):
+                (refusal,) = self.once(*more, code=2)
+                self.assertEqual(
+                    refusal,
+                    dict(
+                        version=1,
+                        event="refused",
+                        reason="missing",
+                        component=kind,
+                        action="restore it or correct its path, then restart watch",
+                    ),
+                )
+        spec = json.loads(self.mission.read_text())
+        self.mission.write_text(json.dumps(dict(spec, verify_files=["folder"])))
+        (refusal,) = self.once(code=2)
+        self.assertEqual(
+            refusal,
+            dict(
+                version=1,
+                event="refused",
+                reason="missing",
+                component="verify_file",
+                action="restore it or correct its path, then restart watch",
+            ),
+        )
+        self.assertFalse(self.calls.exists())
+
     def test_expect_input_race_and_private_errors(self):
         self.mock_spool(before="if action == 'add': source.write_text('after inspection')")
         self.assertEqual(self.once(code=17)[0]["event"], "add_failed")

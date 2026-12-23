@@ -103,6 +103,8 @@ class Pins:
         if path in self.files:
             return self.files[path][0]
         target = locate(path, kind)
+        if not target.is_file():
+            raise Refused("missing", kind)
         self.files[path] = (target, *fingerprint(target), kind)
         return target
 
