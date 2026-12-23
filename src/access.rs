@@ -23,6 +23,9 @@ pub struct Options {
     /// Open a terminal in which you sign in to this tool, and wait until you are done.
     #[arg(long, value_name = "TOOL", conflicts_with = "refresh")]
     pub sign_in: Option<String>,
+    /// Open no terminal. The inbox shows the page and the code with which you sign in on a phone.
+    #[arg(long, requires = "sign_in")]
+    pub code: bool,
     #[command(flatten)]
     pub scope: Scope,
 }

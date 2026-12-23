@@ -5,7 +5,7 @@ mod mix;
 use crate::{
     quota::Window,
     spec::{Action, Map, Pool},
-    store::Ledger,
+    store::{Ledger, Occupancy},
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -39,7 +39,7 @@ struct Demand {
 #[derive(Clone, Copy)]
 enum Source<'a> {
     Report(&'a Value),
-    Live(&'a Ledger, Option<&'a Map<u32>>),
+    Live(&'a Ledger, Option<&'a Occupancy>),
 }
 
 impl Source<'_> {
@@ -67,8 +67,8 @@ impl Source<'_> {
             Self::Live(l, occupancy) => (
                 group.limit.saturating_sub(*l.spent.get(id).unwrap_or(&0)),
                 occupancy.map_or_else(
-                    || l.taken().filter(|k| *k == id).count() as u64,
-                    |groups| u64::from(groups.get(id).copied().unwrap_or_default()),
+                    || l.busy(pool, id) as u64,
+                    |groups| u64::from(groups.busy(id, group)),
                 ),
                 l.paused_until(id, at).is_some(),
             ),
@@ -283,7 +283,7 @@ pub(crate) fn action_with_occupancy(
     ledger: &Ledger,
     at: u64,
     action: &Action,
-    occupancy: Option<&Map<u32>>,
+    occupancy: Option<&Occupancy>,
 ) -> Pace {
     project(
         pool,

@@ -302,6 +302,10 @@ pub struct Ledger {
     /// into the history of each window.
     #[serde(skip)]
     pub heard: Vec<(String, crate::leftover::Level)>,
+    /// The leader asks, and a person waits for it. It never waits for a job, and an
+    /// agent that gets no jobs may still answer.
+    #[serde(skip)]
+    pub first: bool,
     pub spent: Map<u64>,
     pub pending: Map<Reservation>,
     /// Sessions on a maker's own computers by the job they do, with their
@@ -345,6 +349,9 @@ pub struct Reservation {
     /// Up to version 0.1.8 this was not written down.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<u64>,
+    /// Whether the leader asks. It takes no place away from the jobs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub first: bool,
 }
 
 #[cfg(test)]
@@ -571,13 +578,16 @@ impl Ledger {
         Ok(ledger)
     }
 
-    /// The account of each place that is taken.
-    pub fn taken(&self) -> impl Iterator<Item = &String> {
-        let calls = self.pending.values().flat_map(|call| {
+    fn reservations(&self) -> impl Iterator<Item = &Reservation> {
+        self.pending.values().inspect(|_| {
             #[cfg(test)]
             RESERVATION_VISITS.set(RESERVATION_VISITS.get() + 1);
-            &call.groups
-        });
+        })
+    }
+
+    /// The account of each place that is taken.
+    pub fn taken(&self) -> impl Iterator<Item = &String> {
+        let calls = self.reservations().flat_map(|call| &call.groups);
         calls.chain(self.sessions.values().map(|(group, _)| group))
     }
 
@@ -612,14 +622,37 @@ impl Ledger {
         Ok(true)
     }
 
-    pub(crate) fn occupancy(&self, reservations: bool) -> Map<u32> {
-        let mut active = Map::new();
-        let mut count = |key: &String| *active.entry(key.clone()).or_default() += 1;
+    /// How many places of this account stand in the way of who asks. The leader has one of
+    /// its own, but not on a computer of one's own, which has room for so many models only.
+    pub(crate) fn busy(&self, pool: &Pool, group: &str) -> usize {
+        let leads =
+            |p: &&Reservation| p.first && !self.first && p.groups.iter().any(|g| g == group);
+        let beside = match pool.groups[group].billing.as_str() {
+            "local" => 0,
+            _ => self.pending.values().filter(leads).count(),
+        };
+        self.taken().filter(|g| *g == group).count() - beside
+    }
+
+    pub(crate) fn occupancy(&self, reservations: bool) -> Occupancy {
+        let mut active = Occupancy::default();
+        for (group, _) in self.sessions.values() {
+            *active.all.entry(group.clone()).or_default() += 1;
+        }
         if reservations {
-            self.taken().for_each(count);
-        } else {
-            for (key, _) in self.sessions.values() {
-                count(key);
+            for call in self.reservations() {
+                for group in &call.groups {
+                    *active.all.entry(group.clone()).or_default() += 1;
+                }
+                if call.first && !self.first {
+                    for group in call
+                        .groups
+                        .iter()
+                        .collect::<std::collections::BTreeSet<_>>()
+                    {
+                        *active.beside.entry(group.clone()).or_default() += 1;
+                    }
+                }
             }
         }
         active
@@ -632,7 +665,7 @@ impl Ledger {
         for key in keys {
             let r = &pool.resources[key];
             let count = staged.entry(&r.group).or_insert(0u32);
-            let active = others.get(&r.group).copied().unwrap_or(0) + *count;
+            let active = others.busy(&r.group, &pool.groups[&r.group]) + *count;
             let used = self.spent.get(&r.group).copied().unwrap_or(0);
             self.check_stage(pool, key, at, &others, active, used)?;
             self.usage.charge(pool, key, at)?;
@@ -649,13 +682,13 @@ impl Ledger {
         pool: &Pool,
         key: &str,
         at: u64,
-        others: &Map<u32>,
+        others: &Occupancy,
         active: u32,
         used: u64,
     ) -> Result<()> {
         let r = &pool.resources[key];
         let g = &pool.groups[&r.group];
-        ensure!(!self.off.contains(key), "{key} is turned off");
+        ensure!(self.first || !self.off.contains(key), "{key} is turned off");
         if let Some(why) = crate::rehearsal::outgrown(self, pool, key) {
             anyhow::bail!(why);
         }
@@ -685,10 +718,11 @@ impl Ledger {
             r.group
         );
         ensure!(
-            !pool.waits(key, others),
+            !pool.waits(key, &others.all),
             "another model works on the computer of {key}"
         );
-        ensure!(active < g.slots, "no free slots in {}", r.group);
+        let places = g.slots + u32::from(self.first && g.billing != "local");
+        ensure!(active < places, "no free slots in {}", r.group);
         ensure!(
             g.limit.saturating_sub(used) >= u64::from(r.units),
             "quota exhausted in {}",
@@ -707,6 +741,22 @@ impl Ledger {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct Occupancy {
+    all: Map<u32>,
+    beside: Map<u32>,
+}
+
+impl Occupancy {
+    pub(crate) fn busy(&self, id: &str, group: &Group) -> u32 {
+        let total = self.all.get(id).copied().unwrap_or(0);
+        match group.billing.as_str() {
+            "local" => total,
+            _ => total - self.beside.get(id).copied().unwrap_or(0),
+        }
+    }
+}
+
 /// A candidate pays for readers and writer, but their slots are never held together.
 #[derive(Default)]
 pub(crate) struct Staging {
@@ -721,13 +771,13 @@ impl Staging {
         pool: &Pool,
         keys: &[String],
         at: u64,
-        others: &Map<u32>,
+        others: &Occupancy,
     ) -> Result<()> {
         let mut staged = std::collections::BTreeMap::new();
         for key in keys {
             let r = &pool.resources[key];
             let count = staged.entry(&r.group).or_insert(0u32);
-            let active = others.get(&r.group).copied().unwrap_or(0) + *count;
+            let active = others.busy(&r.group, &pool.groups[&r.group]) + *count;
             let used = self
                 .spent
                 .entry(r.group.clone())
@@ -1333,6 +1383,74 @@ mod tests {
         })).unwrap();
         pool.validate().unwrap();
         pool
+    }
+
+    #[test]
+    fn occupancy_matches_busy_for_leader_reservations() {
+        let pool = pool();
+        for first in [false, true] {
+            let mut ledger = Ledger {
+                first,
+                ..Ledger::default()
+            };
+            ledger.pending.insert(
+                "leader".into(),
+                Reservation {
+                    groups: vec!["account".into(), "account".into(), "other".into()],
+                    step: 1,
+                    role: "readers".into(),
+                    total_units: 3,
+                    until: None,
+                    first: true,
+                },
+            );
+            ledger
+                .sessions
+                .insert("session".into(), ("account".into(), 10));
+            let occupancy = ledger.occupancy(true);
+            for (id, group) in &pool.groups {
+                assert_eq!(occupancy.busy(id, group) as usize, ledger.busy(&pool, id));
+            }
+        }
+    }
+
+    #[test]
+    fn a_leader_has_a_place_beside_the_jobs_and_takes_none_from_them() {
+        let (pool, call) = (pool(), |first| Reservation {
+            groups: vec!["account".into(), "other".into()],
+            step: 1,
+            role: "writer".into(),
+            total_units: 1,
+            until: None,
+            first,
+        });
+        let fits = |running: &[bool], first: bool, key: &str| {
+            let mut ledger = Ledger {
+                first,
+                ..Ledger::default()
+            };
+            for (n, first) in running.iter().enumerate() {
+                ledger.pending.insert(n.to_string(), call(*first));
+            }
+            ledger.off.insert("alias".into());
+            ledger.stage_at(&pool, &[key.to_owned()], 1).is_ok()
+        };
+        // It never waits for a job, also where jobs get no work. One question at a time.
+        assert!(fits(&[false], true, "alias"));
+        assert!(!fits(&[], false, "alias"));
+        assert!(!fits(&[false, true], true, "alias"));
+        // A job finds its place free, although the leader works there.
+        let mut roomy = pool.clone();
+        roomy.resources.get_mut("primary").unwrap().windows.clear();
+        let mut ledger = Ledger::default();
+        ledger.pending.insert("lead".into(), call(true));
+        let keys = ["primary".to_owned()];
+        assert!(ledger.clone().stage_at(&roomy, &keys, 1).is_ok());
+        ledger.pending.insert("job".into(), call(false));
+        assert!(ledger.stage_at(&roomy, &keys, 1).is_err());
+        // A computer of one's own only has room for so many models.
+        assert!(!fits(&[false], true, "backup"));
+        assert!(!fits(&[true], false, "backup"));
     }
 
     #[test]
