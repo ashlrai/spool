@@ -21,18 +21,17 @@ type Sums = BTreeMap<&'static str, u64>;
 
 fn add(to: &mut Sums, from: &Sums) {
     for (name, n) in from {
-        let sum = to.entry(name).or_default();
-        *sum = sum.saturating_add(*n);
+        *to.entry(name).or_default() += n;
     }
 }
 
 /// How much of the input came from the cache.
 fn share(sums: &mut Sums) {
-    let part = |name| u128::from(sums.get(name).copied().unwrap_or_default());
+    let part = |name| sums.get(name).copied().unwrap_or_default();
     let all = part("input_tokens") + part("cached_tokens") + part("written_tokens");
     let share = (part("cached_tokens") * 10_000).checked_div(all);
     if let Some(share) = share.filter(|_| sums.contains_key("cached_tokens")) {
-        sums.insert("from_cache_bps", share as u64);
+        sums.insert("from_cache_bps", share);
     }
 }
 
@@ -41,7 +40,7 @@ fn each(mut sums: Sums, name: &'static str) -> Option<Sums> {
     let count = sums.remove(name).filter(|n| *n > 0)?;
     sums.retain(|name, _| !["calls", "finished"].contains(name));
     for sum in sums.values_mut() {
-        *sum = sum.saturating_add(count / 2) / count;
+        *sum = (*sum + count / 2) / count;
     }
     sums.insert(name, count);
     Some(sums)

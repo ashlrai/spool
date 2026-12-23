@@ -45,7 +45,7 @@ impl Used {
     }
 
     /// A worker may be anyone's program, so what it says has to be possible. No
-    /// call uses this many tokens, and a sum of more could overflow.
+    /// call uses more tokens than this, and so no sum of calls overflows.
     pub fn clean(mut self) -> Option<Self> {
         let name = |id: &String| clean_id(id.strip_suffix("[1m]").unwrap_or(id));
         self.model = self.model.filter(name);
@@ -60,7 +60,7 @@ impl Used {
         ]
         .into_iter()
         .flatten()
-        .all(|n| n <= 1_000_000_000_000)
+        .all(|n| n <= 10_000_000_000)
         .then_some(self)
     }
 }
@@ -210,9 +210,13 @@ mod tests {
             "written_long":m,"output":m,"thinking":m / 2});
         // 4 + 2 * 0.2 + 2 * 5 + 8 + 20. Thinking is in the output already.
         assert_eq!(dollars(used, TODAY), 42.4);
-        // The page has no price for writing here, so it costs what input costs.
-        let used = json!({"model":"grok-4.7","written":m,"written_long":m});
-        assert_eq!(dollars(used, TODAY), 2.0);
+        // The page has no price for the cache here, so it costs what input costs.
+        let used = json!({"model":"gpt-5.5-pro","cached":m,"written":2 * m,"written_long":m});
+        assert_eq!(dollars(used, TODAY), 90.0);
+        // Not more can stay for longer than was written.
+        let used = json!({"model":"claude-opus-5-6","written":m,"written_long":2 * m});
+        assert_eq!(dollars(used, TODAY), 8.0);
+        assert_eq!(Micro::from(0.0157).0, 15_700);
         // Halves of a micro-dollar are rounded up, once for the whole row.
         let tokens = |cached: u64| json!({"model":"claude-haiku-5-5","input":1,"cached":cached});
         for (cached, micros) in [(39, 0), (40, 1), (139, 1), (140, 2)] {
@@ -223,7 +227,7 @@ mod tests {
 
     #[test]
     fn no_call_uses_more_than_a_sum_can_hold() {
-        let most = 1_000_000_000_000_u64;
+        let most = 10_000_000_000_u64;
         for part in [
             "input",
             "cached",
@@ -266,6 +270,10 @@ mod tests {
             used(json!({"requests":1,"input":200_000,"cached":72_001})),
             9.257601
         );
+        assert_eq!(
+            used(json!({"requests":1,"input":200_000,"written":72_001})),
+            10.64002
+        );
         assert_eq!(used(json!({"requests":2})), 6.4);
     }
 
@@ -278,9 +286,12 @@ mod tests {
         assert_eq!(dollars(used, change), 1.5);
         for (date, n) in [
             ("1970-01-01", 0),
+            ("1999-12-31", 10_956),
+            ("2000-03-01", 11_017),
             ("2024-02-29", 19_782),
             ("2024-03-01", 19_783),
             ("2026-12-22", TODAY / DAY),
+            ("2100-03-01", 47_541),
         ] {
             assert_eq!(day(date), n, "{date}");
         }
@@ -327,6 +338,7 @@ mod tests {
             ("gemini-4-neon-low", "gemini-4-neon"),
             ("gemini-3.1-pro-preview", "gemini-3.1-pro"),
             ("swe-2-1-max", "swe-2-1"),
+            ("swe-2-none-minimal-medium-high-xhigh", "swe-2"),
             ("GLM-5.4", "glm-5.4"),
             ("grok-4.20-0309-reasoning", "grok-4.20-0309-reasoning"),
             ("gpt-5-2026-10-20-sol", "gpt-5-2026-10-20-sol"),

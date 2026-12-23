@@ -535,7 +535,7 @@ fn caps_resource_rows_without_losing_overall_counts() {
         let id = format!("w{i}");
         events.push((
             "dispatch",
-            json!({"step":1,"role":"writer","workers":[id],"units":1}),
+            json!({"step":1,"role":"writer","workers":[id],"units":1,"models":{&id:id}}),
         ));
         events.push((
             "quota_paused",
@@ -548,6 +548,8 @@ fn caps_resource_rows_without_losing_overall_counts() {
     assert_eq!(r["coverage"]["truncated"], true);
     assert_eq!(r["workload"]["calls"], 1025);
     assert_eq!(r["workers"].as_object().unwrap().len(), 1024);
+    assert_eq!(r["spend"]["total"]["calls"], 1025);
+    assert_eq!(r["spend"]["models"].as_array().unwrap().len(), 1024);
 }
 
 #[test]
@@ -717,8 +719,7 @@ fn the_work_of_each_account_model_and_kind_has_its_price() {
         &paid("bad", p.now, json!({}), ("reply", two), Some(false)),
     );
     let key = json!({"billing":{"a":"api"},"groups":{"a":"key"},"family":"other"});
-    let one =
-        json!({"used":[{"model":"claude-haiku-4-5","fast":false,"output":M/50,"requests":1}]});
+    let one = json!({"used":[{"model":"claude-haiku-4-5","cached":0,"output":M/50,"requests":1}]});
     p.save(
         "key",
         &paid("key", p.now - DAY, key, ("worker_stopped", one), None),
@@ -743,7 +744,7 @@ fn the_work_of_each_account_model_and_kind_has_its_price() {
         "included_micro_usd":12_900_000,"finished":1,"added_lines":30,"removed_lines":10});
     assert_eq!(*plan, expected);
     assert_eq!(spend["jobs"]["fix"], *plan);
-    let key = json!({"calls":1,"tokens":M/50,"output_tokens":M/50,"paid_micro_usd":100_000});
+    let key = json!({"calls":1,"tokens":M/50,"output_tokens":M/50,"cached_tokens":0,"paid_micro_usd":100_000});
     assert_eq!(spend["accounts"]["key"], key);
     let other = &spend["jobs"]["other"];
     assert_eq!(
@@ -911,10 +912,13 @@ fn a_landed_change_costs_its_reviews_and_what_did_not_land_too() {
         (2, "landed", 2, None),
         (3, "refused", 3, Some(2)),
         (4, "broke", 1, None),
-        (5, "landing", 9, Some(9)),
+        // These may still land.
+        (5, "writing", 9, None),
+        (6, "judging", 9, Some(9)),
+        (7, "landing", 9, Some(9)),
         // The review of this one told nothing, and nobody knows of the last one.
-        (6, "landed", 9, Some(0)),
-        (7, "landed", 0, None),
+        (8, "landed", 9, Some(0)),
+        (9, "landed", 0, None),
     ] {
         let (job, judge) = (format!("improve-{n}"), format!("judge-{n}"));
         let save = |job: &str, kind: &str, n: u64| {
@@ -926,7 +930,7 @@ fn a_landed_change_costs_its_reviews_and_what_did_not_land_too() {
                 &paid(&id, p.now, json!({"family":kind}), ended, Some(true)),
             );
         };
-        if n < 7 {
+        if n < 9 {
             save(&job, "improve", cost);
         }
         review

@@ -147,7 +147,7 @@ pub(crate) fn note_used(detail: &mut Value, dir: &Path, event: usize, worker: &s
     };
     for row in used.iter_mut().filter(|row| row.model.is_none()) {
         row.model = detail["model"].as_str().map(str::to_owned);
-        row.fast = detail["fast"] == true;
+        row.fast |= detail["fast"] == true;
     }
     detail["used"] = json!(used);
 }
@@ -660,6 +660,8 @@ mod tests {
             used(call.clone(), json!([{"input":1}])),
             json!([{"model":"main-1","input":1,"fast":true}])
         );
+        let fast = json!([{"input":1,"fast":true}]);
+        assert_eq!(used(json!({}), fast.clone()), fast);
         // One that names its model knows better how it ran.
         let own = json!([{"model":"other-1","input":1}]);
         assert_eq!(used(call, own.clone()), own);
