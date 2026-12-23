@@ -25,7 +25,7 @@
      A provider's own dye goes into --thread-left. */
   --thread-width:4px;--thread-left:var(--brand);--thread-used:var(--tint-edge);--thread-low:#c9770c;
   /* How things move. An answer to a press or a hover, a thing that goes somewhere, and one that opens. */
-  --fast:.12s;--move:.18s;--slow:.24s;--ease:cubic-bezier(.2,.8,.2,1);
+  --fast:.12s;--move:.18s;--slow:.24s;--ease:cubic-bezier(.2,.8,.2,1);--land:cubic-bezier(.3,1.5,.5,1);
   --wide:210px;--leader:324px;--tall:600px;--low:320px;--bar:60px;--pad:32px;--page:1420px;
   accent-color:var(--solid);
   text-rendering:optimizeLegibility;-webkit-font-smoothing:antialiased;
@@ -52,7 +52,7 @@ html,body,#root{height:100%;width:100%;overflow:hidden}
 *::selection{color:var(--ink);background:var(--tint)}
 button,input,textarea,select{color:inherit;font:inherit;letter-spacing:inherit}
 button{display:inline-flex;align-items:center;justify-content:center;gap:8px;cursor:pointer;background:none;appearance:none;
-  border:none;padding:0;border-radius:6px;transition:background-color .14s ease,border-color .14s ease,color .14s ease,box-shadow .14s ease}
+  border:none;padding:0;border-radius:6px}
 button:disabled{opacity:.48;cursor:default}
 button:focus-visible,summary:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--brand);outline-offset:3px}
 button svg{pointer-events:none}
@@ -134,7 +134,6 @@ textarea{resize:vertical}
 /* One button of the window is filled: New job, or the answer that a question waits for. What else a page offers has an outline. */
 .workbench main .btn.primary:not(.asking *,dialog *){color:var(--brand);background:none;border-color:var(--tint-edge)}
 .workbench main .btn.primary:hover:not(:disabled,.asking *,dialog *){background:var(--haze)}
-.btn:active:not(:disabled),.send:active:not(:disabled){transform:translateY(1px)}
 .iconButton{height:28px;width:28px;color:var(--soft);border-radius:50%;flex-shrink:0}
 .iconButton:hover:not(:disabled){background:var(--hover);color:var(--ink)}
 .iconButton.active{color:var(--brand);background:var(--haze)}
@@ -230,12 +229,13 @@ textarea{resize:vertical}
 .noticeRow.warn{color:var(--warn);background:var(--warn-bg)}
 .noticeRow:hover{text-decoration:underline}
 .segmented{background:var(--hover);display:inline-flex;align-self:flex-start;align-items:stretch;padding:2px;gap:1px;border-radius:10px}
-.segmented button{padding:4px 12px;font-size:12px;line-height:20px;font-weight:550;color:var(--soft);border-radius:8px;gap:8px;white-space:nowrap}
+.segmented button{position:relative;padding:4px 12px;font-size:12px;line-height:20px;font-weight:550;color:var(--soft);border-radius:8px;gap:8px;white-space:nowrap}
 .segmented button span{color:var(--soft);font-size:12px;font-weight:430}
 .segmented button:hover{color:var(--ink)}
-.segmented button[aria-pressed=true]{color:var(--ink);background:var(--paper)}
+.segmented button[aria-pressed=true]{color:var(--ink)}
+.segmented button[aria-pressed=true]::before{content:"";position:absolute;z-index:-1;inset:0;border-radius:inherit;background:var(--paper)}
 .segmented button[aria-pressed=true] span{color:var(--text)}
-[data-theme=dark] .segmented button[aria-pressed=true]{background:var(--edge)}
+[data-theme=dark] .segmented button[aria-pressed=true]::before{background:var(--edge)}
 .filterRow{gap:8px;flex-wrap:wrap}
 .filterRow select{height:32px;min-height:0;padding-block:0}
 /* The search gives way before anything needs a second line. */
@@ -262,6 +262,7 @@ tr:has(.rowButton):hover td{background-color:var(--float)}
 .rowButton:focus-visible{outline-offset:0}
 .rowButton:hover{color:var(--brand)}
 /* A long name gives way before its end, where the jobs of a series differ. */
+.resourceNames{display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px 12px;white-space:normal}
 .jobName{display:inline-flex;align-items:baseline;min-width:0;max-width:100%;white-space:pre;vertical-align:bottom}
 .jobName>span{overflow:hidden;text-overflow:ellipsis}
 .jobName small{color:var(--quiet);font-weight:430}
@@ -288,7 +289,7 @@ tr:has(.rowButton):hover td{background-color:var(--float)}
 .waits .more{margin:4px 0 0 28px}
 /* How much is left: the thread as long as that, over the lighter one behind it. */
 .meterBar{height:var(--thread-width);width:100%;min-width:36px;overflow:hidden;background:var(--thread-used);border-radius:2px}
-.meterBar span{display:block;height:100%;background:var(--thread-left);border-radius:inherit;transition:width .3s}
+.meterBar span{display:block;height:100%;background:var(--thread-left);border-radius:inherit;transition:width var(--slow) var(--ease)}
 .meterBar:is(.tight,.urgent) span{background:var(--thread-low)}
 .meterBar.unknown{background:repeating-linear-gradient(90deg,var(--thread-used),var(--thread-used) 5px,var(--clear) 5px,var(--clear) 9px)}
 .empty,.loading{min-height:157px;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:8px;color:var(--soft);padding:24px}
@@ -307,7 +308,7 @@ tr:has(.rowButton):hover td{background-color:var(--float)}
 .mini .rail .brand{padding:0;justify-content:center}.mini :is(.workspace,.railLink,.modeButton){grid-template-columns:28px;padding:0 4px}
 .mini .rail .brand strong,.mini .railLink span,.mini .railLink kbd,.mini .workspace b,.mini .workspace svg:last-child,.mini .modeButton span,.mini .modeButton svg{display:none}
 .mini .modeButton .dot{width:8px;height:8px}
-.mini .navList{--turn:6px}.mini .railLink{position:relative}
+.mini .navList{--turn:6px}.mini .railLink .count{display:inline-block}.mini .railLink{position:relative}
 .mini .navList .badge{display:block;position:absolute;top:0;left:22px;height:16px;min-width:16px;padding:0 4px;border-radius:8px;text-align:center;line-height:16px;background:var(--tint)}.mini .navList .badge b{color:var(--brand)}
 .mini .railTools{flex-direction:column;align-items:center}
 @media(max-width:1139px){.shell.showLeader{grid-template-columns:var(--rail) minmax(0,1fr)}}

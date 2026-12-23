@@ -1,7 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useRef, type CSSProperties } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Boxes, ChevronDown, ChevronsUpDown, CircleCheck, CircleHelp, FolderOpen, GitFork, Layers3, Moon, PanelLeft, PanelRight, Play, Plus, RefreshCw, Search, Settings2, SlidersHorizontal, Smartphone, Square, Sun, X, type LucideIcon, ChevronRight } from 'lucide-react'
-import { displayName, elapsed, failing, nextStatus, running, views } from './model'
+import { countAtWork, displayName, elapsed, failing, nextStatus, running, views } from './model'
 import type { Page, Sheet } from './types'
 import { useSpool, type App } from './useSpool'
 import { Wordmark } from './Spools'
@@ -20,6 +20,7 @@ import { Mode } from './Mode'
 import { asks, want } from './Inbox'
 import { useLasting, stood } from './lasting'
 import { Tips } from './Tip'
+import { Count, useLeaving } from './motion'
 import { Pool } from './Pool'
 import { shortcut, Dot, IconButton, Kbd, Mark, placeIcons, Spin, Workers } from './ui'
 import { RenewalLine, UpdateFor } from './Renewal'
@@ -41,7 +42,7 @@ function Navigation({app,state,customize}:{app:App;state:LayoutState;customize:(
   const {nav}=state.layout,here=placeOf(app.page),s=app.snapshot,q=s?.queue,updates=s?.updates??0
   // A hidden place opened from search still shows where you are.
   const shown=nav.order.filter(id=>!nav.hidden.includes(id)||id===here)
-  const counts:Partial<Record<Place,[number,string]>>={home:[asks(app).length,'for you'],live:[q?.counts.running??0,'at work'],work:[q?.counts.queued??0,'waiting']}
+  const counts:Partial<Record<Place,[number,string]>>={home:[asks(app).length,'for you'],live:[s?countAtWork(s):0,'at work'],work:[q?.counts.queued??0,'waiting']}
   const tools:[string,LucideIcon,()=>void][]=[
     ['Switch theme',app.theme==='light'?Moon:Sun,()=>app.setTheme(app.theme==='light'?state.layout.night:'light')],
     ['Phone',Smartphone,()=>{if(app.requireTrust())app.open({type:'phone'})}],
@@ -56,7 +57,7 @@ function Navigation({app,state,customize}:{app:App;state:LayoutState;customize:(
     <div className="navList" style={{'--at':shown.indexOf(here!)} as CSSProperties}>
       {shown.map(id=>{const Icon=placeIcons[id],[n,what]=counts[id]??[0,''];return <button className="railLink" key={id} onClick={()=>app.navigate(tabsOf(state.layout,id)[0])}
         aria-label={places[id]} aria-current={here===id?'page':undefined} title={n?places[id]+'\n'+n+' '+what:places[id]}>
-        <Icon size={17}/><span>{places[id]}</span>{n>0&&<span className={'badge'+(id==='home'?' asks':'')}><b>{n}</b><span> {what}</span></span>}
+        <Icon size={17}/><span>{places[id]}</span>{n>0&&<span className={'badge'+(id==='home'?' asks':'')}><b><Count n={n}/></b><span> {what}</span></span>}
       </button>})}
     </div>
     <Pool app={app} state={state}/>
@@ -159,6 +160,7 @@ function Desktop(){
   const state=useLayout(),left=useLeft(app.now)
   const [editing,setEditing]=useLasting('customize',false)
   const customize=()=>setEditing(true)
+  const [sheet,leaves]=useLeaving(app.sheet)
   const stopEditing=()=>{setEditing(false);document.getElementById('customize')?.focus()}
   // In a small window it lies over the page, so the focus goes into it and back to its button.
   const showLeader=()=>leaderPart(app,'leader-message')?.focus()
@@ -209,7 +211,7 @@ function Desktop(){
         {app.panel&&<><button className="panelBackdrop" aria-label="Dismiss leader" onClick={hideLeader}/><Leader key={app.session.token} app={app} state={state} close={hideLeader}/></>}
         {editing&&<Customize app={app} state={state} close={stopEditing}/>}
       </div>}
-    {app.sheet&&<Sheets key={app.sheet.type} app={app} sheet={app.sheet}/>}
+    {sheet&&<div className={leaves?'leaving':undefined}><Sheets key={sheet.type} app={app} sheet={sheet}/></div>}
     {message&&!app.sheet&&<div className={'toast '+(app.error?'toastError':'')} role={app.error?'alert':'status'}>
       {app.error?<CircleHelp size={18}/>:<CircleCheck size={18}/>}<span>{message}</span>
       <UpdateFor app={app} why={app.error}/><IconButton icon={X} text="Dismiss" run={()=>app.tell('')}/></div>}
