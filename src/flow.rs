@@ -2,6 +2,7 @@
 //! that is the longest. The loop writes a line for each change that arrives, as
 //! the records alone do not say when it was sent and what it waited for there.
 pub(crate) mod places;
+pub(crate) mod requests;
 
 use crate::{
     spec::Map,
