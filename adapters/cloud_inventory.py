@@ -72,9 +72,15 @@ def computer_use():
     noca = executable("noca") is not None
     chatgpt = False
     if MAC:
+        roots = [Path("/Applications")]
+        try:
+            roots.append(Path.home() / "Applications")
+        except RuntimeError:
+            pass
+
         def installed(name):
             return any(present(parent / (name + ".app") / "Contents/Info.plist")
-                       for parent in (Path("/Applications"), Path.home() / "Applications"))
+                       for parent in roots)
         freefall |= installed("Freefall")
         chatgpt = installed("ChatGPT")
     elif WINDOWS:

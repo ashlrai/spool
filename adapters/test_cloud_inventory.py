@@ -387,6 +387,14 @@ class InventoryTests(unittest.TestCase):
         self.assertIn("PROFILE=" + resolved, seen["argv"])
         self.assertEqual(seen["env"]["CLAUDE_CONFIG_DIR"], resolved)
 
+    def test_missing_home_directory_does_not_lose_mac_report(self):
+        app = Path("/Applications/ChatGPT.app/Contents/Info.plist")
+        with patch.object(cloud, "MAC", True), patch.object(cloud, "WINDOWS", False), \
+                patch.object(Path, "home", side_effect=RuntimeError("no home")), \
+                patch.object(Path, "is_file", lambda file: file == app):
+            self.assertEqual(cloud.report()["computer_use"],
+                             {"freefall": False, "noca": False, "chatgpt_desktop": True})
+
 
 if __name__ == "__main__":
     unittest.main()
