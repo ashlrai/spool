@@ -373,6 +373,12 @@ fn the_same_answer_can_be_repeated_another_way() {
     assert!(text.contains("the first answer counts"), "{text}");
     assert!(text.contains("use a new ID"), "{text}");
     assert_eq!(row, t.row());
+    let review = t.get(REVIEW);
+    let pin = review["review_sha256"].as_str().unwrap();
+    assert_eq!(t.with_pin("verify", pin, 0)["status"], "verified");
+    let after = t.proposal(&mcp, Some(&body), 0);
+    assert_eq!(after["replayed"], true);
+    assert_eq!(after["status"], "verified");
     t.clean();
 }
 

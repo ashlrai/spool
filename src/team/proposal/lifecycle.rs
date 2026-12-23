@@ -282,7 +282,7 @@ impl Hub<'_> {
             }
             let row = if mcp {
                 json!({"version":1,"agent":agent,"id":id,"request_sha256":p.request_sha256,
-                       "submission_sha256":p.submission_sha256,"status":"submitted","replayed":replayed})
+                       "submission_sha256":p.submission_sha256,"status":p.status,"replayed":replayed})
             } else {
                 p.row(id)?
             };
