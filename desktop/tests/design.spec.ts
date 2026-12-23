@@ -26,10 +26,7 @@ type Breaks=Record<string,{rule:Rule;where:string;say:string}>
 // How often a view breaks a rule today. A number may only go down: whoever repairs something writes the lower one here.
 // A new view begins with what the parts it uses still break.
 const today:Record<string,Partial<Record<Rule,number>>>={
-  // What the pool at the left and the list of who answers are drawn with.
-  Frame:{icon:1}, Account:{icon:1}, 'Choose who answers':{icon:1},
   Models:{size:2, weight:2, distance:9, press:1},
-  Updates:{size:9, weight:1, distance:25, apart:4},
 }
 /** What the factory says otherwise in a view. */
 const others:Record<string,Record<string,unknown>>={Welcome:{bootstrap:null},Leftovers:keeps,'Nothing waits':calm,'Stands still':{snapshot:{...calm.snapshot as Snapshot,still:stuck}},'Choose who answers':{snapshot:offered},

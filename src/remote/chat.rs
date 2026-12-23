@@ -1187,7 +1187,7 @@ fn herald(server: &Weak<Server>) {
             let long = |row: &&Value| {
                 let since = row["since"].as_u64().unwrap_or(u64::MAX);
                 let long = match said(row, "kind") {
-                    "worker" | "crash" => return false,
+                    "worker" | "crash" | "newest" => return false,
                     // By then the other one has started it again if it can.
                     "ended" => 60,
                     _ => LONG,

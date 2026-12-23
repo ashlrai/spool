@@ -265,18 +265,28 @@ pub fn pause(began: Instant) -> bool {
 }
 
 /// The shift is at rest and has let go of everything. After the update it goes
-/// on as the program that is there then. `rest` says how long.
-pub fn go_on(pool: &Path, rest: &[String]) -> Result<Value> {
-    let program = program()?;
-    if let Ok((pool, state)) = super::open(pool) {
-        pass("pause", Some((&pool, &state)));
-    }
+/// on as the program that is there then, or as this one. `rest` says how long.
+pub fn go_on(pool: &Path, next: Option<PathBuf>, rest: &[String]) -> Result<Value> {
+    let program = match next {
+        Some(next) => next,
+        None => {
+            if let Ok((pool, state)) = super::open(pool) {
+                pass("pause", Some((&pool, &state)));
+            }
+            program()?
+        }
+    };
     let mut next = Command::new(&program);
     next.args(env::args_os().skip(1)).args(rest);
     // On Windows no shift makes a pause.
     #[cfg(unix)]
     let next = std::os::unix::process::CommandExt::exec(&mut crate::own_umask(next));
     anyhow::bail!("cannot go on with {}: {next:?}", program.display())
+}
+
+/// Whether somebody wants no new version by itself.
+pub fn off() -> bool {
+    forbidden() || folder().is_some_and(|base| base.join("off").exists())
 }
 
 /// Turn it off for good, or on again.
