@@ -96,7 +96,17 @@ export const tightest=(a:Account)=>a.limits.find(l=>l.tightest)
 /** The limits a row draws: the one to watch, and one more that holds for the whole account. */
 export function drawn(a:Account){
   const first=tightest(a)
-  return first&&(first.percent_left!=null||!a.teammate)?[first,...a.limits.filter(l=>l!==first&&!l.only_for&&l.id!=='own'&&l.percent_left!=null).slice(0,1)]:[]
+  return first?[first,...a.limits.filter(l=>l!==first&&!l.only_for&&l.id!=='own'&&l.percent_left!=null).slice(0,1)]:[]
+}
+type MateAllowance={number?:string;says:string}
+/** An allowance without a thread of its own. */
+export function mateAllowance(a:Account,accounts:Account[]|undefined,used:boolean):MateAllowance|undefined{
+  if(a.kind!=='Persistent agent')return
+  if(!a.uses)return a.state==='no_limit'&&!a.limits.length?{number:'∞',says:states.no_limit}:undefined
+  const plan=accounts?.find(o=>o.id===a.uses)
+  if(!plan)return {says:'shared limit not read'}
+  const left=tightest(plan)?.percent_left,number=left==null?undefined:about(used?100-left:left)
+  return {number,says:'uses the '+plan.name.replace(/ subscription$/,'')+' subscription'+(number?', '+number+(used?' used':' left'):'')}
 }
 type Glance={known?:string;word?:string;number?:string;time?:string}
 /** One limit at a glance: what is left and when it starts over, or a word in place of both. */
@@ -113,14 +123,14 @@ export function reading(l:Limit,now:number,used:boolean):Glance{
   return {number:share(l,used),time:end?roughly(end-now):undefined}
 }
 /** The end of a row. `known` is what there is to say of an account that needs a hand first. */
-export function glance(a:Account,now:number,used:boolean,busy:number):Glance{
+export function glance(a:Account,now:number,used:boolean,busy:number,allowance?:MateAllowance):Glance{
   const l=tightest(a),works=busy?busy+' busy':'',help=lacks(a)
-  if(help)return {known:works||(l?share(l,used):''),word:help[0]}
-  if(a.teammate){
-    // Whether it is there comes first, and what is left beside it.
-    const {state}=a.teammate,word=state==='unseen'?'Not seen':mood(a)!.replace(/^./,c=>c.toUpperCase())
-    return l?.percent_left==null||state==='waits'?{word}:{known:word,number:share(l,used)}
+  if(a.teammate||allowance?.number&&!l){
+    const word=help?.[0]??(a.teammate?.state==='unseen'?'Not seen':mood(a)?.replace(/^./,c=>c.toUpperCase()))
+    const number=l?share(l,used)||reading(l,now,used).word:allowance?.number
+    return number?{known:word,number}:{word}
   }
+  if(help)return {known:works||(l?share(l,used):''),word:help[0]}
   if(a.state==='too_new')return {word:'too new'}
   if(a.state==='paused')return {word:'paused'+(a.paused_until?' '+roughly(a.paused_until-now):'')}
   // Its name says it all until somebody checks or uses it.
@@ -159,7 +169,8 @@ export function standing(a:Account,now:number,used:boolean){
   return said(l,used)+(word?', '+word:end?(l.resets_at?', resets in ':', ends in ')+roughly(end-now):'')
 }
 /** An account in one line, for who cannot see the row. */
-export function spoken(a:Account,now:number,used:boolean){
+export function spoken(a:Account,now:number,used:boolean,allowance?:MateAllowance){
+  if(allowance&&!a.limits.length)return [a.name,mood(a),allowance.says].filter(Boolean).join(', ')
   const word=news(a,now),l=tightest(a)
   if(stateOf(a,now)||!l)return a.name+(word&&', '+word)
   const name=a.name+(a.teammate?', '+mood(a):'')

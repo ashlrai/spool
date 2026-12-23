@@ -147,8 +147,8 @@ for(const width of [1280,1920])test('every account has one row under the places,
   const last=await box(rail.getByRole('button',{name:'Insights',exact:true})),mine=await box(pool)
   expect(mine.y-last.y-last.height).toBeLessThan(24)
   // The groups say what an account is. The columns are named once, and again where they mean something else.
-  await expect(headings(pool)).toHaveText(['Subscriptionsleftresets','Persistent agents','Organizationsleftends','Local models'])
-  await expect(pool.locator('.account')).toHaveText(['Claude54%3d','Codex31%4d','Grok1 busyConnect','Devin78%5d','Antigravity1.8%4d','GLM LiteConnect','Duet74%, 21h old','DotConnect','OpenAIConnect','Anthropic62%12d','This computerready'])
+  await expect(headings(pool)).toHaveText(['Subscriptionsleftresets','Persistent agentsleft','Organizationsleftends','Local models'])
+  await expect(pool.locator('.account')).toHaveText(['Claude54%3d','Codex31%4d','Grok1 busyConnect','Devin78%5d','Antigravity1.8%4d','GLM LiteConnect','Duet74%, 21h old','DotConnect∞','OpenAIConnect','Anthropic62%12d','This computerready'])
   // The row has little room, but who cannot see it hears all of it.
   await expect(account('Codex subscription')).toHaveAccessibleName('Codex subscription, Weekly 31% left, resets in 4d 0h, out in 28h')
   await expect(account('Grok subscription')).toHaveAccessibleName('Grok subscription, Weekly not read. Connect its usage page')
@@ -160,8 +160,8 @@ for(const width of [1280,1920])test('every account has one row under the places,
   }))],side)
   expect(await edges(pool.locator('.account'),'height')).toEqual([28])
   expect(await edges(rail.locator('.railLink>span:not(.badge),.account>b,.strand'),'left')).toHaveLength(1)
-  expect(await edges(pool.locator('.account>span:not(.threads)'),'right')).toHaveLength(1)
-  expect(await edges(pool.locator('h3>span:last-child,.account>time:not(:empty),.account>em:not(:empty),.strand'),'right')).toHaveLength(1)
+  expect(await edges(pool.locator('.account:not(.mate)>.share'),'right')).toHaveLength(1)
+  expect(await edges(pool.locator('h3>span:last-child,.account>time:not(:empty),.account>em:not(:empty),.mate>.share,.strand'),'right')).toHaveLength(1)
   await shot(page,'pool-'+width)
   // Not even with the widest numbers.
   snapshot.accounts=snapshot.accounts!.filter(a=>a.kind!=='Local model').map(a=>({...a,fix:undefined,state:'ready',limits:[limit('x','Weekly',100,47*hour,{tightest:true})]}))
@@ -191,15 +191,22 @@ test('every account of a full pool is in sight at once in a usual window',async(
 test('a persistent agent says whether it is there, and what it draws from',async({page})=>{
   await page.setViewportSize({width:1372,height:877})
   const {pool,account,tip,errors}=await open(page,{accounts:full}),rows=pool.getByRole('region',{name:'Persistent agents'})
-  // Only something it left itself says so. The one with limits has what is left beside it.
-  await expect(rows.locator('.account')).toHaveText(['DuetConnected74%','DotWorking','InstinctConnected','Grok BotWaits for you','Devin BotNot seen'])
+  await expect(rows.locator('.account')).toHaveText(['DuetConnected74%','DotWorking∞','InstinctConnected∞','Grok BotWaits for you','Devin BotNot seen78%'])
   await expect(rows.getByRole('heading')).toHaveText('Persistent agentsleft')
   await expect(rows.locator('.strand')).toHaveCount(1)
   expect(await cutOff(rows.locator('.account>:not(.threads,:first-child)'))).toEqual([])
   await expect(account('Claude Duet')).toHaveAccessibleName('Claude Duet, connected, Weekly credit 74% left, resets in 2d 23h, 21h old')
-  await expect(account('Devin Bot')).toHaveAccessibleName('Devin Bot, not seen for a week')
+  await expect(account('Devin Bot')).toHaveAccessibleName('Devin Bot, not seen for a week, uses the Devin subscription, 78% left')
+  await expect(account('OpenAI Dot')).toHaveAccessibleName('OpenAI Dot, working, no limit for conversations. Copy the link to that')
+  await expect(account('Instinct')).toHaveAccessibleName('Instinct, connected, no limit for conversations')
+  for(const name of ['OpenAI Dot','Instinct']){
+    await expect(account(name).locator('.share')).toHaveText('∞')
+    await expect(account(name).locator('.strand')).toHaveCount(0)
+  }
   await account('OpenAI Dot').hover()
   await expect(tip).toContainText('Working. Pushed to #12 12m ago.')
+  await expect(tip).toContainText('No limit for conversations.')
+  await expect(tip).not.toContainText('∞')
   await expect(tip.getByRole('listitem')).toHaveText(['#12 Read the page in one step','#14 Say which file is missing'])
   await shot(page,'agents')
   await account('Grok Bot').hover()
@@ -208,6 +215,46 @@ test('a persistent agent says whether it is there, and what it draws from',async
   await account('Devin').hover()
   await expect(tip).toContainText('Devin Bot draws from it too')
   expect(errors).toEqual([])
+})
+
+test('Duet shows its own tightest credit, even when its limits have not been read',async({page})=>{
+  const dayCredit=limit('duet-day','24-hour credit',21,6*hour,{tightest:true})
+  const weekCredit=limit('duet-week','Weekly credit',74,2*day+23*hour)
+  const {pool,account,snapshot,look,tip}=await open(page,{accounts:[claude,{...full[6],state:'ready',limits:[dayCredit,weekCredit]}]})
+  const row=account('Claude Duet'),strands=row.locator('.strand')
+  await expect(row).toHaveText('DuetConnected21%')
+  await expect(row).toHaveAccessibleName('Claude Duet, connected, 24-hour credit 21% left, resets in 6h 0m')
+  expect(await strands.locator('i').evaluateAll(all=>all.map(e=>e.style.getPropertyValue('--left')))).toEqual(['21','74'])
+  await row.hover()
+  await expect(tip).toContainText('Weekly credit74% left')
+  snapshot.accounts![1].limits=[unread('duet-day','24-hour credit',{tightest:true}),unread('duet-week','Weekly credit')]
+  snapshot.accounts![1].state='unread'
+  await look()
+  await expect(row).toHaveText('DuetConnectednot read')
+  await expect(row).toHaveAccessibleName('Claude Duet, connected, 24-hour credit not read')
+  await expect(strands).toHaveCount(1)
+  await expect(strands.first()).toHaveClass(/none/)
+  await pool.getByRole('button',{name:'Show every limit'}).click()
+  await expect(row.locator('.line')).toHaveText(['24-hournot read','Weeklynot read'])
+  await expect(row.locator('.line .strand.none')).toHaveCount(2)
+})
+
+test('Grok Bot and Devin Bot show the parent subscription percentage without its strands',async({page})=>{
+  const plans=[
+    {...grok,state:'used_up',fix:undefined,limits:[limit('grok-week','Weekly',0,2*day,{state:'used_up',tightest:true})]},
+    {...devin,limits:[...devin.limits.map(l=>({...l,tightest:false})),limit('devin-short','5 hours',3,4*hour,{tightest:true})]},
+  ]
+  const bots=[bot('grok-bot','Grok Bot','grokbot','xAI',{},'grok'),bot('devin-bot','Devin Bot','devin-bot','Cognition',{state:'working'},'devin')]
+  const {account,pool,tip}=await open(page,{accounts:[...plans,...bots]})
+  const rows=pool.getByRole('region',{name:'Persistent agents'})
+  await expect(rows.getByRole('heading')).toHaveText('Persistent agentsleft')
+  await expect(rows.locator('.account')).toHaveText(['Grok BotConnected0%','Devin BotWorking3%'])
+  await expect(rows.locator('.strand')).toHaveCount(0)
+  await expect(account('Grok Bot')).toHaveAccessibleName('Grok Bot, connected, uses the Grok subscription, 0% left')
+  await expect(account('Devin Bot')).toHaveAccessibleName('Devin Bot, working, uses the Devin subscription, 3% left')
+  await account('Grok Bot').hover()
+  await expect(tip).toContainText('Uses the Grok subscription, 0% left.')
+  await expect(tip.locator('.strand')).toHaveCount(0)
 })
 
 test('a row has the thread of the limit to watch, and below it that of one more for the whole account',async({page})=>{
@@ -352,8 +399,8 @@ test('a dot has no limit to show, and says what counts against a limit and what 
     about:'Talking to it takes nothing from the limits of ChatGPT.',cost:{says:'How much a task takes is not known.'}}
   const cost={says:'A job takes at most about 0.12% of Claude\'s week, from 40 jobs.',jobs:40}
   const {pool,account,tip}=await open(page,{accounts:[{...claude,cost},duet,dot,...never]})
-  await expect(headings(pool)).toHaveText(['Subscriptionsleftresets','Persistent agents','Organizations'])
-  await expect(account('OpenAI Dot')).toHaveText('Dot')
+  await expect(headings(pool)).toHaveText(['Subscriptionsleftresets','Persistent agentsleft','Organizations'])
+  await expect(account('OpenAI Dot')).toHaveText('Dot∞')
   await expect(account('OpenAI Dot')).toHaveAccessibleName('OpenAI Dot, no limit for conversations')
   await account('OpenAI Dot').hover()
   await expect(tip).toContainText('Persistent agent from OpenAI')
