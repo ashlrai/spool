@@ -205,7 +205,7 @@ The worker is Claude Code, pointed at Z.ai for that one call. Your own Claude
 settings stay as they are. The plan has a key of its own, which is not one of the paid
 API. Press **Connect** in its row of the resource pool: Spool opens the page, you copy
 the key under Plan Overview of your Personal Coding Plan and paste it, and the row shows
-what is left. In a terminal, [`spool key add ZAI_CODING_PLAN_KEY`](vault.md) keeps it.
+what is left. In a terminal, [`spool vault set ZAI_CODING_PLAN_KEY`](vault.md) keeps it.
 `python3 -I glm_usage.py --fetch --summary` shows both limits.
 
 ### API credits
