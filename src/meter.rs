@@ -112,6 +112,10 @@ pub fn collected(pool: &Pool, id: &str) -> bool {
     collected_windows(pool).any(|w| w == id)
 }
 
+fn is_observed(pool: &Pool, id: &str) -> bool {
+    matches!(pool.windows.get(id), Some(Window::Observed { .. }))
+}
+
 pub fn validate(pool: &Pool) -> Result<()> {
     let mut assigned = BTreeSet::new();
     for (id, c) in &pool.collectors {
@@ -127,8 +131,7 @@ pub fn validate(pool: &Pool) -> Result<()> {
         }
         for name in &c.windows {
             ensure!(
-                assigned.insert(name)
-                    && matches!(pool.windows.get(name), Some(Window::Observed { .. })),
+                assigned.insert(name) && is_observed(pool, name),
                 "collector {id} requires unique observed windows"
             );
         }
@@ -198,10 +201,7 @@ fn input() -> Result<Vec<u8>> {
 pub fn observe(pool: &Pool, state: &Path, withdraw_on_conflict: bool) -> Result<Value> {
     let sample = Sample::parse(&input()?)?;
     ensure!(
-        sample
-            .windows
-            .keys()
-            .all(|id| matches!(pool.windows.get(id), Some(Window::Observed { .. }))),
+        sample.windows.keys().all(|id| is_observed(pool, id)),
         "expected observed windows"
     );
     // Dashboard reports can be structurally valid yet disagree about the
@@ -211,12 +211,7 @@ pub fn observe(pool: &Pool, state: &Path, withdraw_on_conflict: bool) -> Result<
         let mut withdrawn = false;
         let at = now();
         if let Err(error) = sample.apply(pool, ledger, at, None) {
-            if !withdraw_on_conflict
-                || !sample.windows.keys().all(|id| {
-                    matches!(pool.windows.get(id), Some(Window::Observed { .. }))
-                        && !collected(pool, id)
-                })
-            {
+            if !withdraw_on_conflict || sample.windows.keys().any(|id| collected(pool, id)) {
                 return Err(error);
             }
             Unavailable {
@@ -287,8 +282,10 @@ pub fn unavailable(pool: &Pool, state: &Path) -> Result<Value> {
     ensure!(
         report.version == 1
             && !report.windows.is_empty()
-            && report.windows.iter().all(|id| seen.insert(id)
-                && matches!(pool.windows.get(id), Some(Window::Observed { .. }))),
+            && report
+                .windows
+                .iter()
+                .all(|id| seen.insert(id) && is_observed(pool, id)),
         "expected failure v1 with unique observed windows"
     );
     report.fresh(now())?;
@@ -489,7 +486,7 @@ pub(crate) fn dashboard(
     review: Option<GrantReview<'_>>,
 ) -> Result<bool> {
     ensure!(
-        matches!(pool.windows.get(id), Some(Window::Observed { .. })) && !collected(pool, id),
+        is_observed(pool, id) && !collected(pool, id),
         "expected a dedicated browser window"
     );
     let sample = bytes.and_then(|b| Sample::parse(b).ok()).filter(|s| {

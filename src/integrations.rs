@@ -90,7 +90,10 @@ impl Snapshot for Inventory {
     }
     fn validate(&self) -> Result<()> {
         ensure!(
-            self.version == 1 && self.refresh && self.sources.len() == SOURCES.len(),
+            self.version == 1
+                && self.refresh
+                && self.observed_at <= now() + 300
+                && self.sources.len() == SOURCES.len(),
             "invalid inventory"
         );
         for (id, source) in &self.sources {

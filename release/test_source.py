@@ -224,6 +224,23 @@ class SourceTests(unittest.TestCase):
                     self.assertRaisesRegex(Stop, "unsupported_lockfile"):
                 Builder.preflight(self.root, self.root / "operator", self.output, {})
 
+    def test_an_unreadable_dependency_cache_is_reported_as_unsafe(self):
+        home, lock = self.root / "operator", self.root / "desktop/package-lock.json"
+        checksum = hashlib.sha512(b"pinned").digest()
+        key = checksum.hex()
+        file = home / ".npm/_cacache/content-v2/sha512" / key[:2] / key[2:4] / key[4:]
+        file.parent.mkdir(parents=True)
+        file.write_bytes(b"pinned")
+        spec = {"resolved": "https://registry.npmjs.org/x/-/x.tgz",
+                "integrity": "sha512-" + base64.b64encode(checksum).decode()}
+        lock.parent.mkdir()
+        lock.write_text(json.dumps({"packages": {"node_modules/x": spec}}))
+        with patch.object(Builder, "run"), \
+                patch("shutil.copyfile", side_effect=PermissionError("root only")) as copy, \
+                self.assertRaisesRegex(Stop, "unsafe_dependency_cache"):
+            Builder.preflight(self.root, home, self.output, {})
+        copy.assert_called_once()
+
     def test_offline_preflight_uses_no_operator_config_or_unverified_scripts(self):
         home, fresh = self.root / "operator", self.root / "fresh"
         with patch.dict(os.environ, {"TOKEN":"private", "CARGO_HOME":"external", "NPM_TOKEN":"hidden"}):

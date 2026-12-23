@@ -77,6 +77,14 @@ def trust():
     return context
 
 
+def refuse(status):
+    """Explain a refusal, sent as the HTTP status or as the envelope code."""
+    if status in (401, 403):
+        raise QuotaError("Check that the personal Coding Plan key is active and authorized.")
+    if status == 429:
+        raise QuotaError("Quota checks are rate limited. Wait before checking again.")
+
+
 def fetch():
     key = os.environ.get("ZAI_CODING_PLAN_KEY", "")
     if not (0 < len(key) <= 1024 and key.isascii() and key.isprintable() and " " not in key):
@@ -90,10 +98,7 @@ def fetch():
         # The monitor endpoint takes the raw plan key, without a Bearer prefix.
         connection.request("GET", "/api/monitor/usage/quota/limit", headers={"Authorization": key})
         response = connection.getresponse()
-        if response.status in (401, 403):
-            raise QuotaError("Check that the personal Coding Plan key is active and authorized.")
-        if response.status == 429:
-            raise QuotaError("Quota checks are rate limited. Wait before checking again.")
+        refuse(response.status)
         if response.status != 200:
             raise QuotaError("The quota service did not return a reading. Try again later.")
         size = response.length
@@ -139,7 +144,9 @@ def limits(raw):
     require(isinstance(data, dict) and "error" not in data)
     require("code" in data or "success" in data)
     if "code" in data:
-        require(type(data["code"]) is int and data["code"] in (0, 200))
+        require(type(data["code"]) is int)
+        refuse(data["code"])
+        require(data["code"] in (0, 200))
     require(data.get("success", True) is True)
     rows = data["data"]["limits"]
     require(isinstance(rows, list) and 1 <= len(rows) <= 32)
