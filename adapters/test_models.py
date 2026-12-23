@@ -468,6 +468,22 @@ else:
                 self.assertNotIn("No reliable model inventory", err.getvalue())
                 self.assertNotIn(PRIVATE, err.getvalue())
 
+    def test_unset_path_reports_missing_cli(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(HOME=tmp, SYSTEMROOT=tmp)
+            for source in ("codex", "agy"):
+                out, err = io.StringIO(), io.StringIO()
+                with (
+                    redirect_stdout(out),
+                    redirect_stderr(err),
+                    patch.dict(os.environ, env, clear=True),
+                ):
+                    code = models.main([source])
+                self.assertEqual((code, out.getvalue()), (1, ""))
+                self.assertIn(source, err.getvalue())
+                self.assertIn("PATH", err.getvalue())
+                self.assertNotIn("No reliable model inventory", err.getvalue())
+
     def test_outdated_cli_names_the_missing_command_and_next_step(self):
         with tempfile.TemporaryDirectory() as tmp:
             binary = str(Path(tmp, "fake.exe"))

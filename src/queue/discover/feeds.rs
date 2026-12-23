@@ -96,7 +96,8 @@ pub(in crate::queue) fn prepare<'a>(
             Ok(meta) => {
                 ensure!(
                     meta.is_file(),
-                    "invalid discovery pin for campaign {}",
+                    "discovery pin {} for campaign {} is not a regular file; restore the original file to resume it, or use a new ID to start a new budget",
+                    path.display(),
                     feed.scanner.opts.id
                 );
                 ensure!(

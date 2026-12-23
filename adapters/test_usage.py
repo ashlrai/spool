@@ -315,7 +315,12 @@ time.sleep(10)
         message = ("No observation. The CLI could not be started. Check that it is installed "
                    "and on PATH.")
         shim = self.fake_cli("agy", "") / "agy"
-        for spoil in (lambda: shim.chmod(0o600), shim.unlink):
+        for spoil in (
+            lambda: self.env.pop("PATH", None),
+            lambda: self.env.update(PATH=""),
+            lambda: (self.env.update(PATH=str(shim.parent)), shim.chmod(0o600)),
+            shim.unlink,
+        ):
             spoil()
             result = self.invoke({}, *AGY, "--fetch")
             self.assertEqual(result.returncode, 1)

@@ -489,6 +489,24 @@ fn forecast_reports_a_failed_job_whose_saved_check_passed() {
     assert_eq!(f.cli(&args[..4])["forecast"]["unreadable"], 0);
 }
 
+#[test]
+fn forecast_explains_unreadable_queue_entries() {
+    let f = Fleet::new();
+    f.add("broken", &["a"]);
+    let job_dir = f.dir.path().join(".spool/queue/jobs/broken");
+    for entry in fs::read_dir(&job_dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_file() {
+            fs::write(path, "{").unwrap();
+        }
+    }
+    let args = ["plan", "m.json", "--forecast", "--all-in", "--live"];
+    let plan = f.cli(&args);
+    assert_eq!(plan["forecast"]["unreadable"], 1);
+    let next = plan["forecast"]["next"].as_str().unwrap();
+    assert!(next.contains("spool queue status --all"), "{next}");
+}
+
 fn wave() -> Fleet {
     let mut f = Fleet::new();
     for key in ["c", "d"] {
@@ -587,13 +605,22 @@ fn earlier_peers_take_precedence_when_the_whole_wave_cannot_fit() {
 
 #[test]
 fn a_leftover_plan_cannot_widen_who_may_take_a_job() {
-    for (writer, conflict) in [("a", false), ("b", true)] {
-        let f = Fleet::new();
+    for (writer, allow, conflict) in [
+        ("a", vec!["a"], false),
+        ("b", vec!["a"], true),
+        ("b", vec![], true),
+    ] {
+        let mut f = Fleet::new();
+        if allow.is_empty() {
+            // The mission allows this writer, but its budget does not.
+            f.pool["resources"]["b"]["units"] = json!(2);
+            f.pool["groups"]["b"]["limit"] = json!(2);
+        }
         let root = f.dir.path();
         // The check passes at once, so the first drain leaves an unspent plan.
         f.submit(
             "private",
-            json!({"allow_resources":["a"],"verify":["sh","-c","grep -qx broken code"]}),
+            json!({"allow_resources":allow,"verify":["sh","-c","grep -qx broken code"]}),
         );
         let copied = Command::new("cp")
             .current_dir(root)
