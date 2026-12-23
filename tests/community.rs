@@ -899,7 +899,10 @@ fn hourly_prompts_state_the_range_of_c_in_plain_words() {
     for id in ["alias-1", "busy-2", "grant-2", "tie-1", "weekly-1"] {
         let raw = invoke(tmp.path(), &["community", "prompt", id], 0);
         let prompt = String::from_utf8(raw).unwrap();
-        assert!(prompt.contains("up to c units (a to 32)."), "{id}: {prompt}");
+        assert!(
+            prompt.contains("up to c units (a to 32)."),
+            "{id}: {prompt}"
+        );
     }
 }
 
