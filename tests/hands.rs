@@ -267,6 +267,46 @@ fn a_request_that_was_cancelled_before_its_turn_costs_nothing() {
 }
 
 #[test]
+fn queued_tool_calls_are_skipped_after_the_client_leaves() {
+    let project = Project::new();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
+    let mut server = command
+        .current_dir(project.path())
+        .env("XDG_CONFIG_HOME", project.path().join("config"))
+        .args(["hands", "--worker", "maker", "serve"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = server.stdin.take().unwrap();
+    let mut batch = String::new();
+    for id in 1..=30 {
+        let see = json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+            "params":{"name":"see","arguments":{"app":"Demo"}}});
+        batch.push_str(&format!("{see}\n"));
+    }
+    input.write_all(batch.as_bytes()).unwrap();
+    drop(input);
+    let out = server.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let said = String::from_utf8(out.stdout).unwrap();
+    assert!(said.lines().count() <= 1, "{said}");
+    let mut find = Command::new("find");
+    let found = find
+        .arg(project.path())
+        .args(["-name", "hands.jsonl"])
+        .output()
+        .unwrap();
+    let path = String::from_utf8(found.stdout).unwrap();
+    let recorded = if path.trim().is_empty() {
+        0
+    } else {
+        fs::read_to_string(path.trim()).unwrap().lines().count()
+    };
+    assert!(recorded <= 1, "{recorded}");
+}
+
+#[test]
 fn a_wait_outside_the_schema_is_refused_before_any_app_is_touched() {
     let project = Project::new();
     let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
