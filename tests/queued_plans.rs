@@ -320,6 +320,30 @@ fn cancellation_and_input_drift_cannot_create_work() {
 }
 
 #[test]
+fn changed_inputs_explain_how_to_recover_from_a_duplicate_plan_id() {
+    let d = Shift::new(&["fix"]);
+    d.enqueue("fix", false);
+    let path = d.root().join("fix/solution.py");
+    let original = fs::read_to_string(&path).unwrap();
+    fs::write(path, format!("{original}# changed\n")).unwrap();
+    let error = d.refused(&[
+        "advance",
+        "fix/plan.json",
+        "--id",
+        "fix",
+        "--enqueue",
+    ]);
+    assert!(
+        error.contains("plan ID belongs to different inputs"),
+        "{error}"
+    );
+    assert!(
+        error.contains("restore them or choose a different --id"),
+        "{error}"
+    );
+}
+
+#[test]
 fn cancelling_a_plan_retracts_its_published_unclaimed_child() {
     let d = Shift::blocked();
     d.run(&["cancel-plan", "fix"]);

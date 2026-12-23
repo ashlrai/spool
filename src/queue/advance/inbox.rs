@@ -128,7 +128,7 @@ pub(super) fn register(p: &Producer) -> Result<Value> {
     let reply = |t: &Ticket, duplicate| -> Result<Value> {
         ensure!(
             t.plan_sha256 == p.suite.fingerprint,
-            "plan ID belongs to different inputs"
+            "plan ID belongs to different inputs; restore them or choose a different --id"
         );
         let mut result = t.report();
         result["duplicate"] = json!(duplicate);
