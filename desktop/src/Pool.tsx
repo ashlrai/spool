@@ -113,10 +113,10 @@ function Row({app,a,mini,full,used,quiet,stop,onStop}:{app:App;a:Account;mini:bo
   </button>
 }
 
-/** One limit with its name. The one that Spool counts itself says so in the tooltip. */
+/** One limit with its name. The one that a person set for Spool says so in the tooltip. */
 function Line({l,now,used}:{l:Limit;now:number;used:boolean}){
   const {word,number,time}=reading(l,now,used)
-  return <span className={'line '+l.state}><span>{l.id==='own'?'Own limit':l.name.replace(/ credit$/,'')}</span>{word?<em>{word}</em>:<><span className={l.runs_out_at?'warn':undefined}>{number}</span><time>{time}</time></>}<Strand l={l}/></span>
+  return <span className={'line '+l.state}><span>{l.id==='own'?'Your limit':l.name.replace(/ credit$/,'')}</span>{word?<em>{word}</em>:<><span className={l.runs_out_at?'warn':undefined}>{number}</span><time>{time}</time></>}<Strand l={l}/></span>
 }
 
 /** The thread of a limit is its meter. It has the color of whatever says `data-thread` around it. */
@@ -172,7 +172,7 @@ function AccountTip({s,a,now,used}:{s:Snapshot;a:Account;now:number;used:boolean
       return <section key={l.id} className={l.state}>
         <h4>{l.name}<b className={l.state==='used_up'?'warn':undefined}>{said(l,used)}</b></h4>
         <Strand l={l}/>
-        <p>{l.units_left!=null&&formatNum(l.units_left)+' of '+formatNum(l.units??0)+' units are left, by Spool’s own count. '}
+        <p>{l.units_left!=null&&formatNum(l.units_left)+' of '+formatNum(l.units??0)+' units are left. '}
           {end&&(l.state==='blocked'?'Opens again ':l.resets_at?over?'Reset ':'Resets ':over?'Ended ':'Ends ')+clock(end,now)+(over?'. ':', in '+duration(end-now)+'. ')}
           {l.dollars!=null&&'It was $'+formatNum(l.dollars)+' at first. '}
           {l.runs_out_at&&<span className="warn">At this pace it runs out {clock(l.runs_out_at,now)}, in {duration(l.runs_out_at-now)}. </span>}
