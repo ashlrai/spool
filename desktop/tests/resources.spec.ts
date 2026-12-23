@@ -247,6 +247,7 @@ test('whatever keeps an agent from work is said beside it in plain words, and on
     ['q',make('stale observation for spent',{windows:['spent']}),'LimitedUntil '+date],
     // A provider turns off the other limits of a plan while one is used up.
     ['r',make('collector unavailable for paused',{windows:['paused','tight']}),'Limited'],
+    ['t',make('agent-t rests until 14:20 UTC, its last 3 calls broke off'),'BlockedIts last calls broke off'],
   ]
   const snapshot={pool_sha256:hash,as_of:now,all_in:true,live:true,status:'ok',message:'',next:'',pending_reservations:0,recovery_windows:[],collectors:{},disabled_workers:{},mix:{calls:{}},
     workers:Object.fromEntries(said.map(([id,w])=>['agent-'+id,w])),actions:{alone:{readers:[],writer:'agent-n'},paired:{readers:['agent-n'],writer:'agent-i'}},eligible_actions:{alone:funding},groups:{},windows:{tight:reading({}),over:reading({expires_at:now-60,reset_at:null,expired:true}),
@@ -274,7 +275,7 @@ test('whatever keeps an agent from work is said beside it in plain words, and on
   await expect(row(page,'Codex').locator('.rsState')).toHaveText('Not in useSigned in')
   await expect(row(page,'agent-m').locator('.rsWhat')).toHaveText('On studio')
   await expect(row(page,'studio').locator('.rsState')).toHaveText('Not seen latelyLast seen 2h 1m ago')
-  await expect(page.getByRole('group',{name:'State'})).toHaveText('1 working1 ready1 busy1 not checked5 limited1 needs sign-in7 need a look1 not in use2 off')
+  await expect(page.getByRole('group',{name:'State'})).toHaveText('1 working1 ready1 busy1 not checked5 limited1 needs sign-in8 need a look1 not in use2 off')
   await row(page,'agent-i').locator('.rsName').click()
   await expect(page.getByRole('dialog').locator('.hint')).toHaveText('Its server does not answer. Start it, then choose Check now.')
   await page.keyboard.press('Escape')

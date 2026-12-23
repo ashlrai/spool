@@ -111,6 +111,37 @@ fn included_worker_keeps_paid_windows_visible_without_spending_them() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_new_pool_reads_grok_and_devin_on_their_own_screens() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pool = starter(tmp.path(), "devin-max-cli,grok-cli", &[]);
+    let kit = tmp.path().join("kit");
+    assert_eq!(
+        fs::read(kit.join("screen_usage.py")).unwrap(),
+        include_bytes!("../adapters/screen_usage.py")
+    );
+    let reader = |tool: &str, map: &str, more: &[&str]| {
+        let script = kit.canonicalize().unwrap().join("screen_usage.py");
+        let mut command = vec!["python3", "-I", script.to_str().unwrap(), tool];
+        command.extend(more);
+        command.extend(["--map", map]);
+        let window = map.split_once('=').unwrap().1;
+        json!({"command":command,"env":["HOME"],"windows":[window],"every_seconds":600})
+    };
+    let folder = tmp.path().join("trusted empty");
+    assert_eq!(
+        pool["collectors"],
+        json!({
+            "grok":reader("grok", "weekly=grok-week", &[]),
+            "devin":reader("devin", "weekly=devin-max-week", &["--folder", folder.to_str().unwrap()]),
+        })
+    );
+    // Devin can charge for what goes beyond the week, so that one needs its reading.
+    assert_eq!(pool["windows"]["grok-week"]["estimate"], true);
+    assert!(pool["windows"]["devin-max-week"]["estimate"].is_null());
+}
+
 #[test]
 fn explicit_model_stays_on_its_own_meter_and_requires_observation() {
     for (plan, uid, first) in [
@@ -243,7 +274,7 @@ fn connect_without_matching_track_names_the_account_and_profile() {
                 "--devin-workspace",
                 workspace,
             ],
-            "--connect devin requires --track devin-pro or devin-max",
+            "--connect devin requires --track devin-pro, devin-max or devin-max-cli",
         ),
         (
             vec![

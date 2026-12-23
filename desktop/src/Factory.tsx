@@ -71,12 +71,13 @@ const options=[
   ['fable','Claude Fable','A Claude plan that counts Fable apart'],
   ['codex','Codex','A ChatGPT plan'],
   ['agy','Google Antigravity','A Google plan'],
-  ['grok','Grok','A Grok plan. Read from its usage page'],
+  ['grok','Grok','A Grok plan'],
   ['devin','Devin CLI','Pro or Max'],
   ['glm','GLM Coding Plan','A Z.ai plan and its key'],
   ['openai','OpenAI credits','A key. The credit is read from its page'],
   ['anthropic','Anthropic credits','A key. The credit is read from its page'],
 ]
+const windows=navigator.platform.startsWith('Win')
 export function NewFactory({app,starter}:{app:App; starter?:StarterProvider}){
   const access=useRef<HTMLDivElement>(null)
   const [name,setName]=useState(starter?starter+'-factory':'my-factory')
@@ -112,7 +113,9 @@ export function NewFactory({app,starter}:{app:App; starter?:StarterProvider}){
   }
   function submit(){
     const track=providers.map(id=>{
-      if(id==='devin')return devinPlan
+      // Windows has no such terminal to read their own screens in.
+      if(id==='devin')return devinPlan==='devin-max'&&!windows?'devin-max-cli':devinPlan
+      if(id==='grok')return windows?id:'grok-cli'
       if(id==='claude')return claudeDual?'claude-cli-dual':'claude-cli'
       return id==='codex'&&dual?'codex-dual':id
     })
