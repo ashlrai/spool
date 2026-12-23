@@ -381,6 +381,11 @@ class GlmTests(unittest.TestCase):
         self.assertEqual(self.connection.request.call_count, 2)
         self.assertEqual(self.connection.close.call_count, 2)
 
+    def test_chunked_response_cut_short_says_it_was_cut_short(self):
+        self.response.read.side_effect = glm_usage.http.client.IncompleteRead(PRIVATE.encode())
+        self.invoke(envelope(SHORT, WEEK), "--fetch", *MAPS, reason="cut short")
+        self.connection.close.assert_called_once_with()
+
     def test_numbers_are_not_scanned_again_after_json_parsing(self):
         details = [{"modelCode": "search", "usage": count} for count in range(100)]
         row = dict(MCP, usageDetails=details)
