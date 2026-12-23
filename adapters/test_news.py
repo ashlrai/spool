@@ -217,6 +217,17 @@ class CargoRepairTests(unittest.TestCase):
                     self.single()
         self.assertEqual(self.tested, ["good"])
 
+    def test_cargo_manifest_pin_preserves_quotes_and_indentation(self):
+        for header, key in ((b"[dependencies]", b'"good"'),
+                            (b"  [dev-dependencies] # tests", b"good"),
+                            (b"\t[build-dependencies]", b"'good'")):
+            with self.subTest(header=header, key=key):
+                pin = b'  ' + key + b' = "=1.0.0" # keep this\r\n'
+                other = b'  [package.metadata]\r\n' + pin
+                manifest = header + b"\r\n" + pin + other
+                expected = header + b"\r\n" + pin.replace(b"1.0.0", b"1.0.1") + other
+                self.assertEqual(news.cargo_manifest_pin(manifest, "good", "1.0.0", "1.0.1"), expected)
+
 
 class GoRepairTests(unittest.TestCase):
     def setUp(self):

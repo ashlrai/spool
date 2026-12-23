@@ -1116,12 +1116,13 @@ def cargo_lock_sections(raw):
 
 def cargo_manifest_pin(manifest, name, version, fixed):
     key = re.escape(name.encode())
+    key = rb"(?:" + b"|".join((key, b'"' + key + b'"', b"'" + key + b"'")) + rb")"
     pin = re.compile(rb'(?m)^([ \t]*' + key + rb'''[ \t]*=[ \t]*(["'])=)''' +
                      re.escape(version.encode()) + rb"""\2(?=[ \t]*(?:#|\r?$))""")
-    sections = re.split(rb"(?m)^(?=\[)", manifest)
+    sections = re.split(rb"(?m)^(?=[ \t]*\[)", manifest)
     found = 0
     for i, section in enumerate(sections):
-        if not re.match(rb"^\[(?:dependencies|dev-dependencies|build-dependencies)\][ \t]*(?:#[^\n]*)?\r?\n",
+        if not re.match(rb"^[ \t]*\[(?:dependencies|dev-dependencies|build-dependencies)\][ \t]*(?:#[^\n]*)?\r?\n",
                         section):
             continue
         sections[i], count = pin.subn(lambda match: match[1] + fixed.encode() + match[2], section)
