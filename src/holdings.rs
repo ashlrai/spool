@@ -44,32 +44,33 @@ struct Known {
     tool: Option<&'static str>,
     /// The key its workers cannot do without.
     key: Option<&'static str>,
+    /// It has a computer of its own, and nobody here starts it.
+    persistent: bool,
 }
 
 #[rustfmt::skip]
 static KNOWN: LazyLock<Vec<Known>> = LazyLock::new(|| {
     let mut all = vec![
-        Known { ids: vec!["claude", "fable", "opus", "sonnet", "haiku"], name: "Claude subscription", maker: "Anthropic", mark: "claude-code", tool: Some("Claude Code"), key: None },
-        Known { ids: vec!["claude-duet", "duet"], name: "Claude Duet", maker: "Anthropic", mark: "claude-duet", tool: None, key: None },
-        Known { ids: vec!["chatgpt-dot", "openai-dot", "dot"], name: "OpenAI Dot", maker: "OpenAI", mark: "chatgpt-dot", tool: None, key: None },
-        Known { ids: vec!["codex", "chatgpt"], name: "Codex subscription", maker: "OpenAI", mark: "codex", tool: Some("Codex"), key: None },
-        Known { ids: vec!["antigravity", "agy", "google"], name: "Antigravity", maker: "Google", mark: "antigravity", tool: Some("Antigravity"), key: None },
-        Known { ids: vec!["grok"], name: "Grok subscription", maker: "xAI", mark: "grok", tool: Some("Grok Build"), key: None },
-        Known { ids: vec!["devin", "devin-pro", "devin-max", "devin-included"], name: "Devin", maker: "Cognition", mark: "devin", tool: Some("Devin"), key: None },
-        Known { ids: vec!["glm", "zai"], name: "GLM Lite subscription", maker: "Z.ai", mark: "zai", tool: Some("Claude Code"), key: Some("ZAI_CODING_PLAN_KEY") },
-        Known { ids: vec!["anthropic"], name: "Anthropic organization", maker: "Anthropic", mark: "anthropic", tool: None, key: Some("ANTHROPIC_API_KEY") },
-        Known { ids: vec!["openai"], name: "OpenAI organization", maker: "OpenAI", mark: "openai", tool: None, key: Some("OPENAI_API_KEY") },
-        Known { ids: vec!["xai"], name: "xAI organization", maker: "xAI", mark: "xai", tool: None, key: Some("XAI_API_KEY") },
-        Known { ids: vec!["meta"], name: "Meta Model API", maker: "Meta", mark: "meta", tool: None, key: Some("META_API_KEY") },
-        Known { ids: vec!["openrouter"], name: "OpenRouter", maker: "OpenRouter", mark: "openrouter", tool: None, key: Some("OPENROUTER_API_KEY") },
+        Known { ids: vec!["claude", "fable", "opus", "sonnet", "haiku"], name: "Claude subscription", maker: "Anthropic", mark: "claude-code", tool: Some("Claude Code"), key: None, persistent: false },
+        Known { ids: vec!["codex", "chatgpt"], name: "Codex subscription", maker: "OpenAI", mark: "codex", tool: Some("Codex"), key: None, persistent: false },
+        Known { ids: vec!["antigravity", "agy", "google"], name: "Antigravity", maker: "Google", mark: "antigravity", tool: Some("Antigravity"), key: None, persistent: false },
+        Known { ids: vec!["grok"], name: "Grok subscription", maker: "xAI", mark: "grok", tool: Some("Grok Build"), key: None, persistent: false },
+        Known { ids: vec!["devin", "devin-pro", "devin-max", "devin-included"], name: "Devin", maker: "Cognition", mark: "devin", tool: Some("Devin"), key: None, persistent: false },
+        Known { ids: vec!["glm", "zai"], name: "GLM Lite subscription", maker: "Z.ai", mark: "zai", tool: Some("Claude Code"), key: Some("ZAI_CODING_PLAN_KEY"), persistent: false },
+        Known { ids: vec!["anthropic"], name: "Anthropic organization", maker: "Anthropic", mark: "anthropic", tool: None, key: Some("ANTHROPIC_API_KEY"), persistent: false },
+        Known { ids: vec!["openai"], name: "OpenAI organization", maker: "OpenAI", mark: "openai", tool: None, key: Some("OPENAI_API_KEY"), persistent: false },
+        Known { ids: vec!["xai"], name: "xAI organization", maker: "xAI", mark: "xai", tool: None, key: Some("XAI_API_KEY"), persistent: false },
+        Known { ids: vec!["meta"], name: "Meta Model API", maker: "Meta", mark: "meta", tool: None, key: Some("META_API_KEY"), persistent: false },
+        Known { ids: vec!["openrouter"], name: "OpenRouter", maker: "OpenRouter", mark: "openrouter", tool: None, key: Some("OPENROUTER_API_KEY"), persistent: false },
     ];
     all.extend(agents::ALL.iter().filter(|agent| agent.kind.is_some()).map(|agent| Known {
-        ids: [Some(agent.id.as_str()), agent.program.as_deref()].into_iter().flatten().collect(),
+        ids: [Some(&agent.id), agent.program.as_ref()].into_iter().flatten().chain(&agent.also).map(String::as_str).collect(),
         name: &agent.name,
         maker: agent.maker.as_deref().unwrap_or(&agent.name),
         mark: &agent.mark,
-        tool: Some(&agent.name),
+        tool: (!agent.persistent()).then_some(&agent.name),
         key: None,
+        persistent: agent.persistent(),
     }));
     all
 });
@@ -386,8 +387,9 @@ impl View<'_> {
         let mut limits: Vec<_> = limits.into_iter().map(|(.., row)| row).collect();
         let billing = groups.first().map(|id| pool.groups[*id].billing.as_str());
         let local = billing == Some("local");
+        let persistent = known(id).is_some_and(|(n, _)| KNOWN[n].persistent);
         // Nothing says what is left of a dot, so there is nothing to wait for either.
-        let dot = is(id, "chatgpt-dot") && limits.is_empty();
+        let dot = persistent && !is(id, "claude-duet") && limits.is_empty();
         let nobody = members.is_empty();
         if on.is_empty() && limits.is_empty() && (local || nobody && !dot) {
             return None;
@@ -487,7 +489,7 @@ impl View<'_> {
         });
         let model = |r: &Resource| r.follow.is_some() || r.argument(|a| a == "--model").is_some();
         let kind = match billing {
-            _ if matches!(mark, Some("claude-duet" | "chatgpt-dot")) => "Persistent agent",
+            _ if persistent => "Persistent agent",
             Some("credit") => "API credit",
             Some("api") => "API key",
             Some("local") if members.iter().any(|(_, r)| model(r)) => "Local model",
@@ -499,10 +501,14 @@ impl View<'_> {
             (_, Some("chatgpt-dot")) => {
                 "Talking to it takes nothing from the limits of ChatGPT. Tasks it starts in Codex or ChatGPT Work do. OpenAI also limits how much it can do in a day, and Spool has no number for that. It works on a computer of its own in the cloud, and OpenAI chooses its models."
             }
-            ("Persistent agent", _) if self.at < DUET_OFFER => {
+            ("Persistent agent", Some("grokbot")) => {
+                "It draws from the week that Grok, Grok Build and Grok Bot share in the X subscription."
+            }
+            ("Persistent agent", Some("devin")) => "It draws from your Devin plan.",
+            (_, Some("claude-duet")) if self.at < DUET_OFFER => {
                 "Its promotional credit is spent before the plan. When it or its 24-hour part is used up, Duet draws from the same Claude plan as chat and Claude Code. What is left at the weekly reset is lost. The offer ends on January 8, 2027."
             }
-            ("Persistent agent", _) => {
+            (_, Some("claude-duet")) => {
                 "When its credit is used up, Duet draws from the same Claude plan as chat and Claude Code. The offer was to end on January 8, 2027."
             }
             ("API credit", _) => {

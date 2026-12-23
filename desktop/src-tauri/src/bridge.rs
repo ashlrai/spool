@@ -436,7 +436,7 @@ impl Bridge {
             }
             Request::Resumed {} => return self.resumed(),
             Request::UpdateItself { on } => {
-                let turn = if on { "on" } else { "off" };
+                let turn = on.map_or("update", |on| if on { "on" } else { "off" });
                 self.engine.json(None, &["upkeep", "self", turn], None)?;
                 let mut report = self.engine.json(None, &["upkeep", "status"], None)?;
                 return Ok(report["spool"].take());
@@ -1124,7 +1124,7 @@ impl Bridge {
                 let checked = if refresh {
                     // Spool itself is made ready at once. Of the others it only
                     // reads the versions.
-                    call(&["upkeep", "self", "update"])?;
+                    call(&["upkeep", "self", "update", "--unasked"])?;
                     let mut check = vec!["upkeep", "check"];
                     if ws.access.all_in {
                         check.push("--fleet")

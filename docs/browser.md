@@ -5,14 +5,26 @@ and Anthropic. Spool can read those pages in the Chrome where you are signed in.
 takes the numbers on the page and leaves passwords, cookies, messages and network
 traffic alone.
 
-Say what to read in `browser.json`, next to `pool.json`. The following is a new-pool
-example; if you already made a pool, use its folder and its configured window names
-instead of creating it again:
+Say what to read in `browser.json`, next to `pool.json`. **Already have a pool?**
+Do not run the new-pool example below. Keep your existing `browser.json` and edit it
+in place, preserving its other settings and sources. Check that each window exists
+and is an `observed` window not already owned by another reader; its freshness
+limit must exceed the reading interval ([Limits of your own](usage.md#limits-of-your-own)).
+
+For a new pool only, start with:
 
 ```sh
 spool init my-pool --track grok,openai,anthropic
-cd my-pool
-cat > browser.json <<'JSON'
+```
+
+After init succeeds, enter the new folder and create its first profile. This command
+refuses to overwrite an existing regular profile:
+
+```sh
+cd my-pool && (
+  set -C
+  umask 077
+  cat > browser.json <<'JSON'
 {
   "version": 1,
   "timezone": "America/New_York",
@@ -25,7 +37,7 @@ cat > browser.json <<'JSON'
   }
 }
 JSON
-chmod 600 browser.json
+)
 ```
 
 - `account` is the text of the account button on that page, letter by letter, and `grant`

@@ -226,9 +226,10 @@ pub enum Request {
     },
     /// The page stands where it stood before a restart.
     Resumed {},
-    /// Whether Spool keeps itself up to date on this computer.
+    /// Whether Spool keeps itself up to date on this computer. Without `on` a
+    /// person is here now and wants what waits for that.
     UpdateItself {
-        on: bool,
+        on: Option<bool>,
     },
     Switch {
         worker: String,

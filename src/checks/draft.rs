@@ -902,6 +902,7 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
     // All of it at once, and never over a file that came up meanwhile.
     let mut file = tempfile::NamedTempFile::new_in(repo)?;
     std::io::Write::write_all(&mut file, page(&plan)?.as_bytes())?;
+    transport::leave_if_interrupted();
     file.persist_noclobber(&at)?;
     out["status"] = json!("written");
     out["files"] = json!(files.len());
