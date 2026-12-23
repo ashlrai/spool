@@ -2,15 +2,17 @@
 //! Only the engine supplies candidates. A result cannot add a route or authorize
 //! a call.
 use crate::{
-    engine::{Engine, workers},
-    spec::{Action, Map, Pool, hash},
-    store::{Record, now},
+    engine::{Engine, SLOW, called, workers},
+    models::{name, pick::Way},
+    spec::{Map, Pool, digest, hash},
+    store::{Ledger, Record, now},
     trace::long,
 };
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     fs::File,
     io::{Read, Seek, SeekFrom, Write},
@@ -142,6 +144,10 @@ const LATEST: usize = 200;
 /// A few failures can be bad luck, and whoever goes last gets few jobs to show
 /// it. An agent that failed counts as untried until it had this many.
 const ENOUGH: u64 = 5;
+/// One job in so many tries something that is not known well yet.
+const LOT: u64 = 20;
+/// What had this many jobs is known, and no job is for trying it any more.
+const TRIED: u64 = 20;
 
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
@@ -164,19 +170,16 @@ struct Try {
     passed: bool,
 }
 
-/// Whom an action asks, by worker and model. What is known about them outlives a
-/// change of the pool file, and ends when one of them gets another model.
-fn way(pool: &Pool, action: &Action) -> String {
-    let names = workers(action).map(|id| {
-        let r = &pool.resources[id];
-        let followed = r.follow.as_ref().and_then(|t| t.active.as_ref());
-        let model = followed.map(|a| a.model.as_str());
-        match model.or_else(|| r.argument(|a| a == "--model")) {
-            Some(model) => format!("{id} {model}"),
-            None => id.clone(),
-        }
+/// Whom each action asks, by worker, model and effort. What is known about them
+/// outlives a change of the pool file, and ends when one gets another model.
+pub(crate) fn ways(pool: &Pool, ledger: &Ledger) -> Map<String> {
+    let fleet = name::fleet(pool, ledger);
+    let actions = pool.actions.iter();
+    let ways = actions.map(|(id, action)| {
+        let names = workers(action).map(|id| name::way(id, &fleet[id]));
+        (id.clone(), names.collect::<Vec<_>>().join(", "))
     });
-    names.collect::<Vec<_>>().join(", ")
+    ways.collect()
 }
 
 /// What each action needed that had its turn before the first check: the time of
@@ -237,10 +240,16 @@ fn add(state: &Path, lines: &[Line]) -> Result<()> {
 /// Remember how a finished job went.
 pub(crate) fn keep(engine: &Engine<'_>, job: &str, rec: &Record) -> Result<()> {
     let tries = needed(rec).into_iter().filter_map(|(action, ms, passed)| {
+        // It counts for the model that really answered, as the call's own event says.
+        let names = workers(engine.pool.actions.get(action)?).map(|id| {
+            let mut calls = rec.events.iter().rev().map(|e| &e["detail"]);
+            let call = calls.find(|d| d["worker"] == **id && !d["model"].is_null());
+            name::way(id, call.unwrap_or(&Value::Null))
+        });
         Some(Line::Try(Try {
             job: job.into(),
             family: engine.mission.family.clone(),
-            way: way(engine.pool, engine.pool.actions.get(action)?),
+            way: names.collect::<Vec<_>>().join(", "),
             at: now(),
             ms,
             passed,
@@ -261,36 +270,63 @@ pub(crate) struct History {
     read: u64,
 }
 
+/// What one way lately did of one kind: how many jobs, how many of them went well,
+/// and the time of all of them.
+#[derive(Clone, Copy, Default, Serialize)]
+struct Sum {
+    jobs: u64,
+    #[serde(rename = "succeeded")]
+    passed: u64,
+    ms: u64,
+}
+
+impl Sum {
+    /// Milliseconds for each good result. Everybody starts with one average result, so
+    /// that one lucky or unlucky try decides nothing. A failed try costs one more,
+    /// because somebody has to do the job again. Giving up at once is not quick.
+    fn cost(self, average: u64) -> u64 {
+        (average * (1 + self.jobs - self.passed) + self.ms) / (1 + self.passed)
+    }
+
+    /// For a person: how many jobs went well, and the usual time.
+    fn told(self) -> (String, String) {
+        let usual = self.ms.checked_div(self.jobs).unwrap_or(0);
+        (format!("{} of {}", self.passed, self.jobs), long(usual))
+    }
+
+    fn known(self) -> bool {
+        self.jobs >= ENOUGH && self.passed > 0
+    }
+}
+
 pub(crate) struct Costs {
     /// Milliseconds an action needs for each good result, its failures included.
     /// One that is untried counts as quick as the best, so that it gets a chance.
     pub(crate) ms: Map<u64>,
+    sums: Map<Sum>,
     pub(crate) evidence: Value,
 }
 
 impl Costs {
-    fn count(&self, action: &str, key: &str) -> u64 {
-        self.evidence["actions"][action][key].as_u64().unwrap_or(0)
-    }
-
     /// Whether an action lately had a good result of this kind.
     pub(crate) fn delivers(&self, action: &str) -> bool {
-        self.count(action, "succeeded") > 0
+        self.sums.get(action).is_some_and(|sum| sum.passed > 0)
     }
 
-    /// What was measured, for a person: how many jobs went well, and the usual time.
     pub(crate) fn told(&self, action: &str) -> (String, String) {
-        let count = |key| self.count(action, key);
-        let jobs = count("jobs");
-        let usual = count("ms").checked_div(jobs).unwrap_or(0);
-        (format!("{} of {jobs}", count("succeeded")), long(usual))
+        self.sums.get(action).copied().unwrap_or_default().told()
     }
+}
+
+/// A job that is free to try something new, by a lot from its ID alone.
+fn drawn(job: &str) -> bool {
+    u64::from_str_radix(&digest(job.as_bytes())[..8], 16).is_ok_and(|n| n % LOT == 0)
 }
 
 impl History {
     /// As if each action had done so many jobs well that took this long.
     pub(crate) fn passed<'a>(
-        pool: &Pool,
+        ways: &Map<String>,
         family: &str,
         at: u64,
         actions: impl IntoIterator<Item = (&'a str, u64, u8)>,
@@ -301,7 +337,7 @@ impl History {
                 history.take(Line::Try(Try {
                     job: format!("{action}-{n}"),
                     family: family.into(),
-                    way: way(pool, &pool.actions[action]),
+                    way: ways[action].clone(),
                     at,
                     ms,
                     passed: true,
@@ -360,52 +396,161 @@ impl History {
         Ok(())
     }
 
-    /// How many jobs of this kind an action had lately, how many went well, and
-    /// the time of all of them.
-    fn recent(&self, pool: &Pool, family: &str, action: &Action, at: u64) -> (u64, u64, u64) {
-        let tries = self.tries.get(&(family.into(), way(pool, action)));
+    fn recent(&self, family: &str, way: &str, at: u64) -> Sum {
+        let tries = self.tries.get(&(family.into(), way.into()));
         let recent = tries.into_iter().flatten();
         recent
             .filter(|t| t.at.saturating_add(WEEKS) > at)
-            .fold((0, 0, 0), |(jobs, passed, ms), t| {
-                (jobs + 1, passed + u64::from(t.passed), ms + t.ms)
+            .fold(Sum::default(), |sum, t| Sum {
+                jobs: sum.jobs + 1,
+                passed: sum.passed + u64::from(t.passed),
+                ms: sum.ms + t.ms,
             })
     }
 
-    /// How long this action usually works on such a job. None without a recent one.
-    pub(crate) fn usual(&self, pool: &Pool, family: &str, action: &str, at: u64) -> Option<u64> {
-        let (jobs, _, ms) = self.recent(pool, family, pool.actions.get(action)?, at);
-        ms.checked_div(jobs)
+    /// How long this way usually takes for such a job. None without a recent one.
+    pub(crate) fn usual(&self, family: &str, way: &str, at: u64) -> Option<u64> {
+        let sum = self.recent(family, way, at);
+        sum.ms.checked_div(sum.jobs)
     }
 
     /// None until some action lately did a job of this kind well.
-    pub(crate) fn costs(&self, pool: &Pool, family: &str, at: u64) -> Option<Costs> {
-        let actions = pool.actions.iter();
-        let known: Vec<_> = actions
-            .map(|(id, a)| (id, self.recent(pool, family, a, at)))
-            .filter(|(_, (jobs, ..))| *jobs > 0)
-            .collect();
-        let total_ms: u64 = known.iter().map(|(_, (.., ms))| ms).sum();
-        let total_passed: u64 = known.iter().map(|(_, (_, passed, _))| passed).sum();
+    pub(crate) fn costs(&self, ways: &Map<String>, family: &str, at: u64) -> Option<Costs> {
+        let sums = ways
+            .iter()
+            .map(|(id, way)| (id.clone(), self.recent(family, way, at)));
+        let sums: Map<_> = sums.filter(|(_, sum)| sum.jobs > 0).collect();
+        let total_ms: u64 = sums.values().map(|sum| sum.ms).sum();
+        let total_passed: u64 = sums.values().map(|sum| sum.passed).sum();
         let average = total_ms.checked_div(total_passed)?;
-        // Every action starts with one average result, so that one lucky or
-        // unlucky try decides nothing. A failed try costs one more, because
-        // somebody has to do the job again. Giving up at once is not quick.
-        let (mut costs, mut evidence) = (Map::new(), Map::new());
-        for (id, (jobs, passed, ms)) in known {
-            let failed = jobs - passed;
-            if failed == 0 || jobs >= ENOUGH {
-                costs.insert(id.clone(), (average * (1 + failed) + ms) / (1 + passed));
-            }
-            evidence.insert(id.clone(), json!({"jobs":jobs,"succeeded":passed,"ms":ms}));
-        }
+        let settled = |sum: &Sum| sum.passed == sum.jobs || sum.jobs >= ENOUGH;
+        let known = sums.iter().filter(|(_, sum)| settled(sum));
+        let mut costs: Map<_> = known
+            .map(|(id, sum)| (id.clone(), sum.cost(average)))
+            .collect();
         let best = *costs.values().min()?;
-        for id in pool.actions.keys() {
+        for id in ways.keys() {
             costs.entry(id.clone()).or_insert(best);
         }
         Some(Costs {
             ms: costs,
-            evidence: json!({"average_ms":average,"actions":evidence}),
+            evidence: json!({"average_ms":average,"actions":sums}),
+            sums,
+        })
+    }
+
+    /// What a good result of this kind lately took, with all that was tried for it.
+    fn average(&self, family: &str, at: u64) -> Option<u64> {
+        let kind = self.tries.keys().filter(|(kind, _)| kind == family);
+        let all = kind.map(|(_, way)| self.recent(family, way, at));
+        let (ms, passed) = all.fold((0, 0), |(ms, n), sum| (ms + sum.ms, n + sum.passed));
+        ms.checked_div(passed)
+    }
+
+    /// The pool in which each worker that leaves it open works as it did this kind of
+    /// job best. It works as the pool says until something else is known to be better.
+    pub(crate) fn picked<'a>(
+        &self,
+        pool: &'a Pool,
+        open: &[Way],
+        ledger: &Ledger,
+        family: &str,
+        at: u64,
+    ) -> Cow<'a, Pool> {
+        let mut picked = Cow::Borrowed(pool);
+        let Some(average) = self.average(family, at) else {
+            return picked;
+        };
+        for (id, row) in &name::fleet(pool, ledger) {
+            let now = name::way(id, row);
+            let new = !self.recent(family, &now, at).known();
+            let offered = |name: &str| open.iter().find(|way| way.id() == name);
+            let own = self.tries.keys().filter(|(kind, name)| {
+                // One whose tool has a new model by itself goes on with the last one. If
+                // that is gone, others that were worse do not take its place.
+                let usable = new || *name == now || offered(name).is_some();
+                kind == family && name.split(' ').next() == Some(id) && usable
+            });
+            let sums = own.map(|(_, name)| (self.recent(family, name, at), name));
+            let known = sums.filter(|(sum, _)| sum.known());
+            let best = known.min_by_key(|(sum, _)| sum.cost(average));
+            let best = best.filter(|(_, name)| **name != now);
+            if let Some(way) = best.and_then(|(_, name)| offered(name)) {
+                way.take(picked.to_mut());
+            }
+        }
+        picked
+    }
+
+    /// Something new for one job in a few, from who is free and costs nothing extra: the
+    /// action, the pool in which its worker does it that way, and why.
+    pub(crate) fn untried(
+        &self,
+        engine: &Engine,
+        open: &[Way],
+        busy: &Map<String>,
+        ledger: &Ledger,
+        job: &str,
+        at: u64,
+    ) -> Option<(String, Pool, String)> {
+        let (pool, family) = (engine.pool, engine.mission.family.as_str());
+        let average = self.average(family, at).filter(|_| drawn(job))?;
+        let ways = ways(pool, ledger);
+        let known = ways.values().map(|name| self.recent(family, name, at));
+        let known = known.filter(|sum| sum.known());
+        let best = known.map(|sum| sum.cost(average)).min()?;
+        let fleet = name::fleet(pool, ledger);
+        let free = pool.actions.iter().filter(|(id, action)| {
+            action.readers.is_empty() && !busy.contains_key(*id) && !engine.paid(action)
+        });
+        let new = free.flat_map(|(id, action)| {
+            let own = open.iter().filter(|way| *way.worker == action.writer);
+            let near = own.filter(|way| way.near(&fleet[way.worker], open));
+            near.map(move |way| (self.recent(family, &way.id(), at), id, way))
+        });
+        let new = new.filter(|(sum, ..)| {
+            sum.jobs < ENOUGH || sum.jobs < TRIED && sum.cost(average) <= best * SLOW
+        });
+        // Finish one before the next. Between equals the job decides, so that one whose
+        // results never count does not take the turn of the others.
+        let (sum, action, way) = new.max_by_key(|(sum, _, way)| {
+            let turn = digest(format!("{job} {}", way.id()).as_bytes());
+            (sum.jobs, turn)
+        })?;
+        let mut tried = pool.clone();
+        way.take(&mut tried);
+        let so_far = match sum.jobs {
+            0 => "This is its first.".into(),
+            _ => format!("So far {} went well.", sum.told().0),
+        };
+        let why = format!(
+            "{} gets a try, like one such job in {LOT}. {so_far}",
+            called(&tried, action, ledger)
+        );
+        Some((action.clone(), tried, why))
+    }
+
+    /// Why somebody does not work as the pool has it, for a person.
+    pub(crate) fn took_over(
+        &self,
+        (pool, picked): (&Pool, &Pool),
+        action: &str,
+        ledger: &Ledger,
+        family: &str,
+        at: u64,
+    ) -> Option<String> {
+        picked.resources[&pool.actions[action].writer]
+            .pick
+            .as_ref()?;
+        let sum = |pool| self.recent(family, &ways(pool, ledger)[action], at);
+        let (old, before, now) = (called(pool, action, ledger), sum(pool), sum(picked).told());
+        Some(if before.known() {
+            let ((good, quick), (less, slow)) = (now, before.told());
+            format!(
+                " It took over from {old}: {good} such jobs succeeded at about {quick} each, before that {less} at about {slow}."
+            )
+        } else {
+            format!(" {old} is new here and gets one such job in {LOT} until more is known.")
         })
     }
 }
@@ -416,6 +561,7 @@ mod tests {
     use crate::{
         Permissions,
         engine::{Desk, Running},
+        models::pick,
         spec::{Mission, digest},
         store::{Ledger, Reservation},
         transport::PYTHON,
@@ -525,7 +671,7 @@ mod tests {
             history.take(Line::Try(Try {
                 job: format!("job-{n}"),
                 family: "fix".into(),
-                way: way(pool, &pool.actions[*action]),
+                way: ways(pool, &Ledger::default())[*action].clone(),
                 at: *at,
                 ms: *ms,
                 passed: *passed,
@@ -534,31 +680,38 @@ mod tests {
         history
     }
 
+    fn costing(pool: &Pool, tries: &[(&str, u64, u64, bool)], at: u64) -> Option<Costs> {
+        history(pool, tries).costs(&ways(pool, &Ledger::default()), "fix", at)
+    }
+
     #[test]
     fn results_outlive_the_pool_file_but_not_the_model() -> Result<()> {
         let temp = tempfile::tempdir()?;
         fs::create_dir(temp.path().join("queue"))?;
         let mut pool = accounts();
-        let done = |ms: u64, passed: bool| {
+        let done = |ms: u64, passed: bool, model: Value| {
             let events = json!([
                 event("dispatch", 1, json!({"step":1})),
+                event("reply", 1, json!({"worker":"fast","model":model})),
                 event("joined", 1, json!({"elapsed_ms":ms})),
                 event("check", 1, json!({"passed":passed})),
             ]);
             run("fast", events)
         };
+        let old = |ms: u64| done(ms, true, Value::Null);
         let mut history = History::default();
         let mut seen = |pool: &Pool| {
             history.refresh(temp.path()).unwrap();
-            let row = history.recent(pool, FAMILY, &pool.actions["fast"], now());
-            (row.0, row.1, row.2)
+            let way = &ways(pool, &Ledger::default())["fast"];
+            let sum = history.recent(FAMILY, way, now());
+            (sum.jobs, sum.passed, sum.ms)
         };
         assert_eq!(seen(&pool), (0, 0, 0), "nothing is kept yet");
         deciding_in(temp.path(), &pool, |engine| {
-            keep(engine, "one", &done(1000, true))?;
-            keep(engine, "two", &done(2000, true))?;
+            keep(engine, "one", &old(1000))?;
+            keep(engine, "two", &old(2000))?;
             // The same job once more, after a crash.
-            keep(engine, "two", &done(3000, true))
+            keep(engine, "two", &old(3000))
         })?;
         assert_eq!(seen(&pool), (2, 2, 4000));
         // Its change was refused later. Nobody knows the other job.
@@ -572,7 +725,9 @@ mod tests {
         fast.command.extend(["--model".into(), "newer".into()]);
         assert_eq!(seen(&pool), (0, 0, 0), "a new model has done nothing yet");
         deciding_in(temp.path(), &pool, |engine| {
-            keep(engine, "three", &done(9000, true))
+            // It counts for what answered, whatever the pool asks for.
+            keep(engine, "other", &done(5000, true, json!("another")))?;
+            keep(engine, "three", &done(9000, true, json!("newer")))
         })?;
         assert_eq!(seen(&pool), (1, 1, 9000));
 
@@ -662,7 +817,7 @@ mod tests {
         let mut tries = vec![("fast", 1, 900_000, false)];
         tries.extend((0..ENOUGH).map(|n| ("slow", 5000 + n, 60_000, false)));
         tries.extend((0..3).map(|n| ("fast", 6000 + n, 10_000, true)));
-        let costs = history(&pool, &tries).costs(&pool, "fix", at).unwrap();
+        let costs = costing(&pool, &tries, at).unwrap();
         // The average is 330 seconds of work over three results.
         assert_eq!(costs.ms["fast"], (110_000 + 30_000) / 4);
         // A failed try costs one more average result than the time it took.
@@ -680,7 +835,7 @@ mod tests {
         );
         // Fewer failures can be bad luck.
         tries.remove(1);
-        let costs = history(&pool, &tries).costs(&pool, "fix", at).unwrap();
+        let costs = costing(&pool, &tries, at).unwrap();
         assert_eq!(costs.ms["slow"], costs.ms["fast"]);
 
         // Only the latest jobs count, and nothing without a good result.
@@ -688,20 +843,172 @@ mod tests {
             .map(|n| ("fast", at + n, if n < 5 { 1_000_000 } else { 1000 }, true))
             .collect();
         let many = history(&pool, &many);
-        assert_eq!(many.usual(&pool, "fix", "fast", at), Some(1000));
-        assert_eq!(many.usual(&pool, "fix", "fast", at + 2 * WEEKS), None);
-        assert!(many.costs(&pool, "other", at).is_none());
-        let failed = history(&pool, &[("slow", 5000, 1, false); 9]);
-        assert!(failed.costs(&pool, "fix", 6000).is_none());
+        assert_eq!(many.usual("fix", "fast", at), Some(1000));
+        assert_eq!(many.usual("fix", "fast", at + 2 * WEEKS), None);
+        let ways = ways(&pool, &Ledger::default());
+        assert!(many.costs(&ways, "other", at).is_none());
+        assert!(costing(&pool, &[("slow", 5000, 1, false); 9], 6000).is_none());
+    }
+
+    /// Codex without a model in the pool, and Claude Code with a family.
+    fn tools() -> (Pool, Ledger) {
+        let mut pool = accounts();
+        let mut command = |id: &str, command: &str| {
+            let words = command.split(' ').map(str::to_owned).collect();
+            pool.resources.get_mut(id).unwrap().command = words;
+        };
+        command("fast", "worker.py codex");
+        command("slow", "worker.py claude --model opus");
+        let sol = json!({"model":"gpt-6.2-sol","effort":"low","efforts":["low","high"]});
+        let listed = json!({
+            "codex":{"at":1,"models":{"gpt-6.2-sol":sol,"default":sol,
+                "gpt-6.3-astra":{"model":"gpt-6.3-astra","effort":"high","efforts":["high"]}}},
+            "claude":{"at":1,"models":{"opus":{"model":"claude-opus-5-6"}}},
+        });
+        let mut ledger = Ledger::default();
+        ledger.listed = serde_json::from_value(listed).unwrap();
+        (pool, ledger)
+    }
+
+    /// So many jobs of each way, how many of them went well, and the seconds of each.
+    fn results(rows: &[(&str, u64, u64, u64)]) -> History {
+        let mut history = History::default();
+        for (way, jobs, good, seconds) in rows {
+            for n in 0..*jobs {
+                history.take(Line::Try(Try {
+                    job: format!("{way}-{n}"),
+                    family: FAMILY.into(),
+                    way: (*way).into(),
+                    at: AT,
+                    ms: seconds * 1000,
+                    passed: n < *good,
+                }));
+            }
+        }
+        history
+    }
+
+    #[test]
+    fn a_worker_goes_on_with_what_it_did_best() {
+        let (pool, ledger) = tools();
+        let open = pick::open(&pool, &ledger, AT);
+        let (sol, astra) = ("fast gpt-6.2-sol low", "fast gpt-6.3-astra high");
+        let gone = "fast gpt-6.1 low";
+        for (rows, works, why) in [
+            (&[][..], sol, None),
+            (&[(sol, 9, 9, 30), (astra, 4, 4, 10)], sol, None),
+            (&[(sol, 9, 9, 10), (astra, 5, 5, 30)], sol, None),
+            (
+                &[(sol, 9, 8, 30), (astra, 5, 5, 10)],
+                astra,
+                Some(
+                    " It took over from GPT-6.2-Sol low: 5 of 5 such jobs succeeded at about \
+                     10 s each, before that 8 of 9 at about 30 s.",
+                ),
+            ),
+            // The tool has another model by itself since today.
+            (
+                &[(sol, 2, 2, 10), (astra, 5, 4, 10)],
+                astra,
+                Some(
+                    " GPT-6.2-Sol low is new here and gets one such job in 20 until more is known.",
+                ),
+            ),
+            // Its last one is gone, and the other one was no good.
+            (&[(gone, 9, 9, 10), (astra, 5, 1, 10)], sol, None),
+            // Once the new one is known, only what is there counts.
+            (
+                &[(gone, 9, 9, 10), (sol, 5, 5, 30), (astra, 5, 5, 20)],
+                astra,
+                Some(
+                    " It took over from GPT-6.2-Sol low: 5 of 5 such jobs succeeded at about \
+                     20 s each, before that 5 of 5 at about 30 s.",
+                ),
+            ),
+        ] {
+            let history = results(rows);
+            let picked = history.picked(&pool, &open, &ledger, FAMILY, AT);
+            assert_eq!(ways(&picked, &ledger)["fast"], works, "{rows:?}");
+            assert_eq!(ways(&picked, &ledger)["slow"], "slow claude-opus-5-6");
+            let told = history.took_over((&pool, &picked), "fast", &ledger, FAMILY, AT);
+            assert_eq!(told.as_deref(), why, "{rows:?}");
+        }
+    }
+
+    #[test]
+    fn one_job_in_twenty_tries_something_new() -> Result<()> {
+        let jobs = || (0..4000).map(|n| format!("job-{n}"));
+        let some = jobs().filter(|job| drawn(job)).count();
+        assert!((150..250).contains(&some), "{some}");
+        let job = &jobs().find(|job| drawn(job)).unwrap();
+        let other = &jobs().find(|job| !drawn(job)).unwrap();
+        let (mut pool, ledger) = tools();
+        let (sol, high) = ("fast gpt-6.2-sol low", "fast gpt-6.2-sol high");
+        let astra = "fast gpt-6.3-astra high";
+        let none = Map::new();
+        let tries = |pool: &Pool, rows: &[_], busy: &Map<String>, job: &str| {
+            let (open, mut found) = (pick::open(pool, &ledger, AT), None);
+            deciding(pool, |engine| {
+                let new = results(rows).untried(engine, &open, busy, &ledger, job, AT);
+                found = new.map(|(id, pool, why)| (ways(&pool, &ledger)[&id].clone(), why));
+                Ok(())
+            })
+            .unwrap();
+            found
+        };
+        let known = (sol, 9, 9, 30);
+        assert_eq!(
+            tries(&pool, &[], &none, job),
+            None,
+            "nothing to compare with"
+        );
+        assert_eq!(tries(&pool, &[known], &none, other), None);
+        // One is finished before the next begins.
+        for (rows, way, why) in [
+            (
+                [known, (astra, 4, 3, 90)],
+                astra,
+                "GPT-6.3-Astra high gets a try, like one such job in 20. So far 3 of 4 went well.",
+            ),
+            (
+                [known, (astra, 19, 19, 40)],
+                astra,
+                "GPT-6.3-Astra high gets a try, like one such job in 20. So far 19 of 19 went well.",
+            ),
+            (
+                [known, (astra, 20, 20, 40)],
+                high,
+                "GPT-6.2-Sol high gets a try, like one such job in 20. This is its first.",
+            ),
+            // More than twice as slow as the best is enough to know.
+            (
+                [known, (astra, 5, 5, 90)],
+                high,
+                "GPT-6.2-Sol high gets a try, like one such job in 20. This is its first.",
+            ),
+        ] {
+            let found = tries(&pool, &rows, &none, job);
+            assert_eq!(found, Some((way.into(), why.into())), "{rows:?}");
+        }
+        // Between two that nobody tried, the job decides.
+        let first = |job: String| Some(tries(&pool, &[known], &none, &job)?.0);
+        let first: std::collections::BTreeSet<_> = jobs().take(400).filter_map(first).collect();
+        assert_eq!(first, [high.to_owned(), astra.to_owned()].into());
+
+        let busy = Map::from([("fast".into(), "no free slots".into())]);
+        assert_eq!(tries(&pool, &[known], &busy, job), None);
+        pool.groups.get_mut("fast").unwrap().billing = "api".into();
+        assert_eq!(tries(&pool, &[known], &none, job), None, "that costs extra");
+        Ok(())
     }
 
     #[test]
     fn a_job_leaves_a_slow_agent_but_never_for_a_paid_api() -> Result<()> {
         let mut pool = accounts();
-        let costs = history(&pool, &known()).costs(&pool, "fix", AT).unwrap();
+        let costs = costing(&pool, &known(), AT).unwrap();
         let mut tries = known();
         tries.retain(|(id, ..)| *id != "fast");
-        let untried = history(&pool, &tries).costs(&pool, "fix", AT).unwrap();
+        let untried = costing(&pool, &tries, AT).unwrap();
         let slow = ("slow", "100 s");
         let slowest = ("slowest", "8 min");
         for (usual, billing, other) in [
@@ -741,7 +1048,7 @@ mod tests {
     #[test]
     fn a_job_waits_for_a_busy_agent_only_while_that_is_quicker() -> Result<()> {
         let pool = accounts();
-        let costs = history(&pool, &known()).costs(&pool, "fix", AT).unwrap();
+        let costs = costing(&pool, &known(), AT).unwrap();
         deciding(&pool, |engine| {
             let mut ledger = Ledger::default();
             // This consumer has a call that runs for `past` of its usual 10
@@ -804,7 +1111,7 @@ mod tests {
             }
             let mut tries = known();
             tries.retain(|(id, ..)| *id != "fast");
-            let untried = history(&pool, &tries).costs(&pool, "fix", AT).unwrap();
+            let untried = costing(&pool, &tries, AT).unwrap();
             let found = wait(&untried, &ledger, Some(5000), 0)?;
             assert!(found.is_none(), "it delivered nothing lately");
             ledger.spent.insert("fast".into(), 100);
