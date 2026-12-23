@@ -347,10 +347,17 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
         Action::Post(_) | Action::Check { pending: false, .. }
     );
     let held = if unclaimed_only {
-        load(pool, &state)
-            .ok()
-            .flatten()
-            .is_some_and(|t| t.bus.outgoing(&opts.id))
+        match delivery::preview(pool, &state, opts.id.clone()) {
+            Ok(preview) => {
+                if let Action::Post(ref review) = opts.action {
+                    if preview["expect"] != review.expect {
+                        return Ok(hold("preview_changed"));
+                    }
+                }
+                false
+            }
+            Err(_) => true,
+        }
     } else if matches!(opts.action, Action::Reconcile { .. }) {
         load(pool, &state)
             .ok()

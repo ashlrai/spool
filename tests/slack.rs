@@ -1016,4 +1016,20 @@ sys.exit(code)
             starts
         );
     }
+
+    #[test]
+    fn an_unpreviewable_or_mismatched_post_holds_without_starting_the_adapter() {
+        let f = Fixture::simulated();
+        assert_eq!(f.call_for("missing", "check", "ok", 1), hold("local_hold"));
+        assert_eq!(
+            f.call_for("missing", &f.post(), "ok", 1),
+            hold("local_hold")
+        );
+        assert_eq!(
+            f.call(&f.post().replace(&f.digest, &"0".repeat(64)), "ok", 1),
+            hold("preview_changed")
+        );
+        assert!(!f.root.path().join("runtime/starts").exists());
+        f.unclaimed();
+    }
 }
