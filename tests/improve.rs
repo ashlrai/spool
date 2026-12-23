@@ -408,6 +408,26 @@ fn recurring_repairs_open_one_tested_pr_per_new_advisory_within_the_hour() {
         stderr.contains("the one-hour target is not guaranteed"),
         "{stderr}"
     );
+
+    f.json(&["queue", "pause"]);
+    let queries = fs::read(root.join("npm.queries")).unwrap();
+    let began = std::time::Instant::now();
+    let paused = f.json(&[
+        "improve",
+        "run",
+        "improve.json",
+        "--for-seconds",
+        "3",
+        "--interval-seconds",
+        "1",
+    ]);
+    assert!(paused.get("repairs").is_none(), "{paused}");
+    assert_eq!(fs::read(root.join("npm.queries")).unwrap(), queries);
+    assert!(
+        began.elapsed() >= std::time::Duration::from_secs(3),
+        "the paused loop exited early after {:?}: {paused}",
+        began.elapsed()
+    );
 }
 
 #[test]

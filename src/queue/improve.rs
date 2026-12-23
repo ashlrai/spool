@@ -2146,8 +2146,11 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             || p.progress.tracker.sorting()
             || p.progress.log.iter().any(|c| c.state.open())
             || look::waits(&p);
-        // With nothing left to do, the next issue can still come in.
-        if !moved && !busy && !held && (time_is_up || p.program.issues.is_none() && !repair_active)
+        // Even when paused, there may be more issues or repairs to check later.
+        if !moved
+            && !busy
+            && !held
+            && (time_is_up || p.program.issues.is_none() && next_repair.is_none())
         {
             break "resting";
         }
