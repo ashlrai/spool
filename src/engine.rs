@@ -238,7 +238,7 @@ impl Outcome {
         match self {
             Self::Rejected("worker_stopped", Some(("stage", stage))) => !matches!(
                 stage.as_str(),
-                "deadline" | "setup" | "reply_size" | "no_answer" | "signed_out"
+                "deadline" | "silent" | "setup" | "reply_size" | "no_answer" | "signed_out"
             ),
             Self::Rejected("worker_stopped" | "dispatch_declined", _) => true,
             _ => false,
@@ -1164,6 +1164,9 @@ impl Engine<'_> {
             || matches!(&out, Ok(out) if out.code.is_some_and(own));
         match out.and_then(|out| self.outcome(id, role, &out)) {
             Ok(outcome) => outcome,
+            Err(why) if why.is::<crate::transport::Silent>() => {
+                Outcome::Rejected("worker_stopped", Some(("stage", "silent".into())))
+            }
             Err(why) if over => Outcome::Rejected("worker_stopped", Some(("why", why.to_string()))),
             Err(why) => Outcome::Unknown(why, None),
         }
@@ -1248,8 +1251,7 @@ impl Engine<'_> {
         Ok(Outcome::Reply(reply, question))
     }
 
-    /// How many milliseconds a call of these workers may take. One that takes far
-    /// longer than usual ends before the limit of the mission.
+    /// The hard deadline in milliseconds for these workers.
     fn most(&self, keys: &[impl AsRef<str>]) -> u64 {
         let (all, limits) = (self.mission.timeout_ms, &self.mission.limits);
         let own = |key: &_| {
@@ -1446,6 +1448,7 @@ impl Engine<'_> {
         let run = &rec.id;
         let request = (input, self.most(keys));
         let wish = queue.and_then(|queue| queue.wish(run));
+        let history = Ledger::load(self.state).ok();
         let results = thread::scope(|scope| {
             let jobs: Vec<_> = keys
                 .iter()
@@ -1454,15 +1457,26 @@ impl Engine<'_> {
                         // Time each call separately, including parallel readers.
                         let started = Instant::now();
                         let said = Arc::default();
+                        let first = crate::trace::FirstStep::default();
+                        let revision = hash(&self.pool.resources[key]).ok();
                         let ear = crate::trace::Ear {
                             path: crate::trace::path(dir, event, key),
                             hear: self.hear(key, &said),
                             words: self.leads(),
                             wish: wish.clone(),
+                            silence_ms: revision.as_deref().and_then(|revision| {
+                                history.as_ref()?.calls.silence_ms(key, revision)
+                            }),
+                            first: first.clone(),
                         };
                         let result = self.call(run, key, request, role, ear);
                         let said = said.lock().unwrap_or_else(PoisonError::into_inner).clone();
-                        (result, started.elapsed().as_millis(), said)
+                        (
+                            result,
+                            started.elapsed().as_millis(),
+                            said,
+                            revision.zip(first.ms()),
+                        )
                     })
                 })
                 .collect();
@@ -1478,11 +1492,11 @@ impl Engine<'_> {
         let (mut told, mut unexplained, mut costs) = (vec![], vec![], vec![]);
         let mut heard = vec![];
         let ledger = Ledger::load(self.state)?;
-        for ((id, key), (result, elapsed_ms, said)) in ids.iter().zip(keys).zip(results) {
+        for ((id, key), (result, elapsed_ms, said, first)) in ids.iter().zip(keys).zip(results) {
             told.extend(result.signed_in().map(|works| (key, works)));
             if !dropped {
                 unexplained.extend(result.unexplained().then_some(key));
-                heard.push((key, result.answered(), elapsed_ms as u64));
+                heard.push((key, result.answered(), elapsed_ms as u64, first));
             }
             // However it ended, it cost something, and the price needs the model.
             let used = |mut detail: serde_json::Value| {
@@ -1557,8 +1571,11 @@ impl Engine<'_> {
         }
         let with = rec.pool_sha256.clone();
         let hear = |l: &mut Ledger| {
-            for (key, answered, ms) in heard {
+            for (key, answered, ms, first) in heard {
                 rests::heard(l, &with, key, &self.mission.family, answered, ms);
+                if let Some((worker, first_ms)) = first {
+                    l.calls.first_step(key, worker, first_ms);
+                }
             }
         };
         if let Some(why) = lost {

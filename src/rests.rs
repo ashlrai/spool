@@ -6,6 +6,7 @@ use crate::{
     store::{Ledger, now},
 };
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 
 /// So many calls in a row are no bad luck any more.
 pub(crate) const CALLS: u32 = 3;
@@ -51,11 +52,33 @@ pub struct Calls {
     pub changed_at: u64,
     /// When each worker last answered, and whether that was with the newest pool.
     pub answered: Map<(u64, bool)>,
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    first_steps: Map<(String, VecDeque<u64>)>,
 }
 
 impl Calls {
     pub fn is_empty(&self) -> bool {
         self.pool.is_empty()
+    }
+
+    pub(crate) fn silence_ms(&self, id: &str, worker: &str) -> Option<u64> {
+        let (revision, recent) = self.first_steps.get(id)?;
+        // Allow for slow starts, not just a typical one. A worker has to show
+        // how it starts more than once before silence can tell us anything.
+        (revision == worker && recent.len() >= 3)
+            .then(|| recent.iter().copied().max().unwrap_or(1).saturating_mul(8))
+    }
+
+    pub(crate) fn first_step(&mut self, id: &str, worker: String, ms: u64) {
+        let (revision, recent) = self.first_steps.entry(id.into()).or_default();
+        if *revision != worker {
+            *revision = worker;
+            recent.clear();
+        }
+        while recent.len() >= 8 {
+            recent.pop_front();
+        }
+        recent.push_back(ms);
     }
 }
 
@@ -147,6 +170,26 @@ pub(crate) fn heard(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn silence_uses_recent_first_steps_from_the_same_worker() {
+        let mut calls = Calls::default();
+        calls.first_step("one", "before".into(), 900);
+        calls.first_step("one", "before".into(), 80);
+        assert_eq!(calls.silence_ms("one", "before"), None);
+
+        calls.first_step("one", "before".into(), 40);
+        assert_eq!(calls.silence_ms("one", "before"), Some(7200));
+        assert_eq!(calls.silence_ms("one", "after"), None);
+        assert_eq!(calls.silence_ms("two", "before"), None);
+
+        for _ in 0..8 {
+            calls.first_step("one", "before".into(), 50);
+        }
+        assert_eq!(calls.silence_ms("one", "before"), Some(400));
+        calls.first_step("one", "after".into(), 500);
+        assert_eq!(calls.silence_ms("one", "after"), None);
+    }
 
     /// How long this worker rests from now, in seconds.
     fn rest(ledger: &Ledger, id: &str) -> u64 {

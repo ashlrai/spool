@@ -129,6 +129,7 @@ fn why(kind: &str, detail: &Value) -> Option<String> {
         (Some("transport"), "unknown") => "the connection to it broke",
         (Some(_), "unknown") => "its answer could not be read",
         (Some("deadline"), _) => "it ran out of time",
+        (Some("silent"), _) => "it showed no step",
         (Some("setup"), _) => "its setup command failed",
         (Some("signed_out"), _) => "nobody is signed in to it",
         (Some("no_answer"), _) => "its model ended without a word",
@@ -702,6 +703,7 @@ mod tests {
         for (stage, words) in [
             ("signed_out", "nobody is signed in to it"),
             ("no_answer", "its model ended without a word"),
+            ("silent", "it showed no step"),
         ] {
             let detail = json!({"step":1,"worker":"a","elapsed_ms":9500,"stage":stage});
             events[1] = json!({"event":"worker_stopped","at":20,"detail":detail});
