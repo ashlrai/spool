@@ -55,12 +55,55 @@ python3 -B -m unittest discover -s bench -p test_reply_clock.py
 
 Fixtures are synthetic, use no account and make no network requests. Weekly collection, human review and posting are not automated by this command.
 
+## Time a first proven change
+
+[Issue #108](https://github.com/ashlrai/spool/issues/108) measures the time
+from setup to the first proven change. Use a local Git project whose current
+commit has tests Spool can discover and no `checks.json` yet:
+
+```sh
+python3 -B bench/first_change.py /path/to/project --spool target/debug/spool \
+  --pool /path/to/pool.json --agent writer --plan /path/to/improve.json \
+  --format markdown > first-change.md
+```
+
+The pool supplies the already configured writer and any separate judge the
+plan needs. Use worker commands that work from a new factory with temporary
+XDG config and cache directories. The improvement plan describes the areas,
+tests, and spending budget as usual. The runner replaces its repository and
+branch and allows one change at a time. Use only trusted projects and pools on
+a disposable computer: project checks execute code, and real agents can spend
+the plan's budget. Paid workers need explicit consent: pass `--allow` with
+the required classes (`subscription`, `api`, or `credit`), separated by commas.
+Remote workers also need `ssh`. The runner does not install or sign in to any agent.
+
+The stopwatch starts after cloning the committed project. The four rows cover
+factory initialization and configuration, discovery and commit of the new
+check plan, a normal check, and alternating improve and queue passes until a
+tested change lands on the clone's improvement branch. These are active
+command times, not the background loop's polling latency. The clone, the
+factory, and its improvement branch are discarded. JSON is the default;
+both formats identify the slowest stage. No proven change means no success
+report.
+
+For the offline smoke measurement, run the bundled `examples/checks` project
+with the scripted writer and judge from the improve tests:
+
+```sh
+cargo test --locked --test improve first_change_clock_times_setup_checks_and_a_proven_change -- --nocapture
+```
+
+The test prints the JSON stage table. It spends no model calls and does not
+measure the ten-project target in #108.
+
 ## A Linux window fixture for Hands
 
 `hands_linux.py` opens a local GTK Shop with a size popup, a scrolling list
 of sixty items, a confirmation dialog and a second window that reflects the
 current status. Drag **Sample order** onto **Drop here** to update the status.
 The fixture uses synthetic data and needs no account or network.
+Choose **Load preview** to see **Loading…** change to **Preview ready** after
+two seconds without changing the order status.
 Run it with `python3 -B bench/hands_linux.py` on X11 or Wayland. On Debian
 and Ubuntu the program needs `python3-gi` and `gir1.2-gtk-3.0`; use
 `/usr/bin/python3` if those packages are installed for the system Python.
@@ -137,6 +180,8 @@ confirmation window, and a second window that shows the current status.
 Choose **Order → Reset summary** to clear the status in both windows without
 clearing the form.
 Drag **Sample order** onto **Drop here** to update the status.
+Choose **Load preview** to see **Loading...** change to **Preview ready**
+after two seconds without changing the order status.
 It uses only synthetic data. From the repository folder on Windows, launch
 it with the built-in Windows PowerShell:
 
