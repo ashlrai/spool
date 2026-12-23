@@ -551,10 +551,74 @@ test('a number shows which way it changed, and a press gives way',async({page})=
   await expect(work.locator('.count')).toHaveClass('count up')
   await next(4)
   await expect(work.locator('.count')).toHaveClass('count down')
+  // One more at work: the headline says so, and a bead grows into its place.
+  const [most]=s.queue.jobs,beads=page.locator('.bead'),n=await beads.count()
+  s.queue.jobs=[...s.queue.jobs,{...most,id:'one-more',run:'q-one-more',writer:'grok',calling:{...most.calling!,workers:['grok']}}]
+  await page.getByRole('button',{name:'Refresh usage and probes'}).click()
+  await expect(page.getByRole('heading',{level:1}).locator('.count')).toHaveClass('count up')
+  await expect(beads).toHaveCount(n+1)
+  await expect(beads.last()).toHaveCSS('animation-name','beadIn')
   const button=page.getByRole('button',{name:'New job'}).first()
   await button.hover();await page.mouse.down()
   await expect(button).toHaveCSS('scale','0.94')
   await page.mouse.up()
+})
+
+test('rows slide to a new place and a new one arrives, but not for whoever asked for less motion',async({page})=>{
+  const done=(id:string,ago:number)=>({...job(id,'grok',false),status:'verified',updated_at:now-ago*60})
+  const {snapshot:s}=await boot(page,s=>{s.queue.jobs=[done('old',9),done('older',12)]})
+  // What moved, and from where: the row of a job, or a panel by its name.
+  await page.evaluate(()=>{
+    const moved:string[][]=[],animate=Element.prototype.animate
+    Object.assign(window,{moved})
+    Element.prototype.animate=function(frames,time){
+      if(this.matches('tr,li'))moved.push([this.querySelector('.jobName,span')!.textContent!,(frames as Keyframe[])[0].opacity===0?'new':String((frames as Keyframe[])[0].translate)])
+      return animate.call(this,frames,time)}
+  })
+  const moved=()=>page.evaluate(()=>(window as unknown as {moved:string[][]}).moved.splice(0))
+  const rows=page.getByRole('table',{name:'Recent work'}).getByRole('row')
+  const add=async(id:string,ago:number)=>{
+    s.queue.jobs=[...s.queue.jobs,done(id,ago)]
+    await page.getByRole('button',{name:'Refresh usage and probes'}).click()
+    await expect(rows.first()).toContainText(id)
+  }
+  await expect(rows).toHaveCount(2)
+  await add('first',5)
+  expect(await moved()).toEqual([])
+  await page.emulateMedia({reducedMotion:'no-preference'})
+  await add('second',1)
+  const [fresh,...others]=await moved()
+  expect(fresh).toEqual(['second','new'])
+  expect(others.map(([id,from])=>[id,/^0px -\d/.test(from)])).toEqual([['first',true],['old',true],['older',true]])
+  // The same for what a person puts into another order.
+  await page.getByRole('button',{name:'Customize'}).click()
+  await moved()
+  await page.getByRole('button',{name:'Move Live down'}).click()
+  const [first,second,...more]=await moved()
+  expect([first[0],second[0],more]).toEqual(['Work','Live',[]])
+  expect([parseFloat(first[1].split(' ')[1])>0,parseFloat(second[1].split(' ')[1])<0]).toEqual([true,true])
+})
+
+test('the text has four sizes, which the window draws, the settings offer and the keys change',async({page})=>{
+  const {asked}=await boot(page),sizes=()=>asked.flatMap(r=>r.op==='textSize'?[r.percent]:[])
+  await page.keyboard.press('Control+,')
+  const size=page.getByRole('dialog').getByRole('group',{name:'Text size'})
+  await expect(size.getByRole('button',{name:'Normal',exact:true})).toHaveAttribute('aria-pressed','true')
+  // The window has that size when it opens.
+  expect(sizes()).toEqual([])
+  await size.getByRole('button',{name:'Large',exact:true}).click()
+  await expect.poll(sizes).toEqual([115])
+  await page.keyboard.press('Escape')
+  // It ends at the last one.
+  for(const key of ['=','=','-'])await page.keyboard.press('Control+'+key)
+  await expect.poll(sizes).toEqual([115,135,115])
+  await page.keyboard.press('Control+=')
+  await page.keyboard.press('Control+,')
+  await expect(size.getByRole('button',{name:'Very large'})).toHaveAttribute('aria-pressed','true')
+  // It is asked for again as soon as the app opens.
+  asked.length=0
+  await page.reload()
+  await expect.poll(sizes).toEqual([135])
 })
 
 test('the place you are in opens into the page',async({page})=>{
