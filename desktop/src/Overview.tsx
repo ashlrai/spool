@@ -50,7 +50,7 @@ function Results({app}:{app:App}){
 
 /** One line for all jobs that wait for the same. */
 function WaitLine({wait:{says,worker,first,jobs:{length:n}}}:{wait:Wait}){
-  return <p className="markLine">{worker?<WorkerMark id={worker} size={19}/>:<Hourglass size={16}/>}<span><b>{formatNum(n)+(n===1?' waits ':' wait ')+says}</b>
+  return <p className="markLine">{worker?<WorkerMark id={worker} of="model" size={20}/>:<Hourglass size={16}/>}<span><b>{formatNum(n)+(n===1?' waits ':' wait ')+says}</b>
     {first&&', and '+(n===1?'':'the first ')+'should be done in about '+first.text}</span></p>
 }
 
@@ -213,7 +213,7 @@ export function Usage({app,children,show=true,showRefresh=true}:{app:App;childre
     {windows.length>0&&<SpoolRack s={s} now={app.now}/>}
     {own.length>0&&<section><div className="sectionHead"><h2>Spool’s own limits</h2></div>
       <div className="mixList">{own.map(({id,workers,names,share,text})=><div key={id}>
-        <button className="rowButton inlineName" title={names.join(', ')} onClick={()=>app.navigate('agents','"'+id+'"')}><WorkerMark id={workers[0]} size={19}/>
+        <button className="rowButton inlineName" title={names.join(', ')} onClick={()=>app.navigate('agents','"'+id+'"')}><WorkerMark id={workers[0]} of={names.length<3?'model':'account'} size={20}/>
           <span>{names.length<3?names.join(', '):ownName(id)+', '+names.length+' agents'}</span></button>
         <MetricBar value={share}/><b className={share<=10?'warn':''}>{text} left</b>
       </div>)}</div>
