@@ -670,7 +670,10 @@ impl<'a> Project<'a> {
             };
             Some((why, end(&said)))
         } else if reads && files.keys().any(own) && !seen.iter().any(own) {
-            Some(("It passes without opening any of the code here".into(), String::new()))
+            Some((
+                "It passes without opening any of the code here".into(),
+                String::new(),
+            ))
         } else {
             None
         };
