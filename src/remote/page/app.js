@@ -203,6 +203,7 @@ function show(next) {
   view.ariaLabel = tabs[tab]
   scrollTo(0, 0)
   if (tab === 'leader') leaderView()
+  if (tab === 'usage') costView()
   draw()
 }
 
@@ -521,6 +522,18 @@ function computer([id, c]) {
     why: [c.failed && 'The last check failed.', c.observed_at ? 'Read ' + ago(c.observed_at) + '.' : !c.failed && 'Not checked yet. Open Compute on your computer to look.'].filter(Boolean).join(' '),
   }
 }
+// The computer adds it up from the runs of a day, so it is read once each time the page opens.
+let cost
+function costView() {
+  cost = null
+  read = async () => {
+    if (cost != null) return
+    cost = ''
+    try { cost = (await api('cost')).words } catch { cost = null }
+    draw()
+  }
+  read()
+}
 function drawUsage() {
   const agents = Object.entries(data.workers).map(([id, w]) => ({ id, ...w })), found = new Map(makers.map(m => [m, []]))
   // Every limit an agent here draws from, and every other one that was read.
@@ -544,7 +557,8 @@ function drawUsage() {
       h('strong.' + (r.share == null ? 'words' : r.old ? 'soft' : r.share <= 10 ? 'warn' : ''), r.value, h('small', r.rest)), r.when && h('small', r.when), r.why && h('small', r.why))))))
   return [h('h1', 'What’s left'),
     [...found].map(([maker, rows]) => list(maker[0], mark(maker[1] ?? '', 20), rows.sort((a, b) => (a.share == null) - (b.share == null) || !!a.old - !!b.old))),
-    list('Your computers', icon('laptop', 20), Object.entries(data.computers).sort(([a], [b]) => (b === 'local') - (a === 'local')).map(computer))]
+    list('Your computers', icon('laptop', 20), Object.entries(data.computers).sort(([a], [b]) => (b === 'local') - (a === 'local')).map(computer)),
+    cost && h('section', { key: 'cost' }, h('h2', 'Last 24 hours'), h('p.soft', cost))]
 }
 
 // ---- Leader ----

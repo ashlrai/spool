@@ -470,6 +470,48 @@ fn a_phone_sees_every_plan_and_computer_and_why_a_reading_is_missing() {
     });
 }
 
+/// A call that a key paid for, so many hours ago.
+fn paid(root: &Path, id: &str, hours: u64) {
+    let at = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() - hours * 3600;
+    let (pool, step) = ("0".repeat(64), json!({"step":1,"role":"writer"}));
+    let (mut sent, mut reply) = (step.clone(), step.clone());
+    sent["workers"] = json!(["solo"]);
+    sent["units"] = json!(1);
+    sent["billing"] = json!({"solo":"api"});
+    reply["worker"] = json!("solo");
+    reply["used"] = json!([{"model":"claude-haiku-4-5","input":2_000_000}]);
+    let events = [
+        ("plan", json!({"pool_sha256":pool})),
+        ("dispatch", sent),
+        ("reply", reply),
+        ("joined", step),
+    ];
+    let events = events.into_iter().enumerate().map(
+        |(seq, (event, detail))| json!({"seq":seq,"run":id,"at":at,"event":event,"detail":detail}),
+    );
+    let record = json!({"id":id,"live":true,"pool_sha256":pool,"status":"failed","units":1,
+        "candidate_sha256":null,"events":events.collect::<Vec<_>>()});
+    let run = root.join(".spool/runs").join(id);
+    fs::create_dir_all(&run).unwrap();
+    fs::write(run.join("record.json"), record.to_string()).unwrap();
+}
+
+#[test]
+fn a_phone_sees_what_the_last_24_hours_cost() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    let cost = || factory.get("/api/cost", &token);
+    assert_eq!(factory.get("/api/cost", "").0, 401);
+    assert_eq!(cost(), (200, json!({"words":""})));
+    // Mostly this was yesterday by the clock, and that one is too long ago.
+    paid(factory.root(), "one", 23);
+    paid(factory.root(), "old", 25);
+    let (status, told) = cost();
+    let words = told["words"].as_str().unwrap();
+    assert_eq!(status, 200);
+    assert!(words.starts_with("Cost: $2.00 paid with keys."), "{words}");
+}
+
 #[test]
 fn a_phone_hears_which_factory_this_is_and_of_another_one_at_work() {
     let factory = Factory::new(&[]);
@@ -1148,6 +1190,10 @@ fn a_linked_chat_steers_asks_and_hears_back_and_strangers_do_nothing() {
 
     factory.json(&["queue", "add", "m.json", "--id", "fix-auth"]);
     assert!(chat.ask("status").contains("1 waiting"));
+    assert!(!chat.ask("usage").contains("24 hours"));
+    paid(factory.root(), "paid", 1);
+    let usage = chat.ask("usage");
+    assert!(usage.contains("Last 24 hours\nCost: $2.00 paid"), "{usage}");
     // A phone's dictation splits names. The job is still found, and the agent
     // reads the name this project uses.
     factory.json(&["words", "add", "GitHub", "--heard", "get up"]);

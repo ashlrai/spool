@@ -77,6 +77,14 @@ function everyPlan(root:string,cli:(...args:string[])=>unknown){
   Object.assign(pool.resources,{glm:worker('zai'),'openai-team':worker('team'),grok:worker('xai'),'devin-air':worker('devin-pro'),
     'studio-in-the-back-room-qwen':worker('workstation',{host:'studio-in-the-back-room',command:['agent']})})
   save()
+  // One call an hour ago, of a plan and of a key each.
+  const at=Math.floor(Date.now()/1000)-3600,workers=['glm','grok'],id='q-paid',run=join(root,'.spool','runs',id),pool_sha256='0'.repeat(64)
+  const used=[{model:'claude-haiku-4-5',input:2_000_000}],step={step:1,role:'reader'}
+  mkdirSync(run,{recursive:true})
+  writeFileSync(join(run,'record.json'),JSON.stringify({id,live:true,pool_sha256,status:'failed',units:2,candidate_sha256:null,events:[
+    {event:'plan',detail:{pool_sha256}},
+    {event:'dispatch',detail:{...step,workers,units:2,worker_units:{glm:1,grok:1},billing:{glm:'subscription',grok:'api'}}},
+    ...workers.map(worker=>({event:'reply',detail:{...step,worker,used}})),{event:'joined',detail:step}].map((event,seq)=>({seq,run:id,at,...event}))}))
 }
 
 /** The improvement loop's own branch and record: one change went out, others wait. */
@@ -758,7 +766,7 @@ test('usage lists every plan and computer by maker, and says why a reading is mi
   const row=(name:string|RegExp)=>page.locator('.spools li').filter({hasText:name})
   // The reading of one plan is only good for a second. It stays, with its age.
   await soon(page,expect=>expect(row('Google weekly')).toContainText('7.5% leftRead just now'))
-  await expect(page.locator('main h2')).toHaveText(['Anthropic','OpenAI','Google','xAI','Cognition','Z.ai','Local models','Your computers'])
+  await expect(page.locator('main h2')).toHaveText(['Anthropic','OpenAI','Google','xAI','Cognition','Z.ai','Local models','Your computers','Last 24 hours'])
   await expect(page.locator('main h2 img')).toHaveCount(6)
   await expect(row('Claude weekly')).toContainText('28% leftResets in 1d')
   await expect(row('OpenAI Plan of the whole team')).toContainText('No reading yetSpool reads it when agents work')
@@ -767,6 +775,10 @@ test('usage lists every plan and computer by maker, and says why a reading is mi
   await expect(row('Devin, Air')).toContainText('No limit set')
   await expect(row('Main computer')).toContainText('9 agents')
   await expect(row('studio-in-the-back-room')).toContainText('1 agentNot checked yet.')
+
+  // What the last day cost comes on its own, and stays while the page looks again.
+  const cost=page.locator('main section').last()
+  await expect(cost).toHaveText('Last 24 hoursCost: about $2.00 at API prices, included in your plans; $2.00 paid with keys.')
 
   // The reel of the app: as thick as the reading, pale when it is old, bare without one.
   const thread=row('Claude weekly').locator('.thread rect').first()

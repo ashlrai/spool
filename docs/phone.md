@@ -41,7 +41,7 @@ spool remote pair
 
 | | Needs |
 | --- | --- |
-| See work, results, jobs, what is left and how your computers do | A paired phone |
+| See work, results, jobs, what is left, what the last 24 hours [cost](analytics.md#see-what-it-costs) and how your computers do | A paired phone |
 | Write to a job, pause, go on, stop, cancel or retry | A paired phone |
 | See what the [improvement loop](improve.md) released and what waits, and pause it | A paired phone |
 | Start work, for some hours or until the queue is empty | `--start` |

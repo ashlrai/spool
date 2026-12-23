@@ -753,6 +753,7 @@ impl Server {
                 );
             }
             (false, "/api/leader") => self.leader(),
+            (false, "/api/cost") => self.cost().map(|words| json!({"words":words})),
             (false, path) => match path.strip_prefix("/api/jobs/") {
                 Some(id) => self.job(id),
                 None => return fail(404, "Not found"),
@@ -911,6 +912,11 @@ impl Server {
         let body = self.collect()?.to_string().into_bytes();
         *cache = Some((Instant::now(), body.clone()));
         Ok(body)
+    }
+
+    /// It reads the runs of a day, so it is no part of what a phone asks for all the time.
+    fn cost(&self) -> Result<String> {
+        crate::analytics::last_day(&spec::read(&self.pool)?, &self.state)
     }
 
     fn working(&self) -> Result<bool> {
