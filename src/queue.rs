@@ -80,7 +80,7 @@ pub enum Command {
     },
     /// Allow new jobs again. Starts no shift.
     Resume,
-    /// Cancel a job that does not run. What it spent stays spent.
+    /// Cancel a job. An agent that works on it is ended. What it spent stays spent.
     Cancel { id: String },
     /// Cancel a plan and its waiting job. A job that runs goes on.
     CancelPlan { id: String },
@@ -482,6 +482,10 @@ impl Queue<'_> {
         }
         Ok(())
     }
+    /// Whether the shift keeps what a newer Spool writes. It says so while it runs.
+    pub(crate) fn speaks(&self) -> bool {
+        self.dir.join("worker.json").exists()
+    }
     fn stopping(&self) -> Result<bool> {
         self.dir.join("stop").try_exists().map_err(Into::into)
     }
@@ -778,6 +782,9 @@ impl Queue<'_> {
         }
         if let Some(call) = call {
             view["units"] = json!(call.total_units);
+        }
+        if e.in_hand(ledger) && self.wish(&e.run).is_some_and(|wish| wish.exists()) {
+            view["cancels"] = json!(true);
         }
         if active && e.status == Status::Running {
             if let Some(calling) = record.as_ref().and_then(Record::open_call) {
@@ -1109,15 +1116,16 @@ impl Queue<'_> {
         if let Some(revision) = &snapshot.mission.revision {
             save(&stage.path().join("revision.json"), revision)?;
         }
+        let run = format!("q-{id}");
+        // This can wait in a shift, and `queue stop` needs the lock.
+        let pending = Ledger::load(self.state)?.pending.contains_key(&run);
         // A concurrent producer can win publication while we stage.
         let _lock = self.edit()?;
         if self.path(&id).try_exists()? {
             return self.duplicate(&id, &identity, priority).map(Some);
         }
-        let run = format!("q-{id}");
         ensure!(
-            !run_dir(self.state, &run)?.try_exists()?
-                && !Ledger::load(self.state)?.pending.contains_key(&run),
+            !pending && !run_dir(self.state, &run)?.try_exists()?,
             "run ID already in use"
         );
         if !admit()? {
@@ -1196,9 +1204,17 @@ impl Queue<'_> {
                  that waits goes on with spool queue work, one that has ended needs a new ID"
             );
         } else {
-            ensure!(e.open(), "only a job that waits can be cancelled");
+            ensure!(e.open(), "only a job that has not ended can be cancelled");
         }
-        ensure!(self.idle(&e)?, "its agent may still work");
+        if !self.idle(&e)? {
+            ensure!(!retry, "its agent may still work");
+            let asked = self.wish(&e.run).is_some_and(|wish| wish.exists());
+            ensure!(
+                asked || self.consumer_active()?,
+                "its agent may still work, and no shift runs that could end it"
+            );
+            return self.drop_soon(&e);
+        }
         // A shift can die between the end of a run and its receipt.
         ensure!(
             retry || e.status != Status::Running || self.record(&e).is_none_or(|rec| rec.open()),
@@ -1207,10 +1223,62 @@ impl Queue<'_> {
         if !retry {
             return Ok(serde_json::to_value(self.give_up(&e, None)?)?);
         }
+        // Whoever wanted to drop it earlier has changed their mind.
+        let _ = self.wish(&e.run).map(fs::remove_file);
         let old = e.clone();
         e.set(Status::Queued, None);
         self.save_receipt(&old, &e)?;
         Ok(serde_json::to_value(e)?)
+    }
+
+    /// The file that drops a job as soon as nobody works on it. The agent that
+    /// works on it is ended for that.
+    pub(crate) fn wish(&self, run: &str) -> Option<PathBuf> {
+        let receipt = self.receipt(run.strip_prefix("q-")?);
+        Some(receipt.with_file_name("cancel"))
+    }
+
+    fn drop_soon(&self, e: &Entry) -> Result<Value> {
+        fs::write(self.wish(&e.run).context("not a run of a job")?, b"")?;
+        let works = e.status == Status::Running && self.consumer_active()?;
+        let lost = Ledger::load(self.state)?.pending.remove(&e.run);
+        let left = lost.filter(|_| !works).map(|call| {
+            let end = self.record(e).map(|rec| call.end(&rec));
+            end.or(call.until).unwrap_or(0).saturating_sub(now())
+        });
+        let when = match left.map(|seconds| seconds.div_ceil(60)) {
+            Some(minutes) => format!(
+                "Nobody can tell whether its agent still works. The job is cancelled once that \
+                 has surely ended, in {} at the latest",
+                crate::trace::many(minutes.max(1), "minute")
+            ),
+            None => "Its agent ends within a few seconds, and then the job is cancelled. On \
+                     another computer that can take a minute, or with a worker of an older \
+                     version as long as the call may take. Tests that run just now finish first"
+                .into(),
+        };
+        let mut told = serde_json::to_value(e)?;
+        told["cancels"] = json!(when);
+        Ok(told)
+    }
+
+    /// Cancel a job that somebody dropped while its agent worked, now that nobody
+    /// works on it. A result that came first stays.
+    fn dropped(&self, e: Entry) -> Result<Entry> {
+        let Some(wish) = self.wish(&e.run).filter(|wish| wish.exists()) else {
+            return Ok(e);
+        };
+        if e.status == Status::Uncertain {
+            return Ok(e);
+        }
+        let e = if e.open() {
+            let _lock = self.edit()?;
+            self.give_up(&e, None)?
+        } else {
+            e
+        };
+        fs::remove_file(wish)?;
+        Ok(e)
     }
 
     /// Whether surely nobody works on a job. A shift that died has left it at
