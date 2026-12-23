@@ -21,6 +21,18 @@ const PROVED_FOR: Duration = Duration::from_secs(60);
 /// The last sandbox that worked, and when.
 static PROVED: Mutex<Option<(Vec<String>, Instant)>> = Mutex::new(None);
 
+const WITH_CACHES: &[&str] = &[
+    "sh",
+    "-c",
+    r#"
+cache=$(mktemp -d "$TMPDIR/.spool-cache.XXXXXXXXXX") || exit 125
+mkdir "$cache/go-build" || exit 125
+export GOCACHE="$cache/go-build" XDG_CACHE_HOME="$cache"
+exec "$@"
+"#,
+    "spool-cache",
+];
+
 pub(crate) fn default_fence() -> Option<Vec<String>> {
     let (tool, args): (&str, &[&str]) = match std::env::consts::OS {
         "linux" => (
@@ -70,7 +82,7 @@ pub(crate) fn default_fence() -> Option<Vec<String>> {
         .find(|bin| crate::transport::runs(bin))?;
     Some(
         std::iter::once(bin.to_str()?.to_owned())
-            .chain(args.iter().map(|&s| s.to_owned()))
+            .chain(args.iter().chain(WITH_CACHES).map(|&s| s.to_owned()))
             .collect(),
     )
 }

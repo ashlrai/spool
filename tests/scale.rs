@@ -18,6 +18,11 @@ else:
     root = Path(__file__).parent
     if (root / "capture-goal").is_file():
         (root / "goal").write_text(request["goal"])
+    if (root / "change-pool").is_file():
+        pool = root / "fleet.json"
+        replacement = root / "replacement.json"
+        replacement.write_text(pool.read_text().replace('"limit":100', '"limit":101'))
+        replacement.replace(pool)
     if (root / "together").is_file():
         (root / ("arrived-" + str(os.getpid()))).touch()
         deadline = time.monotonic() + 10
@@ -116,6 +121,36 @@ impl Factory {
         self.run(&["work", "--jobs", "1"]);
     }
 
+    fn seed_results(&self, total: usize) -> usize {
+        let at = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let lines: String = (0..total)
+            .map(|n| {
+                json!({"job":format!("past-{n:04}"),"family":"repair","way":"a",
+                "at":at,"ms":900,"passed":true})
+                .to_string()
+                    + "\n"
+            })
+            .collect();
+        fs::write(self.queue().join("results.jsonl"), &lines).unwrap();
+        lines.len()
+    }
+
+    fn size_pool(&self, total: usize) -> usize {
+        let path = self.root().join("fleet.json");
+        let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let mut unused = pool["resources"]["a"].clone();
+        unused["disabled"] = json!(true);
+        for n in 1..total {
+            pool["resources"][format!("unused-{n:04}")] = unused.clone();
+        }
+        let text = pool.to_string();
+        fs::write(path, &text).unwrap();
+        text.len()
+    }
+
     fn measured_work(&self) -> (Value, Value) {
         let file = self.root().join("io.json");
         let report = Self::report(
@@ -127,6 +162,63 @@ impl Factory {
         let counts = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
         (report, counts)
     }
+}
+
+#[test]
+fn dispatch_with_results_and_pool_at_scale() {
+    for (source, seed, max_copies) in [
+        (
+            "historical results",
+            Factory::seed_results as fn(&Factory, usize) -> usize,
+            2,
+        ),
+        ("pool agents", Factory::size_pool, 3),
+    ] {
+        let mut baseline = None;
+        for total in [10, 100, 1_000] {
+            let factory = Factory::new();
+            factory.add("warmup");
+            assert_eq!(factory.measured_work().0["counts"]["verified"], 1);
+            let size = seed(&factory, total);
+            for n in 0..5 {
+                factory.add(&format!("fresh-{n}"));
+            }
+            let (report, counts) = factory.measured_work();
+            assert_eq!(report["finished"], 5, "{report}");
+            assert_eq!(report["counts"]["verified"], 6, "{report}");
+            println!("{total} {source} ({size} bytes): {counts}");
+            let bytes = counts["bytes_read"].as_u64().unwrap();
+            let files = counts["files_read"].as_u64().unwrap();
+            let (small_size, small_bytes, small_files) =
+                *baseline.get_or_insert((size, bytes, files));
+            assert!(files.abs_diff(small_files) <= 3, "{source}: {counts}");
+            if size > small_size {
+                let added = (size - small_size) as u64;
+                assert!(
+                    bytes.saturating_sub(small_bytes) < max_copies * added,
+                    "{source}: {counts}; input grew by {added} bytes"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn replacing_the_pool_between_claims_stops_the_worker() {
+    let factory = Factory::new();
+    for id in ["first", "second"] {
+        factory.add(id);
+    }
+    fs::write(factory.root().join("change-pool"), "").unwrap();
+    let out = factory
+        .command(&["work", "--live", "--jobs", "1"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(error.contains("pool changed, restart the queue"), "{error}");
+    assert_eq!(factory.run(&["status", "first"])["status"], "verified");
+    assert_eq!(factory.run(&["status", "second"])["status"], "queued");
 }
 
 #[test]

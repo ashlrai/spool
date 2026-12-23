@@ -213,7 +213,7 @@ function page(file, address, { title, about, nodes, main, words }) {
   })
   write(`${name}.html`, fill(main ? frame.replace(/<main[^]*<\/main>/, () => main) : frame, {
     ...facts, title: safe(title), about: safe(about), address: SITE + address, markdown: `/${name}.md`, data: graph(nodes), picture: SITE + picture,
-    'picture says': words ? `${safe(words)}, in Spool’s letters above its endless loop.` : 'Every tool in one loop. Beside it, sixty-four tools as beads on one endless loop.',
+    'picture says': words ? `${safe(words)}, in Spool’s letters above its endless loop.` : 'Every tool in one loop. Beside it, the agents at work as beads on an endless loop. Below, spools of thread show what is left of each plan.',
   }))
   write(`${name}.md`, toMarkdown(file))
   map.push({ address, day: changed[file] })
