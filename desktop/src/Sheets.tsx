@@ -48,8 +48,21 @@ function NodeDetail({app,id,report}:{app:App;id:string;report:TopologyReport}){
     <div className="modalActions"><button className="btn" onClick={()=>app.navigate(host?'compute':'integrations')}>{host?'Open compute':'Open connections'}</button></div>
   </Modal>
 }
+/** Spool opens a terminal for it where it can. Everywhere else a person types the command. */
 function SignIn({app,provider,host}:{app:App;provider?:string|null;host?:string|null}){
-  const [copied,setCopied]=useState(false),command=loginOf(provider,host)
+  const [copied,setCopied]=useState(false),[tried,setTried]=useState<{says?:string;failed?:string}>({}),command=loginOf(provider,host)
+  const e=app.snapshot?.inbox?.entries.find(e=>e.kind==='signin'&&e.provider===provider&&e.host===(host??'local')),press=e?.answers.find(a=>a.id==='signin')
+  if(e&&press){
+    const doing=tried.says??e.doing?.says,failed=tried.failed??e.failed
+    const open=async()=>{
+      let failed
+      setTried({says:press.doing})
+      try{await app.call({op:'answer',ids:e.id,answer:press.id})}catch(e){failed=e instanceof Error?e.message:String(e)}
+      await app.pull();setTried({failed})
+    }
+    return <>{failed&&!doing&&<p className="hint warn" role="alert">That did not work: {failed}</p>}
+      <p className="hint" role="status">{doing??<>{e.why} <button className="link" onClick={()=>app.requireTrust()&&void open()}>{press.label}</button></>}</p></>
+  }
   return <p className="hint">Sign in again in a terminal on {hostIn(hostName(host))}, then choose Check now. {command&&<><code>{command}</code> <button className="link" onClick={async()=>setCopied(await app.copy(command))}>{copied?'Copied':'Copy'}</button></>}</p>
 }
 function AgentDetail({app,id,report}:{app:App;id:string;report?:TopologyReport|null}){

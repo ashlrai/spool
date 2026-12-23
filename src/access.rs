@@ -17,7 +17,7 @@ const SCRIPT: &[u8] = include_bytes!("../adapters/access.py");
 
 #[derive(clap::Args)]
 pub struct Options {
-    /// Run supported, non-interactive status commands. Never starts a login.
+    /// Ask each tool with its own status command. That starts no sign-in.
     #[arg(long)]
     pub refresh: bool,
     /// Open a terminal in which you sign in to this tool, and wait until you are done.
