@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test'
 import type { ComputeSample } from '../src/Compute'
-import type { Account, ActivityCall, Job, Model, Operation, Reading, Snapshot, Trace, TraceCall, Worker } from '../src/types'
+import type { Account, ActivityCall, Job, Limit, Model, Operation, Reading, Snapshot, Trace, TraceCall, Uses, Worker } from '../src/types'
 
 // A made-up factory that has something to show on every page, always at the same moment. No engine, account or provider is contacted.
 const now=1_790_000_000, minute=60, hour=3600, day=86400, gb=2**30
@@ -18,6 +18,19 @@ const workers:Record<string,Worker>={
   glm:agent('zai',['glm-week'],{signed_out:true}),qwen:agent('studio',[],{billing:'local',kind:'local_api',peer:'studio',model:'qwen-coder-30b'}),local:agent('cedar',[],{billing:'local',kind:'local_api',peer:'cedar',model:'gemma-12b'}),
 }
 const writers=['opus','grok','devin','agy','qwen','sonnet']
+const uses:Record<string,[name:string,more:string,mark:string]>={opus:['Opus 5.6','high','claude'],sonnet:['Sonnet 5.6','medium','claude'],codex:['GPT-5.6','high','openai'],grok:['Grok 5','','grok'],agy:['Gemini 4 Neon','low','gemini'],
+  devin:['SWE 2.1','max','devin'],glm:['GLM 5.2','','zai'],qwen:['Qwen Coder 30B','','qwen'],local:['Gemma 12B','','gemma']}
+for(const [id,[name,more,mark]] of Object.entries(uses))workers[id].uses={name,more:more||null,words:(name+' '+more).trim(),title:(name+' '+more).trim(),exact:true,mark,model:'id-of-'+id,effort:more||null,fast:false,from:{model:'tool'}} satisfies Uses
+
+const windows={'claude-week':reading(5400,7*day,2*day+4000),'claude-short':reading(8100,5*hour,2*hour),'codex-primary':reading(0,7*day,3*day),'grok-week':reading(3100,7*day,4*day),
+  'google-week':reading(7700,7*day,6*day),'google-short':reading(600,5*hour,hour),'devin-pro-week':reading(9200,7*day,5*day),'glm-week':reading(10000,7*day,6*day)}
+const limit=(id:keyof typeof windows,name:string,more:Partial<Limit>={}):Limit=>{const left=windows[id].observed_remaining_bps!;return {id,name,state:left?'current':'used_up',percent_left:left/100,resets_at:windows[id].reset_at!,read_at:now-40,...more}}
+const accounts:Account[]=([['claude','Claude subscription','Anthropic','claude-code',['opus','sonnet'],[limit('claude-short','5 hours',{lasts_until_reset:true}),limit('claude-week','Weekly',{lasts_until_reset:true,tightest:true})]],
+  ['openai','Codex subscription','OpenAI','codex',['codex'],[limit('codex-primary','Weekly',{tightest:true})]],['xai','Grok subscription','xAI','grok',['grok'],[limit('grok-week','Weekly',{tightest:true,runs_out_at:now+32*hour})]],
+  ['google','Antigravity','Google','antigravity',['agy'],[limit('google-short','5 hours',{tightest:true,runs_out_at:now+14*minute}),limit('google-week','Weekly')]],['cognition','Devin','Cognition','devin',['devin'],[limit('devin-pro-week','Weekly',{lasts_until_reset:true,tightest:true})]],
+  ['zai','GLM Lite','Z.ai','zai',['glm'],[limit('glm-week','Weekly',{tightest:true})]],['studio','studio',undefined,'qwen',['qwen'],[]],['cedar','cedar',undefined,'gemma',['local'],[]]] as [string,string,string|undefined,string,string[],Limit[]][])
+  .map(([id,name,maker,mark,workers,limits])=>({id,name,maker,mark,workers,limits,kind:maker?'Subscription':'Local model',state:id==='zai'?'signed_out':id==='openai'?'used_up':'ready',groups:[id]}))
+for(const a of accounts)if(a.maker)for(const id of a.workers)workers[id].account=a.name
 
 const areas=['csv-import','date-parser','search','invoices','login','export','tax-rules','printer','undo','shortcuts','backup','calendar','attachments-of-old-messages','themes','units']
 const job=(i:number,status:string,ago:number,more:Partial<Job>={}):Job=>{
@@ -32,8 +45,7 @@ const jobs=[...running,...waiting,job(16,'held',400,{writer:'agy',units:2,reason
 const solo=Object.fromEntries(Object.keys(workers).map(writer=>[writer,{readers:[],writer}]))
 const slots=(billing:string,used:number,limit:number,windows:string[]=[])=>({active:1,slots:4,used,limit,billing,windows,expires_at:null,paused_until:null})
 const snapshot:Snapshot={...head,all_in:true,live:true,status:'ok',message:'',next:'',pending_reservations:0,updates:2,model_sources:['codex','claude'],recovery_windows:[],collectors:{},
-  windows:{'claude-week':reading(5400,7*day,2*day+4000),'claude-short':reading(8100,5*hour,2*hour),'codex-primary':reading(0,7*day,3*day),'grok-week':reading(3100,7*day,4*day),
-    'google-week':reading(7700,7*day,6*day),'google-short':reading(600,5*hour,hour),'devin-pro-week':reading(9200,7*day,5*day),'glm-week':reading(10000,7*day,6*day)},
+  accounts,windows,
   groups:{claude:slots('subscription',420,9000,['claude-week','claude-short']),openai:slots('subscription',610,9000,['codex-primary']),xai:slots('subscription',120,9000,['grok-week']),
     google:slots('subscription',75,9000,['google-week','google-short']),cognition:slots('subscription',40,9000,['devin-pro-week']),zai:slots('subscription',0,9000,['glm-week']),studio:slots('local',900,0),cedar:slots('local',300,0)},
   workers,disabled_workers:{haiku:{billing:'subscription',group:'claude',remote:false,windows:['claude-week']}},
