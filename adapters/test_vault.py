@@ -413,6 +413,22 @@ class VaultTests(unittest.TestCase):
             reply.read()
         self.assertEqual(n, 1)
 
+    def test_upstream_connections_are_reused_for_the_same_host(self):
+        n = 0
+        real = vault.connect
+
+        def wrap(host):
+            nonlocal n
+            n += 1
+            return real(host)
+
+        with patch.object(vault, "connect", wrap):
+            for _ in range(20):
+                reply = self.ask(Authorization=TICKET)
+                self.assertEqual(reply.status, 200)
+                reply.read()
+        self.assertEqual(n, 1)
+
     def test_an_answer_given_before_the_upload_ended_is_passed_on(self):
         class HungUp(http.client.HTTPConnection):
             def send(self, data):

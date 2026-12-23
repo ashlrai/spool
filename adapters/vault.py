@@ -17,6 +17,7 @@ from http.server import BaseHTTPRequestHandler
 import json
 from pathlib import Path
 import re
+import select
 import socket
 import socketserver
 import ssl
@@ -230,7 +231,8 @@ class Door(BaseHTTPRequestHandler):
             raise Refused(400, "the Content-Length header is not valid")
         # This notes the key as used, so every other refusal comes first.
         headers, pairs = unlock(self.keys, host, kept)
-        upstream = connect(host)
+        upstream = self.server.borrow(host)
+        keep = False
         try:
             upstream.putrequest(self.command, path, skip_host=True)
             upstream.putheader("Host", host)
@@ -264,8 +266,12 @@ class Door(BaseHTTPRequestHandler):
                 raise Refused(502, "the service gave no answer, and may still have acted on the request") from None
             # A service may quote any key it knows, not only the one it was sent.
             self.back(answer, host, [*self.keys, *pairs])
+            keep = not gone and not answer.will_close and answer.isclosed()
         finally:
-            upstream.close()
+            if keep:
+                self.server.give_back(host, upstream)
+            else:
+                upstream.close()
 
     def back(self, answer, host, secret):
         empty = self.command == "HEAD" or answer.status in (204, 304)
@@ -295,6 +301,7 @@ class Door(BaseHTTPRequestHandler):
             self.close_connection = True
         self.end_headers()
         if empty:
+            answer.read()
             return
         while True:
             data = answer.read1(CHUNK)
@@ -319,6 +326,45 @@ class Server(socketserver.ThreadingTCPServer):
     allow_reuse_address = False
     # Agents ask many things at once. The usual five in line turns some away.
     request_queue_size = 512
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.pool = {}
+        self.pool_lock = threading.Lock()
+
+    def borrow(self, host):
+        with self.pool_lock:
+            idle = self.pool.get(host)
+            while idle:
+                conn = idle.pop()
+                if conn.sock is not None:
+                    try:
+                        ready, _, _ = select.select([conn.sock], [], [], 0)
+                    except (OSError, TypeError, ValueError):
+                        ready = True
+                    if not ready:
+                        return conn
+                conn.close()
+        return connect(host)
+
+    def give_back(self, host, conn):
+        if conn.sock is None:
+            conn.close()
+            return
+        with self.pool_lock:
+            idle = self.pool.setdefault(host, [])
+            if len(idle) < 16:
+                idle.append(conn)
+                return
+        conn.close()
+
+    def server_close(self):
+        with self.pool_lock:
+            for idle in self.pool.values():
+                for conn in idle:
+                    conn.close()
+            self.pool.clear()
+        super().server_close()
 
     def handle_error(self, *_):
         pass
