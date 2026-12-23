@@ -949,6 +949,44 @@ print(json.dumps(%r))
         self.assertTrue((home / "once").is_file())
         self.assertFalse(Path((home / "called").read_text()).exists())
 
+    def test_inventory_fetch_skips_model_lists_when_spool_models_is_set(self):
+        data = agy()
+        home = self.fake_cli(
+            "agy",
+            """
+if sys.argv[1:] == ["models"]:
+    (home / "models").touch()
+    sys.exit()
+assert sys.argv[1:] == ["usage", "--json"] and sys.stdin.read() == ""
+print(json.dumps(%r))
+"""
+            % data,
+        )
+        self.env["SPOOL_MODELS"] = "1"
+        self.inventory(PRIVATE, "--fetch", "--timeout", "3")
+        self.assertFalse((home / "models").exists())
+        report = {
+            "rateLimitsByLimitId": {"codex": {"primary": {"usedPercent": 55, "resetsAt": RESET}}}
+        }
+        home = self.fake_cli(
+            "codex",
+            """
+input()
+print(json.dumps({"id": 1, "result": {}}), flush=True)
+input(); input()
+print(json.dumps({"id": 2, "result": %r}), flush=True)
+assert sys.stdin.read() == ""
+(home / "finished").touch()
+"""
+            % report,
+        )
+        self.env["SPOOL_MODELS"] = "1"
+        self.assertEqual(
+            self.codex_inventory(PRIVATE, "--fetch"),
+            {"recommended_track": "codex", "primary": {"remaining_bps": 4500, "reset_at": RESET}},
+        )
+        self.assertTrue((home / "finished").is_file())
+
     def test_agy_inventory_independent_partial_and_exhausted_windows(self):
         data = agy()
         groups = data["command"]["data"]["groups"]

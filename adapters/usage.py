@@ -398,7 +398,7 @@ def read_muse(child):
     return ask("usage/refresh", 2, {}), {}
 
 
-def read_codex(child):
+def read_codex(child, *, want_models=True):
     send, ask = rpc_client(
         child, MAX_BYTES, reply, require, lambda value: json.dumps(value).encode()
     )
@@ -406,7 +406,7 @@ def read_codex(child):
     ask("initialize", 1, {"clientInfo": client})
     send("initialized")
     limits, models = ask("account/rateLimits/read", 2, {}), {}
-    if os.environ.get("SPOOL_MODELS"):
+    if want_models and os.environ.get("SPOOL_MODELS"):
         # Codex never says in a call which model it uses. Spool starts it without
         # the settings of its user, so it takes the default of this list. The
         # limits count without it.
@@ -503,7 +503,7 @@ def stop(child):
     child.wait()
 
 
-def fetch(provider, timeout):
+def fetch(provider, timeout, *, want_models=True):
     command = {"codex": ["codex", "app-server"], "agy": ["agy", "usage", "--json"], "muse": ["muse", "serve"]}[provider]
     read = {"codex": read_codex, "muse": read_muse}.get(provider)
     env = {"HOME": os.environ.get("HOME"), "PATH": os.environ.get("PATH")}
@@ -554,10 +554,10 @@ def fetch(provider, timeout):
             signal.alarm(timeout)
         try:
             if read:
-                return read(child)
+                return read_codex(child, want_models=False) if read is read_codex and not want_models else read(child)
             result, models = decode(child.stdout.read(MAX_BYTES + 1)), {}
             require(child.wait() == 0)
-            if os.environ.get("SPOOL_MODELS"):
+            if want_models and os.environ.get("SPOOL_MODELS"):
                 with suppress(Exception):  # The limits count without it.
                     models = agy_models(command[0], cwd, env)
             return result, models
@@ -610,7 +610,7 @@ def main():
     if args.require_complete:
         require(args.provider == "codex" and mappings and "primary" in mappings)
     if args.fetch:
-        data, models = fetch(args.provider, args.timeout or 30)
+        data, models = fetch(args.provider, args.timeout or 30, want_models=not args.inventory)
     else:
         data, models = decode(sys.stdin.buffer.read(MAX_BYTES + 1)), {}
     now = int(time.time())
