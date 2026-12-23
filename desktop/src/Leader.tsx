@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { ArrowRight, ArrowUp, Check, ChevronDown, CircleAlert, ListRestart, LoaderCircle, MessageSquareText, RefreshCw, X } from 'lucide-react'
-import { pretty, time, workerName } from './model'
+import { ArrowUp, Check, ChevronDown, CircleAlert, ListRestart, LoaderCircle, MessageSquareText, RefreshCw, X } from 'lucide-react'
+import { count, pretty, time, workerName } from './model'
 import type { Action, Turn } from './types'
 import type { App } from './useSpool'
 import { leaderRange, type LayoutState } from './layout'
@@ -38,10 +38,9 @@ function Reply({app,turn}:{app:App;turn:Turn}){
           <p>Review the original access and resume with <code>spool lead --id {turn.id} --resume</code> using the original flags.</p>)}</div>
     </div>}
     <div className="turnMeta">
-      {turn.status==='verified'&&<><Check size={13}/>Checked<span>·</span></>}
-      {turn.units} {turn.units===1?'unit':'units'}{turn.handoffs>0?' · '+turn.handoffs+' handoffs':''}
+      {turn.status==='verified'&&<><Check size={13}/>Checked, </>}{count(turn.units,'unit')}{turn.handoffs>0&&', '+count(turn.handoffs,'handoff')}
     </div>
-    {turn.status==='verified'&&known&&<button className="suggestedAction" disabled={app.pendingOp} onClick={()=>run(action)}>{actions[action]}<ArrowRight size={13}/></button>}
+    {turn.status==='verified'&&known&&<button className="suggestedAction" disabled={app.pendingOp} onClick={()=>run(action)}>{actions[action]}</button>}
   </div>
 }
 
@@ -96,7 +95,7 @@ export function Leader({app,state,close}:{app:App;state:LayoutState;close:()=>vo
   }
   const pickRoute=()=>{if(app.requireTrust())app.open({type:'route'})}
   return <aside className="leader" aria-label="Leader"><Resize state={state}/>
-    <div className="leaderTitle"><MessageSquareText size={18}/><h2>Leader</h2><span className="push"/>
+    <div className="leaderTitle"><h2>Leader</h2><span className="push"/>
       <IconButton text="Reload conversation" icon={RefreshCw} run={()=>app.pullHistory().catch(app.report)} disabled={!app.session?.access.trusted}/>
       <IconButton text="Close leader" icon={X} run={close}/>
     </div>

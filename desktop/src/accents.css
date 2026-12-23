@@ -1,23 +1,36 @@
-/* Accent dyes. Generated once as plain hex: macOS 12.3 WebKit has no color-mix. */
-:root{--solid:#495be1;--solid-hover:#374acb;--fill:#6577e9}
-:root[data-accent=indigo][data-theme=dark]{--brand:#a3adf2;--brand-hover:#b0b9f1;--tint:#2f3242;--haze:#252833;--tint-edge:#444862;--link-strong:#767eae;--solid:#4556d1;--solid-hover:#3b4ab4;--fill:#7c84b7}
-:root[data-accent=indigo][data-theme=dark][data-shade=dim]{--brand:#a3adf2;--brand-hover:#b0b8f1;--tint:#393d4e;--haze:#303441;--tint-edge:#4c516c;--link-strong:#7a82b3;--solid:#4657d3;--solid-hover:#3c4bb5;--fill:#7f87bb}
-:root[data-accent=woad]{--brand:#1f6091;--brand-hover:#1e547e;--tint:#e4ecf2;--haze:#eff4f7;--tint-edge:#c3d4e1;--link-strong:#6793b4;--solid:#2a6d9c;--solid-hover:#245e86;--fill:#5087ae}
-:root[data-accent=woad][data-theme=dark]{--brand:#8bbbdd;--brand-hover:#9dc4e0;--tint:#2b353e;--haze:#232931;--tint-edge:#3c4d5b;--link-strong:#6687a0;--solid:#286692;--solid-hover:#22587e;--fill:#6b8ea8}
-:root[data-accent=woad][data-theme=dark][data-shade=dim]{--brand:#8bbbdd;--brand-hover:#9cc3e0;--tint:#353f4b;--haze:#2d353f;--tint-edge:#445665;--link-strong:#6a8ba5;--solid:#296793;--solid-hover:#23597e;--fill:#6e91ac}
-:root[data-accent=verdigris]{--brand:#1a7263;--brand-hover:#1a6259;--tint:#e4eeec;--haze:#eff5f4;--tint-edge:#c1d9d5;--link-strong:#639f95;--solid:#1f7969;--solid-hover:#1b685a;--fill:#479184}
-:root[data-accent=verdigris][data-theme=dark]{--brand:#7cc7b5;--brand-hover:#91cdc0;--tint:#283738;--haze:#212a2d;--tint-edge:#37514e;--link-strong:#5c8f85;--solid:#1e7163;--solid-hover:#1a6155;--fill:#60968b}
-:root[data-accent=verdigris][data-theme=dark][data-shade=dim]{--brand:#7cc7b5;--brand-hover:#90cdc0;--tint:#324144;--haze:#2c363b;--tint-edge:#3f5a59;--link-strong:#609389;--solid:#1f7264;--solid-hover:#1b6256;--fill:#639a8f}
-:root[data-accent=cochineal]{--brand:#b3284f;--brand-hover:#942749;--tint:#f6e5ea;--haze:#faf0f3;--tint-edge:#eac5cf;--link-strong:#cb6d87;--solid:#b8315a;--solid-hover:#9e2a4d;--fill:#c55678}
-:root[data-accent=cochineal][data-theme=dark]{--brand:#eba0b3;--brand-hover:#eaaebf;--tint:#3b3037;--haze:#2c262d;--tint-edge:#5b444e;--link-strong:#a77583;--solid:#ab2f55;--solid-hover:#932849;--fill:#b07a89}
-:root[data-accent=cochineal][data-theme=dark][data-shade=dim]{--brand:#eba0b3;--brand-hover:#e9aebe;--tint:#453b44;--haze:#37323a;--tint-edge:#634d58;--link-strong:#ab7988;--solid:#ac3056;--solid-hover:#94294a;--fill:#b37e8d}
-:root[data-accent=walnut]{--brand:#80543a;--brand-hover:#6b4a39;--tint:#f0eae7;--haze:#f6f3f1;--tint-edge:#ddd1ca;--link-strong:#a98b79;--solid:#875a3f;--solid-hover:#744d36;--fill:#9d7862}
-:root[data-accent=walnut][data-theme=dark]{--brand:#d3b29c;--brand-hover:#d6bdac;--tint:#373333;--haze:#2a282b;--tint-edge:#534a46;--link-strong:#978174;--solid:#7e553c;--solid-hover:#6c4934;--fill:#9e8779}
-:root[data-accent=walnut][data-theme=dark][data-shade=dim]{--brand:#d3b29c;--brand-hover:#d6bcac;--tint:#413e40;--haze:#353438;--tint-edge:#5b5351;--link-strong:#9b8578;--solid:#7f563e;--solid-hover:#6d4a35;--fill:#a28b7d}
-:root[data-accent=graphite]{--brand:#465064;--brand-hover:#3d475a;--tint:#e9eaec;--haze:#f2f3f4;--tint-edge:#cdd0d5;--link-strong:#818896;--solid:#4d586c;--solid-hover:#424c5d;--fill:#6d7686}
-:root[data-accent=graphite][data-theme=dark]{--brand:#b7bfce;--brand-hover:#c0c7d4;--tint:#32353c;--haze:#272a30;--tint-edge:#4a4e56;--link-strong:#848a96;--solid:#495366;--solid-hover:#3f4758;--fill:#8a919d}
-:root[data-accent=graphite][data-theme=dark][data-shade=dim]{--brand:#b7bfce;--brand-hover:#c0c7d4;--tint:#3c4048;--haze:#32353d;--tint-edge:#525761;--link-strong:#888e9a;--solid:#4a5467;--solid-hover:#404859;--fill:#8e94a1}
-[data-dye=indigo]{--dye:#495be1}
+/* Accent dyes, as plain hex: macOS 12.3 WebKit has no color-mix. `link-strong` is
+   the thread behind, on its way back, and the palettes color the two o’s in a heading. */
+:root{--brand:#3f4bd1;--brand-hover:#333eb8;--link-strong:#a2afff;--tint:#e6e9ff;--haze:#f1f3fe;--tint-edge:#c6cdff;--solid:#3f4bd1;--solid-hover:#3440bb;--fill:#3f4bd1;--threads:--indigo}
+:root[data-accent=indigo][data-theme=dark]{--brand:#a2afff;--brand-hover:#b4beff;--link-strong:#5a68dd;--tint:#2f3344;--haze:#242632;--tint-edge:#434966;--solid:#3f4bd1;--solid-hover:#3642bb;--fill:#838ece;--threads:--indigo-night}
+:root[data-accent=indigo][data-theme=dark][data-shade=dim]{--brand:#a2afff;--brand-hover:#b4beff;--link-strong:#5a68dd;--tint:#393d52;--haze:#2e3242;--tint-edge:#4c5272;--solid:#3f4bd1;--solid-hover:#3642bb;--fill:#8691d1}
+:root[data-accent=woad]{--brand:#1f6091;--brand-hover:#1e547e;--link-strong:#90bde1;--tint:#e6eef3;--haze:#f1f5f8;--tint-edge:#c3d4e1;--solid:#2a6d9c;--solid-hover:#245e86;--fill:#1f6091;--threads:--woad}
+:root[data-accent=woad][data-theme=dark]{--brand:#8bbbdd;--brand-hover:#9dc4e0;--link-strong:#417aa5;--tint:#2b353e;--haze:#21282f;--tint-edge:#3c4d5b;--solid:#286692;--solid-hover:#22587e;--fill:#7197b3;--threads:--woad-night}
+:root[data-accent=woad][data-theme=dark][data-shade=dim]{--brand:#8bbbdd;--brand-hover:#9dc4e0;--link-strong:#417aa5;--tint:#353f4d;--haze:#2c333f;--tint-edge:#445667;--solid:#286692;--solid-hover:#22587e;--fill:#749ab7}
+:root[data-accent=verdigris]{--brand:#1a7263;--brand-hover:#1a6259;--link-strong:#8ec5b7;--tint:#e6efee;--haze:#f1f6f5;--tint-edge:#c1d9d5;--solid:#1f7969;--solid-hover:#1b685a;--fill:#1a7263;--threads:--verdigris}
+:root[data-accent=verdigris][data-theme=dark]{--brand:#7cc7b5;--brand-hover:#91cdc0;--link-strong:#368475;--tint:#283738;--haze:#20292c;--tint-edge:#37514e;--solid:#1e7163;--solid-hover:#1a6155;--fill:#66a194;--threads:--verdigris-night}
+:root[data-accent=verdigris][data-theme=dark][data-shade=dim]{--brand:#7cc7b5;--brand-hover:#91cdc0;--link-strong:#368475;--tint:#324146;--haze:#2b343b;--tint-edge:#3f5a5a;--solid:#1e7163;--solid-hover:#1a6155;--fill:#68a498}
+:root[data-accent=cochineal]{--brand:#b3284f;--brand-hover:#942749;--link-strong:#f996aa;--tint:#f7e7ec;--haze:#faf2f4;--tint-edge:#eac5cf;--solid:#b8315a;--solid-hover:#9e2a4d;--fill:#b3284f;--threads:--cochineal}
+:root[data-accent=cochineal][data-theme=dark]{--brand:#eba0b3;--brand-hover:#eaaebf;--link-strong:#bb4565;--tint:#3b3037;--haze:#2a252b;--tint-edge:#5b444e;--solid:#ab2f55;--solid-hover:#932849;--fill:#bc8292;--threads:--cochineal-night}
+:root[data-accent=cochineal][data-theme=dark][data-shade=dim]{--brand:#eba0b3;--brand-hover:#eaaebf;--link-strong:#bb4565;--tint:#453b45;--haze:#35313b;--tint-edge:#634d59;--solid:#ab2f55;--solid-hover:#932849;--fill:#bf8596}
+:root[data-accent=walnut]{--brand:#80543a;--brand-hover:#6b4a39;--link-strong:#d2af9b;--tint:#f1ece9;--haze:#f7f4f3;--tint-edge:#ddd1ca;--solid:#875a3f;--solid-hover:#744d36;--fill:#80543a;--threads:--walnut}
+:root[data-accent=walnut][data-theme=dark]{--brand:#d3b29c;--brand-hover:#d6bdac;--link-strong:#936a52;--tint:#373333;--haze:#282729;--tint-edge:#534a46;--solid:#7e553c;--solid-hover:#6c4934;--fill:#aa9080;--threads:--walnut-night}
+:root[data-accent=walnut][data-theme=dark][data-shade=dim]{--brand:#d3b29c;--brand-hover:#d6bdac;--link-strong:#936a52;--tint:#413e42;--haze:#333339;--tint-edge:#5b5352;--solid:#7e553c;--solid-hover:#6c4934;--fill:#ac9384}
+:root[data-accent=graphite]{--brand:#465064;--brand-hover:#3d475a;--link-strong:#afb8c8;--tint:#ebecee;--haze:#f4f4f5;--tint-edge:#cdd0d5;--solid:#4d586c;--solid-hover:#424c5d;--fill:#465064;--threads:--graphite}
+:root[data-accent=graphite][data-theme=dark]{--brand:#b7bfce;--brand-hover:#c0c7d4;--link-strong:#6b7588;--tint:#32353c;--haze:#25282e;--tint-edge:#4a4e56;--solid:#495366;--solid-hover:#3f4758;--fill:#949aa7;--threads:--graphite-night}
+:root[data-accent=graphite][data-theme=dark][data-shade=dim]{--brand:#b7bfce;--brand-hover:#c0c7d4;--link-strong:#6b7588;--tint:#3c404a;--haze:#30343d;--tint-edge:#525762;--solid:#495366;--solid-hover:#3f4758;--fill:#969dab}
+@font-palette-values --indigo{font-family:Spool;override-colors:0 #3f4bd1,1 #a2afff}
+@font-palette-values --indigo-night{font-family:Spool;override-colors:0 #a2afff,1 #5a68dd}
+@font-palette-values --woad{font-family:Spool;override-colors:0 #1f6091,1 #90bde1}
+@font-palette-values --woad-night{font-family:Spool;override-colors:0 #8bbbdd,1 #417aa5}
+@font-palette-values --verdigris{font-family:Spool;override-colors:0 #1a7263,1 #8ec5b7}
+@font-palette-values --verdigris-night{font-family:Spool;override-colors:0 #7cc7b5,1 #368475}
+@font-palette-values --cochineal{font-family:Spool;override-colors:0 #b3284f,1 #f996aa}
+@font-palette-values --cochineal-night{font-family:Spool;override-colors:0 #eba0b3,1 #bb4565}
+@font-palette-values --walnut{font-family:Spool;override-colors:0 #80543a,1 #d2af9b}
+@font-palette-values --walnut-night{font-family:Spool;override-colors:0 #d3b29c,1 #936a52}
+@font-palette-values --graphite{font-family:Spool;override-colors:0 #465064,1 #afb8c8}
+@font-palette-values --graphite-night{font-family:Spool;override-colors:0 #b7bfce,1 #6b7588}
+[data-dye=indigo]{--dye:#3f4bd1}
 [data-dye=woad]{--dye:#2a6d9c}
 [data-dye=verdigris]{--dye:#1f7969}
 [data-dye=cochineal]{--dye:#b8315a}

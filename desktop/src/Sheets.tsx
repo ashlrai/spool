@@ -28,7 +28,7 @@ function NodeDetail({app,id,report}:{app:App;id:string;report:TopologyReport}){
   if(!node)return null
   const host=row?.kind==='computer',mode=row?.mode??'idle',{remaining_bps:left,reset_at:end,observed_at:seen}=node
   const facts=[left!=null&&node.state!=='stale'&&percent(left/100)+' left',end&&(node.kind==='account'?'Ends in ':'Resets in ')+until(end,app.now),seen&&'Seen '+elapsed(seen,app.now).toLowerCase()].filter(Boolean)
-  return <Modal app={app} title={row?.name??node.label}>
+  return <Modal app={app} own title={row?.name??node.label}>
     <div className="body">
       <div className="between"><span className="inlineName">{row?<RowMark row={row}/>:<Brand id={node.provider||node.label} size={20}/>}{row?kinds[row.kind]:pretty(node.kind)}{row?.host&&' on '+hostIn(row.host)}</span>
         {row&&<span className={'status '+tones[mode]}><Dot tone={tones[mode]}/>{row.state}</span>}</div>
@@ -50,14 +50,14 @@ function SignIn({app,provider,host}:{app:App;provider?:string|null;host?:string|
 }
 function AgentDetail({app,id,report}:{app:App;id:string;report?:TopologyReport|null}){
   const s=app.snapshot!, w=s.workers[id]
-  if(!w)return s.disabled_workers[id]?<Modal app={app} title={workerName(id)}><div className="body"><p>Turned off in the pool file. Remove <code>"disabled": true</code> from <code>{id}</code> there to use it again.</p>
+  if(!w)return s.disabled_workers[id]?<Modal app={app} own title={workerName(id)}><div className="body"><p>Turned off in the pool file. Remove <code>"disabled": true</code> from <code>{id}</code> there to use it again.</p>
     <Ties app={app} id={'worker:'+id} report={report}/></div></Modal>:<Modal app={app} title="Agent unavailable"><p className="body">Reopen the pool to see its current agents.</p></Modal>
   const jobs=currentJobs(s).filter(j=>j.writer===id)
   // The route of an agent alone, with its own name, says nothing new.
   const routes=Object.entries(s.actions).filter(([name,a])=>(a.readers.length||name!==id)&&(a.writer===id||a.readers.includes(id)))
   const row=inventory(s,null).find(r=>r.worker===id)!,g=s.groups[w.group],near=Object.keys(s.workers).filter(k=>k!==id&&s.workers[k].group===w.group)
   const capabilities=otherCapabilities(w),[reason,help]=why(s,id,w),own=ownLimit(g),now=jobsOf(s,id)
-  return <Modal app={app} title={workerName(id)}>
+  return <Modal app={app} own title={workerName(id)}>
     <div className="body">
       <div className="between"><span className="inlineName"><WorkerMark id={id} size={22}/>{kinds[row.kind]} on {hostIn(row.host!)}</span><span className="inlineName"><State id={id} s={s}/><Switch name={workerName(id)} on={!w.off} run={on=>void app.turn(id,on)}/></span></div>
       {w.off?<p className="hint">Turned off on this computer. It finishes what it is doing and gets no new work.</p>:
@@ -131,7 +131,7 @@ function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:st
   })
   const community=details?.family==='community-pace'||j.id.startsWith('community-')
   const s=app.snapshot!, says=jobSays(s,j), why=named(j.why??'',s)
-  return <Modal app={app} title={jobName(j.id)} wide>
+  return <Modal app={app} own title={jobName(j.id)} wide>
     <div className="body">
       <div className="jobMeta"><Status state={j.status}/>
         {j.calling?<><WorkerNames ids={j.calling.workers}/><span>{j.calling.role==='reader'?'reviewing':'writing'}, attempt {j.calling.step}, {duration(app.now-j.calling.at)}</span></>:
@@ -184,7 +184,7 @@ function ChallengeDetail({app,challenge:c}:{app:App;challenge:Challenge}){
     const item=await app.call<Case>({op:'demo',challenge:c.id})
     app.open({type:'case',item})
   })
-  return <Modal app={app} title={c.title}>
+  return <Modal app={app} own title={c.title}>
     <div className="body">
       <p className="statement">{c.description}</p>
       <div className="hint">{c.goal}</div>
@@ -292,7 +292,7 @@ export function Sheets({app,sheet}:{app:App;sheet:Sheet}){
     case 'case':return <CaseDetail app={app} item={sheet.item} job={sheet.job}/>
     case 'challenge':return <ChallengeDetail app={app} challenge={sheet.challenge}/>
     case 'command':return <CommandMenu app={app}/>
-    case 'trace':return <Modal app={app} title={runName(sheet.run)} wide><div className="body"><TraceView app={app} run={sheet.run} focus={sheet.call}/></div></Modal>
+    case 'trace':return <Modal app={app} own title={runName(sheet.run)} wide><div className="body"><TraceView app={app} run={sheet.run} focus={sheet.call}/></div></Modal>
     case 'job':{
       const job=app.snapshot?.queue.jobs.find(j=>j.id===sheet.id)
       return job?<JobSheet app={app} job={job} diff={!!sheet.diff} focus={sheet.call}/>:<Modal app={app} title="Missing job"><p className="body">This job is missing from the latest queue receipt.</p></Modal>

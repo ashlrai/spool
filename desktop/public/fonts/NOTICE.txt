@@ -1,0 +1,15 @@
+Fonts in Spool
+
+  spool.woff2             Spool's own letters, made by brand/type.py
+  hanken-grotesk.woff2    Hanken Grotesk, changed as described below
+
+Hanken Grotesk is licensed under the SIL Open Font License 1.1, Copyright
+2021 The Hanken Grotesk Project Authors. See LICENSE-HankenGrotesk.txt.
+
+Source   ofl/hankengrotesk/HankenGrotesk[wght].ttf, version 3.013, from
+         https://github.com/google/fonts/tree/f7994199ffbeca6b96a96d252c381ff08938dc1b
+Project  https://github.com/marcologous/hanken-grotesk
+
+What is different here: it has only Latin and Latin Extended and the
+weights 400 to 700, no hints, and 952 units to the em instead of 1000, so
+the same size draws 5 percent larger. The letters are unchanged.
