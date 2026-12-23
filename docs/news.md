@@ -178,7 +178,8 @@ Spool rejects changes to other locked packages and runs the project's
 suite with `pipenv run python -m pytest`. A failed run or a run with no
 passing tests yields no patch. Use this only if you trust the project's
 tests. The report suggests removing or replacing the dependency if OSV
-lists no fix and says reachability is unknown.
+lists no fix and says reachability is unknown. To propose or publish passing
+patches, see [Improve](improve.md#propose-tested-npm-repairs).
 
 ## Test RubyGems repairs
 
@@ -199,6 +200,7 @@ gem home. Spool rejects changes to any other locked gem and runs
 command fails or does not report at least one passing Minitest test. Run this
 only if you trust the project's Gemfile and tests. The report suggests removing
 or replacing the gem if OSV lists no fix and says reachability is unknown.
+To propose or publish passing patches, see [Improve](improve.md#propose-tested-npm-repairs).
 
 ## Have it read for you
 

@@ -494,7 +494,7 @@ fn app(cli: Cli) -> Result<Value> {
             let person = std::io::IsTerminal::is_terminal(&std::io::stdout()) && !cli.json;
             return checks::run(options, &cli.pool, person);
         }
-        Command::Hands(ref options) if options.computer_only()? => return hands::computer_status(),
+        Command::Hands(ref options) if options.computer_only()? => return options.run_computer(),
         Command::Away => return checks::serve(),
         Command::Vault { action } => return vault::run(action, &cli.pool),
         Command::Account { action } => return accounts::run(action),
@@ -606,9 +606,13 @@ fn app(cli: Cli) -> Result<Value> {
             patch::emit(state, mission, id)?;
             return Ok(Value::Null);
         }
-        Command::Trace(trace::Options { id: Some(id), .. }) => {
+        Command::Trace(trace::Options {
+            id: Some(id),
+            hands_outcomes,
+            ..
+        }) => {
             let person = std::io::IsTerminal::is_terminal(&std::io::stdout()) && !cli.json;
-            trace::print(state, id, person)?;
+            trace::print(state, id, *hands_outcomes, person)?;
             return Ok(Value::Null);
         }
         Command::Status(overview::Options { id: Some(id), .. }) => {

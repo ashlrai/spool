@@ -126,8 +126,14 @@ enum Command {
     Do(Verb),
     /// Give one agent the same verbs as tools, over MCP stdio.
     Serve,
-    /// Stop the hands of every agent at once.
-    Stop,
+    /// Stop the hands of every agent on one computer.
+    Stop {
+        /// Stop Hands on one enabled SSH peer instead of this computer.
+        #[arg(long)]
+        host: Option<String>,
+        #[arg(long, hide = true, conflicts_with = "host")]
+        computer_only: bool,
+    },
     /// Let agents use their hands again.
     Resume,
     /// Show what macOS allows and which apps each worker may use.
@@ -497,7 +503,11 @@ impl Hands {
         for (key, text) in more {
             detail[*key] = json!(text);
         }
-        let line = json!({"at":now(),"event":"hands","detail":detail});
+        self.write_note("hands", detail)
+    }
+
+    fn write_note(&self, event: &str, detail: Value) -> Result<()> {
+        let line = json!({"at":now(),"event":event,"detail":detail});
         let mut file = File::options()
             .read(true)
             .append(true)
@@ -559,11 +569,20 @@ impl Hands {
                 used.push(("item", quote(item, 80)));
             }
             self.note(what, &app.name, &used)?;
-            let answer = match verb {
-                Verb::Type { text, .. } => self.fill(&before, line, text)?,
+            let (answer, changed) = match verb {
+                Verb::Type { text, .. } => {
+                    let (answer, changed) = self.fill(&before, line, text)?;
+                    (answer, Some(changed))
+                }
                 Verb::Press { item, .. } => self.press(&before, line, item.as_deref(), &app)?,
                 _ => unreachable!(),
             };
+            if let Some(changed) = changed {
+                self.write_note(
+                    "hands_result",
+                    json!({"worker":self.worker,"did":what,"app":app.name,"changed":changed}),
+                )?;
+            }
             return Ok((answer, None));
         }
         self.note(what, &app.name, &[])?;
@@ -710,7 +729,7 @@ impl Hands {
         line: &Line,
         item: Option<&str>,
         app: &App,
-    ) -> Result<String> {
+    ) -> Result<(String, Option<bool>)> {
         let part = &line.part;
         let mut answer = String::new();
         if part.popup() || item.is_some() {
@@ -719,7 +738,7 @@ impl Hands {
                 Menu::Missing if item.is_none() => (),
                 Menu::Missing => answer += "No menu opened in time, so nothing was chosen.\n",
                 Menu::Closed(choices) => match item {
-                    None => return Ok(choices),
+                    None => return Ok((choices, None)),
                     Some(item) => bail!("{} is not in this menu.\n{choices}", quote(item, 80)),
                 },
             }
@@ -731,7 +750,11 @@ impl Hands {
             };
             self.desk()?.act(part.at, &act)?;
         }
-        Ok(answer + &before.changes(&self.settle(Some(before), SLOW)?))
+        let after = self.settle(Some(before), SLOW)?;
+        Ok((
+            answer + &before.changes(&after),
+            Some(after.quit || !before.same(&after)),
+        ))
     }
 
     /// Select a row and look again. The menu of a list is about every row that
@@ -826,7 +849,7 @@ impl Hands {
         )))
     }
 
-    fn fill(&mut self, before: &View, line: &Line, text: &str) -> Result<String> {
+    fn fill(&mut self, before: &View, line: &Line, text: &str) -> Result<(String, bool)> {
         let part = &line.part;
         let act = if part.takes_number() {
             // "nan" and "inf" are numbers for a program, but no place on a slider.
@@ -852,7 +875,7 @@ impl Hands {
                 answer += "The field holds something else than what you typed.\n";
             }
         }
-        Ok(answer)
+        Ok((answer, after.quit || !before.same(&after)))
     }
 
     fn wait(&mut self, text: &str, gone: bool, seconds: u64) -> Result<String> {
@@ -931,11 +954,16 @@ pub fn stopped(shared: &Path) -> Result<bool> {
 
 /// What agents did with apps in one run, oldest first.
 pub fn record(run: &Path) -> Vec<Value> {
+    playback(run, false)
+}
+
+pub fn playback(run: &Path, outcomes: bool) -> Vec<Value> {
     let text = fs::read(run.join("hands.jsonl")).unwrap_or_default();
     // Half a character in a torn line must not hide the other lines.
     let text = String::from_utf8_lossy(&text);
     text.lines()
-        .filter_map(|l| serde_json::from_str(l).ok())
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|event| outcomes || event["event"] != "hands_result")
         .collect()
 }
 
@@ -965,29 +993,75 @@ impl Options {
             Command::Status {
                 computer_only: true,
                 ..
+            } | Command::Stop {
+                computer_only: true,
+                ..
             }
         );
-        ensure!(
-            !only
-                || (self.through.is_none()
-                    && self.worker.is_none()
-                    && self.run.is_none()
-                    && self.copy.is_none()
-                    && self.shared.is_none()),
-            "--computer-only does not take worker, run or folder options"
-        );
+        if only {
+            self.computer_scope("--computer-only")?;
+        }
         Ok(only)
+    }
+
+    fn computer_scope(&self, flag: &str) -> Result<()> {
+        ensure!(
+            self.through.is_none()
+                && self.worker.is_none()
+                && self.run.is_none()
+                && self.copy.is_none()
+                && self.shared.is_none(),
+            "{flag} does not take worker, run or folder options"
+        );
+        Ok(())
+    }
+
+    pub fn run_computer(&self) -> Result<Value> {
+        let shared = home()?;
+        if matches!(self.command, Command::Stop { .. }) {
+            stop_on(&shared)?;
+            Ok(json!(StopReceipt {
+                version: 1,
+                stopped: stopped(&shared)?,
+            }))
+        } else {
+            Ok(json!(readiness(&shared)?))
+        }
     }
 }
 
-pub fn computer_status() -> Result<Value> {
-    Ok(json!(readiness(&home()?)?))
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StopReceipt {
+    version: u32,
+    stopped: bool,
 }
 
-fn peer_status(pool: &Path, host: &str) -> Result<Value> {
+fn stop_on(shared: &Path) -> Result<()> {
+    fs::create_dir_all(shared)?;
+    match File::options()
+        .write(true)
+        .create_new(true)
+        .open(shared.join(STOP))
+    {
+        Ok(_) => (),
+        Err(why) if why.kind() == std::io::ErrorKind::AlreadyExists => {
+            ensure!(stopped(shared)?, "Could not set the Hands stop marker");
+        }
+        Err(why) => return Err(why.into()),
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum PeerCommand {
+    Status,
+    Stop,
+}
+
+fn peer_call(pool: &Pool, host: &str, command: PeerCommand) -> Result<Vec<u8>> {
     ssh_alias(host)?;
-    let pool: Pool = read(pool)?;
-    fleet::allowed(&pool, host)?;
+    fleet::allowed(pool, host)?;
     let mut argv = transport::ssh(host);
     argv.splice(
         1..1,
@@ -998,7 +1072,17 @@ fn peer_status(pool: &Path, host: &str) -> Result<Value> {
         ]
         .map(String::from),
     );
-    argv.push(r#"exec "$HOME/.local/bin/spool" --json hands status --computer-only"#.into());
+    let (remote, failure) = match command {
+        PeerCommand::Status => (
+            r#"exec "$HOME/.local/bin/spool" --json hands status --computer-only"#,
+            format!("Could not check Hands on {host}"),
+        ),
+        PeerCommand::Stop => (
+            r#"exec "$HOME/.local/bin/spool" --json hands stop --computer-only"#,
+            format!("Could not confirm that Hands stopped on {host}"),
+        ),
+    };
+    argv.push(remote.into());
     let out = transport::invoke(
         &argv,
         &std::env::temp_dir(),
@@ -1007,13 +1091,19 @@ fn peer_status(pool: &Path, host: &str) -> Result<Value> {
         4096,
         &transport::SSH_ENV.map(String::from),
     )
-    .with_context(|| format!("Could not check Hands on {host}"))?;
+    .with_context(|| failure.clone())?;
     ensure!(
         out.success,
-        "Could not check Hands on {host}. Check SSH and install the current Spool CLI there."
+        "{failure}. Check SSH and install the current Spool CLI there."
     );
+    Ok(out.stdout)
+}
+
+fn peer_status(pool: &Path, host: &str) -> Result<Value> {
+    let pool: Pool = read(pool)?;
+    let reply = peer_call(&pool, host, PeerCommand::Status)?;
     let status: Readiness =
-        transport::object(&out.stdout).context("Expected a Hands status from the peer")?;
+        transport::object(&reply).context("Expected a Hands status from the peer")?;
     ensure!(
         status.version == 1
             && !status.macos.is_empty()
@@ -1032,7 +1122,27 @@ fn peer_status(pool: &Path, host: &str) -> Result<Value> {
     Ok(report)
 }
 
+fn peer_stop(pool: &Path, host: &str) -> Result<Value> {
+    let reply = peer_call(&read(pool)?, host, PeerCommand::Stop)?;
+    let receipt: StopReceipt = transport::object(&reply)
+        .with_context(|| format!("Could not confirm that Hands stopped on {host}"))?;
+    ensure!(
+        receipt.version == 1 && receipt.stopped,
+        "Could not confirm that Hands stopped on {host}"
+    );
+    Ok(json!({"version":receipt.version,"host":host,"stopped":receipt.stopped}))
+}
+
 pub fn run(options: Options, pool: &Path, state: &Path) -> Result<Value> {
+    if let Command::Stop {
+        host: Some(host), ..
+    } = &options.command
+    {
+        options.computer_scope("--host")?;
+        if host != fleet::LOCAL {
+            return peer_stop(pool, host);
+        }
+    }
     if let Command::Status {
         host: Some(host), ..
     } = &options.command
@@ -1068,10 +1178,7 @@ pub fn run(options: Options, pool: &Path, state: &Path) -> Result<Value> {
             return Ok(Value::Null);
         }
         (_, Some(_)) => bail!("An agent can only see, press, type, open, wait, picture and close."),
-        (Command::Stop, None) => {
-            fs::create_dir_all(&shared)?;
-            fs::write(&stop, "")?;
-        }
+        (Command::Stop { .. }, None) => stop_on(&shared)?,
         (Command::Resume, None) if stopped(&shared)? => fs::remove_file(&stop)?,
         (Command::Resume | Command::Status { .. }, None) => (),
     }

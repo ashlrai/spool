@@ -306,6 +306,115 @@ fn computer_only_status_needs_no_pool_and_reports_no_workers() {
 }
 
 #[test]
+fn the_operator_can_stop_only_the_named_peer_without_a_peer_pool() {
+    let project = Project::new();
+    let root = project.path();
+    let pool_file = root.join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&pool_file).unwrap()).unwrap();
+    let mut peer = pool["resources"]["plain"].clone();
+    peer["host"] = json!("desk.invalid");
+    pool["resources"]["peer"] = peer.clone();
+    peer["host"] = json!("off.invalid");
+    peer["disabled"] = json!(true);
+    pool["resources"]["off"] = peer;
+    fs::write(pool_file, pool.to_string()).unwrap();
+
+    let remote = root.join("remote");
+    fs::create_dir_all(remote.join(".local/bin")).unwrap();
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_spool"), remote.join(".local/bin/spool"))
+        .unwrap();
+    let ssh = root.join("ssh");
+    fs::write(
+        &ssh,
+        r#"#!/bin/sh
+set -eu
+touch "$HOME/connected"
+if read -r input; then exit 2; fi
+if test -f "$HOME/unavailable"; then exit 255; fi
+if test -f "$HOME/reply"; then exec cat "$HOME/reply"; fi
+while test "$1" != --; do shift; done
+shift
+test "$1" = desk.invalid
+shift
+test "$#" = 1
+case "$1" in
+  'exec "$HOME/.local/bin/spool" --json hands stop --computer-only'|\
+  'exec "$HOME/.local/bin/spool" --json hands status --computer-only') ;;
+  *) exit 2 ;;
+esac
+cd "$HOME/remote"
+exec env -i "HOME=$PWD" "PATH=$PATH" /bin/sh -c "$1"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(ssh, fs::Permissions::from_mode(0o700)).unwrap();
+    let path = env::join_paths(
+        [root.to_owned()]
+            .into_iter()
+            .chain(env::split_paths(&env::var_os("PATH").unwrap_or_default())),
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(root)
+            .env("HOME", root)
+            .env("XDG_CONFIG_HOME", root.join("config"))
+            .env("PATH", &path)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let answer = |args: &[&str]| {
+        let out = run(args);
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let denied = |args: &[&str], message: &str| {
+        let out = run(args);
+        assert!(!out.status.success());
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(error.contains(message), "{error}");
+    };
+    for host in ["missing.invalid", "off.invalid"] {
+        denied(&["hands", "stop", "--host", host], "enabled SSH alias");
+    }
+    denied(
+        &["hands", "stop", "--host", "me@desk.invalid"],
+        "use an SSH config alias",
+    );
+    denied(
+        &["hands", "--through", ".", "stop", "--host", "desk.invalid"],
+        "--host does not take worker, run or folder options",
+    );
+    denied(
+        &["hands", "resume", "--host", "desk.invalid"],
+        "unexpected argument",
+    );
+    assert!(!root.join("connected").exists());
+    let stop = ["hands", "stop", "--host", "desk.invalid"];
+    let status = ["hands", "status", "--host", "desk.invalid"];
+    let marker = remote.join(".config/spool/hands.stop");
+    assert_eq!(answer(&status)["stopped"], false);
+    assert_eq!(
+        answer(&stop),
+        json!({"version":1,"host":"desk.invalid","stopped":true})
+    );
+    assert!(marker.is_file());
+    assert_eq!(answer(&status)["stopped"], true);
+    assert_eq!(answer(&["hands", "status"])["stopped"], false);
+
+    fs::write(&marker, "existing marker").unwrap();
+    assert_eq!(answer(&stop)["stopped"], true);
+    assert_eq!(fs::read_to_string(marker).unwrap(), "existing marker");
+    for reply in ["", r#"{"version":1,"stopped":false}"#] {
+        fs::write(root.join("reply"), reply).unwrap();
+        denied(&stop, "Could not confirm that Hands stopped");
+    }
+    fs::write(root.join("unavailable"), "").unwrap();
+    denied(&stop, "Could not confirm that Hands stopped");
+}
+
+#[test]
 fn a_request_that_is_too_long_gets_one_answer() {
     let project = Project::new();
     let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
@@ -451,6 +560,36 @@ fn a_refusal_on_the_command_line_is_plain_text() {
         see("nobody").2,
         "unknown worker nobody. Run spool hands status to see who may use apps.\n"
     );
+}
+
+#[test]
+fn only_requested_playback_includes_hands_outcomes() {
+    let project = Project::new();
+    project.run("maker");
+    let outcomes = ["trace", "maker", "--hands-outcomes"];
+    let (code, trace, why) = project.spool(&outcomes);
+    assert_eq!(code, 0, "{why}");
+    assert!(!trace.contains("hands_result"));
+    let result = json!({"at":1,"event":"hands_result",
+        "detail":{"worker":"maker","app":"Demo","did":"press","changed":false}});
+    let mut log = fs::File::options()
+        .append(true)
+        .open(project.path().join(".spool/runs/maker/hands.jsonl"))
+        .unwrap();
+    writeln!(log, "{result}").unwrap();
+    let (code, trace, why) = project.spool(&outcomes);
+    assert_eq!(code, 0, "{why}");
+    assert!(
+        trace
+            .lines()
+            .any(|l| serde_json::from_str::<Value>(l).unwrap() == result)
+    );
+    let (code, trace, why) = project.spool(&["trace", "maker"]);
+    assert_eq!(code, 0, "{why}");
+    assert!(!trace.contains("hands_result"));
+    let (code, _, why) = project.spool(&["trace", "--hands-outcomes"]);
+    assert_ne!(code, 0);
+    assert!(why.contains("<ID>"), "{why}");
 }
 
 #[test]
