@@ -681,7 +681,7 @@ function own(id, g, users) {
   return {
     name: users.length > 1 ? meter(id).name : workerName(users[0].id), share: none ? undefined : g.remaining * 100 / g.limit,
     value: none ? 'No limit set' : number(g.remaining), rest: !none && ' of ' + number(g.limit) + ' left',
-    when: !none && 'Spool’s own limit' + (g.expires_at ? ', ends in ' + duration(g.expires_at - now()) : ''),
+    when: !none && 'Your limit for Spool' + (g.expires_at ? ', ends in ' + duration(g.expires_at - now()) : ''),
     why: users[0].billing !== 'local' && 'Nothing reads the plan itself yet.',
   }
 }
