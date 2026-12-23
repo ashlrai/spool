@@ -247,7 +247,8 @@ spool credit anthropic --left 180 --of 200 --ends 2030-01-20 --monthly \
 ```
 
 - `--ends` is the last day. Spool stops when that day begins in UTC, which can be more than
-  a day before the credit ends. For the exact time, write it in UNIX seconds. If there are several credits, name the one that ends first.
+  a day before the credit ends. For the exact time, write it in UNIX seconds. If there are
+  several credits, name the one that ends first.
 - `--monthly` says that a new one comes when this one ends. Then its row in the pool says so,
   until you enter it.
 - `--blocked-until` is for a page that says you reached a limit of the organization. Until

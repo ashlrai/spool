@@ -7,7 +7,8 @@ use std::{
 };
 
 const DAY: u64 = 86_400;
-/// What the file `used` says goes where the worker of the API tells its tokens.
+/// What the file `used` says goes where the worker of the API tells its tokens. It gets
+/// the job wrong once if there is a file `wrong`.
 const WORKER: &str = r#"
 import json, sys
 from pathlib import Path
@@ -16,7 +17,10 @@ assert json.load(sys.stdin)["role"] == "writer"
 with (root / "calls").open("a") as log:
     print("call", file=log)
 print((root / "used").read_text(), file=sys.stderr)
-print(json.dumps(dict(brief="done", edits=dict(code="fixed"))))
+wrong = root / "wrong"
+code = "wrong" if wrong.exists() else "fixed"
+wrong.unlink(missing_ok=True)
+print(json.dumps(dict(brief="done", edits=dict(code=code))))
 "#;
 
 struct Fixture(tempfile::TempDir);
@@ -96,6 +100,20 @@ impl Fixture {
 
     fn run(&self, id: &str) -> (bool, Value) {
         self.cli(&["run", "mission.json", "--id", id, "--all-in"])
+    }
+
+    /// Beside the credit a plan with so many calls, which ends sooner.
+    fn plan(&self, calls: u64) {
+        let file = self.0.path().join("pool.json");
+        let mut pool: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        pool["windows"]["week"] =
+            json!({"kind":"expires","limit":calls,"expires_at":now() + 3 * DAY});
+        pool["groups"]["plan"] =
+            json!({"billing":"subscription","slots":1,"limit":100,"windows":["week"]});
+        pool["resources"]["plan"] = pool["resources"]["api"].clone();
+        pool["resources"]["plan"]["group"] = json!("plan");
+        pool["actions"]["plan"] = json!({"writer":"plan"});
+        fs::write(file, pool.to_string()).unwrap();
     }
 
     fn left(&self) -> u64 {
@@ -192,16 +210,7 @@ fn what_cannot_be_a_credit_is_refused() {
 #[test]
 fn a_credit_gives_its_share_of_a_day_and_a_plan_with_more_time_goes_first() {
     let f = Fixture::new();
-    let root = f.0.path();
-    let mut pool: Value =
-        serde_json::from_slice(&fs::read(root.join("pool.json")).unwrap()).unwrap();
-    pool["windows"]["week"] = json!({"kind":"expires","limit":2,"expires_at":now() + 3 * DAY});
-    pool["groups"]["plan"] =
-        json!({"billing":"subscription","slots":1,"limit":100,"windows":["week"]});
-    pool["resources"]["plan"] = pool["resources"]["api"].clone();
-    pool["resources"]["plan"]["group"] = json!("plan");
-    pool["actions"]["plan"] = json!({"writer":"plan"});
-    fs::write(root.join("pool.json"), pool.to_string()).unwrap();
+    f.plan(2);
     // Of two dollars for 20 days, ten cents go on a day. This call costs 20.
     f.enter("2", now() + 20 * DAY, &[]);
     f.uses(json!([{"model":"claude-opus-5-6","input":1000,"output":10_000}]));
@@ -236,4 +245,31 @@ fn a_credit_gives_its_share_of_a_day_and_a_plan_with_more_time_goes_first() {
             .0
     );
     assert_eq!(f.calls(), 4);
+}
+
+#[test]
+fn a_credit_that_gave_its_share_gets_no_job_of_a_queue_and_no_second_try() {
+    let f = Fixture::new();
+    f.plan(3);
+    f.enter("2", now() + 20 * DAY, &[]);
+    f.uses(json!([{"model":"claude-opus-5-6","input":1000,"output":10_000}]));
+    // Somebody took the share of this day by hand.
+    let by_hand = ["run", "mission.json", "--id", "hand", "--action", "api"];
+    assert!(f.cli(&[&by_hand[..], &["--allow", "credit"]].concat()).0);
+    let left = f.left();
+    let file = f.0.path().join("mission.json");
+    let mut mission: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    mission["attempts"] = json!(2);
+    fs::write(&file, mission.to_string()).unwrap();
+    // A second try goes to somebody else, if one may take it.
+    fs::write(f.0.path().join("wrong"), "").unwrap();
+    let (fine, said) = f.run("twice");
+    assert!(fine, "{said}");
+    assert_eq!((f.left(), f.calls()), (left, 3));
+    for id in ["one", "two"] {
+        assert!(f.cli(&["queue", "add", "mission.json", "--id", id]).0);
+    }
+    f.cli(&["queue", "work", "--all-in"]);
+    // The plan had one call left. The other job waits.
+    assert_eq!((f.left(), f.calls()), (left, 4));
 }
