@@ -1752,6 +1752,27 @@ fn a_first_plan_prepares_node_packages_for_direct_js_tools() {
     assert_eq!(said["checks"][1]["first"], "npm ci");
 }
 
+#[test]
+fn a_first_plan_keeps_workflow_checks_that_pass_no_install() {
+    let repo = Repo::plain(&[(
+        ".github/workflows/ci.yml",
+        "steps:\n  - run: |\n      npx --no-install prettier --check .\n      \
+             pytest tests/test_install.py\n      pip install pytest\n",
+    )]);
+    let (ok, said) = repo.check(&["--write", "--list"]);
+    assert!(ok, "{said}");
+    assert_eq!(ids(&said), ["prettier", "pytest"]);
+    assert_eq!(
+        said["checks"][0]["runs"],
+        "npx --no-install prettier --check ."
+    );
+    assert_eq!(
+        said["checks"][1]["runs"],
+        "python3 -m pytest tests/test_install.py"
+    );
+    assert_eq!(said["left_out"], json!([]));
+}
+
 fn holding(repo: &Repo) {
     repo.write("hold.sh", &repo.hold());
 }

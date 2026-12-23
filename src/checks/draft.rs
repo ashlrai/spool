@@ -252,7 +252,7 @@ fn sounds(line: &str) -> bool {
     let first = line.split(' ').next().unwrap_or_default();
     let mut words = line.split(|c: char| !c.is_alphanumeric());
     !one_of(first, "test echo printf if elif for while [")
-        && !words.clone().any(|w| w == "install")
+        && !line.split(' ').any(|w| w == "install")
         && (words.any(|w| one_of(w, VERB)) || TOOLS.split('|').any(|tool| line.contains(tool)))
 }
 
