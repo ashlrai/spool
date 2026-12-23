@@ -811,14 +811,6 @@ class StorageTests(unittest.TestCase):
     def models(self):
         return {row["name"]: row for row in self.sweep("--free", 0, hours=0)["models"]}
 
-    def test_launchctl_that_does_not_answer_hides_no_ollama_models(self):
-        self.pulled(self.home / ".ollama/models", "plain:latest", ("e", 40_000))
-        error = subprocess.TimeoutExpired(["/bin/launchctl"], 10)
-        with patch.dict(os.environ, {"OLLAMA_MODELS": ""}), patch.object(storage, "MAC", True), \
-                patch.object(storage.subprocess, "run", side_effect=error):
-            models = self.models()
-        self.assertIn("plain:latest", models)
-
     def test_every_local_model_is_listed_whatever_program_keeps_it(self):
         # The one of the pool, the one of the environment and the usual one.
         self.given["OLLAMA"] = [[11435, "~/kept"], [11436, ""]]

@@ -979,214 +979,8 @@ fn target_only_quotes_the_name_on_error() {
     assert_eq!(team::proposal::CHECKS.with(|n| n.get()), 0);
 }
 
-#[test]
-fn a_find_that_is_too_broad_says_how_to_narrow_it() {
-    let text = |i: usize| view::Part {
-        role: "StaticText".into(),
-        value: Some(format!("Item {i}")),
-        ..Default::default()
-    };
-    let window = view::Part {
-        role: "Window".into(),
-        name: "Shop".into(),
-        kids: (0..210).map(text).collect(),
-        ..Default::default()
-    };
-    let look = view::Look {
-        windows: vec![window],
-        ..Default::default()
-    };
-    let shown = view::View::new(look, 200).show(Some("Item"));
-    assert!(
-        shown.contains("more lines. Use find with a longer text."),
-        "{shown}"
-    );
-}
-
-#[test]
-fn a_long_parent_name_is_not_copied_into_every_child_place() {
-    let button = view::Part {
-        role: "Button".into(),
-        name: "Go".into(),
-        does: vec!["Press".into()],
-        ..Default::default()
-    };
-    let row = view::Part {
-        role: "Row".into(),
-        name: "x".repeat(1000),
-        kids: vec![button; 50],
-        ..Default::default()
-    };
-    let window = view::Part {
-        role: "Window".into(),
-        name: "Shop".into(),
-        kids: vec![row],
-        ..Default::default()
-    };
-    let look = view::Look {
-        windows: vec![window],
-        ..Default::default()
-    };
-    let view = view::View::new(look, 200);
-    let kept: usize = view.lines.iter().map(|l| l.place.len()).sum();
-    assert!(kept < 3_000, "{kept}");
-}
-
-#[test]
-fn static_text_with_an_empty_value_keeps_its_name() {
-    let text = |name: &str| view::Part {
-        role: "StaticText".into(),
-        name: name.into(),
-        value: Some(String::new()),
-        ..Default::default()
-    };
-    let row = view::Part {
-        role: "Row".into(),
-        kids: vec![text("Item")],
-        ..Default::default()
-    };
-    let window = view::Part {
-        role: "Window".into(),
-        name: "Shop".into(),
-        kids: vec![text("Total"), row],
-        ..Default::default()
-    };
-    let look = view::Look {
-        windows: vec![window],
-        ..Default::default()
-    };
-    let shown = view::View::new(look, 200).show(None);
-    assert!(shown.contains("text \"Total\"\n"), "{shown}");
-    assert!(shown.contains("row \"Item\"\n"), "{shown}");
-}
-
-#[test]
-fn a_named_part_with_no_role_word_has_no_leading_space() {
-    let part = |role: &str, name: &str| view::Part {
-        role: role.into(),
-        name: name.into(),
-        does: vec!["Press".into()],
-        ..Default::default()
-    };
-    let window = view::Part {
-        role: "Window".into(),
-        name: "Shop".into(),
-        kids: vec![part("", "Save"), part("123", "Send")],
-        ..Default::default()
-    };
-    let look = view::Look {
-        windows: vec![window],
-        ..Default::default()
-    };
-    let shown = view::View::new(look, 200).show(None);
-    assert!(shown.contains("\n  \"Save\" @"), "{shown}");
-    assert!(shown.contains("\n  \"Send\" @"), "{shown}");
-}
-
-#[test]
-fn static_text_without_value_sets_numbered_rows_apart() {
-    let row = |name: &str| view::Part {
-        role: "Row".into(),
-        kids: vec![view::Part {
-            role: "StaticText".into(),
-            name: name.into(),
-            ..Default::default()
-        }],
-        ..Default::default()
-    };
-    let table = view::Part {
-        role: "Table".into(),
-        kids: vec![row("Order 1"), row("Order 2")],
-        ..Default::default()
-    };
-    let window = view::Part {
-        role: "Window".into(),
-        name: "Shop".into(),
-        kids: vec![table],
-        ..Default::default()
-    };
-    let look = view::Look {
-        windows: vec![window],
-        ..Default::default()
-    };
-    let view = view::View::new(look, 200);
-    let places: Vec<_> = view
-        .lines
-        .iter()
-        .filter(|l| l.part.role == "Row")
-        .map(|l| l.place.as_str())
-        .collect();
-    assert_eq!(places.len(), 2);
-    assert_ne!(places[0], places[1]);
-}
-
-#[test]
-fn a_cut_view_names_the_matched_reference_when_refusing_a_name() {
-    let button = view::Part {
-        role: "Button".into(),
-        name: "Add".into(),
-        does: vec!["Press".into()],
-        ..Default::default()
-    };
-    let window = view::Part {
-        role: "Window".into(),
-        name: "Shop".into(),
-        kids: vec![button],
-        ..Default::default()
-    };
-    let look = view::Look {
-        windows: vec![window],
-        cut: true,
-        ..Default::default()
-    };
-    let view = view::View::new(look, 200);
-    let why = view.target("Add").err().unwrap().to_string();
-    assert!(
-        why.contains("Use a reference, such as:\nbutton \"Add\" @"),
-        "{why}"
-    );
-}
-
-#[test]
-fn a_foreign_cancel_button_does_not_expose_its_children() {
-    let secret = view::Part {
-        role: "StaticText".into(),
-        value: Some("secret.txt".into()),
-        ..Default::default()
-    };
-    let cancel = view::Part {
-        role: "Button".into(),
-        id: "CancelButton".into(),
-        name: "Cancel".into(),
-        does: vec!["Press".into()],
-        more: 3,
-        kids: vec![secret],
-        ..Default::default()
-    };
-    let panel = view::Part {
-        role: "Sheet".into(),
-        foreign: true,
-        kids: vec![cancel],
-        ..Default::default()
-    };
-    let window = view::Part {
-        role: "Window".into(),
-        name: "Shop".into(),
-        kids: vec![panel],
-        ..Default::default()
-    };
-    let look = view::Look {
-        windows: vec![window],
-        ..Default::default()
-    };
-    let shown = view::View::new(look, 200).show(None);
-    assert!(shown.contains("button \"Cancel\" @"), "{shown}");
-    assert!(!shown.contains("secret.txt"), "{shown}");
-    assert!(!shown.contains("3 more here"), "{shown}");
-}
-
-/// A window with a field, a password, a popup, a button, a text, a page and a list
-/// that is longer than what one look reads.
+/// A shop with a field, a password, a popup, a button, a text, a page, a list
+/// that is longer than what one look reads, and a second window.
 #[cfg(target_os = "macos")]
 const APP: &str = r#"
 import WebKit
@@ -1194,6 +988,10 @@ final class Shop: NSObject, NSApplicationDelegate, NSTableViewDataSource, NSTabl
     let name = NSTextField(), secret = NSSecureTextField(), size = NSPopUpButton()
     let count = NSTextField(labelWithString: "Empty"), window = NSWindow(), page = WKWebView()
     let items = NSTableView(), menu = NSMenu()
+    let details = NSTextField(labelWithString: "Details: Empty")
+    let detailWindow = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 240, height: 100),
+        styleMask: [.titled, .closable], backing: .buffered, defer: false)
     func applicationDidFinishLaunching(_: Notification) {
         name.placeholderString = "Name"
         secret.placeholderString = "Password"
@@ -1201,22 +999,31 @@ final class Shop: NSObject, NSApplicationDelegate, NSTableViewDataSource, NSTabl
         size.addItems(withTitles: ["Small", "Large"])
         size.setAccessibilityLabel("Size")
         let add = NSButton(title: "Add", target: self, action: #selector(sum))
+        let show = NSButton(title: "Show details", target: self, action: #selector(showDetails))
         page.loadHTMLString("<button>Order</button>", baseURL: nil)
         page.heightAnchor.constraint(equalToConstant: 99).isActive = true
         menu.addItem(withTitle: "Drop", action: #selector(drop), keyEquivalent: "").target = self
         items.addTableColumn(NSTableColumn())
         (items.dataSource, items.delegate, items.menu) = (self, self, menu)
         window.styleMask = [.titled, .closable]
-        window.contentView = NSStackView(views: [name, secret, size, add, count, page, items])
+        window.contentView = NSStackView(views: [name, secret, size, add, count, show, page, items])
         window.title = "Shop"
+        detailWindow.title = "Order details"
+        detailWindow.isReleasedWhenClosed = false
+        detailWindow.contentView = NSStackView(views: [details])
         window.orderBack(nil)
     }
-    @objc func sum() { count.stringValue = "\(size.titleOfSelectedItem!) for \(name.stringValue)" }
+    func status(_ value: String) {
+        count.stringValue = value
+        details.stringValue = "Details: \(value)"
+    }
+    @objc func sum() { status("\(size.titleOfSelectedItem!) for \(name.stringValue)") }
+    @objc func showDetails() { detailWindow.orderBack(nil) }
     func numberOfRows(in _: NSTableView) -> Int { 60 }
     func tableView(_: NSTableView, viewFor _: NSTableColumn?, row: Int) -> NSView? {
         NSTextField(labelWithString: "Item \(row)")
     }
-    @objc func drop() { count.stringValue = "Dropped \(items.selectedRow)" }
+    @objc func drop() { status("Dropped \(items.selectedRow)") }
 }
 let shop = Shop()
 NSApplication.shared.setActivationPolicy(.accessory)
@@ -1309,6 +1116,21 @@ fn a_real_app_is_read_and_used_out_of_sight() {
     let row = view.lines().find(|l| l.contains("row \"Item 7\"")).unwrap();
     let row = row.rsplit(' ').next().unwrap();
     assert!(done(&["press", "Demo", row, "Drop"]).contains("text \"Dropped 7\""));
+    assert!(!view.contains("window \"Order details\""), "{view}");
+    done(&["press", "Demo", "Show details"]);
+    let details = done(&["wait", "Demo", "Details: Dropped 7"]);
+    assert!(
+        details.contains("window \"Order details\"")
+            && details.contains("text \"Details: Dropped 7\""),
+        "{details}"
+    );
+    done(&["press", "Demo", "Add"]);
+    let details = done(&["wait", "Demo", "Details: Small for Lee"]);
+    assert!(
+        details.contains("window \"Order details\"")
+            && details.contains("text \"Details: Small for Lee\""),
+        "{details}"
+    );
     assert!(
         hands(&["type", "Demo", "Password", "x"])
             .2

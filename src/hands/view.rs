@@ -173,11 +173,9 @@ impl Part {
 
     /// What it is and what it is called.
     pub fn label(&self, longest: usize) -> String {
-        let word = self.word();
-        match (word.as_str(), self.name.as_str()) {
-            (_, "") => word,
-            ("", name) => quote(name, longest),
-            (_, name) => format!("{word} {}", quote(name, longest)),
+        match self.name.as_str() {
+            "" => self.word(),
+            name => format!("{} {}", self.word(), quote(name, longest)),
         }
     }
 
@@ -202,13 +200,6 @@ impl Part {
         self.label(longest) + &state + &marks
     }
 
-    fn text(&self) -> &str {
-        self.value
-            .as_deref()
-            .filter(|v| self.role == "StaticText" && !v.is_empty())
-            .unwrap_or(&self.name)
-    }
-
     /// The text inside, without what belongs to a control of its own.
     fn texts(kids: &[Part], to: &mut Vec<String>) {
         for kid in kids {
@@ -216,9 +207,9 @@ impl Part {
                 continue;
             }
             if kid.role == "StaticText" {
-                let text = kid.text();
-                if !text.is_empty() && !to.iter().any(|t| t == text) {
-                    to.push(text.into());
+                let text = kid.value.as_ref().unwrap_or(&kid.name);
+                if !text.is_empty() && !to.contains(text) {
+                    to.push(text.clone());
                 }
             } else if !kid.usable() {
                 Self::texts(&kid.kids, to);
@@ -231,13 +222,9 @@ impl Part {
         if self.foreign {
             return None;
         }
-        let own = if self.role == "StaticText" {
-            Some(self.text())
-        } else {
-            self.value.as_deref().filter(|_| self.takes_text())
-        };
-        own.filter(|t| !t.is_empty())
-            .or_else(|| self.kids.iter().find_map(Part::first))
+        let holds = self.role == "StaticText" || self.takes_text();
+        let own = self.value.as_deref().filter(|v| holds && !v.is_empty());
+        own.or_else(|| self.kids.iter().find_map(Part::first))
     }
 
     /// All that is called something in here. A list in it is left out, because
@@ -247,7 +234,8 @@ impl Part {
         if self.foreign || self.lists() || !buttons && self.role.ends_with("Button") {
             return;
         }
-        let text = self.text();
+        let text = self.value.as_deref().filter(|_| self.role == "StaticText");
+        let text = text.unwrap_or(&self.name);
         if !text.is_empty() {
             to.push(text);
         }
@@ -473,8 +461,6 @@ impl View {
             self.note(depth, text, String::new(), theirs);
             if let Some(mut cancel) = part.cancel() {
                 cancel.foreign = false;
-                cancel.kids.clear();
-                cancel.more = 0;
                 self.add(cancel, depth + 1, place, &[]);
             }
             return;
@@ -484,9 +470,7 @@ impl View {
             "ScrollBar" | "Splitter" | "Column" | "ValueIndicator" | "GrowArea" | "Ruler" => true,
             "MenuItem" => !part.choice(),
             "StaticText" => {
-                if let Some(value) = part.value.take().filter(|v| !v.is_empty()) {
-                    part.name = value;
-                }
+                part.name = part.value.take().unwrap_or(part.name);
                 part.name.is_empty() || said.contains(&part.name)
             }
             _ => ["ZoomButton", "FullScreenButton", "MinimizeButton"].contains(&part.kind.as_str()),
@@ -518,11 +502,6 @@ impl View {
                 // The titles of windows and pages are left out, because they
                 // change while the controls inside stay the same. So do numbers.
                 let name = part.name.replace(char::is_numeric, "");
-                let name = if name.len() > 32 {
-                    reference(&name)
-                } else {
-                    name
-                };
                 here += &format!("{} {name}", part.word());
             }
             let line = self.line(depth, here.clone(), part);
@@ -687,17 +666,12 @@ impl View {
             return "The app has quit.\n".into();
         }
         let lines = find.map_or_else(|| self.texts(), |text| self.matching(text));
-        let hint = if find.is_some() {
-            " Use find with a longer text."
-        } else {
-            " Use find to see them."
-        };
         let mut text = match (lines.is_empty(), find) {
             (true, Some(find)) => format!("Nothing here contains {}.\n", quote(find, 80)),
             (true, None) => "No window to read. The app may still be starting, or its window is \
                              on another desktop.\n"
                 .into(),
-            _ => list(&lines, "", hint),
+            _ => list(&lines, "", " Use find to see them."),
         };
         if find.is_none() && !self.titles.is_empty() {
             let titles: Vec<_> = self.titles.iter().map(|t| quote(t, 80)).collect();
@@ -747,9 +721,8 @@ impl View {
         );
         ensure!(
             !self.cut || target.starts_with('@'),
-            "Not all of the app was read, so more may be called {}. Use a reference, such as:\n{}",
-            name(),
-            line.text.trim()
+            "Not all of the app was read, so more may be called {}. Use a reference.",
+            name()
         );
         Ok(Some(line))
     }
