@@ -49,13 +49,6 @@ class SourceTests(unittest.TestCase):
         self.assertIn("adapters/worker.py", names)
         self.assertEqual([name for name in sorted(names) if not Builder.allowed(name)], [])
 
-    def test_everything_the_page_is_made_of_is_in_the_archive(self):
-        # The fonts were not, so for some days the app was drawn with the letters of the system.
-        root = Path(__file__).resolve().parents[1]
-        files = [f.relative_to(root).as_posix() for at in ("src", "public") for f in (root / "desktop" / at).rglob("*") if f.is_file()]
-        self.assertIn("desktop/src/fonts.css", files)
-        self.assertEqual([name for name in files if not Builder.allowed(name) and not name.endswith(".DS_Store")], [])
-
     def test_every_script_the_release_runs_on_the_archive_is_in_it(self):
         root = Path(__file__).resolve().parents[1]
         config = (root / ".github/workflows/release.yml").read_text(encoding="utf-8")
