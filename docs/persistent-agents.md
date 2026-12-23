@@ -1,7 +1,7 @@
 # Work with persistent agents
 
 A dot, a Claude Duet, a Grok Bot and a Devin Bot each have a computer of their own and go on
-while you are away. They do not know of each other. With Spool they work on one project
+while you are away. They do not know of each other. With Spool they can work on one project
 together: each takes jobs from the same list of issues, and each change has to pass the same
 checks, whoever wrote it.
 
