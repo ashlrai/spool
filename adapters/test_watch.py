@@ -674,6 +674,24 @@ class WatchTests(unittest.TestCase):
             self.assertEqual(self.once(code=2)[0]["event"], "refused")
         self.assertFalse(self.calls.exists())
 
+    def test_invalid_mission_file_path_is_named(self):
+        spec = json.loads(self.mission.read_text())
+        for name in ("../guard.py", ".git/index", str(self.guard), "./a b", "a//b"):
+            with self.subTest(name=name):
+                self.mission.write_text(json.dumps(dict(spec, files=[name])))
+                (refusal,) = self.once(code=2)
+                self.assertEqual(
+                    refusal,
+                    dict(
+                        version=1,
+                        event="refused",
+                        reason="invalid",
+                        component="mission",
+                        action="correct its JSON or version, then restart watch",
+                    ),
+                )
+        self.assertFalse(self.calls.exists())
+
     def test_source_root_cannot_reach_git_metadata(self):
         spec = json.loads(self.mission.read_text())
         git = self.root / ".git"

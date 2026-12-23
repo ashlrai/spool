@@ -160,7 +160,8 @@ class Mission:
         self.dirs = []
         seen_dirs = {self.root}
         for name in files:
-            require(all(p.lower() not in ("", ".", "..", ".git") for p in name.split("/")))
+            if not all(p.lower() not in ("", ".", "..", ".git") for p in name.split("/")):
+                raise Refused("invalid", "mission")
             path = self.root / name
             self.sources.append(path)
             parent = path.parent
