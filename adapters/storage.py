@@ -393,6 +393,8 @@ class Storage:
         if row.build and row.quiet and not moved:
             row.used = max(row.used, laid(path))
         row.active = busy is None or row.key in busy
+        if moved and row.active:
+            return
         stack, once = [path] if stat.S_ISDIR(top.st_mode) else [], set()
         while stack:
             if time.monotonic() >= self.end:
@@ -416,6 +418,8 @@ class Storage:
                             row.used = max(row.used, s.st_atime)
                     row.used = max(row.used, s.st_mtime, s.st_ctime)
                     row.active = row.active or key(s) in busy
+                    if moved and row.active:
+                        return
                     if s.st_nlink > 1 and not folder:
                         if s.st_ino in once:
                             continue
@@ -586,8 +590,11 @@ class Storage:
                 os.unlink(name + ".json")
             patiently(os.rename, name, aside)
             try:
-                self.measure(row, aside, opened(), moved=True)
-                if row.active or row.key != was[0] or row.used > was[1] or not row.fits(aside):
+                busy = opened()
+                if busy is None or not row.fits(aside):
+                    raise PermissionError(name)
+                self.measure(row, aside, busy, moved=True)
+                if row.active or row.key != was[0] or row.used > was[1]:
                     raise PermissionError(name)
             except OSError:
                 if not os.path.lexists(name):

@@ -645,6 +645,24 @@ class StorageTests(unittest.TestCase):
             self.assertIsNone(self.opened(), "this program itself has to be on the list")
         self.assertTrue((folder / storage.TAG).exists() and (work / "t/output").exists())
 
+    def test_a_folder_that_cannot_go_is_not_walked_again_during_removal(self):
+        folder = self.target()
+        for n in range(10):
+            self.file(folder / f"debug/deps/crate_{n}/lib.rlib")
+        told, row = self.seen(folder)
+        scanned = []
+        scandir = os.scandir
+
+        def counting(path):
+            scanned.append(path)
+            return scandir(path)
+
+        for busy in (None, {row.key}):
+            with patch.object(storage, "opened", return_value=busy), patch.object(storage.os, "scandir", counting):
+                self.assertEqual(told.remove(row), 0)
+        self.assertEqual(len(scanned), 0)
+        self.assertTrue((folder / "debug/deps/crate_0/lib.rlib").exists())
+
     def test_malformed_lsof_output_is_treated_as_unknown(self):
         for output in (b"\n", b"p1\nDnothex\ni2\n"):
             run = storage.subprocess.CompletedProcess([], 0, stdout=output)
