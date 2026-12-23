@@ -142,7 +142,11 @@ pub(crate) fn take(cores: Option<usize>) -> Turn {
             // Without a place for the locks, the work still has to be done.
             locks = turn.unwrap_or_default();
         }
-        MINE.set(cores.clamp(1, jobs()));
+        MINE.set(if locks.is_empty() {
+            cores.clamp(1, jobs())
+        } else {
+            locks.len()
+        });
     }
     Turn {
         before,

@@ -284,3 +284,19 @@ fn falsy_ci_env_still_gives_way_and_waits_for_shared_cores() {
     let start = format!("check 1 {}", nice().max(5));
     assert_eq!(place.log(), [&*start, "end", &*start, "end"]);
 }
+
+#[test]
+fn a_shared_check_only_gets_the_cores_it_locked() {
+    let place = Place::new();
+    let check = [NOTE, "echo end >> \"$LOG\""].concat();
+    let groups = json!([{"id":"c","each":"{name}.txt","needs":["*.txt"],"env":["LOG"],
+        "cores":2,"run":["sh","-c",check,"check"]}]);
+    let files = json!({"version":1,"groups":groups}).to_string();
+    fs::write(place.path("app/checks.json"), files).unwrap();
+    place.json("pool", &["compute", "--cores", "2"]);
+    let _core = place.hold("0");
+    let said = place.json("app", &["check", "--all"]);
+    assert_eq!(said["ran"], 2);
+    let start = format!("check 1 {}", nice().max(5));
+    assert_eq!(place.log(), [&*start, "end", &*start, "end"]);
+}
