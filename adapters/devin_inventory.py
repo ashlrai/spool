@@ -94,18 +94,16 @@ def project(raw, plan):
         tiers = {}
         for item in models:
             uid = field(item, "model_uid", str)
-            if not NAME.fullmatch(uid):
-                hidden += 1
-                continue
-            # Even a hidden family must not mask a conflicting paid variant.
-            require(uid not in ids and len(ids) < 8192)
-            ids.add(uid)
-            if not visible:
-                hidden += 1
-                continue
-            cost = item.get("cost_tier")
-            price = PRICE.get(cost, "unknown") if isinstance(cost, str) else "unknown"
-            tiers.setdefault(price, []).append(uid)
+            if NAME.fullmatch(uid):
+                # Even a hidden family must not mask a conflicting paid variant.
+                require(uid not in ids and len(ids) < 8192)
+                ids.add(uid)
+                if visible:
+                    cost = item.get("cost_tier")
+                    price = PRICE.get(cost, "unknown") if isinstance(cost, str) else "unknown"
+                    tiers.setdefault(price, []).append(uid)
+                    continue
+            hidden += 1
         if tiers:
             rows.append({"id": name, "tiers": tiers})
     require(rows and hidden <= 8192)
