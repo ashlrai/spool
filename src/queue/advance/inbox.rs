@@ -485,7 +485,9 @@ pub(in crate::queue) fn claimable(q: &Queue, e: &Entry, pool: &Pool) -> Result<b
     if !Suite::load(&t.plan, pool).is_ok_and(|s| s.fingerprint == t.plan_sha256) {
         t.progress.status = State::Invalid;
         save(&path(q, id)?, &t)?;
-        cancel_child(q, e)?;
+        if cancel_child(q, e)? {
+            close_open(q, id)?;
+        }
         return Ok(false);
     }
     Ok(true)

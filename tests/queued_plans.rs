@@ -764,3 +764,22 @@ fn cancelling_a_plan_with_a_dangling_symlink_registration_retracts_its_child() {
     );
     d.remains_cancelled("invalid");
 }
+
+#[test]
+fn drifted_plan_leaves_the_open_index_when_claim_invalidates_it() {
+    let d = Shift::blocked();
+    let path = d.root().join("fix/solution.py");
+    let original = fs::read_to_string(&path).unwrap();
+    fs::write(path, format!("{original}# PRIVATE_CHANGED\n")).unwrap();
+    let open_count = || {
+        fs::read_dir(d.root().join(".spool/queue/registered/open-v2"))
+            .unwrap()
+            .count()
+    };
+    assert_eq!(open_count(), 1);
+    let report = d.run(&["work", "--allow", "subscription"]);
+    assert_eq!(report["counts"], json!({"cancelled":1}));
+    assert_eq!(report["plans"]["fix"]["status"], "invalid");
+    assert_eq!(open_count(), 0);
+    assert_eq!(d.calls(), 0);
+}
