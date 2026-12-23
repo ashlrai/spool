@@ -41,6 +41,10 @@ UNITS = {"day": 86400, "hour": 3600, "minute": 60}
 MAX_BYTES = 4096
 
 
+class Stale(ValueError):
+    pass
+
+
 def require(ok):
     if not ok:
         raise ValueError()
@@ -112,7 +116,9 @@ def normalize(data, plan, now):
     )
     require(type(data["version"]) is int and data["version"] == 1 and data["plan"] == plan)
     observed = data["observed_at"]
-    require(type(observed) is int and 0 < observed <= now and now - observed <= 30)
+    require(type(observed) is int)
+    if not (0 < observed <= now and now - observed <= 30):
+        raise Stale()
     included = data["included"]
     require(isinstance(included, dict) and included.keys() == PLANS[plan].keys())
     windows = {}
@@ -180,6 +186,14 @@ def main(argv):
             result = report(read_rows(), int(time.time()), plan)
         print(json.dumps(result, separators=(",", ":")))
         return 0
+    except Stale:
+        # The demo clock is historical, so comparing with --demo cannot fix this.
+        print(
+            "No reading. observed_at is not within the last 30 seconds. "
+            "Read the balance again and send that time in Unix seconds.",
+            file=sys.stderr,
+        )
+        return 1
     except subprocess.CalledProcessError:
         # Only the developer tools check raises this. The panel was never read.
         print(

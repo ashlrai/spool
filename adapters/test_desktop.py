@@ -334,6 +334,19 @@ class IncludedTests(unittest.TestCase):
             self.read(payload, error=message)
         self.read([], error="No reading. Check the plan and fresh included limits against --demo.")
 
+    def test_stale_reading_is_named(self):
+        message = (
+            "No reading. observed_at is not within the last 30 seconds. "
+            "Read the balance again and send that time in Unix seconds."
+        )
+        for plan in desktop.PLANS:
+            example = desktop.demo(plan)["input"]
+            self.read(example, plan, error=message)
+            for observed in (NOW - 31, NOW + 1, NOW * 1000):
+                self.read(dict(example, observed_at=observed), plan, error=message)
+        general = "No reading. Check the plan and fresh included limits against --demo."
+        self.read(dict(example, observed_at=str(NOW)), plan, error=general)
+
     def test_offline_modes_never_load_panel_arithmetic(self):
         script = (
             "import sys; sys.path.insert(0, sys.argv[1]); import desktop; "
