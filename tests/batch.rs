@@ -942,11 +942,7 @@ fn actions_over_a_mission_budget_never_cause_polls_or_waits() {
 #[test]
 fn oversized_missions_never_cause_polls_or_waits() {
     let batch = Batch::with_passive_window(&[("oversized", "a")]);
-    fs::write(
-        batch.root().join("queue/oversized/code"),
-        "x".repeat(9000),
-    )
-    .unwrap();
+    fs::write(batch.root().join("queue/oversized/code"), "x".repeat(9000)).unwrap();
     let polls = batch.root().join("polls");
     let start = Instant::now();
     let result = batch.run(&["--refresh", "--wait-seconds", "20"], 1);
