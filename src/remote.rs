@@ -1052,7 +1052,7 @@ impl Server {
         let (name, elsewhere) = factories::beside(&self.pool);
         Ok(json!({
             "version":1, "as_of":report["as_of"], "name":name, "elsewhere":elsewhere,
-            "queue":pick(queue, &["counts","units","paused","stopping","consumer_active","awake","storage"]),
+            "queue":pick(queue, &["counts","units","paused","stopping","consumer_active","awake","storage","hold"]),
             "inbox":inbox::away(&self.state, &report["inbox"], reviewed),
             "jobs":jobs, "allowances":allowances, "runs":live["runs"],
             "workers":rows("workers", &["group","billing","kind","provider","windows","peer","signed_out"]),

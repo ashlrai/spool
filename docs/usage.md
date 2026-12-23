@@ -8,6 +8,12 @@ Run these commands inside the folder containing your `pool.json`. On a new pool,
 to any provider. There may be no readings yet.
 
 ```sh
+spool usage
+```
+
+When you have a configured provider and want new readings:
+
+```sh
 spool usage --refresh
 ```
 
