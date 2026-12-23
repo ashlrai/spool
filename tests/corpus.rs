@@ -229,8 +229,9 @@ fn odd_each_does_not_rescan_valid_examples_for_every_seen_text() {
         })
         .collect();
     odd::each_from(valid, |_| true);
-    assert!(
-        reads.load(Ordering::Relaxed) <= 64 + 5 * odd::MANY,
+    assert_eq!(
+        reads.load(Ordering::Relaxed),
+        64,
         "read valid examples {} times",
         reads.load(Ordering::Relaxed)
     );
