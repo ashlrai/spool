@@ -616,3 +616,36 @@ fn an_mcp_answer_over_64_kib_is_refused() {
     );
     t.clean();
 }
+
+#[cfg(unix)]
+#[test]
+fn a_malformed_verify_digest_never_starts_git() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = Lab::new();
+    fs::create_dir(t.path("bin")).unwrap();
+    t.write(
+        "bin/git",
+        r#"#!/bin/sh
+echo run >> "$0.log"
+PATH="${PATH#*:}"
+exec git "$@"
+"#,
+    );
+    fs::set_permissions(t.path("bin/git"), fs::Permissions::from_mode(0o755)).unwrap();
+    let runs = || {
+        fs::read_to_string(t.path("bin/git.log"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    let review = t.stage("CASE_CORRECT\n");
+    let reviewed = runs();
+    assert!(reviewed > 0);
+    for bad in ["", "REVIEW_SHA256", &"A".repeat(64)] {
+        t.with_pin("verify", bad, 2);
+    }
+    assert_eq!(runs(), reviewed);
+    let pin = review["review_sha256"].as_str().unwrap();
+    assert_eq!(t.with_pin("verify", pin, 0)["status"], "verified");
+    t.clean();
+}
