@@ -384,7 +384,12 @@ impl Hands {
         let pool: Pool = read(&self.pool)?;
         let worker = pool.resources.get(&self.worker);
         let apps = &worker
-            .with_context(|| format!("unknown worker {}", self.worker))?
+            .with_context(|| {
+                format!(
+                    "unknown worker {}. Run spool hands status to see who may use apps.",
+                    self.worker
+                )
+            })?
             .apps;
         ensure!(valid(apps), "invalid apps for {}", self.worker);
         ensure!(
