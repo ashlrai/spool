@@ -328,10 +328,10 @@ impl Proof {
 
     /// The change comes first. Cached packages are copied into separate trees.
     pub(crate) fn run(&self, source: &Source, memory: &Path) -> Result<Option<&'static str>> {
-        let mut kept = checks::Kept::take(memory, KEPT, &self.keep)?;
+        let mut kept = checks::Kept::take_proof(memory, &self.keep)?;
         let cached = self.packages.as_ref().and_then(|packages| {
             let trees = std::iter::once(&self.with).chain(self.without.iter());
-            Some((&packages.test, packages.stage(source, trees)?))
+            Some((&packages.test, packages.stage(source, &kept, trees)?))
         });
         let (command, here) = if let Some((test, folders)) = &cached {
             (*test, folders[0].path())
@@ -339,7 +339,7 @@ impl Proof {
             kept.lay(source, &self.with)?;
             (&self.command, kept.dir.as_path())
         };
-        let known = kept.dir.with_file_name(hash(command)? + ".time");
+        let known = kept.proof_time(hash(command)?);
         let last = fs::read_to_string(&known).ok();
         let last = last.and_then(|s| s.parse().ok());
         let last = last.filter(|s| *s < 86_400);
@@ -367,7 +367,7 @@ impl Proof {
     }
 }
 
-/// The folder that holds what proofs built.
+/// The name used for proof timings and worker readiness.
 pub(crate) const KEPT: &str = "proof";
 
 /// What a job's check asks for, if that is a proof inside a project whose tests have

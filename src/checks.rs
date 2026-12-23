@@ -969,7 +969,71 @@ fn made(group: &Group, files: &Files, tools: &[(String, String)]) -> Result<Opti
     let uses = |name: &String| name == "node" || *name == group.first[0];
     let tools: Vec<_> = tools.iter().filter(|(name, _)| uses(name)).collect();
     let how = (&group.first, &group.keep, &group.env);
+    if cfg!(target_os = "macos") && Shelf::packages(group) {
+        let env = package_env(group)?;
+        let env: Vec<_> = env
+            .iter()
+            .map(|(key, value)| (key.as_encoded_bytes(), value.as_encoded_bytes()))
+            .collect();
+        return hash(&("first-package-v2", place, tools, how, from, env)).map(Some);
+    }
     hash(&("first-v1", place, tools, how, from)).map(Some)
+}
+
+fn package_setting(group: &Group, key: &std::ffi::OsStr) -> bool {
+    let Some(key) = key.to_str() else {
+        return false;
+    };
+    let upper = key.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "PATH"
+            | "HOME"
+            | "CI"
+            | "HTTP_PROXY"
+            | "HTTPS_PROXY"
+            | "ALL_PROXY"
+            | "NO_PROXY"
+            | "SSL_CERT_FILE"
+            | "SSL_CERT_DIR"
+            | "XDG_CONFIG_HOME"
+            | "XDG_DATA_HOME"
+    ) || ["NODE_", "NPM_", "PNPM_", "YARN_", "BUN_", "COREPACK_"]
+        .iter()
+        .any(|prefix| upper.starts_with(prefix))
+        || group.env.iter().any(|name| name == key)
+}
+
+type PackageEnv = BTreeMap<std::ffi::OsString, std::ffi::OsString>;
+
+fn package_env(group: &Group) -> Result<PackageEnv> {
+    let installer = transport::command(&group.first, Path::new("."), &group.env)?;
+    Ok(installer
+        .get_envs()
+        .filter(|(key, _)| package_setting(group, key))
+        .filter_map(|(key, value)| Some((key.to_owned(), value?.to_owned())))
+        .collect())
+}
+
+fn same_package_env(group: &Group) -> Option<()> {
+    let check = package_env(group).ok()?;
+    let mut proof: PackageEnv = std::env::vars_os()
+        .filter(|(key, _)| package_setting(group, key))
+        .collect();
+    if !check.contains_key(std::ffi::OsStr::new("HOME"))
+        && let Some(home) = proof.remove(std::ffi::OsStr::new("HOME"))
+    {
+        // The shell and package managers fall back to the account's home.
+        let default = std::process::Command::new("/bin/bash")
+            .args(["--posix", "-c", "printf %s ~"])
+            .env_clear()
+            .output()
+            .ok()?;
+        if !default.status.success() || default.stdout != home.as_encoded_bytes() {
+            return None;
+        }
+    }
+    (check == proof).then_some(())
 }
 
 #[derive(Deserialize, Serialize)]
@@ -984,11 +1048,13 @@ impl ProofPackages {
     pub(crate) fn stage<'a>(
         &self,
         source: &Source,
+        kept: &Kept,
         trees: impl IntoIterator<Item = &'a Files>,
     ) -> Option<Vec<tempfile::TempDir>> {
         if !cfg!(target_os = "macos") || !Shelf::packages(&self.build) {
             return None;
         }
+        same_package_env(&self.build)?;
         let tools = self
             .tools
             .iter()
@@ -1008,7 +1074,7 @@ impl ProofPackages {
                 {
                     return None;
                 }
-                let folder = tempfile::tempdir_in(memory).ok()?;
+                let folder = kept.proof_copy().ok()?;
                 source.lay(folder.path(), &Files::new(), files).ok()?;
                 let shelf = Shelf::open(memory, &self.build, &key).ok()??;
                 shelf.fill(&self.build, folder.path()).then_some(folder)
@@ -1133,10 +1199,33 @@ pub(crate) struct Kept {
     _guard: File,
 }
 
+const PROOF_BUILD: &str = ".proof-tree";
+
 impl Kept {
+    fn proof_copy(&self) -> std::io::Result<tempfile::TempDir> {
+        tempfile::tempdir_in(self.list.with_extension(""))
+    }
+
+    pub(crate) fn take_proof(memory: &Path, keep: &[String]) -> Result<Self> {
+        Self::take_slot(memory, PROOF_BUILD, keep, Some("checkout"))
+    }
+
+    pub(crate) fn proof_time(&self, name: String) -> PathBuf {
+        self.list.with_file_name(name + ".time")
+    }
+
     /// The first folder nobody else is using, cleared of what earlier checks
     /// left behind. Only `keep` survives.
     pub(crate) fn take(memory: &Path, name: &str, keep: &[String]) -> Result<Self> {
+        Self::take_slot(memory, name, keep, None)
+    }
+
+    fn take_slot(
+        memory: &Path,
+        name: &str,
+        keep: &[String],
+        checkout: Option<&str>,
+    ) -> Result<Self> {
         let base = memory.join("built").join(name);
         fs::create_dir_all(&base)?;
         for n in 0.. {
@@ -1144,13 +1233,14 @@ impl Kept {
             let Ok(guard) = lock(&base.join(format!("{n}.lock"))) else {
                 continue;
             };
-            let dir = base.join(n.to_string());
+            let slot = base.join(n.to_string());
+            let dir = checkout.map_or_else(|| slot.clone(), |name| slot.join(name));
             let list = base.join(format!("{n}.json"));
             // A build tool adds files for every change and rarely takes any
             // away. Grown to several times its first size, it starts again.
-            let (size, size_at) = (weight(&dir), dir.with_extension("size"));
+            let (size, size_at) = (weight(&dir), slot.with_extension("size"));
             match read::<u64>(&size_at) {
-                Ok(first) if size > 3 * first.max(1 << 30) => Self::remove(&dir)?,
+                Ok(first) if size > 3 * first.max(1 << 30) => Self::remove(&slot)?,
                 Err(_) if size > 0 => save(&size_at, &size)?,
                 _ => {}
             }
@@ -2059,6 +2149,62 @@ fn run_now(opts: Options, pool: &Path) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proof_build_slots_are_separate_from_check_groups() {
+        let memory = tempfile::tempdir().unwrap();
+        let group = "proof-tree";
+        crate::spec::identifier(group).unwrap();
+        let kept = Kept::take(memory.path(), group, &[]).unwrap();
+        let checkout = kept.dir.join("checkout");
+        fs::write(&checkout, "a check's output").unwrap();
+        drop(kept);
+
+        let proof = Kept::take_proof(memory.path(), &[]).unwrap();
+        assert!(proof.dir.is_dir());
+        assert_eq!(fs::read_to_string(checkout).unwrap(), "a check's output");
+        assert!(crate::spec::identifier(PROOF_BUILD).is_err());
+    }
+
+    #[test]
+    fn a_proof_copy_cannot_resolve_packages_from_a_previous_checkout() {
+        let memory = tempfile::tempdir().unwrap();
+        let kept = Kept::take_proof(memory.path(), &[PACKAGES.into()]).unwrap();
+        let package = Path::new(PACKAGES).join("undeclared-fixture");
+        fs::create_dir_all(kept.dir.join(&package)).unwrap();
+        drop(kept);
+
+        let kept = Kept::take_proof(memory.path(), &[PACKAGES.into()]).unwrap();
+        assert!(kept.dir.join(&package).is_dir());
+        let copy = kept.proof_copy().unwrap();
+        assert_eq!(copy.path().parent(), kept.dir.parent());
+        assert!(
+            !copy
+                .path()
+                .ancestors()
+                .any(|dir| dir.join(&package).exists())
+        );
+    }
+
+    #[test]
+    fn an_interrupted_proof_copy_goes_with_its_old_build() {
+        let memory = tempfile::tempdir().unwrap();
+        let kept = Kept::take_proof(memory.path(), &[]).unwrap();
+        let copy = kept.proof_copy().unwrap().keep();
+        let build = kept.list.with_extension("");
+        fs::File::options()
+            .write(true)
+            .open(build.with_extension("lock"))
+            .unwrap()
+            .set_modified(SystemTime::now() - std::time::Duration::from_secs(3 * DAY))
+            .unwrap();
+        drop(kept);
+        let old = Kept::unused(memory.path());
+        assert!(
+            old.iter().any(|dir| copy.starts_with(dir)),
+            "{copy:?}: {old:?}"
+        );
+    }
 
     #[test]
     fn git_is_given_a_path_it_can_open() {
