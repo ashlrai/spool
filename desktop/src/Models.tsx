@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { AlertCircle, ArrowUpRight, CheckCheck, ChevronDown, Copy, Download, FlaskConical, GitBranch, LoaderCircle, RefreshCw, Search, ShieldCheck } from 'lucide-react'
-import { absolute, duration, elapsed, ownName, pretty, shortId, until, workerName } from './model'
+import { absolute, count, duration, elapsed, ownName, pretty, shortId, until, workerName } from './model'
 import { readable } from './MacAccess'
 import { Providers, type ProviderReport } from './Providers'
 import { Dot, Empty, IconButton, ResourceName, Spin, WorkerLabel } from './ui'
@@ -23,7 +23,6 @@ type Report={
 type Props={app:App}
 type Target={worker:string;candidate:string}
 type Request='read'|'refresh'|Target
-const count=(n:number,noun:string)=>n+' '+noun+(n===1?'':'s')
 // Keep time labels honest as the page stays open. The engine separately
 // rechecks every candidate, its channel and the allowed resource before use.
 const day=86400, retry=900

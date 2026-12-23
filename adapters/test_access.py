@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -29,6 +30,11 @@ OUT = {"state": "signed_out", "evidence": "status"}
 UNKNOWN = {"state": "unknown", "evidence": "unavailable"}
 UNSUPPORTED = {"state": "unknown", "evidence": "unsupported"}
 MISSING = {"state": "missing", "evidence": "missing"}
+
+
+def told(tool, state):
+    """The report of a tool that answered. It names the version, without the rest of that line."""
+    return {**state, "version": re.search(r"[0-9.]+", VERSIONS[tool]).group()}
 
 
 class Readiness(unittest.TestCase):
@@ -140,7 +146,7 @@ class Readiness(unittest.TestCase):
                         with self.assertRaises(access.Unavailable):
                             access.inspect(tool, 100)
                     else:
-                        self.assertEqual(access.inspect(tool, 100), IN if stop == 3 else UNSUPPORTED)
+                        self.assertEqual(access.inspect(tool, 100), told(tool, IN) if stop == 3 else UNSUPPORTED)
                     self.assertEqual([call.args[2] for call in run.call_args_list],
                                      [("--version",), ("--help",), (group, "--help"), last][:stop+1])
                     self.assertTrue(all(call.args[0] == exe for call in run.call_args_list))
@@ -158,7 +164,7 @@ class Readiness(unittest.TestCase):
             self.stub(tool)
             steps = [(0, VERSIONS[tool]), (0, pages[0]), (0, pages[1]), (code, pages[2])]
             with patch.object(access, "run", side_effect=steps):
-                self.assertEqual(access.inspect(tool, 100), OUT)
+                self.assertEqual(access.inspect(tool, 100), told(tool, OUT))
         # Under another heading the same word is no command.
         for wrong in (page.replace("  SETUP\n", "  EXAMPLES\n"), page.replace("USAGE", "ABOUT")):
             with patch.object(access, "run", side_effect=[(0, VERSIONS["devin"]), (0, wrong)]):
@@ -176,7 +182,7 @@ class Readiness(unittest.TestCase):
             return 0, next(steps)
 
         with patch.object(access, "run", side_effect=fake):
-            self.assertEqual(access.inspect("codex", 100), IN)
+            self.assertEqual(access.inspect("codex", 100), told("codex", IN))
         self.assertEqual(seen, [[], [], [], []])
 
     def test_missing_and_unverified_providers_never_start_a_prompt(self):
@@ -318,7 +324,7 @@ class Readiness(unittest.TestCase):
     def test_windows_help_can_name_the_native_executable(self):
         with patch.object(access, "WINDOWS", True):
             self.stub("devin")
-            for name, expected in (("devin.exe", IN), ("other.exe", UNSUPPORTED)):
+            for name, expected in (("devin.exe", told("devin", IN)), ("other.exe", UNSUPPORTED)):
                 steps = [(0, VERSIONS["devin"]),
                          (0, f"Usage: {name} [OPTIONS]\nCommands:\n  auth  Sign in"),
                          (0, f"Usage: {name} auth <COMMAND>\nCommands:\n  status  Show status"),
@@ -387,5 +393,6 @@ elif [ "$1" = {group} ] && [ "$2" = status ] && [ "$#" = 2 ]; then
         self.assertNotIn(b"PRIVATE", proc.stdout)
         self.assertLess(len(proc.stdout), 2048)
         self.assertEqual(json.loads(proc.stdout)["providers"], {
-            **dict.fromkeys(access.COMMANDS, MISSING), "codex": IN, "claude": IN, "devin": OUT, "agy": IN, "grok": OUT
+            **dict.fromkeys(access.COMMANDS, MISSING),
+            **{tool: told(tool, OUT if tool in ("devin", "grok") else IN) for tool in VERSIONS}
         })

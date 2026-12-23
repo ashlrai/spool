@@ -120,8 +120,8 @@ pub fn connect(
             windows: windows.unwrap_or_default(),
             slots: 1,
             billing: "subscription".into(),
-            expires_at: None,
             spare: None,
+            expires_at: None,
         };
         let resource = Resource {
             target: None,

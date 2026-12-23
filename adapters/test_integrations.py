@@ -524,7 +524,7 @@ class Integrations(unittest.TestCase):
                 self.assertEqual(raw, b"done\n")
                 # The pipe reaches its end only once the helper is gone.
                 os.set_blocking(held, True)
-                self.assertEqual(scan.task(os.read, held, 1).result(timeout=3), b"")
+                self.assertEqual(scan.background(os.read, held, 1).result(timeout=3), b"")
             finally:
                 os.close(held)
 

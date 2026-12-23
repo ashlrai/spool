@@ -620,6 +620,17 @@ print(json.dumps(dict(event="result", result=dict(
         self.assertEqual(len(result["brief"].encode()), 4095)
         self.assertNotIn("tokens", result)
 
+    def test_a_question_to_the_operator_needs_no_change_and_is_never_cut_off(self):
+        ask = "Ask the operator: Which name? I would take quiet."
+        for role in ("reader", "writer"):
+            self.assertIn('"Ask the operator:"', worker.instructions(role))
+        for replace in (False, True):
+            reply = dict(brief="☃" * 2000 + "\n" + ask, **({"replacements": []} if replace else {"edits": {}}))
+            result = worker.proposal(REQUEST, json.dumps(reply), None, replace=replace)
+            self.assertEqual(result["edits"], {})
+            self.assertTrue(result["brief"].endswith("☃\n\n" + ask), result["brief"][-60:])
+            self.assertLessEqual(len(result["brief"].encode()), 4096)
+
     def test_replacements_are_simultaneous_literal_splices_of_original_files(self):
         files = {"x.py": "🧰 αβ+\r\nEND", "a b.py": 'cost = "$1.00"\n', "guide": "read-only"}
         request = dict(REQUEST, files=files.copy(), writable=["x.py", "a b.py"])

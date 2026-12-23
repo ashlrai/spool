@@ -46,7 +46,7 @@ fn surface(tool: &str) -> &'static str {
         _ => "cli",
     }
 }
-fn title(id: &str) -> &str {
+pub(crate) fn title(id: &str) -> &str {
     match id {
         "codex" => "Codex",
         "claude" => "Claude Code",

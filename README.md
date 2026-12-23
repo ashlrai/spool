@@ -89,7 +89,11 @@ map, with what it can do, what it costs and [what is left of it](docs/usage.md).
 **It hands out the work.** A job goes to whoever suits it and is free. When a
 plan runs dry or an agent gives up, [the next one takes
 over](docs/all-in.md#what-a-handoff-preserves) with what was found so far. It can
-[go on until you say stop](docs/queue.md#keep-it-running), also after a restart.
+[go on until you say stop](docs/queue.md#keep-it-running), also after a restart. Four
+guides show it step by step: [Claude Code and Codex
+together](docs/claude-code-and-codex.md), [a weekly limit before it
+resets](docs/weekly-limit.md), [work overnight](docs/overnight.md), and [a strong or a cheap
+model](docs/strong-or-cheap.md).
 
 **It checks before it keeps.** Agents work on copies, and
 [your own checks](docs/checks.md) have the last word. When Spool improves a project
@@ -118,7 +122,7 @@ times there was nothing worth changing. They are in this repository, by the auth
 
 | | |
 | --- | --- |
-| Agents | Claude Code, Codex, Grok Build, Devin, Antigravity, Muse Code, Cursor, GitHub Copilot, Gemini CLI, OpenCode, [many more by name](docs/providers.md#use-any-other-agent), and any that speaks the Agent Client Protocol |
+| Agents | Claude Code, Codex, Grok Build, Devin and Antigravity. [By their name](docs/providers.md#use-any-other-agent) also Muse Code, Cursor, GitHub Copilot, OpenCode, Goose and many more, and any that speaks the Agent Client Protocol |
 | Persistent agents | OpenAI's dot, Claude Duet, Instinct, Grok Bot and Devin Bot. They [take jobs from the same list](docs/persistent-agents.md) and work on one project together |
 | Models by key | OpenAI, Anthropic, xAI, Meta and Z.ai's coding plan |
 | Models at home | Ollama, and anything that speaks the OpenAI protocol, such as LM Studio or vLLM |

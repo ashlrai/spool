@@ -32,7 +32,6 @@ if not globals().get("READY"):
     globals().update((key, _runtime[key]) for key in _runtime if not key.startswith("_"))
 
 MAX_BYTES = 2 * 1024 * 1024
-WINDOWS = os.name == "nt"
 
 
 class Reason(Exception):
@@ -51,9 +50,7 @@ def require(condition):
 
 
 def unique(pairs):
-    obj = dict(pairs)
-    require(len(obj) == len(pairs))
-    return obj
+    return unique_pairs(pairs, lambda: require(False))
 
 
 def integer(text):
@@ -62,18 +59,18 @@ def integer(text):
     return int(text)
 
 
-def invalid_constant(_):
-    raise ValueError()
-
-
 def decode(raw):
-    require(len(raw) <= MAX_BYTES)
-    return json.loads(
-        raw.decode("utf-8"),
-        parse_float=Decimal,
+    def invalid():
+        raise ValueError()
+
+    return decode_object(
+        raw,
+        MAX_BYTES,
+        invalid,
+        empty=True,
         parse_int=integer,
-        parse_constant=invalid_constant,
-        object_pairs_hook=unique,
+        parse_float=Decimal,
+        object_only=False,
     )
 
 
@@ -359,61 +356,45 @@ def normalize(data, provider, mappings, limit_id, group, now, *, require_complet
     return result
 
 
-def speak(child, **envelope):
-    """Ways to tell and to ask a program that takes and gives one JSON object a line."""
-    remaining, asked = MAX_BYTES, 0
-
-    def tell(method, **more):
-        child.stdin.write(json.dumps({**envelope, "method": method, **more}).encode() + b"\n")
-        child.stdin.flush()
-
-    def ask(method, **params):
-        nonlocal remaining, asked
-        asked += 1
-        tell(method, id=asked, params=params)
-        while True:
-            raw = child.stdout.readline(remaining + 1)
-            remaining -= len(raw)
-            require(remaining >= 0 and raw.endswith(b"\n"))
-            frame = decode(raw)
-            require(isinstance(frame, dict))
-            error = frame.get("error")
-            if isinstance(error, dict) and str(error.get("message")).endswith(
-                "authentication required to read rate limits"
-            ):
-                raise Reason("Codex is signed out, or signed in with an API key. Sign in to "
-                             "your plan with codex login.")
-            require("error" not in frame)
-            if "id" not in frame and isinstance(frame.get("method"), str):
-                continue  # Ignore notifications, including their private metadata.
-            require(type(frame.get("id")) is int and frame["id"] == asked)
-            require("method" not in frame and isinstance(frame.get("result"), dict))
-            return frame["result"]
-
-    return tell, ask
+def reply(raw):
+    frame = decode(raw)
+    require(isinstance(frame, dict))
+    error = frame.get("error")
+    if isinstance(error, dict) and str(error.get("message")).endswith(
+        "authentication required to read rate limits"
+    ):
+        raise Reason("Codex is signed out, or signed in with an API key. Sign in to "
+                     "your plan with codex login.")
+    require("error" not in frame)
+    return frame
 
 
 def read_muse(child):
     """What is left of Meta's plan, which costs no prompt. Asking for it is an
     experimental part of Meta's protocol, so the client has to say that it knows."""
-    tell, ask = speak(child, jsonrpc="2.0")
-    ask("initialize", clientInfo={"name": "spool", "version": "1"}, capabilities={"experimentalApi": True})
-    tell("initialized")
-    return ask("usage/refresh"), {}
+    send, ask = rpc_client(
+        child, MAX_BYTES, reply, require, lambda value: json.dumps({"jsonrpc": "2.0", **value}).encode()
+    )
+    ask("initialize", 1, {"clientInfo": {"name": "spool", "version": "1"}, "capabilities": {"experimentalApi": True}})
+    send("initialized")
+    return ask("usage/refresh", 2, {}), {}
 
 
 def read_codex(child):
-    tell, ask = speak(child)
-    ask("initialize", clientInfo={"name": "spool", "title": "Spool", "version": "1"})
-    tell("initialized")
-    limits, models = ask("account/rateLimits/read"), {}
+    send, ask = rpc_client(
+        child, MAX_BYTES, reply, require, lambda value: json.dumps(value).encode()
+    )
+    client = {"name": "spool", "title": "Spool", "version": "1"}
+    ask("initialize", 1, {"clientInfo": client})
+    send("initialized")
+    limits, models = ask("account/rateLimits/read", 2, {}), {}
     if os.environ.get("SPOOL_MODELS"):
         # Codex never says in a call which model it uses. Spool starts it without
         # the settings of its user, so it takes the default of this list. The
         # limits count without it.
         with suppress(Exception):
             # Spool's worker always goes to OpenAI, whatever the settings name.
-            for place, row in enumerate(ask("model/list", modelProvider="openai")["data"]):
+            for place, row in enumerate(ask("model/list", 3, {"modelProvider": "openai"})["data"]):
                 fast = row.get("defaultServiceTier") in ("fast", "priority")
                 uses = {"model": row["model"], "effort": row["defaultReasoningEffort"], "fast": fast, "place": place}
                 levels = [level["reasoningEffort"] for level in row.get("supportedReasoningEfforts") or ()]
@@ -497,7 +478,7 @@ def fetch(provider, timeout):
         if binary is None:
             not_started(provider)
         # The lookup tries the current folder first, which may be untrusted.
-        require(binary and os.path.isabs(binary) and binary.lower().endswith(".exe"))
+        require(os.path.isabs(binary) and binary.lower().endswith(".exe"))
         command[0] = binary
         env["HOME"] = env["HOME"] or os.environ["USERPROFILE"]
         env.update(SYSTEMROOT=os.environ["SYSTEMROOT"], USERPROFILE=env["HOME"])

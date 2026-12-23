@@ -10,20 +10,15 @@
 .tmSetup label:has(:checked){background:var(--haze);border-color:var(--tint-edge)}
 .tmSetup label:focus-within{outline:2px solid var(--brand);outline-offset:2px}
 .tmSetup small{display:block;margin-top:4px;font-size:12px;line-height:1.5}
-.tmHeader,.tmNotice,.tmTabs,.tmPending,.tmControls,.tmIdentity,.tmRoute,.tmRoster{display:flex;align-items:center;gap:9px}
 .tmHeader{gap:12px;flex-wrap:wrap}
-.tmHeader .caption{margin-top:4px}
 .tmHeader .tmSymbol+div{flex:1 1 220px}
 .tmHeader .push{flex-grow:0}
 .tmPending{font-size:12px;color:var(--brand);background:var(--haze);padding:6px 10px;gap:6px;font-weight:530}
-.tmPending:hover{background:var(--tint)}
 .tmTabs{gap:19px;overflow:auto;border-bottom:1px solid var(--rule)}
 .tmTabs button{flex-shrink:0;border-radius:0;padding:10px 1px;font-weight:530;color:var(--soft);font-size:12.5px;
   border-bottom:2px solid transparent;outline-offset:-3px}
 .tmTabs button span{font-weight:500;font-size:11px;font-variant-numeric:tabular-nums}
 .tmTabs button[aria-pressed=true]{color:var(--brand);border-color:var(--brand)}
-.tmTabs button:hover{color:var(--ink)}
-.tmControls{flex-wrap:wrap}
 .tmControls .search{flex:1 1 190px;max-width:295px}
 .tmControls .iconButton{width:21px;height:21px}
 .tmControls select{font-size:12px;min-height:34px;padding:6px 10px}
@@ -33,50 +28,35 @@
 .tmStarter span{flex:1 1 230px}
 .tmStarter .link{gap:4px;font-size:12px}
 .tmRoster{line-height:1.5;color:var(--soft);font-size:12px}
-.tmRoster>b{color:var(--ink)}
 .tmList{border:1px solid var(--rule);border-radius:11px;min-width:0;overflow:hidden}
 .tmRow{width:100%;display:grid;grid-template-columns:18px minmax(0,2fr) minmax(0,1fr) minmax(88px,auto) 23px;align-items:center;
   border-radius:0;padding:12px 14px;font-size:12.5px;gap:12px;text-align:left;min-width:0;overflow-wrap:anywhere}
 div.tmRow{grid-template-columns:minmax(0,2fr) minmax(0,1fr) minmax(88px,auto) 23px}
-.tmRow+.tmRow{border-top:1px solid var(--rule)}
-.tmRow>svg{color:var(--quiet)}
-.tmRow>svg:last-child{justify-self:center}
 .tmRow .iconButton{width:25px;height:25px}
-button.tmRow:not(:disabled):hover{background:var(--float)}
-button.tmRow:not(:disabled):hover>svg:last-child{color:var(--brand)}
-.tmRow:focus-visible{outline-offset:-3px}
 .tmTitle{display:grid;gap:4px;min-width:0}
-.tmTitle b,.tmTitle small,.tmIdentity span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tmIdentity{gap:6px;min-width:0;font-weight:520;color:var(--ink)}
 /* As wide as a brand mark, so names in a column start at one line. */
 .tmIdentity>.lucide{width:20px}
 .tmRoute{min-width:0;color:var(--soft);gap:8px}
 .tmDate{font-size:11.5px;color:var(--soft);font-variant-numeric:tabular-nums}
-.tmDate{text-align:right}
 .tmBody{padding:13px 15px;background:var(--float);border:1px solid var(--rule);border-radius:10px;overflow-wrap:anywhere}
 .tmBody>.md{max-height:42vh;overflow:auto}
 .tmDialog .field textarea{font:inherit;font-size:13px;line-height:1.6}
-.tmDialog .bad{color:var(--bad)}
 @container team (max-width:590px){
-  .tmControls .push{display:none}
   .tmRow,div.tmRow{grid-template-columns:minmax(0,1fr) auto;gap:8px;padding:12px}
-  .tmRow>svg:first-child{display:none}
+  
   .tmRow>.tmTitle:first-of-type{grid-column:1/-1}
-  .tmDate{display:none}
+  
   .tmTabs{gap:14px}
   .tmTabs button{font-size:12px}
   .tmControls .search{max-width:none}
 }
 @container team (max-width:390px){
-  .tmTabs button>svg{display:none}
-  .tmHeader .tmSymbol{display:none}
   .tmSetup{padding:0}
 }
 
 .tmSharing{background:var(--haze);border:1px solid var(--tint-edge);border-radius:10px;padding:14px 16px;
   display:grid;gap:9px;font-size:12.5px}
-.tmSharing .tmControls{justify-content:flex-end}
-.tmDialog .tmForget{color:var(--bad)}
 
 .tmReceipt{max-width:100%;text-align:left;overflow-wrap:anywhere}
 .tmPreview{display:grid;gap:8px;padding:13px;background:var(--float);border-radius:10px;border:1px solid var(--rule)}
@@ -90,26 +70,19 @@ button.tmRow:not(:disabled):hover>svg:last-child{color:var(--brand)}
 dialog.tmWork{width:min(610px,94vw)}
 .tmWorkScope,.tmWorkResult,.tmWorkResult>span{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .tmWorkScope,.tmWorkResult{justify-content:space-between;font-size:12px;color:var(--soft)}
-.tmWorkScope{font-variant-numeric:tabular-nums}
 .tmWorkScope b{padding:5px 8px;border-radius:6px;color:var(--brand);background:var(--haze);font-weight:550}
 .tmWork .search{max-width:none}
 .tmWorkList{border:1px solid var(--rule);border-radius:10px;overflow:hidden}
 .tmWorkList>p,.tmRequest{padding:11px 13px}
-.tmRequest+.tmRequest{border-top:1px solid var(--rule)}
-.tmRequest[data-selected=true]{background:var(--haze)}
 .tmRequest{display:grid;gap:9px;min-width:0}
 .tmWorkLine{display:flex;align-items:center;gap:10px;font-size:12.5px;min-width:0}
 .tmWorkLine>label{flex:1;display:flex;gap:12px;align-items:center;min-width:0}
-.tmWorkLine>label:has(input:enabled){cursor:pointer}
-.tmWorkLine input{width:15px;height:15px}
 .tmWorkLine label>span{min-width:0;display:grid;gap:5px}
 .tmWorkLine .tmRoute{font-size:12px;flex-wrap:wrap;gap:4px 7px}
 .tmWorkLine .tmRoute small{font-size:11.5px}
 .tmWorkLine .iconButton{flex-shrink:0;width:28px;height:28px}
 .tmCost{font-variant-numeric:tabular-nums;color:var(--soft);font-size:12px}
-.tmWork .tmBody{font-size:12.5px}
 .tmWork .tmBody>.md{max-height:180px}
-.tmWork .modalActions .secondary{font-size:12px}
 .tmWorkSummary{padding:13px 15px;display:grid;gap:6px;background:var(--float);border:1px solid var(--rule);border-radius:10px;
   font-size:12.5px;font-variant-numeric:tabular-nums}
 .tmWorkSummary b{font-weight:600}
@@ -121,8 +94,6 @@ dialog.tmWork{width:min(610px,94vw)}
 }
 
 .tmThread{font-size:13px;padding:10px 12px;border:1px solid var(--rule);border-radius:9px;overflow-wrap:anywhere}
-.tmThread .caption{min-width:0}
-.tmThread .link{flex-shrink:0}
 
 .tmRelay{display:grid;gap:8px;min-width:0;border-top:1px solid var(--rule);padding:15px 0 2px}
 .tmRelay b,.tmRelayRow{display:flex;align-items:center;gap:8px;overflow-wrap:anywhere;min-width:0}
@@ -132,25 +103,18 @@ dialog.tmWork{width:min(610px,94vw)}
 .tmRelayRow{align-items:end;flex-wrap:wrap}
 .tmRelayRow .field{flex:1 1 180px;min-width:0}
 .tmRelayRow .field select{min-height:34px;min-width:0}
-.tmRelayRow .caption{margin-right:auto}
 .tmRelayRow .btn{min-height:34px}
 
-.tmClient h2,.tmProvider,.tmGrant{display:flex;align-items:center;gap:9px}
 .tmProvider select{flex:1;min-width:0}
 .tmClient .field textarea[readonly]{font:12px/1.5 var(--mono,monospace);overflow:auto;user-select:text;-webkit-user-select:text}
 .tmGrant{align-items:flex-start;line-height:1.45;font-size:13px;color:var(--ink)}
 .tmGrant input{margin:2px 0 0}
 .tmGrant small{display:block;color:var(--soft);font-size:12px;margin-top:4px}
 
-.tmRelay>.btn{justify-self:start}
-.tmOrigin,.tmOrigin h3{display:flex;align-items:center;gap:8px}
 .tmOrigin{flex-wrap:wrap;justify-content:space-between}
 .tmOrigin details{color:var(--soft);font-size:12px;max-width:100%}
-.tmOrigin details[open]{width:100%}
-.tmOrigin summary{cursor:pointer}
 .tmOrigin code{font-size:11px;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}
 .tmFocus .field{min-width:0}
 .tmFocusRoute{display:flex;gap:6px;flex-wrap:wrap}
 .tmFocusRoute span{display:inline-flex;align-items:center;gap:5px;font-size:12px;min-width:0;
   overflow-wrap:anywhere;padding:3px 7px;border:1px solid var(--rule);border-radius:6px}
-.tmFocus .tmRelayRow{justify-content:flex-end}
