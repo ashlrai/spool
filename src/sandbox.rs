@@ -94,13 +94,15 @@ pub(crate) fn default_fence() -> Option<Vec<String>> {
 /// opens the probe first, so that it leaves nothing in another folder.
 /// Unix and nearly every container image have sh. Windows has cmd, but its
 /// container may run Linux.
+const PROBE: &[u8] = b"spool-probe\n";
+
 const HARMLESS: &[&[&str]] = &[
     #[cfg(windows)]
-    &["cmd", "/d", "/c", "if exist probe (echo.>made && exit 7)"],
+    &["cmd", "/d", "/c", "if exist probe (copy /y probe made >nul && exit 7)"],
     &[
         "sh",
         "-c",
-        r#"set -C || exit 71; test -r probe || exit 72; echo <probe >made || exit 73; p="${TMPDIR:-/tmp}/spool-probe-$$"; echo <probe >"$p" || exit 74; rm -f -- "$p" || exit 74; exit 7"#,
+        r#"set -C || exit 71; test -r probe || exit 72; IFS= read -r v <probe || exit 72; printf '%s\n' "$v" >made || exit 73; p="${TMPDIR:-/tmp}/spool-probe-$$"; printf '%s\n' "$v" >"$p" || exit 74; rm -f -- "$p" || exit 74; exit 7"#,
     ],
 ];
 
@@ -156,7 +158,7 @@ pub(crate) fn prove(pool: &Pool) -> Result<()> {
     for program in HARMLESS {
         let program: Vec<_> = program.iter().map(|&s| s.to_owned()).collect();
         let dir = tempfile::tempdir()?;
-        std::fs::write(dir.path().join("probe"), "")?;
+        std::fs::write(dir.path().join("probe"), PROBE)?;
         ended = match run(pool, &program, dir.path(), START_MS) {
             Ok(out)
                 if out.code == Some(7)
@@ -164,7 +166,8 @@ pub(crate) fn prove(pool: &Pool) -> Result<()> {
                         .path()
                         .join("made")
                         .symlink_metadata()
-                        .is_ok_and(|m| m.is_file() && m.len() > 0) =>
+                        .is_ok_and(|m| m.is_file() && m.len() == PROBE.len() as u64)
+                    && std::fs::read(dir.path().join("made")).is_ok_and(|b| b == PROBE) =>
             {
                 *proved = Some((inside.clone(), Instant::now(), None));
                 return Ok(());

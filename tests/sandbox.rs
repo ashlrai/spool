@@ -425,6 +425,19 @@ fn a_sandbox_that_leaves_an_empty_probe_file_uses_no_units() {
 }
 
 #[test]
+fn a_sandbox_that_writes_wrong_probe_contents_uses_no_units() {
+    let mut lab = Lab::new();
+    let wrong = "import sys; open('made', 'w').write('wrong\\n'); sys.exit(7)";
+    lab.pool["check_inside"] = json!([PYTHON, "-c", wrong]);
+    let err = lab.text(&["run", "m.json", "--id", "run"], 2);
+    assert!(
+        err.contains("code 7 without writing in the folder"),
+        "{err}"
+    );
+    assert_eq!((lab.asked(), lab.left()), (0, json!(9)));
+}
+
+#[test]
 #[cfg(unix)]
 fn a_sandbox_that_symlinks_the_probe_file_uses_no_units() {
     let mut lab = Lab::new();
