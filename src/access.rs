@@ -20,6 +20,9 @@ pub struct Options {
     /// Ask each tool with its own status command. That starts no sign-in.
     #[arg(long)]
     pub refresh: bool,
+    /// Ask once an hour while no shift is checking sign-ins.
+    #[arg(long, conflicts_with_all = ["refresh", "sign_in"])]
+    pub if_idle: bool,
     /// Open a terminal in which you sign in to this tool, and wait until you are done.
     #[arg(long, value_name = "TOOL", conflicts_with = "refresh")]
     pub sign_in: Option<String>,

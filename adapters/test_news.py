@@ -66,6 +66,202 @@ LAYOUTS = {
 }
 
 
+class PypiRepairTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.repo = Path(folder.name)
+        self.root = self.repo / "project"
+        self.root.mkdir()
+        self.manifest = (
+            '[[source]]\nname = "pypi"\nurl = "https://pypi.org/simple"\nverify_ssl = true\n'
+            '[[source]]\nname = "private"\nurl = "https://example.invalid/simple"\nverify_ssl = true\n'
+            '[packages]\n"Good_Pkg" = "==1.0" # keep this\nbroken = "==1.0"\nunfixed = "==1.0"\n'
+            'local = {path = "."}\nvcs = {git = "https://example.invalid/example"}\n'
+            'private = {version = "==1.0", index = "private"}\n[dev-packages]\npytest = "==8.0"\n'
+        )
+        self.lock = {
+            "_meta": {"pipfile-spec": 6, "hash": {"sha256": "0" * 64}, "sources": [
+                {"name": "pypi", "url": "https://pypi.org/simple", "verify_ssl": True},
+                {"name": "private", "url": "https://example.invalid/simple", "verify_ssl": True},
+            ]},
+            "default": {
+                **{name: {"version": "==1.0", "index": "pypi", "hashes": ["sha256:" + "a" * 64]}
+                   for name in ("good-pkg", "broken", "unfixed")},
+                "local": {"path": "."},
+                "vcs": {"git": "https://example.invalid/example", "ref": "abc"},
+                "private": {"index": "private", "version": "==1.0"},
+                "transitive": {"version": "==2.0"},
+            },
+            "develop": {"pytest": {"version": "==8.0", "index": "pypi"}},
+        }
+        (self.root / "Pipfile").write_text(self.manifest, encoding="utf-8")
+        self.write_lock(self.root, self.lock)
+        (self.root / "test_project.py").write_text("# pinned test source\n", encoding="utf-8")
+        self.command = news.repair_command
+        self.git(self.repo, "init", "-q")
+        self.git(self.repo, "add", "project")
+        self.commit()
+        self.drift, self.tested, self.workspaces = None, [], set()
+        for mock in (
+            patch.object(news, "repair_command", side_effect=self.commands),
+            patch.object(news, "osv_matches", side_effect=self.matches),
+            patch.object(news, "osv_fixes", side_effect=self.fixes),
+        ):
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def git(self, root, *args):
+        return self.command(root, ["git", *args], capture=True).stdout.decode().strip()
+
+    def commit(self):
+        self.git(self.repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                 "commit", "-qam", "Fixture")
+
+    def write_lock(self, root, lock):
+        (root / "Pipfile.lock").write_text(json.dumps(lock, indent=2) + "\n", encoding="utf-8")
+
+    def commands(self, root, args, **options):
+        if args[0] != "pipenv":
+            return self.command(root, args, **options)
+        workspace = root.parents[1]
+        self.assertNotEqual(root, self.root)
+        env = options["env"]
+        for key in ("PIPENV_CACHE_DIR", "PIP_CACHE_DIR", "WORKON_HOME"):
+            self.assertEqual(Path(env[key]).parent, workspace)
+        self.assertEqual(len({env[k] for k in ("PIPENV_CACHE_DIR", "PIP_CACHE_DIR", "WORKON_HOME")}), 3)
+        self.assertEqual(env["PIPENV_DONT_LOAD_ENV"], "1")
+        self.assertEqual(env["PIPENV_IGNORE_VIRTUALENVS"], "1")
+        self.assertEqual(Path(env["PIPENV_PIPFILE"]), root / "Pipfile")
+        command = args[1:]
+        manifest = (root / "Pipfile").read_text(encoding="utf-8")
+        if command == ["verify"]:
+            self.assertEqual(manifest, self.manifest)
+            self.assertNotIn(workspace, self.workspaces)
+            self.workspaces.add(workspace)
+            return subprocess.CompletedProcess(args, 0)
+        name, = [name for name, key in (("good-pkg", '"Good_Pkg"'), ("broken", "broken"))
+                 if f'{key} = "==1.1"' in manifest]
+        if command == ["lock"]:
+            lock = json.loads((root / "Pipfile.lock").read_bytes())
+            lock["_meta"]["hash"]["sha256"] = "1" * 64
+            lock["default"][name].update(version="==1.1", hashes=["sha256:" + "b" * 64])
+            if self.drift == "lock":
+                lock["default"]["transitive"]["version"] = "==2.1"
+            self.write_lock(root, lock)
+        elif command == ["sync", "--dev"]:
+            if self.drift == "sync":
+                (root / "test_project.py").write_text("# modified by sync\n", encoding="utf-8")
+        else:
+            self.assertEqual(command[:4], ["run", "python", "-m", "pytest"])
+            report = workspace / "pytest.xml"
+            self.assertEqual(command[4:], [f"--junitxml={report}"])
+            self.assertEqual((root / "test_project.py").read_text(encoding="utf-8"), "# pinned test source\n")
+            self.tested.append(name)
+            if self.drift == "source":
+                (root / "test_project.py").write_text("# modified by tests\n", encoding="utf-8")
+            case = {"empty": "", "skipped": "<testcase><skipped/></testcase>"}.get(self.drift, "<testcase/>")
+            report.write_text(f"<testsuites><testsuite>{case}</testsuite></testsuites>", encoding="utf-8")
+            return subprocess.CompletedProcess(args, int(name == "broken"))
+        return subprocess.CompletedProcess(args, 0)
+
+    def matches(self, versions, ecosystem):
+        self.assertEqual(ecosystem, "PyPI")
+        self.assertTrue(set(dict(versions)).issubset({"good-pkg", "broken", "unfixed", "pytest"}))
+        return [{"OSV-fixture"} if version == "1.0" else set() for _, version in versions]
+
+    def fixes(self, advisory, names, ecosystem):
+        self.assertEqual((advisory, ecosystem), ("OSV-fixture", "PyPI"))
+        return {name: [] if name == "unfixed" else ["1.1"] for name in names}
+
+    def single(self, name="Good.Pkg"):
+        return news.pypi_repair(self.root, name, "OSV-fixture", "1.1")
+
+    def test_pypi_repairs_only_tested_public_direct_pins(self):
+        single = self.single()
+        self.assertEqual(single["reachability"], "unknown")
+        self.assertIn('+"Good_Pkg" = "==1.1" # keep this', single["patch"])
+        self.assertIn('+      "version": "==1.1"', single["patch"])
+        failed = self.single("broken")
+        self.assertEqual(failed["status"], "tests_failed")
+        self.assertNotIn("patch", failed)
+        self.assertIn("Remove or replace", self.single("unfixed")["mitigation"])
+        for name in ("local", "vcs", "private", "transitive"):
+            with self.assertRaisesRegex(ValueError, "exact direct public PyPI pin"):
+                self.single(name)
+        base = self.git(self.repo, "rev-parse", "HEAD")
+        original_matches = self.matches
+
+        def advance_head(versions, ecosystem):
+            if versions and all(version != "1.1" for _, version in versions):
+                (self.root / "test_project.py").write_text("# later commit\n", encoding="utf-8")
+                self.commit()
+            return original_matches(versions, ecosystem)
+
+        with patch.object(news, "osv_matches", side_effect=advance_head):
+            batch = news.pypi_repair_all(self.root)
+        self.assertNotEqual(self.git(self.repo, "rev-parse", "HEAD"), base)
+        self.assertEqual(batch["base"], base)
+        self.assertEqual((batch["checked"], batch["skipped"], batch["tested_repairs"]), (4, 3, 1))
+        rows = {row["package"]: row for row in batch["repairs"]}
+        self.assertEqual(rows["good-pkg"]["patch"], single["patch"])
+        self.assertEqual(rows["broken"]["attempts"], [{"fixed": "1.1", "status": "tests_failed", "test_exit": 1}])
+        self.assertNotIn("patch", rows["broken"])
+        self.assertEqual(rows["unfixed"]["status"], "no_fixed_version_listed")
+        self.assertIn("Remove or replace", rows["unfixed"]["fixes"][0]["mitigation"])
+        subprocess.run(["git", "apply", "--check", "-"], cwd=self.repo, input=single["patch"].encode(), check=True)
+        self.assertEqual(self.git(self.repo, "status", "--porcelain"), "")
+
+    def test_pypi_rejects_other_lock_changes_and_requires_a_passing_test(self):
+        for self.drift, message in (("lock", "selected locked package"), ("sync", "installation changed"),
+                                    ("source", "tests changed"), ("empty", "passing pytest"),
+                                    ("skipped", "passing pytest")):
+            with self.subTest(drift=self.drift), self.assertRaisesRegex(ValueError, message):
+                self.single()
+        self.assertEqual(self.tested, ["good-pkg"] * 3)
+
+    def test_pipenv_finds_pins_in_quoted_and_spaced_tables(self):
+        for packages, develop in (("[ packages ]", "[ dev-packages ]"),
+                                  ('["packages"]', "[ 'dev-packages' ]")):
+            with self.subTest(packages=packages):
+                manifest = self.manifest.replace("[packages]", packages).replace("[dev-packages]", develop).encode()
+                _, pins, _ = news.pipenv_pins(manifest, json.dumps(self.lock).encode())
+                for name, category, version in (("good-pkg", "default", "1.0"), ("pytest", "develop", "8.0")):
+                    locked, group, _, start, end = pins[name]
+                    self.assertEqual((locked, group, manifest[start:end]), (version, category, version.encode()))
+
+    def test_pipenv_reads_large_pytest_reports_or_reports_the_limit(self):
+        report = self.repo / "pytest.xml"
+        report.write_bytes(b"<testsuite><testcase><system-out>" + b"x" * news.LIMIT
+                           + b"</system-out></testcase></testsuite>")
+        self.assertTrue(news.pipenv_passing_tests(report))
+        with patch.object(news, "PYTEST_REPORT_LIMIT", news.LIMIT):
+            with self.assertRaisesRegex(ValueError, "pytest report exceeds the repair size limit"):
+                news.pipenv_passing_tests(report)
+
+    def test_pipenv_can_load_user_site_packages_with_an_isolated_home(self):
+        home = self.repo / "home"
+        workspace = self.repo / "workspace"
+        workspace.mkdir()
+        env = dict(os.environ, HOME=str(home))
+        env.pop("PYTHONUSERBASE", None)
+        env.pop("PYTHONNOUSERSITE", None)
+        usersite = Path(subprocess.check_output(
+            [sys.executable, "-S", "-c", "import site; print(site.getusersitepackages())"], env=env, text=True,
+        ).strip())
+        usersite.mkdir(parents=True)
+        (usersite / "fixture_pipenv.py").write_text("import os; print(os.environ['HOME'])", encoding="utf-8")
+
+        def run(root, args, **options):
+            self.assertEqual(args[0], "pipenv")
+            return self.command(root, [sys.executable, "-m", "fixture_pipenv"], **options)
+
+        with patch.dict(os.environ, env, clear=True), patch.object(news.site, "USER_BASE", None), \
+                patch.object(news, "repair_command", side_effect=run):
+            result = news.pipenv_repair_command(self.root, workspace, ["verify"], capture=True)
+        self.assertEqual(Path(os.fsdecode(result.stdout).strip()), workspace)
+
+
 class CargoRepairTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
