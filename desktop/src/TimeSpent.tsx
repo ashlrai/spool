@@ -17,7 +17,7 @@ const wastes:Record<TraceSummary['waste'][number]['kind'],{label:string;icon:Luc
 function Waste({app,row}:{app:App;row:TraceSummary['waste'][number]}){
   const [all,setAll]=useState(false)
   const {label,icon:Icon}=wastes[row.kind]
-  return <tr><td title={row.target??undefined}><span className="wasteName"><Icon size={14}/><span>{label}{row.target&&<Target text={row.target}/>}</span></span></td>
+  return <tr><td title={row.target??undefined}><span className="wasteName"><Icon size={16}/><span>{label}{row.target&&<Target text={row.target}/>}</span></span></td>
     <td><WorkerLabel id={row.worker}/></td><td>{formatNum(row.count)}</td><td>{ms(row.ms)}</td>
     <td><div className="wasteRuns">{row.runs.slice(0,all?undefined:2).map(run=><button key={run} className="link" title={run} onClick={()=>openTrace(app,run)}><JobName id={runJob(run)}/></button>)}
       {!all&&row.runs.length>2&&<button className="link" onClick={()=>setAll(true)}>{row.runs.length-2} more</button>}</div></td></tr>
@@ -51,7 +51,7 @@ export function TimeSpent({app,data:fresh}:{app:App;data:TraceSummary|null}){
         {traced<calls&&' '+formatNum(traced)+' of '+count(calls,'call')+' told their steps. The rest ran before Spool recorded them, or on a worker that cannot tell.'}</p>
       <div className="spentPanel"><SplitList time={time} total={total}/>
         {workers.map(([id,w])=><details key={id}><summary><WorkerLabel id={id}/>
-          <Split time={w.time} total={w.ms}/><time>{ms(w.ms)}</time><ChevronRight size={14}/></summary>
+          <Split time={w.time} total={w.ms}/><time>{ms(w.ms)}</time><ChevronRight size={16}/></summary>
           <SplitList time={w.time} total={w.ms}/></details>)}</div>
     </section>
     {data.waste.length>0&&<section className="waste"><div className="sectionHead"><h2>Done again or for nothing</h2></div>
