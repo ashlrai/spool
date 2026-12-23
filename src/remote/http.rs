@@ -144,7 +144,11 @@ fn parse(head: &[u8]) -> Result<(Request, usize), u16> {
     if length > MAX_BODY {
         return Err(413);
     }
-    let json = content_type.is_some_and(|v| v.split(';').next() == Some("application/json"));
+    let json = content_type.is_some_and(|v| {
+        v.split(';')
+            .next()
+            .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"))
+    });
     // A form on another website cannot send this type without asking first.
     if request.post != json || (!request.post && length > 0) {
         return Err(400);
