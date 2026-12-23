@@ -20,7 +20,7 @@ job = json.load(sys.stdin)['goal'].splitlines()[0]
 with (root/'calls').open('a') as log:
     log.write(job + ' ' + name + '\n')
 end = time.monotonic() + 15
-while (root/'hold').exists() and time.monotonic() < end:
+while any((root/h).exists() for h in ('hold', 'hold-'+job)) and time.monotonic() < end:
     time.sleep(0.02)
 if (root/'twice').exists() and (root/'calls').read_text().count(job + ' ') == 1:
     print(json.dumps(dict(brief='edit', edits={'code':'wrong'})))
@@ -500,9 +500,20 @@ fn another_try_goes_back_to_its_agent_once_that_has_a_place() {
             });
         }
         fs::remove_file(f.root().join("hold-wrong")).unwrap();
-        thread::sleep(Duration::from_millis(300));
+        // This answer takes a while too.
+        thread::sleep(Duration::from_secs(2));
         assert_eq!(f.calls(), "one mine\ntwo mine\n", "{how}");
+        // While it is checked, a new job may have its agent. So keep that agent
+        // until the check is over.
+        fs::write(f.root().join("hold-one"), "").unwrap();
         fs::remove_file(f.root().join("hold")).unwrap();
+        let record = f.root().join(".spool/runs/q-two/record.json");
+        let end = Instant::now() + Duration::from_secs(10);
+        while !fs::read_to_string(&record).is_ok_and(|text| text.contains("\"check\"")) {
+            assert!(Instant::now() < end, "{how} {}", f.calls());
+            thread::sleep(Duration::from_millis(20));
+        }
+        fs::remove_file(f.root().join("hold-one")).unwrap();
         assert!(work.wait().unwrap().success());
         for id in ["one", "two", "three"] {
             let job = f.json(&["queue", "status", id]);
