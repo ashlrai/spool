@@ -5,7 +5,7 @@ This standalone reader is also shipped over stdin to an approved Spool host.
 Only normalized feature IDs, versions and an optional local count leave it.
 """
 
-from concurrent.futures import Future, TimeoutError as FutureTimeout
+from concurrent.futures import TimeoutError as FutureTimeout
 import json
 import os
 from pathlib import Path
@@ -14,8 +14,13 @@ import signal
 import subprocess
 import sys
 import tempfile
-from threading import Thread
 import time
+
+
+if not globals().get("READY"):
+    import runpy
+    _runtime = runpy.run_path(str(Path(__file__).resolve().with_name("runtime.py")))
+    globals().update((key, _runtime[key]) for key in _runtime if not key.startswith("_"))
 
 WINDOWS = os.name == "nt"
 MAC = sys.platform == "darwin"
@@ -85,17 +90,6 @@ def computer_use():
     return {"freefall": freefall, "noca": noca, "chatgpt_desktop": chatgpt}
 
 
-def background(fn, *args):
-    result = Future()
-
-    def work():
-        try:
-            result.set_result(fn(*args))
-        except Exception as exc:
-            result.set_exception(exc)
-
-    Thread(target=work, daemon=True).start()
-    return result
 
 
 def environment(folder):
@@ -196,9 +190,10 @@ def help_fields(text, usage):
 
 
 def unique(pairs):
-    result = dict(pairs)
-    require(len(result) == len(pairs))
-    return result
+    def invalid():
+        raise Invalid()
+
+    return unique_pairs(pairs, invalid)
 
 
 def active_count(body):

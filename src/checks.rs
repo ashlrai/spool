@@ -92,10 +92,10 @@ pub(crate) struct Choice<'a> {
     pub(crate) part: Option<(usize, usize)>,
     /// One failure is enough. A check in `only` that is not there cannot fail.
     pub(crate) quick: bool,
-    /// Only what waits for no shared build. One of many tests gets `BRIEF`, and
-    /// whose time is up does not count and is not started again. Somebody else
-    /// runs them all.
-    pub(crate) light: bool,
+    /// Only a look that ends then, because somebody else runs them all. It leaves
+    /// out what waits for a shared build and what is known to take long. Whose
+    /// time is up does not count, and it is not started the next time.
+    pub(crate) until: Option<Instant>,
 }
 
 /// `checks.json`, at the top of the repository.
@@ -395,7 +395,11 @@ impl Source<'_> {
             #[cfg(unix)]
             if mode == "120000" {
                 use std::os::unix::ffi::OsStrExt;
-                let target = std::ffi::OsStr::from_bytes(body);
+                let target = Path::new(std::ffi::OsStr::from_bytes(body));
+                ensure!(
+                    stays_inside(dir, &to, target),
+                    "check symlink leaves its folder: {path}"
+                );
                 std::os::unix::fs::symlink(target, &to)?;
                 continue;
             }
@@ -410,6 +414,35 @@ impl Source<'_> {
         }
         Ok(())
     }
+}
+
+/// A link in a check folder may only name a place still inside that folder.
+#[cfg(unix)]
+fn stays_inside(root: &Path, link: &Path, target: &Path) -> bool {
+    if target.is_absolute() {
+        return false;
+    }
+    let mut held = Vec::new();
+    let Some(parent) = link.parent() else {
+        return false;
+    };
+    let Ok(rel) = parent.strip_prefix(root) else {
+        return false;
+    };
+    held.extend(rel.components());
+    for part in target.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if held.pop().is_none() {
+                    return false;
+                }
+            }
+            std::path::Component::Normal(name) => held.push(std::path::Component::Normal(name)),
+            std::path::Component::RootDir | std::path::Component::Prefix(_) => return false,
+        }
+    }
+    true
 }
 
 /// The files each file names. A name counts where it is written in full, or on
@@ -1074,9 +1107,11 @@ pub(crate) fn run_all(
         only,
         except,
         quick,
-        light,
+        until,
         ..
     } = choice;
+    let light = until.is_some();
+    let left = |end: Instant| end.saturating_duration_since(Instant::now()).as_secs();
     let built = |id: &String, build: Option<&Group>| build.is_some_and(|b| first(b) == *id);
     let of = |id: &String, g: &Group| {
         id.split('/').next() == Some(g.id.as_str()) || built(id, plan.builder(g))
@@ -1135,11 +1170,13 @@ pub(crate) fn run_all(
             name.bytes().map(usize::from).sum::<usize>() % n == k - 1
         });
     }
-    if light {
-        let short = |c: &Check| habits.get(&c.id).is_none_or(|h| h.seconds < BRIEF as f64);
-        checks.retain(|c| c.group.each.is_none() || short(c));
-        let many = checks.iter_mut().filter(|c| c.group.each.is_some());
-        many.for_each(|c| c.limit = c.limit.min(BRIEF));
+    if let Some(end) = until {
+        for check in &mut checks {
+            let most = check.group.each.as_ref().map_or(u64::MAX, |_| BRIEF);
+            check.limit = check.limit.min(most).min(left(end));
+        }
+        let short = |c: &Check| habits.get(&c.id).is_none_or(|h| h.seconds < c.limit as f64);
+        checks.retain(short);
     }
     if choice.again {
         checks.iter_mut().for_each(|c| c.known = false);
@@ -1185,6 +1222,7 @@ pub(crate) fn run_all(
     let builds = Mutex::new(vec![]);
     // Whether it passes, and if not, whether only its time was up.
     let run = |check: &Check, files: &Files, kept: Option<&Kept>, limit: u64| {
+        let limit = until.map_or(limit, |end| limit.min(left(end)).max(1));
         let began = Instant::now();
         let passed = room.check(check, files, kept, limit)?;
         Ok::<_, anyhow::Error>((passed, !passed && began.elapsed().as_secs() >= limit))
@@ -1212,7 +1250,7 @@ pub(crate) fn run_all(
                 .lock()
                 .expect("habits")
                 .insert(check.id.clone(), habit);
-        } else if light && late {
+        } else if light && late && seconds >= BRIEF as f64 {
             // How long it takes is not known, only that it is too long.
             let mut habits = habits.lock().expect("habits");
             habits.entry(check.id.clone()).or_default().seconds = check.group.seconds as f64;
@@ -1232,6 +1270,9 @@ pub(crate) fn run_all(
                 loop {
                     let mut b = board.lock().expect("checks");
                     let task = loop {
+                        if until.is_some_and(|end| Instant::now() >= end) {
+                            b.open.clear();
+                        }
                         if b.error.is_some() || (b.open.is_empty() && b.running == 0) {
                             return;
                         }
@@ -1252,7 +1293,8 @@ pub(crate) fn run_all(
                     // So many are no coincidence.
                     let many = b.failed > 8 && matches!(&task, Task::Again(_, _, o) if !o.late);
                     drop(b);
-                    let _turn = (!many).then(|| cores::take(Some(cores)));
+                    // A look has no time to wait for the work of others.
+                    let _turn = (!many && !light).then(|| cores::take(Some(cores)));
                     let done: Result<(Vec<Outcome>, Vec<Task>)> = match task {
                         Task::Check(check, kept) => one(check, kept.as_deref()).map(|o| {
                             if o.passed {
@@ -1682,19 +1724,20 @@ mod tests {
                 .unwrap()
                 .success
         );
-        let look = |light| {
+        let look = |until: Option<u64>| {
             let choice = Choice {
-                light,
+                until: until.map(|s| Instant::now() + std::time::Duration::from_secs(s)),
                 ..Choice::default()
             };
             let said = run_all(&repo, None, None, &memory, 2, choice).unwrap();
             (said["checks"].clone(), said["status"].clone())
         };
-        assert_eq!(look(true), (json!(2), json!("failed")));
-        assert_eq!(look(true), (json!(1), json!("failed")));
-        // A real run still has time for it.
+        assert_eq!(look(Some(60)), (json!(2), json!("failed")));
+        assert_eq!(look(Some(60)), (json!(1), json!("failed")));
+        // Without time nothing starts, and a real run has as much as it needs.
+        assert_eq!(look(Some(0)), (json!(1), json!("passed")));
         fs::write(repo.join("short.sh"), "exit 0").unwrap();
-        assert_eq!(look(false), (json!(2), json!("passed")));
+        assert_eq!(look(None), (json!(2), json!("passed")));
     }
 
     #[test]

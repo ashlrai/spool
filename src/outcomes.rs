@@ -319,6 +319,12 @@ impl Costs {
         self.sums.get(action).is_some_and(|sum| sum.passed > 0)
     }
 
+    /// Whether it had none, although it did enough jobs to tell.
+    pub(crate) fn fails(&self, action: &str) -> bool {
+        let failed = |sum: &Sum| sum.jobs >= ENOUGH && sum.passed == 0;
+        self.sums.get(action).is_some_and(failed)
+    }
+
     /// Whether at least half of its results of this kind were good lately. One without
     /// any gets the chance.
     pub(crate) fn mostly_good(&self, action: &str) -> bool {
@@ -528,7 +534,7 @@ impl History {
         let best = known.map(|sum| sum.cost(average)).min()?;
         let fleet = name::fleet(pool, ledger);
         let free = pool.actions.iter().filter(|(id, action)| {
-            action.readers.is_empty() && !busy.contains_key(*id) && !engine.paid(action)
+            action.readers.is_empty() && !busy.contains_key(*id) && engine.plan(action)
         });
         let new = free.flat_map(|(id, action)| {
             let own = open.iter().filter(|way| *way.worker == action.writer);
@@ -1036,6 +1042,8 @@ mod tests {
         assert_eq!(tries(&pool, &[known], &busy, job), None);
         pool.groups.get_mut("fast").unwrap().billing = "api".into();
         assert_eq!(tries(&pool, &[known], &none, job), None, "that costs extra");
+        pool.groups.get_mut("fast").unwrap().billing = "local".into();
+        assert_eq!(tries(&pool, &[known], &none, job), None, "a plan goes on");
         Ok(())
     }
 
@@ -1096,7 +1104,7 @@ mod tests {
                 let running = past.map(|past| Running {
                     groups: vec!["api".into(), "fast".into()],
                     past,
-                    usual: 10_000,
+                    usual: Some(10_000),
                 });
                 let desk = Desk {
                     running: running.into_iter().collect(),

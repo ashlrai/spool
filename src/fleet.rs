@@ -132,10 +132,11 @@ pub fn invoke_script<T: DeserializeOwned>(
     };
     // Not in a folder made for it. On a full disk there is no room for one, and
     // the script may be the one that makes room.
+    let body = crate::transport::with_runtime_bytes(body);
     let out = invoke(
         &argv,
         &std::env::temp_dir(),
-        body,
+        &body,
         timeout,
         512 * 1024,
         &env,
