@@ -18,6 +18,7 @@ import hashlib
 import html
 import http.client
 import json
+import os
 import re
 import subprocess
 import sys
@@ -507,10 +508,17 @@ def npm_repair(project, name, advisory, fixed):
     if not NPM_NAME.fullmatch(name) or not ADVISORY_ID.fullmatch(advisory) or not SEMVER_VERSION.fullmatch(fixed):
         raise ValueError("expected an npm package, advisory ID and exact fixed version")
     report = {"version": 1, "package": name, "advisory": advisory, "fixed": fixed, "tested_repairs": 0}
+    project = Path(project).resolve()
+    top = repair_command(project, ["git", "rev-parse", "--show-toplevel"], capture=True).stdout
+    repo = Path(os.fsdecode(top.rstrip(b"\r\n"))).resolve()
+    relative = project.relative_to(repo)
     with tempfile.TemporaryDirectory() as folder:
-        root = Path(folder) / "project"
+        clone = Path(folder).resolve() / "project"
         repair_command(folder, ["git", "clone", "--quiet", "--no-hardlinks", "--",
-                                str(Path(project).resolve()), str(root)])
+                                str(repo), str(clone)])
+        root = clone / relative
+        if root.resolve() != root:
+            raise ValueError("repair needs a project directory inside the committed repository")
         before = npm_repair_files(root)
         group, version = npm_pin(before, name)
         scripts = before[0].get("scripts")
@@ -533,10 +541,11 @@ def npm_repair(project, name, advisory, fixed):
                 or npm_without_pin(before, name, group) != npm_without_pin(after, name, group)):
             raise ValueError("npm changed more than the selected dependency pin")
         diff = ["git", "diff", "--no-ext-diff", "HEAD", "--"]
-        changed = repair_command(root, ["git", "diff", "--name-only", "-z", "HEAD", "--"], capture=True).stdout
-        if set(changed.split(b"\0")) != {b"package.json", b"package-lock.json", b""}:
+        changed = repair_command(clone, ["git", "diff", "--name-only", "-z", "HEAD", "--"], capture=True).stdout
+        expected = {os.fsencode((relative / name).as_posix()) for name in ("package.json", "package-lock.json")}
+        if set(changed.split(b"\0")) != expected | {b""}:
             raise ValueError("npm changed files outside the dependency pin")
-        patch = repair_command(root, diff, capture=True).stdout
+        patch = repair_command(clone, diff, capture=True).stdout
         if not patch or len(patch) > 1024 * 1024:
             raise ValueError("expected a small repair diff")
         repair_command(root, ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"])
@@ -544,7 +553,7 @@ def npm_repair(project, name, advisory, fixed):
         report["test_exit"] = result.returncode
         if result.returncode:
             return {**report, "status": "tests_failed"}
-        if repair_command(root, diff, capture=True).stdout != patch:
+        if repair_command(clone, diff, capture=True).stdout != patch:
             raise ValueError("the project tests changed the repair diff")
         return {**report, "status": "tested", "tested_repairs": 1, "patch": patch.decode("utf-8")}
 

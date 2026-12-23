@@ -151,6 +151,18 @@ class NpmRepairTests(unittest.TestCase):
         self.assertEqual((result["status"], result["tested_repairs"]), ("tests_failed", 0))
         self.assertNotIn("patch", result)
 
+    def test_repairs_a_nested_project_and_reports_repository_relative_paths(self):
+        project = self.root / "desktop"
+        project.mkdir()
+        subprocess.run(["git", "mv", "--", "package.json", "package-lock.json", "test.py", "desktop"],
+                       cwd=self.root, check=True)
+        subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                        "commit", "-qm", "Nest npm project"], cwd=self.root, check=True)
+        self.root = project
+        result = self.repair()
+        self.assertEqual(result["tested_repairs"], 1)
+        self.assertIn("diff --git a/desktop/package-lock.json b/desktop/package-lock.json", result["patch"])
+
     def test_requires_a_test_script_even_when_npm_would_skip_it(self):
         manifest = json.loads(self.manifest.read_bytes())
         del manifest["scripts"]

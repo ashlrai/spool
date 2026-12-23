@@ -85,7 +85,8 @@ spool news repair path/to/project example-package GHSA-xxxx-yyyy-zzzz 1.2.3
 
 Pick a package, advisory and exact fixed version from `advisories --fixes`.
 This opt-in step needs Git and npm on Linux or macOS. It uses the project's
-committed files, without touching its checkout. It supports one exact direct
+committed files, without touching its checkout. The npm project may be inside
+a larger Git repository. It supports one exact direct
 public npm dependency or dev dependency in a standalone project with a version
 3 lockfile. It checks both versions with OSV and rejects a pin that would
 change another dependency. Installation scripts are disabled; run this only
