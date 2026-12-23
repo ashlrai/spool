@@ -467,3 +467,26 @@ class Dashboard(unittest.TestCase):
         self.assertNotIn("\n", raised.exception.code)
         self.assertNotIn("\x1b", raised.exception.code)
         self.assertIn("--bad\\nforged\\x1b[31m", raised.exception.code)
+
+    def test_destinations_checks_unique_windows_without_linear_scans(self):
+        comparisons = 0
+
+        class Counted(str):
+            def __eq__(self, other):
+                nonlocal comparisons
+                comparisons += 1
+                return super().__eq__(other)
+
+            __hash__ = str.__hash__
+
+        class Mapping(str):
+            def split(self, sep=None, maxsplit=-1):
+                key, dest = super().split(sep, maxsplit)
+                return [key, Counted(dest)]
+
+        mappings = [Mapping(f"Meter {i}=win_{i}") for i in range(50)]
+        result = D["destinations"]("claude", mappings)
+        self.assertEqual(len(result), 50)
+        self.assertLessEqual(comparisons, 5)
+        with self.assertRaises(ValueError):
+            D["destinations"]("claude", ["Meter 1=same", "Meter 2=same"])

@@ -225,14 +225,16 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
 def destinations(source, mappings):
     """Check everything about the mappings that does not need a page."""
     found = {}
+    used = set()
     require(mappings)
     for mapping in mappings:
         key, dest = mapping.split("=")
         require_text(key, compact=True)
         require(re.fullmatch("[a-zA-Z0-9_-]{1,96}", dest))
-        require(key not in found and dest not in found.values())
+        require(key not in found and dest not in used)
         require(source == "claude" or key == ("weekly" if source == "grok" else "credit"))
         found[key] = dest
+        used.add(dest)
     return found
 
 
