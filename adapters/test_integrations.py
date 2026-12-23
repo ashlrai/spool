@@ -557,6 +557,22 @@ class Integrations(unittest.TestCase):
             self.assertIsNone(scan.executable("codex"))
             find.assert_called_once_with("codex.exe")
 
+    def test_windows_node_sdks_check_default_npm_appdata_prefix(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            binary = root / "nodejs" / "node.exe"
+            appdata = root / "AppData" / "Roaming"
+            package = appdata / "npm" / "node_modules" / "@openai" / "codex-sdk"
+            package.mkdir(parents=True)
+            (package / "package.json").write_text(PRIVATE)
+            with (
+                patch("integrations.executable", return_value=str(binary)),
+                patch("integrations.WINDOWS", True),
+                patch.dict(os.environ, {"APPDATA": str(appdata)}),
+                patch("builtins.open", side_effect=AssertionError),
+            ):
+                self.assertEqual(scan.node_sdks(), scan.sdks(["codex"]))
+
 
 FAKE = (
     "#!"

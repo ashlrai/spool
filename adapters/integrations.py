@@ -264,6 +264,10 @@ def node_sdks():
         return source("missing")
     # Never run npm, evaluate package.json or crawl a project tree.
     roots = {Path(path).parent for path in (binary, os.path.realpath(binary))}
+    if WINDOWS:
+        appdata = os.environ.get("APPDATA")
+        if appdata and os.path.isabs(appdata):
+            roots.add(Path(appdata) / "npm")
     prefix = "node_modules" if WINDOWS else "lib/node_modules"
     return sdks(
         label
