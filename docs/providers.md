@@ -11,9 +11,11 @@ says how to start the worker, which account pays and how much may be used.
 
 ```sh
 spool init my-pool --all-in --track claude-cli,codex --connect claude,codex
+cd my-pool
 ```
 
-This writes the files and contacts nobody. Then follow the steps it prints.
+The first command writes the files and contacts nobody. Enter the new folder before
+running commands that use `pool.json`. Then follow the steps printed by `spool init`.
 [Start](start.md) shows the whole way with real output.
 
 ## Choose the accounts

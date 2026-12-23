@@ -1,7 +1,7 @@
 // Measures every view against the rules in desktop/DESIGN.md, light and dark, in a narrow and a wide window.
 import type { Page } from '@playwright/test'
 import { expect, test, visit } from './app'
-import { demo } from './demo'
+import { demo, offered } from './demo'
 import { views } from '../src/model'
 
 const rules={
@@ -23,7 +23,7 @@ type Breaks=Record<string,{rule:Rule;where:string;say:string}>
 // How often a view breaks a rule today. A number may only go down: whoever repairs something writes the lower one here.
 // A new view begins with what the parts it uses still break.
 const today:Record<string,Partial<Record<Rule,number>>>={
-  Frame:{size:16, weight:9, distance:33, press:2},
+  Frame:{size:15, weight:9, distance:31, press:2},
   Home:{size:13, weight:15, distance:30, press:2},
   Live:{size:9, weight:7, distance:17, rows:1, box:1, press:3},
   Queue:{size:8, weight:5, contrast:1, distance:19, rows:1, press:1},
@@ -62,6 +62,8 @@ const today:Record<string,Partial<Record<Rule,number>>>={
   Customize:{size:7, weight:2, distance:14, press:2},
   Welcome:{size:3, weight:1, distance:10},
 }
+/** What the factory says otherwise in a view. */
+const others:Record<string,Record<string,unknown>>={Welcome:{bootstrap:null},'Choose who answers':{snapshot:offered}}
 
 /** A folder for a picture of every view, so before and after can be compared. */
 const pictures=process.env.SPOOL_PICTURES
@@ -76,7 +78,7 @@ const all:[name:string,part:string,open:(page:Page)=>Promise<void>][]=[
   ['Sign-ins','main',then('Connections','Sign-ins')],
   ['Mailbox','main',then('Shared memory',/^Local mailbox/)],
   ['Members','main',then('Shared memory',/^Members/)],
-  ...['New job','Settings','Phone access','Switch factory','Leader order'].map(name=>[name,dialog,(page:Page)=>visit(page,name)] as typeof all[number]),
+  ...['New job','Settings','Phone access','Switch factory','Leader order','Choose who answers'].map(name=>[name,dialog,(page:Page)=>visit(page,name)] as typeof all[number]),
   ['Agent',dialog,page=>visit(page,'opus')],
   ['Search',dialog,page=>press(page,'Search and commands')],
   ['Queue controls',dialog,page=>press(page,'Stop')],
@@ -97,11 +99,11 @@ for(const [name,part,open] of all)test(name,async({page})=>{
   for(const width of [1440,900]){
     // So tall that all of a view is in it.
     await page.setViewportSize({width,height:2600})
-    await (width===1440?demo(page,name==='Welcome'?{bootstrap:null}:{}):page.reload())
+    await (width===1440?demo(page,others[name]):page.reload())
     await open(page)
     await page.locator(part).first().waitFor()
     // A page that still loads changes between two looks.
-    for(let last='',now;last!==now;await page.waitForTimeout(150)){
+    for(let last='',now;last!==now;await page.waitForTimeout(50)){
       const breaks=await page.evaluate(look,part)
       last=now??'';now=JSON.stringify(breaks)
       if(last===now)Object.assign(found,breaks)
@@ -147,7 +149,8 @@ async function look(part:string):Promise<Breaks>{
   const either=(list:number[],n:number)=>[...new Set([Math.max(...list.filter(s=>s<=n),list[0]),Math.min(...list.filter(s=>s>=n),list[list.length-1])])].join(' or ')
 
   // Every text: its element, what it says, where it stands.
-  const texts=within('*').flatMap(e=>e.matches('option,title,style')?[]:[...e.childNodes].filter(n=>n.nodeType===3&&n.textContent!.trim()).map(n=>{
+  const allEls=within('*')
+  const texts=allEls.flatMap(e=>e.matches('option,title,style')?[]:[...e.childNodes].filter(n=>n.nodeType===3&&n.textContent!.trim()).map(n=>{
     const range=document.createRange();range.selectNodeContents(n)
     return {e,says:n.textContent!,at:range.getBoundingClientRect(),lines:[...range.getClientRects()]}
   }))
@@ -183,7 +186,7 @@ async function look(part:string):Promise<Breaks>{
   }
   html.dataset.theme=theme;html.dataset.shade=shade
 
-  for(const e of within('*')){
+  for(const e of allEls){
     if(e.closest('svg')?.contains(e.parentElement))continue
     const s=css(e), sides=(name:string)=>['top','right','bottom','left'].map(side=>{
       // What auto makes of a margin is no choice.
@@ -197,8 +200,8 @@ async function look(part:string):Promise<Breaks>{
     }
   }
 
-  for(const list of within('tbody,ul,ol,[role=list],[role=listbox]')){
-    const rows=[...list.children].filter(shown), at=rows.map(r=>r.getBoundingClientRect())
+  for(const list of within('tbody,ul,ol,[role=list],[role=listbox],[role=listbox]>[role=group]')){
+    const rows=[...list.children].filter(e=>shown(e)&&!e.matches('header,[role=group]')), at=rows.map(r=>r.getBoundingClientRect())
     if(rows.length<3||at.some((r,i)=>i&&r.top<at[i-1].bottom-2))continue
     const starts=rows.map((row,i)=>Math.min(...texts.filter(t=>row.contains(t.e)).map(t=>t.at.left-at[i].left))).filter(Number.isFinite)
     for(const [say,n] of [['rows are high',at.map(r=>r.height)],['text begins at',starts]] as [string,number[]][])
@@ -218,10 +221,10 @@ async function look(part:string):Promise<Breaks>{
     if(cover)note('cut',e,'is behind '+where(cover),says)
     if(at.right>innerWidth+1)note('cut',e,'leaves the window',says)
   }
-  for(const e of within('*'))if(/auto|scroll/.test(css(e).overflowX)&&e.scrollWidth>e.clientWidth+1&&!e.matches('pre,textarea,input,.diff'))note('cut',e,`scrolls sideways by ${e.scrollWidth-e.clientWidth} px in ${innerWidth}`)
+  for(const e of allEls)if(/auto|scroll/.test(css(e).overflowX)&&e.scrollWidth>e.clientWidth+1&&!e.matches('pre,textarea,input,.diff'))note('cut',e,`scrolls sideways by ${e.scrollWidth-e.clientWidth} px in ${innerWidth}`)
 
   // A box has an edge or a ground of its own. What you press or fill in is none.
-  const boxes=within('*').filter(e=>{
+  const boxes=allEls.filter(e=>{
     if(e.closest('button,a,input,select,textarea,label,summary,kbd,code,pre,svg,.segmented,.badge')||!(e as HTMLElement).innerText.trim())return false
     const s=css(e), edges=['top','right','bottom','left'].filter(k=>parseFloat(s.getPropertyValue(`border-${k}-width`))&&rgb(s.getPropertyValue(`border-${k}-color`))[3]).length
     return edges>2||rgb(s.backgroundColor)[3]>.02&&parseFloat(s.borderTopLeftRadius)>0
