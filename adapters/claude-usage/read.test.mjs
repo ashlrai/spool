@@ -98,6 +98,19 @@ test("resolve symlinked kits, including mixed argument failures, with a local SD
   const busy = run("--fable");
   assert.equal(busy.status, 0, busy.stderr);
   assert.deepEqual(JSON.parse(busy.stdout).windows, JSON.parse(sample.stdout).windows);
+  // A temporary folder that cannot be made says what to fix, not that Claude changed.
+  const missing = join(root, "missing");
+  const noTemp = spawnSync(process.execPath, [join(link, "read.mjs"), "--fable"], {
+    cwd: root,
+    env: { ...env, TMPDIR: missing, TEMP: missing },
+    timeout: 5000,
+    encoding: "utf8",
+  });
+  assert.equal(noTemp.status, 1, noTemp.stderr);
+  assert.match(
+    JSON.parse(noTemp.stdout).reason,
+    /^Claude Code needs a temporary folder it can write in\./,
+  );
   // An error from the SDK is not late by its own word, and its text stays private.
   writeFileSync(join(sdk, "read.mjs"), `
     export function query() {

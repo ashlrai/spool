@@ -354,7 +354,16 @@ async function main() {
         "npm ci --prefix ./claude-usage --omit=optional --ignore-scripts --no-audit --no-fund",
     );
   });
-  const cwd = mkdtempSync(join(tmpdir(), "spool-claude-"));
+  let cwd;
+  try {
+    cwd = mkdtempSync(join(tmpdir(), "spool-claude-"));
+  } catch {
+    const name = windows ? "TEMP or TMP" : "TMPDIR";
+    throw told(
+      `Claude Code needs a temporary folder it can write in. Set ${name} to one, ` +
+        "and include it in env for this collector in pool.json.",
+    );
+  }
   try {
     const sample = await collect(
       query,
