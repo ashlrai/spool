@@ -346,6 +346,26 @@ fn cancelling_a_plan_retracts_its_published_unclaimed_child() {
 }
 
 #[test]
+fn a_partly_published_child_keeps_its_plan_open_until_it_can_be_read() {
+    let d = Shift::blocked();
+    d.edit(".spool/queue/registered/fix.json", |t| t["checks"] = json!(32));
+    let partial = d.root().join(".spool/queue/jobs/seq-fix-2");
+    fs::create_dir(&partial).unwrap();
+    assert_eq!(d.run(&["cancel-plan", "fix"])["status"], "cancelled");
+    assert_eq!(d.run(&["status", "seq-fix-1"])["status"], "cancelled");
+    let open_count = || {
+        fs::read_dir(d.root().join(".spool/queue/registered/open-v2"))
+            .unwrap()
+            .count()
+    };
+    assert_eq!(open_count(), 1);
+    fs::remove_dir(&partial).unwrap();
+    d.run(&["cancel-plan", "fix"]);
+    assert_eq!(open_count(), 0);
+    d.remains_cancelled("cancelled");
+}
+
+#[test]
 fn cancelling_a_plan_with_a_damaged_registration_retracts_its_child() {
     let d = Shift::blocked();
     let file = d.root().join(".spool/queue/registered/fix.json");

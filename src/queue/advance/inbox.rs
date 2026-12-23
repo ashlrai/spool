@@ -255,10 +255,16 @@ fn cancel_children(q: &Queue, id: &str, checks: usize) -> Result<bool> {
     let mut all_closed = true;
     // Publication can precede a progress update. Bound the search by the plan length.
     for n in 0..checks.min(32) {
-        if let Ok(e) = q.get(&key(id, n))
-            && e.plan.as_deref() == Some(id)
-        {
-            all_closed &= cancel_child(q, &e)?;
+        let job = key(id, n);
+        if !q.path(&job).try_exists()? {
+            break;
+        }
+        match q.get(&job) {
+            Ok(e) if e.plan.as_deref() == Some(id) => {
+                all_closed &= cancel_child(q, &e)?;
+            }
+            Ok(_) => {}
+            Err(_) => all_closed = false,
         }
     }
     Ok(all_closed)
