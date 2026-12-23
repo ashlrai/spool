@@ -281,9 +281,7 @@ impl Submission {
         } else {
             let limit = if mcp { MAX_MCP_PACKET } else { MAX_PACKET };
             let mut data = vec![];
-            io::stdin()
-                .take(limit as u64 + 1)
-                .read_to_end(&mut data)?;
+            io::stdin().take(limit as u64 + 1).read_to_end(&mut data)?;
             ensure!(
                 data.len() <= limit,
                 "submission exceeds {} KiB",
