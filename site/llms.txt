@@ -122,4 +122,5 @@ An installed Spool has these pages for its own version: spool docs --find "use t
 
 ## Optional
 
+- [Changelog](https://spool.ashlr.ai/changelog.md): What is new in each version, also as a [feed](https://spool.ashlr.ai/changelog.atom).
 - [Every page in one file](https://spool.ashlr.ai/llms-full.txt): {{size}}.

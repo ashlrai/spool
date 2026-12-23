@@ -156,10 +156,11 @@ runs out of time, is left to GitHub.
    workflows, all of them run here before the merge, and what fails is left out. From
    then on they all run before a change lands, until GitHub has checks for it again.
 4. `then` runs in a clean copy of what was merged, for example to release it.
-   `SPOOL_COMMIT` holds the commit. It may take three hours and runs again after a
-   failure or a crash, so it must be safe to repeat. It has your environment,
-   keys included, and so has any merged code that it builds or runs. It does not wait
-   for a judge, so a release can hold what nobody has judged yet.
+   `SPOOL_COMMIT` holds the commit and `SPOOL_BIN` the program that runs the loop, for
+   example to give this factory another job. It may take three hours and runs again after
+   a failure or a crash, so it must be safe to repeat. It has your environment, keys
+   included, and so has any merged code that it builds or runs. It does not wait for a
+   judge, so a release can hold what nobody has judged yet.
 5. When checks fail on GitHub, Spool reads the log of each. If it names a file of a
    change and shows words that are new in that file, such as the name of a test, that
    change is left out. The rest runs again and ships, so several faults cost one more

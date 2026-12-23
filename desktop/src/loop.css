@@ -1,10 +1,10 @@
 /* Home begins with who works now: the loop of the name, with a bead for each. */
-.intro.hero{display:grid;grid-template-columns:minmax(0,1fr) clamp(300px,28vw,420px);align-items:center;gap:28px}
+.intro.hero{display:grid;grid-template-columns:minmax(0,1fr) clamp(300px,28vw,420px);align-items:center;gap:32px}
 .hero h1{font-size:clamp(50px,4.6vw,76px);line-height:1}
 /* When it is about what needs a person, it leads there. */
 .hero h1 button{font:inherit;color:inherit;text-align:left;text-decoration:underline var(--thread-used) .06em;text-underline-offset:.12em}
 .hero h1 button:hover{text-decoration-color:var(--thread-left)}
-.hero h1+p{max-width:420px;margin-top:9px}
+.hero h1+p{max-width:420px;margin-top:8px}
 /* The second sentence goes to the next line whole. */
 .hero h1+p span{display:inline-block}
 .hero .btn{margin-top:16px}
@@ -14,11 +14,11 @@
 .loopFront{stroke:var(--thread-left)}
 .loopBack{stroke:var(--link-strong)}
 [data-theme=dark] .loopBack{stroke-opacity:.42}
-.bead{position:absolute;left:0;top:0;border-radius:50%;background:var(--bead);color:var(--ink);font-size:11px;font-weight:650;will-change:transform}
+.bead{position:absolute;left:0;top:0;border-radius:50%;background:var(--bead);color:var(--ink);gap:2px;font-size:13px;font-weight:550;letter-spacing:-.3px;font-variant-numeric:tabular-nums;will-change:transform}
 .bead:hover,.bead:focus-visible{z-index:1;outline:3px solid var(--ink);outline-offset:0}
 .bead.free{color:var(--brand)}
 /* Whoever waits stands still. The thread round an agent is as long as what is left of its limit. */
-.standing{list-style:none;display:flex;flex-wrap:wrap;justify-content:center;gap:5px;margin:14px auto 0;padding:0}
+.standing{list-style:none;display:flex;flex-wrap:wrap;justify-content:center;gap:4px;margin:16px auto 0;padding:0}
 .standing:empty{display:none}
 .ring{position:relative;width:34px;height:34px;border-radius:50%}
 .ringThread{position:absolute;inset:0;fill:none;stroke-width:var(--thread-width);transform:rotate(-90deg)}

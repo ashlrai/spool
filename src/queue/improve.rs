@@ -415,9 +415,10 @@ struct Change {
     issue: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     judge: Option<String>,
-    /// A review ended without a word about it, and the next one is the last.
-    #[serde(default, skip_serializing_if = "crate::spec::is_false")]
-    again: bool,
+    /// The first review, if that ended without a word about it. `judge` is the
+    /// second then, and the last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    first_judge: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1043,9 +1044,11 @@ impl Round<'_> {
                 // Where a change lands without one, it goes on.
                 (State::Judging, None)
                     if !self.program.before(&change.area)
-                        || !change.again && self.affords(2) && self.has(&change.by) =>
+                        || change.first_judge.is_none()
+                            && self.affords(2)
+                            && self.has(&change.by) =>
                 {
-                    self.progress.log[index].again = true;
+                    self.progress.log[index].first_judge = change.judge;
                     let entry = self.q.get(&change.job)?;
                     self.judge(index, &entry)?;
                 }
@@ -1355,6 +1358,19 @@ fn load(dir: &Path) -> Result<Progress> {
     } else {
         Ok(Progress::default())
     }
+}
+
+/// Every change that is over: whether it landed, and its jobs, the writer's first.
+pub(crate) fn closed(state: &Path) -> Vec<(bool, Vec<String>)> {
+    let dirs = fs::read_dir(state.join("improve")).into_iter().flatten();
+    let logs = dirs.filter_map(|dir| Some(load(&dir.ok()?.path()).ok()?.log));
+    let over = logs.flatten().filter(|c| !c.state.open());
+    over.map(|c| {
+        let jobs = [Some(c.job), c.first_judge, c.judge];
+        let jobs = jobs.into_iter().flatten().collect();
+        (c.state == State::Landed, jobs)
+    })
+    .collect()
 }
 
 pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
