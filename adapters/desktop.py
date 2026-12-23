@@ -138,8 +138,7 @@ def report(rows, now, plan=None):
         require(timing and bool(timing[3]) == (timing[1] != "1"))
         require(int(timing[1]) * UNITS[timing[2]] <= MAX_PERIOD[key])
         windows[key] = {"remaining_bps": int((100 - used) * 100), "reset_hint": hint}
-    if plan is not None:
-        require(windows.keys() == PLANS[plan].keys())
+    require(plan is None or windows.keys() == PLANS[plan].keys())
     return {"version": 1, "source": "devin-desktop", "observed_at": now, "windows": windows}
 
 
@@ -226,9 +225,8 @@ def main(argv):
                 message = "No reading. The mode is not one listed in --help."
                 raise ValueError()
         else:
-            if sys.platform != "darwin" or not regular_file(HELPER):
-                message = "No display reading. It needs macOS and desktop.swift beside this adapter. See --help."
-                raise ValueError()
+            message = "No display reading. It needs macOS and desktop.swift beside this adapter. See --help."
+            require(sys.platform == "darwin" and regular_file(HELPER))
             message = "No display reading. Check Devin's focused Usage & limits panel and --help."
             result = report(read_rows(), int(time.time()), plan)
         print(json.dumps(result, separators=(",", ":")))
