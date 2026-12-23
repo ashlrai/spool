@@ -580,8 +580,8 @@ fn another_try_goes_back_to_its_agent_once_that_has_a_place() {
             });
         }
         fs::remove_file(f.root().join("hold-wrong")).unwrap();
-        // This answer takes a while too.
-        thread::sleep(Duration::from_secs(2));
+        // This answer takes a while too, but less long than "one" waits for it.
+        thread::sleep(Duration::from_secs(1));
         assert_eq!(f.calls(), "one mine\ntwo mine\n", "{how}");
         // While it is checked, a new job may have its agent. So keep that agent
         // until the check is over.
