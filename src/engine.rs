@@ -1061,23 +1061,21 @@ impl Engine<'_> {
         } else {
             let at = now();
             let ledger = self.ledger(at)?;
-            return self.route(
-                forced,
-                policy,
-                planner,
-                &ledger,
-                (&mut Map::new(), false),
-                at,
-            );
+            return self.preview_on(forced, policy, planner, &ledger, &mut Map::new(), at);
         };
-        self.route(
-            forced,
-            policy,
-            planner,
-            ledger,
-            (&mut Map::new(), false),
-            at,
-        )
+        self.preview_on(forced, policy, planner, ledger, &mut Map::new(), at)
+    }
+
+    pub(crate) fn preview_on(
+        &self,
+        forced: Option<&str>,
+        policy: Option<&Policy>,
+        planner: bool,
+        ledger: &Ledger,
+        cache: &mut Map<health::Observation>,
+        at: u64,
+    ) -> Result<Choice> {
+        self.route(forced, policy, planner, ledger, (cache, false), at)
     }
 
     fn route(
@@ -1166,7 +1164,12 @@ impl Engine<'_> {
                 cache,
             )
         } else {
-            health::inspect(pool, self.state, self.permissions, keys.iter().copied())
+            health::inspect(
+                pool,
+                self.state,
+                self.permissions,
+                keys.iter().copied().filter(|id| !cache.contains_key(*id)),
+            )
         };
         cache.extend(fresh);
         let observations = keys
