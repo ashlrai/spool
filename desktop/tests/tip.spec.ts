@@ -99,6 +99,17 @@ test('the keyboard opens a tip and Escape closes it, a press closes it, and its 
   await expect(tip(page)).toHaveCount(0)
 })
 
+test('what comes to lie under a resting pointer says nothing until the hand moves',async({page})=>{
+  await beside(page,`<button class="btn" id="before" onclick="this.outerHTML='<button class=btn id=after title=Another>New</button>'">Old</button>`)
+  await page.locator('#before').click()
+  await expect(page.locator('#after')).toBeVisible()
+  await page.waitForTimeout(700)
+  await expect(tip(page)).toHaveCount(0)
+  const {x,y}=(await page.locator('#after').boundingBox())!
+  await page.mouse.move(x+12,y+12)
+  await expect(tip(page)).toHaveText('Another')
+})
+
 test('in a window of 200 pixels a tip stays inside',async({page})=>{
   await beside(page,`<button class="btn" id="edge" style="position:fixed;right:0;bottom:0" title="Three agents work now, and the oldest job is done in about four minutes.">Go</button>`)
   await page.setViewportSize({width:200,height:200})

@@ -52,7 +52,7 @@ test('one question at a time, answered by a press or in words, and the one who a
   await expect(title(page)).toHaveText('Which name should it get?')
   await expect(main(page).getByText('I would take quiet.')).toBeVisible()
   await expect(rows(page)).toHaveText([/^Which port is free\?/])
-  await expect(place(page,'Home')).toHaveText('Home2')
+  await expect(place(page,'Home')).toHaveText('Home2 for you')
   await button(page,'silent').click()
   // The next one takes its place, and the keyboard goes on from there.
   await expect(title(page)).toHaveText('Which port is free?')

@@ -47,6 +47,8 @@ function back(e:Element){
 }
 const cut=(e:Element)=>e.scrollWidth>e.clientWidth+1&&getComputedStyle(e).textOverflow==='ellipsis'
 const plain=(s:string|null|undefined)=>s?.replace(/\s+/g,' ').trim()??''
+/** Whether each line of a text can be read there. What is hidden cannot. */
+const reads=(e:HTMLElement,text:string)=>{const there=plain(e.innerText??e.textContent);return text.split('\n').every(line=>there.includes(plain(line)))}
 const says=(e:Element)=>e.getAttribute('data-title')??e.getAttribute('title')??''
 
 /** What has something to say at this place. Words that are cut off count, and a title that only repeats what can be read does not. */
@@ -59,7 +61,7 @@ function find(target:EventTarget|null,x?:number,y?:number):Element|null{
   for(let e:Element|null=off??target,n=0;e;e=e.parentElement,n++){
     if(e.hasAttribute('data-tip'))return e
     const text=says(e)
-    if(text&&(e.hasAttribute('aria-keyshortcuts')||!plain((e.closest('tr,li,button')??e).textContent).includes(plain(text))||cut(e)||[...e.querySelectorAll('*')].some(cut)))return e
+    if(text&&(e.hasAttribute('aria-keyshortcuts')||!reads(e.closest<HTMLElement>('tr,li,button')??e as HTMLElement,text)||cut(e)||[...e.querySelectorAll('*')].some(cut)))return e
     if(!text&&n<3&&cut(e)&&plain(e.textContent))return e
   }
   return null
@@ -86,7 +88,7 @@ export function Tips(){
   const box=useRef<HTMLDivElement>(null),now=useRef<Shown|null>(null)
   now.current=shown
   useEffect(()=>{
-    let timer=0,closed=-NEXT,pointed:Element|null=null,held=false,tabbed=-NEXT,described:Element|null=null
+    let timer=0,closed=-NEXT,pointed:Element|null=null,held=false,tabbed=-NEXT,described:Element|null=null,was='',stays=false
     const hide=()=>{
       clearTimeout(timer);pointed=null
       if(now.current){closed=performance.now();setShown(null)}
@@ -109,16 +111,23 @@ export function Tips(){
       if(box.current?.contains(target))return clearTimeout(timer)
       for(const old of away)if(!old.contains(target))back(old)
       for(let t:Element|null=target.closest?.('[title]')??null;t;t=t.parentElement?.closest('[title]')??null)put(t)
+      // The page changed under a pointer that rests, as after a press. That asks for nothing yet.
+      if(stays=was===e.clientX+','+e.clientY){if(!target.contains(pointed)&&!pointed?.contains(target))hide();return}
       const at=find(target,e.clientX,e.clientY)
       if(at&&at===pointed){if(now.current)clearTimeout(timer)}
       // A short wait, so that a way across others to the tip itself does not change it.
       else if(at)show(at,soon()?60:REST,e.clientX)
       else if(pointed){pointed=null;clearTimeout(timer);if(now.current)timer=window.setTimeout(hide,LEAVE)}
     }
-    // Only what is off, and so says nothing itself, needs this.
-    const move=(e:PointerEvent)=>{if((e.target as Element).querySelector?.(':scope>:disabled'))over(e)}
+    // What is off says nothing itself, so its place is looked up on the way.
+    const move=(e:PointerEvent)=>{
+      const first=stays&&was!==e.clientX+','+e.clientY
+      if(first)was=''
+      if(first||(e.target as Element).querySelector?.(':scope>:disabled'))over(e)
+      was=e.clientX+','+e.clientY
+    }
     const down=(e:PointerEvent)=>{
-      held=false
+      held=false;was=e.clientX+','+e.clientY
       if(box.current?.contains(e.target as Node))return
       const at=pointed;hide();pointed=at
       const on=e.pointerType==='touch'&&find(e.target)

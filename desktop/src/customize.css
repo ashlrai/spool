@@ -11,6 +11,8 @@
 .leaderSize:hover::after,.leaderSize:focus-visible::after,.leaderSize.moving::after{background:var(--brand)}
 .shell.showLeader.leaderLeft{grid-template-columns:var(--rail) min(var(--leader),44vw) minmax(0,1fr)}
 .leaderLeft .workbench{order:2}
+/* The leader stands between the places and the page then. */
+.showLeader.leaderLeft .navList{margin-right:0;padding-right:0}.showLeader.leaderLeft .navList::after{border-radius:18px}.showLeader.leaderLeft .navList::before{display:none}
 .leaderLeft .leader{order:1;border-left:1px solid var(--line)}
 .leaderLeft .leaderSize{left:auto;right:-4px}
 .resizing{cursor:col-resize;user-select:none;-webkit-user-select:none}
