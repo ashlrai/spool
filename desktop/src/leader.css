@@ -1,46 +1,41 @@
 .panelBackdrop{display:none}
 .leader{display:flex;flex-direction:column;min-height:0;overflow:hidden;background:var(--bg)}
-.leader .leaderTitle{padding:0 14px 0 20px;gap:3px}
-.leaderTitle .iconButton{width:28px;height:28px}
-.thread{display:flex;flex-direction:column;overflow-y:auto;overflow-x:hidden;gap:21px;min-height:80px;flex:1;padding:20px 19px 8px;overflow-wrap:anywhere}
+.leader .leaderTitle{padding:0 12px 0 16px;gap:4px}
+.thread{display:flex;flex-direction:column;overflow-y:auto;overflow-x:hidden;gap:24px;min-height:80px;flex:1;padding:16px 16px 8px;overflow-wrap:anywhere}
 /* What is asked of a person stands right above where they write. */
-.thread .empty{margin:auto 0 0;padding:0 1px 6px;gap:12px}
-.thread .empty strong{font-size:33px;line-height:1.02}
-.turn{display:flex;flex-direction:column;align-items:flex-start;gap:9px;line-height:1.55}
-.speaker,.thinking,.turnMeta{display:flex;align-items:center;gap:7px;color:var(--soft);font-size:12px}
-.speaker b{font-size:12.5px}
-.speaker small{font-size:11px}
-.question,.answer{color:var(--text);font-size:13.5px;line-height:1.61;max-width:100%;overflow-wrap:anywhere}
+.thread .empty{margin:auto 0 0;padding:0 0 8px;gap:12px}
+.thread .empty strong{font-size:32px;line-height:1.02}
+.turn{display:flex;flex-direction:column;align-items:flex-start;gap:8px;line-height:1.55}
+.speaker,.thinking,.turnMeta{display:flex;align-items:center;gap:8px;color:var(--soft);font-size:12px}
+.speaker b{font-size:13px}
+.question,.answer{color:var(--text);line-height:1.6;max-width:100%;overflow-wrap:anywhere}
 .question{white-space:pre-wrap}
-.thread .question{border-radius:16px 16px 4px 16px;background:var(--tint);padding:10px 14px;max-width:94%;align-self:flex-end;margin-bottom:9px;color:var(--ink)}
-.turnMeta{gap:5px;font-size:11.5px;color:var(--soft)}
+.thread .question{border-radius:16px 16px 4px 16px;background:var(--tint);padding:12px 16px;max-width:94%;align-self:flex-end;margin-bottom:8px;color:var(--ink)}
+.turnMeta{gap:4px}
 .turnMeta svg{color:var(--good)}
-.suggestedAction{color:var(--brand);font-weight:550;font-size:12.5px}
-.suggestedAction:hover{text-decoration:underline;text-underline-offset:3px}
 .thinking .spin{color:var(--brand)}
 .held{display:flex;gap:8px;padding:12px;background:var(--warn-bg);color:var(--warn);border-radius:10px}
-.held .link{margin-top:6px}
+.held .link{margin-top:8px}
 .held p{font-size:12px}
-.composeArea{flex-shrink:0;padding:10px 15px 14px;display:flex;flex-direction:column;align-items:stretch;gap:10px}
-.composeArea .inlineCheck{font-size:11.5px;margin-left:2px}
-.suggestions{display:flex;flex-direction:column;margin:0 4px 4px}
-.suggestions button{justify-content:flex-start;text-align:left;min-height:35px;padding:7px 1px;border-radius:0;font-size:13px;font-weight:530;color:var(--brand)}
+.composeArea{flex-shrink:0;padding:12px 16px 16px;display:flex;flex-direction:column;align-items:stretch;gap:12px}
+.suggestions{display:flex;flex-direction:column}
+.suggestions button{justify-content:flex-start;text-align:left;min-height:36px;padding:8px 0;border-radius:0;font-weight:550;color:var(--brand)}
 .suggestions button+button{border-top:1px solid var(--line)}
 .suggestions button:hover{color:var(--ink)}
-.composer{display:flex;flex-direction:column;gap:4px;background:var(--paper);border:1px solid var(--edge);border-radius:18px;padding:5px 9px 8px}
+.composer{display:flex;flex-direction:column;gap:4px;background:var(--paper);border:1px solid var(--edge);border-radius:18px;padding:4px 8px 8px}
 .composer:focus-within{border-color:var(--brand);box-shadow:0 0 0 3px var(--tint)}
 .composer textarea,.composer textarea:focus{background:transparent;display:block;width:100%;padding:8px 4px 4px;resize:vertical;min-height:67px;max-height:22vh;
   font-size:13px;line-height:1.5;box-shadow:none;outline:none;border:none}
-.composer .routeButton{font-size:12px;gap:6px;min-width:0;max-width:75%;padding:6px}
+.composer .routeButton{font-size:12px;min-width:0;max-width:75%;padding:4px 8px}
 .routeButton b{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .routeButton:hover{background:var(--hover)}
-.routeButton span:not(.workerMark){color:var(--soft);font-size:11px}
+.routeButton span:not(.workerMark){color:var(--soft)}
 .composer .send{width:32px;height:32px;border-radius:50%}
 .composer .send:disabled{opacity:1;color:var(--quiet);background:var(--hover)}
-.disclosure{line-height:1.45;padding:0 3px;font-size:11px;color:var(--soft)}
+.disclosure{line-height:1.5;font-size:12px;color:var(--soft)}
 .disclosure summary{list-style:none;cursor:pointer}
 .disclosure summary::-webkit-details-marker{display:none}
-.disclosure p{margin-top:6px;font-size:inherit}
+.disclosure p{margin-top:8px;font-size:inherit}
 .disclosure .link{display:inline;font-size:inherit}
 @media(max-width:1139px){.shell .leader{position:fixed;right:0;top:0;bottom:0;width:min(362px,96vw);box-shadow:-12px 0 30px #15192912;z-index:6}
  .shell .panelBackdrop{display:block;position:fixed;inset:0;background:#16223d38;border-radius:0;z-index:5}}

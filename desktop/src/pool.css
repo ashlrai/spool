@@ -8,7 +8,7 @@
 .poolHead .iconButton{width:28px;height:28px}
 /* What runs out first and what starts over next, while not all of it is in sight. */
 .poolFirst{flex:none;margin-bottom:8px}
-.poolFirst button{display:grid;grid-template-columns:29px minmax(0,1fr) auto;gap:0 9px;justify-items:start;width:100%;min-height:28px;padding:0 6px 0 4px;border-radius:9px;font-size:12px;font-weight:430;color:var(--soft);white-space:nowrap}
+.poolFirst button{display:grid;grid-template-columns:28px minmax(0,1fr) auto;gap:0 8px;justify-items:start;width:100%;min-height:28px;padding:0 6px 0 4px;border-radius:9px;font-size:12px;font-weight:430;color:var(--soft);white-space:nowrap}
 .poolFirst button:hover{background:var(--hover)}
 .poolFirst button>:first-child{justify-self:center}
 .poolList{flex:0 1 auto;min-height:0;overflow:hidden auto;overscroll-behavior:contain;padding-bottom:14px;scroll-padding:26px 0 14px;
@@ -20,7 +20,7 @@
 /* The two heads stand over their numbers, far enough apart to be two. */
 .poolList h3{column-gap:10px}
 .poolList h3 span{text-align:right;font-weight:430;color:var(--quiet)}
-.account{display:grid;grid-template-columns:29px minmax(0,1fr);gap:0 9px;width:100%;padding:6px 6px 7px 4px;border-radius:9px;text-align:left;font-size:12px;font-weight:430;color:var(--soft);white-space:nowrap}
+.account{display:grid;grid-template-columns:28px minmax(0,1fr);gap:0 8px;width:100%;padding:6px 6px 7px 4px;border-radius:9px;text-align:left;font-size:12px;font-weight:430;color:var(--soft);white-space:nowrap}
 .account:hover{background:var(--hover)}
 .account:focus-visible{outline-offset:-2px}
 .account>*{grid-column:2;min-width:0}

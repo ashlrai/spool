@@ -271,7 +271,7 @@ function CommandMenu({app}:{app:App}){
           }
         }}/></label>
       <div className="commands" id="commands" role="listbox" aria-label="Results">{list.map((item,i)=><button type="button" role="option" aria-selected={index===i} tabIndex={-1} key={i} id={'option-'+i} className={index===i?'focused':''} onMouseMove={()=>setIndex(i)} onClick={item.run}>
-        {item.worker?<WorkerMark id={item.worker} size={20}/>:item.name==='Settings'?<Settings2 size={15}/>:item.job?<ListTodo size={15}/>:<ArrowRight size={15}/>}<span>{item.name}</span>{item.note&&<small>{item.note}</small>}
+        {item.worker?<WorkerMark id={item.worker} size={20}/>:item.name==='Settings'?<Settings2 size={16}/>:item.job?<ListTodo size={16}/>:<ArrowRight size={16}/>}<span title={item.name}>{item.name}</span>{item.note&&<small>{item.note}</small>}
         {item.key&&<Kbd command>{item.key}</Kbd>}</button>)}</div>
       {!list.length&&<Empty title="No matches" body="Try a worker name or job ID."/>}
     </div>
