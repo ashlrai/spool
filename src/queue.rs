@@ -185,9 +185,9 @@ pub(crate) struct Identity {
     // In a trial of second tries, whether this job has one as it was before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     as_before: Option<bool>,
-    // Which repository was public when the job came.
+    // Which repository was public when the job came, and the folder it was in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    origin: Option<String>,
+    origin: Option<(PathBuf, String)>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -339,9 +339,9 @@ pub(crate) struct Snapshot {
 }
 
 /// Where GitHub is asked about it before an account that is shared gets it.
-fn origin(mission: &Mission, root: &Path) -> Option<String> {
-    let named = mission.public.then(|| crate::contribute::origin(root));
-    named.flatten()
+fn origin(mission: &Mission, root: &Path) -> Option<(PathBuf, String)> {
+    let named = || mission.source.at.clone().or_else(|| Source::of(root).at);
+    mission.public.then(named).flatten()
 }
 
 impl Snapshot {

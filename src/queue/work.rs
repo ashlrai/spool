@@ -181,10 +181,12 @@ impl Task {
             ensure!(hash(&revision)? == *expected, "changed revision");
             mission.revision = Some(revision);
         }
-        mission.source.origin.clone_from(&entry.identity.origin);
-        // The project is asked about with its own account while its folder is there.
-        let project = read::<PathBuf>(&root.join("root.json")).ok();
-        mission.source.dir = project.filter(|dir| dir.is_dir()).unwrap_or(root);
+        mission.source.at.clone_from(&entry.identity.origin);
+        if let Some((dir, _)) = &mut mission.source.at
+            && !dir.is_dir()
+        {
+            *dir = root;
+        }
         if queue.closed().contains(&entry.run) {
             mission.source.close();
         }

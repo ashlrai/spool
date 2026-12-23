@@ -382,13 +382,25 @@ pub struct Mission {
 /// The repository of a public mission, and what GitHub last said about it.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Source {
-    pub(crate) dir: PathBuf,
-    pub(crate) origin: Option<String>,
+    /// The folder of the project, and the address of its repository.
+    pub(crate) at: Option<(PathBuf, String)>,
     /// Asked once, right before an account that is shared may get the job.
     open: OnceLock<bool>,
 }
 
 impl Source {
+    pub(crate) fn of(dir: &Path) -> Self {
+        let at = crate::contribute::origin(dir).map(|origin| (dir.into(), origin));
+        let open = OnceLock::new();
+        Self { at, open }
+    }
+
+    /// Whether GitHub says that everybody can read it. No answer means no.
+    pub(crate) fn public(&self) -> bool {
+        let ask = |(dir, origin): &(PathBuf, String)| crate::contribute::public(dir, origin);
+        *self.open.get_or_init(|| self.at.as_ref().is_some_and(ask))
+    }
+
     pub(crate) fn closed(&self) -> bool {
         self.open.get() == Some(&false)
     }
@@ -403,14 +415,11 @@ impl Mission {
     /// Its word alone does not open files to an account that is shared.
     pub(crate) fn check_public(&self, base: &Path) -> Result<()> {
         if self.public {
-            let dir = base.join(&self.root);
-            let origin = crate::contribute::origin(&dir);
-            let open = origin.is_some_and(|origin| crate::contribute::public(&dir, &origin));
             ensure!(
-                open,
+                Source::of(&base.join(&self.root)).public(),
                 "GitHub does not say that this repository is public. Leave `public` out of the mission"
             );
-            let _ = self.source.open.set(open);
+            let _ = self.source.open.set(true);
         }
         Ok(())
     }
@@ -423,12 +432,7 @@ impl Mission {
 
     /// The same, but with an answer from GitHub that is not older than this run.
     pub(crate) fn shareable_now(&self) -> bool {
-        let Source { dir, origin, open } = &self.source;
-        let ask = || {
-            let origin = origin.as_ref();
-            origin.is_some_and(|origin| crate::contribute::public(dir, origin))
-        };
-        self.shareable() && *open.get_or_init(ask)
+        self.shareable() && self.source.public()
     }
 
     /// The goal, and what the operator says of an earlier change to it.
