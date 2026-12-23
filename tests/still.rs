@@ -258,7 +258,7 @@ fn agents_that_fail_since_the_pool_changed_are_one_event_at_once() {
     let since = now() - 5 * MINUTE;
     let rest = json!({"calls":3,"since":since,"family":"fix","others":false,"lately":[3,900]});
     let calls = json!({"pool":"new","before":"old","changed_at":since,"answered":{}});
-    let ledger = json!({"rests":{"a":rest,"b":rest},"calls":calls});
+    let ledger = json!({"spent":{},"pending":{},"rests":{"a":rest,"b":rest},"calls":calls});
     fs::write(factory.state().join("capacity.json"), ledger.to_string()).unwrap();
     let found = factory.finds();
     assert_eq!(found.len(), 1, "{found:?}");
