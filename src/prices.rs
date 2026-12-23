@@ -332,13 +332,16 @@ mod tests {
                 return;
             };
             let text = text.split("#[cfg(test)]").next().unwrap();
+            // An account can be called claude-2.
+            let makers = "claude-opus- claude-sonnet- claude-haiku- claude-fable- gpt- gemini- \
+                grok- glm- swe- composer-";
+            let makers: Vec<_> = makers.split_whitespace().collect();
+            let number = |rest: &str| rest.starts_with(|c: char| c.is_ascii_digit());
             for word in text.split(|c: char| !c.is_ascii_alphanumeric() && !"-.".contains(c)) {
-                // An account can be called claude-2.
-                let makers = "claude-opus- claude-sonnet- claude-haiku- claude-fable- gpt- \
-                    gemini- grok- glm- swe- composer-";
-                let number = |rest: &str| rest.starts_with(|c: char| c.is_ascii_digit());
-                let version = |maker| word.strip_prefix(maker).is_some_and(number);
-                if makers.split_whitespace().any(version) {
+                if makers
+                    .iter()
+                    .any(|m| word.strip_prefix(m).is_some_and(number))
+                {
                     found.push(word.trim_end_matches('.').to_owned());
                 }
             }

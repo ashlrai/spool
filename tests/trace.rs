@@ -298,6 +298,7 @@ fn the_model_that_an_agent_names_stays_with_its_call_and_with_the_agent() {
         json!({"from":"settings","effort":"xhigh"}),
         json!({"from":"tool","model":"claude-opus-5-6[1m]","fast":true}),
         step(1, "thinking", 0, 5, json!({})),
+        json!({"used":[{"input":7}]}),
     ]);
     f.work("app", "one");
     let now = uses();
@@ -311,7 +312,7 @@ fn the_model_that_an_agent_names_stays_with_its_call_and_with_the_agent() {
     let record: Value = serde_json::from_str(&record).unwrap();
     let mut events = record["events"].as_array().unwrap().iter();
     let reply = events.find(|e| e["event"] == "reply").unwrap();
-    // Whoever counts what a call cost needs the exact names.
+    // Whoever counts what a call cost needs the exact names, also beside the tokens.
     assert_eq!(
         json!([
             reply["detail"]["model"],
@@ -320,6 +321,8 @@ fn the_model_that_an_agent_names_stays_with_its_call_and_with_the_agent() {
         ]),
         json!(["claude-opus-5-6[1m]", "xhigh", true])
     );
+    let used = json!([{"model":"claude-opus-5-6[1m]","input":7,"fast":true}]);
+    assert_eq!(reply["detail"]["used"], used);
 }
 
 #[test]
