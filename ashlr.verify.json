@@ -3,8 +3,10 @@
   "mode": "replace-detected",
   "authorityFiles": [
     ".github/workflows/ci.yml",
+    ".github/workflows/homebrew.yml",
     ".github/workflows/install.yml",
     ".github/workflows/release.yml",
+    "Formula/spool.rb",
     "Cargo.lock",
     "Cargo.toml",
     "adapters/browser/read.test.js",
@@ -180,6 +182,7 @@
     "tests/handoff.rs",
     "tests/hands.rs",
     "tests/history.rs",
+    "tests/homebrew.rs",
     "tests/init_devin.rs",
     "tests/inventory.rs",
     "tests/lab.rs",

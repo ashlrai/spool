@@ -23,6 +23,8 @@ spool up spool-demo
 
 The first line puts [one program](site/install.sh) on your computer, and updates
 it when you run it again. It says what to do if your shell does not find `spool`.
+With Homebrew on a Mac or Linux:
+`brew tap ashlrai/spool https://github.com/ashlrai/spool && brew install ashlrai/spool/spool`.
 On Windows, use `irm https://spool.ashlr.ai/install.ps1 | iex`. Spool also needs
 Git and Python 3.9 or newer. End the line with `| sh -s -- --app` to get the
 [app](https://spool.ashlr.ai/#get), too, [on Windows a little differently](docs/releases.md).

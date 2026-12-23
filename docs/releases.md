@@ -7,6 +7,9 @@ Run it again to update.
 curl -fsSL https://spool.ashlr.ai/install.sh | sh
 ```
 
+With Homebrew on a Mac or Linux:
+`brew tap ashlrai/spool https://github.com/ashlrai/spool && brew install ashlrai/spool/spool`.
+
 For the app, end the line with `| sh -s -- --app`. On Windows the line is
 `irm https://spool.ashlr.ai/install.ps1 | iex`, and with the app
 `$env:SPOOL_APP = 1; irm https://spool.ashlr.ai/install.ps1 | iex`.
@@ -120,7 +123,8 @@ spool upkeep self install --tag "$tag"
 checks where it comes from, as above. `install` checks it again and puts it at
 `~/.local/share/spool/bin/spool`, or `%USERPROFILE%\.local\share\spool\bin\spool.exe`. A
 `spool` that you installed in another way stays as it is, so put this folder before it on
-your path. On Windows, run these commands with that other copy, because a running program
+your path. If Homebrew installed this `spool`, it is left alone and the command says
+`brew upgrade spool`. On Windows, run these commands with that other copy, because a running program
 cannot be replaced.
 
 With `--kind desktop` they are about the app. On Windows and Linux you get the path of the
