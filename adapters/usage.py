@@ -282,10 +282,11 @@ def agy_inventory(data, now):
 
 def mappings_for(provider, mappings):
     result = {}
+    targets = set()
     for mapping in mappings:
         source, _, target = mapping.rpartition("=")
         require(source and source.isprintable() and source not in result)
-        require(re.fullmatch(r"[A-Za-z0-9_-]{1,96}", target) and target not in result.values())
+        require(re.fullmatch(r"[A-Za-z0-9_-]{1,96}", target) and target not in targets)
         if provider == "claude":
             require(source in ("five_hour", "seven_day", "spend_limit"))
         elif provider == "codex":
@@ -293,6 +294,7 @@ def mappings_for(provider, mappings):
         elif provider == "muse":
             require(source in ("window", "weekly"))
         result[source] = target
+        targets.add(target)
     require(result)
     return result
 

@@ -999,6 +999,29 @@ print(json.dumps(%r))
         ):
             self.reject(bad, *CLAUDE)
 
+    def test_mappings_for_checks_duplicate_targets_without_scanning(self):
+        checks = 0
+
+        class Target(str):
+            def __eq__(self, other):
+                nonlocal checks
+                checks += 1
+                return super().__eq__(other)
+
+            __hash__ = str.__hash__
+
+        class Mapping(str):
+            def rpartition(self, sep):
+                source, mid, target = super().rpartition(sep)
+                return source, mid, Target(target)
+
+        mappings = [Mapping(f"s{i}=t{i}") for i in range(64)]
+        parsed = usage.mappings_for("antigravity", mappings)
+        self.assertEqual(len(parsed), 64)
+        self.assertLess(checks, 64)
+        with self.assertRaises(ValueError):
+            usage.mappings_for("antigravity", ["a=dup", "b=dup"])
+
     def test_closed_stdout_is_an_error_without_shutdown_noise(self):
         data = {"rate_limits": {"five_hour": {"used_percentage": 0, "resets_at": RESET}}}
         process = subprocess.Popen(
