@@ -619,12 +619,6 @@ fn a_linked_capacity_lock_is_refused_without_creating_its_target() {
     fs::create_dir_all(&spool).unwrap();
     let elsewhere = f.temp.path().join("elsewhere");
     std::os::unix::fs::symlink(&elsewhere, spool.join("capacity.lock")).unwrap();
-    f.observe(
-        f.at,
-        f.first,
-        4100,
-        Some(evidence("a", "b", &[])),
-        false,
-    );
+    f.observe(f.at, f.first, 4100, Some(evidence("a", "b", &[])), false);
     assert!(!elsewhere.exists());
 }
