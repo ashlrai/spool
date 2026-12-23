@@ -540,3 +540,26 @@ fn missing_or_symlink_lock_says_how_to_continue() {
     fs::write(&lock, "").unwrap();
     assert!(spool(root, "patch").status.success());
 }
+
+#[test]
+fn mismatched_record_id_says_how_to_continue() {
+    let tmp = project();
+    let root = tmp.path();
+    let path = root.join(RECORD);
+    let original = fs::read(&path).unwrap();
+    let mut modified: Value = serde_json::from_slice(&original).unwrap();
+    modified["id"] = json!("another");
+    fs::write(&path, modified.to_string()).unwrap();
+    let out = spool(root, "patch");
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty(), "partial patch emitted");
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        error.contains(
+            "expected a run record with matching ID, but found another; restore record.json or run again with a new --id"
+        ),
+        "{error}"
+    );
+    fs::write(&path, original).unwrap();
+    assert!(spool(root, "patch").status.success());
+}

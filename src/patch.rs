@@ -175,7 +175,11 @@ fn with_verified<T>(
         "run record is missing or unreadable; restore record.json or run again with a new --id";
     regular(&path).context(unreadable)?;
     let rec: Record = read(&path).context(unreadable)?;
-    ensure!(rec.id == id, "expected a run record with matching ID");
+    ensure!(
+        rec.id == id,
+        "expected a run record with matching ID, but found {}; restore record.json or run again with a new --id",
+        rec.id
+    );
     ensure!(
         rec.status == "verified",
         "expected a verified run, but its status is {}; run again with a new --id",
