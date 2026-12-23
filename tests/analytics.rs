@@ -1170,3 +1170,26 @@ fn truncated_report_says_what_happened_and_how_to_narrow_it() {
         "{says}"
     );
 }
+
+#[test]
+fn rejects_current_pool_handoff_from_unknown_original_writer() {
+    let p = Fleet::new();
+    let id = "ghost_handoff";
+    let events = vec![
+        (
+            "handoff",
+            json!({"step":1,"original_writer":"ghost","writer":"a"}),
+        ),
+        (
+            "dispatch",
+            json!({"step":1,"role":"writer","workers":["a"],"units":1}),
+        ),
+        ("reply", json!({"step":1,"role":"writer","worker":"a"})),
+        ("joined", json!({"step":1,"role":"writer","elapsed_ms":10})),
+    ];
+    p.save(id, &record(id, &p.current, p.now, events));
+    let r = p.analytics(&[]);
+    assert_eq!(r["coverage"]["unreadable"], 1);
+    assert_eq!(r["coverage"]["records"], 0);
+    assert!(r["workers"].get("ghost").is_none());
+}

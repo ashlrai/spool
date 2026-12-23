@@ -264,11 +264,12 @@ impl Receipt {
                                         .rfind(|c| c.writer && c.route.worker == *original)
                                         .map(|c| c.route.clone());
                                     if source.is_none() {
+                                        let current = active
+                                            .map(|p| p.resources.get(original).context("worker"))
+                                            .transpose()?;
                                         source = Some(Route {
                                             worker: original.clone(),
-                                            group: active
-                                                .and_then(|p| p.resources.get(original))
-                                                .map(|r| r.group.clone()),
+                                            group: current.map(|r| r.group.clone()),
                                             billing: None,
                                             model: None,
                                         });
