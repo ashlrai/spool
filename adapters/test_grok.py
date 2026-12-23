@@ -221,6 +221,14 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual(self.invoke(["cloud"])["state"], "invalid_response")
         client.request.assert_called_once()
 
+    def test_multiple_content_types_are_rejected_as_invalid_response(self):
+        client = self.reply(200, [{"id": MODEL}])
+        client.getresponse.return_value.getheader.side_effect = lambda h, default="": (
+            "application/json; charset=utf-8, text/html" if h == "Content-Type" else default
+        )
+        self.assertEqual(self.invoke(["cloud"])["state"], "invalid_response")
+        client.getresponse.return_value.read.assert_not_called()
+
     def test_whitespace_around_the_build_key_is_not_part_of_it(self):
         os.environ[grok.KEY] = " " + PRIVATE + "\r\n"
         client = self.reply(200, [{"id": MODEL}])

@@ -348,10 +348,9 @@ def exchange(path):
                 codes = {401: "unauthorized", 403: "forbidden", 429: "rate_limited"}
                 raise Problem(codes.get(response.status, "failed"))
             require(response.getheader("Content-Encoding", "identity") == "identity")
-            require(
-                response.getheader("Content-Type", "").split(";")[0].strip().lower()
-                == "application/json"
-            )
+            content_type = response.getheader("Content-Type", "")
+            require("," not in content_type)
+            require(content_type.split(";")[0].strip().lower() == "application/json")
             size = response.length
             require(size is None or 0 < size <= LIMIT)
             raw = response.read(LIMIT + 1)
