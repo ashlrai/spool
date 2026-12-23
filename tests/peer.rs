@@ -579,11 +579,22 @@ fn a_closed_connection_says_why_the_peer_is_unavailable() {
     let root = tmp.path();
     fake_ssh(root);
     // Keep the executable mode, and close without a receipt.
-    fs::write(root.join("ssh"), "#!/bin/sh\n/bin/cat >/dev/null\nexit 255\n").unwrap();
+    fs::write(
+        root.join("ssh"),
+        "#!/bin/sh\n/bin/cat >/dev/null\nexit 255\n",
+    )
+    .unwrap();
     let path = std::env::var_os("PATH").unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_spool"))
         .current_dir(root)
-        .args(["--pool", "kit/pool.json", "peer", "--host", ALIAS, "--check"])
+        .args([
+            "--pool",
+            "kit/pool.json",
+            "peer",
+            "--host",
+            ALIAS,
+            "--check",
+        ])
         .env("HOME", root.join("remote"))
         .env(
             "PATH",
