@@ -1,5 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useRef, type CSSProperties } from 'react'
 import { createRoot } from 'react-dom/client'
+import { flushSync } from 'react-dom'
 import { Boxes, ChevronDown, ChevronsUpDown, CircleCheck, CircleHelp, FolderOpen, GitFork, Layers3, Moon, PanelLeft, PanelRight, Play, Plus, RefreshCw, Search, Settings2, SlidersHorizontal, Smartphone, Square, Sun, X, type LucideIcon, ChevronRight } from 'lucide-react'
 import { countAtWork, displayName, elapsed, failing, nextStatus, running, views } from './model'
 import type { Page, Sheet } from './types'
@@ -9,6 +10,8 @@ import { FleetView, UsageView } from './FleetView'
 import { Community, Home, Work } from './Overview'
 import { Resources, Routes, Together } from './Resources'
 import { Leader, leaderPart, whoAnswers } from './Leader'
+import { LeaderOrb } from './LeaderPlace'
+import { LeaderIdentity, useLeaderIdentity } from './LeaderProfile'
 import { Live } from './Live'
 import { Improve } from './Improve'
 import { Sheets } from './Sheets'
@@ -153,24 +156,38 @@ function useLeft(now:number){
   return seen&&now-seen>BREAK?seen:left
 }
 /** How large both sides are and where the leader floats, as far as this person chose it. */
-const placed=({leader,wide,tall,low,spot}:Layout)=>({...wide&&{'--wide':wide+'px'},...leader&&{'--leader':leader+'px'},...tall&&{'--tall':tall+'px'},...low&&{'--low':low+'px'},...spot&&{'--x':spot[0]+'px','--y':spot[1]+'px'}}) as CSSProperties
+const placed=({leader,wide,tall,low,spot,orbSpot}:Layout)=>({...wide&&{'--wide':wide+'px'},...leader&&{'--leader':leader+'px'},...tall&&{'--tall':tall+'px'},...low&&{'--low':low+'px'},...spot&&{'--x':spot[0]+'px','--y':spot[1]+'px'},
+  ...orbSpot&&{'--orb-x':orbSpot[0]+'px','--orb-y':orbSpot[1]+'px'}}) as CSSProperties
 function Desktop(){
-  const app=useSpool()
-  const state=useLayout(),left=useLeft(app.now)
+  const state=useLayout()
+  const {orb,side}=state.layout,app=useSpool(!orb&&window.innerWidth>=1140),identity=useLeaderIdentity()
+  const left=useLeft(app.now)
   const [editing,setEditing]=useLasting('customize',false)
   const customize=()=>setEditing(true)
   const [sheet,leaves]=useLeaving(app.sheet)
   const stopEditing=()=>{setEditing(false);document.getElementById('customize')?.focus()}
   // In a small window it lies over the page, so the focus goes into it and back to its button.
-  const showLeader=()=>leaderPart(app,'leader-message')?.focus()
-  const hideLeader=()=>{app.setPanel(false);document.querySelector<HTMLElement>('.topbar>:last-child')?.focus()}
+  const showLeader=()=>(leaderPart(app,'leader-message')??document.querySelector<HTMLElement>('.leader'))?.focus()
+  const focusOrb=()=>document.getElementById('leader-orb')?.focus()
+  const hideLeader=()=>{
+    if(orb){flushSync(()=>app.setPanel(false));focusOrb()}
+    else{app.setPanel(false);document.querySelector<HTMLElement>('.topbar>:last-child')?.focus()}
+  }
+  const dockLeader=()=>{
+    flushSync(()=>{
+      state.change(orb?{orb:false,side:'right'}:{orb:true})
+      app.setPanel(orb)
+    })
+    if(orb)(document.getElementById('leader-message')??document.querySelector<HTMLElement>('.leader'))?.focus()
+    else focusOrb()
+  }
   const main=useRef<HTMLElement>(null)
   useEffect(()=>{main.current?.scrollTo(0,0)},[app.page])
   // Before the screen is drawn, so no key pressed on what is shown gets lost.
   useLayoutEffect(()=>{
     function keyboard(e:KeyboardEvent){
       const key=e.key.toLowerCase()
-      if(e.key==='Escape'&&!app.sheet&&window.innerWidth<1140&&app.panel)hideLeader()
+      if(e.key==='Escape'&&!e.defaultPrevented&&!app.sheet&&(orb||window.innerWidth<1140)&&app.panel)hideLeader()
       if(!(e.ctrlKey||e.metaKey)||e.altKey||app.sheet||!app.session)return
       if(/^[-+=]$/.test(key)){
         e.preventDefault()
@@ -199,10 +216,10 @@ function Desktop(){
     window.addEventListener('spool-open',go);return()=>window.removeEventListener('spool-open',go)
   },[app])
   const message=app.error||app.notice
-  return <Workers.Provider value={app.snapshot?.workers??{}}>
+  return <LeaderIdentity.Provider value={identity}><Workers.Provider value={app.snapshot?.workers??{}}>
     {app.loading?<Spin text="Opening Spool…"/>:!app.session&&app.barred?<BarredPage app={app}/>:!app.session?
       app.page==='community'?<main className="publicView"><button className="link" onClick={()=>app.navigate('overview')}>← Back to Spool</button><Community app={app}/></main>:<Welcome app={app}/>:
-      <div className={'shell'+(app.panel?' showLeader':'')+(state.mini?' mini':'')+({right:'',left:' leaderLeft',bottom:' leaderBottom',float:' leaderFloat'})[state.layout.side]}
+      <div className={'shell'+(app.panel?' showLeader':'')+(state.mini?' mini':'')+(orb?' leaderFloat leaderUndocked':({right:'',left:' leaderLeft',bottom:' leaderBottom',float:' leaderFloat'})[side])}
         style={placed(state.layout)}>
         <Navigation app={app} state={state} customize={customize}/>
         <Resize name="Resize sidebar" of=".rail" variable="--wide" range={railRange} most={.3} usual={210} width={state.layout.wide} grows={1}
@@ -212,14 +229,16 @@ function Desktop(){
           <Tabs app={app} state={state}/>
           <main ref={main}><RenewalLine app={app}/><View app={app} state={state} left={left} customize={customize}/></main>
         </div>
-        {app.panel&&<><button className="panelBackdrop" aria-label="Dismiss leader" onClick={hideLeader}/><Leader key={app.session.token} app={app} state={state} close={hideLeader}/></>}
+        {app.panel&&<button className="panelBackdrop" aria-label="Dismiss leader" onClick={hideLeader}/>}
+        {(app.panel||orb)&&<Leader key={app.session.token} app={app} state={state} close={hideLeader} dock={dockLeader}/>}
+        {orb&&!app.panel&&<LeaderOrb state={state} open={showLeader}/>}
         {editing&&<Customize app={app} state={state} close={stopEditing}/>}
       </div>}
     {sheet&&<div className={leaves?'leaving':undefined}><Sheets key={sheet.type} app={app} sheet={sheet}/></div>}
     {message&&!app.sheet&&<div className={'toast '+(app.error?'toastError':'')} role={app.error?'alert':'status'}>
       {app.error?<CircleHelp size={18}/>:<CircleCheck size={18}/>}<span>{message}</span>
       <UpdateFor app={app} why={app.error}/><IconButton icon={X} text="Dismiss" run={()=>app.tell('')}/></div>}
-  </Workers.Provider>
+  </Workers.Provider></LeaderIdentity.Provider>
 }
 
 createRoot(document.getElementById('root')!,{onUncaughtError:error=>{

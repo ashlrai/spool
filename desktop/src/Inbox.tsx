@@ -1,8 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Check, LoaderCircle } from 'lucide-react'
 import { helpFor } from './accounts'
 import { Brand, brandKey } from './brands'
 import { differences } from './Factories'
+import { LeaderAvatar, LeaderIdentity, leaderName, type Profile } from './LeaderProfile'
 import { absolute, count, duration, elapsed, named, workerName } from './model'
 import { Slide } from './motion'
 import { nameOf, services } from './names'
@@ -25,9 +26,9 @@ function parts({snapshot}:App,{kind,ask}:Entry):[string,string?]{
   return own?[own,ask.slice(own.length).trim()]:[snapshot&&kind!=='question'&&kind!=='message'?named(ask,snapshot):ask]
 }
 /** Whom it is about: who asks, the account or tool that it needs, or whose job it is. */
-function about({snapshot}:App,{from,provider,account,job}:Entry,size:number):[ReactNode,string?]{
+function about({snapshot}:App,{from,provider,account,job}:Entry,size:number,profile:Profile):[ReactNode,string?]{
   const id=from??(provider?null:snapshot?.queue.jobs.find(j=>j.id===job)?.writer)
-  if(id==='leader')return [<Mark size={size}/>,'Leader']
+  if(id==='leader')return [<LeaderAvatar size={size} profile={profile}/>,leaderName(profile)]
   // Who did not say more is "agent".
   if(id)return [<WorkerMark id={id} of="model" size={size}/>,id==='agent'?'An agent':workerName(id)]
   const tool=services.find(x=>x.id===provider)
@@ -77,11 +78,12 @@ const Way=({then,children}:{then?:string;children:ReactNode})=><div className="i
 
 /** One question, with everything that answers it. */
 function Ask({app,entry,same,tried,give,small,draft,each}:{app:App;entry:Entry;same:Entry[];tried?:Try;give:(all:Entry[],said:Said,says?:string)=>void;small:boolean;draft:Record<string,string>;each:()=>void}){
+  const {profile}=useContext(LeaderIdentity)
   // A question about several has only the answers that can be for all of them.
   const all=same.length>1?entry.all:undefined,e:Entry=all?{...entry,...all,text:undefined,answers:entry.answers.map((a,i)=>({...a,...all.answers[i]})).filter(a=>!a.open)}:entry
   // Where words are the real answer, there is room for them from the start.
   const [typing,setTyping]=useState<boolean|'now'>(!!e.text&&e.answers.length<2||!!draft[e.id]),[text,setText]=useState(draft[e.id]??'')
-  const [question,rest]=parts(app,e),[mark,name]=about(app,e,20),H=small?'h3':'h1',s=app.snapshot
+  const [question,rest]=parts(app,e),[mark,name]=about(app,e,20,profile),H=small?'h3':'h1',s=app.snapshot
   const doing=tried?.says??e.doing?.says,failed=tried?.failed??e.failed,busy=!!tried&&tried.failed===undefined
   const first=e.answers.find(a=>!a.open),own=s?.inbox?.always.find(k=>k.kind===e.kind&&!k.on),label=(text:string)=>s&&e.kind!=='question'?named(text,s):text
   const best=small?'btn':'btn primary',send=()=>{if(text.trim()&&!busy)give([e],{text:text.trim()})}
@@ -196,6 +198,7 @@ export function want(id:string){wanted=id;window.dispatchEvent(new Event('spool-
  * On its page `children` stand beside the question, and the rest are lines below. With `first` it is only
  * the question and how many more there are, for a narrow place such as above a conversation. */
 export function Inbox({app,first=false,children}:{app:App;first?:boolean;children?:ReactNode}){
+  const {profile}=useContext(LeaderIdentity)
   const [at,setAt]=useState(''),[tries,setTries]=useState<Record<string,Try|undefined>>({}),[fresh,setFresh]=useState(false),[apart,setApart]=useState<string[]>([]),[shown,more]=useMore(6,30)
   const section=useRef<HTMLElement>(null),draft=useRef<Record<string,string>>({}),before=useRef<string[]>([]),mine=useRef(false)
   const groups:Entry[][]=[]
@@ -251,8 +254,8 @@ export function Inbox({app,first=false,children}:{app:App;first?:boolean;childre
   return <><div className="intro hero asking">{ask}<div>{children}</div></div>
     {left>0&&<section className="ibMore" aria-label="Also waits"><div className="sectionHead"><h2>{left} more</h2><button className="link" onClick={next}>Next<span aria-hidden><Kbd>N</Kbd></span></button></div>
       {rest.length>0&&<><div className="tableWrap"><table className="results asks"><Slide as="tbody">{rest.slice(0,shown).map(([x,...others])=><tr key={x.id} onClick={()=>pick(x.id)}>
-        <td>{about(app,x,20)[0]??<Mark size={20}/>}</td><td><button className="rowButton" title={one(x,others)}>{one(x,others)}</button></td>
-        <td>{others.length?others.length+1+' of them':x.job?<JobName id={x.job}/>:about(app,x,20)[1]}</td><td>{x.waiting>1&&count(x.waiting,'job')}</td>
+        <td>{about(app,x,20,profile)[0]??<Mark size={20}/>}</td><td><button className="rowButton" title={one(x,others)}>{one(x,others)}</button></td>
+        <td>{others.length?others.length+1+' of them':x.job?<JobName id={x.job}/>:about(app,x,20,profile)[1]}</td><td>{x.waiting>1&&count(x.waiting,'job')}</td>
         <td title={absolute(x.since??null)}>{x.since&&elapsed(x.since,app.now)}</td></tr>)}</Slide></table></div>{more(rest.length)}</>}</section>}
     <Own app={app} offer={left>0}/></>
 }

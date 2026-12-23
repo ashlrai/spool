@@ -1,11 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { ArrowUp, Check, ChevronDown, CircleAlert, CircleDashed, ListRestart, LoaderCircle, MessageSquareText, RefreshCw, Search, Undo2, X } from 'lucide-react'
+import { ArrowUp, Check, ChevronDown, CircleAlert, CircleDashed, ListRestart, LoaderCircle, MessageSquareText, PanelRight, PictureInPicture2, RefreshCw, Search, Undo2, X } from 'lucide-react'
 import { count, ms, named, ownName, pretty, time, usesOf, workerName } from './model'
 import type { Action, Trace, TraceCall, Turn } from './types'
 import { useSeconds, type App } from './useSpool'
 import { leaderRange, type LayoutState } from './layout'
 import { Corner, Head } from './LeaderPlace'
+import { LeaderAvatar, LeaderIdentity, leaderName } from './LeaderProfile'
 import { Resize } from './Resize'
 import { useLasting } from './lasting'
 import { Empty, IconButton, Mark, WorkerMark } from './ui'
@@ -28,8 +29,9 @@ const actions:Record<Exclude<Action,'none'>,string>={
 
 /** Who answers: its model, or its own name as long as nobody knows that. */
 function Speaker({id,uses,at,local}:{id?:string|null;uses?:{name:string;mark?:string|null;effort?:string|null;fast?:boolean};at:string;local?:boolean}){
+  const {profile}=useContext(LeaderIdentity)
   return <div className="speaker">{uses?<Who mark={uses.mark} name={uses.name} way={uses} size={20}/>:
-    <>{id?<WorkerMark id={id} of="model" size={20}/>:<Mark size={16}/>}<b>{local?'Spool':id?workerName(id):'Leader'}</b></>}<small>{at}</small></div>
+    <>{id?<WorkerMark id={id} of="model" size={20}/>:local?<Mark size={16}/>:<LeaderAvatar profile={profile} size={16}/>}<b>{local?'Spool':id?workerName(id):leaderName(profile)}</b></>}<small>{at}</small></div>
 }
 /** What an answer took: "42 s, 3,210 tokens, about $0.04, included in your plans". */
 function took({elapsed_ms,bills,units,handoffs}:Turn){
@@ -91,6 +93,7 @@ function Growing({app,grew}:{app:App;grew:()=>void}){
 }
 
 function Reply({app,turn}:{app:App;turn:Turn}){
+  const {profile}=useContext(LeaderIdentity)
   const action=turn.action
   function run(action:Action){
     switch(action){
@@ -108,7 +111,7 @@ function Reply({app,turn}:{app:App;turn:Turn}){
     {turn.message&&<div className="question">{turn.message}</div>}
     <Speaker id={turn.writer} uses={uses} at={time(turn.at)} local={local}/>
     <Looked up={turn.looked}/>
-    {local?<div className="answer mapAnswer">{turn.answer}</div>:turn.status==='verified'&&turn.answer?<div className="answer"><Markdown app={app} text={turn.answer} title={'Reply from '+(uses?.name??(turn.writer?workerName(turn.writer):'the leader'))}/></div>:<div className="held">
+    {local?<div className="answer mapAnswer">{turn.answer}</div>:turn.status==='verified'&&turn.answer?<div className="answer"><Markdown app={app} text={turn.answer} title={'Reply from '+(uses?.name??(turn.writer?workerName(turn.writer):profile.name.trim()||'the leader'))}/></div>:<div className="held">
       <CircleAlert size={16}/><div><strong>{pretty(turn.status)}</strong>
         <p>{turn.status==='uncertain'?'The call broke off, and its agent may still work. You can resume this turn once it has ended.':'There is no checked reply for this turn.'}</p>
         {['paused','interrupted'].includes(turn.status)&&(turn.resume?.live&&turn.resume.allIn===app.session?.access.allIn?
@@ -126,10 +129,11 @@ function Reply({app,turn}:{app:App;turn:Turn}){
   </div>
 }
 
-export function Leader({app,state,close}:{app:App;state:LayoutState;close:()=>void}){
+export function Leader({app,state,close,dock}:{app:App;state:LayoutState;close:()=>void;dock:()=>void}){
   const [input,setInput]=useLasting('leader.text','')
-  const [useContext,setContext]=useLasting('leader.context',false)
+  const [includeContext,setContext]=useLasting('leader.context',false)
   const [all,setAll]=useLasting('leader.all',false)
+  const {profile}=useContext(LeaderIdentity)
   const ref=useRef<HTMLDivElement>(null)
   const box=useRef<HTMLTextAreaElement>(null)
   const asked=useAsked(app),who=asked.now,[picking,setPicking]=useState<HTMLElement|null>(null)
@@ -146,25 +150,26 @@ export function Leader({app,state,close}:{app:App;state:LayoutState;close:()=>vo
     return Math.max(0,Math.min(start,e.scrollHeight-e.clientHeight))
   }
   const follow=()=>{if(follows.current)ref.current!.scrollTop=place()}
-  useLayoutEffect(()=>{if(app.sending)follows.current=true;follow()},[latest,app.sending])
+  useLayoutEffect(()=>{if(app.sending)follows.current=true;if(app.panel)follow()},[latest,app.sending,app.panel])
   async function send(){
     if(app.sending||!input.trim())return
     const message=input.trim()
     setInput('')
     if(asked.gone)asked.choose(who)
-    const ok=await app.ask(message,useContext,{of:who?.way})
+    const ok=await app.ask(message,includeContext,{of:who?.way})
     if(!ok)setInput(message)
     else setContext(true)
     box.current?.focus()
   }
   const pickRoute=()=>{if(app.requireTrust())app.open({type:'route'})}
   const picked=()=>{flushSync(()=>setPicking(null));box.current?.focus()}
-  const {side,leader:width}=state.layout
-  return <aside className="leader" aria-label="Leader">{side==='bottom'||side==='float'?<Corner state={state}/>:
+  const {side,leader:width,orb}=state.layout,recipient=profile.name.trim()||'the leader'
+  return <aside className="leader" tabIndex={-1} hidden={!app.panel} aria-label={leaderName(profile)}>{orb?null:side==='bottom'||side==='float'?<Corner state={state}/>:
       <Resize name="Resize leader" of=".leader" variable="--leader" range={leaderRange} most={.44} usual={324}
         width={width} grows={side==='left'?1:-1} save={leader=>state.change({leader})}/>}
     <Head state={state}>
       <IconButton text="Reload conversation" icon={RefreshCw} run={()=>app.pullHistory().catch(app.report)} disabled={!app.session?.access.trusted}/>
+      <IconButton text={orb?'Dock leader in sidebar':'Collapse leader to avatar'} icon={orb?PanelRight:PictureInPicture2} run={dock}/>
       <IconButton text="Close leader" icon={X} run={close}/>
     </Head>
     <Steering app={app}/>
@@ -179,11 +184,11 @@ export function Leader({app,state,close}:{app:App;state:LayoutState;close:()=>vo
     </div>
     {app.session?.access.trusted&&<div className="composeArea">
       {ready&&!app.sending&&!input&&prompts.length>0&&!app.history.turns[0]?.steps?.length&&<div className="suggestions">{prompts.map(t=><button key={t} onClick={()=>{setInput(t);box.current?.focus()}}>{t}</button>)}</div>}
-      {ready&&shown.length>0&&<label className="inlineCheck"><input type="checkbox" checked={useContext} onChange={e=>setContext(e.target.checked)}/>Include up to 4 recent questions and answers{app.history.turns.some(t=>t.focus)&&' (excludes message reviews)'}</label>}
+      {ready&&shown.length>0&&<label className="inlineCheck"><input type="checkbox" checked={includeContext} onChange={e=>setContext(e.target.checked)}/>Include up to 4 recent questions and answers{app.history.turns.some(t=>t.focus)&&' (excludes message reviews)'}</label>}
       {asked.gone&&<p className="caption">{asked.gone} is no longer offered, so {who?who.m.name+' answers':'Spool picks'}.</p>}
       {held&&<p className="caption warn">{next[0]} cannot answer now: {held}. <button className="link" onClick={()=>asked.choose()}>Let Spool pick</button></p>}
       {ready?<div className="composer">
-        <textarea id="leader-message" ref={box} placeholder="Message the leader…" aria-label="Message the leader" rows={3} value={input}
+        <textarea id="leader-message" ref={box} placeholder={'Message '+recipient+'…'} aria-label={'Message '+recipient} rows={3} value={input}
           disabled={app.sending} onChange={e=>setInput(e.target.value)} onKeyDown={e=>{
             if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();void send()}
           }}/>
