@@ -477,6 +477,23 @@ class Integrations(unittest.TestCase):
         self.assertNotIn(PRIVATE, err.getvalue())
         self.assertEqual(out.getvalue(), "")
 
+    def test_unavailable_inventory_message_tells_caller_what_to_do_next(self):
+        for args, expected in [
+            (["--refresh"], "Retry without --refresh"),
+            ([], "Check local environment and retry."),
+        ]:
+            out, err = io.StringIO(), io.StringIO()
+            with (
+                patch("integrations.inventory", side_effect=RuntimeError(PRIVATE)),
+                redirect_stderr(err),
+                redirect_stdout(out),
+            ):
+                self.assertEqual(scan.main(args), 1)
+            self.assertNotIn(PRIVATE, err.getvalue())
+            self.assertIn("Integration inventory unavailable.", err.getvalue())
+            self.assertIn(expected, err.getvalue())
+            self.assertEqual(out.getvalue(), "")
+
     @patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)})
     def test_working_claude_starts_twice_and_only_failures_ask_for_options(self):
         plugins = json.dumps([{"id": "canva@" + PRIVATE, "enabled": True}]).encode()

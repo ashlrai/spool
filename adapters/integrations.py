@@ -489,7 +489,12 @@ def main(args):
         print(json.dumps(inventory(bool(args)), separators=(",", ":"), sort_keys=True))
         return 0
     except Exception:
-        print("Integration inventory unavailable.", file=sys.stderr)
+        hint = (
+            "Retry without --refresh to check local SDKs only."
+            if args
+            else "Check local environment and retry."
+        )
+        print("Integration inventory unavailable. " + hint, file=sys.stderr)
         return 1
 
 
