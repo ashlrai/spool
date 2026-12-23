@@ -1160,8 +1160,7 @@ class Installer:
             else:
                 shutil.copy2(asset, candidate)
                 candidate.chmod(0o700)
-                with candidate.open("r+b") as file:
-                    os.fsync(file.fileno())
+                sync_file(candidate)
                 require(digest(candidate) == row["asset"], "digest_mismatch")
                 if old:
                     os.link(path, folder / "previous")
@@ -1317,9 +1316,9 @@ def here(kind, path, target):
     """The version of the Spool at this place. None for anything else."""
     with contextlib.suppress(Exception):
         if kind == "desktop" and target in MAC_CPU:
-            info = plistlib.loads((path / "Contents/Info.plist").read_bytes())
-            found = info["CFBundleShortVersionString"]
-            check_info((path / "Contents/Info.plist").read_bytes(), found)
+            data = (path / "Contents/Info.plist").read_bytes()
+            found = plistlib.loads(data)["CFBundleShortVersionString"]
+            check_info(data, found)
         else:
             path = path.with_name("spool" + path.suffix) if kind == "desktop" else path
             check_binary(path, target)
