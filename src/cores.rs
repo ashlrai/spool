@@ -137,7 +137,11 @@ impl Drop for Turn {
 
 fn ready(cores: usize, shared: bool) -> Vec<File> {
     // Without a place for the locks, the work still has to be done.
-    let turn = shared.then(|| folder().and_then(|dir| wait(&dir, cores, allowed, short)).ok());
+    let turn = shared.then(|| {
+        folder()
+            .and_then(|dir| wait(&dir, cores, allowed, short))
+            .ok()
+    });
     while crate::crashes::closed() {
         thread::sleep(Duration::from_secs(1));
     }
