@@ -161,16 +161,6 @@ fn scan(queue: &Queue<'_>, pool: &Pool, ledger: &Ledger) -> Result<Evidence> {
                 skipped += 1;
                 continue;
             }
-            let rec: Record = stored(&dir.join("record.json"))?;
-            ensure!(
-                e.matches_record(&rec) && !ledger.pending.contains_key(&e.run),
-                "unbound or pending"
-            );
-            let p = permissions(rec.live);
-            if !bound(rec.live)? {
-                skipped += 1;
-                continue;
-            }
             let job = queue.path(&id);
             // Deleted inputs prove nothing either. A link is still refused.
             let mut missing = false;
@@ -185,7 +175,17 @@ fn scan(queue: &Queue<'_>, pool: &Pool, ledger: &Ledger) -> Result<Evidence> {
                 None => missing = true,
                 Some(info) => ensure!(info.is_dir(), "invalid frozen root"),
             }
-            if missing {
+            if missing && !ledger.pending.contains_key(&e.run) {
+                skipped += 1;
+                continue;
+            }
+            let rec: Record = stored(&dir.join("record.json"))?;
+            ensure!(
+                e.matches_record(&rec) && !ledger.pending.contains_key(&e.run),
+                "unbound or pending"
+            );
+            let p = permissions(rec.live);
+            if !bound(rec.live)? {
                 skipped += 1;
                 continue;
             }

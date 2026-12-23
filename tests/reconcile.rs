@@ -231,6 +231,36 @@ fn deleted_job_inputs_are_not_credited_and_do_not_block_the_others() {
 }
 
 #[test]
+fn records_of_jobs_with_deleted_inputs_are_not_read() {
+    let tmp = fixture();
+    let root = tmp.path();
+    let job = root.join(".spool/queue/jobs/good");
+    let moved = job.join("moved");
+    let record = root.join(".spool/runs/q-good/record.json");
+    let before = fs::read(&record).unwrap();
+    let mut reads = 0;
+    for name in ["source", "mission.json"] {
+        fs::rename(job.join(name), &moved).unwrap();
+        fs::write(&record, "damaged").unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .args(INSPECT)
+            .current_dir(root)
+            .output()
+            .unwrap();
+        reads += usize::from(!out.status.success());
+        if out.status.success() {
+            let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(report["accepted_jobs"], 1);
+            assert_eq!(report["audit"]["proposed_bound"], 9);
+        }
+        fs::write(&record, before.as_slice()).unwrap();
+        fs::rename(&moved, job.join(name)).unwrap();
+    }
+    assert_eq!(reads, 0);
+    assert_eq!(cli(root, INSPECT, 0)["accepted_jobs"], 2);
+}
+
+#[test]
 fn a_deleted_receipt_is_not_credited_and_does_not_block_the_others() {
     let tmp = fixture();
     let root = tmp.path();
