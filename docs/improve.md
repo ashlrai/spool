@@ -243,13 +243,14 @@ made-up agent in its own folder. The former program must still be able to read
 the state the new one writes. No job that could still be worked on is copied.
 Then the shift lets its calls end and changes programs. The loop keeps running
 the former program until the shift has had a good hour; then the loop follows.
-The first half hour after each change does not count, so calls can begin again.
+Both of them compare the hours, so a new version is never the only one that judges
+itself. The first half hour after each change does not count, so calls can begin again.
 
 Spool goes back if the new program ends unexpectedly during the trial in the
 factory, or if far fewer changes land or far more calls fail. An hour with fewer
 than half as many landings counts against the version only if at least four
-landed before. Half or more calls failing counts only if fewer than half failed
-before. If something else could account for a bad hour, such as a
+landed before. Half or more calls failing counts only if there were at least eight,
+and fewer than a quarter failed before. If something else could account for a bad hour, such as a
 paused queue, plans that are used up or a GitHub standstill, the next hour counts
 instead. A commit that Spool went back from is not tried again.
 
@@ -258,8 +259,11 @@ and the landed changes, calls and failed calls in the hours before and after.
 Going back also appears in `spool status` and becomes an idea for the loop.
 
 Only this factory changes programs. It does not replace an installed Spool or
-send the build to other computers. The switch does nothing on Windows or when
-automatic updates are turned off with `spool upkeep`.
+send the build to other computers. While the shift works with a version of the loop, the
+app and an older Spool leave its scripts beside the pool as they are. The switch does nothing on Windows or when
+automatic updates are turned off with `spool upkeep`. To turn it off, take `newest`
+out and start the loop again. The shift and the loop then go back to the former
+program.
 
 ## Take work from issues
 

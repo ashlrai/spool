@@ -371,7 +371,7 @@ export function useSpool(){
     try{
       const turn=await call<Turn>(resume?{op:'resumeLead',id}:{op:'lead',id,message,resources,pick:of?.pick,history:prior,...(focus?{focus}:{})})
       if(focus&&(turn.id!==id||turn.focus?.id!==focus.id||!turn.status))throw Error('Leader receipt could not be matched.')
-      if(turn.status!=='verified')tell('Leader turn '+turn.status+'. Review its receipt before continuing.')
+      if(turn.status!=='verified'&&turn.status!=='map')tell('Leader turn '+turn.status+'. Review its receipt before continuing.')
       await pullHistory().catch(report)
       return true
     }catch(e){report(e);await pullHistory().catch(()=>undefined);return false}

@@ -455,9 +455,14 @@ fn rejected_solo_writer_cannot_keep_its_incomplete_team_paused() {
         f.mission["allow_resources"] = json!(["review", "primary"]);
         f.mission["attempts"] = json!(1);
         let out = f.run(1);
-        assert_eq!(out["status"], "failed");
+        let (status, end) = if mode == STOPPED {
+            ("held", "held")
+        } else {
+            ("failed", "no_valid_edit")
+        };
+        assert_eq!(out["status"], status);
         assert_eq!(out["units"], 2);
-        assert!(f.invoke(&["trace", "live"], 0).contains("no_valid_edit"));
+        assert!(f.invoke(&["trace", "live", "--json"], 0).contains(end));
         assert_eq!(f.resume(1), out);
         assert_eq!(f.calls(), "review\nprimary\n");
     }
@@ -554,6 +559,23 @@ fn only_an_explicit_solo_action_can_drop_the_last_review() {
         assert_eq!(out["handoffs"], 1);
         assert_eq!(out["units"], if same_writer { 2 } else { 3 });
         assert_eq!(f.calls().lines().filter(|&id| id == successor).count(), 1);
+    }
+}
+
+#[test]
+fn a_lost_parallel_reader_holds_the_job_in_either_reader_order() {
+    for readers in [["review", "long"], ["long", "review"]] {
+        let mut f = Fixture::new();
+        f.add_long_review();
+        f.pool["resources"]["primary"]["context_bytes"] = json!(8192);
+        f.pool["actions"]["team"]["readers"] = json!(readers);
+        f.mission["allow_resources"] = json!(["review", "long", "primary"]);
+        fs::write(f.dir.path().join("review"), STOPPED).unwrap();
+        let held = f.run(1);
+        assert_eq!(held["status"], "held", "{readers:?}");
+        assert_eq!(held["units"], 2);
+        assert_eq!(f.resume(1), held);
+        assert_eq!(f.calls().lines().count(), 2);
     }
 }
 
@@ -740,16 +762,18 @@ fn model_text_and_unstructured_exit_are_never_receipts() {
         f.mission["attempts"] = json!(1);
         fs::write(f.dir.path().join("primary"), mode).unwrap();
         let out = f.run(1);
-        assert_eq!(
-            (&out["status"], &out["units"]),
-            (&json!("failed"), &json!(2))
-        );
         let (kind, why) = match mode.split(':').nth(1).unwrap_or(mode) {
             "0" | "text" | "forged" => ("proposal_rejected", "it is not in the format of a reply"),
             "lost" => ("worker_stopped", "exit code 75"),
             "unconfirmed" => ("worker_stopped", "exit code 65"),
             code => ("worker_stopped", &*format!("exit code {code}")),
         };
+        let status = if kind == "worker_stopped" {
+            "held"
+        } else {
+            "failed"
+        };
+        assert_eq!((&out["status"], &out["units"]), (&json!(status), &json!(2)));
         let detail = event(&f, "live", kind);
         assert_eq!(detail["why"], why);
         assert!(detail.get("stage").is_none());
@@ -800,20 +824,30 @@ fn a_reader_without_a_usable_answer_is_asked_again_and_holds_nothing() {
         f.mission["allow_resources"] = json!(["review", "primary"]);
         fs::write(f.dir.path().join("primary"), "fixed").unwrap();
         fs::write(f.dir.path().join("review"), format!("once {mode}")).unwrap();
-        let out = f.run(0);
+        let lost = matches!(mode, STOPPED | "lost");
+        let out = f.run(i32::from(lost));
+        let (status, units) = if lost { ("held", 1) } else { ("verified", 3) };
         assert_eq!(
             (&out["status"], &out["units"]),
-            (&json!("verified"), &json!(3))
+            (&json!(status), &json!(units))
         );
-        assert_eq!(f.calls(), "review\nreview\nprimary\n");
+        let first = if lost {
+            "review\n"
+        } else {
+            "review\nreview\nprimary\n"
+        };
+        assert_eq!(f.calls(), first);
         assert_eq!(f.cli(&["usage"], 0)["pending"], json!({}));
 
         // Nobody can do without the review, so this was the only attempt.
         f.mission["attempts"] = json!(1);
         fs::write(f.dir.path().join("review"), format!("once {mode}")).unwrap();
         let args = ["run", "mission.json", "--id", "one", "--live", "--all-in"];
-        assert_eq!(f.cli(&args, 1)["status"], "failed");
-        assert_eq!(f.calls(), "review\nreview\nprimary\nreview\n");
+        assert_eq!(
+            f.cli(&args, 1)["status"],
+            if lost { "held" } else { "failed" }
+        );
+        assert_eq!(f.calls(), format!("{first}review\n"));
     }
 }
 
@@ -844,15 +878,12 @@ fn a_lost_reader_is_asked_again_once_and_after_everybody_else() {
     );
     assert_eq!(f.calls(), "review\nbackup\n");
 
-    // Without anybody else it has a second turn, and then the attempt is over.
+    // Without anybody else it has a second turn, then waits for a worker.
     f.mission["allow_resources"] = json!(["review", "primary"]);
     run(&f, "run", "alone", 2);
     run(&f, "resume", "alone", 2);
     let out: Value = serde_json::from_str(&run(&f, "resume", "alone", 1)).unwrap();
-    assert_eq!(
-        (&out["status"], &out["units"]),
-        (&json!("failed"), &json!(2))
-    );
+    assert_eq!((&out["status"], &out["units"]), (&json!("held"), &json!(2)));
     assert_eq!(f.calls(), "review\nbackup\nreview\nreview\n");
 }
 
@@ -909,8 +940,8 @@ fn a_failed_call_waits_for_a_busy_worker_but_not_for_one_that_is_away() {
 }
 
 #[test]
-fn an_attempt_without_a_usable_answer_leads_to_the_next_one() {
-    for mode in ["edit", REJECT, STOPPED, "lost", "forged"] {
+fn a_rejected_answer_leads_to_the_next_attempt() {
+    for mode in ["edit", REJECT, "forged"] {
         let mut f = Fixture::new();
         f.mission["allow_resources"] = json!(["review", "primary"]);
         fs::write(f.dir.path().join("primary"), format!("once {mode}")).unwrap();
@@ -1112,6 +1143,7 @@ fn terminal_rejections_use_a_different_writer_without_pausing_the_account() {
     ] {
         let mut f = Fixture::new();
         f.mission["allow_resources"] = json!(["review", "primary", "backup"]);
+        f.mission["attempts"] = json!(1);
         fs::write(f.dir.path().join("primary"), mode).unwrap();
         let out = f.run(0);
         assert_eq!(out["writer"], "backup");
@@ -1190,6 +1222,68 @@ fn silence_without_first_step_history_uses_the_normal_deadline() {
 }
 
 #[test]
+fn lost_calls_hold_the_job_without_an_ask_until_a_worker_answers() {
+    let mut f = Fixture::repeated_solo();
+    f.mission["allow_resources"] = json!(["primary", "alias", "backup"]);
+    f.mission["attempts"] = json!(1);
+    f.mission["budget"] = json!(4);
+    for (worker, stage) in [
+        ("primary", "deadline"),
+        ("alias", "setup"),
+        ("backup", "transport"),
+    ] {
+        let payload = json!({"version":1,"status":"worker_stopped","stage":stage});
+        fs::write(f.dir.path().join(worker), format!("receipt:68:{payload}")).unwrap();
+    }
+    let shift = ["queue", "work", "--all-in"];
+    let job = || ["queue", "status", "repair"];
+    f.cli(&["queue", "add", "mission.json", "--id", "repair"], 0);
+    f.cli(&shift, 0);
+    let held = f.cli(&job(), 0);
+    assert_eq!(held["status"], "held");
+    assert_eq!(held["reason"], "lost_calls");
+    assert_eq!(held["units"], 3);
+    let calls = f.calls();
+    assert_eq!(
+        calls
+            .lines()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
+        3
+    );
+    assert_eq!(f.cli(&["inbox"], 0)["entries"], json!([]));
+
+    fs::write(f.dir.path().join("primary"), "solo").unwrap();
+    f.cli(&shift, 0);
+    assert_eq!(f.cli(&job(), 0)["status"], "held");
+    assert_eq!(f.calls(), calls);
+
+    f.pool["groups"]["first"]["slots"] = json!(2);
+    f.cli(&shift, 0);
+    assert_eq!(f.cli(&job(), 0)["status"], "held");
+    assert_eq!(f.calls(), calls);
+    let trace = f.invoke(&["trace", "q-repair"], 0);
+    assert!(
+        trace.lines().any(|line| {
+            serde_json::from_str::<Value>(line).unwrap()["event"] == "pool_changed"
+        })
+    );
+
+    f.mission["allow_resources"] = json!(["primary"]);
+    f.cli(&["queue", "add", "mission.json", "--id", "recovery"], 0);
+    f.cli(&shift, 0);
+    assert_eq!(
+        f.cli(&["queue", "status", "recovery"], 0)["status"],
+        "verified"
+    );
+    let repaired = f.cli(&job(), 0);
+    assert_eq!(repaired["status"], "verified");
+    assert_eq!(repaired["units"], 4);
+    assert_eq!(event(&f, "q-repair", "check")["step"], 1);
+    assert_eq!(f.calls(), format!("{calls}primary\nprimary\n"));
+}
+
+#[test]
 fn rejected_writers_are_not_replayed_on_a_later_resume() {
     for mode in ["edit", REJECT, STOPPED] {
         let mut f = Fixture::new();
@@ -1204,10 +1298,16 @@ fn rejected_writers_are_not_replayed_on_a_later_resume() {
         g.mission["allow_resources"] = json!(["review", "primary"]);
         g.mission["attempts"] = json!(1);
         fs::write(g.dir.path().join("primary"), mode).unwrap();
-        assert_eq!(g.run(1)["status"], "failed");
-        assert_eq!(g.resume(1)["status"], "failed");
+        let status = if mode == STOPPED { "held" } else { "failed" };
+        assert_eq!(g.run(1)["status"], status);
+        assert_eq!(g.resume(1)["status"], status);
         assert_eq!(g.calls(), "review\nprimary\n");
-        assert!(g.invoke(&["trace", "live"], 0).contains("no_valid_edit"));
+        let end = if mode == STOPPED {
+            "held"
+        } else {
+            "no_valid_edit"
+        };
+        assert!(g.invoke(&["trace", "live", "--json"], 0).contains(end));
     }
 }
 

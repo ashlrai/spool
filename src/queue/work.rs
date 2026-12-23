@@ -348,6 +348,7 @@ fn reconcile(e: &mut Entry, engine: &Engine, options: &Options, ok: bool) -> Res
         "already_passing" => Status::AlreadyPassing,
         "uncertain" => Status::Uncertain,
         "abandoned" => Status::Abandoned,
+        "held" if ok => Status::Held,
         // It goes on when a person has answered its agent.
         "paused" if ok && stopped == "asked" => Status::Held,
         "paused" if ok => Status::Paused,
@@ -355,6 +356,7 @@ fn reconcile(e: &mut Entry, engine: &Engine, options: &Options, ok: bool) -> Res
     };
     let reason = match status {
         Status::Held if stopped == "asked" => Some("asked"),
+        Status::Held if rec.status == "held" => Some("lost_calls"),
         Status::Held => Some("execution_error"),
         Status::Paused if stopped == "checkpoint_requested" => Some("checkpoint_requested"),
         Status::Paused => Some("waiting_for_capacity"),
@@ -1260,6 +1262,7 @@ fn consume(
                             }
                         }
                         Status::Paused | Status::Uncertain => {}
+                        Status::Held if receipt.reason.as_deref() == Some("lost_calls") => {}
                         _ => finished += 1,
                     }
                     // Preserve only paused handoffs here. Unclaimed jobs
@@ -1394,7 +1397,9 @@ fn consume(
                 checked.retain(|id, _| ids.contains(id.as_str()));
                 paused.retain(|id| ids.contains(id.as_str()));
                 for mut e in entries {
-                    if !e.resumable() {
+                    let lost_calls =
+                        e.status == Status::Held && e.reason.as_deref() == Some("lost_calls");
+                    if !e.resumable() && !lost_calls {
                         meter_keys.remove(&e.id);
                         cache.blocked.remove(&e.id);
                         continue;
@@ -1434,6 +1439,9 @@ fn consume(
                     }
                     if moved && other.is_none() {
                         let Some(next) = queue.take_along(&e, pool, &digest, opts)? else {
+                            if lost_calls {
+                                continue;
+                            }
                             let why = "Its agent left the pool, and nobody else in it may go on.";
                             queue.defer(&e, Status::Blocked, NOBODY, Some(why.into()))?;
                             skipped.insert(e.id, NOBODY.into());
@@ -1444,7 +1452,17 @@ fn consume(
                             continue;
                         }
                     }
-                    if e.binding.is_some() && (other.is_some() || e.status == Status::Running) {
+                    if lost_calls {
+                        if other.is_some()
+                            || !queue
+                                .record(&e)
+                                .is_some_and(|rec| rec.worker_recovered(&calls))
+                        {
+                            continue;
+                        }
+                    } else if e.binding.is_some()
+                        && (other.is_some() || e.status == Status::Running)
+                    {
                         e = queue.defer(
                             &e,
                             Status::Paused,
