@@ -16,6 +16,7 @@ import stat
 import sys
 import unicodedata
 import zipfile
+import zlib
 
 
 SOURCES = ("chatgpt", "claude-memory", "grok-bot", "instinct", "markdown", "text", "project")
@@ -167,7 +168,7 @@ def read_source(args):
         return data
     try:
         return archive_member(data, args.member, limit)
-    except zipfile.BadZipFile:
+    except (zipfile.BadZipFile, zlib.error):
         raise Refused("unsupported_format")
 
 
