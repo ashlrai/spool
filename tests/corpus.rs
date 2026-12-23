@@ -116,6 +116,18 @@ fn a_reader_that_takes_only_the_examples_is_refused() {
 }
 
 #[test]
+fn a_reader_that_takes_only_empty_odd_text_is_refused() {
+    let failed = std::panic::catch_unwind(|| {
+        odd::each(vec!["[1]".to_string()], |text| {
+            text == b"[1]" || text.is_empty()
+        });
+    });
+    let error = failed.expect_err("repeated empty text was counted");
+    let error = error.downcast_ref::<String>().unwrap();
+    assert!(error.contains("took only 1"), "{error}");
+}
+
+#[test]
 fn odd_text_that_comes_up_again_is_not_read_again() {
     use std::{
         collections::HashSet,
