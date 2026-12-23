@@ -1147,10 +1147,7 @@ pub fn run(options: Options, pool: &Path, state: &Path) -> Result<Value> {
         host: Some(host), ..
     } = &options.command
     {
-        ensure!(
-            options.through.is_none(),
-            "An agent can only see, press, type, open, wait, picture and close."
-        );
+        options.computer_scope("--host")?;
         if host != fleet::LOCAL {
             return peer_status(pool, host);
         }
