@@ -7,6 +7,11 @@ you can start work and ask the [leader](lead.md) too.
 It reaches the phone over [Tailscale](https://tailscale.com/download), a private
 network between your own devices. There is no Spool account and no public address.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../site/images/phone-dark.webp">
+  <img src="../site/images/phone.webp" width="300" height="649" alt="The page on a phone. Four agents are working, each with its job, a timer and a button to steer it. Pause and Stop are at the top.">
+</picture>
+
 ## Set it up
 
 1. Install Tailscale on the computer and on the phone, with the same account.

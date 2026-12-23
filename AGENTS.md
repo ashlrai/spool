@@ -33,6 +33,7 @@ next one.
 | `src/` | The engine and command line, in Rust. Start at `main.rs`. |
 | `adapters/` | What talks to agents, accounts and computers. Mostly Python, standard library only. |
 | `desktop/` | The app. React in `desktop/src`, Tauri in `desktop/src-tauri`. |
+| `site/` | The website. `node site/build.mjs` makes it, and a page from each file in `docs/`. |
 | `tests/`, `adapters/test_*.py`, `desktop/tests/` | One file for each subject. |
 | `checks.json` | Every check, what it needs and how to run it. |
 | `docs/` | One page for each subject. |

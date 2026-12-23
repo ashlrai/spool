@@ -143,6 +143,7 @@
     "release/test_newcomer.py",
     "release/test_release.py",
     "release/test_source.py",
+    "site/page.test.mjs",
     "src/browser/grok/tests.rs",
     "src/community/cases.rs",
     "src/compute/tests.rs",

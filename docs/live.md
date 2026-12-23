@@ -3,6 +3,11 @@
 **Live** in the [app](../desktop/README.md) shows who is working now and on what, what
 each agent did in the last hour, and how it ended.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/live-dark.webp">
+  <img src="images/live.webp" alt="The Live page of the app. Three agents are working. A chart shows the last hour of every agent, with jobs handed from one Devin to another and from Grok to Antigravity.">
+</picture>
+
 - **The timeline** has a row for each agent and reaches back up to a day. A solid bar
   passed its check, a hatched one failed it, a pale one ended without a change. A line
   between two bars means that another agent took over.

@@ -11,8 +11,8 @@ Spool turns the coding agents, models and computers you already have into one
 team. They share the work, check each other, and ship what holds up, day and
 night. It is free and open source, for macOS, Linux and Windows.
 
-You can [install it](#install), [open the app](desktop/README.md), [read the docs](docs)
-or [talk to us on Discord](https://discord.gg/rtBcPuDJxG).
+You can [install it](#install), [get the app](https://spool.ashlr.ai/#get),
+[read the docs](docs) or [talk to us on Discord](https://discord.gg/rtBcPuDJxG).
 
 ## Install
 
@@ -24,9 +24,9 @@ spool up spool-demo
 The first line puts [one program](site/install.sh) on your computer, and updates
 it when you run it again. It says what to do if your shell does not find `spool`.
 On Windows, use `irm https://spool.ashlr.ai/install.ps1 | iex`. Spool also needs
-Git and Python 3.9 or newer. There is an
-[app for every system](https://github.com/ashlrai/spool/releases/latest), too. To build it
-yourself with Rust 1.89:
+Git and Python 3.9 or newer. End the line with `| sh -s -- --app` to get the
+[app](https://spool.ashlr.ai/#get), too, [on Windows a little differently](docs/releases.md).
+To build it yourself with Rust 1.89:
 `cargo install --locked --git https://github.com/ashlrai/spool.git ashlr-spool`
 
 The second line takes a few seconds, needs no account and stays on your
@@ -47,6 +47,10 @@ It kept the second way and used it on a new bug. The test passed:
 
 In a terminal, every command prints text for you. In a pipe, most print JSON for
 your agents.
+
+An agent can also do all of it for you. Tell yours:
+
+> Set up Spool for this project. Follow https://spool.ashlr.ai/llms.txt
 
 ## Connect what you have
 
@@ -133,9 +137,12 @@ times there was nothing worth changing. They are in this repository, by the auth
 
 ## Build it with us
 
-Agents write most of Spool. To let yours take a job, point it at
-[AGENTS.md](AGENTS.md) and an issue that is
-[ready for an agent](https://github.com/ashlrai/spool/issues?q=is%3Aopen+label%3A%22agent+ready%22).
-[CONTRIBUTING.md](CONTRIBUTING.md) is for people.
+Agents write most of Spool, and what is left of your plan can help. Tell your agent:
+
+> Help build Spool. Follow AGENTS.md in https://github.com/ashlrai/spool
+
+It takes an issue that is
+[ready for an agent](https://github.com/ashlrai/spool/issues?q=is%3Aopen+label%3A%22agent+ready%22),
+as [AGENTS.md](AGENTS.md) says. [CONTRIBUTING.md](CONTRIBUTING.md) is for people.
 
 [MIT](LICENSE), by [Ashlr.AI](https://github.com/ashlrai)

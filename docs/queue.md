@@ -4,6 +4,11 @@ Write down what you want and how to tell that it is done. Spool finds someone to
 do it, checks the result and keeps it as a patch. You can add jobs at any time, and
 your files stay as they are until you take a patch.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/queue-dark.webp">
+  <img src="images/queue.webp" alt="The work queue in the app. A chart shows when jobs passed or failed in the last 24 hours. Below it, each job has a row with its status, its writer, what it cost in units and its age.">
+</picture>
+
 ## Your first job
 
 This uses `my-project` and `spool-home` from [Start](start.md). If you merged the
@@ -34,6 +39,9 @@ spool queue patch empty-mean > empty-mean.patch
 `verify` has the last word. It has to fail before anyone starts and pass at the
 end. A `status` of `verified` means exactly that. Read the patch, then apply it with
 `git -C ../my-project apply ../spool-home/empty-mean.patch`.
+
+If the program of a check crashes, the check runs once more. A second crash counts as
+not passed. The trace says so with `crashed`, also when the second run was fine.
 
 The queue keeps a copy of the files as they were when you added the job. Adding
 the same job again changes nothing. A changed job needs a new ID.
