@@ -45,6 +45,11 @@ the limits they have.
 
 ## Who gets the next job
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/spools-dark.svg">
+  <img src="images/spools.svg" alt="Spools of thread, one for each limit of the plans and credits in the factory that builds Spool. A full spool has all of its limit left, a thin one little, and an empty one shows its bare core. Beside each stands what is left, when it starts over and whether it lasts until then.">
+</picture>
+
 1. A plan or credit before [a model of your own](#models-of-your-own).
 2. Whoever may have something left when its plan starts over. A plan that is [used up
    before that anyway](usage.md#what-will-be-left) goes after the others, also after
