@@ -561,29 +561,41 @@ impl<'a> Hub<'a> {
 
     /// Put a commit on our branch there, in place of what was just seen there
     /// and of nothing newer.
-    fn push(&self, branch: &str, commit: &str, seen: Option<&str>) -> Result<()> {
+    fn push(&self, branch: &str, commit: &str, seen: Option<&str>, options: &[&str]) -> Result<()> {
         let name = format!("refs/heads/{branch}");
         let lease = format!("--force-with-lease={name}:{}", seen.unwrap_or_default());
         let spec = format!("{commit}:{name}");
-        let argv = ["git", "push", "--quiet", &lease, &self.ship.remote, &spec];
-        self.text(&argv, &[]).map(|_| ())
+        let argv = [
+            &["git", "push", "--quiet"][..],
+            options,
+            &[&lease, &self.ship.remote, &spec],
+        ];
+        self.text(&argv.concat(), &[]).map(|_| ())
     }
 
-    fn pull(&self, repo: &[&str], branch: &str, state: &str) -> Result<Option<Value>> {
+    fn pull(
+        &self,
+        repo: &[&str],
+        branch: &str,
+        state: &str,
+        base: Option<&str>,
+    ) -> Result<Option<Value>> {
         let args = [
             "gh",
             "pr",
             "list",
             "--head",
             branch,
-            "--base",
-            self.target(),
             "--state",
             state,
             "--json",
-            "number,url,isCrossRepository",
+            "number,url,isCrossRepository,baseRefName",
         ];
-        let known = self.hub(&[&args[..], repo].concat(), &[])?;
+        let base = base.map(|base| ["--base", base]);
+        let known = self.hub(
+            &[&args[..], repo, base.as_ref().map_or(&[], |args| &args[..])].concat(),
+            &[],
+        )?;
         Ok(known
             .as_array()
             .context("missing pull requests")?
@@ -640,7 +652,7 @@ impl<'a> Hub<'a> {
         Ok(repo.trim_end_matches('/').into())
     }
 
-    /// Publish a tested change without updating an existing branch or enabling merge.
+    /// Publish a tested change without updating any pull request or enabling merge.
     pub(super) fn offer_repair(
         &self,
         repo: &str,
@@ -649,18 +661,32 @@ impl<'a> Hub<'a> {
         title: &str,
         body: &str,
     ) -> Result<Value> {
-        let repo = ["--repo", repo];
-        if let Some(open) = self.pull(&repo, branch, "all")? {
+        let forge = ["--repo", repo];
+        if let Some(open) = self.pull(&forge, branch, "all", None)? {
+            if open["baseRefName"] != self.target() {
+                return Ok(
+                    json!({"status":"retargeted","url":open["url"],"base":open["baseRefName"]}),
+                );
+            }
             return Ok(json!({"status":"already_opened","url":open["url"]}));
         }
-        match self.fetch(branch)? {
-            None => self.push(branch, commit, None)?,
-            Some(seen) => ensure!(
-                seen == commit,
-                "remote repair branch {branch} has a different commit"
-            ),
+        let seen = self.fetch(branch)?;
+        if seen.as_deref() != Some(commit) {
+            let id = crate::spec::hash(&(repo, branch))?;
+            let receipt = format!("refs/spool/npm-repair-pushes/{id}");
+            if let Some(seen) = &seen {
+                let owned = self
+                    .tree
+                    .git(&["rev-parse", "--verify", "--quiet", &receipt], &[])?;
+                ensure!(
+                    owned.success && owned.stdout.trim_ascii() == seen.as_bytes(),
+                    "remote repair branch {branch} has a different commit"
+                );
+            }
+            self.push(branch, commit, seen.as_deref(), &["--no-follow-tags"])?;
+            self.tree.text(&["update-ref", &receipt, commit])?;
         }
-        let (_, url) = self.open(&repo, branch, title, body)?;
+        let (_, url) = self.open(&forge, branch, title, body)?;
         Ok(json!({"status":"opened","url":url}))
     }
 
@@ -724,7 +750,7 @@ impl<'a> Hub<'a> {
             self.text(&["gh", "pr", "close", &number, "--comment", &said], &[])?;
             return self.closed(d, "Every change in it failed a check.");
         }
-        self.push(branch, &head, seen.as_deref())?;
+        self.push(branch, &head, seen.as_deref(), &[])?;
         let first = made.first().and_then(|(_, text)| text.lines().next());
         let title = match (first, made.len()) {
             (None, _) => "Bring the branches together".into(),
@@ -748,7 +774,7 @@ impl<'a> Hub<'a> {
             body.push_str(&text);
         }
         shorten(&mut body, 60_000);
-        if let Some(open) = self.pull(&[], branch, "open")? {
+        if let Some(open) = self.pull(&[], branch, "open", Some(self.target()))? {
             d.number = open["number"].as_u64();
             d.url = open["url"].as_str().map(str::to_owned);
             let number = d.number.context("missing number")?.to_string();
@@ -1061,7 +1087,7 @@ impl<'a> Hub<'a> {
             }
             // GitHub can be slow to show what is there already.
             if there.as_ref() != Some(next) {
-                self.push(&self.tree.branch, next, there.as_deref())?;
+                self.push(&self.tree.branch, next, there.as_deref(), &[])?;
                 d.at = store::now();
             }
             let left = count(search.high + 1 - search.low.max(1));

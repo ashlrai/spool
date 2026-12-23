@@ -23,6 +23,9 @@ sessions in a database, and those that Spool started stand in it too.
 An agent that you started in Conductor, Paradev, Emdash or T3 Code is found the same way. Those
 apps give it a copy of the project, so Spool names the project and the app.
 
+In the sidebar, the resource pool shows where you work beside what Spool may use.
+Point at the account to see its sessions, even when the sidebar is folded.
+
 ## Go on with it in Spool
 
 While you steer from another tool, the top of the [leader](lead.md) says which one. Press

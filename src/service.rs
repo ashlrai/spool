@@ -708,7 +708,8 @@ impl Keeper<'_> {
             return Ok(Value::Null);
         }
         let own = stamp(if copied { &book.program } else { &this });
-        self.log(json!({"event":"began", "version":env!("CARGO_PKG_VERSION")}));
+        // Status still calls the last run running until this is written. Do it
+        // before `began`, so whoever waits for that sees how those runs ended.
         edit(state, |book| {
             // Nobody saw how these ended.
             for kept in book
@@ -720,6 +721,7 @@ impl Keeper<'_> {
                 (kept.since, kept.ended_at, kept.error) = (None, None, None);
             }
         })?;
+        self.log(json!({"event":"began", "version":env!("CARGO_PKG_VERSION")}));
         loop {
             self.round()?;
             {
