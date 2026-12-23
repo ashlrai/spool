@@ -10,7 +10,7 @@ import type { App } from './useSpool'
 import './inbox.css'
 
 /** What waits for this person: first what only the app knows, then the list that the engine makes. */
-export function waiting({session,snapshot}:App):Entry[]{
+export function asks({session,snapshot}:App):Entry[]{
   const pool=(ask:string,why:string,label:string):Entry[]=>[{id:'pool',kind:'pool',ask,why,waiting:0,answers:[{id:'open',label,open:'pool',away:false}]}]
   return [...!session||session.access.trusted?[]:session.changed?
     pool('Allow the new version of your pool file?','It changed since you allowed it, so you can only look for now. '+differences(session.changed),'Allow this version'):
@@ -123,7 +123,7 @@ export function Inbox({app,first=false,children}:{app:App;first?:boolean;childre
   const [at,setAt]=useState(''),[tries,setTries]=useState<Record<string,Try|undefined>>({}),[fresh,setFresh]=useState(false),[shown,more]=useMore(6,30)
   const section=useRef<HTMLElement>(null),draft=useRef<Record<string,string>>({}),before=useRef<string[]>([]),mine=useRef(false)
   const groups:Entry[][]=[]
-  for(const e of waiting(app)){const like=groups.find(([x])=>alike(x,e));if(like)like.push(e);else groups.push([e])}
+  for(const e of asks(app)){const like=groups.find(([x])=>alike(x,e));if(like)like.push(e);else groups.push([e])}
   const order=groups.flat(),find=(id:string)=>order.find(e=>e.id===id)
   // It stays until it is answered, also when something more urgent comes: no button changes under a finger.
   // Then the one after it follows.

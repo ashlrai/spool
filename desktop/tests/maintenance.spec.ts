@@ -438,12 +438,16 @@ test('each state of a job says what it means and what to do',async({page,fixture
   await page.goto('/')
   await visit(page,'Work queue')
   const rows=page.locator('table.jobs tbody tr'), row=(id:string)=>rows.filter({has:page.getByRole('button',{name:id,exact:true})})
-  await expect(page.getByText('The queue is not running. 6 jobs wait for it.')).toBeVisible()
-  for(const [id,why] of [['later','should be free in about 4 minutes'],['no-room','No account has room for it now.'],['nobody','No agent may or can take it now.'],
-    ['no-space','The computers that could take it have no space left.'],['odd-check','The check itself broke.'],['cut-off','The queue stopped in the middle.'],
-    ['left','The pool changed after it was added, so nobody takes it.']])await expect(row(id)).toContainText(why)
+  await expect(page.locator('.intro p')).toHaveText(['The queue is not running','6 jobs wait for it.'])
+  for(const [id,why] of [['odd-check','The check itself broke. Repair it, then try again.'],['left','The pool changed after it was added, so nobody takes it.']])await expect(row(id)).toContainText(why)
+  // Those that wait stand under what they wait for, and all of it is a word away.
+  for(const [id,on,why] of [['next','until the queue runs','It starts when you run the queue.'],['later','until the queue runs','It starts when you run the queue.'],['no-room','for room on an account','No account has room for it now.'],
+    ['nobody','for an agent that may do this work','No agent may or can take it now.'],['no-space','for space on a computer','The computers that could take it have no space left.'],
+    ['cut-off','since the queue stopped in the middle','The queue stopped in the middle.']]){
+    await expect(page.getByRole('table',{name:'Waiting '+on,exact:true}).getByRole('row').filter({hasText:id})).toHaveAttribute('title',new RegExp('^'+why))
+  }
   // Nothing to explain: the word for its state says it all.
-  for(const id of ['next','no-luck','done'])await expect(row(id).locator('small')).toBeEmpty()
+  for(const id of ['no-luck','done'])await expect(row(id).locator('small')).toHaveCount(0)
   // One that an earlier pool left behind waits for a person as well.
   await page.getByRole('button',{name:/^Review/}).click()
   await expect(rows).toHaveText([/odd-check/,/left/])
@@ -482,7 +486,7 @@ test('each state of a job says what it means and what to do',async({page,fixture
   await expect(row('old')).toHaveCount(1)
   // A narrow page, such as with larger text, leaves out what the sheet has and needs no sideways scroll.
   await page.setViewportSize({width:480,height:800})
-  await expect(row('old').locator('td:visible')).toHaveText(['old','Verified',/ago|now/,''])
+  await expect(row('old').locator('td:visible')).toHaveText(['old','Verified',/ago|now/])
   expect(await page.locator('.tableWrap').evaluate(e=>e.scrollWidth-e.clientWidth)).toBeLessThan(2)
 })
 
@@ -502,13 +506,13 @@ test('the queue can go on until somebody stops it',async({page,fixture})=>{
   queue.consumer_active=false
   queue.units=1
   await button(page,'Refresh usage and probes').click()
-  await expect(page.getByText('The queue runs until you stop it. It waits for a job.')).toBeVisible()
+  await expect(page.getByText('The queue waits for a job, and runs until you stop it.')).toBeVisible()
   await expect(page.locator('.systemState')).toHaveText('Listening')
   await shot(page,'queue-between-shifts')
   // One that cannot do its work says so. What failed before a shift that runs is over.
   queue.kept={error:'No space left.'}
   await button(page,'Refresh usage and probes').click()
-  await expect(page.getByText('The queue failed, and Spool keeps trying until you stop it: No space left.')).toBeVisible()
+  await expect(page.locator('.intro p')).toHaveText(['The queue failed','Spool keeps trying until you stop it: No space left.'])
   await expect(page.locator('.systemState')).toHaveText('Failing')
   await shot(page,'queue-fails')
   queue.consumer_active=true
@@ -526,7 +530,7 @@ test('the queue can go on until somebody stops it',async({page,fixture})=>{
   await button(page,'Stop').click()
   await expect(sheet).toContainText('Then it stays off, also after a restart, until you start it again.')
   await sheet.getByText('Finish the jobs at work').click()
-  await expect(page.getByText('The queue is not running. No job waits.')).toBeVisible()
+  await expect(page.locator('.intro p')).toHaveText(['The queue is not running','No job waits.'])
   expect(fixture.calls.filter(c=>c.op==='control')).toEqual([{op:'control',action:'drain'}])
   await expect(button(page,'Run queue')).toBeVisible()
 })
