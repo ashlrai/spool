@@ -918,15 +918,22 @@ fn starting_the_same_command_again_leaves_the_sign_in_entry_in_place() {
     let place = Place::new();
     place.start("usage --watch 60");
     let entry = place.entries()[0].clone();
+    let record = place.at(".spool/service.json");
+    let stamp = |path: &Path| fs::metadata(path).unwrap().modified().unwrap();
     let mut inode = fs::metadata(&entry).unwrap().ino();
-    let mut replacements = 0;
+    let mut written = stamp(&record);
+    let (mut replacements, mut writes) = (0, 0);
     for _ in 0..2 {
         place.start("usage --watch 60");
         let now = fs::metadata(&entry).unwrap().ino();
         replacements += usize::from(now != inode);
         inode = now;
+        // The same again changes nothing, so the record is not written either.
+        let at = stamp(&record);
+        writes += usize::from(at != written);
+        written = at;
     }
-    assert_eq!(replacements, 0);
+    assert_eq!((replacements, writes), (0, 0));
     place.end();
 }
 

@@ -397,15 +397,18 @@ fn start(name: &str, mut order: Order, entry: &Entry, state: &Path, pool: &Path)
     let alive = held(&life);
     // One that cannot be read has nothing left to keep.
     let mut book = load(state).unwrap_or_default();
-    book.program = absolute(env::current_exe()?)?;
+    let program = absolute(env::current_exe()?)?;
+    let moved = book.program != program;
+    book.program = program;
     let old = book.commands.remove(name);
     order.turn = old.as_ref().map_or(0, |old| old.order.turn);
     let runs = alive
         && old
             .as_ref()
             .is_some_and(|old| old.since.is_some() || old.after);
+    let again = matches!(&old, Some(same) if runs && !same.stopped && same.order == order);
     let kept = match old {
-        Some(same) if runs && !same.stopped && same.order == order => same,
+        Some(same) if again => same,
         // Whoever asks again does not want to wait either.
         _ => {
             order.turn += 1;
@@ -419,7 +422,10 @@ fn start(name: &str, mut order: Order, entry: &Entry, state: &Path, pool: &Path)
     book.commands.insert(name.into(), kept);
     // A supervisor that comes now waits for the record.
     entry.add(&book.program, pool, alive)?;
-    store(state, &mut book)?;
+    // The same again changes nothing, so nothing is written.
+    if !again || moved {
+        store(state, &mut book)?;
+    }
     // The next `start` has to find this one alive.
     let end = Instant::now() + Duration::from_secs(10);
     while !held(&life) && Instant::now() < end {
