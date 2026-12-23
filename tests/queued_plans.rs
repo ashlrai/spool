@@ -673,3 +673,26 @@ sys.exit(75)
         "primary\ncall\ncall\n"
     );
 }
+
+#[test]
+fn completed_plans_leave_the_open_index_so_work_scans_only_active_plans() {
+    let plans: Vec<String> = (0..11).map(|i| format!("p{i}")).collect();
+    let refs: Vec<&str> = plans.iter().map(String::as_str).collect();
+    let d = Shift::new(&refs);
+    for id in &refs {
+        d.enqueue(id, false);
+    }
+    for id in &refs[..10] {
+        assert_eq!(d.run(&["cancel-plan", id])["status"], "cancelled");
+    }
+    let open_count = || {
+        fs::read_dir(d.root().join(".spool/queue/registered/open"))
+            .unwrap()
+            .count()
+    };
+    assert_eq!(open_count(), 1);
+    let report = d.run(&["work"]);
+    verified(&report, "p10");
+    assert_eq!(open_count(), 0);
+    assert_eq!(d.calls(), 2);
+}
