@@ -130,7 +130,7 @@
     {
       "id": "site",
       "run": ["python3", "-B", "-m", "unittest", "discover", "-s", "brand"],
-      "needs": ["site/**", "brand/*.py", "brand/spool-wordmark.svg", "docs/**", "adapters/agents.json", "desktop/public/brands/**", "desktop/public/fonts/**", "desktop/src/fonts.css", "desktop/src/Loop.tsx", "desktop/src/markdown.mjs", "skills/spool/**", "release/newcomer.py", "*.md"]
+      "needs": ["site/**", "brand/**", "desktop/src-tauri/icons/**", "desktop/src-tauri/tauri.macos.conf.json", "desktop/public/spool.svg", "docs/**", "adapters/agents.json", "desktop/public/brands/**", "desktop/public/fonts/**", "desktop/src/fonts.css", "desktop/src/Loop.tsx", "desktop/src/markdown.mjs", "skills/spool/**", "release/newcomer.py", "*.md"]
     },
     {
       "id": "page",

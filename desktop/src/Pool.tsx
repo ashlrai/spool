@@ -86,15 +86,15 @@ export function Pool({app,state}:{app:App;state:LayoutState}){
 function Row({app,a,mini,used,quiet,stop,onStop}:{app:App;a:Account;mini:boolean;used:boolean;quiet:boolean;stop:boolean;onStop:()=>void}){
   const {now}=app,s=app.snapshot!,l=tightest(a),mate=a.teammate,help=helpFor(a),threads=drawn(a)
   const busy=a.groups.reduce((n,id)=>n+(s.groups[id]?.active??0),0),{known,word,number,time}=glance(a,now,used,busy)
-  const {on,tip}=useTip(()=><AccountTip s={s} a={a} now={now} used={used}/>,quiet)
+  const on=useTip(()=><AccountTip s={s} a={a} now={now} used={used}/>,quiet)
   const open=()=>help?help[2](app,a):mate?.url?app.copy(mate.url):/^(Organization|API credit)$/.test(a.kind)&&a.limits.length?app.requireTrust()&&app.open({type:'credit',account:a}):a.limits.length?app.navigate('usage'):a.workers.length===1?app.open({type:'agent',id:a.workers[0]}):app.navigate('agents')
   return <><button className={'account'+(resting(a)?' resting':'')+(threads.length?'':' plain')+(mate?' mate '+mate.state:'')} data-thread={a.mark??''} data-account={a.id} aria-label={spoken(a,now,used)+(help?'. '+help[1]:mate?.url?'. Copy the link to that':'')}
-    aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" tabIndex={stop?0:-1} onClick={open} {...on} onFocus={e=>{onStop();on.onFocus?.(e)}}>
+    aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" tabIndex={stop?0:-1} onClick={open} {...on} onFocus={onStop}>
     {mini?<Ring a={a}/>:<><Brand id={a.mark??'local'} size={17}/><b>{short(a)}</b>
       {known&&<small>{known}</small>}
       {word?<em className={lacks(a)?'help':undefined}>{word}</em>:<><span className={l?.runs_out_at?'warn':undefined}>{number}</span>{!mate&&<time>{time&&roughly(time)}</time>}</>}
       {threads.length>0&&<span className="threads">{threads.map(l=><Strand key={l.id} l={l}/>)}</span>}</>}
-  </button>{tip}</>
+  </button></>
 }
 
 /** The thread of a limit is its meter. It has the color of whatever says `data-thread` around it. */
