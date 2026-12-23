@@ -258,6 +258,18 @@ print(json.dumps({"jsonrpc":"2.0","id":2,**%r}), flush=True)
         self.fake_cli("muse", answer % {"result": {"usage": {**used, "observedAtMs": 1_700_000_000_000}}})
         self.assertEqual(json.loads(self.invoke(*args).stdout)["observed_at"], 1_700_000_000)
 
+    def test_muse_rejects_expired_resets_and_non_positive_observation_times(self):
+        args = ("muse", "--map", "window=short")
+        fresh = {"usedPercent": 37, "resetsAtMs": RESET * 1000}
+        expired = {"usedPercent": 37, "resetsAtMs": 1_700_000_060_000}
+        for bad in (
+            {"observedAtMs": 1_700_000_000_000, "window": expired},
+            {"observedAtMs": 0, "window": fresh},
+            {"observedAtMs": 999, "window": fresh},
+            {"observedAtMs": -1000, "window": {"usedPercent": 37, "resetsAtMs": 0}},
+        ):
+            self.reject({"usage": bad}, *args)
+
     def test_fetch_agy_fixed_argv_and_empty_stdin(self):
         home = self.fake_cli(
             "agy",

@@ -301,6 +301,7 @@ def mappings_for(provider, mappings):
 
 def normalize(data, provider, mappings, limit_id, group, now, *, require_complete=False):
     require(isinstance(data, dict))
+    observed = now
     if provider == "codex":
         limits, alias = codex_limits(data, limit_id)
         if require_complete:
@@ -314,9 +315,11 @@ def normalize(data, provider, mappings, limit_id, group, now, *, require_complet
         limits = agy_limits(data, group)
     elif provider == "muse":
         limits = data["usage"]
+        require(isinstance(limits, dict))
         # Meta says when it counted, which is not always now.
         require(type(limits["observedAtMs"]) is int)
-        now = min(now, limits["observedAtMs"] // 1000)
+        observed = min(now, limits["observedAtMs"] // 1000)
+        require(observed > 0)
     else:
         limits = data["rate_limits" if provider == "claude" else "quota"]
     require(isinstance(limits, dict))
@@ -351,7 +354,7 @@ def normalize(data, provider, mappings, limit_id, group, now, *, require_complet
         windows[target] = {"remaining_bps": remaining, "reset_at": reset}
     if provider == "codex":
         require_codex_reason(data, (limits, alias), windows.values())
-    result = {"version": 1, "observed_at": now, "windows": windows}
+    result = {"version": 1, "observed_at": observed, "windows": windows}
     if disabled:
         # Only a simultaneous explicit zero in the same group justifies
         # this form. Never synthesize a reset for the disabled sibling.
