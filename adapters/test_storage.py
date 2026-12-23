@@ -716,6 +716,25 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(len(scanned), 0)
         self.assertTrue((folder / "debug/deps/crate_0/lib.rlib").exists())
 
+    def test_a_folder_that_changed_is_not_walked_again_during_removal(self):
+        folder = self.target()
+        for n in range(20):
+            self.file(folder / f"debug/deps/crate_{n}/lib.rlib")
+        told, row = self.seen(folder)
+        self.file(folder / "report.txt", b"new")
+        os.utime(folder, (row.used + 1, row.used + 1))
+        scanned = []
+        scandir = os.scandir
+
+        def counting(path):
+            scanned.append(path)
+            return scandir(path)
+
+        with patch.object(storage.os, "scandir", counting):
+            self.assertEqual(told.remove(row), 0)
+        self.assertEqual(len(scanned), 0)
+        self.assertTrue((folder / "report.txt").exists())
+
     def test_malformed_lsof_output_is_treated_as_unknown(self):
         for output in (b"\n", b"p1\nDnothex\ni2\n"):
             run = storage.subprocess.CompletedProcess([], 0, stdout=output)

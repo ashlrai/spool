@@ -382,7 +382,7 @@ class Storage:
         """A part of the work that has its own time."""
         self.end = time.monotonic() + self.seconds
 
-    def measure(self, row, path, busy, moved=False):
+    def measure(self, row, path, busy, moved=False, since=None):
         """What it holds and when it was last used. An error unless all of it
         can be read, belongs to this user and lies on one disk."""
         top = os.lstat(path)
@@ -399,7 +399,7 @@ class Storage:
         if row.build and row.quiet and not moved:
             row.used = max(row.used, laid(path))
         row.active = busy is None or row.key in busy
-        if moved and row.active:
+        if moved and (row.active or since is not None and row.used > since):
             return
         stack, once = [path] if stat.S_ISDIR(top.st_mode) else [], set()
         while stack:
@@ -424,7 +424,7 @@ class Storage:
                             row.used = max(row.used, s.st_atime)
                     row.used = max(row.used, s.st_mtime, s.st_ctime)
                     row.active = row.active or key(s) in busy
-                    if moved and row.active:
+                    if moved and (row.active or since is not None and row.used > since):
                         return
                     if s.st_nlink > 1 and not folder:
                         if s.st_ino in once:
@@ -602,7 +602,7 @@ class Storage:
                 busy = opened()
                 if busy is None or not row.fits(aside):
                     raise PermissionError(name)
-                self.measure(row, aside, busy, moved=True)
+                self.measure(row, aside, busy, moved=True, since=was[1])
                 if row.active or row.key != was[0] or row.used > was[1]:
                     raise PermissionError(name)
             except OSError:
