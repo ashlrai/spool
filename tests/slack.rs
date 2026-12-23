@@ -1081,4 +1081,26 @@ sys.exit(code)
         assert!(!f.root.path().join("runtime/starts").exists());
         assert_eq!(f.get("bus pending --id handoff"), pending);
     }
+
+    #[test]
+    fn a_reply_scan_on_an_outbound_reply_holds_without_starting_the_adapter() {
+        let f = Fixture::simulated();
+        let digest = f.followup();
+        let post = format!("post --sender {SENDER} --expect {digest}");
+        assert_eq!(f.call_for("next", &post, "ok", 0)["state"], "delivered");
+        let starts = fs::read_to_string(f.root.path().join("runtime/starts"))
+            .unwrap()
+            .lines()
+            .count();
+        for action in ["replies", "replies --replay"] {
+            assert_eq!(f.call_for("next", action, "ok", 1), hold("local_hold"));
+        }
+        assert_eq!(
+            fs::read_to_string(f.root.path().join("runtime/starts"))
+                .unwrap()
+                .lines()
+                .count(),
+            starts
+        );
+    }
 }

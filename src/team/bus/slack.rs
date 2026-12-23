@@ -367,7 +367,10 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
                 .flatten()
                 .is_some_and(|t| t.bus.outgoing(&opts.id)),
         },
-        Action::Replies { .. } => !delivered(pool, &state, scope, &opts.id),
+        Action::Replies { .. } => {
+            !delivered(pool, &state, scope, &opts.id)
+                || delivery::thread(pool, &state, &opts.id).is_err()
+        }
         Action::Check { pending: true, .. } => match delivery::pending(pool, &state, &opts.id) {
             Ok(pending)
                 if pending
