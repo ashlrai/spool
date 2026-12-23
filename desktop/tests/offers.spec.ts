@@ -1,5 +1,5 @@
 // What makers give on top, from the real list: the engine names it and the bridge opens its page.
-import { writeFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, visit } from './app'
 import { createFleet, test } from './native'
@@ -24,6 +24,7 @@ test('Offers names what fits the accounts, says when a page has changed, and ope
     await expect(native.invoke({token,request:{op:'openOffer',name}})).rejects.toThrow('does not fit your accounts')
 
   const {page:address}=native.cli('offers').more.find((o:{name:string})=>o.name===name),at=Math.floor(Date.now()/1000)
+  mkdirSync(join(native.root,'.spool'),{recursive:true})
   writeFileSync(join(native.root,'.spool','offer-pages.json'),JSON.stringify({[address]:{looked_at:at,read_at:at,gone:['$100']}}))
   await page.reload()
   await expect(offer).toContainText('Page has changed')
