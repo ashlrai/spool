@@ -1661,13 +1661,7 @@ fn stale_remember_expectation_rejects_unchanged_text_and_reports_current_digest(
     for text in ["Run the tests.", "Keep changes small."] {
         let out = save(
             &[
-                "remember",
-                "--agent",
-                "operator",
-                "--id",
-                "note",
-                "--expect",
-                "stale",
+                "remember", "--agent", "operator", "--id", "note", "--expect", "stale",
             ],
             text,
         );
@@ -1691,13 +1685,7 @@ fn stale_remember_expectation_rejects_unchanged_text_and_reports_current_digest(
     Fixture::result(
         save(
             &[
-                "remember",
-                "--agent",
-                "operator",
-                "--id",
-                "note",
-                "--expect",
-                &current,
+                "remember", "--agent", "operator", "--id", "note", "--expect", &current,
             ],
             "Keep changes small.",
         ),
