@@ -1397,6 +1397,9 @@ fn undo_puts_back_what_a_person_let_go() {
     let f = Factory::new(&["a"]);
     f.add("old", json!({}));
     f.change("pool.json", |pool| pool["groups"]["a"]["limit"] = json!(29));
+    f.change(".spool/queue/jobs/old/receipt.json", |receipt| {
+        receipt["plan"] = json!("steps");
+    });
     let stale = f.entry("stale");
     f.answer(&stale, "go");
     again(&f, stale["id"].as_str().unwrap());
