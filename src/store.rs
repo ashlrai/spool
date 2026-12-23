@@ -176,6 +176,12 @@ pub(crate) const BUSY: &str = "busy, another coordinator holds the lock";
 pub(crate) fn lock_file(path: &Path) -> std::io::Result<File> {
     let mut file = File::options();
     file.read(true).write(true).create(true).truncate(false);
+    // A lock that is a link would serialize on another file, or create one.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        file.custom_flags(libc::O_NOFOLLOW);
+    }
     file.open(path)
 }
 
@@ -261,9 +267,16 @@ pub struct Ledger {
     pub models: Map<crate::models::name::Last>,
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub listed: Map<crate::models::name::Listed>,
+    /// Tools and keys that nobody can work with until somebody signs in again.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub signed_out: crate::sign_ins::AllEnded,
     /// Computers without room on their disk. Only a running shift knows them.
     #[serde(skip)]
     pub full: std::collections::BTreeSet<String>,
+    /// Accounts whose plan is used up before it starts over anyway. Others go first, or
+    /// what they have left would be lost.
+    #[serde(skip)]
+    pub early: std::collections::BTreeSet<String>,
     /// What providers just said, also what the rest of this does not count. It goes
     /// into the history of each window.
     #[serde(skip)]
@@ -307,6 +320,9 @@ pub struct Reservation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<u64>,
 }
+
+/// A month and some days. A provider that names a later time is not believed.
+const LONGEST_LIMIT: u64 = 35 * 24 * 3600;
 
 /// No call takes longer, and this leaves a minute for its last words.
 pub(crate) const LONGEST: u64 = 3660;
@@ -390,9 +406,10 @@ impl Ledger {
             .max(claim)
     }
 
-    /// Pause every alias of an account after a confirmed quota stop. A
-    /// shorter deadline from a concurrent completion cannot undo a pause.
-    pub fn pause_group(&mut self, pool: &Pool, key: &str, at: u64) {
+    /// Pause every alias of an account after a confirmed quota stop, until its
+    /// provider said that the limit starts over. A shorter deadline from a
+    /// concurrent completion cannot undo a pause.
+    pub fn pause_group(&mut self, pool: &Pool, key: &str, named: Option<u64>, at: u64) {
         let Ok(windows) = self.usage.windows(pool, key) else {
             return;
         };
@@ -401,6 +418,17 @@ impl Ledger {
         // the usual fallback so a longer sibling cannot mask it. Admission
         // still requires all the readings to be fresh after this pause.
         let fallback = at.saturating_add(300);
+        // A reading of the same limit knows the time to the second. An early return
+        // of the limit ends only a pause until that.
+        let named = named
+            .filter(|end| (at + 1..at + LONGEST_LIMIT).contains(end))
+            .map(|end| {
+                let resets = windows.iter();
+                resets
+                    .filter_map(|id| self.usage.window_deadline(pool, id, at, 0))
+                    .find(|reset| reset.abs_diff(end) <= 300)
+                    .unwrap_or(end)
+            });
         let until = windows
             .into_iter()
             .map(|id| {
@@ -413,8 +441,8 @@ impl Ledger {
                     .unwrap_or(fallback)
             })
             .chain(pool.groups[group].expires_at.filter(|end| *end > at))
-            .min()
-            .unwrap_or(fallback);
+            .min();
+        let until = named.or(until).unwrap_or(fallback);
         let pause = self.cooldowns.entry(group.clone()).or_default();
         *pause = (*pause).max(until);
     }
@@ -528,6 +556,10 @@ impl Ledger {
             let r = &pool.resources[key];
             let g = &pool.groups[&r.group];
             ensure!(!self.off.contains(key), "{key} is turned off");
+            ensure!(
+                crate::sign_ins::may(self, pool, key, at),
+                "nobody is signed in for {key}"
+            );
             ensure!(
                 r.computer().is_none_or(|host| !self.full.contains(host)),
                 "the disk is full where {key} works"
@@ -676,6 +708,7 @@ pub fn valid_stage(stage: &str) -> bool {
         "deadline"
             | "setup"
             | "transport"
+            | "signed_out"
             | "no_answer"
             | "stream_decode"
             | "session"
@@ -1159,8 +1192,8 @@ mod tests {
         l.stage_at(&p, &["primary".into()], 100)?;
         // Even the last available unit has a known provider reset.
         assert_eq!(l.usage.priority(&p, "primary", 101), None);
-        l.pause_group(&p, "primary", 101);
-        l.pause_group(&p, "alias", 105);
+        l.pause_group(&p, "primary", None, 101);
+        l.pause_group(&p, "alias", None, 105);
         let mut l: Ledger = serde_json::from_slice(&serde_json::to_vec(&l)?)?;
         assert_eq!(l.paused_until("account", 899), Some(900));
         assert!(l.stage_at(&p, &["alias".into()], 899).is_err());
@@ -1178,7 +1211,7 @@ mod tests {
     fn missing_stale_and_withdrawn_readings_cannot_set_a_long_pause() -> Result<()> {
         let p = pool();
         let mut l = Ledger::default();
-        l.pause_group(&p, "primary", 99);
+        l.pause_group(&p, "primary", None, 99);
         assert_eq!(l.paused_until("account", 99), Some(399));
         l.usage.observe(&p, "meter", 10_000, 900, 100, 100)?;
         l.block_window(
@@ -1189,10 +1222,10 @@ mod tests {
                 disabled: false,
             },
         );
-        l.pause_group(&p, "primary", 110);
+        l.pause_group(&p, "primary", None, 110);
         assert_eq!(l.paused_until("account", 110), Some(410));
         l.clear_window("meter");
-        l.pause_group(&p, "primary", 130);
+        l.pause_group(&p, "primary", None, 130);
         assert_eq!(l.paused_until("account", 130), Some(430));
         Ok(())
     }
@@ -1220,7 +1253,7 @@ mod tests {
         l.stage_at(&p, &["primary".into()], 108)?;
         // The short window was current at reservation but expired before
         // the provider's terminal quota response reached the coordinator.
-        l.pause_group(&p, "primary", 110);
+        l.pause_group(&p, "primary", None, 110);
         let mut l: Ledger = serde_json::from_slice(&serde_json::to_vec(&l)?)?;
         assert_eq!(l.paused_until("account", 110), Some(410));
         l.stage_at(&p, &["backup".into()], 111)?;
@@ -1239,7 +1272,7 @@ mod tests {
         let p = two_window_pool();
         let mut l = Ledger::default();
         l.usage.observe(&p, "week", 10_000, 604_900, 100, 100)?;
-        l.pause_group(&p, "primary", 100); // missing
+        l.pause_group(&p, "primary", None, 100); // missing
         assert_eq!(l.paused_until("account", 100), Some(400));
         l.usage.observe(&p, "meter", 10_000, 900, 100, 100)?;
         l.block_window(
@@ -1250,18 +1283,18 @@ mod tests {
                 disabled: true,
             },
         );
-        l.pause_group(&p, "primary", 110);
+        l.pause_group(&p, "primary", None, 110);
         assert_eq!(l.paused_until("account", 110), Some(410));
         l.clear_window("meter");
-        l.pause_group(&p, "primary", 130); // short stale, weekly still fresh
+        l.pause_group(&p, "primary", None, 130); // short stale, weekly still fresh
         assert_eq!(l.paused_until("account", 130), Some(430));
-        l.pause_group(&p, "alias", 131);
-        l.pause_group(&p, "primary", 132);
+        l.pause_group(&p, "alias", None, 131);
+        l.pause_group(&p, "primary", None, 132);
         assert_eq!(l.paused_until("account", 132), Some(604_900));
 
         let mut early = Ledger::default();
         early.usage.observe(&p, "week", 10_000, 200, 100, 100)?;
-        early.pause_group(&p, "primary", 100);
+        early.pause_group(&p, "primary", None, 100);
         assert_eq!(early.paused_until("account", 100), Some(200));
         Ok(())
     }
@@ -1288,12 +1321,12 @@ mod tests {
         l.stage_at(&p, &["primary".into()], 90)?;
         let mut expiring = l.clone();
         let mut promo = l.clone();
-        promo.pause_group(&p, "alias", 100);
+        promo.pause_group(&p, "alias", None, 100);
         assert_eq!(promo.paused_until("account", 100), Some(710));
-        l.pause_group(&p, "primary", 100);
+        l.pause_group(&p, "primary", None, 100);
         assert_eq!(l.paused_until("account", 100), Some(690));
         p.groups.get_mut("account").unwrap().expires_at = Some(650);
-        expiring.pause_group(&p, "primary", 100);
+        expiring.pause_group(&p, "primary", None, 100);
         assert_eq!(expiring.paused_until("account", 100), Some(650));
         assert!(expiring.stage_at(&p, &["alias".into()], 650).is_err());
         Ok(())
@@ -1308,7 +1341,7 @@ mod tests {
         let mut l: Ledger = serde_json::from_value(legacy.clone())?;
         assert_eq!(json!(l), legacy);
         let at = now();
-        l.pause_group(&p, "alias", at);
+        l.pause_group(&p, "alias", None, at);
         let dir = tempfile::tempdir()?;
         save(&dir.path().join("capacity.json"), &l)?;
         let report = crate::meter::usage(&p, dir.path(), false, &[], &[], &[])?;

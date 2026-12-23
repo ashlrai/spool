@@ -189,7 +189,7 @@ impl Tree {
         let own = self.made(&format!("{base}..{head}"))?.into_iter();
         let own = own.filter(|(change, _)| !lost.contains(change));
         let mut own = own
-            .map(|(change, _)| Ok((self.patch(&change)?, change)))
+            .map(|(change, _)| Ok((self.patch(&change, false)?, change)))
             .collect::<Result<Vec<_>>>()?;
         let mut made: Vec<Option<String>> = vec![];
         // Where a check failed before, one change can repair it and the next
@@ -236,7 +236,7 @@ impl Tree {
         own.sort_by_key(|(change, _)| last.contains(change));
         let own = own
             .into_iter()
-            .map(|(change, text)| Ok((self.patch(&change)?, text)))
+            .map(|(change, text)| Ok((self.patch(&change, false)?, text)))
             .collect::<Result<Vec<_>>>()?;
         let files = |commit: &str| self.text(&["rev-parse", &format!("{commit}^{{tree}}")]);
         let none = ["commit-tree", &files(base)?, "-p", base, "-m", "No change"];
@@ -248,8 +248,12 @@ impl Tree {
         Ok(same.then_some(steps))
     }
 
-    fn patch(&self, change: &str) -> Result<Vec<u8>> {
-        let args = ["diff-tree", "-p", "--binary", change];
+    /// What a commit changed, or what takes that back.
+    pub(super) fn patch(&self, change: &str, back: bool) -> Result<Vec<u8>> {
+        let mut args = vec!["diff-tree", "-p", "--binary", change];
+        if back {
+            args.insert(1, "-R");
+        }
         Ok(self.git(&args, &[])?.stdout)
     }
 
@@ -281,6 +285,8 @@ impl Tree {
     fn tidy(&self, since: &str) -> Result<()> {
         let args = [
             "diff",
+            "--no-ext-diff",
+            "--no-textconv",
             "--cached",
             "--name-only",
             "-z",

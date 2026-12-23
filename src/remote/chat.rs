@@ -170,10 +170,10 @@ fn explain(state: &str) -> &'static str {
 /// Start the adapter. Its code and its secrets both travel over stdin, so
 /// neither appears in a process list or an environment.
 fn launch(adapter: Option<&Path>, setup: &Value) -> Result<Child> {
-    let code = match adapter {
+    let code = transport::with_runtime(&match adapter {
         Some(path) => fs::read_to_string(path)?,
         None => ADAPTER.to_owned(),
-    };
+    });
     let boot =
         "import sys; exec(compile(sys.stdin.read(int(sys.stdin.readline())), 'chat', 'exec'))";
     let mut command =

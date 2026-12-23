@@ -464,7 +464,9 @@ class Integrations(unittest.TestCase):
             }
             result = subprocess.run(
                 [sys.executable, "-I", "-S", "-", "--refresh"],
-                input=(ROOT / "integrations.py").read_bytes(),
+                input=(ROOT / "runtime.py").read_bytes()
+                + b"\n"
+                + (ROOT / "integrations.py").read_bytes(),
                 capture_output=True,
                 cwd=root,
                 env=synthetic_env,

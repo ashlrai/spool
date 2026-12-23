@@ -23,6 +23,14 @@ import sys
 import tempfile
 import time
 
+
+if not globals().get("READY"):
+    import runpy
+    from pathlib import Path
+
+    _runtime = runpy.run_path(str(Path(__file__).resolve().with_name("runtime.py")))
+    globals().update((key, _runtime[key]) for key in _runtime if not key.startswith("_"))
+
 MAX_BYTES = 2 * 1024 * 1024
 WINDOWS = os.name == "nt"
 

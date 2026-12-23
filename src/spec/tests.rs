@@ -12,6 +12,9 @@ fn consistent_snapshot_and_export_paths() {
         "a/../b",
         "a/./b",
         "a/.GIT/data",
+        "a\\b",
+        "a/\nb",
+        "a/\0b",
     ] {
         assert!(!source_path(path), "{path}");
     }
@@ -92,7 +95,7 @@ fn odd_pools_are_refused_or_can_be_used() {
             for _ in 0..2 {
                 let _ = ledger.stage_at(&pool, &keys, at);
             }
-            ledger.pause_group(&pool, &action.writer, at);
+            ledger.pause_group(&pool, &action.writer, None, at);
             ledger.usage.priority(&pool, &action.writer, at);
         }
         ledger.balances(&pool, at + 1_000_000);

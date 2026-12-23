@@ -22,9 +22,16 @@ import json
 import os
 import re
 import signal
-import ssl
 import sys
 import time
+
+
+if not globals().get("READY"):
+    import runpy
+    from pathlib import Path
+
+    _runtime = runpy.run_path(str(Path(__file__).resolve().with_name("runtime.py")))
+    globals().update((key, _runtime[key]) for key in _runtime if not key.startswith("_"))
 
 MAX_BYTES = 256 * 1024
 WINDOWS = os.name == "nt"
@@ -47,34 +54,8 @@ def deadline(*_):
 def windows_fetch(timeout):
     # Windows has no SIGALRM. Keep the one-shot process bounded even if the
     # server keeps sending just enough bytes to reset the socket timeout.
-    from concurrent.futures import Future
-    from threading import Thread
+    return background(fetch).result(timeout=timeout)
 
-    result = Future()
-
-    def request():
-        try:
-            result.set_result(fetch())
-        except Exception as error:
-            result.set_exception(error)
-
-    Thread(target=request, daemon=True).start()
-    return result.result(timeout=timeout)
-
-
-def trust():
-    """Verify every certificate, without SSLKEYLOGFILE."""
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    context.load_default_certs()
-    # Python from python.org comes to a Mac with no root certificates. Use the
-    # set that macOS itself maintains, so a fresh computer can connect.
-    if (
-        sys.platform == "darwin"
-        and not context.cert_store_stats()["x509_ca"]
-        and not ssl.get_default_verify_paths().capath
-    ):
-        context.load_verify_locations("/etc/ssl/cert.pem")
-    return context
 
 
 def refuse(status):
