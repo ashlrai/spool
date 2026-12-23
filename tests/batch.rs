@@ -1076,3 +1076,24 @@ fn resume_names_the_run_with_a_missing_or_mismatched_checkpoint() {
     );
     assert_eq!(batch.calls().lines().count(), 2);
 }
+
+#[test]
+fn preflight_names_the_duplicate_job_id() {
+    let mut batch = Batch::new(&[("one", "a"), ("two", "b")]);
+    batch.jobs[1]["id"] = json!("ONE");
+    fs::write(
+        batch.root().join("queue/jobs.json"),
+        json!({"version":1,"jobs":batch.jobs}).to_string(),
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(batch.root())
+        .args(["batch", "queue/jobs.json", "--id", "tasks"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("duplicate job id ONE"), "{stderr}");
+    assert!(!batch.root().join(".spool").exists());
+    assert!(!batch.root().join("calls").exists());
+}

@@ -277,7 +277,11 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     for job in &batch.jobs {
         identifier(&job.id)?;
         identifier(&format!("{}-{}", options.id, job.id))?;
-        ensure!(seen.insert(job.id.to_ascii_lowercase()), "duplicate job id");
+        ensure!(
+            seen.insert(job.id.to_ascii_lowercase()),
+            "duplicate job id {}",
+            job.id
+        );
         if let Some(a) = &job.action {
             ensure!(
                 policy.is_none() && pool.actions.contains_key(a),
