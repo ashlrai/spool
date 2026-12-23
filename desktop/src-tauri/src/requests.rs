@@ -115,6 +115,7 @@ impl Page {
 pub enum Control {
     Pause,
     Resume,
+    Again,
     Checkpoint,
     Drain,
     Cancel,
@@ -242,6 +243,10 @@ pub enum Request {
     Switch {
         worker: String,
         on: bool,
+    },
+    MayUse {
+        accounts: Vec<String>,
+        how: String,
     },
     Analytics {
         days: u16,

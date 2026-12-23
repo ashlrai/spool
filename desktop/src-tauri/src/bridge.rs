@@ -1233,6 +1233,15 @@ impl Bridge {
                 let turn = if on { "--on" } else { "--off" };
                 call(&["pool", turn, identifier(&worker)?])
             }
+            Request::MayUse { accounts, how } => {
+                ws.trusted()?;
+                identifier(&how)?;
+                let all = accounts
+                    .iter()
+                    .map(|id| Ok(format!("{}={how}", identifier(id)?)));
+                let all = all.collect::<Result<Vec<_>>>()?.join(",");
+                call(&["pool", "--use", if all.is_empty() { &how } else { &all }])
+            }
             Request::History {} => {
                 ws.trusted()?;
                 call(&["lead", "--history", "--include-text", "--limit", "40"])
@@ -1328,6 +1337,7 @@ impl Bridge {
                 );
                 let count = jobs.to_string();
                 let duration = seconds.to_string();
+                let allowed = self.access(&ws.file);
                 let mut args = vec![
                     "queue",
                     "work",
@@ -1337,11 +1347,16 @@ impl Bridge {
                     &duration,
                     "--live",
                     "--learn",
+                    "--allowed-pool",
+                    path_str(&allowed)?,
                 ];
                 ws.flags(&mut args);
                 ws.rolling(&mut args);
                 if keep {
                     args.splice(..0, ["service", "start"]);
+                } else {
+                    // This app can end before the shift does.
+                    args.extend(["--background", "--wait"]);
                 }
                 let report = call(&args)?;
                 if keep && let Some(error) = report["error"].as_str() {
@@ -1355,6 +1370,7 @@ impl Bridge {
                 match action {
                     Control::Pause => call(&["queue", "pause"]),
                     Control::Resume => call(&["queue", "resume"]),
+                    Control::Again => call(&["queue", "again"]),
                     Control::Checkpoint => call(&["queue", "stop", "--checkpoint"]),
                     Control::Drain => call(&["queue", "stop"]),
                     Control::Cancel => call(&["queue", "cancel", job()?]),

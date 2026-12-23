@@ -13,7 +13,7 @@ const reading=(bps:number,seconds:number,reset:number)=>({kind:'observed',limit:
   reset_at:now+reset,expires_at:null,valid_until:now+800,expired:false,error:null}) as Reading
 const funding={free_slots:1,funded:9,paused:false,spend_by:null,next_hour:null,limiting_groups:[],limiting_windows:[]}
 const agent=(group:string,windows:string[],more:Partial<Worker>={}):Worker=>({group,billing:'subscription',kind:'cli',peer:null,remote:false,windows,probe:true,state:'ready',blocked:null,model:null,
-  capabilities:['code'],slot_limit:4,units:1,context_bytes:200_000,observation:{state:'available',evidence:'worker_ready',checked_at:now-20},funding,...more})
+  channel:null,capabilities:['code'],slot_limit:4,units:1,context_bytes:200_000,observation:{state:'available',evidence:'worker_ready',checked_at:now-20},funding,...more})
 const workers:Record<string,Worker>={
   opus:agent('claude',['claude-week','claude-short']),sonnet:agent('claude',['claude-week','claude-short']),codex:agent('openai',['codex-primary'],{state:'blocked',blocked:'quota exhausted in window codex-primary'}),
   grok:agent('xai',['grok-week']),agy:agent('google',['google-week','google-short']),devin:agent('cognition',['devin-pro-week'],{target:{kind:'vm',provider:'devin'}}),
@@ -34,6 +34,8 @@ const accounts:Account[]=([['claude','Claude subscription','Anthropic','claude-c
   ['zai','GLM Lite subscription','Z.ai','zai',['glm'],[limit('glm-week','Weekly',{tightest:true})]],['studio','studio',undefined,'qwen',['qwen'],[]],['cedar','cedar',undefined,'gemma',['local'],[]]] as [string,string,string|undefined,string,string[],Limit[]][])
   .map(([id,name,maker,mark,workers,limits])=>({id,name,maker,mark,workers,limits,kind:maker?'Subscription':'Local model',state:id==='zai'?'signed_out':id==='openai'?'used_up':'ready',groups:[id]}))
 for(const a of accounts)if(a.maker)for(const id of a.workers)Object.assign(workers[id],{account:a.name,provider:{'claude-code':'claude',antigravity:'agy',zai:'glm'}[a.mark!]??a.mark})
+// One keeps a part for the person, and one gives only what would be lost.
+for(const a of accounts)if(a.maker)a.may_use={...a.id==='claude'?{how:'share',percent:80,own:true,says:'Up to 80%'}:a.id==='google'?{how:'leftover',own:true,says:'Only what would be lost, nothing now'}:{how:'all',own:false,says:'Everything'}}
 // Three that no worker belongs to: an old reading, one that was never read, and one without a limit.
 accounts.push({id:'claude-duet',name:'Claude Duet',kind:'Persistent agent',maker:'Anthropic',mark:'claude-duet',state:'old',groups:[],workers:[],limits:[{id:'duet-week',name:'Weekly credit',state:'old',percent_left:74,resets_at:now+2*day,read_at:now-21*hour,tightest:true}]},
   {id:'openai',name:'OpenAI organization',kind:'Organization',maker:'OpenAI',mark:'openai',state:'unread',fix:'page',groups:[],workers:[],limits:[{id:'openai-grant',name:'Credit',state:'unread',tightest:true}]},
@@ -59,8 +61,8 @@ const away=issues.slice(0,2).map((issue,i)=>({...job(92+i,'running',i*400+130,{w
 const solo=Object.fromEntries(Object.keys(workers).map(writer=>[writer,{readers:[],writer}]))
 const slots=(billing:string,used:number,limit:number,windows:string[]=[])=>({active:1,slots:4,used,limit,billing,windows,expires_at:null,paused_until:null})
 const inbox:Inbox={done:[],always:kinds.map((k,i)=>({...k,on:!i})),entries:several.map(e=>({...e,since:e.since&&e.since+now-today}))}
-const snapshot:Snapshot={...head,inbox,all_in:true,live:true,status:'ok',message:'',next:'',pending_reservations:0,updates:2,recovery_windows:[],collectors:{},
-  accounts,windows,
+const snapshot:Snapshot={...head,inbox,all_in:true,live:true,status:'ok',message:'',next:'',pending_reservations:0,updates:2,model_sources:['codex','claude'],recovery_windows:[],collectors:{},
+  accounts,windows,may_use:{how:'all'},
   groups:{claude:slots('subscription',420,9000,['claude-week','claude-short']),openai:slots('subscription',610,9000,['codex-primary']),xai:slots('subscription',120,9000,['grok-week']),
     google:slots('subscription',75,9000,['google-week','google-short']),'claude-cloud':slots('subscription',9,100,['claude-week']),cognition:slots('subscription',40,9000,['devin-pro-week']),zai:slots('subscription',0,9000,['glm-week']),studio:slots('local',900,0),cedar:slots('local',300,0)},
   workers,disabled_workers:{haiku:{billing:'subscription',group:'claude',remote:false,windows:['claude-week']}},

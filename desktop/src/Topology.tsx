@@ -134,12 +134,12 @@ export const FleetMap=memo(function FleetMap({s,query='',shown,onPick,onQueue}:P
           const [first]=n.rows,own=first.kind==='local',Icon=n.column===2?Cpu:n.column===1?Box:n.name==='This computer'?Laptop:Server
           const tool=n.column===1&&first.account&&first.tool!==first.account?'through '+first.tool:''
           // A local server has no maker. The model it runs has one.
-          const maker=n.column===2?brandKey(first.uses?.mark??n.name)??(own?brandKey(first.mark):null):null
+          const maker=n.column===2?brandKey(first.uses?.mark??n.name)??(own?brandKey(first.mark):null):own?brandKey(n.name):null
           return <button key={n.key} data-spot={i} tabIndex={i===Math.min(active,spots.length-1)?0:-1} className={'tpSpot tp-'+mode+(n.column===2?' tpModel':'')+faded(n.rows)}
             style={{left:at(n).x,top:n.y,width:at(n).width}} aria-pressed={!!query&&query===n.query}
             aria-label={[n.column===2?first.model:n.name,tool,n.column===1?'on '+(on.size>1?on.size+' computers':first.host):'',n.column===2?'used by '+agents(n.rows.length):text,state,since,look].filter(Boolean).join(', ')}
             title={[n.column===2?first.uses?.model??first.model:n.name,tool,state,n.column===2?'':text,since,look].filter(Boolean).join(', ')} onPointerEnter={()=>setOver(n)} onFocus={()=>{setActive(i);setOver(n)}} onBlur={()=>setOver(null)} onClick={()=>onPick(query===n.query?'':n.query)}>
-            {!n.column&&slim?null:n.column===1&&!(own&&first.model)?<WorkerMark id={first.worker!} of="account" size={20}/>:maker?<Brand id={maker} size={16}/>:<Icon size={n.column===1?20:16}/>}
+            {!n.column&&slim?null:n.column===1&&!(own&&first.model)?<WorkerMark id={first.worker!} of="account" size={20}/>:maker?<Brand id={maker} size={n.column===1?20:16}/>:<Icon size={n.column===1?20:16}/>}
             <span><b>{n.name}</b>{(state||text)&&<small>{state&&<em className={tones[mode]}><Dot tone={tones[mode]}/>{brief}</em>}{text&&!(state&&slim)&&<i>{text}</i>}</small>}</span>
             {look&&<em className="warn"><CircleAlert size={12}/>{bad.length}</em>}
           </button>

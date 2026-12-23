@@ -262,6 +262,17 @@ test('a model kept in a folder goes by its name, and its details still tell wher
   expect(errors).toEqual([])
 })
 
+test('a local server has its own mark on the map, and one that nobody knows has a cube',async({page})=>{
+  const {errors,spot}=await boot(page,s=>{
+    fleet(s)
+    const local={...s.workers.cli,billing:'local' as const,kind:'local_api' as const,model:'qwen4:35b'}
+    s.workers={ollama:{...local,provider:'ollama'},other:{...local,provider:null,model:'some-model'}}
+  })
+  await expect(spot(/^Ollama, /).locator('[data-brand=ollama]')).toBeVisible()
+  await expect(spot(/^Local server, /).locator('svg.lucide-box')).toBeVisible()
+  expect(errors).toEqual([])
+})
+
 test('sixty agents fit one map with one tab stop, arrow keys and a filter',async({page})=>{
   await page.setViewportSize({width:840,height:650})
   const {errors,map,spot}=await boot(page,s=>{

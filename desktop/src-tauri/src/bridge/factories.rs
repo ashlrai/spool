@@ -132,7 +132,8 @@ impl Allowed {
 }
 
 impl Bridge {
-    fn access(&self, file: &Path) -> PathBuf {
+    /// Where a shift looks, too, which version of the pool it may use.
+    pub(super) fn access(&self, file: &Path) -> PathBuf {
         self.data.join("access").join(id(file) + ".json")
     }
 

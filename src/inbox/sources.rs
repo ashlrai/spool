@@ -91,9 +91,10 @@ fn sign_in(tool: &str, host: &str, done: String) -> Answer {
 }
 
 impl<'a> See<'a> {
-    /// The pool changed since, so no shift takes it.
+    /// It was approved for the pool as it was, so no shift takes it.
     fn old(&self, row: &Value) -> bool {
-        row["pool_sha256"] != self.data["pool_sha256"]
+        let pins = ["plan", "grant_sha256", "team_sha256"];
+        row["pool_sha256"] != self.data["pool_sha256"] && pins.iter().any(|pin| !row[pin].is_null())
     }
 
     /// One that goes on until somebody stops it also counts between two shifts.
@@ -154,7 +155,7 @@ impl<'a> See<'a> {
                         ..entry(
                             "stale",
                             "Cancel this job?",
-                            "The pool changed after it was added, so nobody takes it.",
+                            "It was approved for the pool as it was, so nobody takes it.",
                             vec![cancel, Answer::go("Leave it")],
                         )
                     }
