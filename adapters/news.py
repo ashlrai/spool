@@ -513,6 +513,10 @@ def npm_repair(project, name, advisory, fixed):
                                 str(Path(project).resolve()), str(root)])
         before = npm_repair_files(root)
         group, version = npm_pin(before, name)
+        scripts = before[0].get("scripts")
+        test = scripts.get("test") if isinstance(scripts, dict) else None
+        if not isinstance(test, str) or not test.strip():
+            raise ValueError("repair needs a package.json test script")
         report["from"] = version
         if advisory not in osv_matches([(name, version)], "npm")[0]:
             raise ValueError("OSV does not match this advisory to the pinned version")
@@ -536,7 +540,7 @@ def npm_repair(project, name, advisory, fixed):
         if not patch or len(patch) > 1024 * 1024:
             raise ValueError("expected a small repair diff")
         repair_command(root, ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"])
-        result = repair_command(root, ["npm", "test"], check=False)
+        result = repair_command(root, ["npm", "test", "--if-present=false"], check=False)
         report["test_exit"] = result.returncode
         if result.returncode:
             return {**report, "status": "tests_failed"}

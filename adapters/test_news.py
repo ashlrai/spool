@@ -103,6 +103,7 @@ class NpmRepairTests(unittest.TestCase):
             return self.command(root, args, **options)
         self.npm.append(args)
         if args[1] == "test":
+            self.assertIn("--if-present=false", args)
             if self.fail_test:
                 (root / "fail-test").touch()
             return self.command(root, [sys.executable, "test.py"], **options)
@@ -149,6 +150,18 @@ class NpmRepairTests(unittest.TestCase):
         result = self.repair()
         self.assertEqual((result["status"], result["tested_repairs"]), ("tests_failed", 0))
         self.assertNotIn("patch", result)
+
+    def test_requires_a_test_script_even_when_npm_would_skip_it(self):
+        manifest = json.loads(self.manifest.read_bytes())
+        del manifest["scripts"]
+        self.manifest.write_text(json.dumps(manifest), encoding="utf-8")
+        (self.root / ".npmrc").write_text("if-present=true\n", encoding="utf-8")
+        subprocess.run(["git", "add", "--", "package.json", ".npmrc"], cwd=self.root, check=True)
+        subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                        "commit", "-qm", "No test script"], cwd=self.root, check=True)
+        with self.assertRaisesRegex(ValueError, "repair needs a package.json test script"):
+            self.repair()
+        self.assertEqual(self.npm, [])
 
     def test_refuses_unrelated_dependency_changes_before_running_tests(self):
         self.pin_drift = True
