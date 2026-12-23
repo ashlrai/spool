@@ -441,7 +441,11 @@ test('what only the computer can do says so, and what cannot be taken back asks 
   // A sign-in with a code goes on where its page is.
   list.entries=[{...several[0],doing:{says:'Enter AB12-CD34 on https://example.test/device and Spool goes on when you are done.',since:0}}]
   await soon(page,expect=>expect(inbox.getByRole('status')).toHaveText('Enter AB12-CD34 on example.test and Spool goes on when you are done.'))
-  await expect(inbox.getByRole('link',{name:'Open the page'})).toHaveAttribute('href','https://example.test/device')
+  const there=inbox.getByRole('link',{name:'Open the page'})
+  await expect(there).toHaveAttribute('href','https://example.test/device')
+  // It looks like the buttons in its place.
+  await expect(there).toHaveCSS('text-decoration-line','none')
+  await expect(there).toHaveCSS('justify-content','center')
   await pictures('code')
   list.entries=[{...several[0],failed:'it still does not work'}]
   await soon(page,expect=>expect(inbox.getByRole('alert')).toHaveText('That did not work: it still does not work'))
