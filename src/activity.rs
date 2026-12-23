@@ -32,6 +32,9 @@ pub struct Options {
     /// List every call of that time, not only open ones and the last 20 that ended.
     #[arg(long)]
     pub(crate) all: bool,
+    /// Print one picture of right now, in characters.
+    #[arg(long, conflicts_with = "all")]
+    pub(crate) still: bool,
 }
 
 #[derive(Default, Serialize)]
@@ -639,7 +642,17 @@ mod tests {
         let _checks = save("checks", "running", call(3).into());
         save("both", "verified", (4..=7).flat_map(call).collect());
         save("late", "verified", (8..=26).flat_map(call).collect());
-        let show = |all| run(state.path(), &Options { minutes: 15, all }).unwrap();
+        let show = |all| {
+            run(
+                state.path(),
+                &Options {
+                    minutes: 15,
+                    all,
+                    still: false,
+                },
+            )
+            .unwrap()
+        };
         let calls = |report: &Value| {
             let runs = report["runs"].as_array().unwrap().iter();
             let mut runs: Vec<_> = runs
@@ -717,6 +730,7 @@ mod tests {
         let options = Options {
             minutes: 15,
             all: false,
+            still: false,
         };
         let shown = || run(state.path(), &options).unwrap()["runs"].clone();
         let lock = fs::File::create(dir.join("lock")).unwrap();

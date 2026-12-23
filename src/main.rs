@@ -7,6 +7,7 @@ mod analytics;
 mod awake;
 mod batch;
 mod browser;
+mod characters;
 mod checks;
 mod community;
 mod compute;
@@ -33,6 +34,7 @@ mod kit;
 mod lab;
 mod lead;
 mod leftover;
+mod live;
 mod map;
 mod mcp;
 mod meter;
@@ -66,6 +68,7 @@ mod storage;
 mod store;
 mod team;
 mod teammates;
+mod terminal;
 mod topology;
 mod trace;
 mod transport;
@@ -278,6 +281,9 @@ enum Command {
         /// Git repository it works in, in a copy of it.
         #[arg(long, requires = "connect", value_name = "PATH")]
         project: Option<PathBuf>,
+        /// Let it work although it may cost money, where Spool cannot see who pays. Without it, a terminal asks.
+        #[arg(long, requires = "connect")]
+        may_cost_money: bool,
         /// Read what is left of its plan, and give it work only then. Repeat for more.
         #[arg(long, requires = "connect", value_delimiter = ',', value_parser = ["muse"])]
         track: Vec<String>,
@@ -678,6 +684,14 @@ fn app(cli: Cli) -> Result<Value> {
         return service::run(action, state, &path, cli.allow_sleep);
     }
     if let Command::Activity(options) = cmd {
+        if options.still {
+            live::still(state, &path, options.minutes)?;
+            return Ok(Value::Null);
+        }
+        // Whoever leaves the picture finds the list of it below the command.
+        if !options.all && !cli.json && live::watched() {
+            live::watch(state, &path, options.minutes);
+        }
         let mut report = activity::run(state, &options)?;
         report["hands_stopped"] = json!(hands::stopped(&home()?)?);
         return Ok(report);
@@ -820,10 +834,11 @@ fn app(cli: Cli) -> Result<Value> {
             on,
             connect,
             project,
+            may_cost_money,
             track,
         } => {
             if let Some(project) = project {
-                return agents::add(&path, &connect, &project, &track);
+                return agents::add(&path, &connect, &project, &track, may_cost_money);
             }
             if !off.is_empty() || !on.is_empty() {
                 for id in off.iter().chain(&on) {
@@ -972,9 +987,6 @@ fn app(cli: Cli) -> Result<Value> {
         );
         if let Some(pace) = &c.pace {
             report["pace"] = json!(pace);
-        }
-        if let Some(load) = &c.compute {
-            report["compute"] = load.clone();
         }
         if let Some((ledger, at)) = snapshot {
             report["forecast"] = queue::forecast(&e, &c, &ledger, at)?;
