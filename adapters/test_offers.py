@@ -138,6 +138,26 @@ class OfferReaderTests(unittest.TestCase):
                              first["remaining_bps"])
         self.assertEqual(calls, 1)
 
+    def test_repeated_parses_reuse_normalized_spaces(self):
+        calls = 0
+        re_module = D["parse"].__globals__["re"]
+        original = re_module.sub
+
+        def counted(pattern, replacement, text, *args, **kwargs):
+            nonlocal calls
+            if pattern == "[\u00a0\u202f]" and replacement == " ":
+                calls += 1
+            return original(pattern, replacement, text, *args, **kwargs)
+
+        re_module.sub = counted
+        self.addCleanup(re_module.__setattr__, "sub", original)
+        panel = labels()
+        first = D["parse"](panel, START)
+        for step in range(1, 20):
+            self.assertEqual(D["parse"](panel, START + step * 60)["weekly_expires_at"],
+                             first["weekly_expires_at"])
+        self.assertLessEqual(calls, 11)
+
     def test_repeated_parses_reuse_time_zones(self):
         calls = 0
         parse_globals = D["parse"].__globals__
