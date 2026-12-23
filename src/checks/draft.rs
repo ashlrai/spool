@@ -655,7 +655,7 @@ impl<'a> Project<'a> {
         // From nothing, or what an earlier try built would not be opened again.
         Kept::clear(&kept.dir, Path::new(""), &Files::new(), &[])?;
         kept.was = Files::new();
-        kept.lay(&room.source, files, &BTreeMap::new())?;
+        kept.lay(&room.source, files)?;
         let [reads, lists] = notes(&kept.dir)?;
         let folders = folders(files).into_iter().map(str::to_owned);
         let all: Vec<_> = files.keys().cloned().chain(folders).collect();

@@ -5,7 +5,7 @@
    of numbers after it, for others than those that GitHub counted last. */
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parse, plain } from '../desktop/src/markdown.mjs'
@@ -163,9 +163,10 @@ const facts = {
   day: long(release.date),
   sizes: `${Math.min(...sizes)} to ${Math.max(...sizes)} MB`,
   ...Object.fromEntries(apps.map(([target, { url }]) => [target, url])),
-  'macos first': release.notarized
-    ? 'Unzip it and move Spool to Applications. macOS asks once whether you want to open it.'
-    : `Unzip it and move Spool to Applications. Apple has not checked this app, so macOS stops it once: open it, click <b>Done</b>, then <a href="https://support.apple.com/en-us/102445">Open Anyway</a> in System Settings, under Privacy &amp; Security.`,
+  // A Mac app comes as a disk image. Older releases have only a zip.
+  'macos first': (apps[0][1].url.endsWith('.dmg') ? 'Open it and drag Spool into Applications. ' : 'Unzip it and move Spool to Applications. ') + (release.notarized
+    ? 'macOS asks once whether you want to open it.'
+    : `Apple has not checked this app, so macOS stops it once: open Spool, click <b>Done</b>, then <a href="https://support.apple.com/en-us/102445">Open Anyway</a> in System Settings, under Privacy &amp; Security.`),
   written: numbers
     ? `Spool’s own agents wrote <a href="/numbers">${numbers.written_by_loop.toLocaleString('en-US')} of its ${numbers.changes.toLocaleString('en-US')} changes</a> so far.`
     : 'Agents write most of Spool.',
@@ -196,10 +197,8 @@ const table = JSON.parse(read('adapters/agents.json'))
 const agents = table.filter(({ program }, i, all) => program && i === all.findIndex(one => one.program === program))
 // Its maker does not say whether Muse works with GitHub. So it waits for its first job here.
 const personal = table.filter(({ kind, id, tried }) => kind === 'persistent' && (tried || id !== 'meta-muse'))
-// Whose maker keeps the mark for itself gets a message, as in the app.
-const message = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>'
-const logo = (mark = 'agent') => {
-  const file = `desktop/public/brands/${mark}.svg`, picture = existsSync(join(ROOT, file)) ? read(file) : message
+const logo = mark => {
+  const picture = read(`desktop/public/brands/${mark}.svg`)
   write(`marks/${mark}.svg`, picture)
   return `<img${picture.includes('currentColor') ? ' class="ink"' : ''} src="/marks/${mark}.svg" alt="" width="28" height="28" loading="lazy">`
 }
@@ -255,10 +254,11 @@ for (const [file, text] of texts) {
   })
 }
 /* What is proven has a page of its own kind. */
+const markOf = id => table.filter(one => one.id === id && one.mark).map(({ mark }) => logo(mark))[0] ?? '<i></i>'
 const told = toHtml(NUMBERS)
 page(NUMBERS, '/numbers', {
   words: told.title, title: `${told.title} in Spool`, about: told.about, nodes: crumbs(['Spool', '/'], [told.title, '/numbers']),
-  main: `<link rel="stylesheet" href="/docs.css">\n<main id="content" class="doc numbers">\n${numbers ? draw(numbers, told.body, logo) : told.body}\n</main>`,
+  main: `<link rel="stylesheet" href="/docs.css">\n<main id="content" class="doc numbers">\n${numbers ? draw(numbers, told.body, markOf) : told.body}\n</main>`,
 })
 /* The list of pages gets a line about each. */
 const front = toHtml('docs/README.md')

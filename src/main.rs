@@ -889,6 +889,7 @@ fn app(cli: Cli) -> Result<Value> {
         _ => unreachable!(),
     };
     let m: Mission = read(&path)?;
+    m.check_public(path.parent().unwrap())?;
     let e = Engine {
         pool: &pool,
         state,

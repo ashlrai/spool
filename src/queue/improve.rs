@@ -905,6 +905,12 @@ impl Round<'_> {
         goal
     }
 
+    /// Whether an account that is shared may take part. Asked for each job, because a
+    /// repository can become private at any time.
+    fn public(&self) -> bool {
+        self.pool.groups.values().any(|g| g.shared) && crate::contribute::public(&self.tree.dir)
+    }
+
     /// One request, with the test files it has to extend.
     fn mission(&self, next: &Next) -> (Mission, Vec<String>) {
         let area = &self.program.areas[next.index];
@@ -931,6 +937,7 @@ impl Round<'_> {
             attempts: self.program.attempts,
             requires: area.requires.clone(),
             allow_resources: vec![],
+            public: self.public(),
             last_time: String::new(),
             limits: Map::new(),
             revision: None,
@@ -1156,6 +1163,7 @@ impl Round<'_> {
             attempts: 2,
             requires: vec![],
             allow_resources: workers,
+            public: self.public(),
             last_time: String::new(),
             limits: Map::new(),
             revision: None,

@@ -17,7 +17,7 @@ const rows = Array.from({ length: 105 }, (_, week) => [new Date(Date.UTC(2026, 0
 writeFileSync(join(out, 'counted.json'), JSON.stringify({
   repository: 'ashlrai/spool', commit: 'c'.repeat(40), started_at: rows[0][0], read_at: rows.at(-1)[0], changes: 93600, verified: 88400, verified_since: rows[1][0],
   written_by_loop: 70000, last_7_days: { changes: 900, verified: 850 }, minutes_to_land: 38, releases: 120, stars: 9360, projects_with_topic: 3, people: ['somebody'], people_without_account: 0,
-  agents: [{ name: 'Claude Code', mark: 'claude-code', changes: 60000 }, { name: 'Antigravity', mark: 'antigravity', changes: 30 }], lent: [], history: { step: 'week', rows },
+  agents: [{ id: 'claude', name: 'Claude Code', changes: 60000 }, { id: 'agy', name: 'Antigravity', changes: 30 }], lent: [], history: { step: 'week', rows },
 }))
 execFileSync('node', [at('build.mjs'), out, join(out, 'counted.json')])
 // Every system has a text face of its own, and a wide one leaves less room. The

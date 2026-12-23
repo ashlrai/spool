@@ -9,7 +9,12 @@
 //! The other side is this same program, started over SSH. It lives as long as it
 //! hears something, so a broken connection leaves nothing at work there.
 use super::*;
-use crate::{compute, spec::digest};
+use crate::{
+    compute,
+    prove::{self, Proof},
+    spec::digest,
+    storage::Folder,
+};
 use std::{
     io::{BufRead, BufReader, Read, Write, stdin, stdout},
     process::Child,
@@ -30,6 +35,8 @@ const SILENCE: Duration = Duration::from_secs(12);
 const REST: Duration = Duration::from_secs(3);
 /// Contents there are sent anew when they take more than this.
 const CONTENTS: u64 = 1 << 30;
+/// Disk that a first build takes, where nobody knows better.
+pub(super) const BUILD: u64 = 3 << 30;
 /// Below the home folder there.
 pub(super) const FOLDER: &str = "spool-home/checks";
 
@@ -454,6 +461,17 @@ struct Work {
     wide: Vec<String>,
     files: Files,
     again: bool,
+    /// Or this, and no checks.
+    proof: Option<Proof>,
+}
+
+impl Work {
+    fn contents(&self) -> BTreeSet<&str> {
+        let proof = self.proof.iter();
+        let both = proof.flat_map(|p| [Some(&p.with), p.without.as_ref()]);
+        let files = both.flatten().chain([&self.files]);
+        files.flat_map(|f| f.values().map(|f| &*f.0)).collect()
+    }
 }
 
 /// What the other one answers first.
@@ -463,6 +481,169 @@ struct Hello {
     tools: Vec<String>,
     warm: BTreeSet<String>,
     room: u64,
+    /// How many seconds the last proof took there.
+    proof: Option<f64>,
+}
+
+/// A computer works for one Spool here at a time. So its builds stay warm, and it is
+/// not overrun. One that did not answer or had no room is left alone for a minute.
+struct Place {
+    host: String,
+    file: PathBuf,
+}
+
+impl Place {
+    fn of(host: &str) -> Result<Self> {
+        let dir = cache()?.join("away");
+        fs::create_dir_all(&dir)?;
+        Ok(Self {
+            host: host.into(),
+            file: dir.join(name_of(host)),
+        })
+    }
+
+    fn hold(&self) -> Option<File> {
+        let until = read::<u64>(&self.file.with_extension("json"));
+        let rests = until.is_ok_and(|until| now() < until);
+        (!rests).then(|| lock(&self.file.with_extension("lock")).ok())?
+    }
+
+    fn rest(&self) -> Result<()> {
+        save(&self.file.with_extension("json"), &(now() + 60))
+    }
+}
+
+/// Start Spool on another computer, and hear what that has. Nothing once it is over.
+fn call(
+    host: &str,
+    source: &Source,
+    tools: &[Vec<String>],
+    over: &dyn Fn() -> bool,
+) -> Result<Option<(Line, Hello)>> {
+    let mut line = Line::open(host)?;
+    let Some(mut up) = line.answer(over)? else {
+        return Ok(None);
+    };
+    if up == "missing" {
+        line.program()?;
+        let Some(now) = line.answer(over)? else {
+            return Ok(None);
+        };
+        up = now;
+    }
+    ensure!(up["up"] == true, "unexpected answer");
+    // All copies of a project here share what is built there.
+    let root = source.git(&["rev-list", "--max-parents=0", "HEAD"], &[], 1 << 16);
+    let name = root.unwrap_or_else(|_| source.memory.to_string_lossy().as_bytes().into());
+    line.say(&json!({"name":hash(&name)?[..16],"tools":tools}))?;
+    let Some(hello) = line.answer(over)? else {
+        return Ok(None);
+    };
+    let hello = serde_json::from_value(hello).context("unexpected answer")?;
+    Ok(Some((line, hello)))
+}
+
+/// What is known about a proof on its way to another computer.
+#[derive(Default)]
+struct News {
+    proven: bool,
+    over: bool,
+    /// It should have ended there by then.
+    until: Option<Instant>,
+}
+
+/// Let another computer prove a change while this one has no room for it. Gives the
+/// turn to do it here, or nothing when it was proven there.
+pub(crate) fn elsewhere(
+    hosts: Vec<String>,
+    command: &[String],
+    files: &Map<String>,
+) -> Option<cores::Turn> {
+    if hosts.is_empty() || !cores::crowded() {
+        return Some(cores::take(None));
+    }
+    let news = Arc::new(Mutex::new(News::default()));
+    let (tell, command, files) = (news.clone(), command.to_vec(), files.clone());
+    thread::spawn(move || {
+        // Without an answer it is proven here, as always.
+        let proven = ask(&hosts, &command, &files, &tell).unwrap_or(false);
+        let mut news = tell.lock().expect("news");
+        (news.proven, news.until) = (proven, None);
+    });
+    let news = || news.lock().expect("news");
+    let soon = || news().until.is_some_and(|until| Instant::now() < until);
+    loop {
+        let turn = cores::take_unless(cores::all() / 4, || news().proven)?;
+        if !soon() {
+            let mut news = news();
+            news.over = true;
+            return (!news.proven).then_some(turn);
+        }
+        // To wait for its end takes less time than to do it again. Others can have
+        // the cores until then.
+        drop(turn);
+        while soon() {
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+fn ask(
+    hosts: &[String],
+    command: &[String],
+    files: &Map<String>,
+    news: &Mutex<News>,
+) -> Result<bool> {
+    let here = Folder::new()?;
+    crate::spec::materialize(here.path(), files)?;
+    let options = prove::asked(command, here.path()).context("no proof with a project")?;
+    let place = options.project.as_ref().zip(options.memory.as_ref());
+    let (project, memory) = place.context("no project")?;
+    let source = source(project, memory)?;
+    let work = Work {
+        proof: Some(Proof::new(&source, &options, here.path())?),
+        ..Work::default()
+    };
+    let over = || news.lock().expect("news").over;
+    let mut hosts: Vec<_> = hosts
+        .iter()
+        .map(|host| Place::of(host))
+        .collect::<Result<_>>()?;
+    while !over() && !hosts.is_empty() {
+        let mut full = None;
+        for (n, place) in hosts.iter().enumerate() {
+            let Some(_held) = place.hold() else { continue };
+            let mut first = || -> Result<Option<Value>> {
+                let Some((mut line, hello)) = call(&place.host, &source, &[], &over)? else {
+                    return Ok(None);
+                };
+                if !hello.warm.contains(prove::KEPT) && hello.room < BUILD {
+                    full = Some(n);
+                    return Ok(None);
+                }
+                if !line.give(&source, &work, &over)? {
+                    return Ok(None);
+                }
+                let most = hello
+                    .proof
+                    .map(|took| Duration::from_secs_f64(1.5 * took + 2.0));
+                news.lock().expect("news").until = most.map(|most| Instant::now() + most);
+                line.answer(&over)
+            };
+            match first() {
+                Ok(Some(said)) => return Ok(said["passed"] == true),
+                Ok(None) => {}
+                Err(_) => place.rest()?,
+            }
+            news.lock().expect("news").until = None;
+            break;
+        }
+        if let Some(n) = full {
+            hosts.remove(n);
+        }
+        thread::sleep(Duration::from_millis(500));
+    }
+    Ok(false)
 }
 
 /// What the threads of one run share with those that speak to other computers.
@@ -573,17 +754,11 @@ impl<'x, 'a, 'b> Loan<'x, 'a, 'b> {
     }
 
     fn attend(&self, n: usize) -> Result<()> {
-        let host = self.board().away.peers[n].host.clone();
-        let dir = cache()?.join("away");
-        fs::create_dir_all(&dir)?;
-        let [mine, rest] = ["lock", "json"].map(|end| dir.join(name_of(&host)).with_extension(end));
+        let place = Place::of(&self.board().away.peers[n].host)?;
         loop {
-            // One Spool here at a time, so that its builds stay warm and it is not
-            // overrun. One that did not answer or had no room is left alone for a minute.
             let mut held = None;
             let free = |board: &mut Board| {
-                let rests = read::<u64>(&rest).is_ok_and(|until| now() < until);
-                held = if rests { None } else { lock(&mine).ok() };
+                held = place.hold();
                 board.away.peers[n].state = match held {
                     Some(_) => State::Calling(Instant::now()),
                     None => State::Gone,
@@ -593,9 +768,9 @@ impl<'x, 'a, 'b> Loan<'x, 'a, 'b> {
             if !self.wanted(n, Duration::MAX, free) {
                 return Ok(());
             }
-            let ended = self.speak(n, &host).err();
+            let ended = self.speak(n, &place.host).err();
             if ended.is_some() {
-                save(&rest, &(now() + 60))?;
+                place.rest()?;
             }
             self.gone(n, ended);
         }
@@ -603,28 +778,10 @@ impl<'x, 'a, 'b> Loan<'x, 'a, 'b> {
 
     fn speak(&self, n: usize, host: &str) -> Result<()> {
         let over = || self.board().finished();
-        let mut line = Line::open(host)?;
-        let Some(mut hello) = line.answer(over)? else {
-            return Ok(());
-        };
-        if hello == "missing" {
-            line.program()?;
-            let Some(up) = line.answer(over)? else {
-                return Ok(());
-            };
-            hello = up;
-        }
-        ensure!(hello["up"] == true, "unexpected answer");
-        // All copies of a project here share what is built there.
         let source = &self.room.source;
-        let root = source.git(&["rev-list", "--max-parents=0", "HEAD"], &[], 1 << 16);
-        let name =
-            hash(&root.unwrap_or_else(|_| source.memory.to_string_lossy().as_bytes().into()))?;
-        line.say(&json!({"name":name[..16],"tools":self.plan.tools}))?;
-        let Some(hello) = line.answer(over)? else {
+        let Some((mut line, hello)) = call(host, source, &self.plan.tools, &over)? else {
             return Ok(());
         };
-        let hello: Hello = serde_json::from_value(hello).context("unexpected answer")?;
         let mut board = self.board();
         let peer = &mut board.away.peers[n];
         if peer.known.tools != hello.tools {
@@ -653,21 +810,11 @@ impl<'x, 'a, 'b> Loan<'x, 'a, 'b> {
             // Whoever waited for a turn with one of these does something else.
             self.changed.notify_all();
             let (work, builds) = order.context("missing order")??;
-            line.say(&serde_json::to_value(&work)?)?;
-            let Some(answer) = line.answer(over)? else {
+            if !line.give(source, &work, &over)? {
                 return Ok(());
-            };
-            let ids: BTreeSet<&str> = work.files.values().map(|f| f.0.as_str()).collect();
-            let missing: Vec<String> = serde_json::from_value(answer["missing"].clone())?;
-            ensure!(
-                missing.iter().all(|id| ids.contains(id.as_str())),
-                "it asked for a file that it does not need"
-            );
-            let pack = self.room.source.pack(&missing)?;
-            line.say(&json!({"pack":pack.len()}))?;
-            line.send(pack, true)?;
+            }
             loop {
-                let Some(said) = line.answer(over)? else {
+                let Some(said) = line.answer(&over)? else {
                     return Ok(());
                 };
                 if said["done"] == true {
@@ -777,6 +924,7 @@ fn program() -> String {
         include_str!("away.rs"),
         include_str!("../compute.rs"),
         include_str!("../cores.rs"),
+        include_str!("../prove.rs"),
         include_str!("../transport.rs"),
         include_str!("../transport/unix.rs"),
         include_str!("../../adapters/compute.py"),
@@ -897,8 +1045,26 @@ impl Line {
         Ok(())
     }
 
+    /// Hand over work with the files that are missing there. False once it is over.
+    fn give(&mut self, source: &Source, work: &Work, over: &dyn Fn() -> bool) -> Result<bool> {
+        self.say(&serde_json::to_value(work)?)?;
+        let Some(answer) = self.answer(over)? else {
+            return Ok(false);
+        };
+        let missing: Vec<String> = serde_json::from_value(answer["missing"].clone())?;
+        let all = work.contents();
+        ensure!(
+            missing.iter().all(|id| all.contains(id.as_str())),
+            "it asked for a file that it does not need"
+        );
+        let pack = source.pack(&missing)?;
+        self.say(&json!({"pack":pack.len()}))?;
+        self.send(pack, true)?;
+        Ok(true)
+    }
+
     /// The next thing it says, or nothing once the run is over.
-    fn answer(&mut self, over: impl Fn() -> bool) -> Result<Option<Value>> {
+    fn answer(&mut self, over: &dyn Fn() -> bool) -> Result<Option<Value>> {
         loop {
             match self.hear.recv_timeout(Duration::from_millis(100)) {
                 Ok(said) => {
@@ -1083,6 +1249,7 @@ fn answer(top: &Path, heard: &Receiver<Heard>) -> Result<()> {
         tools,
         warm: groups.filter(built).map(str::to_owned).collect(),
         room: sample.room(),
+        proof: habits.get(prove::KEPT).map(|h| h.seconds),
     })?);
     while let Some(said) = line() {
         let mut work: Work = serde_json::from_value(said)?;
@@ -1105,8 +1272,7 @@ fn answer(top: &Path, heard: &Receiver<Heard>) -> Result<()> {
             repo: bare,
             memory: &memory,
         };
-        let ids = work.files.values().map(|f| f.0.as_str()).collect();
-        say(&json!({"missing":source.missing(&ids)?}));
+        say(&json!({"missing":source.missing(&work.contents())?}));
         match heard.recv() {
             Ok(Heard::Pack(pack)) if pack.is_empty() => {}
             Ok(Heard::Pack(pack)) => source.unpack(&pack)?,
@@ -1114,6 +1280,20 @@ fn answer(top: &Path, heard: &Receiver<Heard>) -> Result<()> {
         }
         let at = memory.join("habits.json");
         let mut habits: Map<Habit> = read(&at).unwrap_or_default();
+        if let Some(mut proof) = work.proof {
+            // So everything that the tests start ends with them.
+            proof.seconds = proof.seconds.or(Some(3600));
+            let (_turn, began) = (cores::take(None), Instant::now());
+            let passed = proof.run(&source, &memory)?.is_none();
+            let habit = Habit {
+                seconds: began.elapsed().as_secs_f64(),
+                wide: false,
+            };
+            habits.insert(prove::KEPT.into(), habit);
+            save(&at, &habits)?;
+            say(&json!({"passed":passed}));
+            continue;
+        }
         for id in work.wide {
             let habit = habits.entry(id).or_insert(Habit {
                 seconds: 7200.0,

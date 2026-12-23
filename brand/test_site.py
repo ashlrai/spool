@@ -52,7 +52,6 @@ def git(folder, day, *words):
 # The files of the website in a repository of three changes and a merge. An agent wrote
 # the last one. So a test knows what the page has to say about its history.
 ROOM = tempfile.TemporaryDirectory()
-unittest.addModuleCleanup(ROOM.cleanup)
 REPO = Path(ROOM.name).resolve() / "repo"
 for part in ("site", "docs", "skills/spool", "desktop/public/brands"):
     shutil.copytree(ROOT / part, REPO / part, ignore=shutil.ignore_patterns("out"))
@@ -118,6 +117,11 @@ def count(folder, numbers):
 
 count(REPO, COUNTED)
 OUT = build(REPO)
+
+
+def setUpModule():
+    # Not while this file is read: another file of tests can run before it, and would end it.
+    unittest.addModuleCleanup(ROOM.cleanup)
 
 
 class Page(HTMLParser):
@@ -353,6 +357,21 @@ class Site(unittest.TestCase):
         self.assertNotIn("Open Anyway", text)
         self.assertIn("macOS asks once", text)
 
+    def test_a_mac_is_told_what_to_do_with_the_file_it_gets(self):
+        file = REPO / "site/release.json"
+        for ending, first in ((".app.zip", "Unzip it and move Spool to Applications."),
+                              (".dmg", "Open it and drag Spool into Applications.")):
+            apps = {target: app | {"url": app["url"].replace(".app.zip", ending).replace(".dmg", ending)}
+                    for target, app in RELEASE["apps"].items()}
+            try:
+                file.write_text(json.dumps(RELEASE | {"apps": apps}))
+                text = (build(REPO, "mac") / "index.html").read_text()
+            finally:
+                file.write_text(json.dumps(RELEASE))
+            self.assertIn(apps["aarch64-apple-darwin"]["url"], text)
+            self.assertEqual([words in text for words in ("Unzip it", "drag Spool")], [ending == ".app.zip", ending == ".dmg"])
+            self.assertIn(f'<p class="small">{first}', text)
+
     def test_only_a_computer_that_runs_the_app_is_offered_it(self):
         code = re.search(r"^function system.*?^}$", (SITE / "site.js").read_text(), re.S | re.M)[0]
         apple, touch = "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0", {"maxTouchPoints": 5}
@@ -407,8 +426,8 @@ class Site(unittest.TestCase):
         self.assertIn(f'<circle class="end" cx="100%" cy="{round(100 - 1234 / 15, 2)}%"', page.source)
         self.assertEqual(re.findall(r'dy="-22">(.*?)</text>', page.source)[2:4],
                          ["Jan 2, 12:00 UTC: 700 of 900 verified", "Jan 3, 00:00 UTC: 900 of 1,100 verified"])
-        self.assertEqual(re.findall(r'src="/marks/([\w-]+).svg"[^>]*><b>(.*?)</b><svg[^>]*><rect width="([\d.]+)%"', page.source),
-                         [("claude-code", "Claude Code", "100"), ("agent", "&#60;b&#62;own&#60;/b&#62;", "0.25")])
+        self.assertEqual(re.findall(r'<li><(?:img .*?src="/marks/([\w-]+).svg".*?|i></i)><b>(.*?)</b><svg[^>]*><rect width="([\d.]+)%"', page.source),
+                         [("claude-code", "Claude Code", "100"), ("", "&#60;b&#62;own&#60;/b&#62;", "0.25")])
         self.assertIn('<a href="https://github.com/somebody">somebody</a>', page.source)
 
     def test_the_page_of_the_numbers_grows_with_them(self):

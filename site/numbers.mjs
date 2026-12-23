@@ -126,8 +126,8 @@ ${rows.map((row, i) => {
 }
 
 /** The page for people: the same text in sections, with the curve below its first words and the agents
-    as bars. `logo` makes the picture of a mark. */
-export function draw(n, html, logo) {
+    as bars. `markOf` makes the picture of an agent's mark. */
+export function draw(n, html, markOf) {
   const rows = n.history.rows, moment = at => n.history.step === 'hour' ? `${day(at, { month: 'short' })}, ${hour(at)}` : day(at, SHORT)
   const known = n.verified_since && day(n.verified_since) !== day(n.started_at)
     ? ` GitHub first checked a change that landed on ${day(n.verified_since)}. What came before counts as not verified.` : ''
@@ -137,8 +137,8 @@ export function draw(n, html, logo) {
   const stars = n.stars >= STARS && rows.at(-1)[3] !== null ? curve(rows, [{ column: 3, name: 'proven', label: some(n.stars, 'star') }],
     `Spool had ${some(n.stars, 'star')} on ${day(n.read_at)}.`, row => `${moment(row[0])}: ${some(row[3], 'star')}`) : ''
   const most = Math.max(...n.agents.map(({ changes }) => changes))
-  const bars = `<ul class="makers">${n.agents.map(({ name, mark, changes }) =>
-    `<li>${logo(mark ?? undefined)}<b>${safe(name)}</b><svg aria-hidden="true"><rect width="${place(changes / most * 100)}" height="100%" rx="6"/></svg><span>${whole(changes)}</span></li>`).join('')}</ul>`
+  const bars = `<ul class="makers">${n.agents.map(({ id, name, changes }) =>
+    `<li>${markOf(id)}<b>${safe(name)}</b><svg aria-hidden="true"><rect width="${place(changes / most * 100)}" height="100%" rx="6"/></svg><span>${whole(changes)}</span></li>`).join('')}</ul>`
   const [top, ...sections] = html.split(/(?=<h2 )/)
   const parts = sections.map(part => part.replace(/^(<h2 id="(.*?)".*?<\/h2>)([^]*)$/, (_, title, id, text) => {
     if (id === 'who-wrote-them') text = text.replace(/<div class="scroll">[^]*?<\/table><\/div>/, () => bars)
