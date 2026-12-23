@@ -77,6 +77,7 @@ PIPENV_PIN_FIELDS = {"version", "hashes", "index", "markers", "extras", "no_bina
 GO_MODULE = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:/[a-zA-Z0-9_.~-]+)*")
 GO_VERSION = re.compile(rf"v{SEMVER_VERSION.pattern}")
 GO_FIX_VERSION = re.compile(rf"v?{SEMVER_VERSION.pattern}")
+GO_REPAIR_MITIGATION = "Remove or replace the module and verify it is absent from the selected module graph."
 GO_MOD_TOKEN = re.compile(
     r'\s*(?://.*|([()]|(?:"(?:[^"\\]|\\.)*"|`[^`]*`|(?:[^/\s()"`]|/(?!/))+)(?=\s|[()]|//|$)))'
 )
@@ -261,7 +262,7 @@ def osv_fixes(id_, names, ecosystem):
     return {name: fixed_versions(record, id_, name, ecosystem) for name in names}
 
 
-def add_fix_evidence(findings, ecosystem):
+def add_fix_evidence(findings, ecosystem, mitigation=None):
     names = {}
     for finding in findings:
         for id_ in finding["advisories"]:
@@ -279,7 +280,7 @@ def add_fix_evidence(findings, ecosystem):
                 elif versions:
                     evidence = {"status": "reported", "versions": versions}
                 else:
-                    evidence = {"status": "not_listed", "mitigation":
+                    evidence = {"status": "not_listed", "mitigation": mitigation or
                                 "Remove or replace the dependency and verify it is absent from the lockfile."}
                 fixes.append({"advisory": id_, **evidence})
             finding["fixes"] = fixes
@@ -525,9 +526,9 @@ def advisories(path, fixes=False):
             "findings": findings}
 
 
-def repair_command(root, args, *, capture=False, check=True, timeout=240):
+def repair_command(root, args, *, capture=False, check=True, timeout=240, env=None):
     try:
-        with subprocess.Popen(args, cwd=root, stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+        with subprocess.Popen(args, cwd=root, env=env, stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL, start_new_session=os.name == "posix") as child:
             try:
                 stdout, _ = child.communicate(timeout=timeout)
@@ -601,7 +602,7 @@ def npm_without_pin(files, name, group):
 
 
 @contextmanager
-def npm_checkout(project):
+def repair_checkout(project):
     project = Path(project).resolve()
     top = repair_command(project, ["git", "rev-parse", "--show-toplevel"], capture=True).stdout
     repo = Path(os.fsdecode(top.rstrip(b"\r\n"))).resolve()
@@ -814,7 +815,7 @@ def npm_import_evidence(root, names):
 def npm_repair(project, name, advisory, fixed):
     if not NPM_NAME.fullmatch(name) or not ADVISORY_ID.fullmatch(advisory) or not SEMVER_VERSION.fullmatch(fixed):
         raise ValueError("expected an npm package, advisory ID and exact fixed version")
-    with npm_checkout(project) as (clone, relative):
+    with repair_checkout(project) as (clone, relative):
         before = npm_repair_files(clone / relative)
         _, version = npm_pin(before, name)
         require_npm_test(before)
@@ -866,7 +867,7 @@ def npm_test_pin(clone, relative, before, name, fixed):
 
 
 def npm_repair_all(project):
-    with npm_checkout(project) as (clone, relative):
+    with repair_checkout(project) as (clone, relative):
         base = repair_command(clone, ["git", "rev-parse", "HEAD"], capture=True).stdout.decode("ascii").strip()
         root = clone / relative
         before = npm_repair_files(root)
@@ -897,7 +898,18 @@ def npm_repair_all(project):
 
 
 def npm_repair_cause(project, finding):
-    versions = sorted({version for fix in finding["fixes"] for version in fix.get("versions", [])})
+    def test(clone, relative, name, fixed):
+        before = npm_repair_files(clone / relative)
+        require_npm_test(before)
+        return npm_test_pin(clone, relative, before, name, fixed)
+
+    return repair_cause(project, finding, "npm", test)
+
+
+def repair_cause(project, finding, ecosystem, test):
+    versions = {version for fix in finding["fixes"] for version in fix.get("versions", [])}
+    if ecosystem == "Go":
+        versions = {version.removeprefix("v") for version in versions}
     if not versions:
         status = ("fix_evidence_unavailable" if any(fix["status"] == "unavailable" for fix in finding["fixes"])
                   else "no_fixed_version_listed")
@@ -905,15 +917,13 @@ def npm_repair_cause(project, finding):
 
     attempts = []
     name = finding["package"]
-    for fixed in versions:
+    for fixed in sorted(versions):
         try:
-            if osv_matches([(name, fixed)], "npm")[0]:
+            if osv_matches([(name, fixed)], ecosystem)[0]:
                 attempts.append({"fixed": fixed, "status": "affected"})
                 continue
-            with npm_checkout(project) as (clone, relative):
-                before = npm_repair_files(clone / relative)
-                require_npm_test(before)
-                result = npm_test_pin(clone, relative, before, name, fixed)
+            with repair_checkout(project) as (clone, relative):
+                result = test(clone, relative, name, fixed)
         except (ValueError, OSError, http.client.HTTPException, RecursionError) as error:
             attempts.append({"fixed": fixed, "status": "unavailable",
                              "reason": str(error) if isinstance(error, ValueError) else "could not test the candidate"})
@@ -922,6 +932,135 @@ def npm_repair_cause(project, finding):
             return {**finding, "fixed": fixed, **result, "attempts": attempts}
         attempts.append({"fixed": fixed, **result})
     return {**finding, "status": "no_tested_repair", "attempts": attempts}
+
+
+def go_repair_command(root, args, **options):
+    env = dict(os.environ, GO111MODULE="on", GOENV="off", GOFLAGS="", GOWORK="off", GOTOOLCHAIN="local",
+               GOPROXY="https://proxy.golang.org", GOPRIVATE="", GONOPROXY="none",
+               GONOSUMDB="none", GOSUMDB="sum.golang.org")
+    return repair_command(root, ["go", *args], env=env, **options)
+
+
+def go_repair_files(root):
+    result = []
+    for name in ("go.mod", "go.sum"):
+        path = root / name
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("Go repair needs committed go.mod and go.sum files")
+        with path.open("rb") as file:
+            raw = file.read(LIMIT + 1)
+        if len(raw) > LIMIT:
+            raise ValueError("Go repair files are too large")
+        result.append(raw)
+    return result
+
+
+def go_selected(root):
+    out = go_repair_command(root, ["list", "-mod=readonly", "-m", "all"], capture=True).stdout
+    return dict(line.split() for line in out.decode("utf-8").splitlines()[1:])
+
+
+def go_direct(root):
+    manifest, sums = go_repair_files(root)
+    mod = json.loads(go_repair_command(root, ["mod", "edit", "-json"], capture=True).stdout)
+    if mod.get("Replace"):
+        raise ValueError("Go repair does not support go.mod replacements")
+    required = mod.get("Require") or []
+    direct = {entry["Path"]: entry["Version"] for entry in required if not entry.get("Indirect")
+              and GO_MODULE.fullmatch(entry["Path"]) and GO_VERSION.fullmatch(entry["Version"])}
+    selected = go_selected(root) if direct else {}
+    if go_repair_files(root) != [manifest, sums]:
+        raise ValueError("Go repair needs a baseline that does not change module files on listing")
+    return {name: version[1:] for name, version in direct.items() if selected.get(name) == version}, len(required)
+
+
+def go_sum_rows(raw):
+    return {tuple(line.split()) for line in raw.decode("utf-8").splitlines() if line.strip()}
+
+
+def go_test_pin(clone, relative, name, fixed):
+    root = clone / relative
+    manifest, sums = go_repair_files(root)
+    selected = go_selected(root)
+    old = selected.get(name)
+    if old is None or old == f"v{fixed}":
+        raise ValueError("Go repair needs a different fixed version of a selected direct module")
+    # Match the exact require in either a one-line or block directive; the Go parser
+    # and module graph checks establish that the edit changes the selected module.
+    path = re.escape(name.encode())
+    requirement = re.compile(rb'(?m)^([ \t]*(?:require[ \t]+)?(?:"' + path + rb'"|' + path +
+                             rb')[ \t]+)' + re.escape(old.encode()) + rb"(?=[ \t\r\n]|//|$)")
+    expected, count = requirement.subn(lambda match: match[1] + f"v{fixed}".encode(), manifest)
+    if count != 1:
+        raise ValueError("Go repair needs one editable direct require")
+    (root / "go.mod").write_bytes(expected)
+    go_repair_command(root, ["mod", "download", f"{name}@v{fixed}"])
+    selected[name] = f"v{fixed}"
+    if go_selected(root) != selected:
+        raise ValueError("Go changed more than the selected module version")
+    new_manifest, new_sums = go_repair_files(root)
+    old_rows, rows = go_sum_rows(sums), go_sum_rows(new_sums)
+    added = rows - old_rows
+    if (new_manifest != expected or not old_rows <= rows
+            or not any(row[:2] == (name, f"v{fixed}") for row in rows)
+            or any(len(row) != 3 or row[0] != name or row[1] not in (f"v{fixed}", f"v{fixed}/go.mod")
+                   for row in added)):
+        raise ValueError("Go changed more than the selected module and its checksums")
+    diff = ["git", "diff", "--binary", "--no-ext-diff", "HEAD", "--"]
+    changed = repair_command(clone, ["git", "diff", "--name-only", "-z", "HEAD", "--"], capture=True).stdout
+    allowed = {os.fsencode((relative / file).as_posix()) for file in ("go.mod", "go.sum")}
+    if set(changed.split(b"\0")) - {b""} - allowed:
+        raise ValueError("Go changed files outside go.mod and go.sum")
+    patch = repair_command(clone, diff, capture=True).stdout
+    if not patch or len(patch) > 1024 * 1024:
+        raise ValueError("expected a small repair diff")
+    result = go_repair_command(root, ["test", "-mod=readonly", "-count=1", "-json", "./..."],
+                               capture=True, check=False)
+    if result.returncode:
+        return {"status": "tests_failed", "test_exit": result.returncode}
+    if not any(event.get("Action") == "pass" and event.get("Test")
+               for event in map(json.loads, result.stdout.splitlines())):
+        raise ValueError("Go repair needs at least one passing project test")
+    if repair_command(clone, diff, capture=True).stdout != patch:
+        raise ValueError("the project tests changed the repair diff")
+    return {"status": "tested", "test_exit": result.returncode, "patch": patch.decode("utf-8")}
+
+
+def go_repair(project, name, advisory, fixed):
+    if not GO_MODULE.fullmatch(name) or not ADVISORY_ID.fullmatch(advisory) or not GO_FIX_VERSION.fullmatch(fixed):
+        raise ValueError("expected a Go module, advisory ID and exact fixed version")
+    fixed = fixed.removeprefix("v")
+    with repair_checkout(project) as (clone, relative):
+        versions, _ = go_direct(clone / relative)
+        version = versions.get(name)
+        if version is None:
+            raise ValueError("Go repair needs a selected direct module in go.mod")
+        if advisory not in osv_matches([(name, version)], "Go")[0]:
+            raise ValueError("OSV does not match the advisory to the current version")
+        fixes = osv_fixes(advisory, {name}, "Go").get(name)
+        report = {"version": 1, "package": name, "advisory": advisory, "from": version, "reachability": "unknown"}
+        if fixes == []:
+            return {**report, "status": "no_fixed_version_listed", "tested_repairs": 0,
+                    "mitigation": GO_REPAIR_MITIGATION}
+        if fixed not in {item.removeprefix("v") for item in (fixes or [])}:
+            raise ValueError("OSV does not list this fixed version for the module")
+        if osv_matches([(name, fixed)], "Go")[0]:
+            raise ValueError("OSV matches an advisory to the proposed version")
+        result = go_test_pin(clone, relative, name, fixed)
+        return {**report, "fixed": fixed, "tested_repairs": int(result["status"] == "tested"), **result}
+
+
+def go_repair_all(project):
+    with repair_checkout(project) as (clone, relative):
+        base = repair_command(clone, ["git", "rev-parse", "HEAD"], capture=True).stdout.decode("ascii").strip()
+        root = clone / relative
+        versions, total = go_direct(root)
+        findings = advisory_findings(sorted(versions.items()), "Go")
+        add_fix_evidence(findings, "Go", GO_REPAIR_MITIGATION)
+        repairs = [repair_cause(root, finding, "Go", go_test_pin) for finding in findings]
+        return {"version": 1, "source": "osv", "base": base, "checked": len(versions),
+                "skipped": total - len(versions),
+                "tested_repairs": sum(repair["status"] == "tested" for repair in repairs), "repairs": repairs}
 
 
 def plain(text, limit):
@@ -1116,14 +1255,16 @@ def start(source):
 
 
 def main(names):
-    if ((len(names) == 5 and names[0] == "--npm-repair")
-            or (len(names) == 2 and names[0] == "--npm-repair-all")):
+    repairs = {"--npm-repair": (5, npm_repair), "--npm-repair-all": (2, npm_repair_all),
+               "--go-repair": (5, go_repair), "--go-repair-all": (2, go_repair_all)}
+    if names and names[0] in repairs and len(names) == repairs[names[0]][0]:
+        _, repair = repairs[names[0]]
         try:
-            report = npm_repair_all(names[1]) if len(names) == 2 else npm_repair(*names[1:])
+            report = repair(*names[1:])
         except (ValueError, RecursionError) as error:
             report = {"error": str(error)}
         except (OSError, http.client.HTTPException):
-            report = {"error": "cannot complete the npm repair"}
+            report = {"error": "cannot complete the dependency repair"}
         print(json.dumps(report))
         return 0
     if names and names[0] in ("--advisories", "--advisory-fixes"):

@@ -119,6 +119,26 @@ This is evidence about a package import, not whether vulnerable functions run.
 Nothing is applied, committed, queued, opened as a pull request or merged.
 To propose the repairs, see [Improve](improve.md#propose-tested-npm-repairs).
 
+## Test Go repairs
+
+```sh
+spool news repair path/to/module --ecosystem go example.org/module GO-2026-1234 v1.2.3
+spool news repair path/to/module --ecosystem go --all
+```
+
+Use Git and Go on Linux or macOS. Start with committed `go.mod` and `go.sum`
+files in a standalone module without replacements. Spool checks exact direct
+requirements that match Go's selected versions. It accepts an OSV-listed fix
+only if the new module version leaves the rest of the selected module graph
+unchanged. It edits only that requirement and allows new checksums only for
+the fixed version. Run it only if you trust the project's tests: Spool runs
+`go test -mod=readonly -count=1 ./...` and requires at least one passing test.
+
+`--all` tries each pin independently and suggests removing or replacing a
+module when OSV lists no fix. A failed test produces no patch. Go repair
+reports say reachability is unknown. Go repairs do not feed into
+`improve.json` or open pull requests yet.
+
 ## Have it read for you
 
 ```sh
