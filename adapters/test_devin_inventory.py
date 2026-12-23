@@ -93,6 +93,14 @@ class DevinCatalogTests(unittest.TestCase):
         self.assertEqual(devin.parse_plan("\x1b[32m✓\x1b[0m Logged in\nPlan: Pro\n"), "pro")
         self.assertEqual(devin.parse_plan("Checking...\r✓ Logged in\nPlan: Max\n"), "max")
         self.assertEqual(devin.parse_plan("Status: ✓ Logged in\nPlan: Max\n"), "max")
+        self.assertEqual(
+            devin.parse_plan("\x1b]8;;https://app.devin.ai\x07Logged in\x1b]8;;\x07\nPlan: Max\n"),
+            "max",
+        )
+        self.assertEqual(
+            devin.parse_plan("\x1b]8;;https://app.devin.ai\x1b\\Logged in\x1b]8;;\x1b\\\nPlan: Pro\n"),
+            "pro",
+        )
         for label in ("Pro", "Max", "TEAMS", "Team", "Free", "Trial", "Enterprise"):
             text = (
                 f"Signed in as {PRIVATE}\n  \x1b[1mPlan:\x1b[0m {label}\r\nWorkspace: {PRIVATE}\n"
