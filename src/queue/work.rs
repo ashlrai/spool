@@ -646,7 +646,7 @@ fn prepare(
                 }
             }
             if waits.is_none() {
-                waits = engine.stands_back(&choice, costs.as_ref(), ledger, at, desk)?;
+                waits = engine.stands_back(&choice, costs.as_ref(), ledger, at)?;
             }
         }
         if let Some(waits) = waits {
@@ -659,6 +659,10 @@ fn prepare(
             blocked.waits = Some(waits);
             cache.blocked.insert(e.id.clone(), blocked);
             return Ok(None);
+        }
+        choice.as_before = e.identity.as_before;
+        if choice.as_before == Some(true) {
+            (choice.best, choice.unproven) = (None, false);
         }
         peers.place(queue, &engine, &mut choice, ledger, at)?;
         task.entry.action = Some(choice.action.clone());
