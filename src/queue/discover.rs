@@ -558,17 +558,18 @@ impl Scanner<'_> {
             return Ok(Detection::Interrupted("unstable"));
         }
         crate::sandbox::prove(self.pool)?;
-        let (clean, ids) = engine.assess(&s.files)?;
-        if clean {
+        let first = engine.assess(&s.files)?;
+        if first.passed {
             return Ok(Detection::Clean);
         }
         if let Some(reason) = self.controls()? {
             return Ok(Detection::Interrupted(reason));
         }
-        ensure!(!ids.is_empty(), "expected approved diagnostics");
-        let (passed, reproduced) = engine.assess(&s.files)?;
-        ensure!(!passed && ids == reproduced, "inconsistent diagnostics");
-        Ok(Detection::Finding(ids))
+        ensure!(!first.hints.is_empty(), "expected approved diagnostics");
+        let again = engine.assess(&s.files)?;
+        let same = !again.passed && first.hints == again.hints;
+        ensure!(same, "inconsistent diagnostics");
+        Ok(Detection::Finding(again.hints))
     }
 
     fn inspect(&mut self, t: &Campaign, index: usize, cap: &mut Capacity) -> Result<Value> {

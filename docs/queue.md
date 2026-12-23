@@ -35,6 +35,9 @@ spool queue patch empty-mean > empty-mean.patch
 end. A `status` of `verified` means exactly that. Read the patch, then apply it with
 `git -C ../my-project apply ../spool-home/empty-mean.patch`.
 
+If the program of a check crashes, the check runs once more. A second crash counts as
+not passed. The trace says so with `crashed`, also when the second run was fine.
+
 The queue keeps a copy of the files as they were when you added the job. Adding
 the same job again changes nothing. A changed job needs a new ID.
 
