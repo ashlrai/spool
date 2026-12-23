@@ -66,7 +66,7 @@ test('a call opens from Live step by step, and grows while it runs',async({page,
   await expect(page.getByRole('tooltip')).toContainText('Testing python3 unittest')
   await expect(page.getByRole('tooltip')).toContainText(/From .+ to .+ of the call/)
   await dialog.getByRole('button',{name:'Close'}).first().hover()
-  await expect(page.getByRole('tooltip')).toHaveCount(0)
+  await expect(page.getByRole('tooltip')).toHaveText('Close')
   await first.locator('..').locator('..').locator('summary').focus()
   await page.keyboard.press('Tab')
   await page.keyboard.press('End')

@@ -191,9 +191,9 @@ function answer(r:Operation):unknown{
 
 /** The same factory while nothing in it needs a person. */
 export const calm={snapshot:{...snapshot,inbox:{...inbox,entries:[]}}}
-/** Opens the app in this factory. Some answers can be others. */
-export async function demo(page:Page,others:Record<string,unknown>={}){
-  await page.clock.setFixedTime(now*1000)
+/** Opens the app in this factory. Some answers can be others, and so can the time. */
+export async function demo(page:Page,others:Record<string,unknown>={},at=now){
+  await page.clock.setFixedTime(at*1000)
   await page.exposeFunction('demoFactory',({request:r}:{request:Operation})=>r.op in others?others[r.op]:answer(r))
   await page.addInitScript(()=>{
     const shell=window as unknown as {demoFactory:(frame:unknown)=>Promise<unknown>}
