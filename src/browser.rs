@@ -265,8 +265,7 @@ fn prepare(profile: &Path, out: &Path, pool: &Path) -> Result<Value> {
         .symlink_metadata()
         .map_err(|_| anyhow::anyhow!("invalid browser profile"))?;
     ensure!(meta.is_file(), "invalid browser profile");
-    let profile: Profile =
-        read(profile).map_err(|_| anyhow::anyhow!("invalid browser profile"))?;
+    let profile: Profile = read(profile).map_err(|_| anyhow::anyhow!("invalid browser profile"))?;
     let pool = pool.canonicalize()?;
     let binding = Binding {
         binary: std::env::current_exe()?,

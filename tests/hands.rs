@@ -311,7 +311,13 @@ fn app_names_match_case_insensitively_beyond_ascii() {
     let text = fs::read_to_string(&pool).unwrap();
     fs::write(&pool, text.replace("build/Demo.app", "build/Caf\u{e9}.app")).unwrap();
     let (_, _, why) = project.spool(&[
-        "hands", "--worker", "maker", "--in", ".", "open", "CAF\u{c9}",
+        "hands",
+        "--worker",
+        "maker",
+        "--in",
+        ".",
+        "open",
+        "CAF\u{c9}",
     ]);
     assert!(why.contains("Build build/Caf\u{e9}.app first"), "{why}");
 }

@@ -316,10 +316,7 @@ fn prepare_refuses_a_linked_profile_and_does_not_quote_it() {
     let f = Reader::new();
     let profile = f.root.join("profile.json");
     std::os::unix::fs::symlink(&profile, f.root.join("linked.json")).unwrap();
-    f.cli(
-        &["browser", "prepare", "linked.json", "--out", READER],
-        2,
-    );
+    f.cli(&["browser", "prepare", "linked.json", "--out", READER], 2);
     assert!(!f.root.join(READER).exists());
 
     fs::write(&profile, br#""PRIVATE_PROFILE""#).unwrap();

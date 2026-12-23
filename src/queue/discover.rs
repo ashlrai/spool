@@ -116,11 +116,7 @@ impl Template {
         // A reviewed name must still land inside the root when it is a symlink.
         for rel in mission.files.iter().chain(mission.writable.iter()) {
             let canon = mission.root.join(rel).canonicalize().with_context(|| {
-                format!(
-                    "discovery mission {} cannot find {}",
-                    source.display(),
-                    rel
-                )
+                format!("discovery mission {} cannot find {}", source.display(), rel)
             })?;
             ensure!(
                 canon.starts_with(&mission.root),
