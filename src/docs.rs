@@ -698,8 +698,7 @@ pub fn changes(options: &Changes, json: bool) -> Result<Value> {
         .iter()
         .map(|one| json!({"version": one.version, "date": one.date, "text": one.text}))
         .collect();
-    let answer =
-        json!({"version": 1, "now": VERSION, "before": before, "releases": rows, "older": older,
+    let answer = json!({"version": 1, "now": VERSION, "before": before, "releases": rows, "older": older,
             "unreadable": unreadable});
     Ok(say(answer, page(text), json))
 }
