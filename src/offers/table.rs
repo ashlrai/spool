@@ -104,19 +104,28 @@ pub(super) fn rows(pool: &Pool, state: &Path, at: u64) -> Vec<Value> {
         .collect()
 }
 
-/// Look whether the pages still say the same, each one at most once a day. It reads public
-/// pages, and says to nobody whose they are.
-pub(crate) fn look(pool: &Pool, state: &Path) -> Result<Value> {
-    let (at, mut looks) = (store::now(), looks(state));
-    let due = |page| {
+/// What to look for on which page. Each one is read at most once a day.
+fn due(
+    offers: impl Iterator<Item = Offer>,
+    looks: &Map<Look>,
+    at: u64,
+) -> Map<BTreeSet<&'static str>> {
+    let seen = |page| {
         looks
             .get(page)
-            .is_none_or(|look: &Look| at >= look.looked_at + DAY)
+            .is_some_and(|look| at < look.looked_at + DAY)
     };
-    let due: Map<_> = fitting(PAGE, pool, at)
-        .filter(|offer| due(offer.page))
+    offers
+        .filter(|offer| !seen(offer.page))
         .map(|offer| (offer.page.into(), offer.must_show()))
-        .collect();
+        .collect()
+}
+
+/// Look whether the pages still say the same. They are public, and nobody hears whose
+/// accounts they fit.
+pub(crate) fn look(pool: &Pool, state: &Path) -> Result<Value> {
+    let (at, mut looks) = (store::now(), looks(state));
+    let due = due(fitting(PAGE, pool, at), &looks, at);
     if !due.is_empty() {
         let script = transport::with_runtime(NEWS);
         let mut child =
@@ -257,5 +266,7 @@ mod tests {
             (late, false, json!(["$20"]))
         );
         assert_eq!(look(json!({}), late + 10), (late, false, json!(["$20"])));
+        let pages = |at| due(table(TEXT), &looks, at).len();
+        assert_eq!((pages(late + 9 + DAY), pages(late + 10 + DAY)), (6, 7));
     }
 }
