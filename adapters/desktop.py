@@ -21,7 +21,6 @@ refreshed. It performs no navigation or sign-in. Rounded reset text is
 display-only and cannot authorize work through spool observe.
 """
 
-from fractions import Fraction
 import json
 import os
 from pathlib import Path
@@ -78,6 +77,9 @@ def read_rows():
 
 
 def report(rows, now, plan=None):
+    # Only panel readings need this. Offline modes run often and never use it.
+    from fractions import Fraction
+
     require(isinstance(rows, list) and 1 <= len(rows) <= 2)
     windows = {}
     for row in rows:
