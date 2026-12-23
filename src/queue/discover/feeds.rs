@@ -44,6 +44,21 @@ pub(in crate::queue) struct Prepared<'a> {
     ready: bool,
 }
 
+// A symlinked stand-in could lead outside the queue. Missing is fine: the
+// first pin or clean cache creates it.
+fn directory(path: &Path, kind: &str) -> Result<()> {
+    match path.symlink_metadata() {
+        Ok(meta) => ensure!(
+            meta.is_dir(),
+            "{kind} {} is not a directory; remove it or replace it with a real directory",
+            path.display()
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
+}
+
 // Preflight every profile and its prior grants before allowing the consumer
 // to accept any work. A bad sibling must not pin a new ID on a failed start.
 pub(in crate::queue) fn prepare<'a>(
@@ -89,25 +104,8 @@ pub(in crate::queue) fn prepare<'a>(
     }
     let dir = q.dir.join("discovery");
     let _edit = if preview { None } else { Some(q.edit()?) };
-    match dir.symlink_metadata() {
-        Ok(meta) => ensure!(
-            meta.is_dir(),
-            "discovery directory {} is not a directory; remove it or replace it with a real directory",
-            dir.display()
-        ),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
-    }
-    let clean_dir = q.dir.join("discovery-clean");
-    match clean_dir.symlink_metadata() {
-        Ok(meta) => ensure!(
-            meta.is_dir(),
-            "discovery clean cache {} is not a directory; remove it or replace it with a real directory",
-            clean_dir.display()
-        ),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
-    }
+    directory(&dir, "discovery directory")?;
+    directory(&q.dir.join("discovery-clean"), "discovery clean cache")?;
     let mut new = vec![];
     for feed in &mut feeds {
         let path = dir.join(format!("{}.json", feed.scanner.opts.id));
