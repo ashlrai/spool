@@ -80,7 +80,7 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "style.color === 'rgba(0, 0, 0, 0)'
         const prior = previous;
         previous = null;
         if (rects.length > 1 || node.length > 160 ||
-            el.closest('form,input,select,textarea,button,[contenteditable],[hidden],[aria-hidden="true"]')) continue;
+            el.closest('form,input,select,textarea,button,[contenteditable],[hidden],[inert],[aria-hidden="true"]')) continue;
         const r = rects[0];
         if (r.width <= 0 || r.height <= 0 || r.left < 0 || r.top < 0 ||
             r.right > innerWidth || r.bottom > innerHeight) continue;
