@@ -86,6 +86,13 @@ class ShopTests(unittest.TestCase):
         self.assertIsNot(shop.second, second)
         self.assertEqual(shop.second.get_child().get_text(), "Selected Item 60")
 
+        shop.items.select_row(shop.items.get_row_at_index(0))
+        self.assertEqual(shop.status.get_text(), "Selected Item 1")
+        self.assertEqual(shop.second.get_child().get_text(), "Selected Item 1")
+        shop.items.unselect_all()
+        self.assertIsNone(shop.items.get_selected_row())
+        self.assertEqual(shop.status.get_text(), "Selected Item 1")
+
     def test_order_menu_resets_the_summary_in_both_windows(self):
         shop = self.shop
         bar = shop.window.get_child().get_children()[0]
@@ -209,6 +216,7 @@ class AccessibilityBusTests(unittest.TestCase):
                 self.check_details(desktop, process, shop, Atspi)
                 self.check_confirmation(shop, Atspi)
                 self.check_reset_menu(shop, self.find_window(desktop, process, "Order details"), Atspi)
+                self.check_list_selection(shop, Atspi)
             finally:
                 process.terminate()
                 try:
@@ -342,6 +350,25 @@ class AccessibilityBusTests(unittest.TestCase):
                 return
             time.sleep(0.05)
         self.fail("the Order menu did not reset the summary in both windows")
+
+    def check_list_selection(self, shop, atspi):
+        items, = (node for node in self.tree(shop)
+                  if node.get_name() == "Items" and node.get_role() == atspi.Role.LIST_BOX)
+
+        def has_label(node, name):
+            return any(label.get_name() == name and label.get_role() == atspi.Role.LABEL
+                       for label in self.tree(node))
+
+        row, = (child for child in children(items) if has_label(child, "Item 60"))
+        self.assertFalse(row.get_state_set().contains(atspi.StateType.SELECTED))
+        self.assertTrue(items.select_child(row.get_index_in_parent()))
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            selected = items.get_selected_child(0) if items.get_n_selected_children() == 1 else None
+            if selected is not None and has_label(selected, "Item 60") and has_label(shop, "Selected Item 60"):
+                return
+            time.sleep(0.05)
+        self.fail("Shop did not select Item 60 and report it in the summary")
 
 
 if __name__ == "__main__":
