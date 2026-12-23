@@ -896,6 +896,11 @@ class StorageTests(unittest.TestCase):
             self.assertEqual(self.ask(11435, "ps"), [{"name": "m"}])
             server.return_value.request.assert_called_once_with("GET", "/api/ps")
 
+    def test_a_server_of_ollama_with_null_models_says_nothing(self):
+        with patch.object(storage.http.client, "HTTPConnection") as server:
+            server.return_value.getresponse.return_value.read.return_value = b'{"models": null}'
+            self.assertEqual(self.ask(11435, "ps"), [])
+
     @unittest.skipUnless(POSIX, "folder locks")
     def test_the_engine_sends_it_as_text_and_only_one_cleans_at_a_time(self):
         import fcntl

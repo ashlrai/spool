@@ -255,7 +255,8 @@ def ask(port, what):
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
     try:
         conn.request("GET", "/api/" + what)
-        return json.loads(conn.getresponse().read())["models"]
+        models = json.loads(conn.getresponse().read())["models"]
+        return models if isinstance(models, list) else []
     except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
         return []
     finally:
