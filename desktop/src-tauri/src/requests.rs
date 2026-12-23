@@ -204,6 +204,10 @@ pub enum Request {
     OpenPage {
         page: Page,
     },
+    /// Show the page of an offer that `spool offers` names.
+    OpenOffer {
+        name: String,
+    },
     /// What a person read on the billing page of an organization, in dollars.
     Credit {
         window: String,
@@ -219,6 +223,7 @@ pub enum Request {
     PrivacySettings {},
     /// How large the window draws everything, in percent.
     TextSize {
+        #[allow(dead_code)] // The desktop_test harness has no window.
         percent: u16,
     },
     /// Whether Spool shows in the menu bar. Without `on` it only asks.

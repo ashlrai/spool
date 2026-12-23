@@ -65,6 +65,8 @@ export type Worker = WorkerInfo & {
   state: 'eligible'|'ready'|'blocked'; peer: string|null; blocked:string|null; leader_blocked?:string|null; probe:boolean; off?:boolean; signed_out?:boolean; model:string|null; channel:string|null; capabilities:string[]; context_bytes:number; slot_limit:number; units:number;
   observation: null | {state:string; evidence:string; checked_at:number}; funding:Grant
 }
+/** A job that is open for others on GitHub, and who is at it: an agent, or a name there after an @. */
+export type Issue = {id:number;title:string;status:string;by?:string|null;session?:string|null;pull?:string|null}
 export type Job = {
   id:string; run:string; priority:number; status:string; action:string|null; writer:string|null; handoffs:number; units:number; submitted_ns:number; updated_at:number; pending:boolean;
   binding:string|null; candidate_sha256:string|null; evidence_recorded:boolean; learned:boolean; reason:string|null; why?:string|null; pool_sha256:string; notes?:number; revises?:string
@@ -74,6 +76,8 @@ export type Job = {
   cancels?:boolean
   // Agents on a call this moment. Only a live consumer reports it.
   calling?:{workers:string[];role:string;step:number;at:number}
+  /** Only what a session does on its maker's computers has this, and then few of the fields above. */
+  away?:Issue
 }
 export type Counts = Record<string,number|undefined>
 /** What a person can answer. `open` is a page here or a link, where they do it themselves. */
@@ -92,7 +96,7 @@ export type Snapshot = {
   workers:Record<string,Worker>; disabled_workers:Record<string,WorkerInfo>;
   actions:Record<string,{readers:string[];writer:string}>; eligible_actions:Record<string,Grant>;
   mix:{calls:Record<string,number>};
-  queue:{counts:Counts; all_counts:Counts; units:number; consumer_active:boolean; stopping:boolean; paused:boolean; other_pool_pending:number; unreadable:number; ready_plans:number; last_verified_at:number|null; jobs:Job[]; awake?:Awake
+  queue:{counts:Counts; all_counts:Counts; units:number; consumer_active:boolean; stopping:boolean; paused:boolean; other_pool_pending:number; unreadable:number; ready_plans:number; last_verified_at:number|null; jobs:Job[]; away?:Job[]; awake?:Awake
     // New jobs wait while a program is updated. until is when that wait ends.
     hold?:{reason:'update'; until:number}
     /** Jobs that ended longer ago than the ten thousand that are listed. */
@@ -179,6 +183,7 @@ export type Sheet =
   | {type:'case'; item:Case; job?:string}
   | {type:'setup'; setup:Setup}
   | {type:'credit'|'connect'; account:Account}
+  | {type:'offer'; offer:MoreOffer}
   | {type:'keys'; vault:Vault; item?:VaultKey|VaultAccount; forget?:boolean; start?:string}
 export type DeviceLink =
   | {kind:'connected';host:string;agents:string[]}
@@ -188,6 +193,8 @@ export type DeviceLink =
 export type InboxThread = {root:string; agent:string; pool:string; session:string; draftId?:string}
 
 /** A page of a provider that Spool may show. */
+/** What a maker gives on top of a plan or an API, and what it wants for it. */
+export type MoreOffer = {part:string;name:string;from:string;for:string;get:string;give:string;read_at:number;old:boolean;until:number|null;gone:string[]}
 export type ProviderPage = 'glm'|'openai'|'anthropic'|'openaiCredit'|'anthropicCredit'
 
 export type Operation =
@@ -277,6 +284,7 @@ export type Operation =
   | {op:'answer';ids:string;answer?:string;text?:string}
   | {op:'always';kind:string;on:boolean}
   | {op:'openPage';page:ProviderPage}
+  | {op:'openOffer';name:string}
   | {op:'credit';window:string;left:number;of:number;ends?:string;monthly:boolean;next?:number;blockedUntil?:string;because?:string}
   | {op:'save';kind:'patch'|'contribution'|'contributionPatch';id:string}
   | {op:'saveCheckedCase';caseSha256:string;format:'json'|'patch'}

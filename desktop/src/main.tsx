@@ -1,7 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useRef, type CSSProperties } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Boxes, ChevronDown, ChevronsUpDown, CircleCheck, CircleHelp, FolderOpen, GitFork, Layers3, Moon, PanelLeft, PanelRight, Play, Plus, RefreshCw, Search, Settings2, SlidersHorizontal, Smartphone, Square, Sun, X, type LucideIcon, ChevronRight } from 'lucide-react'
-import { displayName, elapsed, failing, nextStatus, running, views } from './model'
+import { countAtWork, displayName, elapsed, failing, nextStatus, running, views } from './model'
 import type { Page, Sheet } from './types'
 import { useSpool, type App } from './useSpool'
 import { Wordmark } from './Spools'
@@ -42,7 +42,7 @@ function Navigation({app,state,customize}:{app:App;state:LayoutState;customize:(
   const {nav}=state.layout,here=placeOf(app.page),s=app.snapshot,q=s?.queue,updates=s?.updates??0
   // A hidden place opened from search still shows where you are.
   const shown=nav.order.filter(id=>!nav.hidden.includes(id)||id===here)
-  const counts:Partial<Record<Place,[number,string]>>={home:[asks(app).length,'for you'],live:[q?.counts.running??0,'at work'],work:[q?.counts.queued??0,'waiting']}
+  const counts:Partial<Record<Place,[number,string]>>={home:[asks(app).length,'for you'],live:[s?countAtWork(s):0,'at work'],work:[q?.counts.queued??0,'waiting']}
   const tools:[string,LucideIcon,()=>void][]=[
     ['Switch theme',app.theme==='light'?Moon:Sun,()=>app.setTheme(app.theme==='light'?state.layout.night:'light')],
     ['Phone',Smartphone,()=>{if(app.requireTrust())app.open({type:'phone'})}],
