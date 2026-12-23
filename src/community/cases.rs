@@ -257,7 +257,7 @@ impl Challenge {
                  s must enable exactly one more B call while leaving A unchanged."
             ),
             Busy => format!(
-                "B costs at least two units. A costs exactly {n} more than B. Set c to cover \
+                "B costs at least two units. A costs exactly {n} units more than B. Set c to cover \
                  at least two A calls and s to cover at least twice c. A week's worth of units \
                  divided by 168 hours rounds up to one unit. The hourly budget rises to the \
                  cheapest available call. Only B can run until its slot is occupied, then only A."

@@ -997,3 +997,14 @@ fn export_without_a_pool_points_to_the_pool_option() {
         "cannot find the pool. Pass --pool with the pool.json path."
     );
 }
+
+#[test]
+fn busy_prompts_name_units_for_the_cost_gap() {
+    let tmp = tempfile::tempdir().unwrap();
+    let raw = invoke(tmp.path(), &["community", "prompt", "busy-2"], 0);
+    let prompt = String::from_utf8(raw).unwrap();
+    assert!(
+        prompt.contains("A costs exactly 2 units more than B."),
+        "{prompt}"
+    );
+}
