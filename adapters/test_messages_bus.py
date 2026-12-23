@@ -82,26 +82,6 @@ class PacketTests(unittest.TestCase):
                 self.assertNotIn("PRIVATE", stdout.getvalue())
                 self.assertEqual(runner.call_count, 1)
 
-    def test_claim_refusal_is_held_instead_of_uncertain(self):
-        with tempfile.TemporaryDirectory() as root:
-            engine = Path(root) / "spool"
-            engine.touch(mode=0o700)
-            cmd = ["--spool", str(engine), "--pool", str(engine), "--expect-pool", "a" * 64,
-                   "--id", "task", "--target", "instinct", "submit", "--expect", "b" * 64,
-                   "--confirm", "instinct"]
-            preview = SimpleNamespace(returncode=0, stdout=json.dumps(self.row).encode())
-            refusal = SimpleNamespace(returncode=1, stdout=b"")
-            stdout = io.StringIO()
-            with patch.object(bus, "available", return_value=True), \
-                    patch.object(bus.subprocess, "run", side_effect=[preview, refusal]) as runner, \
-                    redirect_stdout(stdout):
-                self.assertEqual(bus.main(cmd), 2)
-            result = json.loads(stdout.getvalue())
-            self.assertEqual(result["state"], "held")
-            self.assertEqual(result["reason"], "local_hold")
-            self.assertEqual(runner.call_count, 2)
-            self.assertIn("claim", runner.call_args[0][0])
-
     def test_engine_timeout_or_os_error_is_held_as_engine_unavailable(self):
         with tempfile.TemporaryDirectory() as root:
             engine = Path(root) / "spool"

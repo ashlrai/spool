@@ -157,24 +157,29 @@ pub(crate) fn prove(pool: &Pool) -> Result<()> {
         let program: Vec<_> = program.iter().map(|&s| s.to_owned()).collect();
         let dir = tempfile::tempdir()?;
         std::fs::write(dir.path().join("probe"), "")?;
-        ended = match run(pool, &program, dir.path(), START_MS).map(|o| o.code) {
-            Ok(Some(7))
-                if dir
-                    .path()
-                    .join("made")
-                    .symlink_metadata()
-                    .is_ok_and(|m| m.is_file() && m.len() > 0) =>
+        ended = match run(pool, &program, dir.path(), START_MS) {
+            Ok(out)
+                if out.code == Some(7)
+                    && dir
+                        .path()
+                        .join("made")
+                        .symlink_metadata()
+                        .is_ok_and(|m| m.is_file() && m.len() > 0) =>
             {
                 *proved = Some((inside.clone(), Instant::now(), None));
                 return Ok(());
             }
-            Ok(Some(7)) => "it ended with code 7 without writing in the folder".into(),
-            Ok(Some(71)) => "it could not prepare a safe temp-file probe".into(),
-            Ok(Some(72)) => "it could not read the file in the check's folder".into(),
-            Ok(Some(73)) => "it could not write in the check's folder".into(),
-            Ok(Some(74)) => "it could not write in its temp folder".into(),
-            Ok(Some(n)) => format!("it ended with code {n}"),
-            Ok(None) => "it ended with a signal".into(),
+            Ok(out) if out.code == Some(7) => {
+                "it ended with code 7 without writing in the folder".into()
+            }
+            Ok(out) => match out.code {
+                Some(71) => "it could not prepare a safe temp-file probe".into(),
+                Some(72) => "it could not read the file in the check's folder".into(),
+                Some(73) => "it could not write in the check's folder".into(),
+                Some(74) => "it could not write in its temp folder".into(),
+                Some(n) => format!("it ended with code {n}"),
+                None => "it ended with a signal".into(),
+            },
             Err(err) => format!("it could not start: {err:#}"),
         };
         ended += &format!(" from {program:?}");

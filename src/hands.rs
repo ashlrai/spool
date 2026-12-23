@@ -442,13 +442,7 @@ impl Hands {
             path
         } else {
             let path = listed.canonicalize();
-            path.with_context(|| {
-                format!(
-                    "{name} is not installed at {}. Install it, or change this worker's apps \
-                     in the pool file.",
-                    listed.display()
-                )
-            })?
+            path.with_context(|| format!("{name} is not installed here"))?
         };
         let id = self.desk()?.id(&path)?.to_lowercase();
         ensure!(
@@ -507,7 +501,11 @@ impl Hands {
         for (key, text) in more {
             detail[*key] = json!(text);
         }
-        let line = json!({"at":now(),"event":"hands","detail":detail});
+        self.write_note("hands", detail)
+    }
+
+    fn write_note(&self, event: &str, detail: Value) -> Result<()> {
+        let line = json!({"at":now(),"event":event,"detail":detail});
         let mut file = File::options()
             .read(true)
             .append(true)
@@ -569,11 +567,20 @@ impl Hands {
                 used.push(("item", quote(item, 80)));
             }
             self.note(what, &app.name, &used)?;
-            let answer = match verb {
-                Verb::Type { text, .. } => self.fill(&before, line, text)?,
+            let (answer, changed) = match verb {
+                Verb::Type { text, .. } => {
+                    let (answer, changed) = self.fill(&before, line, text)?;
+                    (answer, Some(changed))
+                }
                 Verb::Press { item, .. } => self.press(&before, line, item.as_deref(), &app)?,
                 _ => unreachable!(),
             };
+            if let Some(changed) = changed {
+                self.write_note(
+                    "hands_result",
+                    json!({"worker":self.worker,"did":what,"app":app.name,"changed":changed}),
+                )?;
+            }
             return Ok((answer, None));
         }
         self.note(what, &app.name, &[])?;
@@ -715,7 +722,7 @@ impl Hands {
         line: &Line,
         item: Option<&str>,
         app: &App,
-    ) -> Result<String> {
+    ) -> Result<(String, Option<bool>)> {
         let part = &line.part;
         let mut answer = String::new();
         if part.popup() || item.is_some() {
@@ -724,7 +731,7 @@ impl Hands {
                 Menu::Missing if item.is_none() => (),
                 Menu::Missing => answer += "No menu opened in time, so nothing was chosen.\n",
                 Menu::Closed(choices) => match item {
-                    None => return Ok(choices),
+                    None => return Ok((choices, None)),
                     Some(item) => bail!("{} is not in this menu.\n{choices}", quote(item, 80)),
                 },
             }
@@ -736,7 +743,11 @@ impl Hands {
             };
             self.desk()?.act(part.at, &act)?;
         }
-        Ok(answer + &before.changes(&self.settle(Some(before), SLOW)?))
+        let after = self.settle(Some(before), SLOW)?;
+        Ok((
+            answer + &before.changes(&after),
+            Some(after.quit || !before.same(&after)),
+        ))
     }
 
     /// Select a row and look again. The menu of a list is about every row that
@@ -831,7 +842,7 @@ impl Hands {
         )))
     }
 
-    fn fill(&mut self, before: &View, line: &Line, text: &str) -> Result<String> {
+    fn fill(&mut self, before: &View, line: &Line, text: &str) -> Result<(String, bool)> {
         let part = &line.part;
         let act = if part.takes_number() {
             // "nan" and "inf" are numbers for a program, but no place on a slider.
@@ -857,7 +868,7 @@ impl Hands {
                 answer += "The field holds something else than what you typed.\n";
             }
         }
-        Ok(answer)
+        Ok((answer, after.quit || !before.same(&after)))
     }
 
     fn wait(&mut self, text: &str, gone: bool, seconds: u64) -> Result<String> {
@@ -934,11 +945,16 @@ pub fn stopped(shared: &Path) -> Result<bool> {
 
 /// What agents did with apps in one run, oldest first.
 pub fn record(run: &Path) -> Vec<Value> {
+    playback(run, false)
+}
+
+pub fn playback(run: &Path, outcomes: bool) -> Vec<Value> {
     let text = fs::read(run.join("hands.jsonl")).unwrap_or_default();
     // Half a character in a torn line must not hide the other lines.
     let text = String::from_utf8_lossy(&text);
     text.lines()
-        .filter_map(|l| serde_json::from_str(l).ok())
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|event| outcomes || event["event"] != "hands_result")
         .collect()
 }
 

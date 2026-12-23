@@ -454,20 +454,33 @@ fn a_refusal_on_the_command_line_is_plain_text() {
 }
 
 #[test]
-fn a_missing_app_says_where_it_should_be_installed() {
+fn only_requested_playback_includes_hands_outcomes() {
     let project = Project::new();
-    let pool = project.path().join("pool.json");
-    let text = fs::read_to_string(&pool).unwrap();
-    fs::write(
-        &pool,
-        text.replace("/Applications/Notes.app", "/no/such/Notes.app"),
-    )
-    .unwrap();
-    let (_, _, why) = project.spool(&["hands", "--worker", "maker", "see", "Notes"]);
+    project.run("maker");
+    let outcomes = ["trace", "maker", "--hands-outcomes"];
+    let (code, trace, why) = project.spool(&outcomes);
+    assert_eq!(code, 0, "{why}");
+    assert!(!trace.contains("hands_result"));
+    let result = json!({"at":1,"event":"hands_result",
+        "detail":{"worker":"maker","app":"Demo","did":"press","changed":false}});
+    let mut log = fs::File::options()
+        .append(true)
+        .open(project.path().join(".spool/runs/maker/hands.jsonl"))
+        .unwrap();
+    writeln!(log, "{result}").unwrap();
+    let (code, trace, why) = project.spool(&outcomes);
+    assert_eq!(code, 0, "{why}");
     assert!(
-        why.contains("Notes is not installed at /no/such/Notes.app") && why.contains("pool file"),
-        "{why}"
+        trace
+            .lines()
+            .any(|l| serde_json::from_str::<Value>(l).unwrap() == result)
     );
+    let (code, trace, why) = project.spool(&["trace", "maker"]);
+    assert_eq!(code, 0, "{why}");
+    assert!(!trace.contains("hands_result"));
+    let (code, _, why) = project.spool(&["trace", "--hands-outcomes"]);
+    assert_ne!(code, 0);
+    assert!(why.contains("<ID>"), "{why}");
 }
 
 #[test]

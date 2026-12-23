@@ -67,8 +67,7 @@ TOOLS = {
     "spool_team_ack": ("ack", "Acknowledge a handoff addressed to this agent. It leaves the pending inbox.",
                        ("id",), ()),
     "spool_docs": ("docs", "Read how to use Spool. `find` returns the places that answer best and the commands for it, "
-                   "`page` a page or a part of one, like queue#your-first-job, and neither the list of pages. "
-                   "Pass `find`, `page`, or neither, not both.",
+                   "`page` a page or a part of one, like queue#your-first-job, and neither the list of pages.",
                    (), ("find", "page")),
     "spool_changelog": ("changelog", "Read what is new in Spool, or in one version of it.", (), ("version",)),
 }
@@ -149,7 +148,7 @@ def source_map(files):
         require(visible(text) and visible(path) and path.lower() not in seen
                 and not re.search(r'[\\:*?"<>|\r\n\t]', path))
         for part in path.split("/"):
-            require(part and not part.endswith((" ", ".")) and part.lower() not in (".git", ".spool")
+            require(part and not part.endswith((" ", ".")) and part.lower() != ".git"
                     and not re.fullmatch(r"AUX|CON|GIT~1|NUL|PRN|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]",
                                          part.split(".", 1)[0].rstrip(" "), re.I | re.ASCII))
         seen.add(path.lower())
@@ -327,9 +326,6 @@ class Native:
         self.actor, self.scope, self.contribute = args.actor, args.expect_pool, args.contribute
         self.proposal = getattr(args, "proposal", None)
         require(self.proposal is None or (matches(self.proposal, KEY) and self.actor != "leader"))
-        self.public_stamp = None
-        self.public_cache = {}
-        self.proposal_offer = None
 
     def call(self, command, body, fields, cancelled):
         public = command[0] in PUBLIC
@@ -337,15 +333,6 @@ class Native:
         require(program(self.spool) and self.spool.resolve(strict=True) == self.spool
                 and self.pool.resolve(strict=True) == self.pool
                 and self.pool.is_file() and not cancelled.is_set())
-        if public:
-            st = self.spool.lstat()
-            stamp = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
-            if stamp != self.public_stamp:
-                self.public_cache.clear()
-                self.public_stamp = stamp
-            key = tuple(command)
-            if key in self.public_cache:
-                return self.public_cache[key]
         env = {"SYSTEMROOT": os.environ["SYSTEMROOT"]} if os.name == "nt" else {}
         child = subprocess.Popen(argv, cwd=self.spool.parent, env=env, shell=False, stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -374,17 +361,10 @@ class Native:
                 thread.join(timeout=0.05)
             require(output and not cancelled.is_set())
             if public:
-                text = output[0].decode("utf8")
-                if len(self.public_cache) >= 64:
-                    self.public_cache.pop(next(iter(self.public_cache)))
-                self.public_cache[key] = text
-                return text
+                return output[0].decode("utf8")
             row = decode(output[0])
             if self.proposal is not None:
-                view = proposal_view(row, self.actor, self.proposal, fields)
-                if not fields:
-                    self.proposal_offer = (view["request_sha256"], frozenset(view["writable"]))
-                return view
+                return proposal_view(row, self.actor, self.proposal, fields)
             page = project(row, command[0], self.actor, self.scope, fields.get("offset", 0))
             require("revision" not in fields or page["revision"] == fields["revision"])
             return page
@@ -544,14 +524,8 @@ class Server:
             return invalid
         try:
             checked = arguments(name, fields, self.native.actor, self.proposal)
-            offer = getattr(self.native, "proposal_offer", None)
-            if name == "spool_proposal_submit" and offer is not None:
-                require(fields["request_sha256"] == offer[0] and fields["edits"].keys() <= offer[1])
         except (ValueError, UnicodeError):
-            message = ("Invalid arguments. Pass `find`, `page`, or neither, not both."
-                       if name == "spool_docs" and fields.keys() == {"find", "page"} else
-                       "Invalid arguments. Follow the tool schema and its descriptions.")
-            return self.result(idx, tool_error(message), modern)
+            return self.result(idx, tool_error("Invalid arguments. Follow the tool schema and its descriptions."), modern)
         flag = threading.Event()
         try:
             self.jobs.put_nowait((idx, modern, name, fields, flag, checked))
