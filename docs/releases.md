@@ -26,6 +26,12 @@ If there is no file for your computer, or it does not open, build Spool yourself
 [command line](start.md#1-install-it) takes one command, the
 [app](../desktop/README.md#run-from-source) three.
 
+## See what is new
+
+`spool changelog` shows what came since the version that worked on this computer before. If
+Spool does not know that one, it shows the newest changes. `spool changelog 0.1.9` shows one
+version and `--all` every one. They are the same as in [CHANGELOG.md](../CHANGELOG.md).
+
 ## What an update brings to your pool
 
 `spool init` puts scripts beside your `pool.json` that talk to agents and accounts. The
@@ -81,8 +87,9 @@ check it.
 
 ## Check a download before you run it
 
-GitHub notes for each file which workflow built it from which commit. With
-[GitHub's command line](https://cli.github.com) 2.88.1 or newer, signed in:
+GitHub notes for each file which workflow built it from which commit. To see it, you
+need [GitHub's command line](https://cli.github.com) 2.88.1 or newer, signed in. This
+example is for a Mac with an Apple chip. The table above has the names of the other files:
 
 ```sh
 tag=v0.1.10
@@ -110,7 +117,8 @@ path. [Start](start.md#2-see-it-work) goes on from there.
 
 Run the first line of this page again. Or let Spool do it, which also checks who built the
 file and can [go back](#go-back). Run this next to a `pool.json`, because Spool first looks
-there whether agents work. It needs Python 3.9 and GitHub's command line, and no sign-in.
+there whether agents work. It needs Python 3.9 and GitHub's command line 2.88.1
+or newer, and no sign-in.
 
 ```sh
 tag=v0.1.10
@@ -119,7 +127,9 @@ spool upkeep self stage --tag "$tag"
 spool upkeep self install --tag "$tag"
 ```
 
-`check` names the newest version, the only one `stage` takes. `stage` downloads it and
+`check` names the newest version, the only one `stage` takes. If it returns
+`network_error`, the check could not finish; do not stage or install a version
+until it succeeds. Check that your computer can reach GitHub. `stage` downloads it and
 checks where it comes from, as above. `install` checks it again and puts it at
 `~/.local/share/spool/bin/spool`, or `%USERPROFILE%\.local\share\spool\bin\spool.exe`. A
 `spool` that you installed in another way stays as it is, so put this folder before it on

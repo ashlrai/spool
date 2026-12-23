@@ -198,6 +198,7 @@ fn starter_pool(
             groups.insert(
                 (*name).into(),
                 Group {
+                    name: None,
                     windows: vec![],
                     slots: 1,
                     limit: if billing == "local" { 100 } else { 5 },

@@ -188,5 +188,12 @@ until the next good reading. If it only takes too long or ends with exit code 75
 last reading counts until it is `max_age_seconds` old. Numbers from elsewhere go in the
 same form to `spool observe`.
 
+A source that gets `SPOOL_MODELS` can also say what the short model names of its tool
+stand for now. `default` is what runs when nobody chooses:
+
+```json
+{"models": {"claude": {"opus": {"model": "claude-opus-5-6"}, "default": {"model": "claude-opus-5-6"}}}}
+```
+
 Some plans start a limit with its first use and name no reset before that. Then give a
 time five minutes ahead.

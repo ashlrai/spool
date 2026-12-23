@@ -373,6 +373,18 @@ class PublishTests(unittest.TestCase):
         with patch.object(publish, "run", return_value="a" * 19990 + "\n@someone did this"):
             self.assertEqual(publish.notes("v1.0.1", "v1.0.0", None).splitlines()[-1], "- `@someone `")
 
+    def test_a_lost_answer_does_not_end_the_wait_but_many_in_a_row_do(self):
+        row = dict(status="completed", conclusion="success", html_url="u")
+        lost = publish.ReleaseError("gh api failed")
+        with patch.object(publish, "say"), patch.object(publish.time, "sleep"), \
+                patch.object(publish, "newest", side_effect=[lost, None, row]) as look:
+            self.assertEqual(publish.wait("the checks", look, 90), row)
+            look.reset_mock()
+            look.side_effect = lost
+            with self.assertRaisesRegex(publish.ReleaseError, "gh api failed"):
+                publish.wait("the checks", look, 90)
+            self.assertEqual(look.call_count, 15)
+
     def test_a_write_that_stops_puts_every_version_back(self):
         original = {name: (self.root / name).read_text(encoding="utf-8") for name in publish.VERSIONED}
         real = Path.write_text

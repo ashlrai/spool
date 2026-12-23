@@ -258,7 +258,8 @@ def probed(tool, exe, cwd):
         "codex": rf"codex-cli ({VERSION})",
         "grok": rf"grok ({VERSION})(?: \([0-9a-f]+\))?",
         "devin": rf"devin ({VERSION})(?: \([0-9a-f]+\))?",
-        "ollama": rf"ollama version is ({VERSION})",
+        # Without a matching server, the binary's own version is on a second line.
+        "ollama": rf"(?:(?:.*\n)?Warning: client|ollama) version is ({VERSION})",
         "lms": rf"(?:lms )?({VERSION})",
     }
     match = re.fullmatch(patterns.get(tool, r"(\S+)"), line)

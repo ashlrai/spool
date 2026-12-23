@@ -513,7 +513,20 @@ fn symlinked_discovery_pin_is_rejected() {
     d.queue(&["work", "--feed", "real=one"]);
     let dir = d.0.path().join(".spool/queue/discovery");
     std::os::unix::fs::symlink(dir.join("real.json"), dir.join("linked.json")).unwrap();
-    d.invoke(&["work", "--feed", "linked=one"], 2);
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(d.0.path())
+        .args(["queue", "work", "--feed", "linked=one"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    // Name the bad file and both ways forward.
+    assert!(
+        stderr.contains(
+            "discovery/linked.json for campaign linked is not a regular file; restore the original file to resume it, or use a new ID"
+        ),
+        "{stderr}"
+    );
 }
 
 #[test]

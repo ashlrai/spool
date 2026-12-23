@@ -597,6 +597,36 @@ fn unregister_reports_when_no_host_is_registered() {
 }
 
 #[test]
+fn register_reports_when_a_host_is_already_registered() {
+    let f = Reader::registered();
+    let out = f
+        .command(Path::new(env!("CARGO_BIN_EXE_spool")))
+        .args([
+            "browser",
+            "register",
+            READER,
+            "--extension-id",
+            OTHER,
+            "--browser",
+            "chrome",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty());
+    let body: Value = serde_json::from_slice(&out.stderr).unwrap();
+    let error = body["error"].as_str().unwrap();
+    assert!(
+        error.contains("a chrome host is already registered"),
+        "{error}"
+    );
+    assert!(
+        error.contains("spool browser status --browser chrome"),
+        "{error}"
+    );
+}
+
+#[test]
 fn rejected_reset_withdraws_the_previous_positive_balance() {
     let f = Reader::registered();
     let at = now() - 5;

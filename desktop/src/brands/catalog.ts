@@ -4,8 +4,10 @@ export const brandTones = {
   freefall: 'color',
   openai: 'mono',
   codex: 'color',
+  'chatgpt-dot': 'mono',
   claude: 'color',
   'claude-code': 'color',
+  'claude-duet': 'color',
   anthropic: 'mono',
   gemini: 'color',
   'gemini-cli': 'color',
@@ -133,7 +135,8 @@ const aliases: Record<string, Key> = {
   'openai-codex': 'codex', 'open-ai-codex': 'codex', 'chatgpt-codex': 'codex',
   'anthropic-claude': 'claude', 'anthropic-claude-code': 'claude-code',
   'claude-cli': 'claude-code', claudecode: 'claude-code',
-  duet: 'claude', claudeduet: 'claude', 'anthropic-duet': 'claude',
+  duet: 'claude-duet', claudeduet: 'claude-duet', 'anthropic-duet': 'claude-duet',
+  'open-ai-dot': 'chatgpt-dot', 'openai-dot': 'chatgpt-dot',
   fable: 'claude', opus: 'claude', sonnet: 'claude', haiku: 'claude',
   agy: 'antigravity', 'google-antigravity': 'antigravity',
   'google-ai-ultra-antigravity': 'antigravity', 'google-ultra-antigravity': 'antigravity',
@@ -194,7 +197,7 @@ export function brandKey(id: string): Key | null {
   if (label === 'google') return 'gemini'
   // Match these product names exactly. Generic dot-prefixed services do
   // not establish a relationship with ChatGPT.
-  if (label === 'dot' || label === 'dots') return 'openai'
+  if (label === 'dot' || label === 'dots') return 'chatgpt-dot'
   if (/^mini-max(?:-|$)/.test(label)) return 'minimax'
   const value = label.replace(/^(?:mini|studio|here|peer-\d+|mlx-community)-/, '')
   if (/^swe-[0-9]/.test(value)) return 'devin'

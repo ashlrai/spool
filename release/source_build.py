@@ -51,7 +51,7 @@ class SourceBuild:
         r"(?:src/.*\.(?:rs|html|css|js|webmanifest)|adapters/.*\.(?:py|swift|mjs|js)|"
         r"brand/spool-(?:mark\.svg|app-icon\.png)|"
         r"adapters/claude-usage/package(?:-lock)?\.json|bench/[^/]+\.py|bench/tasks/[^/]+\.json|"
-        r"examples/(?:community/cases|discover/returns)\.json|"
+        r"examples/(?:community/cases|discover/returns)\.json|docs/[^/]+\.md|CHANGELOG\.md|"
         r"desktop/src/.*\.(?:ts|tsx|css|mjs|json)|desktop/public/.*\.(?:svg|txt)|"
         r"desktop/src-tauri/icons/[^/]+\.png|"
         r"desktop/src-tauri/(?:src|examples)/.*\.rs)"
@@ -256,6 +256,9 @@ class SourceBuild:
         except (AttributeError, KeyError, TypeError, ValueError) as error:
             # Old formats lack whole tables. Damaged files may not parse.
             raise SourceError("unsupported_lockfile") from error
+        except PermissionError as error:
+            # A past sudo npm or cargo can leave files only root may read.
+            raise SourceError("unsafe_dependency_cache") from error
         cls.run(desktop, env, ["npm", "ci", "--offline", "--ignore-scripts", "--no-fund", "--no-audit"],
                 "offline_npm_cache_required")
         for tree in (root, desktop / "src-tauri"):
