@@ -348,7 +348,8 @@ impl Told {
         let steps = raw.map(|raw| {
             let rows = raw
                 .lines()
-                .filter_map(|l| serde_json::from_str::<Step>(l).ok());
+                .filter_map(|l| serde_json::from_str::<Step>(l).ok())
+                .filter(|s| s.at <= MAX_MS && s.end.is_none_or(|e| (s.at..=MAX_MS).contains(&e)));
             let mut steps: Vec<_> = rows
                 .map(|s| (s.n, s))
                 .collect::<BTreeMap<_, _>>()
