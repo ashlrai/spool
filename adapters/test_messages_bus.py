@@ -309,6 +309,19 @@ class PacketTests(unittest.TestCase):
             runner.assert_not_called()
             self.assertNotIn("PRIVATE", errors.getvalue())
 
+    def test_preview_rejects_abbreviated_flags(self):
+        cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
+               "a" * 64, "--id", "task", "--target", "instinct", "preview", "--he"]
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch.object(bus.subprocess, "run") as runner, \
+                redirect_stdout(stdout), redirect_stderr(stderr):
+            with self.assertRaises(SystemExit) as exited:
+                bus.main(cmd)
+        self.assertEqual(exited.exception.code, 2)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertIn("Invalid arguments", stderr.getvalue())
+        runner.assert_not_called()
+
 
 @unittest.skipUnless(BIN.is_file(), "build spool for the offline iMessage bus tests")
 class BridgeTests(unittest.TestCase):

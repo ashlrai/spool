@@ -145,7 +145,8 @@ def main(argv=None):
     parser.add_argument("--id", required=True, help="queued operator message ID")
     parser.add_argument("--target", required=True, help="pinned local alias, never a contact address")
     commands = parser.add_subparsers(dest="action", required=True)
-    commands.add_parser("preview", help="display private text and the exact Shortcut name locally")
+    commands.add_parser("preview", allow_abbrev=False,
+                        help="display private text and the exact Shortcut name locally")
     submit = commands.add_parser("submit", allow_abbrev=False, help="release exactly one reviewed body")
     submit.add_argument("--expect", required=True, help="digest from preview")
     submit.add_argument("--confirm", required=True, help="repeat the exact reviewed local alias")
