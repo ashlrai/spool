@@ -201,6 +201,20 @@ class Readiness(unittest.TestCase):
             self.assertEqual(access.classify("devin", 0, "\n".join(lines)), IN)
         self.assertEqual(len(searches), 2)
 
+    def test_devin_status_strips_log_warnings_in_one_pass(self):
+        lines = ["Warning: could not open log file PRIVATE: Operation not permitted (os error 1).",
+                 "Logged in (via Devin).", *[f"  Detail {i}: ok" for i in range(40)]]
+        fullmatches = []
+        real = access.re.fullmatch
+
+        def fullmatch(pattern, string, flags=0):
+            fullmatches.append(pattern)
+            return real(pattern, string, flags=flags)
+
+        with patch.object(access.re, "fullmatch", side_effect=fullmatch):
+            self.assertEqual(access.classify("devin", 0, "\n".join(lines)), IN)
+        self.assertEqual(len(fullmatches), 0)
+
     def test_each_probe_starts_in_an_empty_folder(self):
         self.stub("codex")
         steps = iter([VERSIONS["codex"], "Usage: codex\nCommands:\n  login  Sign in",

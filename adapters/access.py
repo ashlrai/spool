@@ -200,8 +200,9 @@ def classify(tool, code, text):
         # Devin can exit successfully even when it reports no login.
         require(tool == "devin")
         # The macOS profile intentionally prevents writes to local CLI logs.
-        lines = [line for line in text.splitlines() if not re.fullmatch(
-            r"warning: could not open log file .+operation not permitted \(os error 1\).+", line, re.I)]
+        lines = re.sub(
+            r"(?im)^warning: could not open log file .+operation not permitted \(os error 1\).+(?:\n|$)",
+            "", text).splitlines()
         require(lines)
         first, *rest = lines
         signed_in = first in ("Logged in (via Devin).", "Logged in (via Windsurf).") or bool(
