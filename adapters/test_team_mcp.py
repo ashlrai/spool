@@ -490,6 +490,9 @@ print(json.dumps(packet))
                 m.project(report, op, "alice", SCOPE, 0)
         receipt = m.project(dict(brief, enabled=True, share_all=True), "send", "alice", SCOPE, 0)
         self.assertEqual(receipt, {"ok": True, "revision": 7})
+        with self.assertRaises(ValueError):
+            m.project(dict(brief, agent="other", enabled=True, share_all=True),
+                      "send", "alice", SCOPE, 0)
 
     def test_inbox_projection_rejects_repeated_handoff_ids(self):
         handoff = {"id": "h", "from": "bob", "to": "alice", "at": 1, "text": "work"}
