@@ -12,7 +12,7 @@ import { Leader, leaderPart, whoAnswers } from './Leader'
 import { Live } from './Live'
 import { Improve } from './Improve'
 import { Sheets } from './Sheets'
-import { Notices } from './Factories'
+import { BarredPage, Notices } from './Factories'
 import { Customize } from './Customize'
 import { numbered, placeOf, places, tabsOf, useLayout, type LayoutState, type Place } from './layout'
 import { Mode } from './Mode'
@@ -191,7 +191,7 @@ function Desktop(){
   },[app])
   const message=app.error||app.notice
   return <Workers.Provider value={app.snapshot?.workers??{}}>
-    {app.loading?<Spin text="Opening Spool…"/>:!app.session?
+    {app.loading?<Spin text="Opening Spool…"/>:!app.session&&app.barred?<BarredPage app={app}/>:!app.session?
       app.page==='community'?<main className="publicView"><button className="link" onClick={()=>app.navigate('overview')}>← Back to Spool</button><Community app={app}/></main>:<Welcome app={app}/>:
       <div className={'shell'+(app.panel?' showLeader':'')+(state.mini?' mini':'')+(state.layout.side==='left'?' leaderLeft':'')}
         style={state.layout.leader?{'--leader':state.layout.leader+'px'} as CSSProperties:undefined}>
