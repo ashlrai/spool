@@ -159,7 +159,14 @@ pub(crate) fn prove(pool: &Pool) -> Result<()> {
         let dir = tempfile::tempdir()?;
         std::fs::write(dir.path().join("probe"), "")?;
         ended = match run(pool, &program, dir.path(), START_MS) {
-            Ok(out) if out.code == Some(7) && dir.path().join("made").is_file() => {
+            Ok(out)
+                if out.code == Some(7)
+                    && dir
+                        .path()
+                        .join("made")
+                        .metadata()
+                        .is_ok_and(|m| m.is_file() && m.len() > 0) =>
+            {
                 *proved = Some((inside.clone(), Instant::now(), None));
                 return Ok(());
             }
