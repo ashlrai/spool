@@ -310,6 +310,13 @@ print(json.dumps(packet))
                                request("alive", "ping"))
         self.assertEqual([r["id"] for r in result], ["alive"])
 
+    def test_closed_output_stream_is_a_clean_disconnect(self):
+        stream = io.BytesIO()
+        stream.close()
+        server = m.Server(self.native, stream)
+        server.serve(io.BytesIO(frames(request(1, "ping"))))
+        self.assertTrue(server.disconnected)
+
     def test_eof_drains_queued_calls_before_closing(self):
         def slow_call(name, fields, cancelled, checked=None):
             if cancelled.wait(timeout=0.05):
