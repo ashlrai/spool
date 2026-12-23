@@ -398,6 +398,12 @@ def mac_memory(total, vm, page_size, swap, level):
                 memory_pressure=signal or memory_signal(total, available))
 
 
+def ask(argv):
+    # The reply of a system tool. It sees a fixed environment and gets five seconds.
+    return subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          timeout=5, env=PROBE_ENV).stdout
+
+
 class Mac:
     platform = "macos"
 
@@ -430,13 +436,7 @@ class Mac:
         return label(buf.value.decode("utf-8", "replace").rstrip("\x00"))
 
     def identity(self):
-        said = None
-        try:
-            said = subprocess.run(
-                ["system_profiler", "SPHardwareDataType"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL, timeout=5, env=PROBE_ENV).stdout.decode("utf-8", "replace")
-        except (OSError, subprocess.SubprocessError):
-            said = None
+        said = optional(lambda: ask(["system_profiler", "SPHardwareDataType"]).decode("utf-8", "replace"))
         return mac_identity(self.sysctl_text, said)
 
     def statistics(self, fn, flavor, record, minimum):
@@ -469,8 +469,7 @@ class Mac:
     def idle(self):
         """Seconds since somebody used the keyboard or the mouse, also when asked over SSH."""
         argv = ["ioreg", "-c", "IOHIDSystem", "-d", "4", "-r"]
-        said = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                              timeout=5, env=PROBE_ENV).stdout
+        said = ask(argv)
         return min(map(int, re.findall(rb'"HIDIdleTime" = (\d+)', said))) // 10**9
 
 
