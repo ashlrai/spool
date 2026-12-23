@@ -316,12 +316,7 @@ pub(crate) fn diagnose(
         let g = &pool.groups[&r.group];
         let (busy, remaining) = room(ledger, pool, &r.group);
         let blocked = authorize(pool, permissions, id)
-            .and_then(|_| {
-                ledger
-                    .clone()
-                    .stage_at(pool, std::slice::from_ref(id), at)
-                    .map(|_| ())
-            })
+            .and_then(|_| ledger.clone().stage_at(pool, std::slice::from_ref(id), at))
             .and_then(|_| require(reports, permissions, std::iter::once(id)))
             .err()
             .map(|e| e.to_string());
