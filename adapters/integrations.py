@@ -8,7 +8,7 @@ The engine supplies this over stdin, with the shared runtime in front. Never ech
 diagnostics, argv, arbitrary names, server URLs, credentials or tool schemas.
 """
 
-from concurrent.futures import FIRST_COMPLETED, wait
+from concurrent.futures import FIRST_COMPLETED, TimeoutError as FutureTimeout, wait
 from contextlib import suppress
 import json
 import os
@@ -58,17 +58,10 @@ twilio typescript-lsp vercel vscode webflow zapier zoom
 ALIASES = {label: label for label in LABELS}
 ALIASES.update(
     {
-        "googlecalendar": "google-calendar",
         "gcal": "google-calendar",
-        "googlecontacts": "google-contacts",
         "googlemail": "gmail",
         "google-mail": "gmail",
-        "googledocs": "google-docs",
-        "googledrive": "google-drive",
         "gdrive": "google-drive",
-        "googlesheets": "google-sheets",
-        "googleslides": "google-slides",
-        "googleworkspace": "google-workspace",
         "hugging-face": "huggingface",
         "postgresql": "postgres",
         "openai-developer-docs": "openai-docs",
@@ -85,6 +78,10 @@ ALIASES.update(
         "phantom-secrets-mcp": "phantom-secrets",
         "lexicon-mcp": "lexicon",
     }
+)
+ALIASES.update(
+    ("google" + name, "google-" + name)
+    for name in "calendar contacts docs drive sheets slides workspace".split()
 )
 PYTHON = {
     "anthropic": "anthropic",
@@ -183,11 +180,12 @@ def app(row):
 
 
 def mcp(row):
-    require(isinstance(row["name"], str) and isinstance(row["tools"], dict))
+    require(isinstance(row["name"], str))
+    require(row.get("toolsError") is not None or isinstance(row.get("tools"), dict))
     state = row.get("runtimeStatus")
     # OAuth or bearer-token presence alone does not attest to a valid login.
     auth = "signed_out" if row.get("authStatus") == "notLoggedIn" else "unknown"
-    reachable = {"connected": True, "failed": False}.get(state)
+    reachable = {"connected": True, "failed": False}.get(state) if isinstance(state, str) else None
     # The tool list may be cached, including while offline.
     tools = len(row["tools"]) if row.get("toolsError") is None else None
     return item(
@@ -242,7 +240,7 @@ def python_sdks():
         for root in roots
         if root and os.path.isabs(root)
         for path in Path(root).glob("*-[0-9]*.dist-info")
-        for name, _, version in [os.path.normcase(path.name).partition("-")]
+        for name, _, version in [path.name.lower().partition("-")]
         if name in PYTHON and "0" <= version[:1] <= "9" and path.is_dir()
     )
 
@@ -264,6 +262,10 @@ def node_sdks():
         return source("missing")
     # Never run npm, evaluate package.json or crawl a project tree.
     roots = {Path(path).parent for path in (binary, os.path.realpath(binary))}
+    if WINDOWS:
+        appdata = os.environ.get("APPDATA")
+        if appdata and os.path.isabs(appdata):
+            roots.add(Path(appdata) / "npm")
     prefix = "node_modules" if WINDOWS else "lib/node_modules"
     return sdks(
         label
@@ -324,11 +326,12 @@ def server(child, found):
             except (KeyError, TypeError, ValueError):
                 found[key] = source("failed")
 
-    params = dict(detail="toolsAndAuthOnly", limit=16)
+    params = dict(detail="toolsAndAuthOnly", limit=160)
     rows, seen = [], set()
     for _ in range(MAX_PAGES):
         page = request("mcpServerStatus/list", params)
         require(isinstance(page["data"], list) and len(page["data"]) <= params["limit"])
+        require(len(rows) + len(page["data"]) <= MAX_ROWS)
         # One bad row fails the whole listing, so check before asking for more.
         rows.extend(map(mcp, page["data"]))
         cursor = page["nextCursor"]
@@ -361,10 +364,11 @@ def run_cli(command, cwd, env, deadline, found=None):
                 with child.stdin:
                     return server(child, found)
             raw = child.stdout.read(LIMIT + 1)
-            require(len(raw) <= LIMIT and child.wait(timeout=1) == 0)
+            require(len(raw) <= LIMIT and exited.result(timeout=1) == 0)
             return raw
 
-    job, exited = background(read), background(child.wait)
+    exited = background(child.wait)
+    job = background(read)
     try:
         # A helper can hold the output open after its CLI has answered and exited.
         timeout = max(0, deadline - time.monotonic())
@@ -374,30 +378,40 @@ def run_cli(command, cwd, env, deadline, found=None):
                 os.killpg(child.pid, signal.SIGKILL)
         return job.result(timeout=max(0, deadline - time.monotonic()))
     finally:
-        if job.done() and child.poll() is None:
-            with suppress(subprocess.TimeoutExpired):
-                child.wait(timeout=0.5)
+        if job.done() and job.exception() is None and not exited.done():
+            with suppress(FutureTimeout):
+                exited.result(timeout=0.5)
         if not WINDOWS:
             # Helpers can outlive a CLI that has answered and exited cleanly.
             with suppress(OSError):
                 os.killpg(child.pid, signal.SIGKILL)
-        elif child.poll() is None:
+        elif not exited.done():
             with suppress(OSError):
                 child.kill()
-        child.wait(timeout=1)
+        exited.result(timeout=1)
         wait([job], timeout=0.25)
 
 
 def scan(cli, binary, keys, deadline):
     rpc = cli == "codex"
-    found = {}
+    found, fallback = {}, "failed"
     try:
         # Background services may start without HOME; use the account's own.
-        home = os.environ.get("HOME", os.path.expanduser("~")) or (
-            os.environ.get("USERPROFILE") if WINDOWS else None
+        home = (
+            os.environ.get("HOME")
+            or os.path.expanduser("~")
+            or (os.environ.get("USERPROFILE") if WINDOWS else None)
         )
+        if not home and not WINDOWS:
+            import pwd
+
+            home = pwd.getpwuid(os.getuid()).pw_dir
         require(home and os.path.isabs(home))
-        env = {"HOME": home, "PATH": os.environ.get("PATH", os.defpath)}
+        # Relative or empty entries resolve against the scratch directory below.
+        path = os.environ.get("PATH")
+        if path is not None:
+            path = os.pathsep.join(p for p in path.split(os.pathsep) if os.path.isabs(p))
+        env = {"HOME": home, "PATH": path or os.defpath}
         if WINDOWS:
             env.update(USERPROFILE=home, SYSTEMROOT=os.environ["SYSTEMROOT"])
         with tempfile.TemporaryDirectory(prefix="spool-integrations-") as cwd:
@@ -412,17 +426,22 @@ def scan(cli, binary, keys, deadline):
                 run_cli([binary, "app-server"], cwd, env, deadline, found)
             else:
                 cmd = [binary, "plugin", "list"]
-                help_text = run_cli([*cmd, "--help"], cwd, env, deadline)
-                if not re.search(rb"(?m)^[ \t]+--json(?:[ \t]|\r?$)", help_text):
-                    raise Unsupported()
-                found[keys[0]] = claude_plugins(run_cli([*cmd, "--json"], cwd, env, deadline))
+                try:
+                    raw = run_cli([*cmd, "--json"], cwd, env, deadline)
+                    found[keys[0]] = claude_plugins(raw)
+                except Exception:
+                    # Only a failure needs the option list, to tell a CLI without
+                    # --json from a broken one. Each start of the CLI is the slow step.
+                    help_text = run_cli([*cmd, "--help"], cwd, env, deadline)
+                    if not re.search(rb"(?m)^[ \t]+--json(?:[ \t]|\r?$)", help_text):
+                        raise Unsupported()
+                    raise
     except Unsupported:
-        for key in keys:
-            found.setdefault(key, source("unsupported"))
+        fallback = "unsupported"
     except Exception:
         # Never send a provider's error, stderr or paths across this boundary.
         pass
-    return {key: found.get(key, source("failed")) for key in keys}
+    return {key: found.get(key, source(fallback)) for key in keys}
 
 
 def inventory(refresh):

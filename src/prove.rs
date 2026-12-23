@@ -268,8 +268,16 @@ fn with(
     last: Option<u64>,
 ) -> Result<std::result::Result<u64, &'static str>> {
     let began = Instant::now();
-    Ok(match passes(seconds, command, dir, last)? {
-        Some(true) => Ok(began.elapsed().as_secs()),
+    let mut passed = passes(seconds, command, dir, last)?;
+    let first = began.elapsed().as_secs();
+    let mut took = first;
+    if passed == Some(false) {
+        let retry = Instant::now();
+        passed = passes(seconds, command, dir, last)?;
+        took = first.max(retry.elapsed().as_secs());
+    }
+    Ok(match passed {
+        Some(true) => Ok(took),
         Some(false) => Err("tests-fail"),
         None => Err("tests-hang"),
     })
@@ -282,10 +290,12 @@ pub(crate) struct Proof {
     pub(crate) with: Files,
     /// Nothing, where only less code was asked for.
     pub(crate) without: Option<Files>,
-    command: Vec<String>,
+    pub(crate) command: Vec<String>,
     /// For the new tests alone.
     alone: Option<Vec<String>>,
     keep: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    packages: Option<checks::ProofPackages>,
     pub(crate) seconds: Option<u64>,
 }
 
@@ -293,12 +303,16 @@ impl Proof {
     pub(crate) fn new(source: &Source, opts: &Options, here: &Path) -> Result<Self> {
         let commit = opts.at.as_ref().context("missing commit")?;
         let files = source.files(&format!("{commit}^{{tree}}"))?;
+        let plan = checks::committed_plan(source, &files)?;
         let own = gather(here)?;
         let at = |top: &Path, name: &String| (name.clone(), top.join(name));
         let mut proof = Self {
             with: source.with(&files, &own.keys().map(|name| at(here, name)).collect())?,
             command: opts.command.clone(),
-            keep: checks::kept(source, &files)?,
+            keep: plan
+                .as_ref()
+                .map_or_else(Vec::new, checks::Plan::proof_keep),
+            packages: plan.and_then(|plan| plan.proof_packages(&opts.command)),
             seconds: opts.seconds,
             ..Self::default()
         };
@@ -312,16 +326,24 @@ impl Proof {
         Ok(proof)
     }
 
-    /// The change comes first. The second build starts from the first, so only what
-    /// differs is built again.
+    /// The change comes first. Cached packages are copied into separate trees.
     pub(crate) fn run(&self, source: &Source, memory: &Path) -> Result<Option<&'static str>> {
         let mut kept = checks::Kept::take(memory, KEPT, &self.keep)?;
-        kept.lay(source, &self.with)?;
-        let known = kept.dir.with_file_name(hash(&self.command)? + ".time");
+        let cached = self.packages.as_ref().and_then(|packages| {
+            let trees = std::iter::once(&self.with).chain(self.without.iter());
+            Some((&packages.test, packages.stage(source, trees)?))
+        });
+        let (command, here) = if let Some((test, folders)) = &cached {
+            (*test, folders[0].path())
+        } else {
+            kept.lay(source, &self.with)?;
+            (&self.command, kept.dir.as_path())
+        };
+        let known = kept.dir.with_file_name(hash(command)? + ".time");
         let last = fs::read_to_string(&known).ok();
         let last = last.and_then(|s| s.parse().ok());
         let last = last.filter(|s| *s < 86_400);
-        let took = match with(self.seconds, &self.command, &kept.dir, last)? {
+        let took = match with(self.seconds, command, here, last)? {
             Ok(took) => took,
             Err(why) => return Ok(Some(why)),
         };
@@ -329,10 +351,15 @@ impl Proof {
         let Some(without) = &self.without else {
             return Ok(None);
         };
-        kept.lay(source, without)?;
+        let there = if let Some((_, folders)) = &cached {
+            folders[1].path()
+        } else {
+            kept.lay(source, without)?;
+            &kept.dir
+        };
         // They can pass where an older test fails that uses a changed helper.
-        for command in self.alone.iter().chain([&self.command]) {
-            if passes(self.seconds, command, &kept.dir, Some(took))? != Some(true) {
+        for command in self.alone.iter().chain([command]) {
+            if passes(self.seconds, command, there, Some(took))? != Some(true) {
                 return Ok(None);
             }
         }
@@ -416,6 +443,20 @@ pub fn run(opts: &Options) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_quick_retry_does_not_shorten_the_time_for_a_cold_test() {
+        let dir = tempfile::tempdir().unwrap();
+        let command = [
+            "sh",
+            "-c",
+            "test -f warm && exit 0; touch warm; sleep 2; exit 1",
+        ]
+        .map(str::to_owned);
+        let took = with(None, &command, dir.path(), None).unwrap().unwrap();
+        assert!(took >= 2, "the cold attempt took longer than {took}s");
+    }
 
     #[cfg(unix)]
     #[test]

@@ -83,13 +83,34 @@ about all plans together, and each limit has its own sentence below the table.
 - Where one limit is part of another, as five hours are of a week, you see which one
   holds the work back. Only what the longer one has left in the end counts as lost.
 - A reset that comes early ends a period too. You see when it came and what was left. If
-  it brought a new end, Spool gives no work there until the old one has passed.
+  it brought a new end, Spool gives work there [after a second
+  reading](#when-a-limit-comes-back-early).
 
 In JSON, `leftover` has the first line, and each window its `summary`, its `forecast` and
 its `past` periods. Shares are in hundredths of a percent, so 2000 is 20 percent.
 `left_bps` is what the last day leads to. That and what the last hours lead to lie
 between `low_bps` and `high_bps`, and `sure` says that both are known and close.
 `used_up_at` is when nothing is left, and `held_by` the window that holds the work back.
+
+To use only that, or to keep a part of every plan for yourself, [say how much Spool may
+use](all-in.md#how-much-it-may-use).
+
+### More at once before it is lost
+
+`slots` in the pool says how many calls an account takes at once. With `--all-in`, a queue
+gives a plan or a credit one place more while something of it would be lost and jobs wait.
+The next place follows only after a call ended well while all were taken. If a call is
+refused although something is left, there is one place fewer than before, never none, and
+no more for an hour. A limit that is used up is not such a refusal.
+
+Nothing new is started this way while the computer that runs the queue is busy, and
+`--jobs` stays the most for all together. API keys and models of your own keep their
+`slots`. `spool usage` says who takes more or fewer at once, and why. In JSON each group has
+`places` and `places_why` for that.
+
+It goes the other way too. The last tenth of a plan that runs out before its reset stays
+for judges, for jobs that an agent has worked on already or that you sent back, and for
+those with a `--priority`.
 
 ## What to use first
 
@@ -191,23 +212,19 @@ So turn that off at the provider first.
 
 ## When a limit comes back early
 
-Some plans give capacity back before the time is up. Without your permission Spool
-ignores that, because a single reading can be wrong. Allow it for each window:
+Some plans start over before their time, or give a part back. Spool notices by itself.
+One reading can be wrong, so the first that does not fit changes nothing: `spool usage`
+says `reading it once more`. Only if it leaves less does that count at once. If another
+one, at least 30 seconds later, says the same, Spool goes on with what that one says is
+left, until the new end. One that fits the old end again takes the doubt back.
 
-```sh
-spool queue work --all-in --live --learn --rolling-return codex-primary --for-seconds 28800
-```
+While an account rests because its plan is used up and jobs wait for it, a queue reads it
+every ten minutes, or a minute after a reading that did not fit.
 
-It takes two good readings, at least 30 seconds apart, after the window was used up.
-Then Spool goes on with the lower of the two, less what it has given out in this period.
-`--recover-window` allows it once in a period, `--rolling-return` each time. A
-command that reads the same source without the option starts the wait over, so use it
-everywhere, also with `spool usage --refresh`. Do this only for plans that stop by
-themselves.
-
-If the table shows a `legacy reserve`, from an older version of Spool, `spool queue
-reconcile WINDOW` works out how much of it is not needed. It changes nothing until you
-add `--apply-shared-history` with the **Preview sha256** it printed.
+This holds only where all that use the limit are plans, with `"billing": "subscription"`.
+They refuse a call when nothing is left. So turn off extra usage at the provider if yours
+can charge for it. A credit or a key keeps its end, whatever a reading says, and so does a
+limit that you set yourself.
 
 ## Use a free Claude reset
 
@@ -229,13 +246,14 @@ spool offers --refresh --open-usage --all-in --redeem-free
 ```
 
 It presses the button only if it says that it is free and if three things held at both
-readings: the week was used up (or begun, with the offer ending within 30 minutes), Spool
+readings: the week was used up (or begun, with the offer ending within an hour), Spool
 had nothing running on Claude, and the page agreed with Claude Code's own report. If the
 week starts over by itself within five minutes, it waits. It tries once.
 `.spool/offers` remembers that, so never delete files there to try again.
 
-Then run `spool usage --refresh --rolling-return claude-week` twice, 30 seconds apart and
-within the hour. Until then Spool takes the week for used up.
+Then Spool reads the week again. Until two readings [say that it started
+over](#when-a-limit-comes-back-early), it takes the week for used up. To see it sooner, run
+`spool usage --refresh` twice, 30 seconds apart.
 
 ## Credits that expire
 

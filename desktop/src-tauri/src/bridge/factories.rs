@@ -132,7 +132,8 @@ impl Allowed {
 }
 
 impl Bridge {
-    fn access(&self, file: &Path) -> PathBuf {
+    /// Where a shift looks, too, which version of the pool it may use.
+    pub(super) fn access(&self, file: &Path) -> PathBuf {
         self.data.join("access").join(id(file) + ".json")
     }
 
@@ -195,11 +196,6 @@ impl Bridge {
     pub(super) fn allow(&self, mut ws: Workspace) -> Result<Value> {
         let prior = self.allowed(&ws.file).context("Review this pool first")?;
         ws.answer(prior.workspace.access)?;
-        // A plan that is gone has no early reset.
-        let status = self.engine.json(Some(&ws.file), &["status"], None)?;
-        let plans = status["recovery_windows"].as_array();
-        let there = |id: &String| plans.is_some_and(|plans| plans.contains(&json!(id)));
-        ws.access.rolling.retain(there);
         self.select(ws)
     }
 

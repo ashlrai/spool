@@ -9,6 +9,7 @@ and pre-existing Spool profiles are never closed, changed or reused.
 import argparse
 from contextlib import contextmanager
 import ctypes
+import errno
 import importlib.util
 import os
 from pathlib import Path
@@ -277,14 +278,16 @@ def scratch(parent):
     try:
         yield Path(area.name)
     finally:
-        # WebView2 children can briefly retain handles after the main process
-        # exits. Never close other processes or silently ignore leftover files.
+        # What the window started can live a moment longer than the window. WebView2 then
+        # still holds files, WebKit on Linux still writes some. Never close other
+        # processes or silently ignore leftover files.
         for attempt in range(21):
             try:
                 area.cleanup()
                 break
             except OSError as error:
-                if getattr(error, "winerror", None) not in (5, 32, 145) or attempt == 20:
+                late = getattr(error, "winerror", None) in (5, 32, 145) or error.errno == errno.ENOTEMPTY
+                if not late or attempt == 20:
                     raise
                 time.sleep(0.25)
 
@@ -293,7 +296,7 @@ def packaged(kind, target, release):
     if release is not None:
         return release
     folder = bundle.NATIVE / "target"
-    host = bundle.install.host()
+    host = bundle.install.host("desktop")
     if target and host and target != host:
         folder = folder / target
     return folder / "release"

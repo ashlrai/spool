@@ -22,11 +22,14 @@ use std::{
     io::{BufRead, BufReader, PipeReader, Read, Write},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
     time::{Instant, SystemTime},
 };
+
+mod page;
 
 /// Asks a worker for its steps. SSH servers on macOS and Debian accept LC_*
 /// variables, and a worker that does not know this one ignores it.
@@ -52,6 +55,9 @@ pub struct Options {
     /// Sum up recent runs: where the time went for each worker, and what was done more than once.
     #[arg(long)]
     summary: bool,
+    /// Include observed window changes after app presses and typing.
+    #[arg(long, requires = "id")]
+    pub(crate) hands_outcomes: bool,
     /// How many days to sum up.
     #[arg(long, default_value_t = 7, value_parser = clap::value_parser!(u16).range(1..=365))]
     days: u16,
@@ -88,6 +94,9 @@ struct Step {
     undone: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tokens: Option<u64>,
+    /// In the first one: this worker ends its agent once the connection is gone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    ends: bool,
     /// Tells two commands apart that read the same in short.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     digest: Option<String>,
@@ -148,12 +157,30 @@ pub(crate) fn shown(text: &str, secrets: &[(String, String)]) -> Option<String> 
 /// Told of all that a worker has said about its model so far.
 pub(crate) type Hear = Box<dyn FnMut(&[Said]) + Send>;
 
+#[derive(Clone, Default)]
+pub(crate) struct FirstStep(Arc<AtomicU64>);
+
+impl FirstStep {
+    pub(crate) fn ms(&self) -> Option<u64> {
+        let ms = self.0.load(Ordering::Relaxed);
+        (ms != 0).then_some(ms)
+    }
+
+    fn heard(&self, ms: u64) {
+        self.0.store(ms.max(1), Ordering::Relaxed);
+    }
+}
+
 /// What is kept of a call while it runs, and where.
 pub(crate) struct Ear {
     pub(crate) path: PathBuf,
     pub(crate) hear: Hear,
     /// Somebody waits for this answer, so the words of the model are kept too.
     pub(crate) words: bool,
+    /// The file that ends this call before its time, once it is there.
+    pub(crate) wish: Option<PathBuf>,
+    pub(crate) first: FirstStep,
+    pub(crate) silence_ms: Option<u64>,
 }
 
 impl Ear {
@@ -233,6 +260,9 @@ pub(crate) fn record(
         path,
         mut hear,
         words,
+        wish: _,
+        first,
+        silence_ms: _,
     } = ear;
     std::thread::spawn(move || {
         let _done = done;
@@ -255,13 +285,15 @@ pub(crate) fn record(
             let (row, over) = if let Some(step) = crate::transport::object::<Step>(&line) {
                 // Its first line is sent at once, so that is when its clock started
                 // on ours. Another computer's own time would not help.
-                let offset = shift.unwrap_or_else(|| {
-                    let now = u64::try_from(started.elapsed().as_millis()).unwrap_or(0);
-                    now.saturating_sub(step.end.unwrap_or(step.at))
-                });
+                let ms = started.elapsed().as_millis() as u64;
+                let offset =
+                    shift.unwrap_or_else(|| ms.saturating_sub(step.end.unwrap_or(step.at)));
                 let over = step.n > MAX_STEPS;
                 let row = step.clean(offset, &secrets);
                 if row.is_some() {
+                    if first.ms().is_none() && !over {
+                        first.heard(ms);
+                    }
                     shift = Some(offset);
                 }
                 (row.map(|row| json!(row)), over)
@@ -301,6 +333,16 @@ pub(crate) fn record(
     all_read
 }
 
+/// Whether the worker of these steps ends its agent once the connection is gone.
+/// Up to version 0.1.11 it does not say so.
+pub(crate) fn ends(steps: &Path) -> bool {
+    let first = fs::File::open(steps).map(BufReader::new);
+    let first = first.ok().and_then(|file| file.lines().next()?.ok());
+    first
+        .and_then(|line| serde_json::from_str::<Step>(&line).ok())
+        .is_some_and(|step| step.ends)
+}
+
 /// A call and its steps in order. None when the worker told nothing.
 #[derive(Serialize)]
 struct Told {
@@ -332,7 +374,8 @@ impl Told {
         let steps = raw.map(|raw| {
             let rows = raw
                 .lines()
-                .filter_map(|l| serde_json::from_str::<Step>(l).ok());
+                .filter_map(|l| serde_json::from_str::<Step>(l).ok())
+                .filter(|s| s.at <= MAX_MS && s.end.is_none_or(|e| (s.at..=MAX_MS).contains(&e)));
             let mut steps: Vec<_> = rows
                 .map(|s| (s.n, s))
                 .collect::<BTreeMap<_, _>>()
@@ -388,22 +431,30 @@ impl Run {
     }
 }
 
-/// Print one run as JSON lines, one for each event.
-pub fn print(state: &Path, id: &str) -> Result<()> {
+/// Print one run as JSON lines, one for each event, or in words for a person.
+pub fn print(state: &Path, id: &str, hands_outcomes: bool, person: bool) -> Result<()> {
     let dir = past_run(state, id)?;
     let mut record: Record = read(&dir.join("record.json"))?;
     let mut told = BTreeMap::<usize, Vec<Told>>::new();
-    for call in Run::load(&dir, &record, crate::activity::alive(&dir)).calls {
+    let alive = crate::activity::alive(&dir);
+    for call in Run::load(&dir, &record, alive).calls {
         told.entry(call.call.event).or_default().push(call);
     }
-    for (event, calls) in told {
-        record.events[event]["calls"] = json!(calls);
+    if !person {
+        for (event, calls) in &told {
+            record.events[*event]["calls"] = json!(calls);
+        }
     }
     // What was done in apps stands between the events of its time.
-    let hands = crate::hands::record(&dir);
+    let hands = crate::hands::playback(&dir, hands_outcomes);
     if !hands.is_empty() {
         record.events.extend(hands);
         record.events.sort_by_key(|e| e["at"].as_u64());
+    }
+    if person {
+        let text = page::page(&record, alive, &record.events, &told);
+        print!("{}", crate::show::plain(&text));
+        return Ok(());
     }
     for event in record.events {
         println!("{event}");
@@ -888,8 +939,15 @@ mod tests {
         let secrets = vec![("KEY".to_owned(), "hunter2".to_owned())];
         let file = path(dir.path(), 0, "ann");
         let path = file.clone();
-        let words = false;
-        let all_read = super::record(from, Ear { path, hear, words }, secrets);
+        let ear = Ear {
+            path,
+            hear,
+            words: false,
+            wish: None,
+            first: FirstStep::default(),
+            silence_ms: None,
+        };
+        let all_read = super::record(from, ear, secrets);
         writeln!(to, r#"{{"from":"settings","effort":"high"}}"#).unwrap();
         writeln!(to, r#"{{"n":1,"kind":"thinking","at":1}}"#).unwrap();
         // Neither what is hidden nor what would break a line is kept.
@@ -943,6 +1001,9 @@ mod tests {
                     path: file.clone(),
                     hear: Box::new(|_| ()),
                     words: false,
+                    wish: None,
+                    first: FirstStep::default(),
+                    silence_ms: None,
                 };
                 let all_read = super::record(from, ear, secrets);
                 let sent = lines.join(&b'\n');

@@ -38,11 +38,15 @@ show only what is new. Betas, nightly builds and release candidates are left out
 spool news advisories path/to/package-lock.json
 spool news advisories path/to/Gemfile.lock
 spool news advisories path/to/Cargo.lock
+spool news advisories path/to/Pipfile.lock
+spool news advisories path/to/go.mod
+spool news advisories path/to/go.sum --fixes
 ```
 
 This sends registry dependency names and exact locked versions to [OSV](https://osv.dev/).
 It supports npm lockfiles (versions 2 and 3), Bundler lockfiles (`Gemfile.lock`
-or `gems.locked`), and Cargo-generated `Cargo.lock` files (versions 3 and 4).
+or `gems.locked`), Cargo-generated `Cargo.lock` files (versions 3 and 4), Pipenv
+lockfiles (`Pipfile.lock`, spec 6), and Go module files (`go.mod` and `go.sum`).
 It needs no account, pool or worker and does not install
 dependencies or run project code. Only scan projects whose dependency names and
 versions you are allowed to share.
@@ -54,6 +58,15 @@ are skipped because the lockfile does not say which registry supplied each gem.
 Platform builds of the same gem version are checked once.
 Cargo entries are checked only if the lockfile records a crates.io source;
 local, Git and alternate registry entries are skipped.
+Pipenv entries must be exact version pins from the public PyPI index with TLS
+verification enabled. If the lockfile lists multiple indexes, entries without
+an explicit index are skipped.
+Go checks each file on its own. A `go.mod` scan checks exact requirements and
+versioned replacements, skipping local replacements and excluded versions.
+`go.sum` checks module archive entries, not metadata-only `/go.mod` checksums, and
+can include versions no longer in use. Neither scan resolves the selected build
+list, reads `go.work`, or checks the Go toolchain or standard library. Go versions
+are reported without the leading `v`, as used in OSV.
 A match means the version is affected, not that your code reaches the vulnerable
 behavior. The command does not change files or queue a repair.
 
@@ -67,6 +80,143 @@ Add `--fixes` to look up the matched advisories. Each finding then includes a
   no fix exists. Until one is known, remove or replace the dependency and verify
   that it is absent from the lockfile.
 - `unavailable`: the advisory could not be read or did not describe that package.
+
+## Test npm repairs
+
+```sh
+spool news repair path/to/project example-package GHSA-xxxx-yyyy-zzzz 1.2.3
+spool news repair path/to/project --all
+```
+
+Pick a package, advisory and exact fixed version from `advisories --fixes`, or
+use `--all` to find and try repairs for every eligible direct pin.
+This opt-in step needs Git and npm on Linux or macOS. It uses the project's
+committed files, without touching its checkout. The npm project may be inside
+a larger Git repository. It supports exact direct public npm dependencies
+and dev dependencies in a standalone project with a version
+3 lockfile. It checks both versions with OSV and rejects a pin that would
+change another dependency. Installation scripts are disabled; run this only
+on a project whose own `npm test` command you trust.
+
+`--all` groups advisories by vulnerable pin. Each candidate is checked against
+OSV and tested on the same committed baseline, independently of other fixes.
+The report includes at most one passing patch per pin and counts those patches
+as `tested_repairs`. If OSV lists no fixed version, it reports that and suggests
+removing or replacing the dependency; unavailable fix evidence and failed
+attempts are reported separately. A patch that passes alone is not proof that
+it works in combination with the other patches.
+
+Each repair report says `reached: imported` with a file and line, `not imported`
+if the scan found no match, or `unknown` if it could not rule out an import.
+The method scans committed JS and TS source for literal imports, re-exports and
+`require` calls, including package subpaths. It counts possible TypeScript
+type references as imports and labels them because compilation may erase
+them. It does not scan dependency trees or run code to find imports.
+Computed module names, JSX markup, or files the scan
+cannot read or cover can leave a result unknown.
+This is evidence about a package import, not whether vulnerable functions run.
+
+Go, Cargo, PyPI and RubyGems use the same report fields. Their methods look
+for Go import paths under the selected module, Rust `use` or `extern crate`
+declarations (hyphens become underscores), Python `import` or `from`
+declarations, and literal Ruby `require` calls. The Python scan uses
+`top_level.txt` only when the name is recorded in the lock entry. Otherwise
+it marks the normalized distribution name as a guess. Ruby compares the first
+require path segment to the gem name; the two names can differ. The scans
+read committed source as data, including tests and examples, without running
+it. A known dynamic loader or a source file the scan cannot cover leaves
+unmatched pins `unknown`. A literal match still reports its file and line.
+For renamed Cargo dependencies, the scan uses the Cargo.toml dependency
+key. Otherwise, a negative result labels the normalized crate name as a
+guess because the library can have a different name.
+
+Nothing is applied, committed, queued, opened as a pull request or merged.
+To propose the repairs, see [Improve](improve.md#propose-tested-npm-repairs).
+
+## Test Go repairs
+
+```sh
+spool news repair path/to/module --ecosystem go example.org/module GO-2026-1234 v1.2.3
+spool news repair path/to/module --ecosystem go --all
+```
+
+Use Git and Go on Linux or macOS. Start with committed `go.mod` and `go.sum`
+files in a standalone module without replacements or a vendor tree. Spool checks exact direct
+requirements that match Go's selected versions. It accepts an OSV-listed fix
+only if the new module version leaves the rest of the selected module graph
+unchanged. It edits only that requirement and allows new checksums only for
+the fixed version. Run it only if you trust the project's tests: Spool runs
+`go test -mod=readonly -count=1 ./...` and requires at least one passing test.
+
+`--all` tries each pin independently and suggests removing or replacing a
+module when OSV lists no fix. A failed test produces no patch.
+To propose or publish passing patches,
+see [Improve](improve.md#propose-tested-npm-repairs).
+
+## Test Cargo repairs
+
+```sh
+spool news repair path/to/crate --ecosystem cargo example-crate RUSTSEC-2026-0001 1.2.3
+spool news repair path/to/crate --ecosystem cargo --all
+```
+
+Use Git and Cargo on Linux or macOS. Start with a standalone package with
+committed `Cargo.toml` and version 3 or 4 `Cargo.lock`. Spool repairs exact
+direct crates.io requirements written as strings, such as
+`example-crate = "=1.2.2"`, or simple renamed dependencies, such as
+`alias = { package = "example-crate", version = "=1.2.2" }`.
+It skips path and Git pins and does not repair
+vendored projects or projects with Cargo source configuration.
+
+Each candidate gets its own checkout of the scanned commit, Cargo home,
+and build directory. Spool reports a lockfile format upgrade from 3 to 4 if
+Cargo makes one. It rejects patches if another locked package changes or if
+`cargo test --locked` fails or runs no passing tests. Run this only if
+you trust the project's tests. The report suggests removing or replacing the
+crate when OSV lists no fix. To propose or
+publish passing patches, see [Improve](improve.md#propose-tested-npm-repairs).
+
+## Test PyPI repairs
+
+```sh
+spool news repair path/to/project --ecosystem pypi example-package GHSA-xxxx-yyyy-zzzz 1.2.3
+spool news repair path/to/project --ecosystem pypi --all
+```
+
+Use Git and Pipenv on Linux or macOS, with committed `Pipfile` and
+`Pipfile.lock` files and pytest in the project's locked dependencies.
+Spool repairs exact direct PyPI requirements written as strings, such as
+`example-package = "==1.2.2"`, where the lock identifies the default public
+index. It skips VCS, path, and private-index pins.
+
+Each candidate gets a separate checkout, virtual environment, and caches.
+Spool rejects changes to other locked packages and runs the project's
+suite with `pipenv run python -m pytest`. A failed run or a run with no
+passing tests yields no patch. Use this only if you trust the project's
+tests. The report suggests removing or replacing the dependency if OSV
+lists no fix. To propose or publish passing
+patches, see [Improve](improve.md#propose-tested-npm-repairs).
+
+## Test RubyGems repairs
+
+```sh
+spool news repair path/to/project --ecosystem rubygems example-gem GHSA-xxxx-yyyy-zzzz 1.2.3
+spool news repair path/to/project --ecosystem rubygems --all
+```
+
+Use Git and Bundler on Linux or macOS, with committed `Gemfile` and
+`Gemfile.lock` files. Spool repairs exact direct requirements declared as
+literal strings on one line, such as `gem "example-gem", "1.2.2", require: false`,
+when the lock identifies RubyGems.org as the gem's only source. It skips
+multi-line declarations and Git, path, and private-source pins.
+
+Each candidate clones the scanned checkout and gets its own bundle path and
+gem home. Spool rejects changes to any other locked gem and runs
+`bundle exec rake test` after a frozen install. It returns no patch if the
+command fails or does not report at least one passing Minitest test. Run this
+only if you trust the project's Gemfile and tests. The report suggests removing
+or replacing the gem if OSV lists no fix.
+To propose or publish passing patches, see [Improve](improve.md#propose-tested-npm-repairs).
 
 ## Have it read for you
 
@@ -113,6 +263,9 @@ If the folder holds only a few files of a larger project, `--project` names the 
 repository to put them in, `--at` the commit and `--memory` a folder for what the
 tests build.
 
+If the test command fails with the change, Spool runs it once more in the same
+folder, reusing what it built. A timeout is reported without a retry.
+
 ## Let it run by itself
 
 ```sh
@@ -126,6 +279,13 @@ works, and installs updates of your tools too. Leave out `--news-reader` to only
 Do you work on Spool itself? With `--improve mission.json --improve-test
 adapters/test_worker.py`, a finding that calls for a change in Spool's own code becomes
 a job, one at a time. If you edit the mission, you have to approve it again.
+
+With the same permission, an [offer](offers.md) whose page no longer shows the same amounts
+becomes a job too. An agent gets the text of that page and may change only the row of that
+offer in `docs/offers.md`. A program checks that no other line changed, that no link came in
+and that the page shows each new number. The same change is tried once, and what an agent
+could not solve stays in `spool offers` for you, until the day under Until has passed. Look at
+that day yourself, because no job may change it.
 
 ## Why this is safe
 

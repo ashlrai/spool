@@ -5,6 +5,7 @@ import { count, ms, named, ownName, pretty, time, usesOf, workerName } from './m
 import type { Action, Trace, TraceCall, Turn } from './types'
 import { useSeconds, type App } from './useSpool'
 import { leaderRange, type LayoutState } from './layout'
+import { Corner, Head } from './LeaderPlace'
 import { Resize } from './Resize'
 import { useLasting } from './lasting'
 import { Empty, IconButton, Mark, WorkerMark } from './ui'
@@ -13,6 +14,7 @@ import { spent } from './Spend'
 import { kinds, openTrace } from './Trace'
 import { Markdown } from './Reading'
 import { Inbox } from './Inbox'
+import { CarriedNote, Steering } from './Outside'
 
 /** Opens the leader and gives this part of it, at once, so what is typed next goes there. */
 export function leaderPart(app:App,id:'leader-message'|'leader-model'){flushSync(()=>app.setPanel(true));return document.getElementById(id)}
@@ -25,9 +27,9 @@ const actions:Record<Exclude<Action,'none'>,string>={
 }
 
 /** Who answers: its model, or its own name as long as nobody knows that. */
-function Speaker({id,uses,at}:{id?:string|null;uses?:{name:string;mark?:string|null;effort?:string|null;fast?:boolean};at:string}){
-  return <div className="speaker">{uses?<Who mark={uses.mark} name={uses.name} way={uses} size={19}/>:
-    <>{id?<WorkerMark id={id} of="model" size={20}/>:<Mark size={16}/>}<b>{id?workerName(id):'Leader'}</b></>}<small>{at}</small></div>
+function Speaker({id,uses,at,local}:{id?:string|null;uses?:{name:string;mark?:string|null;effort?:string|null;fast?:boolean};at:string;local?:boolean}){
+  return <div className="speaker">{uses?<Who mark={uses.mark} name={uses.name} way={uses} size={20}/>:
+    <>{id?<WorkerMark id={id} of="model" size={20}/>:<Mark size={16}/>}<b>{local?'Spool':id?workerName(id):'Leader'}</b></>}<small>{at}</small></div>
 }
 /** What an answer took: "42 s, 3,210 tokens, about $0.04, included in your plans". */
 function took({elapsed_ms,bills,units,handoffs}:Turn){
@@ -100,12 +102,13 @@ function Reply({app,turn}:{app:App;turn:Turn}){
     }
   }
   const known=action&&action!=='none'&&Object.hasOwn(actions,action),{uses}=turn
+  const local=turn.status==='map'
   return <div className="turn">
     {turn.focus&&<div className="turnMeta" title={turn.focus.id}><MessageSquareText size={13}/>With a message from {turn.focus.from==='operator'?'you':ownName(turn.focus.from)}</div>}
     {turn.message&&<div className="question">{turn.message}</div>}
-    <Speaker id={turn.writer} uses={uses} at={time(turn.at)}/>
+    <Speaker id={turn.writer} uses={uses} at={time(turn.at)} local={local}/>
     <Looked up={turn.looked}/>
-    {turn.status==='verified'&&turn.answer?<div className="answer"><Markdown app={app} text={turn.answer} title={'Reply from '+(uses?.name??(turn.writer?workerName(turn.writer):'the leader'))}/></div>:<div className="held">
+    {local?<div className="answer mapAnswer">{turn.answer}</div>:turn.status==='verified'&&turn.answer?<div className="answer"><Markdown app={app} text={turn.answer} title={'Reply from '+(uses?.name??(turn.writer?workerName(turn.writer):'the leader'))}/></div>:<div className="held">
       <CircleAlert size={16}/><div><strong>{pretty(turn.status)}</strong>
         <p>{turn.status==='uncertain'?'The call broke off, and its agent may still work. You can resume this turn once it has ended.':'There is no checked reply for this turn.'}</p>
         {['paused','interrupted'].includes(turn.status)&&(turn.resume?.live&&turn.resume.allIn===app.session?.access.allIn?
@@ -114,7 +117,7 @@ function Reply({app,turn}:{app:App;turn:Turn}){
     </div>}
     <Steps app={app} turn={turn}/>
     <div className="turnMeta">
-      {turn.status==='verified'&&<Check size={13}/>}<span title={turn.bills?.some(b=>b.micro_usd)?'The amount is at API prices.':undefined}>{turn.status==='verified'&&'Checked, '}{took(turn)}</span>
+      {turn.status==='verified'&&<Check size={13}/>}<span title={turn.bills?.some(b=>b.micro_usd)?'The amount is at API prices.':undefined}>{local?'From the map, no model called':<>{turn.status==='verified'&&'Checked, '}{took(turn)}</>}</span>
     </div>
     <div className="turnNext">
       {turn.status==='verified'&&known&&!turn.steps?.length&&<button className="link" disabled={app.pendingOp} onClick={()=>run(action)}>{actions[action]}</button>}
@@ -156,12 +159,15 @@ export function Leader({app,state,close}:{app:App;state:LayoutState;close:()=>vo
   }
   const pickRoute=()=>{if(app.requireTrust())app.open({type:'route'})}
   const picked=()=>{flushSync(()=>setPicking(null));box.current?.focus()}
-  return <aside className="leader" aria-label="Leader"><Resize name="Resize leader" of=".leader" variable="--leader" range={leaderRange} most={.44} usual={324}
-      width={state.layout.leader} grows={state.layout.side==='left'?1:-1} save={leader=>state.change({leader})}/>
-    <div className="leaderTitle"><h2>Leader</h2><span className="push"/>
+  const {side,leader:width}=state.layout
+  return <aside className="leader" aria-label="Leader">{side==='bottom'||side==='float'?<Corner state={state}/>:
+      <Resize name="Resize leader" of=".leader" variable="--leader" range={leaderRange} most={.44} usual={324}
+        width={width} grows={side==='left'?1:-1} save={leader=>state.change({leader})}/>}
+    <Head state={state}>
       <IconButton text="Reload conversation" icon={RefreshCw} run={()=>app.pullHistory().catch(app.report)} disabled={!app.session?.access.trusted}/>
       <IconButton text="Close leader" icon={X} run={close}/>
-    </div>
+    </Head>
+    <Steering app={app}/>
     <Inbox app={app} first/>
     <div className="thread" ref={ref} onScroll={e=>{follows.current=Math.abs(e.currentTarget.scrollTop-place())<32}}>
       {app.history.unreadable>0&&<p className="caption warn">{app.history.unreadable===1?'1 answer':app.history.unreadable+' answers'} could not be read.</p>}
@@ -183,19 +189,20 @@ export function Leader({app,state,close}:{app:App;state:LayoutState;close:()=>vo
           }}/>
         <div className="between">
           <button className="whoButton" id="leader-model" title="Who answers" aria-label={'Who answers: '+(who?[who.m.name,manner(who.way)].filter(Boolean).join(', '):'Auto')} aria-haspopup="dialog" aria-expanded={!!picking} aria-keyshortcuts="Meta+J Control+J" onClick={e=>setPicking(e.currentTarget)}>
-            {who?<Who mark={who.m.mark} name={who.m.name} way={who.way} size={18}/>:<><Mark size={18}/><b>Auto</b></>}<ChevronDown size={13}/>
+            {who?<Who mark={who.m.mark} name={who.m.name} way={who.way} size={20}/>:<><Mark size={16}/><b>Auto</b></>}<ChevronDown size={13}/>
           </button>
           <button className="send" aria-label="Send message" onClick={send} disabled={!input.trim()||app.sending}><ArrowUp size={18}/></button>
         </div>
         {picking&&<Picker app={app} state={state} asked={asked} near={picking} close={picked}/>}
       </div>:<button className="btn wideButton" onClick={pickRoute}><ListRestart size={16}/>Set up a leader</button>}
       {ready&&<details className="disclosure">
-        <summary>{next.length?next[0]+' answers.':'Nobody can answer now. '+back}{next[1]&&' Then '+next[1]+'.'} Data on your fleet and any notes you share with a team go along. <span className="link">Details</span></summary>
+        <summary>{next.length?next[0]+' answers.':'Spool answers from the map. '+back}{next[1]&&' Then '+next[1]+'.'} {next.length>0&&'Data on your fleet and any notes you share with a team go along. '}<span className="link">Details</span></summary>
         {who&&<p>Nobody else gets it, even if {next[0]} cannot answer.</p>}
         {next.length>1&&<p>If one can’t, the next one gets the same: {next.join(', ')}.</p>}
         {passed.length>0&&<p>Passed over for now. {passed.map(x=>x.name+': '+x.why+'.').join(' ')}</p>}
         {!who&&<p><button className="link" onClick={pickRoute}>Change the order</button></p>}
         <p>Fleet data is how many jobs are in which state, your agents and accounts by name, who can work now, what is left of each limit and what is new in your tools.</p>
+        <CarriedNote app={app}/>
         <p>Team sharing may add project notes, pending leader handoffs and a network summary.</p>
         <p>No code, goals, commands, paths or computer names are in it, unless your notes say them.</p></details>}
     </div>}

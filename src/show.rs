@@ -1,6 +1,6 @@
 //! What a person sees in a terminal. A pipe gets the same result as JSON, and
 //! what a short report leaves out is left out of both.
-use crate::{report::countdown, store::now};
+use crate::{report::countdown, store::now, terminal};
 use serde_json::{Map, Value};
 use std::{collections::BTreeSet, fmt::Write};
 
@@ -45,16 +45,7 @@ pub fn trim(value: &mut Value) {
 
 /// The width of the terminal that standard output goes to.
 pub fn width() -> usize {
-    #[cfg(unix)]
-    {
-        // SAFETY: the kernel fills a struct that lives here.
-        let mut size: libc::winsize = unsafe { std::mem::zeroed() };
-        let told = unsafe { libc::ioctl(1, libc::TIOCGWINSZ, &raw mut size) };
-        if told == 0 && size.ws_col > 0 {
-            return size.ws_col.into();
-        }
-    }
-    100
+    terminal::size().map_or(100, |(columns, _)| columns)
 }
 
 /// A result can say what matters in `summary`. Any other is laid out: short
@@ -199,6 +190,10 @@ pub(crate) fn size(bytes: u64) -> String {
     scaled(bytes, " bytes", [" kB", " MB", " GB", " TB", " PB", " EB"])
 }
 
+pub(crate) fn tokens(n: u64) -> String {
+    scaled(n, "", ["K", "M", "B", "T", "P", "E"])
+}
+
 fn scaled(n: u64, one: &str, more: [&str; 6]) -> String {
     let (mut size, mut unit, mut digits) = (n as f64, one, 0);
     for next in more {
@@ -259,6 +254,8 @@ fn hidden(map: &Map<String, Value>, key: &str) -> bool {
         "still" => true,
         // A sentence for the app. The other fields of its row say the same.
         "says" => true,
+        // The app picks a picture with it, and `steered` says where a person typed last.
+        "mark" | "asked" | "seen" => map.contains_key("mark") && map.contains_key("tool"),
         // The last line says it.
         "older" | "more" => map.get("more").is_some_and(Value::is_string),
         // The next command asks for these, so a person has to see them.
@@ -293,7 +290,8 @@ fn fields(map: &Map<String, Value>) -> Vec<(&String, &Value)> {
 fn rank(key: &str) -> usize {
     let first = "id name label title run status state blocked verified writer_runs units \
         runs action why tokens included_micro_usd credit_micro_usd \
-        paid_micro_usd per_finished_micro_usd lost_micro_usd finished calls from_cache_bps";
+        paid_micro_usd per_finished_micro_usd lost_micro_usd finished calls from_cache_bps \
+        folder tool steered since agents";
     let mut first = first.split(' ');
     first.position(|k| k == key).unwrap_or(usize::MAX)
 }
@@ -371,18 +369,25 @@ impl Page {
         for (name, value) in facts {
             self.line(depth, &format!("{name:0$}  {value}", wide.unwrap_or(0)));
         }
+        let empty = parts.iter().filter(|(_, value)| nothing(value));
+        let empty: Vec<_> = empty.map(|(name, _)| name.clone()).collect();
+        parts.retain(|(_, value)| !nothing(value));
         for (name, value) in parts {
             let before = self.out.len();
             self.out.push('\n');
             self.line(depth, &name);
-            let empty = self.out.len();
+            let start = self.out.len();
             match rows(value) {
                 Some(rows) => self.table(&rows, depth + 1),
                 None => self.lay(value, depth + 1),
             }
-            if self.out.len() == empty {
+            if self.out.len() == start {
                 self.out.truncate(before);
             }
+        }
+        if !empty.is_empty() {
+            self.out.push('\n');
+            self.line(depth, &format!("Nothing in: {}", empty.join(", ")));
         }
     }
 
@@ -393,6 +398,13 @@ impl Page {
         let mut keys: Vec<_> = shown.iter().flat_map(|row| fields(row.1)).collect();
         keys.sort_by_key(|(key, _)| (rank(key), *key));
         keys.dedup_by_key(|(key, _)| *key);
+        // What a row is called stands before it already.
+        if shown
+            .iter()
+            .all(|(name, row)| row.get("id").is_some_and(|id| id == name))
+        {
+            keys.retain(|(key, _)| *key != "id");
+        }
         let mut below = vec![Map::new(); shown.len()];
         let names = shown.iter().map(|row| row.0);
         let mut columns: Vec<Vec<String>> =
@@ -444,6 +456,13 @@ impl Page {
             self.line(depth, &format!("and {} more", rows.len() - shown.len()));
         }
     }
+}
+
+/// A long list of counts, all of them zero.
+fn nothing(value: &Value) -> bool {
+    let zero = |value: &Value| value.is_null() || value == 0;
+    let counts = |map: &&Map<String, Value>| map.len() > 3 && map.values().all(zero);
+    value.as_object().filter(counts).is_some()
 }
 
 /// Things of one kind, each with what it is called.
@@ -636,6 +655,24 @@ Jobs
     }
 
     #[test]
+    fn a_name_stands_once_and_counts_of_nothing_in_one_line() {
+        let none = json!({"runs":0,"calls":0,"checks":0,"p50_ms":null});
+        let text = page(
+            &json!({"plans":{"one":{"id":"one","units":2}},"lead":none,"previous":none,
+                "workload":{"runs":1,"calls":0,"checks":0,"replies":0},"short":{"runs":0}}),
+            80,
+        );
+        let plans = "Plans\n       Units\n  one  2\n";
+        assert!(text.starts_with(plans), "{text}");
+        assert!(text.contains("Workload\n  Runs     1\n"), "{text}");
+        assert!(text.contains("Short\n  Runs  0"), "{text}");
+        assert!(text.ends_with("\n\nNothing in: Lead, Previous"), "{text}");
+        // A job of a list that is not called by its ID keeps it.
+        let text = page(&json!({"jobs":{"a":{"id":"b","units":1}}}), 80);
+        assert!(text.contains("Id"), "{text}");
+    }
+
+    #[test]
     fn a_name_with_a_dash_or_a_dot_stays_as_it_is() {
         let result = json!({"notes.md": 3, "studio-codex": "ready"});
         assert_eq!(page(&result, 80), "notes.md      3\nstudio-codex  ready");
@@ -677,6 +714,16 @@ sentence that is long
         let result = json!({"branch": "spool/ready", "next": "git log -p HEAD..spool/ready"});
         let shown = "Branch  spool/ready\nNext    git log -p HEAD..spool/ready";
         assert_eq!(page(&result, 20), shown);
+    }
+
+    #[test]
+    fn a_session_shows_where_it_is_before_how_it_was_found() {
+        let row = json!({"id": "a1", "title": "Ship", "folder": "shop", "tool": "Codex", "app": "terminal",
+            "mark": "codex", "agents": 2, "asked": 1_798_041_003, "seen": 1_798_041_003, "steered": true});
+        let shown = page(&json!({"sessions": [row]}), 80);
+        let names = "Id  Title  Folder  Tool   Steered  Agents  App";
+        assert!(shown.contains(names), "{shown}");
+        assert!(!shown.contains("1798041003"), "{shown}");
     }
 
     #[test]

@@ -248,9 +248,11 @@ impl Challenge {
 
     fn conditions(self) -> String {
         let n = self.n;
+        let calls = if n == 1 { "call" } else { "calls" };
+        let minutes = if n == 1 { "minute" } else { "minutes" };
         let rule = match self.rule {
             Alias => format!(
-                "A is cheaper than B (a < b). A spends first, making exactly {n} calls from c. \
+                "A is cheaper than B (a < b). A spends first, making exactly {n} {calls} from c. \
                  B makes at least one call with the remaining shared units. Adding one unit to \
                  s must enable exactly one more B call while leaving A unchanged."
             ),
@@ -269,12 +271,12 @@ impl Challenge {
                 "A costs less than B. Both must be able to afford the same whole number of calls \
                  individually (floor(c/a) = floor(s/b)). B has an extra credit expiring at the \
                  common deadline so B goes first. If this credit expires one second later, A \
-                 goes first. B must lose exactly {n} calls in the second scenario."
+                 goes first. B must lose exactly {n} {calls} in the second scenario."
             ),
             Weekly => format!(
                 "A costs more than B. Choose an even s. Access ends in two hours, so the hourly \
-                 budget is half of s rounded up. A goes first and spends as many of its c \
-                 units as possible within this budget. B gets exactly {n} calls from what is left. \
+                 budget is half of s rounded up, but at least b. A goes first and spends as many of its c \
+                 units as possible within this budget. B gets exactly {n} {calls} from what is left. \
                  Adding one unit to s must enable exactly one more B call while leaving A unchanged."
             ),
             Checks => {
@@ -296,7 +298,7 @@ impl Challenge {
                      c minutes (1..149). These calls use up all s units, so s is a multiple of b. \
                      The next call of B, at minute c*s/b, comes before minute 300 and is refused. \
                      B then stops, and A waits for enough units for one call. A must be able to \
-                     start exactly {n} minutes after the first units come back, and one more unit \
+                     start exactly {n} {minutes} after the first units come back, and one more unit \
                      in s must let A start exactly c minutes earlier than that."
                 );
             }
@@ -308,7 +310,7 @@ impl Challenge {
                      these tries, (a*c + b*d)/(c + d). Spool counts one more try of m minutes for \
                      each worker, so that A needs (m + a*c)/(c + 1) minutes for a job and B needs \
                      (m + b*d)/(d + 1). A gets the job, to use up its plan, unless it needs more \
-                     than twice as long as B. Do not round. A must take exactly {n} minutes longer \
+                     than twice as long as B. Do not round. A must take exactly {n} {minutes} longer \
                      a try than B and need less than twice as long for a job, but with one more \
                      minute in each try of A, which changes m too, it must need more than twice as \
                      long."
@@ -450,29 +452,23 @@ impl Rule {
         meets.then_some((n, both))
     }
 
-    /// What the engine makes of these numbers. The hourly mix also says how
-    /// many shared units it plans to spend.
-    fn engine(self, values: Numbers, changed: bool) -> Result<([u64; 2], Option<u64>)> {
-        match self {
-            Checks => Ok((runs(values, changed)?, None)),
-            Pause => Ok((starts(values, changed)?, None)),
-            Turn => Ok((job(values, changed)?, None)),
-            _ => mix(self, values, changed),
-        }
-    }
-
     /// Run both sides through the engine. Returns the shared units it plans.
     fn confirm(self, values: Numbers, results: [[u64; 2]; 2]) -> Result<Option<[u64; 2]>> {
         let [a, b, ..] = wide(values);
         let mut units = [None; 2];
         for (i, expected) in results.into_iter().enumerate() {
-            let (actual, planned) = self.engine(values, i == 1)?;
+            let changed = i == 1;
+            let (actual, planned) = match self {
+                Checks => (runs(values, changed), None),
+                Pause => (starts(values, changed)?, None),
+                Turn => (job(values, changed)?, None),
+                _ => mix(self, values, changed)?,
+            };
             let spent = planned.map(|_| a * expected[0] + b * expected[1]);
             ensure!(
                 actual == expected && planned == spent,
-                "the engine disagrees with the public control for {} ({values:?}, changed={})",
+                "the engine disagrees with the public control for {} ({values:?}, changed={changed})",
                 self.name(),
-                i == 1
             );
             units[i] = planned;
         }
@@ -490,29 +486,26 @@ impl Challenge {
     }
 
     pub(super) fn replay(self, values: Numbers) -> Result<Option<Evidence>> {
-        if !self.rule.covers(values) {
-            return Ok(None);
+        if self.rule.covers(values)
+            && let Some((n, results)) = self.rule.expected(values)
+            && n == self.n
+        {
+            let shared_units = self.rule.confirm(values, results)?;
+            let [before, after] = results;
+            return Ok(Some(Evidence {
+                change: self.change().into(),
+                counts: self.counts(),
+                before,
+                after,
+                shared_units,
+            }));
         }
-        let Some((n, results)) = self.rule.expected(values) else {
-            return Ok(None);
-        };
-        if n != self.n {
-            return Ok(None);
-        }
-        let shared_units = self.rule.confirm(values, results)?;
-        let [before, after] = results;
-        Ok(Some(Evidence {
-            change: self.change().into(),
-            counts: self.counts(),
-            before,
-            after,
-            shared_units,
-        }))
+        Ok(None)
     }
 }
 
 /// How many checks of a chain of files run after a change, and how many not.
-fn runs([a, b, c, d]: Numbers, changed: bool) -> Result<[u64; 2]> {
+fn runs([a, b, c, d]: Numbers, changed: bool) -> [u64; 2] {
     let [a, b] = [a, b].map(usize::from);
     let name = |k: usize| format!("file{k}.py");
     let files: checks::Files = (1..=a)
@@ -535,7 +528,7 @@ fn runs([a, b, c, d]: Numbers, changed: bool) -> Result<[u64; 2]> {
             edited.iter().any(|k| uses.contains(k.as_str()))
         })
         .count();
-    Ok([run, a - run].map(|n| n as u64))
+    [run, a - run].map(|n| n as u64)
 }
 
 fn worker(group: &str, units: u64) -> Value {

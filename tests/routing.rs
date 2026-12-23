@@ -398,7 +398,17 @@ fn if_nobody_can_take_a_job_those_who_are_on_say_why() {
     });
     assert_eq!(
         refused(&allowed),
-        "Nobody can take this job now.\n  a: missing observation for week\n\
+        "Nobody can take this job now.\n  a: nobody has read yet how much is left of week\n\
+         spool usage --refresh says why a reading is missing."
+    );
+    f.change("pool.json", |pool| {
+        pool["collectors"] = json!({"claude":{"command":["false"],"windows":["week"]}});
+    });
+    let read = f.command(&["usage", "--refresh"]).status().unwrap();
+    assert!(!read.success());
+    assert_eq!(
+        refused(&allowed),
+        "Nobody can take this job now.\n  a: how much is left of week could not be read\n\
          spool usage --refresh says why a reading is missing."
     );
     // A job that asks for somebody by name learns that this one is off.
@@ -543,7 +553,77 @@ fn every_choice_is_told_in_one_sentence() {
     let sha = plan(&["--allow", "ssh"], two_computers)["pool_sha256"].clone();
     f.measured(&sha, &[("local", 9000, json!({})), ("box", 0, json!({}))]);
     let moved = plan(&["--allow", "ssh"], two_computers);
-    assert_eq!(moved["why"], "a runs on the least busy computer.");
+    let room = "a goes first because its computer has room, and that of b is busy.";
+    assert_eq!(moved["why"], room);
+}
+
+#[test]
+fn a_busy_computer_gets_less_but_no_plan_and_no_money_is_lost_for_it() {
+    let f = Fleet::new(&["b", "a"]);
+    f.mission("job");
+    let pool: Value =
+        serde_json::from_slice(&fs::read(f.root().join("pool.json")).unwrap()).unwrap();
+    let (busy, room) = (json!({"load_1m":8.5}), json!({"load_1m":8.0}));
+    let soonest = "b goes first because its allowance resets soonest.";
+    let elsewhere = "a goes first because its computer has room, and that of b is busy.";
+    // When the plan here ends, who pays for the other one, and how busy both computers are.
+    for (hours, billing, here, there, why) in [
+        (5, "subscription", &busy, &room, elsewhere),
+        (5, "subscription", &room, &room, soonest),
+        (5, "subscription", &busy, &busy, soonest),
+        (1, "subscription", &busy, &room, soonest),
+        (5, "api", &busy, &room, soonest),
+        (
+            11,
+            "api",
+            &busy,
+            &room,
+            "a goes first because its allowance resets soonest.",
+        ),
+    ] {
+        let mut pool = pool.clone();
+        pool["groups"]["b"]["expires_at"] = json!(now() + hours * 3600);
+        pool["groups"]["a"]["expires_at"] = json!(now() + 9 * 3600);
+        pool["groups"]["a"]["billing"] = json!(billing);
+        pool["resources"]["a"]["host"] = json!("box");
+        pool["resources"]["a"]["command"] = json!(["worker"]);
+        fs::write(f.root().join("pool.json"), pool.to_string()).unwrap();
+        for all in [&[][..], &["--all-in"]] {
+            let allowed = ["--allow", "ssh,subscription,api"];
+            let plan = || f.json(&[&["plan", "m.json"], &allowed[..], all].concat());
+            let sha = plan()["pool_sha256"].clone();
+            f.measured(
+                &sha,
+                &[("local", 0, here.clone()), ("box", 0, there.clone())],
+            );
+            assert_eq!(
+                plan()["why"],
+                why,
+                "{hours} {billing} {here} {there} {all:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn between_equals_goes_first_who_needed_less_time_for_such_work() {
+    let f = Fleet::new(&["usual", "a", "b"]);
+    let path = f.root().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    pool["groups"]["usual"]["limit"] = json!(0);
+    fs::write(&path, pool.to_string()).unwrap();
+    f.remember(&[
+        ("a", 20, true),
+        ("a", 20, true),
+        ("b", 14, true),
+        ("b", 14, true),
+    ]);
+    f.add("one");
+    f.json(&["queue", "work", "--allow", "subscription", "--learn"]);
+    assert_eq!(f.calls(), "one b\n");
+    let why = "b goes first: 2 of 2 such jobs succeeded at about 14 s each, \
+        a 2 of 2 at about 20 s.";
+    assert_eq!(f.json(&["queue", "status", "one"])["why"], why);
 }
 
 #[test]
@@ -1046,17 +1126,17 @@ fn what_failed_its_check_goes_to_whoever_does_best() {
 }
 
 #[test]
-fn in_a_trial_a_second_try_can_be_as_it_was_before() {
-    for (as_before, second) in [(true, "usual"), (false, "best")] {
+fn a_second_try_goes_to_the_best_also_in_a_job_from_a_trial_that_is_over() {
+    for as_before in [json!(null), json!(true)] {
         let f = Fleet::new(&["usual", "best"]);
         f.remember(&[("usual", 15, true), ("best", 10, true)].repeat(2));
         fs::write(f.root().join("twice"), "").unwrap();
         f.add_slow_check("one", 2);
         f.change(".spool/queue/jobs/one/receipt.json", |job| {
-            job["as_before"] = json!(as_before);
+            job["as_before"] = as_before;
         });
         f.json(&[&WORK[..], &["--all-in"]].concat());
-        assert_eq!(f.calls(), format!("one usual\none {second}\n"));
+        assert_eq!(f.calls(), "one usual\none best\n");
     }
 }
 
@@ -1316,7 +1396,7 @@ fn an_account_that_is_shared_gets_only_what_everybody_can_read() {
     assert!(fine, "{said}");
     assert_eq!(f.calls(), "job plan\njob open\n");
     assert!(ask(&["queue", "add", "m.json", "--id", "third"]).0);
-    f.json(&["queue", "work", "--allow", "subscription"]);
+    assert!(ask(&["queue", "work", "--allow", "subscription"]).0);
     assert_eq!(f.calls(), "job plan\njob open\njob open\n");
     // What the person says of a change is not public, even if the change is.
     let revise = ["queue", "revise", "third", "--id", "fourth"];
@@ -1327,4 +1407,114 @@ fn an_account_that_is_shared_gets_only_what_everybody_can_read() {
     assert!(asked.wait().unwrap().success());
     f.json(&["queue", "work", "--allow", "subscription"]);
     assert_eq!(f.calls(), "job plan\njob open\njob open\njob plan\n");
+}
+
+/// A repository can become private while its jobs wait.
+#[cfg(unix)]
+#[test]
+fn github_is_asked_again_before_a_shared_account_gets_a_waiting_job() {
+    use std::os::unix::fs::PermissionsExt;
+    let begin = |names: &[&str]| {
+        let f = Fleet::new(names);
+        let file = f.root().join("pool.json");
+        let mut pool: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        pool["groups"]["open"]["shared"] = json!(true);
+        fs::write(&file, pool.to_string()).unwrap();
+        let gh = f.root().join("bin/gh");
+        fs::create_dir(gh.parent().unwrap()).unwrap();
+        let script = "#!/bin/sh\necho \"$*\" >>\"$HOME/asked\"\ncat \"$HOME/visibility\"\n";
+        fs::write(&gh, script).unwrap();
+        fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+        let origin = "https://me:secret@github.com/acme/app";
+        for args in [&["init", "-q"][..], &["remote", "add", "origin", origin]] {
+            let out = Command::new("git")
+                .current_dir(f.root())
+                .args(args)
+                .output();
+            assert!(out.unwrap().status.success());
+        }
+        f
+    };
+    let says = |f: &Fleet, word: &str| fs::write(f.root().join("visibility"), word).unwrap();
+    // How often it was asked since the last time, always about the same repository.
+    let asked = |f: &Fleet| {
+        let file = f.root().join("asked");
+        let all = fs::read_to_string(&file).unwrap_or_default();
+        let _ = fs::remove_file(file);
+        let about = |line: &str| line.ends_with(" -- https://github.com/acme/app");
+        assert!(all.lines().all(about), "{all}");
+        all.lines().count()
+    };
+    let spool = |f: &Fleet, args: &[&str]| {
+        let path = format!(
+            "{}:{}",
+            f.root().join("bin").display(),
+            std::env::var("PATH").unwrap()
+        );
+        let mut command = f.command(args);
+        command.env("PATH", path).env("HOME", f.root());
+        command.env("XDG_CONFIG_HOME", f.root().join("config"));
+        let out = command.output().unwrap();
+        assert!(out.status.success(), "{args:?} {out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let add = |f: &Fleet, id: &str, more: Value| {
+        f.mission(id);
+        let file = f.root().join("m.json");
+        let mut mission: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        mission["public"] = json!(true);
+        for (key, value) in more.as_object().unwrap() {
+            mission[key] = value.clone();
+        }
+        fs::write(&file, mission.to_string()).unwrap();
+        says(f, "PUBLIC");
+        spool(f, &["queue", "add", "m.json", "--id", id]);
+        assert_eq!(asked(f), 1);
+    };
+    let work = ["queue", "work", "--allow", "subscription"];
+
+    let f = begin(&["open", "plan"]);
+    add(&f, "one", json!({}));
+    spool(&f, &work);
+    assert_eq!((f.calls().as_str(), asked(&f)), ("one open\n", 1));
+    // The usual first choice does not get it anymore. No answer means no, too.
+    for (id, word) in [("two", "PRIVATE"), ("three", "")] {
+        add(&f, id, json!({}));
+        says(&f, word);
+        spool(&f, &work);
+        assert!(
+            f.calls().ends_with(&format!("{id} plan\n")),
+            "{}",
+            f.calls()
+        );
+        assert_eq!(asked(&f), 1);
+    }
+    // Where nobody else may do it, it waits. A long shift asks once for each job.
+    let alone = json!({"allow_resources":["open"]});
+    add(&f, "four", alone.clone());
+    add(&f, "five", alone);
+    says(&f, "PRIVATE");
+    let before = f.calls();
+    spool(&f, &[&work[..], &["--for-seconds", "3"]].concat());
+    assert_eq!((f.calls(), asked(&f)), (before.clone(), 2));
+    let four = f.json(&["queue", "status", "four"]);
+    let why = four["why"].as_str().unwrap();
+    assert_eq!(four["status"], "blocked");
+    assert!(why.contains("GitHub does not say anymore"), "{four}");
+    says(&f, "PUBLIC");
+    spool(&f, &work);
+    assert_eq!(f.calls(), before + "four open\nfive open\n");
+
+    // The same for whoever goes on with a job that another agent began.
+    for (word, then, status) in [
+        ("PUBLIC", "job flaky\njob open\n", "verified"),
+        ("PRIVATE", "job flaky\n", "paused"),
+    ] {
+        let f = begin(&["flaky", "open"]);
+        add(&f, "job", json!({}));
+        says(&f, word);
+        spool(&f, &["queue", "work", "--all-in"]);
+        assert_eq!((f.calls().as_str(), asked(&f)), (then, 1));
+        assert_eq!(f.json(&["queue", "status", "job"])["status"], status);
+    }
 }

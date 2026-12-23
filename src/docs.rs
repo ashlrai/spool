@@ -79,16 +79,20 @@ struct Part {
 impl Part {
     /// What `spool docs` and a link call it. GitHub makes the same names.
     fn at(&self) -> String {
+        match self.level {
+            1 => self.page.into(),
+            _ => self.anchor(),
+        }
+    }
+
+    fn anchor(&self) -> String {
         let name = |c: char| match c {
             ' ' => Some('-'),
             '-' | '_' => Some(c),
             _ => c.is_alphanumeric().then_some(c),
         };
         let title: String = self.title.to_lowercase().chars().filter_map(name).collect();
-        match self.level {
-            1 => self.page.into(),
-            _ => format!("{}#{title}", self.page),
-        }
+        format!("{}#{title}", self.page)
     }
 
     /// Without its heading.
@@ -201,10 +205,12 @@ fn open(pages: &[Page], typed: &str) -> Result<(Value, String)> {
              `spool docs --find {page}` looks for it in all of them"
         );
     }
-    let at = if part.is_empty() {
+    let at = format!("{page}#{part}");
+    // On GitHub the title of a page has a name, too. Here it stands for the whole page.
+    let at = if part.is_empty() || at == all[0].anchor() {
         page.into()
     } else {
-        format!("{page}#{part}")
+        at
     };
     let Some(first) = all.iter().position(|part| part.at() == at) else {
         let names: Vec<_> = all[1..].iter().map(Part::at).collect();
@@ -647,7 +653,8 @@ fn number(version: &str) -> Option<Vec<u32>> {
 /// before. If nobody knows that one, what is new in the last.
 pub fn changes(options: &Changes, json: bool) -> Result<Value> {
     let mut all = releases();
-    let before = Versions::load().before;
+    let (last, unreadable) = Versions::load();
+    let before = last.before;
     let mut shown = match &options.version {
         Some(version) => {
             let names: Vec<_> = all.iter().map(|one| one.version).collect();
@@ -683,6 +690,12 @@ pub fn changes(options: &Changes, json: bool) -> Result<Value> {
     for one in &all {
         text += &format!("## v{} ({})\n\n{}\n\n", one.version, one.date, one.text);
     }
+    if let Some(file) = &unreadable {
+        text += &format!(
+            "spool cannot read {}, so nobody knows which version worked here before.\n",
+            file.display(),
+        );
+    }
     if older > 0 {
         text += "Every version: `spool changelog --all`\n";
     }
@@ -690,8 +703,8 @@ pub fn changes(options: &Changes, json: bool) -> Result<Value> {
         .iter()
         .map(|one| json!({"version": one.version, "date": one.date, "text": one.text}))
         .collect();
-    let answer =
-        json!({"version": 1, "now": VERSION, "before": before, "releases": rows, "older": older});
+    let answer = json!({"version": 1, "now": VERSION, "before": before, "releases": rows, "older": older,
+            "unreadable": unreadable});
     Ok(say(answer, page(text), json))
 }
 
@@ -707,18 +720,26 @@ impl Versions {
         Ok(home()?.join("version.json"))
     }
 
-    fn load() -> Self {
-        let last: Self = Self::file()
-            .and_then(|file| read(&file))
-            .unwrap_or_default();
+    /// What the file says, and its path if it is there but cannot be read. Then
+    /// nobody knows which version worked here before, and `spool changelog` says so.
+    fn load() -> (Self, Option<PathBuf>) {
+        let file = Self::file().ok();
+        let said = file.as_ref().and_then(|file| read::<Self>(file).ok());
+        // No file is a first start. One that is there and cannot be read
+        // lost the version that worked here.
+        let unreadable = file.filter(|file| file.symlink_metadata().is_ok() && said.is_none());
+        let last = said.unwrap_or_default();
         if last.now == VERSION {
-            return last;
+            return (last, unreadable);
         }
         let before = Some(last.now).filter(|version| !version.is_empty());
-        Self {
-            now: VERSION.into(),
-            before,
-        }
+        (
+            Self {
+                now: VERSION.into(),
+                before,
+            },
+            unreadable,
+        )
     }
 }
 
@@ -728,7 +749,7 @@ pub(crate) fn seen() {
     if let Ok(file) = Versions::file()
         && read::<Versions>(&file).map_or(true, |last| last.now != VERSION)
     {
-        let _ = save(&file, &Versions::load());
+        let _ = save(&file, &Versions::load().0);
     }
 }
 
@@ -822,10 +843,27 @@ mod tests {
     }
 
     #[test]
+    fn each_place_that_a_page_says_to_open_is_there() {
+        let words = PAGES
+            .iter()
+            .flat_map(|(_, text)| text.split("spool docs ").skip(1));
+        let places = words.filter_map(|rest| rest.split(['`', '\n', ' ']).next());
+        let places: Vec<_> = places.filter(|place| place.contains('#')).collect();
+        assert!(!places.is_empty());
+        for place in places {
+            assert!(open(PAGES, place).is_ok(), "spool docs {place}");
+        }
+    }
+
+    #[test]
     fn a_page_answers_to_every_name_that_links_have_for_it() {
         let open = |typed| open(BOOK, typed);
         let whole = open("queue").unwrap().0;
         assert_eq!(whole["title"], "Give out jobs");
+        assert_eq!(
+            open("queue#give-out-jobs").unwrap().0["text"],
+            whole["text"]
+        );
         let part = open("queue#keep-it-running").unwrap().0;
         let text = part["text"].as_str().unwrap();
         // With what stands below its heading, down to the next of its level.

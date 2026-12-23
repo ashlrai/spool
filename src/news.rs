@@ -131,14 +131,16 @@ pub enum Action {
         #[arg(long, conflicts_with = "source")]
         all: bool,
     },
-    /// Look up exact npm, RubyGems or crates.io versions in OSV. No account or pool is needed.
+    /// Look up exact npm, RubyGems, crates.io, PyPI or Go versions in OSV. No account or pool is needed.
     Advisories {
-        /// An npm, Bundler or Cargo lockfile. Sends registry names and versions to OSV.
+        /// An npm, Bundler, Cargo or Pipenv lockfile, go.mod or go.sum. Sends names and versions to OSV.
         lockfile: PathBuf,
         /// Also report fixed versions listed in each advisory.
         #[arg(long)]
         fixes: bool,
     },
+    /// Test dependency security pins in temporary copies and report their patches.
+    Repair(Repair),
     /// Have one worker read the new entries and pick out what matters.
     Read {
         /// Solo workers in order of preference. One call each time.
@@ -155,6 +157,34 @@ pub enum Action {
     },
     /// Hide a finding.
     Dismiss { id: String },
+}
+
+#[derive(clap::Args)]
+pub struct Repair {
+    /// The local Git project. Only its committed files are used.
+    project: PathBuf,
+    #[arg(required_unless_present = "all")]
+    package: Option<String>,
+    #[arg(required_unless_present = "all")]
+    advisory: Option<String>,
+    /// The exact version listed by OSV.
+    #[arg(required_unless_present = "all")]
+    fixed: Option<String>,
+    /// The dependency ecosystem to repair.
+    #[arg(long, value_enum, default_value = "npm")]
+    ecosystem: RepairEcosystem,
+    /// Check and try repairs for all eligible direct pins.
+    #[arg(long, conflicts_with_all = ["package", "advisory", "fixed"])]
+    all: bool,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub(crate) enum RepairEcosystem {
+    Npm,
+    Go,
+    Cargo,
+    Pypi,
+    Rubygems,
 }
 
 /// The operator's mission decides everything a job may touch or run.
@@ -294,10 +324,9 @@ impl News {
             feed.url = safe_url(page.url);
             // Many pages name only the day, so the last reading's own day counts too.
             let since = match feed.read_at {
-                0 => at,
+                0 => at.saturating_sub(14 * DAY),
                 last => last.saturating_sub(DAY),
-            }
-            .min(at.saturating_sub(14 * DAY));
+            };
             feed.read_at = at;
             let standing: BTreeSet<_> = page.entries.iter().map(|row| row.id.clone()).collect();
             // Without dates, only what stands above a known entry is new. When none
@@ -323,6 +352,9 @@ impl News {
                 let recent = row.at.map(|t| t >= since);
                 let wanted = recent.unwrap_or(n < fresh);
                 // The content id is the identity. The same title can be two notes.
+                let mut text = row.text;
+                let keep = floor(&text, excerpt(BATCH));
+                text.truncate(keep);
                 self.entries.insert(
                     row.id,
                     Entry {
@@ -331,7 +363,7 @@ impl News {
                         title: row.title.chars().filter(|c| !hidden(*c)).collect(),
                         at: row.at,
                         url: safe_url(row.url),
-                        text: wanted.then_some(row.text),
+                        text: wanted.then_some(text),
                         found_at: at,
                         rank: n,
                     },
@@ -673,6 +705,7 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
         last_time: String::new(),
         limits: Map::new(),
         revision: None,
+        source: Default::default(),
     };
     let engine = Engine {
         pool,
@@ -684,12 +717,7 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
     };
     if permissions.all_in && !pool.collectors.is_empty() {
         let keys = by.iter().collect();
-        meter::QueueMeters::new(pool, &[], &[])?.refresh(
-            pool,
-            state,
-            &mut Ledger::load(state)?,
-            &keys,
-        )?;
+        meter::QueueMeters::default().refresh(pool, state, &mut Ledger::load(state)?, &keys)?;
     }
     let choice = lead::choose(&engine)?;
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
@@ -798,6 +826,11 @@ pub(crate) fn maintain(
 ) -> Result<Value> {
     let looked = check(pool, state, vec![], with.is_some())?;
     let mut out = json!({"status":"checked","unread":looked["unread"]});
+    if let Some(with) = with.filter(|_| permissions.live) {
+        // The changelogs were read, whatever happens to the list of offers.
+        out["offer"] = offers::order(pool, state, &with.mission)
+            .map_or_else(|error| json!({"error":error.to_string()}), |job| json!(job));
+    }
     if by.is_empty() || !permissions.live || !Ledger::load(state)?.pending.is_empty() {
         return Ok(out);
     }
@@ -824,18 +857,124 @@ pub(crate) fn maintain(
 }
 
 pub fn advisories(lockfile: &Path, fixes: bool) -> Result<Value> {
+    let flag = if fixes {
+        "--advisory-fixes"
+    } else {
+        "--advisories"
+    };
+    security_report(
+        |child| {
+            child.arg(flag).arg(lockfile);
+        },
+        60_000,
+        4 * 1024 * 1024,
+        "the advisory check did not finish",
+    )
+}
+
+pub fn repair(options: &Repair) -> Result<Value> {
+    let ecosystem = options.ecosystem;
+    if options.all {
+        return repair_batch(&options.project, ecosystem);
+    }
+    let (Some(package), Some(advisory), Some(fixed)) =
+        (&options.package, &options.advisory, &options.fixed)
+    else {
+        anyhow::bail!("the repair needs a package, advisory and fixed version, or --all");
+    };
+    run_repair(
+        &options.project,
+        ecosystem,
+        match ecosystem {
+            RepairEcosystem::Npm => "--npm-repair",
+            RepairEcosystem::Go => "--go-repair",
+            RepairEcosystem::Cargo => "--cargo-repair",
+            RepairEcosystem::Pypi => "--pypi-repair",
+            RepairEcosystem::Rubygems => "--rubygems-repair",
+        },
+        &[package, advisory, fixed],
+        20 * 60_000,
+        4 * 1024 * 1024,
+    )
+}
+
+pub(crate) fn repair_batch(project: &Path, ecosystem: RepairEcosystem) -> Result<Value> {
+    run_repair(
+        project,
+        ecosystem,
+        match ecosystem {
+            RepairEcosystem::Npm => "--npm-repair-all",
+            RepairEcosystem::Go => "--go-repair-all",
+            RepairEcosystem::Cargo => "--cargo-repair-all",
+            RepairEcosystem::Pypi => "--pypi-repair-all",
+            RepairEcosystem::Rubygems => "--rubygems-repair-all",
+        },
+        &[],
+        60 * 60_000,
+        32 * 1024 * 1024,
+    )
+}
+
+fn run_repair(
+    project: &Path,
+    ecosystem: RepairEcosystem,
+    flag: &str,
+    pins: &[&str],
+    timeout: u64,
+    limit: usize,
+) -> Result<Value> {
+    ensure!(
+        cfg!(unix),
+        "repair needs Git and the ecosystem toolchain on macOS or Linux"
+    );
+    let path =
+        std::env::var_os("PATH").context("repair needs Git and the ecosystem toolchain on PATH")?;
+    let path = std::env::join_paths(std::env::split_paths(&path).filter(|dir| dir.is_absolute()))?;
+    ensure!(
+        !path.is_empty(),
+        "repair needs Git and the ecosystem toolchain on PATH"
+    );
+    security_report(
+        |child| {
+            child.env("PATH", path).arg(flag).arg(project).args(pins);
+            if matches!(ecosystem, RepairEcosystem::Pypi) {
+                for key in ["HOME", "PYTHONUSERBASE"] {
+                    if let Some(value) = std::env::var_os(key) {
+                        child.env(key, value);
+                    }
+                }
+            }
+            if matches!(ecosystem, RepairEcosystem::Cargo) {
+                let rustup = std::env::var_os("RUSTUP_HOME")
+                    .map(PathBuf::from)
+                    .or_else(|| {
+                        std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".rustup"))
+                    });
+                if let Some(rustup) = rustup.and_then(|path| std::path::absolute(path).ok()) {
+                    child.env("RUSTUP_HOME", rustup);
+                }
+                if let Some(toolchain) = std::env::var_os("RUSTUP_TOOLCHAIN") {
+                    child.env("RUSTUP_TOOLCHAIN", toolchain);
+                }
+            }
+        },
+        timeout,
+        limit,
+        "the dependency repair did not finish",
+    )
+}
+
+fn security_report(
+    args: impl FnOnce(&mut std::process::Command),
+    timeout: u64,
+    limit: usize,
+    unfinished: &'static str,
+) -> Result<Value> {
     let script = transport::with_runtime(SCRIPT);
     let mut child =
         transport::isolated_python(&script).context("Python 3.9 or later is required")?;
-    child
-        .arg(if fixes {
-            "--advisory-fixes"
-        } else {
-            "--advisories"
-        })
-        .arg(lockfile);
-    let unfinished = "the advisory check did not finish";
-    let out = transport::run(child, b"", 60_000, 4 * 1024 * 1024).context(unfinished)?;
+    args(&mut child);
+    let out = transport::run(child, b"", timeout, limit).context(unfinished)?;
     ensure!(out.success, unfinished);
     let report: Value = transport::object(&out.stdout).context("invalid advisory report")?;
     if let Some(error) = report["error"].as_str() {
@@ -850,6 +989,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         Action::Status => Ok(News::load(state)?.view(pool)),
         Action::Check { source, all } => check(pool, state, source, all),
         Action::Advisories { lockfile, fixes } => advisories(&lockfile, fixes),
+        Action::Repair(options) => repair(&options),
         Action::Read {
             resource,
             permissions,

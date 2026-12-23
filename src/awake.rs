@@ -34,7 +34,7 @@ const MAX_HOSTS: usize = 32;
 // Mac on battery with its lid closed still sleeps. No program can prevent that.
 // A login banner may end without a newline, so the script starts a new line.
 // Each start sets its own tag, so text from anywhere else cannot be an answer.
-const HOLD: &str = r#"echo; k="echo spool$tag held; read -r word || sleep ${linger:-0}"; if command -v systemd-inhibit >/dev/null 2>&1; then for w in :handle-lid-switch ""; do systemd-inhibit --what=idle:sleep$w --who=Spool --why=Working --mode=block /bin/sh -c "$k"; s=$?; [ $s -eq 0 ] || [ $s -gt 128 ] && exit $s; done; echo spool$tag refused; elif [ -x /usr/bin/caffeinate ]; then exec /usr/bin/caffeinate -i -m -s /bin/sh -c "$k"; else echo spool$tag unsupported; fi"#;
+const HOLD: &str = r#"echo; k="echo spool$tag held; read -r word || sleep ${linger:-0}"; if command -v systemd-inhibit >/dev/null 2>&1; then for w in :handle-lid-switch ""; do systemd-inhibit --what=idle:sleep$w --who=Spool --why=Working --mode=block /bin/sh -c "$k"; s=$?; if [ $s -gt 128 ]; then echo spool$tag killed; exit $s; fi; [ $s -eq 0 ] && exit $s; done; echo spool$tag refused; elif [ -x /usr/bin/caffeinate ]; then exec /usr/bin/caffeinate -i -m -s /bin/sh -c "$k"; else echo spool$tag unsupported; fi"#;
 
 // How long a holder gets to hear the word before Spool kills it.
 const GRACE: Duration = Duration::from_secs(1);
@@ -87,6 +87,9 @@ impl Report {
 fn advice(state: &str) -> Option<&'static str> {
     match state {
         "refused" | "unsupported" => Some("Turn off automatic sleep on each such computer."),
+        "killed" => Some(
+            "Check what ended the sleep lock, or turn off automatic sleep on each such computer.",
+        ),
         "unreachable" => Some("Spool keeps trying. Check its power and ssh login."),
         _ => None,
     }
@@ -200,7 +203,7 @@ fn watch(
         return windows(report, asleep);
     }
     loop {
-        let Some(lines) = start(host, stop, slot) else {
+        let Some((lines, open)) = start(host, stop, slot) else {
             if !stop.load(Ordering::Acquire) {
                 report.set(host, "unsupported");
             }
@@ -219,13 +222,19 @@ fn watch(
         };
         if first.as_deref() == Ok("held") {
             report.set(host, "held");
-            // Blocks until the holder exits, because it prints nothing else. A
-            // process it leaves behind can keep its output open, so look at both.
-            while lines.recv_timeout(GRACE) == Err(RecvTimeoutError::Timeout) && running(slot) {
+            // The answer is enough. Later output is not read: a peer can write
+            // for the whole shift. A process left behind can keep the pipe
+            // open, so the process is what says the lock is still held.
+            // Dropping the wake sender ends this wait at once.
+            while !stop.load(Ordering::Acquire)
+                && asleep.recv_timeout(GRACE) == Err(RecvTimeoutError::Timeout)
+                && running(slot)
+            {
                 // Writes only if the last save failed.
                 report.set(host, "held");
             }
         }
+        drop(open);
         let code = exit(slot);
         if stop.load(Ordering::Acquire) {
             return;
@@ -269,7 +278,11 @@ fn exit(slot: &Slot) -> Option<i32> {
     end(slot, Instant::now())
 }
 
-fn start(host: Option<&str>, stop: &AtomicBool, slot: &Slot) -> Option<Receiver<&'static str>> {
+fn start(
+    host: Option<&str>,
+    stop: &AtomicBool,
+    slot: &Slot,
+) -> Option<(Receiver<&'static str>, Sender<()>)> {
     use std::hash::{BuildHasher, RandomState};
     use std::io::{BufRead, BufReader, Read};
     let tag = format!("-{:016x}", RandomState::new().hash_one(()));
@@ -278,7 +291,14 @@ fn start(host: Option<&str>, stop: &AtomicBool, slot: &Slot) -> Option<Receiver<
         Some(alias) => {
             let mut argv = transport::ssh(alias);
             // Notice a peer that lost power within about a minute.
-            let options = ["-oServerAliveInterval=15", "-oServerAliveCountMax=4"];
+            // It lasts all shift, so it lends the peer no key, display or port.
+            let options = [
+                "-oServerAliveInterval=15",
+                "-oServerAliveCountMax=4",
+                "-oForwardAgent=no",
+                "-oForwardX11=no",
+                "-oClearAllForwardings=yes",
+            ];
             argv.splice(1..1, options.map(String::from));
             argv.push(format!("/bin/sh -c 'linger=600; {hold}'"));
             transport::holder(&argv, &transport::SSH_ENV.map(String::from)).ok()?
@@ -298,27 +318,27 @@ fn start(host: Option<&str>, stop: &AtomicBool, slot: &Slot) -> Option<Receiver<
         stdout
     };
     let (send, lines) = mpsc::channel();
+    // Dropping `open` lets the reader close the pipe.
+    let (open, shut) = mpsc::channel();
     thread::spawn(move || {
         // A login banner can come first. Read a bounded amount of it, and never
         // take a line without this holder's tag for the answer.
         let own = format!("spool{tag} ");
         let mut said = BufReader::new(stdout.take(64 * 1024 + tag.len() as u64));
         let mut lines = said.by_ref().split(b'\n').map_while(Result::ok);
-        let word = lines.find_map(
-            |line| match line.trim_ascii().strip_prefix(own.as_bytes())? {
-                b"held" => Some("held"),
-                b"refused" => Some("refused"),
-                b"unsupported" => Some("unsupported"),
-                _ => None,
-            },
-        );
+        let word = lines.find_map(|line| {
+            let answer = line.trim_ascii().strip_prefix(own.as_bytes())?;
+            let words = ["held", "killed", "refused", "unsupported"];
+            words.into_iter().find(|word| word.as_bytes() == answer)
+        });
         if word.is_some_and(|word| send.send(word).is_ok()) {
-            // From here on only its end matters, and that has no limit.
-            let mut rest = said.into_inner().into_inner();
-            let _ = std::io::copy(&mut rest, &mut std::io::sink());
+            // Keep the pipe open so a later write is not a signal, and do not
+            // read it. Anything after the answer can write for the whole shift.
+            let _pipe = said.into_inner();
+            let _ = shut.recv();
         }
     });
-    Some(lines)
+    Some((lines, open))
 }
 
 #[cfg(windows)]

@@ -2,6 +2,7 @@
 //! starts none of them, and nobody can ask them how they are. So it says only what
 //! they left themselves: a branch, a pull request, a signed comment or a file.
 mod talk;
+pub(crate) use talk::claims;
 
 use crate::{
     agents,
@@ -73,7 +74,7 @@ pub struct Teammate {
     messages: Option<String>,
     /// The label of the issues that Spool hands it there by itself, one after the other.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    work: Option<String>,
+    pub(crate) work: Option<String>,
     /// Whether it may merge its own pull requests once every check has passed.
     #[serde(default, skip_serializing_if = "crate::spec::is_false")]
     merges: bool,

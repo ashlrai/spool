@@ -12,7 +12,7 @@ function graph(now:number,refreshed:boolean,channels:string[]){
   add('host:Studio','Studio','stale',{observed_at:now-90000})
   add('worker:devin','devin','available',{provider:'devin'})
   add('worker:reviewer','reviewer','configured')
-  add('model:swe','SWE 2.1 High','observed',{provider:'devin',evidence:['Qualified model']})
+  add('model:swe','SWE 2.1 High','observed',{provider:'devin'})
   add('account:shared','Devin Pro','configured',{provider:'devin',reset_at:now+86500})
   add('window:week','Weekly','observed',{remaining_bps:refreshed?0:7433,observed_at:now-23,reset_at:now+800})
   add('window:past','Old reading','stale',{remaining_bps:9120,observed_at:now-2500})
@@ -41,7 +41,7 @@ function graph(now:number,refreshed:boolean,channels:string[]){
   edge('worker:devin','host:local','launched_from')
   edge('worker:reviewer','host:Studio','runs_on')
   edge('worker:devin','tool:local:devin','uses')
-  edge('worker:devin','model:swe','qualified_for')
+  edge('worker:devin','model:swe','uses')
   edge('worker:devin','account:shared','draws_from')
   edge('account:shared','window:week','limited_by')
   edge('account:shared','window:past','limited_by')
@@ -55,7 +55,7 @@ function graph(now:number,refreshed:boolean,channels:string[]){
 function fleet(s:Snapshot){
   const funding={free_slots:1,funded:2,paused:false,spend_by:null,next_hour:null,limiting_groups:[],limiting_windows:[]}
   const worker:Worker={group:'shared',billing:'subscription',peer:null,remote:false,windows:[],probe:true,
-    state:'ready',blocked:null,model:null,channel:null,capabilities:[],slot_limit:2,units:1,context_bytes:4096,
+    state:'ready',blocked:null,model:null,capabilities:[],slot_limit:2,units:1,context_bytes:4096,
     observation:{state:'available',evidence:'worker_ready',checked_at:s.as_of-1},funding}
   s.live=true
   s.all_in=true
@@ -75,7 +75,7 @@ async function boot(page:Page,prepare:(s:Snapshot)=>void=fleet,trusted=true,chan
   const now=Math.floor(Date.now()/1000)
   const snapshot:Snapshot={
     pool_sha256:hash,as_of:now,all_in:false,live:false,status:'ok',message:'',next:'',pending_reservations:0,
-    model_sources:[],recovery_windows:[],windows:{},collectors:{},disabled_workers:{},mix:{calls:{}},
+    windows:{},collectors:{},disabled_workers:{},mix:{calls:{}},
     workers:{},actions:{},eligible_actions:{},groups:{},
     queue:{counts:{},all_counts:{},units:0,consumer_active:false,stopping:false,paused:false,
       other_pool_pending:0,unreadable:0,ready_plans:0,last_verified_at:null,jobs:[]},
@@ -86,11 +86,13 @@ async function boot(page:Page,prepare:(s:Snapshot)=>void=fleet,trusted=true,chan
   page.on('pageerror',e=>errors.push(e.message))
   await page.exposeFunction('topologyFixture',(frame:{token:string;request:Operation})=>{
     const r=frame.request
-    if(r.op==='bootstrap')return {name:'Test',file:'/test/pool.json',token,access:{trusted,allIn:snapshot.all_in,autoRefresh:false,rolling:[]}}
+    if(r.op==='bootstrap')return {name:'Test',file:'/test/pool.json',token,access:{trusted,allIn:snapshot.all_in,autoRefresh:false}}
     if(r.op==='catalog')return {open:0,covered:0,challenges:[]}
+    if(r.op==='outside')return {on:false,sessions:[]}
     if(frame.token!==token)errors.push('Wrong factory')
     if(r.op==='history')return {turns:[],unreadable:0}
     if(r.op==='snapshot')return snapshot
+    if(r.op==='models')return {work:[]}
     if(r.op==='keys'&&trusted)return {keys:[],accounts:[]}
     if(r.op!=='topology'&&r.op!=='integrations'){errors.push(r.op);return null}
     calls.push(r)
@@ -119,7 +121,7 @@ test('launch hosts, execution targets and shared slots stay distinct on the map 
   await page.setViewportSize({width:840,height:650})
   await page.clock.install()
   const {calls,errors,spot,sheet,row,open,close}=await boot(page)
-  await expect(page.getByText(/3 agents on 2 computers\. 3 ready\./)).toBeVisible()
+  await expect(page.getByText('2 agents on 1 computer and 1 agent in the cloud. 3 ready.')).toBeVisible()
   await expect(spot(/^This computer, 2 agents/)).toBeVisible()
   await expect(spot(/^Studio, 1 agent/)).toBeVisible()
   await expect(spot(/^Example hosted session, on Studio, Ready/)).toBeVisible()
@@ -258,6 +260,17 @@ test('a model kept in a folder goes by its name, and its details still tell wher
   await visit(page,'Resources')
   await open('kept')
   await expect(sheet.getByText('small--4bit',{exact:true})).toHaveAttribute('title',kept)
+  expect(errors).toEqual([])
+})
+
+test('a local server has its own mark on the map, and one that nobody knows has a cube',async({page})=>{
+  const {errors,spot}=await boot(page,s=>{
+    fleet(s)
+    const local={...s.workers.cli,billing:'local' as const,kind:'local_api' as const,model:'qwen4:35b'}
+    s.workers={ollama:{...local,provider:'ollama'},other:{...local,provider:null,model:'some-model'}}
+  })
+  await expect(spot(/^Ollama, /).locator('[data-brand=ollama]')).toBeVisible()
+  await expect(spot(/^Local server, /).locator('svg.lucide-box')).toBeVisible()
   expect(errors).toEqual([])
 })
 

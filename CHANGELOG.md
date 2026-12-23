@@ -3,6 +3,166 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.18 (2026-12-23)
+
+What changed since v0.1.13, in the words of those who did it.
+
+### Changed
+
+- `Start contribute and cloud workers with the version before`
+- `Reuse occupancy snapshot in queue standstill check (#125)`
+- `Propose repairs again when baseline or fix changes`
+- `Show what was achieved and the leader's decisions on calm Home`
+- `Name the project and the app of an agent that runs in Conductor and its like`
+- `build: ship one static Linux CLI per architecture`
+- `Put every page of the app into what a release is built from`
+- `Propose tested npm repairs from improve.json`
+- `Find out by lot which parts of a request help`
+- `Let every agent that works in a copy use desktop apps`
+- `Say what we want now, in order`
+- `Record why a proposal was rejected and pass it to the next attempt`
+- `Let the leader answer what agents ask, and pass decisions to the person`
+- `Document Linux .deb apt install and link from download (#107)`
+- `Keep npm repair patches usable and isolated`
+- `Track persistent-teammate handoff claims in spool improve (#367 part 5)`
+- `Probe a resting worker before giving it jobs again`
+- `Show the thinking level that really applies`
+- `Settle a leftover SSH call once its shift is gone`
+- `Try a branch on Windows before it lands`
+- `Scan Pipfile.lock for known vulnerabilities`
+- `Repair two tests that only Windows runs into`
+- `Let an older Spool leave the scripts of a newer factory alone`
+- `Repair what keeps main from being green`
+- `Answer from the map when Auto has no eligible model (#364 part 1)`
+- `Keep lost calls in the same job attempt`
+- `Let a stop count that comes while the loop changes programs`
+- `Test one npm repair per vulnerable pin in one run`
+- `Repair main: two Windows-only test failures`
+- `Test one npm security repair before proposing it`
+
+[Every change](https://github.com/ashlrai/spool/compare/v0.1.13...v0.1.18)
+
+Spool made 192 of the changes since v0.1.13 by itself.
+
+## v0.1.17 (2026-12-23)
+
+What changed since v0.1.13, in the words of those who did it.
+
+### Changed
+
+- `Show the thinking level that really applies`
+- `Settle a leftover SSH call once its shift is gone`
+- `Try a branch on Windows before it lands`
+- `Scan Pipfile.lock for known vulnerabilities`
+- `Repair two tests that only Windows runs into`
+- `Let an older Spool leave the scripts of a newer factory alone`
+- `Repair what keeps main from being green`
+- `Answer from the map when Auto has no eligible model (#364 part 1)`
+- `Keep lost calls in the same job attempt`
+- `Let a stop count that comes while the loop changes programs`
+- `Test one npm repair per vulnerable pin in one run`
+- `Repair main: two Windows-only test failures`
+- `Test one npm security repair before proposing it`
+- `Judge a new version from both sides and let it be turned off`
+- `Say what each answer on Home does, and what happens without one`
+- `Compile everything Windows checks before a change lands`
+- `Pass failed loop reasons to the next try and wake the leader on repeats`
+- `Record nine more real agent sessions for replay tests`
+- `Account for reader trial debits in leftover-only writer checks (#125)`
+- `Retry failing spool prove test command once (#308 part 4)`
+- `Land what the factory finished since 01:43`
+- `Show what Spool may use of each account in the pool`
+- `Let new models find their work without a source, a channel or a qualification`
+- `Keep what the OpenAI billing page looks like in a test (#346 part 5)`
+- `Skip same-process run-lock liveness probes under capacity.lock (#125)`
+- `Precompute pending reservation occupancy once per routing pass (#125)`
+- `Stop silent local calls early based on worker history`
+- `Undo an answer on Home and refresh inbox pictures`
+- `Let rows slide to their new places`
+- `Let the loop that improves Spool run its own newest version`
+
+[Every change](https://github.com/ashlrai/spool/compare/v0.1.13...v0.1.17)
+
+Spool made 192 of the changes since v0.1.13 by itself.
+
+## v0.1.16 (2026-12-23)
+
+What changed since v0.1.13, in the words of those who did it.
+
+### Changed
+
+- `Let rows slide to their new places`
+- `Let the loop that improves Spool run its own newest version`
+- `Bring Updates, pool marks and proposal spacing in line with the design rules`
+- `Give what a plan would lose to an open project every week, after one yes`
+- `Fix map job paths, bare decision lookup, and recorded links`
+- `Make the longest part of the way the loop's next job (Part of #388)`
+- `Let a person choose how large the text is`
+- `Compile for Windows again, and before a change lands`
+- `Scan Go modules for known vulnerabilities`
+- `Say how much of each plan Spool may use, in one choice`
+- `Start again what ended without being told to, and wait while macOS cannot start programs`
+- `Find the agent sessions that a person has outside Spool`
+- `Wait for what a Linux window still writes`
+- `Take an edit of the pool up while the queue runs`
+- `Add change and decision nodes and queries to spool map`
+- `Keep the shape of a link that is the first answer on the phone`
+- `Call a local model by the name people know, and give Ollama its mark`
+- `Let things in the app answer a hand`
+- `Show the offers that fit in Usage`
+- `Go on with the Claude Code before, when Spool does not understand a new one`
+- `Let a test of the wait for updates take its locks itself`
+- `Show what agents elsewhere do beside the agents here`
+- `Say which pictures may show a real factory`
+- `Give the phone its own story, and load less before the first picture`
+- `Let each check that failed on GitHub name its own change`
+- `Verify package.json test script and Makefile test target in spool contribute`
+- `Let a check find the other computers by itself`
+- `Let one order weigh plan, computer and time`
+- `Strip Linux debug binary in keep release fixture (#361)`
+- `Show Meta Muse and Devin Bot as themselves on the website`
+
+[Every change](https://github.com/ashlrai/spool/compare/v0.1.13...v0.1.16)
+
+## v0.1.15 (2026-12-23)
+
+What changed since v0.1.13, in the words of those who did it.
+
+### Changed
+
+- `Show Meta Muse and Devin Bot as themselves on the website`
+- `Let the leader stand right, left, at the bottom or over the page`
+- `A companion on the desktop that shows the jobs at work`
+- `Let the story move on every phone`
+- `Watch the factory as a picture of characters in the terminal`
+- `Show what stands still and what crashed, and cancel a job at work`
+- `Do not let a full computer fail a change that has nothing to do with it`
+- `Read a ledger that a newer Spool wrote, and wait for one that cannot be read`
+- `Let the place you are in open into the page`
+- `Draw the front page's plans and models as the app does`
+- `Stop ui/design from measuring the search tooltip`
+- `Make the sidebar wider and narrower at its edge`
+- `Ask GitHub's merge queue once, and say when it lets go of a request`
+- `Open no tip under a pointer that rests`
+- `Name the offers that fit the accounts of a pool`
+- `Keep a persistent agent supplied with work, one message at a time`
+- `Read Duet's credit with one press, and sign in from the phone with a code`
+- `Let the leader always answer, whatever the jobs do`
+- `Index terminal queue counts for O(active) summary and status (#125)`
+- `Show the loop, the spools and the fleet map where the docs explain them`
+- `Give each Mac a disk image that opens as a window`
+- `Hand one issue to a persistent agent in one clear message`
+- `Connect OpenClaw and six more agents, and go on from Conductor's workspaces`
+- `Close the resource pool to one line, or show every limit`
+- `Use python3 -m pytest and defer packaging-only pyproject.toml to make test`
+- `Show on the website and in the README what is proven`
+- `Reuse outcomes cache and pool validation across queue dispatches (#125)`
+- `Provide writable GOCACHE and XDG_CACHE_HOME in default OS fences`
+- `Draw the public pictures from the app and the factory that builds Spool`
+- `Never delete a small test app while macOS looks through it`
+
+[Every change](https://github.com/ashlrai/spool/compare/v0.1.13...v0.1.15)
+
 ## v0.1.14 (2026-12-23)
 
 What changed since v0.1.13, in the words of those who did it.

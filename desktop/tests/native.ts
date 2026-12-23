@@ -22,6 +22,9 @@ export function nativeBridge(root:string,extra:Record<string,string>={}) {
   // An agent that runs the tests stands for a person in them.
   const env={...Object.fromEntries(Object.entries(process.env).filter(([key])=>!/^SPOOL_(SLACK_TOKEN|WORKER)$|_API_KEY$/i.test(key))),
     XDG_CACHE_HOME:join(root,'..','cache'),XDG_CONFIG_HOME:join(root,'..','config'),SPOOL_TEST_NOTIFY:join(root,'macos')}
+  // What the developer works on beside this is not part of a test either.
+  mkdirSync(join(root,'..','config','spool'),{recursive:true})
+  writeFileSync(join(root,'..','config','spool','outside.json'),'{"off":true}')
   const child=spawn(bridge,[],{cwd:root,env:{...env,SPOOL_TEST_ENGINE:engine,...extra},stdio:['pipe','pipe','inherit']})
   const pending=new Map<number,Ticket>()
   let seq=0,closing=false
@@ -66,7 +69,7 @@ export function nativeBridge(root:string,extra:Record<string,string>={}) {
   }
   async function trust(allIn=false) {
     const ws=await invoke<Workspace>({token:'',request:{op:'bootstrap'}})
-    return invoke<Workspace>({token:ws.token,request:{op:'settings',access:{trusted:true,allIn,autoRefresh:false,rolling:[]}}})
+    return invoke<Workspace>({token:ws.token,request:{op:'settings',access:{trusted:true,allIn,autoRefresh:false}}})
   }
   return {
     root,load,invoke,trust,

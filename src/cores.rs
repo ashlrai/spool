@@ -37,13 +37,15 @@ thread_local!(static MINE: Cell<usize> = const { Cell::new(0) });
 pub(crate) fn begin(shift: bool, work: bool) {
     let given = std::env::var(GIVEN)
         .ok()
-        .and_then(|n| n.parse().ok())
+        .and_then(|n| n.trim().parse().ok())
         .filter(|&n| n > 0);
     let terminal = || stdin().is_terminal() || stdout().is_terminal() || stderr().is_terminal();
     let ci = || {
-        std::env::var("CI").is_ok_and(|value| {
-            let value = value.trim();
-            !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
+        std::env::var_os("CI").is_some_and(|value| {
+            value.to_str().is_none_or(|value| {
+                let value = value.trim();
+                !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
+            })
         })
     };
     let watched = || terminal() || ci();
@@ -133,6 +135,19 @@ impl Drop for Turn {
     }
 }
 
+fn ready(cores: usize, shared: bool) -> Vec<File> {
+    // Without a place for the locks, the work still has to be done.
+    let turn = shared.then(|| {
+        folder()
+            .and_then(|dir| wait(&dir, cores, allowed, short))
+            .ok()
+    });
+    while crate::crashes::closed() {
+        thread::sleep(Duration::from_secs(1));
+    }
+    turn.flatten().unwrap_or_default()
+}
+
 /// Wait until there is room for work that keeps so many cores busy. A quarter of
 /// them is a fair guess for a check that does not say.
 pub(crate) fn take(cores: Option<usize>) -> Turn {
@@ -140,11 +155,7 @@ pub(crate) fn take(cores: Option<usize>) -> Turn {
     if before == 0 {
         let own = OWN.load(Ordering::Relaxed);
         let cores = cores.unwrap_or(if own > 0 { own } else { all() / 4 });
-        if own == 0 {
-            let turn = folder().and_then(|dir| wait(&dir, cores, allowed, short));
-            // Without a place for the locks, the work still has to be done.
-            locks = turn.unwrap_or_default();
-        }
+        locks = ready(cores, own == 0);
         MINE.set(cores.clamp(1, jobs()));
     }
     Turn {
@@ -162,8 +173,7 @@ pub(crate) fn take_unless(cores: usize, gone: impl Fn() -> bool) -> Option<Turn>
     // It keeps its place in the line. If it comes for nobody, it is given back at once.
     let (tell, told) = mpsc::channel();
     thread::spawn(move || {
-        let turn = folder().and_then(|dir| wait(&dir, cores, allowed, short));
-        let _ = tell.send(turn.unwrap_or_default());
+        let _ = tell.send(ready(cores, true));
     });
     let locks = loop {
         match told.recv_timeout(Duration::from_millis(100)) {
@@ -225,7 +235,11 @@ fn wait(
         let allowed = allowed();
         // One test that hangs must not keep all others from starting.
         let need = cores.clamp(1, allowed.div_ceil(2));
+        let want = if short() { allowed } else { need };
         for n in 0..allowed {
+            if mine.len() >= want {
+                break;
+            }
             if mine.contains_key(&n) {
                 continue;
             }
@@ -235,7 +249,7 @@ fn wait(
             }
         }
         // Whoever has all of them is alone, and waiting would free no memory.
-        if mine.len() >= allowed || mine.len() >= need && !short() {
+        if mine.len() >= want {
             return Ok(mine.into_values().take(need).collect());
         }
         thread::sleep(Duration::from_millis(100));
@@ -305,7 +319,10 @@ pub(crate) fn others() -> Option<String> {
     let used = used();
     (OWN.load(Ordering::Relaxed) == 0 && used > 0).then(|| {
         let allowed = allowed();
-        format!("Other checks here use {used} of {allowed} cores. These take turns with them.")
+        format!(
+            "Other checks here use {used} of {allowed} cores. These take turns with them. \
+             Pass --jobs to skip the wait, or change the limit with `spool compute --cores`."
+        )
     })
 }
 
@@ -401,5 +418,18 @@ mod tests {
         assert_eq!(told().as_deref(), Some("1"));
         drop(turn);
         assert_eq!(told(), None);
+    }
+
+    #[test]
+    fn wait_only_locks_the_cores_it_needs() {
+        let dir = tempfile::tempdir().unwrap();
+        let locks = wait(dir.path(), 1, || 32, || false).unwrap();
+        assert_eq!(locks.len(), 1);
+        let created = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| name != "door")
+            .count();
+        assert_eq!(created, 1);
     }
 }

@@ -24,7 +24,7 @@ use std::{
 
 mod away;
 mod draft;
-pub(crate) use away::{elsewhere, serve};
+pub(crate) use away::{Said, elsewhere, serve};
 
 pub(crate) const FILE: &str = "checks.json";
 const DAY: u64 = 86_400;
@@ -74,11 +74,12 @@ pub struct Options {
     #[arg(long, value_name = "K/N", value_parser = share)]
     part: Option<(usize, usize)>,
     /// Processor cores to use, whatever else runs here. Without this, checks that nobody
-    /// watches in a terminal take turns with the other Spool programs here.
+    /// watches in a terminal take turns with the other Spool programs here. With it, and
+    /// without `--pool`, none goes to another computer.
     #[arg(long, value_parser = clap::value_parser!(u16).range(1..=256))]
     jobs: Option<u16>,
     /// Leave all that the computers under `checks` in the pool can do to them, also
-    /// when there is room here. Needs `--pool`.
+    /// when there is room here.
     #[arg(long)]
     away: bool,
     /// Where passes, logs and build output are kept.
@@ -261,6 +262,53 @@ impl Plan {
     fn builder(&self, group: &Group) -> Option<&Group> {
         let from = self.from(group).unwrap_or(group);
         self.groups.iter().find(|g| g.shares(from))
+    }
+
+    pub(crate) fn proof_keep(&self) -> Vec<String> {
+        let keep: BTreeSet<_> = self
+            .groups
+            .iter()
+            .flat_map(|g| g.keep.iter().cloned())
+            .collect();
+        keep.into_iter().collect()
+    }
+
+    pub(crate) fn proof_packages(&self, command: &[String]) -> Option<ProofPackages> {
+        let [shell, flag, line] = command else {
+            return None;
+        };
+        if shell != "sh" || flag != "-c" {
+            return None;
+        }
+        let literal = |word: &String| {
+            !word.is_empty()
+                && word
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"./_:@=-".contains(&c))
+        };
+        let mut matching = self.groups.iter().filter_map(|check| {
+            let build = self.builder(check)?;
+            if !check.here()
+                || !build.here()
+                || check.each.is_some()
+                || build.first_needs.is_empty()
+                || !Shelf::packages(build)
+                || !build.first.iter().chain(&check.run).all(literal)
+                || *line != format!("{} && {}", build.first.join(" "), check.run.join(" "))
+            {
+                return None;
+            }
+            Some((build, &check.run))
+        });
+        let (build, test) = matching.next()?;
+        if matching.any(|(other, _)| !build.shares(other) || build.env != other.env) {
+            return None;
+        }
+        Some(ProofPackages {
+            build: build.clone(),
+            test: vec![shell.clone(), flag.clone(), test.join(" ")],
+            tools: self.tools.clone(),
+        })
     }
     fn parse(raw: &[u8]) -> Result<Self> {
         let plan: Self = serde_json::from_slice(raw).context("invalid checks.json")?;
@@ -620,6 +668,8 @@ struct Check<'a> {
     /// What that build is made of, when it belongs to another group. The check
     /// then has a folder of its own.
     base: Option<Files>,
+    /// What `first` reads, so a pass ends when those files change.
+    made_of: Files,
     key: String,
     known: bool,
     /// Seconds it may take.
@@ -745,6 +795,11 @@ impl Room<'_> {
         let (run, group) = (&check.run, check.group);
         let (first, env) = (&group.first, &group.env);
         let own = hash(&("check-v1", place, tools, run, first, env, files))?;
+        let own = if check.made_of.keys().any(|path| !files.contains_key(path)) {
+            hash(&(own, &check.made_of))?
+        } else {
+            own
+        };
         match (check.build, &check.base) {
             (Some(build), Some(base)) => hash(&(own, &build.first, base)),
             _ => Ok(own),
@@ -832,15 +887,7 @@ impl Room<'_> {
 
     /// A name for what `first` makes of these files. Nothing if it has to run each time.
     fn made(&self, group: &Group, files: &Files) -> Result<Option<String>> {
-        let from = select(files, &group.first_needs);
-        if from.is_empty() {
-            return Ok(None);
-        }
-        let place = (std::env::consts::OS, std::env::consts::ARCH);
-        let uses = |name: &String| name == "node" || *name == group.first[0];
-        let tools: Vec<_> = self.tools.iter().filter(|(name, _)| uses(name)).collect();
-        let how = (&group.first, &group.keep, &group.env);
-        hash(&("first-v1", place, tools, how, from)).map(Some)
+        made(group, files, &self.tools)
     }
 
     /// A check failed. That can come from what `first` made, so it is made anew.
@@ -913,6 +960,63 @@ impl Room<'_> {
     }
 }
 
+fn made(group: &Group, files: &Files, tools: &[(String, String)]) -> Result<Option<String>> {
+    let from = select(files, &group.first_needs);
+    if from.is_empty() {
+        return Ok(None);
+    }
+    let place = (std::env::consts::OS, std::env::consts::ARCH);
+    let uses = |name: &String| name == "node" || *name == group.first[0];
+    let tools: Vec<_> = tools.iter().filter(|(name, _)| uses(name)).collect();
+    let how = (&group.first, &group.keep, &group.env);
+    hash(&("first-v1", place, tools, how, from)).map(Some)
+}
+
+#[derive(Deserialize, Serialize)]
+pub(crate) struct ProofPackages {
+    build: Group,
+    pub(crate) test: Vec<String>,
+    tools: Vec<Vec<String>>,
+}
+
+impl ProofPackages {
+    /// Restore each copy before running either test, or use the original command.
+    pub(crate) fn stage<'a>(
+        &self,
+        source: &Source,
+        trees: impl IntoIterator<Item = &'a Files>,
+    ) -> Option<Vec<tempfile::TempDir>> {
+        if !cfg!(target_os = "macos") || !Shelf::packages(&self.build) {
+            return None;
+        }
+        let tools = self
+            .tools
+            .iter()
+            .map(|tool| Some((tool.first()?.clone(), version(tool, &source.repo)?)))
+            .collect::<Option<Vec<_>>>()?;
+        trees
+            .into_iter()
+            .map(|files| {
+                let key = made(&self.build, files, &tools).ok()??;
+                let memory = source.memory;
+                if !Shelf::at(memory, &key).with_extension("json").exists()
+                    || self
+                        .build
+                        .keep
+                        .iter()
+                        .any(|name| files.keys().any(|path| Path::new(path).starts_with(name)))
+                {
+                    return None;
+                }
+                let folder = tempfile::tempdir_in(memory).ok()?;
+                source.lay(folder.path(), &Files::new(), files).ok()?;
+                let shelf = Shelf::open(memory, &self.build, &key).ok()??;
+                shelf.fill(&self.build, folder.path()).then_some(folder)
+            })
+            .collect()
+    }
+}
+
 /// Installed packages that every folder of this project can have. To install them
 /// takes a minute on a busy computer, and a copy of all of them a second.
 struct Shelf {
@@ -927,10 +1031,17 @@ impl Shelf {
         memory.join("built").join(name).join("0")
     }
 
+    fn packages(group: &Group) -> bool {
+        !group.keep.is_empty()
+            && group
+                .keep
+                .iter()
+                .all(|k| source_path(k) && Path::new(k).ends_with(PACKAGES))
+    }
+
     fn open(memory: &Path, group: &Group, made: &str) -> Result<Option<Self>> {
-        let moves = |k: &String| Path::new(k).ends_with(PACKAGES);
         // Elsewhere a copy is no faster than to install them.
-        if !cfg!(target_os = "macos") || !group.keep.iter().all(moves) {
+        if !cfg!(target_os = "macos") || !Self::packages(group) {
             return Ok(None);
         }
         let at = Self::at(memory, made);
@@ -1137,6 +1248,9 @@ fn plan_checks<'a>(
     for &group in chosen {
         let (build, from) = (plan.builder(group), plan.from(group));
         let base = from.map(|g| g.common(files));
+        let made_of = build
+            .map(|b| select(files, &b.first_needs))
+            .unwrap_or_default();
         let mut add = |id: String, run: Vec<String>, files: Files, all: Option<Files>| {
             let usual = habits.get(&id).map_or(f64::MAX, |h| h.seconds);
             let limit = ((usual * 10.0) as u64).saturating_add(60);
@@ -1149,6 +1263,7 @@ fn plan_checks<'a>(
                 all,
                 build,
                 base: base.clone(),
+                made_of: made_of.clone(),
                 key: String::new(),
                 known: false,
             };
@@ -1634,6 +1749,7 @@ fn run_on(
                             let mut files = Files::new();
                             for check in &own {
                                 files.extend(check.base.as_ref().unwrap_or(&check.files).clone());
+                                files.extend(check.made_of.clone());
                             }
                             let mut kept = Kept::take(memory, &group.id, &group.keep)?;
                             kept.lay(&room.source, &files)?;
@@ -1832,15 +1948,12 @@ pub(crate) fn source<'a>(repo: &Path, memory: &'a Path) -> Result<Source<'a>> {
     })
 }
 
-/// Folders the project's own plan keeps between builds.
-pub(crate) fn kept(source: &Source, files: &Files) -> Result<Vec<String>> {
+pub(crate) fn committed_plan(source: &Source, files: &Files) -> Result<Option<Plan>> {
     let Some((id, _)) = files.get(FILE) else {
-        return Ok(vec![]);
+        return Ok(None);
     };
     let raw = source.contents(BTreeSet::from([id.as_str()]))?;
-    let plan = Plan::parse(&raw[id])?;
-    let keep: BTreeSet<_> = plan.groups.into_iter().flat_map(|g| g.keep).collect();
-    Ok(keep.into_iter().collect())
+    Plan::parse(&raw[id]).map(Some)
 }
 
 /// One memory per repository, shared by all of its worktrees.
@@ -1853,11 +1966,33 @@ pub(crate) fn home(repo: &Path) -> Result<PathBuf> {
     Ok(cache)
 }
 
-pub fn run(opts: Options, pool: &Path) -> Result<Value> {
+/// What failed comes last, because a person sees the end of a long report first.
+pub(crate) fn text(out: &Value) -> String {
+    let mut rest = out.clone();
+    let failed = rest["failed"].take();
+    let mut text = crate::show::text(&rest);
+    for row in failed.as_array().into_iter().flatten() {
+        let said = |key: &str| row[key].as_str().unwrap_or_default();
+        text += &format!("\n\n{} failed:\n\n", said("id"));
+        for line in said("end").lines() {
+            text += &format!("  {line}\n");
+        }
+        text += &format!("\nAll that it said is in {}", said("log"));
+    }
+    text
+}
+
+pub fn run(opts: Options, pool: &Path, person: bool) -> Result<Value> {
     let _watch = transport::Watch::begin();
     let out = run_now(opts, pool);
     transport::leave_if_interrupted();
-    out
+    let out = out?;
+    // In a terminal it goes to `text`.
+    if out["status"] == "failed" && !person {
+        println!("{}", serde_json::to_string_pretty(&out)?);
+        std::process::exit(1);
+    }
+    Ok(out)
 }
 
 fn run_now(opts: Options, pool: &Path) -> Result<Value> {
@@ -1881,12 +2016,17 @@ fn run_now(opts: Options, pool: &Path) -> Result<Value> {
         eprintln!("{said}");
     }
     // A pool that only lies in the folder can belong to a project of somebody else.
-    let named = pool != Path::new("pool.json");
-    ensure!(named || !opts.away, "name the pool with --pool");
-    let hosts = if named {
+    let hosts = if pool != Path::new("pool.json") {
         let pool: crate::spec::Pool = read(pool)?;
         pool.validate()?;
         crate::fleet::checkers(&pool)
+    } else if opts.away || opts.jobs.is_none() {
+        let hosts = crate::factories::checkers(&repo);
+        ensure!(
+            !opts.away || !hosts.is_empty(),
+            "no other computer may check this: `spool docs checks#use-another-computer` says when one does"
+        );
+        hosts
     } else {
         vec![]
     };
@@ -1913,13 +2053,7 @@ fn run_now(opts: Options, pool: &Path) -> Result<Value> {
             .collect();
         repair(&repo, &memory, |g| ids.contains(g.id.as_str()))?;
     }
-    let out = run_all(&repo, opts.commit.as_deref(), None, &memory, jobs, choice)?;
-    transport::leave_if_interrupted();
-    if out["status"] == "failed" {
-        println!("{}", serde_json::to_string_pretty(&out)?);
-        std::process::exit(1);
-    }
-    Ok(out)
+    run_all(&repo, opts.commit.as_deref(), None, &memory, jobs, choice)
 }
 
 #[cfg(test)]

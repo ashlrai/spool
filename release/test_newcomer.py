@@ -99,7 +99,7 @@ class IssueTests(unittest.TestCase):
         shown = newcomer.tail("first\n" + "x\n" * 999 + "last", 2000)
         self.assertLessEqual(len(shown.splitlines()), 20)
         self.assertTrue(shown.endswith("last"))
-        for log in ("@" * 9999, "@\n" * 9999):
+        for log in ("@" * 9999, "@\n" * 9999, "@@@@@@@@\n" * 9999):
             all_bad = {s: dict.fromkeys(newcomer.STEPS, log) for s in newcomer.SYSTEMS}
             self.assertLess(len(newcomer.describe(all_bad, LINK)), 65536)
 
@@ -143,6 +143,30 @@ class IssueTests(unittest.TestCase):
                     text = json.dumps(row)
                     (folder / "result.json").write_text(text[:cut] if row["system"] == FEDORA else text,
                                                         encoding="utf-8")
+                newcomer.main(["report", room])
+                ((route, issue),) = calls
+                self.assertEqual(route, "issues")
+                self.assertIn(f"### {FEDORA}\n\n{newcomer.STEPS['result']}", issue["body"])
+                self.assertEqual(issue["body"].count("### "), 1)
+                self.assertIn(f"Cannot read {Path(room) / FEDORA / 'result.json'}", log.getvalue())
+
+    def test_a_malformed_result_file_does_not_silence_the_report(self):
+        for bad in ("null", "[]", "{}", json.dumps({"system": FEDORA, "failed": ["demo"]})): 
+            calls, log = [], io.StringIO()
+
+            def github(route, *options, **more):
+                if "input" in more:
+                    calls.append((route, json.loads(more["input"])))
+                return ""
+
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as room, \
+                    patch.object(newcomer, "github", github), patch.dict(os.environ, GITHUB_RUN_ID="7"), \
+                    contextlib.redirect_stdout(log):
+                for row in results():
+                    folder = Path(room) / row["system"]
+                    folder.mkdir()
+                    text = bad if row["system"] == FEDORA else json.dumps(row)
+                    (folder / "result.json").write_text(text, encoding="utf-8")
                 newcomer.main(["report", room])
                 ((route, issue),) = calls
                 self.assertEqual(route, "issues")
@@ -201,6 +225,41 @@ class IssueTests(unittest.TestCase):
             newcomer.main(["report", room])
         self.assertEqual(read, ["issues/5/comments?per_page=100"])
         self.assertEqual(sent, ["issues/5/comments"])
+
+    def test_comment_pages_are_read_backward_until_the_newest_state(self):
+        rows = results(Fedora={"demo": "no Python"})
+        comment = newcomer.describe(newcomer.trouble(rows), LINK)
+        old = newcomer.state({FEDORA: {"install": ""}})
+        issue = {"number": 3, "body": f"<!-- newcomer {old} -->", "comments": 901}
+        pages, read, sent = [], 0, []
+
+        def github(route, *options, **more):
+            nonlocal read
+            if "input" in more:
+                sent.append(route)
+                return ""
+            if route.startswith("issues?"):
+                return json.dumps(issue) + "\n"
+            pages.append(route)
+            if route == "issues/3/comments?per_page=100":
+                bodies = ["No state here."] * 900 + [comment]
+            elif route == "issues/3/comments?page=10&per_page=100":
+                bodies = [comment]
+            else:
+                bodies = ["No state here."] * 100
+            read += len(bodies)
+            return "\n".join(json.dumps({"body": body}) for body in bodies)
+
+        with tempfile.TemporaryDirectory() as room, patch.object(newcomer, "github", github), \
+                patch.dict(os.environ, GITHUB_RUN_ID="7"), contextlib.redirect_stdout(io.StringIO()):
+            for row in rows:
+                folder = Path(room) / row["system"]
+                folder.mkdir()
+                (folder / "result.json").write_text(json.dumps(row), encoding="utf-8")
+            newcomer.main(["report", room])
+        self.assertEqual(pages, ["issues/3/comments?page=10&per_page=100"])
+        self.assertEqual(read, 1)
+        self.assertEqual(sent, [])
 
     def test_pull_requests_are_not_read_as_issues(self):
         seen = []
@@ -261,6 +320,15 @@ class PersonTests(unittest.TestCase):
         self.tried("Ubuntu 24.04 on x64")
         self.assertEqual((self.root / "packages").read_text(), "-y install git python3\napt-get update\n")
 
+    def test_alpine_gets_its_own_prerequisites_and_no_desktop(self):
+        apk = self.tools / "apk"
+        apk.write_text('#!/bin/sh\necho "$@" >> ~/packages\n')
+        apk.chmod(0o755)
+        self.app = "exit 1"
+        self.assertEqual(self.tried("Alpine on x64"), {})
+        self.assertEqual((self.root / "packages").read_text(),
+                         "add --no-cache ca-certificates curl git python3\n")
+
     def test_a_computer_that_cannot_get_ready_says_why(self):
         # The stand-in for dnf cannot write its list here, so it fails.
         (self.root / "packages").mkdir()
@@ -270,6 +338,14 @@ class PersonTests(unittest.TestCase):
         issue = newcomer.describe({FEDORA: failed}, LINK)
         self.assertIn(newcomer.STEPS["result"], issue)
         self.assertIn("Is a directory", issue)
+
+    def test_a_missing_command_is_reported_instead_of_crashing(self):
+        with patch.object(newcomer.subprocess, "run",
+                          side_effect=FileNotFoundError(2, "No such file or directory", "gh")):
+            failed = self.tried()
+        self.assertEqual(list(failed), ["result"])
+        self.assertIn("Cannot get ready", failed["result"])
+        self.assertIn("No such file or directory", failed["result"])
 
     def test_an_installer_that_fails_or_never_came_ends_it(self):
         self.installer = "echo 'no room' >&2; exit 1"

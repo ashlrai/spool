@@ -100,7 +100,9 @@ struct Review<'a> {
 }
 
 fn review<'a>(team: &'a Team, revision: u64, source: &str, agent: &str) -> Result<Review<'a>> {
-    let member = team.agent(agent)?;
+    let member = team
+        .agent(agent)
+        .with_context(|| format!("{agent} is not a team member, see team status"))?;
     let (original, thread) = delivery::confirmed_inbound(team, source).with_context(|| {
         format!("{source} is not a confirmed Slack reply, see team inbox --agent operator")
     })?;
@@ -150,9 +152,13 @@ pub(super) fn run(
             r.expect == expected,
             "{}",
             if r.existing {
-                "this Slack reply was already relayed to this member under another approval"
+                format!(
+                    "this Slack reply was already relayed to {agent} as {} under another approval, see team read --kind message --id {}",
+                    r.id, r.id
+                )
             } else {
                 "relay changed, review this Slack reply again by running this without --expect"
+                    .into()
             }
         );
         receipt = json!({"id":r.id,"source":source,"root":r.root,"agent":agent,

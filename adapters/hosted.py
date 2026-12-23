@@ -40,20 +40,23 @@ class Refused(Exception):
 
 
 def repository(remote):
-    found = re.search(r"github\.com[:/]+([\w.-]+/[\w.-]+?)(?:\.git)?/?$", remote)
+    found = re.fullmatch(
+        r"(?:(?:https?|ssh|git)://(?:[^/@]+@)?github\.com/|[^/@:]+@github\.com:)([\w.-]+/[\w.-]+?)(?:\.git)?/?",
+        remote,
+    )
     if not found:
         raise Refused("The project is not on github.com, where the session would look for it.")
     return found[1]
 
 
 def codex_log(job):
-    return Path(job["folder"], job["job"] + ".jsonl")
+    return Path(job["folder"], identity(job["job"]) + ".jsonl")
 
 
-def codex_events(path):
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+def codex_events(lines):
+    for line in lines:
         try:
-            event = json.loads(line)
+            event = json.loads(line.decode("utf-8", "replace"))
         except ValueError:
             continue
         if isinstance(event, dict):
@@ -67,32 +70,67 @@ def codex_start(args, job):
     path.parent.mkdir(parents=True, exist_ok=True)
     argv = [shutil.which("codex"), "exec", "--cloud", "--env", args.environment, "--ignore-user-config",
             "--skip-git-repo-check", "--json", *(["--model", args.model] if args.model else []), "-"]
-    with path.open("xb") as log:  # A second session for a job ends here.
-        run = subprocess.Popen(argv, cwd=path.parent, start_new_session=True,
-                               stdin=subprocess.PIPE, stdout=log, stderr=log)
+    try:
+        log = path.open("xb")  # A second session for a job ends here.
+    except FileExistsError:
+        with path.open("rb") as old:
+            for event in codex_events(old):
+                if event.get("type") == "thread.started":
+                    return dict(state="started", id=identity(event["thread_id"]), url=PAGES["codex"])
+        raise
+    with log:
+        try:
+            run = subprocess.Popen(argv, cwd=path.parent, start_new_session=True,
+                                   stdin=subprocess.PIPE, stdout=log, stderr=log)
+        except OSError as failed:
+            run = failed
+    if isinstance(run, OSError):
+        path.unlink(missing_ok=True)
+        raise Refused(f"`codex` could not be started: {run.strerror or run}.") from None
     try:
         run.stdin.write(job["task"].encode())
         run.stdin.close()
     except BrokenPipeError:
         pass  # It has ended, and says why below.
     end = time.monotonic() + args.seconds
-    while time.monotonic() < end:
-        over = run.poll() is not None
-        begun = next((e for e in codex_events(path) if e.get("type") == "thread.started"), None)
-        if begun:
-            return dict(state="started", id=identity(begun["thread_id"]), url=PAGES["codex"])
-        if over:
-            signed_out = "Not logged in" in path.read_text(encoding="utf-8", errors="replace")
-            path.unlink()
-            raise Refused("Codex is not signed in. Run `codex login`." if signed_out else
-                          "Codex started no session. Its environment has to be published, with this project in it: "
-                          "https://chatgpt.com/codex/settings/environments")
-        time.sleep(0.2)
+    over, pending, signed_out, last = False, b"", False, "nothing"
+    with path.open("rb") as log:
+        while time.monotonic() < end:
+            over = run.poll() is not None
+            while True:
+                chunk = log.read(1 << 16)
+                if not chunk and not (over and pending):
+                    break
+                pending += chunk
+                lines = pending.splitlines(True)
+                pending = b"" if over and not chunk or lines[-1].endswith(b"\n") else lines.pop()
+                if not signed_out and any(b"Not logged in" in line for line in lines):
+                    signed_out = True
+                for line in reversed(lines):
+                    if line.strip():
+                        last = line.decode("utf-8", "replace").strip()
+                        break
+                for event in codex_events(lines):
+                    if event.get("type") == "thread.started":
+                        return dict(state="started", id=identity(event["thread_id"]), url=PAGES["codex"])
+                if not chunk:
+                    break
+            if over:
+                break
+            time.sleep(0.2)
+    if over:
+        path.unlink()
+        raise Refused("Codex is not signed in. Run `codex login`." if signed_out else
+                      f"Codex started no session. It said: {last.rstrip('.')[:200]}. Its environment has to be "
+                      "published, with this project in it: https://chatgpt.com/codex/settings/environments")
     raise TimeoutError
 
 
 def codex_look(args, job):
-    said = {event.get("type") for event in codex_events(codex_log(job))}
+    # How a turn ended is said last, so a long log need not be read again at every look.
+    with codex_log(job).open("rb") as log:
+        log.seek(max(0, os.fstat(log.fileno()).st_size - (1 << 16)))
+        said = {event.get("type") for event in codex_events(log.read().splitlines())}
     return dict(state="ended" if said & {"turn.completed", "turn.failed"} else "working")
 
 
@@ -102,10 +140,15 @@ def identity(text):
     return text
 
 
+def token(name):
+    key = os.environ.get(name, "")
+    return key if re.fullmatch(r"[\w.-]{8,512}", key) else None
+
+
 def api(host, name, method, path, body=None, headers=None):
     """One request to a maker's own service. No redirect is followed."""
-    key = os.environ.get(name, "")
-    if not re.fullmatch(r"[\w.-]{8,512}", key):
+    key = token(name)
+    if not key:
         raise Refused(f"{name} is not set.")
     line = http.client.HTTPSConnection(host, timeout=30, context=trust())
     try:
@@ -134,13 +177,21 @@ def pull_request(links):
     return next((link for link in links if re.fullmatch(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+", link)), None)
 
 
+def session_url(maker, link):
+    hosts = {"claude": r"claude\.ai", "devin": r"app\.devin\.ai", "grok": r"(?:cursor|grok)\.com"}
+    if isinstance(link, str) and re.fullmatch(rf"https://{hosts[maker]}/[\x21-\x7e]*", link):
+        return link
+    return PAGES[maker]
+
+
 def claude_start(args, job):
     """`claude --cloud` starts nothing without somebody at the keyboard. A
     routine is its maker's way for a program. It keeps the repository, the model
     and the owner's word that it may do what comes in."""
     made = api(CLAUDE, CLAUDE_KEY, "POST", f"/v1/claude_code/routines/{args.routine}/fire", dict(text=job["task"]),
                {"anthropic-version": "2026-10-21", "anthropic-beta": "experimental-cc-routine-2026-04-01"})
-    return dict(state="started", id=identity(made["claude_code_session_id"]), url=made["claude_code_session_url"])
+    return dict(state="started", id=identity(made["claude_code_session_id"]),
+                url=session_url("claude", made.get("claude_code_session_url")))
 
 
 def devin(args, method, path="", body=None):
@@ -151,7 +202,7 @@ def devin_start(args, job):
     made = devin(args, "POST", body=dict(
         prompt=job["task"], title=job["title"], repos=[repository(job["remote"])], tags=["spool"],
         max_acu_limit=args.most_acus))
-    return dict(state="started", id=identity(made["session_id"]), url=made["url"])
+    return dict(state="started", id=identity(made["session_id"]), url=session_url("devin", made.get("url")))
 
 
 def devin_look(args, job):
@@ -179,7 +230,7 @@ def grok_start(args, job):
     if args.model:
         body["model"] = dict(id=args.model)
     made = grok("POST", "", body)["agent"]
-    return dict(state="started", id=identity(made["id"]), url=made["url"])
+    return dict(state="started", id=identity(made["id"]), url=session_url("grok", made.get("url")))
 
 
 def grok_run(job):
@@ -207,35 +258,46 @@ ACTIONS = {
 }
 
 
+def missing_settings(args):
+    checks = {
+        "claude": [(token(CLAUDE_KEY), CLAUDE_KEY),
+                   (re.fullmatch(r"trig_[\w-]{1,120}", args.routine or ""), "--routine (trig_...)")],
+        "codex": [(re.fullmatch(r"asenvcfg_[\w-]{1,112}", args.environment or ""), "--environment (asenvcfg_...)"),
+                  ((args.seconds or 0) > 0, "--seconds (> 0)")],
+        "devin": [(token(DEVIN_KEY), DEVIN_KEY),
+                  (re.fullmatch(r"[\w-]{1,128}", args.organization or ""), "--organization"),
+                  ((args.most_acus or 0) > 0, "--most-acus (> 0)")],
+        "grok": [(token(GROK_KEY), GROK_KEY)],
+    }
+    return [name for ok, name in checks[args.maker] if not ok]
+
+
 def lacks(args):
     """What is missing for a start. A missing sign-in shows only there, because
     to ask for it can take longer than a probe may."""
-    maker = args.maker
-    if maker == "codex" and not shutil.which(maker):
+    if args.maker == "codex" and not shutil.which(args.maker):
         return "cli_missing"
-    ready = {
-        "claude": os.environ.get(CLAUDE_KEY) and re.fullmatch(r"trig_[\w-]{1,120}", args.routine or ""),
-        "codex": re.fullmatch(r"asenvcfg_[\w-]{1,112}", args.environment or ""),
-        "devin": os.environ.get(DEVIN_KEY) and args.organization and args.most_acus,
-        "grok": os.environ.get(GROK_KEY),
-    }
-    return None if ready[maker] else "settings_missing"
+    return "settings_missing" if missing_settings(args) else None
 
 
 def answer(args):
-    missing = lacks(args)
-    if args.probe and missing:
-        return dict(state="unavailable", evidence=missing)
     if args.probe:
+        missing = lacks(args)
+        if missing:
+            return dict(state="unavailable", evidence=missing)
         return dict(state="available", evidence="worker_ready", billing_class=BILLING[args.maker],
                     target=dict(kind="hosted_session", provider=args.maker))
     job = json.load(sys.stdin)
     act = ACTIONS[args.maker].get(args.action)
     if args.action == "start":
         try:
+            missing = lacks(args)
             if missing:
-                raise Refused(f"`{args.maker}` is not installed." if missing == "cli_missing" else
-                              f"A setting for {args.maker} is missing. See docs/hosted.md.")
+                raise Refused(
+                    f"`{args.maker}` is not installed." if missing == "cli_missing" else
+                    f"Missing or invalid {args.maker} setting: {', '.join(missing_settings(args))}. "
+                    "See docs/hosted.md."
+                )
             # A routine or an environment has a repository of its own, and that can be another one.
             job["task"] = (f"This is about {repository(job['remote'])} on GitHub. If that is not the repository "
                            f"you have, change nothing.\n\n{job['task']}")
@@ -246,13 +308,12 @@ def answer(args):
             return dict(state="unclear", why=f"{args.maker} did not say whether it started a session. "
                                              f"Look for one at {PAGES[args.maker]}.")
     try:
-        if args.action == "look":
-            return act(args, job) if act else dict(state="unknown")
         if act:
-            act(args, job)
-        return dict(state="stopped" if act else "by_hand")
+            said = act(args, job)
+            return said if args.action == "look" else dict(state="stopped")
     except Exception:
-        return dict(state="unknown" if args.action == "look" else "by_hand")
+        pass
+    return dict(state="unknown" if args.action == "look" else "by_hand")
 
 
 def main():

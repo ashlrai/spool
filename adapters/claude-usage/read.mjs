@@ -89,11 +89,6 @@ export function observation(report, options, now) {
     if (row.kind === "weekly_all" && scope == null) {
       id = "claude-week";
     } else if (row.kind === "session" && scope == null) {
-      if (!options.dual) {
-        throw told(
-          `Your plan also has a limit for a few hours. ${AGAIN} with claude-cli-dual in place of claude-cli.`,
-        );
-      }
       id = "claude-short";
     } else if (
       row.kind === "weekly_scoped" &&
@@ -112,6 +107,11 @@ export function observation(report, options, now) {
     windows[id] = reading(row, now);
   }
   check(windows["claude-week"]);
+  if (!options.dual && windows["claude-short"]) {
+    throw told(
+      `Your plan also has a limit for a few hours. ${AGAIN} with claude-cli-dual in place of claude-cli.`,
+    );
+  }
   if (options.dual && !windows["claude-short"]) {
     throw told(
       `Your plan has only a limit for the week. ${AGAIN} with claude-cli in place of claude-cli-dual.`,
@@ -125,13 +125,25 @@ export function observation(report, options, now) {
 
 // Only supportedModels() picker values are evidence. Free-form descriptions,
 // deployment aliases and unresolved aliases never become model IDs.
-function inventory(rows, now) {
+const EFFORTS = ["low", "medium", "high", "max"];
+
+function efforts(row) {
+  const levels = row?.supportedEffortLevels;
+  if (levels === undefined) return levels;
+  check(Array.isArray(levels) && levels.length <= EFFORTS.length);
+  const copy = [...levels];
+  check(copy.every((level) => EFFORTS.includes(level)));
+  return copy;
+}
+
+function inventory(rows) {
   check(Array.isArray(rows) && rows.length <= 256);
-  const ids = new Set();
-  const aliases = new Map();
+  const places = new Map();
+  const seen = new Map();
   const order = ["opus", "sonnet", "fable", "haiku", "default"];
   const exact = /^claude-(opus|sonnet|haiku|fable)-\d+(?:-\d+){0,3}$/;
-  for (const { value, resolvedModel } of rows) {
+  for (const row of rows) {
+    const { value, resolvedModel } = row;
     check(typeof value === "string");
     const key = value.replace(/\[1m\]$/, "");
     const alias = order.includes(key);
@@ -139,37 +151,31 @@ function inventory(rows, now) {
     const id = (resolvedModel ?? key).replace(/\[1m\]$/, "");
     const match = id.length <= 128 && exact.exec(id);
     if (!match) continue;
-    if (alias) {
-      check(key === "default" || key === match[1]);
-      check(!aliases.has(key) || aliases.get(key) === id);
-      aliases.set(key, id);
-    } else {
-      check(key === id);
+    check(alias ? (key === "default" || key === match[1]) : key === id);
+    const prev = seen.get(key);
+    if (prev) {
+      check(prev.model === id);
+      continue;
     }
-    ids.add(id);
+    if (!places.has(id)) places.set(id, places.size);
+    seen.set(key, { model: id, place: places.get(id), efforts: efforts(row) });
   }
-  check(ids.size > 0);
-  const models = [...ids].map((id) => ({
-    id,
-    channels: order.filter((name) => aliases.get(name) === id),
-  }));
-  return { version: 1, observed_at: now, models };
+  check(places.size > 0);
+  const models = {};
+  for (const id of places.keys()) {
+    for (const name of [...order, id]) {
+      const entry = seen.get(name);
+      if (entry?.model === id) models[name] = entry;
+    }
+  }
+  return models;
 }
 
 // What opus, sonnet and the others stand for today, and how hard each can think.
 // The limits count without it.
 async function aliases(stream) {
   try {
-    const rows = await stream.supportedModels();
-    const efforts = (name) => rows.find((row) => row.value === name)?.supportedEffortLevels;
-    return Object.fromEntries(
-      inventory(rows, 0).models.flatMap(({ id, channels }, place) =>
-        (channels.length ? channels : [id]).map((name) => [
-          name,
-          { model: id, place, efforts: efforts(name) },
-        ]),
-      ),
-    );
+    return inventory(await stream.supportedModels());
   } catch {
     return undefined;
   }
@@ -211,11 +217,6 @@ export async function collect(query, options, config) {
   });
   let timer;
   const run = async () => {
-    if (options.models) {
-      check(!options.dual && !options.fable);
-      const rows = await stream.supportedModels();
-      return inventory(rows, Math.floor(Date.now() / 1000));
-    }
     const commands = await stream.supportedCommands();
     const matches = commands.filter(
       (item) => item.name === "usage" || item.aliases?.includes("usage"),
@@ -304,9 +305,12 @@ export async function collect(query, options, config) {
 export function executable(directories, windows) {
   // Never select a .cmd or .bat shim for direct native execution. Check
   // the final target as well as the name supplied by the PATH directory.
+  const seen = new Set();
   for (const dir of directories) {
     if (!isAbsolute(dir)) continue;
     const candidate = join(dir, windows ? "claude.exe" : "claude");
+    if (seen.has(candidate)) continue;
+    seen.add(candidate);
     try {
       const path = windows ? realpathSync.native(candidate) : candidate;
       if (windows && !path.toLowerCase().endsWith(".exe")) continue;
@@ -320,18 +324,30 @@ export function executable(directories, windows) {
 
 async function main() {
   const args = process.argv.slice(2);
-  const models = args.length === 1 && args[0] === "--models";
-  check(
-    models ||
-      (args.every((a) => a === "--dual" || a === "--fable") && new Set(args).size === args.length),
-  );
+  check(args.every((a) => a === "--dual" || a === "--fable") && new Set(args).size === args.length);
   const windows = process.platform === "win32";
   const { PATH, SYSTEMROOT } = process.env;
   const HOME = process.env.HOME || (windows && process.env.USERPROFILE);
-  check(HOME && PATH && isAbsolute(HOME));
-  const binary = executable(PATH.split(delimiter), windows);
+  const name = windows ? "HOME or USERPROFILE" : "HOME";
+  if (!HOME || !isAbsolute(HOME)) {
+    throw told(
+      `Claude Code needs a full path in ${name} to find your sign-in. Set ${name}, ` +
+        "and include it in env for this collector in pool.json.",
+    );
+  }
+  try {
+    check(statSync(HOME).isDirectory());
+  } catch {
+    throw told(
+      `Claude Code cannot find your sign-in because ${name} does not name an existing folder. ` +
+        `Set ${name} to a full path of an existing folder, ` +
+        "and include it in env for this collector in pool.json.",
+    );
+  }
+  const directories = PATH ? [...new Set(PATH.split(delimiter).filter(isAbsolute))] : [];
+  const binary = executable(directories, windows);
   if (!binary) throw told("Could not start claude. Check that it is installed and on PATH.");
-  const env = { HOME, PATH, USER: userInfo().username };
+  const env = { HOME, PATH: directories.join(delimiter), USER: userInfo().username };
   if (windows) {
     check(SYSTEMROOT && isAbsolute(SYSTEMROOT));
     Object.assign(env, { SYSTEMROOT, USERPROFILE: HOME });
@@ -342,14 +358,24 @@ async function main() {
         "npm ci --prefix ./claude-usage --omit=optional --ignore-scripts --no-audit --no-fund",
     );
   });
-  const cwd = mkdtempSync(join(tmpdir(), "spool-claude-"));
+  let cwd;
+  try {
+    const temp = realpathSync.native(tmpdir());
+    cwd = mkdtempSync(join(temp, "spool-claude-"));
+    Object.assign(env, windows ? { TEMP: temp, TMP: temp } : { TMPDIR: temp });
+  } catch {
+    const name = windows ? "TEMP or TMP" : "TMPDIR";
+    throw told(
+      `Claude Code needs a temporary folder it can write in. Set ${name} to one, ` +
+        "and include it in env for this collector in pool.json.",
+    );
+  }
   try {
     const sample = await collect(
       query,
       {
         dual: args.includes("--dual"),
         fable: args.includes("--fable"),
-        models,
         // Set by Spool, which shows people what an agent works with.
         names: Boolean(process.env.SPOOL_MODELS),
       },

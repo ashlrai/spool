@@ -8,9 +8,9 @@ pub(super) fn checkpoint<T: serde::de::DeserializeOwned>(path: &Path) -> Result<
     let meta = path.symlink_metadata()?;
     ensure!(
         meta.is_file() && meta.len() <= (MAX * 4) as u64,
-        "invalid leader checkpoint"
+        "invalid leader checkpoint; start again under a new --id"
     );
-    object(&fs::read(path)?).context("invalid leader checkpoint")
+    object(&fs::read(path)?).context("invalid leader checkpoint; start again under a new --id")
 }
 
 fn terminal(r: &Record) -> bool {
@@ -68,20 +68,17 @@ fn idle(dir: &Path) -> Result<bool> {
     }
 }
 
-fn status(dir: &Path, r: &Record, ledger: &Ledger) -> Result<(&'static str, u64)> {
+fn status<'a>(dir: &Path, r: &'a Record, ledger: &Ledger) -> Result<(&'a str, u64)> {
     let hold = ledger.pending.get(&r.id);
     let units = hold.map_or(r.units, |h| h.total_units);
     let status = match r.status.as_str() {
-        "verified" if hold.is_none() => "verified",
-        "failed" if hold.is_none() => "failed",
-        "abandoned" if hold.is_none() => "abandoned",
-        "uncertain" if hold.is_some() => "uncertain",
-        "running" | "paused" | "uncertain" if r.status == "running" || hold.is_none() => {
+        s @ ("verified" | "failed" | "abandoned" | "held") if hold.is_none() => s,
+        s @ ("running" | "paused" | "uncertain") if s != "paused" || hold.is_none() => {
             if !idle(dir)? {
                 "running"
-            } else if hold.is_some() && r.unclear() {
+            } else if hold.is_some() && (s == "uncertain" || r.unclear()) {
                 "uncertain"
-            } else if r.status == "paused" {
+            } else if s == "paused" {
                 "paused"
             } else {
                 "interrupted"
@@ -101,6 +98,15 @@ fn project(
     include_text: bool,
     oldest: Option<&(u64, SystemTime, String)>,
 ) -> Result<Option<(u64, SystemTime, Value)>> {
+    let map = dir.join(MAP_REPLY);
+    if has_proof(&map)? {
+        let reply: MapReply = checkpoint(&map)?;
+        if reply.pool_sha256 != pool_hash {
+            return Ok(None);
+        }
+        let modified = map.metadata()?.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        return Ok(Some((reply.at, modified, reply.row(id, include_text))));
+    }
     let path = dir.join("record.json");
     let s: Snapshot = checkpoint(&dir.join("lead.json"))?;
     if s.pool_sha256.as_ref().is_some_and(|h| h != pool_hash) {
@@ -171,7 +177,7 @@ fn project(
     let files = s.files()?;
     // The verifier includes this executable's path. A different installation
     // may read a turn without being able to continue its exact mission.
-    let resume = if matches!(state, "paused" | "interrupted")
+    let resume = if matches!(state, "paused" | "interrupted" | "held")
         && s.grants.is_empty()
         && !id.starts_with('-')
         && r.input_sha256 == hash(&(&s.mission()?, &files, &Map::<String>::new()))?
@@ -217,24 +223,50 @@ pub(super) fn list(pool: &Pool, state: &Path, limit: usize, include_text: bool) 
         let mut files = fs::read_dir(runs)?.collect::<std::io::Result<Vec<_>>>()?;
         files.retain(|f| !f.file_name().to_string_lossy().starts_with("q-"));
         files.sort_by_cached_key(|f| {
-            let meta = f.path().join("record.json").metadata();
-            std::cmp::Reverse(meta.and_then(|m| m.modified()).ok())
+            let meta = f.file_type().ok().filter(|t| t.is_dir()).and_then(|_| {
+                let dir = f.path();
+                dir.join("record.json")
+                    .symlink_metadata()
+                    .ok()
+                    .filter(|m| m.is_file())
+                    .or_else(|| {
+                        dir.join(MAP_REPLY)
+                            .symlink_metadata()
+                            .ok()
+                            .filter(|m| m.is_file())
+                    })
+            });
+            std::cmp::Reverse(meta.and_then(|m| m.modified().ok()))
         });
         for file in files {
             let Ok(id) = file.file_name().into_string() else {
                 continue;
             };
-            if !file.file_type()?.is_dir() || identifier(&id).is_err() {
+            let kind = file.file_type()?;
+            if identifier(&id).is_err() {
+                continue;
+            }
+            if kind.is_symlink() {
+                unreadable += 1;
+                continue;
+            }
+            if !kind.is_dir() {
                 continue;
             }
             let dir = file.path();
-            match dir.join("lead.json").symlink_metadata() {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            match has_proof(&dir.join("lead.json")).and_then(|lead| {
+                if lead {
+                    Ok(true)
+                } else {
+                    has_proof(&dir.join(MAP_REPLY))
+                }
+            }) {
+                Ok(false) => continue,
                 Err(_) => {
                     unreadable += 1;
                     continue;
                 }
-                Ok(_) => {}
+                Ok(true) => {}
             }
             let oldest = turns.keys().next().filter(|_| turns.len() == limit);
             // Never include a parser diagnostic or a corrupt turn's ID.

@@ -1,11 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import {
+import fs, {
   copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join, sep } from "node:path";
 import { collect, executable, observation } from "./read.mjs";
 
 const reset = "2099-04-13T09:00:00+00:00";
@@ -68,9 +69,9 @@ test("resolve symlinked kits, including mixed argument failures, with a local SD
   writeFileSync(join(sdk, "read.mjs"), `
     export function query({prompt, options}) {
       if (options.persistSession || options.tools.length) throw new Error();
-      prompt.next().then(({done}) => { if (!done) process.exitCode = 2 });
       return {
-        async supportedModels() { return [{value:"sonnet", resolvedModel:"claude-sonnet-5-6"}] },
+        async supportedCommands() { return ${JSON.stringify([builtin])} },
+        async *[Symbol.asyncIterator]() { await prompt.next(); yield* ${JSON.stringify(events())} },
         close() {},
       };
     }
@@ -82,12 +83,10 @@ test("resolve symlinked kits, including mixed argument failures, with a local SD
   const run = (...flags) => spawnSync(process.execPath, [join(link, "read.mjs"), ...flags], {
     cwd: root, env, timeout: 5000, encoding: "utf8",
   });
-  const sample = run("--models");
+  const sample = run("--fable");
   assert.equal(sample.status, 0, sample.stderr);
-  assert.deepEqual(JSON.parse(sample.stdout).models, [
-    { id: "claude-sonnet-5-6", channels: ["sonnet"] },
-  ]);
-  const invalid = run("--models", "--dual");
+  assert.equal(JSON.parse(sample.stdout).windows.fable.remaining_bps, 9000);
+  const invalid = run("--fable", "--fable");
   assert.equal(invalid.status, 1);
   assert.match(JSON.parse(invalid.stdout).reason, /^Claude Code did not answer as/);
   // A temporary folder that is still in use does not spoil a good reading.
@@ -97,19 +96,32 @@ test("resolve symlinked kits, including mixed argument failures, with a local SD
     fs.rmSync = () => { throw Object.assign(new Error("busy"), { code: "EBUSY" }) };
     syncBuiltinESMExports();
   `, { flag: "a" });
-  const busy = run("--models");
+  const busy = run("--fable");
   assert.equal(busy.status, 0, busy.stderr);
-  assert.deepEqual(JSON.parse(busy.stdout).models, JSON.parse(sample.stdout).models);
+  assert.deepEqual(JSON.parse(busy.stdout).windows, JSON.parse(sample.stdout).windows);
+  // A temporary folder that cannot be made says what to fix, not that Claude changed.
+  const missing = join(root, "missing");
+  const noTemp = spawnSync(process.execPath, [join(link, "read.mjs"), "--fable"], {
+    cwd: root,
+    env: { ...env, TMPDIR: missing, TEMP: missing },
+    timeout: 5000,
+    encoding: "utf8",
+  });
+  assert.equal(noTemp.status, 1, noTemp.stderr);
+  assert.match(
+    JSON.parse(noTemp.stdout).reason,
+    /^Claude Code needs a temporary folder it can write in\./,
+  );
   // An error from the SDK is not late by its own word, and its text stays private.
   writeFileSync(join(sdk, "read.mjs"), `
     export function query() {
       return {
-        async supportedModels() { throw Object.assign(new Error("PRIVATE"), { exitCode: 75 }) },
+        async supportedCommands() { throw Object.assign(new Error("PRIVATE"), { exitCode: 75 }) },
         close() {},
       };
     }
   `);
-  const foreign = run("--models");
+  const foreign = run("--fable");
   assert.equal(foreign.status, 1, foreign.stderr);
   assert.match(JSON.parse(foreign.stdout).reason, /^Claude Code did not answer as/);
   assert.ok(!(foreign.stdout + foreign.stderr).includes("PRIVATE"));
@@ -136,6 +148,125 @@ test("without Claude Code or the package it says what to install", (t) => {
   assert.match(why().reason, /in the folder of your pool: npm ci --prefix \.\/claude-usage /);
 });
 
+test("without a full HOME or PATH it says what is missing instead of blaming Claude Code", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "spool-env-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  copyFileSync(new URL("./read.mjs", import.meta.url), join(root, "read.mjs"));
+  const win = process.platform === "win32";
+  const base = { PATH: root, HOME: root, TMPDIR: root, TEMP: root };
+  if (win) Object.assign(base, { USERPROFILE: root, SYSTEMROOT: process.env.SYSTEMROOT });
+  const why = (patch) => {
+    const env = { ...base, ...patch };
+    for (const [k, v] of Object.entries(env)) {
+      if (v === undefined) delete env[k];
+    }
+    const end = spawnSync(process.execPath, [join(root, "read.mjs")], {
+      cwd: root, env, timeout: 5000, encoding: "utf8",
+    });
+    assert.equal(end.status, 1, end.stderr);
+    return JSON.parse(end.stdout);
+  };
+  for (const patch of [
+    { HOME: undefined, USERPROFILE: undefined },
+    { HOME: "relative", USERPROFILE: undefined },
+  ]) {
+    const out = why(patch);
+    assert.equal(out.version, 1);
+    assert.match(out.reason, /full path in HOME/);
+    assert.match(out.reason, /pool\.json/);
+    assert.ok(!out.reason.includes("relative"));
+  }
+
+  const fileHome = join(root, "file-home");
+  writeFileSync(fileHome, "");
+  for (const home of [join(root, "missing-home"), fileHome]) {
+    const out = why({ HOME: home, USERPROFILE: undefined });
+    assert.equal(out.version, 1);
+    assert.match(out.reason, /does not name an existing folder/);
+    assert.match(out.reason, /pool\.json/);
+    assert.ok(!out.reason.includes(root));
+  }
+  for (const patch of [{ PATH: undefined }, { PATH: "" }]) {
+    assert.deepEqual(why(patch), {
+      version: 1, reason: "Could not start claude. Check that it is installed and on PATH.",
+    });
+  }
+});
+
+test("pass the resolved temporary folder to Claude Code in its environment", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "spool-tmp-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const scratch = join(root, "scratch");
+  const sdk = join(root, "node_modules", "@anthropic-ai", "claude-agent-sdk");
+  mkdirSync(scratch);
+  mkdirSync(sdk, { recursive: true });
+  copyFileSync(new URL("./read.mjs", import.meta.url), join(root, "read.mjs"));
+  writeFileSync(join(sdk, "package.json"), JSON.stringify({ type: "module", main: "read.mjs" }));
+  writeFileSync(join(sdk, "read.mjs"), `
+    import { dirname } from "node:path";
+    export function query({prompt, options}) {
+      const want = ${JSON.stringify(realpathSync.native(scratch))};
+      const got = process.platform === "win32"
+        ? options.env.TEMP === want && options.env.TMP === want
+        : options.env.TMPDIR === want;
+      if (!got || dirname(options.cwd) !== want) throw new Error("missing temp");
+      return {
+        async supportedCommands() { return ${JSON.stringify([builtin])} },
+        async *[Symbol.asyncIterator]() { await prompt.next(); yield* ${JSON.stringify(events())} },
+        close() {},
+      };
+    }
+  `);
+  const win = process.platform === "win32";
+  writeFileSync(join(root, win ? "claude.exe" : "claude"), "", { mode: 0o700 });
+  for (const dir of [scratch, "scratch"]) {
+    const env = { PATH: root, HOME: root, TMPDIR: dir, TEMP: dir, TMP: dir };
+    if (win) Object.assign(env, { USERPROFILE: root, SYSTEMROOT: process.env.SYSTEMROOT });
+    const end = spawnSync(process.execPath, [join(root, "read.mjs")], {
+      cwd: root, env, timeout: 5000, encoding: "utf8",
+    });
+    assert.equal(end.status, 0, end.stdout + end.stderr);
+    assert.equal(JSON.parse(end.stdout).windows["claude-week"].remaining_bps, 3998);
+  }
+});
+
+test("drop relative and empty PATH entries before passing PATH to Claude Code", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "spool-path-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const extra = join(root, "extra");
+  const sdk = join(root, "node_modules", "@anthropic-ai", "claude-agent-sdk");
+  mkdirSync(extra);
+  mkdirSync(sdk, { recursive: true });
+  copyFileSync(new URL("./read.mjs", import.meta.url), join(root, "read.mjs"));
+  writeFileSync(join(sdk, "package.json"), JSON.stringify({ type: "module", main: "read.mjs" }));
+  const want = [root, extra].join(delimiter);
+  writeFileSync(join(sdk, "read.mjs"), `
+    export function query({prompt, options}) {
+      if (options.env.PATH !== ${JSON.stringify(want)}) throw new Error("unsafe path");
+      return {
+        async supportedCommands() { return ${JSON.stringify([builtin])} },
+        async *[Symbol.asyncIterator]() { await prompt.next(); yield* ${JSON.stringify(events())} },
+        close() {},
+      };
+    }
+  `);
+  const win = process.platform === "win32";
+  writeFileSync(join(root, win ? "claude.exe" : "claude"), "", { mode: 0o700 });
+  const env = {
+    PATH: ["", ".", "..", "relative", root, "", extra, "."].join(delimiter),
+    HOME: root,
+    TMPDIR: root,
+    TEMP: root,
+    TMP: root,
+  };
+  if (win) Object.assign(env, { USERPROFILE: root, SYSTEMROOT: process.env.SYSTEMROOT });
+  const end = spawnSync(process.execPath, [join(root, "read.mjs")], {
+    cwd: root, env, timeout: 5000, encoding: "utf8",
+  });
+  assert.equal(end.status, 0, end.stdout + end.stderr);
+  assert.equal(JSON.parse(end.stdout).windows["claude-week"].remaining_bps, 3998);
+});
+
 test("Windows lookup skips cmd, bat, directories and links to non-exe files", (t) => {
   const root = mkdtempSync(join(tmpdir(), "spool-bin-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -152,6 +283,76 @@ test("Windows lookup skips cmd, bat, directories and links to non-exe files", (t
   const native = join(programs, "claude.exe");
   writeFileSync(native, "", { mode: 0o700 });
   assert.equal(executable([root, programs], true), realpathSync.native(native));
+});
+
+test("probe and pass each repeated PATH directory only once", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "spool-dedup-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const empty = join(root, "empty");
+  const bin = join(root, "bin");
+  mkdirSync(empty);
+  mkdirSync(bin);
+  const posixBin = join(bin, "claude");
+  const winBin = join(bin, "claude.exe");
+  writeFileSync(posixBin, "", { mode: 0o700 });
+  writeFileSync(winBin, "", { mode: 0o700 });
+  const repeated = [...Array(50).fill(empty), ...Array(50).fill(empty + sep), bin];
+  const origAccess = fs.accessSync;
+  const origRealpath = fs.realpathSync;
+  let accessCalls = 0;
+  let realpathCalls = 0;
+  fs.accessSync = (...args) => {
+    accessCalls++;
+    return origAccess(...args);
+  };
+  fs.realpathSync = Object.assign((...args) => origRealpath(...args), origRealpath, {
+    native: (...args) => {
+      realpathCalls++;
+      return origRealpath.native(...args);
+    },
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.equal(executable(repeated, false), posixBin);
+    assert.equal(accessCalls, 2);
+    accessCalls = 0;
+    assert.equal(executable(repeated, true), origRealpath.native(winBin));
+    assert.equal(realpathCalls, 2);
+    assert.equal(accessCalls, 1);
+  } finally {
+    fs.accessSync = origAccess;
+    fs.realpathSync = origRealpath;
+    syncBuiltinESMExports();
+  }
+  const sdk = join(root, "node_modules", "@anthropic-ai", "claude-agent-sdk");
+  mkdirSync(sdk, { recursive: true });
+  copyFileSync(new URL("./read.mjs", import.meta.url), join(root, "read.mjs"));
+  writeFileSync(join(sdk, "package.json"), JSON.stringify({ type: "module", main: "read.mjs" }));
+  const want = [empty, bin].join(delimiter);
+  writeFileSync(join(sdk, "read.mjs"), `
+    export function query({prompt, options}) {
+      if (options.env.PATH !== ${JSON.stringify(want)}) throw new Error("duplicate path");
+      return {
+        async supportedCommands() { return ${JSON.stringify([builtin])} },
+        async *[Symbol.asyncIterator]() { await prompt.next(); yield* ${JSON.stringify(events())} },
+        close() {},
+      };
+    }
+  `);
+  const win = process.platform === "win32";
+  const env = {
+    PATH: [...Array(50).fill(empty), ...Array(50).fill(bin)].join(delimiter),
+    HOME: root,
+    TMPDIR: root,
+    TEMP: root,
+    TMP: root,
+  };
+  if (win) Object.assign(env, { USERPROFILE: root, SYSTEMROOT: process.env.SYSTEMROOT });
+  const end = spawnSync(process.execPath, [join(root, "read.mjs")], {
+    cwd: root, env, timeout: 5000, encoding: "utf8",
+  });
+  assert.equal(end.status, 0, end.stdout + end.stderr);
+  assert.equal(JSON.parse(end.stdout).windows["claude-week"].remaining_bps, 3998);
 });
 
 function mock(commands, data, state, models) {
@@ -182,55 +383,6 @@ function mock(commands, data, state, models) {
   };
 }
 
-test("model inventory reads only picker identifiers and never submits input", async () => {
-  const state = {};
-  const rows = [
-    { value: "default", resolvedModel: "claude-opus-5-6", description: "PRIVATE" },
-    { value: "opus[1m]", resolvedModel: "claude-opus-5-6[1m]" },
-    { value: "opus", resolvedModel: "claude-opus-5-6" },
-    { value: "sonnet", resolvedModel: "claude-sonnet-5-6" },
-    { value: "fable", resolvedModel: "claude-fable-5-2" },
-    { value: "claude-haiku-5-5" },
-    { value: "haiku" },
-    { value: "opusplan", resolvedModel: "claude-opus-6-0" },
-    { value: "PRIVATE", resolvedModel: "claude-sonnet-9-8" },
-  ];
-  const sample = await collect(mock([builtin], events(), state, rows), { models: true }, {});
-  assert.deepEqual(state, { closed: true, models: true });
-  assert.deepEqual(sample, {
-    version: 1,
-    observed_at: sample.observed_at,
-    models: [
-      { id: "claude-opus-5-6", channels: ["opus", "default"] },
-      { id: "claude-sonnet-5-6", channels: ["sonnet"] },
-      { id: "claude-fable-5-2", channels: ["fable"] },
-      { id: "claude-haiku-5-5", channels: [] },
-    ],
-  });
-  assert.ok(Number.isSafeInteger(sample.observed_at) && sample.observed_at > 0);
-});
-
-test("ambiguous, unresolved and mismatched model entries do not trigger usage", async () => {
-  const opus = { value: "opus", resolvedModel: "claude-opus-5-6" };
-  for (const rows of [
-    [],
-    Array(257).fill(opus),
-    [{ value: "default" }],
-    [{ value: "opus", resolvedModel: "claude-opus-latest" }],
-    [{ value: "sonnet", resolvedModel: "claude-fable-5-2" }],
-    [{ value: "claude-haiku-5-5", resolvedModel: "claude-opus-5-6" }],
-    [opus, { value: "opus", resolvedModel: "claude-opus-5-7" }],
-    [{ value: "claude-opus-5-6\nPRIVATE" }],
-  ]) {
-    const state = {};
-    await assert.rejects(collect(mock([builtin], events(), state, rows), { models: true }, {}));
-    assert.deepEqual(state, { closed: true, models: true });
-  }
-  const state = {};
-  await assert.rejects(collect(mock([builtin], events(), state), { models: true, dual: true }, {}));
-  assert.deepEqual(state, { closed: true });
-});
-
 test("send only the negotiated built-in command and retain just mapped limits", async () => {
   const state = {};
   const sample = await collect(mock([builtin], events(), state), { fable: true }, {});
@@ -251,6 +403,9 @@ test("what the aliases stand for comes along when Spool asks, and never costs th
       supportedEffortLevels: ["low", "max"],
     },
     { value: "claude-haiku-5-5" },
+    { value: "haiku" },
+    { value: "opusplan", resolvedModel: "claude-opus-6-0" },
+    { value: "PRIVATE", resolvedModel: "claude-sonnet-9-8" },
   ];
   const options = { fable: true, names: true };
   const sample = await collect(mock([builtin], events(), {}, rows), options, {});
@@ -262,11 +417,108 @@ test("what the aliases stand for comes along when Spool asks, and never costs th
       "claude-haiku-5-5": { model: "claude-haiku-5-5", place: 1 },
     },
   });
-  for (const broken of [undefined, [], [{ value: 1 }]]) {
+  const opus = { value: "opus", resolvedModel: "claude-opus-5-6" };
+  for (const broken of [
+    undefined,
+    [],
+    [{ value: 1 }],
+    Array(257).fill(opus),
+    [{ value: "default" }],
+    [{ value: "opus", resolvedModel: "claude-opus-latest" }],
+    [{ value: "sonnet", resolvedModel: "claude-fable-5-2" }],
+    [{ value: "claude-haiku-5-5", resolvedModel: "claude-opus-5-6" }],
+    [opus, { value: "opus", resolvedModel: "claude-opus-5-7" }],
+    [{ ...opus, supportedEffortLevels: ["--print"] }],
+    [{ value: "claude-opus-5-6\nPRIVATE" }],
+  ]) {
     const plain = await collect(mock([builtin], events(), {}, broken), options, {});
     assert.equal(plain.windows.fable.remaining_bps, 9000);
     assert.ok(!("models" in plain));
   }
+});
+
+test("a full model id stays in the list beside an alias that resolves to it", async () => {
+  const rows = [
+    { value: "opus", resolvedModel: "claude-opus-5-6" },
+    { value: "claude-opus-5-6" },
+  ];
+  const sample = await collect(mock([builtin], events(), {}, rows), { names: true }, {});
+  assert.deepEqual(JSON.parse(JSON.stringify(sample.models)), {
+    claude: {
+      opus: { model: "claude-opus-5-6", place: 0 },
+      "claude-opus-5-6": { model: "claude-opus-5-6", place: 0 },
+    },
+  });
+});
+
+test("a full model list is read in one pass instead of rescanning for every model", async () => {
+  let reads = 0;
+  const rows = Array.from({ length: 256 }, (_, i) => {
+    if (i === 0) {
+      return {
+        get value() {
+          reads++;
+          return "opus";
+        },
+        resolvedModel: "claude-opus-1",
+        supportedEffortLevels: ["low"],
+      };
+    }
+    if (i === 1) {
+      return {
+        get value() {
+          reads++;
+          return "opus";
+        },
+        resolvedModel: "claude-opus-1",
+        supportedEffortLevels: ["max"],
+      };
+    }
+    const id = `claude-sonnet-${i}`;
+    return {
+      get value() {
+        reads++;
+        return id;
+      },
+      supportedEffortLevels: ["low", "high"],
+    };
+  });
+  const sample = await collect(mock([builtin], events(), {}, rows), { names: true }, {});
+  assert.equal(reads, rows.length);
+  assert.equal(Object.keys(sample.models.claude).length, 255);
+  assert.deepEqual(sample.models.claude.opus, {
+    model: "claude-opus-1",
+    place: 0,
+    efforts: ["low"],
+  });
+  assert.deepEqual(sample.models.claude["claude-sonnet-255"], {
+    model: "claude-sonnet-255",
+    place: 254,
+    efforts: ["low", "high"],
+  });
+});
+
+test("1M suffixes and skipped rows still match and check effort levels", async () => {
+  const rows = [
+    { value: "opus[1m]", resolvedModel: "claude-opus-5-6[1m]", supportedEffortLevels: ["low", "max"] },
+    { value: "claude-sonnet-5-5[1m]", supportedEffortLevels: ["low", "high"] },
+    { value: "haiku", resolvedModel: "claude-haiku-latest", supportedEffortLevels: ["low"] },
+    { value: "haiku", resolvedModel: "claude-haiku-5-5", supportedEffortLevels: ["medium", "high"] },
+  ];
+  const sample = await collect(mock([builtin], events(), {}, rows), { names: true }, {});
+  assert.deepEqual(sample.models, {
+    claude: {
+      opus: { model: "claude-opus-5-6", place: 0, efforts: ["low", "max"] },
+      "claude-sonnet-5-5": { model: "claude-sonnet-5-5", place: 1, efforts: ["low", "high"] },
+      haiku: { model: "claude-haiku-5-5", place: 2, efforts: ["medium", "high"] },
+    },
+  });
+  const broken = [
+    { value: "opus[1m]", resolvedModel: "claude-opus-5-6[1m]", supportedEffortLevels: ["--print"] },
+  ];
+  const plain = await collect(mock([builtin], events(), {}, broken), { names: true }, {});
+  assert.equal(plain.windows["claude-week"].remaining_bps, 3998);
+  assert.ok(!("models" in plain));
 });
 
 test("a late result does not make the usage report look newer", async (t) => {
@@ -451,6 +703,25 @@ test("an unexpected session window blocks the weekly profile, dual requires both
   assert.throws(() => observation(report(), { dual: true }, 1));
   assert.throws(() => observation(two, { dual: true, fable: true }, 1));
   assert.equal(observation(two, { dual: true }, 1).windows["claude-short"].remaining_bps, 0);
+});
+
+test("validate all limits before advising a switch to claude-cli-dual", () => {
+  assert.throws(
+    () => observation(report([short, week]), {}, 1),
+    (err) => err.constructor.name === "Told" && /claude-cli-dual/.test(err.message),
+  );
+  for (const limits of [
+    [short],
+    [short, { ...week, kind: "other" }],
+    [short, { ...week, percent: 101 }],
+    [week, { ...short, resets_at: "1970-01-01T00:00:00Z" }],
+    [week, short, short],
+  ]) {
+    assert.throws(
+      () => observation(report(limits), {}, 1),
+      (err) => err.constructor === Error,
+    );
+  }
 });
 
 function weeklyReading(fields, now = 1) {

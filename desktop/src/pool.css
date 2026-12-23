@@ -37,7 +37,7 @@
 .account.plain{grid-template-rows:18px}
 .poolList .moving{border-radius:9px}
 /* Every limit in a line of its own, below the name and in the same columns. */
-.account.full{height:auto;padding:4px;grid-template-rows:18px;grid-auto-rows:auto;row-gap:2px}
+.account.full,.account.full.part{height:auto;padding:4px;grid-template-rows:18px;grid-auto-rows:auto;row-gap:2px}
 .line{grid-column:2/-1;display:grid;grid-template:16px 6px/minmax(0,1fr) auto minmax(37px,auto);align-items:center;column-gap:4px;margin-left:4px}
 .line>span:first-child{overflow:hidden;text-overflow:ellipsis;text-align:left}
 .line>:is(em,time){text-align:right;font-style:normal}
@@ -55,12 +55,18 @@
 .account>em{grid-column:4/-1}
 .account>.help{color:var(--brand)}
 .account:hover>.help{text-decoration:underline}
+/* A share or a session goes below the name, so the number and time stay as they are. */
+.account.part{height:auto;padding:2px 4px;grid-template-rows:18px auto 6px}
+.account.part.plain{grid-template-rows:18px auto}
+.account>.may{grid-column:2/-1;grid-row:2;display:flex;flex-wrap:wrap;column-gap:8px;margin-left:4px;text-align:left;color:var(--quiet)}
+.account.full>.may{grid-row:auto}
 /* A persistent agent: whether it is there, and what is left where it has a limit. */
 .mate>.share{grid-column:4/-1}
 .mate.working>:is(small,em){color:var(--good)}
 .mate.waits>em{color:var(--warn)}
 /* What is left of the limit to watch, and thinner below it that of the other one. */
 .threads{grid-area:2/2/3/-1;align-self:start;display:grid;gap:1px;margin-left:4px;--thread-width:3px}
+.account.part>.threads{grid-area:3/2/4/-1}
 .threads .strand+.strand{--thread-width:2px}
 .poolMore{flex:none;display:flex;align-items:center;justify-content:flex-start;gap:12px;height:28px;padding:0 4px 0 11px;border-radius:9px;font-size:12px;font-weight:550;color:var(--soft)}
 .poolMore:hover{background:var(--hover)}
@@ -69,13 +75,14 @@
   .rail .pool{margin-top:8px}
   .poolList section+section{margin-top:4px}
   .account{height:26px}
+  .account.part{height:auto}
 }
 
 /* What is left is as long as its share. What is used shows through behind it. */
 .strand{position:relative;height:var(--thread-width,4px)}
 .strand::before,.strand i{position:absolute;top:0;bottom:0;left:0;border-radius:3px;background:var(--thread-left)}
 .strand::before{content:"";right:0;background:var(--thread-used)}
-.strand i{width:calc(var(--left)*1%);min-width:var(--thread-width,4px);transition:width .4s cubic-bezier(.2,.7,.2,1)}
+.strand i{width:calc(var(--left)*1%);min-width:var(--thread-width,4px);transition:width var(--slow) var(--ease)}
 /* Nobody knows how much there is: only the stitches. */
 .strand.none::before{top:calc(50% - 1px);bottom:calc(50% - 1px);background:repeating-linear-gradient(90deg,var(--faint) 0 4px,var(--clear) 4px 8px);opacity:.75}
 
@@ -94,7 +101,7 @@
 .mini .poolMore{gap:0;justify-content:center;padding:0}
 .mini .account:focus-visible{outline-offset:-1px}
 .pool .ring{display:grid;place-items:center}
-.pool .ring .left{transition:stroke-dasharray .4s cubic-bezier(.2,.7,.2,1)}
+.pool .ring .left{transition:stroke-dasharray var(--slow) var(--ease)}
 .pool .ring g:not(:only-child) circle{stroke-width:2}
 .pool .ring em{position:absolute;right:-2px;top:-2px;width:16px;height:16px;border-radius:50%;background:var(--warn);color:var(--bg);font-size:12px;font-style:normal;font-weight:630;line-height:16px;text-align:center}
 

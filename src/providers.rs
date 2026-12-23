@@ -233,13 +233,34 @@ fn inspect(state: &Path, pool: &Pool, host: &str, with_cloud: bool) -> Result<Va
             cloud,
         )
     });
+    let cached = Catalog::cached(state, pool, host).ok().flatten();
+    let (devin, grok, cloud) = match &cached {
+        Some(c) => (
+            devin.filter(|d| {
+                c.devin
+                    .as_ref()
+                    .is_none_or(|p| d.observed_at >= p.observed_at)
+            }),
+            grok.filter(|d| {
+                c.grok
+                    .as_ref()
+                    .is_none_or(|p| d.observed_at >= p.observed_at)
+            }),
+            cloud.filter(|d| {
+                c.cloud
+                    .as_ref()
+                    .is_none_or(|p| d.observed_at >= p.observed_at)
+            }),
+        ),
+        None => (devin, grok, cloud),
+    };
     // An unreachable computer must not replace its last catalog with nothing.
     ensure!(
         devin.is_some() || grok.is_some() || cloud.is_some(),
         "no account reader answered"
     );
     // A reader that gave no answer keeps its last one and the time it was read.
-    let (devin, grok, cloud) = match Catalog::cached(state, pool, host).ok().flatten() {
+    let (devin, grok, cloud) = match cached {
         Some(c) => (devin.or(c.devin), grok.or(c.grok), cloud.or(c.cloud)),
         None => (devin, grok, cloud),
     };
@@ -284,7 +305,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         "cloud discovery is coordinator only"
     );
     let machines = scan(pool, state, &hosts, opts.refresh, opts.cloud);
-    let usage = meter::usage(pool, state, false, &[], &[], &[])?;
+    let usage = meter::usage(pool, state, false, &[])?;
     let mut accounts = Map::new();
     for (id, g) in &pool.groups {
         if g.billing == "local" {
@@ -296,7 +317,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
             if &r.group == id {
                 windows.extend(&r.windows);
                 workers.insert(key.clone(),json!({"enabled":!r.disabled,"host":r.host.as_deref().unwrap_or(LOCAL),
-                    "model":r.follow.as_ref().and_then(|t|t.active.as_ref()).map(|a|&a.model),
+                    "model":r.argument(|a|a=="--model"),
                     "windows":r.windows,"included_only":r.command.iter().any(|s|s=="--devin-included")}));
             }
         }

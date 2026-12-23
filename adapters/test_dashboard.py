@@ -4,6 +4,7 @@ import io
 import json
 from pathlib import Path
 import runpy
+import tracemalloc
 import unittest
 from unittest import mock
 from zoneinfo import ZoneInfo
@@ -109,6 +110,27 @@ class Dashboard(unittest.TestCase):
         result = json.loads(output.getvalue())
         self.assertEqual(result["observed_at"], NOW - 1)
         self.assertEqual(result["windows"]["main"], {"remaining_bps": 0, "reset_at": NOW})
+
+    def test_page_reader_output_never_reaches_the_observation_stream(self):
+        rows = [["This week", "100% used", "Resets Thursday 6:00 PM"]]
+
+        def capture(browser, source, account):
+            print(f"page noise: {rows[0][0]}")
+            return rows
+
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "This week=main",
+        ]
+        output = io.StringIO()
+        with mock.patch.object(D["runpy"], "run_path", return_value={"capture_dashboard": capture}), \
+                mock.patch.object(D["time"], "time", lambda: NOW), \
+                mock.patch.object(D["sys"], "argv", argv), \
+                contextlib.redirect_stdout(output):
+            D["main"]()
+        result = json.loads(output.getvalue())
+        self.assertNotIn("page noise", output.getvalue())
+        self.assertEqual(result["windows"]["main"]["remaining_bps"], 0)
 
     def test_unusable_mappings_never_capture_the_page(self):
         captures = []
@@ -238,6 +260,22 @@ class Dashboard(unittest.TestCase):
                 D["grants"](source, table, ZONE, NOW, "Promo")
             self.assertNotIsInstance(raised.exception, D["NoEligibleGrant"])
 
+    def test_grant_table_rows_are_scanned_once_each(self):
+        scans = 0
+
+        class Row(list):
+            def __iter__(self):
+                nonlocal scans
+                scans += 1
+                return super().__iter__()
+
+        row = Row(["Dec 1, 2029", "Active", "$40 / $40", "Jan 5, 2030"])
+        self.assertEqual(
+            D["grants"]("openai", [row], ZONE, NOW, None),
+            (10000, NOW + 3 * 86400 + 43200),
+        )
+        self.assertEqual(scans, 1)
+
     def test_command_says_when_a_readable_table_has_no_usable_grant(self):
         closed = ["Nov 1, 2029", "Inactive", "$0.00 / $120.00", "-"]
         argv = [
@@ -346,14 +384,14 @@ class Dashboard(unittest.TestCase):
 
     def test_expired_grants_must_expire_by_observation_time(self):
         active = ["Dec 1, 2029", "Active", "$54.00 / $120.00", "Jan 4, 2030"]
-        for expires in ("Dec 31, 2029", "Jan 1, 2030, 12:00 PM EST"):
+        for expires in ("-", "Dec 31, 2029", "Jan 1, 2030, 12:00 PM EST"):
             expired = ["Nov 1, 2029", "Expired", "$0.00 / $120.00", expires]
             self.assertEqual(
                 D["grants"]("openai", [expired, active], ZONE, NOW, None)[0], 4500
             )
             with self.assertRaises(D["NoEligibleGrant"]):
                 D["grants"]("openai", [expired], ZONE, NOW, None)
-        for expires in ("Jan 1, 2030, 12:01 PM EST", "Jan 5, 2030"):
+        for expires in ("unknown", "Jan 1, 2030, 12:01 PM EST", "Jan 5, 2030"): 
             expired = ["Nov 1, 2029", "Expired", "$0.00 / $120.00", expires]
             for table in ([expired], [expired, active]):
                 with self.assertRaises(ValueError) as raised:
@@ -367,7 +405,7 @@ class Dashboard(unittest.TestCase):
             "dashboard.py", "claude", "--browser", "safari",
             "--timezone", "America/New_York", "--map", "This week=main",
         ]
-        for broken in (FileNotFoundError(), SyntaxError(), {}):
+        for broken in (FileNotFoundError(), SyntaxError(), {}, {"capture_dashboard": None}):
             with self.subTest(broken=broken):
                 with mock.patch.object(D["runpy"], "run_path", side_effect=[broken]), \
                         mock.patch.object(D["sys"], "argv", argv), \
@@ -406,3 +444,167 @@ class Dashboard(unittest.TestCase):
             D["main"]()
         self.assertEqual(raised.exception.code, 0)
         self.assertIn("credit=WINDOW", output.getvalue())
+
+    def test_claude_normalize_scans_rows_once_for_multiple_mappings(self):
+        scans = 0
+
+        class Rows(list):
+            def __iter__(self):
+                nonlocal scans
+                scans += 1
+                return super().__iter__()
+
+        rows = Rows(
+            [
+                ["This week", "36.123% used", "Resets Thursday 6:00 PM"],
+                ["Claude Duet credit", "$3.48 / $15 USD used", "Resets Thu 6:00 PM"],
+                ["24-hour limit", "$3.21 / $20 USD used", "Resets at 9:08 AM"],
+            ]
+        )
+        result = D["normalize"](
+            "claude",
+            rows,
+            ZONE,
+            NOW,
+            ["This week=main", "Claude Duet credit=duet", "24-hour limit=day"],
+        )
+        self.assertEqual(set(result["windows"]), {"main", "duet", "day"})
+        self.assertEqual(scans, 1)
+
+    def test_invalid_command_names_the_failing_option(self):
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        zone = ["--timezone", "America/New_York"]
+        for source, options, expected in (
+            ("claude", ["--timezone", "America/Nowhere", "--map", "This week=main"], "--timezone 'America/Nowhere'"),
+            ("claude", [*zone, "--map", "This week"], "--map must use unique LABEL=WINDOW pairs"),
+            ("claude", [*zone], "required: --map"),
+            ("claude", [*zone, "--map", "This week=main", "--unknown"], "unrecognized arguments: --unknown"),
+            ("openai", [*zone, "--map", "credit=grant"], "--account is required"),
+            ("anthropic", [*zone, "--map", "credit=grant", "--account", "Example"], "--grant is required"),
+        ):
+            argv = ["dashboard.py", source, "--browser", "safari", *options]
+            with self.subTest(source=source, options=options):
+                with mock.patch.object(D["sys"], "argv", argv), \
+                        self.assertRaises(SystemExit) as raised:
+                    run(path, run_name="__main__")
+                self.assertIn(expected, raised.exception.code)
+
+    def test_invalid_command_escapes_control_characters_in_error_output(self):
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "This week=main",
+            "--bad\nforged\x1b[31m",
+        ]
+        with mock.patch.object(D["sys"], "argv", argv), \
+                self.assertRaises(SystemExit) as raised:
+            run(path, run_name="__main__")
+        self.assertTrue(raised.exception.code.isprintable())
+        self.assertNotIn("\n", raised.exception.code)
+        self.assertNotIn("\x1b", raised.exception.code)
+        self.assertIn("--bad\\nforged\\x1b[31m", raised.exception.code)
+
+    def test_destinations_checks_unique_windows_without_linear_scans(self):
+        comparisons = 0
+
+        class Counted(str):
+            def __eq__(self, other):
+                nonlocal comparisons
+                comparisons += 1
+                return super().__eq__(other)
+
+            __hash__ = str.__hash__
+
+        class Mapping(str):
+            def split(self, sep=None, maxsplit=-1):
+                key, dest = super().split(sep, maxsplit)
+                return [key, Counted(dest)]
+
+        mappings = [Mapping(f"Meter {i}=win_{i}") for i in range(50)]
+        result = D["destinations"]("claude", mappings)
+        self.assertEqual(len(result), 50)
+        self.assertLessEqual(comparisons, 5)
+        with self.assertRaises(ValueError):
+            D["destinations"]("claude", ["Meter 1=same", "Meter 2=same"])
+
+    def test_claude_malformed_rows_raise_value_error(self):
+        valid = ["This week", "0% used", "Resets Thursday 6:00 PM"]
+        for rows in (
+            [[]],
+            [[], valid],
+            [[["This week"], "0% used", "Resets Thursday 6:00 PM"]],
+            ["abc"],
+        ):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                D["normalize"]("claude", rows, ZONE, NOW, ["This week=main"])
+
+    def test_grok_malformed_rows_raise_value_error(self):
+        for rows in (
+            {"weekly": 1},
+            [None],
+            [["weekly", None, "Resets Jan 7, 2030 (UTC)"]],
+            [["weekly", "1% used", None]],
+            ["abc"],
+        ):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                D["normalize"]("grok", rows, ZONE, NOW, ["weekly=plan"])
+
+    def test_claude_non_string_meter_cells_raise_value_error(self):
+        for rows in (
+            [["This week", None, "Resets Thursday 6:00 PM"]],
+            [["This week", "0% used", None]],
+            123,
+        ):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                D["normalize"]("claude", rows, ZONE, NOW, ["This week=main"])
+
+    def test_map_error_and_help_say_what_a_window_may_contain(self):
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari", "--timezone",
+            "America/New_York", "--map", "This week=claude.main",
+        ]
+        with mock.patch.object(D["sys"], "argv", argv), \
+                self.assertRaises(SystemExit) as raised:
+            run(path, run_name="__main__")
+        self.assertIn("1-96 letters, digits, '_' or '-'", raised.exception.code)
+        self.assertNotIn("Check the focused page", raised.exception.code)
+        output = io.StringIO()
+        with mock.patch.object(D["sys"], "argv", ["dashboard.py", "--help"]), \
+                contextlib.redirect_stdout(output), \
+                self.assertRaises(SystemExit):
+            D["main"]()
+        self.assertIn("1-96letters,digits,'_'or'-'", "".join(output.getvalue().split()))
+
+    def test_claude_normalize_only_indexes_mapped_meters(self):
+        rows = [["This week", "0% used", "Resets Thursday 6:00 PM"]] + [
+            [f"Unused meter {i}", "0% used", "Resets Thursday 6:00 PM"]
+            for i in range(1000)
+        ]
+        D["normalize"]("claude", rows[:1], ZONE, NOW, ["This week=main"])
+        was_tracing = tracemalloc.is_tracing()
+        if not was_tracing:
+            tracemalloc.start()
+        try:
+            tracemalloc.reset_peak()
+            before, _ = tracemalloc.get_traced_memory()
+            result = D["normalize"]("claude", rows, ZONE, NOW, ["This week=main"])
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            if not was_tracing:
+                tracemalloc.stop()
+        self.assertEqual(result["windows"]["main"]["remaining_bps"], 10000)
+        self.assertLess(peak - before, 10000)
+
+    def test_destinations_malformed_mappings_raise_value_error(self):
+        for mappings in (123, "This week=main", [None], ["This week=main", 1]):
+            with self.subTest(mappings=mappings), self.assertRaises(ValueError):
+                D["destinations"]("claude", mappings)
+
+    def test_destinations_rejects_unknown_sources(self):
+        for source in ("unknown", "", None):
+            with self.subTest(source=source), self.assertRaises(ValueError):
+                D["destinations"](source, ["credit=main"])

@@ -13,6 +13,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(crate) const CONSOLE: &str = "claude-console";
+
 #[derive(clap::Args, Default)]
 pub struct Options {
     #[arg(default_value = "spool-home")]
@@ -43,16 +45,16 @@ pub struct Options {
     /// Git repository that connected agents without --track work in, in a copy of it.
     #[arg(long, requires = "connect", value_name = "PATH")]
     project: Option<PathBuf>,
-    /// Follow signed-in Claude, Codex, Antigravity and included Devin channels after qualification.
-    #[arg(long, requires = "connect")]
-    follow_models: bool,
+    /// Let agents work that may cost money, where Spool cannot see who pays. Without it, a terminal asks.
+    #[arg(long, requires = "project")]
+    may_cost_money: bool,
     /// Pin the model covered by your Z.ai Coding Plan. Required for --connect glm.
     #[arg(long, requires = "connect", value_name = "MODEL")]
     glm_model: Option<String>,
     /// Pin an API model covered by the scoped OpenAI organization grant.
     #[arg(long, requires = "connect", value_name = "MODEL")]
     openai_model: Option<String>,
-    /// Pin an API model covered by the scoped Anthropic workspace grant.
+    /// Pin a model covered by the Anthropic organization grant.
     #[arg(long, requires = "connect", value_name = "MODEL")]
     anthropic_model: Option<String>,
     /// Absolute, empty folder already trusted by Devin. Required for --connect devin.
@@ -61,8 +63,13 @@ pub struct Options {
     /// Use a metered Devin model instead of requiring included SWE High.
     #[arg(long, requires = "devin_workspace", value_name = "UID")]
     devin_model: Option<String>,
-    /// Qualify an exact non-SWE UID only while the signed-in CLI marks it Free.
-    #[arg(long, requires_all = ["devin_workspace","follow_models"], conflicts_with = "devin_model", value_name = "UID")]
+    /// Use this non-SWE UID only while the signed-in CLI marks it Free.
+    #[arg(
+        long,
+        requires = "devin_workspace",
+        conflicts_with = "devin_model",
+        value_name = "UID"
+    )]
     devin_preview: Option<String>,
     /// Ask bundled writers for exact text replacements. Readers are unchanged.
     #[arg(long)]
@@ -86,7 +93,7 @@ const CLAUDE_USAGE: [(&str, &str); 2] = [
         include_str!("../adapters/claude-usage/package-lock.json"),
     ),
 ];
-pub(crate) const SOURCE: &str = "def free_slots(total, busy):\n    return max(0, total + busy)\n";
+const SOURCE: &str = "def free_slots(total, busy):\n    return max(0, total + busy)\n";
 // Compare bytes instead of importing a model's proposed Python program.
 pub(crate) const CHECK: &str = r#"from pathlib import Path
 
@@ -219,7 +226,7 @@ fn starter_pool(
             id.into(),
             Resource {
                 target: None,
-                follow: None,
+                _follow: (),
                 windows: vec![],
                 group: group.into(),
                 command,
@@ -390,7 +397,7 @@ fn starter_pool(
     }
     Pool {
         version: 1,
-        model_sources: Map::new(),
+        _model_sources: (),
         windows: Map::new(),
         collectors: Map::new(),
         groups,
@@ -493,6 +500,155 @@ fn create_private(dir: &Path) -> std::io::Result<()> {
     builder.create(dir)
 }
 
+fn console_worker(pool: &mut Pool, worker: [&str; 2], folder: &Path, model: &str) -> Result<()> {
+    ensure!(cfg!(unix), "Claude Console sign-in needs macOS or Linux");
+    ensure!(
+        crate::providers::public_id(model)
+            && model
+                .strip_prefix("claude-")
+                .is_some_and(|id| { id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric) })
+            && pinned(model),
+        "pin an exact claude- model for {CONSOLE}"
+    );
+    ensure!(
+        !pool.resources.contains_key(CONSOLE) && !pool.actions.contains_key(CONSOLE),
+        "{CONSOLE} is already in the pool"
+    );
+    let folder = folder.to_str().context("expected a UTF-8 sign-in folder")?;
+    let group = pool.groups.entry("anthropic".into()).or_insert(Group {
+        name: None,
+        windows: vec![],
+        slots: 1,
+        limit: 5,
+        billing: "credit".into(),
+        expires_at: None,
+        spare: None,
+        shared: false,
+    });
+    ensure!(group.billing == "credit", "anthropic needs credit billing");
+    if group.windows.is_empty() {
+        group.windows.push("anthropic-grant".into());
+    }
+    if group.windows.iter().any(|id| id == "anthropic-grant") {
+        pool.windows
+            .entry("anthropic-grant".into())
+            .or_insert(crate::quota::Window::Observed {
+                limit: 100,
+                max_age_seconds: 300,
+                estimate: false,
+            });
+    }
+    ensure!(
+        pool.groups["anthropic"].windows.iter().any(|id| {
+            crate::meter::is_observed(pool, id)
+                && !crate::meter::collected(pool, id)
+                && crate::holdings::is_credit(pool, id)
+        }),
+        "anthropic needs a credit window you can enter"
+    );
+    let [python, script] = worker;
+    pool.resources.insert(
+        CONSOLE.into(),
+        Resource {
+            target: None,
+            _follow: (),
+            windows: vec![],
+            group: "anthropic".into(),
+            command: [
+                python,
+                "-I",
+                script,
+                "claude",
+                "--console",
+                folder,
+                "--model",
+                model,
+                "--allow-remote",
+                "--replace",
+            ]
+            .map(String::from)
+            .to_vec(),
+            env: vec!["HOME".into()],
+            units: 1,
+            context_bytes: 65_536,
+            host: None,
+            capabilities: vec!["python".into()],
+            apps: vec![],
+            probe: true,
+            disabled: false,
+            pick: None,
+        },
+    );
+    pool.actions.insert(
+        CONSOLE.into(),
+        Action {
+            max_attempts: None,
+            readers: vec![],
+            writer: CONSOLE.into(),
+        },
+    );
+    Ok(())
+}
+
+fn console_folder(state: &Path) -> Result<PathBuf> {
+    match fs::symlink_metadata(state) {
+        Ok(info) => ensure!(info.is_dir(), "expected a real .spool directory"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => create_private(state)?,
+        Err(error) => return Err(error.into()),
+    }
+    let folder = state.join(CONSOLE);
+    create_private(&folder).context("Claude Console needs a new sign-in folder")?;
+    Ok(folder)
+}
+
+pub(crate) fn add_console(path: &Path, state: &Path, mut pool: Pool, model: &str) -> Result<Value> {
+    let mut commands = pool
+        .resources
+        .values()
+        .filter(|worker| worker.host.is_none());
+    let [python, script] = commands
+        .find_map(|worker| match worker.command.as_slice() {
+            [python, isolate, script, ..]
+                if isolate == "-I"
+                    && Path::new(script).is_absolute()
+                    && Path::new(script)
+                        .file_name()
+                        .is_some_and(|name| name == "worker.py") =>
+            {
+                Some([python.clone(), script.clone()])
+            }
+            _ => None,
+        })
+        .context("the pool has no worker.py of this computer")?;
+    console_worker(&mut pool, [&python, &script], &state.join(CONSOLE), model)?;
+    pool.validate()?;
+    let mut original: Value = crate::spec::read(path)?;
+    let configured = pool.file()?;
+    for (part, id) in [
+        ("groups", "anthropic"),
+        ("windows", "anthropic-grant"),
+        ("resources", CONSOLE),
+        ("actions", CONSOLE),
+    ] {
+        if original[part].get(id).is_none()
+            && let Some(value) = configured[part].get(id)
+        {
+            original[part][id] = value.clone();
+        } else if part == "groups"
+            && original[part][id]["windows"] != configured[part][id]["windows"]
+        {
+            original[part][id]["windows"] = configured[part][id]["windows"].clone();
+        }
+    }
+    let folder = console_folder(state)?;
+    if let Err(error) = save(path, &original) {
+        let _ = fs::remove_dir(folder);
+        return Err(error);
+    }
+    Ok(json!({"connected":[CONSOLE],"pool":path,"contacted":false,
+        "summary":"Run `spool access --sign-in claude-console`, then enter the credit. Restart any running shift."}))
+}
+
 struct KitCleanup {
     path: PathBuf,
     armed: bool,
@@ -537,7 +693,7 @@ fn setup_steps<'a>(root: &'a Path, pool: &'a Pool, connected: bool) -> Vec<Step<
             vec![],
         );
     }
-    if !pool.groups["devin"].windows.is_empty() {
+    if !pool.groups["devin"].windows.is_empty() && !pool.collectors.contains_key("devin") {
         let plan = if pool.windows.contains_key("devin-pro-day") {
             "pro"
         } else {
@@ -572,21 +728,6 @@ fn setup_steps<'a>(root: &'a Path, pool: &'a Pool, connected: bool) -> Vec<Step<
             "Ask each one how much is left now",
             vec!["spool", "usage", "--table", "--refresh"],
             pool.collectors.keys().map(String::as_str).collect(),
-        );
-    }
-    if !pool.model_sources.is_empty() {
-        let sources = || pool.model_sources.keys().map(String::as_str).collect();
-        add(
-            "discover-models",
-            "See which models each one offers",
-            vec!["spool", "models", "--refresh"],
-            sources(),
-        );
-        add(
-            "qualify-models",
-            "Try new models on one small repair",
-            vec!["spool", "models", "--qualify", "--all-in", "--live"],
-            sources(),
         );
     }
     if connected {
@@ -644,7 +785,7 @@ pub fn init(options: Options) -> Result<Value> {
         all_in,
         connect,
         project,
-        follow_models,
+        may_cost_money,
         glm_model,
         openai_model,
         anthropic_model,
@@ -677,14 +818,31 @@ pub fn init(options: Options) -> Result<Value> {
         ensure!(
             devin_workspace.is_some()
                 && devin_model.is_none()
-                && follow_models
                 && crate::providers::public_id(uid)
                 && uid.split(['-', '_', '.']).next() != Some("swe")
                 && pinned(uid),
-            "pin one non-SWE Devin preview UID with --follow-models"
+            "name one exact non-SWE model of Devin with --devin-preview"
         );
     }
-    let grants = [("openai", openai_model), ("anthropic", anthropic_model)];
+    let console = connect.iter().any(|id| id == CONSOLE);
+    ensure!(
+        !console
+            || (anthropic_model.is_some()
+                && !connect.iter().any(|id| id == "anthropic")
+                && connect.iter().filter(|id| *id == CONSOLE).count() == 1),
+        "use --connect {CONSOLE} and --anthropic-model MODEL for sign-in instead of --connect anthropic"
+    );
+    let grants = [
+        ("openai", openai_model),
+        (
+            "anthropic",
+            if console {
+                None
+            } else {
+                anthropic_model.clone()
+            },
+        ),
+    ];
     for (id, model) in &grants {
         ensure!(
             connect.iter().any(|v| v == id) == model.is_some(),
@@ -807,7 +965,7 @@ pub fn init(options: Options) -> Result<Value> {
             }
         }
         for group in pool.groups.values_mut().filter(|g| !g.windows.is_empty()) {
-            group.limit = u64::from(u32::MAX);
+            group.limit = crate::spec::unlimited();
         }
         for window in pool.windows.values_mut() {
             if let crate::quota::Window::Observed { limit, .. } = window {
@@ -827,11 +985,17 @@ pub fn init(options: Options) -> Result<Value> {
             "--project is for agents without --track"
         );
         let script = script.to_str().context("expected a UTF-8 path")?;
-        told = agents::connect(&mut pool, [PYTHON, script], project, &described)?;
+        told = agents::connect(
+            &mut pool,
+            [PYTHON, script],
+            project,
+            &described,
+            may_cost_money,
+        )?;
     }
     let own: Vec<_> = connect
         .iter()
-        .filter(|id| !described.iter().any(|agent| agent.id == **id))
+        .filter(|id| *id != CONSOLE && !described.iter().any(|agent| agent.id == **id))
         .collect();
     for &id in &own {
         let need = match id.as_str() {
@@ -888,8 +1052,13 @@ pub fn init(options: Options) -> Result<Value> {
             pool.groups.insert(r.group.clone(), group);
         }
     }
-    if follow_models {
-        crate::models::configure(&mut pool, &root)?;
+    if console {
+        console_worker(
+            &mut pool,
+            [PYTHON, script.to_str().context("expected a UTF-8 path")?],
+            &root.join(".spool").join(CONSOLE),
+            anthropic_model.as_deref().unwrap(),
+        )?;
     }
     pool.validate()?;
     let team = pool.actions.get("team");
@@ -918,6 +1087,9 @@ pub fn init(options: Options) -> Result<Value> {
         path: root.clone(),
         armed: true,
     };
+    if console {
+        console_folder(&root.join(".spool"))?;
+    }
     if claude_cli {
         create_private(&root.join("claude-usage"))?;
         for (name, content) in CLAUDE_USAGE {
@@ -926,7 +1098,6 @@ pub fn init(options: Options) -> Result<Value> {
     }
     let mut scripts = kit::SCRIPTS.to_vec();
     scripts.retain(|(name, _)| match *name {
-        kit::MODELS => follow_models,
         kit::CLAUDE => claude_cli,
         _ => true,
     });
@@ -940,7 +1111,7 @@ pub fn init(options: Options) -> Result<Value> {
     mission.snapshot(&root)?;
     mission.verifier(&root)?;
     save(&root.join("mission.json"), &mission)?;
-    save(&root.join("pool.json"), &pool)?;
+    save(&root.join("pool.json"), &pool.file()?)?;
     cleanup.armed = false;
     factories::remember(&root.join("pool.json"), &pool);
     let peer_info: Vec<_> = team
@@ -972,6 +1143,12 @@ pub fn init(options: Options) -> Result<Value> {
         write!(summary, "\n{told}")?;
     }
     write!(summary, "\n\n  {}\n", cd(&root))?;
+    if console {
+        write!(
+            summary,
+            "\nSign in to Claude Code for the organization, then enter the credit:\n  spool access --sign-in {CONSOLE}\n"
+        )?;
+    }
     for step in &steps {
         write!(summary, "\n{}:\n  {}\n", step.why, step.argv.join(" "))?;
     }

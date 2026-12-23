@@ -224,7 +224,9 @@ impl Packet {
             .ok()
             .context("could not read community case file")?;
         ensure!(input.len() as u64 <= LIMIT, "case exceeds 4096 bytes");
-        let submitted: Self = object(&input).context("expected a community case object")?;
+        // Some editors start a UTF-8 file with a byte order mark.
+        let body = input.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&input);
+        let submitted: Self = object(body).context("expected a community case object")?;
         ensure!(submitted.version == 1, "expected case version 1");
         let c = challenge(&submitted.challenge)?;
         let actual = Self::checked(c, submitted.values)?;
@@ -310,6 +312,7 @@ fn export(job: String, pool: &Path, mission: Option<PathBuf>) -> Result<Packet> 
     let edits: Map<String> = if let Some(file) = mission {
         let file = file.canonicalize().ok();
         let file = file.context("cannot find the mission")?;
+        ensure!(file.is_file(), "expected a mission file");
         let (before, after) = patch::verified(&state, &file, &job)?;
         ensure!(
             before.len() == 1 && before.values().all(|v| v == "[]\n"),
@@ -472,11 +475,10 @@ fn prepare(
 }
 
 fn demo(selected: Option<String>) -> Result<Packet> {
-    let cases = catalog()?;
     let c = match selected {
         Some(id) => challenge(&id)?,
         None => {
-            *cases
+            *catalog()?
                 .iter()
                 .min_by_key(|(_, values)| values.is_some())
                 .context("empty community catalog")?
@@ -519,7 +521,11 @@ fn check_out(out: &Option<PathBuf>) -> Result<()> {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(_) => bail!(OUTPUT_FAILED),
         }
-        ensure!(folder(path).is_dir(), OUTPUT_FAILED);
+        // A trailing separator names a directory, so no file can be saved there.
+        ensure!(
+            !path.to_string_lossy().ends_with(std::path::is_separator) && folder(path).is_dir(),
+            OUTPUT_FAILED
+        );
     }
     Ok(())
 }

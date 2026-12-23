@@ -73,6 +73,10 @@ def require(ok, reason):
         raise Stop(reason)
 
 
+def is_hex(value, length=64):
+    return isinstance(value, str) and re.fullmatch(f"[0-9a-f]{{{length}}}", value)
+
+
 def version(value):
     require(isinstance(value, str) and len(value) <= 63
             and re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", value),
@@ -108,7 +112,7 @@ def windows_host():
     return None
 
 
-def host():
+def host(kind="cli"):
     system = platform.system()
     if system == "Windows":
         try:
@@ -121,7 +125,11 @@ def host():
         return None
     if system == "Darwin":
         return MAC if arm else mac_x64_host()
-    if system == "Linux" and platform.libc_ver()[0] == "glibc":
+    if system == "Linux":
+        # Keep the release target names for older installers and managed state.
+        # The standalone CLI is static; the desktop package still needs glibc.
+        if kind == "desktop" and platform.libc_ver()[0] != "glibc":
+            return None
         return LINUX_ARM if arm else LINUX
     return None
 
@@ -219,40 +227,43 @@ def published(kind, target, tag=None, source=False):
         require(key in PARCEL["rows"], "not_sent")
         return PARCEL["rows"][key]
     wanted = tag
-    repository = api("")
-    require(repository.get("id") == REPO_ID and repository.get("full_name") == REPO
-            and repository.get("private") is False and repository.get("default_branch") == "main",
-            "unexpected_repository")
-    release = api("/releases/" + (f"tags/{wanted}" if wanted else "latest"))
-    if release is None:
-        return None
-    # A release that was withdrawn still says what somebody installed.
-    require(release["draft"] is False and (wanted or release["prerelease"] is False)
-            and release["published_at"], "not_stable")
-    tag = release["tag_name"]
-    tag_version(tag)
-    require(wanted in (None, tag), "tag_mismatch")
-    ref = api(f"/git/ref/tags/{tag}")
-    require(ref["ref"] == f"refs/tags/{tag}", "tag_mismatch")
-    obj = ref["object"]
-    if obj["type"] == "tag":
-        require(re.fullmatch("[0-9a-f]{40}", obj["sha"]), "invalid_metadata")
-        annotated = api("/git/tags/" + obj["sha"])
-        require(annotated["tag"] == tag, "tag_mismatch")
-        obj = annotated["object"]
-    require(obj["type"] == "commit" and re.fullmatch("[0-9a-f]{40}", obj["sha"]),
-            "tag_mismatch")
-    row = {"tag": tag, "sha": obj["sha"], "source": source}
-    for key, name in zip(("asset", "bundle"), names(kind, target, tag, source)):
-        items = [a for a in release["assets"] if a["name"] == name]
-        require(len(items) == 1 and items[0]["state"] == "uploaded", "asset_missing")
-        item = items[0]
-        maximum = (2 if key == "bundle" else 32 if source else 192) * MIB
-        require(type(item["size"]) is int and 0 < item["size"] <= maximum, "download_limit")
-        require(re.fullmatch("sha256:[a-f0-9]{64}", item["digest"] or ""), "digest_missing")
-        row[key] = item["digest"][7:]
-        row[key + "_size"] = item["size"]
-    return row
+    try:
+        repository = api("")
+        require(repository.get("id") == REPO_ID and repository.get("full_name") == REPO
+                and repository.get("private") is False and repository.get("default_branch") == "main",
+                "unexpected_repository")
+        release = api("/releases/" + (f"tags/{wanted}" if wanted else "latest"))
+        if release is None:
+            return None
+        # A release that was withdrawn still says what somebody installed.
+        require(release["draft"] is False and (wanted or release["prerelease"] is False)
+                and release["published_at"], "not_stable")
+        tag = release["tag_name"]
+        tag_version(tag)
+        require(wanted in (None, tag), "tag_mismatch")
+        ref = api(f"/git/ref/tags/{tag}")
+        require(ref["ref"] == f"refs/tags/{tag}", "tag_mismatch")
+        obj = ref["object"]
+        if obj["type"] == "tag":
+            require(is_hex(obj["sha"], 40), "invalid_metadata")
+            annotated = api("/git/tags/" + obj["sha"])
+            require(annotated["tag"] == tag, "tag_mismatch")
+            obj = annotated["object"]
+        require(obj["type"] == "commit" and re.fullmatch("[0-9a-f]{40}", obj["sha"]),
+                "tag_mismatch")
+        row = {"tag": tag, "sha": obj["sha"], "source": source}
+        for key, name in zip(("asset", "bundle"), names(kind, target, tag, source)):
+            items = [a for a in release["assets"] if a["name"] == name]
+            require(len(items) == 1 and items[0]["state"] == "uploaded", "asset_missing")
+            item = items[0]
+            maximum = (2 if key == "bundle" else 32 if source else 192) * MIB
+            require(type(item["size"]) is int and 0 < item["size"] <= maximum, "download_limit")
+            require(re.fullmatch("sha256:[a-f0-9]{64}", item["digest"] or ""), "digest_missing")
+            row[key] = item["digest"][7:]
+            row[key + "_size"] = item["size"]
+        return row
+    except (AttributeError, KeyError, TypeError) as error:
+        raise Stop("invalid_metadata") from error
 
 
 def regular(path):
@@ -269,7 +280,7 @@ def digest(path):
     regular(path)
     result = hashlib.sha256()
     with path.open("rb") as file:
-        for chunk in iter(lambda: file.read(128 * 1024), b""):
+        for chunk in iter(lambda: file.read(4 * MIB), b""):
             result.update(chunk)
     return result.hexdigest()
 
@@ -374,14 +385,19 @@ def verify(path, bundle, row):
         "--predicate-type", PREDICATE, "--format", "json",
     ], "attestation_failed", timeout=60)
     valid = False
-    for attestation in parse(result):
-        statement = attestation["verificationResult"]["statement"]
-        if statement["predicateType"] != PREDICATE:
-            continue
-        for subject in statement["subject"]:
-            if (subject["name"] == path.name
-                    and subject["digest"].get("sha256") == row["asset"]):
-                valid = True
+    try:
+        attestations = parse(result)
+        require(isinstance(attestations, list), "invalid_metadata")
+        for attestation in attestations:
+            statement = attestation["verificationResult"]["statement"]
+            if statement["predicateType"] != PREDICATE:
+                continue
+            for subject in statement["subject"]:
+                if (subject["name"] == path.name
+                        and subject["digest"].get("sha256") == row["asset"]):
+                    valid = True
+    except (AttributeError, KeyError, TypeError) as error:
+        raise Stop("invalid_metadata") from error
     require(valid, "subject_mismatch")
     require(digest(path) == row["asset"], "digest_mismatch")
 
@@ -521,11 +537,15 @@ def check_cli(path, target, expected):
 
 
 def check_info(data, expected):
-    info = plistlib.loads(data)
-    require(info["CFBundleIdentifier"] == "ai.ashlr.spool"
-            and info["CFBundleExecutable"] == "spool-desktop"
-            and info["CFBundlePackageType"] == "APPL"
-            and info["CFBundleShortVersionString"] == expected, "invalid_app")
+    try:
+        info = plistlib.loads(data)
+    except Exception as error:
+        raise Stop("invalid_app") from error
+    require(isinstance(info, dict)
+            and info.get("CFBundleIdentifier") == "ai.ashlr.spool"
+            and info.get("CFBundleExecutable") == "spool-desktop"
+            and info.get("CFBundlePackageType") == "APPL"
+            and info.get("CFBundleShortVersionString") == expected, "invalid_app")
 
 
 def inspect_package(path, target, expected):
@@ -539,31 +559,34 @@ def inspect_package(path, target, expected):
             _, value = execute(["/usr/bin/dpkg-deb", "--field", path, key], "invalid_deb")
             require(value.removesuffix(b"\n") in (v.encode("ascii") for v in values), "invalid_deb")
     else:
-        with zipfile.ZipFile(path) as package:
-            entries = package.infolist()
-            require(len(entries) <= 4096 and sum(i.file_size for i in entries) <= 512 * MIB,
-                    "invalid_app")
-            seen = set()
-            for entry in entries:
-                name = entry.filename
-                pieces = name.rstrip("/").split("/")
-                mode = entry.external_attr >> 16
-                kind = stat.S_IFMT(mode)
-                require(pieces[0] == "Spool.app" and "\\" not in name and ":" not in name
-                        and not {"..", ".", ""}.intersection(pieces) and name.casefold() not in seen
-                        and kind in (0, stat.S_IFREG, stat.S_IFDIR)
-                        # ditto restores these modes. No other user may change or borrow the app.
-                        and not mode & 0o6022, "invalid_app")
-                seen.add(name.casefold())
-            required = ["Spool.app/Contents/Info.plist", "Spool.app/Contents/MacOS/spool",
-                        "Spool.app/Contents/MacOS/spool-desktop"]
-            require(set(required) <= set(package.namelist()), "invalid_app")
-            metadata = package.getinfo(required[0])
-            require(metadata.file_size < MIB, "invalid_app")
-            check_info(package.read(metadata), expected)
-            for name in required[1:]:
-                with package.open(name) as stream:
-                    check_header(stream, target, package.getinfo(name).file_size)
+        try:
+            with zipfile.ZipFile(path) as package:
+                entries = package.infolist()
+                require(len(entries) <= 4096 and sum(i.file_size for i in entries) <= 512 * MIB,
+                        "invalid_app")
+                seen = set()
+                for entry in entries:
+                    name = entry.filename
+                    pieces = name.rstrip("/").split("/")
+                    mode = entry.external_attr >> 16
+                    kind = stat.S_IFMT(mode)
+                    require(pieces[0] == "Spool.app" and "\\" not in name and ":" not in name
+                            and not {"..", ".", ""}.intersection(pieces) and name.casefold() not in seen
+                            and kind in (0, stat.S_IFREG, stat.S_IFDIR)
+                            # ditto restores these modes. No other user may change or borrow the app.
+                            and not mode & 0o6022, "invalid_app")
+                    seen.add(name.casefold())
+                required = ["Spool.app/Contents/Info.plist", "Spool.app/Contents/MacOS/spool",
+                            "Spool.app/Contents/MacOS/spool-desktop"]
+                require(set(required) <= set(package.namelist()), "invalid_app")
+                metadata = package.getinfo(required[0])
+                require(metadata.file_size < MIB, "invalid_app")
+                check_info(package.read(metadata), expected)
+                for name in required[1:]:
+                    with package.open(name) as stream:
+                        check_header(stream, target, package.getinfo(name).file_size)
+        except zipfile.BadZipFile as error:
+            raise Stop("invalid_app") from error
 
 
 def processes():
@@ -784,34 +807,26 @@ class Installer:
                 tag_version(row["tag"])
                 adopted = row.get("adopted", False)
                 source = row.get("source", False)
-                require(type(adopted) is bool and type(source) is bool
-                        and re.fullmatch("[0-9a-f]{32}", row["slot"])
+                require(type(adopted) is bool and type(source) is bool and is_hex(row["slot"], 32)
                         and type(row["asset_size"]) is int and 0 < row["asset_size"] <= 192 * MIB
-                        and re.fullmatch("[0-9a-f]{64}", row["asset"])
-                        and (key == "staged" or re.fullmatch("[0-9a-f]{64}", row["payload"])),
-                        "invalid_state")
+                        and is_hex(row["asset"]) and (key == "staged" or is_hex(row["payload"])), "invalid_state")
                 if self.kind == "desktop" and key != "staged":
-                    require(all(re.fullmatch("[0-9a-f]{64}", row[f])
-                                for f in ("engine_sha256", "desktop_sha256")), "invalid_state")
+                    require(is_hex(row["engine_sha256"]) and is_hex(row["desktop_sha256"]), "invalid_state")
                 if adopted:
                     require(not source and key != "staged" and self.destination and row["local"] == row["asset"]
                             and "sha" not in row and "bundle" not in row, "invalid_state")
                     continue
-                require(re.fullmatch("[0-9a-f]{40}", row["sha"])
-                        and type(row["bundle_size"]) is int and 0 < row["bundle_size"] <= 2 * MIB
-                        and re.fullmatch("[0-9a-f]{64}", row["bundle"]), "invalid_state")
+                require(is_hex(row["sha"], 40) and is_hex(row["bundle"])
+                        and type(row["bundle_size"]) is int and 0 < row["bundle_size"] <= 2 * MIB, "invalid_state")
                 if source:
-                    require(self.kind == "desktop" and self.target == MAC
-                            and re.fullmatch("[0-9a-f]{64}", row["local"]), "invalid_state")
+                    require(self.kind == "desktop" and self.target == MAC and is_hex(row["local"]), "invalid_state")
             pending = data["pending"]
             if pending is not None:
                 require(isinstance(pending, dict) and self.destination
-                        and re.fullmatch("[0-9a-f]{32}", pending["slot"])
-                        and re.fullmatch("[0-9a-f]{64}", pending["payload"]), "invalid_state")
+                        and is_hex(pending["slot"], 32) and is_hex(pending["payload"]), "invalid_state")
                 if "local_slot" in pending:
                     require((not data["installed"] or data["installed"].get("adopted"))
-                            and re.fullmatch("[0-9a-f]{32}", pending["local_slot"])
-                            and re.fullmatch("[0-9a-f]{64}", pending["local_asset"]), "invalid_state")
+                            and is_hex(pending["local_slot"], 32) and is_hex(pending["local_asset"]), "invalid_state")
         except (KeyError, TypeError) as error:
             raise Stop("invalid_state") from error
         require(data["target"] == self.target, "other_computer")
@@ -975,8 +990,7 @@ class Installer:
                 require(not in_use(path), "desktop_running")
             require(local_payload(path, app) == replace, "destination_changed")
         existing = self.tree(path.parent) and exists(path)
-        require(running and checksum and re.fullmatch("[0-9a-f]{64}", checksum),
-                "missing_executable_identity")
+        require(running and is_hex(checksum), "missing_executable_identity")
         binary = Path(running)
         require(binary.is_absolute() and binary.resolve(strict=True) == binary
                 and digest(binary) == checksum, "identity_mismatch")
@@ -1149,8 +1163,7 @@ class Installer:
             else:
                 shutil.copy2(asset, candidate)
                 candidate.chmod(0o700)
-                with candidate.open("r+b") as file:
-                    os.fsync(file.fileno())
+                sync_file(candidate)
                 require(digest(candidate) == row["asset"], "digest_mismatch")
                 if old:
                     os.link(path, folder / "previous")
@@ -1225,8 +1238,7 @@ class Installer:
         require(not source or action == "install", "invalid_arguments")
         require(not (checksum or desktop_checksum) or action in ("adopt", "replace-local"), "invalid_arguments")
         if action == "replace-local":
-            require(isinstance(expect_installed, str) and re.fullmatch("[0-9a-f]{64}", expect_installed),
-                    "invalid_arguments")
+            require(is_hex(expect_installed), "invalid_arguments")
             require(self.destination and self.target in DESKTOP, "unsupported_platform")
         else:
             require(expect_installed is None, "invalid_arguments")
@@ -1306,9 +1318,9 @@ def here(kind, path, target):
     """The version of the Spool at this place. None for anything else."""
     with contextlib.suppress(Exception):
         if kind == "desktop" and target in MAC_CPU:
-            info = plistlib.loads((path / "Contents/Info.plist").read_bytes())
-            found = info["CFBundleShortVersionString"]
-            check_info((path / "Contents/Info.plist").read_bytes(), found)
+            data = (path / "Contents/Info.plist").read_bytes()
+            found = plistlib.loads(data)["CFBundleShortVersionString"]
+            check_info(data, found)
         else:
             path = path.with_name("spool" + path.suffix) if kind == "desktop" else path
             check_binary(path, target)
@@ -1435,6 +1447,7 @@ class Keeper:
             return {"version": 1, "status": "off" if off else "unsupported", "target": self.target, "places": []}
         self.load()
         places = []
+        working = None
         for path, kind in self.places():
             found = here(kind, path, self.target)
             if found is None:
@@ -1443,15 +1456,20 @@ class Keeper:
             with contextlib.suppress(Stop):
                 app.load()
             old = self.data["places"].get(str(path), {})
-            own = old.get("own") == (digest(path) if path.is_file() else fingerprint(path))
+            own = bool(old.get("own")) and old["own"] == (digest(path) if path.is_file() else fingerprint(path))
             row = {key: old[key] for key in ("reason", "to") if old.get(key)} if old.get("version") == found else {}
             state = "own" if own else old.get("state", "current") if row else "current"
             staged = app.state["staged"]
+            busy = in_use(path)
+            if not busy:
+                if working is None:
+                    working = self.works()
+                busy = working
             places.append({
                 **row, "kind": kind, "version": found, "state": state,
                 "behind": version(found) < version(current) and not own and not (
                     row.get("to") == current and state in ("failed", "manual", "held")),
-                "known": app.managed, "busy": in_use(path) or self.works(),
+                "known": app.managed, "busy": busy,
                 "staged": bool(staged and staged["tag"] == "v" + current)})
         return {"version": 1, "status": "busy" if worker_active() else "ready", "target": self.target, "places": places}
 
@@ -1513,7 +1531,9 @@ class Keeper:
                 return self.report("not_due")
             if when in ("now", "check"):
                 for row in places.values():
+                    # Its day begins again, too, or the next pass would forget what follows.
                     row.pop("tries", None)
+                    row.pop("since", None)
                 self.data.update(held=None, held_for=None)
             # GitHub is asked again before every exchange, but not twice in a row.
             asked = 0 <= now - self.data.get("checked_at", 0) < 900
@@ -1545,8 +1565,12 @@ class Keeper:
 
     def ask(self, now):
         row = published("cli", self.target)
+        notes = PARCEL.get("notes") if PARCEL else changes("latest")
+        require(isinstance(notes, list) and len(notes) <= 40
+                and all(isinstance(line, str) and len(line) <= 200
+                        and all(c.isprintable() for c in line) for line in notes), "invalid_metadata")
         self.save(checked_at=now, latest=row["tag"][1:] if row else None,
-                  notes=PARCEL["notes"] if PARCEL else changes("latest"))
+                  notes=notes)
 
     def visit(self, kind, path, now):
         """Bring one program up to date, as far as nobody is in its way."""
@@ -1586,7 +1610,11 @@ class Keeper:
         latest = self.data.get("latest")
         if latest and version(latest) > version(row["version"]):
             same = old if old.get("to") == latest else {}
-            row.update(to=latest, since=same.get("since", now), tries=same.get("tries", 0))
+            since = same.get("since", now)
+            tries = same.get("tries", 0)
+            if tries >= 2 and now - since >= 86400:
+                since, tries = now, 0
+            row.update(to=latest, since=since, tries=tries)
 
     def exact(self, app, path, found):
         """Whether a release brought this, so that the next one may replace it."""
@@ -1772,9 +1800,15 @@ def receive(folder):
     """The other end of `pack`: one line of JSON, then each of the files."""
     global PARCEL
     parcel = parse(sys.stdin.buffer.readline())
-    require(shutil.disk_usage(folder).free > 2 * sum(size for _, size in parcel["files"]) + 256 * MIB, "disk_full")
-    for name, size in parcel["files"]:
-        require(re.fullmatch("[A-Za-z0-9._-]+", name), "invalid_metadata")
+    files = parcel.get("files") if isinstance(parcel, dict) else None
+    require(isinstance(files, list) and len(files) <= 32, "invalid_metadata")
+    for item in files:
+        require(isinstance(item, list) and len(item) == 2
+                and isinstance(item[0], str) and item[0] not in (".", "..")
+                and re.fullmatch("[A-Za-z0-9._-]+", item[0])
+                and type(item[1]) is int and 0 < item[1] <= 192 * MIB, "invalid_metadata")
+    require(shutil.disk_usage(folder).free > 2 * sum(size for _, size in files) + 256 * MIB, "disk_full")
+    for name, size in files:
         with (folder / name).open("xb") as file:
             while size:
                 chunk = sys.stdin.buffer.read(min(size, MIB))
@@ -1834,7 +1868,7 @@ def main():
                 return keeper.run("sent")
         require(args.kind, "invalid_arguments")
         place = keeper.place(args.kind) if args.action in ("status", "rollback", "recover") else None
-        app = Installer(home, args.kind, host(), args.current, place)
+        app = Installer(home, args.kind, host(args.kind), args.current, place)
         return app.run(args.action, args.tag, source=args.source, running=args.running_cli,
                        checksum=args.running_sha256, desktop_checksum=args.desktop_sha256,
                        expect_installed=args.expect_installed, failed=args.failed)

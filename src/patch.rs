@@ -22,6 +22,9 @@ fn git(cwd: &Path, args: &[&str], input: &[u8]) -> Result<Output> {
         "--git-dir=/dev/null".into(),
         "-c".into(),
         "core.autocrlf=false".into(),
+        // The user's own attributes file must not change the patch either.
+        "-c".into(),
+        "core.attributesFile=/dev/null".into(),
     ];
     argv.extend(args.iter().map(|s| s.to_string()));
     invoke_git(&argv, cwd, input, 15_000, 8 * MAX)
@@ -103,7 +106,7 @@ fn inputs(mission_path: &Path, expected: &str) -> Result<(Mission, Map<String>)>
             .symlink_metadata()
             .context(changed)?
             .is_dir(),
-        "invalid mission root"
+        changed
     );
     for file in &mission.verify_files {
         regular(&base.join(file)).context(changed)?;
@@ -164,14 +167,16 @@ fn with_verified<T>(
     let lock = dir.join("lock");
     regular(&lock)?;
     let guard = fs::File::open(lock)?;
-    share(&guard).context("run is busy")?;
+    share(&guard).context("run is busy; wait for it to finish, then try again")?;
     let path = dir.join("record.json");
-    regular(&path)?;
-    let rec: Record = read(&path)?;
+    let unreadable =
+        "run record is missing or unreadable; restore record.json or run again with a new --id";
+    regular(&path).context(unreadable)?;
+    let rec: Record = read(&path).context(unreadable)?;
     ensure!(rec.id == id, "expected a run record with matching ID");
     ensure!(
         rec.status == "verified",
-        "expected a verified run, but its status is {}",
+        "expected a verified run, but its status is {}; run again with a new --id",
         rec.status
     );
 
@@ -203,7 +208,12 @@ fn candidate(rec: &Record, mission: &Mission, before: &Map<String>) -> Result<Ma
         .candidate_sha256
         .as_deref()
         .context("missing candidate digest")?;
-    let check = rec.events.last().context("missing check")?;
+    let check = rec
+        .events
+        .iter()
+        .rev()
+        .find(|event| event["event"] == "check")
+        .context("missing check")?;
     ensure!(
         check["run"] == id
             && check["event"] == "check"

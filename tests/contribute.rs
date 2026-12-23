@@ -46,6 +46,10 @@ elif args[0] == "api":
                           permissions=dict(push=mode == "may-write"))))
 elif args[:2] == ["repo", "clone"]:
     subprocess.run(["git", "clone", str(root / "remote.git"), args[3]], check=True)
+elif args[:2] == ["pr", "list"] and "merged" in args:
+    print(json.dumps(state["merged"]))
+elif args[:2] == ["pr", "view"]:
+    print(json.dumps(dict(state=state["became"])))
 elif args[:2] == ["pr", "list"]:
     late = []
     if (root / "workers").exists():
@@ -55,10 +59,13 @@ elif args[:2] == ["pr", "list"]:
             late = [dict(headRefName="spool/issue-9", author=dict(login="another-agent"))]
     print(json.dumps(state.get("open", []) + late))
 elif args[:2] == ["issue", "list"]:
+    issues = state.get("issues", [])
+    if isinstance(issues, dict):
+        issues = issues.get(args[args.index("--repo") + 1], [])
     print(json.dumps([
         dict(number=n, title="A\u200b title @not-a-person", body=state.get("body", "PRIVATE_TASK #999"),
              comments=state.get("comments", {}).get(str(n), []))
-        for n in state.get("issues", [])]))
+        for n in issues]))
 elif args[:2] == ["issue", "comment"]:
     print(comment("operator", int(args[2]), 70)["url"])
 elif args[:2] == ["issue", "view"]:
@@ -139,6 +146,8 @@ assert "GH_TOKEN" not in os.environ and "GITHUB_TOKEN" not in os.environ
 if "--probe" in sys.argv:
     print(json.dumps(dict(version=1, state="available", evidence="worker_ready")))
     sys.exit(0)
+with (root / "argv").open("a") as log:
+    print(json.dumps(sys.argv), file=log)
 task = json.load(sys.stdin)
 if "slots.py" in task["files"]:
     print(json.dumps(dict(brief="", edits={"slots.py": task["files"]["slots.py"].replace("total + busy", "total - busy")})))
@@ -157,6 +166,8 @@ else:
 with (root / "workers").open("a") as log:
     print("asked", file=log)
 asked = len((root / "workers").read_text().splitlines())
+if mode == "taken-back":
+    (root / ".spool/leftovers.json").unlink()
 if mode == "worker-fails":
     sys.exit(1)
 if mode == "hangs":
@@ -302,6 +313,40 @@ impl Lab {
             .unwrap();
         let _ = process.stdin.take().unwrap().write_all(reply.as_bytes());
         process.wait_with_output().unwrap()
+    }
+
+    /// What `--weekly` keeps for the rounds, which `spool service` begins.
+    fn yes(&self, projects: &[&str]) {
+        let dir = self.dir();
+        let check = json!([
+            "python3",
+            "-I",
+            dir.join("check.py"),
+            dir,
+            "--private-check-arg"
+        ]);
+        let yes = json!({"version":1,"projects":projects,"label":"agent ready","accounts":["here"],
+            "most":50,"open":3,"no_numbers":false,"check":check,"since":0});
+        fs::create_dir_all(dir.join(".spool")).unwrap();
+        fs::write(dir.join(".spool/leftovers.json"), yes.to_string()).unwrap();
+    }
+
+    fn round(&self, scenario: Value) -> Value {
+        report(&self.invoke(scenario, &[], &["--for-seconds", "300"], "", false))
+    }
+
+    fn results(&self, scenario: Value) -> Value {
+        report(&self.invoke(scenario, &[], &["--results"], "", false))
+    }
+
+    /// As if the last look at each project was long ago.
+    fn later(&self) {
+        let path = self.dir().join(".spool/contribute.json");
+        let mut kept: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        kept.as_object_mut()
+            .unwrap()
+            .retain(|key, _| key.contains('#'));
+        fs::write(path, kept.to_string()).unwrap();
     }
 
     fn records(&self, file: &str) -> Vec<String> {
@@ -482,6 +527,24 @@ fn whoever_may_write_sends_the_branch_to_the_project_itself() {
 }
 
 #[test]
+fn a_contribution_starts_the_version_before() {
+    let lab = Lab::new();
+    let state = lab.dir().join(".spool");
+    fs::create_dir_all(&state).unwrap();
+    let kept = json!({"spent":{},"pending":{},"rehearsed":{"local":{"claude":{
+        "version":"2.1.11","misread":{"private_worker":"parse"},
+        "fits":{"private_worker":"2.1.10"}}}}});
+    fs::write(state.join("capacity.json"), kept.to_string()).unwrap();
+    let out = lab.run(json!({"issues":[1]}), &["--yes"], "");
+    assert_eq!(report(&out)["opened"][0]["issue"], 1, "{out:?}");
+    let argv: Vec<String> = serde_json::from_str(&lab.records("argv")[0]).unwrap();
+    assert!(
+        argv.windows(2).any(|pair| pair == ["--release", "2.1.10"]),
+        "{argv:?}"
+    );
+}
+
+#[test]
 fn spool_itself_is_checked_with_spool_check() {
     let lab = Lab::new();
     let source = lab.dir().join("source");
@@ -508,7 +571,7 @@ fn spool_itself_is_checked_with_spool_check() {
 #[test]
 fn detected_checks_run_in_manifest_order_unless_overridden() {
     let python = &["python3", "-m", "pytest"][..];
-    let make = ("Makefile", "", "make test", &["make", "test"][..]);
+    let make = ("Makefile", "test:\n", "make test", &["make", "test"][..]);
     let manifests = [
         (
             "Cargo.toml",
@@ -517,7 +580,12 @@ fn detected_checks_run_in_manifest_order_unless_overridden() {
             &["cargo", "test", "--locked"][..],
         ),
         ("go.mod", "", "go test", &["go", "test", "./..."][..]),
-        ("package.json", "", "npm test", &["npm", "test"][..]),
+        (
+            "package.json",
+            r#"{"scripts":{"test":"node --test"}}"#,
+            "npm test",
+            &["npm", "test"][..],
+        ),
         (
             "pyproject.toml",
             "[tool.pytest.ini_options]\n",
@@ -539,12 +607,36 @@ fn detected_checks_run_in_manifest_order_unless_overridden() {
     ];
     let packaging_and_make = [make, packaging];
     let packaging_alone = [packaging];
+    let lint_only = [
+        packaging,
+        (
+            "Makefile",
+            "# test: lint\ntest := lint\ntest ::= lint\ntest += a:b\ntest ?= a:b\nlint:\n\ttest: lint\n",
+            "",
+            &[][..],
+        ),
+    ];
+    let package = |content| ("package.json", content, "", &[][..]);
+    let tooling = [packaging, package(r#"{"scripts":{"lint":"eslint ."}}"#)];
+    let npm_placeholder = [
+        ("Makefile", "check test::\n", make.2, make.3),
+        package(r#"{"scripts":{"test":"echo Error: no test specified && exit 1"}}"#),
+    ];
+    let broken_json = [make, package("{")];
+    let empty_script = [make, package(r#"{"scripts":{"test":"  "}}"#)];
+    let non_string_script = [make, package(r#"{"scripts":{"test":true}}"#)];
     let cases = (0..manifests.len())
         .map(|index| (&manifests[index..], false))
         .chain([
             (&pytest_ini[..], false),
             (&packaging_and_make[..], false),
             (&packaging_alone[..], false),
+            (&lint_only[..], false),
+            (&tooling[..], false),
+            (&npm_placeholder[..], false),
+            (&broken_json[..], false),
+            (&empty_script[..], false),
+            (&non_string_script[..], false),
             (&manifests[..], true),
         ]);
     for (project, override_check) in cases {
@@ -781,48 +873,6 @@ fn a_default_fence_without_a_writable_cache_does_not_check() {
     assert!(lab.calls("repo", "clone").is_empty());
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-#[test]
-fn a_default_fence_does_not_lose_qualified_models() {
-    let mut lab = Lab::new();
-    lab.pool.as_object_mut().unwrap().remove("check_inside");
-    lab.pool["model_sources"]["lab"]["command"] = json!([
-        "python3",
-        "-I",
-        "-c",
-        "import json,time; print(json.dumps(dict(version=1, models=[dict(id='claude-opus-5-7', channels=['stable'])], observed_at=int(time.time()))))"
-    ]);
-    let worker = &mut lab.pool["resources"]["private_worker"];
-    worker["follow"] = json!({"source":"lab","channel":"stable","prefix":"claude-opus-"});
-    worker["probe"] = json!(true);
-    let dir = lab.dir();
-    fs::write(dir.join("pool.json"), lab.pool.to_string()).unwrap();
-    let qualified = Command::new(env!("CARGO_BIN_EXE_spool"))
-        .current_dir(dir)
-        .env("HOME", dir)
-        .env("TMPDIR", dir)
-        .args([
-            "--json",
-            "--pool",
-            "pool.json",
-            "models",
-            "--refresh",
-            "--qualify",
-            "--live",
-        ])
-        .output()
-        .unwrap();
-    assert_eq!(
-        report(&qualified)["checks"]["private_worker"]["status"],
-        "verified"
-    );
-
-    default_fence(&lab, DEFAULT_FENCE);
-    let out = lab.run(json!({"issues":[1]}), &["--yes"], "");
-    assert_eq!(report(&out)["opened"][0]["issue"], 1);
-    assert_eq!(lab.records("default-fence"), ["sh", "python3", "python3"]);
-}
-
 #[test]
 fn a_plan_gives_only_what_would_expire_unless_the_person_says_otherwise() {
     let mut lab = Lab::new();
@@ -1015,4 +1065,199 @@ fn a_project_that_wants_no_agents_or_has_enough_requests_is_left_alone() {
     }
     let bot = json!({"headRefName":"updates","author":{"login":"a-bot","is_bot":true}});
     assert_eq!(open(bot), "limit_reached");
+}
+
+#[test]
+fn a_yes_that_lasts_goes_down_the_list_and_ends_when_it_is_taken_back() {
+    let lab = Lab::new();
+    assert_eq!(lab.round(json!({}))["status"], "stopped");
+    assert!(lab.records("calls").is_empty());
+
+    lab.yes(&["owner/project", "ashlrai/spool"]);
+    let second = json!({"issues":{"ashlrai/spool":[4]}});
+    // Nobody is asked again, and the first project has no job.
+    assert_eq!(lab.round(second.clone())["repo"], "ashlrai/spool");
+    assert_eq!(lab.published().len(), 1);
+    assert_eq!(lab.calls("issue", "list").len(), 3);
+    // Both rest now, whatever is there.
+    lab.round(json!({"became":"OPEN","issues":[5]}));
+    assert_eq!(lab.calls("issue", "list").len(), 3);
+    // An hour later the first one comes first.
+    lab.later();
+    lab.round(json!({"became":"OPEN","issues":{"owner/project":[5]}}));
+    let sent = lab.published();
+    assert!(body(&sent[1]).contains("Closes #5."), "{sent:?}");
+
+    let out = report(&lab.invoke(json!({}), &[], &["--stop"], "", false));
+    assert_eq!(out["status"], "stopped");
+    lab.later();
+    let calls = lab.records("workers").len();
+    lab.round(json!({"became":"OPEN","issues":[6]}));
+    assert_eq!(lab.records("workers").len(), calls);
+}
+
+#[test]
+fn a_yes_taken_back_while_the_agent_works_holds_for_that_job_too() {
+    let lab = Lab::new();
+    lab.yes(&["owner/project"]);
+    lab.round(json!({"mode":"taken-back","issues":[1, 2]}));
+    assert_eq!(lab.records("workers").len(), 1);
+    assert_eq!(lab.released(), 1);
+    lab.off();
+}
+
+#[test]
+fn a_yes_holds_only_for_its_accounts_and_its_share_of_them() {
+    let mut lab = Lab::new();
+    lab.yes(&["owner/project"]);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let past =
+        json!([{"at":now.as_secs() - 3600,"account":"here","percent":50.0,"state":"closed"}]);
+    let past_path = lab.dir().join(".spool/contributions.json");
+    fs::write(&past_path, past.to_string()).unwrap();
+    assert_eq!(lab.round(json!({"issues":[1]}))["status"], "limit_reached");
+    assert!(lab.records("workers").is_empty());
+    // An account that came to the pool later was not part of the yes.
+    fs::remove_file(past_path).unwrap();
+    lab.pool["groups"]["later"] = lab.pool["groups"]["here"].take();
+    lab.pool["groups"].as_object_mut().unwrap().remove("here");
+    lab.pool["resources"]["private_worker"]["group"] = json!("later");
+    assert_eq!(lab.round(json!({"issues":[1]}))["status"], "no_account");
+    assert!(lab.records("workers").is_empty());
+}
+
+#[test]
+fn jobs_of_your_own_come_first() {
+    let lab = Lab::new();
+    lab.yes(&["owner/project"]);
+    let mission = json!({"version":1,"family":"own","goal":"Fix it.","root":"source",
+        "files":["code"],"writable":["code"],"verify":["true"],"budget":2,"timeout_ms":300_000});
+    fs::write(lab.dir().join("m.json"), mission.to_string()).unwrap();
+    fs::write(lab.dir().join("pool.json"), lab.pool.to_string()).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(lab.dir())
+        .env("HOME", lab.dir())
+        .args([
+            "--pool",
+            "pool.json",
+            "queue",
+            "add",
+            "m.json",
+            "--id",
+            "own",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    // A shift holds this lock for as long as it lives.
+    let shift = fs::File::create(lab.dir().join(".spool/queue/worker.lock")).unwrap();
+    shift.lock().unwrap();
+    assert_eq!(lab.round(json!({"issues":[1]}))["status"], "waits");
+    shift.unlock().unwrap();
+    // A job that nobody works on would hold it up for ever.
+    lab.round(json!({"issues":[1]}));
+    assert_eq!(lab.published().len(), 1);
+}
+
+#[test]
+fn a_person_sees_what_came_of_it_and_is_welcomed_once_it_landed() {
+    let lab = Lab::new();
+    let nothing = lab.results(json!({}));
+    assert!(nothing["summary"].as_str().unwrap().contains("--weekly"));
+    let scenario = json!({"issues":[1]});
+    lab.invoke(
+        scenario,
+        &[],
+        &[
+            "--yes",
+            "--",
+            "python3",
+            "-I",
+            lab.dir().join("check.py").to_str().unwrap(),
+            lab.dir().to_str().unwrap(),
+            "--private-check-arg",
+        ],
+        "",
+        false,
+    );
+    let open = lab.results(json!({"became":"OPEN"}));
+    assert_eq!((&open["open"], &open["landed"]), (&json!(1), &json!(0)));
+    assert_eq!(open["welcome"], Value::Null);
+    let who = |login: &str, bot: bool| json!({"author":{"login":login,"is_bot":bot}});
+    let merged = json!([
+        who("operator", false),
+        who("first", false),
+        who("first", false),
+        who("a-bot", true)
+    ]);
+    let landed = lab.results(json!({"became":"MERGED","merged":merged}));
+    let summary = landed["summary"].as_str().unwrap();
+    for expected in [
+        "1 of 1 jobs landed",
+        "landed  https://github.example/owner/project/pull/1  A title @ not-a-person, Opus 5.6",
+        "You are the 2nd person whose change landed there",
+        "https://discord.gg/",
+    ] {
+        assert!(summary.contains(expected), "{expected}: {summary}");
+    }
+    // GitHub is not asked again about what is over.
+    let calls = lab.records("calls").len();
+    lab.results(json!({}));
+    assert_eq!(lab.records("calls").len(), calls);
+}
+
+#[test]
+fn a_credit_takes_part_only_if_its_person_names_it_and_money_never() {
+    for (billing, options, opens) in [
+        ("credit", &["--accounts", "here"][..], true),
+        ("credit", &[], false),
+        ("api", &["--accounts", "here"], false),
+        ("local", &["--accounts", "elsewhere"], false),
+    ] {
+        let mut lab = Lab::new();
+        lab.pool["groups"]["here"]["billing"] = json!(billing);
+        let options = [&["--yes", "--use-plan"], options].concat();
+        let out = lab.run(json!({"issues":[1]}), &options, "");
+        assert_eq!(
+            out.status.success(),
+            opens,
+            "{billing} {options:?}: {out:?}"
+        );
+        assert_eq!(lab.published().len(), usize::from(opens));
+    }
+}
+
+#[test]
+fn spool_takes_what_others_send_and_your_own_project_what_you_do_yourself() {
+    let theirs = json!({"headRefName":"spool/issue-9","author":{"login":"someone-else"}});
+    let yours = json!({"headRefName":"my-work","author":{"login":"operator"}});
+    let check = |lab: &Lab| {
+        let dir = lab.dir().to_str().unwrap().to_owned();
+        [dir.clone() + "/check.py", dir]
+    };
+    let lab = Lab::new();
+    let [script, dir] = check(&lab);
+    let command = [
+        "--yes",
+        "--max-open-prs",
+        "1",
+        "--",
+        "python3",
+        "-I",
+        &script,
+        &dir,
+        "--private-check-arg",
+    ];
+    let out = lab.invoke(
+        json!({"issues":[1],"open":[theirs]}),
+        &[],
+        &command,
+        "",
+        false,
+    );
+    assert_eq!(report(&out)["opened"][0]["issue"], 1);
+    let lab = Lab::new();
+    let scenario = json!({"mode":"may-write","issues":[1],"open":[yours]});
+    let out = lab.run(scenario, &["--yes", "--max-open-prs", "1"], "");
+    assert_eq!(report(&out)["opened"][0]["issue"], 1);
 }

@@ -32,6 +32,9 @@ pub struct Options {
     /// List every call of that time, not only open ones and the last 20 that ended.
     #[arg(long)]
     pub(crate) all: bool,
+    /// Print one picture of right now, in characters.
+    #[arg(long, conflicts_with = "all")]
+    pub(crate) still: bool,
 }
 
 #[derive(Default, Serialize)]
@@ -54,6 +57,8 @@ pub(crate) struct Call {
     pub(crate) end: Option<u64>,
     pub(crate) elapsed_ms: Option<u64>,
     pub(crate) outcome: &'static str,
+    #[serde(skip)]
+    pub(crate) cancelled: bool,
     /// Why it ended without an answer, in Spool's own words.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) why: Option<String>,
@@ -105,7 +110,7 @@ pub(crate) fn alive(dir: &Path) -> bool {
         .is_ok_and(|f| matches!(f.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
 }
 
-fn outcome(kind: &str) -> Option<&'static str> {
+pub(crate) fn outcome(kind: &str) -> Option<&'static str> {
     Some(match kind {
         "reply" | "asked" => "replied",
         "quota_paused" => "quota",
@@ -120,11 +125,13 @@ fn outcome(kind: &str) -> Option<&'static str> {
 fn why(kind: &str, detail: &Value) -> Option<String> {
     let words = match (detail["stage"].as_str(), kind) {
         (None, _) => detail["why"].as_str()?,
+        (Some("dropped"), _) => "its job was cancelled",
         // Its agent may still work.
         (Some("deadline"), "unknown") => "it did not answer in time",
         (Some("transport"), "unknown") => "the connection to it broke",
         (Some(_), "unknown") => "its answer could not be read",
         (Some("deadline"), _) => "it ran out of time",
+        (Some("silent"), _) => "it showed no step",
         (Some("setup"), _) => "its setup command failed",
         (Some("signed_out"), _) => "nobody is signed in to it",
         (Some("no_answer"), _) => "its model ended without a word",
@@ -164,6 +171,7 @@ pub(crate) fn calls(record: &Record, dir: &Path, alive: bool) -> (Vec<Call>, Vec
                 .find(|c| c.end.is_none() && detail["worker"] == c.worker)
             {
                 call.outcome = outcome;
+                call.cancelled = detail["stage"] == "dropped";
                 call.why = why(kind, detail);
                 if let Some(uses) = uses(detail) {
                     call.uses = Some(uses);
@@ -210,6 +218,7 @@ pub(crate) fn calls(record: &Record, dir: &Path, alive: bool) -> (Vec<Call>, Vec
                         end: None,
                         elapsed_ms: None,
                         outcome: "working",
+                        cancelled: false,
                         why: None,
                         notes: detail["notes"].as_array().map_or(0, Vec::len),
                     });
@@ -346,6 +355,7 @@ pub(crate) fn scan_dirs<T: Send>(
     for (_, path, size) in found.into_iter().take(most) {
         if size > left {
             truncated = true;
+            unreadable += usize::from(size > MAX_BODY);
             continue;
         }
         // Its size alone refuses it, so it costs no read and no limit.
@@ -634,7 +644,17 @@ mod tests {
         let _checks = save("checks", "running", call(3).into());
         save("both", "verified", (4..=7).flat_map(call).collect());
         save("late", "verified", (8..=26).flat_map(call).collect());
-        let show = |all| run(state.path(), &Options { minutes: 15, all }).unwrap();
+        let show = |all| {
+            run(
+                state.path(),
+                &Options {
+                    minutes: 15,
+                    all,
+                    still: false,
+                },
+            )
+            .unwrap()
+        };
         let calls = |report: &Value| {
             let runs = report["runs"].as_array().unwrap().iter();
             let mut runs: Vec<_> = runs
@@ -688,6 +708,7 @@ mod tests {
         for (stage, words) in [
             ("signed_out", "nobody is signed in to it"),
             ("no_answer", "its model ended without a word"),
+            ("silent", "it showed no step"),
         ] {
             let detail = json!({"step":1,"worker":"a","elapsed_ms":9500,"stage":stage});
             events[1] = json!({"event":"worker_stopped","at":20,"detail":detail});
@@ -712,6 +733,7 @@ mod tests {
         let options = Options {
             minutes: 15,
             all: false,
+            still: false,
         };
         let shown = || run(state.path(), &options).unwrap()["runs"].clone();
         let lock = fs::File::create(dir.join("lock")).unwrap();

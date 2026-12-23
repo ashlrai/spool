@@ -4,7 +4,7 @@
 //! The list beside it holds names and the hosts each key may go to, never a
 //! value. `run` gives a program stand-ins, and a small local proxy
 //! (adapters/vault.py) swaps each one for its key on the way to those hosts.
-use crate::{accounts, spec::*, store::*, transport};
+use crate::{accounts, spec::*, store::*, terminal, transport};
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Subcommand};
 use serde::{Deserialize, Serialize};
@@ -55,6 +55,9 @@ pub struct Set {
     /// Hand programs the key itself. For tools that cannot use a stand-in.
     #[arg(long, conflicts_with = "hosts")]
     open: bool,
+    /// Replace a kept key without changing where it may go.
+    #[arg(long, conflicts_with_all = ["hosts", "open"])]
+    replace: bool,
 }
 
 #[derive(Args)]
@@ -73,7 +76,7 @@ enum Place {
     File,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Key {
     /// Where the key may go. Empty when programs get the key itself.
@@ -305,16 +308,31 @@ impl Vault {
 
     fn put(&mut self, name: &str, value: &str, hosts: Vec<String>) -> Result<()> {
         // Cut short after the value, the list must not send it to the old hosts.
-        if self.list.keys.get(name).is_some_and(|k| k.hosts != hosts) {
+        let old = self
+            .list
+            .keys
+            .get(name)
+            .filter(|k| k.hosts != hosts)
+            .cloned();
+        if old.is_some() {
             self.list.keys.remove(name);
             self.save()?;
         }
-        let kept = if keychain::put(name, value) {
+        let written = if keychain::put(name, value) {
             let _ = fs::remove_file(self.file(name));
-            Place::Keychain
+            Ok(Place::Keychain)
         } else {
-            save(&self.file(name), &value)?;
-            Place::File
+            save(&self.file(name), &value).map(|()| Place::File)
+        };
+        let kept = match written {
+            Ok(kept) => kept,
+            Err(error) => {
+                if let Some(old) = old {
+                    self.list.keys.insert(name.to_owned(), old);
+                    let _ = self.save();
+                }
+                return Err(error);
+            }
         };
         let _ = fs::remove_file(self.mark(name));
         let since = now();
@@ -360,7 +378,10 @@ impl Vault {
 }
 
 fn missing(name: &str) -> String {
-    format!("there is no key called {name}. Add it with: spool vault set {name}")
+    let bare = split(name).map(|(_, bare)| bare).unwrap_or(name);
+    let known = KNOWN.iter().any(|k| k.0 == bare);
+    let host = if known { "" } else { " --for HOST" };
+    format!("there is no key called {name}. Add it with: spool vault set {name}{host}")
 }
 
 /// A pool names the variables its workers need. One that is not set may be a
@@ -637,23 +658,15 @@ fn base64(raw: &[u8], pad: bool) -> String {
     out
 }
 
-fn expanded(keys: &[(String, String)]) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    for (name, secret) in keys {
-        for form in forms(secret) {
-            out.push((name.clone(), form));
-        }
-    }
-    out
-}
-
 /// Copy, with each key replaced by its name. Only an ending that could be the
 /// start of a key waits for more.
 pub(crate) fn scrub(mut from: impl Read, mut to: impl Write, keys: &[(String, String)]) {
     // One key may begin another. The longer one is looked for first, so that
     // its rest does not stay readable. Encoded copies count as the same key.
-    let keys = expanded(keys);
-    let mut keys: Vec<_> = keys.iter().collect();
+    let mut keys: Vec<_> = keys
+        .iter()
+        .flat_map(|(name, secret)| forms(secret).into_iter().map(move |form| (name, form)))
+        .collect();
     keys.sort_by_key(|(_, key)| std::cmp::Reverse(key.len()));
     let (mut held, mut out) = (Vec::new(), Vec::new());
     let mut chunk = [0; 16 * 1024];
@@ -689,98 +702,6 @@ fn ticket() -> Result<String> {
     getrandom::fill(&mut raw).map_err(|_| anyhow::anyhow!("no secure random source"))?;
     let hex: String = raw.iter().map(|b| format!("{b:02x}")).collect();
     Ok(format!("spool-{hex}"))
-}
-
-/// What a person types or pastes is not shown, and echo comes back even after
-/// Ctrl-C.
-#[cfg(unix)]
-mod terminal {
-    use std::sync::OnceLock;
-    static BEFORE: OnceLock<libc::termios> = OnceLock::new();
-
-    extern "C" fn leave(signal: libc::c_int) {
-        show();
-        // SAFETY: both calls are async-signal-safe. The signal arrives again
-        // once this returns, and ends Spool.
-        unsafe {
-            libc::signal(signal, libc::SIG_DFL);
-            libc::raise(signal);
-        }
-    }
-
-    /// The terminal as it was, without some of what it does for a person.
-    fn without(flags: libc::tcflag_t) {
-        if let Some(mut now) = BEFORE.get().copied() {
-            now.c_lflag &= !flags;
-            // SAFETY: async-signal-safe, with a pointer to a live value.
-            unsafe { libc::tcsetattr(0, libc::TCSANOW, &now) };
-        }
-    }
-
-    pub fn hide() {
-        // SAFETY: termios is plain data, and the pointer is to a live value.
-        unsafe {
-            let mut now: libc::termios = std::mem::zeroed();
-            if libc::tcgetattr(0, &mut now) == 0 {
-                let _ = BEFORE.set(now);
-                let leave = leave as extern "C" fn(libc::c_int) as libc::sighandler_t;
-                libc::signal(libc::SIGINT, leave);
-                without(libc::ECHO);
-            }
-        }
-    }
-
-    pub fn show() {
-        without(0);
-    }
-
-    /// Throw away what was pasted after the first line. The shell would show
-    /// it, run it and remember it. Over a slow connection a paste comes in
-    /// parts, so once there is more, wait longer for the rest.
-    pub fn more() -> bool {
-        // Otherwise a last line without an end would not count as waiting.
-        without(libc::ECHO | libc::ICANON);
-        let mut more = false;
-        while waiting(if more { 1000 } else { 300 }) {
-            more = true;
-            // SAFETY: descriptor 0 is this terminal.
-            if unsafe { libc::tcflush(0, libc::TCIFLUSH) } != 0 {
-                break;
-            }
-        }
-        more
-    }
-
-    /// Whether anything arrives in time. `poll` cannot watch /dev/tty on a Mac.
-    fn waiting(milliseconds: libc::suseconds_t) -> bool {
-        // SAFETY: a set of descriptors is plain data, and every pointer is to
-        // a live value.
-        unsafe {
-            let mut input: libc::fd_set = std::mem::zeroed();
-            libc::FD_SET(0, &mut input);
-            let mut time = libc::timeval {
-                tv_sec: 0,
-                tv_usec: milliseconds * 1000 - 1,
-            };
-            let none = std::ptr::null_mut();
-            libc::select(1, &mut input, none, none, &mut time) > 0
-        }
-    }
-}
-
-#[cfg(windows)]
-mod terminal {
-    pub fn hide() {
-        let _ = std::process::Command::new("stty").arg("-echo").status();
-    }
-
-    pub fn show() {
-        let _ = std::process::Command::new("stty").arg("echo").status();
-    }
-
-    pub fn more() -> bool {
-        false
-    }
 }
 
 /// One secret from stdin. Echo is off while it is typed or pasted.
@@ -837,7 +758,7 @@ fn set(options: &Set) -> Result<Value> {
         .iter()
         .map(|h| host(h))
         .collect::<Result<_>>()?;
-    if hosts.is_empty() && !options.open {
+    if hosts.is_empty() && !options.open && !options.replace {
         let known = KNOWN.iter().find(|k| k.0 == bare);
         let known = known.with_context(|| {
             format!(
@@ -847,8 +768,17 @@ fn set(options: &Set) -> Result<Value> {
         hosts.push(known.1.to_owned());
     }
     let value = hidden("key")?;
-    usable(&value, hosts.is_empty())?;
     Vault::edit(|vault| {
+        if options.replace {
+            hosts = vault
+                .list
+                .keys
+                .get(&options.name)
+                .with_context(|| missing(&options.name))?
+                .hosts
+                .clone();
+        }
+        usable(&value, hosts.is_empty())?;
         vault.put(&options.name, &value, hosts)?;
         Ok(vault.show(&options.name))
     })
@@ -867,6 +797,10 @@ fn dotenv(line: &str) -> Option<(&str, &str)> {
         .find_map(|q| Some(value.trim().strip_prefix(*q)?.split_once(*q)?.0));
     // A tab before a comment ends the value as a space does.
     let value = quoted.unwrap_or_else(|| {
+        let value = value.trim();
+        if value.starts_with('#') {
+            return "";
+        }
         let mut parts = value.split(" #").flat_map(|v| v.split("\t#"));
         parts.next().unwrap_or_default().trim()
     });
@@ -892,12 +826,13 @@ fn import(file: &Path, clean: bool) -> Result<Value> {
         if value.is_empty() || value == CLEANED {
             continue;
         }
+        let reference = value.contains('$') || value.contains("://");
         match KNOWN.iter().find(|k| k.0 == name) {
-            // No key has these. They are in a reference such as ${KEY} or
+            // No known key has these. They are in a reference such as ${KEY} or
             // op://vault/key, and in the first line of a longer value.
             Some(_) if value.contains(['$', ':', '"', '\'']) => {}
             Some((_, host, _)) if usable(value, false).is_ok() => found.push((name, value, *host)),
-            None if secretive(name) => unknown.push(name),
+            None if secretive(name) && !reference && !unknown.contains(&name) => unknown.push(name),
             _ => {}
         }
     }
@@ -993,9 +928,20 @@ fn send(name: &str, to: &str) -> Result<Value> {
     Ok(json!({"name": name, "sent_to": to}))
 }
 
-pub fn run(action: Action) -> Result<Value> {
+pub fn run(action: Action, pool: &Path) -> Result<Value> {
     match action {
-        Action::Set(options) => set(&options),
+        Action::Set(options) => {
+            let kept = set(&options)?;
+            if options.replace
+                && let Ok(path) = pool.canonicalize()
+                && let Some(folder) = path.parent()
+                && let Ok(pool) = read::<Pool>(&path)
+                && pool.validate().is_ok()
+            {
+                crate::sign_ins::key_replaced(&pool, &folder.join(".spool"), &options.name);
+            }
+            Ok(kept)
+        }
         Action::List => {
             let vault = Vault::open()?;
             let keys: Vec<_> = vault.list.keys.keys().map(|n| vault.show(n)).collect();

@@ -46,7 +46,7 @@ async function mailbox(page:Page,mode:'active'|'disabled'|'untrusted'='active'){
   const now=Math.floor(Date.now()/1000)
   const snapshot:Snapshot={
     pool_sha256:hash,as_of:now,all_in:false,live:false,status:'ok',message:'',next:'',pending_reservations:0,
-    model_sources:[],recovery_windows:[],windows:{},collectors:{},disabled_workers:{},mix:{calls:{}},
+    windows:{},collectors:{},disabled_workers:{},mix:{calls:{}},
     workers:{},actions:{},eligible_actions:{},groups:{},
     queue:{counts:{},all_counts:{},units:0,consumer_active:false,stopping:false,paused:false,
       other_pool_pending:0,unreadable:0,ready_plans:0,last_verified_at:null,jobs:[]},
@@ -65,11 +65,12 @@ async function mailbox(page:Page,mode:'active'|'disabled'|'untrusted'='active'){
   const block:{pending?:Promise<void>}={}
   await page.exposeFunction('networkFixture',async(frame:{token:string;request:Operation})=>{
     const r=frame.request
-    const access={trusted:mode!=='untrusted',allIn:false,autoRefresh:false,rolling:[]}
+    const access={trusted:mode!=='untrusted',allIn:false,autoRefresh:false}
     if(r.op==='bootstrap')return {name:'Test',file:'/test/pool.json',token,access}
     if(r.op==='factories')return []
     if(r.op==='choose')return {name:'Other',file:'/other/pool.json',token:other,access}
     if(r.op==='catalog')return {open:0,covered:0,challenges:[]}
+    if(r.op==='outside')return {on:false,sessions:[]}
     if(frame.token!==token&&frame.token!==other)errors.push('Wrong factory')
     if(r.op==='history')return {turns:[],unreadable:0}
     if(r.op==='snapshot')return snapshot

@@ -118,7 +118,7 @@ impl Action {
         );
         ensure!(
             delivery::digest_ok(&review.expect),
-            "invalid Slack preview digest"
+            "invalid Slack preview digest; copy expect from bus preview --id LOCAL_ID"
         );
         argv.extend(["--sender", &review.sender, "--expect", &review.expect]);
         Ok(argv)
@@ -270,10 +270,9 @@ fn accepted(
             // A normal scan saves its position. Another scan may already have
             // moved it further, but it can never be behind this receipt.
             let next = order(after.as_str());
-            let committed = *replay
-                || next.is_none()
-                || delivery::thread(pool, state, &opts.id)
-                    .is_ok_and(|t| order(t["after"].as_str()) >= next);
+            let committed = delivered(pool, state, scope, &opts.id)
+                && delivery::thread(pool, state, &opts.id)
+                    .is_ok_and(|t| *replay || order(t["after"].as_str()) >= next);
             if !committed || imported > matched || *replay != (*requested || prior.is_some()) {
                 false
             } else if *matched == 0 {
@@ -340,17 +339,28 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
     }
     let _lease = crate::upkeep::using_tools(&state)?;
     // A claimed message can never be posted again, nor checked for a first
-    // post. Do not start an interpreter only to learn that from the same ledger.
+    // post. A pending check requires an unresolved attempt, and a reconcile
+    // requires an attempt. Do not start an interpreter only to learn that
+    // from the same ledger.
     let unclaimed_only = matches!(
         opts.action,
         Action::Post(_) | Action::Check { pending: false, .. }
     );
-    if unclaimed_only
-        && load(pool, &state)
+    let held = if unclaimed_only {
+        load(pool, &state)
             .ok()
             .flatten()
             .is_some_and(|t| t.bus.outgoing(&opts.id))
-    {
+    } else if matches!(opts.action, Action::Reconcile { .. }) {
+        load(pool, &state)
+            .ok()
+            .flatten()
+            .is_some_and(|t| !t.bus.outgoing(&opts.id))
+    } else {
+        matches!(opts.action, Action::Check { pending: true, .. })
+            && delivery::pending(pool, &state, &opts.id).is_err()
+    };
+    if held {
         return Ok(hold("local_hold"));
     }
     let was_delivered =

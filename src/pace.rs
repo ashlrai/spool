@@ -5,7 +5,7 @@ mod mix;
 use crate::{
     quota::Window,
     spec::{Action, Map, Pool},
-    store::Ledger,
+    store::{Ledger, Occupancy},
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -39,10 +39,21 @@ struct Demand {
 #[derive(Clone, Copy)]
 enum Source<'a> {
     Report(&'a Value),
-    Live(&'a Ledger),
+    Live(&'a Ledger, Option<&'a Occupancy>),
 }
 
 impl Source<'_> {
+    /// Whether an account gives only what would be lost, and now nothing would.
+    fn closed(self, pool: &Pool, id: &str, at: u64) -> bool {
+        match self {
+            Self::Report(data) => {
+                let choice = &data["groups"][id]["may_use"];
+                choice["how"] == "leftover" && choice["lost_until"].is_null()
+            }
+            Self::Live(l, _) => l.closed(pool, id, at),
+        }
+    }
+
     // Offers can change the order of work. Capacity always comes from
     // the actual window and account debits, including during a 2x period.
     fn benefit(self, pool: &Pool, id: &str, at: u64) -> Option<u64> {
@@ -50,23 +61,28 @@ impl Source<'_> {
             Self::Report(data) => data["windows"][id]["benefit_until"]
                 .as_u64()
                 .filter(|t| *t > at),
-            Self::Live(l) => l.claude_offer.as_ref()?.deadline(pool, id, at),
+            Self::Live(l, _) => l.claude_offer.as_ref()?.deadline(pool, id, at),
         }
     }
     fn group(self, pool: &Pool, id: &str, at: u64) -> (u64, u64, bool) {
         let group = &pool.groups[id];
-        let (units, active, paused) = match self {
+        let (places, units, active, paused) = match self {
             Self::Report(data) => {
                 let row = &data["groups"][id];
                 (
+                    row["places"].as_u64().unwrap_or(group.slots.into()),
                     row["remaining"].as_u64().unwrap_or(0),
                     row["active"].as_u64().unwrap_or(u64::MAX),
                     row["paused_until"].is_u64(),
                 )
             }
-            Self::Live(l) => (
+            Self::Live(l, occupancy) => (
+                crate::extra::places(l, pool, id, at).into(),
                 group.limit.saturating_sub(*l.spent.get(id).unwrap_or(&0)),
-                l.busy(pool, id) as u64,
+                occupancy.map_or_else(
+                    || l.busy(pool, id) as u64,
+                    |groups| u64::from(groups.busy(id, group)),
+                ),
                 l.paused_until(id, at).is_some(),
             ),
         };
@@ -74,9 +90,10 @@ impl Source<'_> {
         let free = if paused || expired {
             0
         } else {
-            u64::from(group.slots).saturating_sub(active)
+            places.saturating_sub(active)
         };
-        (if expired { 0 } else { units }, free, paused)
+        let none = expired || self.closed(pool, id, at);
+        (if none { 0 } else { units }, free, paused)
     }
 
     fn window(self, pool: &Pool, id: &str, at: u64) -> (u64, Option<u64>) {
@@ -91,10 +108,14 @@ impl Source<'_> {
                     }
                     _ => row["reset_at"].as_u64(),
                 };
-                (row["remaining"].as_u64().unwrap_or(0), end)
+                let (left, kept) = (row["remaining"].as_u64(), row["kept"].as_u64());
+                (left.unwrap_or(0).saturating_sub(kept.unwrap_or(0)), end)
             }
-            Self::Live(l) if !l.unavailable.contains(id) => (
-                l.usage.remaining(pool, id, at).unwrap_or(0),
+            Self::Live(l, _) if !l.unavailable.contains(id) => (
+                l.usage
+                    .remaining(pool, id, at)
+                    .unwrap_or(0)
+                    .saturating_sub(l.kept(pool, id, at)),
                 l.usage.window_deadline(pool, id, at, 0),
             ),
             _ => (0, None),
@@ -152,7 +173,7 @@ pub(crate) fn costs(
     at: u64,
     action: &Action,
 ) -> Vec<(Limit, u64, u64)> {
-    let source = Source::Live(ledger);
+    let source = Source::Live(ledger, None);
     let (groups, windows) = demand(pool, &action.readers, &action.writer);
     let mut costs = Vec::with_capacity(2 * groups.len() + windows.len());
     for (id, d) in groups {
@@ -184,6 +205,10 @@ fn project(pool: &Pool, source: Source<'_>, at: u64, readers: &[String], writer:
         if let Some(end) = pool.groups[&id].expires_at.filter(|t| *t <= at) {
             notes.push(format!(
                 "group {id} expired at {end}; renew its access and set a later expires_at in the pool, or use another worker"
+            ));
+        } else if left < demand.units && source.closed(pool, &id, at) {
+            notes.push(format!(
+                "group {id} gives only what would be lost, and now nothing would"
             ));
         } else if left < demand.units {
             notes.push(format!(
@@ -272,9 +297,19 @@ fn project(pool: &Pool, source: Source<'_>, at: u64, readers: &[String], writer:
 }
 
 pub(crate) fn action(pool: &Pool, ledger: &Ledger, at: u64, action: &Action) -> Pace {
+    action_with_occupancy(pool, ledger, at, action, None)
+}
+
+pub(crate) fn action_with_occupancy(
+    pool: &Pool,
+    ledger: &Ledger,
+    at: u64,
+    action: &Action,
+    occupancy: Option<&Occupancy>,
+) -> Pace {
     project(
         pool,
-        Source::Live(ledger),
+        Source::Live(ledger, occupancy),
         at,
         &action.readers,
         &action.writer,
@@ -282,7 +317,7 @@ pub(crate) fn action(pool: &Pool, ledger: &Ledger, at: u64, action: &Action) -> 
 }
 
 pub(crate) fn writer(pool: &Pool, ledger: &Ledger, at: u64, key: &str) -> Pace {
-    project(pool, Source::Live(ledger), at, &[], key)
+    project(pool, Source::Live(ledger, None), at, &[], key)
 }
 
 pub(crate) fn available_mix(pool: &Pool, data: &Value, workers: &Map<Pace>, at: u64) -> Value {

@@ -3,13 +3,15 @@
 //! presses a key or brings a window to the front, so a person can keep working.
 //! The pool file says which worker may use which app. See docs/hands.md.
 use crate::{
-    spec::{Pool, read},
+    fleet,
+    spec::{Pool, read, ssh_alias},
     store::{home, lock, now, run_dir},
+    transport,
 };
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Subcommand};
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeSet, HashMap},
@@ -25,6 +27,7 @@ use std::{
 };
 use view::{Line, Look, PRESS, Part, View, list, quote, reference};
 
+mod folder;
 #[cfg(target_os = "macos")]
 mod mac;
 mod serve;
@@ -109,6 +112,10 @@ pub struct Options {
     /// the variables that say where it is.
     #[arg(long, value_name = "DIR", global = true, hide = true)]
     shared: Option<PathBuf>,
+    /// A folder that an agent can write to from inside its sandbox. Each request and
+    /// its answer pass through it.
+    #[arg(long, value_name = "DIR", global = true, hide = true)]
+    through: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
@@ -117,20 +124,39 @@ pub struct Options {
 enum Command {
     #[command(flatten)]
     Do(Verb),
+    /// Check saved control names in a running app without using them.
+    CheckPath {
+        app: String,
+        /// Exact control names in the saved path, not references.
+        #[arg(required = true, num_args = 1..)]
+        names: Vec<String>,
+    },
     /// Give one agent the same verbs as tools, over MCP stdio.
     Serve,
-    /// Stop the hands of every agent at once.
-    Stop,
+    /// Stop the hands of every agent on one computer.
+    Stop {
+        /// Stop Hands on one enabled SSH peer instead of this computer.
+        #[arg(long)]
+        host: Option<String>,
+        #[arg(long, hide = true, conflicts_with = "host")]
+        computer_only: bool,
+    },
     /// Let agents use their hands again.
     Resume,
     /// Show what macOS allows and which apps each worker may use.
-    Status,
+    Status {
+        /// Ask one enabled SSH peer instead of this computer.
+        #[arg(long)]
+        host: Option<String>,
+        #[arg(long, hide = true, conflicts_with = "host")]
+        computer_only: bool,
+    },
 }
 
 // One definition for the command line, the tools an agent sees and what they
 // accept. The comments are what a person and an agent read about each verb. A
 // list of commands has room for the first line only.
-#[derive(Subcommand, Deserialize, JsonSchema)]
+#[derive(Subcommand, Serialize, Deserialize, JsonSchema)]
 #[serde(
     tag = "name",
     content = "arguments",
@@ -340,6 +366,8 @@ struct Hands {
     client: Option<Arc<Client>>,
     /// The request of the client that is being answered.
     request: String,
+    /// The request that came through a folder. Whoever waits for it has it locked.
+    asker: Option<File>,
 }
 
 /// Text, and a picture when one was asked for.
@@ -369,6 +397,7 @@ impl Hands {
             held: HashMap::new(),
             client: None,
             request: String::new(),
+            asker: None,
         })
     }
 
@@ -438,11 +467,12 @@ impl Hands {
             !stopped(&self.shared)?,
             "The operator stopped all hands. Finish without using apps."
         );
-        if let Some(client) = &self.client {
+        let left = self.asker.as_ref().is_some_and(|f| f.try_lock().is_ok());
+        let over = self.client.as_ref().is_some_and(|client| {
             let cancelled = client.cancelled.lock().expect("nobody panics with it");
-            let over = client.closed.load(Relaxed) || cancelled.contains(&self.request);
-            ensure!(!over, "Nobody waits for this any more.");
-        }
+            client.closed.load(Relaxed) || cancelled.contains(&self.request)
+        });
+        ensure!(!left && !over, "Nobody waits for this any more.");
         Ok(())
     }
 
@@ -480,7 +510,11 @@ impl Hands {
         for (key, text) in more {
             detail[*key] = json!(text);
         }
-        let line = json!({"at":now(),"event":"hands","detail":detail});
+        self.write_note("hands", detail)
+    }
+
+    fn write_note(&self, event: &str, detail: Value) -> Result<()> {
+        let line = json!({"at":now(),"event":event,"detail":detail});
         let mut file = File::options()
             .read(true)
             .append(true)
@@ -497,7 +531,15 @@ impl Hands {
 
     /// All an agent can do passes through here.
     fn call(&mut self, verb: &Verb) -> Result<Answer> {
-        let answer = self.perform(verb);
+        let answer = self.perform(verb).and_then(|(text, picture)| {
+            if let Err(error) = self.running() {
+                if let Some(file) = picture {
+                    fs::remove_file(file)?;
+                }
+                return Err(error);
+            }
+            Ok((text, picture))
+        });
         if let Err(error) = &answer {
             let (what, app) = verb.parts();
             let reason = error.to_string();
@@ -506,6 +548,36 @@ impl Hands {
             self.note(what, &app, &[("failed", reason.into())])?;
         }
         answer
+    }
+
+    fn check_path(&mut self, app: &str, names: &[String]) -> Result<Value> {
+        ensure!(!names.is_empty(), "Give at least one control name.");
+        for (i, name) in names.iter().enumerate() {
+            ensure!(
+                !name.trim().is_empty() && !name.starts_with('@'),
+                "Step {} needs an exact control name, not a reference.",
+                i + 1
+            );
+        }
+        self.running()?;
+        let app = self.app(app)?;
+        ensure!(
+            self.desk()?.attach(&app.path, app.built)?,
+            "{} is not running. Open it first.",
+            app.name
+        );
+        self.running()?;
+        self.note("check-path", &app.name, &[])?;
+        let view = self.look(Read::Menus, 200)?;
+        for (i, name) in names.iter().enumerate() {
+            ensure!(
+                matches!(view.target(name), Ok(Some(_))),
+                "Step {} does not name a unique, usable control in the current view.",
+                i + 1
+            );
+        }
+        self.running()?;
+        Ok(json!({"checked": names.len()}))
     }
 
     fn perform(&mut self, verb: &Verb) -> Result<Answer> {
@@ -542,11 +614,20 @@ impl Hands {
                 used.push(("item", quote(item, 80)));
             }
             self.note(what, &app.name, &used)?;
-            let answer = match verb {
-                Verb::Type { text, .. } => self.fill(&before, line, text)?,
+            let (answer, changed) = match verb {
+                Verb::Type { text, .. } => {
+                    let (answer, changed) = self.fill(&before, line, text)?;
+                    (answer, Some(changed))
+                }
                 Verb::Press { item, .. } => self.press(&before, line, item.as_deref(), &app)?,
                 _ => unreachable!(),
             };
+            if let Some(changed) = changed {
+                self.write_note(
+                    "hands_result",
+                    json!({"worker":self.worker,"did":what,"app":app.name,"changed":changed}),
+                )?;
+            }
             return Ok((answer, None));
         }
         self.note(what, &app.name, &[])?;
@@ -623,7 +704,10 @@ impl Hands {
     fn look(&mut self, read: Read, longest: usize) -> Result<View> {
         let end = Instant::now() + SLOW;
         let look = loop {
-            match self.desk()?.look(read) {
+            self.running()?;
+            let look = self.desk()?.look(read);
+            self.running()?;
+            match look {
                 Err(_) if Instant::now() < end => sleep(TICK),
                 look => break look?,
             }
@@ -666,7 +750,9 @@ impl Hands {
         let mut last: Option<View> = None;
         loop {
             sleep(TICK);
-            let view = match self.look(read, 200) {
+            let look = self.look(read, 200);
+            self.running()?;
+            let view = match look {
                 Ok(view) => view,
                 // An app that is busy with the last action can't answer.
                 Err(_) if start.elapsed() <= longest => continue,
@@ -693,7 +779,7 @@ impl Hands {
         line: &Line,
         item: Option<&str>,
         app: &App,
-    ) -> Result<String> {
+    ) -> Result<(String, Option<bool>)> {
         let part = &line.part;
         let mut answer = String::new();
         if part.popup() || item.is_some() {
@@ -702,7 +788,7 @@ impl Hands {
                 Menu::Missing if item.is_none() => (),
                 Menu::Missing => answer += "No menu opened in time, so nothing was chosen.\n",
                 Menu::Closed(choices) => match item {
-                    None => return Ok(choices),
+                    None => return Ok((choices, None)),
                     Some(item) => bail!("{} is not in this menu.\n{choices}", quote(item, 80)),
                 },
             }
@@ -714,7 +800,11 @@ impl Hands {
             };
             self.desk()?.act(part.at, &act)?;
         }
-        Ok(answer + &before.changes(&self.settle(Some(before), SLOW)?))
+        let after = self.settle(Some(before), SLOW)?;
+        Ok((
+            answer + &before.changes(&after),
+            Some(after.quit || !before.same(&after)),
+        ))
     }
 
     /// Select a row and look again. The menu of a list is about every row that
@@ -809,7 +899,7 @@ impl Hands {
         )))
     }
 
-    fn fill(&mut self, before: &View, line: &Line, text: &str) -> Result<String> {
+    fn fill(&mut self, before: &View, line: &Line, text: &str) -> Result<(String, bool)> {
         let part = &line.part;
         let act = if part.takes_number() {
             // "nan" and "inf" are numbers for a program, but no place on a slider.
@@ -835,14 +925,16 @@ impl Hands {
                 answer += "The field holds something else than what you typed.\n";
             }
         }
-        Ok(answer)
+        Ok((answer, after.quit || !before.same(&after)))
     }
 
     fn wait(&mut self, text: &str, gone: bool, seconds: u64) -> Result<String> {
         let end = Instant::now() + Duration::from_secs(seconds.min(LONGEST_WAIT));
         let mut first = None;
         loop {
+            self.running()?;
             let look = self.desk()?.look(Read::Full);
+            self.running()?;
             match look.map(|l| View::new(l, 200)) {
                 Ok(view) => {
                     let before = first.as_ref().unwrap_or(&view);
@@ -865,7 +957,6 @@ impl Hands {
                 // The end of what keeps it busy may be what the agent waits for.
                 Err(error) => ensure!(Instant::now() < end, error),
             }
-            self.running()?;
             sleep(TICK * 2);
         }
     }
@@ -888,16 +979,14 @@ pub fn offer(pool: &Pool, worker: &str, run: &str) -> Result<Option<String>> {
         return Ok(None);
     };
     let (spool, shared) = (std::env::current_exe()?, home()?);
+    let (spool, path, shared) = (
+        spool.to_string_lossy(),
+        path.to_string_lossy(),
+        shared.to_string_lossy(),
+    );
     let words = [
-        spool.as_os_str(),
-        "--pool".as_ref(),
-        path.as_os_str(),
-        "hands".as_ref(),
-        "--shared".as_ref(),
-        shared.as_os_str(),
+        &*spool, "--pool", &path, "hands", "--shared", &shared, "--worker", worker, "--run", run,
     ];
-    let mut words = words.map(|w| w.to_string_lossy()).to_vec();
-    words.extend(["--worker", worker, "--run", run].map(Into::into));
     Ok(Some(json!(words).to_string()))
 }
 
@@ -914,36 +1003,232 @@ pub fn stopped(shared: &Path) -> Result<bool> {
 
 /// What agents did with apps in one run, oldest first.
 pub fn record(run: &Path) -> Vec<Value> {
+    playback(run, false)
+}
+
+pub fn playback(run: &Path, outcomes: bool) -> Vec<Value> {
     let text = fs::read(run.join("hands.jsonl")).unwrap_or_default();
     // Half a character in a torn line must not hide the other lines.
     let text = String::from_utf8_lossy(&text);
     text.lines()
-        .filter_map(|l| serde_json::from_str(l).ok())
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|event| outcomes || event["event"] != "hands_result")
         .collect()
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Readiness {
+    version: u32,
+    stopped: bool,
+    macos: String,
+}
+
+fn readiness(shared: &Path) -> Result<Readiness> {
+    Ok(Readiness {
+        version: 1,
+        stopped: stopped(shared)?,
+        macos: match desk() {
+            Ok(_) => "ready".into(),
+            Err(why) => why.to_string(),
+        },
+    })
+}
+
+impl Options {
+    pub fn computer_only(&self) -> Result<bool> {
+        let only = matches!(
+            self.command,
+            Command::Status {
+                computer_only: true,
+                ..
+            } | Command::Stop {
+                computer_only: true,
+                ..
+            }
+        );
+        if only {
+            self.computer_scope("--computer-only")?;
+        }
+        Ok(only)
+    }
+
+    fn computer_scope(&self, flag: &str) -> Result<()> {
+        ensure!(
+            self.through.is_none()
+                && self.worker.is_none()
+                && self.run.is_none()
+                && self.copy.is_none()
+                && self.shared.is_none(),
+            "{flag} does not take worker, run or folder options"
+        );
+        Ok(())
+    }
+
+    pub fn run_computer(&self) -> Result<Value> {
+        let shared = home()?;
+        if matches!(self.command, Command::Stop { .. }) {
+            stop_on(&shared)?;
+            Ok(json!(StopReceipt {
+                version: 1,
+                stopped: stopped(&shared)?,
+            }))
+        } else {
+            Ok(json!(readiness(&shared)?))
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StopReceipt {
+    version: u32,
+    stopped: bool,
+}
+
+fn stop_on(shared: &Path) -> Result<()> {
+    fs::create_dir_all(shared)?;
+    match File::options()
+        .write(true)
+        .create_new(true)
+        .open(shared.join(STOP))
+    {
+        Ok(_) => (),
+        Err(why) if why.kind() == std::io::ErrorKind::AlreadyExists => {
+            ensure!(stopped(shared)?, "Could not set the Hands stop marker");
+        }
+        Err(why) => return Err(why.into()),
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum PeerCommand {
+    Status,
+    Stop,
+}
+
+fn peer_call(pool: &Pool, host: &str, command: PeerCommand) -> Result<Vec<u8>> {
+    ssh_alias(host)?;
+    fleet::allowed(pool, host)?;
+    let mut argv = transport::ssh(host);
+    argv.splice(
+        1..1,
+        [
+            "-oForwardX11=no",
+            "-oClearAllForwardings=yes",
+            "-oPermitLocalCommand=no",
+        ]
+        .map(String::from),
+    );
+    let (remote, failure) = match command {
+        PeerCommand::Status => (
+            r#"exec "$HOME/.local/bin/spool" --json hands status --computer-only"#,
+            format!("Could not check Hands on {host}"),
+        ),
+        PeerCommand::Stop => (
+            r#"exec "$HOME/.local/bin/spool" --json hands stop --computer-only"#,
+            format!("Could not confirm that Hands stopped on {host}"),
+        ),
+    };
+    argv.push(remote.into());
+    let out = transport::invoke(
+        &argv,
+        &std::env::temp_dir(),
+        b"",
+        15_000,
+        4096,
+        &transport::SSH_ENV.map(String::from),
+    )
+    .with_context(|| failure.clone())?;
+    ensure!(
+        out.success,
+        "{failure}. Check SSH and install the current Spool CLI there."
+    );
+    Ok(out.stdout)
+}
+
+fn peer_status(pool: &Path, host: &str) -> Result<Value> {
+    let pool: Pool = read(pool)?;
+    let reply = peer_call(&pool, host, PeerCommand::Status)?;
+    let status: Readiness =
+        transport::object(&reply).context("Expected a Hands status from the peer")?;
+    ensure!(
+        status.version == 1
+            && !status.macos.is_empty()
+            && !status.macos.chars().any(char::is_control),
+        "Invalid Hands status from the peer"
+    );
+    let mut report = json!(status);
+    report["host"] = json!(host);
+    report["workers"] = pool
+        .resources
+        .into_iter()
+        .filter(|(_, r)| !r.disabled && r.host.as_deref() == Some(host) && !r.apps.is_empty())
+        .map(|(id, r)| (id, json!(r.apps)))
+        .collect::<serde_json::Map<_, _>>()
+        .into();
+    Ok(report)
+}
+
+fn peer_stop(pool: &Path, host: &str) -> Result<Value> {
+    let reply = peer_call(&read(pool)?, host, PeerCommand::Stop)?;
+    let unconfirmed = format!(
+        "Could not confirm that Hands stopped on {host}. Check it with spool hands status --host {host}."
+    );
+    let receipt: StopReceipt = transport::object(&reply).with_context(|| unconfirmed.clone())?;
+    ensure!(receipt.version == 1 && receipt.stopped, "{unconfirmed}");
+    Ok(json!({"version":receipt.version,"host":host,"stopped":receipt.stopped}))
+}
+
 pub fn run(options: Options, pool: &Path, state: &Path) -> Result<Value> {
+    if let Command::Stop {
+        host: Some(host), ..
+    } = &options.command
+    {
+        options.computer_scope("--host")?;
+        if host != fleet::LOCAL {
+            return peer_stop(pool, host);
+        }
+    }
+    if let Command::Status {
+        host: Some(host), ..
+    } = &options.command
+    {
+        options.computer_scope("--host")?;
+        if host != fleet::LOCAL {
+            return peer_status(pool, host);
+        }
+    }
     let shared = options.shared.clone().map_or_else(home, Ok)?;
     let stop = shared.join(STOP);
-    match &options.command {
-        Command::Do(verb) => {
-            let (text, picture) = Hands::new(&options, pool, state)?.call(verb)?;
+    match (&options.command, &options.through) {
+        (Command::Do(verb), through) => {
+            let (text, picture) = match through {
+                Some(folder) => folder::ask(folder, verb)?,
+                None => Hands::new(&options, pool, state)?.call(verb)?,
+            };
             print!("{text}");
             if let Some(file) = picture {
                 println!("{}", file.display());
             }
             return Ok(Value::Null);
         }
-        Command::Serve => {
-            serve::serve(Hands::new(&options, pool, state)?)?;
+        (Command::Serve, through) => {
+            let hands = Hands::new(&options, pool, state)?;
+            match through {
+                Some(folder) => folder::serve(hands, folder)?,
+                None => serve::serve(hands)?,
+            }
             return Ok(Value::Null);
         }
-        Command::Stop => {
-            fs::create_dir_all(&shared)?;
-            fs::write(&stop, "")?;
+        (_, Some(_)) => bail!("An agent can only see, press, type, open, wait, picture and close."),
+        (Command::CheckPath { app, names }, None) => {
+            return Hands::new(&options, pool, state)?.check_path(app, names);
         }
-        Command::Resume if stopped(&shared)? => fs::remove_file(&stop)?,
-        Command::Resume | Command::Status => (),
+        (Command::Stop { .. }, None) => stop_on(&shared)?,
+        (Command::Resume, None) if stopped(&shared)? => fs::remove_file(&stop)?,
+        (Command::Resume | Command::Status { .. }, None) => (),
     }
     let mut workers = json!({});
     for (id, r) in read::<Pool>(pool)?.resources {
@@ -951,10 +1236,7 @@ pub fn run(options: Options, pool: &Path, state: &Path) -> Result<Value> {
             workers[id] = json!(r.apps);
         }
     }
-    let mut report = json!({"version":1,"stopped":stopped(&shared)?,"workers":workers});
-    report["macos"] = match desk() {
-        Ok(_) => json!("ready"),
-        Err(why) => json!(why.to_string()),
-    };
+    let mut report = json!(readiness(&shared)?);
+    report["workers"] = workers;
     Ok(report)
 }

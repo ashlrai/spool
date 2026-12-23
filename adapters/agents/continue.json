@@ -1,0 +1,19 @@
+{
+  "agent": "continue",
+  "version": "1.5.47",
+  "argv": [
+    "cn",
+    "-p",
+    "Reply with exactly OK",
+    "--config",
+    "work/.continue/config.yaml",
+    "--format",
+    "json"
+  ],
+  "stdout": "{\"response\":\"OK\",\"status\":\"success\",\"note\":\"Response was not valid JSON, so it was wrapped in a JSON object\"}\n",
+  "expect": {
+    "model": null,
+    "said": null,
+    "tokens": null
+  }
+}

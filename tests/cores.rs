@@ -4,8 +4,9 @@
 #![cfg(unix)]
 use serde_json::{Value, json};
 use std::{
+    ffi::OsStr,
     fs::{self, File},
-    os::unix::fs::PermissionsExt,
+    os::unix::{ffi::OsStrExt, fs::PermissionsExt},
     path::PathBuf,
     process::{Child, Command, Stdio},
     thread,
@@ -283,4 +284,94 @@ fn falsy_ci_env_still_gives_way_and_waits_for_shared_cores() {
     assert_eq!(end(waits)["ran"], 2);
     let start = format!("check 1 {}", nice().max(5));
     assert_eq!(place.log(), [&*start, "end", &*start, "end"]);
+}
+
+#[test]
+fn non_unicode_ci_env_keeps_priority_and_does_not_wait() {
+    let place = Place::new();
+    place.json("pool", &["compute", "--cores", "1"]);
+    let _core = place.hold("0");
+    let mut ci = Command::new(env!("CARGO_BIN_EXE_spool"));
+    place.set(&mut ci, "app", &["check", "--all"]);
+    let mut child = ci.env("CI", OsStr::from_bytes(b"\xff")).spawn().unwrap();
+    let start = Instant::now();
+    let done = loop {
+        if child.try_wait().unwrap().is_some() {
+            break true;
+        }
+        if start.elapsed() > Duration::from_secs(5) {
+            let _ = child.kill();
+            break false;
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert!(done, "non-Unicode CI check waited for shared cores");
+    assert_eq!(end(child)["ran"], 2);
+    let log = place.log();
+    let start = log.iter().filter(|line| line.starts_with("check"));
+    let same = start.filter(|line| line.ends_with(&format!(" {}", nice())));
+    assert_eq!(same.count(), 2, "{log:?}");
+}
+
+#[test]
+fn waiting_check_tells_how_to_skip_the_wait_or_raise_the_limit() {
+    let place = Place::new();
+    place.json("pool", &["compute", "--cores", "1"]);
+    let core = place.hold("0");
+    let waits = place.start("app", &["check", "--all"]);
+    let spool = || place.json("pool", &["compute"])["spool"].clone();
+    until("waiting check", || spool()["work_waits"] == true);
+    drop(core);
+    let waits = end(waits);
+    let told = waits["told"].as_str().unwrap();
+    assert!(told.contains("--jobs"), "{told}");
+    assert!(told.contains("spool compute --cores"), "{told}");
+}
+
+#[test]
+fn a_single_check_only_creates_the_core_locks_it_needs() {
+    let place = Place::new();
+    fs::remove_file(place.path("app/b.txt")).unwrap();
+    let all = std::thread::available_parallelism().unwrap().get();
+    place.json("pool", &["compute", "--cores", &all.to_string()]);
+    assert_eq!(place.json("app", &["check", "--all"])["ran"], 1);
+    let locks = fs::read_dir(place.path("cache/spool/cores"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|name| name != "door")
+        .count();
+    assert!(
+        locks <= all.div_ceil(2),
+        "created {locks} core lock files for {all} allowed cores"
+    );
+}
+
+#[test]
+fn padded_given_cores_keeps_priority_and_does_not_wait() {
+    let place = Place::new();
+    place.json("pool", &["compute", "--cores", "1"]);
+    let _core = place.hold("0");
+    let mut check = Command::new(env!("CARGO_BIN_EXE_spool"));
+    place.set(&mut check, "app", &["check", "--all"]);
+    let mut child = check.env("SPOOL_CORES", " 2 ").spawn().unwrap();
+    let start = Instant::now();
+    let done = loop {
+        if child.try_wait().unwrap().is_some() {
+            break true;
+        }
+        if start.elapsed() > Duration::from_secs(5) {
+            let _ = child.kill();
+            break false;
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert!(
+        done,
+        "check with padded SPOOL_CORES waited for shared cores"
+    );
+    assert_eq!(end(child)["ran"], 2);
+    let log = place.log();
+    let start = log.iter().filter(|line| line.starts_with("check"));
+    let same = start.filter(|line| line.ends_with(&format!(" {}", nice())));
+    assert_eq!(same.count(), 2, "{log:?}");
 }

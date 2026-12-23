@@ -543,41 +543,47 @@ fn call(
     Ok(Some((line, hello)))
 }
 
+/// How a proof ended on another computer: nothing if it passed, or why it did not.
+pub(crate) type Said = Option<String>;
+
 /// What is known about a proof on its way to another computer.
 #[derive(Default)]
 struct News {
-    proven: bool,
+    said: Option<Said>,
     over: bool,
     /// It should have ended there by then.
     until: Option<Instant>,
 }
 
 /// Let another computer prove a change while this one has no room for it. Gives the
-/// turn to do it here, or nothing when it was proven there.
+/// turn to do it here, or how it ended there.
 pub(crate) fn elsewhere(
     hosts: Vec<String>,
     command: &[String],
     files: &Map<String>,
-) -> Option<cores::Turn> {
+) -> Result<cores::Turn, Said> {
     if hosts.is_empty() || !cores::crowded() {
-        return Some(cores::take(None));
+        return Ok(cores::take(None));
     }
     let news = Arc::new(Mutex::new(News::default()));
     let (tell, command, files) = (news.clone(), command.to_vec(), files.clone());
     thread::spawn(move || {
         // Without an answer it is proven here, as always.
-        let proven = ask(&hosts, &command, &files, &tell).unwrap_or(false);
+        let said = ask(&hosts, &command, &files, &tell).unwrap_or(None);
         let mut news = tell.lock().expect("news");
-        (news.proven, news.until) = (proven, None);
+        (news.said, news.until) = (said, None);
     });
     let news = || news.lock().expect("news");
     let soon = || news().until.is_some_and(|until| Instant::now() < until);
     loop {
-        let turn = cores::take_unless(cores::all() / 4, || news().proven)?;
+        let turn = cores::take_unless(cores::all() / 4, || news().said.is_some());
+        let Some(turn) = turn else {
+            return Err(news().said.clone().expect("an answer"));
+        };
         if !soon() {
             let mut news = news();
             news.over = true;
-            return (!news.proven).then_some(turn);
+            return news.said.clone().map_or(Ok(turn), Err);
         }
         // To wait for its end takes less time than to do it again. Others can have
         // the cores until then.
@@ -588,12 +594,25 @@ pub(crate) fn elsewhere(
     }
 }
 
+/// What counts of an answer. A failure does once the same tests have passed there, because
+/// before that a program can be missing. That is for the other side to say, and one that is
+/// older says nothing.
+fn heard(said: &Value) -> Option<Said> {
+    if said["passed"] == true {
+        return Some(None);
+    }
+    let why = said["why"].as_str().filter(|_| said["known"] == true)?;
+    // A computer that is busy can be the reason that something takes too long.
+    let counts = why != "tests-hang" && prove::hints().contains_key(why);
+    counts.then(|| Some(why.to_owned()))
+}
+
 fn ask(
     hosts: &[String],
     command: &[String],
     files: &Map<String>,
     news: &Mutex<News>,
-) -> Result<bool> {
+) -> Result<Option<Said>> {
     let here = Folder::new()?;
     crate::spec::materialize(here.path(), files)?;
     let options = prove::asked(command, here.path()).context("no proof with a project")?;
@@ -631,7 +650,7 @@ fn ask(
                 line.answer(&over)
             };
             match first() {
-                Ok(Some(said)) => return Ok(said["passed"] == true),
+                Ok(Some(said)) => return Ok(heard(&said)),
                 Ok(None) => {}
                 Err(_) => place.rest()?,
             }
@@ -643,7 +662,7 @@ fn ask(
         }
         thread::sleep(Duration::from_millis(500));
     }
-    Ok(false)
+    Ok(None)
 }
 
 /// What the threads of one run share with those that speak to other computers.
@@ -1207,6 +1226,30 @@ pub(crate) fn serve() -> Result<Value> {
     Ok(Value::Null)
 }
 
+/// How often tests failed here since they last passed, by their command and the versions of
+/// its tools. After a few in a row this computer can be the reason.
+struct Trust;
+
+impl Trust {
+    const MOST: u32 = 5;
+
+    /// Whether a failure of these tests counts. A pass does in any case.
+    fn note(memory: &Path, tests: &str, passed: bool) -> Result<bool> {
+        let at = memory.join("proofs.json");
+        let mut all: Map<u32> = read(&at).unwrap_or_default();
+        let failed = if passed {
+            Some(0)
+        } else {
+            all.get(tests).map(|n| n.saturating_add(1))
+        };
+        if let Some(failed) = failed {
+            all.insert(tests.to_owned(), failed);
+            save(&at, &all)?;
+        }
+        Ok(failed.is_some_and(|n| n <= Self::MOST))
+    }
+}
+
 fn answer(top: &Path, heard: &Receiver<Heard>) -> Result<()> {
     let line = || {
         loop {
@@ -1233,7 +1276,7 @@ fn answer(top: &Path, heard: &Receiver<Heard>) -> Result<()> {
         let tools = tools
             .iter()
             .map(|t| version(t, &memory).unwrap_or_default());
-        let tools = tools.collect();
+        let tools: Vec<_> = tools.collect();
         (sample.join().expect("sample"), tools)
     });
     let sample = sample.context("it does not say how busy it is")?;
@@ -1246,7 +1289,7 @@ fn answer(top: &Path, heard: &Receiver<Heard>) -> Result<()> {
     let built = |id: &&str| memory.join("built").join(id).join("0.json").exists();
     say(&serde_json::to_value(Hello {
         cores: cores::all(),
-        tools,
+        tools: tools.clone(),
         warm: groups.filter(built).map(str::to_owned).collect(),
         room: sample.room(),
         proof: habits.get(prove::KEPT).map(|h| h.seconds),
@@ -1284,14 +1327,15 @@ fn answer(top: &Path, heard: &Receiver<Heard>) -> Result<()> {
             // So everything that the tests start ends with them.
             proof.seconds = proof.seconds.or(Some(3600));
             let (_turn, began) = (cores::take(None), Instant::now());
-            let passed = proof.run(&source, &memory)?.is_none();
+            let why = proof.run(&source, &memory)?;
             let habit = Habit {
                 seconds: began.elapsed().as_secs_f64(),
                 wide: false,
             };
             habits.insert(prove::KEPT.into(), habit);
             save(&at, &habits)?;
-            say(&json!({"passed":passed}));
+            let known = Trust::note(&memory, &hash(&(&proof.command, &tools))?, why.is_none())?;
+            say(&json!({"passed":why.is_none(),"why":why,"known":known}));
             continue;
         }
         for id in work.wide {
@@ -1342,4 +1386,35 @@ fn answer(top: &Path, heard: &Receiver<Heard>) -> Result<()> {
         say(&json!({"done":true}));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failure_counts_after_a_pass_and_not_too_often_in_a_row() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let note = |tests, passed| Trust::note(dir.path(), tests, passed);
+        // A program can be missing there.
+        assert!(!note("a", false)?);
+        assert!(note("a", true)?);
+        for _ in 0..Trust::MOST {
+            assert!(note("a", false)?);
+        }
+        // Now the computer can be the reason, until the tests pass there again.
+        assert!(!note("a", false)?);
+        assert!(!note("b", false)?);
+        assert!(note("a", true)? && note("a", false)?);
+
+        let said = |why, known| heard(&json!({"passed":false,"why":why,"known":known}));
+        assert_eq!(said("tests-fail", true), Some(Some("tests-fail".into())));
+        assert_eq!(said("tests-fail", false), None);
+        assert_eq!(said("tests-hang", true), None);
+        assert_eq!(said("PRIVATE", true), None);
+        // An older Spool there gives no reason.
+        assert_eq!(heard(&json!({"passed":false})), None);
+        assert_eq!(heard(&json!({"passed":true})), Some(None));
+        Ok(())
+    }
 }

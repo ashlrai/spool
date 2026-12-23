@@ -28,6 +28,18 @@ pub struct Options {
     enqueue: bool,
 }
 
+impl Options {
+    /// Why there is no patch, or why nobody but the queue goes on with a plan.
+    fn not_yet(&self) -> String {
+        let why = if self.patch {
+            "has no result yet"
+        } else {
+            "was given to the queue, which goes on with it by itself"
+        };
+        format!("{} {why}. `spool queue status` says how far it is", self.id)
+    }
+}
+
 #[derive(Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Plan {
@@ -84,6 +96,16 @@ impl Suite {
                 );
             } else {
                 files = selected;
+            }
+            for rel in &m.verify_files {
+                ensure!(
+                    rel.is_relative()
+                        && !rel
+                            .components()
+                            .any(|c| matches!(c, std::path::Component::ParentDir)),
+                    "verifier file {} escapes the mission",
+                    rel.display()
+                );
             }
             let inputs = m.verifier(parent)?;
             m.verify_files = inputs.keys().map(PathBuf::from).collect();
@@ -171,6 +193,7 @@ impl Suite {
             definition_sha256: hash(&(&self.fingerprint, target, passing, remaining))?,
             input_sha256: hash(&(&mission, files, &self.verifier))?,
             pool_sha256: self.pool_sha256.clone(),
+            origin: origin(&mission, &root),
             ..Identity::default()
         };
         Ok(Snapshot {
@@ -327,10 +350,7 @@ impl Producer<'_> {
 
     fn advance(&self, deadline: Option<Instant>) -> Result<Value> {
         let _lock = lock(&self.checkpoint.with_extension("lock"))?;
-        ensure!(
-            inbox::authorized(self)?,
-            "registered plan is controlled by the queue"
-        );
+        ensure!(inbox::authorized(self)?, "{}", self.opts.not_yet());
         let suite = &self.suite;
         let queue = self.queue;
         let opts = self.opts;
@@ -347,7 +367,7 @@ impl Producer<'_> {
         let mut history: History = if let Some(history) = self.recorded()? {
             history
         } else {
-            ensure!(!opts.patch, "no completed plan");
+            ensure!(!opts.patch, "{}", opts.not_yet());
             let Some(baseline) = classify(&suite.files)? else {
                 return Ok(deferred());
             };
@@ -377,7 +397,7 @@ impl Producer<'_> {
             }
         }
         if let Some(id) = &history.pending {
-            ensure!(!opts.patch, "plan incomplete");
+            ensure!(!opts.patch, "{}", opts.not_yet());
             ensure!(
                 *id == key(&opts.id, history.promotions.len()),
                 "pending ID changed"
@@ -571,10 +591,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: Options) -
     if opts.enqueue {
         return inbox::register(&producer);
     }
-    ensure!(
-        inbox::authorized(&producer)?,
-        "registered plan is controlled by the queue"
-    );
+    ensure!(inbox::authorized(&producer)?, "{}", opts.not_yet());
     let end = Instant::now() + Duration::from_secs(opts.wait_seconds);
     loop {
         let result = producer.advance((opts.wait_seconds != 0).then_some(end))?;
@@ -598,9 +615,6 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: Options) -
             thread::sleep(
                 Duration::from_millis(100).min(end.saturating_duration_since(Instant::now())),
             );
-        }
-        if Instant::now() >= end {
-            return producer.advance(Some(end));
         }
     }
 }

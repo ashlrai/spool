@@ -1,4 +1,8 @@
 //! Makes the map from the records that exist. What a question does not need is not read.
+mod changes;
+
+pub(super) use changes::decision_id;
+
 use super::{broken::broken, words::Relation};
 use crate::{
     Permissions, activity, compute, fleet, health, holdings, integrations, leftover, meter,
@@ -109,6 +113,8 @@ pub struct World<'a> {
     pub things: Vec<Thing>,
     jobs: Option<Vec<(Entry, String)>>,
     loops: Option<Vec<Value>>,
+    changes_read: bool,
+    decisions_read: bool,
     /// By the ID of a thing. All jobs together have none.
     numbers: Option<Map<[Sum; 4]>>,
 }
@@ -133,6 +139,8 @@ impl<'a> World<'a> {
             things: vec![],
             jobs: None,
             loops: None,
+            changes_read: false,
+            decisions_read: false,
             numbers: None,
         };
         world.computers()?;

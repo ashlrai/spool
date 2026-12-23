@@ -141,7 +141,6 @@ impl Bridge {
             expected_pool.is_none_or(|pin| digest(pin) && status["pool_sha256"] == pin),
             "Review the selected pool again"
         );
-        ws.validate_rolling(&status)?;
         ws.validate(&ws.token)?;
         if ws.access.trusted
             && ws
@@ -189,6 +188,20 @@ impl Bridge {
         let ws = self.current()?.pool.clone().context("Open a pool first")?;
         ws.validate(token)?;
         Ok(ws)
+    }
+
+    #[allow(dead_code)] // The desktop_test harness does not start monitors.
+    pub fn check_sign_ins(&self, token: &str) -> Result<Value> {
+        let ws = self.workspace(token)?;
+        ws.trusted()?;
+        if !ws.access.auto_refresh {
+            return Ok(Value::Null);
+        }
+        let mut args = vec!["access", "--if-idle"];
+        if ws.access.all_in {
+            args.push("--fleet");
+        }
+        self.engine.json(Some(&ws.file), &args, None)
     }
 
     fn draft(&self, ws: &Workspace, path: PathBuf, id: &str) -> Result<Value> {
@@ -367,6 +380,7 @@ impl Bridge {
             | Request::Maintenance { .. }
             | Request::GrokMonitor { .. }
             | Request::GrantMonitor { .. }
+            | Request::PrepareConsole { .. }
             | Request::Settings { .. } => {
                 // Nobody sees the reads in the background, and one of a computer
                 // that is off takes many seconds. A person's change waits for
@@ -396,11 +410,14 @@ impl Bridge {
             | Request::NameFactory { .. }
             | Request::DismissFactory { .. }
             | Request::MenuBar { .. }
+            | Request::Companion { .. }
             | Request::PrivacySettings {}
             | Request::OpenPage { .. }
+            | Request::TextSize { .. }
             | Request::Restart { .. }
             | Request::Resumed {}
             | Request::UpdateItself { .. }
+            | Request::Outside { .. }
             | Request::SaveCheckedCase { .. } => self.dispatch(token, request),
             _ => {
                 let _active = self.session.try_read().map_err(|_| {
@@ -424,7 +441,10 @@ impl Bridge {
                 ensure!(dialog::page(url), "Open {url} yourself");
                 return Ok(Value::Null);
             }
+            // The window does it, see main.rs. Without one there is nothing to enlarge.
+            Request::TextSize { .. } => return Ok(Value::Null),
             Request::MenuBar { on } => return self.switch_menu_bar(on),
+            Request::Companion { on } => return self.switch_companion(on),
             Request::Factories {}
             | Request::OpenFactory { .. }
             | Request::NameFactory { .. }
@@ -434,6 +454,11 @@ impl Bridge {
                 return self.leave(&json!({"page":page})).map(|()| Value::Null);
             }
             Request::Resumed {} => return self.resumed(),
+            Request::Outside { on } => {
+                let turn = on.map(|on| if on { "--on" } else { "--off" });
+                let args: Vec<_> = ["outside"].into_iter().chain(turn).collect();
+                return self.engine.json(None, &args, None);
+            }
             Request::UpdateItself { on } => {
                 let turn = on.map_or("update", |on| if on { "on" } else { "off" });
                 self.engine.json(None, &["upkeep", "self", turn], None)?;
@@ -690,6 +715,21 @@ impl Bridge {
                 call(&["queue", "notes", identifier(&id)?])
             }
             Request::Answer { ids, answer, text } => self.answer(ws, ids, answer, text),
+            Request::PrepareConsole { model } => {
+                ws.trusted()?;
+                ensure!(cfg!(unix), "Claude Console sign-in needs macOS or Linux");
+                checked_call(&[
+                    "pool",
+                    "--connect",
+                    "claude-console",
+                    &format!("--anthropic-model={model}"),
+                ])
+            }
+            Request::SignInConsole {} => {
+                ws.trusted()?;
+                ensure!(cfg!(unix), "Claude Console sign-in needs macOS or Linux");
+                checked_call(&["access", "--sign-in", "claude-console", "--host", "local"])
+            }
             Request::Credit {
                 window,
                 left,
@@ -758,7 +798,6 @@ impl Bridge {
                 ws.trusted()?;
                 let mut args = vec!["team", "respond", "--id", identifier(&id)?, "--live"];
                 ws.flags(&mut args);
-                ws.rolling(&mut args);
                 call(&args)
             }
             Request::TeamWork {
@@ -796,7 +835,6 @@ impl Bridge {
                     "--live",
                 ];
                 ws.flags(&mut args);
-                ws.rolling(&mut args);
                 call(&args)
             }
             Request::TeamAck { id } => {
@@ -817,6 +855,11 @@ impl Bridge {
                     "Invalid record type"
                 );
                 call(&["team", "read", "--kind", &kind, "--id", identifier(&id)?])
+            }
+            Request::OutsideBrief { id } => {
+                ws.trusted()?;
+                self.engine
+                    .json(None, &["outside", "--brief", identifier(&id)?], None)
             }
             Request::Analytics { days } => {
                 ensure!((1..=365).contains(&days), "Choose 1–365 days");
@@ -1065,6 +1108,16 @@ impl Bridge {
                     .context("Already checking usage access")?;
                 usage_access::check(&pool_sha256, request.as_deref(), call)
             }
+            Request::OpenOffer { name } => {
+                ws.trusted()?;
+                let known = call(&["offers"])?;
+                let mut offers = known["more"].as_array().into_iter().flatten();
+                let page = offers.find(|offer| offer["name"] == *name);
+                let url = page.and_then(|offer| offer["page"].as_str());
+                let url = url.context("This offer has ended, or does not fit your accounts")?;
+                ensure!(dialog::page(url), "Open {url} yourself");
+                Ok(Value::Null)
+            }
             Request::Offers {
                 refresh,
                 open_usage,
@@ -1082,43 +1135,7 @@ impl Bridge {
                 }
                 call(&args)
             }
-            Request::Models {
-                refresh,
-                qualify,
-                resource,
-                expect_model,
-            } => {
-                let mut args = vec!["models"];
-                if refresh || qualify {
-                    ws.trusted()?;
-                }
-                if refresh {
-                    if !ws.access.all_in {
-                        args.push("--local-only")
-                    }
-                    args.extend(["--refresh", "--releases"])
-                }
-                if qualify {
-                    ensure!(
-                        ws.access.all_in && resource.is_some() && expect_model.is_some(),
-                        "Review one candidate in an all-in factory"
-                    );
-                    ws.flags(&mut args);
-                    args.extend(["--qualify", "--live"]);
-                }
-                if let Some(id) = resource.as_ref() {
-                    ensure!(qualify, "Choose a model check before selecting a worker");
-                    args.extend(["--resource", identifier(id)?]);
-                }
-                if let Some(model) = expect_model.as_deref() {
-                    ensure!(
-                        qualify && !model.starts_with('-') && model.len() <= 128,
-                        "Select a model candidate"
-                    );
-                    args.extend(["--expect-model", model]);
-                }
-                call(&args)
-            }
+            Request::Models => call(&["models"]),
             Request::Upkeep { refresh } => {
                 ws.trusted()?;
                 let mut args = vec!["upkeep", "status"];
@@ -1153,8 +1170,8 @@ impl Bridge {
                 if let Some(p) = policy {
                     ensure!((1..=24).contains(&p.interval_hours), "Choose 1–24 hours");
                     ensure!(
-                        ws.access.all_in || (!p.fleet && !p.qualify),
-                        "Remote updates and model qualification need all-in access"
+                        ws.access.all_in || !p.fleet,
+                        "Updates on other computers need all-in access"
                     );
                     let interval = p.interval_hours.to_string();
                     let mut args = vec!["upkeep", "configure", "--interval-hours", &interval];
@@ -1174,8 +1191,6 @@ impl Bridge {
                     for (enabled, flag) in [
                         (p.fleet, "--fleet"),
                         (p.news, "--news"),
-                        (p.models, "--models"),
-                        (p.qualify, "--qualify"),
                         (p.integrations, "--integrations"),
                         (p.cleanup, "--cleanup"),
                         (p.spool_cli, "--spool-cli"),
@@ -1239,7 +1254,6 @@ impl Bridge {
                         .try_lock()
                         .map_err(|_| anyhow::anyhow!("Already checking usage"))?;
                     args.extend(["--refresh", "--live"]);
-                    ws.rolling(&mut args);
                 }
                 {
                     let mut look = self.look.lock().unwrap();
@@ -1258,6 +1272,36 @@ impl Bridge {
                 ws.trusted()?;
                 let turn = if on { "--on" } else { "--off" };
                 call(&["pool", turn, identifier(&worker)?])
+            }
+            Request::Leftovers { yes: None } => {
+                ws.trusted()?;
+                call(&["contribute", "--stop"])
+            }
+            Request::Leftovers { yes: Some(yes) } => {
+                ws.trusted()?;
+                ensure!(!yes.projects.is_empty(), "Name a project");
+                for project in &yes.projects {
+                    // The engine checks the rest. This only keeps it from being an option.
+                    ensure!(!project.starts_with('-'), "Name a project like OWNER/REPO");
+                }
+                for id in &yes.accounts {
+                    identifier(id)?;
+                }
+                let (accounts, most) = (yes.accounts.join(","), yes.most.to_string());
+                let open = yes.open.to_string();
+                let mut args = vec!["contribute", "--weekly", "--yes", "--accounts", &accounts];
+                args.extend(["--most", &most, "--max-open-prs", &open]);
+                args.extend(yes.projects.iter().map(String::as_str));
+                call(&args)
+            }
+            Request::MayUse { accounts, how } => {
+                ws.trusted()?;
+                identifier(&how)?;
+                let all = accounts
+                    .iter()
+                    .map(|id| Ok(format!("{}={how}", identifier(id)?)));
+                let all = all.collect::<Result<Vec<_>>>()?.join(",");
+                call(&["pool", "--use", if all.is_empty() { &how } else { &all }])
             }
             Request::History {} => {
                 ws.trusted()?;
@@ -1302,7 +1346,6 @@ impl Bridge {
                     .into_iter()
                     .map(|h| json!({"role":h.role,"text":h.text,"quoted":h.quoted}))
                     .collect();
-                ws.rolling(&mut args);
                 let mut body = json!({"version":1,"message":message,"history":history});
                 if let Some(item) = focus {
                     // The engine retrieves the single reviewed body, checks audience and
@@ -1330,7 +1373,6 @@ impl Bridge {
                 // and grants, including turns created outside the desktop.
                 let mut args = vec!["lead", "--id", identifier(&id)?, "--resume", "--live"];
                 ws.leads(&mut args);
-                ws.rolling(&mut args);
                 call(&args)
             }
             Request::LeadStep { id, n, undo } => {
@@ -1354,6 +1396,7 @@ impl Bridge {
                 );
                 let count = jobs.to_string();
                 let duration = seconds.to_string();
+                let allowed = self.access(&ws.file);
                 let mut args = vec![
                     "queue",
                     "work",
@@ -1363,11 +1406,15 @@ impl Bridge {
                     &duration,
                     "--live",
                     "--learn",
+                    "--allowed-pool",
+                    path_str(&allowed)?,
                 ];
                 ws.flags(&mut args);
-                ws.rolling(&mut args);
                 if keep {
                     args.splice(..0, ["service", "start"]);
+                } else {
+                    // This app can end before the shift does.
+                    args.extend(["--background", "--wait"]);
                 }
                 let report = call(&args)?;
                 if keep && let Some(error) = report["error"].as_str() {
@@ -1381,6 +1428,7 @@ impl Bridge {
                 match action {
                     Control::Pause => call(&["queue", "pause"]),
                     Control::Resume => call(&["queue", "resume"]),
+                    Control::Again => call(&["queue", "again"]),
                     Control::Checkpoint => call(&["queue", "stop", "--checkpoint"]),
                     Control::Drain => call(&["queue", "stop"]),
                     Control::Cancel => call(&["queue", "cancel", job()?]),

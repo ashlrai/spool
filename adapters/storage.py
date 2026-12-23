@@ -121,7 +121,8 @@ def gone(path, name):
         while not os.path.lexists(above) and os.path.dirname(above) != above:
             above = os.path.dirname(above)
         top = os.path.dirname(above) == above or above in ("/Volumes", "/mnt", "/media")
-        return not top and bool(os.listdir(above))
+        with os.scandir(above) as items:
+            return not top and next(items, None) is not None
     except (OSError, ValueError):
         return False
 
@@ -176,8 +177,15 @@ def open_on_linux():
                 pass
 
 
-def hold(path):
+def hold(path, base=None):
     """Take a lock that nobody has. An error when somebody does."""
+    if base is not None and path.startswith(base + os.sep):
+        folder = os.path.dirname(path)
+        while folder != base:
+            info = os.lstat(folder)
+            if not stat.S_ISDIR(info.st_mode) or not ours(info):
+                raise OSError(path)
+            folder = os.path.dirname(folder)
     handle = os.open(path, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0))
     try:
         if WINDOWS:
@@ -251,7 +259,8 @@ def ask(port, what):
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
     try:
         conn.request("GET", "/api/" + what)
-        return json.loads(conn.getresponse().read())["models"]
+        models = json.loads(conn.getresponse().read())["models"]
+        return models if isinstance(models, list) else []
     except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
         return []
     finally:
@@ -334,12 +343,12 @@ class Models:
                 self.add(item.path, item.name[8:].replace("--", "/"), "Hugging Face", weigh(item.path))
 
     def omlx(self, base):
-        import sqlite3  # Not every Python has it.
-
         settings, last, usage = told(os.path.join(base, "settings.json")), {}, os.path.join(base, "usage.sqlite3")
         if os.path.exists(usage):
-            with contextlib.closing(sqlite3.connect(f"file:{quote(usage)}?mode=ro", uri=True, timeout=5)) as db:
-                last = dict(db.execute("select model_id, max(timestamp_hour) from model_usage_hourly group by 1"))
+            with contextlib.suppress(ImportError):
+                import sqlite3  # Not every Python has it.
+                with contextlib.closing(sqlite3.connect(f"file:{quote(usage)}?mode=ro", uri=True, timeout=5)) as db:
+                    last = dict(db.execute("select model_id, max(timestamp_hour) from model_usage_hourly group by 1"))
         for root in settings.get("model", {}).get("model_dirs") or [os.path.join(base, "models")]:
             for name in sorted(os.listdir(root)) if os.path.isdir(root) else []:
                 path = os.path.realpath(os.path.join(root, name)) + os.sep
@@ -375,10 +384,13 @@ class Storage:
         """A part of the work that has its own time."""
         self.end = time.monotonic() + self.seconds
 
-    def measure(self, row, path, busy, moved=False):
+    def measure(self, row, path, busy, moved=False, since=None):
         """What it holds and when it was last used. An error unless all of it
         can be read, belongs to this user and lies on one disk."""
         top = os.lstat(path)
+        if stat.S_ISLNK(top.st_mode):
+            # What was listed here is gone. To empty a link is to empty what it leads to.
+            raise FileNotFoundError(path)
         if not ours(top) or row.kind == "checks" and not stat.S_ISDIR(top.st_mode):
             raise PermissionError(path)
         # A lock is kept as what follows the folder's own path, which changes when it moves.
@@ -389,6 +401,8 @@ class Storage:
         if row.build and row.quiet and not moved:
             row.used = max(row.used, laid(path))
         row.active = busy is None or row.key in busy
+        if moved and (row.active or since is not None and row.used > since):
+            return
         stack, once = [path] if stat.S_ISDIR(top.st_mode) else [], set()
         while stack:
             if time.monotonic() >= self.end:
@@ -412,6 +426,8 @@ class Storage:
                             row.used = max(row.used, s.st_atime)
                     row.used = max(row.used, s.st_mtime, s.st_ctime)
                     row.active = row.active or key(s) in busy
+                    if moved and (row.active or since is not None and row.used > since):
+                        return
                     if s.st_nlink > 1 and not folder:
                         if s.st_ino in once:
                             continue
@@ -425,11 +441,17 @@ class Storage:
         except TimeoutError:
             self.complete = False
             return None
+        except PermissionError:
+            self.complete = False
+            self.refused[row.path] = (
+                "was not measured in full, so it was left alone, check that it and everything inside belong to this user, "
+                "can be read and lie on one disk, and clean again")
+            return None
         except OSError:
             return None
         for lock in [] if row.active or row.stays else row.locks:
             try:
-                os.close(hold(row.path + lock))
+                os.close(hold(row.path + lock, row.path))
             except OSError:
                 row.active = True
         age = time.time() - row.used
@@ -459,34 +481,36 @@ class Storage:
                 if gone(cache.path, cache.name):
                     yield Row("checks", cache.path, lambda path, name=cache.name: gone(path, name), 600, dead=True)
                     continue
-                for group in folders(os.path.join(cache.path, "built")):
-                    for build in folders(group.path):
-                        if ASIDE.fullmatch(build.name):
-                            yield Row("checks", build.path, dead=True)
-                        elif build.name.isdigit():
-                            # Several were in use at once. The first is enough again.
-                            extra = build.name != "0" and laid(build.path) < time.time() - 2 * HOUR
-                            yield Row("checks", build.path, build=True, dead=extra)
+                yield from self.builds(cache.path)
                 yield Row("checks", cache.path, stays=True)
+
+    def builds(self, cache, quiet=0):
+        for group in folders(os.path.join(cache, "built")):
+            for build in folders(group.path):
+                if ASIDE.fullmatch(build.name):
+                    yield Row("checks", build.path, dead=True)
+                elif re.fullmatch("[0-9]+", build.name):
+                    # Several were in use at once. The first is enough again.
+                    dead = bool(quiet) or build.name != "0" and laid(build.path) < time.time() - 2 * HOUR
+                    yield Row("checks", build.path, quiet=quiet, build=True, dead=dead)
 
     def peer_builds(self):
         """Only builds, not the rest of what a peer keeps for checks."""
         for cache in folders(self.peer_base):
-            if not re.fullmatch("[0-9a-fA-F]{16}", cache.name):
-                continue
-            for group in folders(os.path.join(cache.path, "built")):
-                for build in folders(group.path):
-                    if ASIDE.fullmatch(build.name):
-                        yield Row("checks", build.path, dead=True)
-                    elif re.fullmatch("[0-9]+", build.name):
-                        yield Row("checks", build.path, quiet=PEER_BUILD_AGE, build=True, dead=True)
+            if re.fullmatch("[0-9a-fA-F]{16}", cache.name):
+                yield from self.builds(cache.path, PEER_BUILD_AGE)
 
-    def caches(self):
+    def caches(self, models):
         """The outermost tagged folders below the roots. In one that is in use, look on."""
         found = {}
+        seen = set()
         # The last is what an interrupted build of Spool itself leaves.
         for given in [*(GIVEN["CACHES"] or []), *["~/Library/Application Support/Spool/build-cache"] * MAC]:
             root = os.path.normpath(self.home + given[1:] if given.startswith("~/") else given)
+            marker = os.path.normcase(root)
+            if marker in seen:
+                continue
+            seen.add(marker)
             why = None
             if not os.path.isdir(root):
                 why = "is not there"
@@ -512,6 +536,9 @@ class Storage:
                 names = {item.name for item in items}
                 # Not in a virtual environment, and not in what counts as another kind.
                 if path in (self.base, self.peer_base) or "pyvenv.cfg" in names or "lock" in names and noted(path):
+                    continue
+                # Hugging Face tags the folder that keeps its models. It holds models, so it stays.
+                if TAG in names and any(model == path or str(model).startswith(path + os.sep) for model in models.found):
                     continue
                 if path != root and TAG in names and tagged(path):
                     half = bool(ASIDE.fullmatch(os.path.basename(path)))
@@ -543,7 +570,8 @@ class Storage:
         try:
             with os.scandir(base) as items:
                 rows = [Row("leftovers", item.path, quiet=12 * HOUR) for item in items
-                        if not item.is_symlink() and not (item.name.startswith("spool-") and noted(item.path))]
+                        if not item.is_symlink()
+                        and not ((item.name.startswith("spool-") or ASIDE.fullmatch(item.name)) and noted(item.path))]
         except OSError as error:
             # What went before this still has to be reported.
             self.refused[base] = f"cannot be read ({error.strerror}), check that this temp folder exists and is yours"
@@ -567,22 +595,25 @@ class Storage:
             if key(os.lstat(name)) != row.key:
                 return 0
             for lock in row.locks:
-                held.append(hold(name + lock))
+                held.append(hold(name + lock, name))
             while WINDOWS and len(held) > row.build:
                 os.close(held.pop())  # It moves no folder with an open file in it.
             if row.build and row.quiet and laid(name) > was[1]:
                 return 0
-            if row.build and os.path.lexists(name + ".json"):
-                os.unlink(name + ".json")
             patiently(os.rename, name, aside)
             try:
-                self.measure(row, aside, opened(), moved=True)
-                if row.active or row.key != was[0] or row.used > was[1] or not row.fits(aside):
+                busy = opened()
+                if busy is None or not row.fits(aside):
+                    raise PermissionError(name)
+                self.measure(row, aside, busy, moved=True, since=was[1])
+                if row.active or row.key != was[0] or row.used > was[1]:
                     raise PermissionError(name)
             except OSError:
                 if not os.path.lexists(name):
                     os.rename(aside, name)
                 return 0
+            if row.build and os.path.lexists(name + ".json"):
+                os.unlink(name + ".json")
             clear(aside)
             return row.bytes
         except OSError:
@@ -648,15 +679,15 @@ def main():
                 kinds[row.kind]["freed"] += done
                 freed += done
 
+    models = Models(storage.home)  # Before the sweep, which leaves what holds a model.
     own = [*storage.work(), *storage.checks(), *storage.peer_builds()]
     sweep(lambda: map(storage.look, [row for row in own if row.dead]))
     if want != 0:
-        sweep(lambda: [*map(storage.look, [row for row in own if not row.dead]), *storage.caches()])
+        sweep(lambda: [*map(storage.look, [row for row in own if not row.dead]), *storage.caches(models)])
         # When all that was not enough, at least tell what else takes the room.
         if want is None or freed < want:
             kinds["leftovers"] = dict(NONE)
             sweep(storage.leftovers, args.leftovers)
-    models = Models(storage.home)
     print(json.dumps(dict(version=1, observed_at=int(time.time()), complete=storage.complete and want != 0,
                           busy=busy, kinds=kinds, refused=dict(storage.refused, **models.refused),
                           models=[*models.found.values()])))

@@ -9,6 +9,7 @@ import runpy
 import sys
 import time
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -22,11 +23,29 @@ def plain_spaces(text):
     return re.sub("[\u00a0\u202f]", " ", text)
 
 
+@lru_cache(maxsize=64)
+def _claude_meter(text):
+    return METER["claude_meter"](text)
+
+
+@lru_cache(maxsize=64)
+def _resolve_year(year, day, hour, minutes, am_pm, tz, zone, pacific):
+    try:
+        local = datetime.strptime(
+            f"{year} {day} {hour}{minutes or ':00'} {am_pm}", "%Y %b %d %I:%M %p"
+        )
+        if not pacific and tz not in METER["zone_names"](local, zone):
+            return None
+        return METER["timestamp"](local, zone)
+    except ValueError:
+        return None  # A clock change in one year must not reject the other.
+
+
 def end_time(label, zone, now, *, pacific=False):
     """Resolve a yearless, minute-granularity promotional deadline."""
     require(isinstance(label, str) and 8 <= len(label) <= 40)
     parts = re.fullmatch(
-        r"([A-Z][a-z]{2} [1-9][0-9]?), ([0-9]{1,2})(:[0-9]{2})? ([AP]M) (\S+)",
+        r"([A-Z][a-z]{2} [1-9][0-9]?), ([1-9][0-9]?)(:[0-9]{2})? ([AP]M) (\S+)",
         plain_spaces(label)
     )
     require(parts)
@@ -37,30 +56,27 @@ def end_time(label, zone, now, *, pacific=False):
     else:
         require(minutes is not None)
     first = datetime.fromtimestamp(now, zone)
+    resolved = True
+    passed = False
     for year in [first.year, first.year + 1]:
-        try:
-            local = datetime.strptime(
-                f"{year} {day} {hour}{minutes or ':00'} {am_pm}", "%Y %b %d %I:%M %p"
-            )
-        except ValueError:
-            continue
-        if not pacific and tz not in METER["zone_names"](local, zone):
-            continue
-        try:
-            end = METER["timestamp"](local, zone)
-        except ValueError:
-            continue  # A clock change in one year must not reject the other.
-        if now < end <= now + 100 * 86400:
+        end = _resolve_year(year, day, hour, minutes, am_pm, tz, zone, pacific)
+        if end is None:
+            resolved = False
+        elif now < end <= now + 100 * 86400:
             return end
-    raise ValueError
+        elif end <= now:
+            passed = True
+    require(resolved or passed)
+    raise ValueError("date not within 100 days")
 
 
 def parse(panel, now):
     require(isinstance(panel, dict))
     require(set(panel) == {"timezone", "rows", "weekly_reset", "boost_until", "claim_by"})
     require(type(panel["timezone"]) is str and 1 <= len(panel["timezone"]) <= 96)
+    require(panel["timezone"].isprintable())
     # ZoneInfo's own path check lets "../_/name" leave the time zone folder.
-    require(".." not in panel["timezone"])
+    require(".." not in panel["timezone"] and "\\" not in panel["timezone"])
     zone = ZoneInfo(panel["timezone"])
     rows = panel["rows"]
     require(isinstance(rows, list) and 1 <= len(rows) <= 5)
@@ -70,6 +86,7 @@ def parse(panel, now):
         require(all(type(v) is str and len(v) <= 85 for v in row))
         row = [plain_spaces(v) for v in row]
         require(all(v.isprintable() for v in row))
+        row = [v.strip() for v in row]
         require(row[0] in {"This week", "Claude Duet credit", "24-hour limit", "Fable", "Claude Fable"})
         require(row[0] not in keys)
         # A blank Duet or Fable cell must not hide the separate weekly meter.
@@ -78,31 +95,33 @@ def parse(panel, now):
     require("This week" in keys)
     weekly = keys["This week"]
     require(weekly[1].endswith("% used"))
-    bps = METER["claude_meter"](weekly[1])
+    bps = _claude_meter(weekly[1])
     reset = METER["next_reset"](weekly[2], zone, now)
     require(all(type(panel[k]) is str for k in ["weekly_reset", "boost_until", "claim_by"]))
     expires = end_time(panel["weekly_reset"], zone, now) if panel["weekly_reset"] else None
     boost = deadline = None
     if panel["boost_until"] or panel["claim_by"]:
         boost = end_time(panel["boost_until"], zone, now, pacific=True)
-        deadline = end_time(panel["claim_by"], zone, now)
+        deadline = (expires if expires is not None and panel["claim_by"] == panel["weekly_reset"]
+                    else end_time(panel["claim_by"], zone, now))
         require(deadline <= boost)
         require(expires in (None, deadline))
     # Both Duet windows are required. They are separate from the account's
     # weekly subscription, and never provide evidence for a reset.
     duet = {}
-    _, used, end = keys.get("24-hour limit", ("", "", ""))
-    try:
+    credit = keys.get("Claude Duet credit")
+    day = keys.get("24-hour limit")
+    if credit and all(credit) and day:
+        _, used, end = day
         # The 24 hours start with the first use. Until then the page shows no end
         # for them, and this reading only stands in until the next one.
-        unused = bool(used) and not end and METER["claude_meter"](used) == 10000
-        windows = ["Claude Duet credit=duet-week", "24-hour limit=duet-day"]
-        duet = METER["normalize"]("claude", [row for row in keys.values() if all(row)], zone, now,
-                                   windows[:1] if unused else windows)["windows"]
-        if unused:
-            duet["duet-day"] = {"remaining_bps": 10000, "reset_at": now + 900}
-    except (KeyError, ValueError, TypeError, OverflowError):
-        pass
+        unused = bool(used) and not end and _claude_meter(used) == 10000
+        if all(day) or unused:
+            duet_rows = [credit] if unused else [credit, day]
+            windows = ["Claude Duet credit=duet-week", "24-hour limit=duet-day"][:len(duet_rows)]
+            duet = METER["normalize"]("claude", duet_rows, zone, now, windows)["windows"]
+            if unused:
+                duet["duet-day"] = {"remaining_bps": 10000, "reset_at": now + 900}
     return {"version": 1, "observed_at": now, "remaining_bps": bps, "reset_at": reset,
             "weekly_expires_at": expires, "boost_until": boost,
             "holiday_weekly": expires is not None and expires == deadline, "duet": duet}
@@ -120,5 +139,9 @@ if __name__ == "__main__":
     except ZoneInfoNotFoundError:
         sys.exit("Claude offer time zone was not found. Send a name such as America/New_York, "
                  "or install this computer's time zone data.")
-    except Exception:
-        sys.exit("Could not confirm Claude offer labels.")
+    except Exception as exc:
+        if exc.args == ("date not within 100 days",):
+            sys.exit("A Claude offer date is not within the next 100 days in this time zone. "
+                     "Read the Usage dialog again and send the labels shown now.")
+        sys.exit("Could not confirm Claude offer labels. "
+                 "Check the Usage dialog format or update adapters/offers.py.")

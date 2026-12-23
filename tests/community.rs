@@ -222,6 +222,15 @@ fn only_small_typed_data_can_be_replayed_and_claimed_evidence_is_recomputed() {
 }
 
 #[test]
+fn a_case_saved_with_a_byte_order_mark_is_accepted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let record = cli(root, &["community", "demo", "alias-1"]);
+    fs::write(root.join("input"), format!("\u{feff}{record}\r\n")).unwrap();
+    assert_eq!(cli(root, &["community", "check", "input"]), record);
+}
+
+#[test]
 fn a_null_claim_in_the_evidence_is_refused() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
@@ -565,6 +574,33 @@ fn weekly_challenge_titles_count_calls_for_b() {
 }
 
 #[test]
+fn weekly_prompts_state_that_the_hourly_budget_covers_a_call_of_b() {
+    let tmp = tempfile::tempdir().unwrap();
+    let raw = invoke(tmp.path(), &["community", "prompt", "weekly-1"], 0);
+    let prompt = String::from_utf8(raw).unwrap();
+    assert!(
+        prompt.contains("half of s rounded up, but at least b."),
+        "{prompt}"
+    );
+}
+
+#[test]
+fn size_one_prompts_use_singular_units() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (id, phrase) in [
+        ("alias-1", "exactly 1 call from c."),
+        ("tie-1", "lose exactly 1 call in"),
+        ("weekly-1", "gets exactly 1 call from"),
+        ("pause-1", "exactly 1 minute after"),
+        ("turn-1", "exactly 1 minute longer"),
+    ] {
+        let raw = invoke(tmp.path(), &["community", "prompt", id], 0);
+        let prompt = String::from_utf8(raw).unwrap();
+        assert!(prompt.contains(phrase), "{id}: {prompt}");
+    }
+}
+
+#[test]
 fn covered_challenges_allow_offline_practice_but_never_generate_a_duplicate_patch() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
@@ -820,4 +856,50 @@ fn verification_refuses_a_symlinked_answer() {
     std::os::unix::fs::symlink(&outside, &fixture).unwrap();
     let args: Vec<&str> = verify[1..].iter().map(String::as_str).collect();
     assert_eq!(refusal(&work, &args), "expected a regular case file");
+}
+
+#[cfg(unix)]
+#[test]
+fn demo_with_an_output_path_ending_in_a_slash_skips_the_offline_worker() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .env("TMPDIR", root.join("PRIVATE missing tmp"))
+        .args(["community", "demo", "alias-1", "--out", "PRIVATE new/"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty());
+    let reply: Value = serde_json::from_slice(&out.stderr).unwrap();
+    let msg = reply["error"].as_str().unwrap();
+    assert!(msg.contains("--out") && msg.contains("filename"), "{msg}");
+    assert!(!root.join("PRIVATE new").exists());
+}
+
+#[test]
+fn export_refuses_a_directory_as_the_mission_without_leaking_paths() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let prep = cli(
+        root,
+        &["community", "prepare", "alias-1", "work", "--practice"],
+    );
+    let pool = prep["pool"].as_str().unwrap();
+    fs::create_dir(root.join("PRIVATE dir")).unwrap();
+    assert_eq!(
+        refusal(
+            root,
+            &[
+                "--pool",
+                pool,
+                "community",
+                "export",
+                "once",
+                "--mission",
+                "PRIVATE dir",
+            ]
+        ),
+        "expected a mission file"
+    );
 }

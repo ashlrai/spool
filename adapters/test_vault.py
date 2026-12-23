@@ -30,6 +30,17 @@ class Service(BaseHTTPRequestHandler):
         pass
 
     def answer(self):
+        if self.path == "/hangup":
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.close_connection = True
+            return
+        if self.path == "/full":
+            self.send_response(429)
+            self.send_header("Retry-After", "60")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            self.close_connection = True
+            return
         if self.path == "/slow":
             self.send_response(200)
             self.send_header("Transfer-Encoding", "chunked")
@@ -49,6 +60,13 @@ class Service(BaseHTTPRequestHandler):
             self.end_headers()
             if self.command != "HEAD":
                 self.wfile.write(data)
+            return
+        if self.path == "/lengths":
+            self.send_response(200)
+            self.send_header("Content-Length", "5")
+            self.send_header("Content-Length", "10")
+            self.end_headers()
+            self.wfile.write(b"abcde12345")
             return
         if self.path == "/hop":
             self.send_response(200)
@@ -169,6 +187,17 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(reply.headers["X-Echo"], "Basic [KEY]")
         self.assertNotIn(pair(SECRET), reply.read().decode())
 
+    def test_a_lowercase_percent_encoded_key_in_an_answer_is_scrubbed(self):
+        scrub = vault.Scrub([{"name": "KEY", "secret": "sk+real/0123"}])
+        self.assertEqual(scrub.feed(b"url=sk%2breal%2f0123", True), b"url=[KEY]")
+
+    def test_a_longer_key_is_scrubbed_before_a_shorter_prefix(self):
+        scrub = vault.Scrub([
+            {"name": "SHORT", "secret": "sk-real-0123"},
+            {"name": "LONG", "secret": "sk-real-0123456789"},
+        ])
+        self.assertEqual(scrub.feed(b"sk-real-0123456789", True), b"[LONG]")
+
     def test_other_headers_and_name_and_password_pairs_work_too(self):
         self.ask(x_api_key=TICKET).read()
         self.assertEqual(self.service.seen["x-api-key"], SECRET)
@@ -188,11 +217,50 @@ class VaultTests(unittest.TestCase):
         reply = self.ask(method="HEAD", Authorization=TICKET)
         self.assertEqual((reply.status, reply.read()), (200, b""))
 
+    def test_chunked_uploads_with_multiple_transfer_encoding_headers_work(self):
+        with socket.create_connection(("127.0.0.1", self.door.server_address[1]), 10) as conn:
+            req = (
+                f"POST /{self.host}/v1/x HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{self.door.server_address[1]}\r\n"
+                "Transfer-Encoding: identity\r\n"
+                "Transfer-Encoding: chunked\r\n"
+                f"Authorization: {TICKET}\r\n\r\n"
+                "4\r\nbody\r\n0\r\n\r\n"
+            )
+            conn.sendall(req.encode())
+            conn.shutdown(socket.SHUT_WR)
+            reply = http.client.HTTPResponse(conn)
+            reply.begin()
+            self.assertEqual(reply.status, 200)
+            self.assertEqual(json.loads(reply.read())["body"], "body")
+
     def test_a_body_length_that_is_not_a_number_is_refused(self):
         reply = self.ask(content_length="many", Authorization=TICKET)
         self.assertEqual((reply.status, b"Content-Length" in reply.read()), (400, True))
         # The key went nowhere, so it was not used.
         self.assertFalse(self.mark.exists())
+
+    def test_conflicting_body_lengths_are_refused(self):
+        with socket.create_connection(("127.0.0.1", self.door.server_address[1]), 10) as conn:
+            req = (
+                f"POST /{self.host}/v1/x HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{self.door.server_address[1]}\r\n"
+                "Content-Length: 4\r\n"
+                "Content-Length: 8\r\n"
+                f"Authorization: {TICKET}\r\n\r\n"
+                "body"
+            )
+            conn.sendall(req.encode())
+            conn.shutdown(socket.SHUT_WR)
+            reply = http.client.HTTPResponse(conn)
+            reply.begin()
+            self.assertEqual((reply.status, b"Content-Length" in reply.read()), (400, True))
+        self.assertFalse(self.mark.exists())
+
+    def test_an_answer_with_conflicting_body_lengths_is_refused(self):
+        reply = self.ask(f"/{self.host}/lengths", Authorization=TICKET)
+        self.assertEqual((reply.status, b"length" in reply.read()), (502, True))
+        self.assertEqual(self.ask(Authorization=TICKET).status, 200)
 
     def test_a_negative_chunk_size_is_refused(self):
         with socket.create_connection(("127.0.0.1", self.door.server_address[1]), 10) as conn:
@@ -349,6 +417,84 @@ class VaultTests(unittest.TestCase):
         # An earlier test may have loaded them already.
         self.assertLessEqual(load.call_count, 1)
 
+    def test_key_encodings_are_built_once_for_the_keys(self):
+        n = 0
+        real = vault.forms
+
+        def wrap(secret):
+            nonlocal n
+            n += 1
+            return real(secret)
+
+        vault.table.cache_clear()
+        with patch.object(vault, "forms", wrap):
+            for _ in range(10):
+                reply = self.ask(Authorization=TICKET)
+                self.assertEqual(reply.status, 200)
+                reply.read()
+        self.assertEqual(n, 2)
+
+    def test_basic_auth_does_not_rebuild_encodings_for_other_keys(self):
+        n = 0
+        real = vault.forms
+
+        def wrap(secret):
+            nonlocal n
+            n += 1
+            return real(secret)
+
+        vault.table.cache_clear()
+        with patch.object(vault, "forms", wrap):
+            for i in range(5):
+                pair = base64.b64encode(f"user{i}:{TICKET}".encode()).decode()
+                reply = self.ask(Authorization=f"Basic {pair}")
+                self.assertEqual(reply.status, 200)
+                self.assertEqual(reply.headers["X-Echo"], "Basic [KEY]")
+                reply.read()
+        self.assertEqual(n, 7)
+
+    def test_one_scrubber_cleans_an_answers_headers_and_body(self):
+        n = 0
+        real = vault.Scrub
+
+        def wrap(keys):
+            nonlocal n
+            n += 1
+            return real(keys)
+
+        with patch.object(vault, "Scrub", wrap):
+            reply = self.ask(Authorization=TICKET)
+            self.assertEqual(reply.status, 200)
+            reply.read()
+        self.assertEqual(n, 1)
+
+    def test_upstream_connections_are_reused_for_the_same_host(self):
+        n = 0
+        real = vault.connect
+
+        def wrap(host):
+            nonlocal n
+            n += 1
+            return real(host)
+
+        with patch.object(vault, "connect", wrap):
+            for _ in range(20):
+                reply = self.ask(Authorization=TICKET)
+                self.assertEqual(reply.status, 200)
+                reply.read()
+        self.assertEqual(n, 1)
+
+    def test_an_answer_given_before_the_upload_ended_is_passed_on(self):
+        class HungUp(http.client.HTTPConnection):
+            def send(self, data):
+                if data.startswith(b"abcd"):
+                    raise BrokenPipeError
+                super().send(data)
+
+        with patch.object(vault, "connect", lambda host: HungUp(host, timeout=10)):
+            reply = self.ask(f"/{self.host}/full", "POST", b"abcd" * 50000, Authorization=TICKET)
+        self.assertEqual((reply.status, reply.headers["Retry-After"]), (429, "60"))
+
     def test_a_service_that_is_down_says_so_without_details(self):
         with patch.object(vault, "connect", side_effect=OSError(SECRET)):
             reply = self.ask(Authorization=TICKET)
@@ -361,12 +507,31 @@ class VaultTests(unittest.TestCase):
                 reply = self.ask(Authorization=TICKET)
             self.assertEqual((reply.status, b"took too long" in reply.read()), (504, True))
 
+    def test_a_service_that_hangs_up_without_an_answer_is_not_called_unreachable(self):
+        reply = self.ask(f"/{self.host}/hangup", "POST", b"work", Authorization=TICKET)
+        self.assertEqual((reply.status, b"may still have acted" in reply.read()), (502, True))
+
+        class DroppedTLS(http.client.HTTPConnection):
+            def getresponse(self):
+                raise vault.ssl.SSLEOFError("EOF occurred in violation of protocol")
+
+        with patch.object(vault, "connect", lambda host: DroppedTLS(host, timeout=10)):
+            reply = self.ask(f"/{self.host}/hangup", "POST", b"work", Authorization=TICKET)
+        self.assertEqual((reply.status, b"may still have acted" in reply.read()), (502, True))
+
     def test_an_unknown_host_names_the_hosts_that_are_allowed(self):
         reply = self.ask("/evil.example/", Authorization=TICKET)
         error = json.loads(reply.read())["error"]
         self.assertEqual(reply.status, 404)
         self.assertIn(self.host, error)
         self.assertIn("api.other.dev", error)
+
+    def test_a_key_sent_to_the_wrong_host_names_its_allowed_hosts(self):
+        reply = self.ask("/api.other.dev/", Authorization=TICKET)
+        error = json.loads(reply.read())["error"]
+        self.assertEqual(reply.status, 403)
+        self.assertIn("KEY", error)
+        self.assertIn(self.host, error)
 
     def test_it_ends_with_the_program_that_started_it(self):
         path = Path(vault.__file__)
@@ -378,6 +543,21 @@ class VaultTests(unittest.TestCase):
             self.assertGreater(int(child.stdout.readline()), 0)
             child.stdin.close()
             self.assertEqual(child.wait(5), 0)
+
+    def test_malformed_startup_config_exits_with_a_clear_message(self):
+        path = Path(vault.__file__)
+        for bad in ("", "not json\n", "{}\n", '{"keys": "bad"}\n', '{"keys": [{}]}\n'):
+            with self.subTest(bad=bad):
+                result = subprocess.run(
+                    [sys.executable, "-I", "-S", "-B", path],
+                    input=bad,
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("Spool vault:", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
 
 
 if __name__ == "__main__":

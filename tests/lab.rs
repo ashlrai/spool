@@ -804,3 +804,208 @@ fn a_cycle_with_invalid_work_runs_no_checks() {
     assert!(!log.exists());
     assert!(!root.join("rounds").exists());
 }
+
+#[test]
+fn a_cycle_refused_for_quota_runs_no_checks() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    // Too little quota, so this only writes the files.
+    assert!(!run(root, false, 3, false).status.success());
+    let log = root.join("checks");
+    let script = format!("echo x >> '{}'; grep -qx pass answer", log.display());
+    let save = |name: &str, v: Value| fs::write(root.join(name), v.to_string()).unwrap();
+    let template: Value =
+        serde_json::from_slice(&fs::read(root.join("train.json")).unwrap()).unwrap();
+    for name in ["train.json", "test.json"] {
+        let mut mission: Value =
+            serde_json::from_slice(&fs::read(root.join(name)).unwrap()).unwrap();
+        mission["verify"] = json!(["sh", "-c", script]);
+        save(name, mission);
+    }
+    let mut rounds = vec!["spec.json".to_string()];
+    for i in 1..5 {
+        for split in ["train", "test"] {
+            let dir_name = format!("r{i}-{split}");
+            fs::create_dir(root.join(&dir_name)).unwrap();
+            fs::write(root.join(&dir_name).join("answer"), &dir_name).unwrap();
+            let mut mission = template.clone();
+            mission["root"] = json!(dir_name);
+            mission["verify"] = json!(["sh", "-c", script]);
+            save(&format!("{dir_name}.json"), mission);
+        }
+        let spec_name = format!("round-{i}.json");
+        save(
+            &spec_name,
+            json!({
+                "train":[format!("r{i}-train.json")],
+                "test":[format!("r{i}-test.json")],
+                "minimum_per_family":1
+            }),
+        );
+        rounds.push(spec_name);
+    }
+    fs::create_dir(root.join("work")).unwrap();
+    fs::write(root.join("work/answer"), "work").unwrap();
+    let mut work = template;
+    work["root"] = json!("work");
+    save("work.json", work);
+    save(
+        "cycle.json",
+        json!({"version":1,"rounds":rounds,"work":["work.json"]}),
+    );
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .args(["cycle", "cycle.json", "--out", "rounds"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("insufficient panel quota"), "{err}");
+    let checks = fs::read_to_string(&log).unwrap_or_default();
+    assert_eq!(checks.lines().count(), 0);
+    assert!(!root.join("rounds").exists());
+}
+
+#[test]
+fn a_dangling_symlink_output_path_is_refused_before_any_check_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    assert!(run(root, false, 20, false).status.success());
+    let log = root.join("checks");
+    let script = format!("echo x >> '{}'; grep -qx pass answer", log.display());
+    for name in ["train.json", "test.json"] {
+        let mut mission: Value =
+            serde_json::from_slice(&fs::read(root.join(name)).unwrap()).unwrap();
+        mission["verify"] = json!(["sh", "-c", script]);
+        fs::write(root.join(name), mission.to_string()).unwrap();
+    }
+    std::os::unix::fs::symlink(root.join("missing"), root.join("dangling")).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .args(["experiment", "spec.json", "--out", "dangling"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("dangling is already there"), "{err}");
+    assert!(!log.exists(), "experiment ran a check first");
+}
+
+#[test]
+fn insufficient_samples_names_the_split_and_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    // Too little quota, so this only writes the files.
+    assert!(!run(root, false, 3, false).status.success());
+    fs::create_dir(root.join("train2")).unwrap();
+    fs::write(root.join("train2/answer"), "another").unwrap();
+    let mut train2: Value =
+        serde_json::from_slice(&fs::read(root.join("train.json")).unwrap()).unwrap();
+    train2["root"] = json!("train2");
+    fs::write(root.join("train2.json"), train2.to_string()).unwrap();
+    fs::write(
+        root.join("spec.json"),
+        json!({
+            "train":["train.json","train2.json"],
+            "test":["test.json"],
+            "minimum_per_family":2
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .args(["experiment", "spec.json", "--out", "result"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains(
+            "insufficient samples for words in test: found 1, need 2. Add tasks or lower minimum_per_family."
+        ),
+        "{err}"
+    );
+}
+
+#[test]
+fn an_unhealthy_panel_runs_no_checks() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    // Too little quota, so this only writes the files.
+    assert!(!run(root, false, 3, false).status.success());
+    let save = |name: &str, v: Value| fs::write(root.join(name), v.to_string()).unwrap();
+    let mut pool: Value =
+        serde_json::from_slice(&fs::read(root.join("pool.json")).unwrap()).unwrap();
+    pool["groups"]["cpu"]["limit"] = json!(100);
+    pool["resources"]["second"]["probe"] = json!(true);
+    pool["resources"]["second"]["command"] = json!(["sh", "-c", "exit 1"]);
+    save("pool.json", pool);
+    let log = root.join("checks");
+    let script = format!("echo x >> '{}'; grep -qx pass answer", log.display());
+    let template: Value =
+        serde_json::from_slice(&fs::read(root.join("train.json")).unwrap()).unwrap();
+    let mut train = Vec::new();
+    let mut test = Vec::new();
+    for i in 0..5 {
+        for (split, list) in [("train", &mut train), ("test", &mut test)] {
+            let dir_name = format!("t{i}-{split}");
+            fs::create_dir(root.join(&dir_name)).unwrap();
+            fs::write(root.join(&dir_name).join("answer"), &dir_name).unwrap();
+            let mut mission = template.clone();
+            mission["root"] = json!(dir_name);
+            mission["verify"] = json!(["sh", "-c", script]);
+            let file = format!("{dir_name}.json");
+            save(&file, mission);
+            list.push(file);
+        }
+    }
+    save(
+        "spec.json",
+        json!({"train":train,"test":test,"minimum_per_family":1}),
+    );
+    fs::create_dir(root.join("work")).unwrap();
+    fs::write(root.join("work/answer"), "work").unwrap();
+    let mut work = template;
+    work["root"] = json!("work");
+    save("work.json", work);
+    save(
+        "cycle.json",
+        json!({"version":1,"rounds":["spec.json"],"work":["work.json"]}),
+    );
+    for (command, spec, out_dir) in [
+        ("experiment", "spec.json", "result"),
+        ("cycle", "cycle.json", "rounds"),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(root)
+            .args([command, spec, "--out", out_dir, "--live"])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        let checks = fs::read_to_string(&log).unwrap_or_default();
+        assert_eq!(checks.lines().count(), 0, "{command} ran checks first");
+        assert!(!root.join(out_dir).exists());
+    }
+}
+
+#[test]
+fn an_experiment_without_training_tasks_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    // Too little quota, so this only writes the files.
+    assert!(!run(root, false, 3, false).status.success());
+    fs::write(
+        root.join("spec.json"),
+        json!({"train":[],"test":["test.json"],"minimum_per_family":1}).to_string(),
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .args(["experiment", "spec.json", "--out", "result"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("supply at least one training task"), "{err}");
+}

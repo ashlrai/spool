@@ -19,6 +19,7 @@ import json
 import os
 import queue
 import re
+import select
 import smtplib
 import sys
 
@@ -59,22 +60,53 @@ def say(**row):
 
 
 
+_POOL = threading.local()
+
+
 def call(host, method, path, headers, body=None, timeout=20):
     """One request to a fixed HTTPS host. Redirects are never followed."""
-    conn = http.client.HTTPSConnection(host, 443, timeout=timeout, context=trust())
-    try:
-        payload = None
-        if body is not None:
-            payload = json.dumps(body).encode()
-            headers = dict(headers, **{"Content-Type": "application/json; charset=utf-8"})
-        conn.request(method, path, payload, headers)
-        response = conn.getresponse()
-        raw = response.read(LIMIT + 1)
-        status, retry = response.status, response.getheader("Retry-After")
-    except (OSError, http.client.HTTPException):
-        raise Trouble("offline") from None
-    finally:
-        conn.close()
+    factory = http.client.HTTPSConnection
+    pool = getattr(_POOL, "conns", None)
+    if pool is None:
+        pool = _POOL.conns = {}
+    payload = None
+    if body is not None:
+        payload = json.dumps(body).encode()
+        headers = dict(headers, **{"Content-Type": "application/json; charset=utf-8"})
+    for _ in range(2):
+        entry = pool.get(host)
+        if entry is not None and entry[0] is factory:
+            conn, reused = entry[1], True
+            conn.timeout = timeout
+            sock = getattr(conn, "sock", None)
+            if sock is not None:
+                sock.settimeout(timeout)
+                # A link the server shut while idle reads as ready and empty.
+                # A reply sent on it would be lost, so open a new one.
+                if select.select([sock], [], [], 0)[0]:
+                    pool.pop(host, None)
+                    conn.close()
+                    continue
+        else:
+            conn, reused = factory(host, 443, timeout=timeout, context=trust()), False
+        try:
+            conn.request(method, path, payload, headers)
+            response = conn.getresponse()
+            raw = response.read(LIMIT + 1)
+            status, retry = response.status, response.getheader("Retry-After")
+            keep = not getattr(response, "will_close", False) and len(raw) <= LIMIT and status < 500
+        except (OSError, http.client.HTTPException):
+            pool.pop(host, None)
+            conn.close()
+            if reused and method == "GET":
+                continue
+            raise Trouble("offline") from None
+        if keep:
+            pool[host] = (factory, conn)
+        else:
+            pool.pop(host, None)
+            conn.close()
+        break
     if status == 429:
         try:
             wait = min(300, max(1, float(retry or 30)))
@@ -218,31 +250,42 @@ class Discord:
             raise Trouble("refused")
         return data
 
+    @staticmethod
+    def channel(value):
+        text = str(value)
+        if not re.fullmatch(r"[0-9]{1,20}", text):
+            raise ValueError("bad channel")
+        return text
+
     def open(self):
         app = self.api("GET", "/applications/@me")
         say(event="invite", link="https://discord.com/oauth2/authorize?" + urlencode(
             dict(client_id=app["id"], scope="bot", permissions=0)))
         me = self.api("GET", "/users/@me")
-        self.room = self.api("POST", "/users/@me/channels", {"recipient_id": self.person})["id"]
+        self.room = self.channel(
+            self.api("POST", "/users/@me/channels", {"recipient_id": self.person})["id"]
+        )
         return dict(name=me["username"], link="https://discord.com/channels/@me/" + self.room,
                     chat=self.room)
 
     def read(self):
-        rows = self.api("GET", f"/channels/{self.room}/messages?after={self.after}&limit=50")
+        room = self.channel(self.room)
+        rows = self.api("GET", f"/channels/{room}/messages?after={self.after}&limit=50")
         for m in sorted(rows, key=lambda m: int(m["id"])):
             self.after = max(self.after, int(m["id"]))
             if m["author"]["id"] == self.person and m.get("content"):
-                yield dict(id=m["id"], sender=self.person, chat=self.room,
+                yield dict(id=m["id"], sender=self.person, chat=room,
                            at=((int(m["id"]) >> 22) + self.epoch) // 1000,
                            text=m["content"], cursor=str(self.after))
 
     def send(self, chat, text, _reply):
+        room = self.channel(chat)
         post_pieces(text, 1900, lambda part: self.api(
-            "POST", f"/channels/{chat}/messages",
+            "POST", f"/channels/{room}/messages",
             dict(content=part, allowed_mentions={"parse": []}, flags=4)))
 
     def typing(self, chat):
-        self.api("POST", f"/channels/{chat}/typing", {})
+        self.api("POST", f"/channels/{self.channel(chat)}/typing", {})
 
 
 class Slack:
@@ -338,6 +381,10 @@ def html_text(raw):
                 if not self.hidden and tag == "br":
                     self.parts.append("\n")
                 return
+            # HTML lets a mail leave `</head>` out. The body ends it.
+            if "head" in self.hidden and (tag == "body" or tag in self.blocks):
+                while self.hidden.pop() != "head":
+                    pass
             if self.hidden or tag in self.skip or tag == "blockquote" or self._marked(attrs):
                 self.hidden.append(tag)
             elif tag in self.blocks:
@@ -392,9 +439,12 @@ class Email:
         self.imap, self.smtp = setup.get("imap") or hosts[0], setup.get("smtp") or hosts[1]
         if not self.imap or not self.smtp:
             raise Trouble("unknown_mail_server")
-        self.tagged = f"{name}+spool-{setup['tag'].lower()}@{domain}"
+        tag = setup["tag"].lower()
+        if not re.fullmatch(r"[a-z0-9]+", tag):
+            raise Trouble("bad_person")
+        self.tagged = f"{name}+spool-{tag}@{domain}"
         # A cursor from before generations were stored is just the UID.
-        self.validity, self.after, self.misses = None, 0, {}
+        self.validity, self.after, self.misses, self.box, self.out = None, 0, {}, None, None
         raw = setup.get("cursor")
         if raw:
             text = str(raw)
@@ -406,6 +456,15 @@ class Email:
         self.subjects = {}
 
     def inbox(self):
+        if self.box is not None:
+            try:
+                # Re-selecting refreshes UIDVALIDITY and UIDNEXT on the same link.
+                if self.box.select("INBOX", readonly=True)[0] == "OK":
+                    return self.box
+            except (imaplib.IMAP4.error, OSError):
+                pass
+            self.leave(self.box)
+            self.box = None
         box = None
         try:
             box = imaplib.IMAP4_SSL(self.imap, 993, ssl_context=trust(),
@@ -415,6 +474,7 @@ class Email:
             if box.select("INBOX", readonly=True)[0] != "OK":
                 self.leave(box)
                 raise Trouble("offline")
+            self.box = box
             return box
         except imaplib.IMAP4.error as e:
             if box:
@@ -427,6 +487,8 @@ class Email:
                 raise Trouble("slow_down", 30) from None
             raise Trouble("bad_secret", 300) from None
         except OSError:
+            if box:
+                self.leave(box)
             raise Trouble("offline") from None
 
     @staticmethod
@@ -438,7 +500,9 @@ class Email:
 
     def open(self):
         self.leave(self.inbox())
+        self.box = None
         server = self.outgoing()
+        self.out = None
         try:
             server.quit()
         except (smtplib.SMTPException, OSError):
@@ -505,19 +569,24 @@ class Email:
                     self.misses[uid] = self.misses.get(uid, 0) + 1
                     if self.misses[uid] < self.fetches:
                         break
-                    self.after = uid
-                    self.misses.pop(uid, None)
-                    yield dict(event="cursor", cursor=self.position())
-                    continue
                 self.misses.pop(uid, None)
                 self.after = uid
-                row = self.parse(raw)
-                if row:
-                    yield dict(row, cursor=self.position())
+                row = self.parse(raw) if raw is not None else None
+                yield dict(row or dict(event="cursor"), cursor=self.position())
+            else:
+                if nxt - 1 > self.after:
+                    self.after = nxt - 1
+                    yield dict(event="cursor", cursor=self.position())
         except (imaplib.IMAP4.error, OSError):
-            raise Trouble("offline") from None
-        finally:
             self.leave(box)
+            if self.box is box:
+                self.box = None
+            raise Trouble("offline") from None
+        except BaseException:
+            self.leave(box)
+            if self.box is box:
+                self.box = None
+            raise
 
     def parse(self, raw):
         m = email.message_from_bytes(raw, policy=email.policy.default)
@@ -561,6 +630,14 @@ class Email:
         return "\n".join(kept).strip()
 
     def outgoing(self):
+        if self.out is not None:
+            try:
+                if self.out.noop()[0] == 250:
+                    return self.out
+            except (smtplib.SMTPException, OSError):
+                pass
+            self.out.close()
+            self.out = None
         server = None
         try:
             context = trust()
@@ -570,6 +647,7 @@ class Email:
             else:
                 server = smtplib.SMTP_SSL(self.smtp, 465, HERE, timeout=20, context=context)
             server.login(self.me, self.secret)
+            self.out = server
             return server
         except smtplib.SMTPAuthenticationError as e:
             if server:
@@ -603,14 +681,20 @@ class Email:
         try:
             server.send_message(letter)
         except (smtplib.SMTPException, OSError) as e:
+            server.close()
+            if self.out is server:
+                self.out = None
             codes = [code for code, _ in getattr(e, "recipients", {}).values()]
             # A 4xx answer means later, and that the letter was not taken. A
             # dropped connection has no code, and the letter may have arrived.
             if all(400 <= code < 500 for code in codes or [getattr(e, "smtp_code", 0)]):
                 raise Trouble("slow_down", 30) from None
             raise Trouble("offline") from None
-        finally:
+        except BaseException:
             server.close()
+            if self.out is server:
+                self.out = None
+            raise
 
     def typing(self, _chat):
         pass
@@ -648,6 +732,7 @@ def deliver(link, row, ended):
 def serve(setup):
     link = SERVICES[setup["service"]](setup)
     outbox, ended = queue.Queue(), threading.Event()
+    opened, failed = threading.Event(), False
 
     def listen():
         for line in sys.stdin:
@@ -657,8 +742,10 @@ def serve(setup):
                 # The engine died while writing this. Read on to the end, or
                 # this would keep polling with nobody left to hear it.
                 continue
+            if not isinstance(row, dict):
+                continue
             # A stored cursor must not wait behind a reply that is still sending.
-            if "ack" in row:
+            if "ack" in row and opened.is_set() and not failed:
                 deliver(link, row, ended)
             else:
                 outbox.put(row)
@@ -672,36 +759,50 @@ def serve(setup):
     def post():
         # Its own thread, so a reply never waits for the next poll to end.
         while (row := outbox.get()) is not None:
+            # Nothing is asked of a service before it has opened.
+            opened.wait()
+            if failed:
+                return
             deliver(link, row, ended)
 
-    ready = False
-    while not ended.is_set():
-        try:
-            if not ready:
-                about = link.open()
-                say(event="ready", **about)
+    if not setup.get("check"):
+        poster = threading.Thread(target=post, daemon=True)
+        poster.start()
+        threading.Thread(target=listen, daemon=True).start()
+    tried = False
+    # Input that ends early still gets one attempt to open and deliver it.
+    try:
+        while not (tried and ended.is_set()):
+            try:
+                tried = True
+                if not opened.is_set():
+                    about = link.open()
+                    say(event="ready", **about)
+                    if setup.get("check"):
+                        return
+                    opened.set()
+                for row in link.read():
+                    if row.get("event") == "cursor":
+                        say(event="cursor", cursor=row["cursor"])
+                    else:
+                        say(event="message", **dict(row, text=row["text"][:TEXT]))
+                ended.wait(link.pause)
+            except Trouble as e:
+                say(event="trouble", state=str(e))
+                if setup.get("check") or str(e) in ("bad_secret", "bad_person"):
+                    return
+                ended.wait(e.wait)
+            except STRANGE:
+                say(event="trouble", state="unexpected_reply")
                 if setup.get("check"):
                     return
-                poster = threading.Thread(target=post, daemon=True)
-                poster.start()
-                threading.Thread(target=listen, daemon=True).start()
-                ready = True
-            for row in link.read():
-                if row.get("event") == "cursor":
-                    say(event="cursor", cursor=row["cursor"])
-                else:
-                    say(event="message", **dict(row, text=row["text"][:TEXT]))
-            ended.wait(link.pause)
-        except Trouble as e:
-            say(event="trouble", state=str(e))
-            if setup.get("check") or str(e) in ("bad_secret", "bad_person"):
-                return
-            ended.wait(e.wait)
-        except STRANGE:
-            say(event="trouble", state="unexpected_reply")
-            if setup.get("check"):
-                return
-            ended.wait(30)
+                ended.wait(30)
+    finally:
+        if not opened.is_set():
+            failed = True
+            opened.set()
+    if not failed:
+        poster.join(10)
 
 
 def main():

@@ -22,7 +22,7 @@ charts, in **Insights → Analytics**.
 | **Workers**, **Groups**, **Models** | A row for each |
 | **Trend** | A row for each day, in UTC. Only with `--all` |
 | **Current**, **Previous** | The same calls, split into those with the pool as it is now and those with an earlier version of it |
-| **Lead**, **Qualifications** | Questions to the [leader](lead.md) and tests of new models, which are in no other row |
+| **Lead** | Questions to the [leader](lead.md), which are in no other row |
 | **Way**, **Places** | [What a change waits for](#see-what-a-change-waits-for), and what the agents do meanwhile |
 | **Spend** | [What all of it cost](#see-what-it-costs), in tokens and dollars |
 | **Coverage** | What could not be read or was left out |
@@ -39,7 +39,8 @@ In a row:
 - **Tokens** is the sum of what workers reported. **Token samples** says how many did.
 - **P50** is the usual time of an answered call, and **P95** that of a slow one.
 
-A narrow terminal leaves out columns. `--json` has them all, with names such as
+A part in which nothing happened is only named, in the last lines. A narrow terminal leaves
+out columns. `--json` has them all, with names such as
 `handoffs_out` and `p50_ms`.
 
 Agents get different tasks, so a high share may only mean easy ones. To compare
@@ -86,6 +87,9 @@ that was refused or taken back is not in it.
 | `repair` | It is sent | It is sent or checked there for the last time |
 | `computer` | It is sent for the last time | Nothing but time in which no check ran and one waited for a computer |
 | `github` | A computer is there | It is merged |
+
+**Does** says what the [loop](improve.md#shorten-what-takes-the-longest) does about the
+longest part.
 
 Without `ship` the way ends at `landing`. Suggestions of a judge have no `idea` time,
 because they are for whenever there is room.

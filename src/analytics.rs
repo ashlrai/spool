@@ -3,7 +3,7 @@
 mod spend;
 
 use crate::{
-    flow, init,
+    flow, models,
     prices::Used,
     spec::{Map, Pool, hash, identifier, unique_map},
     store::{now, record_head, spread},
@@ -43,8 +43,6 @@ struct Receipt {
     pool_sha256: String,
     status: String,
     units: u64,
-    #[serde(default)]
-    live: bool,
     candidate_sha256: Option<String>,
     events: Vec<Event>,
 }
@@ -86,8 +84,6 @@ struct Detail {
     #[serde(deserialize_with = "unique_map")]
     billing: Map<String>,
     #[serde(deserialize_with = "unique_map")]
-    models: Map<String>,
-    #[serde(deserialize_with = "unique_map")]
     worker_units: Map<u32>,
 }
 
@@ -119,6 +115,7 @@ struct Call {
     outcome: Option<Outcome>,
     tokens: Option<u32>,
     elapsed: Option<u32>,
+    previous: bool,
     verified: bool,
 }
 
@@ -141,7 +138,6 @@ impl Detail {
             .groups
             .keys()
             .chain(self.billing.keys())
-            .chain(self.models.keys())
             .chain(self.worker_units.keys())
         {
             ensure!(self.workers.contains(key));
@@ -167,8 +163,6 @@ impl Detail {
             if let Some(billing) = billing {
                 ensure!(paid.is_none_or(|p| p == billing));
             }
-            let model = self.models.get(worker);
-            ensure!(model.is_none_or(|id| crate::models::clean_id(id)));
             let units = if !self.worker_units.is_empty() {
                 let units = *self.worker_units.get(worker).context("units")?;
                 ensure!(units > 0 && current.is_none_or(|r| r.units == units));
@@ -186,7 +180,7 @@ impl Detail {
                     worker: worker.clone(),
                     group: group.cloned(),
                     billing: billing.cloned(),
-                    model: model.cloned(),
+                    model: None,
                 },
                 units,
             ));
@@ -197,34 +191,6 @@ impl Detail {
 }
 
 impl Receipt {
-    fn qualification(&self, control_hash: &str) -> bool {
-        if !self.live || !self.id.strip_prefix("model-").is_some_and(digest) {
-            return false;
-        }
-        let mut dispatches = self.events.iter().filter(|e| e.event == "dispatch");
-        let Some(dispatch) = dispatches.next() else {
-            return false;
-        };
-        let d = &dispatch.detail;
-        // A quota stop can be followed by a retry of the same dispatch.
-        let repeated = dispatches.all(|e| {
-            let r = &e.detail;
-            (r.step, &r.role, &r.models, &r.family) == (d.step, &d.role, &d.models, &d.family)
-        });
-        repeated
-            && d.role == "writer"
-            && d.models.len() == 1
-            && match &d.family {
-                Some(family) => family == "model-qualification",
-                // Older qualifications can be identified by the exact
-                // bundled control. A user-supplied ID prefix is insufficient.
-                None => self.events.iter().any(|e| {
-                    e.event == "baseline"
-                        && e.detail.snapshot_sha256.as_deref() == Some(control_hash)
-                }),
-            }
-    }
-
     // Validate each run before mutating any aggregates. A dispatch accounts
     // for each worker once. Only the matching writer's joined reply can own
     // the subsequent check, including a same-step retry after a quota stop.
@@ -240,21 +206,29 @@ impl Receipt {
                 | "failed"
                 | "already_passing"
         ));
-        let first = self.events.first().context("plan")?;
-        ensure!(
-            first.event == "plan" && first.detail.pool_sha256.as_ref() == Some(&self.pool_sha256)
-        );
+        ensure!(self.events.first().is_some_and(|e| e.event == "plan"));
         let mut calls: Vec<Call> = Vec::new();
         let mut batch: Option<(usize, &Detail)> = None;
         let mut writer: Option<(usize, u8)> = None;
-        let mut prior: Option<Route> = None;
+        let mut prior: Option<usize> = None;
         let mut transfer: Option<&Detail> = None;
+        let mut pool_was = None;
+        let mut active = None;
         let mut charged = 0_u64;
         let mut verified = false;
         for (seq, event) in self.events.iter().enumerate() {
             ensure!(event.seq == seq && event.run == id && event.at > 0 && !verified);
             let d = &event.detail;
             match event.event.as_str() {
+                "pool_changed" | "plan" if event.event == "pool_changed" || seq == 0 => {
+                    let sha = d
+                        .pool_sha256
+                        .as_deref()
+                        .filter(|s| digest(s))
+                        .context("pool")?;
+                    pool_was = Some(sha);
+                    active = (*sha == self.pool_sha256).then_some(()).and(pool);
+                }
                 "handoff" => {
                     ensure!(batch.is_none() && writer.is_none() && transfer.is_none());
                     identifier(&d.writer)?;
@@ -262,7 +236,7 @@ impl Receipt {
                 }
                 "dispatch" => {
                     ensure!(batch.is_none() && writer.is_none());
-                    let rows = d.attribution(pool)?;
+                    let rows = d.attribution(active)?;
                     batch = Some((calls.len(), d));
                     charged = charged.checked_add(d.units).context("units")?;
                     for (i, (route, units)) in rows.into_iter().enumerate() {
@@ -280,22 +254,24 @@ impl Receipt {
                                         .rfind(|c| c.writer && c.route.worker == *original)
                                         .map(|c| c.route.clone());
                                     if source.is_none() {
+                                        let current = active
+                                            .map(|p| p.resources.get(original).context("worker"))
+                                            .transpose()?;
                                         source = Some(Route {
                                             worker: original.clone(),
-                                            group: pool
-                                                .and_then(|p| p.resources.get(original))
-                                                .map(|r| r.group.clone()),
+                                            group: current.map(|r| r.group.clone()),
                                             billing: None,
                                             model: None,
                                         });
                                     }
                                 }
                             } else {
-                                source = last.filter(|r| r.worker != route.worker);
+                                let last = last.map(|i: usize| &calls[i].route);
+                                source = last.filter(|r| r.worker != route.worker).cloned();
                             }
                         }
                         if is_writer {
-                            prior = Some(route.clone());
+                            prior = Some(calls.len());
                         }
                         calls.push(Call {
                             route,
@@ -315,6 +291,7 @@ impl Receipt {
                             outcome: None,
                             tokens: None,
                             elapsed: None,
+                            previous: active.is_none(),
                             verified: false,
                         });
                     }
@@ -332,6 +309,7 @@ impl Receipt {
                         .find(|c| c.route.worker == d.worker)
                         .context("unexpected worker")?;
                     ensure!(call.outcome.is_none());
+                    call.route.model = d.model.clone().filter(|id| models::clean_id(id));
                     call.ended = Some(event.clone());
                     call.outcome = Some(match event.event.as_str() {
                         "reply" => {
@@ -377,7 +355,9 @@ impl Receipt {
             }
         }
         ensure!(
-            verified == (self.status == "verified") && self.candidate_sha256.is_some() == verified
+            verified == (self.status == "verified")
+                && self.candidate_sha256.is_some() == verified
+                && pool_was == Some(self.pool_sha256.as_str())
         );
         ensure!(charged == self.units);
         Ok(calls)
@@ -417,7 +397,7 @@ struct Stats {
 }
 
 impl Stats {
-    fn add(&mut self, serial: usize, c: &Call, previous: bool, overall: bool) {
+    fn add(&mut self, serial: usize, c: &Call, overall: bool) {
         if self.last[0] != serial {
             self.runs += 1;
             self.last[0] = serial;
@@ -444,7 +424,7 @@ impl Stats {
         self.quota_pauses += u64::from(c.outcome == Some(Outcome::Quota));
         self.rejected += u64::from(c.outcome == Some(Outcome::Rejected));
         self.uncertain += u64::from(c.outcome == Some(Outcome::Unknown));
-        self.previous_calls += u64::from(previous);
+        self.previous_calls += u64::from(c.previous);
         if let Some(tokens) = c.tokens {
             self.token_samples += 1;
             self.tokens += u64::from(tokens);
@@ -469,6 +449,7 @@ impl Stats {
 #[derive(Default, Serialize)]
 struct Coverage {
     records: usize,
+    reads: usize,
     unreadable: usize,
     truncated: bool,
     ungrouped_calls: u64,
@@ -494,7 +475,6 @@ struct Report {
     current: Stats,
     previous: Stats,
     lead: Stats,
-    qualifications: Stats,
     workers: Map<Stats>,
     groups: Map<Stats>,
     models: Map<Stats>,
@@ -546,14 +526,8 @@ impl Report {
         }
     }
 
-    fn include(
-        &mut self,
-        calls: Vec<Call>,
-        previous: bool,
-        lead: bool,
-        qualification: bool,
-    ) -> bool {
-        let total = self.workload.calls + self.lead.calls + self.qualifications.calls;
+    fn include(&mut self, calls: Vec<Call>, lead: bool) -> bool {
+        let total = self.workload.calls + self.lead.calls;
         if total + calls.len() as u64 > MAX_CALLS {
             self.coverage.truncated = true;
             return false;
@@ -563,26 +537,22 @@ impl Report {
         self.spend.add(&calls, &mut self.coverage.truncated);
         for c in &calls {
             if lead {
-                self.lead.add(serial, c, previous, true);
+                self.lead.add(serial, c, true);
                 continue;
             }
-            if qualification {
-                self.qualifications.add(serial, c, previous, true);
-                continue;
-            }
-            self.workload.add(serial, c, previous, true);
-            let revision = if previous {
+            self.workload.add(serial, c, true);
+            let revision = if c.previous {
                 &mut self.previous
             } else {
                 &mut self.current
             };
-            revision.add(serial, c, previous, true);
+            revision.add(serial, c, true);
             let day = ((c.at - self.since) / DAY) as usize;
-            self.trend[day].stats.add(serial, c, previous, true);
+            self.trend[day].stats.add(serial, c, true);
             self.coverage.ungrouped_calls += u64::from(c.route.group.is_none());
             self.coverage.unmodeled_calls += u64::from(c.route.model.is_none());
             self.coverage.unattributed_units += c.unsplit;
-            self.rows(&c.route, |s| s.add(serial, c, previous, false));
+            self.rows(&c.route, |s| s.add(serial, c, false));
             if let Some(source) = &c.source {
                 self.rows(source, |s| s.handoffs_out += 1);
             }
@@ -596,7 +566,6 @@ impl Report {
             &mut self.current,
             &mut self.previous,
             &mut self.lead,
-            &mut self.qualifications,
         ]
         .into_iter()
         .chain(self.trend.iter_mut().map(|d| &mut d.stats))
@@ -675,40 +644,47 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
     records.sort_unstable();
     report.coverage.truncated |= records.len() > RECORD_LIMIT;
     records.truncate(RECORD_LIMIT);
-    let control = hash(&Map::from([(
-        "slots.py".to_owned(),
-        init::SOURCE.to_owned(),
-    )]))?;
     let (since, as_of) = (report.since, report.as_of);
     let revision = report.pool_sha256.clone();
     // Don't leak parse diagnostics, raw identifiers or filesystem paths.
-    let read = spread(&records, |(_, id)| -> Result<_> {
-        let dir = runs.join(id);
-        ensure!(dir.symlink_metadata()?.is_dir());
-        let receipt: Receipt = record_head(&dir.join("record.json"), MAX_BODY)?;
-        let previous = receipt.pool_sha256 != revision;
-        let mut calls = receipt.calls(id, (!previous).then_some(pool))?;
-        calls.retain(|c| (since..=as_of).contains(&c.at));
-        let qualification = receipt.qualification(&control);
-        // The marker only decides where calls in the window are counted.
-        // The receipt alone already decides that for a qualification.
-        let lead = !calls.is_empty()
-            && !qualification
-            && match dir.join("lead.json").symlink_metadata() {
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
-                meta => {
-                    ensure!(meta?.is_file());
-                    true
-                }
-            };
-        Ok((calls, previous, lead, qualification))
-    });
-    for row in read {
+    // Open in priority order. The receipt that crosses the call cap is opened,
+    // and every later receipt stays closed.
+    for (_, id) in &records {
+        if report.workload.calls + report.lead.calls >= MAX_CALLS {
+            report.coverage.truncated = true;
+            break;
+        }
+        report.coverage.reads += 1;
+        let row = (|| -> Result<_> {
+            let dir = runs.join(id);
+            ensure!(dir.symlink_metadata()?.is_dir());
+            let receipt: Receipt = record_head(&dir.join("record.json"), MAX_BODY)?;
+            let current = (receipt.pool_sha256 == revision).then_some(pool);
+            let mut calls = receipt.calls(id, current)?;
+            calls.retain(|c| (since..=as_of).contains(&c.at));
+            if report.workload.calls + report.lead.calls + calls.len() as u64 > MAX_CALLS {
+                return Ok(None);
+            }
+            // The marker only decides where calls in the window are counted.
+            let lead = !calls.is_empty()
+                && match dir.join("lead.json").symlink_metadata() {
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+                    meta => {
+                        ensure!(meta?.is_file());
+                        true
+                    }
+                };
+            Ok(Some((calls, lead)))
+        })();
         match row {
-            Ok((calls, previous, lead, qualification)) => {
-                if !report.include(calls, previous, lead, qualification) {
+            Ok(Some((calls, lead))) => {
+                if !report.include(calls, lead) {
                     break;
                 }
+            }
+            Ok(None) => {
+                report.coverage.truncated = true;
+                break;
             }
             Err(_) => report.coverage.unreadable += 1,
         }
@@ -728,16 +704,36 @@ pub(crate) fn last_day(pool: &Pool, state: &Path) -> Result<String> {
 pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let mut report = Report::new(pool, opts.days)?;
     scan(&mut report, pool, state)?;
+    let truncated = report.coverage.truncated;
+    let unreadable = report.coverage.unreadable;
     let spend = std::mem::take(&mut report.spend).report(state, opts.all);
     let mut report = report.finalize()?;
     report["spend"] = spend;
     // Always the last day, because they say what is slow now.
-    let (way, places) = (flow::report(state), flow::places::report(state)?);
     let requests = flow::requests::report(state);
-    let says = [&way, &requests, &places]
-        .into_iter()
-        .filter_map(|part| part["says"].as_str());
-    let says = says.collect::<Vec<_>>().join(" ");
+    let (mut way, places) = (flow::report(state), flow::places::report(state)?);
+    let longest = way["longest"].as_str();
+    if let Some(does) = longest.and_then(|part| crate::queue::improve::does(state, part)) {
+        way["does"] = does.into();
+    }
+    let note = truncated.then_some("Report was truncated; narrow --days for complete counts.");
+    let skipped = (unreadable > 0).then(|| {
+        let word = if unreadable == 1 {
+            "receipt was"
+        } else {
+            "receipts were"
+        };
+        format!("{unreadable} unreadable {word} skipped.")
+    });
+    let says = [
+        way["says"].as_str(),
+        way["does"].as_str(),
+        requests["says"].as_str(),
+        places["says"].as_str(),
+        note,
+        skipped.as_deref(),
+    ];
+    let says = says.into_iter().flatten().collect::<Vec<_>>().join(" ");
     if !says.is_empty() {
         report["says"] = says.into();
     }

@@ -119,11 +119,11 @@ fn one(id: &str, revision: &str, at: u64) -> Value {
         vec![
             (
                 "dispatch",
-                json!({"step":1,"role":"writer","workers":["a"],"units":1,"models":{"a":"vendor/a:1"}}),
+                json!({"step":1,"role":"writer","workers":["a"],"units":1}),
             ),
             (
                 "reply",
-                json!({"step":1,"role":"writer","worker":"a","tokens":4}),
+                json!({"step":1,"role":"writer","worker":"a","tokens":4,"model":"vendor/a:1"}),
             ),
             ("joined", json!({"step":1,"role":"writer","elapsed_ms":75})),
             (
@@ -146,34 +146,34 @@ fn credits_only_the_winning_writer_across_a_quota_handoff() {
             (
                 "dispatch",
                 json!({"step":1,"role":"reader","workers":["x","y"],"units":5,
-            "worker_units":{"x":2,"y":3},"groups":{"x":"local","y":"local"},"models":{"x":"read","y":"read"}}),
+            "worker_units":{"x":2,"y":3},"groups":{"x":"local","y":"local"}}),
             ),
             (
                 "reply",
-                json!({"step":1,"role":"reader","worker":"x","tokens":10,"elapsed_ms":30}),
+                json!({"step":1,"role":"reader","worker":"x","tokens":10,"elapsed_ms":30,"model":"read"}),
             ),
             (
                 "reply",
-                json!({"step":1,"role":"reader","worker":"y","tokens":5,"elapsed_ms":20}),
+                json!({"step":1,"role":"reader","worker":"y","tokens":5,"elapsed_ms":20,"model":"read"}),
             ),
             ("joined", json!({"step":1,"role":"reader","elapsed_ms":45})),
             (
                 "dispatch",
-                json!({"step":1,"role":"writer","workers":["a"],"units":1,"models":{"a":"old"}}),
+                json!({"step":1,"role":"writer","workers":["a"],"units":1}),
             ),
             (
                 "reply",
-                json!({"step":1,"role":"writer","worker":"a","tokens":1}),
+                json!({"step":1,"role":"writer","worker":"a","tokens":1,"model":"old"}),
             ),
             ("joined", json!({"step":1,"role":"writer","elapsed_ms":10})),
             ("check", json!({"step":1,"changed":false,"passed":false})),
             (
                 "dispatch",
-                json!({"step":2,"role":"writer","workers":["a"],"units":1,"models":{"a":"old"}}),
+                json!({"step":2,"role":"writer","workers":["a"],"units":1}),
             ),
             (
                 "quota_paused",
-                json!({"step":2,"role":"writer","worker":"a"}),
+                json!({"step":2,"role":"writer","worker":"a","model":"old"}),
             ),
             ("joined", json!({"step":2,"role":"writer","elapsed_ms":600})),
             (
@@ -182,11 +182,11 @@ fn credits_only_the_winning_writer_across_a_quota_handoff() {
             ),
             (
                 "dispatch",
-                json!({"step":2,"role":"writer","workers":["b"],"units":4,"models":{"b":"new"}}),
+                json!({"step":2,"role":"writer","workers":["b"],"units":4}),
             ),
             (
                 "reply",
-                json!({"step":2,"role":"writer","worker":"b","tokens":8,"elapsed_ms":40}),
+                json!({"step":2,"role":"writer","worker":"b","tokens":8,"elapsed_ms":40,"model":"new"}),
             ),
             ("joined", json!({"step":2,"role":"writer","elapsed_ms":50})),
             (
@@ -255,9 +255,12 @@ fn historical_revisions_keep_original_attribution_and_window_boundaries() {
             (
                 "dispatch",
                 json!({"step":1,"role":"writer","workers":["a"],"units":7,
-            "groups":{"a":"pre_move"},"worker_units":{"a":7},"models":{"a":"past-v2"}}),
+            "groups":{"a":"pre_move"},"worker_units":{"a":7}}),
             ),
-            ("unknown", json!({"step":1,"worker":"a","elapsed_ms":890})),
+            (
+                "unknown",
+                json!({"step":1,"worker":"a","elapsed_ms":890,"model":"past-v2"}),
+            ),
             ("held", json!({"step":1})),
         ],
     );
@@ -340,82 +343,19 @@ fn only_a_record_with_a_call_in_the_window_looks_up_its_leader() {
 }
 
 #[test]
-fn a_qualification_does_not_look_up_its_leader() {
-    let p = Fleet::new();
-    // Each lookup of a damaged marker adds one to the unreadable count.
-    for c in ["a", "b", "c"] {
-        let id = format!("model-{}", c.repeat(64));
-        let mut q = one(&id, &p.current, p.now);
-        q["events"][2]["detail"]["family"] = json!("model-qualification");
-        fs::create_dir(p.save(&id, &q).join("lead.json")).unwrap();
-    }
-    let path = p.save("ordinary", &one("ordinary", &p.current, p.now));
-    fs::create_dir(path.join("lead.json")).unwrap();
-    let r = p.analytics(&[]);
-    assert_eq!(r["coverage"]["unreadable"], 1);
-    assert_eq!(r["coverage"]["records"], 3);
-    assert_eq!(r["qualifications"]["calls"], 3);
-    assert_eq!(r["workload"]["calls"], 0);
-}
-
-#[test]
-fn a_qualification_retried_after_a_quota_stop_is_not_user_work() {
-    let p = Fleet::new();
-    // Only a retry of the same step is still a qualification.
-    for (c, step) in [("a", 1), ("b", 2)] {
-        let id = format!("model-{}", c.repeat(64));
-        let dispatch = |step| {
-            json!({"step":step,"role":"writer","workers":["a"],"units":1,
-                "family":"model-qualification","models":{"a":"vendor/a:1"}})
-        };
-        let events = vec![
-            ("dispatch", dispatch(1)),
-            (
-                "quota_paused",
-                json!({"step":1,"role":"writer","worker":"a"}),
-            ),
-            ("joined", json!({"step":1,"role":"writer"})),
-            ("dispatch", dispatch(step)),
-            ("reply", json!({"step":step,"role":"writer","worker":"a"})),
-            ("joined", json!({"step":step,"role":"writer"})),
-            (
-                "check",
-                json!({"step":step,"changed":true,"passed":true,"snapshot_sha256":"2".repeat(64)}),
-            ),
-        ];
-        p.save(&id, &record(&id, &p.current, p.now, events));
-    }
-    let r = p.analytics(&[]);
-    assert_eq!(r["coverage"]["unreadable"], 0);
-    for part in ["qualifications", "workload"] {
-        assert_eq!(r[part]["runs"], 1, "{part}");
-        assert_eq!(r[part]["calls"], 2, "{part}");
-        assert_eq!(r[part]["quota_pauses"], 1, "{part}");
-        assert_eq!(r[part]["verified"], 1, "{part}");
-    }
-}
-
-#[test]
-fn separates_leader_and_qualification_receipts_from_user_work() {
+fn separates_the_leaders_receipts_from_user_work() {
     let p = Fleet::new();
     let lead = p.save("team", &one("team", &p.current, p.now));
     fs::write(lead.join("lead.json"), "PRIVATE_conversation").unwrap();
-    let id = format!("model-{}", "a".repeat(64));
-    let mut q = one(&id, &p.current, p.now);
-    q["events"][2]["detail"]["family"] = json!("model-qualification");
-    p.save(&id, &q);
-    let own_id = format!("model-{}", "b".repeat(64));
-    p.save(&own_id, &one(&own_id, &p.current, p.now));
-    p.save("model-project", &one("model-project", &p.current, p.now));
+    p.save("project", &one("project", &p.current, p.now));
     let r = p.analytics(&[]);
     assert_eq!(r["lead"]["verified"], 1);
-    assert_eq!(r["qualifications"]["verified"], 1);
-    assert_eq!(r["workload"]["verified"], 2);
-    assert_eq!(r["models"]["vendor/a:1"]["calls"], 2);
-    assert_eq!(r["coverage"]["records"], 4);
+    assert_eq!(r["workload"]["verified"], 1);
+    assert_eq!(r["models"]["vendor/a:1"]["calls"], 1);
+    assert_eq!(r["coverage"]["records"], 2);
     // All of them cost something. The pool says that this account is a computer here.
     let spend = &r["spend"]["models"][0];
-    assert_eq!((&spend["calls"], &spend["tokens"]), (&json!(4), &json!(16)));
+    assert_eq!((&spend["calls"], &spend["tokens"]), (&json!(2), &json!(8)));
     assert!(spend["unpriced_calls"].is_null());
 }
 
@@ -424,7 +364,7 @@ fn ignores_aliased_or_inconsistent_receipts_without_leaking_their_contents() {
     let p = Fleet::new();
     let malformed = p.save("PRIVATE_malformed", &json!({"private":"PRIVATE_contents"}));
     fs::write(malformed.join("record.json"), b"{PRIVATE").unwrap();
-    for i in 0..10 {
+    for i in 0..9 {
         let id = format!("bad_{i}");
         let mut rec = one(&id, &p.current, p.now);
         match i {
@@ -433,10 +373,9 @@ fn ignores_aliased_or_inconsistent_receipts_without_leaking_their_contents() {
             2 => rec["events"][2]["detail"]["groups"] = json!({"a":"wrong"}),
             3 => rec["units"] = json!(2),
             4 => rec["candidate_sha256"] = json!("a".repeat(64)),
-            5 => rec["events"][2]["detail"]["models"] = json!({"a":"PRIVATE arg"}),
-            6 => rec["events"][2]["detail"]["billing"] = json!({"PRIVATE":"api"}),
-            7 => rec["events"][2]["detail"]["family"] = json!("PRIVATE kind"),
-            8 => rec["events"][2]["detail"]["billing"] = json!({"a":"api"}),
+            5 => rec["events"][2]["detail"]["billing"] = json!({"PRIVATE":"api"}),
+            6 => rec["events"][2]["detail"]["family"] = json!("PRIVATE kind"),
+            7 => rec["events"][2]["detail"]["billing"] = json!({"a":"api"}),
             _ => rec["events"][4]["event"] = json!("unknown_thing"),
         }
         p.save(&id, &rec);
@@ -446,7 +385,7 @@ fn ignores_aliased_or_inconsistent_receipts_without_leaking_their_contents() {
     p.save("good", &one("good", &p.current, p.now));
     let r = p.analytics(&[]);
     assert_eq!(r["coverage"]["records"], 1);
-    assert_eq!(r["coverage"]["unreadable"], 12);
+    assert_eq!(r["coverage"]["unreadable"], 11);
     assert_eq!(r["workload"]["calls"], 1);
     assert_eq!(r["workload"]["verified"], 1);
 }
@@ -597,11 +536,11 @@ fn caps_resource_rows_without_losing_overall_counts() {
         let id = format!("w{i}");
         events.push((
             "dispatch",
-            json!({"step":1,"role":"writer","workers":[id],"units":1,"models":{&id:id}}),
+            json!({"step":1,"role":"writer","workers":[id],"units":1}),
         ));
         events.push((
             "quota_paused",
-            json!({"step":1,"role":"writer","worker":id}),
+            json!({"step":1,"role":"writer","worker":id,"model":id}),
         ));
         events.push(("joined", json!({"step":1,"role":"writer","elapsed_ms":5})));
     }
@@ -621,17 +560,17 @@ fn repeated_handoffs_keep_the_original_writers_model_and_group() {
     let id = "repeated_handoff";
     let to_b = |step| {
         json!({"step":step,"role":"writer","workers":["b"],"units":4,
-            "groups":{"b":"team_b"},"models":{"b":"new"}})
+            "groups":{"b":"team_b"}})
     };
     let events = vec![
         (
             "dispatch",
             json!({"step":1,"role":"writer","workers":["a"],"units":1,
-            "groups":{"a":"team_a"},"models":{"a":"old"}}),
+            "groups":{"a":"team_a"}}),
         ),
         (
             "quota_paused",
-            json!({"step":1,"role":"writer","worker":"a"}),
+            json!({"step":1,"role":"writer","worker":"a","model":"old"}),
         ),
         ("joined", json!({"step":1,"role":"writer"})),
         (
@@ -722,7 +661,7 @@ fn does_not_count_a_record_dropped_at_the_call_limit() {
         json!({"step":1,"role":"writer","worker":"w0"}),
     ));
     events.push(("joined", json!({"step":1,"role":"writer"})));
-    for i in 0..5 {
+    for i in 0..6 {
         let id = format!("r{i}");
         p.save(&id, &record(&id, &old, p.now, events.clone()));
     }
@@ -731,6 +670,8 @@ fn does_not_count_a_record_dropped_at_the_call_limit() {
     assert_eq!(r["coverage"]["truncated"], true);
     assert_eq!(r["workload"]["calls"], 80_004);
     assert_eq!(r["coverage"]["records"], 4);
+    // Four fit, the fifth is opened and refused, and the sixth stays closed.
+    assert_eq!(r["coverage"]["reads"], 5);
 }
 
 /// A change of one call, as an engine that knows prices writes it down.
@@ -782,10 +723,9 @@ fn the_work_of_each_account_model_and_kind_has_its_price() {
         "bad",
         &paid("bad", p.now, json!({}), ("reply", two), Some(false)),
     );
-    // Here only the pool says which model it was.
-    let key = json!({"billing":{"a":"api"},"groups":{"a":"key"},"family":"other",
-        "models":{"a":"claude-haiku-4-5"}});
-    let one = json!({"used":[{"cached":0,"output":M/50,"requests":1}]});
+    // Here only the call says which model it was.
+    let key = json!({"billing":{"a":"api"},"groups":{"a":"key"},"family":"other"});
+    let one = json!({"used":[{"cached":0,"output":M/50,"requests":1}],"model":"claude-haiku-4-5"});
     p.save(
         "key",
         &paid("key", p.now - DAY, key, ("worker_stopped", one), None),
@@ -899,8 +839,8 @@ fn a_call_without_a_price_says_why_and_is_in_no_average() {
         ),
         (
             "nothing",
-            json!({"models":{"a":"vendor/model"}}),
             json!({}),
+            json!({"model":"vendor/model"}),
             "The tool told nothing.",
         ),
         (
@@ -1063,4 +1003,305 @@ fn a_landed_change_costs_its_reviews_and_what_did_not_land_too() {
     let landed = json!({"landed":2,"tokens":7*M,"input_tokens":7*M,
         "included_micro_usd":7*M,"added_lines":30,"removed_lines":10});
     assert_eq!(write(&log), landed);
+}
+
+#[test]
+fn pool_changed_keeps_earlier_dispatches_on_their_previous_pool() {
+    let p = Fleet::new();
+    let old = "b".repeat(64);
+    let id = "resumed_pool";
+    let mut rec = record(
+        id,
+        &p.current,
+        p.now,
+        vec![
+            (
+                "dispatch",
+                json!({"step":1,"role":"writer","workers":["a"],"units":7,
+                    "groups":{"a":"pre_move"},"worker_units":{"a":7}}),
+            ),
+            (
+                "quota_paused",
+                json!({"step":1,"role":"writer","worker":"a"}),
+            ),
+            ("joined", json!({"step":1,"role":"writer","elapsed_ms":10})),
+            ("pool_changed", json!({"pool_sha256":p.current})),
+            (
+                "dispatch",
+                json!({"step":2,"role":"writer","workers":["a"],"units":1}),
+            ),
+            (
+                "reply",
+                json!({"step":2,"role":"writer","worker":"a","tokens":4,"model":"vendor/a:1"}),
+            ),
+            ("joined", json!({"step":2,"role":"writer","elapsed_ms":20})),
+            (
+                "check",
+                json!({"step":2,"changed":true,"passed":true,"snapshot_sha256":"2".repeat(64)}),
+            ),
+        ],
+    );
+    rec["events"][0]["detail"]["pool_sha256"] = json!(old);
+    p.save(id, &rec);
+    let r = p.analytics(&[]);
+    assert_eq!(r["coverage"]["unreadable"], 0);
+    assert_eq!(r["workload"]["calls"], 2);
+    assert_eq!(r["workload"]["verified"], 1);
+    assert_eq!(r["workload"]["units"], 8);
+    assert_eq!(r["groups"]["pre_move"]["units"], 7);
+    assert_eq!(r["groups"]["local"]["units"], 1);
+}
+
+#[test]
+fn rejects_malformed_pool_digests_in_plan_and_pool_changed_events() {
+    let p = Fleet::new();
+    let mut bad_plan = record(
+        "bad_plan",
+        &p.current,
+        p.now,
+        vec![
+            ("pool_changed", json!({"pool_sha256":p.current})),
+            (
+                "dispatch",
+                json!({"step":1,"role":"writer","workers":["a"],"units":1}),
+            ),
+            ("reply", json!({"step":1,"role":"writer","worker":"a"})),
+            ("joined", json!({"step":1,"role":"writer"})),
+        ],
+    );
+    bad_plan["events"][0]["detail"]["pool_sha256"] = json!("not-a-digest");
+    p.save("bad_plan", &bad_plan);
+
+    let bad_change = record(
+        "bad_change",
+        &p.current,
+        p.now,
+        vec![
+            ("pool_changed", json!({"pool_sha256":"not-a-digest"})),
+            ("pool_changed", json!({"pool_sha256":p.current})),
+            (
+                "dispatch",
+                json!({"step":1,"role":"writer","workers":["a"],"units":1}),
+            ),
+            ("reply", json!({"step":1,"role":"writer","worker":"a"})),
+            ("joined", json!({"step":1,"role":"writer"})),
+        ],
+    );
+    p.save("bad_change", &bad_change);
+
+    let r = p.analytics(&[]);
+    assert_eq!(r["coverage"]["unreadable"], 2);
+    assert_eq!(r["coverage"]["records"], 0);
+    assert_eq!(r["workload"]["calls"], 0);
+}
+
+#[test]
+fn pool_changed_splits_previous_and_current_pool_totals() {
+    let p = Fleet::new();
+    let old = "b".repeat(64);
+    let id = "split_pool";
+    let mut rec = record(
+        id,
+        &p.current,
+        p.now,
+        vec![
+            (
+                "dispatch",
+                json!({"step":1,"role":"writer","workers":["a"],"units":7,
+                    "groups":{"a":"pre_move"},"worker_units":{"a":7}}),
+            ),
+            (
+                "quota_paused",
+                json!({"step":1,"role":"writer","worker":"a"}),
+            ),
+            ("joined", json!({"step":1,"role":"writer","elapsed_ms":10})),
+            ("pool_changed", json!({"pool_sha256":p.current})),
+            (
+                "dispatch",
+                json!({"step":2,"role":"writer","workers":["a"],"units":1}),
+            ),
+            (
+                "reply",
+                json!({"step":2,"role":"writer","worker":"a","tokens":4,"model":"vendor/a:1"}),
+            ),
+            ("joined", json!({"step":2,"role":"writer","elapsed_ms":20})),
+            (
+                "check",
+                json!({"step":2,"changed":true,"passed":true,"snapshot_sha256":"2".repeat(64)}),
+            ),
+        ],
+    );
+    rec["events"][0]["detail"]["pool_sha256"] = json!(old);
+    p.save(id, &rec);
+    let r = p.analytics(&[]);
+    assert_eq!(r["previous"]["calls"], 1);
+    assert_eq!(r["previous"]["units"], 7);
+    assert_eq!(r["previous"]["previous_calls"], 1);
+    assert_eq!(r["current"]["calls"], 1);
+    assert_eq!(r["current"]["units"], 1);
+    assert_eq!(r["current"]["previous_calls"], 0);
+    assert_eq!(r["groups"]["pre_move"]["previous_calls"], 1);
+    assert_eq!(r["groups"]["local"]["previous_calls"], 0);
+}
+
+#[test]
+fn truncated_report_says_what_happened_and_how_to_narrow_it() {
+    let p = Fleet::new();
+    let old = "d".repeat(64);
+    let mut events = Vec::new();
+    for i in 0..1025 {
+        let id = format!("w{i}");
+        events.push((
+            "dispatch",
+            json!({"step":1,"role":"writer","workers":[id],"units":1}),
+        ));
+        events.push((
+            "quota_paused",
+            json!({"step":1,"role":"writer","worker":id}),
+        ));
+        events.push(("joined", json!({"step":1,"role":"writer"})));
+    }
+    p.save("many", &record("many", &old, p.now, events));
+    let r = p.analytics(&[]);
+    assert_eq!(r["coverage"]["truncated"], true);
+    let says = r["says"].as_str().unwrap_or("");
+    assert!(
+        says.contains("truncated") && says.contains("--days"),
+        "{says}"
+    );
+}
+
+#[test]
+fn rejects_current_pool_handoff_from_unknown_original_writer() {
+    let p = Fleet::new();
+    let id = "ghost_handoff";
+    let events = vec![
+        (
+            "handoff",
+            json!({"step":1,"original_writer":"ghost","writer":"a"}),
+        ),
+        (
+            "dispatch",
+            json!({"step":1,"role":"writer","workers":["a"],"units":1}),
+        ),
+        ("reply", json!({"step":1,"role":"writer","worker":"a"})),
+        ("joined", json!({"step":1,"role":"writer","elapsed_ms":10})),
+    ];
+    p.save(id, &record(id, &p.current, p.now, events));
+    let r = p.analytics(&[]);
+    assert_eq!(r["coverage"]["unreadable"], 1);
+    assert_eq!(r["coverage"]["records"], 0);
+    assert!(r["workers"].get("ghost").is_none());
+}
+
+#[test]
+fn stops_reading_once_the_call_cap_is_full() {
+    let p = Fleet::new();
+    let old = "d".repeat(64);
+    let midnight = p.now / DAY * DAY;
+    let workers: Vec<String> = (0..16).map(|i| format!("w{i}")).collect();
+    let mut events = Vec::with_capacity(1250 * 18);
+    for _ in 0..1250 {
+        events.push((
+            "dispatch",
+            json!({"step":1,"role":"reader","workers":workers,"units":16}),
+        ));
+        for w in &workers {
+            events.push(("quota_paused", json!({"step":1,"role":"reader","worker":w})));
+        }
+        events.push(("joined", json!({"step":1,"role":"reader"})));
+    }
+    let stamp = |path: PathBuf, at: u64| {
+        let file = fs::File::options()
+            .write(true)
+            .open(path.join("record.json"))
+            .unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(at))
+            .unwrap();
+    };
+    for i in 0..5 {
+        let id = format!("full_{i}");
+        let path = p.save(&id, &record(&id, &old, p.now, events.clone()));
+        stamp(path, p.now);
+    }
+    for i in 0..50 {
+        let id = format!("older_{i}");
+        let path = p.save(&id, &one(&id, &p.current, midnight - 1));
+        stamp(path, p.now - 60);
+    }
+    let r = p.analytics(&["--days", "1"]);
+    assert_eq!(r["coverage"]["unreadable"], 0);
+    assert_eq!(r["coverage"]["truncated"], true);
+    assert_eq!(r["workload"]["calls"], 100_000);
+    assert_eq!(r["coverage"]["records"], 5);
+    assert_eq!(r["coverage"]["reads"], 5);
+}
+
+#[test]
+fn unreadable_receipts_are_reported_in_says() {
+    let p = Fleet::new();
+    let first = p.save("bad_one", &json!({}));
+    fs::write(first.join("record.json"), b"{PRIVATE").unwrap();
+    let r = p.analytics(&[]);
+    assert_eq!(r["coverage"]["unreadable"], 1);
+    let says = r["says"].as_str().unwrap_or("");
+    assert!(says.contains("1 unreadable receipt was skipped."), "{says}");
+    let second = p.save("bad_two", &json!({}));
+    fs::write(second.join("record.json"), b"{PRIVATE").unwrap();
+    let r = p.analytics(&[]);
+    assert_eq!(r["coverage"]["unreadable"], 2);
+    let says = r["says"].as_str().unwrap_or("");
+    assert!(
+        says.contains("2 unreadable receipts were skipped."),
+        "{says}"
+    );
+}
+
+#[test]
+fn does_not_look_up_leader_for_a_record_dropped_at_the_call_limit() {
+    let p = Fleet::new();
+    let old = "d".repeat(64);
+    let workers: Vec<String> = (0..16).map(|i| format!("w{i}")).collect();
+    let mut events = Vec::with_capacity(1250 * 18 + 3);
+    for _ in 0..1250 {
+        events.push((
+            "dispatch",
+            json!({"step":1,"role":"reader","workers":workers,"units":16}),
+        ));
+        for w in &workers {
+            events.push(("quota_paused", json!({"step":1,"role":"reader","worker":w})));
+        }
+        events.push(("joined", json!({"step":1,"role":"reader"})));
+    }
+    events.push((
+        "dispatch",
+        json!({"step":1,"role":"writer","workers":["w0"],"units":1}),
+    ));
+    events.push((
+        "quota_paused",
+        json!({"step":1,"role":"writer","worker":"w0"}),
+    ));
+    events.push(("joined", json!({"step":1,"role":"writer"})));
+    let stamp = |path: &PathBuf, at: u64| {
+        let file = fs::File::options()
+            .write(true)
+            .open(path.join("record.json"))
+            .unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(at))
+            .unwrap();
+    };
+    for i in 0..7 {
+        let id = format!("r{i}");
+        let path = p.save(&id, &record(&id, &old, p.now, events.clone()));
+        stamp(&path, p.now - i);
+        if i >= 4 {
+            fs::create_dir(path.join("lead.json")).unwrap();
+        }
+    }
+    let r = p.analytics(&[]);
+    assert_eq!(r["coverage"]["unreadable"], 0);
+    assert_eq!(r["coverage"]["truncated"], true);
+    assert_eq!(r["workload"]["calls"], 80_004);
+    assert_eq!(r["coverage"]["records"], 4);
+    assert_eq!(r["coverage"]["reads"], 5);
 }

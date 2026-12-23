@@ -454,6 +454,50 @@ fn a_long_file_comes_back_as_the_lines_that_changed() {
 }
 
 #[test]
+fn a_third_attempt_does_not_repeat_a_failed_edit_of_a_long_file() {
+    for hints in [true, false] {
+        let mut p = Project::new();
+        let long: String = (0..900).map(|n| format!("line {n}\n")).collect();
+        p.write("long", &long);
+        for list in ["files", "writable"] {
+            p.mission[list] = json!(["code", "long"]);
+        }
+        for resource in ["reader", "writer"] {
+            p.pool["resources"][resource]["context_bytes"] = json!(65536);
+        }
+        p.mission["attempts"] = json!(3);
+        p.mission["budget"] = json!(6);
+        p.pool["groups"]["machine"]["limit"] = json!(6);
+        // This worker proposes the first edit that it was not told has failed.
+        let pick = r#"next(x for x in ["first", "second", "fixed"] if x not in req["feedback"])"#;
+        let mut worker = WORKER
+            .replace(
+                r#"    hints = feedback.get("hints", [])"#,
+                r#"    hints = feedback.get("hints", [])
+    edits["long"] = req["files"]["long"].replace("line 7\n", "line seven\n")"#,
+            )
+            .replace(r#""intermediate""#, pick);
+        if !hints {
+            p.mission.as_object_mut().unwrap().remove("verify_hints");
+            worker = worker
+                .replace(
+                    r#"json.loads(req["feedback"])"#,
+                    r#"dict(hints=["Guard empty ranges."])"#,
+                )
+                .replace(r#""unassisted""#, r#""first""#)
+                .replace(
+                    r#"edits["code"] = "fixed""#,
+                    &format!(r#"edits["code"] = {pick}"#),
+                );
+        }
+        p.write("worker.py", &worker);
+        assert_eq!(p.call(RUN, 0)["status"], "verified");
+        assert_eq!(p.read("checks"), "original\nfirst\nsecond\nfixed\n");
+        p.charges(6);
+    }
+}
+
+#[test]
 fn a_tight_context_drops_previous_edits_without_hints_too() {
     let mut p = Project::new();
     p.mission.as_object_mut().unwrap().remove("verify_hints");
@@ -638,6 +682,40 @@ fn a_saved_edit_outside_the_writable_files_stops_the_resume() {
     // No other worker was asked, so none saw the text.
     p.charges(2);
     assert!(!p.read("requests").contains("unlisted"));
+}
+
+#[test]
+fn a_saved_reader_reply_with_an_edit_stops_the_resume() {
+    let p = Project::new();
+    p.write("fault", "");
+    p.output(RUN, 2);
+    p.charges(2);
+    fs::remove_file(p.dir.path().join("fault")).unwrap();
+    let path = ".spool/runs/repair/record.json";
+    let mut record = parse(&p.read(path));
+    let reply = &mut record["replies"]["1-reader-reader"];
+    assert_eq!(reply["brief"], "reviewed");
+    reply["edits"] = json!({"code":"from a reader"});
+    p.write(path, &record.to_string());
+    p.output(RESUME, 2);
+    p.charges(2);
+}
+
+#[test]
+fn a_saved_writer_reply_without_edits_stops_the_resume() {
+    let p = Project::new();
+    p.write("fault", "");
+    p.output(RUN, 2);
+    p.charges(2);
+    fs::remove_file(p.dir.path().join("fault")).unwrap();
+    let path = ".spool/runs/repair/record.json";
+    let mut record = parse(&p.read(path));
+    let edits = &mut record["replies"]["1-writer-writer"]["edits"];
+    assert_eq!(*edits, json!({"code":"intermediate"}));
+    *edits = json!({});
+    p.write(path, &record.to_string());
+    p.output(RESUME, 2);
+    p.charges(2);
 }
 
 #[test]

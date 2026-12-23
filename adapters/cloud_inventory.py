@@ -6,6 +6,7 @@ Only normalized feature IDs, versions and an optional local count leave it.
 """
 
 from concurrent.futures import TimeoutError as FutureTimeout
+from functools import lru_cache
 import json
 import os
 from pathlib import Path
@@ -40,6 +41,24 @@ SEARCH = tuple(p for p in map(Path, os.environ.get("PATH", "").split(os.pathsep)
                if p.is_absolute() and (not WINDOWS or re.fullmatch(r"[A-Za-z]:", p.drive)))
 
 
+@lru_cache(maxsize=1)
+def search_entries(entries):
+    return tuple(dict.fromkeys(entries))
+
+
+@lru_cache(maxsize=1)
+def search_path(entries):
+    return os.pathsep.join(map(str, search_entries(entries)))
+
+
+@lru_cache(maxsize=1)
+def sandbox_exec(is_file):
+    try:
+        return is_file(Path("/usr/bin/sandbox-exec"))
+    except OSError:
+        return False
+
+
 class Invalid(Exception):
     """A command returned something outside the advertised protocol."""
 
@@ -51,14 +70,14 @@ def require(ok):
 
 def executable(name):
     suffixes = (".exe", ".cmd") if WINDOWS else ("",)
-    for parent in SEARCH:
-        try:
-            for suffix in suffixes:
+    for parent in search_entries(SEARCH):
+        for suffix in suffixes:
+            try:
                 candidate = parent / (name + suffix)
                 if candidate.is_file() and os.access(candidate, os.X_OK):
                     return candidate
-        except OSError:
-            continue  # An unreadable PATH folder must not hide later ones.
+            except OSError:
+                continue  # An unreadable PATH entry must not hide later ones.
     return None
 
 
@@ -78,18 +97,21 @@ def computer_use():
     if MAC:
         roots = [Path("/Applications")]
         try:
-            roots.append(Path.home() / "Applications")
+            home = Path.home()
+            if home.is_absolute():
+                roots.append(home / "Applications")
         except RuntimeError:
             pass
 
         def installed(name):
             return any(present(parent / (name + ".app") / "Contents/Info.plist")
                        for parent in roots)
-        freefall |= installed("Freefall")
+        freefall = freefall or installed("Freefall")
         chatgpt = installed("ChatGPT")
     elif WINDOWS:
         local = Path(os.environ.get("LOCALAPPDATA", ""))
-        chatgpt = executable("ChatGPT") is not None or (local.is_absolute() and any(
+        local_ok = local.is_absolute() and not str(local).startswith(("\\\\", "//"))
+        chatgpt = executable("ChatGPT") is not None or (local_ok and any(
             present(local / name) for name in
             ("Microsoft/WindowsApps/ChatGPT.exe", "Programs/ChatGPT/ChatGPT.exe")))
     return {"freefall": freefall, "noca": noca, "chatgpt_desktop": chatgpt}
@@ -97,14 +119,20 @@ def computer_use():
 
 
 
+def system_root():
+    root = Path(os.environ.get("SystemRoot", ""))
+    return root if root.is_absolute() and re.fullmatch(r"[A-Za-z]:", root.drive) else None
+
+
 def environment(folder):
-    clean = {key: str(folder) for key in (
+    home = str(folder)
+    clean = {key: home for key in (
         "HOME", "USERPROFILE", "TMPDIR", "TMP", "TEMP", "APPDATA", "LOCALAPPDATA",
         "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR",
     )}
-    if WINDOWS and "SystemRoot" in os.environ:
+    if WINDOWS and system_root():
         clean["SystemRoot"] = os.environ["SystemRoot"]
-    clean.update(PATH=os.pathsep.join(map(str, SEARCH)), LANG="C", CI="true", NO_COLOR="1",
+    clean.update(PATH=search_path(SEARCH), LANG="C", CI="true", NO_COLOR="1",
                  DISABLE_AUTOUPDATER="1", DISABLE_UPDATES="1", DISABLE_TELEMETRY="1",
                  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
     return clean
@@ -122,7 +150,7 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
         profile = Path(profile).resolve()
         env["CLAUDE_CONFIG_DIR"] = str(profile)
     argv = [str(exe), *args]
-    if MAC and Path("/usr/bin/sandbox-exec").is_file():
+    if MAC and sandbox_exec(Path.is_file):
         rule = "(version 1) (allow default) (deny network*)"
         options = []
         if profile:
@@ -150,7 +178,7 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
             try:
                 if WINDOWS:
                     # kill() alone ends a shim's cmd.exe but not its node child.
-                    taskkill = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/taskkill.exe"
+                    taskkill = (system_root() or Path(r"C:\Windows")) / "System32/taskkill.exe"
                     try:
                         subprocess.run([str(taskkill), "/T", "/F", "/PID", str(child.pid)],
                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -191,17 +219,14 @@ def help_fields(text, usage):
         if line and not line[0].isspace():
             section = line.strip().lower() in headings
         if section:
-            match = re.match(r"^[ \t]{1,4}([a-z][a-z0-9-]*)(?=,|\s{2,}|\s+\[options\]|$)", line, re.I)
+            match = re.match(r"^[ \t]{1,4}([a-z][a-z0-9-]*)(?=,|\s{2,}|\s+[\[<]|$)", line, re.I)
             if match:
-                commands.add(match[1])
+                commands.add(match[1].lower())
     return flags, commands
 
 
 def active_count(body):
-    def invalid():
-        raise Invalid()
-
-    rows = decode_object(body.encode("utf-8"), 256 * 1024, invalid, object_only=False)
+    rows = decode_object(body.encode("utf-8"), 256 * 1024, lambda: require(False), object_only=False)
     require(isinstance(rows, list) and len(rows) <= MAX_SESSIONS)
     seen = set()
     for row in rows:
@@ -330,5 +355,5 @@ def report():
 
 if __name__ == "__main__":
     if len(sys.argv) != 1:
-        sys.exit("cloud inventory takes no arguments")
+        sys.exit("cloud inventory takes no arguments; run it again without any")
     print(json.dumps(report(), separators=(",", ":")))

@@ -210,6 +210,15 @@ pub(super) fn confirmed_inbound<'a>(
     ))
 }
 
+fn without_bidi_controls(text: &str) -> bool {
+    !text.chars().any(|c| {
+        matches!(
+            c as u32,
+            0x061c | 0x200e..=0x200f | 0x202a..=0x202e | 0x2066..=0x2069
+        )
+    })
+}
+
 fn inbound_id(digest: &str, remote: &str) -> Result<String> {
     Ok(format!(
         "inbound-{}",
@@ -314,7 +323,11 @@ pub(super) fn bind(pool: &Pool, state: &Path, agent: String, d: Destination) -> 
 fn reviewed<'a>(team: &'a Team, id: &str) -> Result<(&'a Message, &'a Route, String)> {
     let m = team.messages.get(id).context("unknown message")?;
     ensure!(
-        team.share_all && m.from == OPERATOR && m.acknowledged_at.is_none(),
+        team.share_all,
+        "team sharing is local, enable it with team sharing all"
+    );
+    ensure!(
+        m.from == OPERATOR && m.acknowledged_at.is_none(),
         "select an unacknowledged operator message to an external agent"
     );
     let route = team
@@ -434,7 +447,7 @@ impl std::fmt::Display for ReconcileRequired {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "reconcile pending Slack reply {} before continuing",
+            "reconcile_required: reconcile pending Slack reply {} before continuing",
             self.0
         )
     }
@@ -493,8 +506,14 @@ fn apply(
     );
     if d.transport == "slack" {
         let sent = stamp(&data.external_id)?;
+        let known = if inbound {
+            d.received.contains_key(&data.external_id)
+        } else {
+            d.external_id.as_ref() == Some(&data.external_id)
+        };
         ensure!(
-            sent.0 >= d.service_time.unwrap_or(d.submitted) && sent.0 <= at.saturating_add(30),
+            sent.0 >= d.service_time.unwrap_or(d.submitted)
+                && (known || sent.0 <= at.saturating_add(30)),
             "service receipt outside this submission"
         );
         if inbound {
@@ -508,6 +527,10 @@ fn apply(
     }
     let local_id;
     if inbound {
+        ensure!(
+            without_bidi_controls(&data.text),
+            "reply contains bidirectional controls"
+        );
         ensure!(
             t.share_all
                 && d.external_id.is_some()
@@ -621,12 +644,12 @@ fn own_response(t: &Team, root: &str, expect: &str, data: &Observation) -> Resul
         // else's. Bound and historical claims both retain this protection.
         let other = matches!((&sent.sender_sha256, &data.sender_sha256),
             (Some(claim), Some(author)) if claim != author);
-        // A row from before the claim's service time cannot be its post, and
+        // A row from before the claim's time bound cannot be its post, and
         // could never be reconciled with it either.
         let observed = stamp(&data.external_id)?;
         if !other
             && observed > stamp(parent.inbound)?
-            && sent.service_time.is_none_or(|time| observed.0 >= time)
+            && observed.0 >= sent.service_time.unwrap_or(sent.submitted)
         {
             pending.get_or_insert(id);
         }
@@ -661,9 +684,16 @@ pub(super) fn pending(pool: &Pool, state: &Path, id: &str) -> Result<Value> {
     let team = get(pool, state)?;
     let d = team.bus.deliveries.get(id).context("unknown delivery")?;
     ensure!(
-        d.external_id.is_none() && team.share_all,
-        "no unresolved delivery"
+        team.share_all,
+        "team sharing is local, enable it with team sharing all"
     );
+    if d.external_id.is_some() {
+        let thread = thread_parent(&team, &team.messages[id])?.map_or(id, |parent| parent.local);
+        anyhow::bail!(
+            "delivery already confirmed, read its thread with bus thread --id {}",
+            thread
+        );
+    }
     let mut row = packet(
         &team,
         id,

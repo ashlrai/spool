@@ -1,21 +1,21 @@
 //! One private, persistent inbox per pool. Publication is an atomic directory
 //! rename. Neither editing a live checkout nor appending work changes a claim.
 mod advance;
-mod attribution;
 mod copies;
 mod counts;
 mod discover;
 mod forecast;
 pub(crate) mod improve;
 mod land;
+mod receipt;
 mod tree;
 pub(crate) use forecast::forecast;
 pub(crate) mod notes;
 pub(crate) mod revise;
 mod work;
 pub use advance::Plan;
-pub(crate) use attribution::open_receipt;
 pub use discover::Discovery;
+pub(crate) use receipt::open_receipt;
 
 use crate::{
     activity::{self, Spent},
@@ -62,14 +62,6 @@ pub enum Command {
     },
     /// Show the goal, files, limits and workers of a job.
     Describe { id: String },
-    /// Compare the reserve of an older plan with what its jobs used.
-    Reconcile {
-        /// One collected subscription window with a legacy reserve.
-        window: String,
-        /// Apply this preview only if queue and ledger have always shared one history.
-        #[arg(long, value_name = "PREVIEW_SHA256")]
-        apply_shared_history: Option<String>,
-    },
     /// Start no new jobs. Those that run may finish.
     Pause,
     /// End the shift once the jobs it has begun are done.
@@ -80,7 +72,9 @@ pub enum Command {
     },
     /// Allow new jobs again. Starts no shift.
     Resume,
-    /// Cancel a job that does not run. What it spent stays spent.
+    /// Start a shift or an improvement loop again that ended without being told to.
+    Again,
+    /// Cancel a job. An agent that works on it is ended. What it spent stays spent.
     Cancel { id: String },
     /// Cancel a plan and its waiting job. A job that runs goes on.
     CancelPlan { id: String },
@@ -147,6 +141,7 @@ pub(crate) enum Status {
     Verified,
     AlreadyPassing,
     Failed,
+    Unanswered,
     Abandoned,
 }
 
@@ -158,6 +153,7 @@ impl Status {
                 | Self::Verified
                 | Self::AlreadyPassing
                 | Self::Failed
+                | Self::Unanswered
                 | Self::Abandoned
         )
     }
@@ -180,9 +176,15 @@ pub(crate) struct Identity {
     pub(crate) revises: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     revision_sha256: Option<String>,
-    // In a trial of second tries, whether this job has one as it was before.
+    // From a trial that is over. A job that had begun is bound to all of this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     as_before: Option<bool>,
+    // Which repository was public when the job came, and the folder it was in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin: Option<(PathBuf, String)>,
+    // In a trial of a part of a request, the half that this job is in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    trial: Option<improve::Lot>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -244,6 +246,12 @@ impl Entry {
         )
     }
 
+    /// Whether it was approved for one version of the pool: a step of a plan, a find or
+    /// a message of a team. Any other job outlives an edit of the pool.
+    fn pinned(&self) -> bool {
+        self.plan.is_some() || self.grant_sha256.is_some() || self.identity.team_sha256.is_some()
+    }
+
     /// Whether something can still become of it.
     fn open(&self) -> bool {
         self.resumable() || self.status == Status::Held
@@ -277,6 +285,8 @@ pub(crate) struct Queue<'a> {
     reviewing: std::sync::Mutex<Map<String>>,
     // Runs whose last answer is only checked here just now.
     checking: std::sync::Mutex<BTreeSet<String>>,
+    // Runs whose repository is not public anymore. GitHub is not asked again.
+    closed: std::sync::Mutex<BTreeSet<String>>,
 }
 
 impl<'a> Queue<'a> {
@@ -286,6 +296,7 @@ impl<'a> Queue<'a> {
             dir: state.join("queue"),
             reviewing: Default::default(),
             checking: Default::default(),
+            closed: Default::default(),
         }
     }
 
@@ -324,6 +335,12 @@ pub(crate) struct Snapshot {
     root: PathBuf,
 }
 
+/// Where GitHub is asked about it before an account that is shared gets it.
+fn origin(mission: &Mission, root: &Path) -> Option<(PathBuf, String)> {
+    let named = || mission.source.at.clone().or_else(|| Source::of(root).at);
+    mission.public.then(named).flatten()
+}
+
 impl Snapshot {
     fn team_binding(&self, proof: &str) -> Result<String> {
         hash(&("team-job-v1", proof, &self.mission, &self.files))
@@ -352,6 +369,7 @@ impl Snapshot {
             input_sha256: hash(&(&mission, &files, &verifier))?,
             definition_sha256,
             pool_sha256: hash(pool)?,
+            origin: origin(&mission, &root),
             ..Identity::default()
         };
         Ok(Self {
@@ -373,66 +391,6 @@ impl Queue<'_> {
                 report[key] = row;
             }
         }
-    }
-
-    fn reconcile(
-        &self,
-        pool: &Pool,
-        pool_path: &Path,
-        id: &str,
-        apply: Option<&str>,
-    ) -> Result<Value> {
-        let policy = crate::quota::recovery::Policy::configured(pool, &[], &[id.to_owned()])?;
-        let before = Ledger::load(self.state)?;
-        let clock = now();
-        ensure!(before.pending.is_empty(), "outstanding reservations");
-        ensure!(
-            before.usage.window_deadline(pool, id, clock, 0).is_some(),
-            "refresh the subscription before reconciliation"
-        );
-        // Terminal evidence is immutable. Do all filesystem scans outside
-        // the capacity lock. Bind the decision to this exact ledger snapshot.
-        let evidence = attribution::inspect(self, pool, &before)?;
-        let ledger_hash = hash(&before)?;
-        let pool_hash = hash(pool)?;
-        let mut preview = before.clone();
-        let audit = policy.reconcile(id, &mut preview, &evidence.credited, clock)?;
-        let proof = hash(&(
-            "reconcile-v1",
-            &pool_hash,
-            id,
-            &ledger_hash,
-            &evidence,
-            &audit,
-        ))?;
-        if let Some(expected) = apply {
-            ensure!(expected == proof, "preview changed, inspect again");
-            ensure!(
-                audit["previous_bound"] != audit["proposed_bound"],
-                "no improvement"
-            );
-            change(self.state, |ledger| {
-                let at = now();
-                ensure!(
-                    hash(ledger)? == ledger_hash && hash(&read::<Pool>(pool_path)?)? == pool_hash,
-                    "pool or ledger changed during reconciliation"
-                );
-                ensure!(
-                    ledger.usage.window_deadline(pool, id, at, 0).is_some(),
-                    "subscription expired during reconciliation"
-                );
-                ensure!(
-                    policy.reconcile(id, ledger, &evidence.credited, at)? == audit,
-                    "reconciliation changed"
-                );
-                Ok(())
-            })?;
-        }
-        Ok(
-            json!({"version":1,"window":id,"status":if apply.is_some() {"applied"} else {"preview"},
-            "preview_sha256":proof,"pool_sha256":pool_hash,
-            "accepted_jobs":evidence.accepted,"skipped_jobs":evidence.skipped,"audit":audit}),
-        )
     }
 
     fn path(&self, id: &str) -> PathBuf {
@@ -474,7 +432,7 @@ impl Queue<'_> {
         Ok(Some(json!({"reason":"update","until":until})))
     }
     pub(crate) fn holding(&self) -> Result<bool> {
-        Ok(self.hold()?.is_some())
+        Ok(crate::crashes::closed() || self.hold()?.is_some())
     }
     fn tell_hold(&self, report: &mut Value) -> Result<()> {
         if let Some(hold) = self.hold()? {
@@ -530,6 +488,12 @@ impl Queue<'_> {
             Err(std::fs::TryLockError::WouldBlock) => Ok(true),
             Err(std::fs::TryLockError::Error(err)) => Err(err.into()),
         }
+    }
+    /// Whether a shift runs and has something to do. What nobody works on holds nothing up.
+    pub(crate) fn at_work(&self) -> Result<bool> {
+        let open =
+            |e: &Entry| matches!(e.status, Status::Queued | Status::Running | Status::Paused);
+        Ok(self.consumer_active()? && self.entries_at(None)?.0.iter().any(open))
     }
     fn get(&self, id: &str) -> Result<Entry> {
         self.get_at(id, None)
@@ -767,6 +731,10 @@ impl Queue<'_> {
         let mut view = serde_json::to_value(e)?;
         // The map answers for it. In a list of thousands it would only take time.
         view.as_object_mut().map(|row| row.remove("spent"));
+        // The last shift left it, and without one nobody is busy.
+        if !active && e.why.as_deref() == Some(work::BUSY) {
+            view.as_object_mut().map(|row| row.remove("why"));
+        }
         // Only a call whose agent may still work is in there.
         let call = ledger.pending.get(&e.run);
         view["pending"] = json!(call.is_some());
@@ -782,6 +750,9 @@ impl Queue<'_> {
         }
         if let Some(call) = call {
             view["units"] = json!(call.total_units);
+        }
+        if e.in_hand(ledger) && self.wish(&e.run).is_some_and(|wish| wish.exists()) {
+            view["cancels"] = json!(true);
         }
         if active && e.status == Status::Running {
             if let Some(calling) = record.as_ref().and_then(Record::open_call) {
@@ -874,9 +845,13 @@ impl Queue<'_> {
     }
     fn duplicate(&self, id: &str, identity: &Identity, priority: u8) -> Result<Value> {
         let existing = self.get(id)?;
+        let mut known = existing.identity.clone();
+        if !existing.pinned() {
+            known.pool_sha256.clone_from(&identity.pool_sha256);
+        }
         ensure!(
-            &existing.identity == identity && existing.priority == priority,
-            "ID belongs to a different submission, with another mission, pool or priority. \
+            &known == identity && existing.priority == priority,
+            "ID belongs to a different submission, with another mission or priority. \
              Use a new ID"
         );
         // A crash can leave the receipt behind its run and reservation.
@@ -926,7 +901,7 @@ impl Queue<'_> {
         mission: &Path,
         tests: &[String],
         note: &str,
-        project: Option<([&Path; 3], Option<bool>)>,
+        project: Option<([&Path; 3], Option<improve::Lot>)>,
     ) -> Result<Value> {
         let path = find(mission)?;
         let mut mission: Mission = read(&path)?;
@@ -971,13 +946,38 @@ impl Queue<'_> {
         mission.verify = verify;
         mission.verify_hints = crate::prove::hints();
         mission.verify_failure_line = None;
-        // The command now runs twice.
-        mission.timeout_ms = mission.timeout_ms.saturating_mul(2).min(3_600_000);
+        // Allow two attempts with the change and one without it.
+        mission.timeout_ms = mission.timeout_ms.saturating_mul(3).min(3_600_000);
         mission.goal.push_str(note);
         let parent = path.parent().context("missing parent")?;
         let mut snapshot = Snapshot::frozen(mission, parent, pool)?;
-        snapshot.identity.as_before = project.and_then(|(_, as_before)| as_before);
+        snapshot.identity.trial = project.and_then(|(_, lot)| lot);
         self.publish(id.into(), 0, snapshot)
+    }
+
+    /// Add a job that Spool wrote itself. Its files are in a folder of its own, and what it
+    /// changes belongs into `root`.
+    pub(crate) fn hand_in(
+        &self,
+        id: &str,
+        pool: &Pool,
+        mission: Mission,
+        parent: &Path,
+        root: PathBuf,
+    ) -> Result<Value> {
+        fs::create_dir_all(&self.dir)?;
+        let mut snapshot = Snapshot::frozen(mission, parent, pool)?;
+        snapshot.root = root;
+        self.publish(id.into(), 0, snapshot)
+    }
+
+    /// Whether a job of this family has not ended.
+    pub(crate) fn unfinished_of(&self, family: &str) -> Result<bool> {
+        let mut open = self.entries()?.0.into_iter();
+        Ok(open.any(|entry| {
+            let job = || self.stored_snapshot(&entry);
+            !entry.status.finished() && job().is_ok_and(|job| job.mission.family == family)
+        }))
     }
 
     pub(crate) fn unfinished(&self, id: &str) -> bool {
@@ -1201,9 +1201,17 @@ impl Queue<'_> {
                  that waits goes on with spool queue work, one that has ended needs a new ID"
             );
         } else {
-            ensure!(e.open(), "only a job that waits can be cancelled");
+            ensure!(e.open(), "only a job that has not ended can be cancelled");
         }
-        ensure!(self.idle(&e)?, "its agent may still work");
+        if !self.idle(&e)? {
+            ensure!(!retry, "its agent may still work");
+            let asked = self.wish(&e.run).is_some_and(|wish| wish.exists());
+            ensure!(
+                asked || self.consumer_active()?,
+                "its agent may still work, and no shift runs that could end it"
+            );
+            return self.drop_soon(&e);
+        }
         // A shift can die between the end of a run and its receipt.
         ensure!(
             retry || e.status != Status::Running || self.record(&e).is_none_or(|rec| rec.open()),
@@ -1212,10 +1220,64 @@ impl Queue<'_> {
         if !retry {
             return Ok(serde_json::to_value(self.give_up(&e, None)?)?);
         }
+        // Whoever wanted to drop it earlier has changed their mind.
+        let _ = self.wish(&e.run).map(fs::remove_file);
         let old = e.clone();
         e.set(Status::Queued, None);
+        // What stopped it is repaired, as far as anybody knows.
+        e.why = None;
         self.save_receipt(&old, &e)?;
         Ok(serde_json::to_value(e)?)
+    }
+
+    /// The file that drops a job as soon as nobody works on it. The agent that
+    /// works on it is ended for that.
+    pub(crate) fn wish(&self, run: &str) -> Option<PathBuf> {
+        let receipt = self.receipt(run.strip_prefix("q-")?);
+        Some(receipt.with_file_name("cancel"))
+    }
+
+    fn drop_soon(&self, e: &Entry) -> Result<Value> {
+        fs::write(self.wish(&e.run).context("not a run of a job")?, b"")?;
+        let works = e.status == Status::Running && self.consumer_active()?;
+        let lost = Ledger::load(self.state)?.pending.remove(&e.run);
+        let left = lost.filter(|_| !works).map(|call| {
+            let end = self.record(e).map(|rec| call.end(&rec));
+            end.or(call.until).unwrap_or(0).saturating_sub(now())
+        });
+        let when = match left.map(|seconds| seconds.div_ceil(60)) {
+            Some(minutes) => format!(
+                "Nobody can tell whether its agent still works. The job is cancelled once that \
+                 has surely ended, in {} at the latest",
+                crate::trace::many(minutes.max(1), "minute")
+            ),
+            None => "Its agent ends within a few seconds, and then the job is cancelled. On \
+                     another computer that can take a minute, or with a worker of an older \
+                     version as long as the call may take. Tests that run just now finish first"
+                .into(),
+        };
+        let mut told = serde_json::to_value(e)?;
+        told["cancels"] = json!(when);
+        Ok(told)
+    }
+
+    /// Cancel a job that somebody dropped while its agent worked, now that nobody
+    /// works on it. A result that came first stays.
+    fn dropped(&self, e: Entry) -> Result<Entry> {
+        let Some(wish) = self.wish(&e.run).filter(|wish| wish.exists()) else {
+            return Ok(e);
+        };
+        if e.status == Status::Uncertain {
+            return Ok(e);
+        }
+        let e = if e.open() {
+            let _lock = self.edit()?;
+            self.give_up(&e, None)?
+        } else {
+            e
+        };
+        fs::remove_file(wish)?;
+        Ok(e)
     }
 
     /// Whether surely nobody works on a job. A shift that died has left it at
@@ -1264,7 +1326,8 @@ fn brief(report: &mut Value, omitted: usize) {
         report["more"] = json!("spool queue status --all");
     }
     // That can be a line for each agent, so a list only says where it is.
-    if older == 0 && jobs.iter().any(|job| job["status"] == "blocked") {
+    let told = |job: &Value| job["status"] == "blocked" || job["reason"] == "execution_error";
+    if older == 0 && jobs.iter().any(told) {
         report["more"] = json!("spool queue status ID");
     }
     // A terminal cuts a long table, so what still needs somebody comes first.
@@ -1391,12 +1454,15 @@ pub(crate) fn activity(
     for (e, row) in entries.iter().zip(rows) {
         let row = row?;
         // A person cancels a job or gives it up, so that is no work of a factory.
-        if let Status::Verified | Status::AlreadyPassing | Status::Failed = e.status {
+        if let Status::Verified | Status::AlreadyPassing | Status::Failed | Status::Unanswered =
+            e.status
+        {
             last_finished = last_finished.max(Some(e.updated_at));
         }
         let status = row["status"].as_str().context("invalid receipt status")?;
         *all_counts.entry(status.into()).or_default() += 1;
-        if e.identity.pool_sha256 == pool_hash {
+        // The next shift takes the others along to its pool.
+        if e.identity.pool_sha256 == pool_hash || e.open() && !e.pinned() {
             *counts.entry(status.into()).or_default() += 1;
             units = units
                 .checked_add(row["units"].as_u64().context("invalid units")?)
@@ -1443,6 +1509,19 @@ pub(crate) fn can_return(state: &Path, id: &str) -> bool {
     !began && improve::origin(&improve::loops(state), id).is_none()
 }
 
+/// A job that was queued for an answer waits for the person again.
+pub(crate) fn wait_asked(state: &Path, id: &str) -> Result<()> {
+    let queue = Queue::new(state);
+    let _lock = queue.edit()?;
+    let mut entry = queue.get(id)?;
+    if entry.status == Status::Queued {
+        let old = entry.clone();
+        entry.set(Status::Held, Some("asked"));
+        queue.save_receipt(&old, &entry)?;
+    }
+    Ok(())
+}
+
 pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
     let queue = Queue::new(state);
     match command {
@@ -1467,6 +1546,10 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
                 _ => "The queue ends after the jobs that run.",
             });
             Ok(result)
+        }
+        Command::Again => crate::again::all(state),
+        Command::Work(opts) if opts.background => {
+            crate::again::background(state, crate::again::SHIFT, opts.for_seconds, opts.wait)
         }
         Command::Pause | Command::Resume => {
             let pause = matches!(command, Command::Pause);
@@ -1525,23 +1608,32 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
             Ok(Value::Null)
         }
         cmd => {
-            let mut pool: Pool = read(pool_path)?;
+            let pool: Pool = read(pool_path)?;
             pool.validate()?;
-            crate::models::attach(&mut pool, state)?;
             match cmd {
                 Command::Discover(options) => discover::run(&queue, &pool, pool_path, options),
                 Command::Repair(options) => {
                     discover::repair::run(&queue, &pool, pool_path, options)
                 }
                 Command::Advance(options) => advance::run(&queue, &pool, pool_path, options),
-                Command::Add(s) => queue.add(s, &pool),
+                Command::Add(s) => {
+                    let mut job = queue.add(s, &pool)?;
+                    if job["duplicate"] != true {
+                        let next = if queue.paused()? {
+                            "The queue is paused. `spool queue resume` allows new jobs again."
+                        } else if queue.consumer_active()? {
+                            "The shift that runs takes it."
+                        } else {
+                            "`spool queue work --all-in --live` starts a shift."
+                        };
+                        let id = job["id"].as_str().context("missing ID")?;
+                        job["summary"] = json!(format!("{id} is in the queue. {next}"));
+                    }
+                    Ok(job)
+                }
                 Command::Revise { job, id, text } => {
                     queue.revise(&job, id, &text.map_or_else(notes::stdin, Ok)?, &pool)
                 }
-                Command::Reconcile {
-                    window,
-                    apply_shared_history,
-                } => queue.reconcile(&pool, pool_path, &window, apply_shared_history.as_deref()),
                 Command::Inspect { mission } => Ok(serde_json::to_value(
                     Snapshot::capture(&mission, &pool)?.identity,
                 )?),

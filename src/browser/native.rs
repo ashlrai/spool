@@ -107,9 +107,7 @@ impl Mapping {
         let profile: Profile = serde_json::from_slice(&bytes)
             .map_err(|_| anyhow::anyhow!("Invalid browser profile"))?;
         let pool: Pool = read(path)?;
-        profile
-            .checked(&pool)
-            .map_err(|_| anyhow::anyhow!("Check browser mappings and collector ownership"))?;
+        profile.checked(&pool)?;
         let (site, key) = match options.grant {
             None => ("grok", "weekly"),
             Some(Grant::Anthropic) => ("anthropic", "credit"),

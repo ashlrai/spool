@@ -16,15 +16,16 @@ function machine():Machine{
 }
 
 async function connections(page:Page,machines:Record<string,Machine>){
-  const snapshot={pool_sha256:hash,as_of:now,all_in:true,live:false,status:'ok',message:'',next:'',pending_reservations:0,model_sources:[],recovery_windows:[],
+  const snapshot={pool_sha256:hash,as_of:now,all_in:true,live:false,status:'ok',message:'',next:'',pending_reservations:0,
     windows:{},collectors:{},disabled_workers:{},mix:{calls:{}},workers:{},actions:{},eligible_actions:{},groups:{},
     queue:{counts:{},all_counts:{},units:0,consumer_active:false,stopping:false,paused:false,other_pool_pending:0,unreadable:0,ready_plans:0,last_verified_at:null,jobs:[]}} as Snapshot
   const errors:string[]=[],calls:Operation[]=[]
   page.on('pageerror',e=>errors.push(e.message))
   await page.exposeFunction('connectionsFixture',({request:r}:{request:Operation})=>{
     calls.push(r)
-    if(r.op==='bootstrap')return {name:'Test',file:'/test/pool.json',token:'a'.repeat(64),access:{trusted:true,allIn:true,autoRefresh:false,rolling:[]}}
+    if(r.op==='bootstrap')return {name:'Test',file:'/test/pool.json',token:'a'.repeat(64),access:{trusted:true,allIn:true,autoRefresh:false}}
     if(r.op==='catalog')return {open:0,covered:0,challenges:[]}
+    if(r.op==='outside')return {on:false,sessions:[]}
     if(r.op==='history')return {turns:[],unreadable:0}
     if(r.op==='snapshot')return snapshot
     if(r.op==='integrations')return {version:1,pool_sha256:hash,as_of:now,machines}

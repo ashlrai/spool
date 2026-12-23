@@ -217,11 +217,7 @@ impl Profile {
 }
 
 impl Binding {
-    fn files(&self) -> Result<Map<Vec<u8>>> {
-        self.files_for(&read(&self.pool)?)
-    }
-
-    fn files_for(&self, pool: &Pool) -> Result<Map<Vec<u8>>> {
+    fn files(&self, pool: &Pool) -> Result<Map<Vec<u8>>> {
         ensure!(
             hash(pool)? == self.pool_sha256,
             "pool changed, prepare a fresh reader"
@@ -261,20 +257,27 @@ fn prepare(profile: &Path, out: &Path, pool: &Path) -> Result<Value> {
     );
     // Only a regular file can be staged. A symlink would copy another file
     // into the reader, and parser errors must not quote its contents.
-    let meta = profile
-        .symlink_metadata()
-        .map_err(|_| anyhow::anyhow!("invalid browser profile"))?;
+    let meta = match profile.symlink_metadata() {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            anyhow::bail!("No browser profile at {}", profile.display());
+        }
+        Err(_) => anyhow::bail!("invalid browser profile"),
+    };
     ensure!(meta.is_file(), "invalid browser profile");
     let profile: Profile = read(profile).map_err(|_| anyhow::anyhow!("invalid browser profile"))?;
     let pool = pool.canonicalize()?;
+    let selected: Pool = read(&pool)?;
+    // Refuse a bad mapping before starting Python.
+    profile.checked(&selected)?;
     let binding = Binding {
         binary: std::env::current_exe()?,
-        pool_sha256: hash(&read::<Pool>(&pool)?)?,
+        pool_sha256: hash(&selected)?,
         python: python(&profile.timezone)?,
         pool,
         profile,
     };
-    let files = binding.files()?;
+    let files = binding.files(&selected)?;
     let parent = out
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -383,13 +386,22 @@ fn link(opts: Link, register: bool) -> Result<Value> {
     let origin = format!("chrome-extension://{id}/");
     let expected = manifest(&host, &origin);
     if register {
+        if path.symlink_metadata().is_ok() {
+            anyhow::bail!(
+                "a {} host is already registered; run `spool browser status --browser {}` to inspect or unregister it first",
+                opts.browser,
+                opts.browser
+            );
+        }
         let binding = load_binding(&dir)?;
+        // A changed pool or reader is refused before starting Python.
+        let files = binding.files(&read(&binding.pool)?)?;
+        verify_reader_files(&dir, files)?;
         ensure!(
             binding.binary == std::env::current_exe()?
                 && binding.python == python(&binding.profile.timezone)?,
             "prepare with the installed Spool and Python executables"
         );
-        verify_reader_files(&dir, binding.files()?)?;
         let script = launcher(&binding, &dir, &origin)?;
         fs::create_dir_all(path.parent().unwrap())?;
         // An interrupted link can leave this exact launcher without a manifest.
@@ -424,8 +436,11 @@ fn link(opts: Link, register: bool) -> Result<Value> {
             }
             Err(e) => return Err(e.into()),
         };
+        let expected_bytes = serde_json::to_vec_pretty(&expected)?;
         ensure!(
-            meta.is_file() && read::<Value>(&path)? == expected,
+            meta.is_file()
+                && inspect_file(&path, Some(0o600), 16 * 1024)
+                    .is_ok_and(|raw| raw == expected_bytes),
             "registration does not match this directory and extension"
         );
         // Remove the manifest last so an interrupted cleanup can be retried.
@@ -583,7 +598,7 @@ fn inspect(browser: &str, pool: &Path, report: &mut Value) -> Result<()> {
     }
     report["pool_matches"] = json!(true);
     report["state"] = json!("invalid_reader");
-    verify_reader_files(dir, binding.files_for(&selected_pool)?)?;
+    verify_reader_files(dir, binding.files(&selected_pool)?)?;
     report["state"] = json!("registered");
     report["sources"] = json!(binding.profile.sources.keys().collect::<Vec<_>>());
     report["activity"] = activity(&binding, &selected_pool).unwrap_or(Value::Null);

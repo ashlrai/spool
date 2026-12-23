@@ -60,11 +60,6 @@ class DevinCatalogTests(unittest.TestCase):
         uid = "glm-5.3"
         for plan in ("pro", "max", "teams", "team"):
             data = devin.project(payload(family("glm", model(uid), model("glm-5.4"))), plan)
-            self.assertEqual(
-                devin.channels(data, uid)["models"], [{"id": uid, "channels": ["preview"]}]
-            )
-            with self.assertRaises(ValueError):
-                devin.channels(data)
             with patch("devin_inventory.inventory", return_value=(data, True)):
                 self.assertEqual(devin.permit(uid, preview=uid), (uid, True))
                 for model_id, choice in [(uid, None), ("glm-5.4", uid), (uid, "glm-5.4")]:
@@ -86,31 +81,26 @@ class DevinCatalogTests(unittest.TestCase):
             ("max", "other", "auto", "Free"),
         ]:
             report = devin.project(payload(family(family_id, model(variant, price))), plan)
-            with self.assertRaises(ValueError):
-                devin.channels(report, variant)
+            self.assertFalse(devin.eligible(report, variant, variant), (plan, variant, price))
         self.assertFalse(devin.preview_uid("../invalid"))
         for level in ("low", "medium", "high", "xhigh", "max"):
             self.assertTrue(devin.preview_uid(f"{uid}-{level}"))
             for alias in ("glm-latest", "glm-default", "auto"):
                 self.assertFalse(devin.preview_uid(f"{alias}-{level}"), (alias, level))
 
-    def test_rejected_preview_says_which_id_to_pass(self):
-        message = (
-            "Devin preview must be one exact model id, not an SWE, default, auto, or latest alias; "
-            "run devin_inventory.py with no flags to list model ids by cost tier"
-        )
-        for uid in ("glm-latest", "auto", "swe-2-1-high", "../invalid"):
-            with (
-                patch.object(sys, "argv", [devin.__file__, "--channels", "--devin-preview", uid]),
-                self.assertRaises(SystemExit) as stopped,
-            ):
-                runpy.run_path(devin.__file__, run_name="__main__")
-            self.assertEqual(stopped.exception.code, message)
-
     def test_plan_requires_one_recognized_line_and_discards_identity(self):
         self.assertEqual(devin.parse_plan("Logged in\n  Plan:              Max\n"), "max")
         self.assertEqual(devin.parse_plan("\x1b[32m✓\x1b[0m Logged in\nPlan: Pro\n"), "pro")
         self.assertEqual(devin.parse_plan("Checking...\r✓ Logged in\nPlan: Max\n"), "max")
+        self.assertEqual(devin.parse_plan("Status: ✓ Logged in\nPlan: Max\n"), "max")
+        self.assertEqual(
+            devin.parse_plan("\x1b]8;;https://app.devin.ai\x07Logged in\x1b]8;;\x07\nPlan: Max\n"),
+            "max",
+        )
+        self.assertEqual(
+            devin.parse_plan("\x1b]8;;https://app.devin.ai\x1b\\Logged in\x1b]8;;\x1b\\\nPlan: Pro\n"),
+            "pro",
+        )
         for label in ("Pro", "Max", "TEAMS", "Team", "Free", "Trial", "Enterprise"):
             text = (
                 f"Signed in as {PRIVATE}\n  \x1b[1mPlan:\x1b[0m {label}\r\nWorkspace: {PRIVATE}\n"
@@ -150,7 +140,7 @@ class DevinCatalogTests(unittest.TestCase):
         ):
             self.assertEqual(devin.parse_plan(text), "unknown", text)
 
-    def test_only_included_swe_is_followed_in_a_mixed_account_catalog(self):
+    def test_only_included_swe_counts_in_a_mixed_account_catalog(self):
         data = devin.project(
             payload(
                 family(
@@ -175,13 +165,8 @@ class DevinCatalogTests(unittest.TestCase):
                 "high": ["swe-2-1-max-lightning"],
             },
         )
-        self.assertEqual(
-            devin.channels(data)["models"],
-            [
-                {"id": "swe-2-flash-high", "channels": ["flash-high"]},
-                {"id": MAX, "channels": ["swe-max"]},
-            ],
-        )
+        self.assertEqual(devin.newest(data, "swe-max"), MAX)
+        self.assertEqual(devin.newest(data, "swe-flash-high"), "swe-2-flash-high")
 
     def test_canonical_tiers_and_private_metadata_projection(self):
         with patch("devin_inventory.time.time", return_value=NOW):
@@ -211,8 +196,7 @@ class DevinCatalogTests(unittest.TestCase):
         for tier in (None, False, "", "free", "Free ", "FREE", "Included", "No cost", "New", [], {}):
             report = devin.project(payload(family("swe", model(HIGH, tier))), "max")
             self.assertEqual(report["families"][0]["tiers"], {"unknown": [HIGH]})
-            with self.assertRaises(ValueError):
-                devin.channels(report)
+            self.assertFalse(devin.eligible(report, HIGH, None))
         data = devin.project(payload(family("swe", {"model_uid": HIGH})), "pro")
         self.assertIn("unknown", data["families"][0]["tiers"])
 
@@ -254,55 +238,6 @@ class DevinCatalogTests(unittest.TestCase):
             self.assertFalse(devin.included("max", HIGH, tier))
         for plan in ("free", "trial", "enterprise", "unknown", "Max", None):
             self.assertFalse(devin.included(plan, HIGH, "free"))
-
-    def test_channels_preserve_effort_speed_and_compare_versions_numerically(self):
-        data = devin.project(
-            payload(
-                family(
-                    "swe",
-                    *[
-                        model(uid)
-                        for uid in (
-                            "swe-2-1-high",
-                            "swe-2-10-high",
-                            "swe-2-9-high",
-                            "swe-3-max",
-                            "swe-2-1-max",
-                            "swe-2-1-low",
-                            "swe-2-1-xhigh",
-                            "swe-2",
-                            "swe-2-ultrafast-high",
-                        )
-                    ],
-                ),
-                family(
-                    "flash",
-                    model("swe-2-flash-high"),
-                    model("swe-2-1-flash-high"),
-                    model("swe-2-flash"),
-                ),
-                family("paid", model("swe-12-2-high", "Low cost"), model("other-free")),
-            ),
-            "pro",
-        )
-        result = devin.channels(data)
-        self.assertEqual(result["observed_at"], data["observed_at"])
-        self.assertEqual(result["version"], 1)
-        self.assertEqual(
-            {row["channels"][0]: row["id"] for row in result["models"]},
-            {
-                "swe-default": "swe-2",
-                "swe-high": "swe-2-10-high",
-                "swe-max": "swe-3-max",
-                "swe-low": "swe-2-1-low",
-                "swe-xhigh": "swe-2-1-xhigh",
-                "flash-high": "swe-2-1-flash-high",
-                "flash-default": "swe-2-flash",
-            },
-        )
-        for plan in ("trial", "free", "enterprise", "unknown"):
-            with self.assertRaises(ValueError):
-                devin.channels(dict(data, plan=plan))
 
     def test_only_safe_labels_survive_and_empty_duplicate_or_oversize_catalogs_fail(self):
         invalid = (
@@ -377,6 +312,61 @@ class DevinCatalogTests(unittest.TestCase):
                     self.assertEqual(devin.permit(name), (newest, True), name)
                 else:
                     self.assertRaises(ValueError, devin.permit, name)
+
+    def test_newest_skips_catalog_scan_for_concrete_model_ids(self):
+        models = [model(f"swe-{i}-high") for i in range(1, 101)]
+        report = devin.project(payload(family("swe", *models)), "max")
+        calls = 0
+        real = devin.SWE
+
+        def fullmatch(uid):
+            nonlocal calls
+            calls += 1
+            return real.fullmatch(uid)
+
+        with patch.object(devin, "SWE", SimpleNamespace(fullmatch=fullmatch)):
+            self.assertEqual(devin.newest(report, HIGH), HIGH)
+            self.assertEqual(devin.newest(report, "glm-5.3"), "glm-5.3")
+            self.assertEqual(calls, 0)
+            self.assertEqual(devin.newest(report, "swe-high"), "swe-100-high")
+            self.assertEqual(calls, 100)
+
+    def test_newest_matches_family_without_rescanning_uids_with_regex(self):
+        models = [model(f"swe-{i}-high") for i in range(1, 101)]
+        report = devin.project(payload(family("swe", *models)), "max")
+        calls = 0
+        real = devin.re.sub
+
+        def count_sub(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return real(*args, **kwargs)
+
+        with patch.object(devin.re, "sub", side_effect=count_sub):
+            self.assertEqual(devin.newest(report, "swe-high"), "swe-100-high")
+        self.assertEqual(calls, 0)
+
+    def test_eligible_skips_catalog_scan_for_ineligible_plan_or_model(self):
+        class CountingList(list):
+            def __init__(self, items):
+                super().__init__(items)
+                self.scans = 0
+
+            def __iter__(self):
+                self.scans += 1
+                return super().__iter__()
+
+        models = [model(f"swe-{i}-high") for i in range(1, 51)]
+        report = devin.project(payload(family("swe", *models)), "free")
+        report["families"] = CountingList(report["families"])
+        self.assertFalse(devin.eligible(report, "swe-1-high", None))
+        report["plan"] = "max"
+        self.assertFalse(devin.eligible(report, "gpt-6.2", None))
+        self.assertFalse(devin.eligible(report, "glm-5.3", "glm-5.4"))
+        self.assertFalse(devin.eligible(report, "glm-latest", "glm-latest"))
+        self.assertEqual(report["families"].scans, 0)
+        self.assertTrue(devin.eligible(report, "swe-1-high", None))
+        self.assertEqual(report["families"].scans, 1)
 
 
 class DevinCommandTests(unittest.TestCase):
@@ -590,6 +580,39 @@ class DevinCommandTests(unittest.TestCase):
                 ],
             )
 
+    def test_help_ending_in_an_error_still_shows_its_features(self):
+        real = self.command
+
+        def cli(argv, **options):
+            done = real(argv, **options)
+            return subprocess.CompletedProcess(argv, 2) if argv[1:] == ["--help"] else done
+
+        for self.modern in (True, False):
+            with patch("subprocess.run", side_effect=cli):
+                report, modern = devin.inventory()
+            self.assertIs(modern, self.modern)
+            self.assertEqual(report["plan"], "max")
+            self.assertEqual(report["families"], devin.project(CATALOG, "max")["families"])
+
+    def test_help_written_to_stderr_still_shows_its_features(self):
+        real = self.command
+
+        def cli(argv, **options):
+            if argv[1:] == ["--help"]:
+                if options["stderr"] == subprocess.STDOUT:
+                    options["stdout"].write(
+                        b"--process-model" if self.modern else b"Devin help"
+                    )
+                return subprocess.CompletedProcess(argv, 2)
+            return real(argv, **options)
+
+        for self.modern in (True, False):
+            with patch("subprocess.run", side_effect=cli):
+                report, modern = devin.inventory()
+            self.assertIs(modern, self.modern)
+            self.assertEqual(report["plan"], "max")
+            self.assertEqual(report["families"], devin.project(CATALOG, "max")["families"])
+
     def test_ineligible_plan_never_fetches_the_model_catalog(self):
         status = [["--help"], ["auth", "status", "--process-model", "in-process"]]
         for self.account in (
@@ -603,33 +626,9 @@ class DevinCommandTests(unittest.TestCase):
                     devin.permit(uid, preview=preview)
                 self.assertEqual(self.args, status)
             self.args.clear()
-            with (
-                patch.object(sys, "argv", [devin.__file__, "--channels"]),
-                self.assertRaises(SystemExit),
-            ):
-                runpy.run_path(devin.__file__, run_name="__main__")
-            self.assertEqual(self.args, status)
-            self.args.clear()
             report, _ = devin.inventory()
             self.assertTrue(report["families"])
             self.assertEqual(len(self.args), 3)
-
-    def test_ineligible_plan_is_named_with_the_next_step(self):
-        for self.account, plan in (
-            ("Signed out\nPlan: Max", "unknown"),
-            (f"Logged in\nPlan: {PRIVATE}", "unknown"),
-            ("Logged in\nPlan: Free", "free"),
-        ):
-            with (
-                patch.object(sys, "argv", [devin.__file__, "--channels"]),
-                self.assertRaises(SystemExit) as stopped,
-            ):
-                runpy.run_path(devin.__file__, run_name="__main__")
-            self.assertEqual(
-                stopped.exception.code,
-                f"Devin plan is {plan}, not one of max, pro, team, teams; "
-                "run devin auth status, sign in with one of those plans and try again",
-            )
 
     def test_worker_checks_the_model_and_tier_again_before_every_dispatch(self):
         args = self.included_args()
@@ -750,6 +749,16 @@ class DevinCommandTests(unittest.TestCase):
                 runpy.run_path(devin.__file__, run_name="__main__")
             self.assertEqual(stopped.exception.code, message)
 
+    def test_missing_cli_is_reported_apart_from_other_failures(self):
+        message = "Devin CLI not found; install it or add it to PATH and try again"
+        with (
+            patch.object(sys, "argv", [devin.__file__]),
+            patch("shutil.which", return_value=None),
+            self.assertRaises(SystemExit) as stopped,
+        ):
+            runpy.run_path(devin.__file__, run_name="__main__")
+        self.assertEqual(stopped.exception.code, message)
+
     def test_inventory_drops_relative_path_entries(self):
         seen = []
         original = self.command
@@ -769,6 +778,20 @@ class DevinCommandTests(unittest.TestCase):
             self.assertTrue(entries)
             self.assertTrue(all(entry and Path(entry).is_absolute() for entry in entries))
             self.assertIn(str(self.home), entries)
+            self.assertEqual(entries[0], str(self.home))
+
+    def test_inventory_rejects_missing_or_relative_systemroot_on_windows(self):
+        for bad in ({}, {"SYSTEMROOT": ""}, {"SYSTEMROOT": "relative"}):
+            env = {k: v for k, v in self.ambient.items() if k != "SYSTEMROOT"}
+            env.update(bad)
+            with (
+                patch.object(devin.os, "name", "nt"),
+                patch.object(devin, "Path", type(self.home)),
+                patch.dict(os.environ, env, clear=True),
+                self.assertRaises(ValueError),
+            ):
+                devin.inventory()
+        self.assertEqual(self.args, [])
 
 
 if __name__ == "__main__":

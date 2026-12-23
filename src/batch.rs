@@ -36,7 +36,7 @@ pub struct Options {
     /// Project routes and capacity without dispatching or writing state.
     #[arg(long, conflicts_with = "resume")]
     plan: bool,
-    /// Poll configured usage collectors before scheduling and during long batches.
+    /// Poll configured usage collectors when scheduling lacks fresh readings.
     #[arg(long, conflicts_with = "plan")]
     refresh: bool,
     /// Share this wait budget across unstarted jobs and confirmed quota pauses.
@@ -81,10 +81,11 @@ struct Task<'a> {
 }
 
 impl Task<'_> {
-    fn receipt(&self, manifest: &Manifest) -> Result<Value> {
+    fn receipt(&self, manifest: &Manifest) -> Result<(Record, Value)> {
         let dir = run_dir(self.engine.state, &self.run)?;
-        let record: Record =
-            read(&dir.join("record.json")).context("missing child checkpoint, refusing replay")?;
+        let record: Record = read(&dir.join("record.json")).with_context(|| {
+            format!("missing child checkpoint for {}, refusing replay", self.run)
+        })?;
         ensure!(
             record.id == self.run
                 && record.batch_sha256.as_ref() == Some(&manifest.binding)
@@ -93,7 +94,8 @@ impl Task<'_> {
                 && record.live == self.engine.permissions.live
                 && record.all_in() == self.engine.permissions.all_in
                 && manifest.started.get(&self.run) == Some(&record.action),
-            "batch checkpoint mismatch"
+            "batch checkpoint mismatch for {}",
+            self.run
         );
         let mut value = record.summary(&dir)?;
         if record.unclear() {
@@ -102,7 +104,7 @@ impl Task<'_> {
             let works = pending.contains_key(&self.run);
             value["status"] = json!(if works { "uncertain" } else { "paused" });
         }
-        Ok(value)
+        Ok((record, value))
     }
 
     // Reserve the reader fan-out plus a writer slot only when it belongs
@@ -153,7 +155,7 @@ impl Task<'_> {
             (Err(lost), Err(err)) => {
                 anyhow::bail!("run {} failed: {err:#}. Receipt: {lost:#}", self.run)
             }
-            (receipt, _) => receipt?,
+            (receipt, _) => receipt?.1,
         };
         if receipt["status"] == "running" {
             receipt["status"] = json!("blocked");
@@ -182,6 +184,7 @@ fn summary(batch: &Batch, options: &Options, results: &mut [Value], binding: &st
         "verified",
         "blocked",
         "paused",
+        "held",
         "failed",
         "abandoned",
         "uncertain",
@@ -199,6 +202,14 @@ fn summary(batch: &Batch, options: &Options, results: &mut [Value], binding: &st
     out
 }
 
+fn fits(pool: &Pool, ledger: &Ledger, (readers, writer): (&[String], &String), at: u64) -> bool {
+    let mut trial = ledger.clone();
+    trial.stage_at(pool, readers, at).is_ok()
+        && trial
+            .stage_at(pool, std::slice::from_ref(writer), at)
+            .is_ok()
+}
+
 // A passive observation can expire between collector polls. Check only the
 // shared ledger here, each time it is saved and on every whole second, when
 // windows reset. An unrelated write must not repeat probes or collectors.
@@ -212,14 +223,9 @@ fn wait_for_capacity<'a>(
     limit: Duration,
 ) -> Result<Duration> {
     let start = Instant::now();
-    let fits = |ledger: &Ledger, (readers, writer): (&[String], &String), at| {
-        let mut trial = ledger.clone();
-        trial.stage_at(pool, readers, at).is_ok()
-            && trial
-                .stage_at(pool, std::slice::from_ref(writer), at)
-                .is_ok()
-    };
-    let blocked: Vec<_> = candidates.filter(|&a| !fits(projection, a, at)).collect();
+    let blocked: Vec<_> = candidates
+        .filter(|&a| !fits(pool, projection, a, at))
+        .collect();
     let path = state.join("capacity.json");
     let mut last = None;
     loop {
@@ -235,7 +241,7 @@ fn wait_for_capacity<'a>(
         }
         last = seen;
         let ledger = Ledger::load(state)?;
-        if blocked.iter().any(|&a| fits(&ledger, a, at)) {
+        if blocked.iter().any(|&a| fits(pool, &ledger, a, at)) {
             break;
         }
     }
@@ -257,11 +263,22 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     let policy: Option<Policy> = options.policy.as_deref().map(read).transpose()?;
     if let Some(p) = &policy {
         ensure!(
-            p.version == 1
-                && p.pool_sha256 == hash(pool)?
-                && p.routes.values().all(|a| pool.actions.contains_key(a)),
-            "invalid batch policy"
+            p.version == 1,
+            "unsupported batch policy version {}",
+            p.version
         );
+        ensure!(
+            p.pool_sha256 == hash(pool)?,
+            "batch policy does not match the current pool"
+        );
+        for (family, action) in &p.routes {
+            ensure!(
+                pool.actions.contains_key(action),
+                "batch policy routes family {} to unknown action {}",
+                family,
+                action
+            );
+        }
     }
     let base = options.file.parent().unwrap();
     // A bare file name has an empty parent, which cannot be resolved.
@@ -271,11 +288,23 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     for job in &batch.jobs {
         identifier(&job.id)?;
         identifier(&format!("{}-{}", options.id, job.id))?;
-        ensure!(seen.insert(job.id.to_ascii_lowercase()), "duplicate job id");
+        ensure!(
+            seen.insert(job.id.to_ascii_lowercase()),
+            "duplicate job id {}",
+            job.id
+        );
         if let Some(a) = &job.action {
             ensure!(
-                policy.is_none() && pool.actions.contains_key(a),
-                "invalid action or action combined with policy"
+                policy.is_none(),
+                "job {} cannot pin action {} with --policy",
+                job.id,
+                a
+            );
+            ensure!(
+                pool.actions.contains_key(a),
+                "unknown action {} for job {}",
+                a,
+                job.id
             );
         }
         let path = base.join(&job.mission);
@@ -289,9 +318,19 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             "mission of job {} is outside the batch file's folder",
             job.id
         );
-        let mission: Mission = read(&path)?;
-        mission.check_public(path.parent().context("invalid mission path")?)?;
-        missions.push((mission, path));
+        let mission: Mission = read(&real)?;
+        let dir = real.parent().context("invalid mission path")?;
+        let root = dir
+            .join(&mission.root)
+            .canonicalize()
+            .with_context(|| format!("cannot find the root of job {}", job.id))?;
+        ensure!(
+            root.starts_with(&home),
+            "root of job {} is outside the batch file's folder",
+            job.id
+        );
+        mission.check_public(dir)?;
+        missions.push((mission, real));
     }
     let mut tasks = vec![];
     let mut bytes = 0;
@@ -331,7 +370,7 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     let dir = state.join("batches").join(&options.id);
     let path = dir.join("manifest.json");
     let _guard = if options.resume {
-        ensure!(dir.try_exists()?, "batch does not exist");
+        ensure!(dir.try_exists()?, "batch {} does not exist", options.id);
         Some(lock(&dir.join("lock"))?)
     } else {
         None
@@ -349,7 +388,8 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     } else {
         ensure!(
             options.resume || !dir.try_exists()?,
-            "batch exists, inspect runs or use --resume"
+            "batch {} exists, inspect runs or use --resume",
+            options.id
         );
         Manifest {
             binding,
@@ -365,8 +405,10 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     let initial = Ledger::load(state)?;
     for (i, t) in tasks.iter().enumerate() {
         if manifest.started.contains_key(&t.run) {
-            let receipt = t.receipt(&manifest)?;
-            if receipt["status"] == "running" || receipt["status"] == "paused" {
+            let (record, receipt) = t.receipt(&manifest)?;
+            if matches!(receipt["status"].as_str(), Some("running" | "paused"))
+                || receipt["status"] == "held" && record.worker_recovered(&initial)
+            {
                 resuming.insert(i);
             }
             results.push(receipt);
@@ -382,18 +424,15 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             );
         }
     }
-    let _new = if !options.resume && !options.plan {
+    let new = !options.resume && !options.plan;
+    if new {
         fs::create_dir_all(dir.parent().unwrap())?;
         fs::create_dir(&dir)?;
-        let guard = lock(&dir.join("lock"))?;
+    }
+    let _new = new.then(|| lock(&dir.join("lock"))).transpose()?;
+    if new || (options.resume && !path.try_exists()?) {
         save(&path, &manifest)?;
-        Some(guard)
-    } else if options.resume && !path.try_exists()? {
-        save(&path, &manifest)?;
-        None
-    } else {
-        None
-    };
+    }
     let refresh = !options.plan && (options.refresh || all_in);
     let mut refreshed: Option<Instant> = None;
     let mut projection = initial;
@@ -409,68 +448,11 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
         let resources = &missions[i].0.allow_resources;
         resources.is_empty() || resources.contains(key)
     };
-    let candidates = |remaining: &BTreeSet<usize>| -> Vec<_> {
-        pool.actions
-            .iter()
-            .filter_map(|(name, action)| {
-                let keys = action.readers.iter().chain([&action.writer]);
-                let requested = remaining.iter().any(|&i| {
-                    let family = &missions[i].0.family;
-                    let pin = batch.jobs[i].action.as_ref().or_else(|| {
-                        policy
-                            .as_ref()
-                            .map(|p| p.routes.get(family).unwrap_or(&pool.default))
-                    });
-                    pin.is_none_or(|id| name == id)
-                        && action.funded_attempts(pool, &missions[i].0) > 0
-                        && keys.clone().all(|key| allowed(i, key))
-                });
-                (keys.clone().all(granted) && requested)
-                    .then_some((action.readers.as_slice(), &action.writer))
-            })
-            .collect()
-    };
-    // A paused child may already have some or all reader briefs.
-    // Watch each stage independently. Only the engine can decide
-    // which unfinished work to admit when a resource becomes free.
-    let handoffs = |jobs: &BTreeSet<usize>, started: &Map<String>| -> Vec<_> {
-        let mut watched = BTreeSet::new();
-        for &i in jobs {
-            let original = &pool.actions[&started[&tasks[i].run]];
-            let backups = pool
-                .actions
-                .values()
-                .filter(|a| all_in && a.accepts_reviews_from(original))
-                .map(|a| &a.writer);
-            watched.extend(
-                original
-                    .readers
-                    .iter()
-                    .chain([&original.writer])
-                    .chain(backups)
-                    .filter(|key| allowed(i, key)),
-            );
-        }
-        watched
-            .into_iter()
-            .filter(|key| granted(key))
-            .map(|key| (&[] as &[String], key))
-            .collect()
-    };
     while !remaining.is_empty()
         || !resuming.is_empty()
         || (!paused.is_empty() && !waiting.is_zero())
     {
         wave += 1;
-        if refresh
-            && refreshed.is_none_or(|last| last.elapsed() >= REFRESH_INTERVAL)
-            && (!handoffs(&resuming, &manifest.started).is_empty()
-                || !handoffs(&paused, &manifest.started).is_empty()
-                || !candidates(&remaining).is_empty())
-        {
-            crate::meter::refresh(pool, state)?;
-            refreshed = Some(Instant::now());
-        }
         // A job whose agent may still work is uncertain and never enters this
         // set. Only an explicit resume may recover running work.
         if !resuming.is_empty() {
@@ -486,18 +468,20 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             projection = Ledger::load(state)?;
         }
         let at = if options.plan { preview_time } else { now() };
+        let due = refresh && refreshed.is_none_or(|last| last.elapsed() >= REFRESH_INTERVAL);
+        let before = due.then(|| projection.clone());
         let mut cache = Map::<health::Observation>::new();
         let mut chosen = vec![];
         for &i in &remaining {
             let t = &tasks[i];
-            let route = t.engine.choose_on(
-                batch.jobs[i].action.as_deref(),
-                policy.as_ref(),
-                false,
-                &projection,
-                &mut cache,
-                at,
-            );
+            let action = batch.jobs[i].action.as_deref();
+            let route = if options.plan {
+                t.engine
+                    .preview_on(action, policy.as_ref(), false, &projection, &mut cache, at)
+            } else {
+                t.engine
+                    .choose_on(action, policy.as_ref(), false, &projection, &mut cache, at)
+            };
             let choice = match route {
                 Ok(choice) => choice,
                 Err(e) => {
@@ -509,21 +493,76 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             if options.plan {
                 results[i] = json!({"run":t.run,"units":0,"status":"planned","wave":wave,
                     "projected_units":units,"action":choice.action,"next_reset":choice.next_reset});
-            } else {
-                manifest
-                    .started
-                    .insert(t.run.clone(), choice.action.clone());
             }
             chosen.push((i, choice));
             if chosen.len() == usize::from(options.jobs) {
                 break;
             }
         }
+        let (pending, handoffs) = if before.is_some() || chosen.is_empty() {
+            let pending: Vec<_> = pool
+                .actions
+                .iter()
+                .filter_map(|(name, action)| {
+                    let pair = (action.readers.as_slice(), &action.writer);
+                    let keys = action.readers.iter().chain([&action.writer]);
+                    let requested = remaining.iter().any(|&i| {
+                        let family = &missions[i].0.family;
+                        let pin = batch.jobs[i].action.as_ref().or_else(|| {
+                            policy
+                                .as_ref()
+                                .map(|p| p.routes.get(family).unwrap_or(&pool.default))
+                        });
+                        !chosen.iter().any(|(j, _)| *j == i)
+                            && pin.is_none_or(|id| name == id)
+                            && action.funded_attempts(pool, &missions[i].0) > 0
+                            && keys.clone().all(|key| allowed(i, key))
+                    });
+                    (keys.clone().all(granted) && requested && !fits(pool, &projection, pair, at))
+                        .then_some(pair)
+                })
+                .collect();
+            // A paused child may already have some or all reader briefs.
+            // Watch each stage independently. Only the engine can decide
+            // which unfinished work to admit when a resource becomes free.
+            let mut watched = BTreeSet::new();
+            for &i in &paused {
+                let original = &pool.actions[&manifest.started[&tasks[i].run]];
+                let backups = pool
+                    .actions
+                    .values()
+                    .filter(|a| all_in && a.accepts_reviews_from(original))
+                    .map(|a| &a.writer);
+                watched.extend(
+                    original
+                        .readers
+                        .iter()
+                        .chain([&original.writer])
+                        .chain(backups)
+                        .filter(|key| allowed(i, key) && granted(key)),
+                );
+            }
+            let handoffs: Vec<_> = watched
+                .into_iter()
+                .map(|key| (&[] as &[String], key))
+                .collect();
+            (pending, handoffs)
+        } else {
+            (vec![], vec![])
+        };
+        if let Some(before) = before
+            && chosen.len() < usize::from(options.jobs)
+            && (!pending.is_empty() || !handoffs.is_empty())
+        {
+            projection = before;
+            crate::meter::refresh(pool, state)?;
+            refreshed = Some(Instant::now());
+            resuming = std::mem::take(&mut paused);
+            continue;
+        }
         if chosen.is_empty() {
             // Waiting cannot help when no remaining or paused job has a granted
             // action or resource within its mission's allowed resources.
-            let pending = candidates(&remaining);
-            let handoffs = handoffs(&paused, &manifest.started);
             if waiting.is_zero() || (pending.is_empty() && handoffs.is_empty()) {
                 break;
             }
@@ -561,9 +600,14 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             siblings_finished = false;
             continue;
         }
-        for (i, _) in &chosen {
+        for (i, choice) in &chosen {
             remaining.remove(i);
             projection.pending.remove(&tasks[*i].run);
+            if !options.plan {
+                manifest
+                    .started
+                    .insert(tasks[*i].run.clone(), choice.action.clone());
+            }
         }
         if !options.plan {
             // Record intent before launching. Even if the coordinator dies

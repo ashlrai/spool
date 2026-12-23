@@ -4,11 +4,12 @@
 //! it safe for several to do this at once. It holds a path and the name
 //! somebody gave, and nothing about jobs.
 use crate::{
-    community, docs, overview,
+    community, docs, fleet, overview,
     queue::{self, Queue},
     show::hides,
     spec::{Pool, digest, hash, read},
     store::{Ledger, home, save},
+    transport,
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -41,11 +42,16 @@ pub(crate) struct Factory {
 pub fn run(options: Options, pool: &Path) -> Result<Value> {
     let here = pool.canonicalize();
     if let Some(name) = options.name {
-        let path = here.as_ref().ok().context("name its pool with --pool")?;
+        let path = here.as_ref().ok().with_context(|| {
+            format!(
+                "no pool at {}; name an existing pool with --pool",
+                pool.display()
+            )
+        })?;
         let name = name.trim();
         ensure!(
-            name.chars().count() <= 60 && !name.contains(|c: char| c.is_control() || hides(c)),
-            "use a name of at most 60 letters"
+            fits(name),
+            "use a name of at most 60 letters without control or hidden characters"
         );
         let file = record(path, &read(path)?)?;
         write(&file, path, Some(name.to_owned()).filter(|n| !n.is_empty()))?;
@@ -55,7 +61,7 @@ pub fn run(options: Options, pool: &Path) -> Result<Value> {
     {
         remember(path, &pool);
     }
-    let all = known(here.ok().as_deref());
+    let all = list(here.ok().as_deref(), !options.names);
     let row = |one: &Factory| match options.names {
         true => one.names(&all),
         false => one.row(&all),
@@ -72,7 +78,7 @@ pub fn run(options: Options, pool: &Path) -> Result<Value> {
 /// waits for this and never fails with it.
 pub(crate) fn remember(path: &Path, pool: &Pool) {
     if let Ok(file) = record(path, pool) {
-        if read::<Factory>(&file).is_err() {
+        if !read::<Factory>(&file).is_ok_and(|one| one.pool == path) {
             let _ = write(&file, path, None);
         }
         docs::seen();
@@ -83,6 +89,10 @@ fn write(file: &Path, pool: &Path, name: Option<String>) -> Result<()> {
     fs::create_dir_all(file.parent().unwrap())?;
     let pool = pool.to_owned();
     save(file, &Factory { pool, name })
+}
+
+fn fits(name: &str) -> bool {
+    name.chars().count() <= 60 && !name.contains(|c: char| c.is_control() || hides(c))
 }
 
 /// The file about this factory. Demos and practice pools come and go, so there
@@ -101,29 +111,56 @@ fn record(path: &Path, pool: &Pool) -> Result<PathBuf> {
 fn temporary(pool: &Path, home: &Path) -> bool {
     let places = [env::temp_dir(), "/tmp".into()];
     let within = |path: &Path| {
-        let is = |dir: &PathBuf| {
+        places.iter().any(|dir| {
             path.starts_with(dir) || dir.canonicalize().is_ok_and(|dir| path.starts_with(dir))
-        };
-        places.iter().any(is)
+        })
     };
     within(pool) && !within(home)
 }
 
 /// Every factory that is still there, and the one of `here` in any case.
 pub(crate) fn known(here: Option<&Path>) -> Vec<Factory> {
+    list(here, true)
+}
+
+fn list(here: Option<&Path>, check: bool) -> Vec<Factory> {
     let files = home().and_then(|dir| Ok(fs::read_dir(dir.join("factories"))?));
     let mut all: Vec<Factory> = files
         .into_iter()
         .flatten()
         .filter_map(|file| {
             let file = file.ok()?.path();
-            let one: Factory = read(&file).ok()?;
+            if file.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                return None;
+            }
+            let bytes = fs::read(&file).ok()?;
+            let value: Option<Value> = serde_json::from_slice(&bytes).ok();
+            let pool = value
+                .as_ref()
+                .and_then(|v| v.get("pool")?.as_str())
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute());
+            let Some(pool) = pool else {
+                if check {
+                    let _ = fs::remove_file(&file);
+                }
+                return None;
+            };
             // Only what is surely gone. A disk can say no for a while.
-            if one.pool.try_exists().is_ok_and(|there| !there) {
+            if check && pool.try_exists().is_ok_and(|there| !there) {
                 let _ = fs::remove_file(file);
                 return None;
             }
-            Some(one)
+            let raw = value.as_ref().and_then(|v| v.get("name"));
+            let name = raw
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|name| !name.is_empty() && fits(name))
+                .map(str::to_owned);
+            if check && raw.is_some_and(|v| !v.is_null() && !v.is_string()) {
+                let _ = write(&file, &pool, None);
+            }
+            Some(Factory { pool, name })
         })
         .collect();
     if let Some(pool) = here
@@ -134,6 +171,50 @@ pub(crate) fn known(here: Option<&Path>) -> Vec<Factory> {
     }
     all.sort_by(|a, b| a.pool.cmp(&b.pool));
     all
+}
+
+/// The computers that may check this project: those under `checks` in the pool of a
+/// factory here that improves it. Whoever clones it from another address or has a change
+/// that somebody sent keeps all of it here, because maybe nobody read that yet.
+pub(crate) fn checkers(repo: &Path) -> Vec<String> {
+    let origin = |at: &Path| said(at, &["config", "--get", "remote.origin.url"]);
+    let Some(ours) = origin(repo).filter(|_| !sent(repo)) else {
+        return vec![];
+    };
+    let improves = |factory: &Factory| {
+        let loops = fs::read_dir(factory.state().join("improve"));
+        let mut trees = loops.into_iter().flatten().flatten();
+        trees.any(|one| origin(&one.path().join("tree")).as_ref() == Some(&ours))
+    };
+    let hosts = known(None).into_iter().filter_map(|factory| {
+        let pool = read::<Pool>(&factory.pool).ok()?;
+        let hosts = pool.validate().ok().map(|()| fleet::checkers(&pool))?;
+        (!hosts.is_empty() && improves(&factory)).then_some(hosts)
+    });
+    hosts.flatten().collect()
+}
+
+/// Whether the branch at work follows a request or somebody else's copy, as `gh pr
+/// checkout` leaves it. Without a branch nobody can tell.
+fn sent(repo: &Path) -> bool {
+    let Some(branch) = said(repo, &["symbolic-ref", "--short", "HEAD"]) else {
+        return true;
+    };
+    let follows = |what| {
+        said(
+            repo,
+            &["config", "--get", &format!("branch.{branch}.{what}")],
+        )
+    };
+    follows("remote").is_some_and(|from| from != "origin" && from != ".")
+        || follows("merge").is_some_and(|name| !name.starts_with("refs/heads/"))
+}
+
+fn said(repo: &Path, args: &[&str]) -> Option<String> {
+    let git = transport::project_command(repo, args).ok()?;
+    let out = transport::run(git, &[], 10_000, 1 << 16).ok()?;
+    let text = String::from_utf8(out.stdout).ok()?;
+    Some(text.trim().to_owned()).filter(|text| out.success && !text.is_empty())
 }
 
 /// What this factory is called, and what another one does while it rests.
@@ -203,9 +284,9 @@ impl Factory {
     fn row(&self, all: &[Self]) -> Value {
         let state = self.state();
         let jobs = || -> Result<Value> {
+            let ledger = Ledger::load(&state)?;
             let pool: Pool = read(&self.pool)?;
-            queue::activity(&state, &Ledger::load(&state)?, &hash(&pool)?, None)
-                .map(|(jobs, _)| jobs)
+            queue::activity(&state, &ledger, &hash(&pool)?, None).map(|(jobs, _)| jobs)
         };
         // A newer Spool can work with a pool that this one cannot read. Then
         // nobody here knows its jobs.

@@ -46,6 +46,15 @@ if (git('rev-parse', '--is-shallow-repository') === 'false') {
   }
 }
 
+/* What a page needs to look right has its content in its name. So a page never gets the script of
+   another version, and a browser keeps the file as long as it likes. */
+const named = name => {
+  const text = read(`site/${name}`), to = name.replace('.', `.${createHash('sha256').update(text).digest('hex').slice(0, 8)}.`)
+  write(to, text)
+  return `/${to}`
+}
+const files = { styles: named('site.css'), script: named('site.js'), story: named('story.js') }
+
 /* What is proven, as GitHub counted it last. That stands on a branch of its own. */
 const NUMBERS = 'site/numbers.md', COUNTED = 'refs/remotes/origin/numbers'
 if (process.env.VERCEL) git('fetch', '--quiet', '--depth=1', REPO, `+refs/heads/numbers:${COUNTED}`)
@@ -75,7 +84,7 @@ const pages = new Map([
 ])
 
 /** What the website has of its own folder as it is. */
-const kept = name => !/^\.|\.(mjs|json|md)$|^(out|index\.html)$/.test(name)
+const kept = name => !/^\.|\.(mjs|json|md|js|css)$|^(out|index\.html|404\.html)$/.test(name)
 
 /** Where a link in a file of the repository leads on the website. What is not here is on GitHub,
     also the parts of the README, because the first page has others. */
@@ -159,6 +168,7 @@ function toMarkdown(file) {
 
 const apps = Object.entries(release.apps), sizes = apps.map(([, { size }]) => Math.round(size / 1e6))
 const facts = {
+  ...files,
   version: release.version,
   day: long(release.date),
   sizes: `${Math.min(...sizes)} to ${Math.max(...sizes)} MB`,
@@ -196,7 +206,7 @@ const graph = nodes => JSON.stringify({ '@context': 'https://schema.org', '@grap
    another one did a job. */
 const table = JSON.parse(read('adapters/agents.json')), others = JSON.parse(read('adapters/works.json'))
 const agents = table.filter(({ program }, i, all) => program && i === all.findIndex(one => one.program === program))
-// One that is a coding agent, too, is shown once, there.
+// One that Spool can start itself, such as OpenClaw, stands with those and not twice.
 const alone = table.filter(({ kind, name }) => kind === 'persistent' && !agents.some(one => one.name === name))
 const done = rows => rows.filter(({ kind, tried }) => !kind || tried).length
 const works = [
@@ -244,10 +254,16 @@ function page(file, address, { title, about, nodes, main, words }) {
 
 page('README.md', '/', { title: 'Spool: Claude Code, Codex, Grok and local models as one team', about, nodes: data })
 
+/* The same page with a script before all others that says on the screen what the browser does with it. */
+const first = readFileSync(join(OUT, 'index.html'), 'utf8')
+write('look.html', first.replace('<script src=', `<meta name="robots" content="noindex">\n  <script src="${named('look.js')}"></script>\n  <script src=`))
+write('404.html', fill(read('site/404.html'), files))
+
 const link = (file, name, here) => `<a href="${pages.get(file)}"${file === here ? ' aria-current="page"' : ''}>${safe(name)}</a>`
+const papers = named('docs.css')
 const paper = (here, { body, parts }, more = `<a href="${REPO}/edit/main/${here}">Change this page</a>`) => {
   const item = ({ file, name }) => `<li>${link(file, name, here)}${file === here && parts.length > 1 ? `<ul>${parts.map(([id, text]) => `<li><a href="#${id}">${safe(text)}</a></li>`).join('')}</ul>` : ''}</li>`
-  return `<link rel="stylesheet" href="/docs.css">
+  return `<link rel="stylesheet" href="${papers}">
 <main id="content" class="doc">
 <article>
 ${body}
@@ -274,7 +290,7 @@ const markOf = id => table.filter(one => one.id === id && one.mark).map(({ mark 
 const told = toHtml(NUMBERS)
 page(NUMBERS, '/numbers', {
   words: told.title, title: `${told.title} in Spool`, about: told.about, nodes: crumbs(['Spool', '/'], [told.title, '/numbers']),
-  main: `<link rel="stylesheet" href="/docs.css">\n<main id="content" class="doc numbers">\n${numbers ? draw(numbers, told.body, markOf) : told.body}\n</main>`,
+  main: `<link rel="stylesheet" href="${papers}">\n<main id="content" class="doc numbers">\n${numbers ? draw(numbers, told.body, markOf) : told.body}\n</main>`,
 })
 /* The list of pages gets a line about each. */
 const front = toHtml('docs/README.md')
@@ -313,6 +329,9 @@ for (const name of pictures) cpSync(join(ROOT, name), join(OUT, name))
 for (const name of readdirSync(join(ROOT, 'site'))) {
   if (kept(name)) cpSync(join(ROOT, 'site', name), join(OUT, name), { recursive: true })
 }
+
+// A browser that can fetches the next page while somebody is about to open it. vercel.json names this file.
+write('ahead.json', JSON.stringify({ prefetch: [{ where: { href_matches: ['/docs', '/docs/*', '/numbers'] }, eagerness: 'moderate' }] }))
 
 /* For agents: a list of the pages, all of them in one file, and the skill where `npx skills add` looks. */
 const everything = [...pages.keys()].filter(file => file.endsWith('.md') && file !== CHANGELOG)

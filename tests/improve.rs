@@ -7,7 +7,12 @@ mod worker;
 use serde_json::{Value, json};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
-use std::{fs, path::Path, process::Command};
+use std::{
+    fs,
+    io::Write,
+    path::Path,
+    process::{Command, Stdio},
+};
 
 const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
 const WORKER: &str = r#"
@@ -19,9 +24,13 @@ if "--probe" in sys.argv:
     sys.exit(0)
 request = json.load(sys.stdin)
 print(json.dumps(dict(n=1, kind="testing", at=0, end=65000, target="cargo test")), file=sys.stderr)
-kind = next((k for k in ("verdict", "area", "faults") if k + ".json" in request["files"]), "change")
+kind = next((k for k in ("verdict", "area", "faults", "answer") if k + ".json" in request["files"]), "change")
 with (root / "asked").open("a") as log:
     print(json.dumps(dict(request, by=name, kind=kind)), file=log)
+if kind == "verdict" and (root / "reject-verdict").exists():
+    (root / "reject-verdict").unlink()
+    print(json.dumps(dict(version=1, status="proposal_rejected")))
+    sys.exit(66)
 answer = json.loads((root / kind).read_text())
 away = root / "away"
 if kind in ("faults", "verdict") and away.exists():
@@ -38,6 +47,11 @@ if kind == "faults":
     faults = [dict(change=n, input=input, wrong=wrong) for text, input, wrong in answer["faults"] for n in found(text)]
     said = json.dumps(dict(read=read, faults=faults))
     answer = dict(brief="Read.", edits={"faults.json": said})
+if kind == "answer":
+    body = dict(answer=answer.get("answer", "Heard."), action="none")
+    if (root / "steps").exists():
+        body["do"] = json.loads((root / "steps").read_text())
+    answer = dict(brief="Heard.", edits={"answer.json": json.dumps(body)})
 edits = {name: text for name, text in answer["edits"].items() if name in request["files"]}
 print(json.dumps(dict(brief=answer["brief"], edits=edits)))
 "#;
@@ -81,6 +95,7 @@ impl Factory {
         f.change(FIXED, "Return zero for an empty list. It divided by zero.");
         f.verdict("land", REASON);
         f.reads("", json!([]));
+        f.hears("Heard.");
         f
     }
     fn root(&self) -> &Path {
@@ -106,6 +121,16 @@ impl Factory {
     }
     fn change(&self, code: &str, brief: &str) {
         self.changes(code, "assert mean([]) == 0\n", brief);
+    }
+    /// A change that does not prove itself, with this brief.
+    fn fails(&self, brief: &str) {
+        let edits = json!({"code_.py": CODE, "check.py": TEST});
+        let answer = json!({"brief": brief, "edits": edits});
+        fs::write(self.root().join("change"), answer.to_string()).unwrap();
+    }
+    fn hears(&self, answer: &str) {
+        let said = json!({"answer": answer, "brief": "Heard."});
+        fs::write(self.root().join("answer"), said.to_string()).unwrap();
     }
     fn changes(&self, code: &str, test: &str, brief: &str) {
         let edits = json!({"code_.py":code,"check.py":format!("{TEST}{test}")});
@@ -220,6 +245,208 @@ impl Factory {
             .filter(|r| r["kind"] == kind)
             .collect()
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn recurring_repairs_open_one_tested_pr_per_new_advisory_within_the_hour() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let f = Factory::new();
+    let root = f.root().canonicalize().unwrap();
+    let app = root.join("app");
+    let cases = [
+        ("npm", ["package-lock.json", "package.json"], "test.py"),
+        ("go", ["go.mod", "go.sum"], "module_test.go"),
+        ("cargo", ["Cargo.lock", "Cargo.toml"], "project.rs"),
+        ("pypi", ["Pipfile", "Pipfile.lock"], "test_project.py"),
+        ("rubygems", ["Gemfile", "Gemfile.lock"], "Rakefile"),
+    ];
+    let helper = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/repair_loop.py");
+    let out = Command::new(PYTHON)
+        .args(["-B", "-c", "import sys; print(sys.executable)"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let python = String::from_utf8(out.stdout).unwrap();
+    let seeded = Command::new(python.trim())
+        .arg("-B")
+        .arg(&helper)
+        .arg("seed")
+        .arg(&app)
+        .output()
+        .unwrap();
+    assert!(
+        seeded.status.success(),
+        "{}",
+        String::from_utf8_lossy(&seeded.stderr)
+    );
+    f.commit("Five repair fixtures");
+    let original = f.git(&["rev-parse", "main"]);
+    let origin = root.join("remote.git");
+    f.git(&["clone", "-q", "--bare", ".", origin.to_str().unwrap()]);
+    f.git(&["remote", "add", "origin", origin.to_str().unwrap()]);
+    f.git(&["clone", "-q", ".", "../upstream"]);
+    fs::write(root.join("upstream/merged.txt"), "An upstream change\n").unwrap();
+    f.git(&["-C", "../upstream", "add", "merged.txt"]);
+    f.git(&["-C", "../upstream", "commit", "-qm", "An upstream change"]);
+    let baseline = f.git(&["-C", "../upstream", "rev-parse", "HEAD"]);
+    let mut program = json!({"budget":1,"areas":[]});
+    for (ecosystem, files, test) in cases {
+        program["areas"].as_array_mut().unwrap().push(json!({
+            "id": ecosystem, "files": files, "tests": [test], "test": [PYTHON, "-V"]
+        }));
+        program[format!("{ecosystem}_repairs")] = json!(ecosystem);
+        program[format!("{ecosystem}_repair_prs")] = json!("main");
+    }
+    f.program(program.clone());
+    let help = f.run(&["improve", "run", "--help"]);
+    assert!(help.status.success());
+    let help = String::from_utf8(help.stdout).unwrap();
+    let (_, interval) = help.split_once("--interval-seconds").unwrap();
+    let (_, default) = interval.split_once("[default: ").unwrap();
+    let default_interval: f64 = default.split_once(']').unwrap().0.parse().unwrap();
+    fs::create_dir(root.join("bin")).unwrap();
+    for (name, mode) in [("python3", "adapter"), ("gh", "forge")] {
+        let wrapper = root.join("bin").join(name);
+        fs::write(
+            &wrapper,
+            format!(
+                "#!/bin/sh\nexec \"{}\" -B \"{}\" {mode} \"{}\" \"$@\"\n",
+                python.trim(),
+                helper.display(),
+                root.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    f.json(&["improve", "run", "improve.json", "--plan"]);
+    assert!(!root.join("npm.queries").exists());
+    fs::write(root.join("stop-after-repeat"), env!("CARGO_BIN_EXE_spool")).unwrap();
+    let report = f.json(&[
+        "improve",
+        "run",
+        "improve.json",
+        "--for-seconds",
+        "180",
+        "--interval-seconds",
+        "1",
+    ]);
+    assert_ne!(report["repairs"]["status"], "error", "{report}");
+    assert_eq!(report["status"], "stopped", "{report}");
+    let published: u64 = fs::read_to_string(root.join("published"))
+        .expect("the loop never made its initial advisory scan")
+        .parse()
+        .unwrap();
+    let remote = |args: &[&str]| {
+        let git_dir = format!("--git-dir={}", origin.display());
+        f.git(&[&[git_dir.as_str()][..], args].concat())
+    };
+    for (ecosystem, files, _) in cases {
+        assert_eq!(
+            report["repairs"]["ecosystems"][ecosystem]["proposals"][0]["delivery"]["status"],
+            "already_opened",
+            "{report}"
+        );
+        let queries = fs::read_to_string(root.join(format!("{ecosystem}.queries"))).unwrap();
+        assert!(queries.starts_with("0\n"), "{ecosystem}: {queries:?}");
+        assert!(
+            queries.lines().filter(|query| *query == "1").count() >= 4,
+            "{ecosystem} did not check and test on two passes after publication: {queries:?}"
+        );
+        let receipt: Value =
+            serde_json::from_slice(&fs::read(root.join(format!("{ecosystem}.pull"))).unwrap())
+                .unwrap();
+        let head = receipt["head"].as_str().unwrap();
+        assert_eq!(
+            remote(&[
+                "for-each-ref",
+                "--format=%(refname:short)",
+                &format!("refs/heads/spool/{ecosystem}-repair-prs/")
+            ]),
+            head
+        );
+        assert_eq!(remote(&["rev-parse", &format!("{head}^")]), baseline);
+        assert_eq!(
+            remote(&["diff", "--name-only", &baseline, head]),
+            files.join("\n")
+        );
+        let opened = receipt["at"].as_u64().unwrap();
+        let seconds = opened.checked_sub(published).unwrap() as f64 / 1e9;
+        let bound = default_interval + seconds;
+        println!("{ecosystem}: {seconds:.3} s advisory to PR; {bound:.3} s with default interval");
+        assert!(bound < 3600.0, "{ecosystem}: {bound:.3} s");
+    }
+    assert_eq!(remote(&["rev-parse", "main"]), baseline);
+    assert_eq!(f.git(&["rev-parse", "main"]), original);
+
+    let go_queries = fs::read(root.join("go.queries")).unwrap();
+    fs::write(root.join("stop-after-npm"), env!("CARGO_BIN_EXE_spool")).unwrap();
+    let stopped = f.json(&["improve", "run", "improve.json"]);
+    assert_eq!(stopped["status"], "stopped", "{stopped}");
+    let delivered = root.join("delivery-after-stop").exists();
+    let scanned = fs::read(root.join("go.queries")).unwrap() != go_queries;
+    assert!(
+        !delivered && !scanned,
+        "after stop: delivery={delivered}, next scan={scanned}"
+    );
+    fs::remove_file(root.join("stop-after-npm")).unwrap();
+    fs::remove_file(root.join("stop-sent")).unwrap();
+
+    for (ecosystem, _, _) in cases.into_iter().skip(1) {
+        let settings = program.as_object_mut().unwrap();
+        settings.remove(&format!("{ecosystem}_repairs"));
+        settings.remove(&format!("{ecosystem}_repair_prs"));
+    }
+    f.program(program);
+
+    fs::write(root.join("stop-after-npm"), env!("CARGO_BIN_EXE_spool")).unwrap();
+    let stopped = f.json(&["improve", "run", "improve.json"]);
+    let report = &stopped["repairs"];
+    assert_eq!(stopped["status"], "stopped", "{stopped}");
+    assert_eq!(report["status"], "stopped", "{report}");
+    assert_eq!(report["repairs"][0]["status"], "tested", "{report}");
+    assert_eq!(report["proposals"], json!([]), "{report}");
+    assert!(report.get("ecosystems").is_none(), "{report}");
+    fs::remove_file(root.join("stop-after-npm")).unwrap();
+    fs::remove_file(root.join("stop-sent")).unwrap();
+
+    let warned = f.run(&[
+        "improve",
+        "run",
+        "improve.json",
+        "--interval-seconds",
+        "3600",
+    ]);
+    assert!(warned.status.success(), "{:?}", warned);
+    let report: Value = serde_json::from_slice(&warned.stdout).unwrap();
+    assert_eq!(report["repairs"]["opened"], 0, "{report}");
+    let stderr = String::from_utf8_lossy(&warned.stderr);
+    assert!(
+        stderr.contains("the one-hour target is not guaranteed"),
+        "{stderr}"
+    );
+
+    f.json(&["queue", "pause"]);
+    let queries = fs::read(root.join("npm.queries")).unwrap();
+    let began = std::time::Instant::now();
+    let paused = f.json(&[
+        "improve",
+        "run",
+        "improve.json",
+        "--for-seconds",
+        "3",
+        "--interval-seconds",
+        "1",
+    ]);
+    assert!(paused.get("repairs").is_none(), "{paused}");
+    assert_eq!(fs::read(root.join("npm.queries")).unwrap(), queries);
+    assert!(
+        began.elapsed() >= std::time::Duration::from_secs(3),
+        "the paused loop exited early after {:?}: {paused}",
+        began.elapsed()
+    );
 }
 
 #[test]
@@ -485,6 +712,22 @@ fn a_review_that_ends_without_a_verdict_is_asked_for_once_more() {
         (&waits["landed"], &waits["refused"]),
         (&json!(0), &json!(0))
     );
+    let home = f.json(&["status", "--jobs"]);
+    let jobs = home["queue"]["jobs"].as_array().unwrap();
+    let judge = jobs
+        .iter()
+        .find(|job| {
+            job["id"].as_str().unwrap().starts_with("judge-") && job["status"] == "unanswered"
+        })
+        .unwrap();
+    assert!(jobs.iter().all(|job| job["status"] != "failed"));
+    assert!(
+        home["inbox"]["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["job"] != judge["id"])
+    );
     f.verdict("land", REASON);
     f.json(&["queue", "work", "--live"]);
     let done = f.pass();
@@ -506,6 +749,32 @@ fn a_review_that_ends_without_a_verdict_is_asked_for_once_more() {
     f.program(json!({"budget":4}));
     f.verdict("land", "Fine.");
     assert_eq!(f.round()["refused"], 1);
+}
+
+#[test]
+fn a_rejected_review_says_why_to_the_next_reviewer() {
+    let f = Factory::new();
+    fs::write(f.root().join("reject-verdict"), "").unwrap();
+    let done = f.round();
+    assert_eq!(done["landed"], 1);
+    let job = done["recent"][0]["judge"].as_str().unwrap();
+    let trace = f
+        .spool(&["trace", &format!("q-{job}"), "--json"])
+        .output()
+        .unwrap();
+    assert!(trace.status.success(), "{trace:?}");
+    let trace = String::from_utf8(trace.stdout).unwrap();
+    let rejection = trace
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|event| event["event"] == "proposal_rejected")
+        .unwrap();
+    let why = rejection["detail"]["why"].as_str().unwrap();
+    assert_eq!(why, "The worker did not return a usable proposal.");
+    let asked = f.asked(true);
+    assert_eq!(asked.len(), 2);
+    let feedback: Value = serde_json::from_str(asked[1]["feedback"].as_str().unwrap()).unwrap();
+    assert_eq!(feedback["proposal_rejections"], json!([why]));
 }
 
 /// The changes in a call that reads what landed.
@@ -678,9 +947,9 @@ fn not_repaired() -> Factory {
 #[test]
 fn a_repair_that_nobody_began_is_no_failed_try() {
     let f = faulty();
-    for limit in [80, 81] {
+    for _ in 0..2 {
         assert_eq!(f.pass()["faults"]["open"], 1);
-        f.new_pool(limit);
+        f.take_back();
     }
     let done = f.pass();
     assert_eq!(
@@ -865,7 +1134,7 @@ fn a_judge_that_ends_at_once_refuses_nothing_before_the_landing_either() {
         // Or it would rest before the second job is over.
         f.json(&["pool", "--on", "ann", "--on", "bob"]);
     }
-    assert_eq!(f.requests("verdict").len(), read + 4);
+    assert_eq!(f.requests("verdict").len(), read + 2);
     fs::remove_file(&away).unwrap();
     let done = f.round();
     assert_eq!((&done["landed"], &done["refused"]), (&json!(1), &json!(0)));
@@ -1610,16 +1879,19 @@ fn edit(path: &Path, change: impl Fn(&mut Value)) {
 }
 
 impl Factory {
-    /// The queue goes on with no job from before.
-    fn new_pool(&self, limit: u64) {
-        let pool = self.root().join("pool.json");
-        edit(&pool, |pool| pool["groups"]["ann"]["limit"] = json!(limit));
+    /// A person takes back the job that waits.
+    fn take_back(&self) {
+        let queue = self.json(&["queue", "status"]);
+        let jobs = queue["jobs"].as_array().unwrap().iter();
+        let mut waits = jobs.filter(|job| job["status"] == "queued");
+        let id = waits.next().unwrap()["id"].as_str().unwrap();
+        self.json(&["queue", "cancel", id]);
     }
 }
 
 #[test]
 fn a_job_that_no_shift_goes_on_with_is_not_waited_for() {
-    for why in ["pool", "options", "held"] {
+    for why in ["options", "held"] {
         let f = Factory::new();
         f.pass();
         let jobs = || -> Vec<_> {
@@ -1631,35 +1903,47 @@ fn a_job_that_no_shift_goes_on_with_is_not_waited_for() {
             panic!("one change to an area at a time")
         };
         let receipt = old.join("receipt.json");
-        if why == "pool" {
-            f.new_pool(80);
-        } else {
-            // So the queue leaves what a shift with other options began, and what
-            // something stopped before its agent got it.
-            let (status, reason) = match why {
-                "options" => ("paused", "requires_original_mode"),
-                _ => ("held", "execution_error"),
-            };
-            let becomes = |status: &str, reason: &str| {
-                edit(&receipt, |job| {
-                    job["status"] = json!(status);
-                    job["reason"] = json!(reason);
-                });
-            };
-            if why == "held" {
-                // A person can still answer this one.
-                becomes("held", "asked");
-                f.pass();
-                let old: Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
-                assert_eq!(old["status"], "held");
-            }
-            becomes(status, reason);
+        // So the queue leaves what a shift with other options began, and what
+        // something stopped before its agent got it.
+        let (status, reason) = match why {
+            "options" => ("paused", "requires_original_mode"),
+            _ => ("held", "execution_error"),
+        };
+        let becomes = |status: &str, reason: &str| {
+            edit(&receipt, |job| {
+                job["status"] = json!(status);
+                job["reason"] = json!(reason);
+            });
+        };
+        if why == "held" {
+            // A person can still answer this one.
+            becomes("held", "asked");
+            f.pass();
+            let old: Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
+            assert_eq!(old["status"], "held");
         }
+        becomes(status, reason);
         assert_eq!(f.round()["landed"], 1, "{why}");
         assert_eq!(jobs().len(), 3, "the old job, a new one and its review");
         let old: Value = serde_json::from_slice(&fs::read(receipt).unwrap()).unwrap();
         assert_eq!(old["status"], "cancelled");
     }
+}
+
+#[test]
+fn an_edit_of_the_pool_ends_no_change() {
+    let f = Factory::new();
+    f.pass();
+    edit(&f.root().join("pool.json"), |pool| {
+        pool["groups"]["ann"]["limit"] = json!(80);
+    });
+    let done = f.round();
+    assert_eq!(
+        (&done["landed"], &done["overtaken"]),
+        (&json!(1), &json!(0))
+    );
+    let jobs = fs::read_dir(f.root().join(".spool/queue/jobs")).unwrap();
+    assert_eq!(jobs.count(), 2, "the change and its review");
 }
 
 #[test]
@@ -2306,6 +2590,29 @@ fn what_the_logs_on_github_point_at_is_left_out_at_once() {
     f.turns(2);
     f.until("merged", json!(2));
     assert_eq!(f.called("\"create\""), 3);
+}
+
+#[cfg(unix)]
+#[test]
+fn each_check_in_the_report_of_one_job_names_its_own_change() {
+    let f = four_are_ready("a.py", "never there", "");
+    let link = "https://github.com/acme/app/actions/runs/1/job/22";
+    // The first reason alone is longer than what is kept of a log.
+    let more = "It goes on.\n".repeat(150);
+    let (mut checks, mut failed) = (vec![], vec![]);
+    for name in ["b", "d"] {
+        let with = json!([format!("{name}.py"), "return 1"]);
+        checks.push(json!({"name":"Linux","with":with,"detailsUrl":link}));
+        let end = format!("FAIL: case_of_{name}\n  File \"check_{name}.py\", line 3\n{more}");
+        failed.push(json!({"id":name,"end":end}));
+    }
+    let report = serde_json::to_string_pretty(&json!({"failed":failed})).unwrap();
+    fs::write(f.root().join("said22"), report).unwrap();
+    f.checks(json!(checks));
+    assert_eq!(f.pass()["landed"], 4);
+    let done = f.until("merged", json!(1));
+    assert_eq!((f.tried(), f.called("rerun")), (2, 0));
+    assert_eq!(count(&done), [2, 2, 0]);
 }
 
 #[cfg(unix)]
@@ -3163,6 +3470,64 @@ fn a_request_of_somebody_else_that_stands_green_in_conflict_is_measured() {
     assert_eq!(said["requests"]["waits"][0]["slowest"][0]["number"], 3);
 }
 
+#[test]
+fn the_longest_part_of_the_way_becomes_the_next_job() {
+    let f = Factory::new();
+    let area = |owns: &str| {
+        json!([{"id":"mean","files":["code_.py"],"tests":["check.py"],
+        "test":[PYTHON,"-B","check.py"],"owns":[owns]}])
+    };
+    f.program(json!({"areas":area("sendin")}));
+    let wrong = f.run(&["improve", "run", "improve.json", "--plan"]);
+    let wrong = String::from_utf8_lossy(&wrong.stderr);
+    assert!(wrong.contains("no part of the way"), "{wrong}");
+
+    f.program(json!({"areas":area("sending")}));
+    f.lands_first();
+    let file = f.root().join(".spool/queue/arrived.jsonl");
+    let at = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() - 600;
+    let line = |n: u64| {
+        json!({"job":format!("improve-own-mean-{n}"),"area":"mean","to":"main","at":at,
+        "took":{"agent":300,"sending":1200 + n}})
+        .to_string()
+            + "\n"
+    };
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(file, (1..=12).map(line).collect::<String>()).unwrap();
+    let said = |f: &Factory| f.json(&["analytics"])["way"]["does"].clone();
+    assert_eq!(said(&f), Value::Null);
+    let done = f.round();
+    assert_eq!(done["recent"][0]["angle"], "idea", "{done}");
+    let asked = f.asked(false)[0]["goal"].as_str().unwrap().to_owned();
+    for part in [
+        "waiting for the pull request before it",
+        "improve-own-mean-12 with 20 min",
+    ] {
+        assert!(asked.contains(part), "{part}: {asked}");
+    }
+    // An hour later the loop looks again and sees that the change landed.
+    let progress = f.root().join(".spool/improve/main/progress.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&progress).unwrap()).unwrap();
+    saved["longest"]["looked"] = json!(0);
+    fs::write(&progress, saved.to_string()).unwrap();
+    f.pass();
+    let says = said(&f);
+    let says = says.as_str().unwrap();
+    assert!(
+        says.ends_with("landed. Whether it helps shows after a day."),
+        "{says}"
+    );
+    // The status names the part, its area and the number before the change.
+    let status = f.json(&["improve", "status"]);
+    let longest = &status["longest"][0];
+    assert_eq!(
+        (&longest["part"], &longest["area"], &longest["before"]),
+        (&json!("sending"), &json!("mean"), &json!("20 min")),
+        "{status}"
+    );
+    assert_eq!(longest["after"], Value::Null, "{status}");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_pull_request_from_a_fork_is_never_taken_for_its_own() {
@@ -3434,7 +3799,7 @@ fn an_issue_that_fits_nowhere_waits_for_an_area() {
 fn an_issue_whose_job_nobody_began_goes_again() {
     let f = with_issues(&[issue(12, "An empty list fails", &["mean"])]);
     f.pass();
-    f.new_pool(80);
+    f.take_back();
     let done = f.round();
     assert_eq!(
         (&done["landed"], &done["overtaken"]),
@@ -3861,6 +4226,19 @@ fn a_loop_that_takes_issues_stays_for_the_next_one() {
 }
 
 #[test]
+fn a_queued_proof_has_time_for_three_test_runs() {
+    let f = Factory::new();
+    f.pass();
+    f.pass();
+    let mut jobs = fs::read_dir(f.root().join(".spool/queue/jobs")).unwrap();
+    let job = jobs.next().unwrap().unwrap().path();
+    assert!(jobs.next().is_none());
+    let mission: Value =
+        serde_json::from_slice(&fs::read(job.join("mission.json")).unwrap()).unwrap();
+    assert_eq!(mission["timeout_ms"], 90_000, "{mission}");
+}
+
+#[test]
 fn prove_stops_a_test_run_and_its_processes_at_the_limit() {
     let dir = tempfile::tempdir().unwrap();
     let original = dir.path().join("original");
@@ -4044,7 +4422,13 @@ fn without_a_change_only_its_own_tests_are_built_and_run() {
             "proven",
             vec![alone, whole],
         ),
-        ("sum", "tests/one.rs", new("mean"), "tests-fail", vec![]),
+        (
+            "sum",
+            "tests/one.rs",
+            new("mean"),
+            "tests-fail",
+            vec![whole],
+        ),
     ] {
         let f = Factory::new();
         let cargo = f.root().join("cargo");
@@ -4131,43 +4515,76 @@ fn in_flight_writing_reserves_its_judging_budget() {
     assert!(done["granted_units"].as_u64().unwrap() <= 6);
 }
 
-/// Every proposal fails, so each job has a second try.
 #[test]
-fn a_trial_gives_half_of_the_second_tries_as_before_and_counts_both() {
+fn half_of_the_jobs_do_without_a_part_on_trial_and_each_counts_after_a_day() {
     let f = Factory::new();
-    let long: String = (0..400).map(|n| format!("# line {n}\n")).collect();
-    fs::write(f.root().join("app/code_.py"), format!("{long}{CODE}")).unwrap();
-    f.commit("Say more");
-    f.program(json!({"trial":true}));
-    f.change(&format!("{long}{CODE}# no repair\n"), "It is no repair.");
-    f.turns(6);
-    let status = f.pass();
-    let asked = fs::read_to_string(f.root().join("asked")).unwrap();
-    let asked: Vec<Value> = asked
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    let mut tries = [0, 0];
-    for (n, pair) in asked.chunks(2).enumerate() {
-        let job = format!("improve-main-mean-{}", n + 1);
-        let as_before = f.json(&["queue", "status", &job])["as_before"] == true;
-        tries[usize::from(as_before)] += 1;
-        let told = pair[1]["feedback"].as_str().unwrap();
-        assert_eq!(told.contains("+# no repair"), !as_before, "{told}");
-        assert_eq!(told.contains("previous_edits_omitted"), as_before, "{told}");
+    f.program(json!({"trial":"refused", "budget":400}));
+    f.verdict(
+        "refuse",
+        "Nobody ever calls this with an empty list, so it only adds a line.",
+    );
+    let told = "Refused here. Do not propose these again:";
+    let asked = |n: usize| {
+        let goal = f.asked(false)[n - 1]["goal"].to_string();
+        let jobs = f.json(&["improve", "status", "--all"])["refusals"].take();
+        let mut jobs: Vec<_> = jobs.as_array().unwrap().iter().collect();
+        jobs.sort_by_key(|c| c["asked_at"].as_u64());
+        let job = jobs[n - 1]["job"].as_str().unwrap();
+        (
+            goal.contains(told),
+            f.json(&["queue", "status", job])["trial"].take(),
+        )
+    };
+    let half = |out: bool| json!({"part":"refused","left_out":out});
+    let mut halves = [0, 0];
+    for n in 1..=8 {
+        f.round();
+        let (has, lot) = asked(n);
+        if n == 1 {
+            // Nothing was refused yet, so there was nothing to leave out.
+            assert_eq!((has, &lot), (false, &Value::Null));
+            continue;
+        }
+        assert_eq!(lot, half(!has), "{n}");
+        halves[usize::from(!has)] += 1;
     }
-    let [now, before] = tries;
-    assert!(now > 0 && before > 0, "{tries:?}");
-    let trial = status["trial"].as_str().unwrap();
-    let both = [format!("Now 0 of {now} "), format!("before 0 of {before} ")];
-    assert!(both.iter().all(|half| trial.contains(half)), "{trial}");
-    // Without the setting there is none. The next job was already waiting.
-    f.program(json!({}));
-    f.turns(1);
-    f.pass();
-    let job = format!("improve-main-mean-{}", now + before + 2);
-    let job = f.json(&["queue", "status", &job]);
-    assert!(job["as_before"].is_null(), "{job}");
+    let [with, without] = halves;
+    assert!(with > 0 && without > 0, "{halves:?}");
+    // A judge can still find something wrong with what landed, so nothing counts at once.
+    let trial = || f.pass()["trial"].as_str().unwrap().to_owned();
+    assert!(trial().contains("With it 0 of 0 "), "{}", trial());
+    f.remember(|old| {
+        for change in old["log"].as_array_mut().unwrap() {
+            change["at"] = json!(change["at"].as_u64().unwrap() - 86_400);
+        }
+    });
+    for _ in 0..2 {
+        let (said, one) = (trial(), format!("With it 0 of {with} "));
+        let other = format!("without it 0 of {without} ");
+        assert!(said.contains(&one) && said.contains(&other), "{said}");
+    }
+    // A part that does no good is left out of every request, until nobody asks anymore.
+    f.remember(|old| {
+        let count = json!({"stayed":700,"all":1300});
+        old["trials"] = json!({"refused":{"with":count,"without":count,"stays":false}});
+    });
+    let said = trial();
+    assert!(
+        said.contains("no clear difference") && said.contains("No request has it"),
+        "{said}"
+    );
+    let plan = |trial: Value| {
+        f.program(trial);
+        f.remember(|old| {
+            old["log"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|c| c["state"] == "refused")
+        });
+        f.json(&["improve", "run", "improve.json", "--plan"])["next"][0]["goal"].to_string()
+    };
+    assert!(!plan(json!({"trial":"landed", "budget":400})).contains(told));
+    assert!(plan(json!({"budget":400})).contains(told));
 }
 
 #[test]
@@ -4207,4 +4624,194 @@ fn accounts_that_are_shared_improve_only_what_everybody_can_read() {
     let f = on_github();
     assert_eq!(f.round()["landed"], 1);
     assert_eq!(f.called("visibility"), 0);
+}
+
+const HINT: &str =
+    "The new test also passes without your change. Make it exercise the new behavior.";
+const LEAK_AGENT: &str = "LEAK_AGENT_BRIEF_TEXT";
+const LEAK_CHECK: &str = "LEAK_CHECK_OUTPUT_TEXT";
+
+fn failed_twice() -> Factory {
+    let f = Factory::new();
+    f.program(json!({"backlog": 2, "attempts": 1}));
+    fs::write(
+        f.root().join("app/check.py"),
+        format!("{TEST}# {LEAK_CHECK}\n"),
+    )
+    .unwrap();
+    f.git(&["add", "-A"]);
+    f.commit("Name the leak");
+    f.fails(LEAK_AGENT);
+    // One area has one job at a time, so two failures take two rounds.
+    for _ in 0..2 {
+        f.pass();
+        f.json(&["queue", "work", "--live"]);
+    }
+    f
+}
+
+#[test]
+fn the_next_request_names_why_the_last_job_failed() {
+    let f = failed_twice();
+    let done = f.pass();
+    assert!(done["nothing"].as_u64().unwrap() >= 1, "{done}");
+    let recent = done["recent"].as_array().unwrap();
+    assert!(
+        recent
+            .iter()
+            .any(|row| row["why"].as_str().is_some_and(|why| why.contains("test"))),
+        "{recent:?}"
+    );
+    f.json(&["queue", "work", "--live"]);
+    let asked = f.asked(false);
+    let goal = asked.last().unwrap()["goal"].as_str().unwrap();
+    assert!(goal.contains("came to nothing"), "{goal}");
+    assert!(goal.contains("because"), "{goal}");
+    assert!(goal.contains("test") || goal.contains(HINT), "{goal}");
+}
+
+#[test]
+fn several_failures_for_one_reason_wake_the_leader_with_spool_facts() {
+    let f = failed_twice();
+    f.pass();
+    let turns = f.requests("answer");
+    assert_eq!(turns.len(), 1, "{turns:?}");
+    let turn = &turns[0];
+    let facts: Value = serde_json::from_str(turn["files"]["facts.json"].as_str().unwrap()).unwrap();
+    let keys: Vec<_> = facts.as_object().unwrap().keys().cloned().collect();
+    assert_eq!(keys, ["agent", "how_many", "job", "reason"]);
+    assert!(facts["how_many"].as_u64().unwrap() >= 2, "{facts}");
+    assert!(facts["job"].as_str().unwrap().starts_with("improve-"));
+    assert!(!facts["agent"].as_str().unwrap().is_empty());
+    assert!(
+        facts["reason"].as_str().unwrap().contains("test"),
+        "{facts}"
+    );
+    let blob = turn.to_string();
+    assert!(!blob.contains(LEAK_AGENT), "{blob}");
+    assert!(!blob.contains(LEAK_CHECK), "{blob}");
+    assert_eq!(family_of(&f, "repeats-"), "repeats");
+}
+
+fn family_of(f: &Factory, prefix: &str) -> String {
+    let dir = fs::read_dir(f.root().join(".spool/runs"))
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(prefix)
+        })
+        .expect("run");
+    let record: Value =
+        serde_json::from_slice(&fs::read(dir.join("record.json")).unwrap()).unwrap();
+    record["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|event| event["detail"]["family"].is_string())
+        .unwrap()["detail"]["family"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn repeats_take_agents_that_are_on_and_that_the_job_permits() {
+    let f = Factory::new();
+    let worker = |name: &str, group: &str| {
+        json!({"group":group,"units":1,"context_bytes":65536,"probe":true,
+            "capabilities":["need"],
+            "command": worker::command(&f.root().join("worker.py"), &[name])})
+    };
+    let pool = json!({"version":1,"default":"plan",
+    "resources":{
+        "plan": worker("plan", "plan"),
+        "cash": worker("cash", "cash"),
+        "here": worker("here", "here"),
+        "off": worker("off", "off"),
+        "other": {"group":"other","units":1,"context_bytes":65536,"probe":true,
+            "command": worker::command(&f.root().join("worker.py"), &["other"])}
+    },
+    "groups":{
+        "plan":{"billing":"subscription","slots":2,"limit":90},
+        "cash":{"billing":"api","slots":2,"limit":90},
+        "here":{"billing":"local","slots":2,"limit":90},
+        "off":{"billing":"local","slots":2,"limit":90},
+        "other":{"billing":"local","slots":2,"limit":90}
+    },
+    "actions":{
+        "plan":{"writer":"plan"}, "cash":{"writer":"cash"}, "here":{"writer":"here"},
+        "off":{"writer":"off"}, "other":{"writer":"other"}
+    }});
+    fs::write(f.root().join("pool.json"), pool.to_string()).unwrap();
+    f.program(json!({
+        "backlog": 2,
+        "attempts": 1,
+        "areas":[{"id":"mean","files":["code_.py"],"tests":["check.py"],
+            "test":[PYTHON,"-B","check.py"], "requires":["need"]}]
+    }));
+    f.json(&["pool", "--off", "off"]);
+    f.fails("Try once.");
+    for _ in 0..2 {
+        f.pass();
+        f.json(&["queue", "work", "--all-in", "--live"]);
+    }
+    f.pass();
+    let turns = f.requests("answer");
+    assert_eq!(turns.len(), 1, "{turns:?}");
+    assert_eq!(turns[0]["by"], "plan");
+    assert_eq!(family_of(&f, "repeats-"), "repeats");
+    // A person who asks the leader still has the family `leader`.
+    let mut lead = f
+        .spool(&[
+            "lead",
+            "--id",
+            "ask",
+            "--resource",
+            "plan,here",
+            "--all-in",
+            "--live",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    lead.stdin
+        .take()
+        .unwrap()
+        .write_all(br#"{"version":1,"message":"What waits?"}"#)
+        .unwrap();
+    let out = lead.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(family_of(&f, "ask"), "leader");
+}
+
+#[test]
+fn an_agent_cannot_take_a_leader_step() {
+    let f = failed_twice();
+    fs::write(
+        f.root().join("steps"),
+        r#"[{"do":"pause","why":"Several failed.","expect":"No new jobs."}]"#,
+    )
+    .unwrap();
+    f.pass();
+    let id = fs::read_dir(f.root().join(".spool/runs"))
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .find(|name| name.starts_with("repeats-"))
+        .expect("repeats turn");
+    let mut command = f.spool(&["lead", "--id", &id, "--do", "1"]);
+    let out = command.env("SPOOL_WORKER", "1").output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{err}");
+    assert!(err.contains("an agent cannot answer for a person"), "{err}");
 }

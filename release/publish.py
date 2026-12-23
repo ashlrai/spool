@@ -173,6 +173,7 @@ def commit(message, files, change):
 
 def checksums(tag):
     """SHA-256 of every file of a public release, from its SHA256SUMS."""
+    require(re.fullmatch(r"v\d+\.\d+\.\d+", tag), f"Unexpected release tag: {tag}.")
     text = run("gh", "release", "download", tag, "--repo", REPO, "--pattern", "SHA256SUMS",
                "--output", "-", timeout=120)
     found = {}
@@ -185,6 +186,8 @@ def checksums(tag):
 
 def formula_text(tag, sums):
     """The Homebrew formula for this release, with a checksum for each system."""
+    require(re.fullmatch(r"v\d+\.\d+\.\d+", tag), f"Unexpected release tag: {tag}.")
+
     def chunk(system):
         rows = []
         for os_name, cpu, target in BREW:
@@ -193,33 +196,27 @@ def formula_text(tag, sums):
             name = names(tag, target)[0]
             require(name in sums, f"{tag} has no checksum for {name}.")
             url = f"https://github.com/{REPO}/releases/download/{tag}/{name}"
-            rows.append(
-                f"    on_{cpu} do\n"
-                f'      url "{url}"\n'
-                f'      sha256 "{sums[name]}"\n'
-                f"    end"
-            )
+            rows.append(f'    on_{cpu} do\n      url "{url}"\n      sha256 "{sums[name]}"\n    end')
         return f"  on_{system} do\n" + "\n".join(rows) + "\n  end"
 
-    return (
-        "class Spool < Formula\n"
-        '  desc "Turns the coding agents, models and computers you have into one team"\n'
-        f'  homepage "https://github.com/{REPO}"\n'
-        '  license "MIT"\n'
-        "\n"
-        f"{chunk('macos')}\n"
-        "\n"
-        f"{chunk('linux')}\n"
-        "\n"
-        "  def install\n"
-        '    bin.install Dir["spool-v*"].fetch(0) => "spool"\n'
-        "  end\n"
-        "\n"
-        "  test do\n"
-        '    assert_match version.to_s, shell_output("#{bin}/spool --version")\n'
-        "  end\n"
-        "end\n"
-    )
+    return f"""class Spool < Formula
+  desc "Turns the coding agents, models and computers you have into one team"
+  homepage "https://github.com/{REPO}"
+  license "MIT"
+
+{chunk('macos')}
+
+{chunk('linux')}
+
+  def install
+    bin.install Dir["spool-v*"].fetch(0) => "spool"
+  end
+
+  test do
+    assert_match version.to_s, shell_output("#{{bin}}/spool --version")
+  end
+end
+"""
 
 
 def formula(release):
@@ -321,19 +318,27 @@ def written(before, changes):
         with tempfile.TemporaryDirectory() as room:
             for name, text in {**files, "mission.json": json.dumps(mission)}.items():
                 Path(room, name).write_text(text, encoding="utf-8")
-            job = f"changelog-{int(time.time())}"
-            spool("--pool", pool, "queue", "add", f"{room}/mission.json", "--id", job, "--priority", "255")
-        say("An agent writes what is new")
-        end = time.monotonic() + PATIENCE * 60
-        while time.monotonic() < end:
-            time.sleep(5)
-            status = spool("--pool", pool, "queue", "status", job)["status"]
-            if status == "verified":
-                return spool("--pool", pool, "queue", "patch", job, "--json")["edits"]["entry.md"]
-            if status not in ("queued", "running", "paused"):
-                return None
-        # One that has begun ends by itself.
-        spool("--pool", pool, "queue", "cancel", job)
+            first = f"changelog-{int(time.time())}"
+            say("An agent writes what is new")
+            end = time.monotonic() + PATIENCE * 60
+            for job in (first, f"{first}-retry"):
+                if time.monotonic() >= end:
+                    break
+                spool("--pool", pool, "queue", "add", f"{room}/mission.json", "--id", job, "--priority", "255")
+                while time.monotonic() < end:
+                    time.sleep(5)
+                    row = spool("--pool", pool, "queue", "status", job)
+                    status = row["status"]
+                    if status == "verified":
+                        return spool("--pool", pool, "queue", "patch", job, "--json")["edits"]["entry.md"]
+                    if status == "unanswered":
+                        break
+                    if status not in ("queued", "running", "paused") and not (
+                            status == "held" and row.get("reason") == "lost_calls"):
+                        return None
+                else:
+                    spool("--pool", pool, "queue", "cancel", job)
+                    break
     except (OSError, ValueError, KeyError, ReleaseError):
         pass  # A release goes out without it.
     return None

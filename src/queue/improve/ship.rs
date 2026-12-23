@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
     thread::JoinHandle,
     time::{Duration, Instant},
@@ -66,6 +66,16 @@ fn often() -> u64 {
 }
 
 impl Ship {
+    pub(super) fn repair_prs(into: &str) -> Self {
+        Self {
+            remote: remote(),
+            into: into.into(),
+            every_minutes: often(),
+            then: vec![],
+            ignore: vec![],
+        }
+    }
+
     pub fn check(&self) -> Result<()> {
         let plain =
             |s: &String| !s.is_empty() && !s.starts_with('-') && !s.contains([' ', ':', '\0']);
@@ -316,6 +326,21 @@ pub(super) fn shorten(text: &mut String, max: usize) {
     text.truncate(end);
 }
 
+/// What these lines of a log say, from the first that tells what failed.
+fn reason(lines: &[impl AsRef<str>]) -> String {
+    let lines = lines.iter().map(|l| l.as_ref().trim());
+    let from = lines.clone().position(checks::fails);
+    let text = lines
+        .skip(from.unwrap_or(0))
+        .filter(|l| l.contains(char::is_alphanumeric));
+    let mut text = text.collect::<Vec<_>>().join(" | ");
+    if from.is_none() {
+        return end(&text, 800);
+    }
+    shorten(&mut text, 1400);
+    text
+}
+
 /// The last letters of a text. A log says at its end what went wrong.
 fn end(text: &str, most: usize) -> String {
     let skip = text.chars().count().saturating_sub(most);
@@ -367,6 +392,13 @@ pub struct Seen<'a> {
     pub checks: Vec<&'a Value>,
     /// Runs that need not end, because a check in them holds nothing up.
     excused: Vec<&'a str>,
+}
+
+impl Watch {
+    /// Whether nothing of it runs now.
+    pub fn quiet(&self) -> bool {
+        self.then.is_none() && self.here.is_none() && self.all.is_none() && self.mend.is_none()
+    }
 }
 
 impl<'a> Seen<'a> {
@@ -529,12 +561,134 @@ impl<'a> Hub<'a> {
 
     /// Put a commit on our branch there, in place of what was just seen there
     /// and of nothing newer.
-    fn push(&self, commit: &str, seen: Option<&str>) -> Result<()> {
-        let name = format!("refs/heads/{}", self.tree.branch);
+    fn push(&self, branch: &str, commit: &str, seen: Option<&str>, options: &[&str]) -> Result<()> {
+        let name = format!("refs/heads/{branch}");
         let lease = format!("--force-with-lease={name}:{}", seen.unwrap_or_default());
         let spec = format!("{commit}:{name}");
-        let argv = ["git", "push", "--quiet", &lease, &self.ship.remote, &spec];
-        self.text(&argv, &[]).map(|_| ())
+        let argv = [
+            &["git", "push", "--quiet"][..],
+            options,
+            &[&lease, &self.ship.remote, &spec],
+        ];
+        self.text(&argv.concat(), &[]).map(|_| ())
+    }
+
+    fn pull(
+        &self,
+        repo: &[&str],
+        branch: &str,
+        state: &str,
+        base: Option<&str>,
+    ) -> Result<Option<Value>> {
+        let args = [
+            "gh",
+            "pr",
+            "list",
+            "--head",
+            branch,
+            "--state",
+            state,
+            "--json",
+            "number,url,isCrossRepository,baseRefName",
+        ];
+        let base = base.map(|base| ["--base", base]);
+        let known = self.hub(
+            &[&args[..], repo, base.as_ref().map_or(&[], |args| &args[..])].concat(),
+            &[],
+        )?;
+        Ok(known
+            .as_array()
+            .context("missing pull requests")?
+            .iter()
+            .find(|p| p["isCrossRepository"] == false)
+            .cloned())
+    }
+
+    fn open(&self, repo: &[&str], branch: &str, title: &str, body: &str) -> Result<(u64, String)> {
+        let args = [
+            "gh",
+            "pr",
+            "create",
+            "--head",
+            branch,
+            "--base",
+            self.target(),
+            "--title",
+            title,
+            "--body-file",
+            "-",
+        ];
+        let made = self.text(&[&args[..], repo].concat(), body.as_bytes())?;
+        let url = made.lines().last().context("missing address")?.trim();
+        let number = url
+            .rsplit('/')
+            .next()
+            .and_then(|n| n.parse().ok())
+            .context("missing number")?;
+        Ok((number, url.into()))
+    }
+
+    pub(super) fn repair_repo(&self, base: &str) -> Result<String> {
+        let origin = self.text(&["git", "remote", "get-url", self.remote()], &[])?;
+        let push = self.text(
+            &["git", "remote", "get-url", "--push", "--all", self.remote()],
+            &[],
+        )?;
+        ensure!(
+            origin == push,
+            "repair delivery needs one matching origin fetch and push URL"
+        );
+        ensure!(
+            self.fetch(self.target())?.as_deref() == Some(base),
+            "repair delivery needs the tested baseline at origin/{}",
+            self.target()
+        );
+        let name = self.text(&["gh", "repo", "view", "--json", "url", "--", &origin], &[])?;
+        let info: Value = serde_json::from_str(&name)?;
+        let (_, repo) = info["url"]
+            .as_str()
+            .and_then(|url| url.split_once("://"))
+            .context("missing repository URL")?;
+        Ok(repo.trim_end_matches('/').into())
+    }
+
+    /// Publish a tested change without updating any pull request or enabling merge.
+    pub(super) fn offer_repair(
+        &self,
+        repo: &str,
+        ecosystem: &str,
+        branch: &str,
+        commit: &str,
+        title: &str,
+        body: &str,
+    ) -> Result<Value> {
+        let forge = ["--repo", repo];
+        if let Some(open) = self.pull(&forge, branch, "all", None)? {
+            if open["baseRefName"] != self.target() {
+                return Ok(
+                    json!({"status":"retargeted","url":open["url"],"base":open["baseRefName"]}),
+                );
+            }
+            return Ok(json!({"status":"already_opened","url":open["url"]}));
+        }
+        let seen = self.fetch(branch)?;
+        if seen.as_deref() != Some(commit) {
+            let id = crate::spec::hash(&(repo, branch))?;
+            let receipt = format!("refs/spool/{ecosystem}-repair-pushes/{id}");
+            if let Some(seen) = &seen {
+                let owned = self
+                    .tree
+                    .git(&["rev-parse", "--verify", "--quiet", &receipt], &[])?;
+                ensure!(
+                    owned.success && owned.stdout.trim_ascii() == seen.as_bytes(),
+                    "remote repair branch {branch} has a different commit"
+                );
+            }
+            self.push(branch, commit, seen.as_deref(), &["--no-follow-tags"])?;
+            self.tree.text(&["update-ref", &receipt, commit])?;
+        }
+        let (_, url) = self.open(&forge, branch, title, body)?;
+        Ok(json!({"status":"opened","url":url}))
     }
 
     /// Take in the branch that changes are merged into.
@@ -597,7 +751,7 @@ impl<'a> Hub<'a> {
             self.text(&["gh", "pr", "close", &number, "--comment", &said], &[])?;
             return self.closed(d, "Every change in it failed a check.");
         }
-        self.push(&head, seen.as_deref())?;
+        self.push(branch, &head, seen.as_deref(), &[])?;
         let first = made.first().and_then(|(_, text)| text.lines().next());
         let title = match (first, made.len()) {
             (None, _) => "Bring the branches together".into(),
@@ -621,27 +775,7 @@ impl<'a> Hub<'a> {
             body.push_str(&text);
         }
         shorten(&mut body, 60_000);
-        let (into, branch) = (self.ship.into.as_str(), branch.as_str());
-        let known = self.hub(
-            &[
-                "gh",
-                "pr",
-                "list",
-                "--head",
-                branch,
-                "--base",
-                into,
-                "--state",
-                "open",
-                "--json",
-                "number,url,isCrossRepository",
-            ],
-            &[],
-        )?;
-        // A fork can have a branch of the same name. That one is a stranger's.
-        let ours = |p: &&Value| p["isCrossRepository"] == false;
-        let known = known.as_array().and_then(|all| all.iter().find(ours));
-        if let Some(open) = known {
+        if let Some(open) = self.pull(&[], branch, "open", Some(self.target()))? {
             d.number = open["number"].as_u64();
             d.url = open["url"].as_str().map(str::to_owned);
             let number = d.number.context("missing number")?.to_string();
@@ -659,30 +793,9 @@ impl<'a> Hub<'a> {
                 body.as_bytes(),
             )?;
         } else {
-            let made = self.text(
-                &[
-                    "gh",
-                    "pr",
-                    "create",
-                    "--head",
-                    branch,
-                    "--base",
-                    into,
-                    "--title",
-                    &title,
-                    "--body-file",
-                    "-",
-                ],
-                body.as_bytes(),
-            )?;
-            let url = made.lines().last().context("missing address")?.trim();
-            d.number = Some(
-                url.rsplit('/')
-                    .next()
-                    .and_then(|n| n.parse().ok())
-                    .context("missing number")?,
-            );
-            d.url = Some(url.into());
+            let (number, url) = self.open(&[], branch, &title, &body)?;
+            d.number = Some(number);
+            d.url = Some(url);
         }
         d.stage = Stage::Checking;
         d.at = store::now();
@@ -843,16 +956,15 @@ impl<'a> Hub<'a> {
         made.retain(|(_, text)| text.contains("\nSpool-Job: "));
         let mut out = vec![];
         for check in bad {
-            let said = self.said(check);
-            if let Some(change) =
-                self.tree
-                    .pointed(&said, &d.commit, made.iter().map(|(c, _)| c))?
-            {
-                out.push(Out {
-                    change: change.clone(),
-                    why: why(named(check), &said),
-                    guess: true,
-                });
+            for said in self.faults(check) {
+                let made = made.iter().map(|(c, _)| c);
+                if let Some(change) = self.tree.pointed(&said, &d.commit, made)? {
+                    out.push(Out {
+                        change: change.clone(),
+                        why: why(named(check), &said),
+                        guess: true,
+                    });
+                }
             }
         }
         Ok(out)
@@ -976,7 +1088,7 @@ impl<'a> Hub<'a> {
             }
             // GitHub can be slow to show what is there already.
             if there.as_ref() != Some(next) {
-                self.push(next, there.as_deref())?;
+                self.push(&self.tree.branch, next, there.as_deref(), &[])?;
                 d.at = store::now();
             }
             let left = count(search.high + 1 - search.low.max(1));
@@ -1021,6 +1133,14 @@ impl<'a> Hub<'a> {
 
     /// What the log of a failed check says about it, as one line of text.
     fn said(&self, check: &Value) -> String {
+        let mut text = self.faults(check).join(" | ");
+        shorten(&mut text, 1400);
+        text
+    }
+
+    /// The same, one for each of ours that failed in it. A job runs many of them,
+    /// and each can be the fault of another change.
+    fn faults(&self, check: &Value) -> Vec<String> {
         // Each line begins with its job, its step and the time.
         let plain = |l: &'_ str| {
             let text = l.splitn(3, '\t').last().unwrap_or(l);
@@ -1039,25 +1159,15 @@ impl<'a> Hub<'a> {
             let mut report = serde_json::Deserializer::from_str(&report).into_iter::<Value>();
             let report = report.next().and_then(Result::ok).unwrap_or_default();
             let failed = report["failed"].as_array().into_iter().flatten();
-            let ends: Vec<_> = failed.filter_map(|f| f["end"].as_str()).collect();
+            let ends = failed.filter_map(|f| f["end"].as_str());
+            let ends: Vec<_> = ends
+                .map(|end| reason(&Vec::from_iter(end.lines())))
+                .collect();
             if !ends.is_empty() {
-                lines = ends.join("\n").lines().map(str::to_owned).collect();
+                return ends;
             }
         }
-        let from = lines.iter().position(|line| checks::fails(line));
-        let text: Vec<_> = lines[from.unwrap_or(0)..]
-            .iter()
-            .map(|l| l.trim())
-            .collect();
-        let text = text
-            .into_iter()
-            .filter(|l| l.contains(char::is_alphanumeric));
-        let mut text = text.collect::<Vec<_>>().join(" | ");
-        if from.is_none() {
-            return end(&text, 800);
-        }
-        shorten(&mut text, 1400);
-        text
+        vec![reason(&lines)]
     }
 
     /// Write down how long the changes in this merge were under way.
@@ -1278,9 +1388,30 @@ impl<'a> Hub<'a> {
         Ok(!log.iter().any(|c| c.unread() || look::faulty(&log, c)))
     }
 
-    /// A clean copy of what was merged, for the follow-up to run in.
-    fn then(&self, commit: &str, dir: &Path) -> Result<JoinHandle<Result<bool>>> {
-        let room = dir.join("shipped");
+    /// The newest commit there that is `wanted` and has passed all its checks, but none
+    /// from before one that is not.
+    pub fn green(&self, wanted: impl Fn(&str) -> bool) -> Result<Option<String>> {
+        let args = ["git", "rev-list", "--first-parent", "-12", &self.there()];
+        let log = self.text(&args, &[])?;
+        for commit in log.lines().take_while(|commit| wanted(commit)) {
+            let path = format!("repos/{{owner}}/{{repo}}/commits/{commit}/check-runs?per_page=100");
+            let each = ".check_runs[] | [.name, .conclusion // \"\"] | @tsv";
+            let said = self.text(&["gh", "api", &path, "--paginate", "--jq", each], &[])?;
+            let passed = |line: &str| {
+                let (name, said) = line.split_once('\t').unwrap_or((line, ""));
+                ["success", "skipped", "neutral"].contains(&said)
+                    || self.ship.ignore.iter().any(|ignored| ignored == name)
+            };
+            if !said.is_empty() && said.lines().all(passed) {
+                return Ok(Some(commit.into()));
+            }
+        }
+        Ok(None)
+    }
+
+    /// A clean copy of a commit, beside the progress of the loop.
+    pub fn copy(&self, commit: &str, name: &str) -> Result<PathBuf> {
+        let room = self.dir.join(name);
         let path = room.to_str().context("expected a UTF-8 path")?;
         if room.join(".git").exists() {
             transport::project_git(&room, &["reset", "--hard", commit], &[], None)?;
@@ -1294,6 +1425,12 @@ impl<'a> Hub<'a> {
             String::from_utf8_lossy(&at.stdout).trim() == commit,
             "cannot prepare what was merged"
         );
+        Ok(room)
+    }
+
+    /// The follow-up runs in a clean copy of what was merged.
+    fn then(&self, commit: &str, dir: &Path) -> Result<JoinHandle<Result<bool>>> {
+        let room = self.copy(commit, "shipped")?;
         let keep: Vec<String> = std::env::vars().map(|(name, _)| name).collect();
         let mut command = transport::command(&self.ship.then, &room, &keep)?;
         command.env("SPOOL_COMMIT", commit);

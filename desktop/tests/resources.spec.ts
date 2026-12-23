@@ -31,7 +31,8 @@ test('each account shows by provider with its kind, computer, model, allowance a
     // Where it runs is only said when that is not this computer.
     await expect(codex.locator('.rsWhat')).toHaveText('Codex')
     await expect(page.locator('.lead')).toHaveText('1 agent can work')
-    await expect(codex.locator('.modelLine')).toHaveText('GPT-5.6')
+    await expect(codex.locator('.modelLine')).toHaveText('GPT-5.6 medium')
+    await expect(codex.locator('.modelLine')).toHaveAttribute('title','gpt-5.6\nmedium, the default of Codex')
     await expect(codex.locator('.modelLine [data-brand=openai]')).toBeVisible()
     // With all-in, a shift reads it before it starts the agent.
     await expect(codex.locator('.rsState')).toHaveText('Not checkedChecked before use')
@@ -44,7 +45,7 @@ test('each account shows by provider with its kind, computer, model, allowance a
     await expect(row(page,'OpenAI key')).toContainText('Not in use')
     await expect(page.getByText('Check now also finds the other tools, SDKs and agents on your computers. It can start the MCP servers you have set up.')).toBeVisible()
     // What the pool file turns off stays folded, and only that file turns it on.
-    const retired=agent(page,'GPT-5.6 \\(retired\\)')
+    const retired=agent(page,'GPT-5.6 medium \\(retired\\)')
     await expect(retired).toHaveCount(0)
     await page.getByRole('button',{name:'Show it'}).click()
     await expect(retired.getByRole('switch')).toBeDisabled()
@@ -221,7 +222,7 @@ test('whatever keeps an agent from work is said beside it in plain words, and on
   const reading=(over:object)=>({kind:'observed',limit:100,remaining:0,used:0,observed_at:now-9,observed_remaining_bps:0,reset_at:now+5000,expires_at:null,valid_until:now+900,expired:false,error:null,...over}) as unknown as Reading
   const funding={free_slots:1,funded:9,paused:false,spend_by:null,next_hour:null,limiting_windows:[],limiting_groups:[]}
   const make=(blocked:string|null,over:Partial<Worker>={}):Worker=>({group:'own',billing:'subscription',kind:'cli',peer:null,remote:false,windows:[],probe:true,state:blocked?'blocked':'ready',blocked,
-    model:null,channel:null,capabilities:[],slot_limit:2,units:1,context_bytes:4096,observation:null,funding,...over})
+    model:null,capabilities:[],slot_limit:2,units:1,context_bytes:4096,observation:null,funding,...over})
   const probe=(evidence:string,state='unavailable')=>make('probe '+state+': x ('+evidence+')',{observation:{state,evidence,checked_at:now-9}})
   const late={observed_at:now-3200,valid_until:now-2900},date=new Date((now+300000)*1000).toLocaleDateString('en-US',{month:'short',day:'numeric'})
   const said:[string,Worker,string][]=[
@@ -249,7 +250,7 @@ test('whatever keeps an agent from work is said beside it in plain words, and on
     ['r',make('collector unavailable for paused',{windows:['paused','tight']}),'Limited'],
     ['t',make('agent-t rests until 14:20 UTC, its last 3 calls broke off'),'BlockedIts last calls broke off'],
   ]
-  const snapshot={pool_sha256:hash,as_of:now,all_in:true,live:true,status:'ok',message:'',next:'',pending_reservations:0,model_sources:[],recovery_windows:[],collectors:{},disabled_workers:{},mix:{calls:{}},
+  const snapshot={pool_sha256:hash,as_of:now,all_in:true,live:true,status:'ok',message:'',next:'',pending_reservations:0,collectors:{},disabled_workers:{},mix:{calls:{}},
     workers:Object.fromEntries(said.map(([id,w])=>['agent-'+id,w])),actions:{alone:{readers:[],writer:'agent-n'},paired:{readers:['agent-n'],writer:'agent-i'}},eligible_actions:{alone:funding},groups:{},windows:{tight:reading({}),over:reading({expires_at:now-60,reset_at:null,expired:true}),
       old:reading({...late,observed_remaining_bps:6400,error:'stale observation for old',reads:true}),spent:reading({...late,reset_at:now+300000,error:'stale observation for spent'}),paused:reading({observed_remaining_bps:9000,error:'disabled by provider'})},
     queue:{counts:{},all_counts:{},units:0,consumer_active:false,stopping:false,paused:false,other_pool_pending:0,unreadable:0,ready_plans:0,last_verified_at:null,jobs:[{id:'parser-42',run:'q-parser-42',status:'running',action:'alone',writer:'agent-o',calling:null,pool_sha256:hash,units:1,handoffs:0,submitted_ns:now*1e9,updated_at:now-60}]}} as unknown as Snapshot
@@ -257,7 +258,7 @@ test('whatever keeps an agent from work is said beside it in plain words, and on
     {id:'tool:local:codex',kind:'tool',label:'codex',provider:'codex',surface:'cli',state:'signed_in',evidence:[]},
     {id:'host:studio',kind:'host',label:'studio',state:'stale',observed_at:now-7300,evidence:[]}]}
   page.on('pageerror',e=>errors.push(e.message))
-  await page.exposeFunction('stateFixture',({request:r}:{request:Operation})=>({bootstrap:{name:'Test',file:'/test/pool.json',token:'a'.repeat(64),access:{trusted:true,allIn:true,autoRefresh:false,rolling:[]}},
+  await page.exposeFunction('stateFixture',({request:r}:{request:Operation})=>({bootstrap:{name:'Test',file:'/test/pool.json',token:'a'.repeat(64),access:{trusted:true,allIn:true,autoRefresh:false}},
     catalog:{open:0,covered:0,challenges:[]},history:{turns:[],unreadable:0},snapshot,topology:report,keys:{keys:[],accounts:[]}} as Record<string,unknown>)[r.op]??null)
   await page.addInitScript(()=>{
     const shell=window as unknown as {stateFixture:(frame:unknown)=>Promise<unknown>}

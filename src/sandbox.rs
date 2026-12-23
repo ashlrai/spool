@@ -100,7 +100,7 @@ const HARMLESS: &[&[&str]] = &[
     &[
         "sh",
         "-c",
-        r#"set -C && echo <probe >made && p="${TMPDIR:-/tmp}/spool-probe-$$" && echo <probe >"$p" && rm -f "$p" && test -r probe && exit 7"#,
+        r#"set -C && echo <probe >made && p="${TMPDIR:-/tmp}/spool-probe-$$" && echo <probe >"$p" && rm -f -- "$p" && test -r probe && exit 7"#,
     ],
 ];
 
@@ -119,9 +119,10 @@ pub(crate) fn run(pool: &Pool, check: &[String], dir: &Path, timeout_ms: u64) ->
     }
     // The sandbox of macOS goes by real paths, and its temporary folder is behind
     // a link. On Windows a real path has a prefix that many programs refuse.
-    let real = match cfg!(windows) {
-        true => dir.to_owned(),
-        false => dir.canonicalize()?,
+    let real = if cfg!(windows) {
+        dir.to_owned()
+    } else {
+        dir.canonicalize()?
     };
     let folder = real.to_str().context("check_inside needs UTF-8 paths")?;
     let seconds = timeout_ms.div_ceil(1000).to_string();

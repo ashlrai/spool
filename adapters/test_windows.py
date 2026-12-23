@@ -38,7 +38,7 @@ class WindowsAdapters(unittest.TestCase):
     def test_cli_requires_native_program_and_only_allowed_environment(self):
         args = SimpleNamespace(
             provider="codex", model=None, effort=None, fast=False, timeout=4, quota_events=False, replace=False,
-            shell=False, devin_workspace=None, console=None, steps=worker.Steps(), reading=worker.Reading(),
+            shell=False, devin_workspace=None, console=None, release=None, steps=worker.Steps(), reading=worker.Reading(),
         )
         with (
             patch.dict(os.environ, self.env, clear=True),
@@ -95,7 +95,7 @@ class WindowsAdapters(unittest.TestCase):
         self.addCleanup(ready.set)
         with self.assertRaises(TimeoutError):
             worker.windows_request(0.05, ready.wait, 5)
-        with patch.object(glm_usage, "fetch", side_effect=lambda: ready.wait(5)):
+        with patch.object(glm_usage, "fetch", side_effect=lambda *_: ready.wait(5)):
             with self.assertRaises(FutureTimeout):
                 glm_usage.windows_fetch(0.05)
 

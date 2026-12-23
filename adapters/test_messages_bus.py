@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import tracemalloc
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -41,6 +42,14 @@ class PacketTests(unittest.TestCase):
         for data in raw:
             with patch.object(bus.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout=data)):
                 with self.assertRaises((bus.Hold, ValueError)):
+                    bus.packet(self.args, "preview")
+
+    def test_invisible_formatting_is_rejected_before_the_shortcut(self):
+        for text in ["approve\u200b now", "approve\u202e now", "approve\U000e0020 now"]:
+            data = json.dumps(dict(self.row, text=text)).encode()
+            output = SimpleNamespace(returncode=0, stdout=data)
+            with patch.object(bus.subprocess, "run", return_value=output):
+                with self.assertRaisesRegex(bus.Hold, "invalid_packet"):
                     bus.packet(self.args, "preview")
 
     def test_unreadable_engine_output_is_held_before_any_claim(self):
@@ -95,7 +104,10 @@ class PacketTests(unittest.TestCase):
                             redirect_stdout(stdout):
                         self.assertEqual(bus.main(prefix + action), 2)
                     self.assertEqual(json.loads(stdout.getvalue()), {
-                        "state": "held", "reason": "engine_unavailable", "check_local_receipt": True})
+                        "state": "held", "reason": "engine_unavailable", "check_local_receipt": True,
+                        "next": ("The engine could not be started or did not answer in time, so this run "
+                                 "wrote no claim and sent nothing. Confirm that the trusted spool binary "
+                                 "runs, then retry.")})
                     self.assertEqual(runner.call_count, 1)
                     self.assertIn("preview", runner.call_args[0][0])
 
@@ -105,6 +117,13 @@ class PacketTests(unittest.TestCase):
             with patch.object(bus.subprocess, "run", return_value=output) as runner:
                 self.assertEqual(bus.packet(self.args, action, reviewed), self.row)
             self.assertEqual(runner.call_args[1].get("cwd"), "/")
+
+    def test_claim_rejects_non_int_version_equal_to_one(self):
+        for version in (True, 1.0):
+            data = json.dumps(dict(self.row, version=version)).encode()
+            with patch.object(bus.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout=data)):
+                with self.assertRaisesRegex(bus.Hold, "invalid_packet"):
+                    bus.packet(self.args, "claim", self.row)
 
     def test_no_contact_or_shell_targets(self):
         for alias in ["-arg", "user@example.invalid", "+15550000", "1234", "A", "  name",
@@ -140,6 +159,14 @@ class PacketTests(unittest.TestCase):
                 self.assertEqual(runner.call_count, runs)
                 self.assertEqual(scan.call_count, 1)
 
+    def test_oversized_body_is_rejected_without_scanning_it(self):
+        data = json.dumps(dict(self.row, text="a" * 30000)).encode()
+        with patch.object(bus.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout=data)), \
+                patch.object(bus.re, "search", wraps=bus.re.search) as scan:
+            with self.assertRaisesRegex(bus.Hold, "invalid_packet"):
+                bus.packet(self.args, "preview")
+        self.assertEqual(scan.call_count, 0)
+
     def test_missing_shortcut_is_held_before_any_claim(self):
         name = b"Spool iMessage - instinct"
         with tempfile.TemporaryDirectory() as root:
@@ -149,6 +176,7 @@ class PacketTests(unittest.TestCase):
                    "--id", "task", "--target", "instinct", "submit", "--expect", "b" * 64,
                    "--confirm", "instinct"]
             for code, names, found in [(0, b"Other\n", False), (0, name + b"2\n", False),
+                                       (0, name + b"\n" + name + b"\n", False),
                                        (1, name + b"\n", False), (0, b"Other\n" + name + b"\n", True)]:
                 calls = []
 
@@ -172,6 +200,44 @@ class PacketTests(unittest.TestCase):
                     self.assertIn("preview", calls[0])
                     self.assertEqual(calls[1:], [[bus.SHORTCUTS, "list"]])
 
+    def test_available_scans_large_shortcut_list_without_splitting_every_line(self):
+        name = "Spool iMessage - instinct"
+        needle = name.encode("utf-8")
+        names = (b"Other shortcut entry 0000\n" * 20000
+                 + b"Prefix " + needle + b"\r\n"
+                 + needle + b"2\r"
+                 + needle + b"\r\n")
+        listed = SimpleNamespace(returncode=0, stdout=names)
+        with patch.object(bus.sys, "platform", "darwin"), \
+                patch.object(bus.os, "access", return_value=True), \
+                patch.object(bus.subprocess, "run", return_value=listed):
+            if not tracemalloc.is_tracing():
+                tracemalloc.start()
+                self.addCleanup(tracemalloc.stop)
+            before, _ = tracemalloc.get_traced_memory()
+            tracemalloc.reset_peak()
+            self.assertTrue(bus.available(name))
+            _, peak = tracemalloc.get_traced_memory()
+        self.assertLess(peak - before, 16 * 1024)
+
+    def test_available_does_not_restart_the_search_for_every_near_match(self):
+        class Counted(bytes):
+            def find(self, *args):
+                self.calls += 1
+                return super().find(*args)
+
+        name = "Spool iMessage - instinct"
+        needle = name.encode("utf-8")
+        names = Counted((needle + b"2\n") * 1000 + needle)
+        names.calls = 0
+        listed = SimpleNamespace(returncode=0, stdout=names)
+        with patch.object(bus.sys, "platform", "darwin"), \
+                patch.object(bus.os, "access", return_value=True), \
+                patch.object(bus.subprocess, "run", return_value=listed), \
+                patch.object(bus.re, "search", wraps=bus.re.search) as search:
+            self.assertTrue(bus.available(name))
+        self.assertEqual(names.calls + search.call_count, 1)
+
     def test_shortcut_list_timeout_or_os_error_is_held_as_shortcuts_unavailable(self):
         with tempfile.TemporaryDirectory() as root:
             engine = Path(root) / "spool"
@@ -188,7 +254,12 @@ class PacketTests(unittest.TestCase):
                         redirect_stdout(stdout):
                     self.assertEqual(bus.main(cmd), 2)
                 self.assertEqual(json.loads(stdout.getvalue()), {
-                    "state": "held", "reason": "shortcuts_unavailable", "check_local_receipt": True})
+                    "state": "held", "reason": "shortcuts_unavailable", "check_local_receipt": True,
+                    "next": ("The Shortcut could not be verified before claiming, so no claim was "
+                             "written and nothing was sent. This bridge requires macOS. Confirm "
+                             "that /usr/bin/shortcuts list completes and prints a line exactly "
+                             "'Spool iMessage - instinct'; create or rename that Shortcut if needed, "
+                             "then submit again.")})
                 self.assertEqual(runner.call_count, 2)
                 self.assertEqual(runner.call_args[0][0], [bus.SHORTCUTS, "list"])
 
@@ -237,6 +308,59 @@ class PacketTests(unittest.TestCase):
             self.assertIn("--confirm", result["next"])
             runner.assert_not_called()
 
+    def test_changed_preview_says_nothing_was_sent_and_how_to_retry(self):
+        with tempfile.TemporaryDirectory() as root:
+            engine = Path(root) / "spool"
+            engine.touch(mode=0o700)
+            cmd = ["--spool", str(engine), "--pool", str(engine), "--expect-pool", "a" * 64,
+                   "--id", "task", "--target", "instinct", "submit", "--expect", "b" * 64,
+                   "--confirm", "instinct"]
+            changed = SimpleNamespace(returncode=0, stdout=json.dumps(
+                dict(self.row, expect="c" * 64)).encode())
+            stdout = io.StringIO()
+            with patch.object(bus, "available", return_value=True), \
+                    patch.object(bus.subprocess, "run", return_value=changed) as runner, \
+                    redirect_stdout(stdout):
+                self.assertEqual(bus.main(cmd), 2)
+            result = json.loads(stdout.getvalue())
+            self.assertEqual(result["reason"], "preview_changed")
+            self.assertIn("wrote no claim and sent nothing", result["next"])
+            self.assertIn("preview", result["next"])
+            self.assertIn("new expect digest", result["next"])
+            self.assertEqual(runner.call_count, 1)
+            self.assertIn("preview", runner.call_args[0][0])
+
+    def test_closed_output_pipe_still_reports_the_outcome(self):
+        cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
+               "a" * 64, "--id", "task", "--target", "instinct", "preview"]
+        read, write = os.pipe()
+        os.close(read)
+        result = {"state": "submitted", "text": "PRIVATE"}
+        with os.fdopen(write, "w") as stdout, redirect_stdout(stdout), \
+                redirect_stderr(io.StringIO()) as errors, \
+                patch.object(bus, "bridge", return_value=(0, result)):
+            self.assertEqual(bus.main(cmd), 2)
+            self.assertTrue(stdout.closed)
+        self.assertIn("state: submitted", errors.getvalue())
+        self.assertIn("Check the local receipt", errors.getvalue())
+        self.assertNotIn("PRIVATE", errors.getvalue())
+
+    def test_closed_output_and_error_pipes_still_return_an_exit_status(self):
+        cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
+               "a" * 64, "--id", "task", "--target", "instinct", "preview"]
+        output_read, output_write = os.pipe()
+        error_read, error_write = os.pipe()
+        os.close(output_read)
+        os.close(error_read)
+        result = {"state": "submitted", "text": "PRIVATE"}
+        with os.fdopen(output_write, "w") as stdout, \
+                os.fdopen(error_write, "w", buffering=1) as stderr, \
+                redirect_stdout(stdout), redirect_stderr(stderr), \
+                patch.object(bus, "bridge", return_value=(0, result)):
+            self.assertEqual(bus.main(cmd), 2)
+            self.assertTrue(stdout.closed)
+            self.assertTrue(stderr.closed)
+
     def test_confirmation_cannot_be_omitted_or_abbreviated(self):
         cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
                "a" * 64, "--id", "task", "--target", "instinct", "submit"]
@@ -248,6 +372,19 @@ class PacketTests(unittest.TestCase):
                     bus.main(cmd + flags)
             runner.assert_not_called()
             self.assertNotIn("PRIVATE", errors.getvalue())
+
+    def test_preview_rejects_abbreviated_flags(self):
+        cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
+               "a" * 64, "--id", "task", "--target", "instinct", "preview", "--he"]
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch.object(bus.subprocess, "run") as runner, \
+                redirect_stdout(stdout), redirect_stderr(stderr):
+            with self.assertRaises(SystemExit) as exited:
+                bus.main(cmd)
+        self.assertEqual(exited.exception.code, 2)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertIn("Invalid arguments", stderr.getvalue())
+        runner.assert_not_called()
 
 
 @unittest.skipUnless(BIN.is_file(), "build spool for the offline iMessage bus tests")

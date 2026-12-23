@@ -50,23 +50,23 @@ const full=[...all.slice(0,6),{...duet,teammate:{kind:'claude-duet',state:'idle'
   bot('chatgpt-dot','OpenAI Dot','chatgpt-dot','OpenAI',{state:'working',seen:'Pushed to #12',seen_at:now-720,url:pull(12,'').url,open:[pull(12,'Read the page in one step'),pull(14,'Say which file is missing')]}),
   bot('instinct','Instinct','instinct','Instinct',{seen:'Opened #9',seen_at:now-5*hour}),
   bot('grok-bot','Grok Bot','grokbot','xAI',{state:'waits',asks:'Waiting for a key of the test server',seen:'Wrote in #5',seen_at:now-hour},'grok'),
-  bot('devin-bot','Devin Bot','devin','Cognition',{state:'unseen',seen:'Opened #2',seen_at:now-9*day},'devin'),...all.slice(8)]
+  bot('devin-bot','Devin Bot','devin-bot','Cognition',{state:'unseen',seen:'Opened #2',seen_at:now-9*day},'devin'),...all.slice(8)]
 
-const uses=(name:string,more='',from:Uses['from']['model']='tool'):Uses=>({name,more:more||null,words:(name+' '+more).trim(),title:(name+' '+more).trim(),exact:true,mark:'claude',model:'id-of-'+name,effort:more||null,fast:false,from:{model:from}})
-const runs:Record<string,Partial<Worker>>={claude:{uses:uses('Opus 5.6','high')},'claude-fable':{uses:uses('Fable 5.2')},codex:{uses:{...uses('GPT-6.3-Astra','extra high, fast','command'),mark:'openai'}},
+const uses=(name:string,more='',from:Uses['from']['model']='tool',effortFrom:Uses['from']['effort']=from):Uses=>({name,more:more||null,words:(name+' '+more).trim(),title:(name+' '+more).trim(),exact:true,mark:'claude',model:'id-of-'+name,effort:more||null,fast:false,from:{model:from,effort:more?effortFrom:undefined}})
+const runs:Record<string,Partial<Worker>>={claude:{uses:uses('Opus 5.6','high'),provider:'claude',tool:'Claude Code'},'claude-fable':{uses:uses('Fable 5.2','medium','tool','default'),provider:'claude',tool:'Claude Code'},codex:{uses:{...uses('GPT-6.3-Astra','extra high, fast','command'),mark:'openai'},provider:'codex',tool:'Codex'},
   antigravity:{uses:{...uses('Gemini 4 Neon','low','command'),mark:'gemini'}},'devin-air':{uses:{...uses('SWE 2.1','max','command'),mark:'devin'},peer:'air'},'devin-studio':{uses:{...uses('SWE 2.1','high','command'),mark:'devin'},peer:'studio'},
   grok:{uses:{...uses('Model not known yet'),words:'Model not known yet',title:null,exact:false,mark:null,model:null,from:{}}},
   local:{kind:'local_api',provider:null,billing:'local',uses:{...uses('Model "fast"','','command'),exact:false,mark:null,model:'fast'}}}
-const worker=(id:string,peer:string|null=null)=>({state:'eligible',peer,blocked:null,probe:true,model:null,channel:null,capabilities:[],context_bytes:4096,slot_limit:1,units:1,observation:null,billing:'subscription',
+const worker=(id:string,peer:string|null=null)=>({state:'eligible',peer,blocked:null,probe:true,model:null,capabilities:[],context_bytes:4096,slot_limit:1,units:1,observation:null,billing:'subscription',
   funding:{free_slots:1,funded:1,paused:false,spend_by:null,next_hour:null,limiting_groups:[],limiting_windows:[]},
   provider:id.split('-')[0],group:id.split('-')[0],windows:[]}) as unknown as Worker
-type Options={accounts?:Account[]|null;layout?:object;workers?:Record<string,Partial<Worker>>;busy?:string|string[]}
-async function open(page:Page,{accounts=all,layout,workers={},busy}:Options={}){
+type Options={accounts?:Account[]|null;layout?:object;workers?:Record<string,Partial<Worker>>;busy?:string|string[];consoleError?:string}
+async function open(page:Page,{accounts=all,layout,workers={},busy,consoleError}:Options={}){
   const token='a'.repeat(64),pool_sha256='b'.repeat(64),errors:string[]=[]
   const ids=[...new Set((accounts??[]).flatMap(a=>a.workers))],works=[busy??[]].flat().map((id,i)=>({id,job:'parser-'+(42+i)}))
   const snapshot={
     pool_sha256,as_of:now,all_in:true,live:false,status:'ok',message:'',next:'',pending_reservations:0,...(accounts&&{accounts}),
-    model_sources:[],recovery_windows:[],collectors:{},disabled_workers:{},mix:{calls:{}},actions:{},eligible_actions:{},windows:{'grok-week':{kind:'observed'}},
+    collectors:{},disabled_workers:{},mix:{calls:{}},actions:{},eligible_actions:{},windows:{'grok-week':{kind:'observed'}},
     groups:Object.fromEntries(ids.map(id=>[worker(id).group,{active:works.filter(w=>worker(w.id).group===worker(id).group).length,slots:1,used:431,limit:id.startsWith('devin')?10000:4294967295,blocked:null}])),
     workers:Object.fromEntries(ids.map(id=>[id,{...worker(id),account:accounts?.find(a=>a.workers.includes(id)&&a.kind!=='Local model')?.name??null,...runs[id],...workers[id]}])),
     queue:{counts:{running:works.length},all_counts:{},units:0,consumer_active:!!busy,stopping:false,paused:false,other_pool_pending:0,unreadable:0,ready_plans:0,last_verified_at:null,
@@ -78,9 +78,11 @@ async function open(page:Page,{accounts=all,layout,workers={},busy}:Options={}){
   const calls:Operation[]=[]
   page.on('pageerror',e=>errors.push(e.message))
   await page.clock.setFixedTime(now*1000)
-  await page.exposeFunction('poolFixture',({request:r}:{request:Operation})=>
-    r.op==='bootstrap'?{name:'Demo factory',file:'/test/pool.json',token,access:{trusted:true,allIn:true,autoRefresh:false,rolling:[]}}:
-    r.op==='catalog'?{open:0,covered:0,challenges:[]}:r.op==='history'?{turns:[],unreadable:0}:r.op==='snapshot'?snapshot:r.op==='activity'?activity:r.op==='keys'?{keys:[],accounts:[]}:(calls.push(r),null))
+  await page.exposeFunction('poolFixture',({request:r}:{request:Operation})=>{
+    if(consoleError&&r.op==='signInConsole'){calls.push(r);throw Error(consoleError)}
+    return r.op==='bootstrap'?{name:'Demo factory',file:'/test/pool.json',token,access:{trusted:true,allIn:true,autoRefresh:false}}:
+      r.op==='catalog'?{open:0,covered:0,challenges:[]}:r.op==='outside'?{on:false,sessions:[]}:r.op==='history'?{turns:[],unreadable:0}:r.op==='snapshot'?snapshot:r.op==='activity'?activity:r.op==='keys'?{keys:[],accounts:[]}:(calls.push(r),null)
+  })
   await page.addInitScript(({layout})=>{
     // What this page saved itself stays when it loads again.
     if(!sessionStorage.length){
@@ -232,6 +234,67 @@ test('a count of the sidebar has its word, and in a narrow one stands alone',asy
   expect(await seen()).toEqual([true,true])
   await page.evaluate(()=>document.querySelector<HTMLElement>('.shell')!.style.setProperty('--rail','150px'))
   expect(await seen()).toEqual([true,false])
+  // Folded, the number stays at its mark.
+  await page.keyboard.press('Control+b')
+  await expect.poll(()=>badge.evaluate(b=>(b as HTMLElement).innerText)).toMatch(/^\d+$/)
+})
+
+test('what Spool may use of an account is in its tooltip, and in its row unless that is everything',async({page})=>{
+  await page.setViewportSize({width:1372,height:877})
+  const accounts=[
+    {...claude,may_use:{how:'share' as const,percent:80,own:true,says:'Up to 80%'}},
+    {...codex,may_use:{how:'all' as const,own:false,says:'Everything'}},
+    {...antigravity,may_use:{how:'leftover' as const,own:true,says:'Only what would be lost, nothing now'}},
+    {...devin,may_use:{how:'share' as const,percent:50,own:true,says:'Up to 50%, until 6:00 PM'}},
+    here,
+  ]
+  const {pool,account,tip,errors}=await open(page,{accounts})
+  // Everything is the usual case, so the row stays as it was. A share or leftovers has its short word under the name.
+  await expect(account('Claude subscription')).toHaveText('Claude54%3dUp to 80%')
+  await expect(account('Codex subscription')).toHaveText('Codex31%4d')
+  await expect(account('Codex subscription')).not.toContainText('Everything')
+  await expect(account('Antigravity')).toHaveText('Antigravity1.8%4dOnly leftovers')
+  await expect(account('Devin')).toHaveText('Devin78%5dUp to 50%')
+  await expect(account('Claude subscription')).toHaveAccessibleName(/Up to 80%/)
+  await expect(account('Codex subscription')).not.toHaveAccessibleName(/Everything/)
+  expect(await cutOff(pool.locator('.account>:not(.threads,:first-child)'))).toEqual([])
+  await account('Claude subscription').hover()
+  await expect(tip).toContainText('Up to 80%')
+  await shot(page,'may-use-share')
+  await account('Antigravity').hover()
+  await expect(tip).toContainText('Only what would be lost, nothing now')
+  await shot(page,'may-use-leftover')
+  await account('Codex subscription').hover()
+  await expect(tip).toContainText('Everything')
+  await account('Devin').hover()
+  await expect(tip).toContainText('Up to 50%, until 6:00 PM')
+  // The narrow sidebar keeps the short word whole. The smallest window does too, once the sidebar stays open.
+  await page.evaluate(()=>document.querySelector<HTMLElement>('.shell')!.style.setProperty('--rail','180px'))
+  await expect(account('Claude subscription')).toContainText('Up to 80%')
+  await expect(account('Antigravity')).toContainText('Only leftovers')
+  expect(await cutOff(pool.locator('.account>.may'))).toEqual([])
+  await shot(page,'may-use-narrow')
+  const smallPage=await page.context().newPage()
+  await smallPage.setViewportSize({width:790,height:580})
+  const small=await open(smallPage,{accounts,layout:{version:2,rail:'open'}})
+  await expect(small.account('Claude subscription')).toContainText('Up to 80%')
+  await expect(small.account('Antigravity')).toContainText('Only leftovers')
+  await expect(small.account('Codex subscription')).not.toContainText('Everything')
+  expect(await cutOff(small.pool.locator('.account>.may'))).toEqual([])
+  await small.account('Claude subscription').hover()
+  await expect(small.tip).toContainText('Up to 80%')
+  await shot(smallPage,'may-use-small')
+  const folded=await open(await page.context().newPage(),{accounts,layout:{version:2,rail:'mini'}})
+  await expect(folded.account('Claude subscription')).toHaveText('')
+  await folded.account('Claude subscription').hover()
+  await expect(folded.tip).toContainText('Up to 80%')
+  const signed=await open(await page.context().newPage(),{accounts:[{...codex,state:'signed_out',fix:'sign_in',may_use:{how:'share',percent:80,own:true,says:'Up to 80%'}}],workers:{codex:{signed_out:true}},layout:{version:2,rail:'open'}})
+  await expect(signed.account('Codex subscription')).toHaveText('Codex31%Sign inUp to 80%')
+  await expect(signed.account('Codex subscription').locator('em')).toHaveText('Sign in')
+  expect(errors).toEqual([])
+  expect(small.errors).toEqual([])
+  expect(folded.errors).toEqual([])
+  expect(signed.errors).toEqual([])
 })
 
 test('a tooltip beside the sidebar says all there is to know',async({page})=>{
@@ -239,7 +302,7 @@ test('a tooltip beside the sidebar says all there is to know',async({page})=>{
   const {rail,account,tip}=await open(page,{busy:'claude'})
   await account('Claude subscription').hover()
   for(const words of ['Subscription from Anthropic, through Claude Code','5 hours82% left','Resets at 10:12 PM, in 3h 12m. At this pace it lasts until then.','Weekly54% left','Resets Friday 6:00 PM, in 2d 23h.',
-    'Fable weeklyused up','Only for Fable 5.2.','Read just now.','There is a free reset. It can be used until December 24, 7:00 PM.','Opus 5.6 high works on parser-42','Fable 5.2 ready','Claude Duet draws from it too, once its own credit is used up.'])
+    'Fable weeklyused up','Only for Fable 5.2 medium.','Read just now.','There is a free reset. It can be used until December 24, 7:00 PM.','Opus 5.6 high works on parser-42','Fable 5.2 medium ready','Claude Duet draws from it too, once its own credit is used up.'])
     await expect(tip).toContainText(words)
   await expect(account('Claude subscription')).toHaveAccessibleDescription(/82% left/)
   await shot(page,'tooltip-claude')
@@ -370,6 +433,51 @@ test('what is left of a credit is entered once, and a new key leads there',async
   await expect(dialog).toHaveCount(0)
   expect(calls.slice(1)).toEqual([{op:'openPage',page:'openaiCredit'},
     {op:'credit',window:'openai-grant',left:-.54,of:300,ends:'2027-01-20',monthly:true,next:400,blockedUntil:'2027-01-01',because:'its own spending limit'}])
+})
+
+const consoleAccount:Account={...credit,state:'unread',fix:'credit',workers:['claude-console'],limits:[unread('anthropic-grant','Credit')]}
+const consoleWorkers={ 'claude-console':{provider:'claude-console'} }
+
+test('Anthropic Connect offers sign-in setup before the key and leaves both paths usable',async({page})=>{
+  const pending:Account={...consoleAccount,workers:['anthropic'],state:'needs_key',fix:'key',needs_key:'ANTHROPIC_API_KEY'}
+  const {account,calls}=await open(page,{accounts:[pending]})
+  const dialog=page.getByRole('dialog',{name:'Connect Anthropic organization'})
+  await account(pending.name).click()
+  await expect(dialog.getByText(/^Sign in to the Claude Console/)).toBeVisible()
+  await expect(dialog.getByLabel('Paste it here')).toHaveCount(0)
+  await shot(page,'console-setup')
+  await dialog.getByRole('button',{name:'Use a key'}).click()
+  await expect(dialog.getByLabel('Paste it here')).toBeVisible()
+  expect(calls).toEqual([])
+  await page.keyboard.press('Escape')
+  await account(pending.name).click()
+  await dialog.getByLabel('Exact Claude model').fill('claude-sonnet-5-6')
+  await dialog.getByRole('button',{name:'Prepare sign-in'}).click()
+  await expect(page.getByText(/Review the pool change/)).toBeVisible()
+  expect(calls).toEqual([{op:'prepareConsole',model:'claude-sonnet-5-6'}])
+})
+
+test('a local Console sign-in leads to the existing Anthropic credit form',async({page})=>{
+  const {account,calls}=await open(page,{accounts:[consoleAccount],workers:consoleWorkers})
+  await account(consoleAccount.name).click()
+  await shot(page,'console-sign-in')
+  await page.getByRole('button',{name:'Sign in',exact:true}).click()
+  const dialog=page.getByRole('dialog',{name:'Credit of Anthropic organization'})
+  await expect(dialog.getByLabel('Dollars left')).toBeVisible()
+  await shot(page,'console-credit')
+  expect(calls).toEqual([{op:'signInConsole'}])
+})
+
+test('a failed Console sign-in stays in Connect and does not ask for credit',async({page})=>{
+  const {account,calls}=await open(page,{accounts:[{...consoleAccount,state:'signed_out',fix:'sign_in'}],workers:consoleWorkers,
+    consoleError:'The sign-in was not finished'})
+  await account(consoleAccount.name).click()
+  const dialog=page.getByRole('dialog',{name:'Connect Anthropic organization'})
+  await dialog.getByRole('button',{name:'Sign in',exact:true}).click()
+  await expect(dialog.getByRole('alert')).toContainText('The sign-in was not finished')
+  await expect(dialog.getByRole('button',{name:'Sign in',exact:true})).toBeEnabled()
+  await expect(page.getByRole('dialog',{name:'Credit of Anthropic organization'})).toHaveCount(0)
+  expect(calls).toEqual([{op:'signInConsole'}])
 })
 
 test('a credit with nothing left asks for the next one and for no end',async({page})=>{
@@ -676,10 +784,23 @@ test('the fleet map gives each model its version, its effort and its speed',asyn
   await open(page,{busy:'claude'})
   const models=page.getByRole('region',{name:'Fleet map'}).locator('.tpModel')
   await expect.poll(async()=>(await models.allInnerTexts()).map(text=>text.replace(/\n+/g,', ')).sort()).toEqual(
-    ['Fable 5.2','GPT-6.3-Astra, extra high, fast','Gemini 4 Neon, low','Model "fast"','Model not known yet','Opus 5.6, high','SWE 2.1, high','SWE 2.1, max'])
+    ['Fable 5.2, medium','GPT-6.3-Astra, extra high, fast','Gemini 4 Neon, low','Model "fast"','Model not known yet','Opus 5.6, high','SWE 2.1, high','SWE 2.1, max'])
   expect(await cutOff(models.locator('b,small'))).toEqual([])
   // Only Spool counts the units of a group. They are not what the account has left.
   await expect(page.getByRole('region',{name:'Fleet map'}).getByRole('button',{name:/^Devin, on air/})).toHaveAccessibleName('Devin, on air, Ready')
   // The exact ID is there for who needs it.
   await expect(models.filter({hasText:'Opus 5.6'})).toHaveAttribute('title',/id-of-Opus 5\.6/)
+})
+
+test('a model shows the thinking level that applies, and the tooltip says where it comes from',async({page})=>{
+  await page.setViewportSize({width:1372,height:877})
+  await open(page,{busy:['claude','claude-fable']})
+  const now=page.getByRole('region',{name:'Working now'})
+  await expect(now.locator('.agentLabel').filter({hasText:'Opus 5.6'})).toContainText('high')
+  await expect(now.locator('.agentLabel').filter({hasText:'Fable 5.2'})).toContainText('medium')
+  await now.locator('.modelLine').filter({hasText:'Opus 5.6'}).hover()
+  await expect(page.getByRole('tooltip')).toContainText('high, as the tool said')
+  await now.locator('.modelLine').filter({hasText:'Fable 5.2'}).hover()
+  await expect(page.getByRole('tooltip')).toContainText('medium, the default of Claude Code')
+  await shot(page,'effort-level')
 })

@@ -27,7 +27,7 @@ struct Can {
 }
 
 #[rustfmt::skip]
-const CAN: [Can; 10] = [
+const CAN: [Can; 12] = [
     Can { what: "pause", of: "", text: false, run: &["queue", "pause"], back: Some("resume"),
         does: "start no new jobs, those that run may finish", says: ["Pause the queue", "Paused the queue"] },
     Can { what: "resume", of: "", text: false, run: &["queue", "resume"], back: Some("pause"),
@@ -41,13 +41,17 @@ const CAN: [Can; 10] = [
     Can { what: "retry", of: "job", text: false, run: &["queue", "retry", TO], back: None,
         does: "put a held job back in line, or a cancelled one that had not begun", says: ["Put TO back in line", "Put TO back in line"] },
     Can { what: "cancel", of: "job", text: false, run: &["queue", "cancel", TO], back: Some("retry"),
-        does: "cancel a job that does not run", says: ["Cancel TO", "Cancelled TO"] },
+        does: "cancel a job, also while its agent works", says: ["Cancel TO", "Cancelled TO"] },
     Can { what: "note", of: "job", text: true, run: &["queue", "note", TO], back: None,
         does: "send text to an unfinished job, all its later calls get it", says: ["Tell TO", "Told TO"] },
     Can { what: "idea", of: "area", text: true, run: &["improve", "idea", TO], back: None,
         does: "put text first in line as work for this area of the improvement loop", says: ["Give TO an idea", "Gave TO an idea"] },
     Can { what: "refresh", of: "", text: false, run: &["status", "--refresh", "--live"], back: None,
         does: "read all limits and check all agents again", says: ["Read all limits and check all agents", "Read all limits and checked all agents"] },
+    Can { what: "answer", of: "question", text: true, run: &[], back: Some("reopen"),
+        does: "answer the question that this job asked, as the note it gets today", says: ["Answer TO", "Answered TO"] },
+    Can { what: "reopen", of: "question", text: false, run: &[], back: None,
+        does: "ask the person that question again, and tell the job that the answer no longer holds", says: ["Ask again about TO", "Asked again about TO"] },
 ];
 
 fn can(what: &str) -> Option<&'static Can> {
@@ -59,11 +63,11 @@ fn can(what: &str) -> Option<&'static Can> {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Step {
     #[serde(rename = "do")]
-    what: String,
+    pub what: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
-    to: String,
+    pub to: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
-    text: String,
+    pub text: String,
     pub why: String,
     /// What it should bring, to compare with later.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -99,8 +103,11 @@ impl Step {
         }
         ensure!(
             can.text != self.text.trim().is_empty(),
-            "a note and an idea need text, and nothing else has some"
+            "a note, an idea and an answer need text, and nothing else has some"
         );
+        if matches!(self.what.as_str(), "answer" | "reopen") {
+            return Ok((vec![], can.text.then(|| self.text.clone())));
+        }
         let run = can.run.iter().map(|word| word.replace(TO, &self.to));
         Ok((run.collect(), can.text.then(|| self.text.clone())))
     }
@@ -158,6 +165,30 @@ pub(crate) struct Row {
     undo: bool,
 }
 
+impl Row {
+    pub(crate) fn map_facts(&self) -> Value {
+        let said = json!({"text":self.step.text,"why":self.step.why,"expect":self.step.expect});
+        let mut facts = json!({
+            "at":self.at,"state":self.state,"action":can(&self.step.what).map(|c| c.what),
+            "failed":self.failed,
+        });
+        if self.quoted {
+            facts["said"] = said;
+        } else {
+            facts
+                .as_object_mut()
+                .expect("facts")
+                .extend(said.as_object().expect("words").clone());
+        }
+        facts
+    }
+
+    pub(crate) fn map_target(&self) -> Option<(&'static str, &str)> {
+        let kind = can(&self.step.what)?.of;
+        matches!(kind, "agent" | "job").then_some((kind, self.step.to.as_str()))
+    }
+}
+
 fn file(state: &Path) -> PathBuf {
     state.join("leader").join("decisions.jsonl")
 }
@@ -200,8 +231,17 @@ pub(super) fn of<'a>(rows: &'a Map<Row>, turn: &str) -> Vec<&'a Row> {
 
 fn carry_out(pool: &Pool, state: &Path, path: &Path, row: &mut Row) -> Result<()> {
     note(state, row, State::Began)?;
-    let done = row.step.command(pool);
-    let done = done.and_then(|(run, text)| inbox::spool(path, &run, text));
+    let done = row
+        .step
+        .command(pool)
+        .and_then(|(_, text)| match row.step.what.as_str() {
+            "answer" => inbox::answered(state, path, &row.step.to, text.as_deref().unwrap_or("")),
+            "reopen" => inbox::reopen(state, path, &row.step.to),
+            _ => {
+                let (run, text) = row.step.command(pool)?;
+                inbox::spool(path, &run, text)
+            }
+        });
     row.failed = done.as_ref().err().map(ToString::to_string);
     note(
         state,
@@ -248,6 +288,11 @@ pub(super) fn take(
                 row.failed = Some(why.to_string());
                 note(state, &mut row, State::Failed)?;
             }
+            // An answer to the job that asked happens at once, even after reading
+            // what others wrote. Every other step of that turn stays an offer.
+            Ok(_) if row.step.what == "answer" && act && row.asks.is_none() => {
+                carry_out(pool, state, path, &mut row)?
+            }
             Ok(_) if !act || quoted || row.asks.is_some() => note(state, &mut row, State::Offered)?,
             Ok(_) => carry_out(pool, state, path, &mut row)?,
         }
@@ -283,8 +328,12 @@ pub(super) fn press(
             text: String::new(),
             ..row.step.clone()
         };
-        let (run, text) = step.command(pool)?;
-        inbox::spool(path, &run, text)?;
+        if back == "reopen" {
+            inbox::reopen(state, path, &step.to)?;
+        } else {
+            let (run, text) = step.command(pool)?;
+            inbox::spool(path, &run, text)?;
+        }
         note(state, row, State::Undone)?;
     } else {
         ensure!(
@@ -297,6 +346,27 @@ pub(super) fn press(
         }
     }
     Ok(json!({"version":1,"step":row}))
+}
+
+/// Answers that still stand, newest first. The list on Home comes from here alone.
+pub(crate) fn answered(state: &Path) -> Vec<Value> {
+    let mut rows: Vec<_> = rows(state).into_values().collect();
+    rows.retain(|row| row.step.what == "answer" && row.state == State::Done);
+    rows.sort_by_key(|row| std::cmp::Reverse(row.at));
+    rows.into_iter()
+        .take(8)
+        .map(|row| {
+            json!({
+                "id": row.id,
+                "n": row.n,
+                "says": row.says,
+                "text": row.step.text,
+                "why": row.step.why,
+                "undo": row.undo,
+                "at": row.at,
+            })
+        })
+        .collect()
 }
 
 /// What it may do, for the model. `free` is whether Spool does it at once.

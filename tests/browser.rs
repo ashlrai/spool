@@ -298,17 +298,37 @@ fn repeated_prepare_is_refused_without_starting_python() {
     )
     .unwrap();
     fs::set_permissions(&shim, fs::Permissions::from_mode(0o700)).unwrap();
-    // Only the first call can succeed, so only it may start Python.
-    for expected in [0, 2, 2] {
+    let run = |args: &[&str], expected: i32, starts: usize| {
         let out = f
             .command(Path::new(env!("CARGO_BIN_EXE_spool")))
             .env("PATH", format!("{}:{system}", bin.display()))
-            .args(PREPARE)
+            .args(args)
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(expected), "{out:?}");
-        assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 1);
+        let seen = fs::read_to_string(&log).unwrap_or_default();
+        assert_eq!(seen.lines().count(), starts, "{args:?}");
+    };
+    // These intervals are too long for the pool's window lifetime.
+    let path = f.root.join("profile.json");
+    let good = read(&path);
+    for interval in 5..15 {
+        let mut bad = good.clone();
+        bad["interval"] = json!(interval);
+        save(&path, bad);
+        run(PREPARE, 2, 0);
     }
+    save(&path, good);
+    // Only the first call can succeed, so only it may start Python.
+    for expected in [0, 2, 2] {
+        run(PREPARE, expected, 1);
+    }
+    let path = f.root.join("pool.json");
+    let mut pool = read(&path);
+    pool["groups"]["subscription"]["limit"] = json!(200);
+    save(&path, pool);
+    let register = ["browser", "register", READER, "--extension-id", ID];
+    run(&register, 2, 1);
 }
 
 #[test]
@@ -321,6 +341,23 @@ fn prepare_refuses_a_linked_profile_and_does_not_quote_it() {
 
     fs::write(&profile, br#""PRIVATE_PROFILE""#).unwrap();
     f.cli(PREPARE, 2);
+    assert!(!f.root.join(READER).exists());
+}
+
+#[test]
+fn prepare_names_a_missing_profile() {
+    let f = Reader::new();
+    let out = f
+        .command(Path::new(env!("CARGO_BIN_EXE_spool")))
+        .args(["browser", "prepare", "missing.json", "--out", READER])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty());
+    let body: Value = serde_json::from_slice(&out.stderr).unwrap();
+    let error = body["error"].as_str().unwrap();
+    assert!(error.contains("No browser profile at"), "{error}");
+    assert!(error.contains("missing.json"), "{error}");
     assert!(!f.root.join(READER).exists());
 }
 
@@ -640,17 +677,55 @@ fn register_reports_when_a_host_is_already_registered() {
 }
 
 #[test]
-fn rejected_reset_withdraws_the_previous_positive_balance() {
+fn repeated_register_is_refused_without_starting_python() {
+    let f = Reader::registered();
+    let system = "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin";
+    let bin = f.root.join("bin");
+    let log = f.root.join("python-starts");
+    let shim = bin.join("python3");
+    fs::create_dir(&bin).unwrap();
+    fs::write(
+        &shim,
+        format!(
+            "#!/bin/sh\necho start >> '{}'\nPATH={system}\nexport PATH\nexec python3 \"$@\"\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&shim, fs::Permissions::from_mode(0o700)).unwrap();
+    for id in [ID, OTHER] {
+        let out = f
+            .command(Path::new(env!("CARGO_BIN_EXE_spool")))
+            .env("PATH", format!("{}:{system}", bin.display()))
+            .args([
+                "browser",
+                "register",
+                READER,
+                "--extension-id",
+                id,
+                "--browser",
+                "chrome",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        let seen = fs::read_to_string(&log).unwrap_or_default();
+        assert_eq!(seen.lines().count(), 0, "{id}");
+    }
+}
+
+#[test]
+fn a_reading_with_another_end_that_leaves_less_counts_at_once() {
     let f = Reader::registered();
     let at = now() - 5;
     f.message(grok(at), true);
     let mut changed = grok(at + 86400);
     changed["observed_at"] = json!(at + 1);
     changed["rows"][0][1] = json!("100% used");
-    f.message(changed, false);
+    f.message(changed, true);
     let usage = f.cli(&["usage"], 0);
     assert_eq!(usage["windows"]["g-week"]["remaining"], 0);
-    assert_eq!(usage["windows"]["g-week"]["unavailable_at"], at + 1);
+    assert_eq!(usage["windows"]["g-week"]["doubt"], true);
     assert!(usage["windows"]["unbound"]["unavailable_at"].is_null());
     f.message(grok(at + 2), true);
     f.message(grok(at), false);
@@ -1059,6 +1134,84 @@ fn access_says_when_the_pool_path_is_a_folder() {
     assert!(error.contains("--pool"), "{error}");
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn access_rejects_non_regular_pool_files() {
+    let f = Reader::new();
+    let out = f
+        .command(Path::new(env!("CARGO_BIN_EXE_spool")))
+        .args(["browser", "access", "--pool", "/dev/null"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty());
+    let body: Value = serde_json::from_slice(&out.stderr).unwrap();
+    let error = body["error"].as_str().unwrap();
+    assert!(error.contains("is not a regular file"), "{error}");
+    assert!(error.contains("--pool"), "{error}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn access_says_when_the_pool_file_is_empty() {
+    let f = Reader::new();
+    fs::write(f.root.join("pool.json"), "").unwrap();
+    let out = f
+        .command(Path::new(env!("CARGO_BIN_EXE_spool")))
+        .args(["browser", "access"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty());
+    let body: Value = serde_json::from_slice(&out.stderr).unwrap();
+    let error = body["error"].as_str().unwrap();
+    assert!(error.contains("is empty"), "{error}");
+    assert!(error.contains("pool.json"), "{error}");
+    assert!(error.contains("--pool"), "{error}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn access_treats_a_whitespace_pool_file_as_empty() {
+    let f = Reader::new();
+    fs::write(f.root.join("pool.json"), " \n\t\r\n").unwrap();
+    let out = f
+        .command(Path::new(env!("CARGO_BIN_EXE_spool")))
+        .args(["browser", "access"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty());
+    let body: Value = serde_json::from_slice(&out.stderr).unwrap();
+    let error = body["error"].as_str().unwrap();
+    assert!(error.contains("is empty"), "{error}");
+    assert!(error.contains("pool.json"), "{error}");
+    assert!(error.contains("--pool"), "{error}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn access_rejects_an_oversized_pool_file() {
+    let f = Reader::new();
+    let path = f.root.join("pool.json");
+    fs::File::create(&path)
+        .unwrap()
+        .set_len(1024 * 1024 + 1)
+        .unwrap();
+    let out = f
+        .command(Path::new(env!("CARGO_BIN_EXE_spool")))
+        .args(["browser", "access"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty());
+    let body: Value = serde_json::from_slice(&out.stderr).unwrap();
+    let error = body["error"].as_str().unwrap();
+    assert!(error.contains("is too large"), "{error}");
+    assert!(error.contains("pool.json"), "{error}");
+    assert!(error.contains("--pool"), "{error}");
+}
+
 #[test]
 fn grok_review_is_offline_and_pins_a_private_mapping_and_the_pool() {
     let r = Reader::new();
@@ -1084,6 +1237,30 @@ fn grok_review_is_offline_and_pins_a_private_mapping_and_the_pool() {
     assert_ne!(r.cli(&review, 0)["binding_sha256"], pin);
     std::os::unix::fs::symlink(&path, r.root.join("browser.json")).unwrap();
     r.cli(&["browser", "grok"], 2);
+    assert!(!r.root.join(".spool").exists());
+}
+
+#[test]
+fn grok_review_explains_the_mapping_repair_needed() {
+    let r = Reader::new();
+    let path = r.root.join("profile.json");
+    let mut profile = read(&path);
+    profile["interval"] = json!(5);
+    save(&path, profile);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let out = r
+        .command(Path::new(env!("CARGO_BIN_EXE_spool")))
+        .args(["browser", "grok", "--profile", "profile.json"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty());
+    let body: Value = serde_json::from_slice(&out.stderr).unwrap();
+    let error = body["error"].as_str().unwrap();
+    assert!(
+        error.contains("set an observed window lifetime longer than the poll interval"),
+        "{error}"
+    );
     assert!(!r.root.join(".spool").exists());
 }
 
@@ -1167,4 +1344,73 @@ fn grant_review_never_opens_a_tab_and_separates_provider_consent() {
         assert_eq!(wrong["help"], "spool browser grants --help");
     }
     assert!(!r.root.join(".spool").exists());
+}
+
+#[test]
+fn unregister_refuses_a_modified_manifest_with_duplicate_keys() {
+    let f = Reader::registered();
+    let path = f.registry("chrome");
+    let good = fs::read_to_string(&path).unwrap();
+    let duplicate = good.replacen('{', "{\"path\":\"PRIVATE_SCRIPT\",", 1);
+    fs::write(&path, &duplicate).unwrap();
+    f.link("unregister", "chrome", ID, 2);
+    assert_eq!(fs::read_to_string(&path).unwrap(), duplicate);
+    assert!(
+        f.root
+            .join(READER)
+            .join(format!("host-chrome-{ID}"))
+            .exists()
+    );
+}
+
+#[test]
+fn changed_reader_registration_is_refused_without_starting_python() {
+    let f = Reader::new();
+    f.cli(PREPARE, 0);
+    let reader = f.root.join(READER);
+    let system = "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin";
+    let bin = f.root.join("bin");
+    let log = f.root.join("python-starts");
+    let shim = bin.join("python3");
+    fs::create_dir(&bin).unwrap();
+    fs::write(
+        &shim,
+        format!(
+            "#!/bin/sh\necho start >> '{}'\nPATH={system}\nexport PATH\nexec python3 \"$@\"\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&shim, fs::Permissions::from_mode(0o700)).unwrap();
+    let run = |expected: i32, starts: usize| {
+        let out = f
+            .command(Path::new(env!("CARGO_BIN_EXE_spool")))
+            .env("PATH", format!("{}:{system}", bin.display()))
+            .args([
+                "browser",
+                "register",
+                READER,
+                "--extension-id",
+                ID,
+                "--browser",
+                "chrome",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(expected), "{out:?}");
+        let seen = fs::read_to_string(&log).unwrap_or_default();
+        assert_eq!(seen.lines().count(), starts);
+    };
+    for name in ["host.py", "extension/read.js"] {
+        let file = reader.join(name);
+        let original = fs::read(&file).unwrap();
+        fs::write(&file, "changed").unwrap();
+        run(2, 0);
+        fs::write(&file, original).unwrap();
+    }
+    let extra = reader.join("extension/extra");
+    fs::write(&extra, "").unwrap();
+    run(2, 0);
+    fs::remove_file(&extra).unwrap();
+    run(0, 1);
 }

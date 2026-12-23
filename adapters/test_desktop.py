@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
@@ -97,6 +98,7 @@ class DesktopTests(unittest.TestCase):
         self.child = self.launch.return_value.__enter__.return_value
         self.child.wait.return_value = 0
         self.read = self.mock("desktop.os.read")
+        self.killpg = self.mock("desktop.os.killpg")
 
     def mock(self, key, *args, **kwargs):
         ctx = patch(key, *args, **kwargs)
@@ -176,6 +178,19 @@ class DesktopTests(unittest.TestCase):
         self.display([DAY], argv=pro)
         self.display([DAY, WEEK], argv=max_plan)
 
+    def test_plan_mismatch_in_display_is_named(self):
+        expected = (
+            "No display reading. The visible quota rows do not match the selected --plan. "
+            "Check --plan or run without it.\n"
+        )
+        for rows, plan in (([WEEK], "pro"), ([DAY, WEEK], "max")):
+            self.read.return_value = json.dumps(rows).encode()
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(desktop.main(["devin", "--plan", plan]), 1)
+            self.assertEqual(out.getvalue(), "")
+            self.assertEqual(err.getvalue(), expected)
+
     def test_reject_partial_ambiguous_or_unrelated_data(self):
         for rows in (
             [],
@@ -205,6 +220,29 @@ class DesktopTests(unittest.TestCase):
             "Resets in 4 days at midnight",
         ):
             self.display([DAY, [WEEK[0], WEEK[1], hint]])
+
+    def test_malformed_helper_output_is_named(self):
+        for payload in (b"\xff", b"{"):
+            self.read.return_value = payload
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(desktop.main(["devin"]), 1)
+            self.assertEqual(out.getvalue(), "")
+            self.assertEqual(
+                err.getvalue(),
+                "No display reading. desktop.swift did not print one UTF-8 JSON document.\n",
+            )
+
+    def test_oversized_helper_output_is_named(self):
+        self.read.return_value = b" " * 513
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(desktop.main(["devin"]), 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(
+            err.getvalue(),
+            "No display reading. desktop.swift printed more than 512 bytes.\n",
+        )
 
     def test_displayed_reset_fits_its_quota_period(self):
         for label, key, good, bad in (
@@ -238,6 +276,18 @@ class DesktopTests(unittest.TestCase):
         self.child.wait.return_value = 1
         self.assertIn("panel", failure())
 
+    def test_missing_developer_tool_binaries_are_named(self):
+        for step in (self.tools, self.launch):
+            step.side_effect = FileNotFoundError(PRIVATE)
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(desktop.main(["devin"]), 1)
+            step.side_effect = None
+            self.assertEqual(out.getvalue(), "")
+            self.assertIn("xcode-select --install", err.getvalue())
+            self.assertNotIn("panel", err.getvalue())
+            self.assertNotIn(PRIVATE, err.getvalue())
+
     def test_reader_timeout_is_named(self):
         for step in (self.tools, self.child.wait):
             step.side_effect = subprocess.TimeoutExpired(PRIVATE, 15)
@@ -249,7 +299,27 @@ class DesktopTests(unittest.TestCase):
             self.assertIn("timed out", err.getvalue())
             self.assertNotIn("panel", err.getvalue())
             self.assertNotIn(PRIVATE, err.getvalue())
-        self.child.kill.assert_called_once()
+        self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
+        self.read.assert_not_called()
+
+    def test_timed_out_reader_stops_swift_child_too(self):
+        self.child.wait.side_effect = subprocess.TimeoutExpired(PRIVATE, 15)
+        self.display([WEEK])
+        self.assertIs(self.launch.call_args.kwargs["start_new_session"], True)
+        self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
+        self.child.kill.assert_not_called()
+
+    def test_timed_out_reader_that_already_exited_still_reports_timeout(self):
+        self.child.wait.side_effect = subprocess.TimeoutExpired(PRIVATE, 15)
+        self.killpg.side_effect = ProcessLookupError()
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(desktop.main(["devin"]), 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("timed out", err.getvalue())
+        self.assertNotIn("panel", err.getvalue())
+        self.assertNotIn(PRIVATE, err.getvalue())
+        self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
         self.read.assert_not_called()
 
     def test_unsupported_computer_is_named(self):
@@ -274,6 +344,63 @@ class DesktopTests(unittest.TestCase):
             link.symlink_to(target)
             with patch("desktop.HELPER", link):
                 self.display([WEEK])
+        self.tools.assert_not_called()
+        self.launch.assert_not_called()
+
+    def test_world_writable_helper_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            helper = Path(tmp) / "desktop.swift"
+            helper.write_text('print("[]")\n')
+            helper.chmod(0o666)
+            with patch("desktop.HELPER", helper):
+                self.display([WEEK])
+        self.tools.assert_not_called()
+        self.launch.assert_not_called()
+
+    def test_panel_reads_helper_status_once(self):
+        reads = []
+        real_stat, real_lstat = Path.stat, Path.lstat
+        depth = {"n": 0}
+
+        def note(kind, real, path, args, kwargs):
+            if os.fspath(path) == os.fspath(desktop.HELPER) and depth["n"] == 0:
+                reads.append(kind)
+            depth["n"] += 1
+            try:
+                return real(path, *args, **kwargs)
+            finally:
+                depth["n"] -= 1
+
+        weekly = {"remaining_bps": 6300, "reset_hint": "Resets in 4 days"}
+        with patch.object(
+            Path, "stat", lambda path, *args, **kwargs: note("stat", real_stat, path, args, kwargs)
+        ), patch.object(
+            Path, "lstat", lambda path, *args, **kwargs: note("lstat", real_lstat, path, args, kwargs)
+        ):
+            self.display([WEEK], {"weekly": weekly})
+            self.display([WEEK], {"weekly": weekly})
+        self.assertEqual(reads, ["lstat", "lstat"])
+
+    def test_report_reuses_compiled_patterns(self):
+        calls = []
+        real_fullmatch = desktop.re.fullmatch
+
+        def note(*args, **kwargs):
+            calls.append(args[0])
+            return real_fullmatch(*args, **kwargs)
+
+        with patch("desktop.re.fullmatch", side_effect=note):
+            desktop.report([DAY, WEEK], NOW)
+            desktop.report([DAY, WEEK], NOW)
+        self.assertEqual(calls, [])
+
+    def test_help_flags_print_usage_without_launching(self):
+        for argv in (["--help"], ["-h"], ["devin", "--help"], ["devin", "-h"]):
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(desktop.main(argv), 0)
+            self.assertEqual(out.getvalue(), desktop.__doc__ + "\n")
+            self.assertEqual(err.getvalue(), "")
         self.tools.assert_not_called()
         self.launch.assert_not_called()
 
@@ -311,17 +438,17 @@ class DesktopTests(unittest.TestCase):
         self.display([WEEK])
         self.child.wait.side_effect = subprocess.TimeoutExpired(PRIVATE, 15)
         self.display([WEEK])
-        self.child.kill.assert_called_once()
+        self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
         self.read.assert_not_called()
 
 
 class IncludedTests(unittest.TestCase):
-    def read(self, payload, plan="pro", valid=False, error=None):
+    def read(self, payload, plan="pro", valid=False, error=None, now=NOW):
         raw = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
         out, err = io.StringIO(), io.StringIO()
         with (
             patch("desktop.sys.stdin", io.TextIOWrapper(io.BytesIO(raw))),
-            patch("desktop.time.time", return_value=NOW),
+            patch("desktop.time.time", return_value=now),
             patch("desktop.read_rows") as panel,
             redirect_stdout(out),
             redirect_stderr(err),
@@ -345,6 +472,30 @@ class IncludedTests(unittest.TestCase):
             self.read(payload, error=message)
         self.read([], error="No reading. Check the plan and fresh included limits against --demo.")
 
+    def test_unique_stops_at_first_duplicate_key(self):
+        seen = 0
+
+        def pairs():
+            nonlocal seen
+            for item in [("a", 1), ("a", 2)] + [(f"k{i}", i) for i in range(100)]:
+                seen += 1
+                yield item
+
+        with self.assertRaises(ValueError):
+            desktop.unique(pairs())
+        self.assertEqual(seen, 2)
+
+    def test_oversized_stdin_is_named(self):
+        message = (
+            f"No reading. The input is larger than {desktop.MAX_BYTES} bytes. "
+            "Send only the included balance shown in --demo."
+        )
+        week = dict(remaining_bps=6300, reset_at=NOW + 86400)
+        obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
+        body = json.dumps(obj).encode()
+        self.read(b" " * (desktop.MAX_BYTES - len(body)) + body, "max", valid=True)
+        self.read(b" " * (desktop.MAX_BYTES + 1 - len(body)) + body, "max", error=message)
+
     def test_stale_reading_is_named(self):
         message = (
             "No reading. observed_at is not within the last 30 seconds. "
@@ -355,8 +506,39 @@ class IncludedTests(unittest.TestCase):
             self.read(example, plan, error=message)
             for observed in (NOW - 31, NOW + 1, NOW * 1000):
                 self.read(dict(example, observed_at=observed), plan, error=message)
+            included = {
+                period: dict(remaining_bps=0, reset_at=NOW + 3600)
+                for period in desktop.PLANS[plan]
+            }
+            reading = dict(example, observed_at=NOW - 30, included=included)
+            self.read(reading, plan, now=NOW + 0.9, error=message)
         general = "No reading. Check the plan and fresh included limits against --demo."
         self.read(dict(example, observed_at=str(NOW)), plan, error=general)
+
+    def test_reset_since_reading_is_named(self):
+        message = "No reading. A limit reset after it was read. Read the balance again."
+        general = "No reading. Check the plan and fresh included limits against --demo."
+
+        def reading(reset):
+            week = dict(remaining_bps=0, reset_at=reset)
+            return dict(version=1, plan="max", observed_at=NOW - 10, included=dict(weekly=week))
+
+        for reset in (NOW - 10, NOW - 5, NOW):
+            self.read(reading(reset), "max", error=message)
+        self.read(reading(NOW - 11), "max", error=general)
+        day = dict(remaining_bps=0, reset_at=NOW)
+        week = dict(remaining_bps=0, reset_at=NOW + 3600)
+        pro = dict(
+            version=1, plan="pro", observed_at=NOW - 10, included=dict(daily=day, weekly=week)
+        )
+        self.read(pro, "pro", error=message)
+        for bad_week in (
+            dict(week, remaining_bps=-1),
+            dict(week, reset_at=NOW - 11),
+            dict(week, reset_at=NOW + 169 * 3600 + 1),
+            None,
+        ):
+            self.read(dict(pro, included=dict(daily=day, weekly=bad_week)), "pro", error=general)
 
     def test_offline_modes_never_load_panel_arithmetic(self):
         script = (
@@ -379,6 +561,21 @@ class IncludedTests(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stderr.split(), [])
+
+    def test_panel_report_loads_no_extra_modules(self):
+        script = (
+            "import sys; sys.path.insert(0, sys.argv[1]); import desktop; "
+            "before = set(sys.modules); "
+            "desktop.report([['Daily quota', '12.345% used', 'Resets in 1 hour']], 1798700000); "
+            "print(*sorted(set(sys.modules) - before), file=sys.stderr)"
+        )
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", "-c", script, str(desktop.HELPER.parent)],
+            capture_output=True,
+            timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr.split(), [])
 
     def test_exact_window_shape_and_freshness(self):
         day = dict(remaining_bps=0, reset_at=NOW + 3600)

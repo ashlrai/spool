@@ -21,8 +21,8 @@ that `spool` starts. It puts `spool` in `~/.local/bin`, on Windows in
 app goes to `~/Applications`. On Debian and Ubuntu, apt installs the app and asks for your
 password. On Windows, its setup program runs without questions and puts it in the Start
 menu. From then on Spool [keeps itself up to date](#keep-spool-up-to-date). You can still
-run the line again, for the app after you quit it. When you have the newest version,
-nothing changes.
+run the line again, for the app after you quit it. When you have the newest version, or a
+newer one than GitHub names, nothing changes. To go back to an older one, delete yours first.
 
 If there is no file for your computer, or it does not open, build Spool yourself. The
 [command line](start.md#1-install-it) takes one command, the
@@ -70,14 +70,26 @@ Each Mac also has an `.app.zip` with the same app. Spool updates itself from tha
 **About This Mac** names the chip. On Windows, look under **Settings → System → About**, on
 Linux run `uname -m`. The app has the command line inside. On a Mac it needs macOS 12.3. On
 Linux it is a package for Ubuntu 22.04, Debian 12 and newer, built on Ubuntu 24.04. It needs
-WebKitGTK 4.1 and GTK 3, which apt brings. The command line needs glibc 2.34, which came
-with Ubuntu 22.04, Debian 12 and Fedora 35.
+WebKitGTK 4.1 and GTK 3, which apt brings. The standalone Linux command line is
+built with musl and does not need a system libc. The download names keep the
+`-gnu` suffix so older installations can update to the new files. The `.deb`
+is still built for glibc. The adapters and the demo need Python 3.9 or newer.
 
 ### Open the app for the first time
 
 On a Mac, open the `.dmg` and drag Spool into Applications. Where a release has only the
-`.app.zip`, unzip it and move Spool there. On Windows open the setup program, on Linux
-the `.deb`. In the app, choose **Try offline** to see it work without an account.
+`.app.zip`, unzip it and move Spool there. On Windows open the setup program.
+In the app, choose **Try offline** to see it work without an account.
+
+**On Linux.** Open the downloaded `.deb` with your package installer. If opening it does
+nothing or shows an archive instead, open a terminal in the download folder and run:
+
+```sh
+sudo apt install ./Spool-VERSION-ARCH.deb
+```
+
+Replace `Spool-VERSION-ARCH.deb` with the downloaded filename. The `./` tells apt to install
+that file, and apt installs the libraries Spool needs. Then open **Spool** from the app menu.
 
 **On a Mac.** The release page says whether Apple has [notarized](signing.md) the app. If
 not, macOS stops it once. Open it and click **Done**. Then go to **System Settings →
@@ -103,7 +115,7 @@ GitHub notes for each file which workflow built it from which commit. Download o
 example is for a Mac with an Apple chip. The table above has the names of the other files:
 
 ```sh
-tag=v0.1.14
+tag=v0.1.18
 file="spool-$tag-aarch64-apple-darwin"
 curl -fLO "https://github.com/ashlrai/spool/releases/download/$tag/$file"
 ```
@@ -132,7 +144,7 @@ only exit code 0 tells. Stop if it fails or a file is missing. `commit` comes fr
 repository, not from the page you are checking. If it is empty, `:?` stops, because the
 check would pass without it.
 
-In PowerShell, write `curl.exe`, `$tag = 'v0.1.14'` and `$file = "..."`, put the first word
+In PowerShell, write `curl.exe`, `$tag = 'v0.1.18'` and `$file = "..."`, put the first word
 that `git ls-remote` prints in place of `"${commit:?}"`, and each command on one line.
 
 Then make a downloaded file executable with `chmod +x`, except on Windows. Rename it to
@@ -229,7 +241,7 @@ To choose the moment for each version, turn the rest `off` and run this. Next to
 `pool.json`, `install` is refused while agents work there.
 
 ```sh
-tag=v0.1.14
+tag=v0.1.18
 spool upkeep self check
 spool upkeep self stage --tag "$tag"
 spool upkeep self install --tag "$tag"
@@ -364,7 +376,7 @@ gh workflow run release.yml --ref YOUR_BRANCH
 ```
 
 After a release, and once a day, [another workflow](../.github/workflows/install.yml) does
-what the README tells a new person to do, on 16 systems. It installs the newest release with
+what the README tells a new person to do, on 20 systems. It installs the newest release with
 the line from the website, checks who built it, runs the line again and tries the demo. Then it
 installs the app, where there is one. One issue says what fails, and it is closed when everything works. `gh workflow run install.yml`
 starts it by hand. From another branch it only tries and reports nothing.

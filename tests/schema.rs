@@ -483,6 +483,36 @@ fn rust_names_an_input_file_that_is_not_utf8_text() {
 }
 
 #[test]
+fn rust_rejects_oversized_mission_before_reading_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(root, "pool.json", &pool());
+    let mut names = Vec::new();
+    let chunk = vec![0xff; 256 * 1024];
+    for i in 0..9 {
+        let name = format!("file_{i}");
+        fs::write(root.join(&name), &chunk).unwrap();
+        names.push(name);
+    }
+    let mut m = mission();
+    m["files"] = json!(names);
+    m["writable"] = json!([names[0]]);
+    write(root, "mission.json", &m);
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .args(["queue", "inspect", "mission.json"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stderr),
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(text.contains("mission exceeds 2 MiB"), "{text}");
+}
+
+#[test]
 fn rust_names_a_missing_input_file() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

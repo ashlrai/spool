@@ -106,11 +106,11 @@ told to with `noatime`. Then every check gets every file, and the result says so
 
 ## How a pass is remembered
 
-A pass belongs to the command, the versions in `tools` and the content of the
-files the check could use. As long as these stay the same, it counts: in every
-branch and worktree, and after you go back to an older version. It is kept for 30
-days. A failure is never remembered. A check that failed first and passed alone
-is reported as unsteady and has to pass again.
+A pass belongs to the command, the versions in `tools` and the content of the files the
+check could use. As long as these stay the same, it counts: in every branch and
+worktree, and after you go back to an older version. It is kept for 30 days. A failure
+is never remembered. In a terminal the end of what it said comes last. A check that
+failed first and passed alone is reported as unsteady and has to pass again.
 
 ## Install packages once
 
@@ -187,18 +187,22 @@ Do you have [more than one](three-macs.md)? Name those that may help in `checks`
 "checks": ["spool-mini", "spool-studio"]
 ```
 
+A `spool check` in the project that this factory [improves](improve.md) uses them then, and so
+does [what lands by itself](improve.md#checks). For another project, name the pool:
+
 ```sh
 spool --pool ~/spool-home/pool.json check
 ```
 
-[What lands by itself](improve.md#checks) uses them too. Spool gives them a check when this
+Spool gives them a check when this
 computer is full, or has nothing free for it, and they are likely to be done sooner. It
 learns how long each check takes on each computer. `--away` leaves everything they can do to
 them, also when there is room here.
 
 A factory with this pool also lets them [prove its changes](improve.md#checks) while this
-computer is full, unless its checks run [in a sandbox](sandbox.md). A change that is not
-proven there is proven here before anything is said about it.
+computer is full, unless its checks run [in a sandbox](sandbox.md). Once the same tests have
+passed there, a change that fails them there has failed, and its agent hears why. Before that,
+after five failures in a row and when the time was up, it is proven here again.
 
 - **What it needs there.** The same system and kind of processor, Python, Git and an SSH
   connection that asks for nothing. Spool sends itself and the files that the checks use,
@@ -217,9 +221,13 @@ proven there is proven here before anything is said about it.
 A pass there counts here too, for the versions of `tools` on that computer. If yours are
 newer, only CI tells what they would say.
 
-The checks run with your rights on that computer, as they do here. So name no pool when you
-check a change that a stranger sent and you did not read. Without `--pool`, nothing leaves this
-computer, even if the project has a `pool.json`.
+The checks run with your rights on that computer, as they do here. So a change that somebody
+else sent stays here, as long as you name no pool. Spool knows it by its branch, which follows
+a request or another repository, as after `gh pr checkout`. Without a branch, and in a copy
+with another `origin`, nothing leaves this computer either. Did you fetch a change in another
+way and not read it yet? `spool check --jobs 4` keeps all of it here.
+
+A `pool.json` that only lies in the project counts for nothing.
 
 ## In CI
 

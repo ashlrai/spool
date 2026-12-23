@@ -43,20 +43,35 @@ PAGES = (
 
 # Each allowed URL has a fixed program. No argument becomes JavaScript.
 # Project only short, visible balance rows, never the page body or form data.
-_CAPTURE = r"""
+_PREAMBLE = r"""
 (function () {
     const focused = () => location.href === EXPECTED_URL && window === top &&
         document.visibilityState === 'visible' && document.hasFocus();
     if (!focused()) return '';
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    const concealed = new Map();
+    const hidden = el => {
+        let result = false;
+        const path = [];
+        for (let p = el; p; p = p.parentElement) {
+            if (concealed.has(p)) { result = concealed.get(p); break; }
+            path.push(p);
+            const style = getComputedStyle(p);
+            if (style.visibility !== 'visible' || Number(style.opacity) === 0 ||
+                EXTRA_HIDDEN) { result = true; break; }
+        }
+        for (const p of path) concealed.set(p, result);
+        return result;
+    };
+"""
+
+_CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "style.color === 'rgba(0, 0, 0, 0)'") + r"""    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     const rows = [];
-    const shown = new Set();
+    const range = document.createRange();
     let previous = null, count = 0, node;
     while ((node = walker.nextNode())) {
         if (++count > 3000) return '';
         const el = node.parentElement, line = node.data.trim();
         if (!el || !line) continue;
-        const range = document.createRange();
         range.selectNodeContents(node);
         const rects = range.getClientRects();
         if (!rects.length) continue;
@@ -65,20 +80,13 @@ _CAPTURE = r"""
         const prior = previous;
         previous = null;
         if (rects.length > 1 || node.length > 160 ||
-            el.closest('form,input,select,textarea,button,[contenteditable],[hidden],[aria-hidden="true"]')) continue;
+            el.closest('form,input,select,textarea,button,[contenteditable],[hidden],[inert],[aria-hidden="true"]')) continue;
         const r = rects[0];
         if (r.width <= 0 || r.height <= 0 || r.left < 0 || r.top < 0 ||
             r.right > innerWidth || r.bottom > innerHeight) continue;
+        if (hidden(el)) continue;
         const hit = document.elementFromPoint(r.left + r.width/2, r.top + r.height/2);
         if (hit !== el) continue;
-        let hidden = false;
-        for (let ancestor = el; ancestor && !shown.has(ancestor); ancestor = ancestor.parentElement) {
-            const style = getComputedStyle(ancestor);
-            if (style.visibility !== 'visible' || Number(style.opacity) === 0 ||
-                style.color === 'rgba(0, 0, 0, 0)') { hidden = true; break; }
-        }
-        if (hidden) continue;
-        for (let p = el; p && !shown.has(p); p = p.parentElement) shown.add(p);
         const match = /^(?:(.+?)(?:\s*:\s*|\s+))?(\$[0-9,.]+|[0-9.]+%(?: (?:used|remaining))?)$/.exec(line);
         if (!match) {
             previous = {text:line.replace(/:$/, ''), el:el, rect:r};
@@ -108,20 +116,9 @@ _PROFILES = {
                " https://claude.ai/settings/usage", 3),
 }
 _LABELS = ("This week", "Claude Duet credit", "24-hour limit", "Fable", "Claude Fable")
-_DASHBOARD = r"""
-(function () {
-    const focused = () => location.href === EXPECTED_URL && window === top &&
-        document.visibilityState === 'visible' && document.hasFocus();
-    if (!focused()) return '';
-    const shown = new Set();
-    function visible(el) {
+_DASHBOARD = _PREAMBLE.replace("EXTRA_HIDDEN", "style.display === 'none'") + r"""    function visible(el) {
         if (!el || el.closest('[hidden],[inert],[aria-hidden="true"],[contenteditable]')) return false;
-        for (let p = el; p && !shown.has(p); p = p.parentElement) {
-            const style = getComputedStyle(p);
-            if (style.visibility !== 'visible' || style.display === 'none' ||
-                Number(style.opacity) === 0) return false;
-        }
-        for (let p = el; p && !shown.has(p); p = p.parentElement) shown.add(p);
+        if (hidden(el)) return false;
         const r = el.getBoundingClientRect();
         const left = Math.max(0, r.left), right = Math.min(innerWidth, r.right);
         const top = Math.max(0, r.top), bottom = Math.min(innerHeight, r.bottom);
@@ -141,19 +138,18 @@ _DASHBOARD = r"""
 """
 
 _TABLE = r"""
-    const expected = HEADERS, plain = c => visible(c) && c.colSpan === 1 && c.rowSpan === 1;
+    const expected = HEADERS, plain = c => c.colSpan === 1 && c.rowSpan === 1 && visible(c);
     const tables = Array.from(document.querySelectorAll('table')).filter(table => {
-        if (!visible(table) || !table.tHead || table.tHead.rows.length !== 1) return false;
+        if (!table.tHead || table.tHead.rows.length !== 1) return false;
         const headers = Array.from(table.tHead.rows[0].cells);
         return headers.length === expected.length && headers.every((cell, i) =>
-            plain(cell) &&
             (expected[i] === null ? /^Applies to(?:$|\s|…|\.\.\.)/.test(text(cell))
-                                  : text(cell) === expected[i]));
+                                  : text(cell) === expected[i]) && plain(cell)) && visible(table);
     });
     if (tables.length !== 1) return '';
     const table = tables[0];
-    if (table.closest('[aria-busy="true"]') ||
-        table.querySelector('input,textarea,select,[contenteditable],table,iframe,[aria-busy="true"],[role="progressbar"]') ||
+    if (table.closest('form,[aria-busy="true"]') ||
+        table.querySelector('form,input,textarea,select,[contenteditable],table,iframe,[aria-busy="true"],[role="progressbar"]') ||
         document.querySelectorAll('[aria-label*="pagination" i],a[rel="next"],a[rel="prev"]').length) return '';
     for (const body of Array.from(table.tBodies)) {
         for (const tr of Array.from(body.rows)) {
@@ -224,22 +220,27 @@ function run(argv) {
     const chrome = argv[0] === 'chrome', urls = argv[1].split(' '), label = argv[2];
     const bundle = chrome ? 'com.google.Chrome' : 'com.apple.Safari';
     function foreground() {
-        return ObjC.unwrap($.NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier) === bundle;
+        const front = $.NSWorkspace.sharedWorkspace.frontmostApplication;
+        return !!front && ObjC.unwrap(front.bundleIdentifier) === bundle;
     }
     if (!foreground()) return '';
     const app = Application(bundle);
     if (!app.running()) return '';
     function current() {
+        if (!app.windows.length) return null;
         const win = app.windows[0];
-        const tab = chrome ? win.activeTab : win.currentTab, url = tab.url();
-        if (!foreground() || !urls.includes(url)) throw Error();
+        const tab = chrome ? win.activeTab : win.currentTab;
+        if (!tab) return null;
+        const url = tab.url();
+        if (!foreground() || !urls.includes(url)) return null;
         return {tab:tab, url:url, window:win.id(), index:chrome ? tab.id() : tab.index()};
     }
     const before = current();
+    if (!before) return '';
     const text = chrome ? before.tab.execute({javascript:scripts[before.url]}) :
                           app.doJavaScript(scripts[before.url], {in:before.tab});
     const after = current();
-    if (before.url !== after.url || before.window !== after.window || before.index !== after.index ||
+    if (!after || before.url !== after.url || before.window !== after.window || before.index !== after.index ||
         typeof text !== 'string' || !text || text.length > 8192) return '';
     const data = JSON.parse(text);
     PROJECT_RESULT
@@ -289,12 +290,28 @@ class _ExpiredReset(ValueError):
     pass
 
 
+class _ResetOutOfRange(ValueError):
+    pass
+
+
 class _ReadFailed(ValueError):
     pass
 
 
 class _UnsupportedPlatform(ValueError):
     pass
+
+
+def _problem(error, target, fallback):
+    if isinstance(error, _UnsupportedPlatform):
+        return "Reading the browser directly is only supported on macOS."
+    if isinstance(error, _ReadFailed):
+        return (f"The browser read failed. Open the {target} in the front tab, allow "
+                "Automation and JavaScript from Apple Events, and retry.")
+    if isinstance(error, subprocess.TimeoutExpired):
+        return ("The browser did not answer in time. Check for a macOS permission prompt "
+                "or a hung browser and retry.")
+    return fallback
 
 
 def require(ok):
@@ -307,23 +324,26 @@ def _read(browser, script, url, limit, *extra):
         raise _UnsupportedPlatform()
     require(browser in ("chrome", "safari"))
     argv = ["/usr/bin/osascript", "-l", "JavaScript", "-e", script, browser, url, *extra]
-    with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin"}) as process:
-        # A legitimate result fits in a single tiny pipe write. A producer
-        # filling the pipe is terminated by the same deadline as a hung one.
-        try:
-            if process.wait(timeout=5) != 0:
-                raise _ReadFailed()
-        except subprocess.TimeoutExpired:
-            process.kill()
-            raise
-        data = b""
-        stream = process.stdout.fileno()
-        while len(data) <= limit:
-            chunk = os.read(stream, limit + 1 - len(data))
-            if not chunk:
-                break
-            data += chunk
+    try:
+        with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin"}) as process:
+            # A legitimate result fits in a single tiny pipe write. A producer
+            # filling the pipe is terminated by the same deadline as a hung one.
+            try:
+                if process.wait(timeout=5) != 0:
+                    raise _ReadFailed()
+            except subprocess.TimeoutExpired:
+                process.kill()
+                raise
+            data = b""
+            stream = process.stdout.fileno()
+            while len(data) <= limit:
+                chunk = os.read(stream, limit + 1 - len(data))
+                if not chunk:
+                    break
+                data += chunk
+    except OSError:
+        raise _ReadFailed() from None
     require(len(data) <= limit and data.endswith(b"\n") and data.count(b"\n") == 1)
     return data[:-1].decode("utf-8")
 
@@ -340,24 +360,35 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
     text on a billing dashboard. It does not authenticate an organization.
     The caller must keep rows private and validate their meaning and dates.
     """
+    if browser not in ("chrome", "safari"):
+        raise ValueError("Unsupported browser. Use 'chrome' or 'safari'.")
+    if source not in _PROFILES:
+        sources = ", ".join(sorted(_PROFILES))
+        raise ValueError(f"Unsupported dashboard source. Use one of: {sources}.")
+    if (source, account is not None) not in _PROGRAMS:
+        raise ValueError(f"Account matching is not supported for {source}. Omit account and retry.")
+    extra = []
+    if account is not None:
+        name = " ".join(account.split()) if isinstance(account, str) else ""
+        if not (0 < len(name) <= 128 and name.isprintable()):
+            raise ValueError("Invalid account name. Pass 1 to 128 printable characters.")
+        extra.append(name)
     try:
         url, width = _PROFILES[source]
         program = _PROGRAMS[source, account is not None]
-        extra = []
-        if account is not None:
-            name = " ".join(account.split())
-            require(0 < len(name) <= 128 and name.isprintable())
-            extra.append(name)
         rows = json.loads(_read(browser, program, url, 8192, *extra))
         require(isinstance(rows, list) and 1 <= len(rows) <= 32)
         for row in rows:
             require(isinstance(row, list) and len(row) == width)
             require(all(isinstance(s, str) and s.isprintable() and len(s) <= 256 for s in row))
             if source == "claude":
-                require(row[0] in _LABELS and row[1] and row[2].startswith("Resets "))
+                require(row[0] in _LABELS and row[2].startswith("Resets "))
+                match = re.fullmatch(r"(0|[1-9][0-9]{0,2})(\.[0-9]{1,9})?%(?: (?:used|remaining))?", row[1])
+                require(match and Fraction(match[1] + (match[2] or "")) <= 100)
         return rows
-    except Exception:
-        raise ValueError("No matching visible usage dashboard.") from None
+    except Exception as error:
+        message = _problem(error, "usage dashboard", "No matching visible usage dashboard.")
+        raise ValueError(message) from None
 
 
 def remaining(value, args):
@@ -400,7 +431,8 @@ def observe(argv):
     require(args.label == args.label.strip())
     require(args.limit_cents is None or 1 <= args.limit_cents <= 10**14)
     now = int(time.time())
-    require(args.reset_at <= 253402300799)
+    if args.reset_at > 253402300799:
+        raise _ResetOutOfRange()
     if now >= args.reset_at:
         raise _ExpiredReset()
     bps = remaining(read_visible(args.browser, args.url, args.label), args)
@@ -420,16 +452,12 @@ def main(argv):
     except _ExpiredReset:
         problem = ("The reset time has passed. Set --reset-at to a future Unix timestamp "
                    "and retry.")
-    except _ReadFailed:
-        problem = ("The browser read failed. Open the --url page in the front tab, allow "
-                   "Automation and JavaScript from Apple Events, and retry.")
-    except subprocess.TimeoutExpired:
-        problem = ("The browser did not answer in time. Check for a macOS permission prompt "
-                   "or a hung browser and retry.")
-    except _UnsupportedPlatform:
-        problem = "Reading the browser directly is only supported on macOS."
-    except Exception:
-        problem = "No observation. Check the focused usage page, label and options."
+    except _ResetOutOfRange:
+        problem = ("The reset time is out of range. Set --reset-at to a future Unix "
+                   "timestamp in seconds and retry.")
+    except Exception as error:
+        problem = _problem(error, "--url page",
+                           "No observation. Check the focused usage page, label and options.")
     print(problem, file=sys.stderr)
     return 1
 

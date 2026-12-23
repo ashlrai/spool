@@ -28,7 +28,7 @@ the [map](map.md).
   one folder for an account: a copy of it would count the same plan again.
 - In a pipe a command prints one JSON object, and in a terminal text for people.
   `--json` prints the JSON there too. Pass it if you are an agent whose shell is a
-  terminal. `spool trace RUN` and `usage --watch` print one object per line. Where a
+  terminal. There `spool trace RUN` and `usage --watch` print one object per line. Where a
   command has `--table`, it prints the text in a pipe. `spool docs` and `spool changelog`
   print Markdown there, and JSON only with `--json`.
 - A report that grows with the work is short. It has what is open and the last 20 that
@@ -63,6 +63,8 @@ One job, with everything needed to do it and to judge it:
 }
 ```
 
+`timeout_ms` and `attempts` may be missing, and so may each field below that is not here.
+
 | Field | What it says |
 | --- | --- |
 | `family` | A name for this kind of job. Spool learns per family who is good at it |
@@ -71,7 +73,7 @@ One job, with everything needed to do it and to judge it:
 | `writable` | Which of them it may change |
 | `verify` | The command that decides. It runs in a fresh copy of the files. 0 is a pass, 1 a wrong answer, anything else an error that stops the job |
 | `verify_files` | Absolute paths of other files the check reads. If one changes, the job stops |
-| `timeout_ms` | The most one agent call or one check may take, up to an hour. A bundled worker stops its agent a little earlier, to say how it went |
+| `timeout_ms` | The most one agent call or one check may take, up to an hour. Ten minutes without it. A bundled worker stops its agent a little earlier, to say how it went |
 | `budget` | Units this job may spend in all. A call costs one unless the pool says more |
 | `attempts` | How often to try, 1 to 8. One without it. An attempt in which nobody gave a usable answer counts too |
 | `allow_resources` | Only these workers may do it |
@@ -94,7 +96,7 @@ Who can do the work, and whose account pays. `spool init`
 ```json
 {
   "version": 1,
-  "groups": {"laptop": {"billing": "local", "slots": 1, "limit": 20}},
+  "groups": {"laptop": {"billing": "local", "slots": 1}},
   "resources": {
     "small": {"group": "laptop", "command": ["/opt/tools/my-worker"], "units": 1, "context_bytes": 32768}
   },
@@ -104,9 +106,11 @@ Who can do the work, and whose account pays. `spool init`
 ```
 
 - A **group** is one account. `billing` is `local`, `subscription`, `credit` or
-  `api`. `slots` says how many calls may run at once and `limit` how many units
-  it may spend in all. The limit does not start over with a new week. `windows`
-  names the [limits that do](usage.md#limits-of-your-own). `expires_at` ends it. With
+  `api`. `slots` says how many calls may run at once, and
+  [sometimes one more](usage.md#more-at-once-before-it-is-lost), and `limit` how many units
+  it may spend in all. It does not start over with a new week. Left out, only the provider
+  sets one. `windows` names the [limits that start over](usage.md#limits-of-your-own).
+  `expires_at` ends it. With
   `"spare": false`, a local model gets jobs [like a plan](all-in.md#models-of-your-own).
   `"shared": true` marks an account whose [maker keeps what it
   gets](providers.md#an-account-that-shares-its-traffic).
@@ -144,7 +148,9 @@ else to do the same work.
 
 That ends by itself: on this computer when the agent has ended, and elsewhere a minute
 after the time that the call had. This is `timeout_ms`, or the `--timeout` of the worker
-if that is longer. `until` in `spool status RUN` is that moment, in seconds since 1970.
+if that is longer. If the shift is gone and every worker of the call said `ends`, the
+next shift ends a leftover `ssh` and the place comes back a minute later. `until` in
+`spool status RUN` is that moment, in seconds since 1970.
 The units of the call stay spent.
 
 To free the account sooner, look at the computer and at the provider and end the
@@ -244,6 +250,9 @@ follow](live.md#follow-a-call-step-by-step). Other lines are ignored.
 - `failed`, `tokens`, `undone` and `digest` are optional. `undone` marks an edit that
   put back what was there. `digest` is up to 16 hex digits and tells apart commands
   with the same `target`.
+- `ends` in the first line says that the worker ends its agent within a minute once
+  nobody reads its output any more. Spool then frees the account of a cancelled job
+  sooner. Leave it out if the agent can go on alone.
 
 One more line tells what the call has used so far, with a row for each model. Print it
 again when there is more. The last one counts, also if the call is stopped.
@@ -290,7 +299,8 @@ in full. Each part is optional, and a later line adds to the ones before it.
 - `model` and `effort` are the maker's own words. Leave out what you only expect.
 
 Spool reads `--model` and `--effort` from the command itself. What was said comes first,
-then the command, then the settings, then what the tool's own list has as the default.
+then the command, then the settings, then what the tool's own list has as the default,
+then the default that the maker documents. A model whose maker names no default has none.
 The record of a call keeps `model`, `effort` and `fast`. Under `uses`, `spool status` has
 the words for people beside the exact ID.
 

@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import unicodedata
 
 SHORTCUTS = "/usr/bin/shortcuts"
 ALIAS = r"[a-z][a-z0-9_-]{0,63}"
@@ -64,7 +65,7 @@ def packet(args, action, reviewed=None):
         raise Hold("invalid_packet") from None
     if reviewed is not None:
         # The reviewed packet already passed every check below.
-        check(row == reviewed)
+        check(row == reviewed and type(row["version"]) is int)
         return reviewed
     check(isinstance(row, dict) and row.keys() == FIELDS and type(row["version"]) is int
           and row["version"] == 1)
@@ -74,8 +75,9 @@ def packet(args, action, reviewed=None):
     check(isinstance(row["agent"], str) and re.fullmatch(KEY, row["agent"])
           and isinstance(row["expect"], str) and re.fullmatch(DIGEST, row["expect"]))
     body = row["text"]
-    check(isinstance(body, str) and body.strip()
+    check(isinstance(body, str) and len(body) <= 4096 and body.strip()
           and not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]", body)
+          and not any(unicodedata.category(char) == "Cf" for char in body)
           and len(body.encode("utf-8")) <= 4096)
     return row
 
@@ -88,7 +90,9 @@ def available(name):
         listed = run([SHORTCUTS, "list"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
     except (OSError, subprocess.TimeoutExpired):
         return False
-    return listed.returncode == 0 and name.encode("utf-8") in listed.stdout.splitlines()
+    exact = re.compile(rb"(?:\A|(?<=[\n\r]))" + re.escape(name.encode("utf-8")) + rb"(?=[\n\r]|\Z)")
+    first = listed.returncode == 0 and re.search(exact, listed.stdout)
+    return bool(first) and exact.search(listed.stdout, first.end()) is None
 
 
 def bridge(args):
@@ -132,7 +136,8 @@ def main(argv=None):
     parser.add_argument("--id", required=True, help="queued operator message ID")
     parser.add_argument("--target", required=True, help="pinned local alias, never a contact address")
     commands = parser.add_subparsers(dest="action", required=True)
-    commands.add_parser("preview", help="display private text and the exact Shortcut name locally")
+    commands.add_parser("preview", allow_abbrev=False,
+                        help="display private text and the exact Shortcut name locally")
     submit = commands.add_parser("submit", allow_abbrev=False, help="release exactly one reviewed body")
     submit.add_argument("--expect", required=True, help="digest from preview")
     submit.add_argument("--confirm", required=True, help="repeat the exact reviewed local alias")
@@ -144,13 +149,42 @@ def main(argv=None):
         if str(reason) == "local_hold":
             result["next"] = ("The engine refused and this run sent nothing. To see why, run: spool --pool POOL "
                               "bus --expect-pool POOL_SHA256 preview --id ID")
+        if str(reason) == "engine_unavailable":
+            result["next"] = ("The engine could not be started or did not answer in time, so this run "
+                              "wrote no claim and sent nothing. Confirm that the trusted spool binary "
+                              "runs, then retry.")
         if str(reason) == "review_required":
             result["next"] = ("The reviewed values were not confirmed, so this run sent nothing. "
                               "Run preview again, then pass its expect digest as --expect "
                               "and its target as --confirm.")
+        if str(reason) == "preview_changed":
+            result["next"] = ("The queued message no longer matches --expect, so this run wrote "
+                              "no claim and sent nothing. Run preview again, review the current "
+                              "message, and submit with the new expect digest.")
+        if str(reason) == "shortcuts_unavailable":
+            result["next"] = ("The Shortcut could not be verified before claiming, so no claim was "
+                              "written and nothing was sent. This bridge requires macOS. Confirm "
+                              "that /usr/bin/shortcuts list completes and prints a line exactly "
+                              "'Spool iMessage - %s'; create or rename that Shortcut if needed, "
+                              "then submit again." % args.target)
     except (Exception, KeyboardInterrupt):
         code, result = 2, {"state": "unavailable", "check_local_receipt": True}
-    print(json.dumps(result))
+    try:
+        print(json.dumps(result), flush=True)
+    except OSError:
+        code = 2
+        try:
+            sys.stdout.close()  # Otherwise exit flushes the broken pipe again.
+        except OSError:
+            pass
+        try:
+            print("Output closed before the result was written (state: %s). Check the local receipt."
+                  % result["state"], file=sys.stderr)
+        except OSError:
+            try:
+                sys.stderr.close()
+            except OSError:
+                pass
     return code
 
 

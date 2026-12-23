@@ -5,6 +5,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
+    sync::OnceLock,
 };
 
 mod names;
@@ -31,7 +32,12 @@ pub fn find(path: &Path) -> Result<PathBuf> {
 pub fn read<T: DeserializeOwned>(path: &Path) -> Result<T> {
     let bytes = fs::read(path).with_context(|| format!("read {}", path.display()))?;
     crate::io_counts::read(bytes.len());
-    serde_json::from_slice(&bytes)
+    parse(path, &bytes)
+}
+
+/// `path` is only for the error.
+pub(crate) fn parse<T: DeserializeOwned>(path: &Path, bytes: &[u8]) -> Result<T> {
+    serde_json::from_slice(bytes)
         .map_err(foreign)
         .with_context(|| format!("parse {}", path.display()))
 }
@@ -100,13 +106,10 @@ pub struct Pool {
     #[serde(deserialize_with = "unique_map")]
     #[schemars(extend("propertyNames" = {"pattern":"^[A-Za-z0-9_-]{1,96}$"}))]
     pub collectors: Map<crate::meter::Collector>,
-    #[serde(
-        default,
-        skip_serializing_if = "Map::is_empty",
-        deserialize_with = "unique_map"
-    )]
-    #[schemars(extend("propertyNames" = {"pattern":"^[A-Za-z0-9_-]{1,96}$"}))]
-    pub model_sources: Map<crate::models::Source>,
+    #[serde(rename = "model_sources", default, skip_serializing)]
+    #[serde(deserialize_with = "gone")]
+    #[schemars(skip)]
+    pub _model_sources: (),
     #[serde(deserialize_with = "unique_map")]
     #[schemars(extend("minProperties" = 1))]
     #[schemars(extend("propertyNames" = {"pattern":"^[A-Za-z0-9_-]{1,96}$"}))]
@@ -146,6 +149,11 @@ pub struct Pool {
     pub teammates: Map<crate::teammates::Teammate>,
 }
 
+/// The largest number that older pools can hold stands for no limit.
+pub(crate) fn unlimited() -> u64 {
+    u32::MAX.into()
+}
+
 #[derive(schemars::JsonSchema, Clone, Deserialize, Serialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Group {
@@ -158,6 +166,10 @@ pub struct Group {
     pub windows: Vec<String>,
     #[schemars(range(min = 1))]
     pub slots: u32,
+    /// How many units it may spend in all. Left out, only the provider sets a limit.
+    // Always part of the fingerprint, so jobs that wait stay valid when a pool leaves
+    // out what it had as the largest number.
+    #[serde(default = "unlimited")]
     pub limit: u64,
     #[schemars(regex(pattern = "^(local|credit|api|subscription)$"))]
     pub billing: String,
@@ -186,9 +198,10 @@ pub struct Resource {
         deserialize_with = "crate::topology::optional_target"
     )]
     pub target: Option<crate::topology::Target>,
-    /// Optional channel in an operator-controlled, read-only model inventory.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub follow: Option<crate::models::Track>,
+    #[serde(rename = "follow", default, skip_serializing)]
+    #[serde(deserialize_with = "gone")]
+    #[schemars(skip)]
+    pub _follow: (),
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub windows: Vec<String>,
     #[schemars(regex(pattern = "^[A-Za-z0-9_-]{1,96}$"))]
@@ -337,6 +350,7 @@ pub struct Mission {
     pub verify_failure_line: Option<String>,
     #[schemars(range(min = 1))]
     pub budget: u32,
+    #[serde(default = "ten_minutes")]
     #[schemars(range(min = 1, max = 3600000))]
     pub timeout_ms: u64,
     #[serde(default = "once")]
@@ -361,16 +375,69 @@ pub struct Mission {
     /// reason, and because it is private.
     #[serde(skip)]
     pub(crate) revision: Option<crate::queue::revise::Revision>,
+    /// Where GitHub is asked whether `public` is still true.
+    #[serde(skip)]
+    pub(crate) source: Source,
+}
+
+/// The repository of a public mission, and what GitHub last said about it.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Source {
+    /// The folder of the project, and the address of its repository.
+    pub(crate) at: Option<(PathBuf, String)>,
+    /// Asked once, right before an account that is shared may get the job.
+    open: OnceLock<bool>,
+}
+
+impl Source {
+    pub(crate) fn of(dir: &Path) -> Self {
+        let at = crate::contribute::origin(dir).map(|origin| (dir.into(), origin));
+        let open = OnceLock::new();
+        Self { at, open }
+    }
+
+    /// Whether GitHub says that everybody can read it. No answer means no.
+    pub(crate) fn public(&self) -> bool {
+        let ask = |(dir, origin): &(PathBuf, String)| crate::contribute::public(dir, origin);
+        *self.open.get_or_init(|| self.at.as_ref().is_some_and(ask))
+    }
+
+    pub(crate) fn closed(&self) -> bool {
+        self.open.get() == Some(&false)
+    }
+
+    /// GitHub said so already.
+    pub(crate) fn close(&self) {
+        let _ = self.open.set(false);
+    }
 }
 
 impl Mission {
+    pub(crate) fn background_answer(&self) -> bool {
+        matches!(self.family.as_str(), "review" | "changelog" | "news")
+    }
+
     /// Its word alone does not open files to an account that is shared.
     pub(crate) fn check_public(&self, base: &Path) -> Result<()> {
-        ensure!(
-            !self.public || crate::contribute::public(&base.join(&self.root)),
-            "GitHub does not say that this repository is public. Leave `public` out of the mission"
-        );
+        if self.public {
+            ensure!(
+                Source::of(&base.join(&self.root)).public(),
+                "GitHub does not say that this repository is public. Leave `public` out of the mission"
+            );
+            let _ = self.source.open.set(true);
+        }
         Ok(())
+    }
+
+    /// Whether an account that is shared may see it. What the operator said of an earlier
+    /// change is not public, even if the files are.
+    pub(crate) fn shareable(&self) -> bool {
+        self.public && self.revision.is_none() && !self.source.closed()
+    }
+
+    /// The same, but with an answer from GitHub that is not older than this run.
+    pub(crate) fn shareable_now(&self) -> bool {
+        self.shareable() && self.source.public()
     }
 
     /// The goal, and what the operator says of an earlier change to it.
@@ -391,12 +458,20 @@ impl Mission {
     }
 }
 
+fn ten_minutes() -> u64 {
+    600_000
+}
+
 fn once() -> u8 {
     1
 }
 
 pub(crate) fn command_ok(cmd: &[String]) -> bool {
     cmd.first().is_some_and(|s| !s.trim().is_empty()) && cmd.iter().all(|s| !s.contains('\0'))
+}
+
+fn one_line(s: &str, max: usize) -> bool {
+    !s.trim().is_empty() && s.chars().count() <= max && !s.chars().any(char::is_control)
 }
 
 impl Action {
@@ -427,6 +502,19 @@ impl Action {
 }
 
 impl Pool {
+    /// As a file for people, without a number that no person has set.
+    pub(crate) fn file(&self) -> Result<serde_json::Value> {
+        let mut file = serde_json::to_value(self)?;
+        for (id, group) in &self.groups {
+            if group.limit == unlimited() {
+                file["groups"][id]
+                    .as_object_mut()
+                    .map(|g| g.remove("limit"));
+            }
+        }
+        Ok(file)
+    }
+
     /// Whether the models of this group are one's own and there for what the
     /// plans leave.
     pub fn spare(&self, group: &str) -> bool {
@@ -505,9 +593,7 @@ impl Pool {
                 "only a local group can say whether it is spare, and {name} is none"
             );
             ensure!(
-                g.name.as_deref().is_none_or(|n| !n.trim().is_empty()
-                    && n.chars().count() <= 60
-                    && !n.chars().any(char::is_control)),
+                g.name.as_deref().is_none_or(|n| one_line(n, 60)),
                 "the name of group {name} needs 1 to 60 letters on one line"
             );
         }
@@ -551,7 +637,6 @@ impl Pool {
         }
         crate::quota::validate(self)?;
         crate::meter::validate(self)?;
-        crate::models::validate(self)?;
         for (id, a) in &self.actions {
             ensure!(
                 a.max_attempts.is_none_or(|n| (1..=8).contains(&n)),
@@ -610,21 +695,13 @@ impl Mission {
         ensure!(self.verify_hints.len() <= 32, "too many verifier hints");
         if let Some(line) = &self.verify_failure_line {
             ensure!(
-                self.verify_hints.len() == 1
-                    && !line.trim().is_empty()
-                    && line.chars().count() <= 512
-                    && !line.chars().any(char::is_control),
+                self.verify_hints.len() == 1 && one_line(line, 512),
                 "verify_failure_line requires a single hint and a printable line of 1–512 characters"
             );
         }
         for (id, hint) in &self.verify_hints {
             identifier(id)?;
-            ensure!(
-                !hint.trim().is_empty()
-                    && hint.chars().count() <= 448
-                    && !hint.chars().any(char::is_control),
-                "invalid verifier hint"
-            );
+            ensure!(one_line(hint, 448), "invalid verifier hint");
         }
         ensure!(
             (1..=8).contains(&self.attempts)
@@ -655,7 +732,7 @@ impl Mission {
         );
         let root = base.join(&self.root).canonicalize()?;
         ensure!(root.is_dir(), "invalid mission root");
-        let mut files = Map::new();
+        let mut checked = Vec::with_capacity(self.files.len());
         let mut bytes = 0;
         let mut names = BTreeSet::new();
         for name in &self.files {
@@ -670,6 +747,10 @@ impl Mission {
             );
             bytes += fs::metadata(&path)?.len();
             ensure!(bytes <= MAX as u64, "mission exceeds 2 MiB");
+            checked.push((name, path));
+        }
+        let mut files = Map::new();
+        for (name, path) in checked {
             let body = fs::read_to_string(&path)
                 .with_context(|| format!("cannot read {name} as UTF-8 text"))?;
             crate::io_counts::read(body.len());
@@ -773,6 +854,13 @@ impl InputSizes {
 }
 
 // Keep duplicate labels from silently replacing stricter limits or source bindings.
+/// Two fields that a pool of an earlier version can still have.
+fn gone<'de, D: serde::Deserializer<'de>>(_: D) -> std::result::Result<(), D::Error> {
+    Err(serde::de::Error::custom(
+        "Spool finds new models by itself now. Take out model_sources and every follow",
+    ))
+}
+
 pub fn unique_map<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     d: D,
 ) -> std::result::Result<Map<T>, D::Error> {

@@ -300,6 +300,7 @@ impl Room {
             run: None,
             copy: Some(root.join("copy")),
             shared: Some(root.join("shared")),
+            through: None,
             command: Command::Serve,
         };
         let mut hands = Hands::new(&options, &root.join("pool.json"), &root.join(state)).unwrap();
@@ -1441,6 +1442,27 @@ fn thread_stop(stop: PathBuf) {
 }
 
 #[test]
+fn a_stop_during_a_read_withholds_the_matched_text() {
+    for (verb, args) in [
+        ("see", json!({"app":"Notes"})),
+        ("wait", json!({"app":"Notes","text":"Fixture note"})),
+    ] {
+        let mut room = Room::new(vec![text("Fixture note")]);
+        assert!(
+            room.ask(verb, args.clone())
+                .unwrap()
+                .contains("Fixture note")
+        );
+
+        let stop = room.stop();
+        room.change(|app| app.stop = Some(stop));
+        let error = room.fails(verb, args);
+        assert!(error.contains("stopped all hands"), "{error}");
+        assert!(!room.record().contains("Fixture note"));
+    }
+}
+
+#[test]
 fn nothing_is_done_for_a_call_that_was_cancelled_or_an_agent_that_left() {
     let mut room = Room::new(vec![part("Button", "Add", &["Press"])]);
     let client = Arc::new(Client::default());
@@ -1458,6 +1480,84 @@ fn nothing_is_done_for_a_call_that_was_cancelled_or_an_agent_that_left() {
     assert_eq!(room.log(), ["Press Add"; 2]);
     let never = json!({"app":"Notes","text":"never","seconds":45});
     assert!(room.fails("wait", never).contains("Nobody waits"));
+}
+
+/// What a command inside a sandbox gets for its request while Spool answers outside.
+fn through(room: &mut Room, folder: &Path, verb: &str, arguments: Value) -> Result<String> {
+    let verb: Verb = serde_json::from_value(json!({"name":verb,"arguments":arguments}))?;
+    std::thread::scope(|all| {
+        let asks = all.spawn(|| folder::ask(folder, &verb));
+        while !asks.is_finished() {
+            folder::answer_all(&mut room.hands, folder)?;
+            sleep(Duration::from_millis(5));
+        }
+        let (text, picture) = asks.join().unwrap()?;
+        Ok(text + &picture.map_or(String::new(), |p| fs::read_to_string(p).unwrap()))
+    })
+}
+
+#[test]
+fn an_agent_can_ask_through_a_folder_of_its_own() {
+    let mut room = Room::new(vec![part("Button", "Add", &["Press"]), list(&[])]);
+    let folder = tempfile::tempdir().unwrap();
+    let at = folder.path();
+    let add = json!({"app":"Notes","target":"Add"});
+    let answer = through(&mut room, at, "press", add.clone()).unwrap();
+    assert!(answer.contains("Item 1"), "{answer}");
+    let picture = through(&mut room, at, "picture", json!({"app":"Notes"})).unwrap();
+    assert!(picture.ends_with("window \"Main\"\nimage"), "{picture}");
+    let other = through(&mut room, at, "see", json!({"app":"Mail"})).unwrap_err();
+    assert_eq!(
+        other.to_string(),
+        "\"Mail\" is not one of your apps: Notes, Demo"
+    );
+    fs::write(room.stop(), "").unwrap();
+    let stopped = through(&mut room, at, "press", add).unwrap_err();
+    assert!(stopped.to_string().contains("stopped all hands"));
+    assert_eq!(room.log(), ["Press Add", "picture 7"]);
+    // Only the picture stays, for as long as the agent works.
+    let left = fs::read_dir(at).unwrap().map(|e| e.unwrap().path());
+    let ends: Vec<_> = left.map(|p| p.extension().unwrap().to_owned()).collect();
+    assert_eq!(ends, ["png"]);
+}
+
+#[test]
+fn a_folder_of_an_agent_leads_nowhere_else() {
+    let mut room = Room::new(vec![part("Button", "Add", &["Press"])]);
+    let (folder, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (at, secret) = (folder.path(), outside.path().join("file"));
+    let press = json!({"name":"press","arguments":{"app":"Notes","target":"Add"}});
+    let ask = |name: &str| {
+        let mut file = File::create(at.join(name)).unwrap();
+        file.lock().unwrap();
+        let text = json!({"verb":press,"locked":true}).to_string();
+        file.write_all(text.as_bytes()).unwrap();
+        file
+    };
+    let link = |from: &Path, to: &str| std::os::unix::fs::symlink(from, at.join(to)).unwrap();
+    // An answer goes neither through a link nor onto what a link names.
+    let _waits = [ask("a.ask"), ask("b.ask")];
+    link(&secret, "a.new");
+    link(&secret, "b.answer");
+    // What is no file is not read, and what is no request does nothing.
+    let other = outside.path().join("c");
+    fs::write(&other, json!({"verb":press,"locked":false}).to_string()).unwrap();
+    link(&other, "c.ask");
+    let pipe = std::process::Command::new("mkfifo")
+        .arg(at.join("d.ask"))
+        .status();
+    assert!(pipe.unwrap().success());
+    fs::write(at.join("e.ask"), "{}").unwrap();
+    // Whoever asked this one is gone, so nobody would read what it did.
+    drop(ask("f.ask"));
+    folder::answer_all(&mut room.hands, at).unwrap();
+    assert_eq!(room.log(), ["Press Add"; 2]);
+    assert!(!secret.exists());
+    let read = |name: &str| fs::read_to_string(at.join(name)).unwrap();
+    assert!(read("b.answer").contains("\"done\":true"));
+    assert!(read("e.answer").contains("This is not a request"));
+    assert!(read("f.answer").contains("Nobody waits"));
+    assert!(!at.join("c.answer").exists() && !at.join("d.answer").exists());
 }
 
 #[test]
@@ -1483,6 +1583,45 @@ fn every_action_is_recorded_before_it_happens_and_failures_after() {
     room.log();
     assert!(room.press("Quit").is_err());
     assert_eq!(room.log(), [""; 0]);
+}
+
+#[test]
+fn playback_reports_only_observed_changes_without_window_text() {
+    let mut room = Room::new(vec![
+        part("Button", "Plain", &["Press"]),
+        part("Button", "Quit", &["Press"]),
+        part("PopUpButton", "Size", &["Press"]),
+        field("Name", "", ""),
+        text("private fixture window text"),
+    ]);
+    let dir = room.folder.path().join(".spool");
+    assert!(playback(&dir, true).is_empty());
+    let typed = "private fixture typed text";
+    let answer = room
+        .ask("type", json!({"app":"Notes","target":"Name","text":typed}))
+        .unwrap();
+    assert!(answer.contains(typed));
+    assert!(room.press("Plain").unwrap().contains("Nothing changed"));
+    assert!(room.press("Size").unwrap().starts_with("choices:"));
+    assert_eq!(room.press("Quit").unwrap(), "The app has quit.\n");
+    assert!(room.press("Quit").is_err());
+    let results: Vec<_> = playback(&dir, true)
+        .into_iter()
+        .filter(|event| event["event"] == "hands_result")
+        .map(|event| event["detail"].clone())
+        .collect();
+    assert_eq!(
+        results,
+        [
+            json!({"worker":"w","app":"Notes","did":"type","changed":true}),
+            json!({"worker":"w","app":"Notes","did":"press","changed":false}),
+            json!({"worker":"w","app":"Notes","did":"press","changed":true}),
+        ]
+    );
+    let raw = room.record();
+    assert!(!raw.contains(typed));
+    assert!(!raw.contains("private fixture window text"));
+    assert!(record(&dir).iter().all(|e| e["event"] == "hands"));
 }
 
 /// One person has one screen, whatever the project.
@@ -1566,6 +1705,21 @@ fn no_picture_shows_what_another_process_put_into_the_window() {
     assert_eq!(room.log(), ["picture 7"; 2]);
     let again = room.fails("picture", picture);
     assert_eq!((again, room.log()), (answer, vec![]));
+}
+
+#[test]
+fn a_stop_during_a_picture_discards_the_capture() {
+    let mut room = Room::new(vec![text("Ready")]);
+    let picture = json!({"app":"Notes"});
+    let image = room.folder.path().join(".spool/hands.png");
+    let stop = room.stop();
+    room.change(|app| {
+        app.meanwhile = Some(Box::new(move |_| fs::write(&stop, "").unwrap()));
+    });
+    let error = room.fails("picture", picture);
+    assert!(error.contains("stopped all hands"), "{error}");
+    assert!(!image.exists());
+    assert_eq!(room.log(), ["picture 7"]);
 }
 
 #[test]
@@ -1665,6 +1819,75 @@ fn a_name_counts_only_when_nothing_else_has_it() {
     let remove = at(&room.see(), "Remove");
     room.press(&remove).unwrap();
     assert_eq!(room.log(), ["Press Remove"]);
+}
+
+#[test]
+fn a_saved_path_checks_names_without_using_the_controls() {
+    let mut room = Room::new(vec![field("Name", "", "Fixture note"), button("Add")]);
+    let names = ["Name".into(), "Add".into(), "Name".into()];
+    assert_eq!(
+        room.hands.check_path("Notes", &names).unwrap(),
+        json!({"checked":3})
+    );
+    let logged = record(&room.folder.path().join(".spool"));
+    assert_eq!(logged.len(), 1);
+    assert_eq!(
+        logged[0]["detail"],
+        json!({"worker":"w","did":"check-path","app":"Notes"})
+    );
+    assert!(room.log().is_empty());
+}
+
+#[test]
+fn a_saved_path_refuses_unverifiable_names_without_returning_app_data() {
+    let mut disabled = button("Disabled");
+    disabled.disabled = true;
+    let mut room = Room::new(vec![
+        button("Add"),
+        disabled,
+        field("Duplicate", "", "Fixture note"),
+        field("Duplicate", "", "Other note"),
+        field("Secret", "SecureTextField", "Fixture secret"),
+    ]);
+    for name in ["Missing", "Disabled", "Duplicate", "Secret"] {
+        let why = room
+            .hands
+            .check_path("Notes", &["Add".into(), name.into()])
+            .unwrap_err();
+        assert_eq!(
+            why.to_string(),
+            "Step 2 does not name a unique, usable control in the current view."
+        );
+    }
+    assert!(room.hands.check_path("Notes", &[]).is_err());
+    for name in [" ", "@r1234"] {
+        let why = room.hands.check_path("Notes", &[name.into()]).unwrap_err();
+        assert!(
+            why.to_string()
+                .contains("Step 1 needs an exact control name")
+        );
+    }
+    room.change(|app| app.cut = true);
+    assert!(room.hands.check_path("Notes", &["Add".into()]).is_err());
+    assert!(!room.record().contains("Fixture"));
+    assert!(room.log().is_empty());
+}
+
+#[test]
+fn a_saved_path_does_not_open_a_closed_app_or_return_after_a_stop() {
+    let mut room = Room::new(vec![button("Add")]);
+    let names = ["Add".into()];
+    room.change(|app| app.running = false);
+    let why = room.hands.check_path("Notes", &names).unwrap_err();
+    assert!(why.to_string().contains("Open it first"));
+    let stop = room.stop();
+    room.change(|app| {
+        app.running = true;
+        app.stop = Some(stop);
+    });
+    let why = room.hands.check_path("Notes", &names).unwrap_err();
+    assert!(why.to_string().contains("operator stopped all hands"));
+    assert!(room.log().is_empty());
 }
 
 #[test]

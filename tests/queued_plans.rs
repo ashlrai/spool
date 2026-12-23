@@ -69,6 +69,15 @@ if '--probe' not in sys.argv:
         text
     }
 
+    /// What it says to whoever asks for something that does not work.
+    fn refused(&self, args: &[&str]) -> String {
+        let mut spool = Command::new(env!("CARGO_BIN_EXE_spool"));
+        let out = spool.current_dir(self.root()).arg("queue").args(args);
+        let out = out.output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?} {out:?}");
+        String::from_utf8(out.stderr).unwrap()
+    }
+
     fn run(&self, args: &[&str]) -> Value {
         serde_json::from_str(&self.invoke(args, 0)).unwrap()
     }
@@ -289,6 +298,13 @@ fn cancellation_and_input_drift_cannot_create_work() {
     d.enqueue("cancel", false);
     d.enqueue("drift", false);
     d.run(&["cancel-plan", "cancel"]);
+    let none = d.refused(&["cancel-plan", "other"]);
+    assert!(none.contains("there is no plan called other. `spool queue status` lists them"));
+    let drift = ["advance", "drift/plan.json", "--id", "drift", "--patch"];
+    let early = d.refused(&drift);
+    assert!(early.contains("drift has no result yet"), "{early}");
+    let step = d.refused(&drift[..4]);
+    assert!(step.contains("drift was given to the queue"), "{step}");
     fs::write(d.root().join("drift/solution.py"), "PRIVATE_CHANGED\n").unwrap();
     d.invoke(
         &["advance", "drift/plan.json", "--id", "drift", "--enqueue"],
@@ -686,7 +702,7 @@ fn completed_plans_leave_the_open_index_so_work_scans_only_active_plans() {
         assert_eq!(d.run(&["cancel-plan", id])["status"], "cancelled");
     }
     let open_count = || {
-        fs::read_dir(d.root().join(".spool/queue/registered/open"))
+        fs::read_dir(d.root().join(".spool/queue/registered/open-v2"))
             .unwrap()
             .count()
     };
@@ -694,5 +710,241 @@ fn completed_plans_leave_the_open_index_so_work_scans_only_active_plans() {
     let report = d.run(&["work"]);
     verified(&report, "p10");
     assert_eq!(open_count(), 0);
+    assert_eq!(d.calls(), 2);
+}
+
+#[test]
+fn the_first_indexed_registration_keeps_earlier_plans_open() {
+    let d = Shift::new(&["old", "new"]);
+    d.enqueue("old", false);
+    // A queue from before the index has registrations but no open directory.
+    fs::remove_dir_all(d.root().join(".spool/queue/registered/open-v2")).unwrap();
+    d.enqueue("new", false);
+    let report = d.run(&["work", "--all-in"]);
+    verified(&report, "old");
+    verified(&report, "new");
+    assert_eq!(d.calls(), 4);
+}
+
+#[test]
+fn a_partial_index_from_an_earlier_build_cannot_hide_a_plan() {
+    let d = Shift::new(&["old", "new"]);
+    d.enqueue("old", false);
+    d.enqueue("new", false);
+    // The faulty build listed only the plan that made it create the index.
+    let registered = d.root().join(".spool/queue/registered");
+    for index in ["open", "open-v2"] {
+        let _ = fs::remove_dir_all(registered.join(index));
+    }
+    fs::create_dir(registered.join("open")).unwrap();
+    fs::write(registered.join("open/new"), "").unwrap();
+    let report = d.run(&["work", "--all-in"]);
+    verified(&report, "old");
+    verified(&report, "new");
+    assert_eq!(d.calls(), 4);
+}
+
+#[test]
+fn work_retracts_the_blocked_child_of_a_damaged_registration() {
+    let d = Shift::blocked();
+    let file = d.root().join(".spool/queue/registered/fix.json");
+    fs::write(&file, "{\"id\":").unwrap();
+    // The child still lacks permission, so it never reaches a claim.
+    let report = d.run(&["work"]);
+    assert_eq!(report["plans"]["fix"]["status"], "invalid");
+    assert_eq!(report["counts"], json!({"cancelled":1}));
+    // The damaged file is kept as it was found.
+    assert_eq!(fs::read_to_string(file).unwrap(), "{\"id\":");
+    assert!(
+        !d.root()
+            .join(".spool/queue/registered/open-v2/fix")
+            .exists()
+    );
+    d.remains_cancelled("invalid");
+}
+
+#[test]
+fn cancelling_a_plan_with_a_dangling_symlink_registration_retracts_its_child() {
+    let d = Shift::blocked();
+    let file = d.root().join(".spool/queue/registered/fix.json");
+    fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink("missing", &file).unwrap();
+    assert_eq!(d.run(&["cancel-plan", "fix"])["status"], "invalid");
+    assert_eq!(d.run(&["status", "seq-fix-1"])["status"], "cancelled");
+    // The damaged entry is kept as it was found.
+    assert!(file.symlink_metadata().unwrap().file_type().is_symlink());
+    assert!(
+        !d.root()
+            .join(".spool/queue/registered/open-v2/fix")
+            .exists()
+    );
+    d.remains_cancelled("invalid");
+}
+
+#[test]
+fn registration_explains_how_to_recover_from_an_unrecorded_job() {
+    let d = Shift::new(&["fix"]);
+    fs::create_dir_all(d.root().join(".spool/queue/jobs/seq-fix-1")).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(d.root())
+        .args([
+            "queue",
+            "advance",
+            "fix/plan.json",
+            "--id",
+            "fix",
+            "--enqueue",
+        ])
+        .output()
+        .unwrap();
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(2), "{error}");
+    assert!(
+        error.contains("unrecorded job seq-fix-1 blocks registration"),
+        "{error}"
+    );
+    assert!(
+        error.contains("register again with a different --id"),
+        "{error}"
+    );
+}
+
+#[test]
+fn drifted_plan_leaves_the_open_index_when_claim_invalidates_it() {
+    let d = Shift::blocked();
+    let path = d.root().join("fix/solution.py");
+    let original = fs::read_to_string(&path).unwrap();
+    fs::write(path, format!("{original}# PRIVATE_CHANGED\n")).unwrap();
+    let open_count = || {
+        fs::read_dir(d.root().join(".spool/queue/registered/open-v2"))
+            .unwrap()
+            .count()
+    };
+    assert_eq!(open_count(), 1);
+    let report = d.run(&["work", "--allow", "subscription"]);
+    assert_eq!(report["counts"], json!({"cancelled":1}));
+    assert_eq!(report["plans"]["fix"]["status"], "invalid");
+    assert_eq!(open_count(), 0);
+    assert_eq!(d.calls(), 0);
+}
+
+#[test]
+fn a_symlinked_open_index_cannot_change_another_file() {
+    let d = Shift::new(&["fix", "other"]);
+    d.enqueue("fix", false);
+    d.enqueue("other", false);
+    let open = d.root().join(".spool/queue/registered/open-v2");
+    let outside = d.root().join("outside");
+    fs::create_dir(&outside).unwrap();
+    // One plan name is present, so following the link would hide the other plan
+    // and then unlink this file when that plan finished.
+    fs::write(outside.join("fix"), "PRIVATE_OUTSIDE").unwrap();
+    fs::remove_dir_all(&open).unwrap();
+    std::os::unix::fs::symlink(&outside, &open).unwrap();
+    let report = d.run(&["work", "--all-in"]);
+    verified(&report, "fix");
+    verified(&report, "other");
+    assert_eq!(
+        fs::read_to_string(outside.join("fix")).unwrap(),
+        "PRIVATE_OUTSIDE"
+    );
+    assert_eq!(d.calls(), 4);
+
+    let again = Shift::new(&["old", "new"]);
+    again.enqueue("old", false);
+    let open = again.root().join(".spool/queue/registered/open-v2");
+    let outside = again.root().join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("kept"), "PRIVATE_OUTSIDE").unwrap();
+    fs::remove_dir_all(&open).unwrap();
+    std::os::unix::fs::symlink(&outside, &open).unwrap();
+    again.enqueue("new", false);
+    assert!(open.symlink_metadata().unwrap().is_dir());
+    assert!(!outside.join("new").exists());
+    assert_eq!(
+        fs::read_to_string(outside.join("kept")).unwrap(),
+        "PRIVATE_OUTSIDE"
+    );
+}
+
+#[test]
+fn rebuilding_the_open_index_skips_completed_plans() {
+    let plans: Vec<String> = (0..11).map(|i| format!("p{i}")).collect();
+    let refs: Vec<&str> = plans.iter().map(String::as_str).collect();
+    let d = Shift::new(&refs);
+    for id in &refs[..10] {
+        d.enqueue(id, false);
+        d.edit(&format!(".spool/queue/registered/{id}.json"), |t| {
+            t["progress"]["status"] = json!("verified");
+        });
+    }
+    // Simulate a queue from before the open index existed.
+    fs::remove_dir_all(d.root().join(".spool/queue/registered/open-v2")).unwrap();
+    d.enqueue("p10", false);
+    let open: Vec<String> = fs::read_dir(d.root().join(".spool/queue/registered/open-v2"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(open, vec!["p10"]);
+    let next = d.run(&["work"]);
+    verified(&next, "p10");
+}
+
+#[test]
+fn rebuilding_the_open_index_clears_a_leftover_staging_directory() {
+    let d = Shift::new(&["old", "new"]);
+    d.enqueue("old", false);
+    d.edit(".spool/queue/registered/old.json", |t| {
+        t["progress"]["status"] = json!("verified");
+    });
+    let registered = d.root().join(".spool/queue/registered");
+    fs::remove_dir_all(registered.join("open-v2")).unwrap();
+    // Reproduce a crash after staging an entry, before renaming open-v2.next into place.
+    let staging = registered.join("open-v2.next");
+    fs::create_dir(&staging).unwrap();
+    fs::write(staging.join("old"), b"").unwrap();
+    d.enqueue("new", false);
+    let open: Vec<String> = fs::read_dir(registered.join("open-v2"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(open, vec!["new"]);
+    verified(&d.run(&["work"]), "new");
+}
+
+#[test]
+fn an_unreadable_registration_does_not_authorize_a_manual_producer() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = Shift::new(&["fix"]);
+    d.enqueue("fix", false);
+    verified(&d.run(&["work"]), "fix");
+    // The registration is there, but its directory can no longer be searched.
+    let registered = d.root().join(".spool/queue/registered");
+    let mode = fs::metadata(&registered).unwrap().permissions();
+    fs::set_permissions(&registered, fs::Permissions::from_mode(0o600)).unwrap();
+    // Root is not held back by a missing permission.
+    if registered.join("fix.json").symlink_metadata().is_ok() {
+        fs::set_permissions(&registered, mode).unwrap();
+        return;
+    }
+    // The producer stops with the error instead of acting on an unread plan.
+    d.invoke(&["advance", "fix/plan.json", "--id", "fix", "--patch"], 2);
+    fs::set_permissions(&registered, mode).unwrap();
+    assert_eq!(d.calls(), 2);
+    // Once readable, the same producer is allowed as before.
+    let patch = d.invoke(&["advance", "fix/plan.json", "--id", "fix", "--patch"], 0);
+    assert!(patch.contains("+    return sum(costs) <= limit"));
+}
+
+#[test]
+fn work_removes_an_orphan_marker_left_by_an_interrupted_registration() {
+    let d = Shift::new(&["fix"]);
+    d.enqueue("fix", false);
+    // Reproduce a crash after writing the open marker, before saving the ticket.
+    let marker = d.root().join(".spool/queue/registered/open-v2/orphan");
+    fs::write(&marker, b"").unwrap();
+    let report = d.run(&["work"]);
+    verified(&report, "fix");
+    assert!(!marker.exists());
     assert_eq!(d.calls(), 2);
 }

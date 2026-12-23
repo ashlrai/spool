@@ -111,28 +111,30 @@ impl Watch {
         let mut next = Instant::now();
         // What a sweep saw that did not help enough, or that it failed.
         let mut found = None;
+        // Another sweep was at work, so the next one waits for its time.
+        let mut busy = false;
         loop {
             let disk = read();
             let full = self.judge(disk.as_ref(), found.as_ref());
             if !full {
                 found = None;
+                busy = false;
             }
             known.take();
-            if Instant::now() >= next || full && found.is_none() {
+            if Instant::now() >= next || full && found.is_none() && !busy {
                 let began = Instant::now();
                 let look = tidy(&self.pool, &self.state, &self.host, disk.as_ref());
                 // Reading millions of files must not become the work itself.
                 next = Instant::now() + SWEEP.max(began.elapsed() * 10);
-                // With plenty of room there is nothing to settle before the next look.
-                if full || disk.as_ref().is_none_or(|disk| disk.need() > 0) {
-                    if look.as_ref().is_ok_and(|look| look.busy) {
-                        if !self.judge(read().as_ref(), found.as_ref()) {
-                            found = None;
-                        }
-                    } else {
-                        let takes = look.map(|look| look.takes());
-                        let still = self.judge(read().as_ref(), Some(&takes));
-                        found = still.then_some(takes);
+                // Settle a hold, and try a missing disk again after the sweep.
+                if full || disk.is_none() {
+                    busy = look.as_ref().is_ok_and(|look| look.busy);
+                    if !busy {
+                        found = Some(look.map(|look| look.takes()));
+                    }
+                    if !self.judge(read().as_ref(), found.as_ref()) {
+                        found = None;
+                        busy = false;
                     }
                 }
             }

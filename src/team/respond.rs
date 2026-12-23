@@ -19,9 +19,6 @@ pub(super) struct Options {
     /// Resume the exact frozen turn after a pause or interrupted local commit.
     #[arg(long)]
     pub(super) resume: bool,
-    /// Apply the usual repeated subscription return checks to this window.
-    #[arg(long, requires = "all_in", value_delimiter = ',')]
-    pub(super) rolling_return: Vec<String>,
     #[command(flatten)]
     pub(super) permissions: Permissions,
 }
@@ -89,9 +86,7 @@ impl Receipt {
 
 pub(super) fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     ensure!(opts.permissions.live, "team responses require --live");
-    let mut active = pool.clone();
-    crate::models::attach(&mut active, state)?;
-    dispatch(&active, state, opts, None)
+    dispatch(pool, state, opts, None)
 }
 
 fn found(path: &Path, valid: fn(&fs::Metadata) -> bool, problem: &str) -> Result<bool> {
@@ -249,7 +244,12 @@ pub(super) fn dispatch(
     }
     ensure!(
         opts.resume == has_turn,
-        "review the existing response and use --resume only for its original turn"
+        "{}",
+        if opts.resume {
+            "no saved team response to resume; omit --resume to start it"
+        } else {
+            "review the existing response and use --resume only for its original turn"
+        }
     );
     let _lease = crate::upkeep::using_tools(state)?;
     let mut initial_charges = Map::new();
@@ -274,7 +274,6 @@ pub(super) fn dispatch(
             resume: opts.resume,
             message: msg.text.clone(),
             permissions: opts.permissions,
-            rolling_return: opts.rolling_return,
         },
     );
     // Release an unsuccessful preflight only when no plan or reservation
@@ -324,6 +323,7 @@ fn deliver(
     // The team writer uses a nonblocking process lock. Queue sibling commits
     // here, without holding the writer lock across probes or model calls.
     static COMMIT: Mutex<()> = Mutex::new(());
+    let lockfile = state::directory(state, pool, false)?.join("team.lock");
     let _commit = COMMIT
         .lock()
         .map_err(|_| anyhow::anyhow!("mailbox writer interrupted"))?;
@@ -379,10 +379,13 @@ fn deliver(
         // Another process may briefly hold the mailbox. Wait only while the
         // edit has not begun and the mailbox is readable, so a changed
         // message or damaged state still fails at once.
-        if saved.is_err() && checked.is_some() && waits < 100 && get(pool, state).is_ok() {
-            waits += 1;
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            continue;
+        if saved.is_err() && checked.is_some() && waits < 100 {
+            let busy = lock(&lockfile).is_err();
+            if busy || get(pool, state).is_ok() {
+                waits += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                continue;
+            }
         }
         saved?;
         return Ok(result);

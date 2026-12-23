@@ -60,13 +60,36 @@ struct Inventory {
     sources: Map<Source>,
 }
 
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) static LABEL_PARSES: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+fn labels() -> &'static BTreeSet<&'static str> {
+    use std::sync::OnceLock;
+    static LABELS: OnceLock<BTreeSet<&'static str>> = OnceLock::new();
+    LABELS.get_or_init(|| {
+        #[cfg(test)]
+        LABEL_PARSES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let parsed: BTreeSet<&'static str> = SCRIPT
+            .split_once("LABELS = \"\"\"")
+            .and_then(|(_, rest)| rest.split_once("\"\"\""))
+            .map(|(ids, _)| ids.split_ascii_whitespace().collect())
+            .unwrap_or_default();
+        parsed
+    })
+}
+
+// The scanner and the receiver share one allowlist. In particular, do
+// not trust remote peers to redact arbitrary MCP names or local paths.
 fn service(id: &str) -> bool {
-    // The scanner and the receiver share one allowlist. In particular, do
-    // not trust remote peers to redact arbitrary MCP names or local paths.
-    SCRIPT
-        .split_once("LABELS = \"\"\"")
-        .and_then(|(_, s)| s.split_once("\"\"\""))
-        .is_some_and(|(ids, _)| ids.split_ascii_whitespace().any(|s| s == id))
+    labels().contains(id)
+}
+
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) fn known_connector(id: &str) -> bool {
+    service(id)
 }
 fn sdk(id: &str) -> bool {
     matches!(
@@ -245,7 +268,7 @@ pub fn observe(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -> Re
         let windows=group.windows.iter().chain(&r.windows).collect::<BTreeSet<_>>();
         Some((id.clone(),json!({"host":host,"enabled":!r.disabled,"kind":kind,"provider":provider,"group":r.group,
             "billing":group.billing,"probe":r.probe,"target":r.target,"capabilities":r.capabilities,"windows":windows,
-            "model":r.follow.as_ref().and_then(|t|t.active.as_ref()).map(|a| &a.model)})))
+            "model":r.argument(|a|a=="--model")})))
     }).collect();
     Ok(
         json!({"version":1,"as_of":now(),"pool_sha256":hash(pool)?,"machines":machines,"routes":routes}),

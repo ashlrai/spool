@@ -1,13 +1,11 @@
 //! When the queue reads the accounts again, and which of those readings it
 //! waits for.
 use super::*;
-use std::sync::Arc;
 
 /// Queue-only polling state. Deadlines wake a collector; only fresh, committed
 /// observations can authorize work. A failed poll consumes its wakeup too.
 #[derive(Default)]
 pub(crate) struct QueueMeters {
-    policy: Arc<Policy>,
     polled: Map<Instant>,
     resets: Map<u64>,
     spent: Map<u64>,
@@ -22,13 +20,6 @@ pub(crate) type Readers<'scope, 'env> = Vec<(
 )>;
 
 impl QueueMeters {
-    pub fn new(pool: &Pool, windows: &[String], rolling: &[String]) -> Result<Self> {
-        Ok(Self {
-            policy: Policy::configured(pool, windows, rolling)?.into(),
-            ..Self::default()
-        })
-    }
-
     pub fn refresh(
         &mut self,
         pool: &Pool,
@@ -52,6 +43,7 @@ impl QueueMeters {
         keys: &BTreeSet<&String>,
     ) -> Result<()> {
         let mut sources = self.due(pool, ledger, keys)?;
+        let resting = self.resting(pool, ledger, keys);
         sources.retain(|(name, _)| readers.iter().all(|(other, _)| other != name));
         let mut ended = Map::new();
         for i in (0..readers.len()).rev() {
@@ -70,16 +62,50 @@ impl QueueMeters {
                     false => ledger.usage.remaining(pool, id, at).is_err(),
                 })
         });
+        let known = |name: &String| {
+            let mut busy = readers
+                .iter()
+                .map(|r| r.0)
+                .chain(missing.iter().map(|s| s.0));
+            busy.any(|other| other == name)
+        };
+        let resting = resting
+            .into_iter()
+            .filter(|(name, _)| !known(name))
+            .collect::<Vec<_>>();
         let free = READERS.saturating_sub(readers.len());
-        for (name, c) in others.into_iter().take(free) {
+        for (name, c) in others.into_iter().chain(resting).take(free) {
             self.begin(name, c);
-            let policy = self.policy.clone();
-            readers.push((
-                name,
-                scope.spawn(move || poll(pool, state, name, c, &policy)),
-            ));
+            readers.push((name, scope.spawn(move || poll(pool, state, name, c))));
         }
         self.read(pool, state, ledger, missing, ended)
+    }
+
+    /// Sources of accounts that rest until a limit starts over. It can do so early, and
+    /// nobody would know without a look now and then.
+    fn resting<'a>(
+        &self,
+        pool: &'a Pool,
+        ledger: &Ledger,
+        keys: &BTreeSet<&String>,
+    ) -> Sources<'a> {
+        let at = now();
+        let rests = |id: &String| {
+            keys.iter().map(|key| &pool.resources[*key]).any(|r| {
+                ledger.paused_until(&r.group, at).is_some() && pool.limits(r).any(|w| w == id)
+            })
+        };
+        let due = |name: &String, c: &Collector| {
+            let doubted = c.windows.iter().any(|id| ledger.usage.doubted(id));
+            let wait = Duration::from_secs(if doubted { 60 } else { 600 });
+            self.polled
+                .get(name)
+                .is_none_or(|last| last.elapsed() >= wait)
+        };
+        let sources = pool.collectors.iter();
+        sources
+            .filter(|(name, c)| due(name, c) && c.windows.iter().any(rests))
+            .collect()
     }
 
     /// What is spent from here on needs another reading.
@@ -160,7 +186,6 @@ impl QueueMeters {
                 c.windows.iter().any(|id| {
                     needed.contains(id)
                         && (due
-                            || self.policy.due(ledger, id, at)
                             || self.dirty.contains(id)
                             || self.resets.get(id).is_some_and(|reset| *reset <= at))
                 })
@@ -177,7 +202,7 @@ impl QueueMeters {
         mut results: Map<Polled>,
     ) -> Result<()> {
         sources.iter().for_each(|(name, c)| self.begin(name, c));
-        results.extend(collect(pool, state, sources, &self.policy)?);
+        results.extend(collect(pool, state, sources)?);
         if results.is_empty() {
             return Ok(());
         }
@@ -195,6 +220,50 @@ impl QueueMeters {
                 }
             }
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_account_that_rests_is_read_every_ten_minutes_or_a_minute_after_a_doubt() -> Result<()> {
+        let pool: Pool = serde_json::from_value(json!({
+            "version": 1, "default": "run",
+            "windows": {"week": {"kind": "observed", "limit": 100, "max_age_seconds": 900}},
+            "groups": {"plan": {"slots": 1, "billing": "subscription", "windows": ["week"]}},
+            "resources": {
+                "a": {"group": "plan", "units": 1, "command": ["a"], "context_bytes": 1},
+            },
+            "collectors": {"page": {"command": ["read"], "windows": ["week"]}},
+            "actions": {"run": {"writer": "a"}},
+        }))?;
+        pool.validate()?;
+        let key = "a".to_owned();
+        let keys = BTreeSet::from([&key]);
+        let (at, end) = (now(), now() + 86_400);
+        let mut ledger = Ledger::default();
+        ledger.usage.observe(&pool, "week", 0, end, at - 60, at)?;
+        let mut meters = QueueMeters::default();
+        let mut read = |ledger: &Ledger, ago: Option<u64>| {
+            meters.polled.clear();
+            if let Some(ago) = ago.and_then(|s| Instant::now().checked_sub(Duration::from_secs(s)))
+            {
+                meters.polled.insert("page".into(), ago);
+            }
+            !meters.resting(&pool, ledger, &keys).is_empty()
+        };
+        assert!(!read(&ledger, None), "nothing rests yet");
+        ledger.pause_group(&pool, "a", Some(end), at);
+        assert!(read(&ledger, None));
+        assert!(!read(&ledger, Some(590)) && read(&ledger, Some(610)));
+        // It says something else than before, so another one follows soon.
+        let later = end + 86_400;
+        ledger.usage.observe(&pool, "week", 9000, later, at, at)?;
+        assert!(ledger.usage.doubted("week"));
+        assert!(!read(&ledger, Some(50)) && read(&ledger, Some(70)));
         Ok(())
     }
 }

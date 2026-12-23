@@ -16,6 +16,7 @@ import re
 import secrets
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tarfile
@@ -52,11 +53,11 @@ class SourceBuild:
     # kind of file that is new here stops the update of everybody who has an older one.
     ALLOWED = re.compile(
         r"(?:src/.*\.(?:rs|html|css|js|json|webmanifest)|adapters/.*\.(?:py|swift|mjs|js)|"
-        r"adapters/agents\.json|"
+        r"adapters/(?:agents|workbenches)\.json|"
         r"brand/spool-(?:mark\.svg|app-icon\.png)|"
         r"adapters/claude-usage/package(?:-lock)?\.json|bench/[^/]+\.py|bench/tasks/[^/]+\.json|"
         r"examples/(?:community/cases|discover/returns)\.json|docs/[^/]+\.md|CHANGELOG\.md|"
-        r"desktop/src/.*\.(?:ts|tsx|css|mjs|json)|desktop/public/.*\.(?:svg|txt)|"
+        r"desktop/[^/]+\.html|desktop/src/.*\.(?:ts|tsx|css|mjs|json)|desktop/public/.*\.(?:svg|txt)|"
         r"desktop/src-tauri/icons/(?:[^/]+\.png|Spool\.icon/Assets/[^/]+\.svg)|"
         r"desktop/src-tauri/(?:src|examples)/.*\.rs)"
     )
@@ -125,22 +126,37 @@ class SourceBuild:
             return files
         # Never ask a tar reader to materialize arbitrary filesystem objects.
         output.mkdir(mode=0o700)
-        for name, body in files.items():
-            file = output / name
-            file.parent.mkdir(parents=True, exist_ok=True)
-            with file.open("xb") as stream:
-                stream.write(body)
+        try:
+            dirs = {output}
+            for name, body in files.items():
+                file = output / name
+                parent = file.parent
+                if parent not in dirs:
+                    parent.mkdir(parents=True, exist_ok=True)
+                    while parent not in dirs:
+                        dirs.add(parent)
+                        parent = parent.parent
+                with file.open("xb") as stream:
+                    stream.write(body)
+        except BaseException:
+            shutil.rmtree(output, ignore_errors=True)
+            raise
 
     @classmethod
     def copy_cache(cls, source, dest, checksum=None, algorithm="sha256"):
         # Missing cross-platform optional dependencies are fine. npm ci and
         # cargo metadata must resolve the actual host with networking disabled.
-        if not source.exists():
+        try:
+            info = source.stat()
+        except FileNotFoundError:
             return
-        cls.check(source.resolve() == source and source.is_file()
-                  and source.stat().st_size <= 128 * 1024 * 1024, "unsafe_dependency_cache")
+        cls.check(source.resolve() == source and stat.S_ISREG(info.st_mode)
+                  and info.st_size <= 128 * 1024 * 1024, "unsafe_dependency_cache")
         dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, dest)
+        try:
+            shutil.copyfile(source, dest)
+        except FileNotFoundError:
+            return
         if checksum:
             digest = hashlib.new(algorithm)
             with dest.open("rb") as stream:
@@ -196,15 +212,18 @@ class SourceBuild:
         settings = fresh / registry / "index" / index / "config.json"
         settings.parent.mkdir(parents=True)
         settings.write_text('{"dl":"https://static.crates.io/crates","api":"https://crates.io"}')
+        copied = set()
         for (name, version), checksum in crates.items():
             file = registry / "cache" / index / f"{name}-{version}.crate"
             cls.copy_cache(home / file, fresh / file, checksum)
             key = name.lower()
+            if key in copied:
+                continue
+            copied.add(key)
             prefix = (str(len(key)) if len(key) <= 2 else f"3/{key[0]}" if len(key) == 3
                       else f"{key[:2]}/{key[2:4]}")
             meta = registry / "index" / index / ".cache" / prefix / key
-            if not (fresh / meta).exists():
-                cls.copy_cache(home / meta, fresh / meta)
+            cls.copy_cache(home / meta, fresh / meta)
 
     @staticmethod
     def run(root, env, args, reason, timeout=120):
@@ -217,14 +236,15 @@ class SourceBuild:
                 try:
                     if child.wait(timeout=timeout):
                         raise SourceError(reason)
-                except subprocess.TimeoutExpired:
-                    os.killpg(child.pid, signal.SIGKILL)
-                    raise SourceError("source_build_timeout")
-                except BaseException:
+                except BaseException as error:
                     # Ctrl-C does not reach a child in its own session.
-                    if child.poll() is None:
-                        os.killpg(child.pid, signal.SIGKILL)
+                    timed_out = isinstance(error, subprocess.TimeoutExpired)
+                    if timed_out or child.poll() is None:
+                        with suppress(ProcessLookupError):
+                            os.killpg(child.pid, signal.SIGKILL)
                         child.wait()
+                    if timed_out:
+                        raise SourceError("source_build_timeout")
                     raise
         except OSError as error:
             raise SourceError(reason) from error
@@ -261,6 +281,9 @@ class SourceBuild:
         except PermissionError as error:
             # A past sudo npm or cargo can leave files only root may read.
             raise SourceError("unsafe_dependency_cache") from error
+        except OSError as error:
+            # A full or failing disk can stop the copy into the fresh profile.
+            raise SourceError("source_build_failed") from error
         cls.run(desktop, env, ["npm", "ci", "--offline", "--ignore-scripts", "--no-fund", "--no-audit"],
                 "offline_npm_cache_required")
         for tree in (root, desktop / "src-tauri"):
@@ -316,11 +339,20 @@ class SourceBuild:
                 yield None
                 return
 
-            build = directory(parent, name)
-            target = base / name
-            info = os.fstat(build)
-            cls.check(os.path.samestat(info, target.lstat()), "unsafe_dependency_cache")
             try:
+                build = directory(parent, name)
+                target = base / name
+                info = os.fstat(build)
+            except OSError:
+                with suppress(OSError):
+                    os.rmdir(name, dir_fd=parent)
+                yield None
+                return
+            try:
+                same = False
+                with suppress(OSError):
+                    same = os.path.samestat(info, target.lstat())
+                cls.check(same, "unsafe_dependency_cache")
                 lease = os.open(".spool-build.json", os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                                 0o600, dir_fd=build)
                 stack.callback(os.close, lease)
@@ -332,11 +364,13 @@ class SourceBuild:
                     json.dump(receipt, out)
                     out.flush()
                     os.fsync(lease)
-            except OSError:
+            except BaseException as error:
                 # A cache without locks or free space is not suitable either.
                 shutil.rmtree(name, ignore_errors=True, dir_fd=parent)
-                yield None
-                return
+                if isinstance(error, OSError):
+                    yield None
+                    return
+                raise
             token = _BUILD_LEASE.set(lease)
             try:
                 yield target
@@ -385,11 +419,25 @@ class SourceBuild:
                 cls.run(root, env, [*python, "tests/platform_smoke.py", engine],
                         "source_smoke_failed", 300)
             package = checked / "Spool.app.zip"
-            cls.check(package.is_file() and not package.is_symlink()
+            cls.check(not checked.is_symlink() and package.is_file() and not package.is_symlink()
                       and package.stat().st_size <= 192 * 1024 * 1024, "invalid_app")
             with package.open("rb") as stream:
                 checksum = hashlib.file_digest(stream, "sha256").hexdigest()
-            cls.check((checked / "SHA256SUMS").read_text() == f"{checksum}  Spool.app.zip\n",
+            sums = checked / "SHA256SUMS"
+            cls.check(sums.is_file() and not sums.is_symlink()
+                      and sums.read_bytes() == f"{checksum}  Spool.app.zip\n".encode("ascii"),
                       "digest_mismatch")
-            shutil.copyfile(package, destination)
+            staged = destination.with_name(destination.name + "." + secrets.token_hex(16) + ".tmp")
+            try:
+                shutil.copyfile(package, staged)
+                with staged.open("rb") as stream:
+                    cls.check(hashlib.file_digest(stream, "sha256").hexdigest() == checksum,
+                              "digest_mismatch")
+                os.replace(staged, destination)
+            except OSError as error:
+                staged.unlink(missing_ok=True)
+                raise SourceError("source_build_failed") from error
+            except BaseException:
+                staged.unlink(missing_ok=True)
+                raise
             return checksum

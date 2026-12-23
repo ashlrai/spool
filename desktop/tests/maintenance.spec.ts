@@ -7,9 +7,6 @@ import type { Renewal } from '../src/Renewal'
 // Drive the shipped views at the Tauri boundary. No underlying command,
 // credential, provider, installation or real filesystem is accessible here.
 const pool='1'.repeat(64),approval='2'.repeat(64),gb=1024**3
-const cached={op:'models',refresh:false,qualify:false}
-const candidate='gpt-example-2'
-const qualify={op:'models',refresh:false,qualify:true,resource:'codex',expectModel:candidate}
 const button=(page:Page|Locator,name:string)=>page.getByRole('button',{name,exact:true})
 // With SPOOL_TEST_SHOTS set, keep a picture of the state for review.
 const shot=async(page:Page,name:string)=>{
@@ -20,24 +17,16 @@ const shot=async(page:Page,name:string)=>{
 function factory(){
   const now=Math.floor(Date.now()/1000)
   const workspace:Workspace={name:'Workshop',file:'/example/pool.json',token:'e'.repeat(64),
-    access:{trusted:true,allIn:true,rolling:[],autoRefresh:false,monitorCompute:false}}
+    access:{trusted:true,allIn:true,autoRefresh:false,monitorCompute:false}}
   const grant={free_slots:1,funded:1,paused:false,spend_by:null,next_hour:null,limiting_windows:[],limiting_groups:[]}
   const snapshot:Snapshot={pool_sha256:pool,as_of:now,all_in:true,live:false,status:'ok',message:'',next:'',pending_reservations:0,
-    model_sources:['codex'],recovery_windows:[],windows:{},collectors:{},disabled_workers:{},mix:{calls:{}},
+    windows:{},collectors:{},disabled_workers:{},mix:{calls:{}},
     groups:{openai:{active:0,slots:1,used:2,limit:10,billing:'subscription',windows:[],expires_at:null,paused_until:null}},
     workers:{codex:{group:'openai',billing:'subscription',remote:false,windows:[],state:'eligible',peer:null,blocked:null,probe:true,
-      model:'gpt-example-1',channel:'default',capabilities:['code'],context_bytes:8192,slot_limit:1,units:1,observation:null,funding:grant}},
+      model:'gpt-example-1',capabilities:['code'],context_bytes:8192,slot_limit:1,units:1,observation:null,funding:grant}},
     actions:{solo:{writer:'codex',readers:[]}},eligible_actions:{solo:grant},
     queue:{counts:{},all_counts:{},units:0,consumer_active:false,stopping:false,paused:false,other_pool_pending:0,unreadable:0,ready_plans:0,last_verified_at:null,jobs:[]}}
   const header={version:1,pool_sha256:pool,as_of:now}
-  const source={fresh:true,failed:true,attempted_at:now-60,observed_at:now-3600,
-    models:[{id:'gpt-example-1',channels:[]},{id:candidate,channels:['default']}]}
-  const track={source:'codex',channel:'default',disabled:false,model:'gpt-example-1',candidate,pending:true,
-    verified_run:'model-'+'3'.repeat(64),valid_until:now+82800,last_check:{at:now-2000,status:'verified',run:'model-'+'3'.repeat(64),model:'gpt-example-1'}}
-  const models={...header,sources:{codex:source},tracks:{codex:track},checks:{},release_checked_at:now,
-    release_fresh:true,release_failed:false,releases:{version:1,observed_at:now,providers:{
-      codex:{ids:['gpt-public-only'],ok:true},agy:{ids:['gemini-public'],ok:true},claude:{ids:['claude-public'],ok:true},
-      glm:{ids:['glm-public'],ok:true},grok:{ids:['grok-public'],ok:true}}}}
   const inventory=(current:string)=>({version:1,observed_at:now,platform:'macos',tools:{
     codex:{manager:'npm',current,available:'1.2.4',state:current==='1.2.4'?'current':'available',detail:'newer_release',observed_at:now},
     gemini:{manager:'none',current:null,available:null,state:'missing',detail:'not_found',observed_at:now}}})
@@ -46,7 +35,7 @@ function factory(){
       {id:'studio',has:'Worker 0.1.0',waits:null}]}
   const tools=['codex','gemini']
   const machines={local:inventory('1.2.3'),studio:inventory('1.2.4')}
-  const policy:Maintenance={models:false,qualify:false,integrations:false,cleanup:false,tools:['codex'],fleet:false,
+  const policy:Maintenance={integrations:false,cleanup:false,tools:['codex'],fleet:false,
     intervalHours:6,spoolCli:false,spoolDesktop:false,source:false}
   const sample=(offset:number):ComputeSample=>({version:1,platform:'macos',observed_at:now-offset,sample_ms:250,cpu_threads:8,
     cpu_busy_bps:offset?1200:4100,load_1m:2.5,ram_available_bytes:9*gb,ram_total_bytes:16*gb,compressed_bytes:gb,
@@ -66,7 +55,7 @@ function factory(){
   const compute={...header,machines:{local:machine,studio:{...machine,sample:sample(130),trend:[sample(130)],workers:[],fresh:false}} as Record<string,object>,
     spool:{cores_in_use:5,cores_allowed:6,cores_left:2,work_waits:true}}
   const calls:Operation[]=[]
-  const state={workspace,snapshot,models,spool,compute,calls,tools,machines,policy:policy as Maintenance|null,changed:false,maintenanceBusy:false,lost:false,last:null as unknown,
+  const state={workspace,snapshot,spool,compute,calls,tools,machines,policy:policy as Maintenance|null,maintenanceBusy:false,lost:false,last:null as unknown,
     halfDone:false,gone:false,foreign:'',answer:Promise.resolve() as Promise<unknown>,
     news:{checked_at:0,unread:0,findings:[],sources:[]} as News}
   function invoke(req:Operation){
@@ -77,26 +66,20 @@ function factory(){
         return state.gone?null:workspace
       case 'choose':return workspace
       case 'catalog':return {open:0,covered:0,challenges:[]}
+      case 'outside':return {on:false,sessions:[]}
       case 'menuBar':return true
+      case 'companion':return false
       case 'history':return {turns:[],unreadable:0}
       case 'snapshot':
         if(state.lost&&req.refresh)throw Error('Connection lost')
         return snapshot
-      case 'models':{
-        if(!req.qualify)return models
-        if(state.changed)throw Error('Model changed, review the current candidate')
-        track.model=candidate
-        track.pending=false
-        track.verified_run='model-'+'4'.repeat(64)
-        track.last_check={at:now,status:'verified',run:track.verified_run,model:candidate}
-        return {...models,checks:{codex:{status:'verified',run:track.verified_run,model:candidate,units:1}}}
-      }
+      case 'models':return {...header,offered:[],work:[]}
       case 'upkeep':{
         const p=state.policy
         return {...header,spool:state.spool,tools,machines,source_supported:true,maintaining:state.maintenanceBusy,
           authorized:!!p&&workspace.maintenance===approval,policy_sha256:p?approval:null,last:state.last,next_at:p?0:null,
           policy:p&&{version:1,pool_sha256:pool,hosts:p.fleet?['local','studio']:['local'],tools:p.tools,
-            models:p.models,qualify:p.qualify,integrations:p.integrations,cleanup:p.cleanup,news:p.news,news_readers:p.newsReaders,spool_cli:p.spoolCli,
+            integrations:p.integrations,cleanup:p.cleanup,news:p.news,news_readers:p.newsReaders,spool_cli:p.spoolCli,
             spool_desktop:p.spoolDesktop,source:p.source,interval_hours:p.intervalHours},
           checked:req.refresh?{...header,machines}:undefined}
       }
@@ -164,7 +147,7 @@ const test=base.extend<{fixture:ReturnType<typeof factory>['state']}>({
       // Spool itself needs no factory, so it takes any token.
       if(request.op!=='updateItself'&&token!==(['bootstrap','catalog','choose','restart','resumed'].includes(request.op)?'':state.workspace.token))violations.push('Wrong workspace')
       try{return invoke(request)}catch(e){
-        if(!state.lost&&!state.halfDone&&!state.foreign&&(!state.changed||request.op!=='models'||!request.qualify))violations.push(String(e))
+        if(!state.lost&&!state.halfDone&&!state.foreign)violations.push(String(e))
         throw e
       }
     })
@@ -180,79 +163,14 @@ const test=base.extend<{fixture:ReturnType<typeof factory>['state']}>({
   }
 })
 
-test('model checks bind a single reviewed channel candidate and leave public listings advisory',async({page,fixture})=>{
-  await page.goto('/')
-  await visit(page,'Models')
-  const review=button(page,'Check the new model of Codex')
-  await expect(review).toBeVisible()
-  expect(fixture.calls.filter(c=>c.op==='models')).toEqual([cached])
-  const channel=page.getByRole('article',{name:'Codex model channel'})
-  await expect(channel).toContainText('gpt-example-1')
-  await expect(channel).toContainText(candidate)
-  await expect(page.locator('.modelSources').first()).toContainText('Check failedRead 1h')
-  const news=page.locator('section').filter({has:page.getByRole('heading',{name:'What the makers announced'})})
-  await news.locator('summary').filter({hasText:'Codex'}).click()
-  await expect(news.getByText('gpt-public-only')).toBeVisible()
-  await expect(news.getByRole('button')).toHaveCount(0)
-  await button(page,'Check models').click()
-  await expect(review).toBeEnabled()
-  expect(fixture.calls.filter(c=>c.op==='models').at(-1)).toEqual({...cached,refresh:true})
-  await review.click()
-  await expect(channel).toContainText('up to one call (1 unit) of openai')
-  await expect(channel).toContainText('Check '+candidate+' with Codex?')
-  await button(page,'Cancel').click()
-  await expect(review).toBeFocused()
-  expect(fixture.calls.some(c=>c.op==='models'&&c.qualify)).toBe(false)
-  await review.click()
-  await button(page,'Start the check').click()
-  await expect(page.getByText('Codex: Passed, 1 unit')).toBeVisible()
-  await expect(channel).toContainText('New modelNone')
-  await expect(review).toHaveCount(0)
-  expect(fixture.calls.filter(c=>c.op==='models'&&c.qualify)).toEqual([qualify])
-})
-
-test('a changed candidate needs a new review, and so does a check that broke off',async({page,fixture})=>{
-  fixture.changed=true
-  await page.goto('/')
-  await visit(page,'Models')
-  const review=button(page,'Check the new model of Codex')
-  await review.click()
-  await button(page,'Start the check').click()
-  await expect(page.getByRole('alert')).toContainText('Model changed')
-  await expect(review).toBeDisabled()
-  const check={status:'started' as const,model:candidate,at:fixture.models.as_of,run:'model-'+'5'.repeat(64)}
-  fixture.models.tracks.codex.last_check=check
-  await button(page,'Read again').click()
-  await expect(page.getByText('This check has started and not ended yet.')).toBeVisible()
-  fixture.models.tracks.codex.last_check={...check,status:'uncertain'}
-  await visit(page,'Queue')
-  await visit(page,'Models')
-  await expect(page.getByText('This check broke off, and its agent may still work.')).toBeVisible()
-  await expect(review).toHaveCount(0)
-  // No agent works longer than an hour.
-  fixture.models.tracks.codex.last_check={...check,status:'uncertain',at:check.at-3700}
-  await visit(page,'Queue')
-  await visit(page,'Models')
-  await expect(page.getByText('It did not pass. Read its run before you try again in a terminal.')).toBeVisible()
-  await expect(review).toHaveCount(0)
-  expect(fixture.calls.filter(c=>c.op==='models'&&c.qualify)).toEqual([qualify])
-})
-
-test('local access and expired catalogs block live qualification',async({page,fixture})=>{
+test('without all-in, upkeep stays on this computer',async({page,fixture})=>{
   fixture.workspace.access.allIn=false
   fixture.snapshot.all_in=false
   await page.goto('/')
-  await visit(page,'Models')
-  await expect(button(page,'A check needs all-in')).toBeVisible()
-  await expect(button(page,'Check the new model of Codex')).toHaveCount(0)
-  fixture.models.sources.codex.observed_at-=86400
-  await button(page,'Check models').click()
-  await expect(page.getByText('The list of its account is too old. Check models first.')).toBeVisible()
   await visit(page,'Updates')
   await button(page,'Review scope').click()
   await expect(page.getByRole('checkbox',{name:/Include connected/})).toBeDisabled()
-  await expect(page.getByRole('checkbox',{name:/Qualify new models/})).toBeDisabled()
-  expect(fixture.calls.some(c=>c.op==='models'&&c.qualify||c.op==='maintain'||c.op==='maintenance')).toBe(false)
+  expect(fixture.calls.some(c=>c.op==='maintain'||c.op==='maintenance')).toBe(false)
 })
 
 test('a note starts under the name it belongs to',async({page,fixture:_})=>{
@@ -263,11 +181,9 @@ test('a note starts under the name it belongs to',async({page,fixture:_})=>{
     return words.getBoundingClientRect().left
   })
   await page.goto('/')
-  for(const [name,css] of [['Models','.modelWorker'],['Updates','.upTable td']]){
-    await visit(page,name)
-    const cell=page.locator(css).first()
-    expect(Math.abs(await left(cell)-await left(cell.locator('small')))).toBeLessThan(1)
-  }
+  await visit(page,'Updates')
+  const cell=page.locator('.upTable td').first()
+  expect(Math.abs(await left(cell)-await left(cell.locator('small')))).toBeLessThan(1)
 })
 
 test('saved policy needs local approval before idle maintenance, and approval can be revoked',async({page,fixture})=>{
@@ -296,7 +212,7 @@ test('saved policy needs local approval before idle maintenance, and approval ca
   await button(page,'Approve maintenance').click()
   await expect(page.getByText('Approved on this device')).toBeVisible()
   expect(fixture.calls.filter(c=>c.op==='maintenance')).toEqual([{op:'maintenance',policy:{
-    tools:['codex'],fleet:true,cleanup:true,news:true,newsReaders:['codex'],keepImprove:false,models:false,qualify:false,integrations:false,
+    tools:['codex'],fleet:true,cleanup:true,news:true,newsReaders:['codex'],keepImprove:false,integrations:false,
     source:true,spoolCli:true,spoolDesktop:true,intervalHours:12}}])
   await button(page,'Run maintenance').click()
   await expect(page.getByText('Deferred until the queue has stopped and every agent call has ended.')).toBeVisible()
@@ -738,18 +654,18 @@ test('each state of a job says what it means and what to do',async({page,fixture
   const {snapshot:s,snapshot:{queue}}=fixture
   const job=(id:string,status:string,more:Partial<Job>={}):Job=>({id,run:'q-'+id,priority:0,status,action:null,writer:null,handoffs:0,units:0,
     submitted_ns:0,updated_at:s.as_of,pending:false,binding:null,candidate_sha256:null,evidence_recorded:false,learned:false,reason:null,pool_sha256:pool,...more})
-  queue.jobs=[job('next','queued'),job('later','queued',{why:'studio gets this job, and it should have room in about 4 minutes.'}),
+  queue.jobs=[job('next','queued',{pool_sha256:'9'.repeat(64)}),job('later','queued',{why:'studio gets this job, and it should have room in about 4 minutes.'}),
     job('no-room','paused',{reason:'waiting_for_capacity'}),job('nobody','blocked',{reason:'no_eligible_route',why:'Nobody can take this job now.\n  local: no free slots'}),job('no-space','blocked',{reason:'disk_full'}),
     job('no-sign-in','blocked',{reason:'signed_out'}),
     job('odd-check','held',{reason:'execution_error'}),job('cut-off','interrupted'),job('no-luck','failed'),job('done','verified',{why:'Only local can start this job now.'}),
-    job('left','queued',{pool_sha256:'9'.repeat(64)}),job('old','verified',{pool_sha256:'9'.repeat(64)})]
+    job('left','queued',{pool_sha256:'9'.repeat(64),plan:'steps'}),job('old','verified',{pool_sha256:'9'.repeat(64)})]
   queue.counts={queued:2,paused:1,blocked:3,held:1,interrupted:1,failed:1,verified:1}
   queue.other_pool_pending=1
   await page.goto('/')
   await visit(page,'Work queue')
   const rows=page.locator('table.jobs tbody tr'), row=(id:string)=>rows.filter({has:page.getByRole('button',{name:id,exact:true})})
   await expect(page.locator('.intro p')).toHaveText(['The queue is not running','7 jobs wait for it.'])
-  for(const [id,why] of [['odd-check','The check itself broke. Repair it, then try again.'],['left','The pool changed after it was added, so nobody takes it.']])await expect(row(id)).toContainText(why)
+  for(const [id,why] of [['odd-check','The check itself broke. Repair it, then try again.'],['left','It was approved for the pool as it was, so nobody takes it.']])await expect(row(id)).toContainText(why)
   // Those that wait stand under what they wait for, and all of it is a word away.
   for(const [id,on,why] of [['next','until the queue runs','It starts when you run the queue.'],['later','until the queue runs','It starts when you run the queue.'],['no-room','for room on an account','No account has room for it now.'],
     ['nobody','for an agent that may do this work','No agent may or can take it now.'],['no-space','for space on a computer','The computers that could take it have no space left.'],
@@ -770,7 +686,7 @@ test('each state of a job says what it means and what to do',async({page,fixture
   // The sheet also says what to do, and offers it.
   const sheet=page.getByRole('dialog')
   for(const [id,then,...offers] of [['next','It starts when you run the queue.','Cancel job','Run queue'],['no-room','It goes on when you run the queue.','Cancel job','Run queue'],
-    ['odd-check','Repair it, then try again.','Try again','Cancel job'],['left','Cancel it, and add it again if you still want it.','Cancel job'],
+    ['odd-check','Repair it, then try again.','Try again','Cancel job'],['left','Cancel it, and approve it again if you still want it.','Cancel job'],
     ['no-luck','Read its trace, then add it again with a clearer goal or a larger budget.']]){
     await row(id).getByRole('button').click()
     await expect(sheet.locator('.hint')).toContainText(then)
@@ -837,7 +753,7 @@ test('the queue can go on until somebody stops it',async({page,fixture})=>{
   queue.consumer_active=false
   // It keeps the access that it started with.
   await page.getByRole('button',{name:/^Spending mode/}).click()
-  await expect(page.getByRole('group',{name:'Spending mode'})).toContainText('Stop the queue before switching.')
+  await expect(page.getByRole('group',{name:'Spending mode'})).toContainText('Stop the queue before switching to or from local only.')
   await expect(page.getByRole('button',{name:/^Local only/})).toBeDisabled()
   await button(page,'More settings').click()
   for(const name of [/^Trust this pool/,/^All-in mode/])await expect(sheet.getByRole('checkbox',{name})).toBeDisabled()
@@ -858,7 +774,7 @@ test('a maintenance receipt tells what was freed, and an older one does not gues
     lab:{scan_failed:true},old:{state:'applied',reclaimed_bytes:gb}}}
   await page.goto('/')
   await visit(page,'Updates')
-  await page.getByText(/Last run · 3 results/).click()
+  await page.getByText(/Last run, 3 results/).click()
   for(const text of ['1 GiB freed','Nothing to clean','Cleaning unavailable'])await expect(page.getByText(text)).toBeVisible()
 })
 
@@ -867,10 +783,10 @@ test('untrusted factories cannot inspect, qualify, maintain or clean machines',a
   fixture.workspace.access.allIn=false
   fixture.snapshot.all_in=false
   await page.goto('/')
-  for(const name of ['Models','Updates','Compute']){
+  for(const name of ['Updates','Compute']){
     await visit(page,name)
     await expect(page.getByRole('heading',{name,level:1})).toBeVisible()
     await expect(page.getByRole('main').getByRole('button',{name:'Review access'})).toBeVisible()
   }
-  expect(fixture.calls.filter(c=>!['bootstrap','catalog','snapshot'].includes(c.op))).toEqual([])
+  expect(fixture.calls.filter(c=>!['bootstrap','catalog','snapshot','outside'].includes(c.op))).toEqual([])
 })

@@ -2,8 +2,6 @@
 """Read Devin CLI account capabilities and model cost tiers, never prompts.
 
     python3 -I -S devin_inventory.py
-    python3 -I -S devin_inventory.py --channels
-    python3 -I -S devin_inventory.py --channels --devin-preview UID
 
 Only the current, signed-in CLI is consulted. Team names, memberships, email
 addresses, raw CLI output, and descriptions never enter the returned data.
@@ -32,10 +30,11 @@ PRICE = {"Free": "free", "Low cost": "low", "Med cost": "medium", "High cost": "
 PLANS = {"max", "pro", "free", "teams", "team", "enterprise", "trial"}
 INCLUDED_PLANS = {"max", "pro", "team", "teams"}
 SWE = re.compile(r"swe-(\d{1,3})(?:-(\d{1,3}))?(-flash)?(?:-(low|medium|high|xhigh|max))?")
+SWE_FAMILY = re.compile(r"swe(?:-flash)?(?:-(?:low|medium|high|xhigh|max))?")
 
 
-class PlanError(ValueError):
-    """The plan cannot include a model. The message holds no raw CLI output."""
+class MissingCLI(ValueError):
+    pass
 
 
 def require(ok):
@@ -48,7 +47,7 @@ def unique(pairs):
 
 
 def parse_plan(text):
-    plain = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text)
+    plain = re.sub(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))", "", text)
     lines = plain.splitlines()
     # A cached plan name can remain in an expired or signed-out status.
     # Count malformed and duplicate Plan lines as conflicting evidence too.
@@ -58,7 +57,7 @@ def parse_plan(text):
         if re.match(r"\s*plan\s*:", line, re.I)
     ]
     positive = any(
-        re.match(r"[ \t✓✔]*(?:status:[ \t]*)?(?:signed|logged) in\b", line, re.I)
+        re.match(r"[ \t✓✔]*(?:status:[ \t✓✔]*)?(?:signed|logged) in\b", line, re.I)
         for line in lines
     )
     negative = re.search(
@@ -79,36 +78,32 @@ def included(plan, uid, tier):
 
 
 def project(raw, plan):
-    data = json.loads(raw, object_pairs_hook=unique)
-    require(isinstance(data, dict) and "families" in data)
-    families = data["families"]
-    require(isinstance(families, list) and 0 < len(families) <= 256)
+    def field(obj, key, kind):
+        value = obj.get(key) if isinstance(obj, dict) else None
+        require(isinstance(value, kind))
+        return value
+
+    families = field(json.loads(raw, object_pairs_hook=unique), "families", list)
+    require(0 < len(families) <= 256)
     rows, seen, ids, hidden = [], set(), set(), 0
     for f in families:
-        require(isinstance(f, dict) and "slug" in f and "variants" in f)
-        name, models = f["slug"], f["variants"]
-        require(isinstance(models, list) and len(models) <= 8192)
-        require(isinstance(name, str))
-        visible = NAME.fullmatch(name)
-        require(name not in seen)
+        name, models = field(f, "slug", str), field(f, "variants", list)
+        require(len(models) <= 8192 and name not in seen)
         seen.add(name)
+        visible = NAME.fullmatch(name)
         tiers = {}
         for item in models:
-            require(isinstance(item, dict) and "model_uid" in item)
-            uid = item["model_uid"]
-            require(isinstance(uid, str))
-            if not NAME.fullmatch(uid):
-                hidden += 1
-                continue
-            # Even a hidden family must not mask a conflicting paid variant.
-            require(uid not in ids and len(ids) < 8192)
-            ids.add(uid)
-            if not visible:
-                hidden += 1
-                continue
-            cost = item.get("cost_tier")
-            price = PRICE.get(cost, "unknown") if isinstance(cost, str) else "unknown"
-            tiers.setdefault(price, []).append(uid)
+            uid = field(item, "model_uid", str)
+            if NAME.fullmatch(uid):
+                # Even a hidden family must not mask a conflicting paid variant.
+                require(uid not in ids and len(ids) < 8192)
+                ids.add(uid)
+                if visible:
+                    cost = item.get("cost_tier")
+                    price = PRICE.get(cost, "unknown") if isinstance(cost, str) else "unknown"
+                    tiers.setdefault(price, []).append(uid)
+                    continue
+            hidden += 1
         if tiers:
             rows.append({"id": name, "tiers": tiers})
     require(rows and hidden <= 8192)
@@ -127,6 +122,11 @@ def preview_uid(uid):
 
 
 def eligible(report, uid, preview):
+    if preview is None:
+        if not included(report["plan"], uid, "free"):
+            return False
+    elif uid != preview or not preview_uid(uid) or report["plan"] not in INCLUDED_PLANS:
+        return False
     matches = [
         (family["id"], tier)
         for family in report["families"]
@@ -135,39 +135,7 @@ def eligible(report, uid, preview):
     ]
     if len(matches) != 1 or matches[0][1] != "free":
         return False
-    if preview is None:
-        return included(report["plan"], uid, "free")
-    return (
-        uid == preview
-        and preview_uid(uid)
-        and report["plan"] in INCLUDED_PLANS
-        and not re.match(r"swe(?:$|[._-])", matches[0][0])
-    )
-
-
-def channels(data, preview=None):
-    if preview is not None:
-        require(eligible(data, preview, preview))
-        return dict(
-            version=1,
-            observed_at=data["observed_at"],
-            models=[{"id": preview, "channels": ["preview"]}],
-        )
-    best = {}
-    for family in data["families"]:
-        for uid in family["tiers"].get("free", []):
-            if not included(data["plan"], uid, "free"):
-                continue
-            major, minor, flash, level = SWE.fullmatch(uid).groups()
-            channel = ("flash-" if flash else "swe-") + (level or "default")
-            value = (int(major), int(minor or 0), uid)
-            best[channel] = max(best.get(channel, value), value)
-    require(best)
-    return dict(
-        version=1,
-        observed_at=data["observed_at"],
-        models=[{"id": v[2], "channels": [k]} for k, v in sorted(best.items())],
-    )
+    return preview is None or not re.match(r"swe(?:$|[._-])", matches[0][0])
 
 
 def inventory(included_only=False):
@@ -179,14 +147,18 @@ def inventory(included_only=False):
         if entry and Path(entry).is_absolute()
     ]
     if os.name != "nt":
-        entries = [str(Path(home) / ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin", *entries]
+        entries = [*entries, str(Path(home) / ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin"]
     path = os.pathsep.join(entries)
     env = {"HOME": home, "PATH": path, "LC_ALL": "en_US.UTF-8", "NO_COLOR": "1"}
     if os.name == "nt":
-        env.update(USERPROFILE=home, SYSTEMROOT=os.environ["SYSTEMROOT"])
+        systemroot = os.getenv("SYSTEMROOT")
+        require(systemroot and Path(systemroot).is_absolute())
+        env.update(USERPROFILE=home, SYSTEMROOT=systemroot)
     name = "devin.exe" if os.name == "nt" else "devin"
     binary = shutil.which(name, path=path)
-    require(binary and Path(binary).is_absolute())
+    if not binary:
+        raise MissingCLI("Devin CLI not found; install it or add it to PATH and try again")
+    require(Path(binary).is_absolute())
     if os.name == "nt":
         require(binary.lower().endswith(".exe"))
     deadline = time.monotonic() + 20
@@ -206,31 +178,32 @@ def inventory(included_only=False):
                     stderr=subprocess.STDOUT if stderr else subprocess.DEVNULL,
                     timeout=remaining,
                 )
-                require(result.returncode == 0)
+                # An old version can end its help with an error. That is no reason to stop.
+                require(result.returncode == 0 or args == ("--help",))
                 f.seek(0)
                 raw = f.read(LIMIT + 1)
                 require(0 < len(raw) <= LIMIT)
                 return raw.decode("utf-8")
 
-        modern = "--process-model" in call("--help")
+        modern = "--process-model" in call("--help", stderr=True)
         mode = ["--process-model", "in-process"] if modern else []
         plan = parse_plan(call("auth", "status", *mode, stderr=True))
         # No catalog can make another plan eligible, so do not fetch one.
-        if included_only and plan not in INCLUDED_PLANS:
-            raise PlanError(
-                f"Devin plan is {plan}, not one of {', '.join(sorted(INCLUDED_PLANS))}; "
-                "run devin auth status, sign in with one of those plans and try again"
-            )
+        require(not included_only or plan in INCLUDED_PLANS)
         report = project(call("models", "list", "--format", "json", *mode), plan)
         return report, modern
 
 
 def newest(report, name):
     """The newest model of a family that Devin lists as free. A name without a version is one, such as swe-high."""
+    if not SWE_FAMILY.fullmatch(name):
+        return name
+    suffix = name[3:]
     free = (uid for family in report["families"] for uid in family["tiers"].get("free", []))
     swe = filter(None, map(SWE.fullmatch, free))
-    same = [m for m in swe if re.sub(r"(-\d{1,3}){1,2}", "", m[0], count=1) == name]
-    return max(same, key=lambda m: (int(m[1]), int(m[2] or 0)))[0] if same else name
+    same = (m for m in swe if (m[3] or "") + (f"-{m[4]}" if m[4] else "") == suffix)
+    best = max(same, key=lambda m: (int(m[1]), int(m[2] or 0)), default=None)
+    return best[0] if best else name
 
 
 def permit(uid, preview=None):
@@ -243,22 +216,11 @@ def permit(uid, preview=None):
 
 if __name__ == "__main__":
     try:
-        args = sys.argv[1:]
-        preview = None
-        if len(args) == 3 and args[:2] == ["--channels", "--devin-preview"]:
-            preview = args[2]
-            if not preview_uid(preview):
-                sys.exit(
-                    "Devin preview must be one exact model id, not an SWE, default, auto, or latest alias; "
-                    "run devin_inventory.py with no flags to list model ids by cost tier"
-                )
-        else:
-            require(args in ([], ["--channels"]))
-        report, _ = inventory(included_only=bool(args))
-        print(json.dumps(channels(report, preview) if args else report, separators=(",", ":")))
+        require(not sys.argv[1:])
+        print(json.dumps(inventory()[0], separators=(",", ":")))
     except (TimeoutError, subprocess.TimeoutExpired):
         sys.exit("Devin did not answer within 20 seconds; check the connection and try again")
-    except PlanError as error:
-        sys.exit(str(error))
+    except MissingCLI as err:
+        sys.exit(str(err))
     except Exception:
         sys.exit("Devin inventory unavailable")

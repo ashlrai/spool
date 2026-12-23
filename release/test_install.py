@@ -220,7 +220,7 @@ class UpdateTests(unittest.TestCase):
         self.assertFalse(self.calls)
         self.assertEqual(list(self.home.iterdir()), [])
 
-    def test_linux_host_requires_glibc_and_a_supported_cpu(self):
+    def test_linux_cli_accepts_supported_cpu_but_desktop_requires_glibc(self):
         with patch.object(updater.platform, "system", return_value="Linux"):
             for machine, expected in (("x86_64", updater.LINUX), ("AMD64", updater.LINUX),
                                       ("aarch64", updater.LINUX_ARM), ("arm64", updater.LINUX_ARM),
@@ -228,7 +228,8 @@ class UpdateTests(unittest.TestCase):
                 with self.subTest(machine=machine), patch.object(updater.platform, "machine", return_value=machine):
                     for libc in ("glibc", "musl", ""):
                         with patch.object(updater.platform, "libc_ver", return_value=(libc, "")):
-                            self.assertEqual(updater.host(), expected if libc == "glibc" else None)
+                            self.assertEqual(updater.host(), expected)
+                            self.assertEqual(updater.host("desktop"), expected if libc == "glibc" else None)
 
     def test_mac_reports_native_host_under_rosetta_and_fails_closed_on_unknowns(self):
         def query(name, result, size, _, __):
@@ -379,6 +380,38 @@ class UpdateTests(unittest.TestCase):
         with patch.object(updater.os, "fsync", side_effect=OSError("flush failed")):
             with self.assertRaisesRegex(OSError, "flush failed"):
                 updater.sync_file(asset)
+
+    def test_digest_reads_large_files_in_multi_mebibyte_chunks(self):
+        asset = self.home / "large-file"
+        asset.write_bytes(b"x" * (4 * updater.MIB) + b"y")
+        expected = sha(asset.read_bytes())
+        sizes = []
+        original = Path.open
+
+        class Reader:
+            def __init__(self, stream):
+                self.stream = stream
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                self.stream.close()
+                return False
+
+            def read(self, size=-1):
+                sizes.append(size)
+                return self.stream.read(size)
+
+        def observe(path, mode):
+            stream = original(path, mode)
+            if path == asset and mode == "rb":
+                return Reader(stream)
+            return stream
+
+        with patch.object(Path, "open", observe):
+            self.assertEqual(updater.digest(asset), expected)
+        self.assertEqual(len(sizes), 3)
 
     def test_adopt_standalone_then_upgrade_and_restore_local_identity(self):
         running = self.home / "local-engine"
@@ -1078,6 +1111,30 @@ class UpdateTests(unittest.TestCase):
                 self.app().run("install", self.tag)
             self.assertFalse(self.app().destination.exists())
 
+    def test_malformed_mac_info_plist_reports_invalid_app(self):
+        self.kind, self.target = "desktop", updater.MAC
+        for raw in (b"not a plist", plistlib.dumps(["not", "a", "dict"]),
+                    plistlib.dumps({"CFBundleShortVersionString": "1.0.0"})):
+            with self.subTest(raw=raw):
+                output = io.BytesIO()
+                with zipfile.ZipFile(output, "w") as app:
+                    app.writestr("Spool.app/Contents/Info.plist", raw)
+                    app.writestr("Spool.app/Contents/MacOS/spool",
+                                 native_binary(self.target, b"spool 1.0.0\n"))
+                    app.writestr("Spool.app/Contents/MacOS/spool-desktop",
+                                 native_binary(self.target, b"app v1.0.0"))
+                self.release("v1.0.0", output.getvalue())
+                with self.assertRaisesRegex(updater.Stop, "invalid_app"):
+                    self.app().run("stage", self.tag)
+                self.assertFalse(self.app().record.exists())
+
+    def test_corrupt_mac_archive_reports_invalid_app(self):
+        self.kind, self.target = "desktop", updater.MAC
+        self.release("v1.0.0", b"not a zip archive")
+        with self.assertRaisesRegex(updater.Stop, "invalid_app"):
+            self.app().run("stage", self.tag)
+        self.assertFalse(self.app().record.exists())
+
     def test_mac_package_cannot_install_files_that_other_users_could_change(self):
         self.kind, self.target = "desktop", updater.MAC
         def package(mode):
@@ -1433,6 +1490,158 @@ class UpdateTests(unittest.TestCase):
                     reply = updater.main()
         self.assertEqual(reply["status"], "error")
         self.assertNotIn("PRIVATE_RAW_DATA", json.dumps(reply))
+
+    def test_a_failed_update_is_retried_after_a_day_without_manual_intervention(self):
+        self.release("v1.1.0")
+        folder = self.home / ".local/bin"
+        folder.mkdir(parents=True)
+        path = folder / "spool"
+        path.write_bytes(native_binary(self.target, b"spool 1.0.0\n"))
+        path.chmod(0o700)
+        keeper = updater.Keeper(self.home, self.target)
+        keeper.load()
+        keeper.ends = 0
+        keeper.asked = False
+        keeper.data["latest"] = "1.1.0"
+        app = updater.Installer(self.home, "cli", self.target, "1.0.0", path)
+        updater.tree(self.home, app.base, create=True)
+        now = 100000 + 86400
+        old = {"version": "1.0.0", "to": "1.1.0", "since": 100000, "tries": 2,
+               "state": "failed", "reason": "interrupted"}
+        row = {"kind": "cli", "version": "1.0.0"}
+        keeper.plan(row, old, now)
+        with ExitStack() as patches:
+            patches.enter_context(patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.home / "config")}))
+            patches.enter_context(patch.object(keeper, "exact", return_value=True))
+            patches.enter_context(patch.object(app, "activate", return_value={"status": "installed"}))
+            result = keeper.renew(app, path, row, old, now)
+        self.assertEqual((result["state"], result["version"]), ("current", "1.1.0"))
+
+    def test_look_checks_factory_locks_at_most_once_across_places(self):
+        for folder in (self.home / ".local/share/spool/bin", self.home / ".local/bin"):
+            folder.mkdir(parents=True)
+            binary = folder / "spool"
+            binary.write_bytes(native_binary(self.target, b"spool 1.0.0\n"))
+            binary.chmod(0o700)
+        keeper = updater.Keeper(self.home, self.target)
+        with patch.object(updater, "worker_active", return_value=False), \
+             patch.object(keeper, "works", return_value=False) as works:
+            report = keeper.look("1.1.0")
+        self.assertEqual(report["status"], "ready")
+        self.assertEqual(len(report["places"]), 2)
+        self.assertEqual(works.call_count, 1)
+
+    def test_look_skips_hashing_places_without_a_recorded_own_digest(self):
+        binaries = []
+        for folder in (self.home / ".local/share/spool/bin", self.home / ".local/bin"):
+            folder.mkdir(parents=True)
+            binary = folder / "spool"
+            binary.write_bytes(native_binary(self.target, b"spool 1.0.0\n"))
+            binary.chmod(0o700)
+            binaries.append(binary)
+        keeper = updater.Keeper(self.home, self.target)
+        with patch.object(updater, "worker_active", return_value=False), \
+             patch.object(keeper, "works", return_value=False), \
+             patch.object(updater, "digest", wraps=updater.digest) as hashed:
+            report = keeper.look("1.1.0")
+        self.assertEqual(len(report["places"]), 2)
+        self.assertEqual(hashed.call_count, 0)
+        updater.tree(self.home, keeper.base, create=True)
+        keeper.save(places={str(binaries[0]): {"version": "1.0.0", "own": updater.digest(binaries[0])}})
+        with patch.object(updater, "worker_active", return_value=False), \
+             patch.object(keeper, "works", return_value=False), \
+             patch.object(updater, "digest", wraps=updater.digest) as hashed:
+            report = keeper.look("1.1.0")
+        self.assertEqual(hashed.call_count, 1)
+        self.assertEqual(sorted(place["state"] for place in report["places"]), ["current", "own"])
+
+    def test_parcel_notes_keep_the_same_plain_text_limits_as_release_notes(self):
+        keeper = updater.Keeper(self.home, self.target)
+        updater.tree(self.home, keeper.base, create=True)
+        parcel = {"rows": {"cli latest": {"tag": "v1.1.0"}},
+                  "notes": ["\x1b[31m" + "x" * 300]}
+        with patch.object(updater, "PARCEL", parcel):
+            with self.assertRaisesRegex(updater.Stop, "invalid_metadata"):
+                keeper.ask(100)
+        self.assertFalse(keeper.record.exists())
+        parcel["notes"] = ["A plain change"]
+        with patch.object(updater, "PARCEL", parcel):
+            keeper.ask(100)
+        self.assertEqual(json.loads(keeper.record.read_bytes())["notes"], ["A plain change"])
+
+    def test_receive_rejects_invalid_parcel_file_entries(self):
+        folder = self.home / "parcel"
+        folder.mkdir()
+        cases = (
+            b"[]\n",
+            b'{"files": "not-a-list"}\n',
+            b'{"files": [["..", 4]]}\n',
+            b'{"files": [[".", 4]]}\n',
+            b'{"files": [["asset", -1]]}\n',
+            b'{"files": [["asset", 0]]}\n',
+            b'{"files": [["asset", true]]}\n',
+        )
+        for raw in cases:
+            with self.subTest(raw=raw), patch.object(updater, "PARCEL", None), \
+                 patch.object(updater.sys, "stdin", io.TextIOWrapper(io.BytesIO(raw))):
+                with self.assertRaisesRegex(updater.Stop, "invalid_metadata"):
+                    updater.receive(folder)
+        self.assertEqual(list(folder.iterdir()), [])
+        good = b'{"files": [["asset.bin", 4]]}\nabcd'
+        with patch.object(updater, "PARCEL", None), \
+             patch.object(updater.sys, "stdin", io.TextIOWrapper(io.BytesIO(good))):
+            updater.receive(folder)
+            self.assertEqual(updater.PARCEL["folder"], folder)
+        self.assertEqual((folder / "asset.bin").read_bytes(), b"abcd")
+
+    def test_receive_rejects_more_files_than_a_parcel_can_need(self):
+        folder = self.home / "parcel"
+        folder.mkdir()
+        files = [[f"parcel-{number}", 1] for number in range(33)]
+        raw = (json.dumps({"files": files}).encode() + b"\n"
+               + b"x" * len(files))
+        with patch.object(updater, "PARCEL", None), \
+             patch.object(updater.sys, "stdin", io.TextIOWrapper(io.BytesIO(raw))):
+            with self.assertRaisesRegex(updater.Stop, "invalid_metadata"):
+                updater.receive(folder)
+        self.assertEqual(list(folder.iterdir()), [])
+
+    def test_malformed_release_metadata_reports_invalid_metadata(self):
+        repo = {"id": updater.REPO_ID, "full_name": updater.REPO,
+                "private": False, "default_branch": "main"}
+        release = {"draft": False, "prerelease": False, "published_at": "2026-01-01T00:00:00Z",
+                   "tag_name": "v1.0.0", "assets": []}
+        ref = {"ref": "refs/tags/v1.0.0", "object": {"type": "commit", "sha": "a" * 40}}
+        cases = (
+            {"": []},
+            {"": repo, "/releases/latest": {}},
+            {"": repo, "/releases/latest": {**release, "assets": None}, "/git/ref/tags/v1.0.0": ref},
+            {"": repo, "/releases/latest": release, "/git/ref/tags/v1.0.0": {}},
+        )
+        for responses in cases:
+            with self.subTest(responses=responses), \
+                 patch.object(updater, "api", side_effect=responses.__getitem__):
+                with self.assertRaisesRegex(updater.Stop, "invalid_metadata"):
+                    self.app().run("check", None)
+
+    def test_malformed_attestation_output_reports_invalid_metadata(self):
+        cases = (
+            b"{}",
+            b"[{}]",
+            json.dumps([{"verificationResult": {"statement": {
+                "predicateType": updater.PREDICATE, "subject": None,
+            }}}]).encode(),
+            json.dumps([{"verificationResult": {"statement": {
+                "predicateType": updater.PREDICATE,
+                "subject": [{"name": self.asset, "digest": None}],
+            }}}]).encode(),
+        )
+        for body in cases:
+            with self.subTest(body=body), \
+                 patch.object(updater, "execute", side_effect=[(0, b"gh version 2.88.1"), (0, body)]):
+                with self.assertRaisesRegex(updater.Stop, "invalid_metadata"):
+                    self.app().run("stage", None)
+        self.assertIsNone(self.app().run("status", None)["staged"])
 
 
 if __name__ == "__main__":

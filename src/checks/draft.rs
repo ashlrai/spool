@@ -59,6 +59,30 @@ struct Draft {
     note: &'static str,
 }
 
+type Rejection = (String, String);
+
+struct Probe {
+    kept: Kept,
+    all: Vec<String>,
+    reads: bool,
+    lists: bool,
+    first_seen: BTreeSet<String>,
+}
+
+impl Probe {
+    fn mark(&self) {
+        self.all
+            .iter()
+            .filter(|p| self.reads && (self.lists || !p.ends_with('/')))
+            .for_each(|p| _ = mark(&self.kept.dir.join(p)));
+    }
+
+    fn seen(&self) -> BTreeSet<String> {
+        let used = |p: &&String| p.ends_with('/') && !self.lists || opened(&self.kept.dir.join(p));
+        self.all.iter().filter(used).cloned().collect()
+    }
+}
+
 /// A script of a `package.json`, a target of a Makefile or a file of commands.
 struct Script {
     /// A variable of a Makefile has a `=` at its end, and a file has none.
@@ -82,6 +106,8 @@ struct Project<'a> {
     /// What each way to install packages read. The next check that needs the same
     /// ones gets a copy.
     installed: BTreeMap<Vec<String>, Installed>,
+    /// Install commands that already failed, so later checks do not run them again.
+    failed_first: BTreeMap<(Vec<String>, Vec<String>), Rejection>,
 }
 
 #[derive(Clone)]
@@ -256,7 +282,9 @@ fn unfit(run: &str) -> Option<&'static str> {
         .split(' ')
         .take(3)
         .any(|w| one_of(w, FORMAT));
+    // Jest, Vitest and Bun write snapshots again by `-u`. Mocha only names a style.
     if has("--fix --write --apply --in-place --update --updateSnapshot --install-types")
+        || has("-u --update-snapshots") && has("jest vitest bun")
         || formats && (has("-w -i") || !has(LOOK))
     {
         return Some(CHANGES);
@@ -302,7 +330,8 @@ fn manifest(program: &str) -> &'static str {
     match program {
         "cargo" => "Cargo.toml",
         "go" | "staticcheck" | "golangci-lint" => "go.mod",
-        "npm" | "npx" | "pnpm" | "yarn" | "bun" | "bunx" | "node" => "package.json",
+        "npm" | "npx" | "pnpm" | "yarn" | "bun" | "bunx" | "node" | "eslint" | "tsc"
+        | "prettier" | "vitest" | "jest" | "mocha" => "package.json",
         "make" => "Makefile",
         _ => "pyproject.toml",
     }
@@ -310,8 +339,11 @@ fn manifest(program: &str) -> &'static str {
 
 /// Code of a Python project itself, as far as a name can tell.
 fn code(path: &str) -> bool {
-    let other = "test doc example setup.py noxfile __init__.py";
-    path.ends_with(".py") && !other.split(' ').any(|w| path.contains(w))
+    let other = "test tests testing testdata unittests conftest doctest doc docs example examples \
+        noxfile";
+    let mut words = path.split(|c: char| !c.is_ascii_alphanumeric());
+    let own = !path.ends_with("setup.py") && !path.ends_with("__init__.py");
+    path.ends_with(".py") && own && !words.any(|w| one_of(w, other))
 }
 
 impl Script {
@@ -346,8 +378,12 @@ impl<'a> Project<'a> {
         let mut scripts = vec![];
         for (path, body) in &text {
             let all = if path.ends_with("package.json") {
-                let all = serde_json::from_value(json(body)["scripts"].clone());
-                Vec::from_iter(all.unwrap_or(BTreeMap::new()))
+                json(body)["scripts"]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+                    .collect()
             } else if makes(path) {
                 targets(body)
             } else if path.ends_with("sh") || body.starts_with("#!") {
@@ -370,6 +406,7 @@ impl<'a> Project<'a> {
             left: vec![],
             install: vec![],
             installed: BTreeMap::new(),
+            failed_first: BTreeMap::new(),
         }
     }
 
@@ -503,6 +540,12 @@ impl<'a> Project<'a> {
         if self.has(node) && !self.package.is_object() {
             let why = "Its scripts are unknown, because it is not a JSON object";
             self.leave(node, node, why, "");
+        } else if self.has(node)
+            && !self.package["scripts"].is_null()
+            && !self.package["scripts"].is_object()
+        {
+            let why = "Its scripts are unknown, because `scripts` is not a JSON object";
+            self.leave(node, node, why, "");
         }
         let flows = self.text.iter().filter(|(p, _)| p.starts_with(".github/"));
         let flows: Vec<_> = flows.map(|(p, t)| (*p, steps(t))).collect();
@@ -518,13 +561,15 @@ impl<'a> Project<'a> {
                         };
                         self.take(found, &line, from);
                     }
-                    let run = words(&line).filter(|run| !apart && run[0] == self.manager());
-                    if let Some([_, verb, flags @ ..]) = run.as_deref()
+                    if let Some(run) = words(&line).filter(|run| !apart && run[0] == self.manager())
+                        && let [_, verb, flags @ ..] = run.as_slice()
                         && self.install.is_empty()
                         && one_of(verb, "ci install")
-                        && flags.iter().all(|f| f.starts_with("--") && f != "--global")
+                        && flags
+                            .iter()
+                            .all(|f| f.starts_with("--") && f != "--global" && !f.contains('='))
                     {
-                        self.install = argv(&line);
+                        self.install = run;
                     }
                 }
             }
@@ -635,22 +680,19 @@ impl<'a> Project<'a> {
         Ok(())
     }
 
-    /// Run it once with every file, and see what it opens. Or tell why it is no
-    /// check here, and what it said last.
-    fn attempt(
-        &mut self,
-        room: &Room,
-        others: &[Draft],
-        draft: &mut Draft,
-    ) -> Result<Option<(String, String)>> {
+    /// Prepare the whole folder, sharing the install before trying any checks.
+    fn stage(&mut self, room: &Room, draft: &mut Draft) -> Result<Result<Probe, Rejection>> {
         let (files, group) = (self.files, &mut draft.group);
-        self.prepare(group);
         let programs = [&group.first, &group.run].map(|run| run.first());
         if let Some(none) = programs.into_iter().flatten().find(|p| !found(p)) {
-            return Ok(Some((lacks(std::slice::from_ref(none)), String::new())));
+            return Ok(Err((lacks(std::slice::from_ref(none)), String::new())));
         }
         let line = group.run.join(" ");
         eprintln!("Trying {line}");
+        let fail_key = (!group.first.is_empty()).then(|| (group.first.clone(), group.env.clone()));
+        if let Some(failed) = fail_key.as_ref().and_then(|k| self.failed_first.get(k)) {
+            return Ok(Err(failed.clone()));
+        }
         let mut kept = Kept::take(room.memory, &group.id, &[])?;
         // From nothing, or what an earlier try built would not be opened again.
         Kept::clear(&kept.dir, Path::new(""), &Files::new(), &[])?;
@@ -658,90 +700,129 @@ impl<'a> Project<'a> {
         kept.lay(&room.source, files)?;
         let [reads, lists] = notes(&kept.dir)?;
         let folders = folders(files).into_iter().map(str::to_owned);
-        let all: Vec<_> = files.keys().cloned().chain(folders).collect();
-        let watch = || {
-            // What cannot be marked counts as opened.
-            let all = all.iter().filter(|p| reads && (lists || !p.ends_with('/')));
-            all.for_each(|p| _ = mark(&kept.dir.join(p)));
-        };
-        let seen = || {
-            let used = |p: &&String| p.ends_with('/') && !lists || opened(&kept.dir.join(p));
-            all.iter().filter(used).cloned().collect::<BTreeSet<_>>()
+        let mut probe = Probe {
+            kept,
+            all: files.keys().cloned().chain(folders).collect(),
+            reads,
+            lists,
+            first_seen: BTreeSet::new(),
         };
 
-        let name = format!("{}: with every file", group.id);
-        watch();
+        probe.mark();
         let how = [&group.first[..], &group.keep].concat();
         let known = self.installed.get(&how).cloned();
         if let Some(known) = &known {
             group.first_needs.clone_from(&known.first_needs);
             group.keep.clone_from(&known.keep);
         }
-        let built = room.first(group, files, &kept.dir, &[])?;
-        let first_seen = known.as_ref().map_or_else(seen, |known| known.seen.clone());
-        if built && reads && known.is_none() && group.keep.iter().any(|k| k == PACKAGES) {
-            self.once(group, &first_seen, &kept.dir)?;
+        let dir = &probe.kept.dir;
+        if !room.first(group, files, dir, &[])? {
+            let rejected = rejection(room, &first(group), || {
+                format!("{} fails here", group.first.join(" "))
+            })?;
+            if let Some(key) = fail_key {
+                self.failed_first.insert(key, rejected.clone());
+            }
+            let _ = Kept::remove(dir);
+            return Ok(Err(rejected));
+        }
+        probe.first_seen = known
+            .as_ref()
+            .map_or_else(|| probe.seen(), |known| known.seen.clone());
+        if reads && known.is_none() && group.keep.iter().any(|k| k == PACKAGES) {
+            self.once(group, &probe.first_seen, dir)?;
             if let Some(made) = room.made(group, files)? {
                 let shelf = Shelf::open(room.memory, group, &made)?;
-                room.hold(group, &made, &kept.dir, shelf)?;
+                room.hold(group, &made, dir, shelf)?;
             }
             let known = Installed {
-                seen: first_seen.clone(),
+                seen: probe.first_seen.clone(),
                 first_needs: group.first_needs.clone(),
                 keep: group.keep.clone(),
             };
             self.installed.insert(how, known);
         }
-        watch();
+        Ok(Ok(probe))
+    }
+
+    fn try_probe(room: &Room, draft: &mut Draft, probe: &Probe, tries: usize) -> Result<bool> {
+        let group = &draft.group;
+        let name = format!("{}: with every file", group.id);
         let mut passed = false;
         // A busy computer can fail a good check, so there is a second try. One that
         // took this long may never end.
-        for _ in 0..2 {
-            if built && !passed && draft.seconds < 600.0 {
+        for _ in 0..tries {
+            if !passed && draft.seconds < 600.0 {
                 let began = Instant::now();
-                passed =
-                    room.command(&name, &group.run, &group.env, &[], group.seconds, &kept.dir)?;
+                passed = room.command(
+                    &name,
+                    &group.run,
+                    &group.env,
+                    &[],
+                    group.seconds,
+                    &probe.kept.dir,
+                )?;
                 draft.seconds = began.elapsed().as_secs_f64();
             }
         }
-        let seen = seen();
-        if reads {
-            group.needs = needs(files, &(&first_seen | &seen));
+        Ok(passed)
+    }
+
+    fn finish_probe(
+        &self,
+        room: &Room,
+        draft: &mut Draft,
+        probe: Probe,
+        passed: bool,
+    ) -> Result<Result<Kept, Rejection>> {
+        let (files, group) = (self.files, &mut draft.group);
+        let seen = probe.seen();
+        if probe.reads {
+            group.needs = needs(files, &(&probe.first_seen | &seen));
         } else {
             draft.note = BLIND;
         }
-        // Only a build is used again, and only one of the same.
-        if !passed || !group.built() || others.iter().any(|d| d.group.shares(group)) {
-            let _ = Kept::remove(&kept.dir);
-        }
-        if !passed {
-            let log = fs::read(room.log(&if built { name } else { first(group) }))?;
-            let said = String::from_utf8_lossy(&log);
-            let git = said.to_lowercase().contains("not a git repository");
-            let why = match git {
-                true => "It asks for Git, and a check runs in a plain folder".into(),
-                false if built => "It fails here, even with every file".into(),
-                false => format!("{} fails here", group.first.join(" ")),
-            };
-            return Ok(Some((why, end(&said))));
-        }
         // As an empty target does, or a test of an installed copy.
+        let line = group.run.join(" ");
         let python = starts(&line, "python3 -m pytest") || starts(&line, "python3 -m unittest");
         let start = |p: &String| makes(p) || p == manifest(&group.run[0]);
         let own = |p: &String| match python {
             true => code(p),
             false => !p.starts_with('.') && !start(p),
         };
-        if reads && files.keys().any(own) && !seen.iter().any(own) {
-            // No plan will use what it built.
-            let _ = Kept::remove(&kept.dir);
-            let why = "It passes without opening any of the code here";
-            return Ok(Some((why.into(), String::new())));
-        }
+        let drop = if !passed {
+            let name = format!("{}: with every file", group.id);
+            Some(rejection(room, &name, || {
+                "It fails here, even with every file".into()
+            })?)
+        } else if probe.reads && files.keys().any(own) && !seen.iter().any(own) {
+            Some((
+                "It passes without opening any of the code here".into(),
+                String::new(),
+            ))
+        } else {
+            None
+        };
         // With room for a slower computer.
         group.seconds = ((draft.seconds * 5.0) as u64).clamp(seconds(), 7200);
-        Ok(None)
+        if let Some(drop) = drop {
+            let _ = Kept::remove(&probe.kept.dir);
+            Ok(Err(drop))
+        } else {
+            Ok(Ok(probe.kept))
+        }
     }
+}
+
+fn rejection(room: &Room, id: &str, otherwise: impl FnOnce() -> String) -> Result<Rejection> {
+    let log = fs::read(room.log(id))?;
+    let said = String::from_utf8_lossy(&log);
+    let why = if said.to_lowercase().contains("not a git repository") {
+        "It asks for Git, and a check runs in a plain folder".into()
+    } else {
+        otherwise()
+    };
+    Ok((why, end(&said)))
 }
 
 /// What is here and not in the project, without what is inside of it.
@@ -873,11 +954,23 @@ fn page(plan: &Plan) -> Result<String> {
     Ok(out.trim_start().to_owned() + "\n")
 }
 
+fn batch(found: &mut std::iter::Peekable<impl Iterator<Item = Draft>>, jobs: usize) -> Vec<Draft> {
+    let (mut batch, mut left) = (vec![], jobs.max(1));
+    while let Some(next) = found.peek() {
+        if !batch.is_empty() && next.group.cores > left {
+            break;
+        }
+        left = left.saturating_sub(next.group.cores);
+        batch.extend(found.next());
+    }
+    batch
+}
+
 pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Result<Value> {
     let began = Instant::now();
     let at = repo.join(FILE);
     let free = fs::symlink_metadata(&at).is_err();
-    ensure!(free, "{FILE} is already here, and stays as it is");
+    ensure!(list || free, "{FILE} is already here, and stays as it is");
     for dir in ["passed", "logs", "objects"] {
         fs::create_dir_all(memory.join(dir))?;
     }
@@ -908,9 +1001,9 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
     let mut found = std::mem::take(&mut project.found);
     if list {
         let rows = found.iter_mut().map(|d| {
-            let mut row = json!({"id":d.group.id,"runs":d.group.run.join(" "),"from":d.from});
             // What it installs can run something too.
             project.prepare(&mut d.group);
+            let mut row = json!({"id":d.group.id,"runs":d.group.run.join(" "),"from":d.from});
             if !d.group.first.is_empty() {
                 row["first"] = json!(d.group.first.join(" "));
             }
@@ -930,11 +1023,66 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
         }
     }
     let mut drafts = vec![];
-    for mut draft in found {
-        match project.attempt(&room, &drafts, &mut draft)? {
-            None => drafts.push(draft),
-            Some((why, end)) => {
-                project.leave(&draft.group.run.join(" "), &draft.from, &why, &end);
+    for draft in &mut found {
+        project.prepare(&mut draft.group);
+    }
+    let mut found = found.into_iter().peekable();
+    loop {
+        let mut staged = vec![];
+        for mut draft in batch(&mut found, jobs) {
+            let probe = project.stage(&room, &mut draft)?;
+            staged.push((draft, probe));
+        }
+        if staged.is_empty() {
+            break;
+        }
+        let parallel = staged.iter().filter(|(_, probe)| probe.is_ok()).count() > 1;
+        let outcomes = std::thread::scope(|scope| {
+            let room = &room;
+            let tasks: Vec<_> = staged
+                .into_iter()
+                .map(|(mut draft, probe)| {
+                    scope.spawn(move || {
+                        let outcome = match probe {
+                            Ok(probe) => {
+                                probe.mark();
+                                let passed = Project::try_probe(room, &mut draft, &probe, 2)?;
+                                Ok((probe, passed))
+                            }
+                            Err(rejected) => Err(rejected),
+                        };
+                        Ok::<_, anyhow::Error>((draft, outcome))
+                    })
+                })
+                .collect();
+            tasks
+                .into_iter()
+                .map(|task| task.join().expect("check probe"))
+                .collect::<Result<Vec<_>>>()
+        })?;
+        for (mut draft, outcome) in outcomes {
+            let outcome = match outcome {
+                Ok((probe, mut passed)) => {
+                    if parallel && !passed {
+                        passed = Project::try_probe(&room, &mut draft, &probe, 1)?;
+                    }
+                    project.finish_probe(&room, &mut draft, probe, passed)?
+                }
+                Err(rejected) => Err(rejected),
+            };
+            match outcome {
+                Ok(kept) => {
+                    // Only a build of a kept check is used again, and only one of the same.
+                    if !draft.group.built()
+                        || drafts.iter().any(|d: &Draft| d.group.shares(&draft.group))
+                    {
+                        let _ = Kept::remove(&kept.dir);
+                    }
+                    drafts.push(draft);
+                }
+                Err((why, end)) => {
+                    project.leave(&draft.group.run.join(" "), &draft.from, &why, &end)
+                }
             }
         }
     }
@@ -1011,6 +1159,31 @@ fn nothing(mut out: Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discovery_batches_fit_the_core_budget_in_order() {
+        let found = [4, 1, 4, 8, 1, 1].into_iter().map(|cores| Draft {
+            group: Group {
+                cores,
+                ..group("test", argv("true"), vec![])
+            },
+            from: String::new(),
+            seconds: 0.0,
+            note: "",
+        });
+        let mut found = found.peekable();
+        let sizes = |found: &mut _| {
+            batch(found, 5)
+                .into_iter()
+                .map(|draft| draft.group.cores)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(sizes(&mut found), [4, 1]);
+        assert_eq!(sizes(&mut found), [4]);
+        assert_eq!(sizes(&mut found), [8]);
+        assert_eq!(sizes(&mut found), [1, 1]);
+        assert!(sizes(&mut found).is_empty());
+    }
 
     /// What is found in a project with these files, and why the rest is not.
     fn look(text: &[(&str, &str)]) -> (Vec<String>, String) {

@@ -11,7 +11,7 @@ async function factory(page:Page,options:{mac?:boolean;trusted?:boolean;watch?:b
   await page.clock.install({time:now*1000})
   const trusted=options.trusted??true
   const workspace:Workspace={name:'Example',file:'/sample/pool.json',token:'c'.repeat(64),
-    access:{trusted,allIn:trusted,autoRefresh:false,rolling:[]},grokBinding:options.watch?bindingSha256:null,
+    access:{trusted,allIn:trusted,autoRefresh:false},grokBinding:options.watch?bindingSha256:null,
     grantBindings:options.grantBindings}
   const weekly={kind:'observed',limit:100,remaining:26,used:74,observed_at:now-30,observed_remaining_bps:2600,
     reset_at:now+86400,expires_at:null,expired:false,error:null,valid_until:now+900}
@@ -23,7 +23,7 @@ async function factory(page:Page,options:{mac?:boolean;trusted?:boolean;watch?:b
   const grants={anthropic:grant('anthropic','project-alpha',4116),openai:grant('openai','beta-allocation',8920)}
   const snapshot:Snapshot={
     pool_sha256:poolSha256,as_of:now,all_in:trusted,live:false,status:'ok',message:'',next:'',pending_reservations:0,
-    model_sources:[],recovery_windows:[],windows:{'weekly-custom':weekly,
+    windows:{'weekly-custom':weekly,
       ...Object.fromEntries(Object.values(grants).map(g=>[g.window,g.row]))},collectors:{},disabled_workers:{},mix:{calls:{}},
     workers:{},actions:{},eligible_actions:{},groups:{},
     queue:{counts:{},all_counts:{},units:0,consumer_active:false,stopping:false,paused:false,
@@ -34,6 +34,7 @@ async function factory(page:Page,options:{mac?:boolean;trusted?:boolean;watch?:b
   page.on('pageerror',e=>errors.push(e.message))
   await page.exposeFunction('meterFixture',({token,request:r}:{token:string;request:Operation})=>{
     if(r.op==='catalog')return {open:0,covered:0,challenges:[]}
+    if(r.op==='outside')return {on:false,sessions:[]}
     if(r.op==='bootstrap')return workspace
     if(token!==workspace.token)errors.push('Wrong workspace')
     if(r.op==='snapshot'&&!r.refresh)return snapshot

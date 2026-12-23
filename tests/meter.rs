@@ -214,18 +214,6 @@ fn a_scoped_refresh_checks_every_selector_before_starting_any_collector() {
     for name in ["unknown", "provider"] {
         t.cli(&[&one[..], &["--collector", name]].concat(), "", 2);
     }
-    t.cli(
-        &[
-            "usage",
-            "--refresh",
-            "--collector",
-            "second",
-            "--rolling-return",
-            "day",
-        ],
-        "",
-        2,
-    );
     assert!(!t.dir.path().join("polls").exists());
     let good = t.cli(&one, "", 0);
     assert_eq!(good["collectors"], json!({"provider":true}));
@@ -266,153 +254,92 @@ fn an_unknown_collector_error_names_it_and_the_available_ones() {
     assert!(!f.dir.path().join("polls").exists());
 }
 
+/// The first odd reading happened so many seconds earlier.
+fn age(f: &Fixture, seconds: u64) {
+    let file = f.dir.path().join(".spool/capacity.json");
+    let mut ledger: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let first = &mut ledger["usage"]["account"]["observation"]["doubt"]["at"];
+    *first = json!(first.as_u64().unwrap() - seconds);
+    fs::write(file, ledger.to_string()).unwrap();
+}
+
 #[test]
-fn recovery_requires_a_collector_and_only_subscription_consumers() {
+fn an_early_reset_counts_once_two_readings_agree() {
     let mut f = Fixture::new();
-    let check = |id| ["usage", "--refresh", "--recover-window", id];
-    for id in ["missing", "other", "month"] {
-        f.cli(&check(id), "", 2);
-    }
-    f.pool["groups"]["machine"]["windows"] = json!(["account"]);
-    for kind in ["credit", "api", "local"] {
-        f.pool["groups"]["machine"]["billing"] = json!(kind);
-        f.cli(&check("account"), "", 2);
-        f.cli(
-            &["usage", "--refresh", "--rolling-return", "account"],
-            "",
-            2,
-        );
-    }
-    f.pool["groups"]["machine"]["windows"] = json!([]);
-    f.pool["resources"]["local"]["windows"] = json!(["account"]);
-    f.cli(&check("account"), "", 2);
-    f.cli(
-        &["queue", "work", "--all-in", "--recover-window", "account"],
-        "",
-        2,
-    );
-    f.pool["windows"]["day"]["max_age_seconds"] = json!(30);
-    f.cli(&check("day"), "", 2);
-    assert!(!f.dir.path().join("polls").exists());
-}
+    let root = f.dir.path().to_owned();
+    let read = |f: &Fixture, bps: u64, end: u64| {
+        let mut sample = f.sample.clone();
+        sample["observed_at"] = json!(now());
+        sample["windows"]["account"] = json!({"remaining_bps":bps,"reset_at":end});
+        fs::write(root.join("sample"), sample.to_string()).unwrap();
+        let usage = f.cli(&["usage", "--refresh"], "", 0);
+        let row = &usage["windows"]["account"];
+        (row["remaining"].clone(), row["doubt"] == true)
+    };
+    let (old, new) = (now() + 3600, now() + 5 * 86_400);
+    assert_eq!(read(&f, 0, old), (json!(0), false));
+    // One odd reading changes nothing, and neither do two of the same moment.
+    assert_eq!(read(&f, 10_000, new), (json!(0), true));
+    assert_eq!(read(&f, 10_000, new), (json!(0), true));
+    // One with the old end takes it back.
+    assert_eq!(read(&f, 0, old), (json!(0), false));
+    assert_eq!(read(&f, 10_000, new), (json!(0), true));
 
-#[test]
-fn a_window_that_cannot_recover_is_refused_by_name() {
-    let mut f = Fixture::new();
-    f.pool["groups"]["machine"]["windows"] = json!(["day"]);
-    f.pool["collectors"]["provider"]["windows"] = json!(["account", "day", "other"]);
-    fs::write(f.dir.path().join("pool.json"), f.pool.to_string()).unwrap();
-    for (windows, why) in [
-        ("wek", "not wek; available:"),
-        ("day", "account machine is not a subscription"),
-        ("other", "window other has none"),
-        ("account,account", "duplicate recovery window account"),
-    ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_spool"))
-            .current_dir(f.dir.path())
-            .args(["queue", "work", "--all-in", "--live"])
-            .args(["--recover-window", windows])
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(2));
-        let error = String::from_utf8_lossy(&output.stderr);
-        assert!(error.contains(why), "{error}");
-    }
-    assert!(!f.dir.path().join("polls").exists());
-}
+    // Until then nobody gets work there.
+    let file = root.join("mission.json");
+    let mut mission: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    mission["allow_resources"] = json!(["remote"]);
+    fs::write(&file, mission.to_string()).unwrap();
+    f.cli(&["queue", "add", "mission.json", "--id", "early"], "", 0);
+    let work = f.cli(&["queue", "work", "--all-in"], "", 0);
+    assert_eq!(work["counts"], json!({"blocked":1}));
+    assert!(!root.join("calls").exists());
 
-#[test]
-fn rolling_return_requires_explicit_polling_and_all_in_work() {
-    let f = Fixture::new();
-    for (args, required) in [
-        (&["usage"][..], "--refresh"),
-        (&["queue", "work", "--refresh"][..], "--all-in"),
-    ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_spool"))
-            .current_dir(f.dir.path())
-            .args(args)
-            .args(["--rolling-return", "account"])
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(2));
-        assert!(output.stdout.is_empty());
-        assert!(String::from_utf8_lossy(&output.stderr).contains(required));
-    }
-}
+    age(&f, 35);
+    let work = f.cli(&["queue", "work", "--all-in", "--refresh"], "", 0);
+    assert_eq!(work["counts"], json!({"verified":1}), "{work}");
+    let row = &f.usage()["windows"]["account"];
+    assert_eq!(row["reset_at"], new);
+    assert_eq!(row["doubt"], Value::Null);
 
-#[test]
-fn rolling_windows_must_be_eligible_and_disjoint_before_polling() {
-    let mut f = Fixture::new();
-    f.pool["collectors"]["provider"]["windows"] = json!(["account", "day", "other"]);
-    for command in [
-        &["usage", "--refresh"][..],
-        &["queue", "work", "--all-in"][..],
-    ] {
-        for flags in [
-            &["--rolling-return", "missing"][..],
-            &["--rolling-return", "other"],
-            &["--rolling-return", "month"],
-            &["--rolling-return", "account", "--rolling-return", "account"],
-            &["--recover-window", "account", "--recover-window", "account"],
-            &["--recover-window", "account", "--rolling-return", "account"],
-        ] {
-            f.cli(&[command, flags].concat(), "", 2);
-        }
-    }
-    assert!(!f.dir.path().join("polls").exists());
-    assert!(!f.dir.path().join(".spool/queue").exists());
-}
-
-#[test]
-fn different_windows_can_use_the_same_or_different_recovery_modes() {
-    let f = Fixture::new();
-    for command in [
-        &["usage", "--refresh"][..],
-        &["queue", "work", "--all-in"][..],
-    ] {
-        for mode in ["--rolling-return", "--recover-window"] {
-            let flags = ["--rolling-return", "account", mode, "day"];
-            f.cli(&[command, &flags].concat(), "", 0);
+    assert!(!read(&f, 9000, new).1);
+    // An account that can cost money still refuses a new end, however often it comes.
+    for billing in ["credit", "api"] {
+        f.pool["groups"]["plan"]["billing"] = json!(billing);
+        let mut sample = f.sample.clone();
+        sample["windows"]["account"]["reset_at"] = json!(new + 86_400);
+        sample["observed_at"] = json!(now());
+        fs::write(root.join("sample"), sample.to_string()).unwrap();
+        for _ in 0..2 {
+            let usage = f.cli(&["usage", "--refresh"], "", 1);
+            assert_eq!(usage["windows"]["account"]["reset_at"], new);
+            assert!(usage["windows"]["account"]["error"].is_string());
         }
     }
 }
 
 #[test]
-fn first_return_needs_confirmation_and_an_ordinary_sample_cannot_grant_it() {
-    for mode in ["--recover-window", "--rolling-return"] {
-        check_first_return(mode);
-    }
-}
-
-fn check_first_return(mode: &str) {
+fn a_pause_until_the_old_end_goes_with_it() {
     let f = Fixture::new();
     let root = f.dir.path();
-    let mut zero = f.sample.clone();
-    zero["windows"]["account"]["remaining_bps"] = json!(0);
-    fs::write(root.join("sample"), zero.to_string()).unwrap();
-    let args = ["usage", "--refresh", mode, "account"];
-    f.cli(&args, "", 0);
-    fs::write(root.join("sample"), f.sample.to_string()).unwrap();
-    let first = f.cli(&args, "", 0);
-    let row = &first["windows"]["account"];
-    assert_eq!(row["recovery"]["state"], "pending");
-    assert_eq!(row["remaining"], 0);
-    assert_eq!(f.usage()["windows"]["account"]["recovery"], row["recovery"]);
-    let plain = f.cli(&["usage", "--refresh"], "", 0);
-    assert_eq!(plain["windows"]["account"]["remaining"], 0);
-    assert!(plain["windows"]["account"].get("recovery").is_none());
-    let mut mission: Value =
-        serde_json::from_slice(&fs::read(root.join("mission.json")).unwrap()).unwrap();
-    mission["allow_resources"] = json!(["remote"]);
-    fs::write(root.join("mission.json"), mission.to_string()).unwrap();
-    f.cli(&["queue", "add", "mission.json", "--id", "depleted"], "", 0);
-    let result = f.cli(&["queue", "work", "--all-in", mode, "account"], "", 0);
-    assert_eq!(result["counts"], json!({"blocked":1}));
-    assert_eq!(
-        f.usage()["windows"]["account"]["recovery"]["state"],
-        "pending"
-    );
-    assert!(!root.join("calls").exists());
+    let (old, new) = (now() + 3600, now() + 5 * 86_400);
+    let read = |bps: u64, end: u64| {
+        let mut sample = f.sample.clone();
+        sample["observed_at"] = json!(now());
+        sample["windows"]["account"] = json!({"remaining_bps":bps,"reset_at":end});
+        fs::write(root.join("sample"), sample.to_string()).unwrap();
+        f.cli(&["usage", "--refresh"], "", 0)["groups"]["plan"]["paused_until"].clone()
+    };
+    read(1000, old);
+    let file = root.join(".spool/capacity.json");
+    let mut ledger: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    ledger["cooldowns"] = json!({"plan":old, "machine":old});
+    fs::write(&file, ledger.to_string()).unwrap();
+    assert_eq!(read(10_000, new), old);
+    age(&f, 35);
+    assert_eq!(read(10_000, new), Value::Null);
+    let machine = &f.usage()["groups"]["machine"]["paused_until"];
+    assert_eq!(machine, &json!(old), "another account");
 }
 
 #[test]
@@ -1258,33 +1185,6 @@ fn invalid_observe_readings_fail_before_creating_state() {
 }
 
 #[test]
-fn a_scoped_recovery_error_names_the_missing_collector() {
-    let mut f = Fixture::new();
-    f.pool["collectors"]["second"] = json!({
-        "command":["git","--version"],"windows":["other"]
-    });
-    f.usage(); // Writes pool.json.
-    let output = Command::new(env!("CARGO_BIN_EXE_spool"))
-        .current_dir(f.dir.path())
-        .args([
-            "usage",
-            "--refresh",
-            "--collector",
-            "second",
-            "--rolling-return",
-            "day",
-        ])
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(2));
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    for text in ["day", "--collector provider", "omit --collector"] {
-        assert!(stderr.contains(text), "{stderr}");
-    }
-    assert!(!f.dir.path().join("polls").exists());
-}
-
-#[test]
 fn usage_table_escapes_without_allocating_per_character() {
     let f = Fixture::new();
     let mut sample = f.sample.clone();
@@ -1305,4 +1205,53 @@ fn usage_table_escapes_without_allocating_per_character() {
         .next()
         .unwrap();
     assert_eq!(escape_fn.matches(".to_string()").count(), 0, "{escape_fn}");
+}
+
+#[test]
+fn usage_table_escapes_bidi_and_line_separators_in_collector_reasons() {
+    let mut f = Fixture::new();
+    let script = r#"
+import json, sys
+print(json.dumps({"version": 1, "reason": "bad\u202ereason\u2028forged"}))
+sys.exit(1)
+"#;
+    f.pool["collectors"]["provider"]["command"] = json!(["python3", "-I", "-S", "-c", script]);
+    f.usage(); // Writes pool.json.
+    let output = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(f.dir.path())
+        .args(["usage", "--refresh", "--table"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stdout} {stderr}");
+    assert!(!stdout.contains('\u{202e}'), "{stdout:?}");
+    assert!(!stdout.contains('\u{2028}'), "{stdout:?}");
+    assert!(
+        stdout.contains(r"bad\u{202e}reason\u{2028}forged"),
+        "{stdout:?}"
+    );
+}
+
+#[test]
+fn usage_snapshot_builds_collected_window_set_once() {
+    let f = Fixture::new();
+    let usage = f.usage();
+    assert_eq!(usage["windows"]["account"]["reads"], true);
+    assert_eq!(usage["windows"]["day"]["reads"], true);
+    assert_eq!(usage["windows"]["other"]["reads"], false);
+    assert_eq!(usage["windows"]["month"]["reads"], false);
+    let source = include_str!("../src/meter.rs");
+    let snapshot_fn = source
+        .split("pub(crate) fn snapshot(")
+        .nth(1)
+        .unwrap()
+        .split("\n}\n")
+        .next()
+        .unwrap();
+    assert_eq!(
+        snapshot_fn.matches("collected(pool,").count(),
+        0,
+        "{snapshot_fn}"
+    );
 }

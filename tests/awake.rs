@@ -15,11 +15,13 @@ use std::{
 };
 
 const SSH: &str = r#"#!/bin/sh
+args="$*"
 while [ "$1" != "--" ]; do shift; done
 echo "$2" >> "$SPOOL_FAKE/hosts"
 shift 2
 case "$*" in
   *caffeinate*)
+    echo "$args" >> "$SPOOL_FAKE/options"
     [ -e "$SPOOL_FAKE/down" ] && exit 255
     [ -e "$SPOOL_FAKE/killed" ] && kill -9 $$
     printf 'Welcome to the \377 peer\n'
@@ -42,6 +44,46 @@ case "$1" in *lid*) exit 1;; esac
 [ -e "$SPOOL_FAKE/strict" ] && exit 1
 while [ -e "$SPOOL_FAKE/gate" ]; do /bin/sleep 0.1; done
 touch "$SPOOL_FAKE/holding"
+if [ -e "$SPOOL_FAKE/flood" ]; then
+  while [ "$1" != /bin/sh ]; do shift; done
+  fifo="$SPOOL_FAKE/line"
+  mkfifo "$fifo"
+  exec 3<>"$fifo"
+  "$@" > "$fifo" &
+  IFS= read -r line <&3
+  printf '%s\n' "$line"
+  py=$(command -v python3 2>/dev/null || true)
+  [ -n "$py" ] || { [ -x /usr/bin/python3 ] && py=/usr/bin/python3; }
+  [ -n "$py" ] || { [ -x /opt/homebrew/bin/python3 ] && py=/opt/homebrew/bin/python3; }
+  [ -n "$py" ] || exit 1
+  "$py" -c '
+import os, fcntl, time
+path = "$SPOOL_FAKE/flood-bytes"
+fd = 1
+fl = fcntl.fcntl(fd, fcntl.F_GETFL)
+fcntl.fcntl(fd, fcntl.F_SETFL, fl | os.O_NONBLOCK)
+total = 0
+chunk = b"x" * 8192
+target = 4 * 1024 * 1024
+stalls = 0
+while total < target:
+    try:
+        total += os.write(fd, chunk)
+        stalls = 0
+    except BlockingIOError:
+        stalls += 1
+        if stalls >= 100:
+            break
+        time.sleep(0.02)
+    except OSError:
+        break
+tmp = path + ".tmp"
+open(tmp, "w").write(str(total))
+os.rename(tmp, path)
+'
+  wait
+  exit $?
+fi
 # With the banner, an empty line and "spool held" this is exactly as much as
 # Spool reads of it. Padding would end an unfinished banner line, so skip it then.
 [ -e "$SPOOL_FAKE/prompt" ] || { head -c 65501 /dev/zero; echo; }
@@ -258,6 +300,25 @@ fn a_banner_without_a_final_newline_cannot_hide_a_held_peer() {
 }
 
 #[test]
+fn a_holder_forwards_nothing_to_its_peer() {
+    let shift = Shift::new();
+    let work = shift.work(&["--live"]);
+    shift.file("started");
+    shift.until("held peer", || shift.awake()["hosts"]["studio"] == "held");
+    let args = fs::read_to_string(shift.root().join("options")).unwrap();
+    let options = args.split(" -- ").next().unwrap();
+    for off in [
+        "-oForwardAgent=no",
+        "-oForwardX11=no",
+        "-oClearAllForwardings=yes",
+    ] {
+        assert!(options.contains(off), "{off}: {options}");
+    }
+    shift.finish(work);
+    shift.file("released");
+}
+
+#[test]
 fn a_banner_cannot_answer_for_the_holder() {
     let shift = Shift::new();
     fs::write(shift.root().join("forged"), "").unwrap();
@@ -356,7 +417,11 @@ fn a_killed_inhibit_is_not_reported_as_refused() {
     shift.until("settled peer", || {
         shift.awake()["hosts"]["studio"] != "starting"
     });
-    assert_ne!(shift.awake()["hosts"]["studio"], "refused");
+    assert_eq!(shift.awake()["hosts"]["studio"], "killed");
+    assert_eq!(
+        shift.awake()["next"]["killed"],
+        "Check what ended the sleep lock, or turn off automatic sleep on each such computer."
+    );
     assert_eq!(
         fs::read_to_string(shift.root().join("asked")).unwrap(),
         "--what=idle:sleep:handle-lid-switch\n"
@@ -392,4 +457,25 @@ fn a_peer_that_cannot_stay_awake_is_reported_and_still_works() {
         // A pending retry must not hold up the end of the shift.
         assert!(ending.elapsed() < Duration::from_secs(15));
     }
+}
+
+#[test]
+fn output_after_a_peer_is_held_is_not_read() {
+    let shift = Shift::new();
+    fs::write(shift.root().join("flood"), "").unwrap();
+    let work = shift.work(&["--live"]);
+    shift.file("started");
+    shift.until("unread output", || {
+        shift.awake()["hosts"]["studio"] == "held" && shift.root().join("flood-bytes").exists()
+    });
+    let got: u64 = fs::read_to_string(shift.root().join("flood-bytes"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    // The peer offers 4 MiB after it is held. One tenth of that is the most
+    // that may sit in the pipe once Spool has stopped reading.
+    assert!(got < 4 * 1024 * 1024 / 10, "{got}");
+    shift.finish(work);
+    shift.file("released");
 }

@@ -2,7 +2,7 @@
 
 A check runs code that an agent has just written, with all the rights of your account. Put
 a sandbox in front of it, and that code has no network and cannot write outside its own
-folder.
+folder, unless the fence names other places it can reach.
 
 Copy `check_inside` from the example for [a Mac](#on-a-mac), [Linux](#on-linux) or [a
 container](#in-a-container) into your `pool.json`. Then try it:
@@ -24,9 +24,8 @@ discovery and a team proposal. A mission that names a sandbox of its own is refu
 None of the examples stops a check that uses a hole in the system below, or one that uses
 up the processor, memory or disk.
 
-Do this before you add jobs. Those that wait are
-[skipped](queue.md#when-a-job-does-not-get-done) once the pool changes, and runs, policies
-and teams stay with the pool as it was.
+Jobs that wait in the [queue](queue.md) run inside as well, once it has the new pool. Runs,
+policies, plans and teams stay with the pool as it was, so do this before you start them.
 
 ## On a Mac
 
@@ -49,9 +48,34 @@ tells it who you are. Tests with Rust, Python, Node and C run like this.
 that needs one of them has to leave itself out.
 
 To let it write in one more folder, add `(subpath \"/full/path\")` behind
-`(subpath (param \"DIR\"))`. Swift needs that for its cache, and
-[`spool improve`](improve.md) for `Library/Caches/spool` in your home folder, where it tests
-each change in a copy of the whole project.
+`(subpath (param \"DIR\"))`. Swift needs that for its cache.
+
+### A tighter fence for spool improve
+
+For [`spool improve`](improve.md), use this example instead. Replace `HOME=/Users/you` and
+`PROJECT=/path/to/project` with the paths that `pwd -P` prints in your home and project
+folders. Use a project folder narrower than your home. Keep keys and other private files
+out of that project and the other folders named here.
+
+```json
+{
+  "check_inside": [
+    "sandbox-exec", "-D", "DIR={dir}", "-D", "HOME=/Users/you", "-D", "PROJECT=/path/to/project", "-p",
+    "(version 1) (allow default) (deny network*) (allow network-bind network-inbound (local ip \"localhost:*\")) (allow network-outbound (remote ip \"localhost:*\")) (allow network-bind network-inbound (local unix-socket (subpath \"/private/tmp\"))) (allow network-outbound (remote unix-socket (subpath \"/private/tmp\"))) (deny network-bind network-inbound (local unix-socket (path-regex #\"^/private/tmp/com[.]apple[.]\"))) (deny network-outbound (remote unix-socket (path-regex #\"^/private/tmp/com[.]apple[.]\"))) (deny mach-lookup) (allow mach-lookup (global-name \"com.apple.system.opendirectoryd.libinfo\")) (deny file-write*) (allow file-write* (subpath (param \"DIR\")) (subpath \"/private/tmp\") (literal \"/dev/null\") (literal \"/dev/ptmx\") (literal \"/dev/tty\") (regex #\"^/dev/ttys\") (subpath (string-append (param \"HOME\") \"/Library/Caches/spool\"))) (deny file-read-data (subpath (param \"HOME\"))) (allow file-read-data (subpath (param \"DIR\")) (subpath (param \"PROJECT\")) (subpath (string-append (param \"HOME\") \"/.spool/improve\")) (subpath (string-append (param \"HOME\") \"/.spool/queue/jobs\")) (subpath (string-append (param \"HOME\") \"/Library/Caches/spool\")) (subpath (string-append (param \"HOME\") \"/.rustup\")) (subpath (string-append (param \"HOME\") \"/.cargo\")) (literal (string-append (param \"HOME\") \"/.gitconfig\")) (literal (string-append (param \"HOME\") \"/.config/git/config\"))) (deny file-read-data (literal (string-append (param \"HOME\") \"/.cargo/credentials\")) (literal (string-append (param \"HOME\") \"/.cargo/credentials.toml\")))",
+    "env", "TMPDIR={dir}"
+  ]
+}
+```
+
+The check cannot read file contents in your home except in the named places. It can read
+the check folder, project, Spool's improve and queue job folders and cache, Rust's tools
+and dependencies, and Git's settings. It cannot read Cargo's credentials files. It can
+still see file names and read outside your home. It can write in the check folder,
+`/private/tmp`, the Spool cache and the named terminal devices.
+
+The check can use loopback ports and Unix sockets below `/private/tmp`, except sockets
+whose path starts with `/private/tmp/com.apple.`. This lets tests use their own local
+servers but does not isolate them from other services that listen there.
 
 ## On Linux
 
@@ -131,8 +155,8 @@ code 7: `sh -c 'exit 7'`, and on Windows also `cmd /d /c "exit 7"`. Any other en
 run before an agent is called, so it uses no units.
 
 After you have repaired it, go on with `spool resume` for a run and `spool queue retry` for
-a held job. A team proposal stays as it was and can be verified again. If you had to change
-`pool.json`, start again with a new ID.
+a held job, also if you had to change `pool.json`. A run needs a new ID then. A team proposal
+stays as it was and can be verified again.
 
 This shows only that the sandbox starts, not that it holds anything back. One that stops
 working later in the same run can still look like a wrong answer. `spool trace` has

@@ -872,6 +872,12 @@ fn only_a_plan_that_surely_keeps_some_has_something_to_give() {
     };
     assert!(both(5_000).is_empty());
     assert_eq!(both(10_000), BTreeMap::from([("google".to_owned(), end)]));
+    // Who empties these hours works now, and would miss them.
+    let busy = unused(history(vec![
+        ("google-short", steady(3, 2_000, 1_000, NOW + 2 * HOUR)),
+        ("google-week", steady(30, 100, 10_000, end)),
+    ]));
+    assert!(busy.is_empty());
 }
 
 #[test]

@@ -11,7 +11,7 @@ async function usage(page:Page,theme:'light'|'dark'='light',more:(row:(bps:numbe
     valid_until:bps===null?null:now+800,expired:false,error}) as unknown as Reading
   const snapshot:Snapshot={
     pool_sha256:'b'.repeat(64),as_of:now,all_in:true,live:false,status:'ok',message:'',next:'',pending_reservations:0,
-    model_sources:[],recovery_windows:[],collectors:{},disabled_workers:{},mix:{calls:{}},workers:{},actions:{},eligible_actions:{},groups:{},
+    collectors:{},disabled_workers:{},mix:{calls:{}},workers:{},actions:{},eligible_actions:{},groups:{},
     windows:{'claude-week':row(1300,92),fable:row(4600,92),'google-week':row(175,4),'google-short':row(10000,4),
       'grok-week':row(9900,140),'devin-max-week':row(7800,125),'codex-primary':row(0,115),
       'glm-short':row(null,0,'missing observation for glm-short'),'glm-week':row(null,0,'missing observation for glm-week'),'duet-week':row(null,0,'stale observation for duet-week')},
@@ -22,8 +22,9 @@ async function usage(page:Page,theme:'light'|'dark'='light',more:(row:(bps:numbe
   page.on('pageerror',e=>errors.push(e.message))
   await page.exposeFunction('rackFixture',(frame:{request:Operation})=>{
     const r=frame.request
-    if(r.op==='bootstrap')return {name:'Demo factory',file:'/test/pool.json',token,access:{trusted:true,allIn:true,autoRefresh:false,rolling:[]}}
+    if(r.op==='bootstrap')return {name:'Demo factory',file:'/test/pool.json',token,access:{trusted:true,allIn:true,autoRefresh:false}}
     if(r.op==='catalog')return {open:0,covered:0,challenges:[]}
+    if(r.op==='outside')return {on:false,sessions:[]}
     if(r.op==='history')return {turns:[],unreadable:0}
     if(r.op==='snapshot')return snapshot
     errors.push(r.op);return null
@@ -131,6 +132,8 @@ test('limits that a person set stand below, the tightest first, and not beside o
   const agent=(group:string)=>({group,billing:'subscription',windows:[],remote:false,state:'ready',blocked:null,capabilities:[],units:1,slot_limit:2}) as unknown as Snapshot['workers'][string]
   await usage(page,'light',row=>({windows:{'plan-weekly':row(7000,36)},workers:{'devin-air':agent('devin'),'devin-mini':agent('devin'),grok:agent('grok'),codex:agent('codex'),plan:{...agent('plan'),windows:['plan-weekly']},held:{...agent('held'),windows:['plan-weekly']}},
     groups:{codex:group(9,4294967295),devin:group(220,400),grok:group(285,300),spare:group(0,5),plan:group(357,5000),held:group(9,9)}}))
+  // Their makers can have an offer, whatever plan it is.
+  await expect(page.getByRole('group',{name:'Usage views'}).getByRole('button',{name:'Offers'})).toBeVisible()
   const limits=page.locator('section',{has:page.getByRole('heading',{name:'Your limits for Spool'})})
   await expect(limits.locator('.mixList>div')).toHaveText(['held0 of 9 left','Grok15 of 300 left','Devin Air, Devin Mini180 of 400 left'])
   await limits.getByRole('button',{name:'Devin Air'}).click()

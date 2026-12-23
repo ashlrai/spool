@@ -61,6 +61,13 @@ fn ticket(q: &Queue, id: &str) -> Result<Ticket> {
 }
 
 impl Ticket {
+    fn active(&self) -> bool {
+        matches!(
+            self.progress.status,
+            State::Queued | State::Waiting | State::Stopped
+        )
+    }
+
     fn closed(&self) -> bool {
         matches!(self.progress.status, State::Cancelled | State::Invalid)
     }
@@ -97,7 +104,12 @@ impl Ticket {
 }
 
 pub(super) fn authorized(p: &Producer) -> Result<bool> {
-    if !p.opts.enqueue && !path(p.queue, &p.opts.id)?.try_exists()? {
+    // Only an absent registration leaves the work unowned. An unreadable one fails below.
+    if !p.opts.enqueue
+        && path(p.queue, &p.opts.id)?
+            .symlink_metadata()
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    {
         return Ok(true);
     }
     let t = ticket(p.queue, &p.opts.id)?;
@@ -122,7 +134,7 @@ pub(super) fn register(p: &Producer) -> Result<Value> {
         result["duplicate"] = json!(duplicate);
         Ok(result)
     };
-    if dest.try_exists()? {
+    if dest.symlink_metadata().is_ok() {
         return reply(&ticket(q, id)?, true);
     }
     // Serialize the transition from manual production to automatic work.
@@ -151,29 +163,62 @@ pub(super) fn register(p: &Producer) -> Result<Value> {
     };
     p.unchanged()?;
     let _edit = q.edit()?;
-    if dest.try_exists()? {
+    if dest.symlink_metadata().is_ok() {
         return reply(&ticket(q, id)?, true);
     }
     // A manual producer may have crashed after publishing its next job
     // but before recording it. Never adopt a job without a plan binding.
     for index in promoted..item.checks {
+        let job = key(id, index);
         ensure!(
-            !q.path(&key(id, index)).try_exists()?,
-            "plan job ID already used"
+            !q.path(&job).try_exists()?,
+            "unrecorded job {} blocks registration; register again with a different --id",
+            job
         );
     }
-    fs::create_dir_all(open_dir(q))?;
-    fs::write(open_path(q, id)?, b"")?;
+    let open = open_dir(q);
+    if !is_real_dir(&open)? {
+        // Index every earlier plan too, and publish the index only once it is whole.
+        // A symlink here points at another directory; replace the link, not its target.
+        let next = open.with_extension("next");
+        if let Ok(meta) = next.symlink_metadata() {
+            if meta.is_dir() {
+                fs::remove_dir_all(&next)?;
+            } else {
+                fs::remove_file(&next)?;
+            }
+        }
+        fs::create_dir_all(&next)?;
+        for earlier in ids(q)? {
+            if ticket(q, &earlier).is_ok_and(|t| !t.active() && !t.closed()) {
+                continue;
+            }
+            fs::write(next.join(earlier), b"")?;
+        }
+        if open.symlink_metadata().is_ok() {
+            fs::remove_file(&open)?;
+        }
+        fs::rename(next, &open)?;
+    }
+    let marker = open_path(q, id)?;
+    if let Ok(meta) = marker.symlink_metadata() {
+        ensure!(meta.is_file(), "plan registration changed");
+    }
+    fs::write(&marker, b"")?;
     save(&dest, &item)?;
     reply(&item, false)
 }
 
 pub(in crate::queue) fn cancel(q: &Queue, id: &str) -> Result<Value> {
     let _edit = q.edit()?;
+    ensure!(
+        path(q, id)?.symlink_metadata().is_ok(),
+        "there is no plan called {id}. `spool queue status` lists them"
+    );
     let mut t = match ticket(q, id) {
         Ok(t) => t,
         // A damaged registration publishes nothing, but a begun child could go on.
-        Err(_) if path(q, id)?.try_exists()? => {
+        Err(_) if path(q, id)?.symlink_metadata().is_ok() => {
             if cancel_children(q, id, 32)? {
                 close_open(q, id)?;
             }
@@ -181,12 +226,11 @@ pub(in crate::queue) fn cancel(q: &Queue, id: &str) -> Result<Value> {
         }
         Err(e) => return Err(e),
     };
-    let cancellable = matches!(
-        t.progress.status,
-        State::Queued | State::Waiting | State::Stopped
+    ensure!(
+        t.active() || t.closed(),
+        "{id} has ended already. `spool queue status` says how"
     );
-    ensure!(cancellable || t.closed(), "plan is already terminal");
-    if cancellable {
+    if t.active() {
         t.progress.status = State::Cancelled;
         save(&path(q, id)?, &t)?;
     }
@@ -227,8 +271,18 @@ fn ids(q: &Queue) -> Result<BTreeSet<String>> {
     Ok(names)
 }
 
+fn is_real_dir(path: &Path) -> Result<bool> {
+    // Only a directory inode counts. A symlink names some other place.
+    match path.symlink_metadata() {
+        Ok(meta) => Ok(meta.is_dir()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
 fn open_dir(q: &Queue) -> PathBuf {
-    q.dir.join("registered").join("open")
+    // An `open` directory may be partial. Never trust one; this index replaces it.
+    q.dir.join("registered").join("open-v2")
 }
 
 fn open_path(q: &Queue, id: &str) -> Result<PathBuf> {
@@ -238,6 +292,10 @@ fn open_path(q: &Queue, id: &str) -> Result<PathBuf> {
 }
 
 fn close_open(q: &Queue, id: &str) -> Result<()> {
+    // Removing through a symlink would delete another directory's file.
+    if !is_real_dir(&open_dir(q))? {
+        return Ok(());
+    }
     match fs::remove_file(open_path(q, id)?) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -247,7 +305,8 @@ fn close_open(q: &Queue, id: &str) -> Result<()> {
 
 fn open_ids(q: &Queue) -> Result<BTreeSet<String>> {
     let dir = open_dir(q);
-    if !dir.try_exists()? {
+    // A symlink would list another directory and hide plans that are still open.
+    if !is_real_dir(&dir)? {
         return ids(q);
     }
     let mut names = BTreeSet::new();
@@ -326,11 +385,19 @@ impl Inbox {
             if self.done.contains(&id) {
                 continue;
             }
-            let Ok(t) = ticket(q, &id) else { continue };
-            if !matches!(
-                t.progress.status,
-                State::Queued | State::Waiting | State::Stopped
-            ) {
+            let Ok(t) = ticket(q, &id) else {
+                if path(q, &id)?.symlink_metadata().is_ok() {
+                    ready.push(id.clone());
+                    self.done.insert(id);
+                } else {
+                    let _edit = q.edit()?;
+                    if path(q, &id)?.symlink_metadata().is_err() {
+                        close_open(q, &id)?;
+                    }
+                }
+                continue;
+            };
+            if !t.active() {
                 // A crash can close a plan before its children. Finish that once.
                 if t.closed() {
                     ready.push(id.clone());
@@ -357,7 +424,17 @@ pub(in crate::queue) fn step(
     deadline: Option<Instant>,
     cancelled: &AtomicBool,
 ) -> Result<()> {
-    let mut t = ticket(q, id)?;
+    let mut t = match ticket(q, id) {
+        Ok(t) => t,
+        Err(_) if path(q, id)?.symlink_metadata().is_ok() => {
+            let _edit = q.edit()?;
+            if cancel_children(q, id, 32)? {
+                close_open(q, id)?;
+            }
+            return Ok(());
+        }
+        Err(e) => return Err(e),
+    };
     if t.closed() {
         let _edit = q.edit()?;
         if cancel_children(q, id, t.checks)? {
@@ -419,12 +496,7 @@ pub(in crate::queue) fn step(
             true
         };
         save(&path(q, id)?, &t)?;
-        if all_closed
-            && !matches!(
-                t.progress.status,
-                State::Queued | State::Waiting | State::Stopped
-            )
-        {
+        if all_closed && !t.active() {
             close_open(q, id)?;
         }
     }
@@ -459,7 +531,9 @@ pub(in crate::queue) fn claimable(q: &Queue, e: &Entry, pool: &Pool) -> Result<b
     if !Suite::load(&t.plan, pool).is_ok_and(|s| s.fingerprint == t.plan_sha256) {
         t.progress.status = State::Invalid;
         save(&path(q, id)?, &t)?;
-        cancel_child(q, e)?;
+        if cancel_child(q, e)? {
+            close_open(q, id)?;
+        }
         return Ok(false);
     }
     Ok(true)

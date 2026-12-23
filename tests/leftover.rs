@@ -21,6 +21,21 @@ if sys.argv[1] == "read":
 elif sys.argv[1] == "work":
     json.load(sys.stdin)
     print(json.dumps({"brief": "fixed", "edits": {"code": "fixed"}}))
+elif sys.argv[1] == "beside":
+    # How many work at the same time, this one included.
+    json.load(sys.stdin)
+    mine = here / f"at-work-{time.time_ns()}"
+    mine.touch()
+    time.sleep(1)
+    many = len(list(here.glob("at-work-*")))
+    with (here / "beside").open("a") as log: print(many, file=log)
+    time.sleep(0.5)
+    mine.unlink()
+    most = here / "most"
+    if most.exists() and many > int(most.read_text()):
+        print(json.dumps({"version": 1, "status": "quota_paused"}))
+        sys.exit(75)
+    print(json.dumps({"brief": "fixed", "edits": {"code": "fixed"}}))
 elif sys.argv[1] == "stop":
     print(json.dumps({"version": 1, "status": "worker_stopped"}))
     sys.exit(68)
@@ -126,23 +141,23 @@ fn every_reading_is_kept_and_only_a_new_one_writes() {
 }
 
 #[test]
-fn an_early_reset_is_known_even_while_the_ledger_refuses_it() {
+fn an_early_reset_is_known_before_a_second_reading_agrees() {
     let plan = Plan::new();
     plan.read(4500, now() + 2 * DAY, true);
-    plan.read(10_000, now() + 7 * DAY, false);
+    plan.read(10_000, now() + 7 * DAY, true);
     let week = &plan.cli(&["usage"])["windows"]["claude-week"];
-    assert_eq!(week["error"], "collector unavailable");
+    assert_eq!(
+        (&week["doubt"], &week["remaining"]),
+        (&json!(true), &json!(4500))
+    );
     assert_eq!(week["past"][0]["left_bps"], 4500);
     assert_eq!(week["past"][0]["early"], true);
     let text = week["summary"].as_str().unwrap();
     // The five days before it tell the pace.
     let start = "At this pace 23% of Claude's week is left in 7 days. It started over early, ";
     assert!(text.starts_with(start), "{text}");
-    assert!(
-        text.contains(" with 45% left. Until its old end, on "),
-        "{text}"
-    );
-    assert!(text.ends_with(", it gives no work."), "{text}");
+    let end = " with 45% left. Spool goes on with the new time once another reading says the same.";
+    assert!(text.ends_with(end), "{text}");
 }
 
 #[test]
@@ -312,6 +327,57 @@ fn what_would_be_lost_goes_before_what_is_used_up_early_anyway() {
 }
 
 #[test]
+fn a_person_says_how_much_of_each_plan_is_used() {
+    // Opus would keep a quarter of its week, and grok is used up early.
+    let plan = two_plans(LASTS, Some(GONE));
+    let mut n = 0;
+    let mut takes = || {
+        let writer = plan.cli(&["plan", "mission.json", "--all-in"])["action"].clone();
+        // A queue keeps to the same.
+        n += 1;
+        let id = format!("job-{n}");
+        plan.cli(&["queue", "add", "mission.json", "--id", &id]);
+        let work = plan.cli(&["queue", "work", "--all-in"]);
+        let jobs = work["jobs"].as_array().unwrap();
+        let job = jobs.iter().find(|job| job["id"] == *id).unwrap();
+        assert_eq!(job["writer"], writer, "{work}");
+        plan.write("code", "broken");
+        writer
+    };
+    assert_eq!(takes(), "opus");
+    let told = plan.cli(&["pool", "--use", "leftover", "--until", "6h"]);
+    assert_eq!(told["may_use"]["how"], "leftover");
+    assert!(told["may_use"]["until"].as_u64().unwrap() > now() + 5 * HOUR);
+    assert!(told["accounts"]["claude"]["lost_until"].is_u64(), "{told}");
+    assert!(told["accounts"]["grok"]["lost_until"].is_null(), "{told}");
+    assert!(
+        told["accounts"]["machine"].is_null(),
+        "a model of one's own"
+    );
+    let line = told["accounts"]["grok"]["says"].as_str().unwrap();
+    assert!(
+        line.starts_with("Only what would be lost, nothing now, until "),
+        "{line}"
+    );
+    assert_eq!(takes(), "opus");
+    // Half of the week is gone, so a share of less than that gives nothing.
+    plan.cli(&["pool", "--use", "claude=40"]);
+    assert_eq!(takes(), "local");
+    plan.cli(&["pool", "--use", "claude=60%,grok=90"]);
+    assert_eq!(takes(), "opus");
+    let table = plan.text(&["usage", "--table"], "UTC0", true);
+    for line in ["Up to 60%.", "Up to 90%."] {
+        assert!(table.contains(&format!("Spool may use: {line}")), "{table}");
+    }
+    plan.cli(&["pool", "--use", "claude=40"]);
+    assert_eq!(takes(), "grok");
+    plan.cli(&["pool", "--use", "all,claude=pool,grok=pool"]);
+    let table = plan.text(&["usage", "--table"], "UTC0", true);
+    assert!(!table.contains("Spool may use"), "{table}");
+    assert_eq!(takes(), "opus");
+}
+
+#[test]
 fn work_that_nobody_waits_for_saves_a_quick_plan_that_runs_out() {
     // Opus is quick, grok is slow, and devin is slow and mostly fails.
     let job = |claude, grok, family: &str, priority: &str, good: usize, mode: &str| {
@@ -403,4 +469,102 @@ fn a_job_moves_on_to_a_plan_that_would_have_something_left() {
         (&run["status"], &run["writer"]),
         (&json!("verified"), &json!("local"))
     );
+}
+
+/// The most calls at once of a shift with six jobs, and what is known of the account then.
+fn beside(per_hour: u64, left_bps: u64, most: Option<u64>) -> (u64, Value) {
+    let plan = Plan::new();
+    let end = now() + DAY;
+    plan.day(per_hour, left_bps, end);
+    plan.read(left_bps, end, true);
+    if let Some(most) = most {
+        plan.write("most", &most.to_string());
+    }
+    let mut pool: Value =
+        serde_json::from_slice(&fs::read(plan.0.path().join("pool.json")).unwrap()).unwrap();
+    pool["resources"].as_object_mut().unwrap().remove("local");
+    pool["actions"].as_object_mut().unwrap().remove("local");
+    pool["resources"]["opus"]["command"][4] = json!("beside");
+    plan.write("pool.json", &pool.to_string());
+    for n in 0..6 {
+        plan.cli(&["queue", "add", "mission.json", "--id", &format!("job-{n}")]);
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(plan.0.path())
+        // It does not ask how busy the computer of this test is.
+        .env("SPOOL_CORES", "2")
+        .args(["queue", "work", "--all-in"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let seen = fs::read_to_string(plan.0.path().join("beside"));
+    let seen = seen.unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stdout)));
+    let most = seen.lines().map(|n| n.parse().unwrap()).max().unwrap();
+    let usage = plan.cli(&["usage"]);
+    (most, usage["groups"]["claude"].clone())
+}
+
+#[test]
+fn a_plan_that_would_lose_something_gets_one_place_after_the_other() {
+    let (most, account) = beside(50, 7000, None);
+    assert_eq!(most, 3, "one more, and the next once that one worked");
+    assert_eq!(account["slots"], 1);
+    assert!(account["places"].as_u64() >= Some(3), "{account}");
+    let why = account["places_why"].as_str().unwrap();
+    assert!(
+        why.contains(" at once instead of 1, because some of its plan would expire "),
+        "{why}"
+    );
+}
+
+#[test]
+fn a_plan_that_runs_out_anyway_keeps_its_places() {
+    let (most, account) = beside(400, 3000, None);
+    assert_eq!((most, &account["places"]), (1, &json!(1)));
+    assert!(account["places_why"].is_null());
+}
+
+#[test]
+fn an_account_that_refuses_more_calls_gets_no_more() {
+    let (most, account) = beside(50, 7000, Some(1));
+    assert_eq!((most, &account["places"]), (2, &json!(1)));
+}
+
+#[test]
+fn the_last_tenth_of_a_plan_that_runs_out_is_for_judges_and_what_a_person_puts_first() {
+    let plan = Plan::new();
+    let end = now() + DAY;
+    plan.day(200, 900, end);
+    plan.read(900, end, true);
+    let path = plan.0.path().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    pool["resources"]["local"]["disabled"] = json!(true);
+    plan.write("pool.json", &pool.to_string());
+    plan.cli(&["queue", "add", "mission.json", "--id", "any"]);
+    let first = [
+        "queue",
+        "add",
+        "mission.json",
+        "--id",
+        "first",
+        "--priority",
+        "1",
+    ];
+    plan.cli(&first);
+    plan.cli(&["queue", "work", "--all-in"]);
+    let job = |id| plan.cli(&["queue", "status", id]);
+    assert_eq!(job("first")["status"], "verified");
+    let any = job("any");
+    assert_eq!(any["status"], "blocked", "{any}");
+    let why = any["why"].as_str().unwrap();
+    assert!(
+        why.contains("the last tenth of the plan of claude is for judges and second tries"),
+        "{why}"
+    );
+    // Another plan takes it at once.
+    pool["resources"]["local"]["disabled"] = json!(false);
+    plan.write("pool.json", &pool.to_string());
+    plan.cli(&["queue", "add", "mission.json", "--id", "other"]);
+    plan.cli(&["queue", "work", "--all-in"]);
+    assert_eq!(job("other")["writer"], "local");
 }

@@ -43,6 +43,10 @@ shell is a terminal: add --json.
 
    spool pool --pool spool-home/pool.json --connect muse --project /absolute/path/to/project
 
+   Spool cannot see who pays for such an agent. Ask the person whether it may work
+   although that can cost money. Only after a yes, add --may-cost-money. Without it,
+   the agent works only where --allow api is given.
+
    Run the commands under "steps", in that order. The last table shows what is left
    of each plan. If a row says "unavailable", the lines below the table say why and
    what to do. Step 6 needs two accounts, or one and a model in Ollama: add

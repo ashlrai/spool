@@ -315,3 +315,250 @@ fn a_corrupt_factory_record_is_repaired_when_seen_again() {
     assert_eq!(row["name"], "repair");
     assert_eq!(row["pool"], json!(dir.join("pool.json")));
 }
+
+#[test]
+fn a_bad_name_written_down_is_never_said() {
+    let here = Computer::new();
+    let dir = here.factory("steady");
+    here.run(&dir, &["factories"]);
+    let record = fs::read_dir(here.path("config/spool/factories"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let pool = dir.join("pool.json");
+    fs::write(
+        &record,
+        json!({"pool":pool,"name":"a\u{1b}[2Jb"}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(here.list()[0]["name"], "steady");
+}
+
+#[test]
+fn names_do_not_check_or_prune_factory_folders() {
+    let here = Computer::new();
+    let dir = here.factory("away");
+    here.run(&dir, &["factories"]);
+    let pool = dir.join("pool.json");
+    fs::remove_file(&pool).unwrap();
+
+    let list = here.run(&here.path(""), &["factories", "--names"]);
+    assert_eq!(
+        list["factories"],
+        json!([{"name":"away","pool":pool,"state":"unread",
+            "running":null,"waiting":null,"finished_at":null}])
+    );
+    assert_eq!(here.records(), 1);
+    assert!(here.list().is_empty());
+    assert_eq!(here.records(), 0);
+}
+
+#[test]
+fn naming_a_missing_pool_reports_the_path() {
+    let here = Computer::new();
+    let out = here
+        .spool(
+            &here.path(""),
+            &["factories", "--name", "x", "--pool", "missing.json"],
+        )
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("missing.json"), "{stderr}");
+    assert!(stderr.contains("--pool"), "{stderr}");
+}
+
+#[test]
+fn corrupt_factory_records_are_pruned_when_listing() {
+    let here = Computer::new();
+    let dir = here.factory("steady");
+    here.run(&dir, &["factories"]);
+    let records = here.path("config/spool/factories");
+    for n in 0..20 {
+        fs::write(records.join(format!("corrupt-{n}.json")), "{").unwrap();
+    }
+    assert_eq!(here.records(), 21);
+
+    let list = here.run(&here.path(""), &["factories", "--names"]);
+    assert_eq!(list["factories"].as_array().unwrap().len(), 1);
+    assert_eq!(here.records(), 21);
+
+    assert_eq!(here.list().len(), 1);
+    assert_eq!(here.records(), 1);
+}
+
+#[test]
+fn a_blank_name_written_down_falls_back_to_the_folder() {
+    let here = Computer::new();
+    let dir = here.factory("steady");
+    here.run(&dir, &["factories"]);
+    let record = fs::read_dir(here.path("config/spool/factories"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let pool = dir.join("pool.json");
+    for blank in ["", "   "] {
+        fs::write(&record, json!({"pool":pool,"name":blank}).to_string()).unwrap();
+        assert_eq!(here.list()[0]["name"], "steady");
+    }
+}
+
+#[test]
+fn a_record_whose_name_is_not_text_keeps_its_pool() {
+    let here = Computer::new();
+    let dir = here.factory("steady");
+    here.run(&dir, &["factories"]);
+    let record = fs::read_dir(here.path("config/spool/factories"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let pool = dir.join("pool.json");
+    fs::write(&record, json!({"pool": pool, "name": 7}).to_string()).unwrap();
+
+    let list = here.list();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["name"], "steady");
+    assert_eq!(list[0]["pool"], json!(pool));
+    assert_eq!(here.records(), 1);
+    let text = fs::read_to_string(record).unwrap();
+    assert!(!text.contains("\"name\":7"), "{text}");
+    assert!(!text.contains("\"name\": 7"), "{text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_factory_record_is_left_in_place() {
+    use std::os::unix::fs::PermissionsExt;
+    let here = Computer::new();
+    let dir = here.factory("steady");
+    here.run(&dir, &["factories"]);
+    let records = here.path("config/spool/factories");
+    let record = fs::read_dir(&records)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::set_permissions(&record, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let mut command = here.spool(&here.path(""), &["factories"]);
+    support::like_anyone(&mut command);
+    let list = answer(command.output().unwrap());
+    assert!(list["factories"].as_array().unwrap().is_empty());
+    assert_eq!(here.records(), 1);
+
+    fs::set_permissions(&record, fs::Permissions::from_mode(0o600)).unwrap();
+    let [row] = here.list().try_into().unwrap();
+    assert_eq!(row["name"], "steady");
+    assert_eq!(row["pool"], json!(dir.join("pool.json")));
+}
+
+#[test]
+fn a_record_with_an_empty_pool_is_not_listed() {
+    let here = Computer::new();
+    let dir = here.factory("steady");
+    here.run(&dir, &["factories"]);
+    let records = here.path("config/spool/factories");
+    fs::write(
+        records.join("empty.json"),
+        json!({"pool": "", "name": "ghost"}).to_string(),
+    )
+    .unwrap();
+
+    let list = here.run(&here.path(""), &["factories", "--names"]);
+    assert_eq!(list["factories"].as_array().unwrap().len(), 1);
+    assert_eq!(list["factories"][0]["name"], "steady");
+    assert_eq!(here.records(), 2);
+
+    assert_eq!(here.list().len(), 1);
+    assert_eq!(here.records(), 1);
+}
+
+#[test]
+fn a_name_with_control_characters_explains_why_it_was_rejected() {
+    let here = Computer::new();
+    let dir = here.factory("steady");
+    let out = here
+        .spool(&dir, &["factories", "--name", "a\nb"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("control"), "{stderr}");
+}
+
+#[test]
+fn a_record_with_a_relative_pool_is_not_listed() {
+    let here = Computer::new();
+    let dir = here.factory("steady");
+    here.run(&dir, &["factories"]);
+    let other = here.factory("other");
+    let records = here.path("config/spool/factories");
+    fs::write(
+        records.join("relative.json"),
+        json!({"pool": "pool.json", "name": "relative"}).to_string(),
+    )
+    .unwrap();
+
+    let list = here.run(&other, &["factories", "--names"]);
+    let rows = list["factories"].as_array().unwrap();
+    assert!(!rows.iter().any(|row| row["name"] == "relative"));
+    assert_eq!(here.records(), 2);
+
+    assert_eq!(here.list().len(), 1);
+    assert_eq!(here.list()[0]["name"], "steady");
+    assert_eq!(here.records(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn ten_factories_without_readable_state_are_listed_without_opening_their_pools() {
+    let here = Computer::new();
+    let dirs: Vec<_> = (0..10)
+        .map(|n| here.factory(&format!("quiet{n}")))
+        .collect();
+    for dir in &dirs {
+        fs::write(dir.join(".spool"), "{").unwrap();
+        here.run(dir, &["factories"]);
+    }
+    for dir in &dirs {
+        let pool = dir.join("pool.json");
+        fs::remove_file(&pool).unwrap();
+        let made = Command::new("mkfifo").arg(&pool).status().unwrap();
+        assert!(made.success());
+    }
+
+    let rows = here.list();
+    assert_eq!(rows.len(), 10);
+    assert!(rows.iter().all(|row| row["state"] == "unreadable"));
+}
+
+#[test]
+fn a_factory_record_with_the_wrong_pool_is_repaired_when_seen_again() {
+    let here = Computer::new();
+    let dir = here.factory("repair");
+    here.run(&dir, &["factories"]);
+    let record = fs::read_dir(here.path("config/spool/factories"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::write(
+        &record,
+        json!({"pool": "pool.json", "name": null}).to_string(),
+    )
+    .unwrap();
+
+    here.run(&dir, &["factories"]);
+    let [row] = here.list().try_into().unwrap();
+    assert_eq!(row["name"], "repair");
+    assert_eq!(row["pool"], json!(dir.join("pool.json")));
+}

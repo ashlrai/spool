@@ -19,7 +19,7 @@ own() { exec /usr/bin/mktemp "$@"; }
 flags= prefix=tmp
 while getopts :dqut: flag; do
   case $flag in
-    t) prefix=$OPTARG ;;
+    t) case $OPTARG in */*) exit 1 ;; esac; prefix=$OPTARG ;;
     [dqu]) flags="$flags -$flag" ;;
     *) own "$@" ;;
   esac

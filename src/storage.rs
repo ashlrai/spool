@@ -83,7 +83,7 @@ impl Disk {
     }
 
     fn full(&self) -> bool {
-        self.pressure == Pressure::Critical
+        self.pressure == Pressure::Critical || self.free < (self.total / 100).min(2 * GIB)
     }
 
     /// Room for new jobs again after it was full.
@@ -436,7 +436,12 @@ fn page(host: &str, row: &Value, look: Option<&Look>, free: bool) -> Result<Stri
         write!(text, "\n  Not searched: {root} {why}")?;
     }
     if look.busy {
-        text += "\n  Another cleaning is at work, so this one removed nothing";
+        let again = if free { " --free" } else { "" };
+        write!(
+            text,
+            "\n  Another cleaning is at work, so this one removed nothing. Wait, then run spool storage{again}{} again",
+            place(host)
+        )?;
     } else if !look.complete {
         text += "\n  There was not enough time to look at everything";
     }
@@ -448,8 +453,13 @@ fn page(host: &str, row: &Value, look: Option<&Look>, free: bool) -> Result<Stri
     } else {
         0
     };
-    if !free && can("checks") + can("caches") + can("work") + others > 0 {
+    if !free && !look.busy && can("checks") + can("caches") + can("work") + others > 0 {
         write!(text, "\n  Free it now: spool storage --free{place}")?;
+    }
+    // Something is there, and none of it goes.
+    let caches = look.kinds.get("caches").filter(|k| k.bytes >= 1_000_000);
+    if caches.is_some_and(|k| k.removable + k.freed == 0) {
+        text += "\n  A tagged cache can go once nobody used it for 3 hours";
     }
     let left = look.kinds.get("leftovers").map_or(0, |kind| kind.bytes);
     if left > 0 && row["leftovers"] == false {

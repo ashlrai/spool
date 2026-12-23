@@ -581,7 +581,7 @@ impl Desk<'_, '_> {
     fn judge(&mut self, offer: &mut Offer, area: &Area, fit: Fit, pull: &mut Pull) -> Result<()> {
         if let Some(job) = &pull.judge {
             if pull.verdict.is_none()
-                && let Some(ended) = self.p.over(job)?
+                && let Some(ended) = self.p.over(job, false)?
             {
                 let said = match ended {
                     Some(entry) => {
@@ -590,13 +590,19 @@ impl Desk<'_, '_> {
                     }
                     None => None,
                 };
-                pull.verdict = Some(match said {
+                pull.verdict = match said {
                     Some(v) if v.verdict == "land" => {
-                        format!("A worker would merge it: {}", line(&v.reason, 600))
+                        Some(format!("A worker would merge it: {}", line(&v.reason, 600)))
                     }
-                    Some(v) => format!("A worker would not merge it: {}", line(&v.reason, 600)),
-                    None => "No worker could judge it.".into(),
-                });
+                    Some(v) => Some(format!(
+                        "A worker would not merge it: {}",
+                        line(&v.reason, 600)
+                    )),
+                    None => {
+                        pull.judge = None;
+                        None
+                    }
+                };
             }
             return Ok(());
         }

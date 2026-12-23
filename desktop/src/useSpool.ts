@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { Theme } from './layout'
+import { textSizes, type TextSize, type Theme } from './layout'
 import { dispatch } from './dispatch'
 import { forget, stood, useLasting } from './lasting'
 import { useRenewal } from './Renewal'
-import type { Access, Asked, Barred, Catalog, Control, Draft, Factory, FactoryRow, History, Job, LeadFocus, Maintenance, Opened, Operation, Page, Setup, Sheet, Snapshot, Turn, Workspace } from './types'
+import type { Access, Asked, Barred, Carried, Catalog, Control, Draft, Factory, FactoryRow, History, Job, LeadFocus, Maintenance, Opened, Operation, Outside, Page, Setup, Sheet, Snapshot, Turn, Workspace, Yes } from './types'
 import { leaderRouting, learnNames, ownName, workerName } from './model'
 
 const seconds=()=>Math.floor(Date.now()/1000)
@@ -56,6 +56,13 @@ function routeOf(token:string):string[]|null{
     return Array.isArray(list)&&list.every(x=>typeof x==='string')?list:null
   }catch{return null}
 }
+/** What this person let the leader know of a session outside Spool. After a day it is old. */
+function carriedOf(token:string):Carried|null{
+  try{
+    const said=JSON.parse(localStorage.getItem('carried:'+token)??'null') as Carried|null
+    return said&&seconds()-said.at<86400?said:null
+  }catch{return null}
+}
 const emptyHistory: History = {turns:[],unreadable:0}
 
 // An offline snapshot can update the queue while a live probe is in progress.
@@ -94,7 +101,10 @@ export function useSpool(){
     if(saved==='light'||saved==='dim'||saved==='dark')return saved
     return window.matchMedia('(prefers-color-scheme: dark)').matches?'dim':'light'
   })
+  const [textSize,setTextSize]=useState<TextSize>(()=>textSizes.find(([size])=>String(size)===localStorage.getItem('textSize'))?.[0]??100)
   const [notice,setNotice]=useState('')
+  const [outside,setOutside]=useState<Outside[]>([])
+  const [carried,setCarried]=useState(()=>last&&carriedOf(last.session.token))
   const [error,setError]=useState('')
   const [readError,setReadError]=useState('')
   const now=useSeconds(10_000)
@@ -108,6 +118,7 @@ export function useSpool(){
   const active=useRef(last?.session.token??'')
   const epoch=useRef(0)
   const inAction=useRef(false)
+  const choices=useRef<Promise<unknown>>(Promise.resolve())
   const refreshingRef=useRef(false)
   const workingRef=useRef(false)
   const asking=useRef(false)
@@ -130,6 +141,12 @@ export function useSpool(){
     root.dataset.theme=theme==='light'?'light':'dark';root.dataset.shade=theme==='dim'?'dim':''
     localStorage.setItem('theme',theme)
   },[theme])
+  // The window enlarges all of it, as a browser does with a page. It begins at 100.
+  const drawn=useRef<TextSize>(100)
+  useEffect(()=>{
+    localStorage.setItem('textSize',String(textSize))
+    if(drawn.current!==textSize){drawn.current=textSize;void dispatch('',{op:'textSize',percent:textSize}).catch(()=>undefined)}
+  },[textSize])
   useEffect(()=>{if(notice){const t=setTimeout(()=>setNotice(''),4400);return()=>clearTimeout(t)}},[notice])
 
   const select=useCallback((ws:Workspace,reset=true)=>{
@@ -137,7 +154,7 @@ export function useSpool(){
     active.current=ws.token
     setSession(ws);setBarred(null)
     setError('');setReadError('');setNotice('')
-    setSheet(null);setSnapshot(null);setHistory(emptyHistory);setChosen(routeOf(ws.token))
+    setSheet(null);setSnapshot(null);setHistory(emptyHistory);setChosen(routeOf(ws.token));setCarried(carriedOf(ws.token))
     lastLive.current=0
     if(reset){forget();navigate('overview')}
   },[navigate])
@@ -177,6 +194,18 @@ export function useSpool(){
   // Little shows the public cases, so they are read only for that.
   const cases=!catalog&&(page==='community'||sheet?.type==='case'||!loading&&!session&&!barred)
   useEffect(()=>{if(cases)dispatch<Catalog>('',{op:'catalog'}).then(setCatalog).catch(report)},[cases,report])
+  // What the person does in other tools changes nothing here, so no error of it is worth a word.
+  const lookOutside=useCallback(async(on?:boolean)=>{
+    const said=await call<{on:boolean;sessions:Outside[]}|null>({op:'outside',...(on===undefined?{}:{on})}),found=said?.sessions??[]
+    setOutside(was=>same(was,found)?was:found)
+    return !!said?.on
+  },[call])
+  useEffect(()=>{
+    if(!token)return
+    const look=()=>{if(!document.hidden)void lookOutside().catch(()=>undefined)},timer=setInterval(look,10_000)
+    look()
+    return()=>clearInterval(timer)
+  },[token,lookOutside])
   const kept=useRef(0)
   useEffect(()=>{
     if(!session||!snapshot||seconds()-kept.current<60)return
@@ -311,8 +340,8 @@ export function useSpool(){
   })
   const control=(action:Control,id?:string)=>perform(async()=>{
     if(!requireTrust())return
-    await call({op:'control',action,id});await pull();close()
-    tell(({pause:'New work is paused. Jobs at work go on.',resume:'New work may start again.',checkpoint:'The queue stops once the agents have answered.',drain:'The queue stops once the jobs at work are done.',retry:'The job is in the queue again.',cancel:'Job cancelled.',
+    const told=await call<{cancels?:string}|null>({op:'control',action,id});await pull();close()
+    tell(({pause:'New work is paused. Jobs at work go on.',resume:'New work may start again.',again:'It goes on with the options and the time it had.',checkpoint:'The queue stops once the agents have answered.',drain:'The queue stops once the jobs at work are done.',retry:'The job is in the queue again.',cancel:told?.cancels?'The job is cancelled once its agent has ended.':'Job cancelled.',
       handsStop:'Agents can no longer use apps.',handsResume:'Agents may use their apps again.'})[action])
   })
   const turn=(id:string,on:boolean)=>perform(async()=>{
@@ -321,6 +350,17 @@ export function useSpool(){
     setSnapshot(s=>s&&{...s,workers:{...s.workers,[id]:{...s.workers[id],off:!on}}})
     try{await call({op:'switch',worker:id,on})}finally{await pull()}
     tell(workerName(id)+(on?' is on. It can get work again.':' is off. It gets no new jobs.'))
+  })
+  /** Without accounts it is for the whole pool. */
+  const mayUse=(accounts:string[],how:string)=>{
+    if(!requireTrust())return
+    // One after the other, because somebody who goes down the list is faster than the engine, and each choice counts.
+    return choices.current=choices.current.then(()=>call({op:'mayUse',accounts,how})).then(()=>setError(''),report).then(()=>pull())
+  }
+  /** Without a yes it ends. */
+  const leftovers=(yes?:Yes)=>perform(async()=>{
+    if(!requireTrust())return
+    try{await call({op:'leftovers',yes});if(yes)close()}finally{await pull()}
   })
   async function work(jobs:number,duration:number,keep:boolean){
     if(!requireTrust()||workingRef.current)return
@@ -335,6 +375,12 @@ export function useSpool(){
   function saveRouting(list:string[]){
     localStorage.setItem('route:'+token,JSON.stringify(list));setChosen(list);close()
   }
+  /** From the next question on the leader knows this, or no longer. */
+  function carry(of:Pick<Carried,'tool'|'text'>|null){
+    const next=of&&{...of,at:seconds()}
+    if(next)localStorage.setItem('carried:'+token,JSON.stringify(next));else localStorage.removeItem('carried:'+token)
+    setCarried(next)
+  }
   const leadFirst=(id:string)=>{saveRouting([id,...leaders.filter(x=>x!==id)].slice(0,16));tell(workerName(id)+' is asked first.')}
   async function ask(message:string,context:boolean,{resume,review,of}:{resume?:string;review?:{id:string;focus:LeadFocus};of?:Asked}={}){
     const focus=review?.focus
@@ -348,11 +394,13 @@ export function useSpool(){
     const prior:Extract<Operation,{op:'lead'}>['history']=context&&!focus?history.turns.filter(t=>!t.focus&&t.status==='verified'&&t.answer&&t.message).slice(0,4).reverse()
       .flatMap(t=>[{role:'user',text:t.message},{role:'assistant',text:t.answer!,...(t.quoted?{quoted:true as const}:{})}]):[]
     while(new TextEncoder().encode(JSON.stringify(prior)).byteLength>42000)prior.splice(0,2)
+    // The person has read this before, so it counts as their own words.
+    if(carried&&!focus)prior.unshift({role:'user',text:`I worked on this in ${carried.tool} until now. This is how things stand there:\n\n${carried.text}`})
     setError('');setPending({id,message,at:Date.now(),of});setSending(true);asking.current=true
     try{
       const turn=await call<Turn>(resume?{op:'resumeLead',id}:{op:'lead',id,message,resources,pick:of?.pick,history:prior,...(focus?{focus}:{})})
       if(focus&&(turn.id!==id||turn.focus?.id!==focus.id||!turn.status))throw Error('Leader receipt could not be matched.')
-      if(turn.status!=='verified')tell('Leader turn '+turn.status+'. Review its receipt before continuing.')
+      if(turn.status!=='verified'&&turn.status!=='map')tell('Leader turn '+turn.status+'. Review its receipt before continuing.')
       await pullHistory().catch(report)
       return true
     }catch(e){report(e);await pullHistory().catch(()=>undefined);return false}
@@ -367,9 +415,9 @@ export function useSpool(){
     try{await navigator.clipboard.writeText(text);tell('Copied to clipboard.');return true}
     catch{report('Clipboard access unavailable. Select the text and copy it manually.');return false}
   }
-  return {session,loading,barred:barred?.of,forgetBarred:()=>setBarred(null),catalog,snapshot,history,page,panel,setPanel,theme,setTheme,notice,error,readError,now,
+  return {outside,lookOutside,carried,carry,session,loading,barred:barred?.of,forgetBarred:()=>setBarred(null),catalog,snapshot,history,page,panel,setPanel,theme,setTheme,textSize,setTextSize,notice,error,readError,now,
     sheet,open,close,refreshing,working,pendingOp,leaders,pending,sending,query,setQuery,navigate,
     /** When the last live check began. */
-    checked:()=>lastLive.current,call,report,tell,pull,pullHistory,perform,requireTrust,choose,openFactory,nameFactory,dismissFactory,allow,practice,create,settings,configureMaintenance,monitorUsage,preview,submit,control,turn,work,saveRouting,leadFirst,ask,leadStep,copy,...renewal}
+    checked:()=>lastLive.current,call,report,tell,pull,pullHistory,perform,requireTrust,choose,openFactory,nameFactory,dismissFactory,allow,practice,create,settings,configureMaintenance,monitorUsage,preview,submit,control,turn,mayUse,leftovers,work,saveRouting,leadFirst,ask,leadStep,copy,...renewal}
 }
 export type App=ReturnType<typeof useSpool>

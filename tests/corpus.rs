@@ -89,9 +89,40 @@ fn odd_text_has_up_to_three_changes() {
 }
 
 #[test]
+fn quoted_text_is_one_word() {
+    let text = br#"xx "a b" yy"#;
+    assert_eq!(odd::word(text, 4), 3..8);
+    assert_eq!(odd::word(text, 5), 3..8);
+    assert_eq!(odd::word(br#""a b""#, 2), 0..5);
+}
+
+#[test]
+fn escaped_quotes_stay_inside_a_quoted_word() {
+    let text = br#"xx "a \"b\" c" "d""#;
+    assert_eq!(odd::word(text, 4), 3..14);
+    assert_eq!(odd::word(text, 16), 15..18);
+    assert_eq!(odd::word(br#""a\\" "b""#, 7), 6..9);
+}
+
+#[test]
+fn separator_or_end_after_quoted_text_keeps_the_whole_word() {
+    assert_eq!(odd::word(br#"{"k": "a b"}"#, 11), 6..11);
+    assert_eq!(odd::word(br#"xx "a b" yy"#, 8), 3..8);
+    assert_eq!(odd::word(br#""a b""#, 5), 0..5);
+    assert_eq!(odd::word(br#""a b""c d""#, 5), 5..10);
+}
+
+#[test]
+fn tabs_separate_words_in_odd_text() {
+    assert_eq!(odd::word(b"a\t123", 0), 0..1);
+    assert_eq!(odd::word(b"a\t123", 3), 2..5);
+    assert_eq!(odd::word(b"\"a b\"\t\"c\"", 5), 0..5);
+}
+
+#[test]
 fn a_huge_odd_text_does_not_flood_the_log() {
     let named = |example: String| {
-        let failed = std::panic::catch_unwind(|| odd::each(vec![example], |_| false));
+        let failed = std::panic::catch_unwind(|| odd::each(vec![example], |_| panic!("broke")));
         failed
             .unwrap_err()
             .downcast_ref::<String>()
@@ -99,7 +130,11 @@ fn a_huge_odd_text_does_not_flood_the_log() {
             .clone()
     };
     let short = named("[1]".to_string());
-    assert!(short.contains("no answer to [1]"), "{short}");
+    assert!(
+        short.contains("the reader panicked before answering [1]"),
+        "{short}"
+    );
+    assert!(short.contains("fix the reader"), "{short}");
     let long = named("\0".repeat(100_000));
     assert!(long.len() < 20_000, "{} bytes in the log", long.len());
     assert!(long.contains("of 100000 bytes"));
@@ -113,6 +148,20 @@ fn a_reader_that_takes_only_the_examples_is_refused() {
     let error = failed.expect_err("unchanged examples were counted");
     let error = error.downcast_ref::<String>().unwrap();
     assert!(error.contains("took only 0"), "{error}");
+}
+
+#[test]
+fn low_acceptance_error_names_the_threshold_and_next_step() {
+    let failed = std::panic::catch_unwind(|| {
+        odd::each(vec!["[1]".to_string()], |text| text == b"[1]");
+    });
+    let error = failed.expect_err("reader that took only the example was accepted");
+    let error = error.downcast_ref::<String>().unwrap();
+    assert!(
+        error.contains("of 20000 odd texts (need more than 200)"),
+        "{error}"
+    );
+    assert!(error.contains("add valid examples"), "{error}");
 }
 
 #[test]
@@ -146,6 +195,88 @@ fn odd_text_that_comes_up_again_is_not_read_again() {
         true
     });
     assert_eq!(repeats.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn odd_text_that_comes_up_again_does_not_use_up_a_turn() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let reads = Arc::new(AtomicUsize::new(0));
+    let count = reads.clone();
+    odd::each(vec!["x".to_string()], move |_| {
+        count.fetch_add(1, Ordering::Relaxed);
+        true
+    });
+    assert_eq!(reads.load(Ordering::Relaxed), odd::MANY + 1);
+}
+
+#[test]
+fn a_refused_example_is_named_as_refused() {
+    let failed = std::panic::catch_unwind(|| {
+        odd::each(vec!["[1]".to_string(), "[2]".to_string()], |text| {
+            text == b"[1]"
+        });
+    });
+    let error = failed.expect_err("a refused example was accepted");
+    let error = error.downcast_ref::<String>().unwrap();
+    assert!(
+        error.contains("an example is no longer valid: [2]"),
+        "{error}"
+    );
+}
+
+#[test]
+fn empty_examples_are_refused() {
+    let failed = std::panic::catch_unwind(|| odd::each(Vec::new(), |_| true));
+    let error = failed.expect_err("empty examples were accepted");
+    let message = error
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| error.downcast_ref::<String>().map(String::as_str))
+        .unwrap();
+    assert!(message.contains("at least one valid example"), "{message}");
+}
+
+#[test]
+fn odd_text_generates_pieces_when_given_no_valid_examples() {
+    let mut rng = odd::Odd::new(1);
+    let empty: &[&[u8]] = &[];
+    let any_non_empty = (0..32).any(|_| !rng.text(empty).is_empty());
+    assert!(any_non_empty);
+}
+
+#[test]
+fn odd_each_does_not_rescan_valid_examples_for_every_seen_text() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    struct Counted {
+        bytes: Vec<u8>,
+        reads: Arc<AtomicUsize>,
+    }
+    impl AsRef<[u8]> for Counted {
+        fn as_ref(&self) -> &[u8] {
+            self.reads.fetch_add(1, Ordering::Relaxed);
+            &self.bytes
+        }
+    }
+    let reads = Arc::new(AtomicUsize::new(0));
+    let valid: Vec<Counted> = (0..64)
+        .map(|i| Counted {
+            bytes: format!("[{i}]").into_bytes(),
+            reads: reads.clone(),
+        })
+        .collect();
+    odd::each_from(valid, |_| true);
+    assert_eq!(
+        reads.load(Ordering::Relaxed),
+        64,
+        "read valid examples {} times",
+        reads.load(Ordering::Relaxed)
+    );
 }
 
 #[test]
