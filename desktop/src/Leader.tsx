@@ -5,6 +5,7 @@ import { count, ms, named, ownName, pretty, time, usesOf, workerName } from './m
 import type { Action, Trace, TraceCall, Turn } from './types'
 import { useSeconds, type App } from './useSpool'
 import { leaderRange, type LayoutState } from './layout'
+import { Corner, Head } from './LeaderPlace'
 import { Resize } from './Resize'
 import { useLasting } from './lasting'
 import { Empty, IconButton, Mark, WorkerMark } from './ui'
@@ -156,12 +157,14 @@ export function Leader({app,state,close}:{app:App;state:LayoutState;close:()=>vo
   }
   const pickRoute=()=>{if(app.requireTrust())app.open({type:'route'})}
   const picked=()=>{flushSync(()=>setPicking(null));box.current?.focus()}
-  return <aside className="leader" aria-label="Leader"><Resize name="Resize leader" of=".leader" variable="--leader" range={leaderRange} most={.44} usual={324}
-      width={state.layout.leader} grows={state.layout.side==='left'?1:-1} save={leader=>state.change({leader})}/>
-    <div className="leaderTitle"><h2>Leader</h2><span className="push"/>
+  const {side,leader:width}=state.layout
+  return <aside className="leader" aria-label="Leader">{side==='bottom'||side==='float'?<Corner state={state}/>:
+      <Resize name="Resize leader" of=".leader" variable="--leader" range={leaderRange} most={.44} usual={324}
+        width={width} grows={side==='left'?1:-1} save={leader=>state.change({leader})}/>}
+    <Head state={state}>
       <IconButton text="Reload conversation" icon={RefreshCw} run={()=>app.pullHistory().catch(app.report)} disabled={!app.session?.access.trusted}/>
       <IconButton text="Close leader" icon={X} run={close}/>
-    </div>
+    </Head>
     <Inbox app={app} first/>
     <div className="thread" ref={ref} onScroll={e=>{follows.current=Math.abs(e.currentTarget.scrollTop-place())<32}}>
       {app.history.unreadable>0&&<p className="caption warn">{app.history.unreadable===1?'1 answer':app.history.unreadable+' answers'} could not be read.</p>}

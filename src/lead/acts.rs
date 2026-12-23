@@ -41,7 +41,7 @@ const CAN: [Can; 10] = [
     Can { what: "retry", of: "job", text: false, run: &["queue", "retry", TO], back: None,
         does: "put a held job back in line, or a cancelled one that had not begun", says: ["Put TO back in line", "Put TO back in line"] },
     Can { what: "cancel", of: "job", text: false, run: &["queue", "cancel", TO], back: Some("retry"),
-        does: "cancel a job that does not run", says: ["Cancel TO", "Cancelled TO"] },
+        does: "cancel a job, also while its agent works", says: ["Cancel TO", "Cancelled TO"] },
     Can { what: "note", of: "job", text: true, run: &["queue", "note", TO], back: None,
         does: "send text to an unfinished job, all its later calls get it", says: ["Tell TO", "Told TO"] },
     Can { what: "idea", of: "area", text: true, run: &["improve", "idea", TO], back: None,
