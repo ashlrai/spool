@@ -172,7 +172,9 @@ function inventory(rows) {
   const models = {};
   let place = 0;
   for (const id of ids) {
-    for (const name of short.get(id) ?? [id]) {
+    const names = short.get(id) ?? [id];
+    if (!names.includes(id) && byValue.has(id)) names.push(id);
+    for (const name of names) {
       models[name] = { model: id, place, efforts: efforts(byValue.get(name)) };
     }
     place++;

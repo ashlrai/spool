@@ -282,6 +282,20 @@ test("what the aliases stand for comes along when Spool asks, and never costs th
   }
 });
 
+test("a full model id stays in the list beside an alias that resolves to it", async () => {
+  const rows = [
+    { value: "opus", resolvedModel: "claude-opus-5-6" },
+    { value: "claude-opus-5-6" },
+  ];
+  const sample = await collect(mock([builtin], events(), {}, rows), { names: true }, {});
+  assert.deepEqual(JSON.parse(JSON.stringify(sample.models)), {
+    claude: {
+      opus: { model: "claude-opus-5-6", place: 0 },
+      "claude-opus-5-6": { model: "claude-opus-5-6", place: 0 },
+    },
+  });
+});
+
 test("a full model list is read in one pass instead of rescanning for every model", async () => {
   let reads = 0;
   const rows = Array.from({ length: 256 }, (_, i) => {
