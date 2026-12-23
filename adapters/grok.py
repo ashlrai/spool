@@ -73,6 +73,7 @@ def plan_step(byte, at):
 
 
 class UsageScan:
+    # One help line: indented WORD, a gap, then text that contains "plan" as a word.
     WORD = b"usage"
 
     def __init__(self):
@@ -136,71 +137,9 @@ class UsageScan:
         return self.found
 
 
-class JsonScan:
+# The --json flag's help line has the same shape.
+class JsonScan(UsageScan):
     WORD = b"--json"
-
-    def __init__(self):
-        self.state = 0
-        self.at = 0
-        self.plan = 0
-        self.has_plan = False
-        self.found = False
-
-    def feed(self, chunk):
-        if self.found and self.has_plan:
-            return
-        for byte in chunk:
-            if not self.has_plan and self.found:
-                self.plan = plan_step(byte, self.plan)
-                self.has_plan = self.plan == 5
-                if self.found and self.has_plan:
-                    return
-            if byte == 10:
-                if self.state in (3, 4):
-                    self.found = True
-                    if self.has_plan:
-                        return
-                self.state = 0
-                self.at = 0
-                self.plan = 0
-                self.found = False
-                continue
-            if self.found or self.state == 5:
-                continue
-            if self.state == 0:
-                self.state = 1 if byte in b" \t" else 5
-            elif self.state == 1:
-                if byte in b" \t":
-                    pass
-                elif byte == self.WORD[0]:
-                    self.state = 2
-                    self.at = 1
-                else:
-                    self.state = 5
-            elif self.state == 2:
-                if byte == self.WORD[self.at]:
-                    self.at += 1
-                    if self.at == len(self.WORD):
-                        self.state = 3
-                else:
-                    self.state = 5
-            elif self.state == 3:
-                if byte in b" \t":
-                    self.found = True
-                    if self.has_plan:
-                        return
-                elif byte == 13:
-                    self.state = 4
-                else:
-                    self.state = 5
-            else:
-                self.state = 5
-
-    def end(self):
-        return (self.found or self.state in (3, 4)) and (self.has_plan or self.plan == 4)
-
-    def done(self):
-        return self.found and self.has_plan
 
 
 def local_process(binary, args, cwd, env, deadline, consume):
