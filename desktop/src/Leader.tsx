@@ -26,9 +26,9 @@ const actions:Record<Exclude<Action,'none'>,string>={
 }
 
 /** Who answers: its model, or its own name as long as nobody knows that. */
-function Speaker({id,uses,at}:{id?:string|null;uses?:{name:string;mark?:string|null;effort?:string|null;fast?:boolean};at:string}){
+function Speaker({id,uses,at,local}:{id?:string|null;uses?:{name:string;mark?:string|null;effort?:string|null;fast?:boolean};at:string;local?:boolean}){
   return <div className="speaker">{uses?<Who mark={uses.mark} name={uses.name} way={uses} size={20}/>:
-    <>{id?<WorkerMark id={id} of="model" size={20}/>:<Mark size={16}/>}<b>{id?workerName(id):'Leader'}</b></>}<small>{at}</small></div>
+    <>{id?<WorkerMark id={id} of="model" size={20}/>:<Mark size={16}/>}<b>{local?'Spool':id?workerName(id):'Leader'}</b></>}<small>{at}</small></div>
 }
 /** What an answer took: "42 s, 3,210 tokens, about $0.04, included in your plans". */
 function took({elapsed_ms,bills,units,handoffs}:Turn){
@@ -101,12 +101,13 @@ function Reply({app,turn}:{app:App;turn:Turn}){
     }
   }
   const known=action&&action!=='none'&&Object.hasOwn(actions,action),{uses}=turn
+  const local=turn.status==='map'
   return <div className="turn">
     {turn.focus&&<div className="turnMeta" title={turn.focus.id}><MessageSquareText size={13}/>With a message from {turn.focus.from==='operator'?'you':ownName(turn.focus.from)}</div>}
     {turn.message&&<div className="question">{turn.message}</div>}
-    <Speaker id={turn.writer} uses={uses} at={time(turn.at)}/>
+    <Speaker id={turn.writer} uses={uses} at={time(turn.at)} local={local}/>
     <Looked up={turn.looked}/>
-    {turn.status==='verified'&&turn.answer?<div className="answer"><Markdown app={app} text={turn.answer} title={'Reply from '+(uses?.name??(turn.writer?workerName(turn.writer):'the leader'))}/></div>:<div className="held">
+    {local?<div className="answer mapAnswer">{turn.answer}</div>:turn.status==='verified'&&turn.answer?<div className="answer"><Markdown app={app} text={turn.answer} title={'Reply from '+(uses?.name??(turn.writer?workerName(turn.writer):'the leader'))}/></div>:<div className="held">
       <CircleAlert size={16}/><div><strong>{pretty(turn.status)}</strong>
         <p>{turn.status==='uncertain'?'The call broke off, and its agent may still work. You can resume this turn once it has ended.':'There is no checked reply for this turn.'}</p>
         {['paused','interrupted'].includes(turn.status)&&(turn.resume?.live&&turn.resume.allIn===app.session?.access.allIn?
@@ -115,7 +116,7 @@ function Reply({app,turn}:{app:App;turn:Turn}){
     </div>}
     <Steps app={app} turn={turn}/>
     <div className="turnMeta">
-      {turn.status==='verified'&&<Check size={13}/>}<span title={turn.bills?.some(b=>b.micro_usd)?'The amount is at API prices.':undefined}>{turn.status==='verified'&&'Checked, '}{took(turn)}</span>
+      {turn.status==='verified'&&<Check size={13}/>}<span title={turn.bills?.some(b=>b.micro_usd)?'The amount is at API prices.':undefined}>{local?'From the map, no model called':<>{turn.status==='verified'&&'Checked, '}{took(turn)}</>}</span>
     </div>
     <div className="turnNext">
       {turn.status==='verified'&&known&&!turn.steps?.length&&<button className="link" disabled={app.pendingOp} onClick={()=>run(action)}>{actions[action]}</button>}
@@ -193,7 +194,7 @@ export function Leader({app,state,close}:{app:App;state:LayoutState;close:()=>vo
         {picking&&<Picker app={app} state={state} asked={asked} near={picking} close={picked}/>}
       </div>:<button className="btn wideButton" onClick={pickRoute}><ListRestart size={16}/>Set up a leader</button>}
       {ready&&<details className="disclosure">
-        <summary>{next.length?next[0]+' answers.':'Nobody can answer now. '+back}{next[1]&&' Then '+next[1]+'.'} Data on your fleet and any notes you share with a team go along. <span className="link">Details</span></summary>
+        <summary>{next.length?next[0]+' answers.':'Spool answers from the map. '+back}{next[1]&&' Then '+next[1]+'.'} {next.length>0&&'Data on your fleet and any notes you share with a team go along. '}<span className="link">Details</span></summary>
         {who&&<p>Nobody else gets it, even if {next[0]} cannot answer.</p>}
         {next.length>1&&<p>If one can’t, the next one gets the same: {next.join(', ')}.</p>}
         {passed.length>0&&<p>Passed over for now. {passed.map(x=>x.name+': '+x.why+'.').join(' ')}</p>}

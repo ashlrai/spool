@@ -39,6 +39,12 @@ costs one call and one more each time it [looks something up](#it-looks-things-u
 `--budget` limits what it may cost with all handoffs. A call
 stops after ten minutes, or sooner if the worker has less time.
 
+If no agent can answer a new question in Auto, Spool replies locally
+from the [map](map.md), without a model call. The reply lists work that is
+running, waiting or stuck, or shows the kind of thing named in the question,
+such as accounts. In the app it is labeled **Spool**; at the command line its
+status is `map`. It takes no steps and is not sent to a model in later turns.
+
 It does not wait for your jobs. Beside them it has a place of its own on every plan, and
 an agent that you [switched off](providers.md) for jobs still answers. So you can keep
 one plan for your questions. On a computer of your own it takes its turn like a job. To
