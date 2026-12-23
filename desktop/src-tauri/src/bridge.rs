@@ -171,7 +171,6 @@ impl Bridge {
         state.checked_case = None;
         state.pool = Some(ws.clone());
         drop(state);
-        self.look.lock().unwrap().checked = Value::Null;
         self.look_again();
         // Phone access follows the factory and access it was allowed for.
         self.phone_sync(&ws);
@@ -398,6 +397,7 @@ impl Bridge {
             | Request::DismissFactory { .. }
             | Request::MenuBar { .. }
             | Request::PrivacySettings {}
+            | Request::OpenPage { .. }
             | Request::Restart { .. }
             | Request::Resumed {}
             | Request::UpdateItself { .. }
@@ -417,6 +417,11 @@ impl Bridge {
             Request::Bootstrap {} => return self.or_barred(self.restore()),
             Request::PrivacySettings {} => {
                 ensure!(dialog::privacy(), "Open System Settings yourself");
+                return Ok(Value::Null);
+            }
+            Request::OpenPage { page } => {
+                let url = page.url();
+                ensure!(dialog::page(url), "Open {url} yourself");
                 return Ok(Value::Null);
             }
             Request::MenuBar { on } => return self.switch_menu_bar(on),
@@ -685,6 +690,31 @@ impl Bridge {
                 call(&["queue", "notes", identifier(&id)?])
             }
             Request::Answer { ids, answer, text } => self.answer(ws, ids, answer, text),
+            Request::Credit {
+                window,
+                left,
+                of,
+                ends,
+                monthly,
+                next,
+                blocked_until,
+                because,
+            } => {
+                ws.trusted()?;
+                // One word each, so that no value can become an option.
+                let mut args = vec![
+                    "credit".into(),
+                    identifier(&window)?.into(),
+                    format!("--left={left}"),
+                    format!("--of={of}"),
+                ];
+                args.extend(ends.map(|day| format!("--ends={day}")));
+                args.extend(monthly.then(|| "--monthly".into()));
+                args.extend(next.map(|dollars| format!("--next={dollars}")));
+                args.extend(blocked_until.map(|day| format!("--blocked-until={day}")));
+                args.extend(because.map(|why| format!("--because={why}")));
+                call(&args.iter().map(String::as_str).collect::<Vec<_>>())
+            }
             Request::Always { kind, on } => {
                 ws.trusted()?;
                 let args = ["inbox", "always", identifier(&kind)?, "--off"];

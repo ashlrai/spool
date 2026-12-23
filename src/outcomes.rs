@@ -249,11 +249,15 @@ fn add(state: &Path, lines: &[Line]) -> Result<()> {
     if file.metadata()?.len() > 0 {
         file.seek(SeekFrom::End(-1))?;
         let mut last = [0];
-        if file.read(&mut last)? == 1 && last[0] != b'\n' {
+        let read = file.read(&mut last)?;
+        crate::io_counts::read(read);
+        if read == 1 && last[0] != b'\n' {
             text.insert(0, '\n');
         }
     }
-    Ok(file.write_all(text.as_bytes())?)
+    file.write_all(text.as_bytes())?;
+    crate::io_counts::written(text.len());
+    Ok(())
 }
 
 /// Remember how a finished job went.
@@ -373,12 +377,6 @@ impl Costs {
         self.sums.get(action).is_some_and(|sum| sum.passed > 0)
     }
 
-    /// Whether it had none, although it did enough jobs to tell.
-    pub(crate) fn fails(&self, action: &str) -> bool {
-        let failed = |sum: &Sum| sum.jobs >= ENOUGH && sum.passed == 0;
-        self.sums.get(action).is_some_and(failed)
-    }
-
     /// Whether at least half of its results of this kind were good lately. One without
     /// any gets the chance.
     pub(crate) fn mostly_good(&self, action: &str) -> bool {
@@ -459,6 +457,7 @@ impl History {
         file.seek(SeekFrom::Start(from))?;
         let mut raw = vec![];
         file.take(MOST).read_to_end(&mut raw)?;
+        crate::io_counts::read(raw.len());
         let whole = raw.iter().rposition(|b| *b == b'\n').map_or(0, |n| n + 1);
         self.read = from + whole as u64;
         // A damaged line costs only what it said.

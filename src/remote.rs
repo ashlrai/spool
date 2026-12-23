@@ -7,6 +7,7 @@
 //! commands: a shift it starts uses the flags given to `spool remote serve`.
 mod chat;
 mod http;
+mod push;
 
 use crate::{
     Permissions, activity, compute, factories, fleet, inbox, overview,
@@ -22,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     fs,
     io::{BufRead, BufReader, ErrorKind, IsTerminal, Read, Write},
     net::{Ipv4Addr, TcpListener},
@@ -110,6 +112,9 @@ pub struct Serve {
     /// Stand-in for the chat adapter, for tests.
     #[arg(long, hide = true)]
     chat_adapter: Option<PathBuf>,
+    /// Stand-in for the push adapter, for tests.
+    #[arg(long, hide = true)]
+    push_adapter: Option<PathBuf>,
     #[command(flatten)]
     permissions: Permissions,
 }
@@ -128,6 +133,9 @@ struct Device {
     /// A linked chat that asked for answers only.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     muted: bool,
+    /// Where this phone's browser takes a push, once the person wants one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    push: Option<String>,
     token_sha256: String,
     paired_at: u64,
     seen_at: u64,
@@ -557,6 +565,10 @@ struct Server {
     cache: Mutex<Option<(Instant, Vec<u8>)>>,
     shift: Mutex<Option<Child>>,
     asking: Mutex<Option<Question>>,
+    /// The chat services that are connected now.
+    lines: chat::Lines,
+    /// What a number means in each chat, by the device.
+    numbers: Mutex<BTreeMap<String, Vec<Value>>>,
     open: AtomicUsize,
 }
 
@@ -611,6 +623,8 @@ fn serve(options: Serve, state: &Path, pool: &Path) -> Result<Value> {
         cache: Mutex::new(None),
         shift: Mutex::new(None),
         asking: Mutex::new(None),
+        lines: Default::default(),
+        numbers: Default::default(),
         open: AtomicUsize::new(0),
     });
     println!(
@@ -619,6 +633,7 @@ fn serve(options: Serve, state: &Path, pool: &Path) -> Result<Value> {
     );
     std::io::stdout().flush()?;
     chat::watch(&server);
+    push::watch(&server);
     if attached {
         thread::spawn(|| {
             let mut rest = Vec::new();
@@ -754,6 +769,8 @@ impl Server {
                 );
             }
             (false, "/api/leader") => self.leader(),
+            (false, "/api/tell") => self.told(&device),
+            (false, "/api/notice") => self.notice(),
             (false, "/api/cost") => self.cost().map(|words| json!({"words":words})),
             (false, path) => match path.strip_prefix("/api/jobs/") {
                 Some(id) => self.job(id),
@@ -772,6 +789,7 @@ impl Server {
             (true, "/api/always") => {
                 body(request).and_then(|AlwaysBody { kind, on }| self.always(&kind, on, &device))
             }
+            (true, "/api/tell") => body(request).and_then(|body| self.tell_me(body, &device)),
             (true, "/api/improve") => {
                 body(request).and_then(|ImproveBody { paused }| self.improve(paused, &device))
             }
@@ -848,6 +866,7 @@ impl Server {
             login,
             chat,
             muted: false,
+            push: None,
             token_sha256: digest(&token),
             paired_at: now(),
             seen_at: now(),
@@ -1355,6 +1374,10 @@ fn asset(path: &str) -> Option<Reply> {
         "/app.js" => (
             "text/javascript; charset=utf-8",
             include_bytes!("remote/page/app.js"),
+        ),
+        "/worker.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("remote/page/worker.js"),
         ),
         "/markdown.mjs" => (
             "text/javascript; charset=utf-8",

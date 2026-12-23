@@ -309,6 +309,8 @@ fn the_leader_is_told_how_each_worker_is_paid_and_who_is_idle() {
     assert!(says("primary").starts_with("a paid plan at a fixed price"));
     assert_eq!(of("api").0, "API key");
     assert_eq!(says("api"), "money for each call");
+    let cost = of("api").1["cost"].as_str().unwrap();
+    assert_eq!(cost, "What a job costs is not known yet.");
     assert_eq!(of("local").0, "Local model");
     assert!(says("local").contains("memory, disk and power"));
     // What is left of a credit, and until when.

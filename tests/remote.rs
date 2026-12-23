@@ -1,5 +1,9 @@
 //! Phones reach a factory only through a pairing code, a known address and a
 //! fixed list of actions. Everything here stays on this computer.
+#[path = "support/fenced.rs"]
+mod fenced;
+
+use fenced::{fenced, skipped};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -370,6 +374,155 @@ fn a_question_reaches_a_phone_without_the_names_of_files() {
     assert!(log.contains("\"action\":\"answer\"") && !log.contains("slow"));
 }
 
+/// It writes down which phones it was to wake, and says of all what a file says.
+const PUSH: &str = r#"
+import json, sys
+from pathlib import Path
+asked = json.load(sys.stdin)
+root = Path(asked["folder"]).parent.parent
+assert Path(asked["openssl"]).is_file()
+if asked["to"]:
+    with (root / "pushed").open("a") as log:
+        print(json.dumps(asked["to"]), file=log)
+says = root / "says"
+said = says.read_text() if says.exists() else "sent"
+print(json.dumps(dict(key="KEY", to={name: said for name in asked["to"]})))
+"#;
+
+/// Let it be a quarter of an hour later for this place, once it knows of so many things.
+fn later(factory: &Factory, place: &str, things: usize) {
+    let file = factory.root().join(".spool/inbox.json");
+    let read = || -> Value {
+        let raw = fs::read(&file).unwrap_or_default();
+        serde_json::from_slice(&raw).unwrap_or_default()
+    };
+    let known = |book: Value| {
+        let known = &book["tell"]["places"][place]["known"];
+        known.as_object().map_or(0, |known| known.len())
+    };
+    factory.until("new entry", || known(read()) == things);
+    let mut book = read();
+    let place = &mut book["tell"]["places"][place];
+    let back = |at: &mut Value| *at = json!(at.as_u64().unwrap().saturating_sub(900));
+    back(&mut place["last"]);
+    let known = place["known"].as_object_mut().unwrap();
+    known.values_mut().for_each(|at| back(&mut at[0]));
+    fs::write(file.with_extension("new"), book.to_string()).unwrap();
+    fs::rename(file.with_extension("new"), &file).unwrap();
+}
+
+/// Quiet at any time but one that is not now, wherever this runs: the hour of a
+/// place differs from this one by whole quarters.
+fn hush(factory: &Factory) {
+    let loud = Chat::now() / 60 + 7;
+    let clock = |minute: u64| format!("{:02}:{:02}", minute / 60 % 24, minute % 60);
+    let hours = format!("{}-{}", clock(loud + 1), clock(loud));
+    factory.json(&["inbox", "tell", "--quiet", &hours]);
+}
+
+#[test]
+fn a_closed_page_hears_once_that_something_waits_and_only_after_the_person_said_so() {
+    let mut factory = Factory::new(&[]);
+    factory.server.take().unwrap().kill().unwrap();
+    fs::write(factory.root().join("push.py"), PUSH).unwrap();
+    factory.serve(&["--push-adapter", "push.py"]);
+    let token = factory.join();
+    let phone = factory.json(&["remote", "devices"])["devices"][0]["id"].clone();
+    let phone = phone.as_str().unwrap();
+    let ask = |what: &str| factory.json(&["ask", what, "--choice", "yes", "--choice", "no"]);
+    let pushed = || {
+        let all = fs::read_to_string(factory.root().join("pushed")).unwrap_or_default();
+        all.lines().count()
+    };
+    let told = || factory.get("/api/tell", &token).1;
+    let set = |body: Value| factory.post("/api/tell", &token, body);
+    let file = factory.root().join(".spool/inbox.json");
+    let known = || -> Value {
+        let raw = fs::read(&file).unwrap_or_default();
+        let book: Value = serde_json::from_slice(&raw).unwrap_or_default();
+        book["tell"]["places"][phone].clone()
+    };
+    let later = |things: usize| later(&factory, phone, things);
+
+    ask("Is the launch on Monday?");
+    let off = json!({"about":"everything","quiet":null,"on":false,"key":"KEY"});
+    assert_eq!(told(), off);
+    for wrong in ["https://evil.example/x", "http://web.push.apple.com/x"] {
+        let (status, said) = set(json!({"endpoint":wrong}));
+        assert_eq!(
+            (
+                status,
+                said["error"].as_str().unwrap().contains("push service")
+            ),
+            (409, true)
+        );
+    }
+    assert_eq!((told(), pushed()), (off, 0), "nothing leaves before that");
+    // It is woken at once, so the person sees that it works. What waits then is told.
+    let mine = "https://web.push.apple.com/abc";
+    assert_eq!(set(json!({"endpoint":mine})).0, 200);
+    assert_eq!((told()["on"].clone(), pushed()), (json!(true), 1));
+    let log = fs::read_to_string(factory.root().join("pushed")).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&log).unwrap(),
+        json!({phone:mine})
+    );
+    later(1);
+    thread::sleep(Duration::from_millis(700));
+    assert_eq!(pushed(), 1);
+
+    ask("Is the launch on Tuesday?");
+    later(2);
+    factory.until("push", || pushed() == 2);
+    let (status, notice) = factory.get("/api/notice", &token);
+    assert_eq!(
+        (status, notice["title"].as_str()),
+        (200, Some("2 things need you"))
+    );
+    assert!(!notice.to_string().contains("launch"), "{notice}");
+    // Its button answers both, and then there is nothing to show.
+    let answer = json!({"id":notice["ids"],"answer":notice["answer"]["id"]});
+    assert_eq!(factory.post("/api/inbox", &token, answer).0, 200);
+    let nothing = || factory.get("/api/notice", &token).1["title"] == "Nothing needs you";
+    factory.until("answer", nothing);
+
+    // What did not arrive is said again after the pause.
+    fs::write(factory.root().join("says"), "failed").unwrap();
+    ask("Or on Friday?");
+    later(3);
+    factory.until("push", || pushed() == 3);
+    let again = || {
+        known()["known"]
+            .as_object()
+            .unwrap()
+            .values()
+            .all(|k| k[1] == false)
+    };
+    factory.until("failure", again);
+    fs::write(factory.root().join("says"), "gone").unwrap();
+    later(3);
+    factory.until("push", || pushed() == 4);
+    // The page was deleted from the phone.
+    factory.until("end", || told()["on"] == false);
+    let (status, said) = set(json!({"endpoint":mine}));
+    assert_eq!(
+        (
+            status,
+            said["error"].as_str().unwrap().contains("did not take it")
+        ),
+        (409, true)
+    );
+    assert_eq!(told()["on"], false);
+    // Quiet hours are the same for every place.
+    assert_eq!(set(json!({"about":"stops","quiet":"22:00-07:00"})).0, 200);
+    let tell = factory.json(&["inbox", "tell"]);
+    assert_eq!(
+        (&tell["about"], &tell["quiet"]),
+        (&json!("stops"), &json!("22:00-07:00"))
+    );
+    assert_eq!(set(json!({"quiet":"late"})).0, 409);
+}
+
 #[test]
 fn a_code_works_once_and_dies_after_five_guesses() {
     let factory = Factory::new(&[]);
@@ -458,6 +611,7 @@ fn the_page_loads_nothing_from_elsewhere_and_odd_requests_do_no_harm() {
     for path in [
         "/",
         "/app.js",
+        "/worker.js",
         "/markdown.mjs",
         "/app.css",
         "/app.webmanifest",
@@ -737,7 +891,9 @@ fn a_phone_starts_work_with_the_operators_permissions_and_talks_to_the_leader() 
     assert_eq!(start(0), (200, json!({"started":true})));
     factory.until("call", || factory.root().join("started").exists());
     // Without hours it ends with the queue, and no later than the operator said.
-    if cfg!(unix) {
+    if fenced() {
+        skipped("a sandbox hides the other processes");
+    } else if cfg!(unix) {
         let folder = factory.root().file_name().unwrap().to_str().unwrap();
         let limited = format!("{folder}/pool.json queue work .*--at-most 7200 ");
         let found = Command::new("pgrep").args(["-f", &limited]).output();
@@ -1179,6 +1335,81 @@ fn a_chat_command_that_goes_on_below_is_a_question_and_does_not_act() {
 }
 
 #[test]
+fn a_chat_hears_how_much_waits_but_never_what_and_a_number_answers_it() {
+    let mut factory = Factory::new(&[]);
+    let mut server = factory.server.take().unwrap();
+    drop(server.stdin.take());
+    server.wait().unwrap();
+    fs::write(factory.root().join("chat.py"), CHAT).unwrap();
+    let added = Chat(&factory).add("telegram");
+    let added: Value = serde_json::from_slice(&added.stdout).unwrap();
+    factory.serve(&["--chat-adapter", "chat.py"]);
+    let chat = Chat(&factory);
+    assert!(
+        chat.ask(added["code"].as_str().unwrap())
+            .contains("linked to")
+    );
+    let device = factory.json(&["remote", "devices"])["devices"][0]["id"].clone();
+    let device = device.as_str().unwrap();
+    let ask = |what: &str| {
+        let choices = ["--choice", "yes", "--choice", "no"];
+        factory.json(&[&["ask", what, "--from", "claude"], &choices[..]].concat());
+    };
+    let hears = |things: usize| {
+        let before = chat.replies().len();
+        later(&factory, device, things);
+        factory.until("news", || chat.replies().len() > before);
+        chat.replies()[before].clone()
+    };
+
+    // Before anything was offered, a number is a question like any other.
+    assert!(chat.ask("1").contains("leader"));
+    assert_eq!(chat.ask("inbox"), "Nothing needs you");
+    ask("Is the launch on Monday?");
+    let (to, said) = hears(1);
+    assert_eq!(to, "c7");
+    let how = "in Spool, on your computer or its phone page";
+    assert_eq!(
+        said,
+        format!(
+            "Claude Code asks something\nA question.\n\n1: You decide\n\nSend a number, or read and answer it {how}"
+        )
+    );
+    assert_eq!(chat.ask("inbox"), said);
+    assert!(chat.ask("2").contains("leader"), "there is no second one");
+    assert_eq!(chat.ask("1."), "Done\n\nNothing needs you");
+    assert_eq!(factory.json(&["inbox"])["entries"], json!([]));
+
+    // In quiet hours nothing comes, and afterwards both at once.
+    hush(&factory);
+    ask("Is the launch on Tuesday?");
+    ask("Is it later?");
+    let before = chat.replies().len();
+    later(&factory, device, 3);
+    thread::sleep(Duration::from_millis(700));
+    assert_eq!(chat.replies().len(), before);
+    factory.json(&["inbox", "tell", "--quiet", "none"]);
+    factory.until("news", || chat.replies().len() > before);
+    let said = &chat.replies()[before].1;
+    assert!(
+        said.starts_with("2 things need you\n2 questions."),
+        "{said}"
+    );
+    assert!(said.contains("1: You decide, all 2"), "{said}");
+    // Its words do the same. A muted chat gets answers only.
+    assert_eq!(chat.ask("You decide"), "Done\n\nNothing needs you");
+    assert!(chat.ask("mute").contains("Muted"));
+    ask("Or never?");
+    let before = chat.replies().len();
+    thread::sleep(Duration::from_millis(700));
+    assert_eq!(chat.replies().len(), before);
+    let said = chat.ask("inbox");
+    assert!(said.starts_with("Claude Code asks something"), "{said}");
+    let all: String = chat.replies().into_iter().map(|(_, text)| text).collect();
+    assert!(!all.contains("launch") && !all.contains("never?"), "{all}");
+}
+
+#[test]
 fn a_chat_unlinked_while_the_leader_thinks_never_gets_the_answer() {
     let mut factory = Factory::new(&[]);
     let mut server = factory.server.take().unwrap();
@@ -1302,6 +1533,7 @@ fn a_linked_chat_steers_asks_and_hears_back_and_strangers_do_nothing() {
     assert_eq!(devices["devices"].as_array().unwrap().len(), 1);
     assert!(!factory.root().join("goals").exists());
 
+    hush(&factory);
     factory.json(&["queue", "add", "m.json", "--id", "fix-auth"]);
     assert!(chat.ask("status").contains("1 waiting"));
     assert!(!chat.ask("usage").contains("24 hours"));
@@ -1343,20 +1575,20 @@ fn a_linked_chat_steers_asks_and_hears_back_and_strangers_do_nothing() {
         working.contains("1 agent working") && working.contains("solo on fix-auth"),
         "{working}"
     );
-    // A disk that stays full is told once, and named while it lasts.
+    // A disk that is full is named while that lasts.
     let full = factory.root().join(".spool/queue/storage.json");
-    let mut holds = json!({});
-    for host in ["here", "studio"] {
-        let before = chat.replies().len();
-        let words = format!("The disk of {host} has 1.1 GB left.");
-        holds[host] = json!({"status":"full","words":words});
-        fs::write(&full, holds.to_string()).unwrap();
-        factory.until("full disk", || chat.replies().len() > before);
-        assert_eq!(chat.replies()[before].1, words);
-    }
-    assert!(chat.ask("status").contains("The disk of studio has"));
+    let words = "The disk of studio has 1.1 GB left.";
+    let holds = json!({"studio":{"status":"full","words":words}});
+    fs::write(&full, holds.to_string()).unwrap();
+    assert!(chat.ask("status").contains(words));
+    // The shift ends in quiet hours. That is told after them.
     let before = chat.replies().len();
     fs::remove_file(factory.root().join("hold")).unwrap();
+    let status = || factory.json(&["queue", "status"]);
+    factory.until("end", || status()["consumer_active"] == false);
+    thread::sleep(Duration::from_millis(700));
+    assert_eq!(chat.replies().len(), before);
+    factory.json(&["inbox", "tell", "--quiet", "none"]);
     factory.until("news", || chat.replies().len() > before);
     let news = &chat.replies()[before];
     assert_eq!(news.0, "c7");

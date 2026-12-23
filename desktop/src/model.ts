@@ -26,10 +26,10 @@ export function worksWith(id:string,account?:string|null){
   const uses=usesOf(id),own=workerName(id)
   return uses?.title??(!uses?own:account?.startsWith(own)?uses.name:own+', model not known yet')
 }
-/** The name of a tool, a maker or a group, and of an agent in its pool. Several of one kind say which they are: "devin-air" is Devin · Air, and "studio-qwen" is Qwen · Studio. */
+/** The name of a tool, a maker or a group, and of an agent in its pool. Several of one kind say which they are: "devin-air" is Devin Air, and "studio-qwen" is Qwen Studio. */
 export function ownName(id:string){
   if(Object.hasOwn(providers,id))return providers[id]
-  const words=id.split('-'),of=(kind:string,own:string[])=>own.join('')&&Object.hasOwn(providers,kind)&&providers[kind]+' · '+pretty(own.join('-'))
+  const words=id.split('-'),of=(kind:string,own:string[])=>own.join('')&&Object.hasOwn(providers,kind)&&providers[kind]+' '+pretty(own.join('-'))
   return of(words[0],words.slice(1))||of(words[words.length-1],words.slice(0,-1))||id
 }
 /** An agent is called by its model, in full, as soon as that is known. */
@@ -38,10 +38,12 @@ export const workerName=(id:string)=>usesOf(id)?.title??ownName(id)
 export function named(text:string,s:Snapshot){
   return text.replace(/[\w-]+/g,id=>Object.hasOwn(s.workers,id)||Object.hasOwn(s.actions,id)?workerName(id):id)
 }
-export function meterName(id:string){return Object.hasOwn(labels,id)?labels[id]:id}
+/** Whose limit it is, and which of its limits. labels.json has a dot between them. */
+export const meterParts=(id:string)=>(Object.hasOwn(labels,id)?labels[id]:id).split(' · ')
+export const meterName=(id:string)=>meterParts(id).join(' ')
 export function displayName({name}:{name:string}){return name==='pool'?'My factory': /-\d{16,}$/.test(name)?'Practice factory':name}
 export function shortId(id:string){return id.replace(/([a-f0-9]{8})[a-f0-9]{25,}/g,'$1…')}
-const plainName=(id:string)=>id.startsWith('find-')?'Repair '+id.slice(5,13):id.startsWith('community-')?'Community · '+id.slice(10):shortId(id)
+const plainName=(id:string)=>id.startsWith('find-')?'Repair '+id.slice(5,13):id.startsWith('community-')?'Community '+id.slice(10):shortId(id)
 /** A job of the improvement loop has an ID of its kind, the loop, the area and a number. The usual loop
  * is called main, which says nothing. A new kind of job goes in front. */
 const ownJob=/^(improve|judge)-(?:main-)?(.+?)-(\d+(?:-r\d+)?)$/
@@ -209,10 +211,10 @@ export function modelName(id:string){
   // Hugging Face keeps each version in a folder that only has the name of a commit.
   return path.find(p=>p.startsWith('models--'))?.replace(/^models--(?:.+?--)?/,'')??path.pop()??id
 }
-const targetKinds={hosted_session:'Hosted session',vm:'VM',serverless:'Serverless',computer:'Computer use'}
+const targetKinds={hosted_session:'hosted session',vm:'VM',serverless:'serverless',computer:'computer use'}
 export function targetLabel(target:ExecutionTarget){
   const provider=Object.hasOwn(providers,target.provider)?providers[target.provider]:pretty(target.provider)
-  return targetKinds[target.kind]+' · '+provider
+  return provider+' '+targetKinds[target.kind]
 }
 export function otherCapabilities(w:Worker){
   return w.capabilities.filter(c=>c!==w.target?.accelerator)

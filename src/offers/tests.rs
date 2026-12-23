@@ -361,7 +361,15 @@ fn a_free_reset_is_shown_until_it_is_used_or_ends() {
     assert_eq!(e.free_reset("another", 100), None);
     l.claude_offer = Some(e.clone());
     let usage = meter::snapshot(&p, &l, 100, Map::new()).unwrap();
-    let list = crate::holdings::list(&p, &l, &usage, &Default::default(), &Value::Null, &|_| true);
+    let list = crate::holdings::list(
+        &p,
+        &l,
+        &usage,
+        &Default::default(),
+        &Value::Null,
+        &|_| true,
+        &Value::Null,
+    );
     let rows = list.as_array().unwrap();
     let with: Vec<_> = rows.iter().filter(|a| !a["free_reset"].is_null()).collect();
     assert_eq!(with.len(), 1);

@@ -26,6 +26,7 @@ mod holdings;
 mod inbox;
 mod init;
 mod integrations;
+mod io_counts;
 mod kit;
 mod lab;
 mod lead;
@@ -57,6 +58,7 @@ mod service;
 mod show;
 mod sign_ins;
 mod spec;
+mod still;
 mod storage;
 mod store;
 mod team;
@@ -394,6 +396,9 @@ enum Command {
     CheckReading,
     #[command(hide = true)]
     CheckVerdict,
+    /// Runs checks for the Spool on another computer, which starts it over SSH.
+    #[command(hide = true)]
+    Away,
     /// Read the log of one run, or see where recent time was spent.
     Trace(trace::Options),
     /// Give up an unclear run after its workers have stopped.
@@ -441,7 +446,8 @@ fn app(cli: Cli) -> Result<Value> {
         return news::check_reading();
     }
     let cmd = match cmd {
-        Command::Check(options) => return checks::run(options),
+        Command::Check(options) => return checks::run(options, &cli.pool),
+        Command::Away => return checks::serve(),
         Command::Vault { action } => return vault::run(action),
         Command::Account { action } => return accounts::run(action),
         Command::As(options) => return accounts::act(options),
@@ -449,8 +455,8 @@ fn app(cli: Cli) -> Result<Value> {
         Command::Docs(options) => return docs::run(&options, cli.json),
         Command::Changelog(options) => return docs::changes(&options, cli.json),
         Command::News {
-            action: news::Action::Advisories { lockfile },
-        } => return news::advisories(&lockfile),
+            action: news::Action::Advisories { lockfile, fixes },
+        } => return news::advisories(&lockfile, fixes),
         other => other,
     };
     if matches!(cmd, Command::CheckVerdict) {
@@ -662,7 +668,17 @@ fn app(cli: Cli) -> Result<Value> {
         return inbox::ask(state, asked);
     }
     let mut pool: Pool = read(&path)?;
-    pool.validate()?;
+    if matches!(cmd, Command::Contribute(_))
+        && pool.check_inside.as_ref().is_some_and(Vec::is_empty)
+    {
+        Pool {
+            check_inside: None,
+            ..pool.clone()
+        }
+        .validate()?;
+    } else {
+        pool.validate()?;
+    }
     if let Command::Bus(options) = cmd {
         return team::bus::run(&pool, state, options, &path);
     }
@@ -701,6 +717,9 @@ fn app(cli: Cli) -> Result<Value> {
         return queue::improve::run(&pool, state, action);
     }
     if let Command::Contribute(options) = cmd {
+        if pool.check_inside.as_ref().is_none_or(Vec::is_empty) {
+            pool.check_inside = sandbox::default_fence();
+        }
         return contribute::run(&options, &pool, state);
     }
     let forecast = matches!(cmd, Command::Plan { forecast: true, .. });
@@ -985,17 +1004,23 @@ fn own_umask(mut command: std::process::Command) -> std::process::Command {
 }
 
 fn main() -> std::process::ExitCode {
+    io_counts::start();
     // State includes private inputs and handoffs. New files belong to this user.
     // SAFETY: called once at startup before any worker threads.
     #[cfg(unix)]
     let _ = UMASK.set(unsafe { libc::umask(0o077) });
     // Windows gives a main thread 1 MB, less than describing every command
     // takes. A thread of our own has the same room on every system.
-    std::thread::Builder::new()
+    let code = std::thread::Builder::new()
         .stack_size(8 << 20)
         .spawn(serve)
         .map(|work| work.join().unwrap_or(101.into()))
-        .unwrap_or(1.into())
+        .unwrap_or(1.into());
+    if let Err(error) = io_counts::finish() {
+        eprintln!("cannot write I/O counts: {error}");
+        return 1.into();
+    }
+    code
 }
 
 fn serve() -> std::process::ExitCode {
@@ -1017,6 +1042,7 @@ fn serve() -> std::process::ExitCode {
         Some(
             Command::Check(_)
                 | Command::Prove(_)
+                | Command::Away
                 | Command::Run { .. }
                 | Command::Resume { .. }
                 | Command::Batch(_)

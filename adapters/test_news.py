@@ -62,11 +62,78 @@ LAYOUTS = {
 
 
 class AdvisoryTests(unittest.TestCase):
-    def scan(self, packages, reply, version=3):
+    def test_checks_public_rubygems_versions_and_uses_ruby_fix_evidence(self):
+        lock = """GIT
+  remote: https://example.test/repo.git
+  revision: abc
+  specs:
+    git_gem (1.0.0)
+
+PATH
+  remote: .
+  specs:
+    local_gem (1.0.0)
+
+GEM
+  remote: https://rubygems.org/
+  specs:
+    example (2.1.0)
+    example (2.1.0-x86_64-linux-gnu)
+    example (2.1.0-arm64-darwin)
+      helper (>= 1)
+    helper (1.0.pre.2)
+    other (3.0)
+
+GEM
+  remote: https://rubygems.org/
+  remote: https://private.example.test/
+  specs:
+    mixed_source (1.0.0)
+
+GEM
+  remote: https://private.example.test/
+  specs:
+    private_gem (1.0.0)
+
+PLATFORMS
+  x86_64-linux
+
+DEPENDENCIES
+  example
+
+BUNDLED WITH
+   2.6.0
+"""
+        expected = [
+            {"package": {"ecosystem": "RubyGems", "name": name}, "version": version}
+            for name, version in [("example", "2.1.0"), ("helper", "1.0.pre.2"), ("other", "3.0")]
+        ]
+        detail = {"id": "OSV-example", "affected": [
+            {"package": {"ecosystem": ecosystem, "name": "example"},
+             "ranges": [{"type": "ECOSYSTEM",
+                         "events": [{"introduced": "0"}, *({"fixed": version} for version in versions)]}]}
+            for ecosystem, versions in [("npm", ["9.9.9"]), ("RubyGems", ["2.1.0.1", "2.2.0-rc1"])]
+        ]}
+        with tempfile.TemporaryDirectory() as folder, patch.object(news, "osv_batch") as batch, \
+                patch.object(news, "osv_json", return_value=detail) as details:
+            path = Path(folder) / "Gemfile.lock"
+            path.write_text(lock, encoding="utf-8")
+            batch.return_value = {"results": [{"vulns": [{"id": "OSV-example"}]}, {}, {}]}
+            report = news.advisories(path, fixes=True)
+            batch.assert_called_once_with(expected)
+            details.assert_called_once_with("GET", "/v1/vulns/OSV-example")
+        self.assertEqual((report["checked"], report["skipped"]), (3, 4))
+        self.assertEqual(report["findings"], [{
+            "package": "example", "version": "2.1.0", "advisories": ["OSV-example"], "reachability": "unknown",
+            "fixes": [{"advisory": "OSV-example", "status": "reported",
+                       "versions": ["2.1.0.1", "2.2.0-rc1"]}],
+        }])
+
+    def scan(self, packages, reply, version=3, *, fixes=False):
         with tempfile.TemporaryDirectory() as folder, patch.object(news, "osv_batch", reply):
             path = Path(folder) / "package-lock.json"
             path.write_text(json.dumps({"lockfileVersion": version, "packages": packages}))
-            return news.advisories(path)
+            return news.advisories(path, fixes=fixes)
 
     def test_finds_twenty_known_affected_versions_without_executing_a_project(self):
         def locked(name, version="1.0.0"):
@@ -118,6 +185,59 @@ class AdvisoryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "version 2 or 3"):
             self.scan(packages, never, version=1)
         never.assert_not_called()
+
+    def test_reports_fixed_versions_a_mitigation_or_unavailable_evidence(self):
+        packages = {
+            location: {"version": version, "resolved": f"https://registry.npmjs.org/a/-/a-{version}.tgz"}
+            for location, version in [("node_modules/a", "1.0.0"), ("node_modules/b/node_modules/a", "2.0.0")]
+        }
+        reply = Mock(return_value={"results": [
+            {"vulns": [{"id": "OSV-fixed"}, {"id": "OSV-no-fix"}]},
+            {"vulns": [{"id": "OSV-fixed"}, {"id": "OSV-failed"}, {"id": "OSV-other"}]},
+        ]})
+
+        def affected(events, name="a", ecosystem="npm", kind="SEMVER"):
+            return {"package": {"name": name, "ecosystem": ecosystem},
+                    "ranges": [{"type": kind, "events": events}]}
+
+        records = {
+            "OSV-fixed": [
+                affected([{"introduced": "0"}, {"fixed": "1.1.0"}, {"fixed": "2.1.0"}, {"fixed": "2.1.0"}]),
+                affected([{"fixed": "8.0.0"}], name="other"),
+                affected([{"fixed": "9.0.0"}], ecosystem="PyPI"),
+                affected([{"fixed": "7.0.0"}], kind="GIT"),
+            ],
+            "OSV-no-fix": [affected([{"introduced": "0"}, {"last_affected": "1.0.0"}])],
+            "OSV-other": [affected([{"fixed": "2.1.0"}], name="other")],
+        }
+
+        def detail(method, path):
+            self.assertEqual(method, "GET")
+            self.assertTrue(path.startswith("/v1/vulns/"))
+            id_ = path.rsplit("/", 1)[-1]
+            if id_ == "OSV-failed":
+                raise OSError("private detail")
+            return {"id": id_, "affected": records[id_], "details": "Untrusted advisory text"}
+
+        with patch.object(news, "osv_json", side_effect=detail) as fetch:
+            before = self.scan(packages, reply)
+            fetch.assert_not_called()
+            self.assertEqual(sum("fixes" in row for row in before["findings"]), 0)
+            after = self.scan(packages, reply, fixes=True)
+            self.assertCountEqual([call.args for call in fetch.call_args_list],
+                                  [("GET", f"/v1/vulns/{id_}") for id_ in [*records, "OSV-failed"]])
+        a, b = after["findings"]
+        reported = {"advisory": "OSV-fixed", "status": "reported", "versions": ["1.1.0", "2.1.0"]}
+        self.assertEqual(a["fixes"], [
+            reported,
+            {"advisory": "OSV-no-fix", "status": "not_listed",
+             "mitigation": "Remove or replace the dependency and verify it is absent from the lockfile."},
+        ])
+        self.assertEqual(b["fixes"], [
+            {"advisory": "OSV-failed", "status": "unavailable"},
+            reported,
+            {"advisory": "OSV-other", "status": "unavailable"},
+        ])
 
     def test_asks_for_a_hundred_at_a_time_and_keeps_each_answer_with_its_package(self):
         sizes = []

@@ -14,6 +14,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import compute as m
+import together
 
 
 FIELDS = {
@@ -22,7 +23,7 @@ FIELDS = {
     "swap_in_bytes_per_sec", "swap_out_bytes_per_sec", "load_1m", "compressed_bytes",
     "commit_limit_bytes", "commit_used_bytes", "memory_pressure", "pressure",
     "disk_total_bytes", "disk_free_bytes", "disk_available_bytes", "disk_pressure", "model_servers",
-    "on_battery",
+    "on_battery", "idle_seconds",
 }
 
 
@@ -138,6 +139,7 @@ class ComputeTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "darwin", "CoreFoundation")
     def test_the_real_reading_of_a_mac_is_at_least_what_is_free(self):
+        together.outside(self, "The Mac's own answer")
         usage = self.usage(Path.home())
         room = m.mac_available(Path.home())
         self.assertTrue(usage.free - m.GIB <= room <= usage.total, (usage, room))
@@ -148,9 +150,11 @@ class ComputeTests(unittest.TestCase):
         env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR", "PATH", "TEMP", "TMP") if k in os.environ}
         env["SPOOL_PRIVATE_FIXTURE"] = "never include my private context"
         start = int(time.time())
-        result = subprocess.run(
-            [sys.executable, "-I", "-S", "-"], input=raw, env=env, capture_output=True, timeout=10,
-        )
+        with tempfile.TemporaryDirectory() as home:  # The Spool installed here would add its version.
+            result = subprocess.run(
+                [sys.executable, "-I", "-S", "-"], input=raw, env={**env, "HOME": home, "USERPROFILE": home},
+                capture_output=True, timeout=10,
+            )
         self.assertEqual(result.returncode, 0)
         self.assertFalse(result.stderr)
         self.assertLess(len(result.stdout), 1024)
@@ -248,6 +252,14 @@ class ComputeTests(unittest.TestCase):
                 self.assertIs(host.on_battery(), battery, name)
         if sys.platform == "darwin":
             self.assertIn(m.Mac().on_battery(), (True, False))
+
+    def test_a_mac_says_how_long_nobody_touched_it(self):
+        mac = m.Mac.__new__(m.Mac)
+        for said, idle in ((b'  "HIDIdleTime" = 9000000000\n  "HIDIdleTime" = 61500000000\n', 9), (b"", None)):
+            with patch.object(m.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, said)):
+                self.assertEqual(m.optional(mac.idle), idle)
+        # No other system tells it, and that is not zero seconds.
+        self.assertIsNone(sample(Fixture())["idle_seconds"])
 
     def test_gaps_regressions_and_suspend_never_invent_an_idle_sample(self):
         for last in (None, (99, 150), (150, 50), (100, 100)):

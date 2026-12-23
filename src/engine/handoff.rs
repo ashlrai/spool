@@ -347,6 +347,7 @@ impl Engine<'_> {
                     complete
                 } else {
                     flexible
+                        && !ledger.given.contains(&pool.resources[&action.writer].group)
                         && action.accepts_reviews_from(initial)
                         && (action.readers.is_empty() || complete)
                         && step <= action.attempts(self.mission)

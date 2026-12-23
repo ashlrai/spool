@@ -1,8 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import {
-  ArrowUpRight, Cable, ChevronDown, ChevronRight, CircleAlert, CodeXml,
-  Download, Layers3, Plug, Puzzle, RefreshCw, Search, X, type LucideIcon,
-} from 'lucide-react'
+import { Cable, ChevronDown, ChevronRight, CircleAlert, CodeXml, Download, Layers3, Plug, Puzzle, RefreshCw, Search, X, type LucideIcon } from 'lucide-react'
 import { useLasting } from './lasting'
 import { Brand, brandKey } from './brands'
 import { hostName, nameOf } from './names'
@@ -235,7 +232,7 @@ function Inspector({row,rows,snapshot,select,close,onWorker}:InspectorProps) {
     onKeyDown={e=>e.stopPropagation()} onCancel={e=>{e.preventDefault();close()}}
     onClick={e=>{if(e.target===e.currentTarget)close()}}>
     <div className="modalContent">
-      <div className="modalTitle"><h2 className="cnSheetTitle"><ProductMark row={row} size={25}/><span>{row.name}</span></h2>
+      <div className="modalTitle"><h2 className="cnSheetTitle"><ProductMark row={row} size={24}/><span>{row.name}</span></h2>
         <IconButton text="Close" icon={X} run={close}/>
       </div>
       <div className="body" ref={body}>
@@ -250,7 +247,7 @@ function Inspector({row,rows,snapshot,select,close,onWorker}:InspectorProps) {
           <h3>Agents on this computer</h3>
           <p className="caption">What an agent may use depends on its own settings.</p>
           {here.map(id=><button key={id} onClick={()=>leave(()=>onWorker(id))}>
-            <WorkerLabel id={id}/><State id={id} s={snapshot}/><ArrowUpRight size={15}/>
+            <WorkerLabel id={id}/><State id={id} s={snapshot}/>
           </button>)}
         </section>}
         {related.length>0&&<section className="cnRelated">
@@ -303,7 +300,7 @@ export function Connections({app,data,snapshot,busy,onRefresh,onWorker,onUpdates
         {filtered&&<button className="link" onClick={()=>setFilters(initial)}>Clear filters</button>}
         <span className="push"/>
         <label className="search"><Search size={16}/>
-          <input type="search" placeholder="Filter tools" aria-label="Filter tools" value={filters.query} onChange={e=>change({query:e.target.value})}/>
+          <input type="search" placeholder="Filter" aria-label="Filter tools" value={filters.query} onChange={e=>change({query:e.target.value})}/>
         </label>
         {nodes.length>1&&<select aria-label="Computer" value={filters.host} onChange={e=>change({host:e.target.value})}>
           <option value="">Any computer</option>

@@ -200,10 +200,7 @@ impl Template {
             definition_sha256,
             input_sha256: hash(&(&mission, &files, &verifier))?,
             pool_sha256: pool_sha256.to_owned(),
-            team_sha256: None,
-            team_revision: None,
-            revises: None,
-            revision_sha256: None,
+            ..Identity::default()
         };
         Ok(Snapshot {
             mission,
@@ -417,7 +414,7 @@ struct Capacity {
 impl Capacity {
     fn load(q: &Queue, t: &Campaign, id: &str) -> Result<Self> {
         let mut cap = Self::default();
-        let (entries, unreadable) = q.entries(&BTreeSet::new())?;
+        let (entries, unreadable) = q.entries()?;
         ensure!(
             unreadable.is_empty(),
             "cannot account for unreadable queue entries"

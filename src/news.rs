@@ -131,10 +131,13 @@ pub enum Action {
         #[arg(long, conflicts_with = "source")]
         all: bool,
     },
-    /// Look up exact npm dependency versions in OSV. No account or pool is needed.
+    /// Look up exact npm or RubyGems dependency versions in OSV. No account or pool is needed.
     Advisories {
-        /// The package-lock.json to scan. Sends npm registry names and versions to OSV.
+        /// An npm or Bundler lockfile. Sends registry names and versions to OSV.
         lockfile: PathBuf,
+        /// Also report fixed versions listed in each advisory.
+        #[arg(long)]
+        fixes: bool,
     },
     /// Have one worker read the new entries and pick out what matters.
     Read {
@@ -812,11 +815,17 @@ pub(crate) fn maintain(
     Ok(out)
 }
 
-pub fn advisories(lockfile: &Path) -> Result<Value> {
+pub fn advisories(lockfile: &Path, fixes: bool) -> Result<Value> {
     let script = transport::with_runtime(SCRIPT);
     let mut child =
         transport::isolated_python(&script).context("Python 3.9 or later is required")?;
-    child.arg("--advisories").arg(lockfile);
+    child
+        .arg(if fixes {
+            "--advisory-fixes"
+        } else {
+            "--advisories"
+        })
+        .arg(lockfile);
     let unfinished = "the advisory check did not finish";
     let out = transport::run(child, b"", 60_000, 4 * 1024 * 1024).context(unfinished)?;
     ensure!(out.success, unfinished);
@@ -832,7 +841,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     match action {
         Action::Status => Ok(News::load(state)?.view(pool)),
         Action::Check { source, all } => check(pool, state, source, all),
-        Action::Advisories { lockfile } => advisories(&lockfile),
+        Action::Advisories { lockfile, fixes } => advisories(&lockfile, fixes),
         Action::Read {
             resource,
             permissions,

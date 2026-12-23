@@ -1,8 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import {
-  ArrowUpRight, Check, ChevronLeft, ChevronRight, CircleAlert, Copy, KeyRound,
-  Monitor, Network, RefreshCw, Search, X,
-} from 'lucide-react'
+import { Check, ChevronLeft, ChevronRight, CircleAlert, Copy, KeyRound, Monitor, Network, RefreshCw, Search, X } from 'lucide-react'
 import { useLasting } from './lasting'
 import { Brand, brandKey } from './brands'
 import { absolute, elapsed, formatNum, pretty, workerName } from './model'
@@ -63,7 +60,7 @@ function Workers({scope,groups,model}:{scope:Scope;groups:string[];model?:string
   return <div className="pvWorkers"><span className="pvSeen">Used by</span>{active.map(([id,r])=>
     <button type="button" className="link" key={id} onClick={()=>onWorker(id)}
       title={r.model?'Works with '+r.model:'Open '+workerName(id)}>
-      <WorkerLabel id={id}/><ArrowUpRight size={13}/>
+      <WorkerLabel id={id}/>
     </button>)}</div>
 }
 
@@ -123,7 +120,7 @@ function Variant({model,devin,onCopy,scope,now,change}:{
     'Prices can change. A preview checks that it is still free before each prompt.'
   return <aside className="pvVariant" aria-label="Selected Devin model">
     <div className="pvVariantHead">
-      <Brand id={brandKey(family)??brandKey(uid)??'devin'} size={25}/>
+      <Brand id={brandKey(family)??brandKey(uid)??'devin'} size={24}/>
       <div><small>Family</small><strong>{family}</strong></div>
       <span className={'pvPrice '+tier}>{prices[tier]}</span>
     </div>
@@ -187,8 +184,8 @@ function DevinCatalog({devin,scope,onCopy,now}:{devin:Devin;scope:Scope;onCopy:P
   const hasPrice=(t:Tier)=>rows.some(r=>r.tier===t)
   return <section className="pvDevin">
     <div className="pvHead">
-      <h2><Brand id="devin" size={25}/>Devin CLI <span>{devin.plan==='unknown'?'Plan unknown':pretty(devin.plan)}</span></h2>
-      <div className="pvByline">{formatNum(rows.length)} models · {formatNum(devin.families.length)} families</div>
+      <h2><Brand id="devin" size={24}/>Devin CLI <span>{devin.plan==='unknown'?'Plan unknown':pretty(devin.plan)}</span></h2>
+      <div className="pvByline">{formatNum(rows.length)} models, {formatNum(devin.families.length)} families</div>
     </div>
     <div className="pvCatalog">
       <div className="pvFilters">
@@ -219,7 +216,7 @@ function DevinCatalog({devin,scope,onCopy,now}:{devin:Devin;scope:Scope;onCopy:P
           <div ref={list} className="pvRows" role="group" aria-label="Devin model variants">
             {visible.map(row=><button type="button" key={row.uid} title={row.uid} aria-pressed={pick.uid===row.uid}
               onClick={()=>setChosen(row.uid)}>
-              <Brand id={brandKey(row.uid)??brandKey(row.family)??'devin'} size={21}/>
+              <Brand id={brandKey(row.uid)??brandKey(row.family)??'devin'} size={20}/>
               <span>{row.uid}</span>
               {delta.has(row.uid)&&<Dot tone="blue"/>}
               <span className={'pvPrice '+row.tier}>{prices[row.tier]}</span>
@@ -262,7 +259,7 @@ function GrokAccess({scope,grok,cloud,now,allIn,busy,onCloud,onSettings,onGrok}:
     <div className="pvLines">
       <div className="pvLine">
         <div className="pvTitle"><Monitor size={17}/><div><strong>Command line</strong>
-          <small>{cli}{grok?.cli_version?' · '+grok.cli_version:''}</small></div></div>
+          <small>{cli}{grok?.cli_version?' '+grok.cli_version:''}</small></div></div>
         {here&&onGrok&&<button className="link" onClick={onGrok}>Show weekly usage</button>}
       </div>
       {here?<div className="pvLine">
@@ -310,7 +307,7 @@ export function Providers({data,snapshot,busy,onCloud,onWorker,onCopy,allIn,onSe
       {machine?.devin?<DevinCatalog key={[scope.report.pool_sha256,host,machine.devin.plan].join(':')}
         devin={machine.devin} scope={scope} onCopy={onCopy} now={now}/>:(!machine||used('devin'))&&
         <div className="pvMissing" role="status">
-          {failed?<CircleAlert size={17}/>:<Brand id="devin" size={23}/>}
+          {failed?<CircleAlert size={17}/>:<Brand id="devin" size={20}/>}
           <div><strong>{failed?'The check failed':!machine?'Not checked yet':'Devin did not answer'}</strong>
             <p>{failed?'Make sure that this computer answers, then try again.':!machine?'Check models asks the tools there what they offer.':
               'Make sure that it is installed and signed in there, then try again.'}</p>

@@ -15,6 +15,7 @@ import unittest
 from unittest.mock import patch
 
 import peer_setup as peer
+import together
 
 OLD = b"raise RuntimeError('never execute the prior worker')\n"
 NEW = b"raise RuntimeError('never execute the new worker')\n"
@@ -135,6 +136,7 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(self.worker.read_bytes(), OLD)
         self.assertEqual(list(self.folder.iterdir()), [self.worker])
         # The real answer comes from the list of processes.
+        together.outside(self, "ps")
         name = f"spool-home/worker-{os.getpid()}.py"
         with patch.object(peer, "WORKER", name.rpartition("/")[2]), patch.dict(os.environ, {"PATH": os.defpath}):
             self.assertFalse(self.works())
@@ -226,6 +228,7 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(list(self.folder.iterdir()), [self.worker])
 
     def test_special_files_links_permissions_and_sizes(self):
+        together.outside(self, "A program that runs as its owner")
         self.prior()
         for mode in (0o620, 0o602, 0o4600, 0o200):
             self.worker.chmod(mode)

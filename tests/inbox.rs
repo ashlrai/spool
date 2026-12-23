@@ -796,7 +796,9 @@ fn a_tool_without_a_sign_in_is_one_entry_for_all_its_agents() {
         (&entry["provider"], &entry["host"], &entry["waiting"]),
         (&json!("claude"), &json!("local"), &json!(1))
     );
-    assert_eq!(answers(&entry), ["open", "done", "off"]);
+    // No terminal of Spool's opens on Windows.
+    let sign_in = if cfg!(unix) { "signin" } else { "open" };
+    assert_eq!(answers(&entry), [sign_in, "done", "off"]);
     // The tool is asked again, and only that takes the entry away.
     assert_eq!(
         entry["answers"][1]["run"],
@@ -1152,7 +1154,9 @@ fn a_mac_that_forbids_other_apps_says_so_where_agents_may_use_some() {
 /// Let what the app knows be older by this much, and what it was told last.
 fn later(f: &Factory, seconds: u64) {
     f.change(".spool/inbox.json", |book| {
-        let app = &mut book["tell"]["places"]["app"];
+        let Some(app) = book["tell"]["places"].get_mut("app") else {
+            return;
+        };
         let back = |at: &mut Value| *at = json!(at.as_u64().unwrap().saturating_sub(seconds));
         back(&mut app["last"]);
         for (_, known) in app["known"].as_object_mut().unwrap() {
@@ -1203,8 +1207,10 @@ fn what_waits_is_told_once_together_and_only_to_who_turned_it_on() {
     assert_eq!(next()["title"], "Claude Code asks something");
     f.json(&["inbox", "tell", "--app", "off"]);
     ask("Or never?");
-    later(&f, 3600);
-    assert_eq!((next(), news()), (Value::Null, false));
+    for _ in 0..2 {
+        assert_eq!((next(), news()), (Value::Null, false));
+        later(&f, 3600);
+    }
 }
 
 #[test]
