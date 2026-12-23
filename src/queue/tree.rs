@@ -312,13 +312,28 @@ impl Tree {
 
     /// The same, and what put them in order.
     pub(super) fn every(&self, range: &str) -> Result<Vec<(String, String)>> {
-        let left = self.left_out(range)?;
-        let form = "--format=%H%n%s%n%n%b";
-        let all = self.text(&["log", "--no-merges", "--reverse", "-z", form, range])?;
-        let made = all.split('\0').filter_map(|c| c.split_once('\n'));
-        let made = made.filter(|(commit, _)| !left.contains(commit));
-        let row = |(commit, text): (&str, &str)| (commit.to_owned(), text.trim().to_owned());
-        Ok(made.map(row).collect())
+        // One call also tells what merges left out. Git takes longer to start
+        // than to answer.
+        let form = "--format=%H %P%n%(trailers:key=Left-out,valueonly,separator=%x20)%n%s%n%n%b";
+        let all = self.text(&["log", "--reverse", "-z", form, range])?;
+        let (mut made, mut left) = (vec![], String::new());
+        for one in all.split('\0') {
+            let mut parts = one.splitn(3, '\n');
+            let (Some(ids), Some(out), text) = (parts.next(), parts.next(), parts.next()) else {
+                continue;
+            };
+            match ids.split_once(' ') {
+                // It has more than one parent, so it is a merge.
+                Some((_, parents)) if parents.contains(' ') => left.push_str(out),
+                Some((commit, _)) => {
+                    let text = text.unwrap_or_default().trim();
+                    made.push((commit.to_owned(), text.to_owned()));
+                }
+                None => {}
+            }
+        }
+        made.retain(|(commit, _)| !left.contains(commit));
+        Ok(made)
     }
 
     pub(super) fn apply(&self, patch: &[u8]) -> Result<bool> {
