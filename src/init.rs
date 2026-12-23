@@ -721,7 +721,10 @@ pub fn init(options: Options) -> Result<Value> {
     }
     let models = grants.iter().filter_map(|(_, model)| model.as_ref());
     ensure!(
-        models.chain(&glm_model).all(|name| pinned(name)),
+        models
+            .chain(&glm_model)
+            .chain(&devin_model)
+            .all(|name| pinned(name)),
         "pin an exact model, not a name that can move to another one"
     );
     ensure!(

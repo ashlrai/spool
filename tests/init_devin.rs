@@ -412,6 +412,31 @@ fn a_pinned_model_cannot_be_a_name_that_moves() {
         assert!(text.contains("pin an exact model"), "{model}: {text}");
         assert!(!root.join("kit").exists());
     }
+    let empty = root.join("trusted");
+    fs::create_dir(&empty).unwrap();
+    let workspace = empty.to_str().unwrap();
+    for model in ["latest", "glm-latest", "swe-auto", "swe-default"] {
+        let err = invoke(
+            root,
+            &[
+                "init",
+                "kit",
+                "--track",
+                "devin-pro",
+                "--all-in",
+                "--connect",
+                "devin",
+                "--devin-workspace",
+                workspace,
+                "--devin-model",
+                model,
+            ],
+            2,
+        );
+        let text = err.as_str().unwrap();
+        assert!(text.contains("pin an exact model"), "{model}: {text}");
+        assert!(!root.join("kit").exists());
+    }
     assert_eq!(connect("glm", "glm-4.7", 0)["enabled"], json!(["glm"]));
 }
 
