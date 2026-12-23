@@ -2,6 +2,7 @@
 import io
 import json
 import re
+import socket
 import time
 import unittest
 from email.message import EmailMessage
@@ -701,6 +702,35 @@ class ChatTests(unittest.TestCase):
         with patch.object(chat.imaplib, "IMAP4_SSL", return_value=mail):
             self.trouble("offline", chat.Email(EMAIL).inbox)
         self.assertEqual(mail.left, 1)
+
+    def test_a_shut_idle_link_is_replaced_and_never_asked(self):
+        # A link the server shut while it waited: ready to read and empty.
+        class Shut:
+            asked = 0
+
+            def __init__(self):
+                end, self.sock = socket.socketpair()
+                end.close()
+
+            def request(self, *_):
+                self.asked += 1
+
+            def getresponse(self):
+                raise chat.http.client.RemoteDisconnected("shut")
+
+            def close(self):
+                self.sock.close()
+
+        wire, on = through((200, dict(ok=True)))
+        shut = Shut()
+        with on:
+            chat._POOL.conns = {"discord.com": (wire, shut)}
+            # A reply is a POST and is not asked again, so it must not go on a
+            # link that will get no answer.
+            self.assertEqual(chat.call("discord.com", "POST", "/api/v10/x", {}),
+                             (200, dict(ok=True)))
+        self.assertEqual(shut.asked, 0)
+        self.assertEqual(wire.sent, [("discord.com", "POST", "/api/v10/x", None, {})])
 
 
 if __name__ == "__main__":
