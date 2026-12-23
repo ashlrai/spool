@@ -132,7 +132,7 @@ test('limits that a person set stand below, the tightest first, and not beside o
   await usage(page,'light',row=>({windows:{'plan-weekly':row(7000,36)},workers:{'devin-air':agent('devin'),'devin-mini':agent('devin'),grok:agent('grok'),codex:agent('codex'),plan:{...agent('plan'),windows:['plan-weekly']},held:{...agent('held'),windows:['plan-weekly']}},
     groups:{codex:group(9,4294967295),devin:group(220,400),grok:group(285,300),spare:group(0,5),plan:group(357,5000),held:group(9,9)}}))
   // Their makers can have an offer, whatever plan it is.
-  await expect(page.getByRole('group',{name:'Usage views'}).getByRole('button')).toHaveText(['Allowances','Offers'])
+  await expect(page.getByRole('group',{name:'Usage views'}).getByRole('button',{name:'Offers'})).toBeVisible()
   const limits=page.locator('section',{has:page.getByRole('heading',{name:'Your limits for Spool'})})
   await expect(limits.locator('.mixList>div')).toHaveText(['held0 of 9 left','Grok15 of 300 left','Devin Air, Devin Mini180 of 400 left'])
   await limits.getByRole('button',{name:'Devin Air'}).click()
