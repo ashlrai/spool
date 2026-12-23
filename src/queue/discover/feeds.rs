@@ -117,8 +117,15 @@ pub(in crate::queue) fn prepare<'a>(
                     path.display(),
                     feed.scanner.opts.id
                 );
+                let saved: String = read(&path).with_context(|| {
+                    format!(
+                        "discovery pin {} for campaign {} is unreadable; restore the original file to resume it, or use a new ID to start a new budget",
+                        path.display(),
+                        feed.scanner.opts.id
+                    )
+                })?;
                 ensure!(
-                    read::<String>(&path)? == feed.template.pin,
+                    saved == feed.template.pin,
                     "discovery profile, pool or verifier changed for campaign {}; restore them to resume it, or use a new ID to start a new budget",
                     feed.scanner.opts.id
                 );

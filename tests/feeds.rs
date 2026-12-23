@@ -762,3 +762,27 @@ fn non_file_discovery_clean_cache_is_rejected_before_checking() {
     assert!(!d.exists(".spool/queue/discovery/a.json"));
     assert!(!d.exists("checks"));
 }
+
+#[test]
+fn malformed_discovery_pin_names_the_campaign_and_the_way_forward() {
+    let d = Fixture::new();
+    d.profile("one", &["a"], 2);
+    d.write("a", "good");
+    let dir = d.0.path().join(".spool/queue/discovery");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("broken.json"), "{").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(d.0.path())
+        .args(["queue", "work", "--feed", "broken=one"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains(
+            "discovery/broken.json for campaign broken is unreadable; restore the original file to resume it, or use a new ID"
+        ),
+        "{stderr}"
+    );
+    assert!(!d.exists("checks"));
+}
