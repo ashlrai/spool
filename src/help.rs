@@ -24,7 +24,7 @@ const GROUPS: [(&str, &str); 9] = [
     ("Talk", "lead team words"),
     (
         "Resources",
-        "usage pool providers models integrations offers topology browser hands",
+        "usage credit pool providers models integrations offers topology browser hands",
     ),
     (
         "Improve",
@@ -483,6 +483,7 @@ spool words remove Ashlr.AI
 spool usage
 spool usage --table --refresh
 spool usage --refresh --watch 120
+spool credit anthropic --left 180 --of 200 --ends 2030-01-20 --monthly
 spool pool
 spool pool --off codex
 spool pool --on codex

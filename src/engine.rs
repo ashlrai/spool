@@ -2,7 +2,7 @@ mod handoff;
 mod refresh;
 
 use crate::{
-    cores, feedback, hands, health,
+    cores, credit, feedback, hands, health,
     models::{
         name,
         pick::{self, Pick},
@@ -1360,6 +1360,7 @@ impl Engine<'_> {
         crate::models::annotate(self.pool, keys.iter(), &mut detail);
         rec.event(dir, "dispatch", detail)?;
         let event = rec.events.len() - 1;
+        let sent = rec.events[event]["at"].as_u64().unwrap_or(0);
         let start = Instant::now();
         let run = &rec.id;
         let results = thread::scope(|scope| {
@@ -1383,7 +1384,7 @@ impl Engine<'_> {
                 .collect::<Vec<_>>()
         });
         let mut lost = None;
-        let (mut told, mut unexplained) = (vec![], vec![]);
+        let (mut told, mut unexplained, mut costs) = (vec![], vec![], vec![]);
         let ledger = Ledger::load(self.state)?;
         for ((id, key), (result, elapsed_ms, said)) in ids.iter().zip(keys).zip(results) {
             told.extend(result.signed_in().map(|works| (key, works)));
@@ -1433,6 +1434,7 @@ impl Engine<'_> {
                     rec.event(dir, "unknown", used(detail))?;
                 }
             }
+            costs.push((key, rec.events.last().and_then(credit::spent)));
         }
         if let Some(why) = lost {
             rec.status = "uncertain".into();
@@ -1449,6 +1451,9 @@ impl Engine<'_> {
             l.pending.remove(&rec.id);
             for (key, works) in told {
                 sign_ins::heard(l, self.pool, key, works);
+            }
+            for (key, cost) in costs {
+                l.usage.settle(self.pool, key, sent, cost, now())?;
             }
             Ok(())
         })?;

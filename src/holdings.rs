@@ -403,7 +403,7 @@ impl View<'_> {
             let rank = match row["state"].as_str() {
                 // While it has room, it says nothing about what a plan still holds.
                 Some("current") if row["id"] == OWN => 4,
-                Some("current" | "used_up") => 0,
+                Some("current" | "used_up" | "blocked") => 0,
                 Some("ended") if row["id"] == OWN => 0,
                 Some("old") => 1,
                 Some("unread") => 3,
@@ -435,9 +435,13 @@ impl View<'_> {
         let what = what.filter(|_| !local);
         let row = what.map(|(n, _)| &KNOWN[n]);
         let mark = row.map(|k| k.mark);
+        // Somebody told of this credit, so it is there to be used.
+        let entered = windows
+            .iter()
+            .any(|id| self.usage["windows"][*id]["credit"].is_object());
         let needs = |key: &str| {
             let mut all = members.iter();
-            !members.is_empty() && all.all(|(_, r)| r.env.iter().any(|name| name == key))
+            (!nobody || entered) && all.all(|(_, r)| r.env.iter().any(|name| name == key))
         };
         let key = row
             .and_then(|k| k.key)
@@ -512,6 +516,7 @@ impl View<'_> {
                 key.unwrap_or_default()
             ),
             "off" => "It is turned off in the pool file.".into(),
+            _ if entered && nobody => "No agent of this pool uses it.".into(),
             "no_reading" => "Nothing in this pool reads what is left. When a call is refused for that, Spool pauses the account.".into(),
             _ => String::new(),
         };
@@ -564,8 +569,13 @@ impl View<'_> {
             && left == Some(100.0)
             && end.zip(read).is_some_and(|(end, read)| end - read < HOUR);
         let over = !waits && end.is_some_and(|end| end <= self.at);
+        // What a person read on the page, less what calls cost since.
+        let said = &row["credit"];
+        let blocked = said["blocked_until"].as_u64();
+        let dollars = |key: &str| said[key].as_u64().map(|micro| micro as f64 / 1e6);
         let state = match left {
             _ if over && credit => "ended",
+            _ if blocked.is_some() => "blocked",
             None => "unread",
             // What an old reading said ended with its period.
             Some(_) if over => "started_over",
@@ -574,8 +584,17 @@ impl View<'_> {
             Some(_) if error.is_none() => "current",
             Some(_) => "old",
         };
-        let left = left.filter(|_| matches!(state, "used_up" | "current" | "old"));
+        let left = left.filter(|_| matches!(state, "used_up" | "current" | "old" | "blocked"));
+        let why = said["blocked_by"].as_str().filter(|why| !why.is_empty());
+        let why = why.map(|why| format!("What blocks it: {why}."));
         let note = match error.unwrap_or_default() {
+            _ if state == "blocked" => why.as_deref().unwrap_or("Its provider refuses every call."),
+            _ if state == "ended" && said["monthly"] == true => {
+                "The next one has come. Look on its page and enter it with spool credit."
+            }
+            _ if said["counted"] == true => {
+                "Spool took off what its own calls cost. It cannot see what else used it."
+            }
             _ if waits => "Its 24 hours start with the first use.",
             _ if matches!(window, Window::Rolling { .. }) => "What is used comes back bit by bit.",
             "collector unavailable" => "The last try to read it failed.",
@@ -592,8 +611,10 @@ impl View<'_> {
         json!({
             "id":id,"name":title(groups, id, length(self.pool, id)),"state":state,"percent_left":left,
             "units_left":units,"units":counted.then(|| window.limit()),
-            "resets_at":end.filter(|_| !credit),"ends_at":end.filter(|_| credit),
-            "read_at":read,"tried_at":row["unavailable_at"],
+            "resets_at":blocked.or(end.filter(|_| !credit)),"ends_at":end.filter(|_| credit),
+            "dollars_left":dollars("left_micro_usd"),"dollars":dollars("of_micro_usd"),
+            "estimated":(said["counted"] == true).then_some(true),
+            "read_at":said["said_at"].as_u64().or(read),"tried_at":row["unavailable_at"],
             "lasts_until_reset":gone.map(|gone| gone.is_none()),"runs_out_at":gone.flatten(),
             "counted_by_spool":counted.then_some(true),"note":(!note.is_empty()).then_some(note),
             "help":matches!(state, "old" | "started_over" | "unread").then(|| self.help(id)),

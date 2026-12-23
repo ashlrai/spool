@@ -202,9 +202,35 @@ within the hour. Until then Spool takes the week for used up.
 
 ## Credits that expire
 
-OpenAI and Anthropic give credits with an end date. Spool reads the grant that ends
-first and counts what is left of that one. It does not add grants up. When one is used
-up, the next one takes over only if a fresh reading shows the old one at zero.
+OpenAI and Anthropic give credits with an end date, and offer no way to ask for what is
+left. Look on [Anthropic's](https://platform.claude.com/spending/billing) or
+[OpenAI's page](https://platform.openai.com/settings/organization/billing/credit-grants) and
+tell Spool once:
+
+```sh
+spool credit anthropic --left 180 --of 200 --ends 2030-01-20 --monthly
+spool credit openai --left 0 --of 300 --ends 2030-02-01
+spool credit anthropic --left 180 --of 200 --ends 2030-01-20 --monthly \
+  --blocked-until 2030-01-01 --because "its own spending limit"
+```
+
+- `--ends` is the last day. Spool stops when that day begins in UTC. For a time, write it
+  in UNIX seconds. If there are several credits, name the one that ends first.
+- `--monthly` says that a new one comes when this one ends. Then Spool asks for it.
+- `--blocked-until` is for a page that says you reached a limit of the organization. Until
+  then no call goes there, also if there is credit.
+
+From then on Spool takes off what its own calls cost at the prices of the provider, and
+says "about". It cannot see what other programs use. Say it again whenever you look.
+
+A call goes out only if the credit covers the most that it can cost, which is all the text
+it may have and the longest answer. What it did not need comes back when it ends. Spool
+also needs [the key](providers.md#api-credits) and a worker of the group. The credit that
+ends first is used first, like any other limit.
+
+A reader in Chrome can [read the same page](browser.md) instead. It takes the grant that ends
+first and does not add grants up. When one is used up, the next one takes over only if a
+fresh reading shows the old one at zero.
 
 Check that your key belongs to the organization on the page, because Spool cannot see
 that. When the credits are gone, the provider may charge your card. Set a hard limit

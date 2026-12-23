@@ -83,7 +83,7 @@ export function Pool({app,state}:{app:App;state:LayoutState}){
 
 function Row({app,a,mini,brief,used,quiet,stop,onStop}:{app:App;a:Account;mini:boolean;brief:boolean;used:boolean;quiet:boolean;stop:boolean;onStop:()=>void}){
   const {now}=app,tight=tightest(a),help=helpFor(a),name=<b>{brief?short(a):a.name}</b>
-  const [word,warn]=a.never_read||brief&&(a.state==='unchecked'||a.state==='no_limit')?[brief?'':help?.[0],false]:news(a,now,brief)
+  const [word,warn]=a.never_read||!brief&&a.state==='needs_key'||brief&&(a.state==='unchecked'||a.state==='no_limit')?[brief?'':help?.[0],false]:news(a,now,brief)
   const {on,tip}=useTip(()=><AccountTip s={app.snapshot!} a={a} now={now} used={used}/>,quiet)
   const open=()=>help?help[1](app,a):a.limits.length?app.navigate('usage'):a.workers.length===1?app.open({type:'agent',id:a.workers[0]}):app.navigate('agents')
   return <><button className={'account'+(resting(a)?' resting':'')+(a.never_read?' later':'')} data-thread={a.mark??''} data-account={a.id} aria-label={spoken(a,now,used)+(help?'. '+help[0]:'')}
@@ -150,7 +150,8 @@ function AccountTip({s,a,now,used}:{s:Snapshot;a:Account;now:number;used:boolean
         <h4>{l.name}<b className={l.state==='used_up'?'warn':undefined}>{said(l,used)}</b></h4>
         <Strand left={l.percent_left}/>
         <p>{l.units_left!=null&&formatNum(l.units_left)+' of '+formatNum(l.units??0)+' units are left, by Spool’s own count. '}
-          {end&&(l.resets_at?over?'Reset ':'Resets ':over?'Ended ':'Ends ')+clock(end,now)+(over?'. ':', in '+duration(end-now)+'. ')}
+          {end&&(l.state==='blocked'?'Open again ':l.resets_at?over?'Reset ':'Resets ':over?'Ended ':'Ends ')+clock(end,now)+(over?'. ':', in '+duration(end-now)+'. ')}
+          {l.dollars!=null&&'It was $'+formatNum(l.dollars)+' at first. '}
           {l.runs_out_at&&<span className="warn">At this pace it runs out {clock(l.runs_out_at,now)}, in {duration(l.runs_out_at-now)}. </span>}
           {l.lasts_until_reset&&'At this pace it lasts until then. '}
           {l.only_for&&'Only for '+l.only_for.map(workerName).join(', ')+'. '}
