@@ -4,18 +4,19 @@
 //! run's record. What the model says and thinks is kept only for a question to the
 //! leader, where somebody waits for it.
 use crate::{
-    activity::{Call, MAX_RUNS, Mark, calls, scan},
+    activity::{Call, MAX_RUNS, Mark, calls, run_dirs, scan, scan_dirs, select_recent},
     models::name::{Said, Use},
     prices::Used,
     show::hides,
     spec::{Map, Mission, Pool, Resource, hash, read},
-    store::{Record, now, past_run},
+    store::{Record, now, past_run, save, wait},
     vault,
 };
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    cmp::Reverse,
     collections::{BTreeMap, BTreeSet, HashMap},
     fs,
     io::{BufRead, BufReader, PipeReader, Read, Write},
@@ -24,7 +25,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
-    time::Instant,
+    time::{Instant, SystemTime},
 };
 
 /// Asks a worker for its steps. SSH servers on macOS and Debian accept LC_*
@@ -701,6 +702,107 @@ pub(crate) fn evidence(state: &Path, files: &Map<String>, all: bool) -> String {
     }
 }
 
+const RECENT_RUNS: usize = 100;
+const RECENT_FILE: &str = "recent-runs.json";
+const RECENT_LOCK: &str = "recent-runs.lock";
+
+#[derive(Deserialize, Serialize)]
+struct RecentRun {
+    id: String,
+    modified: SystemTime,
+}
+
+impl RecentRun {
+    fn finished(dir: &Path, record: &Record) -> bool {
+        let id = &record.id;
+        !record.open()
+            && id.starts_with("q-")
+            && crate::spec::identifier(id).is_ok()
+            && dir.file_name().is_some_and(|name| name == id.as_str())
+    }
+}
+
+fn read_recent(path: &Path) -> Result<Vec<RecentRun>> {
+    let recent: Vec<RecentRun> = read(path)?;
+    anyhow::ensure!(
+        recent.len() <= RECENT_RUNS
+            && recent
+                .iter()
+                .all(|r| r.id.starts_with("q-") && crate::spec::identifier(&r.id).is_ok()),
+        "invalid recent run index"
+    );
+    Ok(recent)
+}
+
+fn recent_runs(state: &Path) -> Result<Vec<PathBuf>> {
+    let runs = state.join("runs");
+    let path = state.join(RECENT_FILE);
+    let recent = if let Ok(recent) = read_recent(&path) {
+        recent
+    } else {
+        let _lock = wait(&state.join(RECENT_LOCK))?;
+        match read_recent(&path) {
+            Ok(recent) => recent,
+            Err(_) => {
+                let mut dirs = run_dirs(state)?;
+                dirs.retain(|dir| {
+                    dir.file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|id| id.starts_with("q-"))
+                });
+                let recent =
+                    select_recent(&dirs, since(30), RECENT_RUNS, |dir, record, modified| {
+                        RecentRun::finished(dir, &record).then_some(RecentRun {
+                            id: record.id,
+                            modified,
+                        })
+                    });
+                let _ = save(&path, &recent);
+                recent
+            }
+        }
+    };
+    Ok(recent.iter().map(|r| runs.join(&r.id)).collect())
+}
+
+pub(crate) fn remember_finished(dir: &Path, record: &Record) {
+    let Some(state) = dir
+        .parent()
+        .filter(|p| p.ends_with("runs"))
+        .and_then(Path::parent)
+    else {
+        return;
+    };
+    if !RecentRun::finished(dir, record) {
+        return;
+    }
+    let Ok(modified) = dir
+        .join("record.json")
+        .symlink_metadata()
+        .and_then(|m| m.modified())
+    else {
+        return;
+    };
+    let Ok(_lock) = wait(&state.join(RECENT_LOCK)) else {
+        return;
+    };
+    let path = state.join(RECENT_FILE);
+    // Until a reader backfills the index, the record itself is enough.
+    let Ok(mut recent) = read_recent(&path) else {
+        return;
+    };
+    recent.retain(|r| r.id != record.id);
+    recent.push(RecentRun {
+        id: record.id.clone(),
+        modified,
+    });
+    recent.sort_unstable_by(|a, b| (Reverse(a.modified), &a.id).cmp(&(Reverse(b.modified), &b.id)));
+    recent.truncate(RECENT_RUNS);
+    if save(&path, &recent).is_err() {
+        let _ = fs::remove_file(path);
+    }
+}
+
 /// A short note about the last finished job on the same files. Empty when there
 /// was none in the last month.
 pub(crate) fn last_time(state: &Path, run: &str, mission: &Mission, files: &Map<String>) -> String {
@@ -710,7 +812,7 @@ pub(crate) fn last_time(state: &Path, run: &str, mission: &Mission, files: &Map<
         .filter_map(|n| Some((n.clone(), files.get(n)?.clone())))
         .collect();
     let found = AtomicBool::new(false);
-    let notes = scan(state, since(30), 100, |dir, record, alive| {
+    let find = |dir: &Path, record: Record, alive| {
         if found.load(Ordering::Relaxed)
             || record.open()
             || record.id == run
@@ -740,7 +842,11 @@ pub(crate) fn last_time(state: &Path, run: &str, mission: &Mission, files: &Map<
             ));
         }
         Some(note)
-    });
+    };
+    let notes = match recent_runs(state) {
+        Ok(dirs) => Ok(scan_dirs(&dirs, since(30), RECENT_RUNS, find)),
+        Err(_) => scan(state, since(30), RECENT_RUNS, find),
+    };
     let mut notes = notes.into_iter().flat_map(|(notes, ..)| notes).flatten();
     notes.next().unwrap_or_default()
 }

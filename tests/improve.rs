@@ -1909,7 +1909,9 @@ def result(check, head):
     if "then" in check and head in lines("again"):
         check["conclusion"] = check["then"]
     return check
-if argv[0] == "api" and "/check-runs" in verb:
+if argv[0] == "repo" and "visibility" in argv:
+    print((root / "visibility").read_text())
+elif argv[0] == "api" and "/check-runs" in verb:
     print("\n".join(lines("red")))
 elif argv[0] == "api" and verb.startswith("repos/"):
     runs = root / "runs"
@@ -4177,4 +4179,32 @@ fn one_call_is_set_aside_for_all_that_is_judged_after_it_landed() {
         f.program(json!({"areas":areas,"backlog":4,"budget":10,"judge":when}));
         assert_eq!(f.pass()["open"].as_array().unwrap().len(), open, "{when}");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn accounts_that_are_shared_improve_only_what_everybody_can_read() {
+    for (visibility, landed) in [("PRIVATE", 0), ("INTERNAL", 0), ("PUBLIC", 1)] {
+        let f = on_github();
+        fs::write(f.root().join("visibility"), visibility).unwrap();
+        let file = f.root().join("pool.json");
+        let mut pool: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        for name in ["ann", "bob"] {
+            pool["groups"][name]["shared"] = json!(true);
+        }
+        fs::write(&file, pool.to_string()).unwrap();
+        // One writes and the other one judges.
+        assert_eq!(f.round()["landed"], landed, "{visibility}");
+        let asked = |judging| f.asked(judging).len();
+        assert_eq!(
+            (asked(false), asked(true)),
+            (landed, landed),
+            "{visibility}"
+        );
+        assert!(f.called("visibility") > 0);
+    }
+    // Without such an account nobody asks GitHub about it.
+    let f = on_github();
+    assert_eq!(f.round()["landed"], 1);
+    assert_eq!(f.called("visibility"), 0);
 }
