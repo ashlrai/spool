@@ -338,7 +338,8 @@ function drawInbox() {
   order = all.map(e => e.id)
   const news = done.map(n => h('p.told.good', { key: n.id }, icon('check', 18), n.says))
   const own = (all.length > 1 || on > 0) && h('button.quiet', { key: 'own', onclick: byItself }, on ? 'Spool does ' + count(on, 'thing') + ' by itself' : 'What Spool can do by itself')
-  const told = (pushes || navigator.standalone === false) && h('button.quiet', { key: 'tell', onclick: tellMe }, localStorage.getItem('spool.told') ? 'You are told on this phone' : 'Tell me when something waits')
+  const here = localStorage.getItem('spool.told')
+  const told = (here || e && (pushes || navigator.standalone === false)) && h('button.quiet', { key: 'tell', onclick: tellMe }, here ? 'You are told on this phone' : 'Tell me when something waits')
   if (!e) return [news, h('p.empty', { key: 'none' }, 'Nothing needs you.'), own, told]
   const pick = id => () => { asked = id; turned = Date.now(); draw(); scrollTo(0, 0); view.focus() }
   return [news, question(e, groups.find(g => g.includes(e)), always.find(k => k.kind === e.kind && !k.on)),

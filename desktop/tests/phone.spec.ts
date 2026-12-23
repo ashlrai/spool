@@ -437,7 +437,7 @@ test('what only the computer can do says so, and what cannot be taken back asks 
   // While an answer is carried out there is nothing to tap. Then it says how that went.
   list.entries=[{...several[0],doing:{says:'Checking…',since:0}}]
   await soon(page,expect=>expect(inbox.getByRole('status')).toHaveText('Checking…'))
-  await expect(inbox.getByRole('button')).toHaveCount(0)
+  await expect(inbox.getByRole('region',{name:'Needs you'}).getByRole('button')).toHaveCount(0)
   list.entries=[{...several[0],failed:'it still does not work'}]
   await soon(page,expect=>expect(inbox.getByRole('alert')).toHaveText('That did not work: it still does not work'))
   await expect(button('I signed in')).toBeVisible()
@@ -528,7 +528,7 @@ test('the whole page is used with a keyboard, and a refresh never takes the focu
   }
   await expect(page.getByRole('main',{name:'Inbox'})).toBeFocused()
   await expect(asks(page)).toHaveText('Start the agents?')
-  expect(await walk(6)).toEqual(['Start them','Not now','Inbox\n1','Now','Jobs','Usage'])
+  expect(await walk(7)).toEqual(['Start them','Not now','Tell me when something waits','Inbox\n1','Now','Jobs','Usage'])
 
   // A tab keeps the focus when it is pressed. In a long list no job hides behind the tabs.
   await page.getByRole('button',{name:'Jobs',exact:true}).press('Enter')
@@ -1183,6 +1183,7 @@ with open("pushed", "a") as log:
     print(*asked["to"].values(), file=log)
 print(json.dumps(dict(key="KEY", to={name: "sent" for name in asked["to"]})))
 `)
+  native.cli('ask','Which color?','--from','claude')
   const server=await serve(native.root,'--push-adapter',stub)
   const at=()=>JSON.parse(readFileSync(join(native.root,'.spool','remote.json'),'utf8')).devices.map((d:{push?:string})=>d.push)
   try{

@@ -226,7 +226,7 @@ pub(crate) fn next(
             let there = |name: &String| name == APP || places.contains(&name.as_str());
             tell.places.retain(|name, _| there(name));
         }
-        for name in places {
+        for name in places.iter().filter(|name| **name != APP || tell.app) {
             let mut place = tell.places.remove(*name).unwrap_or_default();
             let wanted = tell.wanted(&entries);
             // What comes back after it was gone for a moment is no news.

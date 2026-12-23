@@ -93,9 +93,9 @@ on, nobody is told anything.
 
 - **On a Mac**, open **Factory settings** and select **Tell me when something waits**. Only
   then does macOS ask whether Spool may do that.
-- **On a phone**, open **Inbox** on [its page](phone.md), then **Tell me when something
-  waits**. It works while the page is closed. An iPhone or iPad needs iOS 16.4 and the page
-  on the Home Screen, where you pair it once more.
+- **On a phone**, open **Inbox** on [its page](phone.md) while something is in it, then
+  **Tell me when something waits**. It works while the page is closed. An iPhone or iPad
+  needs iOS 16.4 and the page on the Home Screen, where you pair it once more.
 
 It is one notification for everything that waits, such as "3 things need you" with "2
 sign-ins and a question. Jobs wait for that." It never says what is asked, and it names no
