@@ -365,6 +365,17 @@ fn nothing_new_starts_while_macos_cannot_look_at_new_programs() {
         spool.env("HOME", root).env("SPOOL_TEST_REPORTS", &reports);
         spool
     };
+    // A check starts programs as well, whoever asked for it.
+    let app = root.join("app");
+    fs::create_dir(&app).unwrap();
+    let ran = root.join("ran");
+    let checks = json!({"version":1,"groups":[{"id":"one","run":["touch",ran],"needs":["*"]}]});
+    fs::write(app.join("checks.json"), checks.to_string()).unwrap();
+    let init = Command::new("git").arg("-C").arg(&app).arg("init").output();
+    assert!(init.unwrap().status.success());
+    let mut check = spool(&["check"]);
+    let check = check.current_dir(&app).stdin(Stdio::null());
+    let mut check = check.stdout(Stdio::null()).spawn().unwrap();
     let status = || {
         let out = spool(&["queue", "status"]).output().unwrap();
         serde_json::from_slice::<Value>(&out.stdout).unwrap()
@@ -375,6 +386,7 @@ fn nothing_new_starts_while_macos_cannot_look_at_new_programs() {
     let now = status();
     assert_eq!(now["consumer_active"], true);
     assert_eq!(now["jobs"][0]["status"], "queued");
+    assert!(!ran.exists());
     assert_eq!(
         says(&now["still"][0]),
         "macOS could start no new program for 1 minute: the part of macOS that looks at each \
@@ -387,6 +399,7 @@ fn nothing_new_starts_while_macos_cannot_look_at_new_programs() {
         thread::sleep(Duration::from_millis(100));
     }
     assert!(status()["still"].is_null());
+    assert!(check.wait().unwrap().success() && ran.exists());
     factory.cli(&["queue", "stop"]);
     assert!(shift.wait().unwrap().success());
 }

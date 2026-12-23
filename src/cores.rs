@@ -145,6 +145,9 @@ pub(crate) fn take(cores: Option<usize>) -> Turn {
             // Without a place for the locks, the work still has to be done.
             locks = turn.unwrap_or_default();
         }
+        while crate::crashes::closed() {
+            thread::sleep(Duration::from_secs(1));
+        }
         MINE.set(cores.clamp(1, jobs()));
     }
     Turn {
@@ -163,6 +166,9 @@ pub(crate) fn take_unless(cores: usize, gone: impl Fn() -> bool) -> Option<Turn>
     let (tell, told) = mpsc::channel();
     thread::spawn(move || {
         let turn = folder().and_then(|dir| wait(&dir, cores, allowed, short));
+        while crate::crashes::closed() {
+            thread::sleep(Duration::from_secs(1));
+        }
         let _ = tell.send(turn.unwrap_or_default());
     });
     let locks = loop {
@@ -235,8 +241,7 @@ fn wait(
             }
         }
         // Whoever has all of them is alone, and waiting would free no memory.
-        let room = mine.len() >= allowed || mine.len() >= need && !short();
-        if room && !crate::crashes::closed() {
+        if mine.len() >= allowed || mine.len() >= need && !short() {
             return Ok(mine.into_values().take(need).collect());
         }
         thread::sleep(Duration::from_millis(100));
