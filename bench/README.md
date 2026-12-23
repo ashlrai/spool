@@ -101,6 +101,8 @@ measure the ten-project target in #108.
 `hands_linux.py` opens a local GTK Shop with a size popup, a scrolling list
 of sixty items, a confirmation dialog and a second window that reflects the
 current status. Drag **Sample order** onto **Drop here** to update the status.
+Choose **Order → Reset summary** to clear the status in both windows without
+clearing the form.
 The fixture uses synthetic data and needs no account or network.
 Choose **Load preview** to see **Loading…** change to **Preview ready** after
 two seconds without changing the order status.
