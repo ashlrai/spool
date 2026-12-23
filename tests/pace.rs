@@ -885,3 +885,62 @@ fn a_nonbinding_short_reset_cannot_shorten_a_binding_expiring_grant() {
     assert_eq!(plan["action"], "b");
     assert!(!f.root.path().join("calls").exists());
 }
+
+#[test]
+fn a_later_charge_forgets_rolling_debits_after_they_expire() {
+    let mut f = Fleet::new();
+    f.pool["windows"] = json!({
+        "burst": {"kind":"rolling","seconds":1,"limit":10},
+        "kept": {"kind":"rolling","seconds":604800,"limit":10}
+    });
+    f.pool["groups"]["a"]["windows"] = json!(["burst"]);
+    f.pool["groups"]["b"]["windows"] = json!(["kept"]);
+    let job = f.root.path().join("job.json");
+    let mut mission: Value = serde_json::from_slice(&fs::read(&job).unwrap()).unwrap();
+    let run = |mission: &mut Value, who: &str, id: &str| {
+        mission["allow_resources"] = json!([who]);
+        mission["goal"] = json!(id);
+        fs::write(f.root.path().join("job.json"), mission.to_string()).unwrap();
+        fs::write(f.root.path().join("code"), "broken").unwrap();
+        let report = f.cli(&["run", "job.json", "--id", id, "--all-in"]);
+        assert_eq!(report["status"], "verified");
+    };
+    for id in ["one", "two", "three"] {
+        run(&mut mission, "a", id);
+    }
+    fn rows(value: &Value, seconds: u64) -> usize {
+        if let Some(map) = value.as_object() {
+            let mut count = 0;
+            if map
+                .get("window")
+                .and_then(|w| w.get("seconds"))
+                .and_then(Value::as_u64)
+                == Some(seconds)
+            {
+                count += map
+                    .get("events")
+                    .and_then(Value::as_array)
+                    .map_or(0, |events| events.len());
+            }
+            count + map.values().map(|child| rows(child, seconds)).sum::<usize>()
+        } else if let Some(items) = value.as_array() {
+            items.iter().map(|child| rows(child, seconds)).sum()
+        } else {
+            0
+        }
+    }
+    let ledger = f.root.path().join(".spool/capacity.json");
+    let load = || -> Value { serde_json::from_slice(&fs::read(&ledger).unwrap()).unwrap() };
+    // Debits released by the clock stay stored until some later charge.
+    let retained = rows(&load(), 1);
+    assert!(retained >= 1, "retained {retained}");
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert_eq!(rows(&load(), 1), retained);
+    run(&mut mission, "b", "later");
+    assert_eq!(rows(&load(), 1), 0);
+    assert_eq!(rows(&load(), 604800), 1);
+    let usage = f.cli(&["usage"]);
+    assert_eq!(usage["windows"]["burst"]["error"], Value::Null);
+    assert_eq!(usage["windows"]["burst"]["remaining"], 10);
+    assert_eq!(usage["windows"]["kept"]["remaining"], 9);
+}

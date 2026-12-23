@@ -505,6 +505,34 @@ impl Usage {
         Ok(self.balance(id, window, at)?.remaining)
     }
 
+    // A spent rolling history stays stored until its own window is charged.
+    // Any later charge drops that consistent history so readings walk only
+    // debits still inside a window.
+    fn forget_spent(&mut self, at: u64) {
+        self.0.retain(|_, counter| {
+            if counter.credit.is_some()
+                || counter.observation.is_some()
+                || counter.grant.is_some()
+                || !counter.released(at)
+            {
+                return true;
+            }
+            let mut total = 0u64;
+            let mut last = None;
+            for &(time, units) in &counter.events {
+                if last.is_some_and(|prev| prev >= time) || units == 0 {
+                    return true;
+                }
+                last = Some(time);
+                let Some(sum) = total.checked_add(units) else {
+                    return true;
+                };
+                total = sum;
+            }
+            last != Some(counter.last_at) || total != counter.used
+        });
+    }
+
     pub fn charge(&mut self, pool: &Pool, key: &str, at: u64) -> Result<()> {
         let ids = self.windows(pool, key)?;
         let units = u64::from(pool.resources[key].units);
@@ -566,6 +594,7 @@ impl Usage {
                 }
             }
         }
+        self.forget_spent(at);
         Ok(())
     }
 
