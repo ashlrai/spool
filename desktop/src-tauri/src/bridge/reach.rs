@@ -74,12 +74,19 @@ fn read(pool: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// An answer to the window, and no error, if a pool cannot be read.
-pub(super) fn or_barred(said: Result<Value>) -> Result<Value> {
-    said.or_else(|error| Ok(json!({"barred":error.downcast::<Barred>()?})))
-}
-
 impl Bridge {
+    /// An answer to the window, and no error, if a pool cannot be read. The
+    /// window can be hidden, so the menu bar says it as well.
+    pub(super) fn or_barred(&self, said: Result<Value>) -> Result<Value> {
+        said.or_else(|error| {
+            let barred = error.downcast::<Barred>()?;
+            if self.current()?.pool.is_none() {
+                self.stuck(&barred.to_string());
+            }
+            Ok(json!({ "barred": barred }))
+        })
+    }
+
     /// Fails with `Barred` if a pool cannot be read within two seconds. Asked
     /// again, it says at once whether that is still so.
     pub(super) fn reach(&self, pool: &Path) -> Result<()> {

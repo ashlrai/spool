@@ -795,6 +795,9 @@ fn a_pool_that_cannot_be_read_yet_holds_up_nobody_and_opens_once_it_can() -> Res
     let name = ws.name.as_str();
     let barred = json!({"id":id,"name":name,"folder":null,"denied":false});
     assert_eq!(said, json!({ "barred": barred }));
+    let item = app.glance().unwrap();
+    let line = format!("Spool cannot read {name} yet");
+    assert_eq!((&item.rows[0].text, item.waits), (&line, true));
     // The window asks again and again. Only the first time takes two seconds.
     let asked = Instant::now();
     for _ in 0..10 {
@@ -815,7 +818,7 @@ fn a_pool_that_cannot_be_read_yet_holds_up_nobody_and_opens_once_it_can() -> Res
 
     held.allow()?;
     until(|| open(&id).is_ok_and(|said| said["file"] == json!(ws.file)));
-    assert_eq!(app.selected()?.unwrap().access.trusted, true);
+    assert!(app.selected()?.unwrap().access.trusted);
     Ok(())
 }
 

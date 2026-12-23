@@ -110,6 +110,11 @@ opens to look at. When the file changes, the app says what is different and has 
 button to allow the new version. Lower limits or another order let nobody do more than
 you allowed, so they need no answer.
 
+On a Mac, a folder such as Desktop or Documents opens to an app only once you agree. While
+macOS waits for your answer, the window and the menu bar say which folder it is about. You
+can open another factory meanwhile, and this one opens by itself once you choose Allow.
+After Don't Allow, a button opens the page of System Settings where you can change that.
+
 ## Keep it in the menu bar
 
 Spool has an item in the menu bar of a Mac, the notification area of Windows

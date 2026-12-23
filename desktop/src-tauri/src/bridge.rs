@@ -404,7 +404,7 @@ impl Bridge {
     fn dispatch(&self, token: &str, request: Request) -> Result<Value> {
         // These operations are available before a workspace has been opened.
         let op = match request {
-            Request::Bootstrap {} => return reach::or_barred(self.restore()),
+            Request::Bootstrap {} => return self.or_barred(self.restore()),
             Request::PrivacySettings {} => {
                 ensure!(dialog::privacy(), "Open System Settings yourself");
                 return Ok(Value::Null);
@@ -442,7 +442,7 @@ impl Bridge {
                 let Some(path) = dialog::file("Choose a trusted Spool pool", "Pool") else {
                     return Ok(Value::Null);
                 };
-                return reach::or_barred(self.open(&path).and_then(|ws| self.select(ws)));
+                return self.or_barred(self.open(&path).and_then(|ws| self.select(ws)));
             }
             Request::Create { factory } => {
                 factory.validate_connections()?;

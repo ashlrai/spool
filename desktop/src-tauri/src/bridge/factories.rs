@@ -1,10 +1,7 @@
 //! The factories of this computer, and what this person allowed each of them.
 //! The engine knows which there are. The window names one by the ID it gets
 //! here, never by a path.
-use super::{
-    Bridge,
-    reach::{Barred, or_barred},
-};
+use super::{Bridge, reach::Barred};
 use crate::{
     engine::{hex, read_limited},
     requests::Request,
@@ -352,7 +349,7 @@ impl Bridge {
         match request {
             Request::OpenFactory { id } => {
                 let opened = self.open(&find(&id)?);
-                return or_barred(opened.and_then(|ws| self.select(ws)));
+                return self.or_barred(opened.and_then(|ws| self.select(ws)));
             }
             Request::NameFactory { id, name } => {
                 let name = format!("--name={name}");

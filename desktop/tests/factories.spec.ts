@@ -1,9 +1,11 @@
 import type { Page } from '@playwright/test'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, home, soon, visit } from './app'
+import { demo } from './demo'
 import { createFleet, neighbour, test } from './native'
-import type { Changed, FactoryRow, Workspace } from '../src/types'
+import type { Barred, Changed, FactoryRow, Workspace } from '../src/types'
 
 const button=(page:Page,name:string)=>page.getByRole('button',{name,exact:true})
 const rail=(page:Page)=>page.getByRole('navigation',{name:'Factory'}).getByRole('button',{name:'Switch factory'})
@@ -173,4 +175,67 @@ test('a long list of changes ends with a number, and what nobody knows is said',
   await expect(changes(page)).toHaveText(/Spool does not know what is different, so look at the file first\.$/)
   await rail(page).click()
   await expect(page.getByRole('dialog').getByRole('button',{name:/^Atlas/})).toContainText('Working, but its pool file cannot be read')
+})
+
+test('a folder that Spool cannot read yet holds up nothing, and its factory opens by itself',async({page,native})=>{
+  test.skip(process.platform==='win32','Only a pipe holds up whoever opens it.')
+  test.slow()
+  createFleet(native.root)
+  await native.trust()
+  neighbour(native,'night')
+  await native.invoke({token:'',request:{op:'factories'}})
+  // Whoever opens a pipe waits for its other end, as an app does while macOS asks about a folder.
+  const pool=join(native.root,'pool.json'),aside=join(native.root,'aside'),pipe=join(native.root,'pipe')
+  const hold=()=>{renameSync(pool,aside);execFileSync('mkfifo',[pool])}
+  const allow=()=>{renameSync(pool,pipe);renameSync(aside,pool);writeFileSync(pipe,'')}
+  hold()
+  await native.load(page)
+  await expect(page.getByRole('heading',{name:'Spool cannot read Atlas yet'})).toBeVisible()
+  await shot(page,'barred')
+  allow()
+  await expect(rail(page)).toContainText('Atlas')
+  await expect(home(page)).toBeAttached()
+
+  // While it waits, a person can go to another factory, and from there ask for it again.
+  hold()
+  await page.reload()
+  const go=async(name:string)=>{await button(page,'Switch factory').click();await page.getByRole('dialog').getByRole('button',{name:new RegExp('^'+name)}).click()}
+  await go('night')
+  await expect(rail(page)).toContainText('night')
+  await go('Atlas')
+  await expect(changes(page)).toHaveText('Spool cannot read Atlas yet. Its disk does not answer. Atlas opens by itself as soon as it does.')
+  await expect(rail(page)).toContainText('night')
+  await shot(page,'barred-line')
+  allow()
+  await expect(rail(page)).toContainText('Atlas')
+  await expect(changes(page)).toHaveCount(0)
+})
+
+test('the window says what macOS asks and where a person changes the answer',async({page})=>{
+  const barred:Barred={id:'b'.repeat(16),name:'workshop',folder:'Desktop',denied:false},calls:string[]=[]
+  const says:Record<string,unknown>={bootstrap:{barred},get privacySettings(){calls.push('settings');return null}}
+  await demo(page,says)
+  await expect(page.getByRole('heading',{name:'Spool cannot read Desktop yet'})).toBeVisible()
+  await expect(page.getByText('macOS asks whether Spool may read this folder. Choose Allow, and workshop opens by itself.')).toBeVisible()
+  await expect(button(page,'Open System Settings')).toHaveCount(0)
+  says.bootstrap={barred:{...barred,denied:true}}
+  await expect(page.getByRole('heading',{name:'Spool may not read Desktop'})).toBeVisible()
+  await button(page,'Open System Settings').click()
+  await expect.poll(()=>calls).toEqual(['settings'])
+
+  // From another factory it is a line that a person can send away.
+  says.openFactory={name:'website',file:'/work/website/pool.json',token:'c'.repeat(64),access:{trusted:true,allIn:false,autoRefresh:false,rolling:[]}}
+  says.factories=[{id:'f2',name:'website',pool:'/work/website/pool.json',open:false,state:'unread',running:null,waiting:null,finished_at:null}]
+  await button(page,'Switch factory').click()
+  const website=page.getByRole('dialog').getByRole('button',{name:/^website/})
+  await expect(website).toContainText('Not read yet')
+  await website.click()
+  await expect(rail(page)).toContainText('website')
+  says.openFactory={barred}
+  await rail(page).click()
+  await website.click()
+  await expect(changes(page)).toContainText('Spool cannot read Desktop yet. macOS asks')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await button(page,'Dismiss').click()
+  await expect(changes(page)).toHaveCount(0)
 })

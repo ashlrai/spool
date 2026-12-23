@@ -132,8 +132,10 @@ export function useSpool(){
     if(reset)navigate('overview')
   },[navigate])
   const show=useCallback((said:Opened,again?:Operation)=>{
-    if(said&&'barred' in said){setBarred({of:said.barred,again:again??{op:'openFactory',id:said.barred.id}});setSheet(null)}
-    else if(said)select(said)
+    if(!said||!('barred' in said)){if(said)select(said);return}
+    setBarred({of:said.barred,again:again??{op:'openFactory',id:said.barred.id}})
+    // Where nobody chose it just now, a dialog that they opened meanwhile stays.
+    if(!again)setSheet(null)
   },[select])
   // It opens by itself as soon as it can be read. A person may go elsewhere meanwhile.
   useEffect(()=>{
