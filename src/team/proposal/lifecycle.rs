@@ -271,7 +271,7 @@ impl Hub<'_> {
                     p.submission
                         .as_ref()
                         .is_some_and(|first| first.edits == sub.edits),
-                    "a different proposal already exists"
+                    "the first answer counts; close this proposal and use a new ID for a different answer"
                 );
             } else {
                 ensure!(p.status == Status::Offered, "proposal already claimed");

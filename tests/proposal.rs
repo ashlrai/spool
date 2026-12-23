@@ -342,7 +342,10 @@ fn the_same_answer_can_be_repeated_another_way() {
     assert_eq!(again["submission_sha256"], first["submission_sha256"]);
     let other = json!({"version":1,"request_sha256":answer["request_sha256"],
         "edits":{"slot.txt":"CASE_WRONG\n"}});
-    t.proposal(SUBMIT, Some(&other.to_string()), 2);
+    let err = t.proposal(SUBMIT, Some(&other.to_string()), 2);
+    let text = err.as_str().unwrap();
+    assert!(text.contains("the first answer counts"), "{text}");
+    assert!(text.contains("use a new ID"), "{text}");
     assert_eq!(row, t.row());
     t.clean();
 }
