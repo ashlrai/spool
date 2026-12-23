@@ -40,7 +40,9 @@ This writes `worker.py` and `fence.py` into `~/spool-home`, and keeps the old wo
 beside them. A worker that Spool did not publish is `unmanaged` and stays as it is. No
 pool, key or sign-in is sent. Installing is refused while `queue work` runs or an agent
 may still be at work. Check again until the status is `current`. After `changed` or
-`unconfirmed`, always check before you install once more.
+`unconfirmed`, always check before you install once more. A worker from a Spool that
+you built between two releases is `unmanaged` for the next one. Delete it there, and check
+again.
 
 ## Keep them up to date
 

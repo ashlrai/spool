@@ -6,6 +6,7 @@ nothing when everything on main is already released.
 
 import argparse
 from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -28,6 +29,9 @@ VERSIONED = ("Cargo.toml", "Cargo.lock", "desktop/src-tauri/Cargo.toml", "deskto
 CHANGELOG = "CHANGELOG.md"
 # The version, date and downloads that the website shows. `site/build.mjs` reads it.
 SITE = "site/release.json"
+# Spool replaces these on another computer only if this file lists them.
+SENT = {"PREVIOUS": "adapters/worker.py", "PREVIOUS_FENCES": "adapters/fence.py"}
+WORKERS = "src/peer.rs"
 # A release waits so many minutes for an agent to write what is new.
 PATIENCE = 8
 SYSTEMS = {
@@ -263,9 +267,21 @@ def entry(tag, before):
     return text.strip() + (f"\n\nSpool made {len(own)} of the changes since {before} by itself." if own else "")
 
 
+def unlisted():
+    """What goes out now and later versions would not know, for each list."""
+    known = (ROOT / WORKERS).read_text(encoding="utf-8")
+    sent = {name: hashlib.sha256((ROOT / file).read_bytes()).hexdigest() for name, file in SENT.items()}
+    return {name: digest for name, digest in sent.items() if digest not in known}
+
+
 def state(tag, text):
-    """Write a version everywhere, and what is new in it."""
+    """Write a version everywhere, its worker, and what is new in it."""
     bump(ROOT, tag[1:])
+    for name, digest in unlisted().items():
+        path, first = ROOT / WORKERS, f"const {name}: &[&str] = &[\n"
+        old = path.read_text(encoding="utf-8")
+        require(first in old, f"{WORKERS} has no list {name}.")
+        path.write_text(old.replace(first, f'{first}    "{digest}", // {tag}\n'), encoding="utf-8")
     if text:
         path = ROOT / CHANGELOG
         old, date = path.read_text(encoding="utf-8"), datetime.now(timezone.utc).date()
@@ -348,12 +364,12 @@ def publish(given, every=0):
         require(every, f"main is red: {failed}")
         return say(f"main is red, so {tag} waits: {failed}")
     found = changelog.find((ROOT / CHANGELOG).read_text(encoding="utf-8"), tag)
-    if not at and not (found and tag == "v" + version(ROOT)):
+    if not at and not (found and tag == "v" + version(ROOT) and not unlisted()):
         # The program tells what is new in it, so its source has to say it before the tag.
         text = "" if found else given or entry(tag, before)
         newest_main()
         # The message keeps what each point rests on. What came in while an agent wrote is left to the next entry.
-        head = commit(f"Spool {tag}\n\n{text}\n\nChanges-Until: {head}", (*VERSIONED, CHANGELOG), lambda: state(tag, text))
+        head = commit(f"Spool {tag}\n\n{text}\n\nChanges-Until: {head}", (*VERSIONED, WORKERS, CHANGELOG), lambda: state(tag, text))
     say(f"Releasing {tag} from {head[:12]}")
     if not release:
         if not at:
