@@ -133,6 +133,16 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual(self.network.call_args.args, (grok.BUILD,))
         self.assertEqual(client.request.call_args.args, ("GET", "/v1/models"))
 
+    def test_whitespace_around_the_build_key_is_not_part_of_it(self):
+        os.environ[grok.KEY] = " " + PRIVATE + "\r\n"
+        client = self.reply(200, [{"id": MODEL}])
+        self.assertEqual(self.invoke(["cloud"])["state"], "ok")
+        sent = client.request.call_args.kwargs["headers"]
+        self.assertEqual(sent["Authorization"], "Bearer " + PRIVATE)
+        os.environ[grok.KEY] = "\r\n"
+        result = self.invoke(["cloud"])
+        self.assertEqual((result["state"], result["cloud_key"]), ("missing", False))
+
     def test_each_refusal_has_its_own_name_and_is_not_read(self):
         for status, expected in [
             (307, "failed"),

@@ -87,7 +87,7 @@ def metadata():
     return dict(
         version=1,
         observed_at=int(time.time()),
-        cloud_key=bool(os.environ.get(KEY)),
+        cloud_key=bool(os.environ.get(KEY, "").strip()),
         billing="unknown",
     )
 
@@ -161,7 +161,7 @@ def inventory(usage):
 
 
 def exchange(path):
-    key = os.environ.get(KEY)
+    key = os.environ.get(KEY, "").strip()
     require(key, "missing")
     require(re.fullmatch(r"[a-zA-Z0-9._-]{8,512}", key), "unauthorized")
     headers = {
