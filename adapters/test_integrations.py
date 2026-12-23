@@ -448,6 +448,32 @@ class Integrations(unittest.TestCase):
         self.assertNotIn(PRIVATE, err.getvalue())
         self.assertEqual(out.getvalue(), "")
 
+    @patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)})
+    def test_working_claude_starts_twice_and_only_failures_ask_for_options(self):
+        plugins = json.dumps([{"id": "canva@" + PRIVATE, "enabled": True}]).encode()
+        for failure, options, state, starts in [
+            (False, b"  --json   Print\n", "ok", 2),
+            (True, b"  --all   List every scope\n", "unsupported", 3),
+            (True, b"  --json   Print\n", "failed", 3),
+        ]:
+
+            def fake_run(command, cwd, env, deadline, found=None):
+                args = command[1:]
+                if args == ["--help"]:
+                    return b"Commands:\n  plugin   Manage plugins\n"
+                self.assertEqual(args[:2], ["plugin", "list"])
+                if args[2:] == ["--help"]:
+                    return b"Options:\n" + options
+                if failure:
+                    raise ValueError(PRIVATE)
+                return plugins
+
+            with patch("integrations.run_cli", side_effect=fake_run) as cli:
+                result = scan.scan("claude", "/binary", ["claude_plugins"], 1)
+            self.assertEqual(result["claude_plugins"]["state"], state)
+            self.assertEqual(cli.call_count, starts)
+            self.assertNotIn(PRIVATE, json.dumps(result))
+
     def test_refresh_without_home_uses_the_account_home(self):
         home = os.path.abspath(os.sep)
         with (
