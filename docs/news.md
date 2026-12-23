@@ -283,7 +283,8 @@ a job, one at a time. If you edit the mission, you have to approve it again.
 With the same permission, an [offer](offers.md) whose page no longer shows the same amounts
 becomes a job too. An agent gets the text of that page and may change only the row of that
 offer in `docs/offers.md`. A program checks that no other line changed, that no link came in
-and that the page shows each new number. The same change is tried once, and what an agent
+and that the page shows each new number. Whether the words under For and You give are right, no
+program can tell, so read the change before you take it. The same change is tried once, and what an agent
 could not solve stays in `spool offers` for you, until the day under Until has passed. Look at
 that day yourself, because no job may change it.
 
