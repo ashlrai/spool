@@ -41,7 +41,9 @@ def digest(data):
 
 
 def owned(info):
-    require(info.st_uid == os.geteuid() and not info.st_mode & 0o7022)
+    # On a folder, setgid only picks the group of new entries. It lets nobody write.
+    refused = 0o5022 if stat.S_ISDIR(info.st_mode) else 0o7022
+    require(info.st_uid == os.geteuid() and not info.st_mode & refused)
 
 
 def identity(info):

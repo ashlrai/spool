@@ -205,6 +205,17 @@ class PeerSetupTests(unittest.TestCase):
             os.close(fd)
         self.assertFalse(self.worker.exists())
 
+    def test_folders_that_pass_on_their_group_can_be_used(self):
+        together.outside(self, "A program that runs as its owner")
+        # The bit can only be set for a group that this account is in.
+        os.chown(self.home, -1, os.getegid())
+        self.home.chmod(0o2700)
+        self.call("installed", "absent", PAYLOAD, current=AFTER)
+        self.folder.chmod(0o2700)
+        self.call("current", current=AFTER)
+        self.folder.chmod(0o2770)
+        self.call("unsafe")
+
     def test_brief_lock_overlap_is_waited_out(self):
         import fcntl
         self.folder.mkdir(mode=0o700)
