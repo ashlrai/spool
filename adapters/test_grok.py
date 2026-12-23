@@ -336,6 +336,42 @@ print(commands[tuple(sys.argv[2:])])
         self.assertLess(json_head.steps, 32)
         self.assertEqual(json_tail.steps, 0)
 
+    def test_help_probes_stop_reading_at_the_flag_line(self):
+        class Pipe(io.BytesIO):
+            def __init__(self, raw):
+                super().__init__(raw)
+                self.reads = 0
+
+            def read(self, size=-1):
+                self.reads += 1
+                return super().read(size)
+
+        # The flag line comes first, so one chunk holds all the evidence.
+        payloads = {
+            ("--version",): b"grok 1.0.0",
+            ("--help",): b"  usage    Show the plan\n" + b"x" * (120 * 1024),
+            ("usage", "--help"): b"  --json   Print plan JSON\n" + b"x" * (120 * 1024),
+            ("usage", "--json"): b"{}",
+        }
+        children = []
+
+        def spawn(command, **kwargs):
+            child = Mock()
+            child.stdout = Pipe(payloads[tuple(command[2:])])
+            child.wait.return_value = 0
+            children.append(child)
+            return child
+
+        name = "grok.exe" if grok.WINDOWS else "grok"
+        with (
+            patch("grok.shutil.which", return_value=str(self.root / name)),
+            patch("grok.subprocess.Popen", side_effect=spawn),
+            patch("grok.stop_child"),
+        ):
+            self.assertEqual(self.invoke(["inventory", "--usage"])["usage"], "unrecognized")
+        self.assertEqual(len(children), 4)
+        self.assertEqual([children[1].stdout.reads, children[2].stdout.reads], [1, 1])
+
 
 if __name__ == "__main__":
     unittest.main()

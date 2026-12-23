@@ -130,6 +130,9 @@ class UsageScan:
     def end(self):
         return self.found or self.plan == 4
 
+    def done(self):
+        return self.found
+
 
 class JsonScan:
     WORD = b"--json"
@@ -192,6 +195,9 @@ class JsonScan:
     def end(self):
         return (self.found or self.state in (3, 4)) and (self.has_plan or self.plan == 4)
 
+    def done(self):
+        return self.found and self.has_plan
+
 
 def local_process(binary, args, cwd, env, deadline, consume):
     require(time.monotonic() < deadline)
@@ -207,9 +213,8 @@ def local_process(binary, args, cwd, env, deadline, consume):
 
     def read():
         with child.stdout:
-            result = consume(child.stdout)
-            require(child.wait(timeout=1) == 0)
-            return result
+            # A matched probe stops the CLI; every other consume checks its exit.
+            return consume(child)
 
     try:
         return bounded(read, deadline - time.monotonic())
@@ -218,24 +223,29 @@ def local_process(binary, args, cwd, env, deadline, consume):
 
 
 def local_command(binary, args, cwd, env, deadline):
-    def consume(stdout):
-        raw = stdout.read(128 * 1024 + 1)
+    def consume(child):
+        raw = child.stdout.read(128 * 1024 + 1)
         require(len(raw) <= 128 * 1024)
+        require(child.wait(timeout=1) == 0)
         return raw
 
     return local_process(binary, args, cwd, env, deadline, consume)
 
 
 def local_scan(binary, args, cwd, env, deadline, scan):
-    def consume(stdout):
+    def consume(child):
         left = 128 * 1024 + 1
         while left:
-            chunk = stdout.read(min(4096, left))
+            chunk = child.stdout.read(min(4096, left))
             if not chunk:
                 break
             left -= len(chunk)
             scan.feed(chunk)
+            if scan.done():
+                # The matched line is the evidence. Stop the CLI there.
+                return True
         require(left)
+        require(child.wait(timeout=1) == 0)
         return scan.end()
 
     return local_process(binary, args, cwd, env, deadline, consume)
