@@ -13,8 +13,8 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Component, Path, PathBuf},
-    process::Command,
-    time::Instant,
+    process::{Command, Stdio},
+    time::{Duration, Instant},
 };
 
 /// Seconds that a build from nothing on a busy computer can add to a test run.
@@ -130,27 +130,54 @@ fn passes(
     last: Option<u64>,
 ) -> Result<Option<bool>> {
     let limit = opts.seconds.or(last.map(|last| 4 * last + SPARE));
-    // Output could carry text from the change. The shared runner already stops
-    // the whole process group, including what a finished test left behind.
+    // Output could carry text from the change.
     let mut run = Command::new(&command[0]);
     run.args(&command[1..])
         .current_dir(dir)
         .envs(cores::given());
-    // The first proof of a command has no recorded time yet, so it waits until
-    // the test ends. The shared runner still needs a positive limit.
-    let timeout_ms = limit.map_or(u64::MAX, |seconds| seconds.saturating_mul(1000));
-    let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
-    let log = fs::File::options().write(true).open(null)?;
-    match transport::run_logged(run, timeout_ms, log) {
-        Ok(success) => Ok(Some(success)),
-        Err(err)
-            if err
-                .chain()
-                .any(|cause| cause.to_string() == "command timed out") =>
-        {
-            Ok(None)
+    // With --seconds the shared runner puts the test in a group of its own and
+    // stops that group at the limit, including what a finished test left behind.
+    if let Some(seconds) = opts.seconds {
+        let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+        let log = fs::File::options().write(true).open(null)?;
+        return match transport::run_logged(run, seconds.saturating_mul(1000), log) {
+            Ok(success) => Ok(Some(success)),
+            Err(err)
+                if err
+                    .chain()
+                    .any(|cause| cause.to_string() == "command timed out") =>
+            {
+                Ok(None)
+            }
+            Err(err) => Err(err),
+        };
+    }
+    // Without --seconds the test stays in the group of whoever began the proof,
+    // so a job that ends takes a hanging test with it. The first proof of a
+    // command has no recorded time yet and waits until the test ends.
+    run.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = run
+        .spawn()
+        .with_context(|| format!("cannot run {}", command[0]))?;
+    let Some(limit) = limit else {
+        let status = child
+            .wait()
+            .with_context(|| format!("cannot run {}", command[0]))?;
+        return Ok(Some(status.success()));
+    };
+    let end = Instant::now() + Duration::from_secs(limit);
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status.success()));
         }
-        Err(err) => Err(err),
+        if Instant::now() >= end {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(None);
+        }
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
