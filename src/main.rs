@@ -668,7 +668,17 @@ fn app(cli: Cli) -> Result<Value> {
         return inbox::ask(state, asked);
     }
     let mut pool: Pool = read(&path)?;
-    pool.validate()?;
+    if matches!(cmd, Command::Contribute(_))
+        && pool.check_inside.as_ref().is_some_and(Vec::is_empty)
+    {
+        Pool {
+            check_inside: None,
+            ..pool.clone()
+        }
+        .validate()?;
+    } else {
+        pool.validate()?;
+    }
     if let Command::Bus(options) = cmd {
         return team::bus::run(&pool, state, options, &path);
     }
@@ -707,6 +717,9 @@ fn app(cli: Cli) -> Result<Value> {
         return queue::improve::run(&pool, state, action);
     }
     if let Command::Contribute(options) = cmd {
+        if pool.check_inside.as_ref().is_none_or(Vec::is_empty) {
+            pool.check_inside = sandbox::default_fence();
+        }
         return contribute::run(&options, &pool, state);
     }
     let forecast = matches!(cmd, Command::Plan { forecast: true, .. });

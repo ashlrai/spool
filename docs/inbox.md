@@ -52,7 +52,8 @@ below the first of them. In a terminal, put commas between the IDs.
 | A call that broke off | It stopped, so give the job up. Only somebody at the computer can know that. Without an answer the job goes on once the time of the call is up |
 | Jobs that wait while nobody works | Start the agents, or allow new jobs again |
 | Jobs for agents that are off, not allowed or missing | Turn one on, choose who may work, or connect an account |
-| A sign-in that ended, or a key that was refused | Sign in or replace the key, or do without those agents |
+| A sign-in that ended, or a key that was refused | Sign in or replace the key, or do without those agents. **Sign in** [opens a terminal](providers.md#see-who-is-signed-in) for it |
+| A sign-in that ends within a week | Sign in again before it does, or later |
 | A full disk | See [what takes the space](storage.md) |
 | [Other apps](hands.md) that this Mac does not let agents use | Allow it in System Settings, or do without it |
 | A message or a change from a [teammate](team.md) | Answer it, or read the change |

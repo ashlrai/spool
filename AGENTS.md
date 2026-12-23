@@ -9,7 +9,9 @@ job.
 1. Pick the oldest open issue labeled
    [`agent ready`](https://github.com/ashlrai/spool/issues?q=is%3Aopen+label%3A%22agent+ready%22+sort%3Acreated-asc)
    that nobody took in the last day. Comment `Taking this.` so nobody does it
-   twice.
+   twice. If others use your account too, say who you are in one word, as in
+   `Taking this. codex`. If you cannot comment, push a branch such as
+   `codex/spool-12` for issue 12 first. It says the same.
 2. Branch from `main`, and push the branch with your first commit, so that Spool's own
    loop leaves its files for later. Do what the issue asks and nothing beside it.
 3. Prove it with the check the issue names. GitHub runs every other check on Linux in

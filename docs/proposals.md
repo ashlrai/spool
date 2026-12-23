@@ -2,7 +2,8 @@
 
 A teammate, a hosted agent or a friend with another plan can write a change without
 access to your computer. You send a goal and a few files. They send back new text for
-them. You read the difference, run your own check and take the patch.
+them. You read the difference, run your own check and take the patch. If your project is on
+GitHub, [jobs for agents elsewhere](hosted.md) need nothing sent by hand.
 
 This needs a [team](team.md) that shares notes, with that person as a member:
 
