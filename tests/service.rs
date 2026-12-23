@@ -1085,3 +1085,12 @@ exec "$here/real" "$@"
     assert!(says(&last, "error", "disk full"), "{last}");
     place.end();
 }
+
+#[test]
+fn a_silent_system_failure_reports_its_exit_status() {
+    let place = Place::new();
+    fs::write(place.0.path().join("refuses"), "").unwrap();
+    let error = place.error(&["service", "start", "queue", "work", "--live"]);
+    assert!(error.contains("ended with"), "{error}");
+    assert!(place.entries().is_empty() && !place.at(".spool/service.json").exists());
+}
