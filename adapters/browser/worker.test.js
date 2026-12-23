@@ -745,3 +745,20 @@ test("host rejection and native host failure tooltips tell the user what to run"
   );
   assert.doesNotMatch(pausedAndMissing.titles.at(-1), /sensitive/);
 });
+
+test("incognito tabs are rejected without reading, closing, or reopening on alarms", async () => {
+  const incognito = worker({ open: tab => { tab.incognito = true; } });
+  await incognito.click();
+  assert.deepEqual(incognito.reads, []);
+  assert.deepEqual(incognito.closed, []);
+  assert.equal(incognito.sent[0].payload.rows, null);
+  assert.equal(incognito.session["paused.claude"], true);
+  assert.match(incognito.titles.at(-1), /paused/);
+  await incognito.tick();
+  assert.equal(incognito.opened.length, 1);
+
+  const normal = worker({ open: tab => { tab.incognito = false; } });
+  await normal.click();
+  assert.deepEqual(normal.sent[0].payload.rows, rows);
+  assert.deepEqual(normal.closed, [1]);
+});

@@ -27,7 +27,7 @@ function inspect(state, tab) {
   const matches = url => url === state.url || (allowRedirect && url === redirected);
   const blank = !state.committed && (!tab.url || tab.url === "about:blank") && matches(tab.pendingUrl);
   if (tab.id !== state.id || tab.windowId !== state.windowId || tab.active !== false ||
-      tab.highlighted || tab.discarded || tab.pinned || tab.frozen ||
+      tab.highlighted || tab.discarded || tab.pinned || tab.frozen || tab.incognito ||
       (tab.pendingUrl && !matches(tab.pendingUrl)) || (!blank && !matches(tab.url)) ||
       (state.loaded && !allowRedirect && (tab.status !== "complete" || tab.pendingUrl || !tab.url))) {
     owned.delete(state.id);
