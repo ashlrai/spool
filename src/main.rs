@@ -1,17 +1,20 @@
 mod access;
 mod accounts;
 mod activity;
+mod again;
 mod agents;
 mod analytics;
 mod awake;
 mod batch;
 mod browser;
+mod characters;
 mod checks;
 mod community;
 mod compute;
 mod contribute;
 mod cores;
 mod cost;
+mod crashes;
 mod credit;
 mod docs;
 mod engine;
@@ -31,6 +34,7 @@ mod kit;
 mod lab;
 mod lead;
 mod leftover;
+mod live;
 mod map;
 mod mcp;
 mod meter;
@@ -57,6 +61,7 @@ mod report;
 mod rests;
 mod sandbox;
 mod service;
+mod share;
 mod show;
 mod sign_ins;
 mod spec;
@@ -65,6 +70,7 @@ mod storage;
 mod store;
 mod team;
 mod teammates;
+mod terminal;
 mod topology;
 mod trace;
 mod transport;
@@ -180,6 +186,8 @@ enum Command {
     Topology(topology::Options),
     /// See the plans, meters and models of each provider.
     Providers(providers::Options),
+    /// See each account's models, and which of them does what best.
+    Models,
     /// See what makers offer you, and watch for a free Claude reset.
     Offers(offers::Options),
     /// Keep Spool and your agents up to date.
@@ -228,8 +236,6 @@ enum Command {
     Ask(inbox::Asked),
     /// See what every agent is doing and how its recent calls ended.
     Activity(activity::Options),
-    /// See new models and try them before they get work.
-    Models(models::Options),
     /// Solve a public challenge, or check an answer offline.
     Community {
         #[command(subcommand)]
@@ -273,12 +279,22 @@ enum Command {
         /// Give this worker calls again. Repeat for more.
         #[arg(long, value_name = "WORKER", value_delimiter = ',')]
         on: Vec<String>,
+        /// How much Spool may use: all, up to a share such as 80%, or leftover, which is
+        /// only what would be lost. claude=80% is for one account. Repeat for more.
+        #[arg(long = "use", value_name = "HOW", value_delimiter = ',')]
+        uses: Vec<share::Order>,
+        /// Go back after that, such as 18:00 or 6h.
+        #[arg(long, requires = "uses", value_name = "TIME")]
+        until: Option<String>,
         /// Connect one more agent. Repeat for more.
-        #[arg(long, requires = "project", value_delimiter = ',', value_parser = agents::names(), conflicts_with_all = ["off", "on"])]
+        #[arg(long, requires = "project", value_delimiter = ',', value_parser = agents::names(), conflicts_with_all = ["off", "on", "uses"])]
         connect: Vec<String>,
         /// Git repository it works in, in a copy of it.
         #[arg(long, requires = "connect", value_name = "PATH")]
         project: Option<PathBuf>,
+        /// Let it work although it may cost money, where Spool cannot see who pays. Without it, a terminal asks.
+        #[arg(long, requires = "connect")]
+        may_cost_money: bool,
         /// Read what is left of its plan, and give it work only then. Repeat for more.
         #[arg(long, requires = "connect", value_delimiter = ',', value_parser = ["muse"])]
         track: Vec<String>,
@@ -437,6 +453,25 @@ enum Command {
     },
 }
 
+/// End with this report. Or it is only a pause: this process goes on as the version of
+/// Spool that is there after it.
+fn go_on<T>(
+    report: Value,
+    pool: &std::path::Path,
+    state: &std::path::Path,
+    shift: bool,
+    lease: T,
+) -> Result<Value> {
+    let Some(rest) = report.get("goes_on") else {
+        return Ok(report);
+    };
+    drop(lease);
+    let rest: Vec<String> = serde_json::from_value(rest.clone())?;
+    let next = queue::improve::newest::change_over(state, shift);
+    again::pause(next.as_deref());
+    upkeep::go_on(pool, next, &rest)
+}
+
 fn app(cli: Cli) -> Result<Value> {
     awake::allow_sleep(cli.allow_sleep);
     let Some(cmd) = cli.command else {
@@ -464,6 +499,9 @@ fn app(cli: Cli) -> Result<Value> {
         Command::News {
             action: news::Action::Advisories { lockfile, fixes },
         } => return news::advisories(&lockfile, fixes),
+        Command::News {
+            action: news::Action::Repair(options),
+        } => return news::repair(&options),
         other => other,
     };
     if matches!(cmd, Command::CheckVerdict) {
@@ -594,7 +632,6 @@ fn app(cli: Cli) -> Result<Value> {
                 | queue::Command::Discover(_)
                 | queue::Command::Repair(_)
         ),
-        Command::Models(opts) => opts.online(),
         Command::Access(opts) => opts.refresh,
         Command::Integrations(opts) => opts.refresh,
         Command::Providers(opts) => opts.refresh,
@@ -654,11 +691,7 @@ fn app(cli: Cli) -> Result<Value> {
     .then(awake::Awake::here);
     if let Command::Queue { command } = cmd {
         let report = queue::run(command, state, &path)?;
-        if let Some(rest) = report.get("goes_on") {
-            drop(lease);
-            return upkeep::go_on(&path, &serde_json::from_value::<Vec<_>>(rest.clone())?);
-        }
-        return Ok(report);
+        return go_on(report, &path, state, true, lease);
     }
     if let Command::Remote { action } = cmd {
         return remote::run(action, state, &path);
@@ -667,6 +700,14 @@ fn app(cli: Cli) -> Result<Value> {
         return service::run(action, state, &path, cli.allow_sleep);
     }
     if let Command::Activity(options) = cmd {
+        if options.still {
+            live::still(state, &path, options.minutes)?;
+            return Ok(Value::Null);
+        }
+        // Whoever leaves the picture finds the list of it below the command.
+        if !options.all && !cli.json && live::watched() {
+            live::watch(state, &path, options.minutes);
+        }
         let mut report = activity::run(state, &options)?;
         report["hands_stopped"] = json!(hands::stopped(&home()?)?);
         return Ok(report);
@@ -713,10 +754,6 @@ fn app(cli: Cli) -> Result<Value> {
     if let Command::Upkeep { command } = cmd {
         return upkeep::run(&pool, state, command);
     }
-    if let Command::Models(options) = cmd {
-        return models::run(&pool, state, options);
-    }
-    models::attach(&mut pool, state)?;
     if let Command::Inbox(options) = cmd {
         return inbox::run(&pool, state, &path, options);
     }
@@ -724,13 +761,15 @@ fn app(cli: Cli) -> Result<Value> {
         return news::run(&pool, state, action);
     }
     if let Command::Improve { action } = cmd {
-        return queue::improve::run(&pool, state, action);
+        let report = queue::improve::run(&pool, state, action)?;
+        return go_on(report, &path, state, false, lease);
     }
     if let Command::Contribute(options) = cmd {
         if pool.check_inside.as_ref().is_none_or(Vec::is_empty) {
             pool.check_inside = sandbox::default_fence();
         }
-        return contribute::run(&options, &pool, state);
+        let keep = |action| service::run(action, state, &path, cli.allow_sleep);
+        return contribute::run(&options, &pool, state, keep);
     }
     let forecast = matches!(cmd, Command::Plan { forecast: true, .. });
     let refresh = matches!(cmd, Command::Run { refresh: true, .. });
@@ -740,6 +779,7 @@ fn app(cli: Cli) -> Result<Value> {
         Command::Integrations(options) => return integrations::run(&pool, state, options),
         Command::Topology(options) => return topology::run(&pool, state, options),
         Command::Providers(options) => return providers::run(&pool, state, options),
+        Command::Models => return models::run(&pool, state),
         Command::Offers(options) => return offers::run(&pool, state, options),
         Command::Credit(options) => return credit::run(options, &pool, state),
         Command::Status(options) => return overview::run(&pool, state, options),
@@ -776,10 +816,18 @@ fn app(cli: Cli) -> Result<Value> {
                 use std::io::Write;
                 loop {
                     let value = snapshot()?;
-                    if table {
-                        writeln!(std::io::stdout().lock(), "{}\n", report::table(&value))?;
+                    let text = if table {
+                        format!("{}\n\n", report::table(&value))
                     } else {
-                        writeln!(std::io::stdout().lock(), "{value}")?;
+                        format!("{value}\n")
+                    };
+                    match write!(std::io::stdout().lock(), "{text}") {
+                        // A reader such as `head` may leave early. The reports so far count.
+                        Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => {
+                            return Ok(Value::Null);
+                        }
+                        Err(err) => return Err(err).context("cannot print the result"),
+                        _ => {}
                     }
                     std::thread::sleep(std::time::Duration::from_secs(interval));
                 }
@@ -806,14 +854,19 @@ fn app(cli: Cli) -> Result<Value> {
         Command::Pool {
             off,
             on,
+            uses,
+            until,
             connect,
             project,
+            may_cost_money,
             track,
         } => {
             if let Some(project) = project {
-                return agents::add(&path, &connect, &project, &track);
+                return agents::add(&path, &connect, &project, &track, may_cost_money);
             }
-            if !off.is_empty() || !on.is_empty() {
+            let chose = !uses.is_empty();
+            if !off.is_empty() || !on.is_empty() || chose {
+                let until = until.map(|time| share::end(&time, now())).transpose()?;
                 for id in off.iter().chain(&on) {
                     let r = pool
                         .resources
@@ -832,16 +885,29 @@ fn app(cli: Cli) -> Result<Value> {
                     l.off.extend(off);
                     // Whoever switches one on wants it to work now.
                     l.rests.retain(|id, _| !on.contains(id));
-                    Ok(())
+                    share::choose(&pool, l, &uses, until)
                 })?;
             }
-            let l = Ledger::load(state)?;
+            let (l, at) = (Ledger::load(state)?, now());
+            let uses: Map<_> = pool
+                .groups
+                .keys()
+                .filter_map(|id| Some((id.clone(), l.told(&pool, id, at)?)))
+                .collect();
+            if chose {
+                let rows = uses
+                    .iter()
+                    .map(|(id, told)| format!("{id}  {}", told["says"].as_str().unwrap_or("")));
+                let rows = rows.collect::<Vec<_>>().join("\n");
+                return Ok(json!({"version":1,"may_use":l.for_all(at),"accounts":uses,
+                    "summary":format!("How much Spool may use of each account, from its next call on:\n{rows}")}));
+            }
             let workers:Map<_>=pool.resources.iter().map(|(id,r)| (id.clone(),
                 json!({"group":r.group,"units":r.units,"context_bytes":r.context_bytes,"host":r.host,
                     "windows":r.windows,"disabled":r.disabled,"probe":r.probe,"capabilities":r.capabilities}))).collect();
             return Ok(
                 json!({"version":1,"pool_sha256":hash(&pool)?,"groups":pool.groups,"windows":pool.windows,
-                "resources":workers,"actions":pool.actions,"default":pool.default,"ledger":l}),
+                "resources":workers,"actions":pool.actions,"default":pool.default,"may_use":l.for_all(at),"accounts":uses,"ledger":l}),
             );
         }
         Command::Cycle {
@@ -925,14 +991,12 @@ fn app(cli: Cli) -> Result<Value> {
     let choice = route
         .map(|r| {
             let policy: Option<Policy> = r.policy.as_deref().map(read).transpose()?;
-            if let Some((ledger, at)) = &snapshot {
-                e.choose_on(
+            if id.is_none() {
+                e.preview(
                     r.action.as_deref(),
                     policy.as_ref(),
                     r.planner,
-                    ledger,
-                    &mut Map::new(),
-                    *at,
+                    snapshot.as_ref().map(|(ledger, at)| (ledger, *at)),
                 )
             } else {
                 e.choose(r.action.as_deref(), policy.as_ref(), r.planner)
@@ -960,9 +1024,6 @@ fn app(cli: Cli) -> Result<Value> {
         );
         if let Some(pace) = &c.pace {
             report["pace"] = json!(pace);
-        }
-        if let Some(load) = &c.compute {
-            report["compute"] = load.clone();
         }
         if let Some((ledger, at)) = snapshot {
             report["forecast"] = queue::forecast(&e, &c, &ledger, at)?;
@@ -1073,6 +1134,16 @@ fn serve() -> std::process::ExitCode {
     }
     let bus = matches!(cli.command, Some(Command::Bus(_)));
     let queue = matches!(cli.command, Some(Command::Queue { .. }));
+    let run = matches!(
+        cli.command,
+        Some(
+            Command::Run { .. }
+                | Command::Resume { .. }
+                | Command::Status(_)
+                | Command::Lead(_)
+                | Command::Batch(_)
+        )
+    );
     // A paused improvement pass finished on purpose. It is not a failed job.
     let improve = matches!(cli.command, Some(Command::Improve { .. }));
     // What an agent reads there has many lines, also when something went wrong.
@@ -1089,6 +1160,9 @@ fn serve() -> std::process::ExitCode {
             options.table.then_some(overview::table)
         }
         Some(Command::Activity(_)) if person => Some(activity::table),
+        Some(Command::Improve {
+            action: queue::improve::Action::Status { .. },
+        }) if person => Some(queue::improve::newest::text),
         Some(Command::Map(_)) if person => Some(map::text),
         Some(Command::Upkeep { command }) if person && command.tells() => Some(upkeep::text),
         Some(Command::Inbox(_)) if person => Some(inbox::text),
@@ -1105,7 +1179,9 @@ fn serve() -> std::process::ExitCode {
         _ => None,
     };
     let text = text.or(person.then_some(show::text));
-    match app(cli) {
+    let result = app(cli);
+    again::end(&result);
+    match result {
         Ok(result) => {
             if !result.is_null() {
                 // Make all of it first. Printed piece by piece, a long report
@@ -1128,6 +1204,7 @@ fn serve() -> std::process::ExitCode {
             if result["status"] == "error" {
                 2.into()
             } else if (bus && result["check_local_receipt"] == true)
+                || (run && result["status"] == "held")
                 || !(queue || improve)
                     && matches!(
                         result["status"].as_str(),

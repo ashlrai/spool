@@ -1,0 +1,19 @@
+{
+  "agent": "vibe",
+  "version": "3.2.8",
+  "argv": [
+    "vibe",
+    "-p",
+    "Reply with exactly OK",
+    "--output",
+    "json",
+    "--max-turns",
+    "2"
+  ],
+  "stdout": "[\n  {\n    \"id\": \"message-5b78a667b9c95b29abd5b724\",\n    \"sessionId\": \"36ae185a-7a69-6bb8-dd11-671312374436\",\n    \"turnId\": \"turn-15559c0ea0fba723fde17e87639806da\",\n    \"inputEntryId\": null,\n    \"createdAt\": 1797998639971,\n    \"updatedAt\": 1797998639971,\n    \"generationStatus\": \"completed\",\n    \"relatedEntryId\": null,\n    \"type\": \"message\",\n    \"role\": \"user\",\n    \"content\": [\n      {\n        \"type\": \"text\",\n        \"text\": \"Reply with exactly OK\"\n      }\n    ],\n    \"source\": \"turn_start\",\n    \"userDisplayContent\": null,\n    \"outcome\": null\n  },\n  {\n    \"id\": \"assistant-4ed7e865-39ec-5b70-ac35-cffd6c5a86dd\",\n    \"sessionId\": \"36ae185a-7a69-6bb8-dd11-671312374436\",\n    \"turnId\": \"turn-15559c0ea0fba723fde17e87639806da\",\n    \"inputEntryId\": \"message-5b78a667b9c95b29abd5b724\",\n    \"createdAt\": 1797998682708,\n    \"updatedAt\": 1797998682708,\n    \"generationStatus\": \"completed\",\n    \"relatedEntryId\": null,\n    \"type\": \"message\",\n    \"role\": \"assistant\",\n    \"content\": [\n      {\n        \"type\": \"text\",\n        \"text\": \"OK\"\n      }\n    ],\n    \"source\": \"harness\",\n    \"userDisplayContent\": null,\n    \"outcome\": {\n      \"type\": \"committed\"\n    }\n  }\n]\n",
+  "expect": {
+    "model": null,
+    "said": null,
+    "tokens": null
+  }
+}

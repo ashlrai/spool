@@ -4,18 +4,18 @@ import { useLasting } from './lasting'
 import { Analytics, type AnalyticsReport } from './Analytics'
 import { Compute, type ComputeReport } from './Compute'
 import { Connections, type ConnectionReport } from './Connections'
-import { Models } from './Models'
 import { Spend } from './Spend'
 import { Updates } from './Updates'
 import { TimeSpent } from './TimeSpent'
 import { Usage } from './Overview'
 import { GrokUsage } from './GrokUsage'
 import { GrantUsage } from './GrantUsage'
+import { MoreOffers } from './Offers'
 import { mac, MacAccess, readable } from './MacAccess'
 import { absolute, duration, elapsed, percent, views } from './model'
 import { Itself } from './Renewal'
 import { ResourceName } from './ui'
-import type { Operation, TraceSummary } from './types'
+import type { MoreOffer, Operation, TraceSummary } from './types'
 import { useReport, type Report } from './useReport'
 import type { App } from './useSpool'
 import './fleet-view.css'
@@ -50,14 +50,13 @@ export function FleetView({app}:Props){
       onCores={cores=>void report.load({op:'compute',refresh:false,cores})}/>}
     {page==='integrations'&&<Connections app={app} {...shared} data={report.data as ConnectionReport|null}
       onUpdates={()=>app.navigate('updates')} onRefresh={()=>void report.load({op:'integrations',refresh:true})}/>}
-    {page==='models'&&<Models app={app}/>}
     {page==='updates'&&<Updates app={app}/>}
   </>
 }
 
 type Benefit={observed_at:number;weekly_expires_at:number|null;boost_until:number|null;matched:boolean;holiday_weekly:boolean;
   remaining_bps:number;reset_at:number;source:string;duet:boolean;claim:{status:string;requested_at:number}|null}
-type OfferReport=Report&{state:string;native:boolean;supported:boolean;offer:Benefit|null}
+type OfferReport=Report&{state:string;native:boolean;supported:boolean;offer:Benefit|null;more:MoreOffer[]}
 const states:Record<string,string>={
   unknown:'No reading yet',unmatched:'The numbers do not agree',stale:'Last reading is too old',available:'You have a free reset',ready:'Ready to use',
   submitted:'Used, waiting for the new week',unconfirmed:'Look in Claude',observed:'The week started over',expired:'Has ended',
@@ -84,7 +83,7 @@ function Offers({app}:Props){
     'Spool looks for free resets and bonuses on the usage page of Claude.'
   return <>
     <Failure error={error}/>
-    <div className="benefit">
+    {!!app.snapshot!.windows['claude-week']&&<div className="benefit">
       <div className="benefitTop">
         <h2><ResourceName id="claude">Claude</ResourceName></h2>
         <span className="subtle" role="status">{states[state]??'Look in Claude'}</span>
@@ -108,13 +107,16 @@ function Offers({app}:Props){
       {o?.holiday_weekly&&<p>It starts the week and the five hours over, also for Fable. API credits and Duet stay as they are.</p>}
       {!data?.native&&data&&<p>On this computer Spool’s Chrome extension reads the offer. You can use a free reset in the settings of Claude, under Usage.</p>}
       {data?.native&&<button className="link" onClick={()=>app.open({type:'access'})}>Offer settings</button>}
-    </div>
+    </div>}
+    {data&&(data.more.length?<MoreOffers app={app} rows={data.more}/>:<p className="secondary">Spool knows no offer for the accounts in this pool.</p>)}
   </>
 }
 
 export function UsageView({app}:Props){
   const [chosen,setTab]=useLasting('usage.tab',app.query),{grok,grants}=readable(app)
-  const choices=['Allowances',...(app.snapshot!.windows['claude-week']?['Offers']:[]),...(grok?['Grok']:[]),...(grants?['Grants']:[])]
+  // A maker offers something to those who pay it.
+  const offered=app.snapshot!.windows['claude-week']||Object.values(app.snapshot!.groups).some(g=>g.billing!=='local')
+  const choices=['Allowances',...(offered?['Offers']:[]),...(grok?['Grok']:[]),...(grants?['Grants']:[])]
   const tab=choices.includes(chosen)?chosen:'Allowances'
   return <Usage app={app} show={tab==='Allowances'} showRefresh={tab==='Allowances'}>
     {choices.length>1&&<div className="segmented" role="group" aria-label="Usage views">

@@ -52,7 +52,7 @@ class SourceBuild:
     # kind of file that is new here stops the update of everybody who has an older one.
     ALLOWED = re.compile(
         r"(?:src/.*\.(?:rs|html|css|js|json|webmanifest)|adapters/.*\.(?:py|swift|mjs|js)|"
-        r"adapters/agents\.json|"
+        r"adapters/(?:agents|workbenches)\.json|"
         r"brand/spool-(?:mark\.svg|app-icon\.png)|"
         r"adapters/claude-usage/package(?:-lock)?\.json|bench/[^/]+\.py|bench/tasks/[^/]+\.json|"
         r"examples/(?:community/cases|discover/returns)\.json|docs/[^/]+\.md|CHANGELOG\.md|"
@@ -218,12 +218,14 @@ class SourceBuild:
                     if child.wait(timeout=timeout):
                         raise SourceError(reason)
                 except subprocess.TimeoutExpired:
-                    os.killpg(child.pid, signal.SIGKILL)
+                    with suppress(ProcessLookupError):
+                        os.killpg(child.pid, signal.SIGKILL)
                     raise SourceError("source_build_timeout")
                 except BaseException:
                     # Ctrl-C does not reach a child in its own session.
                     if child.poll() is None:
-                        os.killpg(child.pid, signal.SIGKILL)
+                        with suppress(ProcessLookupError):
+                            os.killpg(child.pid, signal.SIGKILL)
                         child.wait()
                     raise
         except OSError as error:
@@ -261,6 +263,9 @@ class SourceBuild:
         except PermissionError as error:
             # A past sudo npm or cargo can leave files only root may read.
             raise SourceError("unsafe_dependency_cache") from error
+        except OSError as error:
+            # A full or failing disk can stop the copy into the fresh profile.
+            raise SourceError("source_build_failed") from error
         cls.run(desktop, env, ["npm", "ci", "--offline", "--ignore-scripts", "--no-fund", "--no-audit"],
                 "offline_npm_cache_required")
         for tree in (root, desktop / "src-tauri"):
@@ -389,7 +394,9 @@ class SourceBuild:
                       and package.stat().st_size <= 192 * 1024 * 1024, "invalid_app")
             with package.open("rb") as stream:
                 checksum = hashlib.file_digest(stream, "sha256").hexdigest()
-            cls.check((checked / "SHA256SUMS").read_text() == f"{checksum}  Spool.app.zip\n",
+            sums = checked / "SHA256SUMS"
+            cls.check(sums.is_file() and not sums.is_symlink()
+                      and sums.read_bytes() == f"{checksum}  Spool.app.zip\n".encode("ascii"),
                       "digest_mismatch")
             shutil.copyfile(package, destination)
             return checksum

@@ -81,7 +81,7 @@ struct Task<'a> {
 }
 
 impl Task<'_> {
-    fn receipt(&self, manifest: &Manifest) -> Result<Value> {
+    fn receipt(&self, manifest: &Manifest) -> Result<(Record, Value)> {
         let dir = run_dir(self.engine.state, &self.run)?;
         let record: Record =
             read(&dir.join("record.json")).context("missing child checkpoint, refusing replay")?;
@@ -102,7 +102,7 @@ impl Task<'_> {
             let works = pending.contains_key(&self.run);
             value["status"] = json!(if works { "uncertain" } else { "paused" });
         }
-        Ok(value)
+        Ok((record, value))
     }
 
     // Reserve the reader fan-out plus a writer slot only when it belongs
@@ -153,7 +153,7 @@ impl Task<'_> {
             (Err(lost), Err(err)) => {
                 anyhow::bail!("run {} failed: {err:#}. Receipt: {lost:#}", self.run)
             }
-            (receipt, _) => receipt?,
+            (receipt, _) => receipt?.1,
         };
         if receipt["status"] == "running" {
             receipt["status"] = json!("blocked");
@@ -182,6 +182,7 @@ fn summary(batch: &Batch, options: &Options, results: &mut [Value], binding: &st
         "verified",
         "blocked",
         "paused",
+        "held",
         "failed",
         "abandoned",
         "uncertain",
@@ -289,9 +290,19 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             "mission of job {} is outside the batch file's folder",
             job.id
         );
-        let mission: Mission = read(&path)?;
-        mission.check_public(path.parent().context("invalid mission path")?)?;
-        missions.push((mission, path));
+        let mission: Mission = read(&real)?;
+        let dir = real.parent().context("invalid mission path")?;
+        let root = dir
+            .join(&mission.root)
+            .canonicalize()
+            .with_context(|| format!("cannot find the root of job {}", job.id))?;
+        ensure!(
+            root.starts_with(&home),
+            "root of job {} is outside the batch file's folder",
+            job.id
+        );
+        mission.check_public(dir)?;
+        missions.push((mission, real));
     }
     let mut tasks = vec![];
     let mut bytes = 0;
@@ -365,8 +376,10 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     let initial = Ledger::load(state)?;
     for (i, t) in tasks.iter().enumerate() {
         if manifest.started.contains_key(&t.run) {
-            let receipt = t.receipt(&manifest)?;
-            if receipt["status"] == "running" || receipt["status"] == "paused" {
+            let (record, receipt) = t.receipt(&manifest)?;
+            if matches!(receipt["status"].as_str(), Some("running" | "paused"))
+                || receipt["status"] == "held" && record.worker_recovered(&initial)
+            {
                 resuming.insert(i);
             }
             results.push(receipt);
@@ -382,18 +395,15 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             );
         }
     }
-    let _new = if !options.resume && !options.plan {
+    let new = !options.resume && !options.plan;
+    if new {
         fs::create_dir_all(dir.parent().unwrap())?;
         fs::create_dir(&dir)?;
-        let guard = lock(&dir.join("lock"))?;
+    }
+    let _new = new.then(|| lock(&dir.join("lock"))).transpose()?;
+    if new || (options.resume && !path.try_exists()?) {
         save(&path, &manifest)?;
-        Some(guard)
-    } else if options.resume && !path.try_exists()? {
-        save(&path, &manifest)?;
-        None
-    } else {
-        None
-    };
+    }
     let refresh = !options.plan && (options.refresh || all_in);
     let mut refreshed: Option<Instant> = None;
     let mut projection = initial;
@@ -490,14 +500,14 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
         let mut chosen = vec![];
         for &i in &remaining {
             let t = &tasks[i];
-            let route = t.engine.choose_on(
-                batch.jobs[i].action.as_deref(),
-                policy.as_ref(),
-                false,
-                &projection,
-                &mut cache,
-                at,
-            );
+            let action = batch.jobs[i].action.as_deref();
+            let route = if options.plan {
+                t.engine
+                    .preview_on(action, policy.as_ref(), false, &projection, &mut cache, at)
+            } else {
+                t.engine
+                    .choose_on(action, policy.as_ref(), false, &projection, &mut cache, at)
+            };
             let choice = match route {
                 Ok(choice) => choice,
                 Err(e) => {

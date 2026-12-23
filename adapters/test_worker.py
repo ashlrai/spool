@@ -7,6 +7,8 @@ import os
 import signal
 import socket
 from pathlib import Path
+import runpy
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -325,19 +327,26 @@ class AdapterTests(unittest.TestCase):
     def test_a_call_can_ask_for_an_effort_and_codex_for_its_fast_mode(self):
         for name, extra, passed in [
             ("claude", ["--effort", "max"], ["--effort", "max"]),
+            ("glm", ["--effort", "high"], ["--effort", "high"]),
             ("grok", ["--effort", "high"], ["--reasoning-effort", "high"]),
             ("codex", ["--effort", "xhigh", "--fast"], ["-c", 'model_reasoning_effort="xhigh"', "-c", 'service_tier="fast"']),
         ]:
             with self.subTest(provider=name):
-                self.fake_cli(name, FAKE_CLI)
+                self.fake_cli("claude" if name == "glm" else name, FAKE_CLI)
+                if name == "glm":
+                    self.env["ZAI_CODING_PLAN_KEY"] = "KEY_STUB"
                 self.expect_ok(self.invoke(name, "--allow-remote", "--model", "test", *extra))
                 argv = json.loads((self.home / "called").read_text())[1]
                 at = argv.index("--model")
                 self.assertEqual(argv[at:at + 2 + len(passed)], ["--model", "test", *passed])
                 (self.home / "called").unlink()
+        self.assertEqual(
+            worker.agy_command("gemini-4-neon", "high")[worker.agy_command("gemini-4-neon", "high").index("--effort"):][:2],
+            ["--effort", "high"],
+        )
         # What a tool does not know, or could read as more than one word, never reaches it.
         for name, *extra in [
-            ("agy", "--model", "gemini-4-test", "--effort", "high"),
+            ("agy", "--model", "gemini-4-test", "--effort", 'high" x="'),
             ("claude", "--fast"),
             ("codex", "--effort", 'high" x="'),
             ("codex", "--effort", ""),
@@ -417,7 +426,7 @@ else:
             ANTHROPIC_BASE_URL="https://example.invalid",
             ZAI_CODING_PLAN_KEY="glm-stub",
         )
-        args = SimpleNamespace(provider="claude", model=None, effort=None, fast=False, timeout=2, quota_events=False, replace=False, console=None, steps=worker.Steps(), reading=worker.Reading())
+        args = SimpleNamespace(provider="claude", model=None, effort=None, fast=False, timeout=2, quota_events=False, replace=False, console=None, release=None, steps=worker.Steps(), reading=worker.Reading())
         with (
             patch.dict(os.environ, self.env, clear=True),
             patch.object(sys, "platform", "darwin"),
@@ -447,7 +456,7 @@ else:
             lookup.assert_not_called()
 
     def test_invalid_macos_username_is_private_and_stops_before_dispatch(self):
-        args = SimpleNamespace(provider="claude", model=None, effort=None, fast=False, timeout=2, quota_events=True, replace=False, console=None, steps=worker.Steps())
+        args = SimpleNamespace(provider="claude", model=None, effort=None, fast=False, timeout=2, quota_events=True, replace=False, console=None, release=None, steps=worker.Steps())
         with (
             patch.dict(os.environ, self.env, clear=True),
             patch.object(sys, "platform", "darwin"),
@@ -1726,6 +1735,19 @@ print("You are not authenticated.")
             free.bind(("127.0.0.1", 0))
             port = free.getsockname()[1]
         return port, ("ollama", "--port", str(port), "--models", str(self.home / "models"), "--model")
+
+    @unittest.skipIf(worker.WINDOWS, "a link needs special rights there")
+    def test_a_running_call_keeps_the_folder_it_began_with(self):
+        for kit in ("old", "new"):
+            (self.home / kit).mkdir()
+            for name in ("worker.py", "devin_inventory.py"):
+                shutil.copy(Path(worker.__file__).with_name(name), self.home / kit)
+        link = self.home / "kit"
+        link.symlink_to("old")
+        running = runpy.run_path(str(link / "worker.py"))
+        link.unlink()
+        link.symlink_to("new")
+        self.assertEqual(running["devin_companion"](), (self.home / "old/devin_inventory.py").resolve())
 
     @unittest.skipIf(worker.WINDOWS, "a stand-in for Ollama needs a shebang")
     def test_ollama_is_started_when_nothing_answers_and_serves_the_next_call_too(self):

@@ -581,7 +581,7 @@ impl Desk<'_, '_> {
     fn judge(&mut self, offer: &mut Offer, area: &Area, fit: Fit, pull: &mut Pull) -> Result<()> {
         if let Some(job) = &pull.judge {
             if pull.verdict.is_none()
-                && let Some(ended) = self.p.over(job)?
+                && let Some(ended) = self.p.over(job, false)?
             {
                 let said = match ended {
                     Some(entry) => {

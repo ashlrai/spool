@@ -11,7 +11,7 @@ import sys
 # Keep an explicit list. New files in a checkout are never enrolled by discovery.
 # Those with room to grow before they no longer fit in one request.
 SOURCES = (
-    "src/models.rs",
+    "src/teammates.rs",
     "src/storage.rs",
     "src/batch.rs",
     "src/browser.rs",

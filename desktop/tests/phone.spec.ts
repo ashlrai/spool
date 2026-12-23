@@ -300,6 +300,23 @@ test('a phone pairs from a link, steers a running job and stops the shift',async
   await close();await server.stop()
 })
 
+test('the first page begins with what stands still, and says nothing of it while all goes on',async({browser,native})=>{
+  createFleet(native.root)
+  const server=await serve(native.root),{page,close}=await phone(browser)
+  await paired(page,server.address,native)
+  await expect(page.getByRole('heading',{name:'Nothing running'})).toBeVisible()
+  await expect(page.locator('main .notice')).toHaveCount(0)
+  const says='Nothing landed for 40 minutes: a change failed a check with the others. Spool set that change aside and goes on with the others.'
+  await page.route('**/api/state',async route=>{
+    const response=await route.fetch(),all=await response.json()
+    expect(all.still).toEqual([])
+    await route.fulfill({response,json:{...all,still:[{id:'landing-main-1',kind:'landing',since:minute,what:'Nothing landed for 40 minutes',says}]}})
+  })
+  await soon(page,expect=>expect(page.locator('main>*').first()).toHaveText(says))
+  await shot(page,'phone-still')
+  await close();await server.stop()
+})
+
 test('the first page says that another factory works while this one rests',async({browser,native})=>{
   createFleet(native.root)
   const server=await serve(native.root),{page,close}=await phone(browser)
@@ -346,18 +363,25 @@ test('the page begins with what waits, and a tap or words answer it',async({brow
   await sheet.getByRole('textbox').fill('8080 is')
   await sheet.getByRole('button',{name:'Send'}).click()
   await expect(sheet).toHaveCount(0)
-  await expect(inbox).toHaveText('Nothing needs you.')
+  await expect(inbox).toHaveText('Your answer went to the agent.Nothing needs you.')
   await expect(page.getByRole('navigation').getByRole('button',{name:'Inbox'})).toHaveText('Inbox')
   expect(port()).toBe('8080 is')
 
   // One answer for all of a kind, and none at all from then on.
   fail('first','second')
-  await soon(page,expect=>expect(title).toHaveText('Let this failed job go?'))
+  await soon(page,expect=>expect(title).toHaveText('No agent could finish 2 jobs. Try again?'))
+  await expect(inbox.locator('.way').nth(1)).toHaveText(/^Drop themNothing is lost, since no change was made\./)
   await page.clock.runFor(600)
-  await button('“Let it go” for all 2').click()
-  await expect(inbox).toHaveText('Nothing needs you.')
+  await button('Drop them').click()
+  await expect(inbox.getByText('Nothing needs you.')).toBeVisible()
+  // One press is one line, and one Undo for both.
+  await inbox.getByText('You dropped 2 jobs.').getByRole('button',{name:'Undo'}).click()
+  await expect(title).toHaveText('No agent could finish 2 jobs. Try again?')
+  await page.clock.runFor(600)
+  await button('Drop them').click()
+  await expect(inbox.getByRole('button',{name:'Undo'})).toHaveCount(1)
   fail('third')
-  await soon(page,expect=>expect(title).toHaveText('Let this failed job go?'))
+  await soon(page,expect=>expect(title).toHaveText('No agent could finish “Third”. Try again?'))
   await inbox.getByRole('checkbox',{name:'From now on, let failed jobs go.'}).click()
   await button('Spool does 1 thing by itself').click()
   const kind=page.getByRole('dialog',{name:'What Spool does by itself'}).getByRole('checkbox',{name:'Let failed jobs go.'})
@@ -365,7 +389,7 @@ test('the page begins with what waits, and a tap or words answer it',async({brow
   await kind.click()
   await expect(kind).not.toBeChecked()
   await shut(page)
-  await expect(inbox).toHaveText('Nothing needs you.')
+  await expect(inbox.getByText('Nothing needs you.')).toBeVisible()
 
   // Whoever looks elsewhere hears of a new one once. Whoever was away for long begins with it.
   await tab(page,'Now')
@@ -417,19 +441,20 @@ test('what only the computer can do says so, and what cannot be taken back asks 
   await expect(inbox).toContainText('Only at your computer: “Sign in”.')
   await expect(button('Sign in')).toHaveCount(0)
   await pictures('full')
-  await pick('Try this job again?')
-  await button('Cancel it').click()
+  await pick('The check of 3 jobs broke. Try again?')
+  const three='held-parser-errors,held-date-format,held-retry-logic'
+  await button('Cancel them').click()
   expect(sent).toEqual([])
-  await button('Tap again to cancel this job').click()
-  await expect.poll(()=>sent).toEqual([{id:'held-parser-errors',answer:'cancel'}])
-  await button('“Try again” for all 3').click()
-  await expect.poll(()=>sent[1]).toEqual({id:'held-parser-errors,held-date-format,held-retry-logic',answer:'retry'})
+  await button('Tap again to cancel all 3').click()
+  await expect.poll(()=>sent).toEqual([{id:three,answer:'cancel'}])
+  await button('Try again').click()
+  await expect.poll(()=>sent[1]).toEqual({id:three,answer:'retry'})
   await pictures('same')
   await pick('Should the export keep the old column names?')
   await pictures('asked')
-  await pick('Leave this pull request closed?')
+  await pick('Leave pull request 41 closed?')
   await expect(inbox.getByRole('link',{name:'Open it'})).toHaveAttribute('href','https://example.test/pull/41')
-  await pick('Let this failed job go?')
+  await pick('No agent could finish “Dark colors”. Try again?')
   await button('See what happened').click()
   await expect(page.getByRole('dialog',{name:'dark-colors'})).toBeVisible()
   await shut(page)
@@ -441,7 +466,11 @@ test('what only the computer can do says so, and what cannot be taken back asks 
   // A sign-in with a code goes on where its page is.
   list.entries=[{...several[0],doing:{says:'Enter AB12-CD34 on https://example.test/device and Spool goes on when you are done.',since:0}}]
   await soon(page,expect=>expect(inbox.getByRole('status')).toHaveText('Enter AB12-CD34 on example.test and Spool goes on when you are done.'))
-  await expect(inbox.getByRole('link',{name:'Open the page'})).toHaveAttribute('href','https://example.test/device')
+  const there=inbox.getByRole('link',{name:'Open the page'})
+  await expect(there).toHaveAttribute('href','https://example.test/device')
+  // It looks like the buttons in its place.
+  await expect(there).toHaveCSS('text-decoration-line','none')
+  await expect(there).toHaveCSS('justify-content','center')
   await pictures('code')
   list.entries=[{...several[0],failed:'it still does not work'}]
   await soon(page,expect=>expect(inbox.getByRole('alert')).toHaveText('That did not work: it still does not work'))
@@ -664,7 +693,7 @@ test('a job that needs the person can be put back, and what came of it outlives 
   const server=await serve(native.root)
   const {page,close}=await phone(browser)
   await paired(page,server.address,native)
-  await expect(asks(page)).toHaveText('Put back a file that changed.')
+  await expect(asks(page)).toHaveText(/^Put back a file that “.+” needs\.$/)
   // What was so before the page opened is no news.
   expect(await page.locator('.toasts').innerText()).toBe('')
   await tab(page,'Jobs')
@@ -1117,7 +1146,7 @@ test('every page fits a small and a large phone in light and dark, whatever it h
 
       await page.evaluate(()=>localStorage.clear())
       await paired(page,some.address,full)
-      await expect(asks(page)).toHaveText('Put back a file that changed.')
+      await expect(asks(page)).toHaveText(/^Put back a file that “.+” needs\.$/)
       await fits(page,'inbox',scheme)
       await tab(page,'Now')
       await expect(page.locator('main')).toContainText('2 waiting')

@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react'
-import { ArrowDown, ArrowUp, Eye, EyeOff, GripVertical, PanelLeft, PanelRight, Plus, Trash2, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, Eye, EyeOff, GripVertical, Plus, Trash2, X } from 'lucide-react'
 import { arranged } from './accounts'
-import { accents, groupings, owners, pagesOf, panelNames, places, promptLimit, sorted, type Accent, type LayoutState, type Owner, type Panel, type Place, type Theme } from './layout'
+import { accents, groupings, owners, pagesOf, panelNames, places, promptLimit, sorted, textSizes, type Accent, type LayoutState, type Owner, type Panel, type Place, type Theme } from './layout'
+import { Sides } from './LeaderPlace'
 import { views } from './model'
+import { Slide } from './motion'
 import type { Page } from './types'
 import { IconButton } from './ui'
 import type { App } from './useSpool'
@@ -31,7 +33,7 @@ export function useSort<T extends string>(items:T[],order:(items:T[])=>void,grou
 function Arrange<T extends string>({title,items,hidden,names,fixed,group,onChange}:{title:string;items:T[];hidden:T[];names:Record<T,string>;fixed?:T;
   group?:(id:T)=>unknown;onChange:(value:{order:T[];hidden:T[]})=>void}){
   const {drag,row,place}=useSort(items,order=>onChange({order,hidden}),group)
-  return <section><h3>{title}</h3><ul className="arrange">{items.map((id,i)=>{
+  return <section><h3>{title}</h3><Slide as="ul" className="arrange">{items.map((id,i)=>{
     const off=hidden.includes(id)
     return <li key={id} className={(off?'off':'')+(drag===id?' dragging':'')} {...row(id)}>
       <GripVertical size={14} aria-hidden/><span>{names[id]}</span>
@@ -39,12 +41,17 @@ function Arrange<T extends string>({title,items,hidden,names,fixed,group,onChang
       <IconButton icon={ArrowDown} text={'Move '+names[id]+' down'} disabled={i===items.length-1} run={()=>place(id,items[i+1])}/>
       <IconButton icon={off?EyeOff:Eye} text={(off?'Show ':'Hide ')+names[id]} disabled={id===fixed}
         run={()=>onChange({order:items,hidden:off?hidden.filter(x=>x!==id):[...hidden,id]})}/>
-    </li>})}</ul></section>
+    </li>})}</Slide></section>
 }
 
 function Choice<T extends string>({name,options,value,run}:{name:string;options:Record<T,string>;value:T;run:(value:T)=>void}){
   return <div className="choice"><span>{name}</span><div className="segmented" role="group" aria-label={name}>
     {(Object.keys(options) as T[]).map(id=><button key={id} aria-pressed={value===id} onClick={()=>run(id)}>{options[id]}</button>)}</div></div>
+}
+/** For the whole app at once, and each page keeps its order. */
+export function TextSizes({app}:{app:App}){
+  return <div className="segmented" role="group" aria-label="Text size">{textSizes.map(([size,name])=>
+    <button key={size} aria-pressed={app.textSize===size} title={size===100?undefined:'Everything at '+size+'%'} onClick={()=>app.setTextSize(size)}>{name}</button>)}</div>
 }
 /** How the sidebar shows the resource pool: in its own menu and in Customize. */
 export function PoolSettings({app,state}:{app:App;state:LayoutState}){
@@ -71,6 +78,7 @@ export function Customize({app,state,close}:{app:App;state:LayoutState;close:()=
         <div className="dyes" role="group" aria-label="Accent color">{accents.map(id=>
           <button key={id} data-dye={id} aria-pressed={layout.accent===id} aria-label={dyes[id]} title={dyes[id]} onClick={()=>change({accent:id})}/>)}
           <span>{dyes[layout.accent]}</span></div>
+        <TextSizes app={app}/>
         <div className="segmented" role="group" aria-label="Spacing">
           <button aria-pressed={layout.roomy} onClick={()=>change({roomy:true})}>Roomy</button>
           <button aria-pressed={!layout.roomy} onClick={()=>change({roomy:false})}>Compact</button></div>
@@ -79,9 +87,7 @@ export function Customize({app,state,close}:{app:App;state:LayoutState;close:()=
         <div className="choice"><span>Sidebar</span><div className="segmented" role="group" aria-label="Sidebar">
           <button aria-pressed={!mini} onClick={()=>change({rail:'open'})}>Names</button>
           <button aria-pressed={mini} onClick={()=>change({rail:'mini'})}>Icons</button></div></div>
-        <div className="choice"><span>Leader</span><div className="segmented" role="group" aria-label="Leader position">
-          <button aria-pressed={layout.side==='left'} onClick={()=>change({side:'left'})}><PanelLeft size={14}/>Left</button>
-          <button aria-pressed={layout.side==='right'} onClick={()=>change({side:'right'})}><PanelRight size={14}/>Right</button></div></div>
+        <div className="choice"><span>Leader</span></div><Sides state={state}/>
       </section>
       <section><h3>Quick prompts</h3>
         <div className="promptList">{layout.prompts.map((text,i)=><div key={i}>

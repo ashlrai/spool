@@ -68,9 +68,9 @@ test("resolve symlinked kits, including mixed argument failures, with a local SD
   writeFileSync(join(sdk, "read.mjs"), `
     export function query({prompt, options}) {
       if (options.persistSession || options.tools.length) throw new Error();
-      prompt.next().then(({done}) => { if (!done) process.exitCode = 2 });
       return {
-        async supportedModels() { return [{value:"sonnet", resolvedModel:"claude-sonnet-5-6"}] },
+        async supportedCommands() { return ${JSON.stringify([builtin])} },
+        async *[Symbol.asyncIterator]() { await prompt.next(); yield* ${JSON.stringify(events())} },
         close() {},
       };
     }
@@ -82,12 +82,10 @@ test("resolve symlinked kits, including mixed argument failures, with a local SD
   const run = (...flags) => spawnSync(process.execPath, [join(link, "read.mjs"), ...flags], {
     cwd: root, env, timeout: 5000, encoding: "utf8",
   });
-  const sample = run("--models");
+  const sample = run("--fable");
   assert.equal(sample.status, 0, sample.stderr);
-  assert.deepEqual(JSON.parse(sample.stdout).models, [
-    { id: "claude-sonnet-5-6", channels: ["sonnet"] },
-  ]);
-  const invalid = run("--models", "--dual");
+  assert.equal(JSON.parse(sample.stdout).windows.fable.remaining_bps, 9000);
+  const invalid = run("--fable", "--fable");
   assert.equal(invalid.status, 1);
   assert.match(JSON.parse(invalid.stdout).reason, /^Claude Code did not answer as/);
   // A temporary folder that is still in use does not spoil a good reading.
@@ -97,19 +95,19 @@ test("resolve symlinked kits, including mixed argument failures, with a local SD
     fs.rmSync = () => { throw Object.assign(new Error("busy"), { code: "EBUSY" }) };
     syncBuiltinESMExports();
   `, { flag: "a" });
-  const busy = run("--models");
+  const busy = run("--fable");
   assert.equal(busy.status, 0, busy.stderr);
-  assert.deepEqual(JSON.parse(busy.stdout).models, JSON.parse(sample.stdout).models);
+  assert.deepEqual(JSON.parse(busy.stdout).windows, JSON.parse(sample.stdout).windows);
   // An error from the SDK is not late by its own word, and its text stays private.
   writeFileSync(join(sdk, "read.mjs"), `
     export function query() {
       return {
-        async supportedModels() { throw Object.assign(new Error("PRIVATE"), { exitCode: 75 }) },
+        async supportedCommands() { throw Object.assign(new Error("PRIVATE"), { exitCode: 75 }) },
         close() {},
       };
     }
   `);
-  const foreign = run("--models");
+  const foreign = run("--fable");
   assert.equal(foreign.status, 1, foreign.stderr);
   assert.match(JSON.parse(foreign.stdout).reason, /^Claude Code did not answer as/);
   assert.ok(!(foreign.stdout + foreign.stderr).includes("PRIVATE"));
@@ -182,55 +180,6 @@ function mock(commands, data, state, models) {
   };
 }
 
-test("model inventory reads only picker identifiers and never submits input", async () => {
-  const state = {};
-  const rows = [
-    { value: "default", resolvedModel: "claude-opus-5-6", description: "PRIVATE" },
-    { value: "opus[1m]", resolvedModel: "claude-opus-5-6[1m]" },
-    { value: "opus", resolvedModel: "claude-opus-5-6" },
-    { value: "sonnet", resolvedModel: "claude-sonnet-5-6" },
-    { value: "fable", resolvedModel: "claude-fable-5-2" },
-    { value: "claude-haiku-5-5" },
-    { value: "haiku" },
-    { value: "opusplan", resolvedModel: "claude-opus-6-0" },
-    { value: "PRIVATE", resolvedModel: "claude-sonnet-9-8" },
-  ];
-  const sample = await collect(mock([builtin], events(), state, rows), { models: true }, {});
-  assert.deepEqual(state, { closed: true, models: true });
-  assert.deepEqual(sample, {
-    version: 1,
-    observed_at: sample.observed_at,
-    models: [
-      { id: "claude-opus-5-6", channels: ["opus", "default"] },
-      { id: "claude-sonnet-5-6", channels: ["sonnet"] },
-      { id: "claude-fable-5-2", channels: ["fable"] },
-      { id: "claude-haiku-5-5", channels: [] },
-    ],
-  });
-  assert.ok(Number.isSafeInteger(sample.observed_at) && sample.observed_at > 0);
-});
-
-test("ambiguous, unresolved and mismatched model entries do not trigger usage", async () => {
-  const opus = { value: "opus", resolvedModel: "claude-opus-5-6" };
-  for (const rows of [
-    [],
-    Array(257).fill(opus),
-    [{ value: "default" }],
-    [{ value: "opus", resolvedModel: "claude-opus-latest" }],
-    [{ value: "sonnet", resolvedModel: "claude-fable-5-2" }],
-    [{ value: "claude-haiku-5-5", resolvedModel: "claude-opus-5-6" }],
-    [opus, { value: "opus", resolvedModel: "claude-opus-5-7" }],
-    [{ value: "claude-opus-5-6\nPRIVATE" }],
-  ]) {
-    const state = {};
-    await assert.rejects(collect(mock([builtin], events(), state, rows), { models: true }, {}));
-    assert.deepEqual(state, { closed: true, models: true });
-  }
-  const state = {};
-  await assert.rejects(collect(mock([builtin], events(), state), { models: true, dual: true }, {}));
-  assert.deepEqual(state, { closed: true });
-});
-
 test("send only the negotiated built-in command and retain just mapped limits", async () => {
   const state = {};
   const sample = await collect(mock([builtin], events(), state), { fable: true }, {});
@@ -251,6 +200,9 @@ test("what the aliases stand for comes along when Spool asks, and never costs th
       supportedEffortLevels: ["low", "max"],
     },
     { value: "claude-haiku-5-5" },
+    { value: "haiku" },
+    { value: "opusplan", resolvedModel: "claude-opus-6-0" },
+    { value: "PRIVATE", resolvedModel: "claude-sonnet-9-8" },
   ];
   const options = { fable: true, names: true };
   const sample = await collect(mock([builtin], events(), {}, rows), options, {});
@@ -262,7 +214,19 @@ test("what the aliases stand for comes along when Spool asks, and never costs th
       "claude-haiku-5-5": { model: "claude-haiku-5-5", place: 1 },
     },
   });
-  for (const broken of [undefined, [], [{ value: 1 }]]) {
+  const opus = { value: "opus", resolvedModel: "claude-opus-5-6" };
+  for (const broken of [
+    undefined,
+    [],
+    [{ value: 1 }],
+    Array(257).fill(opus),
+    [{ value: "default" }],
+    [{ value: "opus", resolvedModel: "claude-opus-latest" }],
+    [{ value: "sonnet", resolvedModel: "claude-fable-5-2" }],
+    [{ value: "claude-haiku-5-5", resolvedModel: "claude-opus-5-6" }],
+    [opus, { value: "opus", resolvedModel: "claude-opus-5-7" }],
+    [{ value: "claude-opus-5-6\nPRIVATE" }],
+  ]) {
     const plain = await collect(mock([builtin], events(), {}, broken), options, {});
     assert.equal(plain.windows.fable.remaining_bps, 9000);
     assert.ok(!("models" in plain));

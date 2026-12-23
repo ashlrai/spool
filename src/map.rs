@@ -2,7 +2,7 @@
 //! runs and how it goes. Each question makes it anew from the records that exist, so
 //! nothing is kept twice. It changes nothing, starts no program and asks no network.
 //! A person, an agent and the leader ask it in the same words.
-mod broken;
+pub(crate) mod broken;
 mod read;
 mod words;
 
@@ -45,11 +45,14 @@ pub struct Options {
     /// List only what runs on this computer.
     #[arg(long, value_name = "COMPUTER")]
     on: Option<String>,
+    /// List only jobs or changes in this area.
+    #[arg(long, value_name = "AREA")]
+    area: Option<String>,
     /// How many a list shows.
     #[arg(long, value_name = "N")]
     limit: Option<usize>,
     /// Answer this question the way a model gets it, with only what it may see. Repeat for more.
-    #[arg(long, value_name = "QUESTION", allow_hyphen_values = true, conflicts_with_all = ["names", "failed", "state", "since", "by", "on", "limit"])]
+    #[arg(long, value_name = "QUESTION", allow_hyphen_values = true, conflicts_with_all = ["names", "failed", "state", "since", "by", "on", "area", "limit"])]
     ask: Vec<String>,
     /// How many bytes these answers may take together.
     #[arg(long, value_name = "N", requires = "ask", default_value_t = 24_000)]
@@ -147,6 +150,51 @@ pub(crate) fn answer(pool: &Pool, state: &Path, questions: &[String], most: usiz
         }
     }
     report
+}
+
+pub(crate) fn local_reply(pool: &Pool, state: &Path, message: &str) -> String {
+    let kind = message
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .find_map(|word| words::kind(&word.to_ascii_lowercase()));
+    let questions = kind.map_or_else(
+        || {
+            ["running", "queued", "blocked", "held", "failed"]
+                .map(|state| format!("jobs --state {state} --limit 5"))
+                .to_vec()
+        },
+        |kind| vec![format!("{} --limit 10", kind.many)],
+    );
+    let report = answer(pool, state, &questions, 12_000);
+    let Some(rows) = report["answers"].as_array().filter(|rows| !rows.is_empty()) else {
+        return "The map is unavailable.".into();
+    };
+    rows.iter()
+        .map(|row| {
+            let Some(things) = row["things"].as_array() else {
+                return "The records for this cannot be read.".into();
+            };
+            let says = row["says"].as_str().unwrap_or_default();
+            if things.is_empty() {
+                return format!("{says}: none.");
+            }
+            let mut lines = vec![says.to_owned()];
+            for thing in things {
+                if let Some(id) = thing["id"].as_str() {
+                    let state = thing["state"].as_str().unwrap_or_default();
+                    lines.push(if state.is_empty() {
+                        format!("• {id}")
+                    } else {
+                        format!("• {id} — {state}")
+                    });
+                }
+            }
+            if let Some(more) = row["more"].as_u64() {
+                lines.push(format!("{more} more on the map."));
+            }
+            lines.join("\n")
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 fn parse(asked: &str) -> Result<Options, Unknown> {
@@ -337,6 +385,10 @@ impl<'a> Asker<'a> {
                         None => return Ok(Err(self.unknown(name))),
                     }
                 }
+                let ids = ends.iter().flatten().cloned().collect::<Vec<_>>();
+                for id in ids {
+                    self.world.path_links(&id);
+                }
                 let says = format!(
                     "How {} and {} hang together",
                     self.title(&ends[0][0]),
@@ -392,9 +444,22 @@ impl<'a> Asker<'a> {
             Some((kind, own)) => (Some(kind.one), own),
             None => (None, name.as_str()),
         };
+        if own.is_empty() {
+            return Ok(None);
+        }
         let same = |text: &str| text.eq_ignore_ascii_case(own);
+        if kind == Some("change")
+            || matches!(own.len(), 40 | 64) && own.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            self.world.changes()?;
+        } else if kind == Some("decision") || kind.is_none() && read::decision_id(own).is_some() {
+            self.world.decisions()?;
+        }
         let is = |t: &&Thing| {
-            kind.is_none_or(|kind| t.kind() == kind) && (same(t.name()) || same(t.says("name")))
+            kind.is_none_or(|kind| t.kind() == kind)
+                && (same(t.name())
+                    || same(t.says("name"))
+                    || t.kind() == "change" && same(t.says("commit")))
         };
         let found: Vec<_> = self
             .world
@@ -404,6 +469,9 @@ impl<'a> Asker<'a> {
             .map(|t| t.id.clone())
             .collect();
         if !found.is_empty() {
+            for id in &found {
+                self.named(id)?;
+            }
             return Ok(Some(found));
         }
         if kind.is_none_or(|kind| kind == "job")
@@ -412,9 +480,21 @@ impl<'a> Asker<'a> {
             self.world.detail(&mut job, true);
             let id = job.id.clone();
             self.world.enter(job);
+            self.named(&id)?;
             return Ok(Some(vec![id]));
         }
         Ok(None)
+    }
+
+    fn named(&mut self, id: &str) -> Result<()> {
+        if id.starts_with("job:") {
+            self.world.changes()?;
+            self.world.decisions()?;
+            self.world.history_links(id);
+        } else if id.starts_with("change:") {
+            self.world.change_cost(id)?;
+        }
+        Ok(())
     }
 
     fn unknown(&self, name: &str) -> Unknown {
@@ -457,6 +537,9 @@ impl<'a> Asker<'a> {
             Some(state) => says += &format!(" in the state {state}"),
             None => {}
         }
+        if let Some(area) = &options.area {
+            says += &format!(" in {area}");
+        }
         let mut sets = vec![];
         for (name, word) in [(&options.by, "by"), (&options.on, "on")] {
             let Some(name) = name else { continue };
@@ -484,27 +567,58 @@ impl<'a> Asker<'a> {
             let changed = if state.is_none() { " that changed" } else { "" };
             says += &format!("{changed} in the last {time}");
         }
+        match kind.one {
+            "change" => self.world.changes()?,
+            "decision" => self.world.decisions()?,
+            _ => {}
+        }
         let things = match kind.one {
             "job" => self.world.jobs()?,
-            _ => {
-                let own = self.world.things.iter().filter(|t| t.kind() == kind.one);
-                let ids: Vec<_> = own.map(|t| t.id.clone()).collect();
-                self.take(&ids)
-            }
+            _ => self
+                .world
+                .things
+                .iter()
+                .filter(|t| t.kind() == kind.one)
+                .cloned()
+                .collect(),
         };
-        let since = self.world.at - options.since.unwrap_or(self.world.at);
+        let since = self
+            .world
+            .at
+            .saturating_sub(options.since.unwrap_or(self.world.at));
         let fits = |t: &Thing| {
-            state.is_none_or(|state| t.says("state") == state)
-                && t.number("at").unwrap_or(0.0) as u64 >= since
+            let outcome = state.is_some_and(|state| t.says("outcome") == state);
+            let at = outcome
+                .then(|| t.number("outcome_at"))
+                .flatten()
+                .or(t.number("at"));
+            state.is_none_or(|state| t.says("state") == state || outcome)
+                && options
+                    .area
+                    .as_ref()
+                    .is_none_or(|area| t.says("area") == area)
+                && at.unwrap_or(0.0) as u64 >= since
                 && sets.iter().all(|set| {
-                    set.contains(&t.id) || t.links.iter().any(|(_, other)| set.contains(other))
+                    set.contains(&t.id)
+                        || t.links.iter().any(|(word, other)| {
+                            (t.kind() != "change" || *word == words::Relation::Wrote.words()[1])
+                                && set.contains(other)
+                        })
                 })
         };
         let mut things: Vec<_> = things.into_iter().filter(fits).collect();
+        if matches!(kind.one, "change" | "decision") {
+            things.sort_by_key(|t| {
+                let outcome_at = state
+                    .filter(|s| t.says("outcome") == *s)
+                    .and_then(|_| t.facts.get("outcome_at"));
+                std::cmp::Reverse(outcome_at.or(t.facts.get("at")).and_then(Value::as_u64))
+            });
+        }
         // What is in use says more than what one could have.
         things.sort_by_key(|t| {
             let off = ["off", "needs_key", "blocked"].contains(&t.says("state"));
-            kind.one != "job"
+            !matches!(kind.one, "job" | "change" | "decision")
                 && (off
                     || t.links
                         .iter()
@@ -532,6 +646,9 @@ impl<'a> Asker<'a> {
 
     /// The shortest way from one to another: a thing, a word, the next thing and so on.
     fn path(&self, from: &[String], to: &[String]) -> Vec<String> {
+        let all = |ids: &[String], prefix: &str| ids.iter().all(|id| id.starts_with(prefix));
+        let no_agents = all(from, "change:") && all(to, "decision:")
+            || all(from, "decision:") && all(to, "change:");
         let mut came = BTreeMap::<&str, (&str, &str)>::new();
         let mut next: Vec<&str> = from.iter().map(String::as_str).collect();
         let mut seen: BTreeSet<&str> = next.iter().copied().collect();
@@ -549,6 +666,9 @@ impl<'a> Asker<'a> {
             let mut found = vec![];
             for id in next {
                 for (word, other) in self.world.find(id).map_or(&[][..], |t| &t.links) {
+                    if no_agents && other.starts_with("agent:") {
+                        continue;
+                    }
                     if seen.insert(other) {
                         came.insert(other, (word, id));
                         found.push(other.as_str());
@@ -614,7 +734,16 @@ pub fn text(answer: &Value) -> String {
                         week[name].clone();
                 }
             }
-            for word in ["done by", "worked on by", "works on"] {
+            for word in [
+                "done by",
+                "worked on by",
+                "works on",
+                "written by",
+                "judged by",
+                "repaired by",
+                "taken back by",
+                "about",
+            ] {
                 let names = links(thing).filter(|l| l.0 == word).map(|l| l.1);
                 let names: Vec<_> = names
                     .map(|id| id.split_once(':').map_or(id, |l| l.1))

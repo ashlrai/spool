@@ -22,7 +22,8 @@ use std::{
     io::{BufRead, BufReader, PipeReader, Read, Write},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
     time::{Instant, SystemTime},
@@ -88,6 +89,9 @@ struct Step {
     undone: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tokens: Option<u64>,
+    /// In the first one: this worker ends its agent once the connection is gone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    ends: bool,
     /// Tells two commands apart that read the same in short.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     digest: Option<String>,
@@ -148,12 +152,30 @@ pub(crate) fn shown(text: &str, secrets: &[(String, String)]) -> Option<String> 
 /// Told of all that a worker has said about its model so far.
 pub(crate) type Hear = Box<dyn FnMut(&[Said]) + Send>;
 
+#[derive(Clone, Default)]
+pub(crate) struct FirstStep(Arc<AtomicU64>);
+
+impl FirstStep {
+    pub(crate) fn ms(&self) -> Option<u64> {
+        let ms = self.0.load(Ordering::Relaxed);
+        (ms != 0).then_some(ms)
+    }
+
+    fn heard(&self, ms: u64) {
+        self.0.store(ms.max(1), Ordering::Relaxed);
+    }
+}
+
 /// What is kept of a call while it runs, and where.
 pub(crate) struct Ear {
     pub(crate) path: PathBuf,
     pub(crate) hear: Hear,
     /// Somebody waits for this answer, so the words of the model are kept too.
     pub(crate) words: bool,
+    /// The file that ends this call before its time, once it is there.
+    pub(crate) wish: Option<PathBuf>,
+    pub(crate) first: FirstStep,
+    pub(crate) silence_ms: Option<u64>,
 }
 
 impl Ear {
@@ -233,6 +255,9 @@ pub(crate) fn record(
         path,
         mut hear,
         words,
+        wish: _,
+        first,
+        silence_ms: _,
     } = ear;
     std::thread::spawn(move || {
         let _done = done;
@@ -255,13 +280,15 @@ pub(crate) fn record(
             let (row, over) = if let Some(step) = crate::transport::object::<Step>(&line) {
                 // Its first line is sent at once, so that is when its clock started
                 // on ours. Another computer's own time would not help.
-                let offset = shift.unwrap_or_else(|| {
-                    let now = u64::try_from(started.elapsed().as_millis()).unwrap_or(0);
-                    now.saturating_sub(step.end.unwrap_or(step.at))
-                });
+                let ms = started.elapsed().as_millis() as u64;
+                let offset =
+                    shift.unwrap_or_else(|| ms.saturating_sub(step.end.unwrap_or(step.at)));
                 let over = step.n > MAX_STEPS;
                 let row = step.clean(offset, &secrets);
                 if row.is_some() {
+                    if first.ms().is_none() && !over {
+                        first.heard(ms);
+                    }
                     shift = Some(offset);
                 }
                 (row.map(|row| json!(row)), over)
@@ -299,6 +326,16 @@ pub(crate) fn record(
         }
     });
     all_read
+}
+
+/// Whether the worker of these steps ends its agent once the connection is gone.
+/// Up to version 0.1.11 it does not say so.
+pub(crate) fn ends(steps: &Path) -> bool {
+    let first = fs::File::open(steps).map(BufReader::new);
+    let first = first.ok().and_then(|file| file.lines().next()?.ok());
+    first
+        .and_then(|line| serde_json::from_str::<Step>(&line).ok())
+        .is_some_and(|step| step.ends)
 }
 
 /// A call and its steps in order. None when the worker told nothing.
@@ -888,8 +925,15 @@ mod tests {
         let secrets = vec![("KEY".to_owned(), "hunter2".to_owned())];
         let file = path(dir.path(), 0, "ann");
         let path = file.clone();
-        let words = false;
-        let all_read = super::record(from, Ear { path, hear, words }, secrets);
+        let ear = Ear {
+            path,
+            hear,
+            words: false,
+            wish: None,
+            first: FirstStep::default(),
+            silence_ms: None,
+        };
+        let all_read = super::record(from, ear, secrets);
         writeln!(to, r#"{{"from":"settings","effort":"high"}}"#).unwrap();
         writeln!(to, r#"{{"n":1,"kind":"thinking","at":1}}"#).unwrap();
         // Neither what is hidden nor what would break a line is kept.
@@ -943,6 +987,9 @@ mod tests {
                     path: file.clone(),
                     hear: Box::new(|_| ()),
                     words: false,
+                    wish: None,
+                    first: FirstStep::default(),
+                    silence_ms: None,
                 };
                 let all_read = super::record(from, ear, secrets);
                 let sent = lines.join(&b'\n');

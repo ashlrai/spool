@@ -188,6 +188,12 @@ class WatchTests(unittest.TestCase):
         )
         self.assertNotIn("add PRIVATE", self.calls.read_text())
 
+    def test_touch_during_inspection_still_submits(self):
+        self.mock_spool(after="if action == 'inspect': source.touch()")
+        (first,) = self.once()
+        self.assertEqual(first["event"], "queued")
+        self.assertEqual(self.calls.read_text().count("add"), 1)
+
     def test_drift_stops_submission(self):
         for path in (self.guard, self.pool, self.mission, self.controller):
             with self.subTest(path=path.name):
@@ -252,6 +258,23 @@ class WatchTests(unittest.TestCase):
                 )
         self.assertFalse(self.calls.exists())
 
+    def test_undecodable_mission_is_named(self):
+        for text in ('{"version": 1,', "[]", '{"version": 2}', '{"PRIVATE": 1}'):
+            with self.subTest(text=text):
+                self.mission.write_text(text)
+                (refusal,) = self.once(code=2)
+                self.assertEqual(
+                    refusal,
+                    dict(
+                        version=1,
+                        event="refused",
+                        reason="invalid",
+                        component="mission",
+                        action="correct its JSON or version, then restart watch",
+                    ),
+                )
+        self.assertFalse(self.calls.exists())
+
     def test_file_as_source_root_is_not_reported_as_drift(self):
         spec = json.loads(self.mission.read_text())
         self.mission.write_text(json.dumps(dict(spec, root="guard.py")))
@@ -283,6 +306,34 @@ class WatchTests(unittest.TestCase):
                 watch.main()
         self.assertEqual(self.calls.read_text().count("inspect"), 2)
         self.assertEqual(self.calls.read_text().count("add"), 1)
+
+    def test_reported_drift_names_the_component_and_next_step(self):
+        for field, component in (("pool_sha256", "pool"), ("definition_sha256", "mission")):
+            with self.subTest(component=component):
+                self.source.write_text("PRIVATE text")
+                self.mock_spool(
+                    after=f"if source.read_text() == 'changed': reply[{field!r}] = '0' * 64"
+                )
+                ticks = iter(range(1, 4))
+
+                def edit(_):
+                    if next(ticks) == 2:
+                        self.source.write_text("changed")
+
+                with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(
+                    io.StringIO()
+                ):
+                    with patch.object(watch, "time", SimpleNamespace(sleep=edit)):
+                        with self.assertRaises(watch.Refused) as raised:
+                            watch.main()
+                self.assertEqual(
+                    raised.exception.fields,
+                    dict(
+                        reason="trusted_input_changed",
+                        component=component,
+                        action="review or revert the change, then restart watch",
+                    ),
+                )
 
     def test_reverted_source_is_not_submitted_again(self):
         edits = {2: "changed", 4: "PRIVATE text"}
