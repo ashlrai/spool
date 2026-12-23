@@ -1523,7 +1523,10 @@ fn an_older_account_reading_keeps_the_newer_saved_answer() {
         p.ok(&refresh)["machines"][PEER],
         json!({"scan_failed":true})
     );
-    assert_eq!(p.ok(&["providers", "--host", PEER])["machines"][PEER], known);
+    assert_eq!(
+        p.ok(&["providers", "--host", PEER])["machines"][PEER],
+        known
+    );
     let mut current = known["devin"].clone();
     current["plan"] = json!("max");
     p.stub("ssh", &current);
