@@ -200,3 +200,71 @@ fn people_and_agents_hear_what_would_expire() {
         "{table}"
     );
 }
+
+#[test]
+fn what_would_be_lost_goes_before_what_is_used_up_early_anyway() {
+    // What is left of each plan, how much an hour takes, and in how many days it resets.
+    let first = |claude: (u64, u64, u64), grok: Option<(u64, u64, u64)>| {
+        let plan = Plan::new();
+        let path = plan.0.path().join("pool.json");
+        let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        pool["collectors"] = json!({});
+        pool["groups"]["machine"]["windows"] = json!([]);
+        pool["windows"]["grok-week"] = pool["windows"]["claude-week"].clone();
+        pool["groups"]["grok"] = json!({"billing":"subscription","slots":1,"limit":100});
+        pool["resources"]["grok"] = pool["resources"]["opus"].clone();
+        pool["resources"]["grok"]["group"] = json!("grok");
+        pool["actions"]["grok"] = json!({"writer":"grok"});
+        if grok.is_some() {
+            pool["groups"]["grok"]["windows"] = json!(["grok-week"]);
+        }
+        fs::write(&path, pool.to_string()).unwrap();
+        fs::create_dir(plan.0.path().join(".spool")).unwrap();
+        let (mut lines, mut windows) = (String::new(), json!({}));
+        let grok = grok.map(|grok| ("grok-week", grok));
+        for (id, (left, per_hour, days)) in [("claude-week", claude)].into_iter().chain(grok) {
+            let end = now() + days * DAY;
+            for ago in (1..=24).rev() {
+                let level = json!({"window":id,"at":now() - ago * HOUR,
+                    "left_bps":left + ago * per_hour,"ends_at":end});
+                lines += &format!("{level}\n");
+            }
+            windows[id] = json!({"remaining_bps":left,"reset_at":end});
+        }
+        plan.write(".spool/usage.jsonl", &lines);
+        let sample = json!({"version":1,"observed_at":now(),"windows":windows});
+        let mut child = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(plan.0.path())
+            .arg("observe")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        input.write_all(sample.to_string().as_bytes()).unwrap();
+        drop(input);
+        assert!(child.wait().unwrap().success());
+        let choice = plan.cli(&["plan", "mission.json", "--all-in"]);
+        let text = |key: &str| choice[key].as_str().unwrap().to_owned();
+        // The queue decides the same.
+        plan.cli(&["queue", "add", "mission.json", "--id", "one"]);
+        let work = plan.cli(&["queue", "work", "--all-in", "--jobs", "1"]);
+        assert_eq!(work["jobs"][0]["writer"], choice["action"], "{work}");
+        (text("action"), text("why"))
+    };
+    let (lasts, gone) = ((5000, 50, 2), (3000, 200, 2));
+    // Both have something left in the end. The next reset decides.
+    assert_eq!(first(lasts, Some((7000, 10, 4))).0, "opus");
+    // One is used up long before its reset, so the other goes first.
+    let (action, why) = first(gone, Some((7000, 10, 4)));
+    assert_eq!(action, "grok");
+    assert_eq!(
+        why,
+        "grok goes first because the plan of opus is used up before its reset anyway."
+    );
+    // Nobody has a number for the other one. It still spares what runs out.
+    assert_eq!(first(gone, None).0, "grok");
+    assert_eq!(first(lasts, None).0, "opus");
+    // If both are used up, the next reset decides again. This computer comes last.
+    assert_eq!(first(gone, Some((3000, 200, 4))).0, "opus");
+}

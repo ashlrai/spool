@@ -45,8 +45,28 @@ function offers(root:string,...gpt:string[]){
 }
 const asked=(root:string)=>readFileSync(join(root,'asked'),'utf8').split('\n').filter(line=>line.includes('--model')&&!line.includes('--probe'))
 
-// The list starts a live check by itself. The folder of a test can only go when that has ended.
-test.afterEach(({page})=>expect(page.getByRole('button',{name:'Refresh usage and probes',includeHidden:true})).toBeEnabled())
+/** The list starts a live check by itself. The folder of a test can only go when that has ended. */
+const checked=(page:Page)=>expect(page.getByRole('button',{name:'Refresh usage and probes',includeHidden:true})).toBeEnabled()
+test.afterEach(({page})=>checked(page))
+
+test('what is typed right after a shortcut goes where it leads',async({page,native})=>{
+  withModels(native.root)
+  await native.trust(true)
+  await native.load(page)
+  await expect(who(page)).toBeVisible()
+  const leads=async(key:string,to:string)=>{
+    await page.getByRole('button',{name:'Close leader'}).click()
+    // Before the next frame, as with somebody who types fast on a busy computer.
+    expect(await page.evaluate(async key=>{
+      window.dispatchEvent(new KeyboardEvent('keydown',{key,ctrlKey:true}))
+      await null
+      return document.activeElement?.getAttribute('aria-label')
+    },key)).toBe(to)
+  }
+  await leads('j','Find a model or an account')
+  await page.keyboard.press('Escape')
+  await leads('l','Message the leader')
+})
 
 test('a message goes to the model, the effort and the speed that a person chose',async({page,native})=>{
   withModels(native.root)
@@ -171,14 +191,15 @@ test('who cannot answer says why and when, and leads to what helps',async({page,
   Object.assign(fable,{state:'used_up',percent_left:0,resets_at:s.as_of+3*86400+60})
   s.workers.agy.off=true
   Object.assign(of('codex').limits[0],{state:'used_up',percent_left:0,resets_at:s.as_of+3*3600+60})
-  await answer(page,'snapshot',{...s,as_of:s.as_of+1})
+  await checked(page)
+  await answer(page,'snapshot',s)
   await who(page).click()
   await expect(row(page,'Fable 5.2, used up, back in 3d')).toBeVisible()
   await named(list(page).getByRole('group',{name:'Cannot answer now'}).getByRole('option'),['Codex subscription, used up, back in 3h','Antigravity, turned off'])
   await page.keyboard.press('Escape')
   s.workers.claude.signed_out=true
   of('claude').state='signed_out'
-  await answer(page,'snapshot',{...s,as_of:s.as_of+2})
+  await answer(page,'snapshot',s)
   await expect(panel(page)).toContainText('Opus 5.6 cannot answer now: signed out.')
   await who(page).click()
   await expect(row(page,'Claude subscription, signed out')).toBeVisible()

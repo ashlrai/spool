@@ -88,7 +88,7 @@ GitHub notes for each file which workflow built it from which commit. Download o
 example is for a Mac with an Apple chip. The table above has the names of the other files:
 
 ```sh
-tag=v0.1.10
+tag=v0.1.11
 file="spool-$tag-aarch64-apple-darwin"
 curl -fLO "https://github.com/ashlrai/spool/releases/download/$tag/$file"
 ```
@@ -117,7 +117,7 @@ only exit code 0 tells. Stop if it fails or a file is missing. `commit` comes fr
 repository, not from the page you are checking. If it is empty, `:?` stops, because the
 check would pass without it.
 
-In PowerShell, write `curl.exe`, `$tag = 'v0.1.10'` and `$file = "..."`, put the first word
+In PowerShell, write `curl.exe`, `$tag = 'v0.1.11'` and `$file = "..."`, put the first word
 that `git ls-remote` prints in place of `"${commit:?}"`, and each command on one line.
 
 Then make a downloaded file executable with `chmod +x`, except on Windows. Rename it to
@@ -132,7 +132,7 @@ there whether agents work. It needs Python 3.9 and GitHub's command line 2.88.1
 or newer, and no sign-in.
 
 ```sh
-tag=v0.1.10
+tag=v0.1.11
 spool upkeep self check
 spool upkeep self stage --tag "$tag"
 spool upkeep self install --tag "$tag"
@@ -224,10 +224,10 @@ python3 -B release/publish.py
 ```
 
 It fetches the newest `main` and takes the version in the files, or, if that is taken, the
-next one. It commits that to `main`, together with [what is new](#say-what-is-new). It
-waits for the checks of that commit, tags it, starts the
-[release workflow](../.github/workflows/release.yml), waits for the packages and makes the
-release public. Last it writes the version, the links and the sizes of the apps into
+next one. It commits that to `main`, together with [what is new](#say-what-is-new), tags it
+and starts the [release workflow](../.github/workflows/release.yml). The packages are built
+while the checks of that commit run, and only if all of them are green does it make the
+release public. While `main` is red it begins none. Last it writes the version, the links and the sizes of the apps into
 `site/release.json` and pushes that, and the website shows them.
 Nobody confirms a step. If it stops, run it again. It finishes the release
 it had begun, unless its build failed, and then takes up what came since. An
