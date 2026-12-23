@@ -57,7 +57,7 @@ def parse_plan(text):
         if re.match(r"\s*plan\s*:", line, re.I)
     ]
     positive = any(
-        re.match(r"[ \t✓✔]*(?:status:[ \t]*)?(?:signed|logged) in\b", line, re.I)
+        re.match(r"[ \t✓✔]*(?:status:[ \t✓✔]*)?(?:signed|logged) in\b", line, re.I)
         for line in lines
     )
     negative = re.search(
