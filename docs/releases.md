@@ -148,7 +148,8 @@ spool upkeep self off
 ```
 
 `status` says whether everything is current, or what waits and why. The page **Updates** in
-the app begins with the same. `update` looks now, and tries a version again that failed.
+the app begins with the same. `update` looks now, tries a version again that failed, and says
+yes to one that waits for you.
 `off` is for good, also for later versions, until you run `spool upkeep self on`. Once Spool
 starts with `DISABLE_UPDATES=1` in its environment, that counts as `off` too.
 
@@ -169,6 +170,12 @@ starts with `DISABLE_UPDATES=1` in its environment, that counts as `off` too.
   Windows the checked setup program runs without a window. If the computer goes off in that
   moment, run it again yourself. On Linux a package needs your password, so **Updates** shows
   the command for it.
+- **What macOS asks.** macOS keeps what you allowed, such as reading your Documents folder,
+  for the signature of a program. If the new version has another one, macOS asks you again,
+  and the new version waits until you answer. Spool does not bring such a version by itself.
+  It lies in your [inbox](inbox.md) until you select **Install it**. That is so for every app
+  that is not signed with a [certificate](signing.md), and for the command line while a
+  [kept job](queue.md#keep-it-running) needs it.
 - **The command line** changes together with the app, or after a day if the app stays in use.
 - **If it fails,** the old version stays or comes back. For an app that does not open, that
   takes about two minutes, also while agents work. If its window stays empty, close it, and
@@ -312,8 +319,9 @@ a Git sign-in that may push and a `gh` sign-in that may start workflows and publ
   more, and whoever has it gets the next one. Do not delete it. Spool replaces only what it
   can compare with the release it came from.
 
-All packages come from one archive of the tagged commit. Each is built and opened on its own
-system by a job that cannot publish. The last job compares everything with the commit
+All packages come from one archive of the tagged commit. Each is built and opened by a job
+that cannot publish. The Intel Mac package is built on an Apple chip and opened there
+through Rosetta. The last job compares everything with the commit
 and the proof before it uploads a draft. After renaming a check in CI, change
 `REQUIRED_CI` in `release/spool_release.py` too. [Sign the Mac app](signing.md) says what
 Apple needs.

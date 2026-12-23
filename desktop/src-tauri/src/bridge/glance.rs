@@ -372,6 +372,14 @@ impl Bridge {
         drop(look);
         self.wake();
     }
+    /// No factory can be opened before a person has done something.
+    pub(super) fn stuck(&self, why: &str) {
+        self.look.lock().unwrap().view = View {
+            waits: true,
+            ..only(why)
+        };
+        self.wake();
+    }
     fn wake(&self) {
         if let Some(item) = self.item.get() {
             item.unpark();
