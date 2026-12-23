@@ -148,6 +148,14 @@ newer commit does not reopen or replace its pull request.
 This command never queues or merges repair pull requests, even with `ship`.
 The patches were tested separately, not together.
 
+For a standalone Go module at the repository root, use `"go_repairs":
+"dependencies"` and let that area edit both `go.mod` and `go.sum`. Add
+`"go_repair_prs": "main"` to push and open Go repair pull requests. The same
+command and delivery rules apply; Go PRs record the project's passing
+`go test` result and say Go reachability is unknown. Go and npm are enabled
+independently. When both are enabled, the report gives totals and a separate
+report for each under `ecosystems`.
+
 ## Judge after or before
 
 A change lands on its own proof, and is judged after that. One call reads up to 20
