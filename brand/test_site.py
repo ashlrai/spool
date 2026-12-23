@@ -549,10 +549,13 @@ class Site(unittest.TestCase):
         # Script and styles have their content in their name. So no page gets those of another version.
         files = re.findall(r'(?:src|href)="/([\w.]+\.(?:js|css))"', HOME.source)
         self.assertEqual(files, [name.replace(".", f".{hashlib.sha256((SITE / name).read_bytes()).hexdigest()[:8]}.")
-                                 for name in ("site.css", "site.js")])
-        first = ["index.html", *files, "logos.svg", "spool.woff2", "mark.svg"]
+                                 for name in ("site.css", "site.js", "story.js")])
+        # The story comes after the first picture. The page is whole without it.
+        self.assertIn(f'<script src="/{files[2]}" defer fetchpriority="low"></script>\n  </main>', HOME.source)
+        self.assertNotIn("/story.", (OUT / "docs.html").read_text())
+        first = ["index.html", *files[:2], "spool.woff2", "mark.svg"]
         systems = ["systems/macos.svg", "systems/windows.svg", "systems/linux.svg"]
-        for names, most in ((first, 64_000), (systems, 4_500)):
+        for names, most in ((first, 32_000), (systems, 4_500), ([files[2], "logos.svg"], 48_000)):
             self.assertLess(sum(len(gzip.compress((OUT / name).read_bytes())) for name in names), most)
 
     def test_the_app_has_the_same_letters_and_the_same_loop(self):

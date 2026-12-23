@@ -53,7 +53,7 @@ const named = name => {
   write(to, text)
   return `/${to}`
 }
-const files = { styles: named('site.css'), script: named('site.js') }
+const files = { styles: named('site.css'), script: named('site.js'), story: named('story.js') }
 
 /* What is proven, as GitHub counted it last. That stands on a branch of its own. */
 const NUMBERS = 'site/numbers.md', COUNTED = 'refs/remotes/origin/numbers'
@@ -313,6 +313,9 @@ for (const name of pictures) cpSync(join(ROOT, name), join(OUT, name))
 for (const name of readdirSync(join(ROOT, 'site'))) {
   if (kept(name)) cpSync(join(ROOT, 'site', name), join(OUT, name), { recursive: true })
 }
+
+// A browser that can fetches the next page while somebody is about to open it. vercel.json names this file.
+write('ahead.json', JSON.stringify({ prefetch: [{ where: { href_matches: ['/docs', '/docs/*', '/numbers'] }, eagerness: 'moderate' }] }))
 
 /* For agents: a list of the pages, all of them in one file, and the skill where `npx skills add` looks. */
 const everything = [...pages.keys()].filter(file => file.endsWith('.md') && file !== CHANGELOG)
