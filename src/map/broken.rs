@@ -134,7 +134,7 @@ mod tests {
     fn calls(ledger: &mut Ledger, pool: &str, id: &str, n: u32, answered: bool) {
         for _ in 0..n {
             rests::sent(ledger, pool, &[id.into()], now() + 9);
-            rests::heard(ledger, pool, id, "fix", (Some(answered), 900));
+            rests::heard(ledger, pool, id, "fix", Some(answered), 900);
         }
     }
 

@@ -117,10 +117,10 @@ export function PeerSetup({app,host,select,machines,disabled,stale}:Props){
       <div className="amPeerResult">
         <div role="status" className={'amPeerState '+(success?'good':review||report.status==='cancelled'?'':'warn')}>
           {success?<CheckCircle2 size={15}/>:!review&&report.status!=='cancelled'?<CircleAlert size={15}/>:null}
-          <strong>{labels[report.status][0]} · {host}</strong>
+          <strong>{labels[report.status][0]} on {host}</strong>
         </div>
         <p>{labels[report.status][1]}</p>
-        {report.workers.length>0&&<p>Agents · <b>{report.workers.join(' · ')}</b></p>}
+        {report.workers.length>0&&<p>Agents: <b>{report.workers.join(', ')}</b></p>}
         {(review||success||report.status==='unmanaged')&&<dl>
           <dt>File</dt><dd>{destination}</dd>
           {report.installed_sha256&&<><dt>SHA-256 there now</dt><dd>{report.installed_sha256}</dd></>}
