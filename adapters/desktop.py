@@ -165,7 +165,7 @@ def demo(plan):
 
 
 def main(argv):
-    if argv in (["--help"], ["-h"], ["devin", "--help"]):
+    if argv in (["--help"], ["-h"], ["devin", "--help"], ["devin", "-h"]):
         print(__doc__)
         return 0
     message = "No display reading. The command is not one listed in --help."

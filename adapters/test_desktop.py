@@ -289,6 +289,16 @@ class DesktopTests(unittest.TestCase):
         self.tools.assert_not_called()
         self.launch.assert_not_called()
 
+    def test_help_flags_print_usage_without_launching(self):
+        for argv in (["--help"], ["-h"], ["devin", "--help"], ["devin", "-h"]):
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(desktop.main(argv), 0)
+            self.assertEqual(out.getvalue(), desktop.__doc__ + "\n")
+            self.assertEqual(err.getvalue(), "")
+        self.tools.assert_not_called()
+        self.launch.assert_not_called()
+
     def test_unlisted_command_is_named(self):
         def failure(argv):
             out, err = io.StringIO(), io.StringIO()
