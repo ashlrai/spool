@@ -52,7 +52,7 @@ for(const [scene,views] of Object.entries(scenes))test(`the pictures say all tha
   await page.setViewportSize({width:1280,height:640})
   await page.evaluate(html=>{delete document.documentElement.dataset.theme;document.body.innerHTML=html},`<div style="position:fixed;inset:0;padding:48px 56px;background:#fff;display:flex;flex-wrap:wrap;justify-content:space-between;align-content:space-between">
     <p style="margin:0;font:400 112px/.99 Spool;color:#171a3d">every tool<br>in one<br>loop</p>${still('loop',640,338)}${still('spools',1168,130)}</div>`)
-  await page.screenshot({path:factory?'../site/og.png':`${out}/og.png`})
+  await page.screenshot({path:factory?'../site/og.png':`${out}/og.png`,scale:'css'})
 })
 
 /** Whole windows of the made-up factory. */
