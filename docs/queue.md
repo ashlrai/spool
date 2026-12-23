@@ -73,6 +73,11 @@ awake](#keep-computers-awake) and [frees disk space](storage.md). After the time
 up, it finishes what it began. To have a next shift each time, [keep it
 running](#keep-it-running).
 
+A shift ends with the terminal that you started it in. With `--background` it does not. The
+command returns once the shift works, and `spool queue stop` ends it. `spool improve run`
+can do that too. The app and your phone always start a shift this way, so it goes on when
+you quit the app.
+
 While the answer of an agent is checked, that agent already works on the next job. So
 agents have work as long as jobs wait. By default they work on as many jobs at once as
 your pool has places, the `slots` of all accounts together. `--jobs 3` allows fewer. As
@@ -111,8 +116,7 @@ finish first, and if they pass, the job is done after all.
 
 ## Keep it running
 
-A shift ends with its time, with its terminal and when the computer restarts. To go on
-until you say stop, run these next to your `pool.json`:
+A shift ends with its time and when the computer restarts. To go on until you say stop, run these next to your `pool.json`:
 
 ```sh
 spool service start queue work --all-in --live --learn
@@ -283,11 +287,25 @@ aside and goes on with the others.
 | The command that follows a merge | 30 minutes | 30 minutes |
 | An agent whose calls only break off | 20 minutes | 4 hours |
 | The shift | 3 minutes | 15 minutes |
+| A shift or a loop that ended without being told to | at once | 10 minutes |
+
+A shift is told to end by its time, by `spool queue stop` and by whoever works in its
+terminal. When one without a terminal ends in another way, for example with an error, a
+loop that still runs starts it again within ten seconds. A shift does the same for a loop.
+It gets the options and the time it had. If it fails again, the next tries come after one
+minute, then later, up to ten minutes apart. When neither runs, nobody can do that. Then
+`spool queue again` starts what ended. A linked chat hears of it after one minute.
 
 A crash of Spool, or of a program that Spool started, counts at once, for an hour. macOS
 writes down where it happened, and Linux too if it has `coredumpctl`. Spool reads only
 reports from after the shift began, and keeps the program, the signal and the names of the
 functions. On Linux it finds only its own crashes.
+
+On a Mac, each new program is looked at by a part of macOS called `syspolicyd`. If that
+crashes again and again, macOS waits longer each time before it starts it again. Until then
+new programs hang, and after some minutes macOS can sign you out. So Spool reads its latest
+crash report and starts no job, check or build until macOS says that it is back, and one
+minute more. What runs already goes on.
 
 Home in the app and the first page on your phone begin with it too. If it lasts longer
 than 30 minutes, a [linked chat](chat.md) gets one message. The phone and the chat get

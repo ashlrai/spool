@@ -1,6 +1,7 @@
 mod access;
 mod accounts;
 mod activity;
+mod again;
 mod agents;
 mod analytics;
 mod awake;
@@ -663,6 +664,7 @@ fn app(cli: Cli) -> Result<Value> {
         let report = queue::run(command, state, &path)?;
         if let Some(rest) = report.get("goes_on") {
             drop(lease);
+            again::pause();
             return upkeep::go_on(&path, &serde_json::from_value::<Vec<_>>(rest.clone())?);
         }
         return Ok(report);
@@ -1118,7 +1120,9 @@ fn serve() -> std::process::ExitCode {
         _ => None,
     };
     let text = text.or(person.then_some(show::text));
-    match app(cli) {
+    let result = app(cli);
+    again::end(&result);
+    match result {
         Ok(result) => {
             if !result.is_null() {
                 // Make all of it first. Printed piece by piece, a long report

@@ -43,7 +43,13 @@ pub struct Options {
     jobs: Option<u8>,
     /// Accept arrivals and reconsider blocked work for this long, then drain in-flight jobs.
     #[arg(long,default_value_t=0,value_parser=clap::value_parser!(u64).range(0..=604800),overrides_with="for_seconds")]
-    for_seconds: u64,
+    pub(super) for_seconds: u64,
+    /// Go on without this terminal or the program that started it, and return once it works.
+    #[arg(long)]
+    pub(super) background: bool,
+    /// Return when it has ended, as without `--background`. It outlives this one all the same.
+    #[arg(long, hide = true, requires = "background")]
+    pub(super) wait: bool,
     /// Start nothing new after this long, even while jobs wait.
     #[arg(long, hide = true, value_name = "SECONDS", overrides_with = "at_most")]
     at_most: Option<u64>,
@@ -891,6 +897,8 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         }
         (guard, stops)
     };
+    let (seconds, most) = (opts.for_seconds, opts.at_most);
+    crate::again::begin(queue.state, crate::again::SHIFT, seconds, most, stops);
     // Whoever runs a newer Spool beside this one can write what it wants.
     let speaks = queue.dir.join("worker.json");
     save(&speaks, &json!({"version":env!("CARGO_PKG_VERSION")}))?;

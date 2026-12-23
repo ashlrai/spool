@@ -411,6 +411,7 @@ spool queue reconcile google-week
 spool queue pause
 spool queue stop
 spool queue resume
+spool queue again
 spool queue cancel first
 spool queue cancel-plan bounds
 spool queue retry first
