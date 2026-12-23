@@ -1096,6 +1096,13 @@ class UpdateTests(unittest.TestCase):
                     self.app().run("stage", self.tag)
                 self.assertFalse(self.app().record.exists())
 
+    def test_corrupt_mac_archive_reports_invalid_app(self):
+        self.kind, self.target = "desktop", updater.MAC
+        self.release("v1.0.0", b"not a zip archive")
+        with self.assertRaisesRegex(updater.Stop, "invalid_app"):
+            self.app().run("stage", self.tag)
+        self.assertFalse(self.app().record.exists())
+
     def test_mac_package_cannot_install_files_that_other_users_could_change(self):
         self.kind, self.target = "desktop", updater.MAC
         def package(mode):

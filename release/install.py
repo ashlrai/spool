@@ -547,31 +547,34 @@ def inspect_package(path, target, expected):
             _, value = execute(["/usr/bin/dpkg-deb", "--field", path, key], "invalid_deb")
             require(value.removesuffix(b"\n") in (v.encode("ascii") for v in values), "invalid_deb")
     else:
-        with zipfile.ZipFile(path) as package:
-            entries = package.infolist()
-            require(len(entries) <= 4096 and sum(i.file_size for i in entries) <= 512 * MIB,
-                    "invalid_app")
-            seen = set()
-            for entry in entries:
-                name = entry.filename
-                pieces = name.rstrip("/").split("/")
-                mode = entry.external_attr >> 16
-                kind = stat.S_IFMT(mode)
-                require(pieces[0] == "Spool.app" and "\\" not in name and ":" not in name
-                        and not {"..", ".", ""}.intersection(pieces) and name.casefold() not in seen
-                        and kind in (0, stat.S_IFREG, stat.S_IFDIR)
-                        # ditto restores these modes. No other user may change or borrow the app.
-                        and not mode & 0o6022, "invalid_app")
-                seen.add(name.casefold())
-            required = ["Spool.app/Contents/Info.plist", "Spool.app/Contents/MacOS/spool",
-                        "Spool.app/Contents/MacOS/spool-desktop"]
-            require(set(required) <= set(package.namelist()), "invalid_app")
-            metadata = package.getinfo(required[0])
-            require(metadata.file_size < MIB, "invalid_app")
-            check_info(package.read(metadata), expected)
-            for name in required[1:]:
-                with package.open(name) as stream:
-                    check_header(stream, target, package.getinfo(name).file_size)
+        try:
+            with zipfile.ZipFile(path) as package:
+                entries = package.infolist()
+                require(len(entries) <= 4096 and sum(i.file_size for i in entries) <= 512 * MIB,
+                        "invalid_app")
+                seen = set()
+                for entry in entries:
+                    name = entry.filename
+                    pieces = name.rstrip("/").split("/")
+                    mode = entry.external_attr >> 16
+                    kind = stat.S_IFMT(mode)
+                    require(pieces[0] == "Spool.app" and "\\" not in name and ":" not in name
+                            and not {"..", ".", ""}.intersection(pieces) and name.casefold() not in seen
+                            and kind in (0, stat.S_IFREG, stat.S_IFDIR)
+                            # ditto restores these modes. No other user may change or borrow the app.
+                            and not mode & 0o6022, "invalid_app")
+                    seen.add(name.casefold())
+                required = ["Spool.app/Contents/Info.plist", "Spool.app/Contents/MacOS/spool",
+                            "Spool.app/Contents/MacOS/spool-desktop"]
+                require(set(required) <= set(package.namelist()), "invalid_app")
+                metadata = package.getinfo(required[0])
+                require(metadata.file_size < MIB, "invalid_app")
+                check_info(package.read(metadata), expected)
+                for name in required[1:]:
+                    with package.open(name) as stream:
+                        check_header(stream, target, package.getinfo(name).file_size)
+        except zipfile.BadZipFile as error:
+            raise Stop("invalid_app") from error
 
 
 def processes():
