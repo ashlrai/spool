@@ -405,7 +405,12 @@ fn local_models_are_told_with_what_they_take_and_whether_the_pool_uses_them() {
         json!({"name":name,"keeper":keeper,"bytes":bytes * 1_000_000_000,"memory_bytes":null,
             "ids":ids,"used_at":null,"folder":null,"prompts":false})
     };
-    let mut big = model("big:7b", "Ollama", 37, json!([["Ollama", "big:7b"]]));
+    let mut big = model(
+        "big:7b",
+        "Ollama",
+        37,
+        json!([["Ollama", "big:7b"], ["Ollama", "same:latest"]]),
+    );
     big["folder"] = json!("~/kept");
     let chat = json!([["LM Studio", "Chat-30B-4bit"], ["oMLX", "fast"]]);
     let chat = model("Chat-30B-4bit", "LM Studio", 17, chat);
@@ -485,6 +490,8 @@ fn local_models_are_told_with_what_they_take_and_whether_the_pool_uses_them() {
     assert!(text.ends_with(end), "{text}");
 
     // Each server has its own names for a model.
+    pool(&["ollama --model same --port 11434"]);
+    assert_eq!(used(&look(&big).0), users(&first));
     for (worker, name) in [
         ("local --model fast --port 8123", "Chat-30B-4bit"),
         ("local --model maker/chat-30b --port 1234", "Chat-30B-4bit"),
@@ -501,7 +508,7 @@ fn local_models_are_told_with_what_they_take_and_whether_the_pool_uses_them() {
         // They belong to the model that oMLX serves.
         let prompts = text.contains("earlier prompts: ");
         assert_eq!(prompts, name != "Chat-30B-4bit", "{text}");
-        let how = "big:7b: ollama rm big:7b, on a server whose OLLAMA_MODELS is ~/kept";
+        let how = "big:7b: ollama rm big:7b same:latest, on a server whose OLLAMA_MODELS is ~/kept";
         assert!(text.contains(how), "{text}");
     }
 

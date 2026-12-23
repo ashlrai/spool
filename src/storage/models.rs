@@ -52,9 +52,13 @@ impl Model {
         let name = &self.name;
         match (&*self.keeper, &self.folder) {
             _ if self.prompts => "delete the SSD cache in the dashboard of oMLX".into(),
-            ("Ollama", None) => format!("ollama rm {name}"),
-            ("Ollama", Some(folder)) => {
-                format!("ollama rm {name}, on a server whose OLLAMA_MODELS is {folder}")
+            ("Ollama", folder) => {
+                // The weights stay until their last name is gone.
+                let names: Vec<_> = self.ids.iter().map(|(_, id)| id.as_str()).collect();
+                let on = folder
+                    .as_ref()
+                    .map(|folder| format!(", on a server whose OLLAMA_MODELS is {folder}"));
+                format!("ollama rm {}{}", names.join(" "), on.unwrap_or_default())
             }
             ("Hugging Face", _) => format!("hf cache rm model/{name}"),
             ("LM Studio", _) => "in LM Studio, under My Models".into(),

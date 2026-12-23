@@ -591,6 +591,8 @@ class StorageTests(unittest.TestCase):
         # The one of the pool, the one of the environment and the usual one.
         self.given["OLLAMA"] = [[11435, "~/kept"], [11436, ""]]
         self.pulled(self.home / "kept", "big:7b", ("a", 90_000), ("b", 10_000))
+        # A newer Ollama lists it a second time.
+        self.pulled(self.home / "kept", "big:7b", ("a", 90_000), ("b", 10_000), tree="manifests-v2/ollama.com")
         self.pulled(self.home / "kept", "big:same", ("a", 90_000), ("c", 20_000))
         self.pulled(self.root / "models", "new:1b", ("d", 30_000), tree="manifests-v2/ollama.com")
         self.pulled(self.home / ".ollama/models", "plain:latest", ("e", 40_000))
@@ -606,11 +608,11 @@ class StorageTests(unittest.TestCase):
         kept = os.path.join("~", "kept")
         self.assertEqual(
             {name: (row["keeper"], row["bytes"], row["folder"]) for name, row in models.items() if row["keeper"] == "Ollama"},
-            {"big:7b": ("Ollama", 100_000, kept), "big:same": ("Ollama", 20_000, kept),
-             "new:1b": ("Ollama", 30_000, str(self.root / "models")), "plain:latest": ("Ollama", 40_000, None),
+            {"big:7b": ("Ollama", 120_000, kept), "new:1b": ("Ollama", 30_000, str(self.root / "models")), "plain:latest": ("Ollama", 40_000, None),
              "told:latest": ("Ollama", 50_000, None)})
         self.assertEqual({name: row["memory_bytes"] for name, row in models.items() if row["memory_bytes"]}, {"big:7b": 70_000})
         self.assertLess(abs(models["big:7b"]["used_at"] - time.time()), 60)
+        self.assertEqual(models["big:7b"]["ids"], [["Ollama", "big:7b"], ["Ollama", "big:same"]])
         self.assertEqual((models["Chat-4bit"]["keeper"], models["org/name"]["keeper"]), ("LM Studio", "Hugging Face"))
         self.assertGreaterEqual(models["org/name"]["bytes"], len(BLOCK))
 

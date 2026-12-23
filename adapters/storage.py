@@ -287,7 +287,7 @@ class Models:
             stores.append(subprocess.run(asked, capture_output=True, text=True, timeout=10).stdout.strip())
         named = {}
         for store in sorted({os.path.realpath(self.full(at)) for at in stores if at}):
-            folder, counted = None if store == usual else store.replace(self.home, "~", 1), set()
+            folder, owner = None if store == usual else store.replace(self.home, "~", 1), {}
             for tree, host in (("manifests", "registry.ollama.ai/"), ("manifests-v2", "ollama.com/")):
                 top = os.path.join(store, tree)
                 for path in sorted(glob.glob(os.path.join(glob.escape(top), "*", "*", "*", "*"))):
@@ -295,11 +295,16 @@ class Models:
                     for part in (host, "library/"):
                         name = name[len(part):] if name.startswith(part) else name
                     name = ":".join(name.rsplit("/", 1))
-                    # Two names often share most of what they need.
                     layers = {layer["digest"]: layer["size"] for layer in told(path)["layers"]}
-                    size = sum(layers[digest] for digest in layers.keys() - counted)
-                    counted |= layers.keys()
-                    named[name] = self.add(path, name, "Ollama", size, "Ollama", folder=folder)
+                    more = sum(layers[digest] for digest in layers.keys() - owner.keys())
+                    row = owner.get(max(layers, key=layers.get))
+                    if not row:
+                        row = self.add(path, name, "Ollama", more, "Ollama", folder=folder)
+                    elif ("Ollama", name) not in row["ids"]:  # Another name for the same weights.
+                        row["ids"].append(("Ollama", name))
+                        row["bytes"] += more
+                    owner.update((digest, row) for digest in layers.keys() - owner.keys())
+                    named[name] = row
         here = [11434] if os.path.isdir(base) or os.path.isdir(SERVICE) else []
         for port in sorted({*here, *(port for port, _ in given)}):
             for model in ask(port, "tags"):  # Its models may lie in a folder that nobody named.
