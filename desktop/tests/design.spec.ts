@@ -103,6 +103,30 @@ test('each rule finds what breaks it, and only that',async({page})=>{
   expect(found.map(b=>b.rule).sort()).toEqual(Object.keys(rules).sort())
 })
 
+test('a mark says what the name beside it names: an account its tool, a model its maker',async({page})=>{
+  const marks:[name:RegExp,mark:string][]=[[/^Claude subscription/,'claude-code'],[/^(Opus|Sonnet|Haiku|Fable) \d/,'claude'],
+    [/^Codex subscription/,'codex'],[/^GPT-/,'openai'],[/^Antigravity/,'antigravity'],[/^Gemini \d/,'gemini']]
+  await demo(page)
+  const seen=new Set<string>()
+  for(const view of ['Home','Live','Work','Everything','Usage','Analytics','Spend']){
+    await visit(page,view)
+    await expect(page.locator('main img[data-brand]').first()).toBeVisible()
+    // The name is the text after the mark. A mark that stands alone says it in its title.
+    const pairs=await page.locator('main img[data-brand],.leader img[data-brand],.rail img[data-brand]').evaluateAll(all=>all.map(img=>{
+      let e:Element|null=img
+      while(e&&!e.nextElementSibling?.textContent?.trim())e=e.parentElement?.matches('button,li,td,tr')?null:e.parentElement
+      return [e?.nextElementSibling?.textContent??img.closest('[title]')?.getAttribute('title')??'',(img as HTMLElement).dataset.brand!]
+    }))
+    for(const [name,mark] of pairs){
+      const rule=marks.find(([is])=>is.test(name.trim()))
+      if(!rule)continue
+      expect(mark,name.trim()+' in '+view).toBe(rule[1])
+      seen.add(mark)
+    }
+  }
+  expect([...seen].sort()).toEqual(marks.map(([,mark])=>mark).sort())
+})
+
 /** Runs in the page, so it can use nothing from outside. */
 async function look(part:string):Promise<Breaks>{
   await document.fonts.ready
