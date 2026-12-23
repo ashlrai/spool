@@ -506,6 +506,21 @@ class VaultTests(unittest.TestCase):
             child.stdin.close()
             self.assertEqual(child.wait(5), 0)
 
+    def test_malformed_startup_config_exits_with_a_clear_message(self):
+        path = Path(vault.__file__)
+        for bad in ("", "not json\n", "{}\n", '{"keys": "bad"}\n'):
+            with self.subTest(bad=bad):
+                result = subprocess.run(
+                    [sys.executable, "-I", "-S", "-B", path],
+                    input=bad,
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("Spool vault:", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

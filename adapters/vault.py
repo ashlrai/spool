@@ -375,7 +375,14 @@ def serve(keys):
 
 
 def main():
-    server = serve(json.loads(sys.stdin.readline())["keys"])
+    try:
+        keys = json.loads(sys.stdin.readline())["keys"]
+        if not isinstance(keys, list):
+            raise TypeError
+    except (json.JSONDecodeError, KeyError, TypeError):
+        print("Spool vault: expected one line of JSON with a keys list", file=sys.stderr)
+        raise SystemExit(1) from None
+    server = serve(keys)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print(server.server_address[1], flush=True)
     sys.stdin.read()
