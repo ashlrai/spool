@@ -417,7 +417,7 @@ fn nobody(pool: &Pool, m: &Mission, excluded: Map<String>) -> String {
 }
 
 /// How the account of this worker is paid.
-fn billing<'a>(pool: &'a Pool, key: &str) -> &'a str {
+pub(crate) fn billing<'a>(pool: &'a Pool, key: &str) -> &'a str {
     &pool.groups[&pool.resources[key].group].billing
 }
 

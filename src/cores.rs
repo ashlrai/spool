@@ -234,7 +234,12 @@ fn used() -> usize {
 pub(crate) fn report() -> Value {
     let allowed = allowed();
     json!({"cores_in_use":used(),"cores_allowed":allowed,"cores_left":all() - allowed,
-        "work_waits":taken("door")})
+        "work_waits":waits()})
+}
+
+/// Whether a check or a build already waits here because all of them are in use.
+pub(crate) fn waits() -> bool {
+    taken("door")
 }
 
 /// For whoever starts a check that shares the cores, before it can go on.

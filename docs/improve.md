@@ -72,6 +72,13 @@ Both end after six hours. Spool can also [keep them running](queue.md#keep-it-ru
 aside one for each of its `attempts`, usually two, and a call that judges sets aside
 two. When none are left, the loop asks for nothing new until you raise it.
 
+Three changes are under way at once. While places of your plans stay empty, more start.
+They come from your ideas and issues first, then from areas where at least half of the
+last changes landed. Nothing is made up to fill a place. The places of a plan that is
+[used up before its reset](usage.md#what-will-be-left) at this pace do not count, and
+nothing more starts while a check waits for a free core on this computer. For a fixed
+number, set for example `"backlog": 6`.
+
 `--plan` shows the first requests and starts no agent. Changes land on the branch
 `spool/improve`. Your own checkout is never touched. Read them in the project
 with `git log main..spool/improve`, or see what was refused and why with
