@@ -620,6 +620,8 @@ def status(root, key, usage, out):
     require(not out or not out.name.lower().endswith((".intent.json", ".run.json")), "arguments")
     # An existing file is never replaced, so refuse it before any request.
     require(not out or not os.path.lexists(out), "already_exists")
+    # Name a missing directory now, so a finished result is not read and then lost.
+    require(not out or out.parent.is_dir(), "output_directory_missing")
     approved = intent(root, key)
     request = approved["request"]
     agent_id = request["agentId"]
