@@ -299,6 +299,10 @@ pub struct Ledger {
     /// into the history of each window.
     #[serde(skip)]
     pub heard: Vec<(String, crate::leftover::Level)>,
+    /// The leader asks, and a person waits for it. It never waits for a job, and an
+    /// agent that gets no jobs may still answer.
+    #[serde(skip)]
+    pub first: bool,
     pub spent: Map<u64>,
     pub pending: Map<Reservation>,
     /// Sessions on a maker's own computers by the job they do, with their
@@ -342,6 +346,9 @@ pub struct Reservation {
     /// Up to version 0.1.8 this was not written down.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<u64>,
+    /// Whether the leader asks. It takes no place away from the jobs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub first: bool,
 }
 
 /// A month and some days. A provider that names a later time is not believed.
@@ -587,17 +594,28 @@ impl Ledger {
         Ok(true)
     }
 
+    /// How many places of this account stand in the way of who asks. The leader has one of
+    /// its own, but not on a computer of one's own, which has room for so many models only.
+    pub(crate) fn busy(&self, pool: &Pool, group: &str) -> usize {
+        let leads =
+            |p: &&Reservation| p.first && !self.first && p.groups.iter().any(|g| g == group);
+        let beside = match pool.groups[group].billing.as_str() {
+            "local" => 0,
+            _ => self.pending.values().filter(leads).count(),
+        };
+        self.taken().filter(|g| *g == group).count() - beside
+    }
+
     pub fn stage_at(&mut self, pool: &Pool, keys: &[String], at: u64) -> Result<Vec<String>> {
-        let mut active = Map::<u32>::new();
+        let mut others = Map::<u32>::new();
         for key in self.taken() {
-            *active.entry(key.clone()).or_default() += 1;
+            *others.entry(key.clone()).or_default() += 1;
         }
-        let others = active.clone();
         let mut groups = vec![];
         for key in keys {
             let r = &pool.resources[key];
             let g = &pool.groups[&r.group];
-            ensure!(!self.off.contains(key), "{key} is turned off");
+            ensure!(self.first || !self.off.contains(key), "{key} is turned off");
             if let Some(why) = crate::rehearsal::outgrown(self, pool, key) {
                 anyhow::bail!(why);
             }
@@ -630,9 +648,13 @@ impl Ledger {
                 !pool.waits(key, &others),
                 "another model works on the computer of {key}"
             );
-            let count = active.entry(r.group.clone()).or_default();
-            ensure!(*count < g.slots, "no free slots in {}", r.group);
-            *count += 1;
+            let here = groups.iter().filter(|g| **g == r.group).count();
+            let places = g.slots + u32::from(self.first && g.billing != "local");
+            ensure!(
+                self.busy(pool, &r.group) + here < places as usize,
+                "no free slots in {}",
+                r.group
+            );
             let used = self.spent.entry(r.group.clone()).or_default();
             ensure!(
                 g.limit.saturating_sub(*used) >= u64::from(r.units),
@@ -1248,6 +1270,45 @@ mod tests {
         })).unwrap();
         pool.validate().unwrap();
         pool
+    }
+
+    #[test]
+    fn a_leader_has_a_place_beside_the_jobs_and_takes_none_from_them() {
+        let (pool, call) = (pool(), |first| Reservation {
+            groups: vec!["account".into(), "other".into()],
+            step: 1,
+            role: "writer".into(),
+            total_units: 1,
+            until: None,
+            first,
+        });
+        let fits = |running: &[bool], first: bool, key: &str| {
+            let mut ledger = Ledger {
+                first,
+                ..Ledger::default()
+            };
+            for (n, first) in running.iter().enumerate() {
+                ledger.pending.insert(n.to_string(), call(*first));
+            }
+            ledger.off.insert("alias".into());
+            ledger.stage_at(&pool, &[key.to_owned()], 1).is_ok()
+        };
+        // It never waits for a job, also where jobs get no work. One question at a time.
+        assert!(fits(&[false], true, "alias"));
+        assert!(!fits(&[], false, "alias"));
+        assert!(!fits(&[false, true], true, "alias"));
+        // A job finds its place free, although the leader works there.
+        let mut roomy = pool.clone();
+        roomy.resources.get_mut("primary").unwrap().windows.clear();
+        let mut ledger = Ledger::default();
+        ledger.pending.insert("lead".into(), call(true));
+        let keys = ["primary".to_owned()];
+        assert!(ledger.clone().stage_at(&roomy, &keys, 1).is_ok());
+        ledger.pending.insert("job".into(), call(false));
+        assert!(ledger.stage_at(&roomy, &keys, 1).is_err());
+        // A computer of one's own only has room for so many models.
+        assert!(!fits(&[false], true, "backup"));
+        assert!(!fits(&[true], false, "backup"));
     }
 
     #[test]
