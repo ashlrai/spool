@@ -65,7 +65,7 @@ export function Keys({app,vault,items,grid,arrows}:{app:App;vault:Vault;items:It
       const name=nameOf(item),isKey=!('account' in item),mark=markOf(item),Icon=isKey?KeyRound:Building2
       const open=(forget=false)=>app.open({type:'keys',vault,item,forget})
       return <li key={(isKey?'key ':'account ')+name} className="rsRow" onClick={e=>{if(!(e.target as Element).closest('button'))open()}}>
-        <span className="rsWho">{mark?<Brand id={mark} size={20}/>:<Icon className="rsIcon" size={18}/>}
+        <span className="rsWho">{mark?<Brand id={mark} size={20}/>:<Icon className="rsIcon" size={20}/>}
           <span><button className="rsName" title={name} onClick={()=>open()}>{name}</button><small>{isKey?'Key':'Account'}</small></span></span>
         {isKey?<KeyFacts k={item} now={app.now}/>:<AccountFacts a={item} own={vault.keys.filter(k=>k.name.startsWith(name+'/')).length}/>}
         <span className="rsActs"><IconButton icon={Trash2} text={(isKey?'Forget ':'Remove ')+name} run={()=>open(true)}/></span></li>

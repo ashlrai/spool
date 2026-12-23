@@ -11,8 +11,10 @@ spool contribute OWNER/REPO -- python3 -m unittest
 You need
 
 - [`gh`](https://cli.github.com), signed in to GitHub,
-- a [pool](../README.md#connect-what-you-have) with [a sandbox for checks](sandbox.md), because
-  the project's code runs on your computer,
+- a [pool](../README.md#connect-what-you-have) and [a sandbox for checks](sandbox.md), because
+  the project's code runs on your computer. A configured `check_inside` takes precedence.
+  Otherwise Spool uses `bwrap` on Linux or `sandbox-exec` on macOS if it is on your `PATH`.
+  If there is no working sandbox, Spool stops,
 - a worker on a plan or a local model, on this computer and without `--project`.
 
 First it lists what will happen: which of your agents take part, what they may use, what
@@ -36,8 +38,9 @@ others will see and under whose name. Nothing goes out before you say yes. For a
    fork in your account, or to the project if you may write there, and a pull request opens.
    Spool does not merge it.
 
-One job is the usual limit, and `--limit 5` allows five. It opens nothing while three pull
-requests from you or from Spool are open in the project. `--max-open-prs` changes that.
+One job is the usual limit, and `--limit 5` allows five. It checks before taking an issue and
+again before pushing: if three pull requests from you or from Spool are open in the project,
+it stops. `--max-open-prs` changes that limit.
 
 ## What it uses
 
@@ -47,13 +50,26 @@ local model always may. A worker that is paid for each use, or from credit, neve
 
 ## How it is checked
 
-The command after `--` checks the change. Without one, Spool looks for `Cargo.toml`,
-`package.json` and `Makefile`, in this order, and runs `cargo test --locked`, `npm test` or
-`make test`. For Spool itself it is [`spool check`](checks.md). It may take 30 minutes.
+The command after `--` checks the change. Without one, Spool checks itself with
+[`spool check`](checks.md). For other projects it uses the first match:
+
+| File | Command |
+| --- | --- |
+| `Cargo.toml` | `cargo test --locked` |
+| `go.mod` | `go test ./...` |
+| `package.json` | `npm test` |
+| `pytest.ini` or `pyproject.toml` with a `[tool.pytest]` table or subtable | `python3 -m pytest` |
+| `Makefile` | `make test` |
+| Other `pyproject.toml` | `python3 -m pytest` |
+
+A check may take 30 minutes.
 
 The check has no network in the sandbox and finds only packages that are on your computer
 already. Tests that need more do not pass there, so step 3 ends it. Name a smaller check then.
 Tests of Spool that start a server are such a case in the [sandbox for a Mac](sandbox.md#on-a-mac).
+
+The default sandbox gives each check a fresh writable cache for Go builds and tools that
+use `XDG_CACHE_HOME`, instead of writing to your home directory.
 
 ## What strangers can do with it
 
@@ -66,7 +82,8 @@ Whoever can edit an issue decides what your agent reads. So
 - a change may touch only files that are there already. Hidden files and folders, such as
   `.github`, and rules for agents and people, such as `AGENTS.md`, are left out,
 - the project's code runs only in your sandbox, on a copy, and hears nothing about your keys
-  from Spool. The examples for a Mac and Linux let it read your files, but not send them,
+  from Spool. The default sandboxes for a Mac and Linux restrict network access and writes,
+  but do not hide your files. Configure a more restrictive sandbox if needed,
 - nothing of what the agent says goes out, only the files it changed.
 
 A change can still be wrong, or harmful to the project, and pass its check. Its pull request

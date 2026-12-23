@@ -47,6 +47,14 @@ spool map jobs --failed --since 1h --by codex
 A failed job says why it failed: the check that its change did not pass, or what
 stopped the call.
 
+When the calls of an agent break off three times in a row, that is a fault. Agents with
+the same reason stand together, and it says what is known of the reason: that it began
+when the pool changed, how fast the calls ended and what only these agents share.
+
+```sh
+spool map faults
+```
+
 ## The words
 
 | Kind | What it is |
@@ -59,6 +67,7 @@ stopped the call.
 | `computer` | Where agents and checks run. |
 | `agent` | Who does the work: a model in a tool, on a computer, paid by an account. |
 | `job` | A piece of work with a check that says when it is done. |
+| `fault` | Something that goes wrong again and again, with its reason as far as it is known. |
 
 | From here | From there | What it means |
 | --- | --- | --- |
@@ -68,7 +77,9 @@ stopped the call.
 | uses | used by | An agent uses a model and a tool. |
 | offers | offered by | A tool lists a model that one can ask for. |
 | runs on | runs | An agent runs on a computer. |
-| works on | done by | An agent works on a job, or did it. |
+| works on | worked on by | An agent works on a job at this moment. |
+| did | done by | An agent did a job, well or not. |
+| stops | stopped by | A fault keeps an agent from its work. |
 
 `spool schema map` prints them with every fact that a thing can have.
 

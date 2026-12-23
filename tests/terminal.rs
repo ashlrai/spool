@@ -230,11 +230,11 @@ fn words_from_elsewhere_cannot_steer_the_terminal() {
         ),
         (
             &["queue", "add", "odd.json", "--id", "odd"],
-            "field `\u{fffd}[2J\u{fffd}`",
+            "know `\u{fffd}[2J\u{fffd}`",
         ),
         (
             &["queue", "add", "odd.json", "--id", "odd", "--json"],
-            "field `\\u001b[2J\u{fffd}`",
+            "know `\\u001b[2J\u{fffd}`",
         ),
         (&patch, shown),
         (&plan, shown),

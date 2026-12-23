@@ -119,6 +119,9 @@ the files that decide whether a change is right.
 jobs of a factory to two versions of Spool and says how soon each had checked
 results. Stand-ins take as long and end as the agents did, so nobody is asked, and
 the factory stays as it is.
+`python3 bench/ways.py --help` tells how to give changes that landed once more, to
+several models and ways of working. It asks real agents, up to a share of a plan that
+you name.
 
 Report the exact command, task count and budget for a performance claim.
 Distinguish offline fixtures, loopback tests and live provider results.

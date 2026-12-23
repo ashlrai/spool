@@ -75,6 +75,7 @@ One job, with everything needed to do it and to judge it:
 | `budget` | Units this job may spend in all. A call costs one unless the pool says more |
 | `attempts` | How often to try, 1 to 8. One without it. An attempt in which nobody gave a usable answer counts too |
 | `allow_resources` | Only these workers may do it |
+| `public` | With `true`, an account that [shares its traffic](providers.md#an-account-that-shares-its-traffic) may see the files. GitHub has to say too that everybody can read the repository |
 | `requires` | Only workers with these `capabilities` may do it |
 | `guards` | Up to 32 more checks. All have to pass, and no agent sees their output |
 
@@ -107,6 +108,8 @@ Who can do the work, and whose account pays. `spool init`
   it may spend in all. The limit does not start over with a new week. `windows`
   names the [limits that do](usage.md#limits-of-your-own). `expires_at` ends it. With
   `"spare": false`, a local model gets jobs [like a plan](all-in.md#models-of-your-own).
+  `"shared": true` marks an account whose [maker keeps what it
+  gets](providers.md#an-account-that-shares-its-traffic).
 - A **resource** is one worker. It gets `PATH`, [a temp folder of its
   own](storage.md#what-no-longer-piles-up) and the variables that `env` lists by name. All
   others are withheld. `host` runs it on [another computer](three-macs.md). `apps`
@@ -367,4 +370,4 @@ the new folder. `spool cycle` runs several such rounds and then uses the winner 
 work. Both spend units on every action, and neither takes `--all-in`. Use jobs that
 nobody has seen, and keep variants of one job on the same side.
 
-[How Spool is judged](design.md) tells what such results prove.
+[How Spool is judged](design.md#is-it-getting-better) tells what such results prove.

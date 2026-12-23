@@ -20,7 +20,9 @@ def dated(value):
         return value
     at = lambda age: (datetime.now(timezone.utc) - timedelta(seconds=age)).strftime("%Y-%m-%dT%H:%M:%SZ")
     return {k: at(v) if k in ("createdAt", "committedDate") else dated(v) for k, v in value.items()}
-print(json.dumps({"data": {"repository": dated(json.loads((root/"answer").read_text()))}}))
+answer = dated(json.loads((root/"answer").read_text()))
+searches = {k: answer.pop(k) for k in list(answer) if k[0] == "p" and k[1:].isdigit()}
+print(json.dumps({"data": {"repository": answer, **searches}}))
 "#;
 const MINUTE: i64 = 60;
 const DAY: i64 = 86400;
@@ -153,6 +155,27 @@ fn each_is_what_it_left_on_github() {
         (&json!("working"), &json!("Pushed to #5"))
     );
     assert!(later["failed"].as_str().unwrap().contains("gh auth status"));
+}
+
+#[test]
+fn what_is_over_counts_for_a_week_however_much_came_after_it() {
+    let at = |kind: &str| json!({"kind":kind,"project":"acme/app"});
+    let place = Place::new(json!({"dot":at("chatgpt-dot"),"instinct":at("instinct")}));
+    let mut opened = issue(30, "Go on.", "OWNER", MINUTE);
+    opened["createdAt"] = json!(3 * DAY);
+    opened["bodyText"] = json!("The export forgets the last row.\n\n— dot");
+    opened["authorAssociation"] = json!("MEMBER");
+    let busy: Vec<_> = (100..160)
+        .map(|n| pull(n, "somebody/else", "OPEN", MINUTE))
+        .collect();
+    let answer = json!({"pullRequests":{"nodes":busy},"issues":{"nodes":[opened]},
+        "p0":{"nodes":[]},"p1":{"nodes":[pull(28, "instinct/report", "MERGED", 2 * DAY)]}});
+    let all = place.look(&answer);
+    let of = |name: &str| (all[name]["state"].clone(), all[name]["seen"].clone());
+    assert_eq!(of("dot"), (json!("idle"), json!("Opened #30")));
+    assert_eq!(of("instinct"), (json!("idle"), json!("Pushed to #28")));
+    let asked = fs::read_to_string(place.root().join("asked")).unwrap();
+    assert!(asked.contains("repo:acme/app is:pr head:instinct/ "));
 }
 
 #[test]

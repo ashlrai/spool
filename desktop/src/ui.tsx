@@ -11,8 +11,10 @@ import type { App } from './useSpool'
 
 export const placeIcons:Record<Place,LucideIcon>={home:House,live:Activity,work:ListTodo,resources:Boxes,insights:ChartNoAxesCombined}
 
-export function IconButton({text,icon:Icon,run,active=false,busy=false,disabled=false}:{text:string;icon:LucideIcon;run:()=>void;active?:boolean;busy?:boolean;disabled?:boolean}){
-  return <button type="button" className={'iconButton'+(active?' active':'')} aria-label={text} title={text} onClick={run} disabled={disabled||busy}>
+/** The key that does the same with the command key, for screen readers and for the tip. */
+export const shortcut=(key:string)=>(navigator.platform.includes('Mac')?'Meta+':'Control+')+key
+export function IconButton({text,keys,icon:Icon,run,active=false,busy=false,disabled=false}:{text:string;keys?:string;icon:LucideIcon;run:()=>void;active?:boolean;busy?:boolean;disabled?:boolean}){
+  return <button type="button" className={'iconButton'+(active?' active':'')} aria-label={text} title={text} aria-keyshortcuts={keys&&shortcut(keys)} onClick={run} disabled={disabled||busy}>
     {busy?<LoaderCircle className="spin" size={17}/>:<Icon size={17}/>}
   </button>
 }
@@ -145,14 +147,14 @@ export function CheckRow({title,detail,checked,disabled,onChange}:{title:ReactNo
 }
 export function RadioItem({icon:Icon,title,description,onClick,disabled}:{icon:LucideIcon;title:string;description:string;onClick:()=>void;disabled?:boolean}){
   return <button type="button" className="radioItem" disabled={disabled} onClick={onClick}>
-    <Icon size={21}/><span><strong>{title}</strong><small>{description}</small></span><ChevronRight size={16}/>
+    <Icon size={20}/><span><strong>{title}</strong><small>{description}</small></span><ChevronRight size={16}/>
   </button>
 }
 export function Detail({label,children}:{label:string;children:ReactNode}){
   return <div className="detail"><span>{label}</span><div>{children}</div></div>
 }
 export function Kbd({command=false,children}:{command?:boolean;children:ReactNode}){
-  return <kbd>{command&&(navigator.platform.includes('Mac')?<Command size={11}/>:'Ctrl ')}{children}</kbd>
+  return <kbd>{command&&(navigator.platform.includes('Mac')?<Command size={12}/>:'Ctrl ')}{children}</kbd>
 }
 export function Host({name}:{name?:string|null}){
   const Icon=name?Network:Monitor

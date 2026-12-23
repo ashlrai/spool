@@ -7,12 +7,33 @@
 
 # Spool
 
-Spool turns the coding agents, models and computers you already have into one
-team. They share the work, check each other, and ship what holds up, day and
-night. It is free and open source, for macOS, Linux and Windows.
+Every coding agent is one more thread that wants something from you. Spool winds them
+into one. It hands out the work to the agents, models and computers you already have,
+keeps what a test proves, and asks only what you alone can decide. It is free and open
+source, for macOS, Linux and Windows.
 
 You can [install it](#install), [get the app](https://spool.ashlr.ai/#get),
 [read the docs](docs) or [talk to us on Discord](https://discord.gg/rtBcPuDJxG).
+
+<a href="https://spool.ashlr.ai/numbers">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ashlrai/spool/numbers/numbers-dark.svg">
+  <img src="https://raw.githubusercontent.com/ashlrai/spool/numbers/numbers.svg" alt="How many changes of Spool are verified, and since when. The page behind this picture says how to count them yourself.">
+</picture>
+</a>
+
+## What it is made of
+
+| Piece | What it does | See it | Code |
+| --- | --- | --- | --- |
+| [Balancer](docs/all-in.md#who-gets-the-next-job) | Gives a job first to the plan that would lose its rest soon, and to a model of your own when no plan is left | `spool plan mission.json --all-in` says who and why | [engine.rs](src/engine.rs), [pace.rs](src/pace.rs) |
+| [Router](docs/queue.md#learn-from-results) | Learns from results which model, at which effort, does which kind of job well | 1 job in 20 tries something new | [outcomes.rs](src/outcomes.rs) |
+| [Proof](docs/checks.md) | Believes a check, never an agent. A repair needs a test that fails without it | `spool up spool-demo`, without an account | [checks.rs](src/checks.rs), [prove.rs](src/prove.rs) |
+| [Inbox](docs/inbox.md) and [leader](docs/lead.md) | One list of what only you can decide, and one agent that knows how everything stands | `spool inbox` | [inbox.rs](src/inbox.rs), [lead.rs](src/lead.rs) |
+| [Map](docs/map.md) | Knows every account, model, computer, agent and job, and how they hang together | `spool map` | [map.rs](src/map.rs) |
+| [Loop](docs/improve.md) | Finds what to improve, has it written, landed, read by another account and repaired | [19 changes in one night](#a-good-nights-work) | [improve.rs](src/queue/improve.rs) |
+
+[Why it is built this way](docs/design.md) is one page.
 
 ## Install
 
@@ -86,29 +107,15 @@ change.
   <img src="docs/images/live.webp" alt="The Live page of the app. Three agents are working. A chart shows the last hour of every agent, with jobs handed from one Devin to another and from Grok to Antigravity.">
 </picture>
 
-**It knows what you have.** Every agent, account, model and computer is on one
-map, with what it can do, what it costs and [what is left of it](docs/usage.md).
-
-**It hands out the work.** A job goes to whoever suits it and has room. When a
-plan runs dry or an agent gives up, [the next one takes
-over](docs/all-in.md#what-a-handoff-preserves) with what was found so far. It can
-[go on until you say stop](docs/queue.md#keep-it-running), also after a restart. Four
-guides show it step by step: [Claude Code and Codex
+A job goes to whoever suits it and has room. When a plan runs dry or an agent gives up,
+[the next one takes over](docs/all-in.md#what-a-handoff-preserves) with what was found so
+far. It can [go on until you say stop](docs/queue.md#keep-it-running), also after a restart.
+Four guides show it step by step: [Claude Code and Codex
 together](docs/claude-code-and-codex.md), [a weekly limit before it
 resets](docs/weekly-limit.md), [work overnight](docs/overnight.md), and [a strong or a cheap
 model](docs/strong-or-cheap.md).
 
-**It checks before it keeps.** Agents work on copies, and
-[your own checks](docs/checks.md) have the last word. When Spool improves a project
-by itself, a fix also needs a test that fails without it. An agent on another
-account then reads what landed, and what is wrong with it is repaired.
-
-**It gets better.** Every job leaves a trace. With
-[`--learn`](docs/queue.md#learn-from-results), whoever delivers sooner goes first.
-With two accounts, or one and a local model, Spool also
-[looks for the next improvement](docs/improve.md) by itself.
-
-**You can watch, or not.** Follow every call as it happens and
+You can watch, or not. Follow every call as it happens and
 [leave a note](docs/queue.md#steer-a-job-with-a-note) for the next agent on a job.
 Do it in the app, [on your phone](docs/phone.md), or in
 [Telegram, Slack, Discord or email](docs/chat.md).
@@ -147,13 +154,16 @@ times there was nothing worth changing. They are in this repository, by the auth
 
 ## Build it with us
 
-Agents write most of Spool, and what is left of your plan can help. Tell your agent:
+Every week, allowance that somebody paid for runs out unused. With Spool it goes into your
+own projects and, if you say so, into an open one. For Spool itself, tell your agent:
 
 > Help build Spool. Follow AGENTS.md in https://github.com/ashlrai/spool
 
 It takes an issue that is
 [ready for an agent](https://github.com/ashlrai/spool/issues?q=is%3Aopen+label%3A%22agent+ready%22),
-as [AGENTS.md](AGENTS.md) says. [CONTRIBUTING.md](CONTRIBUTING.md) is for people.
-[`spool contribute`](docs/contribute.md) lends your agents to any project that offers such issues.
+proves its change and sends it, as [AGENTS.md](AGENTS.md) says. For any other project that
+offers such issues, [`spool contribute OWNER/REPO`](docs/contribute.md) does the same, with
+what would run out unused. [CONTRIBUTING.md](CONTRIBUTING.md) is for people, and on
+[Discord](https://discord.gg/rtBcPuDJxG) we talk about what comes next.
 
 [MIT](LICENSE), by [Ashlr.AI](https://github.com/ashlrai)

@@ -1,0 +1,265 @@
+"""The public numbers of a project: a real history, and what GitHub would answer."""
+from argparse import Namespace
+from contextlib import redirect_stdout
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+from xml.etree import ElementTree
+
+import public_numbers as numbers
+
+HERE = Path(__file__).parent
+REPO = "acme/app"
+NOW = numbers.seconds("2026-01-05T12:00:00Z")
+PASSED = "2026-01-02T10:00:00Z"
+
+
+def run(name, conclusion="SUCCESS", at=PASSED, workflow=True):
+    return {"name": name, "conclusion": conclusion, "completedAt": at, "checkSuite": {"workflowRun": {"databaseId": 1} if workflow else None}}
+
+
+def request(number, merge, merged, checks, body="", login="ann"):
+    return {"number": number, "updatedAt": merged, "mergedAt": merged, "body": body, "author": login and {"login": login}, "mergeCommit": {"oid": merge},
+            "commits": {"nodes": [{"commit": {"oid": f"head{number}", "statusCheckRollup": checks and {"contexts": {"nodes": checks}}}}]}}
+
+
+class Project:
+    """A project of four requests and two changes that went straight to `main`."""
+
+    def __init__(self, room):
+        self.room, self.asked = Path(room), []
+        self.home, self.clone = self.room / "home", self.room / "clone"
+        self.git("init", "--quiet", "--initial-branch=main", str(self.home), cwd=self.room)
+        self.change("2026-01-01T09:00:00Z", "Start")
+        self.change("2026-01-01T10:00:00Z", "Go on", who="Bob <bob@example.com>")
+        self.merges = [
+            self.merge("2026-01-02T12:00:00Z", [
+                ("2026-01-02T11:00:00Z", "Fix\n\nSpool-Job: fix-1\nWritten-By: opus-high\n"),
+                ("2026-01-02T09:00:00Z", "Test\n\nCo-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>\nCo-Authored-By: Bob <bob@example.com>")]),
+            self.merge("2026-01-03T12:00:00Z", [("2026-01-03T11:00:00Z", "Late", "Cursor Agent <cursoragent@cursor.com>")]),
+            # Somebody squashed this one. GitHub's own address of a robot has a number in front.
+            self.change("2026-01-03T13:00:00Z", "Squashed", who="Devin <1+devin-ai-integration[bot]@users.noreply.github.com>"),
+            self.merge("2026-01-04T12:00:00Z", [("2026-01-04T11:30:00Z", "Lent")]),
+        ]
+        first, late, squashed, lent = self.merges
+        required = run("Verified", at="2026-01-03T12:30:00Z")
+        self.requests = [
+            # Landed after the clone was made. The next count finds it.
+            request(5, "f" * 40, "2026-01-05T11:59:00Z", [run("Verified")]),
+            request(4, lent, "2026-01-04T12:00:00Z", [run("Verified")], login="kim",
+                    body="<!-- spool-contribution -->\r\nCloses #1.\r\n\r\n<!-- spool-numbers -->\r\nAgent: codex  \r\nModel: x"),
+            # What the project requires decides, also while another workflow goes on.
+            request(3, squashed, "2026-01-03T13:00:00Z", [required, run("Slow", None, None)]),
+            request(2, late, "2026-01-03T12:00:00Z", [required, run("Fast")]),
+            # From before there was one that is required. A service that only comments does not count.
+            request(1, first, "2026-01-02T12:00:00Z", [run("Linux"), run("Docs", "SKIPPED"), run("Comments", "FAILURE", workflow=False)],
+                    body="See <!-- spool-contribution -->\nAgent: codex"),
+        ]
+        self.answers = {
+            f"repos/{REPO}": [{"default_branch": "main", "stargazers_count": 2}],
+            f"repos/{REPO}/rules/branches/main": [
+                {"type": "merge_queue"}, {"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "Verified"}]}}],
+            f"repos/{REPO}/branches/main": [{"protection": {"enabled": False}}],
+            f"repos/{REPO}/stargazers?per_page=100": [{"starred_at": "2026-01-04T00:00:00Z"}, {"starred_at": "2026-01-02T00:00:00Z"}],
+            f"repos/{REPO}/contributors?anon=1&per_page=100": [
+                {"login": "ann", "type": "User"}, {"login": "claude", "type": "User"}, {"login": "some[bot]", "type": "Bot"},
+                {"type": "Anonymous", "name": "Bob", "email": "bob@example.com"}, {"type": "Anonymous", "name": "Spool", "email": "spool@localhost"}],
+            f"repos/{REPO}/releases?per_page=100": [{"draft": True}, {"draft": False}],
+            "search/repositories?q=topic:built-with-app&per_page=1": [{"total_count": 7}],
+        }
+        self.git("clone", "--quiet", str(self.home), str(self.clone), cwd=self.room)
+        self.git("config", "remote.origin.url", f"https://github.com/{REPO}.git", cwd=self.clone)
+        self.git("config", f"url.{self.home}.insteadOf", f"https://github.com/{REPO}.git", cwd=self.clone)
+
+    def git(self, *words, cwd=None, at="2026-01-01T09:00:00Z", who="Ann <ann@example.com>"):
+        name, _, mail = who.rstrip(">").partition(" <")
+        env = os.environ | {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": name, "GIT_AUTHOR_EMAIL": mail,
+                            "GIT_COMMITTER_NAME": name, "GIT_COMMITTER_EMAIL": mail, "GIT_AUTHOR_DATE": at, "GIT_COMMITTER_DATE": at}
+        return subprocess.run(["git", *words], cwd=cwd or self.home, env=env, check=True, capture_output=True, text=True).stdout.strip()
+
+    def change(self, at, message, who="Ann <ann@example.com>"):
+        self.git("commit", "--quiet", "--allow-empty", "-m", message, at=at, who=who)
+        return self.git("rev-parse", "HEAD")
+
+    def merge(self, at, changes):
+        self.git("switch", "--quiet", "--create", "other")
+        for change in changes:
+            self.change(*change)
+        self.git("switch", "--quiet", "main")
+        self.git("merge", "--quiet", "--no-ff", "--no-edit", "other", at=at)
+        self.git("branch", "--quiet", "--delete", "other")
+        return self.git("rev-parse", "HEAD")
+
+    def call(self, *words, **more):
+        if words[0] != "gh":
+            return REAL(*words, **more)
+        self.asked.append(words)
+        if words[2] != "graphql":
+            return "".join(json.dumps(row) + "\n" for row in self.answers[words[3]])
+        # Two on each page, the last changed first.
+        at = int(next((word[6:] for word in words if word.startswith("after=")), 0))
+        return json.dumps({"data": {"repository": {"pullRequests": {
+            "pageInfo": {"hasNextPage": at + 2 < len(self.requests), "endCursor": str(at + 2)}, "nodes": self.requests[at:at + 2]}}}})
+
+    def main(self, *words):
+        out, before = io.StringIO(), os.getcwd()
+        os.chdir(self.clone)
+        try:
+            with patch.object(numbers, "call", self.call), patch("sys.argv", ["numbers", *words]), patch("time.time", lambda: NOW), redirect_stdout(out):
+                numbers.main()
+        except SystemExit:
+            pass
+        finally:
+            os.chdir(before)
+        return json.loads(out.getvalue())
+
+
+REAL = numbers.call
+
+
+class Numbers(unittest.TestCase):
+    def setUp(self):
+        room = tempfile.TemporaryDirectory()
+        self.addCleanup(room.cleanup)
+        self.project = Project(room.name)
+
+    def test_it_counts_what_the_history_and_github_show(self):
+        found = self.project.main("--topic", "built-with-app")
+        history = found.pop("history")
+        self.assertEqual(found, {
+            "version": 1, "repository": REPO, "branch": "main", "commit": self.project.merges[-1], "read_at": "2026-01-05T12:00:00Z",
+            "started_at": "2026-01-01T09:00:00Z", "days": 4,
+            # The merges themselves are no changes. Two came without a request, and one request was merged too early.
+            "changes": 7, "verified": 4, "verified_since": "2026-01-02T12:00:00Z", "written_by_loop": 1,
+            "last_7_days": {"changes": 7, "verified": 4}, "merges": 3, "verified_merges": 3, "required_checks": ["Verified"],
+            "minutes_to_land": 60, "releases": 1, "stars": 2,
+            "agents": [{"id": "claude", "name": "Claude Code", "mark": "claude-code", "changes": 2},
+                       {"id": "cursor", "name": "Cursor", "mark": "cursor", "changes": 1},
+                       {"id": "devin", "name": "Devin", "mark": "devin", "changes": 1}],
+            "people": ["ann"], "people_without_account": 1, "lent": [{"login": "kim", "requests": 1, "changes": 1, "agents": ["Codex"]}],
+            "topic": "built-with-app", "projects_with_topic": 7})
+        self.assertEqual(history["step"], "hour")
+        rows = {row[0]: row[1:] for row in history["rows"]}
+        self.assertEqual([rows[at] for at in ("2026-01-01T09:00:00Z", "2026-01-02T12:00:00Z", "2026-01-03T12:00:00Z", "2026-01-05T12:00:00Z")],
+                         [[1, 0, 0], [4, 2, 1], [5, 2, 1], [7, 4, 2]])
+
+    def test_what_was_written_down_still_counts_when_github_has_deleted_the_checks(self):
+        first = self.project.main("--publish")
+        self.assertEqual(first["published"], f"https://github.com/{REPO}/tree/numbers")
+        self.project.git("fetch", "--quiet", "origin", "+refs/heads/*:refs/remotes/origin/*", cwd=self.project.clone)
+        show = lambda name: self.project.git("show", f"numbers:{name}")
+        self.assertEqual(self.project.git("ls-tree", "--name-only", "numbers").split(), ["numbers-dark.svg", "numbers.json", "numbers.svg", "verified.tsv"])
+        self.assertEqual(json.loads(show("numbers.json")), {key: value for key, value in first.items() if key != "published"})
+        first_merge, _, squashed, lent = self.project.merges
+        self.assertEqual([row.split("\t") for row in self.project.git("show", "numbers:verified.tsv").split("\n")], [
+            ["merge", "pull request", "merged", "checked commit", "passed", "lent by", "agent"],
+            [first_merge, "1", "2026-01-02T12:00:00Z", "head1", "Linux", "", ""],
+            [squashed, "3", "2026-01-03T13:00:00Z", "head3", "Verified", "", ""],
+            [lent, "4", "2026-01-04T12:00:00Z", "head4", "Verified", "kim", "codex"]])
+        self.assertNotIn("@", "".join(map(show, ("numbers.json", "verified.tsv", "numbers.svg"))))
+        for one in self.project.requests:
+            one["commits"]["nodes"][0]["commit"]["statusCheckRollup"] = None
+        self.project.asked.clear()
+        again = self.project.main("--publish")
+        self.assertEqual(again, first)
+        # All of them were there before the last look, so one page was enough.
+        self.assertEqual(sum("graphql" in words for words in self.project.asked), 1)
+        self.assertEqual(self.project.git("rev-list", "--count", "numbers"), "2")
+        self.assertEqual(self.project.git("status", "--short", cwd=self.project.clone), "")
+
+    def test_it_says_what_is_missing(self):
+        clone = self.project.clone
+        self.project.git("config", "remote.origin.url", "https://example.com/acme/app", cwd=clone)
+        self.assertIn("no clone of a project on GitHub", self.project.main()["error"])
+        self.project.git("config", "remote.origin.url", f"git@github.com:{REPO}", cwd=clone)
+        self.assertEqual(self.project.main()["repository"], REPO)
+        # A check that somebody names decides in place of those that the project requires.
+        self.assertEqual(self.project.main("--check", "Slow")["verified"], 3)
+        (clone / ".git/shallow").write_text(self.project.merges[-1] + "\n")
+        self.assertIn("git fetch --unshallow", self.project.main()["error"])
+        with self.assertRaisesRegex(numbers.Stop, "no-such-program is not installed"):
+            numbers.call("no-such-program")
+        with self.assertRaisesRegex(numbers.Stop, "^git rev-parse nothing failed: "):
+            numbers.call("git", "rev-parse", "nothing")
+
+
+    @unittest.skipUnless(os.environ.get("SPOOL_BIN"), "set SPOOL_BIN for the command")
+    def test_the_command_counts_the_same_in_a_folder_of_its_own(self):
+        room, tools = self.project.room, self.project.room / "tools"
+        tools.mkdir()
+        pages = {"nodes": self.project.requests, "pageInfo": {"hasNextPage": False}}
+        answers = {path: "".join(json.dumps(row) + "\n" for row in rows) for path, rows in self.project.answers.items()}
+        answers["-f"] = json.dumps({"data": {"repository": {"pullRequests": pages}}})
+        (tools / "answers.json").write_text(json.dumps(answers))
+        (tools / "gh").write_text(f"""#!{sys.executable}
+import json, pathlib, sys
+answers = json.loads(pathlib.Path(__file__).with_name("answers.json").read_text())
+print(answers[sys.argv[3]], end="")
+""")
+        (tools / "gh").chmod(0o755)
+        env = os.environ | {"HOME": str(room), "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}", "XDG_CONFIG_HOME": str(room)}
+        spool = str(Path(os.environ["SPOOL_BIN"]).resolve())
+        done = subprocess.run([spool, "numbers"], cwd=self.project.clone, env=env, capture_output=True, text=True, check=False)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        found = json.loads(done.stdout)
+        self.assertEqual((found["changes"], found["verified"], found["agents"][0]["name"]), (7, 4, "Claude Code"))
+        done = subprocess.run([spool, "numbers"], cwd=room, env=env, capture_output=True, text=True, check=False)
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("no clone of a project on GitHub", done.stderr)
+
+
+class Parts(unittest.TestCase):
+    def test_a_request_is_proven_by_what_had_passed_before_the_merge(self):
+        merged = "2026-01-02T12:00:00Z"
+        old = {"context": "ci/other", "state": "SUCCESS", "createdAt": PASSED}
+        for checks, required, names in (
+                ([run("A"), run("B", "NEUTRAL")], (), ["A"]), ([run("A"), run("B", "FAILURE")], (), []), ([run("A"), run("B", None, None)], (), []),
+                ([run("A", "SKIPPED")], (), []), ([run("A", at="2026-01-02T12:00:01Z")], (), []), ([], (), []), (None, (), []),
+                ([old], (), []), ([old], ("ci/other",), ["ci/other"]), ([run("A", workflow=False)], (), []),
+                ([run("A"), run("B", "FAILURE")], ("A",), ["A"]), ([run("A"), run("B")], ("B", "C"), ["B"])):
+            self.assertEqual(numbers.passed(request(1, "m", merged, checks), set(required)), names, (checks, required))
+
+    def test_a_worker_has_the_name_of_its_agent(self):
+        agents = numbers.Agents(json.loads((HERE / "agents.json").read_text(encoding="utf-8")))
+        for name, agent in (("claude", "claude"), ("opus-high", "claude"), ("agy", "agy"), ("devin-muse", "devin"), ("grok-bot", "grok-bot"),
+                            ("grokker", "grokker"), ("qwen-code-2", "qwen-code")):
+            self.assertEqual(agents.worker(name), agent)
+        self.assertEqual(agents.told("grokker", 3), {"id": "grokker", "name": "grokker", "mark": None, "changes": 3})
+        # A person can have the name of an agent.
+        self.assertIsNone(agents.signed("Claude <claude@example.com>"))
+        self.assertIsNone(agents.signed("claude-dupont"))
+
+    def test_the_curve_has_a_readable_number_of_steps(self):
+        start = numbers.seconds("2026-01-01T09:30:00Z")
+        for days, step, first, count in ((1, "hour", "2026-01-01T09:00:00Z", 26), (100, "day", "2026-01-01T00:00:00Z", 102),
+                                         (3650, "week", "2025-12-29T00:00:00Z", 523)):
+            found = numbers.curve(start, start + days * numbers.DAY, [start], None)
+            self.assertEqual((found["step"], len(found["rows"])), (step, count))
+            self.assertEqual((found["rows"][0], found["rows"][-1][1:]), ([first, 0, None], [1, None]))
+
+    def test_the_picture_says_the_number_in_both_themes(self):
+        def shown(**more):
+            all = {"started_at": "2026-01-01T09:00:00Z", "read_at": "2026-01-03T00:00:00Z", "changes": 1500, "verified": 1234, "verified_since": "2026-01-02T00:00:00Z",
+                   "history": {"rows": [["2026-01-01T00:00:00Z", 0, 0, 0], ["2026-01-02T00:00:00Z", 900, 0, 0], ["2026-01-03T00:00:00Z", 1500, 1234, 1]]}} | more
+            both = [ElementTree.fromstring(numbers.picture(all, dark)) for dark in (False, True)]
+            colors = [{part.get(name) for part in one.iter() for name in ("fill", "stroke")} - {None, "none"} for one in both]
+            self.assertFalse(colors[0] & colors[1])
+            words = [[part.text for part in one.iter() if part.text] for one in both]
+            self.assertEqual(*words)
+            self.assertEqual(both[0].get("aria-label"), " ".join(words[0][:3]))
+            return words[0]
+
+        self.assertEqual(shown(), ["1,234", "verified changes", "of 1,500 since January 1, 2026", "January 1, 2026", "January 3, 2026"])
+        self.assertEqual(shown(verified=0, verified_since=None)[:3], ["1,500", "changes", "since January 1, 2026"])
+        # Nobody knows any more what came before the first check that is known.
+        self.assertEqual(shown(started_at="2024-01-01T09:00:00Z")[1:4], ["verified changes", "since January 2, 2026", "January 2, 2026"])
+
+
+if __name__ == "__main__":
+    unittest.main()

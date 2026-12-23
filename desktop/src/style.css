@@ -1,12 +1,8 @@
+@import './fonts.css';
 @import './fleet.css';
 @import './leader.css';
 @import './dialogs.css';
 @import './accents.css';
-
-/* Spool's own letters and one text face, so the app looks the same on every
-   system. NOTICE.txt beside them says where they are from. */
-@font-face{font-family:Spool;src:url(/fonts/spool.woff2) format("woff2");font-display:block}
-@font-face{font-family:"Hanken Grotesk";src:url(/fonts/hanken-grotesk.woff2) format("woff2");font-weight:400 700;font-display:block}
 
 /* The rest is for signs that the text face lacks. WebKitGTK hands system-ui to
    fontconfig, which often picks a wide fallback. The -webkit name gives the
@@ -28,6 +24,8 @@
      left, done or here is in front, what is used or to come is the lighter one behind.
      A provider's own dye goes into --thread-left. */
   --thread-width:4px;--thread-left:var(--brand);--thread-used:var(--tint-edge);--thread-low:#c9770c;
+  /* How things move. An answer to a press or a hover, a thing that goes somewhere, and one that opens. */
+  --fast:.12s;--move:.18s;--slow:.24s;--ease:cubic-bezier(.2,.8,.2,1);
   --rail:210px;--leader:324px;--bar:60px;--pad:32px;--page:1420px;
   accent-color:var(--solid);
   text-rendering:optimizeLegibility;-webkit-font-smoothing:antialiased;
@@ -61,6 +59,8 @@ button svg{pointer-events:none}
 button,nav,thead{-webkit-user-select:none;user-select:none}
 svg,img{display:block;flex-shrink:0}
 svg.lucide{stroke-width:1.75}
+/* An icon is 16 px. Many calls ask for one or two more or less, and one that asks for nothing gets 24. */
+svg.lucide:where([width="13"],[width="14"],[width="15"],[width="17"],[width="18"],[width="19"],[width="24"]){width:16px;height:16px}
 h1,h2,h3,p,pre{margin:0}
 h1,h2,h3,b,strong{color:var(--ink)}
 h1,h2,h3{font-weight:630;line-height:1.25}
@@ -188,11 +188,6 @@ textarea{resize:vertical}
 .railTools{display:flex;justify-content:space-between;padding:0 4px}
 .railTools button{position:relative}
 .railTools .dot{position:absolute;right:4px;top:4px;box-shadow:0 0 0 2px var(--bg)}
-.railTools button::after{content:attr(aria-label);position:absolute;z-index:9;bottom:calc(100% + 5px);left:50%;transform:translateX(-50%);padding:4px 8px;border-radius:8px;
-  background:var(--ink);color:var(--paper);font-size:12px;font-weight:430;white-space:nowrap;pointer-events:none;opacity:0}
-.railTools button:first-child::after{left:0;transform:none}
-.railTools button:last-child::after{left:auto;right:0;transform:none}
-.railTools button:hover::after,.railTools button:focus-visible::after{opacity:1;transition:opacity .12s .2s}
 .badge{font-size:12px;color:var(--soft);font-weight:550;margin-left:auto}
 .connection{padding:8px 0 12px}
 .workbench{min-width:0;display:flex;flex-direction:column;overflow:hidden;background:var(--paper)}
@@ -310,7 +305,6 @@ tr:has(.rowButton):hover td{background-color:var(--float)}
 .mini .modeButton .dot{width:8px;height:8px}
 .mini .railLink{position:relative}.mini .railLink .badge{display:block;position:absolute;top:0;right:-3px;min-width:16px;padding:0 4px;border-radius:8px;text-align:center;font-size:12px;line-height:16px;color:var(--brand);background:var(--tint)}
 .mini .railTools{flex-direction:column;align-items:center}
-.mini .railTools button::after{position:fixed;left:calc(var(--rail) + 2px);right:auto;bottom:auto;transform:none}
 @media(max-width:1139px){.shell.showLeader{grid-template-columns:var(--rail) minmax(0,1fr)}}
 @container(max-width:720px){.intro{align-items:flex-start}.view{gap:24px}}
 /* The sheet of a job has what goes here. */

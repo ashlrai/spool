@@ -187,6 +187,18 @@ fn next_engine() -> &'static Path {
 
 struct Computer(tempfile::TempDir);
 
+#[cfg(target_os = "macos")]
+impl Drop for Computer {
+    fn drop(&mut self) {
+        // macOS looks through a new app while that starts. If the app goes away
+        // meanwhile, the service that looks can crash, and if that happens often, no
+        // program starts any more. These apps are too large to leave them here.
+        if self.app().exists() {
+            sleep(Duration::from_secs(3));
+        }
+    }
+}
+
 impl Computer {
     fn new() -> Self {
         let computer = Self(tempfile::tempdir().unwrap());
@@ -613,6 +625,25 @@ fn any_command_brings_the_next_release_and_nobody_waits_for_it() {
     fs::remove_file(computer.path("asked")).unwrap();
     status();
     wait("the next pass", || computer.path("asked").exists());
+}
+
+#[test]
+fn a_pool_from_a_newer_spool_says_so_and_does_not_hold_the_update_up() {
+    let computer = Computer::new();
+    let tool = computer.tool("home");
+    computer.factory(None);
+    let path = computer.path("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    pool["from_later"] = json!({});
+    fs::write(&path, pool.to_string()).unwrap();
+    computer.release();
+    let said = computer.run(&tool, &["--pool", "pool.json", "status"]);
+    let said = String::from_utf8(said.stderr).unwrap();
+    let why = format!("Spool {OLD} does not know `from_later` in line 1.");
+    assert!(said.contains(&why), "{said}");
+    assert!(said.contains("with `spool upkeep self update`"), "{said}");
+    computer.json(&tool, &["--pool", "pool.json", "upkeep", "self", "update"]);
+    assert_eq!(version(&tool), newer());
 }
 
 #[test]
