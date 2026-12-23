@@ -194,8 +194,8 @@ pub(super) struct Away<'a, 'b> {
     waiting: Vec<(usize, Task<'a, 'b>)>,
     tickets: usize,
     lent: Vec<Lent<'a, 'b>>,
-    /// Checks that failed there, so they need to run here.
-    stay: BTreeSet<String>,
+    /// Checks and builds that failed on one of them, so they need to run here.
+    failed: Map<usize>,
     /// Seconds each check took here.
     here: Map<f64>,
     /// Bytes that the build of each group takes.
@@ -245,7 +245,7 @@ impl<'a, 'b> Away<'a, 'b> {
             Task::Check(_, Some(_)) | Task::Again(..) => return false,
             Task::Check(check, None) => check.group,
         };
-        let able = |id: &str| !self.stay.contains(id) && !peer.fails(id);
+        let able = |id: &str| !self.failed.contains_key(id) && !peer.fails(id);
         // What this computer has set would be missing there.
         let own = |g: &Group| g.env.iter().any(|name| std::env::var_os(name).is_some());
         let sets = match task {
@@ -305,12 +305,10 @@ impl<'a, 'b> Away<'a, 'b> {
         Some(lent.task)
     }
 
-    /// What failed there and here says nothing about that computer.
-    pub(super) fn agree(&mut self, o: &Outcome) {
-        if self.stay.contains(&o.id) && (!o.passed || o.first.is_some()) {
-            for peer in &mut self.peers {
-                peer.known.rows.remove(&o.id);
-            }
+    /// This worked here at once. If it failed on another computer, that one cannot do it.
+    pub(super) fn works_here(&mut self, id: &str) {
+        if let Some(n) = self.failed.get(id) {
+            self.peers[*n].note(id, 0.0, true);
         }
     }
 
@@ -337,46 +335,60 @@ impl<'a, 'b> Away<'a, 'b> {
 }
 
 impl<'a, 'b> Board<'a, 'b> {
-    /// Give a computer as much as it has cores for. What waits for a turn here is next.
+    /// Give a computer as much as it has cores for, and what fits beside the longest
+    /// of these. What waits for a turn here is next.
     fn lend(&mut self, n: usize) -> bool {
         let all = self.away.peers[n].cores;
-        let (mut used, mut until) = (0, 0.0_f64);
+        let (since, mut used, mut sum, mut longest) = (Instant::now(), 0, 0.0, 0.0_f64);
+        let mut given = vec![];
         loop {
-            let fits =
-                |t: &Task| (used == 0 || used + t.cores(all) <= all) && self.away.suits(t, n);
+            let time = |t: &Task| cost(t, |id| self.away.peers[n].time(id), all);
+            let share = |t: &Task| t.cores(all) as f64 / all as f64;
+            let fits = |t: &Task| {
+                let room = used == 0 || used + t.cores(all) <= all;
+                let beside = || time(t).is_some_and(|time| sum + time * share(t) <= longest);
+                (room || beside()) && self.away.suits(t, n)
+            };
             let waiting = self.away.waiting.iter().rposition(|(_, t)| fits(t));
-            let task = if let Some(at) = waiting {
-                self.away.waiting.remove(at).1
-            } else if let Some(at) = self.open.iter().rposition(fits) {
-                self.open.remove(at)
-            } else {
-                break;
+            let open = || self.open.iter().rposition(fits);
+            let task = match waiting {
+                Some(at) => self.away.waiting.remove(at).1,
+                None => match open() {
+                    Some(at) => self.open.remove(at),
+                    None => break,
+                },
             };
-            used += task.cores(all);
-            let peer = &self.away.peers[n];
-            let there = cost(&task, |id| peer.time(id), all);
             let takes = builds(&task).map_or(0, |g| self.away.takes(g, n));
-            // Where nobody knows how long it takes, such as for a first build, its place
-            // in the line here is kept.
-            let most = match there {
-                _ if self.away.asked => 3600.0,
-                Some(there) if takes == 0 => 1.5 * there + 2.0,
-                _ => 0.0,
-            };
-            until = until.max(most);
+            // Where nobody knows how long it takes, such as for a first build, its
+            // place in the line here is kept.
+            let time = time(&task).filter(|_| takes == 0);
+            used += task.cores(all);
+            sum += time.unwrap_or_default() * share(&task);
+            longest = longest.max(time.unwrap_or_default());
             self.away.peers[n].room -= takes;
+            given.push((task, time.is_some()));
+        }
+        if given.is_empty() {
+            return false;
+        }
+        let most = match self.away.asked {
+            true => Duration::from_secs(3600),
+            false => Duration::from_secs_f64(1.5 * longest.max(sum) + 2.0),
+        };
+        for (task, known) in given {
+            let most = match known || self.away.asked {
+                true => most,
+                false => Duration::ZERO,
+            };
             self.away.lent.push(Lent {
                 peer: n,
                 task,
-                since: Instant::now(),
-                most: Duration::from_secs_f64(most),
+                since,
+                most,
             });
         }
-        if used > 0 {
-            let until = Instant::now() + Duration::from_secs_f64(until);
-            self.away.peers[n].state = State::Working(until);
-        }
-        used > 0
+        self.away.peers[n].state = State::Working(since + most);
+        true
     }
 
     /// One failure was enough.
@@ -386,35 +398,28 @@ impl<'a, 'b> Board<'a, 'b> {
         self.away.end();
     }
 
-    /// Take what a computer said something about: one check, or all that need a
-    /// build. None when that began here meanwhile.
-    fn part(&mut self, n: usize, id: &str) -> Option<Task<'a, 'b>> {
-        let lent = self.away.lent.iter_mut().filter(|l| l.peer == n);
-        let waiting = self.away.waiting.iter_mut().map(|(_, task)| task);
-        let tasks = lent.map(|l| &mut l.task).chain(waiting);
-        for task in tasks.chain(&mut self.open) {
-            if let Task::Build(group, own) = task
-                && own.len() > 1
-                && let Some(one) = own.iter().position(|c| c.id == id)
-            {
-                return Some(Task::Build(group, vec![own.remove(one)]));
-            }
-        }
-        let is = |task: &Task| {
-            // One that uses what was built here is as good as begun.
-            let begun = matches!(task, Task::Check(_, Some(_)) | Task::Again(..));
-            let build = matches!(task, Task::Build(group, _) if first(group) == id);
-            !begun && (build || ids(task).contains(&id))
+    /// Take a check that passed on a computer off the board. False when it began here
+    /// meanwhile.
+    fn take(&mut self, n: usize, id: &str) -> bool {
+        let mut found = false;
+        let mut rest = |task: &mut Task| {
+            let (had, left) = match task {
+                Task::Build(_, own) => {
+                    let had = own.iter().any(|c| c.id == id);
+                    own.retain(|c| c.id != id);
+                    (had, own.len())
+                }
+                Task::Check(check, None) => (check.id == id, 0),
+                // It uses what was built here.
+                _ => (false, 1),
+            };
+            found |= had;
+            !had || left > 0
         };
-        let away = &mut self.away;
-        if let Some(at) = away.lent.iter().position(|l| l.peer == n && is(&l.task)) {
-            Some(away.lent.remove(at).task)
-        } else if let Some(at) = away.waiting.iter().position(|(_, task)| is(task)) {
-            Some(away.waiting.remove(at).1)
-        } else {
-            let at = self.open.iter().position(is)?;
-            Some(self.open.remove(at))
-        }
+        (self.away.lent).retain_mut(|l| l.peer != n || rest(&mut l.task));
+        self.away.waiting.retain_mut(|(_, task)| rest(task));
+        self.open.retain_mut(rest);
+        found
     }
 
     /// Whether there is something for a computer.
@@ -423,11 +428,15 @@ impl<'a, 'b> Board<'a, 'b> {
         (waiting.chain(&self.open)).any(|t| self.away.suits(t, n))
     }
 
-    /// Move what a computer has not done back into the open.
-    fn take_back(&mut self, n: usize) {
+    /// Move what a computer has not done back into the open, or only what failed
+    /// there. Those that need one build come back together, so it is made only once.
+    fn take_back(&mut self, n: usize, failed: bool) {
         let mut at = 0;
-        while at < self.away.lent.len() {
-            if self.away.lent[at].peer == n {
+        while let Some(lent) = self.away.lent.get(at) {
+            let known = |id: &str| self.away.failed.contains_key(id);
+            let build = builds(&lent.task).is_some_and(|group| known(&first(group)));
+            let all = || ids(&lent.task).into_iter().all(known);
+            if lent.peer == n && (!failed || build || all()) {
                 self.open.push(self.away.lent.remove(at).task);
             } else {
                 at += 1;
@@ -513,6 +522,7 @@ impl<'x, 'a, 'b> Loan<'x, 'a, 'b> {
         if let Some(hear) = self.choice.hear {
             hear(json!({"id":id,"passed":true,"seconds":seconds}));
         }
+        self.board().away.works_here(&id);
         let habit = Habit {
             seconds,
             wide: false,
@@ -525,9 +535,19 @@ impl<'x, 'a, 'b> Loan<'x, 'a, 'b> {
         if n >= self.board().away.peers.len() {
             return;
         }
-        if let Err(error) = self.attend(n) {
-            self.board().error = Some(error);
+        // Nothing that goes wrong with it stops a run that can go on here.
+        if let Err(why) = self.attend(n) {
+            self.gone(n, Some(why));
         }
+    }
+
+    fn gone(&self, n: usize, why: Option<anyhow::Error>) {
+        let mut board = self.board();
+        board.take_back(n, false);
+        let peer = &mut board.away.peers[n];
+        peer.state = State::Gone;
+        peer.why = why.map(|why| format!("{why:#}")).or(peer.why.take());
+        drop(board);
         self.changed.notify_all();
     }
 
@@ -573,16 +593,11 @@ impl<'x, 'a, 'b> Loan<'x, 'a, 'b> {
             if !self.wanted(n, Duration::MAX, free) {
                 return Ok(());
             }
-            let ended = self.speak(n, &host);
-            let mut board = self.board();
-            board.take_back(n);
-            board.away.peers[n].state = State::Gone;
-            drop(board);
-            self.changed.notify_all();
-            if let Err(why) = ended {
+            let ended = self.speak(n, &host).err();
+            if ended.is_some() {
                 save(&rest, &(now() + 60))?;
-                self.board().away.peers[n].why = Some(format!("{why:#}"));
             }
+            self.gone(n, ended);
         }
     }
 
@@ -651,7 +666,7 @@ impl<'x, 'a, 'b> Loan<'x, 'a, 'b> {
                 self.heard(n, &said)?;
             }
             let mut board = self.board();
-            board.take_back(n);
+            board.take_back(n, false);
             let peer = &mut board.away.peers[n];
             peer.state = State::Ready;
             peer.warm.extend(builds);
@@ -702,9 +717,7 @@ impl<'x, 'a, 'b> Loan<'x, 'a, 'b> {
         let peer = &mut board.away.peers[n];
         // How long a first build took says nothing about the next one.
         let new = group.is_none_or(|g| g.built() && !peer.warm.contains(&g.id));
-        if !passed {
-            peer.note(id, 0.0, true);
-        } else if let Some(seconds) = seconds.filter(|_| !new) {
+        if let Some(seconds) = seconds.filter(|_| passed && !new) {
             peer.note(id, seconds, false);
         }
         if let Some(check) = check.filter(|_| passed) {
@@ -719,15 +732,13 @@ impl<'x, 'a, 'b> Loan<'x, 'a, 'b> {
                 }
             }
         }
-        if passed && check.is_none() {
-            return Ok(());
-        }
-        let Some(task) = board.part(n, id) else {
-            return Ok(());
-        };
-        let seconds = seconds.unwrap_or_default();
-        let peer = &mut board.away.peers[n];
-        if passed {
+        if !passed {
+            eprintln!("{} ✗ {id}. It runs here too", peer.host);
+            board.away.failed.insert(id.into(), n);
+            board.take_back(n, true);
+        } else if check.is_some() && board.take(n, id) {
+            let seconds = seconds.unwrap_or_default();
+            let peer = &mut board.away.peers[n];
             peer.passed += 1;
             peer.seconds += seconds;
             eprintln!("{} ✓ {id} {seconds:.1} s", peer.host);
@@ -740,11 +751,7 @@ impl<'x, 'a, 'b> Loan<'x, 'a, 'b> {
                 first: None,
                 log: self.room.log(id),
             });
-        } else {
-            eprintln!("{} ✗ {id}. It runs here too", peer.host);
-            let stay = ids(&task).into_iter().map(str::to_owned);
-            board.away.stay.extend(stay);
-            board.open.push(task);
+            board.take_back(n, true);
         }
         drop(board);
         self.changed.notify_all();
@@ -770,10 +777,10 @@ fn program() -> String {
 /// What the other computer runs. It starts this program there, and asks for it
 /// first if it is not there or the system is another one.
 fn script(bytes: u64) -> String {
-    let system = if cfg!(target_os = "macos") {
-        "Darwin"
-    } else {
-        "Linux"
+    let system = match std::env::consts::OS {
+        "macos" => "Darwin",
+        "linux" => "Linux",
+        other => other,
     };
     let arch = match std::env::consts::ARCH {
         "aarch64" if cfg!(target_os = "macos") => "arm64",

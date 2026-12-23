@@ -206,6 +206,22 @@ fn what_fails_there_runs_here_and_stays_here() {
 }
 
 #[test]
+fn what_fails_there_with_a_build_comes_back_together_and_is_built_once_here() {
+    let place = Place::new(&[("one", "! there"), ("two", "! there"), ("six", "there")]);
+    let plan = json!({"version":1,"groups":[{"id":"t","each":"{name}.sh","run":["sh","{name}.sh"],
+        "needs":["*.sh"],"first":["sh","-c","mkdir -p out && echo built >> out/log"],"keep":["out"]}]});
+    place.write("app/checks.json", &plan.to_string());
+    let said = place.away(&[]);
+    assert_eq!(
+        (&said["status"], &said["ran"]),
+        (&json!("passed"), &json!(3)),
+        "{said}"
+    );
+    assert_eq!(said["elsewhere"][0]["passed"], 1, "{said}");
+    assert_eq!(said["builds"].as_array().unwrap().len(), 1, "{said}");
+}
+
+#[test]
 fn a_pool_in_the_folder_sends_nothing() {
     let place = Place::new(&[("one", "! there")]);
     assert_eq!(place.check(&["check"])["status"], "passed");

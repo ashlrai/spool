@@ -1315,7 +1315,7 @@ fn run_on(
         }
     }
     // By itself, a build that nobody waits for has no result to bring back.
-    let whole = checks.iter().all(|c| wanted(c));
+    let whole = checks.iter().all(wanted);
     let peers = if whole { peers } else { vec![] };
     let board = Mutex::new(Board {
         open,
@@ -1492,7 +1492,9 @@ fn run_on(
                         Ok((outcomes, next)) => {
                             for o in &outcomes {
                                 loan.tell(o);
-                                b.away.agree(o);
+                                if o.passed && o.first.is_none() {
+                                    b.away.works_here(&o.id);
+                                }
                             }
                             let over = quick && outcomes.iter().any(|o| !o.passed);
                             b.done.extend(outcomes);
