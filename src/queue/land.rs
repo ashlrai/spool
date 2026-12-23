@@ -257,7 +257,8 @@ pub(super) fn run(queue: &Queue, pool: &Pool, opts: Options) -> Result<Value> {
     fs::create_dir_all(&dir)?;
     let dir = dir.canonicalize()?;
     let _guard = lock(&dir.join("lock")).context("jobs are landing on this branch already")?;
-    let tree = Tree::open(dir.join("tree"), repo, &opts.branch, &base, false)?;
+    let mut tree = Tree::open(dir.join("tree"), repo, &opts.branch, &base, false)?;
+    tree.hosts = crate::fleet::checkers(pool);
     let answer = land(queue, pool, &tree, &base, &jobs, left_out);
     // Git keeps you from a branch that another worktree has checked out.
     let dir = tree.dir.to_str().context("expected a UTF-8 path")?;

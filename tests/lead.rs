@@ -65,6 +65,15 @@ if mode == 'talk':
         tell(text=said[said.index('approved'):])
         rows = [dict(model='claude-opus-5-6', input=1000, output=2000), dict(model=(root/'go').read_text() or None, output=5)]
         tell(used=[row for row in rows if row['model']])
+if mode.startswith('ask '):
+    # So often it asks the map first. Then it answers, or its plan is used up.
+    asked = [line for line in (root/'calls').read_text().split() if line == key]
+    (root/f'{key}.input{len(asked)}').write_bytes(raw)
+    if len(asked) <= int(mode.split()[1]):
+        body = dict(ask=['jobs --failed --since 1h', 'account:paid', 'the weather'])
+    elif 'stop' in mode:
+        print('{"version":1,"status":"quota_paused"}')
+        sys.exit(75)
 if mode == 'malformed':
     body.update(command='PRIVATE_COMMAND')
 print(json.dumps(dict(brief='PRIVATE_BRIEF', edits={'answer.json':json.dumps(body)})))
@@ -323,6 +332,114 @@ fn the_leader_is_told_how_each_worker_is_paid_and_who_is_idle() {
         1
     );
     assert!(!raw.contains("private_path") && !raw.contains("private_host"));
+}
+
+/// With room for a conversation and for what the map says.
+fn roomy() -> Fixture {
+    let mut f = Fixture::new();
+    for id in ["primary", "next"] {
+        f.pool["resources"][id]["context_bytes"] = json!(128 * 1024);
+    }
+    f
+}
+
+#[test]
+fn a_leader_looks_up_what_it_does_not_know_before_it_answers() {
+    let f = roomy();
+    f.write("primary", "ask 1");
+    let result = f.cli(LEAD, TURN, 0);
+    assert_eq!(result["status"], "verified");
+    assert_eq!(result["answer"], "The approved reply.");
+    assert_eq!(
+        (&result["units"], &result["handoffs"]),
+        (&json!(2), &json!(0))
+    );
+    // In words for people. What nobody can look up is not in it.
+    let looked = result["looked"].as_array().unwrap();
+    assert_eq!(looked.len(), 2, "{looked:?}");
+    let first = f.read("primary.input1");
+    let goal = first["goal"].as_str().unwrap();
+    assert!(goal.contains("a list of 1 to 8 questions") && goal.contains("up to 3 times"));
+    assert_eq!(first["feedback"], "");
+    let second = f.read("primary.input2");
+    assert_eq!(second["goal"], first["goal"]);
+    assert_eq!(second["files"], first["files"]);
+    let told = second["feedback"].as_str().unwrap();
+    assert!(told.contains("You can 2 more times."), "{told}");
+    let facts: Value = serde_json::from_str(&told[told.find('[').unwrap()..]).unwrap();
+    let answers = facts[0]["answers"].as_array().unwrap();
+    assert_eq!(answers[0]["asked"], "jobs --failed --since 1h");
+    assert_eq!(answers[1]["things"][0]["id"], "account:paid");
+    assert!(answers[2]["error"].is_string() && answers[2]["says"].is_null());
+    assert!(!told.contains("PRIVATE_"), "{told}");
+    // Neither the trace nor a list shows more than the words for people.
+    let seen = String::from_utf8(f.command(&["trace", "turn"], "", 0).stdout).unwrap();
+    assert!(seen.contains("looked") && !seen.contains("account:paid"));
+    let history = f.cli(&["lead", "--history"], "", 0);
+    assert_eq!(history["turns"][0]["looked"], result["looked"]);
+    let before = f.calls();
+    assert_eq!(f.cli(RESUME, "", 0), result);
+    assert_eq!(f.calls(), before);
+}
+
+#[test]
+fn another_worker_goes_on_with_what_a_leader_looked_up() {
+    let f = roomy();
+    f.write("primary", "ask 1 stop");
+    let result = f.cli(LEAD, TURN, 0);
+    assert_eq!(
+        (&result["writer"], &result["handoffs"]),
+        (&json!("next"), &json!(1))
+    );
+    let told = f.read("primary.input2")["feedback"].clone();
+    assert!(told.as_str().unwrap().contains("account:paid"));
+    assert_eq!(f.read("next.input")["feedback"], told);
+}
+
+#[test]
+fn a_leader_that_only_asks_ends_after_three_rounds_and_within_its_budget() {
+    let f = roomy();
+    f.write("primary", "ask 9");
+    let result = f.cli(LEAD, TURN, 1);
+    assert_eq!(
+        (&result["status"], &result["units"]),
+        (&json!("failed"), &json!(4))
+    );
+    let last = f.read("primary.input4")["feedback"].to_string();
+    assert!(last.contains("Answer now. You cannot ask again."), "{last}");
+    let args = [
+        "lead",
+        "--id",
+        "two",
+        "--resource",
+        "primary",
+        "--budget",
+        "2",
+    ];
+    let args = [&args[..], &["--all-in", "--live"]].concat();
+    assert_eq!(f.cli(&args, TURN, 1)["units"], 2);
+    // One without room for it, or without a second call, is not told of the map.
+    f.write("primary", "normal");
+    let args = [
+        "lead",
+        "--id",
+        "one",
+        "--resource",
+        "primary",
+        "--budget",
+        "1",
+    ];
+    f.cli(&[&args[..], &["--all-in", "--live"]].concat(), TURN, 0);
+    let f_small = Fixture::new();
+    f_small.cli(LEAD, TURN, 0);
+    for f in [&f, &f_small] {
+        assert!(
+            !f.read("primary.input")["goal"]
+                .as_str()
+                .unwrap()
+                .contains("questions")
+        );
+    }
 }
 
 #[test]

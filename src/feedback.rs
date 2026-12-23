@@ -96,6 +96,13 @@ impl Feedback {
             edited.all(|path| m.writable.contains(path)),
             "invalid proposal checkpoint"
         );
+        if !rec.looked.is_empty() {
+            let told = crate::lead::told(m, rec);
+            return Ok(Self {
+                reader: told.clone(),
+                writer: told,
+            });
+        }
         let (prior, previous) = last.map_or((0, None), |(n, reply)| (n, Some(&reply.edits)));
         let ids = rec.hint_ids.get(&prior).map_or(&[][..], Vec::as_slice);
         if m.verify_hints.is_empty() {

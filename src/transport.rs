@@ -3,8 +3,12 @@
 
 use crate::storage::Folder;
 use anyhow::{Context, Result, ensure};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
 
 #[cfg(unix)]
 mod unix;
@@ -183,6 +187,25 @@ impl Output {
         let (_, what) = CRASHES.iter().find(|(end, _)| Some(*end) == by)?;
         Some(what)
     }
+}
+
+/// Set once, in a Spool that works for another computer.
+static STOPPED: AtomicBool = AtomicBool::new(false);
+static LENT: OnceLock<Vec<(&str, PathBuf)>> = OnceLock::new();
+
+/// End every program that this one runs, and start none after them. Each leaves
+/// the way it does when its time is up.
+pub(crate) fn stop() {
+    STOPPED.store(true, Ordering::Relaxed);
+}
+
+fn stopped() -> bool {
+    STOPPED.load(Ordering::Relaxed)
+}
+
+/// Give all programs from now on these variables, such as another home folder.
+pub(crate) fn lend(variables: Vec<(&'static str, PathBuf)>) {
+    let _ = LENT.set(variables);
 }
 
 pub(crate) const SSH_ENV: [&str; 2] = ["HOME", "SSH_AUTH_SOCK"];
@@ -562,6 +585,7 @@ pub(crate) fn command(argv: &[String], cwd: &Path, pass_env: &[String]) -> Resul
             command.env(key, value);
         }
     }
+    command.envs(LENT.get().into_iter().flatten().map(|(k, v)| (k, v)));
     Ok(command)
 }
 

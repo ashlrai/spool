@@ -110,6 +110,11 @@ pub struct Pool {
     #[serde(default, skip_serializing, deserialize_with = "unique_map")]
     #[schemars(extend("propertyNames" = {"pattern":"^[A-Za-z0-9._][A-Za-z0-9._-]*$"}))]
     pub storage: Map<crate::storage::Cleaning>,
+    /// Other computers that may run checks of your projects, by their SSH alias.
+    // No job depends on it either.
+    #[serde(default, skip_serializing)]
+    #[schemars(extend("items" = {"type":"string","pattern":"^[A-Za-z0-9._][A-Za-z0-9._-]*$"}))]
+    pub checks: Vec<String>,
     /// Agents with a computer of their own, by their name in one word.
     // Spool starts none of them, so the fingerprint leaves them out too.
     #[serde(default, skip_serializing, deserialize_with = "unique_map")]
@@ -433,6 +438,13 @@ impl Pool {
             ensure!(
                 cleaning.valid(),
                 "a cache folder for {host} has to start with / or ~/ and name a folder below it"
+            );
+        }
+        for host in &self.checks {
+            let mut workers = self.resources.values();
+            ensure!(
+                workers.any(|r| r.host.as_ref() == Some(host)),
+                "checks names {host}, but no worker is there"
             );
         }
         for (name, teammate) in &self.teammates {

@@ -1621,7 +1621,7 @@ impl Factory {
 
 #[test]
 fn a_job_that_no_shift_goes_on_with_is_not_waited_for() {
-    for why in ["pool", "options"] {
+    for why in ["pool", "options", "held"] {
         let f = Factory::new();
         f.pass();
         let jobs = || -> Vec<_> {
@@ -1636,11 +1636,26 @@ fn a_job_that_no_shift_goes_on_with_is_not_waited_for() {
         if why == "pool" {
             f.new_pool(80);
         } else {
-            // So the queue leaves what a shift with other options began.
-            edit(&receipt, |job| {
-                job["status"] = json!("paused");
-                job["reason"] = json!("requires_original_mode");
-            });
+            // So the queue leaves what a shift with other options began, and what
+            // something stopped before its agent got it.
+            let (status, reason) = match why {
+                "options" => ("paused", "requires_original_mode"),
+                _ => ("held", "execution_error"),
+            };
+            let becomes = |status: &str, reason: &str| {
+                edit(&receipt, |job| {
+                    job["status"] = json!(status);
+                    job["reason"] = json!(reason);
+                });
+            };
+            if why == "held" {
+                // A person can still answer this one.
+                becomes("held", "asked");
+                f.pass();
+                let old: Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
+                assert_eq!(old["status"], "held");
+            }
+            becomes(status, reason);
         }
         assert_eq!(f.round()["landed"], 1, "{why}");
         assert_eq!(jobs().len(), 3, "the old job, a new one and its review");

@@ -45,6 +45,17 @@ and the number of lockfile entries skipped, such as local links or dependencies
 from other registries. A match means the version is affected, not that your code
 reaches the vulnerable behavior. The command does not change files or queue a repair.
 
+Add `--fixes` to look up the matched advisories. Each finding then includes a
+`fixes` entry for each advisory:
+
+- `reported`: OSV lists these fixed versions for the package. A version may be for
+  a different release line. Check that a candidate is available, clears the other
+  advisories and passes your project's tests before taking it.
+- `not_listed`: the advisory names no fixed npm version. This is not proof that
+  no fix exists. Until one is known, remove or replace the dependency and verify
+  that it is absent from the lockfile.
+- `unavailable`: the advisory could not be read or did not describe that package.
+
 ## Have it read for you
 
 ```sh
