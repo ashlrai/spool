@@ -221,20 +221,15 @@ pub(super) fn register(p: &Producer) -> Result<Value> {
 
 pub(in crate::queue) fn cancel(q: &Queue, id: &str) -> Result<Value> {
     let _edit = q.edit()?;
+    let file = path(q, id)?;
     ensure!(
-        path(q, id)?.symlink_metadata().is_ok(),
+        file.symlink_metadata().is_ok(),
         "there is no plan called {id}. `spool queue status` lists them"
     );
-    let mut t = match ticket(q, id) {
-        Ok(t) => t,
+    let Ok(mut t) = ticket(q, id) else {
         // A damaged registration publishes nothing, but a begun child could go on.
-        Err(_) if path(q, id)?.symlink_metadata().is_ok() => {
-            if cancel_children(q, id, 32)? {
-                close_open(q, id)?;
-            }
-            return Ok(json!({"version":1,"id":id,"status":State::Invalid}));
-        }
-        Err(e) => return Err(e),
+        retract(q, id, 32)?;
+        return Ok(json!({"version":1,"id":id,"status":State::Invalid}));
     };
     ensure!(
         t.active() || t.closed(),
@@ -242,13 +237,18 @@ pub(in crate::queue) fn cancel(q: &Queue, id: &str) -> Result<Value> {
     );
     if t.active() {
         t.progress.status = State::Cancelled;
-        save(&path(q, id)?, &t)?;
+        save(&file, &t)?;
     }
     // A crash after that save can leave children, so always finish them.
-    if cancel_children(q, id, t.checks)? {
+    retract(q, id, t.checks)?;
+    Ok(t.report())
+}
+
+fn retract(q: &Queue, id: &str, checks: usize) -> Result<()> {
+    if cancel_children(q, id, checks)? {
         close_open(q, id)?;
     }
-    Ok(t.report())
+    Ok(())
 }
 
 fn cancel_children(q: &Queue, id: &str, checks: usize) -> Result<bool> {
@@ -435,23 +435,17 @@ pub(in crate::queue) fn step(
     cancelled: &AtomicBool,
 ) -> Result<()> {
     let mut t = match ticket(q, id) {
-        Ok(t) => t,
+        Ok(t) if !t.closed() => t,
+        Ok(t) => {
+            let _edit = q.edit()?;
+            return retract(q, id, t.checks);
+        }
         Err(_) if path(q, id)?.symlink_metadata().is_ok() => {
             let _edit = q.edit()?;
-            if cancel_children(q, id, 32)? {
-                close_open(q, id)?;
-            }
-            return Ok(());
+            return retract(q, id, 32);
         }
         Err(e) => return Err(e),
     };
-    if t.closed() {
-        let _edit = q.edit()?;
-        if cancel_children(q, id, t.checks)? {
-            close_open(q, id)?;
-        }
-        return Ok(());
-    }
     if !t.ready(q) {
         return Ok(());
     }
