@@ -400,9 +400,7 @@ pub(in crate::queue) fn follow(
                     for target in 0..feed.template.targets.len() {
                         let job =
                             format!("find-{}", hash(&feed.template.snapshot(target)?.identity)?);
-                        if clean.contains(&job)
-                            && feed.scanner.clean.get(&target) != Some(&job)
-                        {
+                        if clean.contains(&job) && feed.scanner.clean.get(&target) != Some(&job) {
                             feed.scanner.clean.insert(target, job);
                             changed = true;
                         }
