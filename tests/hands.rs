@@ -204,6 +204,30 @@ fn a_request_that_is_too_long_gets_one_answer() {
 }
 
 #[test]
+fn the_newest_supported_protocol_version_is_accepted() {
+    let project = Project::new();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
+    let mut server = command
+        .current_dir(project.path())
+        .env("XDG_CONFIG_HOME", project.path().join("config"))
+        .args(["hands", "--worker", "maker", "serve"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let initialize = json!({"jsonrpc":"2.0","id":1,"method":"initialize",
+        "params":{"protocolVersion":"2026-07-28"}});
+    let mut input = server.stdin.take().unwrap();
+    writeln!(input, "{initialize}").unwrap();
+    drop(input);
+    let out = server.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let said = String::from_utf8(out.stdout).unwrap();
+    let said: Value = serde_json::from_str(&said).unwrap();
+    assert_eq!(said["result"]["protocolVersion"], "2026-07-28");
+}
+
+#[test]
 fn a_request_that_was_cancelled_before_its_turn_costs_nothing() {
     let project = Project::new();
     let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
