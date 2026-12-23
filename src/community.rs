@@ -312,6 +312,7 @@ fn export(job: String, pool: &Path, mission: Option<PathBuf>) -> Result<Packet> 
     let edits: Map<String> = if let Some(file) = mission {
         let file = file.canonicalize().ok();
         let file = file.context("cannot find the mission")?;
+        ensure!(file.is_file(), "expected a mission file");
         let (before, after) = patch::verified(&state, &file, &job)?;
         ensure!(
             before.len() == 1 && before.values().all(|v| v == "[]\n"),

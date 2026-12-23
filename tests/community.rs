@@ -860,3 +860,30 @@ fn demo_with_an_output_path_ending_in_a_slash_skips_the_offline_worker() {
     assert!(msg.contains("--out") && msg.contains("filename"), "{msg}");
     assert!(!root.join("PRIVATE new").exists());
 }
+
+#[test]
+fn export_refuses_a_directory_as_the_mission_without_leaking_paths() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let prep = cli(
+        root,
+        &["community", "prepare", "alias-1", "work", "--practice"],
+    );
+    let pool = prep["pool"].as_str().unwrap();
+    fs::create_dir(root.join("PRIVATE dir")).unwrap();
+    assert_eq!(
+        refusal(
+            root,
+            &[
+                "--pool",
+                pool,
+                "community",
+                "export",
+                "once",
+                "--mission",
+                "PRIVATE dir",
+            ]
+        ),
+        "expected a mission file"
+    );
+}
