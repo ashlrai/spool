@@ -30,7 +30,8 @@ def factory(folder):
         early=[dispatch("slow"), event("quota_paused"), event("joined", elapsed_ms=1000)],
         one=[dispatch("slow"), event("joined", elapsed_ms=50_000), event("check", passed=True)],
         two=[dispatch("slow"), event("worker_stopped"), event("joined", elapsed_ms=30_000), dispatch("quick"),
-             event("joined", elapsed_ms=9000), event("check", passed=False)])
+             event("joined", elapsed_ms=9000), event("check", passed=False),
+             dispatch("quick"), event("worker_stopped"), event("joined")])
     allow = dict(early=[], one=[], two=["quick", "idle"], three=["idle"])
     for n, (id, names) in enumerate(allow.items()):
         write(f".spool/queue/jobs/{id}/receipt.json", dict(

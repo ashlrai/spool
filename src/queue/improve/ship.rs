@@ -1,7 +1,7 @@
 //! The last stretch, with nobody in between: accepted changes go to GitHub as
 //! one pull request, are merged once its checks pass, and are released. A change
 //! that fails there is looked for, and left out.
-use super::{Change, Idea, Program, State, Tree, line, unlinked};
+use super::{Change, Idea, Program, State, Tree, line, look, unlinked};
 use crate::queue::tree::{Landing, ORDER, mentions};
 use crate::{accounts, checks, store, transport};
 use anyhow::{Context, Result, bail, ensure};
@@ -166,6 +166,10 @@ pub struct Delivery {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     in_vain: Option<String>,
     merged: u64,
+    /// Merged commits that wait until a judge has read what is new in them, and
+    /// what was wrong is repaired. The oldest comes first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    due: Vec<String>,
     /// A merged commit whose follow-up has not finished.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     then: Option<String>,
@@ -208,16 +212,21 @@ impl Delivery {
         };
         let before = |merge: &String| format!("{merge}^");
         // What is merged and not released yet still waits.
-        let from = match (&self.then, &self.last) {
+        let from = match (self.then.as_ref().or(self.due.first()), &self.last) {
             (None, _) => self.there.clone(),
             (Some(_), Some((last, _))) => last.clone(),
             (Some(first), None) => before(first),
         };
-        all["waits"] = titles(&from, "HEAD");
+        let (waits, sent) = std::thread::scope(|scope| {
+            let sent = self.last.as_ref();
+            let sent = sent.map(|(last, _)| scope.spawn(|| titles(&before(last), last)));
+            let waits = titles(&from, "HEAD");
+            (waits, sent.map(|sent| sent.join().expect("titles")))
+        });
+        all["waits"] = waits;
         if let Some((last, at)) = &self.last {
             let released = self.released.as_ref() == Some(last);
-            let titles = titles(&before(last), last);
-            all["last"] = json!({"titles":titles, "at":at, "released":released});
+            all["last"] = json!({"titles":sent, "at":at, "released":released});
         }
         all
     }
@@ -231,6 +240,8 @@ pub struct Watch {
     then: Option<(String, JoinHandle<Result<bool>>)>,
     /// A search on this computer, and what was sent when it began.
     here: Option<(String, JoinHandle<Result<Option<Search>>>)>,
+    /// All checks of what was sent, because none ran there.
+    all: Option<(String, JoinHandle<Result<bool>>)>,
     /// What was sent and failed, and its repair while that runs.
     mend: Option<(String, Option<Mending>)>,
 }
@@ -331,7 +342,7 @@ impl<'a> Hub<'a> {
         if self.ship.then.is_empty() {
             d.last = Some((commit.into(), store::now()));
         } else {
-            d.then = Some(commit.into());
+            d.due.push(commit.into());
         }
     }
 
@@ -340,7 +351,7 @@ impl<'a> Hub<'a> {
     pub fn call(dir: &Path, argv: &[&str], input: &[u8]) -> Result<transport::Output> {
         let mut full: Vec<String> = vec![];
         if accounts::covers(dir) {
-            let me = std::env::current_exe()?;
+            let me = crate::upkeep::program()?;
             full.push(me.to_str().context("expected a UTF-8 path")?.into());
             full.extend(["as".into(), "--".into()]);
         }
@@ -1087,15 +1098,25 @@ impl<'a> Hub<'a> {
         d.why = None;
         if checks.is_empty() && !d.unchecked {
             // Nobody has looked at all of it yet, so that happens here first.
-            let tree = &Tree {
+            let tree = Tree {
                 elsewhere: false,
                 ..self.tree.clone()
             };
-            if head != d.commit || !tree.failing(head, &[])?.is_empty() {
-                Hub { tree, ..*self }.send(d)?;
-                return Ok(None);
+            if head != d.commit {
+                Hub {
+                    tree: &tree,
+                    ..*self
+                }
+                .send(d)?;
+            } else {
+                d.why = Some("GitHub ran no check, so all of them run here first".into());
+                watch.all.get_or_insert_with(|| {
+                    let sent = d.commit.clone();
+                    let run = move || Ok(tree.failing(&sent, &[])?.is_empty());
+                    (d.commit.clone(), std::thread::spawn(run))
+                });
             }
-            d.unchecked = true;
+            return Ok(None);
         }
         // Only the exact commit whose checks were read here.
         self.text(
@@ -1113,6 +1134,16 @@ impl<'a> Hub<'a> {
         // Mostly it is merged by now. If not, the next look will tell.
         _ = view().and_then(|now| self.merged(d, &now));
         Ok(None)
+    }
+
+    /// Whether a judge has read every change in this commit, and what was wrong
+    /// with one is repaired in it too.
+    fn sound(&self, commit: &str) -> Result<bool> {
+        let all = self.tree.text(&["rev-list", commit])?;
+        let all: BTreeSet<_> = all.lines().collect();
+        let within = |c: &&Change| c.commit.as_deref().is_some_and(|c| all.contains(c));
+        let log: Vec<_> = self.log.iter().filter(within).cloned().collect();
+        Ok(!log.iter().any(|c| c.unread() || look::faulty(&log, c)))
     }
 
     /// A clean copy of what was merged, for the follow-up to run in.
@@ -1161,6 +1192,28 @@ fn ended(d: &mut Delivery, dir: &Path, watch: &mut Watch) {
     }
 }
 
+/// Take in whether all checks passed here, waiting for them if they still run.
+fn tried(d: &mut Delivery, watch: &mut Watch) {
+    let Some((sent, run)) = watch.all.take() else {
+        return;
+    };
+    watch.next = None;
+    let passed = run.join();
+    if sent != d.commit || d.stage != Stage::Checking {
+        return;
+    }
+    match passed {
+        Ok(Ok(true)) => d.unchecked = true,
+        // It goes out once more, without what fails.
+        Ok(Ok(false)) => d.commit.clear(),
+        Ok(Err(error)) => {
+            d.why = Some(line(&error.to_string(), 400));
+            watch.next = Some(Instant::now() + RETRY);
+        }
+        Err(_) => watch.next = Some(Instant::now() + RETRY),
+    }
+}
+
 /// Take in what a search here found, waiting for it if it still runs.
 fn found(d: &mut Delivery, watch: &mut Watch) {
     if let Some((sent, run)) = watch.here.take()
@@ -1182,6 +1235,7 @@ pub fn checked(program: &Program, progress: &super::Progress) -> bool {
 pub fn finish(dir: &Path, progress: &mut super::Progress, watch: &mut Watch) {
     ended(&mut progress.delivery, dir, watch);
     found(&mut progress.delivery, watch);
+    tried(&mut progress.delivery, watch);
     // The next run repairs it again.
     if let Some((_, Some(run))) = watch.mend.take() {
         let _ = run.join();
@@ -1222,6 +1276,9 @@ pub fn step(
         .is_some_and(|(_, run)| run.is_finished())
     {
         found(&mut d, watch);
+    }
+    if watch.all.as_ref().is_some_and(|(_, run)| run.is_finished()) {
+        tried(&mut d, watch);
     }
     let mended = |(_, run): &(String, Option<Mending>)| {
         let run = run.as_ref();
@@ -1305,6 +1362,14 @@ pub fn step(
                 d.why = Some(line(&error.to_string(), 400));
                 watch.next = Some(Instant::now() + RETRY);
             }
+        }
+    }
+    if !d.due.is_empty() {
+        // The newest one has all that the others have.
+        let sound = |commit: &String| hub.sound(commit).unwrap_or(false);
+        if let Some(last) = d.due.iter().rposition(sound) {
+            d.then = d.due.drain(..=last).next_back();
+            watch.next = None;
         }
     }
     if matches!(d.stage, Stage::Idle | Stage::Closed) {

@@ -3,7 +3,7 @@ import names from './labels.json' with { type:'json' }
 import type { ExecutionTarget, Job, Page, Reading, Snapshot, Uses, Worker } from './types'
 
 // The item in the menu bar reads the same files, so both use the same names.
-/** What the agents are called that `--connect` takes with nothing but a project. */
+/** What the agents of the table are called. Those with workers of our own are in labels.json. */
 export const connectable=Object.fromEntries(agents.flatMap(a=>'kind' in a?[[a.id,a.name]]:[])) as Record<string,string>
 const {meters:labels,...own}: Record<string,Record<string,string>> = names
 const providers={...own.workers,...connectable}

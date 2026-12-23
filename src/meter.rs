@@ -39,7 +39,7 @@ pub struct Collector {
     env: Vec<String>,
     #[schemars(length(min = 1))]
     #[schemars(extend("uniqueItems" = true))]
-    windows: Vec<String>,
+    pub windows: Vec<String>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -784,6 +784,10 @@ pub fn configure(pool: &mut Pool, script: &Path, names: &[String]) -> Result<()>
                 map("weekly", "google-week");
                 command.extend(["--group".into(), "Gemini Models".into()]);
             }
+            "muse" => {
+                map("window", "muse-short");
+                map("weekly", "muse-week");
+            }
             "claude" => {
                 if matches!(source.as_str(), "claude" | "claude-cli-dual") {
                     map("five_hour", "claude-short");
@@ -833,7 +837,7 @@ pub fn configure(pool: &mut Pool, script: &Path, names: &[String]) -> Result<()>
                 windows.push("fable".into());
             }
         }
-        if claude_cli || matches!(provider, "codex" | "agy" | "glm") {
+        if claude_cli || matches!(provider, "codex" | "agy" | "glm" | "muse") {
             pool.collectors.insert(
                 provider.into(),
                 Collector {

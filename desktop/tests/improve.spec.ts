@@ -180,6 +180,8 @@ test('delivery follows the record from a pull request through a release',async({
   save({stage:'closed',...sent,why:'Closed on GitHub without merging.'})
   await says('Checks','Closed')
   await expect(holds).toContainText('without merging. The next change that lands opens a new pull request')
+  save({stage:'idle',at:1700086400,commit,asked:0,merged:1,due:[released]})
+  await says('Released','The next one waits for a review')
   save({stage:'idle',at:1700086400,commit,asked:0,merged:1,then:released})
   await says('Checks','Passed')
   await expect(holds).not.toContainText('Nothing goes out')
