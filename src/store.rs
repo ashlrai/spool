@@ -1,5 +1,6 @@
 //! One authority per pool directory. Hold the ledger lock only while reserving
 //! or releasing slots. Leave ambiguous reservations charged across crashes.
+use crate::models::name;
 use crate::spec::*;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -774,10 +775,18 @@ impl Record {
     pub(crate) fn open_call(&self) -> Option<Value> {
         let call = self.events.last().filter(|e| e["event"] == "dispatch")?;
         let detail = &call["detail"];
-        Some(json!({
+        let mut open = json!({
             "workers":detail["workers"], "role":detail["role"],
             "step":detail["step"], "at":call["at"]
-        }))
+        });
+        let ids = detail["workers"].as_array().into_iter().flatten();
+        let uses: Map<_> = ids
+            .filter_map(|id| Some((id.as_str()?.to_owned(), name::sent(detail, id.as_str()?)?)))
+            .collect();
+        if !uses.is_empty() {
+            open["uses"] = json!(uses);
+        }
+        Some(open)
     }
 
     /// Which event sent the last call, if nobody knows how it ended.
@@ -904,6 +913,16 @@ impl Record {
             .filter(|e| e["event"] == "handoff")
             .count();
         (writer, handoffs as u64)
+    }
+
+    /// What this writer worked with when it answered last. Its worker can have moved on
+    /// to another model since, and one call can get another one than the next.
+    pub(crate) fn worked_with(&self, writer: &str) -> Option<name::Use> {
+        let own = |e: &&Value| {
+            e["detail"]["role"] == "writer" && e["detail"]["worker"].as_str() == Some(writer)
+        };
+        let mut said = self.events.iter().rev().filter(own);
+        said.find_map(|e| name::used(&e["detail"]))
     }
 
     fn metadata(&self, dir: &Path) -> Value {

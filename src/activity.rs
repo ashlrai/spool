@@ -134,8 +134,8 @@ fn why(kind: &str, detail: &Value) -> Option<String> {
     Some(words.to_owned())
 }
 
-fn uses(detail: &Value) -> Option<String> {
-    Some(name::noted(detail)?["words"].as_str()?.to_owned())
+fn words(uses: Option<Value>) -> Option<String> {
+    Some(uses?["words"].as_str()?.to_owned())
 }
 
 pub(crate) fn calls(record: &Record, dir: &Path, alive: bool) -> (Vec<Call>, Vec<Mark>) {
@@ -203,7 +203,7 @@ pub(crate) fn calls(record: &Record, dir: &Path, alive: bool) -> (Vec<Call>, Vec
                         },
                         worker: id.into(),
                         role: text("role").unwrap_or_default(),
-                        uses: uses(picked),
+                        uses: words(name::sent(detail, id)),
                         way: name::way(id, picked),
                         step,
                         start: at,
