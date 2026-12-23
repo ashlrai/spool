@@ -121,9 +121,10 @@ class Desk(unittest.TestCase):
         (self.kept / name).write_text(text.replace("PYTHON", sys.executable))
         (self.kept / name).chmod(0o755)
 
-    def worker(self, *words, do="", program=("agent",), provider="acp", keep=".agent", **request):
+    def worker(self, *words, do="", program=("agent",), provider="acp", keep=".agent", apps=None, **request):
         env = dict(HOME=str(self.home), PATH=f"{self.kept}:{os.environ['PATH']}", LC_SPOOL_TRACE="1", RUSTFLAGS="-g",
-                   XAI_API_KEY="paid", GH_TOKEN="paid", DB_PASSWORD="paid", CLIENT_SECRET="paid")
+                   XAI_API_KEY="paid", GH_TOKEN="paid", DB_PASSWORD="paid", CLIENT_SECRET="paid",
+                   **({"SPOOL_APPS": json.dumps(apps)} if apps else {}))
         return subprocess.run(
             [sys.executable, "-I", WORKER, provider, "--allow-remote", "--project", self.repo, "--keep", keep, *words, "--", *program],
             input=json.dumps({**BASE, "goal": f"Fix it. DO:{do}\nEND", **request}), env=env, capture_output=True, text=True,
@@ -181,6 +182,27 @@ seen["wrote"] = [name for name, path in dict(
         self.assertEqual(self.seen["wrote"], ["copy", "scratch", "kept"])
         self.assertEqual((self.repo / "sum.py").read_text(), "old\n")
         self.assertEqual(sorted(path.name for path in self.home.iterdir()), [".agent", "repo"])
+
+    @unittest.skipUnless(os.environ.get("SPOOL_BIN"), "set SPOOL_BIN to ask the real program")
+    def test_it_asks_for_an_app_through_its_own_scratch_folder(self):
+        pool, shared = self.home / "pool.json", self.home / "shared"
+        pool.write_text(json.dumps(dict(
+            version=1, default="a", groups=dict(g=dict(slots=1, limit=9, billing="local")), actions=dict(a=dict(writer="w")),
+            resources=dict(w=dict(group="g", command=["x"], units=1, context_bytes=8192, apps=["build/Demo.app"])))))
+        apps = [os.path.realpath(os.environ["SPOOL_BIN"]), "--pool", str(pool), "hands", "--shared", str(shared), "--worker", "w"]
+        for provider, program in ("acp", ("agent",)), ("command", ("takes-a-task",)):
+            with self.subTest(provider):
+                code, reply = self.work("""
+import subprocess
+said = [subprocess.run([os.environ["TMPDIR"] + "/apps", *words], capture_output=True, text=True) for words in (["see", "Mail"], ["stop"])]
+pathlib.Path("new.py").write_text("".join(one.stderr for one in said))
+""", provider=provider, program=program, apps=apps)
+                self.assertEqual(code, 0)
+                self.assertIn('"Mail" is not one of your apps: Demo', reply["edits"]["new.py"])
+                self.assertIn("An agent can only see", reply["edits"]["new.py"])
+        # It was written down outside the fence, and nothing was stopped.
+        self.assertEqual((self.home / ".spool/hands.jsonl").read_text().count('"failed"'), 2)
+        self.assertFalse((shared / "hands.stop").exists())
 
     def test_it_allows_once_what_stays_in_the_copy(self):
         self.assertEqual(self.work(FIX + """

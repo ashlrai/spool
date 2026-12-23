@@ -26,9 +26,12 @@ Windows yet.
 
 3. Run `spool hands status`. It shows `"macos":"ready"` and who may use what.
 
-Claude Code and Codex get the tools when they [work in a copy of the
-project](providers.md#let-an-agent-use-its-own-tools). Grok and workers that
-only answer with text can't have them, and are refused if they have a list.
+Every agent that [works in a copy of the
+project](providers.md#let-an-agent-use-its-own-tools) can have them. Claude Code
+and Codex get them as tools. Grok and [any other
+agent](providers.md#use-any-other-agent) get a shell command that does the same.
+Workers that only answer with text can't have them, and are refused if they have a
+list.
 
 ## What an agent does with it
 
@@ -137,6 +140,12 @@ between the other events of a run. The last picture stays with the run as
 A worker with apps finds a command in the variable `SPOOL_APPS`, as a JSON list.
 Add `--in DIR` with the folder the agent works in, and then `serve` for an MCP
 server on stdin and stdout, or one of the tools above.
+
+A sandbox keeps an agent from the apps, and so do those of Grok and of any other
+agent. Then start `serve` outside of it with `--through FOLDER` as well, where
+`FOLDER` is empty and the agent can write in it. Inside, the same command with
+`--through FOLDER` and one of the tools passes on what the agent wants. The server
+ends when its stdin does.
 
 ## Where the ideas come from
 

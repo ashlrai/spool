@@ -44,7 +44,7 @@ pub fn select(approved: &Map<String>, stdout: &[u8]) -> Vec<String> {
 fn with_earlier(
     rec: &Record,
     prior: u8,
-    files: Option<&Map<String>>,
+    files: &Map<String>,
     edits: &Map<String>,
     mut writer: String,
     mut tell: impl FnMut(&[Value]) -> String,
@@ -73,7 +73,7 @@ fn with_earlier(
             fits
         };
         if !add(json!(reply.edits))
-            && let Some(diff) = files.and_then(|files| changed(files, &reply.edits))
+            && let Some(diff) = changed(files, &reply.edits)
         {
             add(json!(diff));
         }
@@ -94,12 +94,29 @@ pub struct Feedback {
     pub writer: String,
 }
 
+fn proposal_rejections(rec: &Record, step: u8) -> Vec<&str> {
+    let mut seen = BTreeSet::new();
+    rec.events
+        .iter()
+        .rev()
+        .filter(|event| event["event"] == "proposal_rejected")
+        .filter(|event| {
+            event["detail"]["step"]
+                .as_u64()
+                .is_some_and(|n| n == u64::from(step) || n == u64::from(step.saturating_sub(1)))
+        })
+        .filter_map(|event| event["detail"]["why"].as_str())
+        .filter(|reason| !reason.trim().is_empty() && seen.insert(*reason))
+        .collect()
+}
+
 impl Feedback {
     /// `last` is the latest proposal that was checked, and its attempt.
     pub fn for_attempt(
         m: &Mission,
         files: &Map<String>,
         rec: &Record,
+        step: u8,
         last: Option<(u8, &Reply)>,
     ) -> Result<Self> {
         // A saved reply skips the check of a fresh one. Its edits must still
@@ -114,8 +131,16 @@ impl Feedback {
             rec.replies.iter().all(allowed),
             "invalid proposal checkpoint"
         );
+        let rejections = proposal_rejections(rec, step);
+        let plain = || {
+            if rejections.is_empty() {
+                String::new()
+            } else {
+                format!("Previous proposal rejected. {} ", rejections.join(" "))
+            }
+        };
         if !rec.looked.is_empty() {
-            let told = crate::lead::told(m, rec);
+            let told = plain() + &crate::lead::told(m, rec);
             return Ok(Self {
                 reader: told.clone(),
                 writer: told,
@@ -126,9 +151,12 @@ impl Feedback {
         if m.verify_hints.is_empty() {
             // Keep v1 writer feedback and old input digests compatible.
             // A reader has no need for another worker's full proposed files.
+            let plain = plain();
             return Ok(if let Some(edits) = previous {
                 let say = |what: &str| {
-                    format!("Previous proposal failed. Try a different edit. Previous edits{what}")
+                    format!(
+                        "{plain}Previous proposal failed. Try a different edit. Previous edits{what}"
+                    )
                 };
                 // Never cut. A part would look like the whole edit or all the files.
                 let fits = |what: String| Some(say(&what)).filter(|text| text.len() <= LIMIT);
@@ -138,22 +166,25 @@ impl Feedback {
                     .or_else(|| fits(format!(" as a diff:\n{}", changed(files, edits)?)))
                     .or_else(|| fits(format!("{long} Files edited: {names}")))
                     .unwrap_or_else(|| say(long));
-                let older = Some(files);
-                let writer = with_earlier(rec, prior, older, edits, writer.clone(), |earlier| {
+                let writer = with_earlier(rec, prior, files, edits, writer.clone(), |earlier| {
                     format!(
                         "{writer} Earlier edits that also failed: {}",
                         json!(earlier)
                     )
                 });
                 Self {
-                    reader: "Previous proposal failed. Try a different approach.".into(),
+                    reader: format!("{plain}Previous proposal failed. Try a different approach."),
                     writer,
                 }
             } else {
-                Self::default()
+                let told = plain.trim_end().to_string();
+                Self {
+                    reader: told.clone(),
+                    writer: told,
+                }
             });
         }
-        if prior == 0 && ids.is_empty() {
+        if prior == 0 && ids.is_empty() && rejections.is_empty() {
             return Ok(Self::default());
         }
         // Validate persisted IDs against the hash-bound mission on resume.
@@ -171,6 +202,9 @@ impl Feedback {
             "version":1, "stage":if prior == 0 {"baseline"} else {"retry"},
             "hints": hints(ids)?,
         });
+        if !rejections.is_empty() {
+            message["proposal_rejections"] = json!(rejections);
+        }
         // The engine does not check files again that it already turned down.
         let repeated = prior > 0
             && rec.events.iter().any(|e| {
@@ -184,7 +218,7 @@ impl Feedback {
                 "The previous proposal was not checked because it repeats a version \
                  that was already turned down. Try a different approach."
             );
-        } else if ids.is_empty() {
+        } else if prior > 0 && ids.is_empty() {
             message["message"] = json!(
                 "The checks rejected the previous proposal without naming a cause. \
                  Try a different approach."
@@ -211,15 +245,11 @@ impl Feedback {
                 (fuller.to_string().len() <= LIMIT).then_some(fuller)
             };
             let names = edits.keys().collect::<Vec<_>>();
-            let plan = rec.events.first();
-            let as_before = plan.is_some_and(|plan| plan["detail"]["as_before"] == true);
-            let diff = || changed(files, edits).filter(|_| !as_before);
             let mut told = fits("previous_edits", json!(edits))
-                .or_else(|| fits("previous_diff", json!(diff()?)))
+                .or_else(|| fits("previous_diff", json!(changed(files, edits)?)))
                 .or_else(|| fits("previous_edits_omitted", json!(names)))
                 .unwrap_or_else(|| message.clone());
-            let older = (!as_before).then_some(files);
-            writer = with_earlier(rec, prior, older, edits, told.to_string(), |earlier| {
+            writer = with_earlier(rec, prior, files, edits, told.to_string(), |earlier| {
                 told["earlier_edits"] = json!(earlier);
                 told.to_string()
             });

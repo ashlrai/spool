@@ -69,7 +69,7 @@ export function Home({app,left,panels,customize}:{app:App;left:number;panels:Pan
   const busy=running(s)||app.working||all.some(w=>w.job.away),loop=<Loop app={app} agents={agents} all={all}/>,out=<Summary app={app} left={left}/>
   const sections:Record<Panel,React.ReactNode>={
     map:agents.length>0&&<section aria-label="Fleet map"><div className="sectionHead"><h2>Fleet map</h2><More page="agents" app={app}/></div>
-      <FleetMap s={s} onPick={pick} onQueue={queue}/></section>,
+      <FleetMap s={s} outside={app.outside} onPick={pick} onQueue={queue}/></section>,
     allowances:<section><div className="sectionHead"><h2>Resource pool</h2><More page="usage" app={app}/></div>
       <SpoolRack s={s} now={app.now}/></section>,
     work:<section><div className="sectionHead"><h2>Recent work</h2><More page="queue" app={app}/></div><Results app={app}/></section>,
@@ -78,10 +78,10 @@ export function Home({app,left,panels,customize}:{app:App;left:number;panels:Pan
     <Standstill app={app}/>
     {asks(app).length?<Inbox app={app}>{loop}{out}</Inbox>:<div className="intro hero">
       <div><h1>{agents.length&&all.length?<><Count n={all.length}>{formatNum(all.length)}</Count> at work</>:headline(agents.length,all.length)}</h1>
-        {agents.length?<><Calm app={app}/><p>{where.filter(Boolean).join(' and ')}. <span>{working(agents,all.length)}.</span></p></>:
+        {agents.length?<><Calm app={app}>{out}</Calm><p>{where.filter(Boolean).join(' and ')}. <span>{working(agents,all.length)}.</span></p></>:
           <><p>Connect an account, or turn one on in Resources.</p>
-            <button className="btn primary" onClick={()=>app.open({type:'factory'})}>Connect an account</button></>}
-        {out}</div>
+            <button className="btn primary" onClick={()=>app.open({type:'factory'})}>Connect an account</button>
+            {out}</>}</div>
       {loop}
     </div>}
     {busy&&<WorkingNow app={app} all={all}/>}

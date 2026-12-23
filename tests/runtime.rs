@@ -964,13 +964,18 @@ fn positional_probe_cannot_report_readiness() {
 
 #[test]
 fn a_reply_that_cannot_be_used_stays_charged_and_says_why() {
-    let format = "it is not in the format of a reply";
-    let change = "it changes nothing, or a file it may not change";
+    let format = "The answer is not in the format of a reply.";
     for (reply, why) in [
         (r#" ["candidate",{"code":"new"},null]"#, format),
         (r#"{"brief":"x","edits":{"code":"new"},"more":1}"#, format),
-        (r#"{"brief":"x","edits":{"other":"new"}}"#, change),
-        (r#"{"brief":"x","edits":{}}"#, change),
+        (
+            r#"{"brief":"x","edits":{"other":"new"}}"#,
+            "The proposal edits a file that is not writable.",
+        ),
+        (
+            r#"{"brief":"x","edits":{}}"#,
+            "The proposal did not include any edits.",
+        ),
     ] {
         let mut p = Project::new();
         p.pool["resources"]["a"]["command"] = json!(["printf", "%s", reply]);

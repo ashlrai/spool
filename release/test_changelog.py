@@ -38,8 +38,14 @@ request = json.load(sys.stdin)
 files = request["files"]
 assert request["writable"] == ["entry.md"] and files["entry.md"] == "" and "## v" in files["before.md"], files
 commit = json.loads(files["changes.json"])[0]["commit"]
-# The first answer names a change that is not there. Only what the check says about it helps.
-known = "is one of changes.json" in str(request.get("feedback"))
+feedback = json.loads(request["feedback"]) if request["feedback"] else {}
+known = "is one of changes.json" in str(feedback)
+if not known and "proposal_rejections" not in feedback:
+    print(json.dumps({"version": 1, "status": "proposal_rejected"}))
+    sys.exit(66)
+if not known:
+    assert feedback["proposal_rejections"] == ["The worker did not return a usable proposal."]
+# An answer names a change that is not there until the check tells it otherwise.
 entry = "It starts sooner.\\n\\n### New\\n\\n- It starts sooner. [" + (commit if known else "0" * 8) + "]\\n"
 print(json.dumps({"brief": "Done.", "edits": {"entry.md": entry}}))
 """
@@ -158,6 +164,12 @@ class EngineTests(unittest.TestCase):
                                 break
                             threading.Event().wait(0.2)
                         self.assertEqual(entry, "It starts sooner.\n\n### New\n\n- It starts sooner. [11111111]\n")
+                        cli = [engine, "--pool", str(pool)]
+                        jobs = json.loads(subprocess.check_output(cli + ["queue", "status", "--all"]))["jobs"]
+                        run = next(job["run"] for job in jobs if job["id"].startswith("changelog-"))
+                        trace = subprocess.check_output(cli + ["trace", run, "--json"]).splitlines()
+                        event = next(event for event in map(json.loads, trace) if event["event"] == "proposal_rejected")
+                        self.assertEqual(event["detail"]["why"], "The worker did not return a usable proposal.")
                     finally:
                         subprocess.run([engine, "--pool", str(pool), "queue", "stop"], stdout=subprocess.DEVNULL)
 

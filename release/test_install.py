@@ -220,7 +220,7 @@ class UpdateTests(unittest.TestCase):
         self.assertFalse(self.calls)
         self.assertEqual(list(self.home.iterdir()), [])
 
-    def test_linux_host_requires_glibc_and_a_supported_cpu(self):
+    def test_linux_cli_accepts_supported_cpu_but_desktop_requires_glibc(self):
         with patch.object(updater.platform, "system", return_value="Linux"):
             for machine, expected in (("x86_64", updater.LINUX), ("AMD64", updater.LINUX),
                                       ("aarch64", updater.LINUX_ARM), ("arm64", updater.LINUX_ARM),
@@ -228,7 +228,8 @@ class UpdateTests(unittest.TestCase):
                 with self.subTest(machine=machine), patch.object(updater.platform, "machine", return_value=machine):
                     for libc in ("glibc", "musl", ""):
                         with patch.object(updater.platform, "libc_ver", return_value=(libc, "")):
-                            self.assertEqual(updater.host(), expected if libc == "glibc" else None)
+                            self.assertEqual(updater.host(), expected)
+                            self.assertEqual(updater.host("desktop"), expected if libc == "glibc" else None)
 
     def test_mac_reports_native_host_under_rosetta_and_fails_closed_on_unknowns(self):
         def query(name, result, size, _, __):

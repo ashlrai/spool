@@ -378,7 +378,10 @@ fn a_leader_probes_a_rested_worker_even_when_jobs_cannot_use_it() {
     let result = f.cli(&args, TURN, 0);
     assert_eq!(result["status"], "verified");
     assert_eq!(result["writer"], "primary");
-    assert_eq!(f.calls(), "primary.probe\nprimary.probe\nprimary\n");
+    assert_eq!(
+        f.calls().lines().collect::<Vec<_>>(),
+        ["primary.probe", "primary.probe", "primary"]
+    );
     assert_eq!(f.read(".spool/capacity.json")["rests"], Value::Null);
 }
 

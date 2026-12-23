@@ -157,6 +157,11 @@ The last command lists the questions since `pool.json` last changed and contacts
 nobody. A question that had to wait for capacity goes on with `spool lead --id ID
 --resume` and the same permissions.
 
+## Come from another tool
+
+You still talk to Claude Code, Codex or Grok yourself? The leader says so at the top, and one
+press lets it [go on where that chat is](outside.md#go-on-with-it-in-spool).
+
 ## What the leader sees
 
 - Your question and the history you gave.
@@ -193,8 +198,9 @@ It is one decision in the leader's own words, with what it would do and up to
 three choices, and never the raw text of the agent.
 
 If no leader could answer after three tries, the agent decides itself, as before.
-The person sees what the leader decided, with **Undo**. Undo asks the person the
-question and tells the job that the answer no longer holds.
+When nothing waits, Home says so in one line and shows what came out since the
+person left, with what the leader decided below it and **Undo**. Undo asks the
+person the question and tells the job that the answer no longer holds.
 
 An agent's process still answers nothing: `SPOOL_WORKER` cannot answer or reopen.
 

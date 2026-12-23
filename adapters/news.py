@@ -658,6 +658,7 @@ def npm_test_pin(clone, relative, before, name, fixed):
 
 def npm_repair_all(project):
     with npm_checkout(project) as (clone, relative):
+        base = repair_command(clone, ["git", "rev-parse", "HEAD"], capture=True).stdout.decode("ascii").strip()
         root = clone / relative
         before = npm_repair_files(root)
         manifest, lock = before
@@ -677,7 +678,8 @@ def npm_repair_all(project):
         findings = advisory_findings(versions, "npm")
         add_fix_evidence(findings, "npm")
         repairs = [npm_repair_cause(root, finding) for finding in findings]
-        return {"version": 1, "source": "osv", "checked": len(versions), "skipped": len(names) - len(versions),
+        return {"version": 1, "source": "osv", "base": base, "checked": len(versions),
+                "skipped": len(names) - len(versions),
                 "tested_repairs": sum(repair["status"] == "tested" for repair in repairs), "repairs": repairs}
 
 

@@ -66,6 +66,7 @@ function factory(){
         return state.gone?null:workspace
       case 'choose':return workspace
       case 'catalog':return {open:0,covered:0,challenges:[]}
+      case 'outside':return {on:false,sessions:[]}
       case 'menuBar':return true
       case 'companion':return false
       case 'history':return {turns:[],unreadable:0}
@@ -787,5 +788,5 @@ test('untrusted factories cannot inspect, qualify, maintain or clean machines',a
     await expect(page.getByRole('heading',{name,level:1})).toBeVisible()
     await expect(page.getByRole('main').getByRole('button',{name:'Review access'})).toBeVisible()
   }
-  expect(fixture.calls.filter(c=>!['bootstrap','catalog','snapshot'].includes(c.op))).toEqual([])
+  expect(fixture.calls.filter(c=>!['bootstrap','catalog','snapshot','outside'].includes(c.op))).toEqual([])
 })

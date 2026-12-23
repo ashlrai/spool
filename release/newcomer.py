@@ -35,6 +35,10 @@ SYSTEMS = {
     "Ubuntu 22.04 on Arm": ("sh", "ubuntu:22.04", DEBIAN),
     "Debian 12 on x64": ("sh", "debian:12", DEBIAN),
     "Debian 12 on Arm": ("sh", "debian:12", DEBIAN),
+    "Debian 11 on x64": ("sh", "debian:11", None),
+    "Debian 11 on Arm": ("sh", "debian:11", None),
+    "Alpine on x64": ("sh", "alpine:3.22", None),
+    "Alpine on Arm": ("sh", "alpine:3.22", None),
     "Fedora on x64": ("sh", "fedora:latest", None),
     "Fedora on Arm": ("sh", "fedora:latest", None),
     "AlmaLinux 9 on x64": ("sh", "almalinux:9", None),
@@ -56,7 +60,8 @@ WINDOWS = ("irm https://spool.ashlr.ai/install.ps1 | iex",
 
 # A bare image lacks what the README asks for, Git and Python, and some lack what
 # the line itself needs, curl and certificates. The images with dnf have those two.
-PREPARE = ("if command -v dnf; then dnf -y install git python3; else apt-get update && "
+PREPARE = ("if command -v apk; then apk add --no-cache ca-certificates curl git python3; "
+           "elif command -v dnf; then dnf -y install git python3; else apt-get update && "
            "apt-get install -y --no-install-recommends ca-certificates curl git python3; fi")
 
 LOOK = """
@@ -125,7 +130,7 @@ class Person:
         self.at = {"cwd": tempfile.mkdtemp(), "env": env}
         if image:
             # Nothing stops it. GitHub throws the whole computer away.
-            need("docker", "run", "--detach", "--name", "fresh", "--workdir", "/root", image, "sleep", "infinity")
+            need("docker", "run", "--detach", "--name", "fresh", "--workdir", "/root", image, "sleep", "2147483647")
             self.inside, self.python = ["docker", "exec", "fresh"], "python3"
             need(*self.inside, *self.shell, PREPARE)
         elif app == DEBIAN:
