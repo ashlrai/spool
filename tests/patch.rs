@@ -462,3 +462,14 @@ fn missing_or_truncated_records_say_how_to_continue() {
     fs::write(&path, original).unwrap();
     assert!(spool(root, "patch").status.success());
 }
+
+#[test]
+fn verified_reads_mission_inputs_only_once() {
+    let source = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/patch.rs"))
+        .unwrap();
+    let (_, body) = source.split_once("pub(crate) fn verified(").unwrap();
+    let (body, _) = body.split_once("\n/// The changed lines alone").unwrap();
+    assert_eq!(body.matches("inputs(").count(), 1);
+    let tmp = project();
+    assert!(spool(tmp.path(), "patch").status.success());
+}

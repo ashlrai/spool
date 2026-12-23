@@ -155,7 +155,6 @@ pub(crate) fn verified(
         tree_hash(&dir.join("candidate")).context(changed)? == hash(&after)?,
         changed
     );
-    inputs(mission_path, &rec.input_sha256)?;
     Ok((before, after))
 }
 
