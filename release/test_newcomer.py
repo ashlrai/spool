@@ -1,6 +1,7 @@
 """What a new person meets, and what the one issue about it says. Nothing here reaches GitHub."""
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -439,6 +440,43 @@ class PersonTests(unittest.TestCase):
                 failed = self.tried()
                 self.assertEqual(list(failed), ["app"])
                 self.assertIn(says, failed["app"])
+
+
+class LookTests(unittest.TestCase):
+    def test_a_checksum_is_made_from_pieces_not_a_copy_of_the_whole_file(self):
+        data = bytes(11 * 2**16 + 1)
+        with tempfile.TemporaryDirectory() as room:
+            path = Path(room) / "spool"
+            path.write_bytes(data)
+            sizes = []
+            real_open = open
+
+            class Counted:
+                def __init__(self, opened):
+                    self.opened = opened
+
+                def read(self, size=-1):
+                    sizes.append(size)
+                    return self.opened.read(size)
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    self.opened.close()
+
+            def opening(file, mode="r", *args, **kwargs):
+                opened = real_open(file, mode, *args, **kwargs)
+                return Counted(opened) if str(file) == str(path) and mode == "rb" else opened
+
+            out = io.StringIO()
+            with patch("builtins.open", opening), patch.object(sys, "argv", ["look", str(path)]), \
+                    contextlib.redirect_stdout(out):
+                exec(newcomer.LOOK, {})
+            told = json.loads(out.getvalue())
+        self.assertEqual(told[2], hashlib.sha256(data).hexdigest())
+        self.assertGreater(len(data), 10 * 2**16)
+        self.assertEqual([size for size in sizes if not 0 < size <= 2**16], [])
 
 
 class WorkflowTests(unittest.TestCase):

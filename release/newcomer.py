@@ -71,8 +71,11 @@ LOOK = """
 import hashlib, json, os, sys
 path = os.path.expandvars(os.path.expanduser(sys.argv[1]))
 if os.path.exists(path):
+    digest = hashlib.sha256()
     with open(path, "rb") as file:
-        print(json.dumps([path, os.stat(path).st_mtime_ns, hashlib.sha256(file.read()).hexdigest()]))
+        for piece in iter(lambda: file.read(2**16), b""):
+            digest.update(piece)
+    print(json.dumps([path, os.stat(path).st_mtime_ns, digest.hexdigest()]))
 """
 
 STEPS = {
