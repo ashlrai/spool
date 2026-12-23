@@ -87,10 +87,8 @@ def fetch(connections=None):
         try:
             raw = response.read(MAX_BYTES + 1)
         except http.client.IncompleteRead:
-            raise QuotaError(
-                "The quota response was cut short. Check your connection and try again."
-            )
-        if size is not None and len(raw) != size:
+            raw = None
+        if raw is None or (size is not None and len(raw) != size):
             # A bounded read returns early without an error when the server hangs up.
             raise QuotaError(
                 "The quota response was cut short. Check your connection and try again."
