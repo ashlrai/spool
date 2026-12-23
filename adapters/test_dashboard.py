@@ -131,6 +131,9 @@ class Dashboard(unittest.TestCase):
 
         for source, *mappings in (
             ("claude", "This week"),
+            ("claude", "=main"),
+            ("claude", " =main"),
+            ("claude", "This week\n=main"),
             ("claude", "This week=bad name"),
             ("claude", "This week=main", "This week=other"),
             ("claude", "This week=main", "24-hour limit=main"),
