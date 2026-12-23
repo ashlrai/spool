@@ -87,20 +87,18 @@ mod spec {
         pub probe: bool,
         pub capabilities: Vec<String>,
         pub windows: Vec<String>,
-        pub follow: Option<Follow>,
+    }
+
+    impl Resource {
+        pub fn argument(&self, after: impl Fn(&str) -> bool) -> Option<&str> {
+            let at = self.command.iter().position(|a| after(a))?;
+            self.command.get(at + 1).map(String::as_str)
+        }
     }
 
     #[derive(Serialize)]
     pub struct Target {
         pub provider: String,
-    }
-
-    pub struct Follow {
-        pub active: Option<Active>,
-    }
-
-    pub struct Active {
-        pub model: String,
     }
 
     pub fn hash(_: &Pool) -> anyhow::Result<String> {

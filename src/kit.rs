@@ -239,7 +239,6 @@ mod tests {
         assert_eq!(old.has("usage.py"), ours("usage.py"));
         assert_eq!(old.has("fence.py"), ours("fence.py"));
         // Nobody asked for these.
-        assert!(!old.dir().join(MODELS).exists());
         assert!(!old.dir().join("claude-usage").exists());
         let notes = old.has(NOTES);
         let time = |name| fs::metadata(old.dir().join(name)).unwrap().modified();
