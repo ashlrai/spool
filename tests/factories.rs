@@ -407,3 +407,27 @@ fn a_blank_name_written_down_falls_back_to_the_folder() {
         assert_eq!(here.list()[0]["name"], "steady");
     }
 }
+
+#[test]
+fn a_record_whose_name_is_not_text_keeps_its_pool() {
+    let here = Computer::new();
+    let dir = here.factory("steady");
+    here.run(&dir, &["factories"]);
+    let record = fs::read_dir(here.path("config/spool/factories"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let pool = dir.join("pool.json");
+    fs::write(&record, json!({"pool": pool, "name": 7}).to_string()).unwrap();
+
+    let list = here.list();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["name"], "steady");
+    assert_eq!(list[0]["pool"], json!(pool));
+    assert_eq!(here.records(), 1);
+    let text = fs::read_to_string(record).unwrap();
+    assert!(!text.contains("\"name\":7"), "{text}");
+    assert!(!text.contains("\"name\": 7"), "{text}");
+}

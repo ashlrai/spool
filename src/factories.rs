@@ -120,6 +120,20 @@ pub(crate) fn known(here: Option<&Path>) -> Vec<Factory> {
     list(here, true)
 }
 
+/// The pool of a record whose name is not text.
+fn pool_kept(file: &Path) -> Option<Factory> {
+    let text = fs::read_to_string(file).ok()?;
+    if serde_json::from_str::<Factory>(&text).is_ok() {
+        return None;
+    }
+    let value: Value = serde_json::from_str(&text).ok()?;
+    let pool = PathBuf::from(value.get("pool")?.as_str()?);
+    if pool.as_os_str().is_empty() {
+        return None;
+    }
+    Some(Factory { pool, name: None })
+}
+
 fn list(here: Option<&Path>, check: bool) -> Vec<Factory> {
     let files = home().and_then(|dir| Ok(fs::read_dir(dir.join("factories"))?));
     let mut all: Vec<Factory> = files
@@ -130,11 +144,17 @@ fn list(here: Option<&Path>, check: bool) -> Vec<Factory> {
             if file.extension().and_then(|ext| ext.to_str()) != Some("json") {
                 return None;
             }
-            let Ok(mut one) = read::<Factory>(&file) else {
-                if check {
-                    let _ = fs::remove_file(file);
-                }
-                return None;
+            let (mut one, repair) = match read::<Factory>(&file) {
+                Ok(one) => (one, false),
+                Err(_) => match pool_kept(&file) {
+                    Some(one) => (one, true),
+                    None => {
+                        if check {
+                            let _ = fs::remove_file(&file);
+                        }
+                        return None;
+                    }
+                },
             };
             one.name = one
                 .name
@@ -146,6 +166,9 @@ fn list(here: Option<&Path>, check: bool) -> Vec<Factory> {
             if check && one.pool.try_exists().is_ok_and(|there| !there) {
                 let _ = fs::remove_file(file);
                 return None;
+            }
+            if repair && check {
+                let _ = write(&file, &one.pool, one.name.clone());
             }
             Some(one)
         })
