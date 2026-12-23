@@ -33,6 +33,7 @@ esac
 // The peer runs Linux, which may refuse to ignore the lid, or to block sleep.
 const INHIBIT: &str = r#"#!/bin/sh
 echo "$1" >> "$SPOOL_FAKE/asked"
+[ -e "$SPOOL_FAKE/lid-killed" ] && kill -9 $$
 case "$1" in *lid*) exit 1;; esac
 [ -e "$SPOOL_FAKE/strict" ] && exit 1
 while [ -e "$SPOOL_FAKE/gate" ]; do /bin/sleep 0.1; done
@@ -336,6 +337,23 @@ fn output_left_open_cannot_hide_why_a_holder_exited() {
         shift.awake()["hosts"]["studio"] != "starting"
     });
     assert_eq!(shift.awake()["hosts"]["studio"], "unsupported");
+    shift.finish(work);
+}
+
+#[test]
+fn a_killed_inhibit_is_not_reported_as_refused() {
+    let shift = Shift::new();
+    fs::write(shift.root().join("lid-killed"), "").unwrap();
+    let work = shift.work(&["--live"]);
+    shift.file("started");
+    shift.until("settled peer", || {
+        shift.awake()["hosts"]["studio"] != "starting"
+    });
+    assert_ne!(shift.awake()["hosts"]["studio"], "refused");
+    assert_eq!(
+        fs::read_to_string(shift.root().join("asked")).unwrap(),
+        "--what=idle:sleep:handle-lid-switch\n"
+    );
     shift.finish(work);
 }
 
