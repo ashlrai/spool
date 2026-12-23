@@ -401,10 +401,27 @@ class PublishTests(unittest.TestCase):
             else:
                 self.assertEqual(git(repo, *looked[1:]), found)
 
+    def test_a_mac_gets_the_disk_image_where_both_have_one(self):
+        macs = ("aarch64-apple-darwin", "x86_64-apple-darwin")
+        for with_image in ((), macs[:1], macs):
+            release = self.draft("v9.8.7", False)
+            release["assets"] = [asset for asset in release["assets"] if not asset["name"].endswith(".dmg")]
+            release["assets"] += [dict(name=name, size=7, browser_download_url=f"https://example.com/v9.8.7/{name}")
+                                  for name in (f"Spool-v9.8.7-{target}.dmg" for target in with_image)]
+            with patch.multiple(publish, ROOT=self.root, commit=lambda title, files, change: change()):
+                publish.website(release)
+            endings = {target: ending for target, (_, ending) in publish.PLATFORMS.items()}
+            if with_image == macs:
+                endings |= dict.fromkeys(macs, ".dmg")
+            self.assertEqual({target: app["url"] for target, app in self.site()["apps"].items()},
+                             {target: f"https://example.com/v9.8.7/Spool-v9.8.7-{target}{ending}"
+                              for target, ending in endings.items()})
+            self.assertEqual({self.site()["apps"][mac]["size"] == 7 for mac in macs}, {with_image == macs})
+
     def test_a_release_without_every_package_leaves_the_website_as_it_is(self):
         before = self.site()
         self.rows, self.tags = [self.draft("v9.8.7", False)], {"v9.8.7": NEW}
-        self.rows[0]["assets"] = [a for a in self.rows[0]["assets"] if not a["name"].endswith(".dmg")]
+        self.rows[0]["assets"].pop(1)
         with patch.multiple(publish, ROOT=self.root, commit=lambda title, files, change: change(),
                             checksums=self.sums):
             publish.formula(self.draft("v9.8.7", False))

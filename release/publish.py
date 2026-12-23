@@ -244,9 +244,13 @@ def formula(release):
 def website(release):
     """Lead the downloads of the website to this release. Until then the old ones work."""
     files = {asset["name"]: asset for asset in release["assets"]}
-    apps = {target: files.get(app_name(release["tag_name"], target)) for target in PLATFORMS}
+    apps = {target: files.get(names(release["tag_name"], target)[1]) for target in PLATFORMS}
     if None in apps.values():
         return None  # Somebody made it by hand.
+    # People get the disk image of a Mac app. The zip is for updates.
+    images = {target: files.get(app["name"].replace(".app.zip", ".dmg")) for target, app in apps.items()}
+    if None not in images.values():
+        apps = images
     text = json.dumps({
         "version": release["tag_name"][1:],
         "date": release["published_at"][:10],
