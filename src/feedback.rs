@@ -218,7 +218,7 @@ impl Feedback {
                 .or_else(|| fits("previous_diff", json!(diff()?)))
                 .or_else(|| fits("previous_edits_omitted", json!(names)))
                 .unwrap_or_else(|| message.clone());
-            let older = Some(files).filter(|_| !as_before);
+            let older = (!as_before).then_some(files);
             writer = with_earlier(rec, prior, older, edits, told.to_string(), |earlier| {
                 told["earlier_edits"] = json!(earlier);
                 told.to_string()
