@@ -77,7 +77,7 @@ const options=[
   ['agy','Google Antigravity','A Google plan'],
   ['grok','Grok','A Grok plan'],
   ['devin','Devin CLI','Pro or Max'],
-  ['glm','GLM Coding Plan','A Z.ai plan and its key'],
+  ['glm','GLM subscription','Your Z.ai plan, in Claude Code'],
   ['openai','OpenAI credits','A key. The credit is read from its page'],
   ['anthropic','Anthropic credits','A key. The credit is read from its page'],
 ]
