@@ -152,7 +152,9 @@ def inventory(included_only=False):
     path = os.pathsep.join(entries)
     env = {"HOME": home, "PATH": path, "LC_ALL": "en_US.UTF-8", "NO_COLOR": "1"}
     if os.name == "nt":
-        env.update(USERPROFILE=home, SYSTEMROOT=os.environ["SYSTEMROOT"])
+        systemroot = os.getenv("SYSTEMROOT")
+        require(systemroot and Path(systemroot).is_absolute())
+        env.update(USERPROFILE=home, SYSTEMROOT=systemroot)
     name = "devin.exe" if os.name == "nt" else "devin"
     binary = shutil.which(name, path=path)
     require(binary and Path(binary).is_absolute())
