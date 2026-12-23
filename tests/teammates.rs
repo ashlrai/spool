@@ -1,0 +1,245 @@
+//! Who has a computer of their own, and what they left where it can be seen. The
+//! `gh` here is made up and answers from a file, with ages in place of times.
+#![cfg(unix)]
+use serde_json::{Value, json};
+use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
+
+const GH: &str = r#"#!/usr/bin/env python3
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import json, sys
+root = Path(__file__).parent.parent
+with (root/"asked").open("a") as out:
+    out.write("\n".join(sys.argv[1:]) + "\n")
+if not (root/"answer").exists():
+    sys.exit(1)
+def dated(value):
+    if isinstance(value, list):
+        return [dated(v) for v in value]
+    if not isinstance(value, dict):
+        return value
+    at = lambda age: (datetime.now(timezone.utc) - timedelta(seconds=age)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return {k: at(v) if k in ("createdAt", "committedDate") else dated(v) for k, v in value.items()}
+print(json.dumps({"data": {"repository": dated(json.loads((root/"answer").read_text()))}}))
+"#;
+const MINUTE: i64 = 60;
+const DAY: i64 = 86400;
+
+struct Place {
+    dir: tempfile::TempDir,
+    pool: Value,
+}
+
+impl Place {
+    fn new(teammates: Value) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("bin")).unwrap();
+        fs::write(root.join("bin/gh"), GH).unwrap();
+        fs::set_permissions(root.join("bin/gh"), fs::Permissions::from_mode(0o700)).unwrap();
+        let pool = json!({"version":1,"default":"solo","teammates":teammates,
+            "groups":{"own":{"slots":1,"limit":9,"billing":"local"}},
+            "resources":{"one":{"group":"own","command":["true"],"units":1,"context_bytes":4096}},
+            "actions":{"solo":{"readers":[],"writer":"one"}}});
+        Self { dir, pool }
+    }
+
+    fn root(&self) -> &Path {
+        self.dir.path()
+    }
+
+    fn run(&self, args: &[&str]) -> Result<Value, String> {
+        let root = self.root();
+        fs::write(root.join("pool.json"), self.pool.to_string()).unwrap();
+        let path = format!(
+            "{}:{}",
+            root.join("bin").display(),
+            std::env::var("PATH").unwrap()
+        );
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .args(args)
+            .current_dir(root)
+            .env("HOME", root)
+            .env("PATH", path)
+            .output()
+            .unwrap();
+        match out.status.success() {
+            true => Ok(serde_json::from_slice(&out.stdout).unwrap()),
+            false => Err(String::from_utf8_lossy(&out.stderr).into_owned()),
+        }
+    }
+
+    fn look(&self, answer: &Value) -> Value {
+        fs::write(self.root().join("answer"), answer.to_string()).unwrap();
+        self.run(&["teammates", "--refresh"]).unwrap()["teammates"].take()
+    }
+}
+
+fn pull(number: u64, branch: &str, state: &str, pushed: i64) -> Value {
+    let commit = |age: i64, parents: u64| json!({"commit":{"committedDate":age,"parents":{"totalCount":parents}}});
+    json!({"number":number,"title":format!("Change {number}"),"url":format!("https://github.com/acme/app/pull/{number}"),
+        "state":state,"headRefName":branch,"isCrossRepository":false,"createdAt":pushed + 60,
+        "commits":{"nodes":[commit(pushed, 1), commit(0, 2)]},"comments":{"nodes":[]}})
+}
+
+fn issue(number: u64, said: &str, by: &str, age: i64) -> Value {
+    let url = format!("https://github.com/acme/app/issues/{number}");
+    json!({"number":number,"title":format!("Job {number}"),"url":url,"state":"OPEN",
+        "comments":{"nodes":[{"createdAt":age,"bodyText":said,"url":format!("{url}#said"),"authorAssociation":by}]}})
+}
+
+#[test]
+fn each_is_what_it_left_on_github() {
+    let at = |kind: &str| json!({"kind":kind,"project":"acme/app"});
+    let mut bots = at("grok-bot");
+    bots["branches"] = json!(["cursor", "ci"]);
+    let place = Place::new(
+        json!({"dot":at("chatgpt-dot"),"instinct":at("instinct"),"bots":bots,
+        "dev":at("devin-bot"),"duet":at("claude-duet"),"old":at("other")}),
+    );
+    // A line in the pool shows nothing by itself.
+    let before = place.run(&["teammates"]).unwrap();
+    assert_eq!(
+        before["teammates"]["dot"],
+        json!({"kind":"chatgpt-dot","name":"OpenAI Dot","mark":"chatgpt-dot","state":"unseen","open":[]})
+    );
+
+    let mut copy = pull(9, "duet/more", "OPEN", MINUTE);
+    copy["isCrossRepository"] = json!(true);
+    let branch = json!({"nodes":[{"name":"spool-12","target":{"committedDate":2 * DAY}}]});
+    let all = place.look(&json!({
+        "pullRequests":{"nodes":[pull(5, "dot/faster", "OPEN", 10 * MINUTE), pull(6, "ci/windows", "MERGED", 2 * DAY),
+            pull(7, "old/thing", "OPEN", 9 * DAY), copy]},
+        "issues":{"nodes":[issue(20, "Waiting for push access.\nMore about it. instinct", "OWNER", 5 * MINUTE),
+            issue(21, "Taking this. dev", "MEMBER", 30 * MINUTE), issue(22, "Taking this. duet", "NONE", MINUTE)]},
+        "b0":{"nodes":[]},"b1":{"nodes":[]},"b2":branch}));
+    let pick = |name: &str, key: &str| all[name][key].clone();
+    let states = ["dot", "instinct", "bots", "dev", "duet", "old"].map(|name| pick(name, "state"));
+    assert_eq!(
+        json!(states),
+        json!(["working", "waits", "free", "working", "unseen", "unseen"])
+    );
+    // The merge of somebody else a moment ago is nothing the dot did.
+    assert_eq!(pick("dot", "seen"), "Pushed to #5");
+    assert_eq!(pick("dot", "url"), "https://github.com/acme/app/pull/5");
+    assert_eq!(pick("dot", "open")[0]["title"], "Change 5");
+    assert_eq!(pick("instinct", "asks"), "Waiting for push access.");
+    assert_eq!(pick("bots", "seen"), "Pushed to #6");
+    assert_eq!(
+        (
+            pick("dev", "seen"),
+            pick("dev", "open")[0]["number"].clone()
+        ),
+        (json!("Took #21"), json!(21))
+    );
+    assert_eq!(pick("duet", "seen_at"), Value::Null);
+    assert!(
+        pick("old", "seen_at").is_u64(),
+        "when it was last seen is still said"
+    );
+    let asked = fs::read_to_string(place.root().join("asked")).unwrap();
+    assert_eq!(
+        asked.matches("graphql").count(),
+        1,
+        "one question for each project"
+    );
+    assert!(asked.contains("refs/heads/cursor/"));
+
+    // GitHub is away for a while. What was seen stays, and it says so.
+    fs::remove_file(place.root().join("answer")).unwrap();
+    let later = place.run(&["teammates", "--refresh"]).unwrap()["teammates"]["dot"].take();
+    assert_eq!(
+        (&later["state"], &later["seen"]),
+        (&json!("working"), &json!("Pushed to #5"))
+    );
+    assert!(later["failed"].as_str().unwrap().contains("gh auth status"));
+}
+
+#[test]
+fn the_signs_of_one_never_count_for_another() {
+    let mut place = Place::new(json!({"dot":{"kind":"chatgpt-dot","project":"acme/app"}}));
+    let seen = place.look(&json!({"pullRequests":{"nodes":[pull(5, "dot/a", "OPEN", MINUTE)]}}));
+    assert_eq!(seen["dot"]["state"], "working");
+    place.pool["teammates"]["dot"]["project"] = json!("acme/other");
+    let now = place.run(&["teammates"]).unwrap();
+    assert_eq!(now["teammates"]["dot"]["state"], "unseen");
+}
+
+#[test]
+fn a_file_of_its_own_is_a_sign_too_and_the_app_gets_it() {
+    let mut place = Place::new(json!({}));
+    let without = place.run(&["status"]).unwrap();
+    let file = place.root().join("outbox.md");
+    place.pool["teammates"] = json!({"duet":{"kind":"claude-duet","file":file}});
+    let state = |place: &Place| place.run(&["status", "--refresh"]).unwrap();
+    assert_eq!(state(&place)["teammates"]["duet"]["state"], "unseen");
+    fs::write(&file, "Done.").unwrap();
+    let with = state(&place);
+    let duet = &with["teammates"]["duet"];
+    assert_eq!(
+        (&duet["state"], &duet["seen"]),
+        (&json!("free"), &json!("Wrote in its file"))
+    );
+    assert!(
+        !place.root().join("asked").exists(),
+        "nothing of it is on GitHub"
+    );
+    // No job depends on who else is there.
+    assert_eq!(with["pool_sha256"], without["pool_sha256"]);
+}
+
+#[test]
+fn one_of_the_table_has_its_name_and_mark_and_any_other_brings_its_own() {
+    let project = "acme/app";
+    let place = Place::new(json!({
+        "dot":{"kind":"chatgpt-dot","project":project},
+        "helper":{"kind":"grok-bot","name":"Night shift","project":project},
+        "scout":{"kind":"my-own","name":"Scout","mark":"github","project":project},
+        "plain":{"kind":"my-own","project":project}
+    }));
+    let now = place.run(&["teammates"]).unwrap();
+    let of = |id: &str| {
+        (
+            now["teammates"][id]["name"].clone(),
+            now["teammates"][id]["mark"].clone(),
+        )
+    };
+    assert_eq!(of("dot"), (json!("OpenAI Dot"), json!("chatgpt-dot")));
+    assert_eq!(of("helper"), (json!("Night shift"), json!("grokbot")));
+    assert_eq!(of("scout"), (json!("Scout"), json!("github")));
+    assert_eq!(of("plain"), (Value::Null, Value::Null));
+}
+
+#[test]
+fn a_pool_says_where_each_can_be_seen() {
+    for (of, why) in [
+        (json!({"kind":"instinct"}), "needs a project or a file"),
+        (json!({"kind":"instinct","project":"app"}), "OWNER/REPO"),
+        (
+            json!({"kind":"instinct","project":"acme/a\"b"}),
+            "OWNER/REPO",
+        ),
+        (
+            json!({"kind":"instinct","project":"acme/app","branches":["a/b"]}),
+            "before the slash",
+        ),
+        (json!({"kind":"instinct","file":"outbox.md"}), "full path"),
+        (
+            json!({"kind":"mine","project":"acme/app","name":"Two\nlines"}),
+            "one line",
+        ),
+        (
+            json!({"kind":"mine","project":"acme/app","mark":"../logo"}),
+            "identifier",
+        ),
+        (
+            json!({"kind":"instinct","project":"acme/app","connected":true}),
+            "connected",
+        ),
+    ] {
+        let error = Place::new(json!({"one":of}))
+            .run(&["teammates"])
+            .unwrap_err();
+        assert!(error.contains(why), "{error}");
+    }
+}

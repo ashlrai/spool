@@ -1,0 +1,451 @@
+//! Agents that live on a computer of their own, such as a bot in a chat. Spool
+//! starts none of them, and nobody can ask them how they are. So it says only what
+//! they left themselves: a branch, a pull request, a signed comment or a file.
+use crate::{
+    agents,
+    queue::improve::{Hub, line},
+    show,
+    spec::{Map, Pool, identifier, read},
+    store::{now, save, saved},
+};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::mpsc::{RecvTimeoutError, Sender, channel},
+    thread,
+    time::{Duration, UNIX_EPOCH},
+};
+
+const EVERY: Duration = Duration::from_secs(300);
+const DAY: u64 = 86400;
+const WEEK: u64 = 7 * DAY;
+/// How a comment begins that takes an issue, and one that needs a person.
+const TAKES: &str = "taking this";
+const WAITS: &str = "waiting for";
+const FAILED: &str =
+    "GitHub did not answer. `gh auth status` says whether somebody is signed in there.";
+
+const QUERY: &str = "query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(first: 60, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes {
+      number title url state headRefName isCrossRepository createdAt
+      commits(last: 5) { nodes { commit { committedDate parents { totalCount } } } }
+      comments(last: 20) { nodes { createdAt bodyText url authorAssociation } } } }
+    issues(first: 40, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes {
+      number title url state
+      comments(last: 20) { nodes { createdAt bodyText url authorAssociation } } } }
+    BRANCHES
+  }
+}";
+
+/// One of them, as a pool names it. The key is its name in one word.
+#[derive(schemars::JsonSchema, Clone, Default, PartialEq, Deserialize, Serialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Teammate {
+    /// What it is: claude-duet, chatgpt-dot, instinct, grok-bot, devin-bot or another word.
+    #[schemars(regex(pattern = "^[A-Za-z0-9_-]{1,96}$"))]
+    pub kind: String,
+    /// What people read. Without this it is the name of its kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    /// Its picture, by the name of one in the catalog of the app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mark: Option<String>,
+    /// The repository on GitHub that it works on, as OWNER/REPO.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project: Option<String>,
+    /// What its branches there begin with, up to the first slash. Without this it is its name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    branches: Vec<String>,
+    /// The full path of a file that only it writes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    file: Option<PathBuf>,
+}
+
+impl Teammate {
+    pub fn validate(&self, name: &str) -> Result<()> {
+        identifier(name)?;
+        identifier(&self.kind)?;
+        self.mark.as_deref().map_or(Ok(()), identifier)?;
+        ensure!(
+            self.name
+                .as_ref()
+                .is_none_or(|n| line(n, 60) == *n && !n.is_empty()),
+            "the name of teammate {name} has to be one line of at most 60 letters"
+        );
+        // These go into a question to GitHub, so they hold nothing that could end a word.
+        let word = |s: &str| {
+            let plain = |b: u8| b.is_ascii_alphanumeric() || b"-_.".contains(&b);
+            (1..=100).contains(&s.len()) && s.bytes().all(plain)
+        };
+        let project = self.project.as_ref().map(|p| p.split_once('/'));
+        ensure!(
+            project.is_none_or(|p| p.is_some_and(|(owner, name)| word(owner) && word(name))),
+            "the project of teammate {name} has to be OWNER/REPO"
+        );
+        ensure!(
+            self.branches.iter().all(|b| word(b)),
+            "a branch of teammate {name} is only what stands before the slash"
+        );
+        ensure!(
+            self.file.as_ref().is_none_or(|f| f.is_absolute()),
+            "the file of teammate {name} has to be a full path"
+        );
+        ensure!(
+            self.project.is_some() || self.file.is_some(),
+            "teammate {name} needs a project or a file, where its work can be seen"
+        );
+        Ok(())
+    }
+
+    fn branches<'a>(&'a self, name: &'a String) -> &'a [String] {
+        match self.branches.is_empty() {
+            true => std::slice::from_ref(name),
+            false => &self.branches,
+        }
+    }
+}
+
+/// Something it did itself.
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct Sign {
+    at: u64,
+    what: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
+    /// What it waits for, in its own words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    asks: Option<String>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Seen {
+    /// Whose signs these are. They say nothing about one that is declared otherwise.
+    of: Teammate,
+    #[serde(default)]
+    last: Option<Sign>,
+    /// The pull requests and issues it works on.
+    #[serde(default)]
+    open: Vec<Value>,
+    #[serde(default)]
+    checked_at: Option<u64>,
+    #[serde(default)]
+    failed: Option<String>,
+}
+
+impl Seen {
+    fn heard(&mut self, signs: impl IntoIterator<Item = Sign>) {
+        let signs = signs.into_iter().chain(self.last.take());
+        // Whoever writes a commit chooses its time.
+        let signs = signs.map(|sign| Sign {
+            at: sign.at.min(now()),
+            ..sign
+        });
+        self.last = signs.max_by_key(|sign| sign.at);
+        self.checked_at = Some(now());
+        self.failed = None;
+    }
+
+    /// Verified is whoever left something in the last week. Nothing else counts.
+    fn state(&self, at: u64) -> &'static str {
+        let since = |age| self.last.as_ref().is_some_and(|sign| sign.at + age > at);
+        match &self.last {
+            _ if !since(WEEK) => "unseen",
+            Some(sign) if sign.asks.is_some() => "waits",
+            _ if !self.open.is_empty() && since(DAY) => "working",
+            _ => "free",
+        }
+    }
+}
+
+/// The seconds of a time as GitHub writes it, such as 2026-01-02T08:00:00Z.
+fn seconds(time: &Value) -> Option<u64> {
+    let part = |at: usize, long: usize| time.as_str()?.get(at..at + long)?.parse::<u64>().ok();
+    let (year, month, day) = (part(0, 4)?, part(5, 2)?, part(8, 2)?);
+    // A year that begins in March has its leap day at the end.
+    let (year, month) = match month {
+        3.. => (year, month - 3),
+        _ => (year.checked_sub(1)?, month + 9),
+    };
+    let days = year * 365 + year / 4 - year / 100 + year / 400 + (153 * month + 2) / 5 + day;
+    let days = days.checked_sub(719_469)?;
+    Some(days * DAY + part(11, 2)? * 3600 + part(14, 2)? * 60 + part(17, 2)?)
+}
+
+/// Whether a comment ends with this name, in a sentence or a line of its own.
+/// Many agents write with the account of their owner.
+fn signed(text: &str, name: &str) -> bool {
+    let text = text.trim_end().trim_end_matches('.');
+    let at = text.len().checked_sub(name.len());
+    let Some((before, end)) = at.and_then(|at| text.split_at_checked(at)) else {
+        return false;
+    };
+    let line = before.trim_end_matches([' ', '-', '–', '—']);
+    let apart = before.is_empty() || !before.ends_with(|c: char| c.is_alphanumeric() || c == '.');
+    end.eq_ignore_ascii_case(name)
+        && apart
+        && (line.is_empty() || line.ends_with(['.', '!', '?', ':', '\n']))
+}
+
+fn nodes(of: &Value) -> impl Iterator<Item = &Value> {
+    of["nodes"].as_array().into_iter().flatten()
+}
+
+fn ask(dir: &Path, project: &str, branches: &[&String]) -> Result<Value> {
+    let (owner, name) = project.split_once('/').context("project")?;
+    let refs = branches.iter().enumerate().map(|(n, branch)| {
+        format!("b{n}: refs(refPrefix: \"refs/heads/{branch}/\", first: 100) {{ nodes {{ name target {{ ... on Commit {{ committedDate }} }} }} }}\n")
+    });
+    let query = QUERY.replace("BRANCHES", &refs.collect::<String>());
+    let fields = [
+        format!("owner={owner}"),
+        format!("name={name}"),
+        format!("query={query}"),
+    ];
+    let mut argv = vec!["gh", "api", "graphql"];
+    argv.extend(fields.iter().flat_map(|field| ["-f", field]));
+    let out = Hub::call(dir, &argv, &[]).ok().filter(|out| out.success);
+    let said: Value = serde_json::from_slice(&out.context(FAILED)?.stdout).context(FAILED)?;
+    let found = &said["data"]["repository"];
+    ensure!(found.is_object(), FAILED);
+    Ok(found.clone())
+}
+
+/// What one of them left in a repository, and what it has open there.
+fn signs(found: &Value, project: &str, name: &String, of: &Teammate) -> (Vec<Sign>, Vec<Value>) {
+    let (mut signs, mut open) = (vec![], vec![]);
+    let mut sign = |at: &Value, what: String, url: &str, asks: Option<String>| {
+        signs.extend(seconds(at).map(|at| Sign {
+            at,
+            what,
+            url: Some(url.into()),
+            asks,
+        }));
+    };
+    let text = |row: &Value, key: &str| line(row[key].as_str().unwrap_or_default(), 160);
+    let work = |row: &Value| json!({"number":row["number"],"title":text(row, "title"),"url":text(row, "url")});
+    for branch in of.branches(name) {
+        for row in nodes(&found["branches"][branch]) {
+            let whole = format!("{branch}/{}", text(row, "name"));
+            let url = format!("https://github.com/{project}/tree/{whole}");
+            let at = &row["target"]["committedDate"];
+            sign(at, format!("Pushed to {whole}"), &url, None);
+        }
+    }
+    for pull in nodes(&found["pullRequests"]) {
+        // Anybody can call a branch in a copy of the project like this.
+        let head = pull["headRefName"].as_str().and_then(|h| h.split_once('/'));
+        let own = head.is_some_and(|(first, _)| of.branches(name).iter().any(|b| b == first));
+        if !own || pull["isCrossRepository"] != false {
+            continue;
+        }
+        let (number, url) = (&pull["number"], text(pull, "url"));
+        sign(&pull["createdAt"], format!("Opened #{number}"), &url, None);
+        // Others merge the newest code into it.
+        let single = |c: &&Value| c["commit"]["parents"]["totalCount"].as_u64() < Some(2);
+        if let Some(last) = nodes(&pull["commits"]).filter(single).last() {
+            let at = &last["commit"]["committedDate"];
+            sign(at, format!("Pushed to #{number}"), &url, None);
+        }
+        if pull["state"] == "OPEN" {
+            open.push(work(pull));
+        }
+    }
+    for (kind, row) in ["pullRequests", "issues"]
+        .iter()
+        .flat_map(|kind| nodes(&found[*kind]).map(move |row| (*kind, row)))
+    {
+        for comment in nodes(&row["comments"]) {
+            let said = comment["bodyText"].as_str().unwrap_or_default();
+            let trusted = comment["authorAssociation"].as_str();
+            let trusted = matches!(trusted, Some("OWNER" | "MEMBER" | "COLLABORATOR"));
+            if !trusted || !signed(said, name) {
+                continue;
+            }
+            let (at, number) = (&comment["createdAt"], &row["number"]);
+            let begins = |with: &str| {
+                let start = said.trim_start().get(..with.len());
+                start.is_some_and(|start| start.eq_ignore_ascii_case(with))
+            };
+            let what = if begins(TAKES) { "Took" } else { "Wrote in" };
+            let asks =
+                begins(WAITS).then(|| line(said.trim_start().lines().next().unwrap_or(""), 300));
+            sign(at, format!("{what} #{number}"), &text(comment, "url"), asks);
+            let lately = seconds(at).is_some_and(|at| at + DAY > now());
+            let work = work(row);
+            if kind == "issues"
+                && begins(TAKES)
+                && lately
+                && row["state"] == "OPEN"
+                && !open.contains(&work)
+            {
+                open.push(work);
+            }
+        }
+    }
+    (signs, open)
+}
+
+fn path(state: &Path) -> PathBuf {
+    state.join("teammates.json")
+}
+
+/// Look for what each of them did, and keep it.
+pub fn look(pool: &Pool, state: &Path) -> Result<()> {
+    if pool.teammates.is_empty() {
+        return Ok(());
+    }
+    // `gh` starts there.
+    fs::create_dir_all(state)?;
+    let mut all: Map<Seen> = read(&path(state)).unwrap_or_default();
+    all.retain(|name, seen| pool.teammates.get(name) == Some(&seen.of));
+    let mut projects = Map::<Vec<&String>>::new();
+    for (name, of) in &pool.teammates {
+        let seen = all.entry(name.clone()).or_insert_with(|| Seen {
+            of: of.clone(),
+            ..Seen::default()
+        });
+        if let Some(project) = &of.project {
+            projects.entry(project.clone()).or_default().push(name);
+        }
+        let written = of.file.as_ref().and_then(|file| saved(file));
+        let written = written.and_then(|at| at.duration_since(UNIX_EPOCH).ok());
+        if let Some(at) = written {
+            seen.heard([Sign {
+                at: at.as_secs(),
+                what: "Wrote in its file".into(),
+                ..Sign::default()
+            }]);
+        }
+    }
+    for (project, names) in projects {
+        let own = names.iter().flat_map(|n| pool.teammates[*n].branches(n));
+        let branches: Vec<_> = own.collect();
+        let mut found = ask(state, &project, &branches);
+        if let Ok(found) = &mut found {
+            for (n, branch) in branches.iter().enumerate() {
+                found["branches"][branch.as_str()] = found[format!("b{n}")].take();
+            }
+        }
+        for name in names {
+            let seen = all.get_mut(name).context("teammate")?;
+            match &found {
+                Ok(found) => {
+                    let (signs, open) = signs(found, &project, name, &pool.teammates[name]);
+                    seen.heard(signs);
+                    seen.open = open;
+                }
+                Err(error) => seen.failed = Some(error.to_string()),
+            }
+        }
+    }
+    save(&path(state), &all)
+}
+
+/// How each of them is, by its name.
+pub fn view(pool: &Pool, state: &Path, at: u64) -> Value {
+    let all: Map<Seen> = match pool.teammates.is_empty() {
+        true => Map::new(),
+        false => read(&path(state)).unwrap_or_default(),
+    };
+    let rows = pool.teammates.iter().map(|(name, of)| {
+        let none = Seen::default();
+        let seen = all.get(name).filter(|seen| seen.of == *of).unwrap_or(&none);
+        let last = seen.last.as_ref();
+        let known = agents::ALL.iter().find(|agent| agent.id == of.kind);
+        let row = json!({
+            "kind":of.kind,"name":of.name.as_ref().or(known.map(|k| &k.name)),
+            "mark":of.mark.as_ref().or(known.map(|k| &k.mark)),"state":seen.state(at),"seen_at":last.map(|l| l.at),"seen":last.map(|l| &l.what),
+            "url":last.and_then(|l| l.url.as_ref()),"asks":last.and_then(|l| l.asks.as_ref()),
+            "open":seen.open,"checked_at":seen.checked_at,"failed":seen.failed,
+        });
+        (name.clone(), row)
+    });
+    let mut rows = Value::Object(rows.collect());
+    show::trim(&mut rows);
+    rows
+}
+
+#[derive(clap::Args)]
+pub struct Options {
+    /// Look now. Otherwise this is what the queue saw in the last minutes.
+    #[arg(long)]
+    refresh: bool,
+}
+
+pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
+    if options.refresh {
+        look(pool, state)?;
+    }
+    Ok(json!({"teammates":view(pool, state, now())}))
+}
+
+/// Look now and then, until the answer of this is dropped.
+pub fn follow(pool: &Pool, state: &Path) -> Sender<()> {
+    let (stop, stopped) = channel();
+    if pool.teammates.is_empty() || crate::storage::trial(state) {
+        return stop;
+    }
+    let (pool, state) = (pool.clone(), state.to_owned());
+    thread::spawn(move || {
+        loop {
+            let _ = look(&pool, &state);
+            if stopped.recv_timeout(EVERY) != Err(RecvTimeoutError::Timeout) {
+                break;
+            }
+        }
+    });
+    stop
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_time_of_github_has_the_seconds_it_should_have() {
+        for (time, at) in [
+            ("1970-01-01T00:00:00Z", 0),
+            ("2000-02-29T12:00:00Z", 951_825_600),
+            ("2026-12-23T04:59:12Z", 1_798_001_952),
+        ] {
+            assert_eq!(seconds(&json!(time)), Some(at), "{time}");
+        }
+        for bad in [
+            json!(null),
+            json!(""),
+            json!("yesterday"),
+            json!("0000-01-01T00:00:00Z"),
+        ] {
+            assert_eq!(seconds(&bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn only_the_last_word_signs_a_comment() {
+        for text in [
+            "Taking this. dot",
+            "Taking this. Dot.",
+            "It is done.\n— dot",
+            "Done!\ndot\n",
+            "dot",
+        ] {
+            assert!(signed(text, "dot"), "{text}");
+        }
+        for text in [
+            "I like this dot",
+            "Taking this.",
+            "See v1.dot",
+            "Ask the polka-dot",
+            "dot. No",
+            "",
+            "ot",
+            "…t",
+        ] {
+            assert!(!signed(text, "dot"), "{text}");
+        }
+    }
+}

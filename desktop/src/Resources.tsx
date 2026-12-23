@@ -1,9 +1,10 @@
 import { useCallback, useMemo, useState, type KeyboardEvent } from 'react'
 import { ArrowRight, Bot, EyeOff, GripVertical, Laptop, LayoutGrid, List, Plug, RefreshCw, Server, Star, Waypoints, Workflow } from 'lucide-react'
+import { useLasting } from './lasting'
 import { Brand, brandKey } from './brands'
 import { Bus } from './Bus'
 import { move, owners, standard, type LayoutState, type Owner } from './layout'
-import { absolute, formatNum, jobName, jobsOf, pretty, soloWriters, tones, until, views, workerName, workerState, type Mode } from './model'
+import { absolute, formatNum, jobName, jobsOf, pretty, soloWriters, tones, until, views, workerName, workerState, worksWith, type Mode } from './model'
 import { counts, inventory, kinds, matches, moment, tally, type Kind, type Row } from './inventory'
 import { Keys, useVault } from './Keys'
 import { hostName } from './names'
@@ -11,7 +12,7 @@ import { SpoolGauge } from './Spools'
 import { Team } from './Team'
 import { FleetMap } from './Topology'
 import type { InboxThread, Page, TopologyReport } from './types'
-import { Dot, Empty, IconButton, ModelLine, SearchBox, State, Switch, useWidth, WorkerLabel, WorkerNames } from './ui'
+import { Dot, Empty, IconButton, ModelLine, SearchBox, State, Switch, useWidth, WorkerLabel, WorkerMark, WorkerNames } from './ui'
 import { useReport } from './useReport'
 import type { App } from './useSpool'
 import { wordsOf } from './vault'
@@ -21,7 +22,9 @@ const ways:[Page,string][]=[['routes','Who reads and who writes for each kind of
 // The first of a long list. The rest is one press away.
 const few=24
 
-export function RowMark({row,size=20}:{row:Pick<Row,'kind'|'mark'|'host'|'key'>;size?:number}){
+export function RowMark({row,size=20}:{row:Pick<Row,'kind'|'mark'|'host'|'key'|'worker'|'account'>;size?:number}){
+  // Without an account a row is called by its model.
+  if(row.worker&&!row.account)return <WorkerMark id={row.worker} of="model" size={size}/>
   if(row.kind!=='computer'&&row.mark)return <Brand id={row.mark} size={size}/>
   const Icon=row.kind==='agent'?Bot:row.key==='host:local'?Laptop:Server
   return <Icon className="rsIcon" size={size-3}/>
@@ -38,9 +41,9 @@ function Account({row:r,app,report,grid,leads}:{row:Row;app:App;report:TopologyR
   // Nothing said means this computer.
   const elsewhere=r.host&&r.host!==hostName()
   return <li className={'rsRow rs-'+mode} data-thread={r.mark} onClick={e=>{if(!(e.target as Element).closest('button'))open()}}>
-    <span className="rsWho"><RowMark row={r}/><span><button className="rsName" title={r.name} onClick={open}>{r.account??r.name}</button>{r.account&&r.worker?<ModelLine id={r.worker}/>:
+    <span className="rsWho"><RowMark row={r}/><span><button className="rsName" title={r.name} onClick={open}>{r.account??r.name}</button>{r.account&&r.worker&&worksWith(r.worker,r.account)!==r.account?<ModelLine id={r.worker}/>:
       r.kind!=='local'&&r.kind!=='computer'&&<small>{kinds[r.kind]}</small>}</span></span>
-    <span className="rsWhat">{r.account?<span><span>{r.tool}</span></span>:r.detail&&r.detail!==r.name&&<span title={r.detail}>{r.model&&brandKey(r.model)&&<Brand id={r.model} size={14}/>}<span>{r.detail}</span></span>}
+    <span className="rsWhat">{r.account?r.tool!==r.account&&<span><span>{r.tool}</span></span>:r.detail&&r.detail!==r.name&&<span title={r.detail}>{r.model&&brandKey(r.model)&&<Brand id={r.model} size={14}/>}<span>{r.detail}</span></span>}
       {elsewhere&&<span>On {r.host}</span>}</span>
     <span className="rsLeft">{!left?id&&<span className="secondary">No limit set</span>:
       left.share!=null?<button title={left.title+(left.exact?', '+left.exact+' left':'')+(left.at?'\n'+absolute(left.at):'')} onClick={()=>app.navigate('usage')}>
@@ -59,11 +62,11 @@ function Account({row:r,app,report,grid,leads}:{row:Row;app:App;report:TopologyR
 export function Resources({app,state}:{app:App;state:LayoutState}){
   const s=app.snapshot!,{query,setQuery,navigate}=app,{resources:look}=state.layout
   const {data:report,error,busy,load}=useReport<TopologyReport>(app,{op:'topology',refresh:false},15000)
-  const [kind,setKind]=useState<Kind|''>(''),[mode,setMode]=useState<Mode|''>(''),[full,setFull]=useState<Owner[]>([])
+  const [kind,setKind]=useLasting<Kind|''>('agents.kind',''),[mode,setMode]=useLasting<Mode|''>('agents.mode',''),[full,setFull]=useLasting<Owner[]>('agents.full',[])
   const [drag,setDrag]=useState<{from:Owner;over:Owner}|null>(null),[looking,setLooking]=useState(false)
   // A starter pool lists every tool Spool knows, most of them turned off.
   // Those stay out of the way until asked for.
-  const [parked,setParked]=useState(false),[box,width]=useWidth<HTMLDivElement>(900,20)
+  const [parked,setParked]=useLasting('agents.parked',false),[box,width]=useWidth<HTMLDivElement>(900,20)
   const all=useMemo(()=>inventory(s,report),[s,report]),rows=useMemo(()=>parked?all:all.filter(r=>!r.disabled),[all,parked])
   // A computer takes the state of its agents. Counted beside them it would say it twice.
   const counted=useCallback((r:Row)=>kind?r.kind===kind:r.kind!=='computer',[kind])
@@ -179,7 +182,7 @@ export function Routes({app}:{app:App}){
 /** Shared memory and the network. A thread can be opened from one in the other. */
 export function Together({app}:{app:App}){
   const {page,navigate}=app
-  const [kept,setKept]=useState<{to:Page;thread:InboxThread}>()
+  const [kept,setKept]=useLasting<{to:Page;thread:InboxThread}|undefined>('together',undefined)
   const thread=kept?.to===page&&kept.thread.session===app.session!.token&&kept.thread.pool===app.snapshot!.pool_sha256?kept.thread:undefined
   const go=(to:Page,next=thread)=>{setKept(next&&{to,thread:next});navigate(to)}
   return <div className="view"><h1>{views[page]}</h1>

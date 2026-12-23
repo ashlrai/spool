@@ -159,8 +159,23 @@ impl Engine {
         start(&mut self.prepare(Some(pool), &args, false)?, Stdio::piped())
     }
 
+    /// Start what goes on after this app has ended.
+    #[allow(dead_code)] // The desktop_test harness never opens again.
+    pub fn outlive(&self, pool: Option<&Path>, args: &[&str]) -> Result<()> {
+        let mut cmd = self.prepare(pool, args, false)?;
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        Ok(())
+    }
+
     fn prepare(&self, pool: Option<&Path>, args: &[&str], bare: bool) -> Result<Command> {
         let mut cmd = command(&self.0, args, pool.is_some_and(Path::is_absolute) && bare);
+        // The app decides when to look for updates, and for which factory.
+        cmd.env("SPOOL_FROM_APP", "1");
         // A test may not find the keys of the person who runs it. A factory in
         // the folder of another one belongs to the same made-up person, whom an
         // agent that runs the test stands for.

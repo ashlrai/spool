@@ -25,7 +25,7 @@ export type Row={
 }
 
 const makers:Record<string,Owner>={anthropic:'anthropic',claude:'anthropic','claude-code':'anthropic','claude-duet':'anthropic',openai:'openai',codex:'openai','chatgpt-dot':'openai',
-  gemini:'google','gemini-cli':'google',antigravity:'google',grok:'xai',grokbot:'xai',xai:'xai',devin:'cognition',zai:'zai'}
+  gemini:'google','gemini-cli':'google',antigravity:'google',grok:'xai',grokbot:'xai',xai:'xai',devin:'cognition',zai:'zai',meta:'meta',muse:'meta'}
 
 function kindOf(w:WorkerInfo):Kind{
   if(w.kind==='local_api'||(!w.kind&&w.billing==='local'))return 'local'
@@ -84,6 +84,7 @@ const reasons:[RegExp,string,string?][]=[
   [/^quota exhausted/,'Spool’s own limit is used up','That limit does not start over. The pool file sets it.'],
   [/^expired/,'Its credit has ended'],
   [/disk is full/,'Its disk is full','Compute shows what can go.'],
+  [/rests until/,'Its last calls broke off','It rests for a while. Then one job tries it again.'],
   [/--allow api$/,'Each call costs money','All-in leaves it out. spool queue work --allow api uses it for one shift.'],
   [/--allow/,'Turn on all-in to use it'],
   [/^model requires/,'Its model needs a check','Open Models to check it.'],

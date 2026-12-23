@@ -1,5 +1,6 @@
 use crate::session::{Access, GrantSource};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 // Only omission can select another operation. An explicit null must not
 // turn a malformed readback request into a publish request.
@@ -167,9 +168,28 @@ pub enum Request {
     },
     Snapshot {
         refresh: bool,
+        /// Leave out jobs that were over before this Unix time.
+        #[serde(default)]
+        since: u64,
     },
+    /// Open the page of System Settings that says what Spool may read.
+    PrivacySettings {},
     /// Whether Spool shows in the menu bar. Without `on` it only asks.
     MenuBar {
+        on: Option<bool>,
+    },
+    /// End, and open again where the page and the window stand now. `seen` says
+    /// whether anything of the window was in sight.
+    Restart {
+        page: Value,
+        #[allow(dead_code)] // The desktop_test harness has no window.
+        seen: bool,
+    },
+    /// The page stands where it stood before a restart.
+    Resumed {},
+    /// Whether Spool keeps itself up to date on this computer. Without `on` a
+    /// person is here now and wants what waits for that.
+    UpdateItself {
         on: Option<bool>,
     },
     Switch {

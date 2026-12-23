@@ -19,6 +19,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod profiles;
+pub(crate) use profiles::configure;
 mod queue;
 pub(crate) use queue::QueueMeters;
 mod source;
@@ -39,7 +41,10 @@ pub struct Collector {
     env: Vec<String>,
     #[schemars(length(min = 1))]
     #[schemars(extend("uniqueItems" = true))]
-    windows: Vec<String>,
+    pub windows: Vec<String>,
+    /// How long one answer has to do, for a source that takes its time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    every_seconds: Option<u64>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -383,8 +388,20 @@ type Polled = Result<u64, String>;
 
 // Snapshot just before launching this command. Commit as soon as it finishes
 // so a slow peer cannot keep a failed window spendable or age out a reading.
-fn poll(pool: &Pool, state: &Path, collector: &Collector, policy: &Policy) -> Result<Polled> {
+fn poll(
+    pool: &Pool,
+    state: &Path,
+    name: &str,
+    collector: &Collector,
+    policy: &Policy,
+) -> Result<Polled> {
     let before = Ledger::load(state)?;
+    let last = before.asked.get(name).zip(collector.every_seconds);
+    if let Some(((at, why), every)) = last
+        && now() < at.saturating_add(every)
+    {
+        return Ok(why.clone().map_or(Ok(*at), Err));
+    }
     let answer = std::panic::catch_unwind(|| fetch(collector, LIMIT))
         .unwrap_or_else(|_| Err(anyhow::anyhow!("reading it broke off").into()));
     let mut polled = Ok(0);
@@ -412,6 +429,10 @@ fn poll(pool: &Pool, state: &Path, collector: &Collector, policy: &Policy) -> Re
                 .map_err(|e| format!("{e:#}")),
             Err(missed) => Err(missed.why),
         };
+        if collector.every_seconds.is_some() {
+            let last = (at, polled.as_ref().err().cloned());
+            ledger.asked.insert(name.to_owned(), last);
+        }
         if polled.is_ok() {
             if complete {
                 for id in &collector.windows {
@@ -471,7 +492,7 @@ pub(crate) fn claude(pool: &Pool, state: &Path, rolling: bool) -> Result<bool> {
     } else {
         Policy::default()
     };
-    Ok(poll(pool, state, c, &policy)?.is_ok())
+    Ok(poll(pool, state, "claude", c, &policy)?.is_ok())
 }
 
 pub(crate) struct GrantReview<'a> {
@@ -621,7 +642,7 @@ fn collect(
         thread::scope(|scope| -> Result<()> {
             let threads: Vec<_> = chunk
                 .iter()
-                .map(|&(id, c)| (id, scope.spawn(move || poll(pool, state, c, policy))))
+                .map(|&(id, c)| (id, scope.spawn(move || poll(pool, state, id, c, policy))))
                 .collect();
             for (id, reader) in threads {
                 outcomes.insert(id.clone(), join(reader)?);
@@ -725,126 +746,6 @@ pub(crate) fn snapshot(
         report["failed"] = json!(failed);
     }
     Ok(report)
-}
-
-/// Common account shapes. A fully available period budgets 100 normalized
-/// dispatch units. Keep the original provider percentage alongside this estimate.
-pub fn configure(pool: &mut Pool, script: &Path, names: &[String]) -> Result<()> {
-    let mut seen = BTreeSet::new();
-    for source in names {
-        let provider = match source.as_str() {
-            "codex-dual" => "codex",
-            "claude-web" | "claude-cli" | "claude-cli-dual" => "claude",
-            "devin-pro" | "devin-max" => "devin",
-            other => other,
-        };
-        ensure!(
-            seen.insert(provider),
-            "choose a single tracking profile per provider"
-        );
-        let mut command = vec![crate::transport::PYTHON.into(), "-I".into()];
-        let mut env = vec!["HOME".into()];
-        if provider == "glm" {
-            command.push(
-                script
-                    .with_file_name("glm_usage.py")
-                    .to_str()
-                    .context("expected UTF-8 path")?
-                    .into(),
-            );
-            env = vec!["ZAI_CODING_PLAN_KEY".into()];
-        } else {
-            command.push(script.to_str().context("expected UTF-8 path")?.into());
-            command.push(provider.to_owned());
-        }
-        command.push("--fetch".into());
-        let mut windows = vec![];
-        let mut map = |source: &str, id: &str| {
-            windows.push(id.to_owned());
-            pool.windows.insert(
-                id.to_owned(),
-                Window::Observed {
-                    limit: 100,
-                    max_age_seconds: 300,
-                },
-            );
-            command.extend(["--map".into(), format!("{source}={id}")]);
-        };
-        match provider {
-            "codex" => {
-                map("primary", "codex-primary");
-                if source == "codex-dual" {
-                    map("secondary", "codex-secondary");
-                }
-                command.extend(["--limit-id".into(), "codex".into()]);
-                command.push("--require-complete".into());
-            }
-            "agy" => {
-                map("5h", "google-short");
-                map("weekly", "google-week");
-                command.extend(["--group".into(), "Gemini Models".into()]);
-            }
-            "claude" => {
-                if matches!(source.as_str(), "claude" | "claude-cli-dual") {
-                    map("five_hour", "claude-short");
-                }
-                map("seven_day", "claude-week");
-            }
-            "glm" => {
-                map("5h", "glm-short");
-                map("weekly", "glm-week");
-            }
-            // Plan-specific IDs prevent a weekly-only Max observation
-            // from partially refreshing a Pro account or vice versa.
-            "devin" if source == "devin-pro" => {
-                map("daily", "devin-pro-day");
-                map("weekly", "devin-pro-week");
-            }
-            "devin" if source == "devin-max" => map("weekly", "devin-max-week"),
-            // Other passive meters use the dashboard bridge. Dedicated
-            // product quotas must not constrain unrelated general workers.
-            "grok" => map("weekly", "grok-week"),
-            "openai" => map("credit", "openai-grant"),
-            "anthropic" => map("credit", "anthropic-grant"),
-            "duet" => {
-                map("Claude Duet credit", "duet-week");
-                map("24-hour limit", "duet-day");
-            }
-            "fable" => map("Claude Fable", "fable"),
-            _ => anyhow::bail!("unknown tracking profile"),
-        }
-        if let Some(group) = pool.groups.get_mut(provider) {
-            group.windows = windows.clone();
-        }
-        let claude_cli = matches!(source.as_str(), "claude-cli" | "claude-cli-dual");
-        if claude_cli {
-            let reader = script.with_file_name("claude-usage").join("read.mjs");
-            command = vec![
-                "node".into(),
-                reader.to_str().context("expected UTF-8 path")?.into(),
-            ];
-            if source == "claude-cli-dual" {
-                command.push("--dual".into());
-            }
-            // Collect all tracked Claude balances in one call. Fable is a
-            // separate model allowance, never a gate on the entire group.
-            if names.iter().any(|id| id == "fable") {
-                command.push("--fable".into());
-                windows.push("fable".into());
-            }
-        }
-        if claude_cli || matches!(provider, "codex" | "agy" | "glm") {
-            pool.collectors.insert(
-                provider.into(),
-                Collector {
-                    command,
-                    env,
-                    windows,
-                },
-            );
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

@@ -30,7 +30,7 @@ test('the live view shows a call as it happens, how it ended, and opens the job'
 
   const card=page.getByLabel('Working now').getByRole('listitem')
   await soon(page,expect=>expect(card).toContainText('held-job'))
-  await expect(page.getByRole('status').first()).toContainText('1 agent is working now')
+  await expect(page.getByRole('status').first()).toHaveText('1 agent at work')
   // The window gets every field of every call, not the short report for agents.
   const feed=()=>native.invoke<Activity>({token,request:{op:'activity',minutes:60}})
   expect((await feed()).runs[0].calls[0]).toMatchObject({end:null,elapsed_ms:null})
@@ -67,17 +67,42 @@ test('the live view shows a call as it happens, how it ended, and opens the job'
   const [failed,passed]=await Promise.all(['failed','passed'].map(k=>page.locator('.lanePlot .call.'+k).boundingBox()))
   expect(failed!.y+failed!.height<=passed!.y||failed!.x+failed!.width<=passed!.x).toBe(true)
   const story=page.locator('.story')
-  await expect(story.locator('li').first()).toContainText('held-job passed its checks')
-  await expect(story).toContainText('held-job failed its checks on attempt 1')
+  await expect(story.locator('li').first()).toContainText(/held-job.*Passed its checks/)
+  await expect(story).toContainText(/held-job.*Failed its checks on attempt 1/)
   // Each result says whose work it was, and no line repeats it.
   await expect(story.locator('li',{hasText:'Local model'})).toHaveCount(2)
   await expect(story.locator('li')).toHaveCount(2)
+  await expect(page.locator('.liveView .intro')).toContainText('2 calls in the last hour. 1 passed the checks, 1 failed.')
   await shot(page,'live-done')
   // The feed carries what happened, never what was said.
   const [run]=(await feed()).runs
   expect(run).toMatchObject({job:'held-job',status:'verified'})
-  expect(Object.keys(run.calls[0]).sort()).toEqual(['elapsed_ms','end','notes','outcome','role','start','step','worker'])
+  expect(Object.keys(run.calls[0]).sort()).toEqual(['billing','elapsed_ms','end','notes','outcome','role','start','step','worker'])
   await expect(native.invoke({token,request:{op:'activity',minutes:0}})).rejects.toThrow()
+})
+
+test('Live adds up what the calls cost, also while an agent works',async({page,native})=>{
+  createFleet(native.root)
+  await native.trust()
+  const at=now()-600, plan={billing:'subscription'}
+  const open=[run('writes','local',at,null,{...plan,tokens:90_000,micro_usd:1_250_000}),run('tells-tokens','local',at,null,{...plan,tokens:1200}),run('silent','local',at,null,plan)]
+  const done=[run('done','local',at-2400,at-2200,{...plan,tokens:408_800,micro_usd:2_000_000}),run('with-key','local',at-1600,at-1400,{billing:'api',tokens:100_000,micro_usd:400_000}),run('own','local',at-800,at-600,{billing:'local'})]
+  await native.load(page)
+  await show(page,[...open,...done])
+  await live(page).click()
+  const card=(name:string)=>page.getByLabel('Working now').getByRole('listitem').filter({hasText:name})
+  await expect(card('writes').locator('small')).toHaveText('$1.25')
+  await expect(card('tells-tokens').locator('small')).toHaveText('1,200 tokens')
+  await expect(card('silent').locator('small')).toHaveCount(0)
+  // What a plan includes and what a key paid stay apart. An open call may still tell more, so it is not missing.
+  const sum=page.locator('.liveView .intro')
+  await expect(sum).toContainText('6 calls in the last hour. They took 600K tokens, about $3.25, included in your plans and $0.40 paid with keys')
+  await page.locator('.lanePlot .call.replied').first().hover()
+  await expect(page.getByRole('tooltip')).toContainText('408.8K tokens, about $2.00, included in your plans')
+  // Once a call ended without a price, the sum is not all of it.
+  await show(page,[...done,run('no-price','local',at,at+200,plan)])
+  await page.getByRole('button',{name:'1 day'}).click()
+  await expect(sum).toContainText('4 calls in the last day. They took 508.8K tokens, at least $2.00, included in your plans and $0.40 paid with keys')
 })
 
 test('Live names the app that agents use, and one press stops them all',async({page,native})=>{

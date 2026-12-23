@@ -1,5 +1,6 @@
-//! One table of agents, with a line for each. Those with a `kind` need nothing
-//! else: `--connect NAME --project REPOSITORY` writes their worker from it.
+//! One table of agents, with a line for each. Those of the kind `acp` or `command`
+//! need nothing else: `--connect NAME --project REPOSITORY` writes their worker from
+//! it. A persistent one has a computer of its own, and nothing here starts it.
 use crate::spec::{Action, Group, Pool, Resource, find};
 use anyhow::{Context, Result, bail, ensure};
 use clap::builder::PossibleValuesParser;
@@ -12,16 +13,23 @@ use std::{
     sync::LazyLock,
 };
 
-/// Nobody can read what is left of these plans, so a person raises it.
+/// Where nobody can read what is left of the plan, a person raises it.
 const LIMIT: u64 = 20;
 
-/// The app also reads the name of its picture there, the `mark`.
 #[derive(Deserialize)]
 pub struct Agent {
     pub id: String,
     pub name: String,
+    /// Where it is not the name itself.
+    pub maker: Option<String>,
+    /// Its picture in the catalog of the app.
+    pub mark: String,
     /// How the worker asks it: `acp` or `command`. None for the workers of our own.
     pub kind: Option<String>,
+    /// What else people call it in a pool.
+    #[serde(default)]
+    pub also: Vec<String>,
+    /// Only one agent has it, so a program in a pool tells which agent it is.
     pub program: Option<String>,
     #[serde(default)]
     pub args: Vec<String>,
@@ -35,6 +43,12 @@ pub struct Agent {
     pub tried: Option<String>,
 }
 
+impl Agent {
+    pub fn persistent(&self) -> bool {
+        self.kind.as_deref() == Some("persistent")
+    }
+}
+
 pub static ALL: LazyLock<Vec<Agent>> =
     LazyLock::new(|| serde_json::from_str(include_str!("../adapters/agents.json")).unwrap());
 
@@ -42,9 +56,16 @@ pub fn get(id: &str) -> Option<&'static Agent> {
     ALL.iter().find(|agent| agent.id == id)
 }
 
+/// Every agent with a program of its own, and the name of that.
+pub fn programs() -> impl Iterator<Item = (&'static str, &'static str)> {
+    let each = |agent: &'static Agent| Some((agent.id.as_str(), agent.program.as_deref()?));
+    ALL.iter().filter_map(each)
+}
+
 /// What `--connect` takes.
 pub fn names() -> PossibleValuesParser {
-    PossibleValuesParser::new(ALL.iter().map(|agent| agent.id.as_str()))
+    let here = ALL.iter().filter(|agent| !agent.persistent());
+    PossibleValuesParser::new(here.map(|agent| agent.id.as_str()))
 }
 
 /// The agents that the table alone describes.
@@ -90,11 +111,13 @@ pub fn connect(
         command.extend(keep.iter().flat_map(|folder| ["--keep", folder]));
         command.extend(["--", program]);
         command.extend(agent.args.iter().map(String::as_str));
+        // What `--track` reads of a plan takes the place of a number of calls.
+        let windows = pool.collectors.get(id).map(|c| c.windows.clone());
         let group = Group {
             name: None,
-            windows: vec![],
+            limit: windows.as_ref().map_or(LIMIT, |_| u32::MAX.into()),
+            windows: windows.unwrap_or_default(),
             slots: 1,
-            limit: LIMIT,
             billing: "subscription".into(),
             spare: None,
             expires_at: None,
@@ -135,29 +158,44 @@ pub fn connect(
         pool.actions.insert(id.clone(), action);
     }
     pool.validate()?;
-    let mut text = format!(
-        "{} may make {LIMIT} calls each. Then raise the limit in pool.json. Their own settings decide who pays.",
-        list(agents)
-    );
-    let mut new = agents.to_vec();
-    new.retain(|agent| agent.tried.is_none());
-    if !new.is_empty() {
-        write!(
-            text,
-            "\nFrom its documentation, not tried yet: {}. If it works, please hand in the first run. See `spool docs providers`.",
-            list(&new)
-        )?;
+    let (read, unread): (Vec<_>, Vec<_>) =
+        (agents.iter()).partition(|agent| pool.collectors.contains_key(&agent.id));
+    let new = agents
+        .iter()
+        .filter(|agent| agent.tried.is_none())
+        .collect();
+    let mut text = String::from("Their own settings decide who pays.");
+    for (some, before, after) in [
+        (
+            unread,
+            "",
+            " may make 20 calls each. Then raise the limit in pool.json.",
+        ),
+        (
+            read,
+            "Work goes to ",
+            " only while Spool can read what is left of the plan.",
+        ),
+        (
+            new,
+            "From the documentation, not tried yet: ",
+            ". If it works, please hand in the first run. See `spool docs providers`.",
+        ),
+    ] {
+        if !some.is_empty() {
+            write!(text, "\n{before}{}{after}", list(&some))?;
+        }
     }
     Ok(text)
 }
 
-fn list(agents: &[&Agent]) -> String {
+fn list(agents: &[&&Agent]) -> String {
     let names: Vec<_> = agents.iter().map(|agent| agent.name.as_str()).collect();
     names.join(", ")
 }
 
 /// Connect agents to a pool that is already there.
-pub fn add(path: &Path, ids: &[String], project: &Path) -> Result<Value> {
+pub fn add(path: &Path, ids: &[String], project: &Path, track: &[String]) -> Result<Value> {
     let mut pool: Pool = crate::spec::read(path)?;
     let agents = described(ids);
     if let Some(own) = ids.iter().find(|id| !agents.iter().any(|a| a.id == **id)) {
@@ -169,6 +207,8 @@ pub fn add(path: &Path, ids: &[String], project: &Path) -> Result<Value> {
         .map(|words| [words[0].clone(), words[2].clone()])
         .find(|[_, script]| Path::new(script).is_absolute())
         .context("the pool has no worker.py of this computer")?;
+    let usage = Path::new(&script).with_file_name("usage.py");
+    crate::meter::configure(&mut pool, &usage, track)?;
     let told = connect(&mut pool, [&python, &script], project, &agents)?;
     crate::store::save(path, &pool)?;
     Ok(json!({

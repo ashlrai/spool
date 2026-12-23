@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, type Page } from '@playwright/test'
 import { visit } from './app'
+import { demo, offered } from './demo'
 import { createFleet, nativeBridge, test } from './native'
 import type { Operation, Reading, Snapshot, TopologyReport, Worker } from '../src/types'
 
@@ -204,6 +205,17 @@ for(const watched of [false,true])test('a factory whose accounts are '+(watched?
   await expect(page.getByRole('dialog')).toContainText('Open an existing pool')
 })
 
+test('an account that is called like its tool says so once',async({page})=>{
+  const {uses,...like}=offered.workers!.grok
+  await demo(page,{snapshot:{...offered,workers:{...offered.workers,muse:{...like,provider:'muse',account:'Muse Code'}}}})
+  await visit(page,'Everything')
+  const muse=row(page,'Muse Code')
+  await expect(muse.locator('.rsWho')).toHaveText('Muse CodeSubscription')
+  await expect(muse.locator('.rsWhat')).toHaveText('')
+  // One that has a name of its own still says which tool it is.
+  await expect(row(page,'Grok subscription').locator('.rsWhat')).toHaveText('Grok')
+})
+
 test('whatever keeps an agent from work is said beside it in plain words, and only once',async({page})=>{
   const now=Math.floor(Date.now()/1000),hash='b'.repeat(64),errors:string[]=[]
   const reading=(over:object)=>({kind:'observed',limit:100,remaining:0,used:0,observed_at:now-9,observed_remaining_bps:0,reset_at:now+5000,expires_at:null,valid_until:now+900,expired:false,error:null,...over}) as unknown as Reading
@@ -235,6 +247,7 @@ test('whatever keeps an agent from work is said beside it in plain words, and on
     ['q',make('stale observation for spent',{windows:['spent']}),'LimitedUntil '+date],
     // A provider turns off the other limits of a plan while one is used up.
     ['r',make('collector unavailable for paused',{windows:['paused','tight']}),'Limited'],
+    ['t',make('agent-t rests until 14:20 UTC, its last 3 calls broke off'),'BlockedIts last calls broke off'],
   ]
   const snapshot={pool_sha256:hash,as_of:now,all_in:true,live:true,status:'ok',message:'',next:'',pending_reservations:0,model_sources:[],recovery_windows:[],collectors:{},disabled_workers:{},mix:{calls:{}},
     workers:Object.fromEntries(said.map(([id,w])=>['agent-'+id,w])),actions:{alone:{readers:[],writer:'agent-n'},paired:{readers:['agent-n'],writer:'agent-i'}},eligible_actions:{alone:funding},groups:{},windows:{tight:reading({}),over:reading({expires_at:now-60,reset_at:null,expired:true}),
@@ -262,7 +275,7 @@ test('whatever keeps an agent from work is said beside it in plain words, and on
   await expect(row(page,'Codex').locator('.rsState')).toHaveText('Not in useSigned in')
   await expect(row(page,'agent-m').locator('.rsWhat')).toHaveText('On studio')
   await expect(row(page,'studio').locator('.rsState')).toHaveText('Not seen latelyLast seen 2h 1m ago')
-  await expect(page.getByRole('group',{name:'State'})).toHaveText('1 working1 ready1 busy1 not checked5 limited1 needs sign-in7 need a look1 not in use2 off')
+  await expect(page.getByRole('group',{name:'State'})).toHaveText('1 working1 ready1 busy1 not checked5 limited1 needs sign-in8 need a look1 not in use2 off')
   await row(page,'agent-i').locator('.rsName').click()
   await expect(page.getByRole('dialog').locator('.hint')).toHaveText('Its server does not answer. Start it, then choose Check now.')
   await page.keyboard.press('Escape')

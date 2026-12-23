@@ -5,6 +5,7 @@ import { count, ownName, pretty, time, workerName } from './model'
 import type { Action, Turn } from './types'
 import type { App } from './useSpool'
 import { leaderRange, type LayoutState } from './layout'
+import { useLasting } from './lasting'
 import { Empty, IconButton, Mark, WorkerMark } from './ui'
 import { manner, obstacle, Picker, useAsked, Who } from './Picker'
 import { Markdown } from './Reading'
@@ -36,7 +37,7 @@ function Reply({app,turn}:{app:App;turn:Turn}){
     {turn.focus&&<div className="turnMeta" title={turn.focus.id}><MessageSquareText size={13}/>With a message from {turn.focus.from==='operator'?'you':ownName(turn.focus.from)}</div>}
     {turn.message&&<div className="question">{turn.message}</div>}
     <div className="speaker">{uses?<Who mark={uses.mark} name={uses.name} way={uses} size={19}/>:
-      <>{turn.writer?<WorkerMark id={turn.writer} size={20}/>:<Mark size={16}/>}<b>{turn.writer?workerName(turn.writer):'Leader'}</b></>}<small>{time(turn.at)}</small></div>
+      <>{turn.writer?<WorkerMark id={turn.writer} of="model" size={20}/>:<Mark size={16}/>}<b>{turn.writer?workerName(turn.writer):'Leader'}</b></>}<small>{time(turn.at)}</small></div>
     {turn.status==='verified'&&turn.answer?<div className="answer"><Markdown app={app} text={turn.answer} title={'Reply from '+(uses?.name??(turn.writer?workerName(turn.writer):'the leader'))}/></div>:<div className="held">
       <CircleAlert size={16}/><div><strong>{pretty(turn.status)}</strong>
         <p>{turn.status==='uncertain'?'The call broke off, and its agent may still work. You can resume this turn once it has ended.':'There is no checked reply for this turn.'}</p>
@@ -80,9 +81,9 @@ function Resize({state}:{state:LayoutState}){
     }}/>
 }
 export function Leader({app,state,close}:{app:App;state:LayoutState;close:()=>void}){
-  const [input,setInput]=useState('')
-  const [useContext,setContext]=useState(false)
-  const [all,setAll]=useState(false)
+  const [input,setInput]=useLasting('leader.text','')
+  const [useContext,setContext]=useLasting('leader.context',false)
+  const [all,setAll]=useLasting('leader.all',false)
   const ref=useRef<HTMLDivElement>(null)
   const box=useRef<HTMLTextAreaElement>(null)
   const asked=useAsked(app),who=asked.now,[picking,setPicking]=useState<HTMLElement|null>(null)

@@ -115,6 +115,43 @@ wall, though: whoever can edit your pool or run `spool` as you can do everything
 The entry names this pool as it is now. After you edit the pool,
 [set up the team again](#limits), then print a new entry.
 
+## Agents with a computer of their own
+
+A bot in a chat or an assistant in somebody's cloud works by itself. Spool does not start
+it, but it can show whether it is there and what it does. Say in the pool file where its
+work can be seen:
+
+```json
+"teammates": {
+  "dot": {"kind": "chatgpt-dot", "project": "OWNER/REPO"},
+  "bots": {"kind": "grok-bot", "project": "OWNER/REPO", "branches": ["cursor", "ci"]},
+  "duet": {"kind": "claude-duet", "file": "/full/path/of/a/file/only/it/writes"}
+}
+```
+
+The key is its name in one word. [What each kind needs once](persistent-agents.md) is a page
+of its own. Any other `kind` works too, with a `name` for people and, as its `mark`, one of
+[the pictures in the app](../desktop/public/brands). While the queue runs, Spool looks every
+five minutes. This looks now, with your own sign-in of [`gh`](https://cli.github.com):
+
+```sh
+spool teammates --refresh
+```
+
+| State | What Spool saw |
+| --- | --- |
+| **working** | A sign of the last day, and an open pull request or an issue it took |
+| **waits** | Its last comment begins with `Waiting for` |
+| **free** | A sign of the last seven days, and nothing open |
+| **unseen** | Nothing in the last seven days |
+
+A sign is something it left itself: a branch that begins with its name and a slash, such as
+`dot/faster-start`, a pull request from there, or a change of its file. `branches` names
+other beginnings. A comment on an issue or a pull request counts if it ends with its name,
+as in `Taking this. dot`, and comes from an account that belongs to the project. So one
+comment is enough for an agent that has nothing to push. A line in the pool file alone
+never makes one count as there.
+
 ## Ask for an answer
 
 ```sh

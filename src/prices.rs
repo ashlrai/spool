@@ -68,6 +68,40 @@ impl Used {
     }
 }
 
+/// What one call took, for a person: its tokens, and their cost at API prices.
+#[derive(Default, Serialize)]
+pub(crate) struct Bill {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<u64>,
+    /// Missing where a part of it has no price.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub micro_usd: Option<u64>,
+    /// Who pays: a plan that includes it, a credit, or a key that costs money.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub billing: Option<String>,
+    /// Which model the pool says it is, for a tool that does not.
+    #[serde(skip)]
+    pub model: Option<String>,
+}
+
+impl Bill {
+    /// `total` is for a tool that does not split its tokens. Then there is no price.
+    pub fn add_up(&mut self, used: Vec<Used>, total: Option<u64>, at: u64) {
+        self.tokens = total;
+        if used.is_empty() {
+            return;
+        }
+        self.tokens = Some(used.iter().map(Used::tokens).sum());
+        let costs = used.into_iter().map(|mut used| {
+            used.model = used.model.or_else(|| self.model.clone());
+            cost(&used, at).ok()
+        });
+        // A computer of your own takes no money for a token.
+        let paid = self.billing.as_deref().filter(|who| *who != "local");
+        self.micro_usd = paid.and_then(|_| costs.sum());
+    }
+}
+
 /// Millionths. No page prints more decimals than that, so this is exact.
 #[derive(Clone, Copy, Deserialize)]
 #[serde(from = "f64")]
@@ -123,7 +157,7 @@ static TABLE: LazyLock<BTreeMap<(String, bool), Known>> = LazyLock::new(|| {
 });
 
 /// The number of a day such as 2027-01-12, counted from 1970.
-fn day(date: &str) -> u64 {
+pub(crate) fn day(date: &str) -> u64 {
     let mut parts = date.split('-').map(|n| n.parse::<u64>().expect("a day"));
     let [y, m, d] = std::array::from_fn(|_| parts.next().expect("a day"));
     // Years begin in March here, so that a leap day is the last of its year.

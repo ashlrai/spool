@@ -1,3 +1,4 @@
+import { useLasting } from './lasting'
 import { Brand, brandKey, workerMarks } from './brands'
 import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
@@ -32,10 +33,12 @@ export function useWidth<T extends HTMLElement>(start:number,step=1){
   return [ref,width] as const
 }
 export const Workers=createContext<Snapshot['workers']>({})
-/** The tool a worker drives. Where there is room, its model's maker too. */
-export function WorkerMark({id,size=22}:{id:string;size?:number}){
+/** The mark says the same as the name beside it. An account has that of its tool, such as the figure of Claude Code,
+ * and where there is room that of its model's maker too. A model has only that of its maker, such as the spark of Claude. */
+export function WorkerMark({id,of,size=22}:{id:string;of:'account'|'model';size?:number}){
   const workers=useContext(Workers), worker=Object.hasOwn(workers,id)?workers[id]:undefined
   const {tool,maker}=workerMarks(id,worker?.provider??worker?.tool,worker?.model)
+  if(of==='model')return <Brand id={usesOf(id)?.mark??maker??(tool==='claude-code'?'claude':tool)??id} size={size}/>
   const mark=<Brand id={tool??id} size={size}/>
   return maker&&size>20?<span className="workerMark" title={worker?.model??undefined}>{mark}<span><Brand id={maker} size={Math.round(size*.5)}/></span></span>:mark
 }
@@ -47,12 +50,12 @@ export function WorkerNames({ids}:{ids:string[]}){
   return <span className="resourceNames">{ids.map(id=><WorkerLabel id={id} key={id}/>)}</span>
 }
 export function WorkerLabel({id}:{id:string|null|undefined}){
-  return id?<span className="inlineName" title={workerName(id)}><WorkerMark id={id} size={19}/><span>{workerName(id)}</span></span>:<span className="secondary">Unassigned</span>
+  return id?<span className="inlineName" title={workerName(id)}><WorkerMark id={id} of="model" size={20}/><span>{workerName(id)}</span></span>:<span className="secondary">Unassigned</span>
 }
 /** Who works and with what: the account first, then the model it runs just now. */
 export function AgentLabel({id}:{id:string}){
   const workers=useContext(Workers),worker=Object.hasOwn(workers,id)?workers[id]:undefined
-  return <span className="agentLabel"><WorkerMark id={id} size={20}/><span><b>{worker?worker.account??toolOf(id,worker):workerName(id)}</b>{usesOf(id)&&<ModelLine id={id}/>}</span></span>
+  return <span className="agentLabel"><WorkerMark id={id} of={worker?'account':'model'} size={20}/><span><b>{worker?worker.account??toolOf(id,worker):workerName(id)}</b>{usesOf(id)&&<ModelLine id={id}/>}</span></span>
 }
 /** The model of an agent has the mark of the model, and the exact ID for who points at it. */
 export function ModelLine({id}:{id:string}){
@@ -84,7 +87,7 @@ export function Mark({size=26}:{size?:number}){
 /** How much of a long list to show, and the button for more, right after the list.
  * It starts over when `of` changes, such as a filter. */
 export function useMore(first:number,step=first,of=''){
-  const [at,setAt]=useState({of,shown:first}), shown=at.of===of?at.shown:first
+  const [at,setAt]=useLasting('more/'+first+of,{of,shown:first}), shown=at.of===of&&at.shown||first
   const more=(total:number)=>total>shown&&<button type="button" className="btn more" onClick={e=>{
     const list=e.currentTarget.previousElementSibling, rows=(list?.querySelector('tbody')??list)?.children, inside='button,summary,a'
     flushSync(()=>setAt({of,shown:shown+step}))

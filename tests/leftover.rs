@@ -21,6 +21,9 @@ if sys.argv[1] == "read":
 elif sys.argv[1] == "work":
     json.load(sys.stdin)
     print(json.dumps({"brief": "fixed", "edits": {"code": "fixed"}}))
+elif sys.argv[1] == "stop":
+    print(json.dumps({"version": 1, "status": "worker_stopped"}))
+    sys.exit(68)
 else:
     sys.exit(Path("code").read_text() != "fixed")
 "#;
@@ -201,70 +204,174 @@ fn people_and_agents_hear_what_would_expire() {
     );
 }
 
+/// What is left of a plan, how much an hour takes, and in how many days it resets.
+type Week = (u64, u64, u64);
+
+const LASTS: Week = (5000, 50, 2);
+const GONE: Week = (3000, 200, 2);
+
+/// Opus with this week and grok, whose week maybe nobody knows.
+fn two_plans(claude: Week, grok: Option<Week>) -> Plan {
+    let plan = Plan::new();
+    let path = plan.0.path().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    pool["collectors"] = json!({});
+    pool["groups"]["machine"]["windows"] = json!([]);
+    pool["windows"]["grok-week"] = pool["windows"]["claude-week"].clone();
+    pool["groups"]["grok"] = json!({"billing":"subscription","slots":1,"limit":100});
+    pool["resources"]["grok"] = pool["resources"]["opus"].clone();
+    pool["resources"]["grok"]["group"] = json!("grok");
+    pool["actions"]["grok"] = json!({"writer":"grok"});
+    if grok.is_some() {
+        pool["groups"]["grok"]["windows"] = json!(["grok-week"]);
+    }
+    fs::write(&path, pool.to_string()).unwrap();
+    fs::create_dir(plan.0.path().join(".spool")).unwrap();
+    let (mut lines, mut windows) = (String::new(), json!({}));
+    let grok = grok.map(|grok| ("grok-week", grok));
+    for (id, (left, per_hour, days)) in [("claude-week", claude)].into_iter().chain(grok) {
+        let end = now() + days * DAY;
+        for ago in (1..=24).rev() {
+            let level = json!({"window":id,"at":now() - ago * HOUR,
+                "left_bps":left + ago * per_hour,"ends_at":end});
+            lines += &format!("{level}\n");
+        }
+        windows[id] = json!({"remaining_bps":left,"reset_at":end});
+    }
+    plan.write(".spool/usage.jsonl", &lines);
+    let sample = json!({"version":1,"observed_at":now(),"windows":windows});
+    let mut child = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(plan.0.path())
+        .arg("observe")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    input.write_all(sample.to_string().as_bytes()).unwrap();
+    drop(input);
+    assert!(child.wait().unwrap().success());
+    plan
+}
+
 #[test]
 fn what_would_be_lost_goes_before_what_is_used_up_early_anyway() {
-    // What is left of each plan, how much an hour takes, and in how many days it resets.
-    let first = |claude: (u64, u64, u64), grok: Option<(u64, u64, u64)>| {
-        let plan = Plan::new();
-        let path = plan.0.path().join("pool.json");
-        let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        pool["collectors"] = json!({});
-        pool["groups"]["machine"]["windows"] = json!([]);
-        pool["windows"]["grok-week"] = pool["windows"]["claude-week"].clone();
-        pool["groups"]["grok"] = json!({"billing":"subscription","slots":1,"limit":100});
-        pool["resources"]["grok"] = pool["resources"]["opus"].clone();
-        pool["resources"]["grok"]["group"] = json!("grok");
-        pool["actions"]["grok"] = json!({"writer":"grok"});
-        if grok.is_some() {
-            pool["groups"]["grok"]["windows"] = json!(["grok-week"]);
-        }
-        fs::write(&path, pool.to_string()).unwrap();
-        fs::create_dir(plan.0.path().join(".spool")).unwrap();
-        let (mut lines, mut windows) = (String::new(), json!({}));
-        let grok = grok.map(|grok| ("grok-week", grok));
-        for (id, (left, per_hour, days)) in [("claude-week", claude)].into_iter().chain(grok) {
-            let end = now() + days * DAY;
-            for ago in (1..=24).rev() {
-                let level = json!({"window":id,"at":now() - ago * HOUR,
-                    "left_bps":left + ago * per_hour,"ends_at":end});
-                lines += &format!("{level}\n");
-            }
-            windows[id] = json!({"remaining_bps":left,"reset_at":end});
-        }
-        plan.write(".spool/usage.jsonl", &lines);
-        let sample = json!({"version":1,"observed_at":now(),"windows":windows});
-        let mut child = Command::new(env!("CARGO_BIN_EXE_spool"))
-            .current_dir(plan.0.path())
-            .arg("observe")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap();
-        let mut input = child.stdin.take().unwrap();
-        input.write_all(sample.to_string().as_bytes()).unwrap();
-        drop(input);
-        assert!(child.wait().unwrap().success());
+    let first = |claude, grok| {
+        let plan = two_plans(claude, grok);
         let choice = plan.cli(&["plan", "mission.json", "--all-in"]);
         let text = |key: &str| choice[key].as_str().unwrap().to_owned();
         // The queue decides the same.
         plan.cli(&["queue", "add", "mission.json", "--id", "one"]);
-        let work = plan.cli(&["queue", "work", "--all-in", "--jobs", "1"]);
+        let work = plan.cli(&["queue", "work", "--all-in"]);
         assert_eq!(work["jobs"][0]["writer"], choice["action"], "{work}");
         (text("action"), text("why"))
     };
-    let (lasts, gone) = ((5000, 50, 2), (3000, 200, 2));
     // Both have something left in the end. The next reset decides.
-    assert_eq!(first(lasts, Some((7000, 10, 4))).0, "opus");
+    assert_eq!(first(LASTS, Some((7000, 10, 4))).0, "opus");
     // One is used up long before its reset, so the other goes first.
-    let (action, why) = first(gone, Some((7000, 10, 4)));
+    let (action, why) = first(GONE, Some((7000, 10, 4)));
     assert_eq!(action, "grok");
     assert_eq!(
         why,
         "grok goes first because the plan of opus is used up before its reset anyway."
     );
     // Nobody has a number for the other one. It still spares what runs out.
-    assert_eq!(first(gone, None).0, "grok");
-    assert_eq!(first(lasts, None).0, "opus");
+    assert_eq!(first(GONE, None).0, "grok");
+    assert_eq!(first(LASTS, None).0, "opus");
     // If both are used up, the next reset decides again. This computer comes last.
-    assert_eq!(first(gone, Some((3000, 200, 4))).0, "opus");
+    assert_eq!(first(GONE, Some((3000, 200, 4))).0, "opus");
+}
+
+#[test]
+fn work_that_nobody_waits_for_saves_a_quick_plan_that_runs_out() {
+    // Opus is quick, grok is slow, and devin is slow and mostly fails.
+    let job = |claude, grok, family: &str, priority: &str, good: usize, mode: &str| {
+        let plan = two_plans(claude, grok);
+        let edit = |name: &str, changes: &[(&str, &str)]| {
+            let path = plan.0.path().join(name);
+            let text = fs::read_to_string(&path).unwrap();
+            let edited = changes
+                .iter()
+                .fold(text, |t, (old, new)| t.replace(old, new));
+            fs::write(path, edited).unwrap();
+        };
+        let third = (r#""billing":"local""#, r#""billing":"subscription""#);
+        edit("pool.json", &[third, (r#""local""#, r#""devin""#)]);
+        let of_family = format!(r#""family":"{family}""#);
+        edit("mission.json", &[(r#""family":"fix""#, &of_family)]);
+        let mut lines = String::new();
+        for (way, seconds, good) in [("opus", 10, 6), ("grok", 600, good), ("devin", 700, 1)] {
+            for n in 0..6 {
+                let line = json!({"job":format!("{way}-{n}"),"family":family,"way":way,
+                    "at":now(),"ms":seconds * 1000,"passed":n < good});
+                lines += &format!("{line}\n");
+            }
+        }
+        fs::create_dir_all(plan.0.path().join(".spool/queue")).unwrap();
+        plan.write(".spool/queue/results.jsonl", &lines);
+        let add = ["queue", "add", "mission.json", "--id", "one", "--priority"];
+        plan.cli(&[&add[..], &[priority]].concat());
+        plan.cli(&["queue", "work", "--learn", "--allow", "subscription", mode]);
+        plan.cli(&["queue", "status", "one"])
+    };
+    let writer = |claude, grok, family, priority, good, mode| {
+        let job = job(claude, grok, family, priority, good, mode);
+        job["writer"].as_str().unwrap().to_owned()
+    };
+    let later = Some((7000, 10, 4));
+    let saved = job(GONE, later, "improve-rs", "0", 6, "--all-in");
+    assert_eq!(saved["writer"], "grok");
+    let why = "grok goes first because the plan of opus is used up before its reset anyway.";
+    assert_eq!(saved["why"], why);
+    // Nobody has a number for grok or devin. Who mostly fails does not save anything.
+    assert_eq!(writer(GONE, None, "improve-rs", "0", 3, "--all-in"), "grok");
+    assert_eq!(writer(GONE, None, "improve-rs", "0", 2, "--all-in"), "opus");
+    // The quick one has something left as well, so it stays with it.
+    let sooner = Some((7000, 10, 1));
+    assert_eq!(
+        writer(LASTS, sooner, "improve-rs", "0", 6, "--all-in"),
+        "opus"
+    );
+    let gone_too = Some((3000, 200, 1));
+    assert_eq!(
+        writer(GONE, gone_too, "improve-rs", "0", 6, "--all-in"),
+        "opus"
+    );
+    // Somebody waits for these.
+    assert_eq!(writer(GONE, later, "fix", "0", 6, "--all-in"), "opus");
+    assert_eq!(
+        writer(GONE, later, "improve-rs", "1", 6, "--all-in"),
+        "opus"
+    );
+    // Without all-in nobody asked to use every plan up.
+    assert_eq!(
+        writer(GONE, later, "improve-rs", "0", 6, "--refresh"),
+        "opus"
+    );
+}
+
+#[test]
+fn a_job_moves_on_to_a_plan_that_would_have_something_left() {
+    let plan = two_plans(GONE, Some((7000, 10, 4)));
+    let edit = |name: &str, change: &dyn Fn(&mut Value)| {
+        let path = plan.0.path().join(name);
+        let mut value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        change(&mut value);
+        fs::write(path, value.to_string()).unwrap();
+    };
+    edit("pool.json", &|pool| {
+        pool["groups"]["machine"]["billing"] = json!("subscription");
+        pool["resources"]["grok"]["command"][4] = json!("stop");
+    });
+    edit("mission.json", &|mission| mission["budget"] = json!(2));
+    // Grok stops without an answer. Opus resets first, but it is used up before that.
+    let run = plan.cli(&["run", "mission.json", "--id", "one", "--all-in"]);
+    assert_eq!(
+        (&run["action"], &run["handoffs"]),
+        (&json!("grok"), &json!(1))
+    );
+    assert_eq!(
+        (&run["status"], &run["writer"]),
+        (&json!("verified"), &json!("local"))
+    );
 }

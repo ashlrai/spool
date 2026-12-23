@@ -443,6 +443,32 @@ impl Queue<'_> {
     fn paused(&self) -> Result<bool> {
         self.dir.join("paused").try_exists().map_err(Into::into)
     }
+    /// Why new jobs wait, and until when. An end time in the past is over, even
+    /// if the file is still there.
+    pub(crate) fn hold(&self) -> Result<Option<Value>> {
+        let path = self.dir.join("hold.json");
+        if !path.try_exists()? {
+            return Ok(None);
+        }
+        // A damaged request must not stop a factory.
+        let Ok(hold) = read::<Value>(&path) else {
+            return Ok(None);
+        };
+        let until = hold["until"].as_u64().unwrap_or(0);
+        if until <= now() || hold["reason"].as_str() != Some("update") {
+            return Ok(None);
+        }
+        Ok(Some(json!({"reason":"update","until":until})))
+    }
+    pub(crate) fn holding(&self) -> Result<bool> {
+        Ok(self.hold()?.is_some())
+    }
+    fn tell_hold(&self, report: &mut Value) -> Result<()> {
+        if let Some(hold) = self.hold()? {
+            report["hold"] = hold;
+        }
+        Ok(())
+    }
     fn stopping(&self) -> Result<bool> {
         self.dir.join("stop").try_exists().map_err(Into::into)
     }
@@ -667,6 +693,7 @@ impl Queue<'_> {
         }
         let mut report = json!({"version":1,"paused":self.paused()?,"consumer_active":active,"stopping":active && self.stopping()?,"counts":counts,
             "units":units,"unreadable":unreadable});
+        self.tell_hold(&mut report)?;
         report["jobs"] = Value::Array(jobs);
         advance::inbox::summarize(self, &mut report)?;
         if !all {
@@ -1114,15 +1141,27 @@ pub(crate) fn next_name(state: &Path, id: &str) -> String {
         .expect("a name")
 }
 
+/// So many jobs that are over a report lists at most. The app takes no answer
+/// above 32 MiB, and a factory that never rests gets there in weeks.
+const LISTED: usize = 10_000;
+
+/// From when on jobs that ended are among the last so many, and how many ended before.
+fn latest(mut ended: Vec<u64>, most: usize) -> (u64, usize) {
+    ended.sort_unstable();
+    let from = ended.len().checked_sub(most).map_or(0, |n| ended[n]);
+    (from, ended.partition_point(|at| *at < from))
+}
+
 /// Keep historical receipts from an older pool revision out of the current
-/// backlog. Without `include_jobs` only those are there that somebody may have
-/// to look at.
+/// backlog. List jobs only when explicitly requested, and of those that are over
+/// only what changed since then. Beside the report are the others that somebody
+/// may have to look at.
 pub(crate) fn activity(
     state: &Path,
     ledger: &Ledger,
     pool_hash: &str,
-    include_jobs: bool,
-) -> Result<Value> {
+    since: Option<u64>,
+) -> Result<(Value, Vec<Value>)> {
     let q = Queue::new(state);
     let (entries, unreadable) = q.entries_at(&Default::default(), Some(ledger))?;
     let active = q.consumer_active()?;
@@ -1133,13 +1172,18 @@ pub(crate) fn activity(
     let mut last_finished = None;
     let mut all_counts = Map::<usize>::new();
     let mut jobs = Vec::new();
+    let over = |e: &Entry| e.closed() && !e.in_hand(ledger);
+    let ended = entries.iter().filter(|e| over(e)).map(|e| e.updated_at);
+    let (from, older) = latest(ended.collect(), LISTED);
+    let listed = |e: &Entry| since.is_some_and(|at| !over(e) || e.updated_at >= at.max(from));
     let lately = now().saturating_sub(crate::inbox::WEEK);
-    let include = |e: &Entry| {
+    let asks = |e: &Entry| {
         let ended = e.status == Status::Failed || e.identity.revises.is_some();
-        include_jobs || e.open() || ended && e.updated_at > lately
+        e.open() || ended && e.updated_at > lately
     };
+    let mut asking = vec![];
     let rows = spread(&entries, |e| {
-        if include(e) || e.in_hand(ledger) {
+        if listed(e) || asks(e) || e.in_hand(ledger) {
             q.view(e, ledger, active)
         } else {
             Ok(json!({"status":e.status,"units":e.units}))
@@ -1164,8 +1208,10 @@ pub(crate) fn activity(
         } else if e.open() {
             other_pending += 1;
         }
-        if include(e) {
+        if listed(e) {
             jobs.push(row);
+        } else if asks(e) {
+            asking.push(row);
         }
     }
     let mut skipped = Map::new();
@@ -1177,9 +1223,14 @@ pub(crate) fn activity(
         "last_finished_at":last_finished,
         "other_pool_pending":other_pending + skipped.len(), "unreadable":unreadable.len()
     });
+    q.tell_hold(&mut report)?;
     q.computers(active, &mut report);
     report["jobs"] = Value::Array(jobs);
-    Ok(report)
+    if since.is_some() && older > 0 {
+        report["older"] = json!(older);
+        report["more"] = json!("spool queue status --all");
+    }
+    Ok((report, asking))
 }
 
 pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
@@ -1289,5 +1340,19 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
                 _ => unreachable!(),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::latest;
+
+    #[test]
+    fn a_report_lists_the_latest_of_what_ended_and_counts_the_rest() {
+        assert_eq!(latest(vec![], 2), (0, 0));
+        assert_eq!(latest(vec![5, 3], 2), (3, 0));
+        assert_eq!(latest(vec![5, 9, 3, 7], 2), (7, 2));
+        // Those that ended in the same second belong together.
+        assert_eq!(latest(vec![5, 7, 7, 7], 2), (7, 1));
     }
 }

@@ -1,6 +1,7 @@
-import { Fragment, useCallback, useMemo, useState } from 'react'
+import { Fragment, useCallback, useMemo } from 'react'
 import { ArrowUpRight, BookOpen, Check, ClipboardCheck, FileDiff, Gauge, Hourglass, ListTodo, MessageSquareText, Plus, RefreshCw } from 'lucide-react'
-import { absolute, clock, count, currentJobs, duration, elapsed, ended, failing, formatNum, headline, jobName, jobSays, ownName, recent, running, toReview, views, waiting, waitingJobs, waits, workerName, type Wait } from './model'
+import { absolute, clock, count, currentJobs, duration, elapsed, ended, failing, formatNum, headline, jobName, jobSays, ownName, recent, running, toReview, until, views, waiting, waitingJobs, waits, workerName, type Wait } from './model'
+import { useLasting } from './lasting'
 import type { Account, Job, Page, Snapshot } from './types'
 import { roughly } from './accounts'
 import type { App } from './useSpool'
@@ -49,7 +50,7 @@ function Results({app}:{app:App}){
 
 /** One line for all jobs that wait for the same. */
 function WaitLine({wait:{says,worker,first,jobs:{length:n}}}:{wait:Wait}){
-  return <p className="markLine">{worker?<WorkerMark id={worker} size={19}/>:<Hourglass size={16}/>}<span><b>{formatNum(n)+(n===1?' waits ':' wait ')+says}</b>
+  return <p className="markLine">{worker?<WorkerMark id={worker} of="model" size={20}/>:<Hourglass size={16}/>}<span><b>{formatNum(n)+(n===1?' waits ':' wait ')+says}</b>
     {first&&', and '+(n===1?'':'the first ')+'should be done in about '+first.text}</span></p>
 }
 
@@ -128,6 +129,7 @@ function Timeline({s,now}:{s:Snapshot;now:number}){
 function queueSays(s:Snapshot):[string,string?]{
   const q=s.queue, at=q.counts.running??0, left=waitingJobs(s), wait=left===1?' waits':' wait'
   if(q.paused)return ['New work is paused','Jobs at work go on, and no other starts.']
+  if(q.hold&&q.hold.until>s.as_of)return ['New jobs wait while a program is updated','Jobs at work go on, for '+until(q.hold.until,s.as_of)+' at the latest.']
   if(failing(s))return ['The queue failed','Spool keeps trying until you stop it: '+failing(s)]
   if(!running(s))return ['The queue is not running',left?count(left,'job')+wait+' for it.':'No job waits.']
   if(!at&&!left)return ['Nothing to do',q.kept?'The queue waits for a job, and runs until you stop it.':'The queue waits for a job.']
@@ -135,8 +137,8 @@ function queueSays(s:Snapshot):[string,string?]{
 }
 export function Work({app,changes=false}:{app:App;changes?:boolean}){
   const s=app.snapshot!, q=s.queue
-  const [filter,setFilter]=useState('All')
-  const [earlier,setEarlier]=useState(false)
+  const [filter,setFilter]=useLasting('queue.filter','All')
+  const [earlier,setEarlier]=useLasting('queue.earlier',false)
   const old=q.jobs.length-currentJobs(s).length
   // What needs a person is always here, also when it is of an earlier pool.
   const list=useMemo(()=>recent(s.queue.jobs.filter(j=>(earlier||j.pool_sha256===s.pool_sha256||toReview(s,j))&&(!changes||j.status==='verified'))),[s,earlier,changes])
@@ -158,6 +160,7 @@ export function Work({app,changes=false}:{app:App;changes?:boolean}){
       {!changes&&<button className="btn" onClick={()=>app.control(q.paused?'resume':'pause')}>{q.paused?'Allow new work':'Pause new work'}</button>}
     </div>
     {!changes&&q.unreadable>0&&<p className="errorBox">{count(q.unreadable,'job')} cannot be read. <code>spool queue status</code> says which.</p>}
+    {!!q.older&&<p className="hint">{count(q.older,'older job')} are not in this list. <code>spool queue status --all</code> shows them.</p>}
     {!changes&&plans>0&&<p className="hint warn">{count(plans,'plan')} of an earlier pool will not start. <code>spool queue status</code> says which.</p>}
     <div className="filterRow">
       {!changes&&<div className="segmented">{Object.entries(parts).map(([id,jobs])=>
@@ -210,7 +213,7 @@ export function Usage({app,children,show=true,showRefresh=true}:{app:App;childre
     {windows.length>0&&<SpoolRack s={s} now={app.now}/>}
     {own.length>0&&<section><div className="sectionHead"><h2>Spool’s own limits</h2></div>
       <div className="mixList">{own.map(({id,workers,names,share,text})=><div key={id}>
-        <button className="rowButton inlineName" title={names.join(', ')} onClick={()=>app.navigate('agents','"'+id+'"')}><WorkerMark id={workers[0]} size={19}/>
+        <button className="rowButton inlineName" title={names.join(', ')} onClick={()=>app.navigate('agents','"'+id+'"')}><WorkerMark id={workers[0]} of={names.length<3?'model':'account'} size={20}/>
           <span>{names.length<3?names.join(', '):ownName(id)+', '+names.length+' agents'}</span></button>
         <MetricBar value={share}/><b className={share<=10?'warn':''}>{text} left</b>
       </div>)}</div>
@@ -225,7 +228,7 @@ export function Usage({app,children,show=true,showRefresh=true}:{app:App;childre
 }
 
 export function Community({app}:{app:App}){
-  const [all,setAll]=useState(false)
+  const [all,setAll]=useLasting('community.all',false)
   const catalog=app.catalog
   const challenges=catalog?.challenges.filter(c=>(all||c.status==='open')&&matches(app.query,c.title,c.description,c.id))??[]
   return <div className="view">

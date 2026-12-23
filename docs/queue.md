@@ -62,7 +62,8 @@ While the answer of an agent is checked, that agent already works on the next jo
 agents have work as long as jobs wait. By default they work on as many jobs at once as
 your pool has places, the `slots` of all accounts together. `--jobs 3` allows fewer. As
 many jobs again can be checked meanwhile. If more of them wait for your computer, nothing
-new begins, because another answer would only wait too.
+new begins, because another answer would only wait too. With `--jobs 1` there is one job
+at a time, and the next begins when its check is over.
 
 Whoever can write to the queue decides which programs run as checks and which files
 leave this computer. Keep the pool to yourself. Read [what all-in may
@@ -104,10 +105,10 @@ first word. To keep two of a kind, name one: `spool service start --name nights`
 the command. The same name again replaces what it stood for.
 
 They run in rounds of four hours, or as long as the longest `--for-seconds` says. Between
-two rounds nothing runs. Then Spool [updates the agents' programs and
-itself](integrations.md#let-it-happen-by-itself), if you allowed that, and goes on with the
-new version. A command that fails at once is tried again after 10 seconds, and then waits
-twice as long each time, up to ten minutes. `status` says why it failed.
+two rounds nothing runs. Then Spool [updates itself](releases.md#keep-spool-up-to-date), and
+the agents' programs too if you [allowed that](integrations.md#let-it-happen-by-itself). It
+goes on with the new versions. A command that fails at once is tried again after 10 seconds,
+and then waits twice as long each time, up to ten minutes. `status` says why it failed.
 
 ```sh
 spool service stop improve
@@ -123,7 +124,8 @@ and the app stop for good too. They end every kept `queue` and `improve`.
 - **Sleep.** A queue that never ends [keeps computers awake](#keep-computers-awake) day and
   night. If they may sleep, begin with `spool service start --allow-sleep queue work`.
 - **Mac.** If your files are on the Desktop, in Documents or in Downloads, macOS asks whether
-  `spool` may read them, and can ask again after an update. Until you agree, nothing runs.
+  `spool` may read them. Until you agree, nothing runs. If it would ask again after an
+  update, the update [waits for you](releases.md#keep-spool-up-to-date).
   Files in other folders need no answer. In System Settings, Login Items also has a switch
   for `spool`. While that is off, it does not start when you sign in.
 - **Linux.** This needs systemd. It begins when you sign in. With `loginctl enable-linger`
@@ -228,6 +230,17 @@ What only you can change is also in [your inbox](inbox.md), with a button for ea
 | `uncertain` | A call broke off, and its agent may still work | The same as for `paused`. It goes on once [that agent has ended](protocol.md#settle-an-uncertain-call) |
 | `interrupted` | `queue work` ended in the middle | Start it again |
 | `queued`, but `queue work` answers `pool_changed` under **Skipped** | You edited the pool after adding the job | Restart a running `queue work` and add the job with a new ID. `spool queue cancel ID` drops the old one |
+
+## When an agent hangs or only fails
+
+Once an agent did five jobs of a kind well, Spool knows how long it takes. A call that
+takes about five times as long ends, but not before nine minutes, and somebody else goes
+on with the job. The `timeout_ms` of the job stays the limit for every call.
+
+If three calls of an agent in a row break off, while others do the same kind of job, it
+rests for ten minutes. Then it gets one job. An answer ends the rest, and one more
+failure doubles it, up to two hours. `spool status` says until when it rests, and
+`spool pool --on ID` ends that at once.
 
 ## Keep computers awake
 

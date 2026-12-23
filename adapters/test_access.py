@@ -188,15 +188,16 @@ class Readiness(unittest.TestCase):
 
     def test_missing_and_unverified_providers_never_start_a_prompt(self):
         with patch.object(access, "run") as run:
-            self.assertEqual(access.observe()["providers"], {tool: MISSING for tool in access.PROVIDERS})
-            for name in ("gemini", "qwen", "cursor-agent"):
+            tools = [*access.COMMANDS, "gemini", "goose", "cursor-agent"]
+            self.assertEqual(access.observe(tools)["providers"], {tool: MISSING for tool in tools})
+            for name in ("gemini", "cursor-agent"):
                 self.stub(name)
-            report = access.observe()
+            report = access.observe(tools)
             self.assertEqual(set(report), {"version", "platform", "observed_at", "providers"})
             self.assertEqual(report["version"], 1)
             self.assertIn(report["platform"], ("windows", "macos", "linux"))
             for name, row in report["providers"].items():
-                self.assertEqual(row, UNSUPPORTED if name in ("gemini", "qwen", "cursor-cli") else MISSING)
+                self.assertEqual(row, UNSUPPORTED if name in ("gemini", "cursor-agent") else MISSING)
             run.assert_not_called()
 
     def test_antigravity_only_uses_an_advertised_status_flag(self):
@@ -224,7 +225,7 @@ class Readiness(unittest.TestCase):
         with patch.object(access, "inspect", side_effect=fake):
             report = access.observe()
         self.assertNotIn("PRIVATE", json.dumps(report))
-        self.assertEqual(set(report["providers"]), set(access.PROVIDERS))
+        self.assertEqual(set(report["providers"]), set(access.COMMANDS))
         for name, row in report["providers"].items():
             self.assertEqual(row, IN if name == "codex" else UNKNOWN)
 
@@ -240,7 +241,7 @@ class Readiness(unittest.TestCase):
 
         with patch.object(access, "Thread", side_effect=limited):
             report = access.observe()
-        self.assertEqual(report["providers"], {**dict.fromkeys(access.PROVIDERS, MISSING), "codex": UNKNOWN})
+        self.assertEqual(report["providers"], {**dict.fromkeys(access.COMMANDS, MISSING), "codex": UNKNOWN})
 
     def test_clean_environment_and_blocked_arbitrary_commands(self):
         sensitive = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "DEVIN_API_KEY",
@@ -348,7 +349,7 @@ class Readiness(unittest.TestCase):
                               stdin=subprocess.DEVNULL, capture_output=True, timeout=16)
         self.assertEqual(proc.returncode, 2)
         self.assertEqual(proc.stdout, b"")
-        self.assertIn(b"takes no arguments. Run it again without them", proc.stderr)
+        self.assertIn(b"takes names of programs", proc.stderr)
         self.assertNotIn(b"PRIVATE", proc.stderr)
 
     @unittest.skipIf(access.WINDOWS, "POSIX fake executable")
@@ -394,6 +395,6 @@ elif [ "$1" = {group} ] && [ "$2" = status ] && [ "$#" = 2 ]; then
         self.assertNotIn(b"PRIVATE", proc.stdout)
         self.assertLess(len(proc.stdout), 2048)
         self.assertEqual(json.loads(proc.stdout)["providers"], {
-            **dict.fromkeys(access.PROVIDERS, MISSING),
+            **dict.fromkeys(access.COMMANDS, MISSING),
             **{tool: told(tool, OUT if tool in ("devin", "grok") else IN) for tool in VERSIONS}
         })

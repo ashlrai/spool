@@ -283,6 +283,8 @@ pub fn view(report: &Value, checked: &Value, trusted: bool) -> View {
     }
     if paused {
         line = format!("Paused. {line}");
+    } else if queue["hold"]["until"].as_u64().is_some() {
+        line = format!("Updating. {line}");
     }
     let needed = !waits.is_empty();
     let sign = if needed { " · Needs you" } else { "" };
@@ -341,8 +343,10 @@ impl Bridge {
                 selected = self.selected();
             }
             if let Ok(Some(ws)) = &selected {
-                // The answer comes through `tell`, whoever asked.
-                let _ = self.handle(&ws.token, Request::Snapshot { refresh: false });
+                // The answer comes through `tell`, whoever asked. Jobs that are over
+                // do not show here.
+                let (refresh, since) = (false, u64::MAX);
+                let _ = self.handle(&ws.token, Request::Snapshot { refresh, since });
             }
             look = self.look.lock().unwrap();
             look.alone = true;
@@ -368,6 +372,14 @@ impl Bridge {
             Err(_) => look.view = only(LOST),
         }
         drop(look);
+        self.wake();
+    }
+    /// No factory can be opened before a person has done something.
+    pub(super) fn stuck(&self, why: &str) {
+        self.look.lock().unwrap().view = View {
+            waits: true,
+            ..only(why)
+        };
         self.wake();
     }
     fn wake(&self) {

@@ -158,7 +158,13 @@ fn new_factory_reports_only_enabled_workers_and_leaves_the_previous_team_untouch
     assert_eq!(preview["id"], "first-repair");
     assert_eq!(preview["writable"], json!(["slots.py"]));
     assert_eq!(
-        app.handle(token, Request::Snapshot { refresh: false })?["queue"]["jobs"],
+        app.handle(
+            token,
+            Request::Snapshot {
+                refresh: false,
+                since: 0
+            }
+        )?["queue"]["jobs"],
         json!([])
     );
     let local = create("offline", "example", &["codex"], &[])?;
@@ -306,8 +312,14 @@ fn dispatch_and_access_changes_are_mutually_exclusive() -> Result<()> {
     let switching = app.session.write().unwrap();
     assert!(app.handle(&ws.token, Request::History {}).is_err());
     assert!(
-        app.handle(&ws.token, Request::Snapshot { refresh: true })
-            .is_err()
+        app.handle(
+            &ws.token,
+            Request::Snapshot {
+                refresh: true,
+                since: 0
+            }
+        )
+        .is_err()
     );
     assert!(
         app.handle(
@@ -320,7 +332,13 @@ fn dispatch_and_access_changes_are_mutually_exclusive() -> Result<()> {
         .is_err()
     );
     assert_eq!(
-        app.handle(&ws.token, Request::Snapshot { refresh: false })?["queue"]["paused"],
+        app.handle(
+            &ws.token,
+            Request::Snapshot {
+                refresh: false,
+                since: 0
+            }
+        )?["queue"]["paused"],
         false
     );
     drop(switching);
@@ -358,7 +376,13 @@ fn a_pool_that_moved_while_it_was_open_asks_for_its_file_again() -> Result<()> {
     let app = setup(root.path())?;
     let ws = local_workspace(root.path(), &app)?;
     fs::rename(&ws.file, root.path().join("moved.json"))?;
-    for op in [Request::Snapshot { refresh: false }, Request::Bootstrap {}] {
+    for op in [
+        Request::Snapshot {
+            refresh: false,
+            since: 0,
+        },
+        Request::Bootstrap {},
+    ] {
         let why = app.handle(&ws.token, op).unwrap_err().to_string();
         assert_eq!(why, "Could not open this pool. Choose its pool.json again.");
     }
@@ -531,7 +555,13 @@ fn a_changed_pool_says_what_is_different_and_takes_one_answer() -> Result<()> {
     );
     // It can be looked at, and does nothing.
     let now = token(&changed);
-    app.handle(&now, Request::Snapshot { refresh: false })?;
+    app.handle(
+        &now,
+        Request::Snapshot {
+            refresh: false,
+            since: 0,
+        },
+    )?;
     assert!(app.handle(&now, pause()).is_err());
     // The answer is for the version that was shown.
     assert!(app.handle(&token(&allowed), Request::Allow {}).is_err());
@@ -701,7 +731,13 @@ fn another_factory_at_work_is_told_until_this_person_dismisses_it() -> Result<()
     // The window says it, and the second row of the menu bar with the same words.
     let told = |app: &Bridge| -> Result<_> {
         app.look_again();
-        let report = app.handle(&ws.token, Request::Snapshot { refresh: false })?;
+        let report = app.handle(
+            &ws.token,
+            Request::Snapshot {
+                refresh: false,
+                since: 0,
+            },
+        )?;
         let row = app.glance().unwrap().rows.swap_remove(1);
         Ok((report["elsewhere"].clone(), row.id, row.text))
     };
@@ -749,12 +785,104 @@ fn a_factory_that_does_not_answer_keeps_nobody_waiting() -> Result<()> {
     app.known = factories::Known::default();
     let started = Instant::now();
     app.handle("", Request::Bootstrap {})?;
-    app.handle(&ws.token, Request::Snapshot { refresh: false })?;
+    app.handle(
+        &ws.token,
+        Request::Snapshot {
+            refresh: false,
+            since: 0,
+        },
+    )?;
     assert!(started.elapsed() < Duration::from_secs(20));
     // It is asked once, however often somebody wants to know.
     assert_eq!(fs::read_to_string(root.path().join("asked"))?.len(), 1);
     fs::write(root.path().join("go"), "")?;
     assert_eq!(app.handle("", Request::Bootstrap {})?["name"], name);
+    Ok(())
+}
+
+/// Whoever opens a pipe waits for its other end, as an app does while macOS
+/// asks the person about a folder.
+#[cfg(unix)]
+struct Held(PathBuf);
+#[cfg(unix)]
+impl Held {
+    fn new(pool: &Path) -> Result<Self> {
+        fs::rename(pool, pool.with_extension("aside"))?;
+        let made = std::process::Command::new("mkfifo").arg(pool).status()?;
+        ensure!(made.success(), "no pipe");
+        Ok(Self(pool.into()))
+    }
+    fn allow(self) -> Result<()> {
+        let pipe = self.0.with_extension("pipe");
+        fs::rename(&self.0, &pipe)?;
+        fs::rename(self.0.with_extension("aside"), &self.0)?;
+        fs::OpenOptions::new().write(true).open(pipe)?;
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pool_that_cannot_be_read_yet_holds_up_nobody_and_opens_once_it_can() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    let (other, other_id) = neighbour(&app, "other")?;
+    let held = Held::new(&ws.file)?;
+
+    let app = setup(root.path())?;
+    let bootstrap = || app.handle("", Request::Bootstrap {});
+    let said = bootstrap()?;
+    let id = said["barred"]["id"].as_str().unwrap().to_owned();
+    let name = ws.name.as_str();
+    let barred = json!({"id":id,"name":name,"folder":null,"denied":false});
+    assert_eq!(said, json!({ "barred": barred }));
+    let item = app.glance().unwrap();
+    let line = format!("Spool cannot read {name} yet");
+    assert_eq!((&item.rows[0].text, item.waits), (&line, true));
+    // The window asks again and again. Only the first time takes two seconds.
+    let asked = Instant::now();
+    for _ in 0..10 {
+        assert_eq!(bootstrap()?, said);
+    }
+    assert!(asked.elapsed() < Duration::from_secs(15));
+
+    // Meanwhile a person can go to another one, whose list has names only.
+    let list = app.handle("", Request::Factories {})?;
+    let rows = list.as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row["state"] == "unread"));
+    let open = |id: &str| app.handle("", Request::OpenFactory { id: id.into() });
+    assert_eq!(open(&other_id)?["file"], json!(other));
+    assert_eq!(open(&id)?, said);
+    // It stays open, whatever comes of the one that waits.
+    assert_eq!(app.selected()?.unwrap().file, other);
+
+    held.allow()?;
+    until(|| open(&id).is_ok_and(|said| said["file"] == json!(ws.file)));
+    assert!(app.selected()?.unwrap().access.trusted);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pool_that_spool_may_not_read_opens_once_it_may() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir()?;
+    let ws = local_workspace(root.path(), &setup(root.path())?)?;
+    let app = setup(root.path())?;
+    let mode = |mode| fs::set_permissions(&ws.file, fs::Permissions::from_mode(mode));
+    mode(0)?;
+    if fs::File::open(&ws.file).is_ok() {
+        return Ok(()); // Nobody can keep the administrator out.
+    }
+    for _ in 0..2 {
+        let said = app.handle("", Request::Bootstrap {})?;
+        assert_eq!(said["barred"]["denied"], true);
+    }
+    mode(0o600)?;
+    let opened = app.handle("", Request::Bootstrap {})?;
+    assert_eq!(opened["file"], json!(ws.file));
     Ok(())
 }
 
@@ -983,7 +1111,13 @@ fn offline_challenge_and_relaunch_use_the_same_checked_evidence() -> Result<()> 
         },
     )?;
     let token = ws["token"].as_str().unwrap();
-    let result = app.handle(token, Request::Snapshot { refresh: true })?;
+    let result = app.handle(
+        token,
+        Request::Snapshot {
+            refresh: true,
+            since: 0,
+        },
+    )?;
     assert_eq!(result["queue"]["counts"]["verified"], 1);
     let job = &result["queue"]["jobs"][0];
     let id = job["id"].as_str().unwrap().to_owned();
@@ -1067,8 +1201,14 @@ fn a_changed_preview_cannot_publish_and_an_untrusted_pool_cannot_execute() -> Re
         .is_err()
     );
     assert!(
-        app.handle(token, Request::Snapshot { refresh: true })
-            .is_err()
+        app.handle(
+            token,
+            Request::Snapshot {
+                refresh: true,
+                since: 0
+            }
+        )
+        .is_err()
     );
     assert!(app.handle(token, Request::FirstMission {}).is_err());
     app.handle(token,request(json!({"op":"settings","access":{"trusted":true,"allIn":false,"autoRefresh":false,"rolling":[]}})))?;
@@ -1088,7 +1228,13 @@ fn a_changed_preview_cannot_publish_and_an_untrusted_pool_cannot_execute() -> Re
     fs::write(&path, b"changed\n")?;
     assert!(submit().is_err());
     assert_eq!(
-        app.handle(token, Request::Snapshot { refresh: false })?["queue"]["jobs"],
+        app.handle(
+            token,
+            Request::Snapshot {
+                refresh: false,
+                since: 0
+            }
+        )?["queue"]["jobs"],
         json!([])
     );
     fs::write(&path, before)?;
@@ -1107,8 +1253,14 @@ fn a_changed_preview_cannot_publish_and_an_untrusted_pool_cannot_execute() -> Re
     );
     fs::write(kit.join("pool.json"), "{}")?;
     assert!(
-        app.handle(token, Request::Snapshot { refresh: false })
-            .is_err()
+        app.handle(
+            token,
+            Request::Snapshot {
+                refresh: false,
+                since: 0
+            }
+        )
+        .is_err()
     );
     Ok(())
 }
@@ -1384,7 +1536,13 @@ fn a_team_mission_uses_the_selected_file_and_pinned_queue_path_only() -> Result<
     assert!(prepare().is_err());
     let linked = app.handle(&ws.token, Request::Team {})?;
     assert_eq!(linked["messages"][0]["job"], job);
-    let queue = app.handle(&ws.token, Request::Snapshot { refresh: false })?;
+    let queue = app.handle(
+        &ws.token,
+        Request::Snapshot {
+            refresh: false,
+            since: 0,
+        },
+    )?;
     assert_eq!(queue["queue"]["jobs"][0]["id"], job);
     assert_eq!(queue["queue"]["jobs"][0]["status"], "queued");
     // Recreate a stop between queue publication and the mailbox commit.
@@ -1397,7 +1555,13 @@ fn a_team_mission_uses_the_selected_file_and_pinned_queue_path_only() -> Result<
     reopened.handle("", Request::Bootstrap {})?;
     let recovered = reopened.handle(&ws.token, Request::Team {})?;
     assert_eq!(recovered["messages"][0]["job"], job);
-    let queue = reopened.handle(&ws.token, Request::Snapshot { refresh: false })?;
+    let queue = reopened.handle(
+        &ws.token,
+        Request::Snapshot {
+            refresh: false,
+            since: 0,
+        },
+    )?;
     assert_eq!(queue["queue"]["jobs"].as_array().unwrap().len(), 1);
     assert_eq!(queue["queue"]["jobs"][0]["status"], "queued");
     assert!(
@@ -1856,6 +2020,32 @@ fn proposal_bridge_requires_native_files_and_an_exact_single_review() -> Result<
     Ok(())
 }
 
+/// Thousands of jobs that ended are most of a report.
+#[cfg(unix)]
+#[test]
+fn only_the_window_gets_jobs_that_are_over_and_only_those_it_lacks() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    wrap(root.path(), &mut app, r#"echo "$*" >> asked"#)?;
+    let window = |frame: Value| -> Result<_> {
+        Ok(app.handle(&ws.token, serde_json::from_value(frame)?)?["queue"]["jobs"].take())
+    };
+    assert_eq!(window(json!({"op":"snapshot","refresh":false}))?, json!([]));
+    window(json!({"op":"snapshot","refresh":false,"since":70}))?;
+    app.look.lock().unwrap().asked = Instant::now().checked_sub(glance::EVERY).unwrap();
+    assert!(app.glance().is_some());
+    let asked = fs::read_to_string(root.path().join("asked"))?;
+    let since = asked
+        .lines()
+        .filter_map(|l| l.split_once("--since ")?.1.split(' ').next());
+    assert_eq!(
+        since.collect::<Vec<_>>(),
+        ["0", "70", &u64::MAX.to_string()]
+    );
+    Ok(())
+}
+
 #[test]
 fn the_menu_bar_lives_on_what_the_window_reads_and_reads_only_without_it() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -1868,7 +2058,13 @@ fn the_menu_bar_lives_on_what_the_window_reads_and_reads_only_without_it() -> Re
     let ws = local_workspace(root.path(), &app)?;
     app.item.set(thread::current()).unwrap();
     later(&app);
-    app.handle(&ws.token, Request::Snapshot { refresh: false })?;
+    app.handle(
+        &ws.token,
+        Request::Snapshot {
+            refresh: false,
+            since: 0,
+        },
+    )?;
     // The thread that draws need not wait for its next look.
     let started = Instant::now();
     thread::park_timeout(Duration::from_secs(60));

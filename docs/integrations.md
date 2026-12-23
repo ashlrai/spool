@@ -1,7 +1,7 @@
 # See what is installed and keep it up to date
 
 Spool can show which tools, connectors and computers your agents have, and update the
-agents' own programs while nothing runs.
+agents' own programs while nothing new starts.
 
 ```sh
 spool topology --refresh
@@ -60,7 +60,7 @@ spool upkeep apply --tool codex --expect-current 0.172.0 --expect-available 0.17
 Spool only updates a program that was installed in a way it knows: with npm, with Homebrew,
 with the maker's own updater, or, on a Mac, as an app whose signature it can check. It
 never installs a new program, asks for an administrator or closes an app. With
-`DISABLE_UPDATES=1` in its environment it updates none of them.
+`DISABLE_UPDATES=1` in its environment it updates none of them, and not itself.
 
 | State | What to do |
 | --- | --- |
@@ -77,6 +77,9 @@ Until then Spool leaves that program alone.
 
 ## Let it happen by itself
 
+Spool [updates itself](releases.md#keep-spool-up-to-date) without being asked. For
+everything else it needs your word:
+
 ```sh
 spool upkeep configure --all-tools --integrations
 spool upkeep maintain --if-due --all-in --live
@@ -84,12 +87,16 @@ spool upkeep maintain --if-due --all-in --live
 
 The first command saves what you allow every six hours (`--interval-hours`), or sooner
 after a pass that failed in part. It covers this computer unless you add `--host` or
-`--fleet`. The second does one pass if it is time and no agent works, so put it in a timer.
+`--fleet`. The second does one pass if it is time, so put it in a timer.
 What you [keep running](queue.md#keep-it-running) needs none, because it runs this between two
 rounds, with `--all-in` and `--live` if a kept command has them.
-Work may begin again while a pass looks around. Only while it puts an update in place does
-other work wait. The app does the same while it is open, once you allow it there. A change
-of `pool.json` ends the permission, and so does `spool upkeep disable`.
+Work may begin again while a pass looks around. If it finds an update while the queue is at
+work, it asks the queue to hold new jobs. What is running goes on to its end. The pass waits
+at most 15 minutes. If a call is still going then, it puts the update off and the queue goes
+on. A pass that dies lets go within 20 seconds, because the request has an end time that the
+queue reads. `spool queue status` says why the queue waits and until when. The app does the
+same while it is open, once you allow it there. A change of `pool.json` ends the permission,
+and so does `spool upkeep disable`.
 
 A pass can do more. Each `configure` replaces the one before, so name everything you want
 in one command:
@@ -98,4 +105,6 @@ in one command:
   one a small job with a known answer, which [uses your plan](providers.md#follow-new-models).
 - `--news` follows the [change logs](news.md).
 - `--cleanup` [frees disk space](storage.md), as a shift does.
-- `--spool-cli` [updates Spool](releases.md), and `--spool-desktop` with it the app.
+- `--spool-cli` lets releases replace a Spool that you
+  [built and registered](releases.md#use-a-build-of-your-own), and `--spool-desktop` with it
+  the app.
