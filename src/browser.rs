@@ -257,7 +257,7 @@ fn prepare(profile: &Path, out: &Path, pool: &Path) -> Result<Value> {
     let profile: Profile = read(profile)?;
     let pool = pool.canonicalize()?;
     let binding = Binding {
-        binary: crate::upkeep::program()?,
+        binary: std::env::current_exe()?,
         pool_sha256: hash(&read::<Pool>(&pool)?)?,
         python: python(&profile.timezone)?,
         pool,
@@ -374,7 +374,7 @@ fn link(opts: Link, register: bool) -> Result<Value> {
     if register {
         let binding = load_binding(&dir)?;
         ensure!(
-            binding.binary == crate::upkeep::program()?
+            binding.binary == std::env::current_exe()?
                 && binding.python == python(&binding.profile.timezone)?,
             "prepare with the installed Spool and Python executables"
         );
@@ -549,7 +549,7 @@ fn inspect(browser: &str, pool: &Path, report: &mut Value) -> Result<()> {
     report["registered"] = json!(true);
     report["state"] = json!("invalid_reader");
     let binding = load_binding(dir)?;
-    ensure!(binding.python.is_absolute() && binding.binary == crate::upkeep::program()?);
+    ensure!(binding.python.is_absolute() && binding.binary == std::env::current_exe()?);
     ensure!(
         inspect_file(host, Some(0o700), 32 * 1024)? == launcher(&binding, dir, origin)?.as_bytes()
     );

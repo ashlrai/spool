@@ -26,11 +26,19 @@ pub struct Options {
     #[arg(long,default_value_t=3,value_parser=clap::value_parser!(u8).range(1..=16))]
     jobs: u8,
     /// Accept arrivals and reconsider blocked work for this long, then drain in-flight jobs.
-    #[arg(long,default_value_t=0,value_parser=clap::value_parser!(u64).range(0..=604800))]
+    #[arg(long,default_value_t=0,value_parser=clap::value_parser!(u64).range(0..=604800),overrides_with="for_seconds")]
     for_seconds: u64,
     /// Start nothing new after this long, even while jobs wait.
-    #[arg(long, hide = true, value_name = "SECONDS")]
+    #[arg(long, hide = true, value_name = "SECONDS", overrides_with = "at_most")]
     at_most: Option<u64>,
+    /// What this shift had finished before it made a pause for an update.
+    #[arg(
+        long,
+        hide = true,
+        default_value_t = 0,
+        overrides_with = "finished_before"
+    )]
+    finished_before: usize,
     /// Refresh relevant meters on placement, after spending, at resets and once a minute.
     #[arg(long)]
     refresh: bool,
@@ -781,7 +789,8 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         disks: Keeper::shift(pool, &opts.permissions, queue.state, file),
         ..Default::default()
     };
-    let end = Instant::now() + Duration::from_secs(opts.for_seconds);
+    let began = Instant::now();
+    let end = began + Duration::from_secs(opts.for_seconds);
     let feeds = discover::prepare(queue, pool, pool_path, profiles, &signals.cancelled, end)?;
     let (report, mut results) = thread::scope(|scope| -> Result<_> {
         // A one-shot drain sees one full pass before admitting any work.
@@ -817,7 +826,18 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
     let mut summary = queue.summary(false)?;
     summary["skipped"] = json!(report.skipped);
     summary["status"] = json!(if report.stopping { "stopped" } else { "idle" });
-    summary["finished"] = json!(report.finished);
+    let finished = opts.finished_before + report.finished;
+    summary["finished"] = json!(finished);
+    let left = |all: u64| all.saturating_sub(began.elapsed().as_secs()).to_string();
+    if report.pause && Instant::now() < end {
+        // The last one of each counts, so these go behind what was typed.
+        let mut rest = vec!["--for-seconds".to_owned(), left(opts.for_seconds)];
+        rest.extend(["--finished-before".into(), finished.to_string()]);
+        if let Some(most) = opts.at_most {
+            rest.extend(["--at-most".into(), left(most)]);
+        }
+        summary["goes_on"] = json!(rest);
+    }
     if let Some(id) = &opts.campaign {
         summary["discovery"] = results.remove(id).context("missing discovery result")?;
     }
@@ -830,6 +850,8 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
 struct Drain {
     skipped: Map<String>,
     stopping: bool,
+    /// Ends only to let an update in.
+    pause: bool,
     finished: usize,
 }
 
@@ -874,7 +896,7 @@ fn consume(
 ) -> Result<Drain> {
     let cancelled = &signals.cancelled;
     let began = Instant::now();
-    let mut stopping = false;
+    let (mut stopping, mut pause) = (false, false);
     // Terminal IDs are immutable. Avoid reopening and decoding their
     // receipts twice a second throughout a long-running shift.
     let mut terminal = BTreeSet::new();
@@ -977,20 +999,22 @@ fn consume(
             if active.is_empty() {
                 waiting_for_peer.clear();
             }
-            if !stopping && ENDED.load(Ordering::Acquire) > 0 {
-                stopping = true;
+            if (!stopping || pause) && ENDED.load(Ordering::Acquire) > 0 {
+                (stopping, pause) = (true, false);
                 // Say so where everyone looks, unless somebody deleted it all.
                 if queue.dir.exists() {
                     let _edit = queue.edit()?;
                     queue.drain(false)?;
                 }
             }
-            stopping = stopping
-                || cancelled.load(Ordering::Acquire)
+            let ends = cancelled.load(Ordering::Acquire)
                 || queue.stopping()?
                 || opts
                     .at_most
                     .is_some_and(|most| began.elapsed().as_secs() >= most);
+            pause =
+                !ends && (pause || timed && !stopping && crate::upkeep::pause(pool_path, began));
+            stopping = stopping || ends || pause;
             if stopping && active.is_empty() {
                 break;
             }
@@ -1293,6 +1317,7 @@ fn consume(
     Ok(Drain {
         skipped,
         stopping,
+        pause,
         finished,
     })
 }

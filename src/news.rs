@@ -603,7 +603,7 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
             serde_json::to_string(&json!({"tools":about,"configured_models":models}))?,
         ),
     ]);
-    let exe = crate::upkeep::program()?;
+    let exe = std::env::current_exe()?;
     let mission = Mission {
         version: 1,
         family: "news".into(),

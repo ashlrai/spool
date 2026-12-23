@@ -20,7 +20,9 @@ use crate::{
     store::{Ledger, lock, now, save, share},
 };
 use anyhow::{Context, Result, bail, ensure};
-pub(crate) use keep::{apart, begin, program, text};
+#[cfg(windows)]
+pub(crate) use keep::ORIGINAL;
+pub(crate) use keep::{begin, go_on, pause, program, text};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -367,6 +369,14 @@ pub fn using_tools(state: &Path) -> Result<File> {
     )
 }
 
+/// Whether Spool itself has to wait for those who work here. install.py asks the
+/// same two locks before it replaces anything.
+fn works(state: &Path) -> bool {
+    let leases = state.join("software.lock");
+    let queue = Queue::new(state);
+    leases.exists() && lock(&leases).is_err() || queue.consumer_active().unwrap_or(false)
+}
+
 pub(crate) fn idle(state: &Path) -> Result<File> {
     if let Ok(guard) = lock(&state.join("software.lock"))
         && Ledger::load(state)?.pending.is_empty()
@@ -385,8 +395,10 @@ fn maintain(
     expect_policy: Option<String>,
 ) -> Result<Value> {
     let policy = Policy::load(state, pool)?;
-    // In a pause of the service nothing stands in the way of what waited.
-    let own = keep::pass("pause", policy.as_ref(), !fleet::hosts(pool).is_empty());
+    // In a pause of the service nothing stands in the way of what waited. The app
+    // has none, and it ends for an update by itself.
+    let app = std::env::var_os("SPOOL_APP").is_some();
+    let own = keep::pass(if app { "due" } else { "pause" }, Some((pool, state)));
     let spool = json!({"status":own["status"],"reason":own["reason"],
         "computers":hosts::renew(pool, state, true)["status"]});
     let _admin = admin(state)?;
@@ -545,12 +557,11 @@ fn open(path: &Path) -> Result<(Pool, PathBuf)> {
 pub fn standalone(action: Action, path: &Path) -> Result<Value> {
     let factory = open(path);
     let known = factory.as_ref().ok().map(|(pool, state)| (pool, &**state));
-    let policy = known.and_then(|(pool, state)| Policy::load(state, pool).ok().flatten());
     let done = match action {
         Action::Keep => return Ok(keep::keep(known)),
-        Action::FinishDesktop(app) => return keep::finish(&app, policy.as_ref()),
+        Action::FinishDesktop(app) => return keep::finish(&app, known),
         Action::Status(_) => Value::Null,
-        Action::SelfUpdate(opts) if opts.updates() => keep::pass("now", policy.as_ref(), false),
+        Action::SelfUpdate(opts) if opts.updates() => keep::pass("now", known),
         Action::SelfUpdate(opts) => {
             // A step by hand uses the same idle barrier as tools in the selected
             // coordinator. Whoever has only the command line has nothing to wait for.

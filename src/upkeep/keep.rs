@@ -1,14 +1,19 @@
 //! Spool keeps itself at the newest release. `release/install.py` decides what
 //! may be replaced, and does it. This starts it when it is due, beside whatever
 //! a person asked for, and says in plain words what came of it.
+//!
+//! An exchange needs a moment in which nobody works. The service makes one
+//! between two rounds, and a long shift that somebody typed makes the same.
 use super::{
     Policy, hosts,
     self_update::{VERSION, script},
 };
 use crate::{
+    awake::Awake,
+    factories, fleet,
     report::countdown,
-    spec::{Map, Pool, digest},
-    store::{now, replace, save, saved},
+    spec::{Map, Pool},
+    store::{now, save, saved},
     team, transport,
 };
 use anyhow::{Context, Result, ensure};
@@ -16,15 +21,21 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     env, fs,
-    io::Write,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
-/// Lies beside a copy of the program and says which one it is a copy of. Its
-/// time is the last start.
-const PROGRAM: &str = "program";
+/// How long a shift works before it makes a pause. A round of the service is as
+/// long.
+const ROUND: u64 = 4 * 3600;
+
+/// Tests cannot wait that long.
+fn patience(seconds: u64) -> u64 {
+    let test = env::var("SPOOL_TEST_UPDATES").ok();
+    let test = test.filter(|_| cfg!(debug_assertions));
+    test.and_then(|test| test.parse().ok()).unwrap_or(seconds)
+}
 
 /// Where install.py keeps what it knows. A development build has no such place,
 /// so it updates nothing. Its tests name one in a home folder of their own.
@@ -85,6 +96,10 @@ impl Record {
     fn due(&self) -> bool {
         let at = now();
         !(at < self.next_at && self.next_at <= at + 12 * 3600)
+    }
+    /// Whether something is checked and only waits for its moment.
+    fn waits(&self) -> bool {
+        self.places.values().any(|place| place.state == "ready")
     }
     /// The program that runs here, or the app that it belongs to.
     fn here(&self) -> Option<&Place> {
@@ -159,7 +174,7 @@ fn start(base: &Path, pool: Option<&Path>) -> Result<()> {
         return Ok(());
     }
     fs::File::create(&begun)?.set_modified(SystemTime::now())?;
-    let mut command = Command::new(env::current_exe()?);
+    let mut command = Command::new(program()?);
     if let Some(pool) = pool {
         command.arg("--pool").arg(pool);
     }
@@ -182,88 +197,71 @@ fn alone(command: &mut Command) -> &mut Command {
         .stderr(Stdio::null())
 }
 
-/// The program that a person installed, also while a copy of it works. This is
-/// the path to write down, because it stays.
+/// Nobody can replace a program on Windows while it runs, so a copy does what
+/// belongs to an update. This names the one that it stands for.
+#[cfg(windows)]
+pub const ORIGINAL: &str = "SPOOL_PROGRAM";
+
+/// This program, or the newer one that took its place since it started.
 pub fn program() -> Result<PathBuf> {
-    let this = env::current_exe()?;
-    Ok(if copied(&this) {
-        fs::read_to_string(this.with_file_name(PROGRAM))?.into()
-    } else {
-        this
-    })
-}
-
-fn copied(program: &Path) -> bool {
-    folder()
-        .and_then(|base| base.join("running").canonicalize().ok())
-        .is_some_and(|copies| program.canonicalize().is_ok_and(|p| p.starts_with(copies)))
-}
-
-/// Go on from a copy of this program. What it starts later is then the same
-/// version, and an update need not wait until a long shift has ended. Without
-/// room for a copy it goes on as it is, and an update waits.
-///
-/// On Windows only the pass itself does this. What waits for a program there has
-/// to stay, and with it the file.
-pub fn apart(_pass: bool) {
-    let apart = || -> Result<()> {
-        let (Some(base), this) = (folder(), env::current_exe()?.canonicalize()?) else {
-            return Ok(());
-        };
-        if copied(&this) {
-            return Ok(());
-        }
-        #[cfg(unix)]
-        {
-            let mut next = crate::own_umask(Command::new(copy(&base, &this)?));
-            next.args(env::args_os().skip(1));
-            Err(std::os::unix::process::CommandExt::exec(&mut next).into())
-        }
-        #[cfg(windows)]
-        {
-            if _pass {
-                let mut next = Command::new(copy(&base, &this)?);
-                alone(next.args(env::args_os().skip(1))).spawn()?;
-                std::process::exit(0);
-            }
-            Ok(())
-        }
-    };
-    let _ = apart();
-}
-
-/// install.py removes it a day after its last start, if nobody runs it.
-fn copy(base: &Path, program: &Path) -> Result<PathBuf> {
-    let file = fs::metadata(program)?;
-    let name = program.to_str().context("spool needs a UTF-8 path")?;
-    let stamp = format!("{name} {:?} {}", file.modified()?, file.len());
-    let folder = base.join("running").join(&digest(stamp.as_bytes())[..16]);
-    let copy = folder
-        .join("spool")
-        .with_extension(env::consts::EXE_EXTENSION);
-    let origin = folder.join(PROGRAM);
-    // A file copied by the system keeps the mark of a download, and macOS would
-    // ask about it. This one is written.
-    let put = |path: &Path, data: &[u8]| -> Result<()> {
-        let mut new = tempfile::NamedTempFile::new_in(&folder)?;
-        new.write_all(data)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            new.as_file()
-                .set_permissions(fs::Permissions::from_mode(0o700))?;
-        }
-        replace(new, path)
-    };
-    if !copy.is_file() || !origin.is_file() {
-        fs::create_dir_all(&folder)?;
-        put(&origin, name.as_bytes())?;
-        put(&copy, &fs::read(program)?)?;
+    #[cfg(windows)]
+    if let Some(original) = env::var_os(ORIGINAL) {
+        return Ok(original.into());
     }
-    // Never touch the copy itself. A bridge that runs it watches that it stays.
-    let used = fs::File::options().append(true).open(&origin)?;
-    used.set_modified(SystemTime::now())?;
-    Ok(copy)
+    let this = env::current_exe()?;
+    // Linux says so when the file of a running program was replaced.
+    let path = this.to_str().and_then(|p| p.strip_suffix(" (deleted)"));
+    Ok(path.map(Into::into).unwrap_or(this))
+}
+
+/// On Windows, let a copy do this and end. Without one, what this program is
+/// cannot be replaced now, and all else goes on.
+fn apart(_name: &str) {
+    #[cfg(windows)]
+    {
+        let apart = || -> Result<()> {
+            let (Some(base), None) = (folder(), env::var_os(ORIGINAL)) else {
+                return Ok(());
+            };
+            let this = env::current_exe()?;
+            let copy = base.join(_name).with_extension("exe");
+            fs::create_dir_all(&base)?;
+            fs::copy(&this, &copy)?;
+            let mut next = Command::new(copy);
+            alone(next.args(env::args_os().skip(1)).env(ORIGINAL, this)).spawn()?;
+            std::process::exit(0)
+        };
+        let _ = apart();
+    }
+}
+
+/// Whether a shift should make a pause now, because something waits until
+/// nobody works. A shift can last for days, so it also looks for new versions.
+pub fn pause(pool: &Path, began: Instant) -> bool {
+    if cfg!(windows) || began.elapsed().as_secs() < patience(ROUND) {
+        return false;
+    }
+    begin(pool);
+    folder().is_some_and(|base| !base.join("off").exists() && Record::load(&base).waits())
+}
+
+/// The shift is at rest and has let go of everything. After the update it goes
+/// on as the program that is there then. `rest` says how long.
+pub fn go_on(pool: &Path, rest: &[String]) -> Result<Value> {
+    let program = program()?;
+    if let Ok((pool, state)) = super::open(pool) {
+        pass("pause", Some((&pool, &state)));
+    }
+    let mut next = Command::new(&program);
+    next.args(env::args_os().skip(1)).args(rest);
+    #[cfg(unix)]
+    let error = std::os::unix::process::CommandExt::exec(&mut crate::own_umask(next));
+    #[cfg(windows)]
+    let error = match next.status() {
+        Ok(_) => return Ok(Value::Null),
+        Err(error) => error,
+    };
+    Err(error).with_context(|| format!("cannot go on with {}", program.display()))
 }
 
 /// Turn it off for good, or on again.
@@ -297,7 +295,7 @@ fn python() -> bool {
 
 /// One pass over all that this person installed on this computer. The policy of
 /// a pool can add builds of one's own that somebody registered.
-pub(super) fn pass(when: &str, policy: Option<&Policy>, peers: bool) -> Value {
+pub(super) fn pass(when: &str, known: Option<(&Pool, &Path)>) -> Value {
     let pass = || -> Result<Value> {
         let Some(base) = folder() else {
             return Ok(json!({"version":1,"status":"own"}));
@@ -309,11 +307,10 @@ pub(super) fn pass(when: &str, policy: Option<&Policy>, peers: bool) -> Value {
             return Ok(json!({"version":1,"status":"off"}));
         }
         let record = Record::load(&base);
-        let waits = record.places.values().any(|place| place.state == "ready");
         let needed = match when {
             "due" => record.due(),
-            "pause" => record.due() || waits,
-            "finish" => waits,
+            "pause" => record.due() || record.waits(),
+            "finish" => record.waits(),
             _ => true,
         };
         if !needed {
@@ -322,22 +319,27 @@ pub(super) fn pass(when: &str, policy: Option<&Policy>, peers: bool) -> Value {
         if !python() {
             return Ok(json!({"version":1,"status":"error","reason":"python_required"}));
         }
+        // The shift kept this computer awake, and goes on in a moment.
+        let _awake = (when == "pause").then(Awake::here);
         let program = program()?;
-        let program = program.to_str().context("spool needs a UTF-8 path")?;
-        let mut args = vec!["keep", "--when", when, "--running-cli", program];
-        for (registered, kind) in [
-            (policy.is_some_and(|p| p.spool_cli), "cli"),
-            (policy.is_some_and(|p| p.spool_desktop), "desktop"),
-        ] {
-            if registered {
-                args.extend(["--registered", kind]);
+        let mut args = vec!["keep", "--when", when, "--running-cli", utf8(&program)?];
+        if let Some((pool, state)) = known {
+            args.extend(["--state", utf8(state)?]);
+            if !fleet::hosts(pool).is_empty() {
+                args.push("--peers");
             }
-        }
-        if policy.is_some_and(|p| p.source) {
-            args.push("--source");
-        }
-        if peers {
-            args.push("--peers");
+            if let Ok(Some(policy)) = Policy::load(state, pool) {
+                for (registered, kind) in
+                    [(policy.spool_cli, "cli"), (policy.spool_desktop, "desktop")]
+                {
+                    if registered {
+                        args.extend(["--registered", kind]);
+                    }
+                }
+                if policy.source {
+                    args.push("--source");
+                }
+            }
         }
         script(&args, 3_600_000)
     };
@@ -357,6 +359,10 @@ pub(super) fn pass(when: &str, policy: Option<&Policy>, peers: bool) -> Value {
     done
 }
 
+fn utf8(path: &Path) -> Result<&str> {
+    path.to_str().context("spool needs a UTF-8 path")
+}
+
 #[derive(clap::Args)]
 pub struct Finish {
     /// Open this app again afterwards, behind whatever is in front.
@@ -369,8 +375,9 @@ pub struct Finish {
 
 /// The app is about to end. Exchange it and, if asked, open it again, whichever
 /// version is there then.
-pub(super) fn finish(app: &Finish, policy: Option<&Policy>) -> Result<Value> {
-    let done = pass("finish", policy, false);
+pub(super) fn finish(app: &Finish, known: Option<(&Pool, &Path)>) -> Result<Value> {
+    apart("finish");
+    let done = pass("finish", known);
     let (Some(app), Some(saved)) = (&app.reopen, &app.saved) else {
         return Ok(done);
     };
@@ -381,10 +388,7 @@ pub(super) fn finish(app: &Finish, policy: Option<&Policy>) -> Result<Value> {
     };
     // The page removes it once it stands where it was. One that crashes as it
     // starts never does, and then nobody has an app any more.
-    let test = env::var("SPOOL_TEST_UPDATES")
-        .ok()
-        .filter(|_| cfg!(debug_assertions));
-    let mut left = test.and_then(|seconds| seconds.parse().ok()).unwrap_or(90);
+    let mut left = patience(90);
     while saved.exists() && left > 0 {
         std::thread::sleep(Duration::from_secs(1));
         left -= 1;
@@ -392,9 +396,11 @@ pub(super) fn finish(app: &Finish, policy: Option<&Policy>) -> Result<Value> {
     if left == 0 && there().is_some_and(|now| now != VERSION) {
         // This stops if the app still runs and only takes its time.
         let program = program()?;
-        let program = program.to_str().context("spool needs a UTF-8 path")?;
-        let back = ["rollback", "--kind", "desktop", "--running-cli", program];
-        let back = script(&[&back[..], &["--failed"]].concat(), 420_000)?;
+        let back = ["rollback", "--kind", "desktop", "--running-cli"];
+        let back = script(
+            &[&back[..], &[utf8(&program)?, "--failed"]].concat(),
+            420_000,
+        )?;
         if back["status"] == "rolled_back" {
             reopen(app)?;
         }
@@ -419,11 +425,10 @@ fn reopen(app: &Path) -> Result<()> {
 }
 
 /// The pass that `begin` started: this computer first, then the others.
-pub(super) fn keep(pool: Option<(&Pool, &Path)>) -> Value {
-    let policy = pool.and_then(|(pool, state)| Policy::load(state, pool).ok().flatten());
-    let peers = pool.is_some_and(|(pool, _)| !crate::fleet::hosts(pool).is_empty());
-    let own = pass("due", policy.as_ref(), peers);
-    let others = pool.map(|(pool, state)| hosts::renew(pool, state, false));
+pub(super) fn keep(known: Option<(&Pool, &Path)>) -> Value {
+    apart("keep");
+    let own = pass("due", known);
+    let others = known.map(|(pool, state)| hosts::renew(pool, state, false));
     json!({"version":1,"status":own["status"],"spool":own,"computers":others})
 }
 
@@ -444,6 +449,7 @@ pub(super) fn exact() -> bool {
 pub(super) fn why(reason: &str) -> String {
     match reason {
         "in_use" => "it starts once nobody uses the old one",
+        "at_work" => "it starts once the agents make a pause",
         "with_app" => "it comes together with the app",
         "gh_required" => {
             "GitHub's command line proves where a release comes from, and it is missing. Get gh from cli.github.com, no sign-in needed"
@@ -540,9 +546,17 @@ pub(super) fn report(pool: Option<(&Pool, &Path)>) -> Value {
     }
     let answer = answer(on, &record, &computers);
     let here = record.here().filter(|_| on == Some(true));
+    let ready = here.filter(|p| p.state == "ready");
+    let ready = ready.and_then(|p| p.to.clone());
+    // This can change at any moment, so the record does not say it.
+    let works = || {
+        factories::known(None)
+            .iter()
+            .any(|one| super::works(&one.state()))
+    };
     json!({"answer":answer,"on":on,"version":VERSION,"latest":record.latest,"notes":record.notes,
         "checked_at":record.checked_at,"next_at":record.next_at,"updated":record.updated,
-        "ready":here.filter(|p| p.state == "ready").and_then(|p| p.to.clone()),
+        "works":ready.is_some() && works(),"ready":ready,
         "failed":here.filter(|p| p.state == "failed" || p.reason.as_deref() == Some("did_not_open")).and_then(told),
         "registered":record.places.values().any(|p| p.state == "own"),
         "computers":computers})

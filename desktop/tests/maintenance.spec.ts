@@ -42,7 +42,7 @@ function factory(){
     codex:{manager:'npm',current,available:'1.2.4',state:current==='1.2.4'?'current':'available',detail:'newer_release',observed_at:now},
     gemini:{manager:'none',current:null,available:null,state:'missing',detail:'not_found',observed_at:now}}})
   const spool:Renewal={answer:'Everything is current. Checked 5m ago.',on:true,version:'0.1.0',latest:'0.1.0',notes:['Jobs start twice as fast'],
-    ready:null,failed:null,registered:false,computers:[{id:'local',has:'App 0.1.0, command line 0.1.0',waits:null},
+    ready:null,works:false,failed:null,registered:false,computers:[{id:'local',has:'App 0.1.0, command line 0.1.0',waits:null},
       {id:'studio',has:'Worker of 0.1.0',waits:'An agent works there'}]}
   const tools=['codex','gemini']
   const machines={local:inventory('1.2.3'),studio:inventory('1.2.4')}
@@ -390,6 +390,12 @@ test('a restart waits until nobody uses the app and nothing would be lost',async
   await page.waitForTimeout(1500)
   expect(restarts()).toEqual([])
   await page.evaluate(()=>document.getElementById('other')!.remove())
+  // An agent works, and an exchange would break that.
+  await tell(page,{...ready,works:true})
+  await expect(page.getByText('It restarts by itself once the agents make a pause.')).toBeVisible()
+  await expect(button(page,'Restart now')).toHaveCount(0)
+  await page.waitForTimeout(1500)
+  expect(restarts()).toEqual([])
   await tell(page,ready)
   await expect.poll(()=>restarts().length).toBe(1)
   const [{page:stands}]=restarts() as Extract<Operation,{op:'restart'}>[]
@@ -420,6 +426,21 @@ const stood=(page:Page,kept:Record<string,unknown>,scroll=0)=>page.addInitScript
   Object.assign(window,{spoolStood:{kept,scroll}})
   localStorage.setItem('spool.version',localStorage.getItem('spool.version')??'0.0.9')
 },[kept,scroll] as const)
+
+test('a restart that brought nothing is not repeated for an hour',async({page,fixture})=>{
+  const restarts=()=>fixture.calls.filter(c=>c.op==='restart').length
+  await page.clock.install()
+  await stood(page,{page:'queue'})
+  await page.goto('/')
+  await expect(page.getByRole('heading',{name:'Queue',exact:true})).toBeVisible()
+  await minutes(page,50)
+  await tell(page,{...fixture.spool,ready:'0.2.0'})
+  await page.waitForTimeout(1500)
+  expect(restarts()).toBe(0)
+  await minutes(page,20)
+  await tell(page,{...fixture.spool,ready:'0.2.0'})
+  await expect.poll(restarts).toBe(1)
+})
 
 test('after a restart the app stands where it stood and says what is new',async({page,fixture})=>{
   await page.setViewportSize({width:1200,height:580})

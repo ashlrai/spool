@@ -89,7 +89,6 @@ class UpdateTests(unittest.TestCase):
         self.enterContext(patch.object(updater, "fetch", side_effect=self.fetch))
         self.enterContext(patch.object(updater, "execute", side_effect=self.execute))
         self.enterContext(patch.object(updater, "processes", side_effect=self.processes))
-        self.enterContext(patch.object(updater, "words", return_value=b"spool-desktop"))
         self.enterContext(patch.object(updater.shutil, "which", return_value=str(self.home / "gh.exe")))
         if sys.platform != "darwin":
             self.enterContext(patch.object(updater, "mac_replace", side_effect=self.fake_swap))
@@ -199,9 +198,9 @@ class UpdateTests(unittest.TestCase):
         temp.rename(source)
 
     def processes(self):
-        yield 1, Path("/sbin/launchd")
+        yield Path("/sbin/launchd")
         if self.busy:
-            yield 2, self.home / "Applications/Spool.app/Contents/MacOS/spool-desktop"
+            yield self.home / "Applications/Spool.app/Contents/MacOS/spool-desktop"
 
     def install(self, tag):
         self.release(tag)

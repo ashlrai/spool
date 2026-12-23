@@ -78,18 +78,22 @@ class KeepTests(unittest.TestCase):
         self.github = GitHub(self.target)
         self.github.publish("v1.0.0")
         self.running = []
+        self.lent = False
         self.approved = True
         self.swaps = []
         self.now = 1_800_000_000
         self.gh = str(self.home / "gh.exe")
         for name, fake in [("api", self.github.api), ("fetch", self.github.fetch), ("execute", self.execute),
-                           ("processes", lambda: iter(enumerate(self.running, 2))), ("mac_replace", self.swap),
-                           ("words", lambda number=None: self.called if number else self.table)]:
+                           ("processes", lambda: iter(self.running)), ("mac_replace", self.swap),
+                           ("worker_active", lambda: self.lent)]:
             self.enter(patch.object(updater, name, side_effect=fake))
+        self.enter(patch.object(updater.Keeper, "BRIEF", 0))
         self.enter(patch.object(updater, "APPLICATIONS", self.home.parent / "Applications"))
         self.enter(patch.object(updater.shutil, "which", side_effect=lambda name, path=None: self.gh))
         self.enter(patch.object(updater.time, "time", side_effect=lambda: self.now))
-        self.enter(patch.dict(os.environ, {"SystemRoot": str(self.home), "LOCALAPPDATA": str(self.home / "local")}))
+        self.enter(patch.dict(os.environ, {"SystemRoot": str(self.home), "LOCALAPPDATA": str(self.home / "local"),
+                                           "APPDATA": str(self.home / ".config")}))
+        os.environ.pop("XDG_CONFIG_HOME", None)
 
     def enter(self, manager):
         manager.__enter__()
@@ -133,9 +137,6 @@ class KeepTests(unittest.TestCase):
             return self.setup(args[0])
         self.fail(f"Unexpected subprocess {args}")
 
-    called = b"spool --version"
-    table = b"login\n"
-
     def newest(self):
         return max(self.github.rows, key=updater.tag_version)[1:]
 
@@ -156,6 +157,17 @@ class KeepTests(unittest.TestCase):
             package.extractall(folder)
         (self.home / "app.zip").unlink()
         return folder / "Spool.app"
+
+    def factory(self, name):
+        """The locks of those who work with one of this person's pools."""
+        state = self.home / name / ".spool"
+        (state / "queue").mkdir(parents=True)
+        for lock in ("software.lock", "queue/worker.lock"):
+            (state / lock).touch()
+        known = self.home / ".config/spool/factories"
+        known.mkdir(parents=True, exist_ok=True)
+        (known / (name + ".json")).write_text(json.dumps({"pool": str(state.with_name("pool.json"))}))
+        return state
 
     def keep(self, when="now", running=None, **options):
         return updater.Keeper(self.home, self.target, running, **options).run(when)
@@ -289,20 +301,78 @@ class KeepTests(unittest.TestCase):
         self.gh = str(self.home / "gh.exe")
         self.assertEqual(self.row(self.keep(), tool)["version"], "1.1.0")
 
-    def test_a_program_at_work_waits_and_the_service_does_not_count(self):
+    def test_an_exchange_waits_until_nobody_works_in_any_factory(self):
         tool = self.tool()
         self.github.publish("v1.1.0")
-        self.running = [tool]
-        self.called = b"spool --pool p queue work --live"
-        report = self.keep("due")
-        self.assertEqual((self.row(report, tool)["state"], self.row(report, tool)["reason"]), ("ready", "in_use"))
-        self.assertEqual(report["next_at"], self.now + 300)
+        here, other, new = self.factory("here"), self.factory("other"), self.home / "new/.spool"
+        (new / "queue").mkdir(parents=True)
+        (new / "software.lock").touch()
+        for lock in (here / "software.lock", other / "software.lock", other / "queue/worker.lock",
+                     new / "software.lock"):
+            with updater.exclusive(lock):
+                report = self.keep("due", state=new)
+            row = self.row(report, tool)
+            self.assertEqual((row["state"], row["reason"], row["tries"]), ("ready", "at_work", 0), lock)
+            self.assertEqual(report["next_at"], self.now + 300)
+            self.now += 300
         self.assertEqual(updater.here("cli", tool, self.target), "1.0.0")
-        # At a pause of the service it need not be due, and GitHub was just asked.
+        # A pause comes when it comes, and GitHub was just asked.
+        self.now -= 1
         self.github.calls.clear()
         self.assertEqual(self.keep("due")["status"], "not_due")
-        self.called = b"/a/spool --pool p service run\n"
-        self.assertEqual(self.row(self.keep("pause"), tool)["version"], "1.1.0")
+        real = updater.Installer.activate
+
+        def nobody_can_begin(*args, **options):
+            with self.assertRaisesRegex(updater.Stop, "update_busy"), updater.exclusive(other / "software.lock"):
+                pass
+            return real(*args, **options)
+
+        with patch.object(updater.Installer, "activate", autospec=True, side_effect=nobody_can_begin) as activate:
+            self.assertEqual(self.row(self.keep("pause"), tool)["version"], "1.1.0")
+        self.assertTrue(activate.called)
+        self.assertFalse(self.github.calls)
+        with updater.exclusive(other / "software.lock"):
+            pass  # They go on.
+
+    def test_a_factory_that_nobody_can_open_or_read_holds_nothing_up(self):
+        tool, state = self.tool(), self.factory("here")
+        self.factory("gone")
+        shutil.rmtree(self.home / "gone")
+        (self.home / ".config/spool/factories/broken.json").write_text("{")
+        self.github.publish("v1.1.0")
+        real = updater.exclusive
+
+        def closed(path, wait=0):
+            if state in path.parents:
+                raise PermissionError(path)
+            return real(path, wait)
+
+        with patch.object(updater, "exclusive", side_effect=closed):
+            self.assertEqual(self.row(self.keep(), tool)["version"], "1.1.0")
+
+    def test_in_a_pause_the_app_reads_that_it_can_end_now(self):
+        tool, app = self.tool(), self.bundle()
+        self.github.publish("v1.1.0")
+        self.running = [app / "Contents/MacOS/spool-desktop"]
+        self.keep("due", tool)
+        # It may be in use all the time. That is no failed try.
+        with patch.object(updater.time, "monotonic", side_effect=range(0, 10 ** 6, 50)), \
+                patch.object(updater.time, "sleep") as slept:
+            row = self.row(self.keep("pause", tool), app)
+        self.assertEqual((row["state"], row["reason"], row["tries"], slept.call_count), ("ready", "in_use", 0, 1))
+
+        def ends(_):
+            said = json.loads((self.home / ".local/share/spool/updates/auto.json").read_bytes())
+            self.assertEqual(self.row(said, app)["reason"], "in_use")
+            # The service can run from inside the app, and becomes the new one.
+            self.running = [app / "Contents/MacOS/spool"]
+
+        with patch.object(updater.time, "sleep", side_effect=ends):
+            report = self.keep("pause", tool)
+        self.assertEqual([row["version"] for row in report["places"].values()], ["1.1.0", "1.1.0"])
+        # The app that ended asks too, and finds nothing to do.
+        self.github.calls.clear()
+        self.assertEqual(self.keep("finish", app / "Contents/MacOS/spool")["status"], "not_due")
         self.assertFalse(self.github.calls)
 
     def test_a_command_line_waits_for_the_app_that_is_open_but_not_for_ever(self):
@@ -335,6 +405,7 @@ class KeepTests(unittest.TestCase):
         tool, app = self.tool(folder=".local/share/spool/bin"), self.bundle()
         self.github.publish("v1.1.0")
         self.running = [app / "Contents/MacOS/spool-desktop"]
+        self.keep("due", tool)
         with patch.object(updater.time, "sleep", side_effect=lambda _: self.running.clear()) as slept:
             report = self.keep("finish", tool)
         self.assertTrue(slept.called)
@@ -419,9 +490,8 @@ class KeepTests(unittest.TestCase):
     def test_no_downgrade_and_no_release_that_was_withdrawn(self):
         tool = self.tool()
         self.github.publish("v1.1.0")
-        self.running = [tool]
-        self.assertEqual(self.row(self.keep("due"), tool)["state"], "ready")
-        self.running = []
+        with updater.exclusive(self.factory("here") / "software.lock"):
+            self.assertEqual(self.row(self.keep("due"), tool)["state"], "ready")
         # It waits in the cache, and the maintainers take it back.
         self.github.rows["v1.1.0"]["prerelease"] = True
         self.now += 7 * 3600
@@ -509,20 +579,14 @@ class KeepTests(unittest.TestCase):
         # The way back stays.
         self.assertTrue(list(self.home.rglob("spool-v1.0.0-*")))
 
-    def test_copies_that_nobody_runs_go_a_day_after_their_last_use(self):
-        base = self.home / ".local/share/spool/updates"
-        files = [base / "running" / name / "spool" for name in ("old", "busy", "new")] + [base / "parcels/old"]
-        for file in files:
-            file.parent.mkdir(parents=True, exist_ok=True)
-            for each in (file, file.with_name("program")):
-                each.touch()
-                os.utime(each, (self.now - 90000,) * 2)
-        # Its last start is the time of the note beside it.
-        os.utime(files[2].with_name("program"), (self.now,) * 2)
-        self.running = [files[1]]
+    def test_files_for_other_computers_go_after_a_day(self):
+        folder = self.home / ".local/share/spool/updates/parcels"
+        folder.mkdir(parents=True)
+        for name, age in (("old", 90000), ("new", 80000)):
+            (folder / name).touch()
+            os.utime(folder / name, (self.now - age,) * 2)
         self.keep()
-        self.assertEqual([file.exists() for file in files], [False, True, True, False])
-        self.assertFalse(files[0].parent.exists())
+        self.assertEqual([path.name for path in folder.iterdir()], ["new"])
 
     def test_what_is_newest_is_only_proven_for_other_computers(self):
         tool = self.tool()
@@ -587,10 +651,10 @@ class PeerTests(KeepTests):
 
     def test_nothing_is_replaced_there_while_an_agent_works_or_against_its_owner(self):
         parcel = self.pack(*self.everything)
-        self.table = b"login\npython3 spool-home/worker.py --once\n"
+        self.lent = True
         self.assertEqual(self.look()["status"], "busy")
         self.assertEqual(self.send(parcel)["reason"], "agent_works")
-        self.table = b"login\n"
+        self.lent = False
         (self.home / ".local/share/spool/updates").mkdir(parents=True)
         (self.home / ".local/share/spool/updates/off").touch()
         self.assertEqual(self.look(), {"version": 1, "status": "off", "target": self.target, "places": []})
@@ -598,12 +662,11 @@ class PeerTests(KeepTests):
         self.assertEqual(updater.here("cli", self.old, self.target), "1.0.0")
 
     def test_what_is_in_use_there_is_exchanged_later_without_sending_it_again(self):
-        self.running = [self.old]
-        report = self.send(self.pack(*self.everything))
-        self.assertEqual(self.row(report, self.old)["state"], "ready")
-        found = {p["kind"]: p for p in self.look()["places"]}["cli"]
-        self.assertEqual((found["behind"], found["known"], found["staged"], found["busy"]), (True,) * 4)
-        self.running = []
+        with updater.exclusive(self.factory("there") / "software.lock"):
+            report = self.send(self.pack(*self.everything))
+            self.assertEqual(self.row(report, self.old)["state"], "ready")
+            found = {p["kind"]: p for p in self.look()["places"]}["cli"]
+            self.assertEqual((found["behind"], found["known"], found["staged"], found["busy"]), (True,) * 4)
         parcel = self.pack()
         self.assertTrue(parcel.endswith(b"\n") and parcel.count(b"\n") == 1)
         self.assertEqual(self.row(self.send(parcel), self.old)["version"], "1.1.0")
@@ -637,6 +700,7 @@ class WindowsTests(KeepTests):
         self.shell.write_bytes(b"app")
         self.engine = self.folder / "spool.exe"
         self.engine.write_bytes(self.github.files["spool-v1.0.0-x86_64-pc-windows-msvc.exe"])
+        self.enter(patch.object(updater, "in_use", side_effect=lambda path: path in self.running))
 
     def setup(self, program):
         self.engine.write_bytes(self.github.files[program.name.replace("Spool", "spool").replace("-setup", "")])
@@ -690,20 +754,22 @@ for case in (PeerTests, WindowsTests, LinuxTests):
 
 
 class ProcessTests(unittest.TestCase):
-    @unittest.skipIf(os.name == "nt", "Windows says it when the file is opened")
+    """These look at what really runs."""
+
+    def run_beside(self, *args, **options):
+        child = updater.subprocess.Popen(args, **options)
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+
+    @unittest.skipUnless(sys.platform == "darwin", "only a Mac app is looked for in this way")
     def test_the_real_list_names_the_file_a_program_runs_from(self):
-        sleep = Path("/bin/sleep").resolve()
-        child = updater.subprocess.Popen([str(sleep), "60"])
-        try:
-            self.assertIn((child.pid, sleep), list(updater.processes()))
-            self.assertEqual(updater.words(child.pid).split(), [os.fsencode(sleep), b"60"])
-            self.assertIn(os.fsencode(sleep) + b" 60", updater.words())
-            self.assertTrue(updater.in_use(sleep) and updater.in_use(sleep.parent))
-        finally:
-            child.kill()
-            child.wait()
-        self.assertNotIn((child.pid, sleep), list(updater.processes()))
-        self.assertFalse(updater.in_use(Path(__file__).resolve()))
+        self.run_beside("/bin/sleep", "60")
+        self.assertIn(Path("/bin/sleep"), updater.processes())
+
+    @unittest.skipIf(os.name == "nt", "no agent comes to Windows from another computer")
+    def test_a_worker_for_another_computer_is_found_by_its_name(self):
+        self.run_beside(sys.executable, "-c", "import time; time.sleep(60)", "spool-home/worker.py")
+        self.assertTrue(updater.worker_active())
 
 
 if __name__ == "__main__":

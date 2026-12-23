@@ -569,6 +569,8 @@ fn release(program: &Path, pool: &Path, more: &[&str]) -> Result<()> {
         }
     }
     let mut command = apart(program);
+    // The app can end, and this goes on.
+    command.env_remove("SPOOL_APP");
     command.arg("--pool").arg(pool).args(["service", "run"]);
     command
         .args(more)
@@ -856,7 +858,7 @@ impl Keeper<'_> {
     }
 
     /// Nothing runs now, so agents' programs and Spool itself can be replaced.
-    /// Without your permission, or before it is time, this does nothing.
+    /// Before it is time this does nothing, and other programs need permission.
     fn upkeep(&self) -> Result<()> {
         let book = load(self.state)?;
         let orders = || book.commands.values().map(|kept| &kept.order);
@@ -865,6 +867,8 @@ impl Keeper<'_> {
         } else {
             book.program.clone()
         });
+        #[cfg(windows)]
+        command.env(crate::upkeep::ORIGINAL, &book.program);
         command.arg("--pool").arg(self.pool);
         command.args(["upkeep", "maintain", "--if-due"]);
         // It may use what the commands may use.

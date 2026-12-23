@@ -7,11 +7,13 @@ import type { App } from './useSpool'
 
 /** What the engine says about Spool itself. The app tells it to the page each minute. */
 export type Renewal={
-  answer:string; on:boolean|null; version:string; latest:string|null; notes:string[]; ready:string|null; failed:string|null; registered:boolean
+  answer:string; on:boolean|null; version:string; latest:string|null; notes:string[]
+  /** `works` if agents are at work, so what is `ready` has to wait for them. */
+  ready:string|null; works:boolean; failed:string|null; registered:boolean
   computers:{id:string;has:string;waits:string|null}[]
 }
 
-const signs=['pointermove','pointerdown','keydown','wheel','input','focus'], MINUTE=60_000
+const signs=['pointermove','pointerdown','keydown','wheel','input','focus'], MINUTE=60_000, opened=Date.now()
 /** A text that would be lost. What somebody searched for is not worth waiting. */
 const unsaved=()=>[...document.querySelectorAll<HTMLInputElement>('main :is(input,textarea):not(.search *),.leader textarea')]
   .some(field=>!field.readOnly&&field.selectionStart!=null&&field.value&&!JSON.stringify(lasting).includes(JSON.stringify(field.value)))
@@ -50,7 +52,9 @@ export function useRenewal(loading:boolean,settled:boolean,tell:(text:string)=>v
     const news=(e:Event)=>{
       const next=(e as CustomEvent<Renewal>).detail
       hear(next)
-      if(next.ready&&rests())void restart(rests)
+      // If the last restart brought nothing, the next one has time.
+      const early=restarted&&Date.now()-opened<60*MINUTE
+      if(next.ready&&!next.works&&!early&&rests())void restart(rests)
     }
     signs.forEach(e=>window.addEventListener(e,here,true));window.addEventListener('spool-update',news)
     return()=>{signs.forEach(e=>window.removeEventListener(e,here,true));window.removeEventListener('spool-update',news)}
@@ -72,14 +76,17 @@ export function useRenewal(loading:boolean,settled:boolean,tell:(text:string)=>v
   return {spool,hear,restart,renewed,seeRenewed:()=>setRenewed(false)}
 }
 
+const RestartNow=({app,kind}:{app:App;kind:string})=>app.spool?.ready&&!app.spool.works?
+  <button className={kind} onClick={()=>void app.restart()}>Restart now</button>:null
+
 /** Above every page but Updates, which says more. */
 export function RenewalLine({app}:{app:App}){
   const {spool,renewed,seeRenewed}=app
   if(!spool||app.page==='updates'||!spool.ready&&!renewed)return null
   const [first]=spool.latest===spool.version?spool.notes:[]
   return <div className="renewal" role="status">{spool.ready?<>
-    <span>Spool {spool.ready} is ready. It restarts by itself once nobody uses it.</span>
-    <button className="link" onClick={()=>void app.restart()}>Restart now</button></>:<>
+    <span>Spool {spool.ready} is ready. It restarts by itself once {spool.works?'the agents make a pause':'nobody uses it'}.</span>
+    <RestartNow app={app} kind="link"/></>:<>
     <span>This is Spool {spool.version} now.{first&&' New: '+first}</span>
     <button className="link" onClick={()=>{seeRenewed();app.navigate('updates')}}>What is new</button>
     <IconButton icon={X} text="Dismiss" run={seeRenewed}/></>}
@@ -93,8 +100,8 @@ export function Itself({app,spool,again}:{app:App;spool:Renewal;again?:()=>void}
   return <section className="upScheduleBox" aria-label="Spool itself">
     <div className="upLine">
       <h2 className="inlineName"><Mark size={18}/><span>{answer}</span></h2>
-      {spool.ready?<button className="btn primary" onClick={()=>void app.restart()}>Restart now</button>:
-        spool.failed&&again&&<button className="btn" onClick={again}>Try again</button>}
+      <RestartNow app={app} kind="btn primary"/>
+      {!spool.ready&&spool.failed&&again&&<button className="btn" onClick={again}>Try again</button>}
     </div>
     <ul className="upComputers">{computers.map(c=><li key={c.id}>
       <Host name={c.id==='local'?null:c.id}/><b>{c.has}</b>{c.waits&&!answer.includes(c.waits)&&<span>{c.waits}</span>}</li>)}</ul>
@@ -102,7 +109,7 @@ export function Itself({app,spool,again}:{app:App;spool:Renewal;again?:()=>void}
     {notes.length>0&&<details className="upReceipts"><summary>What is new in {spool.latest}<ChevronDown size={14}/></summary>
       <ul>{notes.map((note,i)=><li key={i}>{note}</li>)}</ul></details>}
     {on!=null&&<div className="upLine upControls">
-      <span>Spool updates itself. It takes only what carries the proof of its own releases, and restarts once nobody uses it.</span>
+      <span>Spool updates itself. It takes only what carries the proof of its own releases, and restarts once nobody uses it and no agent works.</span>
       <Switch name="Spool updates itself" on={on} disabled={app.pendingOp} run={turn}/></div>}
   </section>
 }

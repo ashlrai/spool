@@ -127,14 +127,18 @@ starts with `DISABLE_UPDATES=1` in its environment, that counts as `off` too.
 - **What it replaces.** Only an exact copy of a release, and only with a newer one. It finds
   those that this page installs, and the one you run. A build of your own stays, and so does
   a file that belongs to another user.
+- **While agents work** nothing is replaced, because a shift starts its program again for
+  every job. What you [keep running](queue.md#keep-it-running) makes a pause between two
+  rounds. A shift of more than four hours makes one when an update waits. Then it goes on as
+  the new version, with the time it had left. On Windows the update waits until the shift
+  is over. A long `run`, `lead` or `queue discover` always holds it up.
 - **The app** has to close for it. That happens once nobody has used it for five minutes, or
   for one minute while its window is hidden. A dialog, something that is being sent and a
   text that would be lost hold it up. It opens again behind your other windows, on the same
-  page and with what you had begun to write. **Restart now** does not wait for the pause. On
+  page and with what you had begun to write. **Restart now** does not wait so long. On
   Windows the checked setup program runs without a window. On Linux a package needs your
   password, so **Updates** shows the command for it.
-- **The command line** changes at once. A shift goes on with a copy of the version it began
-  with. On Windows the update waits until the shift is over.
+- **The command line** changes together with the app, or after a day if the app stays in use.
 - **If it fails,** the old version stays or comes back. After two tries, Spool waits for the
   next version.
 - **Apple's check.** A release that Apple has not [notarized](signing.md) only replaces an

@@ -102,10 +102,10 @@ first word. To keep two of a kind, name one: `spool service start --name nights`
 the command. The same name again replaces what it stood for.
 
 They run in rounds of four hours, or as long as the longest `--for-seconds` says. Between
-two rounds nothing runs. Then Spool [updates the agents' programs and
-itself](integrations.md#let-it-happen-by-itself), if you allowed that, and goes on with the
-new version. A command that fails at once is tried again after 10 seconds, and then waits
-twice as long each time, up to ten minutes. `status` says why it failed.
+two rounds nothing runs. Then Spool [updates itself](releases.md#keep-spool-up-to-date), and
+the agents' programs too if you [allowed that](integrations.md#let-it-happen-by-itself). It
+goes on with the new versions. A command that fails at once is tried again after 10 seconds,
+and then waits twice as long each time, up to ten minutes. `status` says why it failed.
 
 ```sh
 spool service stop improve

@@ -557,50 +557,31 @@ def inspect_package(path, target, expected):
 
 
 def processes():
-    """ID and program file of every process that this person may look at."""
-    if sys.platform == "darwin":
-        lib = ctypes.CDLL(None)
-        ids = (ctypes.c_int * (lib.proc_listallpids(None, 0) + 256))()
-        count = lib.proc_listallpids(ids, ctypes.sizeof(ids))
-        require(count > 0, "processes_unknown")
-        name = ctypes.create_string_buffer(4096)
-        for number in ids[:count]:
-            if lib.proc_pidpath(number, name, len(name)) > 0:
-                yield number, Path(os.fsdecode(name.value))
-    elif os.name != "nt":
-        for entry in Path("/proc").iterdir():
-            if entry.name.isdecimal():
-                with contextlib.suppress(OSError):
-                    yield int(entry.name), Path(os.readlink(entry / "exe"))
-
-
-def words(number=None):
-    """What a process was called with, or every process. A small Linux has no ps."""
-    if sys.platform == "linux":
-        found = []
-        for entry in Path("/proc").glob(f"{number or '[0-9]*'}/cmdline"):
-            with contextlib.suppress(OSError):
-                found.append(entry.read_bytes().replace(b"\0", b" "))
-        return b"\n".join(found)
-    which = ["-p", str(number)] if number else ["-ax"]
-    return execute(["ps", *which, "-o", "args="], "processes_unknown", codes=(0, 1))[1]
+    """The program file of every process on a Mac that this person may look at."""
+    if sys.platform != "darwin":
+        return
+    lib = ctypes.CDLL(None)
+    ids = (ctypes.c_int * (lib.proc_listallpids(None, 0) + 256))()
+    count = lib.proc_listallpids(ids, ctypes.sizeof(ids))
+    require(count > 0, "processes_unknown")
+    name = ctypes.create_string_buffer(4096)
+    for number in ids[:count]:
+        if lib.proc_pidpath(number, name, len(name)) > 0:
+            yield Path(os.fsdecode(name.value))
 
 
 def in_use(path):
-    """Whether somebody runs this program or app."""
-    if os.name == "nt":
-        # Nobody may write to a program that runs there.
+    """Whether this app is open. On Windows, whether anybody runs this program."""
+    if os.name != "nt":
+        return path / "Contents/MacOS/spool-desktop" in processes()
+    # Nobody may write to a program that runs there. An app is two of them.
+    for file in {path, path.with_name(path.name.replace("-desktop", ""))}:
         with contextlib.suppress(FileNotFoundError):
             try:
-                path.open("r+b").close()
+                file.open("r+b").close()
             except PermissionError:
                 return True
-        return False
-    # Who called this waits for the answer and starts nothing meanwhile.
-    found = [number for number, file in processes()
-             if number != os.getppid() and (file == path or path in file.parents)]
-    # The service looks for a new program between two rounds and becomes it.
-    return any(called and called[-2:] != [b"service", b"run"] for called in (words(n).split() for n in found))
+    return False
 
 
 def mac_replace(source, destination, swap):
@@ -1314,8 +1295,13 @@ class Keeper:
     service and command line there shares one record and one lock.
     """
     EVERY = 6 * 3600
+    # What is short may end first.
+    BRIEF = 10
+    # An app that ends takes a moment. One that is open looks once a minute
+    # whether the agents make a pause.
+    ENDS = {"finish": 60, "pause": 90}
 
-    def __init__(self, home, target, running=None, registered=(), source=False, peers=False):
+    def __init__(self, home, target, running=None, registered=(), source=False, peers=False, state=None):
         self.home = home
         self.target = target
         self.running = running
@@ -1324,6 +1310,8 @@ class Keeper:
         self.source = source
         # Other computers only get something from an untouched release.
         self.peers = peers
+        # The folder beside the pool of whoever asks. That one can be a new factory.
+        self.state = state
         self.base = home / ".local/share/spool/updates"
         self.record = self.base / "auto.json"
         self.data = {}
@@ -1407,8 +1395,41 @@ class Keeper:
                 **row, "kind": kind, "version": found, "state": state,
                 "behind": version(found) < version(current) and not own and not (
                     row.get("to") == current and state in ("failed", "manual", "held")),
-                "known": app.managed, "busy": at_work(path), "staged": bool(staged and staged["tag"] == "v" + current)})
+                "known": app.managed, "busy": in_use(path) or self.works(),
+                "staged": bool(staged and staged["tag"] == "v" + current)})
         return {"version": 1, "status": "busy" if worker_active() else "ready", "target": self.target, "places": places}
+
+    @contextlib.contextmanager
+    def rest(self, wait):
+        """Go on only while nobody works, and let nobody begin until this is done.
+
+        Whoever calls an agent shares a lock in the folder of the factory, and a
+        shift has one of its own there.
+        """
+        states = {self.state} if self.state else set()
+        settings = Path(os.environ.get("XDG_CONFIG_HOME") or (
+            os.environ["APPDATA"] if os.name == "nt" else self.home / ".config"))
+        for file in settings.glob("spool/factories/*.json"):
+            with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+                states.add(Path(json.loads(file.read_bytes())["pool"]).with_name(".spool"))
+        with contextlib.ExitStack() as held:
+            try:
+                for state in states:
+                    # Where this person may not even open a lock, nobody works for them.
+                    with contextlib.suppress(OSError):
+                        if exists(state / "software.lock"):
+                            held.enter_context(exclusive(state / "software.lock", wait))
+                        if exists(state / "queue/worker.lock"):
+                            with exclusive(state / "queue/worker.lock", wait):
+                                pass
+            except Stop as error:
+                raise Stop("at_work") from error
+            yield
+
+    def works(self):
+        with contextlib.suppress(Stop), self.rest(0):
+            return False
+        return True
 
     def report(self, status):
         return {**self.data, "version": 1, "status": status}
@@ -1421,12 +1442,7 @@ class Keeper:
             self.load()
             self.save(reason="unsupported_platform", next_at=int(time.time()) + self.EVERY)
             return self.report("unsupported")
-        if when == "finish":
-            # An app is about to end. One up to version 0.1.9 has the command line do this.
-            apps = [self.app] if self.app else [path for path, kind in self.places() if kind == "desktop"]
-            end = time.monotonic() + 60
-            while any(map(at_work, apps)) and time.monotonic() < end:
-                time.sleep(0.2)
+        self.ends = self.ENDS.get(when, 0)
         with exclusive(self.base / "auto.lock", 120 if when == "finish" else 0):
             self.load()
             now = int(time.time())
@@ -1434,7 +1450,7 @@ class Keeper:
             waits = any(row.get("state") == "ready" for row in places.values())
             # A clock that was set back must not keep this waiting for long.
             due = not now < self.data.get("next_at", 0) <= now + 2 * self.EVERY
-            if when in ("due", "pause") and not due and not (when == "pause" and waits):
+            if not (when in ("now", "sent") or due and when != "finish" or waits and when != "due"):
                 return self.report("not_due")
             if when == "now":
                 for row in places.values():
@@ -1462,7 +1478,7 @@ class Keeper:
                 # Such as no network. What was known still holds.
                 reason, self.seen = str(error), places
             told = {reason} | {row.get("reason") for row in self.seen.values()}
-            wait = (300 if told & {"in_use", "with_app"}
+            wait = (300 if told & {"in_use", "at_work", "with_app"}
                     else 900 if told & {"network_error", "rate_limited", "update_busy"} else self.EVERY)
             self.save(places=self.seen, reason=reason, next_at=now + wait)
             self.tidy()
@@ -1569,22 +1585,33 @@ class Keeper:
         row["slot"] = staged["slot"]
         if app.destination is None and self.target in DEB_ARCH:
             return {**row, "state": "manual", "reason": "package", "package": str(app.package(staged))}
-        if at_work(path):
-            return {**row, "state": "ready", "reason": "in_use"}
+        ready = {**row, "state": "ready", "reason": "in_use"}
+        # One up to version 0.1.9 has the command line do this when it ends.
+        if self.ends and in_use(path) and self.app in (None, path):
+            # The app reads this, and ends if nobody uses it.
+            self.save(places={**self.data["places"], str(path): ready})
+            end = time.monotonic() + self.ends
+            while in_use(path) and time.monotonic() < end:
+                time.sleep(0.5)
+        if in_use(path):
+            return ready
         if kind == "cli" and now - row["since"] < 86400 and any(
                 other["kind"] == "desktop" and other["state"] == "ready" and other["to"] == number
                 for other in self.seen.values()):
             # Both read the same files, so they change together.
-            return {**row, "state": "ready", "reason": "with_app"}
+            return {**ready, "reason": "with_app"}
         require(not exists(self.base / "off"), "off")
         # Written first, so that a computer that fails in between does not go on for ever.
         tried = {**row, "tries": row["tries"] + 1, "state": "waiting", "reason": "interrupted"}
-        self.save(places={**self.data["places"], str(path): tried})
         try:
-            self.exchange(app, path, number)
+            with self.rest(self.BRIEF):
+                self.save(places={**self.data["places"], str(path): tried})
+                self.exchange(app, path, number)
         except (Stop, PermissionError) as error:
             if isinstance(error, PermissionError) or str(error) == "desktop_running":
-                return {**row, "state": "ready", "reason": "in_use"}
+                return ready
+            if str(error) == "at_work":
+                return {**ready, "reason": "at_work"}
             return {**tried, "state": "failed" if tried["tries"] >= 2 else "waiting", "reason": str(error)}
         self.save(updated={"from": row["version"], "to": number, "at": now})
         return {"kind": kind, "version": number, "state": "current", "exact": True}
@@ -1611,15 +1638,11 @@ class Keeper:
                 shutil.rmtree(folder, ignore_errors=True)
 
     def tidy(self):
-        """Remove copies of programs and files for others that nobody uses any more."""
-        for path in [*self.base.glob("running/*"), *self.base.glob("parcels/*")]:
+        """Remove files for other computers that nobody needs any more."""
+        for path in self.base.glob("parcels/*"):
             with contextlib.suppress(OSError):
-                files = list(path.iterdir()) if path.is_dir() else [path]
-                if all(file.stat().st_mtime < time.time() - 86400 and not in_use(file) for file in files):
-                    for file in files:
-                        file.unlink()
-                    if path not in files:
-                        path.rmdir()
+                if path.stat().st_mtime < time.time() - 86400:
+                    path.unlink()
 
 
 def changes(tag):
@@ -1630,15 +1653,17 @@ def changes(tag):
     return ["".join(c for c in line if c.isprintable())[:200] for line in lines[:40]]
 
 
-def at_work(path):
-    # An app for Windows is two programs in one folder.
-    engine = path.with_name("spool" + path.suffix)
-    return in_use(path) or path.stem == "spool-desktop" and in_use(engine)
-
-
 def worker_active():
-    """Whether an agent works on this computer for some other one."""
-    return b"spool-home/worker.py" in words()
+    """Whether an agent works on this computer for some other one. A small Linux has no ps."""
+    if sys.platform == "linux":
+        found = []
+        for entry in Path("/proc").glob("[0-9]*/cmdline"):
+            with contextlib.suppress(OSError):
+                found.append(entry.read_bytes().replace(b"\0", b" "))
+        called = b"\n".join(found)
+    else:
+        called = execute(["ps", "-ax", "-o", "args="], "processes_unknown")[1]
+    return b"spool-home/worker.py" in called
 
 
 def pack(home, target, needs, number):
@@ -1705,6 +1730,7 @@ def main():
         parser.add_argument("--tag")
         parser.add_argument("--source", action="store_true")
         parser.add_argument("--running-cli")
+        parser.add_argument("--state", type=Path)
         parser.add_argument("--running-sha256")
         parser.add_argument("--desktop-sha256")
         parser.add_argument("--expect-installed")
@@ -1716,7 +1742,7 @@ def main():
         version(args.current)
         home = Path.home().resolve()
         running = Path(args.running_cli).resolve() if args.running_cli else None
-        keeper = Keeper(home, host(), running, args.registered, args.source, args.peers)
+        keeper = Keeper(home, host(), running, args.registered, args.source, args.peers, args.state)
         if args.action == "keep":
             return keeper.run(args.when)
         if args.action == "look":

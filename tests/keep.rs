@@ -80,6 +80,7 @@ def replace(*args):
     return swap(*args)
 
 spool.update(fetch=github, mac_replace=replace, APPLICATIONS=root / "Applications")
+spool["Keeper"].BRIEF = 1
 report = spool["main"]()
 print(json.dumps(report))
 sys.exit(2 if report["status"] == "error" else 0)
@@ -98,7 +99,6 @@ END
 
 /// The list of processes without those of whoever runs this test.
 const PS: &str = r#"#!/bin/sh
-[ "$1" = -p ] && exec /bin/ps "$@"
 cat ROOT/processes 2>/dev/null
 exit 0
 "#;
@@ -238,9 +238,11 @@ impl Computer {
             .current_dir(self.path(""))
             .env("HOME", self.path("home"))
             .env("PATH", format!("{}:{path}", self.path("bin").display()))
-            // How long the new app may take until it stands where it was.
+            // How long the new app may take until it stands where it was, and a
+            // shift until its first pause.
             .env("SPOOL_TEST_UPDATES", "2")
             .env_remove("DISABLE_UPDATES")
+            .env_remove("XDG_CONFIG_HOME")
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -677,38 +679,49 @@ fn whoever_has_only_the_command_line_can_go_back() {
 }
 
 #[test]
-fn a_shift_goes_on_while_the_program_under_it_is_exchanged() {
+fn a_long_shift_makes_a_pause_for_an_update_and_goes_on_with_its_time() {
     let computer = Computer::new();
     let tool = computer.tool("home");
     computer.factory(None);
-    computer.json(
-        &tool,
-        &[
-            "--pool",
-            "pool.json",
-            "queue",
-            "add",
-            "m.json",
-            "--id",
-            "job",
-        ],
-    );
-    let work = ["--pool", "pool.json", "queue", "work"];
-    let mut shift = Ended(computer.command(&tool, &work).spawn().unwrap());
+    let pool = |args: &[&str]| computer.json(&tool, &[&["--pool", "pool.json"], args].concat());
+    let add = |id: &str| pool(&["queue", "add", "m.json", "--id", id]);
+    add("first");
+    let work = ["--pool", "pool.json", "queue", "work", "--for-seconds=900"];
+    let mut shift = computer.command(&tool, &work);
+    let mut shift = Ended(shift.spawn().unwrap());
     wait("an agent at work", || computer.path("started").exists());
     computer.release();
     computer.later();
-    let args = ["--pool", "pool.json", "upkeep", "maintain", "--if-due"];
-    let kept = computer.json(&tool, &args);
-    assert_eq!(kept["spool"]["status"], "complete", "{kept}");
-    assert_eq!(version(&tool), newer());
+    // Nobody runs another command, so the shift itself looks for it. The agent
+    // that works holds it up.
+    let known = || fs::read_to_string(computer.record()).unwrap();
+    wait("the new version", || known().contains("at_work"));
+    let said = &pool(&["upkeep", "status"])["spool"];
+    let answer = said["answer"].as_str().unwrap();
+    assert!(answer.contains("once the agents make a pause"), "{answer}");
+    assert_eq!(
+        (&said["ready"], &said["works"]),
+        (&json!(newer()), &json!(true))
+    );
+    assert_eq!(version(&tool), OLD);
     fs::write(computer.path("release"), "").unwrap();
+    wait("the exchange", || version(&tool) == newer());
+
+    add("second");
+    let done = || pool(&["queue", "status"])["counts"]["verified"] == 2;
+    wait("the second job", done);
+    assert!(shift.0.try_wait().unwrap().is_none());
+    pool(&["queue", "stop"]);
     assert!(shift.0.wait().unwrap().success());
-    let jobs = computer.json(&tool, &["--pool", "pool.json", "queue", "status"]);
-    assert_eq!(jobs["counts"]["verified"], 1, "{jobs}");
+    let report: Value = serde_json::from_reader(shift.0.stdout.take().unwrap()).unwrap();
+    // It is one shift for whoever started it.
+    assert_eq!(
+        (&report["finished"], &report["status"]),
+        (&json!(2), &json!("stopped"))
+    );
 }
 
-/// A client keeps such a bridge for days, and it stops if its program changes.
+/// A client keeps such a bridge for days.
 #[test]
 fn a_bridge_serves_on_and_its_settings_name_the_installed_program() {
     let computer = Computer::new();

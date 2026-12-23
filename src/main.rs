@@ -546,7 +546,7 @@ fn app(cli: Cli) -> Result<Value> {
     };
     // Previews and rejected admissions must leave a fresh checkout untouched.
     // Execution also takes a lease at the dispatch boundary on a new pool.
-    let _lease = if uses_tools {
+    let lease = if uses_tools {
         kit::renew(path.parent().unwrap(), state);
         upkeep::existing_lease(state)?
     } else {
@@ -572,7 +572,12 @@ fn app(cli: Cli) -> Result<Value> {
     )
     .then(awake::Awake::here);
     if let Command::Queue { command } = cmd {
-        return queue::run(command, state, &path);
+        let report = queue::run(command, state, &path)?;
+        if let Some(rest) = report.get("goes_on") {
+            drop(lease);
+            return upkeep::go_on(&path, &serde_json::from_value::<Vec<_>>(rest.clone())?);
+        }
+        return Ok(report);
     }
     if let Command::Remote { action } = cmd {
         return remote::run(action, state, &path);
@@ -850,39 +855,6 @@ fn app(cli: Cli) -> Result<Value> {
 static UMASK: std::sync::OnceLock<libc::mode_t> = std::sync::OnceLock::new();
 
 impl Command {
-    /// Whether this can take long. An update does not wait for it then.
-    fn lasts(&self) -> bool {
-        match self {
-            Self::Queue { command } => matches!(
-                command,
-                queue::Command::Work(_)
-                    | queue::Command::Advance(_)
-                    | queue::Command::Discover(_)
-                    | queue::Command::Repair(_)
-            ),
-            Self::Improve { action } => matches!(action, queue::improve::Action::Run(_)),
-            Self::Remote { action } => matches!(action, remote::Action::Serve(_)),
-            Self::Usage { watch, .. } => watch.is_some(),
-            Self::Mcp(_)
-            | Self::Lead(_)
-            | Self::Run { .. }
-            | Self::Resume { .. }
-            | Self::Batch(_)
-            | Self::Cycle { .. }
-            | Self::Experiment { .. } => true,
-            other => other.updates(),
-        }
-    }
-    /// The part of an update that goes on by itself.
-    fn updates(&self) -> bool {
-        use upkeep::Action::{FinishDesktop, Keep};
-        matches!(
-            self,
-            Self::Upkeep {
-                command: Keep | FinishDesktop(_)
-            }
-        )
-    }
     /// Whether an agent or a check may have started this, and no person, or it
     /// is a step of an update itself.
     fn inner(&self) -> bool {
@@ -941,13 +913,8 @@ fn serve() -> std::process::ExitCode {
         Ok(cli) => cli,
         Err(code) => return code,
     };
-    if let Some(command) = &cli.command {
-        if command.lasts() {
-            upkeep::apart(command.updates());
-        }
-        if !command.inner() {
-            upkeep::begin(&cli.pool);
-        }
+    if cli.command.as_ref().is_some_and(|command| !command.inner()) {
+        upkeep::begin(&cli.pool);
     }
     let bus = matches!(cli.command, Some(Command::Bus(_)));
     let queue = matches!(cli.command, Some(Command::Queue { .. }));

@@ -163,6 +163,7 @@ pub(super) fn script(args: &[&str], timeout: u64) -> Result<Value> {
         64 * 1024,
         &[
             "HOME".into(),
+            "XDG_CONFIG_HOME".into(),
             "USERPROFILE".into(),
             "LOCALAPPDATA".into(),
             "APPDATA".into(),
