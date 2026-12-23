@@ -22,7 +22,7 @@ export const several:Entry[]=[
     answers:[{id:'go',label:'Let it go',away:true},{id:'open',label:'See what happened',open:'job',away:false}],text:{label:'Say what should change'}},
   {id:'closed-main-41',kind:'closed',ask:'Leave this pull request closed?',why:'Somebody closed it without a merge. What is in it goes out again with the next change that lands.',waiting:0,since:now-8*hour,
     answers:[{id:'go',label:'Leave it closed',away:true},{id:'open',label:'Open it',open:'https://example.test/pull/41',away:true}]},
-  {id:'policy-1',kind:'policy',ask:'Approve the maintenance again?',why:'You approved it for an earlier version of the pool: look for new models, every 24 hours.',waiting:0,
+  {id:'policy-1',kind:'policy',ask:'Approve the maintenance again?',why:'You approved it for an earlier version of the pool: tool updates, news.',waiting:0,
     answers:[{id:'approve',label:'Approve it again',away:false},{id:'open',label:'Look at it',open:'updates',away:false},{id:'go',label:'Leave it off',away:true}]},
 ]
 /** Asks as an agent does. The same command brings the answer later. */

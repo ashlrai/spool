@@ -1,6 +1,7 @@
 import type { Page } from '@playwright/test'
 import type { ComputeSample } from '../src/Compute'
 import type { Account, ActivityCall, Inbox, Issue, Job, Limit, Model, Operation, Reading, Snapshot, Still, Trace, TraceCall, Uses, Worker } from '../src/types'
+import type { Did } from '../src/types'
 import { kinds, now as today, several } from './waiting'
 
 // A made-up factory that has something to show on every page, always at the same moment. No engine, account or provider is contacted.
@@ -62,6 +63,10 @@ const slots=(billing:string,used:number,limit:number,windows:string[]=[])=>({act
 const inbox:Inbox={done:[],always:kinds.map((k,i)=>({...k,on:!i})),entries:several.map(e=>({...e,since:e.since&&e.since+now-today}))}
 const snapshot:Snapshot={...head,inbox,all_in:true,live:true,status:'ok',message:'',next:'',pending_reservations:0,updates:2,model_sources:['codex','claude'],recovery_windows:[],collectors:{},
   accounts,windows,may_use:{how:'all'},
+  leftovers:{yes:{projects:['ashlrai/spool'],most:50,open:3,accounts:['claude','google']},runs:true,landed:2,open:1,tried:4,took:{claude:6.4,google:2.1},
+    welcome:'Your first change is in ashlrai/spool: Say which file is missing. You are the 12th person whose change landed there. Thank you! Come and meet the others: https://discord.gg/rtBcPuDJxG',
+    latest:[['Name the account in the note about a reset','open','Opus 5.6'],['Say which file is missing','landed','Opus 5.6'],['Sort computers by name','landed','Gemini 4 Neon'],['Keep the filter after a restart','check_failed','Gemini 4 Neon']].map(([title,state,model],i)=>
+      ({at:now-hour*(i+1)*9,repo:'ashlrai/spool',issue:300+i,title,account:'claude',agent:'claude',model,state,...i<3&&{url:'https://github.com/ashlrai/spool/pull/'+(320+i)}}))},
   groups:{claude:slots('subscription',420,9000,['claude-week','claude-short']),openai:slots('subscription',610,9000,['codex-primary']),xai:slots('subscription',120,9000,['grok-week']),
     google:slots('subscription',75,9000,['google-week','google-short']),'claude-cloud':slots('subscription',9,100,['claude-week']),cognition:slots('subscription',40,9000,['devin-pro-week']),zai:slots('subscription',0,9000,['glm-week']),studio:slots('local',900,0),cedar:slots('local',300,0)},
   workers,disabled_workers:{haiku:{billing:'subscription',group:'claude',remote:false,windows:['claude-week']}},
@@ -115,12 +120,9 @@ const topology={...head,nodes:[...hosts.map(id=>({id:'host:'+id,kind:'host',labe
   {id:'channel:dot',kind:'channel',label:'dot',state:'configured',evidence:[]},{id:'agent:planner',kind:'agent',label:'Planner',provider:'openai',surface:'agent',state:'observed',observed_at:now-300,evidence:[]}],
   edges:[...['codex','claude','grok','ollama'].map(id=>({from:'tool:local:'+id,to:'host:local',relation:'runs_on'})),{from:'agent:planner',to:'channel:dot',relation:'uses'}]}
 
-const models={...head,checks:{},release_checked_at:now-7200,release_fresh:true,release_failed:false,
-  releases:{version:1,observed_at:now-7200,providers:Object.fromEntries(['codex','agy','claude','glm','grok'].map(id=>[id,{ids:[id+'-next',id+'-small'],ok:true}]))},
-  sources:{codex:{fresh:true,failed:false,attempted_at:now-60,observed_at:now-3600,models:[{id:'gpt-made-up-1',channels:[]},{id:'gpt-made-up-2',channels:['default']}]},
-    claude:{fresh:true,failed:false,attempted_at:now-60,observed_at:now-3600,models:[{id:'claude-made-up-5',channels:['default']}]}},
-  tracks:Object.fromEntries([['codex','gpt-made-up-1','gpt-made-up-2'],['claude','claude-made-up-5',null]].map(([source,model,candidate])=>[source==='claude'?'opus':source,{source,channel:'default',disabled:false,model,candidate,pending:!!candidate,
-    verified_run:'model-'+sha(3),valid_until:now+20*hour,last_check:{at:now-2000,status:'verified',run:'model-'+sha(3),model}}]))}
+const did=(kind:string,worker:string,model:string,jobs:number,succeeded:number,usual_ms:number,state:Did['state']='used'):Did=>({kind,worker,model,state,jobs,succeeded,usual_ms})
+const models={...head,offered:[],work:[did('improve-rs','opus','Opus 5.6 high',200,177,36_000),did('improve-rs','opus','Opus 5.6 extra high',7,6,58_000,'tried'),did('improve-rs','opus','Opus 5.5 high',90,61,71_000,'left'),
+  did('review','opus','Opus 5.6 high',200,199,11_000),did('improve-py','grok','Grok 4.7',58,41,540_000)]}
 const providers={...head,settings:{grok_build:{configured:true}},machines:each(host=>host?null:{version:1,observed_at:now-600,cloud:null,grok:{version:1,observed_at:now-600,cli:'ok',cli_version:'0.9.1',usage:'missing',used_percent:null,reset_at:null,cloud_key:false,billing:'unknown'},
     devin:{version:1,observed_at:now-600,plan:'Pro',other:0,families:[{id:'made-up',tiers:{low:['made-up-small'],high:['made-up-large','made-up-larger']}}]}}),
   accounts:Object.fromEntries(Object.entries(snapshot.groups).map(([id,g])=>[id,{billing:g.billing,slots:g.slots,active:g.active,spent:g.used,limit:g.limit,windows:Object.fromEntries(g.windows.map(w=>[w,snapshot.windows[w]])),
@@ -138,7 +140,7 @@ const spend=(days:number)=>({summary:'',total:{...costs(212e6,184.2e6,601,21.4e6
     ['Haiku 5.5','claude','claude-haiku-5-5',null,costs(2e6,2e5,0)],['SWE-2.1 high','devin','swe-2-1-high','high',{calls:41,finished:29,unpriced_calls:41}]] as const).map(([name,mark,model,effort,row])=>({name,mark,model,effort,...row})),
   jobs:{improve:costs(121e6,117e6,298),review:costs(71e6,52.6e6,281,3e6),leader:costs(20e6,14.6e6,0,1e6)},per_landed_change:{landed:148,included_micro_usd:1.12e6,added_lines:24,removed_lines:3},
   unpriced:{'The tool told nothing.':{unpriced_calls:41}},days:Array.from({length:days},(_,i)=>({...costs(3e7,(14+(i*37)%23)*1e6,60,(1+(i*5)%7)*7e5),day_start:(Math.floor(now/day)-days+1+i)*day}))})
-const analytics=(days:number)=>({...head,spend:spend(days),days,since:now-days*day,workload:stats(900),current:stats(900),previous:stats(640),lead:stats(4),qualifications:stats(2),trend:Array.from({length:days},(_,i)=>({...stats(60+(i*37)%90),day_start:(Math.floor(now/day)-days+1+i)*day})),
+const analytics=(days:number)=>({...head,spend:spend(days),days,since:now-days*day,workload:stats(900),current:stats(900),previous:stats(640),lead:stats(4),trend:Array.from({length:days},(_,i)=>({...stats(60+(i*37)%90),day_start:(Math.floor(now/day)-days+1+i)*day})),
   workers:Object.fromEntries(writers.map((id,i)=>[id,stats(300>>i)])),groups:Object.fromEntries(['claude','xai','google','cognition','studio'].map((id,i)=>[id,stats(320>>i)])),models:Object.fromEntries(['claude-made-up-5','qwen-coder-30b'].map((id,i)=>[id,stats(300>>i)])),
   coverage:{records:900,unreadable:0,truncated:false,ungrouped_calls:0,unmodeled_calls:0,unattributed_units:0}})
 const traceSummary={...head,since:now-7*day,runs:420,unreadable:0,truncated:false,
@@ -167,7 +169,7 @@ const spool={answer:'0.4.1 is ready for the app. It starts once nobody uses the 
   notes:['Jobs start twice as fast','A disk that fills up says when it is full'],computers:[{id:'local',has:'App 0.4.0, command line 0.4.0',waits:'0.4.1 is ready for the app. It starts once nobody uses the old one'},
     {id:'studio',has:'Worker 0.4.0',waits:'An agent works there'},{id:'cedar',has:'Worker 0.4.0, command line 0.4.0',waits:null}]}
 const upkeep={...head,tools:['codex','claude','grok','gemini','ollama'],machines:each(software),current:'0.4.0',source_supported:true,maintaining:false,authorized:true,policy_sha256:sha(2),next_at:now+2*hour,
-  policy:{version:1,pool_sha256:hash,hosts:hosts,tools:['codex','claude'],models:true,qualify:true,integrations:true,cleanup:true,news:true,news_readers:['codex'],spool_cli:false,spool_desktop:false,source:false,interval_hours:6},
+  policy:{version:1,pool_sha256:hash,hosts:hosts,tools:['codex','claude'],integrations:true,cleanup:true,news:true,news_readers:['codex'],spool_cli:false,spool_desktop:false,source:false,interval_hours:6},
   last:{at:now-4*hour,retry:false,releases:null,storage:{local:{freed_bytes:12*gb}},updates:{local:{status:'complete',actions:[{tool:'codex',status:'updated'}]}}},spool}
 const storage={...head,machines:each(host=>({leftovers:false,since:now-2*hour,grew:{checks:3*gb},look:{version:1,observed_at:now-600,complete:true,busy:false,refused:{},kinds:{checks:{items:9,bytes:(23-host*4)*gb,removable:20*gb,freed:0},caches:{items:2,bytes:4*gb,removable:0,freed:0},work:{items:2,bytes:gb,removable:gb,freed:0},leftovers:{items:80,bytes:21*gb,removable:6*gb,freed:0}}}}))}
 
@@ -204,6 +206,8 @@ function answer(r:Operation):unknown{
 
 /** The same factory while nothing in it needs a person. */
 export const calm={snapshot:{...snapshot,inbox:{...inbox,entries:[]}}}
+/** The same factory before its person gave leftovers to anybody. */
+export const keeps={snapshot:{...snapshot,leftovers:null}}
 /** Two things stand still in it, and one of them holds up most agents. */
 export const stuck:Still[]=[
   {id:'landing-main-1',kind:'landing',key:'main',since:now-40*minute,places:6,what:'Nothing landed for 40 minutes',

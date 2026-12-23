@@ -1,7 +1,8 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, type Locator, type Page } from '@playwright/test'
 import { soon, visit } from './app'
+import { demo, keeps } from './demo'
 import { answer, createFleet, test } from './native'
 import type { Snapshot } from '../src/types'
 
@@ -50,7 +51,7 @@ test('places, tabs, Home panels, prompts and color can be rearranged and reset',
   await panel.getByRole('button',{name:'Move Resources up',exact:true}).click()
   await panel.getByRole('button',{name:'Hide Insights',exact:true}).click()
   await panel.getByRole('button',{name:'Move Usage up',exact:true}).click()
-  await panel.getByRole('button',{name:'Hide Models',exact:true}).click()
+  await panel.getByRole('button',{name:'Hide Compute',exact:true}).click()
   await expect(panel.getByRole('button',{name:'Hide Home',exact:true})).toBeDisabled()
   await expect.poll(()=>names(page)).toEqual(['Home','Live','Resources','Work'])
   // What came out stands first, the map of all agents last.
@@ -72,7 +73,7 @@ test('places, tabs, Home panels, prompts and color can be rearranged and reset',
   await expect.poll(()=>headings(page)).toEqual(['Resource pool','Recent work'])
   await expect(page.locator('html')).toHaveAttribute('data-shade','dim')
   await visit(page,'Everything')
-  await expect(page.locator('.tabs button')).toHaveText(['Usage','Everything','Compute','Connections'])
+  await expect(page.locator('.tabs button')).toHaveText(['Usage','Everything','Connections'])
   await visit(page,'Analytics')
   await expect(rail(page).getByRole('button',{name:'Insights',exact:true})).toHaveAttribute('aria-current','page')
   await button(page,'Customize').click()
@@ -454,4 +455,56 @@ test('Safari 15.4 lays out its pages without the features it lacks',async({page,
   await visit(page,'Analytics')
   await expect(page.locator('.anResults section')).toHaveCount(2)
   expect(await page.locator('main').evaluate(e=>e.scrollWidth<=e.clientWidth)).toBe(true)
+})
+
+test('where leftovers go is seen beside how much is used, and ends with one press',async({page,native})=>{
+  createFleet(native.root)
+  await native.trust(true)
+  const kept=join(native.root,'.spool'),at=Math.floor(Date.now()/1000)-3600
+  mkdirSync(kept,{recursive:true})
+  writeFileSync(join(kept,'leftovers.json'),JSON.stringify({version:1,projects:['someone/app','ashlrai/spool'],label:'agent ready',accounts:['anthropic'],most:40,open:2,no_numbers:false,check:[],since:at}))
+  const done=(issue:number,state:string,more={})=>({at,repo:'ashlrai/spool',issue,title:'Say what [is] missing',account:'anthropic',agent:'claude',model:'Opus 5.6',percent:1.5,state,...more})
+  writeFileSync(join(kept,'contributions.json'),JSON.stringify([done(4,'landed',{url:'https://github.com/ashlrai/spool/pull/9',place:3}),done(5,'check_failed')]))
+  await page.setViewportSize({width:1440,height:1400})
+  await native.load(page)
+  await visit(page,'Usage')
+  const section=page.locator('section',{has:page.getByRole('heading',{name:'Where leftovers go'})})
+  await expect(section).toContainText('goes to someone/app, then ashlrai/spool, at most 40% of each plan in a week.')
+  await expect(section).toContainText('1 of 2 jobs landed, 0 still open')
+  await expect(section).toContainText('3.0% of Claude subscription')
+  await expect(section).toContainText('You are the 3rd person whose change landed there.')
+  await expect(section.locator('.given li')).toHaveText([/^Not sent/,/^Landed.*Say what is missing/])
+  // Nothing keeps it going here, and that is said.
+  await expect(section).toContainText('Nothing keeps it going at the moment.')
+  await shot(page,'leftovers')
+  await section.getByRole('button',{name:'Stop'}).click()
+  await expect(section.getByRole('button',{name:'Give them to a project'})).toBeVisible()
+  expect(existsSync(join(kept,'leftovers.json'))).toBe(false)
+  // What came of it stays.
+  await expect(section).toContainText('1 of 2 jobs landed')
+})
+
+test('a person says once where leftovers go, how much and from which plans',async({page})=>{
+  await demo(page,keeps)
+  await page.evaluate(()=>{
+    const shell=window as unknown as {sent:unknown[];__TAURI_INTERNALS__:{invoke:(name:string,frame:{request:{op:string}})=>unknown}},{invoke}=shell.__TAURI_INTERNALS__
+    shell.sent=[]
+    shell.__TAURI_INTERNALS__.invoke=(name,frame)=>{if(frame.request.op==='leftovers')shell.sent.push(frame.request);return invoke(name,frame)}
+  })
+  await visit(page,'Usage')
+  await page.getByRole('button',{name:'Give them to a project'}).click()
+  const form=page.getByRole('dialog',{name:'Give leftovers to a project'}),go=form.getByRole('button',{name:'Go on every week'}),projects=form.getByRole('textbox')
+  await expect(form).toContainText('both in your name on GitHub')
+  await expect(projects).toHaveValue('ashlrai/spool')
+  await projects.fill('--yes')
+  await expect(form).toContainText('--yes is not a project.')
+  await expect(go).toBeDisabled()
+  await projects.fill('someone/app, ashlrai/spool')
+  await form.getByRole('spinbutton',{name:/percent of a plan/}).fill('30')
+  for(const name of await form.getByRole('checkbox').all())await name.uncheck()
+  await expect(go).toBeDisabled()
+  await form.getByRole('checkbox',{name:'Claude subscription'}).check()
+  await go.click()
+  await expect(form).toHaveCount(0)
+  expect(await page.evaluate(()=>(window as unknown as {sent:unknown}).sent)).toEqual([{op:'leftovers',yes:{projects:['someone/app','ashlrai/spool'],most:30,open:3,accounts:['claude']}}])
 })

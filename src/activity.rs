@@ -57,6 +57,8 @@ pub(crate) struct Call {
     pub(crate) end: Option<u64>,
     pub(crate) elapsed_ms: Option<u64>,
     pub(crate) outcome: &'static str,
+    #[serde(skip)]
+    pub(crate) cancelled: bool,
     /// Why it ended without an answer, in Spool's own words.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) why: Option<String>,
@@ -129,6 +131,7 @@ fn why(kind: &str, detail: &Value) -> Option<String> {
         (Some("transport"), "unknown") => "the connection to it broke",
         (Some(_), "unknown") => "its answer could not be read",
         (Some("deadline"), _) => "it ran out of time",
+        (Some("silent"), _) => "it showed no step",
         (Some("setup"), _) => "its setup command failed",
         (Some("signed_out"), _) => "nobody is signed in to it",
         (Some("no_answer"), _) => "its model ended without a word",
@@ -168,6 +171,7 @@ pub(crate) fn calls(record: &Record, dir: &Path, alive: bool) -> (Vec<Call>, Vec
                 .find(|c| c.end.is_none() && detail["worker"] == c.worker)
             {
                 call.outcome = outcome;
+                call.cancelled = detail["stage"] == "dropped";
                 call.why = why(kind, detail);
                 if let Some(uses) = uses(detail) {
                     call.uses = Some(uses);
@@ -214,6 +218,7 @@ pub(crate) fn calls(record: &Record, dir: &Path, alive: bool) -> (Vec<Call>, Vec
                         end: None,
                         elapsed_ms: None,
                         outcome: "working",
+                        cancelled: false,
                         why: None,
                         notes: detail["notes"].as_array().map_or(0, Vec::len),
                     });
@@ -702,6 +707,7 @@ mod tests {
         for (stage, words) in [
             ("signed_out", "nobody is signed in to it"),
             ("no_answer", "its model ended without a word"),
+            ("silent", "it showed no step"),
         ] {
             let detail = json!({"step":1,"worker":"a","elapsed_ms":9500,"stage":stage});
             events[1] = json!({"event":"worker_stopped","at":20,"detail":detail});

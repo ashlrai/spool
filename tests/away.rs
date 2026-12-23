@@ -451,8 +451,13 @@ fn a_change_that_is_not_proven_there_is_proven_here() {
             "{}",
             String::from_utf8_lossy(&said.stderr)
         );
-        // Once there, and here with the change and without it.
-        assert_eq!(place.read("log"), "there\nhere\nhere\n");
+        // A failure retries there, but a hang does not. Here runs with and without the change.
+        let expected = if test == hangs {
+            "there\nhere\nhere\n"
+        } else {
+            "there\nthere\nhere\nhere\n"
+        };
+        assert_eq!(place.read("log"), expected);
         if test == hangs {
             until(|| !alive(&place));
         }

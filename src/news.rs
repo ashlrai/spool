@@ -332,6 +332,9 @@ impl News {
                 let recent = row.at.map(|t| t >= since);
                 let wanted = recent.unwrap_or(n < fresh);
                 // The content id is the identity. The same title can be two notes.
+                let mut text = row.text;
+                let keep = floor(&text, excerpt(BATCH));
+                text.truncate(keep);
                 self.entries.insert(
                     row.id,
                     Entry {
@@ -340,7 +343,7 @@ impl News {
                         title: row.title.chars().filter(|c| !hidden(*c)).collect(),
                         at: row.at,
                         url: safe_url(row.url),
-                        text: wanted.then_some(row.text),
+                        text: wanted.then_some(text),
                         found_at: at,
                         rank: n,
                     },

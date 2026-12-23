@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import tracemalloc
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -106,6 +107,13 @@ class PacketTests(unittest.TestCase):
                 self.assertEqual(bus.packet(self.args, action, reviewed), self.row)
             self.assertEqual(runner.call_args[1].get("cwd"), "/")
 
+    def test_claim_rejects_non_int_version_equal_to_one(self):
+        for version in (True, 1.0):
+            data = json.dumps(dict(self.row, version=version)).encode()
+            with patch.object(bus.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout=data)):
+                with self.assertRaisesRegex(bus.Hold, "invalid_packet"):
+                    bus.packet(self.args, "claim", self.row)
+
     def test_no_contact_or_shell_targets(self):
         for alias in ["-arg", "user@example.invalid", "+15550000", "1234", "A", "  name",
                       "", "../name", "name;", "a\n", "a/b", "x" * 65]:
@@ -172,6 +180,26 @@ class PacketTests(unittest.TestCase):
                     self.assertIn("preview", calls[0])
                     self.assertEqual(calls[1:], [[bus.SHORTCUTS, "list"]])
 
+    def test_available_scans_large_shortcut_list_without_splitting_every_line(self):
+        name = "Spool iMessage - instinct"
+        needle = name.encode("utf-8")
+        names = (b"Other shortcut entry 0000\n" * 20000
+                 + b"Prefix " + needle + b"\r\n"
+                 + needle + b"2\r"
+                 + needle + b"\r\n")
+        listed = SimpleNamespace(returncode=0, stdout=names)
+        with patch.object(bus.sys, "platform", "darwin"), \
+                patch.object(bus.os, "access", return_value=True), \
+                patch.object(bus.subprocess, "run", return_value=listed):
+            if not tracemalloc.is_tracing():
+                tracemalloc.start()
+                self.addCleanup(tracemalloc.stop)
+            before, _ = tracemalloc.get_traced_memory()
+            tracemalloc.reset_peak()
+            self.assertTrue(bus.available(name))
+            _, peak = tracemalloc.get_traced_memory()
+        self.assertLess(peak - before, 16 * 1024)
+
     def test_shortcut_list_timeout_or_os_error_is_held_as_shortcuts_unavailable(self):
         with tempfile.TemporaryDirectory() as root:
             engine = Path(root) / "spool"
@@ -237,6 +265,21 @@ class PacketTests(unittest.TestCase):
             self.assertIn("--confirm", result["next"])
             runner.assert_not_called()
 
+    def test_closed_output_pipe_still_reports_the_outcome(self):
+        cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
+               "a" * 64, "--id", "task", "--target", "instinct", "preview"]
+        read, write = os.pipe()
+        os.close(read)
+        result = {"state": "submitted", "text": "PRIVATE"}
+        with os.fdopen(write, "w") as stdout, redirect_stdout(stdout), \
+                redirect_stderr(io.StringIO()) as errors, \
+                patch.object(bus, "bridge", return_value=(0, result)):
+            self.assertEqual(bus.main(cmd), 2)
+            self.assertTrue(stdout.closed)
+        self.assertIn("state: submitted", errors.getvalue())
+        self.assertIn("Check the local receipt", errors.getvalue())
+        self.assertNotIn("PRIVATE", errors.getvalue())
+
     def test_confirmation_cannot_be_omitted_or_abbreviated(self):
         cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
                "a" * 64, "--id", "task", "--target", "instinct", "submit"]
@@ -248,6 +291,19 @@ class PacketTests(unittest.TestCase):
                     bus.main(cmd + flags)
             runner.assert_not_called()
             self.assertNotIn("PRIVATE", errors.getvalue())
+
+    def test_preview_rejects_abbreviated_flags(self):
+        cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
+               "a" * 64, "--id", "task", "--target", "instinct", "preview", "--he"]
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch.object(bus.subprocess, "run") as runner, \
+                redirect_stdout(stdout), redirect_stderr(stderr):
+            with self.assertRaises(SystemExit) as exited:
+                bus.main(cmd)
+        self.assertEqual(exited.exception.code, 2)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertIn("Invalid arguments", stderr.getvalue())
+        runner.assert_not_called()
 
 
 @unittest.skipUnless(BIN.is_file(), "build spool for the offline iMessage bus tests")

@@ -27,7 +27,7 @@ const actions:Record<Exclude<Action,'none'>,string>={
 
 /** Who answers: its model, or its own name as long as nobody knows that. */
 function Speaker({id,uses,at}:{id?:string|null;uses?:{name:string;mark?:string|null;effort?:string|null;fast?:boolean};at:string}){
-  return <div className="speaker">{uses?<Who mark={uses.mark} name={uses.name} way={uses} size={19}/>:
+  return <div className="speaker">{uses?<Who mark={uses.mark} name={uses.name} way={uses} size={20}/>:
     <>{id?<WorkerMark id={id} of="model" size={20}/>:<Mark size={16}/>}<b>{id?workerName(id):'Leader'}</b></>}<small>{at}</small></div>
 }
 /** What an answer took: "42 s, 3,210 tokens, about $0.04, included in your plans". */
@@ -186,7 +186,7 @@ export function Leader({app,state,close}:{app:App;state:LayoutState;close:()=>vo
           }}/>
         <div className="between">
           <button className="whoButton" id="leader-model" title="Who answers" aria-label={'Who answers: '+(who?[who.m.name,manner(who.way)].filter(Boolean).join(', '):'Auto')} aria-haspopup="dialog" aria-expanded={!!picking} aria-keyshortcuts="Meta+J Control+J" onClick={e=>setPicking(e.currentTarget)}>
-            {who?<Who mark={who.m.mark} name={who.m.name} way={who.way} size={18}/>:<><Mark size={18}/><b>Auto</b></>}<ChevronDown size={13}/>
+            {who?<Who mark={who.m.mark} name={who.m.name} way={who.way} size={20}/>:<><Mark size={16}/><b>Auto</b></>}<ChevronDown size={13}/>
           </button>
           <button className="send" aria-label="Send message" onClick={send} disabled={!input.trim()||app.sending}><ArrowUp size={18}/></button>
         </div>
