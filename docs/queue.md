@@ -6,7 +6,7 @@ your files stay as they are until you take a patch.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/queue-dark.webp">
-  <img src="images/queue.webp" alt="The work queue in the app. A chart shows when jobs passed or failed in the last 24 hours. Below it, each job has a row with its status, its writer, what it cost in units and its age.">
+  <img src="images/queue.webp" alt="The Queue page of the app with a made-up factory. Seven jobs are at work and nine wait. One needs a review. Each has a row with what is done now, by whom and for how long.">
 </picture>
 
 ## Your first job
@@ -39,6 +39,13 @@ spool queue patch empty-mean > empty-mean.patch
 `verify` has the last word. It has to fail before anyone starts and pass at the
 end. A `status` of `verified` means exactly that. Read the patch, then apply it with
 `git -C ../my-project apply ../spool-home/empty-mean.patch`.
+
+In the app a press on a job shows the same:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/changes-dark.webp">
+  <img src="images/changes.webp" alt="A verified job in the app. The lines that its patch removes are red, those it adds are green. Below them one can say what should change, or save the patch.">
+</picture>
 
 If the program of a check crashes, the check runs once more. A second crash counts as
 not passed. The trace says so with `crashed`, also when the second run was fine.
@@ -318,8 +325,13 @@ the memory back. The samples of a shift tell. Spool stops no server but
 
 ## Learn from results
 
-Spool keeps how each job went, one line for each agent it asked. With `--learn`, this
-decides who gets the next one:
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/map-dark.svg">
+  <img src="images/map.svg" alt="A map of the factory that builds Spool. Threads lead from Spool to each computer, from there to accounts and tools such as Antigravity, Devin and Ollama, and on to the models they call. A light runs along each thread that works. A dashed one leads to an account whose limit is used up.">
+</picture>
+
+Each job goes to an agent, and that calls a model. Spool keeps how each went, one line for
+each agent it asked. With `--learn`, this decides who gets the next one:
 
 - **Who delivers sooner goes first.** Spool adds up the time of each agent's last 200
   jobs of this `family` within two weeks and divides it by those that went well. A

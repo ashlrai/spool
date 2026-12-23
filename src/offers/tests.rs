@@ -160,6 +160,7 @@ fn claim_requires_two_native_samples_idle_ledger_and_no_earlier_intent() {
             groups: vec!["claude".into()],
             total_units: 3,
             until: None,
+            first: false,
             step: 1,
         },
     );
@@ -330,6 +331,7 @@ fn what_keeps_duet_from_being_read_is_remembered() {
             refresh: true,
             redeem_free: false,
             open_usage: false,
+            behind: false,
             capture: false,
             pool_sha256: None,
             all_in: false,

@@ -1,29 +1,36 @@
-// Draws the public pictures of three views of the app: the loop, the spools and the fleet map.
+// Draws the public pictures of parts of the app.
 //   npx vite build && SPOOL_FACTORY=~/factory/pool.json npx playwright test pictures
 // It reads that factory with the same command as the app, changes nothing in it, and writes docs/images.
 // Each says whose factory it is and when. Look at them before you publish them: the names of accounts,
-// computers and jobs are in them. Without SPOOL_FACTORY they show a made-up one, as a test.
+// computers and jobs are in them. What agents ask and answer is nobody else's business, so the inbox and
+// the leader are always those of a made-up factory. Without SPOOL_FACTORY all are, as a test.
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import type { Page } from '@playwright/test'
 import type { Snapshot } from '../src/types'
-import { expect, home, test } from './app'
-import { demo } from './demo'
+import { expect, home, test, visit } from './app'
+import { calm, demo } from './demo'
+import { several } from './waiting'
 
-const factory=process.env.SPOOL_FACTORY
+const factory=process.env.SPOOL_FACTORY, {snapshot}=calm
+/** The made-up factory, with the question of an agent before anything else. */
+const asks={...snapshot,inbox:{...snapshot.inbox!,entries:several.filter(e=>e.kind==='question').map(e=>({...e,since:snapshot.as_of-720}))}}
 /** Each view, and how wide the window is, so that its text can be read where it is shown. */
-const views={loop:['.hero .loop',1600],spools:['.rack',1700],map:['.tpMap',1600]} as const
+const scenes={
+  real:{loop:['.hero .loop',1600],spools:['.rack',1700],map:['.tpMap',1600]},
+  made:{inbox:['.hero .inbox',1600],leader:['.leader .turn',1600]},
+} as const
 
 // The page itself may not read what it draws with.
-test.use({bypassCSP:true})
+test.use({bypassCSP:true,deviceScaleFactor:2})
 
-test('the pictures say all that the app shows',async({page},info)=>{
-  const real=factory&&JSON.parse(execFileSync(process.env.SPOOL||'spool',['--pool',factory,'status','--jobs','--since',String(Math.floor(Date.now()/1000)-86400),'--all-in'],
+for(const [scene,views] of Object.entries(scenes))test(`the pictures say all that the app shows, ${scene}`,async({page},info)=>{
+  const real=scene==='real'&&factory&&JSON.parse(execFileSync(process.env.SPOOL||'spool',['--pool',factory,'status','--jobs','--since',String(Math.floor(Date.now()/1000)-86400),'--all-in'],
     {encoding:'utf8',maxBuffer:2**28})) as Snapshot
   const out=factory?'../docs/images':info.outputPath('pictures')
   const says=real?'The factory that builds Spool, '+new Date(real.as_of*1000).toLocaleDateString('en-US',{dateStyle:'long'}):'A made-up factory'
   mkdirSync(out,{recursive:true})
-  await demo(page,real?{snapshot:real}:{},real?real.as_of:undefined)
+  await demo(page,{snapshot:real||asks,patch:{patch}},real?real.as_of:undefined)
   await home(page).waitFor()
   await page.addStyleTag({content:'*{transition:none!important}'})
   for(const [name,[part,width]] of Object.entries(views))for(const theme of ['light','dark']){
@@ -38,14 +45,40 @@ test('the pictures say all that the app shows',async({page},info)=>{
     expect(svg).not.toMatch(/https?:(?!\/\/www\.w3\.org)|var\(--(?!at|x|w)/)
     await look(page,svg)
   }
+  if(scene==='made')return pages(page,out)
   // What shows where somebody shares a link to the website.
   const still=(name:string,width:number,height:number)=>`<div style="overflow:hidden;width:${width}px;height:${height}px"><img style="display:block;width:100%" src="data:image/svg+xml;base64,${
     Buffer.from(readFileSync(`${out}/${name}.svg`,'utf8').replace('<style>','<style>.run{display:none!important}')).toString('base64')}"></div>`
   await page.setViewportSize({width:1280,height:640})
   await page.evaluate(html=>{delete document.documentElement.dataset.theme;document.body.innerHTML=html},`<div style="position:fixed;inset:0;padding:48px 56px;background:#fff;display:flex;flex-wrap:wrap;justify-content:space-between;align-content:space-between">
     <p style="margin:0;font:400 112px/.99 Spool;color:#171a3d">every tool<br>in one<br>loop</p>${still('loop',640,338)}${still('spools',1168,130)}</div>`)
-  await page.screenshot({path:factory?'../site/og.png':`${out}/og.png`})
+  await page.screenshot({path:factory?'../site/og.png':`${out}/og.png`,scale:'css'})
 })
+
+/** Whole windows of the made-up factory. */
+async function pages(page:Page,out:string){
+  await page.setViewportSize({width:1440,height:900})
+  const shoot=async(name:string)=>{
+    await page.mouse.move(720,1)
+    for(const theme of ['light','dark']){
+      await page.evaluate(theme=>{document.documentElement.dataset.theme=theme},theme)
+      await page.screenshot({path:`${out}/${name}${theme==='dark'?'-dark':''}.webp`,type:'webp',quality:80,animations:'disabled'})
+    }
+  }
+  for(const [name,view] of Object.entries({live:'Live',agents:'Everything',queue:'Queue',analytics:'Analytics'})){
+    await visit(page,view);await page.waitForTimeout(500);await shoot(name)
+  }
+  await visit(page,'fix-the-rounding');await page.getByRole('dialog').getByRole('button',{name:'Patch',exact:true}).click()
+  await expect(page.getByRole('dialog')).toContainText('totals.py');await shoot('changes')
+}
+const patch=`diff --git a/src/totals.py b/src/totals.py
+--- a/src/totals.py
++++ b/src/totals.py
+@@ -3,4 +3,4 @@ from decimal import Decimal
+ def total(prices):
+-    return sum(round(price, 2) for price in prices)
++    return round(sum(prices), 2)
+`
 
 /** A picture that a browser cannot read has no size. */
 const look=(page:Page,svg:string)=>page.evaluate(async svg=>{const img=new Image();img.src=URL.createObjectURL(new Blob([svg],{type:'image/svg+xml'}));await img.decode()},svg)
@@ -121,6 +154,8 @@ async function draw({part,says}:{part:string;says:string}):Promise<string>{
     let made=''
     if(e instanceof SVGElement)made=copy(e)
     else if(e instanceof HTMLImageElement)made=await mark(e)
+    // The system draws this one, so no style sheet says how it looks.
+    else if(e instanceof HTMLInputElement)made=`<rect x="${X(box.x+.5)}" y="${Y(box.y+.5)}" width="${r(box.width-1)}" height="${r(box.height-1)}" rx="3" fill="none" stroke="${color(css.color)}"/>`
     else{
       const wide=parseFloat(css.borderTopWidth), low=parseFloat(css.borderBottomWidth), fill=color(css.backgroundColor), line=wide?color(css.borderTopColor):'none'
       if(fill!=='none'||line!=='none'){

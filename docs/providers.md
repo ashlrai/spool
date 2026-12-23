@@ -6,7 +6,7 @@ says how to start the worker, which account pays and how much may be used.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/agents-dark.webp">
-  <img src="images/agents.webp" alt="The Agents page of the app. Six workers, each with the computer it runs on, what pays for it and whether it is busy.">
+  <img src="images/agents.webp" alt="The page Everything of the app with a made-up factory. The agents stand below their makers, each with its account, what is left of it, whether it works, and a switch to turn it off.">
 </picture>
 
 ```sh
@@ -50,14 +50,14 @@ profiles `grok`, with [a reader for the usage page](browser.md), and `devin-max`
 read [what all-in may spend](all-in.md) first. Without both, workers for plans and
 keys stay off, and each account is limited to five calls until you edit the pool.
 
-To give one worker no new calls for a while, and to let it go on later:
+To give one worker no new jobs for a while, and to let it go on later:
 
 ```sh
 spool pool --off codex
 spool pool --on codex
 ```
 
-A call that already runs finishes.
+A call that already runs finishes. The [leader](lead.md#who-answers) may still ask it.
 
 ## See who is signed in
 
@@ -94,6 +94,10 @@ spool access --sign-in codex --host studio
 
 This needs macOS, or a Linux with `xdg-terminal-exec`. Elsewhere Spool says which command
 to run yourself.
+
+Codex and Grok can also sign in from [your phone](phone.md). There **Sign in** opens no
+window. The entry shows a code from the tool and opens the page of the provider, and you enter
+the code there yourself. With `--code` the command does the same.
 
 Claude Code also tells when its sign-in ends, however much you use it. `ends_at` is the
 moment from which that can happen. Seven days before, there is an entry for it too.

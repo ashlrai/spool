@@ -66,7 +66,7 @@ impl Source<'_> {
             }
             Self::Live(l) => (
                 group.limit.saturating_sub(*l.spent.get(id).unwrap_or(&0)),
-                l.taken().filter(|k| *k == id).count() as u64,
+                l.busy(pool, id) as u64,
                 l.paused_until(id, at).is_some(),
             ),
         };
