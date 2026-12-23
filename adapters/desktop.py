@@ -256,7 +256,15 @@ def main(argv):
                 raise ValueError()
         else:
             message = "No display reading. It needs macOS and desktop.swift beside this adapter. See --help."
-            require(sys.platform == "darwin" and regular_file(HELPER))
+            require(sys.platform == "darwin")
+            if not regular_file(HELPER):
+                # Tell a missing helper from one refused for what it is.
+                if os.path.lexists(HELPER):
+                    message = (
+                        "No display reading. desktop.swift beside this adapter is a link, or others "
+                        "can write it. Restore the original file and run chmod go-w on it."
+                    )
+                raise ValueError()
             message = "No display reading. Check Devin's focused Usage & limits panel and --help."
             try:
                 rows = read_rows()

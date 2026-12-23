@@ -377,6 +377,34 @@ class DesktopTests(unittest.TestCase):
         self.tools.assert_not_called()
         self.launch.assert_not_called()
 
+    def test_refused_helper_file_is_named(self):
+        def failure(path):
+            out, err = io.StringIO(), io.StringIO()
+            with patch("desktop.HELPER", path), redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(desktop.main(["devin"]), 1)
+            self.assertEqual(out.getvalue(), "")
+            return err.getvalue()
+
+        refused = (
+            "No display reading. desktop.swift beside this adapter is a link, or others "
+            "can write it. Restore the original file and run chmod go-w on it.\n"
+        )
+        missing = (
+            "No display reading. It needs macOS and desktop.swift beside this adapter. "
+            "See --help.\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            helper = Path(tmp) / "desktop.swift"
+            link = Path(tmp) / "other.swift"
+            self.assertEqual(failure(helper), missing)
+            helper.write_text('print("[]")\n')
+            link.symlink_to(helper)
+            self.assertEqual(failure(link), refused)
+            helper.chmod(0o666)
+            self.assertEqual(failure(helper), refused)
+        self.tools.assert_not_called()
+        self.launch.assert_not_called()
+
     def test_panel_reads_helper_status_once(self):
         reads = []
         real_stat, real_lstat = Path.stat, Path.lstat
