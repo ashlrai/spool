@@ -936,8 +936,11 @@ fn run_repair(
                     .or_else(|| {
                         std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".rustup"))
                     });
-                if let Some(rustup) = rustup.filter(|path| path.is_absolute()) {
+                if let Some(rustup) = rustup.and_then(|path| std::path::absolute(path).ok()) {
                     child.env("RUSTUP_HOME", rustup);
+                }
+                if let Some(toolchain) = std::env::var_os("RUSTUP_TOOLCHAIN") {
+                    child.env("RUSTUP_TOOLCHAIN", toolchain);
                 }
             }
         },

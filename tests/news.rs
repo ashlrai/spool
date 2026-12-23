@@ -396,6 +396,8 @@ fn cargo_repair_dispatches_both_modes_without_a_pool_or_network() {
 [ "${CARGO_HOME%/*}" = "${PWD%/*}" ] || exit 1
 [ "${CARGO_TARGET_DIR%/*}" = "${PWD%/*}" ] || exit 1
 [ "$CARGO_HOME" != "$CARGO_TARGET_DIR" ] || exit 1
+[ "$RUSTUP_HOME" = "$(cd "${0%/*}" && pwd -P)/fixture-rustup" ] || exit 1
+[ "$RUSTUP_TOOLCHAIN" = "fixture-toolchain" ] || exit 1
 printf '{"workspace_root":"%s","packages":[{"manifest_path":"%s/Cargo.toml","dependencies":[]}]}\n' "$PWD" "$PWD"
 "#).unwrap();
     fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
@@ -430,6 +432,8 @@ printf '{"workspace_root":"%s","packages":[{"manifest_path":"%s/Cargo.toml","dep
         Command::new(env!("CARGO_BIN_EXE_spool"))
             .current_dir(root.path())
             .env("PATH", &path)
+            .env("RUSTUP_HOME", "fixture-rustup")
+            .env("RUSTUP_TOOLCHAIN", "fixture-toolchain")
             .args(["news", "repair", ".", "--ecosystem", "cargo"])
             .args(args)
             .output()
