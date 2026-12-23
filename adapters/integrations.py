@@ -325,7 +325,7 @@ def server(child, found):
             except (KeyError, TypeError, ValueError):
                 found[key] = source("failed")
 
-    params = dict(detail="toolsAndAuthOnly", limit=16)
+    params = dict(detail="toolsAndAuthOnly", limit=160)
     rows, seen = [], set()
     for _ in range(MAX_PAGES):
         page = request("mcpServerStatus/list", params)

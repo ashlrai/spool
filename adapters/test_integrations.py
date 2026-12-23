@@ -222,7 +222,7 @@ class Integrations(unittest.TestCase):
         self.assertEqual(set(requests[0]["params"]), {"clientInfo"})
         self.assertEqual(requests[2]["params"], {"forceRefresh": True})
         self.assertEqual(requests[3]["params"], {})
-        self.assertEqual(requests[4]["params"], {"detail": "toolsAndAuthOnly", "limit": 16})
+        self.assertEqual(requests[4]["params"], {"detail": "toolsAndAuthOnly", "limit": 160})
         self.assertEqual(requests[5]["params"], dict(requests[4]["params"], cursor=PRIVATE))
 
     def test_unknown_and_ambiguous_labels_stay_anonymous(self):
@@ -278,7 +278,7 @@ class Integrations(unittest.TestCase):
             [page(4, SERVER, cursor=PRIVATE)],
             [page(4, SERVER, cursor="")],
             [response(4, data=[SERVER])],
-            [page(4, *([SERVER] * 17))],
+            [page(4, *([SERVER] * 161))],
             [page(4, dict(SERVER, tools=[]))],
             [page(4, SERVER, cursor="z" * 4097)],
             [page(5, SERVER)],
@@ -305,6 +305,23 @@ class Integrations(unittest.TestCase):
         self.assertEqual(list(found), ["codex_apps", "codex_plugins"])
         requests = list(map(json.loads, child.stdin.getvalue().splitlines()))
         self.assertEqual([r["method"] for r in requests].count("mcpServerStatus/list"), 1)
+
+    def test_mcp_status_reads_a_large_catalog_in_one_call(self):
+        rows = [dict(SERVER, name="n" + str(i)) for i in range(160)]
+        child = wire(
+            response(2, apps=[]),
+            response(3, marketplaces=[]),
+            page(4, *rows),
+        )
+        found = {}
+        scan.server(child, found)
+        self.safe(found)
+        requests = list(map(json.loads, child.stdin.getvalue().splitlines()))
+        listed = [r["method"] for r in requests].count("mcpServerStatus/list")
+        self.assertEqual(listed, 1)
+        self.assertEqual(len(rows) // listed, 160)
+        self.assertEqual(requests[4]["params"], {"detail": "toolsAndAuthOnly", "limit": 160})
+        self.assertEqual(found["codex_mcp"], {"state": "ok", "items": [], "other": 160})
 
     def test_apps_unsupported_preserves_a_working_mcp_probe(self):
         child = wire(
