@@ -234,6 +234,25 @@ fn a_missing_pool_digest_explains_where_to_find_it() {
 }
 
 #[test]
+fn an_invalid_preview_digest_explains_where_to_find_it() {
+    let f = Fixture::setup();
+    let output = f
+        .slack(&format!("post --sender {SENDER} --expect invalid"))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("expect from bus preview --id"), "{error}");
+    // Following the message gets past this check.
+    let preview = f.get("bus preview --id handoff");
+    let expect = preview["expect"].as_str().unwrap();
+    let next = f.slack(&format!("post --sender {SENDER} --expect {expect}"));
+    assert_eq!(receipt(next, 1), hold("missing_oauth"));
+    f.unclaimed();
+}
+
+#[test]
 fn no_dedicated_authorization_never_starts_python_or_claims_a_message() {
     let f = Fixture::setup();
     for action in [
