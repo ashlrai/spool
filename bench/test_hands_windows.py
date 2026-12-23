@@ -27,6 +27,14 @@ class ShopTests(unittest.TestCase):
         self.assertEqual([item.get("Content") for item in named["SizeEntry"]], ["Small", "Large"])
         self.assertEqual(named["Items"].get("ScrollViewer.VerticalScrollBarVisibility"), "Auto")
 
+    def test_drag_controls_are_labeled_and_only_the_target_accepts_drops(self):
+        window = ElementTree.parse(FIXTURE).getroot()
+        named = {node.get(NAME): node for node in window.iter() if node.get(NAME)}
+        self.assertEqual(named["DragSource"].get("Content"), "Sample order")
+        self.assertIsNone(named["DragSource"].get("AllowDrop"))
+        self.assertEqual(named["DropTarget"].get("Content"), "Drop here")
+        self.assertEqual(named["DropTarget"].get("AllowDrop"), "True")
+
     @unittest.skipUnless(os.name == "nt", "requires Windows WPF")
     def test_native_controls_and_order_flow(self):
         with tempfile.TemporaryDirectory() as scratch:

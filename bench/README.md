@@ -59,7 +59,8 @@ Fixtures are synthetic, use no account and make no network requests. Weekly coll
 
 `hands_linux.py` opens a local GTK Shop with a size popup, a scrolling list
 of sixty items, a confirmation dialog and a second window that reflects the
-current status. It uses synthetic data and needs no account or network.
+current status. Drag **Sample order** onto **Drop here** to update the status.
+The fixture uses synthetic data and needs no account or network.
 Run it with `python3 -B bench/hands_linux.py` on X11 or Wayland. On Debian
 and Ubuntu the program needs `python3-gi` and `gir1.2-gtk-3.0`; use
 `/usr/bin/python3` if those packages are installed for the system Python.
@@ -133,6 +134,7 @@ the job, even if it was fast. The report does not include window text.
 
 The WPF Shop has a size popup, a scrolling list of sixty items, a modal
 confirmation window, and a second window that shows the current status.
+Drag **Sample order** onto **Drop here** to update the status.
 It uses only synthetic data. From the repository folder on Windows, launch
 it with the built-in Windows PowerShell:
 
