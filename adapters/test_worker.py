@@ -1370,6 +1370,7 @@ time.sleep(30)
 
     def gone(self, name):
         """The process whose number is in this file has ended."""
+        together.outside(self, "ps")
         pid = (self.home / name).read_text().strip()
         state = subprocess.run(["ps", "-o", "stat=", "-p", pid], capture_output=True, text=True)
         self.assertIn(state.stdout.strip()[:1], ("", "Z"), name)
