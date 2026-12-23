@@ -140,12 +140,15 @@ spool bus share --owner qa --agent review
 
 `--host` takes `local` or a computer in your pool, `--hosted` a computer that a
 provider runs. `share` replaces the list of members that use it, and `--clear` empties
-it. A hosted computer can report how busy it is. Run `adapters/compute.py` there and
-pass on what it prints within 45 seconds:
+it. A hosted computer can report how busy it is and which version of Spool it has. Run
+`adapters/compute.py` there and pass on what it prints within 45 seconds:
 
 ```sh
 spool bus device --agent qa --measurement < sample.json
 ```
+
+The version then stands on the page **Updates**. Such a computer
+[updates itself](releases.md#give-it-to-an-agent-in-the-cloud).
 
 ## Follow events from a program
 
