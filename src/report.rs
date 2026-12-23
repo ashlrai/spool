@@ -108,15 +108,15 @@ fn pace_table(text: &mut String, pace: &Value, now: u64) {
 }
 
 fn escape(text: &str) -> String {
-    text.chars()
-        .map(|c| {
-            if c.is_control() {
-                c.escape_default().to_string()
-            } else {
-                c.to_string()
-            }
-        })
-        .collect()
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_control() {
+            write!(out, "{}", c.escape_default()).unwrap();
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// Names and errors must not forge rows or send commands to the terminal.

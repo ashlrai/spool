@@ -138,6 +138,8 @@ func opening(_ timeline: [UsageTab?], _ pages: [Screen?], expected: Screen? = ni
 }
 opening([nil,busy,tab,tab,tab,tab],[fresh,fresh],expected:fresh)
 opening([others[2],others[2],tab,tab,tab,tab],[fresh,later,later],expected:later)
+opening([tab,tab,nil,tab,tab],[fresh,fresh])
+opening([tab,tab,nil,tab,tab,tab,tab],[fresh,fresh,fresh],expected:fresh)
 opening([tab,tab],[fresh])
 opening([others[0]],[])
 opening([others[1]],[])
@@ -533,6 +535,15 @@ precondition(rows([week,week]) == nil && rows([credit,day]) == nil)
 // A confirmation inside Usage covers it like one beside it.
 let confirmation = node("AXGroup",["AXSubrole":"AXApplicationAlertDialog"],[node("AXButton",["AXTitle":"Cancel"])])
 precondition(rows([week],[confirmation]) == nil)
+for covering in [node("AXSheet"),node("AXDialog"),node("AXApplicationDialog"),
+                 node("AXApplicationAlertDialog"),node("AXGroup",["AXSubrole":"AXSheet"])] {
+    precondition(rows([week],[covering]) == nil)
+}
+precondition(rows([week]) == [week])
+let sheet = node("AXSheet")
+fields[page]!["AXChildren"] = try children(page) + [sheet]
+fields[sheet]!["AXParent"] = page
+precondition((try? View(at:UsageSite.claude.urls[0])) == nil)
 // Two walks, the search for the heading, and one read for meters and offers.
 let note = node("AXStaticText",["AXValue":"Note"])
 reads = [:]
@@ -587,6 +598,7 @@ precondition(confirms([]) && confirms([node("AXImage")]))
 for kind in ["AXRadioGroup","AXPopUpButton","AXTable"] {
     precondition(!confirms([node(kind,[:],[node("AXRadioButton",["AXTitle":"Pay $5"])])]))
 }
+precondition(!confirms([node("AXGroup",["AXSubrole":"AXSheet"])]))
 _ = rows([week,credit,unused])
 FileHandle.standardOutput.write(try panelData(View().payload()))
 """

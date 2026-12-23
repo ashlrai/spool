@@ -1283,3 +1283,26 @@ fn a_scoped_recovery_error_names_the_missing_collector() {
     }
     assert!(!f.dir.path().join("polls").exists());
 }
+
+#[test]
+fn usage_table_escapes_without_allocating_per_character() {
+    let f = Fixture::new();
+    let mut sample = f.sample.clone();
+    sample["windows"] = json!({"account": f.sample["windows"]["account"]});
+    f.cli(&["observe"], &sample.to_string(), 0);
+    let output = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(f.dir.path())
+        .args(["usage", "--table"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let source = include_str!("../src/report.rs");
+    let escape_fn = source
+        .split("fn escape(")
+        .nth(1)
+        .unwrap()
+        .split("\n}\n")
+        .next()
+        .unwrap();
+    assert_eq!(escape_fn.matches(".to_string()").count(), 0, "{escape_fn}");
+}

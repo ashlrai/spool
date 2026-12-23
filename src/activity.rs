@@ -185,6 +185,10 @@ pub(crate) fn calls(record: &Record, dir: &Path, alive: bool) -> (Vec<Call>, Vec
         }
         match kind {
             "dispatch" => {
+                for call in calls[open..].iter_mut().filter(|c| c.end.is_none()) {
+                    call.outcome = "lost";
+                    call.end = Some(call.start);
+                }
                 open = calls.len();
                 for worker in detail["workers"].as_array().into_iter().flatten() {
                     let id = worker.as_str().unwrap_or("");
