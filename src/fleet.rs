@@ -124,6 +124,10 @@ pub fn deliver<T: DeserializeOwned>(
                 "HOME".into(),
                 "USERPROFILE".into(),
                 "XDG_CACHE_HOME".into(),
+                // Where somebody keeps local models, for storage.py.
+                "OLLAMA_MODELS".into(),
+                "HF_HOME".into(),
+                "HF_HUB_CACHE".into(),
                 "LOCALAPPDATA".into(),
                 "APPDATA".into(),
                 "TEMP".into(),

@@ -57,6 +57,7 @@ mod service;
 mod show;
 mod sign_ins;
 mod spec;
+mod still;
 mod storage;
 mod store;
 mod team;
@@ -453,8 +454,8 @@ fn app(cli: Cli) -> Result<Value> {
         Command::Docs(options) => return docs::run(&options, cli.json),
         Command::Changelog(options) => return docs::changes(&options, cli.json),
         Command::News {
-            action: news::Action::Advisories { lockfile },
-        } => return news::advisories(&lockfile),
+            action: news::Action::Advisories { lockfile, fixes },
+        } => return news::advisories(&lockfile, fixes),
         other => other,
     };
     if matches!(cmd, Command::CheckVerdict) {

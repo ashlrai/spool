@@ -53,9 +53,9 @@ enum Dispatch<'a> {
 }
 
 #[derive(Clone, Copy)]
-struct Attempt<'a> {
-    dir: &'a Path,
-    step: u8,
+pub(crate) struct Attempt<'a> {
+    pub(crate) dir: &'a Path,
+    pub(crate) step: u8,
     // Only an active queue consumer can pause a dispatch. Direct runs and
     // batches in the same pool are independent, even with similar run IDs.
     queue: Option<&'a Queue<'a>>,
@@ -465,6 +465,12 @@ fn stage_dispatch(
 }
 
 impl Engine<'_> {
+    /// A leader answers a person. Its later attempts are for what it looked up in
+    /// between, not to try a bad answer again.
+    fn leads(&self) -> bool {
+        self.mission.family == crate::lead::LEADER
+    }
+
     pub(crate) fn allowed(&self, id: &str) -> Result<()> {
         let r = &self.pool.resources[id];
         health::authorize(self.pool, self.permissions, id)?;
@@ -1130,7 +1136,7 @@ impl Engine<'_> {
         hear: crate::trace::Hear,
     ) -> Outcome {
         let r = &self.pool.resources[id];
-        let words = self.mission.family == crate::lead::LEADER;
+        let words = self.leads();
         let ear = crate::trace::Ear { path, hear, words };
         let out = hands::offer(self.pool, id, run)
             .and_then(|hands| worker(r, Some(request), Some(ear), hands));
@@ -1450,7 +1456,7 @@ impl Engine<'_> {
         for ((id, key), (result, elapsed_ms, said)) in ids.iter().zip(keys).zip(results) {
             told.extend(result.signed_in().map(|works| (key, works)));
             unexplained.extend(result.unexplained().then_some(key));
-            heard.push((key, result.answered()));
+            heard.push((key, result.answered(), elapsed_ms as u64));
             // However it ended, it cost something, and the price needs the model.
             let used = |mut detail: serde_json::Value| {
                 name::note(&mut detail, &self.pool.resources[key], &said, &ledger);
@@ -1520,8 +1526,8 @@ impl Engine<'_> {
             costs.push((key, rec.events.last().and_then(credit::spent)));
         }
         let hear = |l: &mut Ledger| {
-            for (key, answered) in heard {
-                rests::heard(l, key, &self.mission.family, answered);
+            for (key, answered, ms) in heard {
+                rests::heard(l, key, &self.mission.family, answered, ms);
             }
         };
         if let Some(why) = lost {
@@ -1774,6 +1780,7 @@ impl Engine<'_> {
             candidate_sha256: None,
             replies: Map::new(),
             hint_ids: Default::default(),
+            looked: Default::default(),
         };
         let mut plan = json!({
             "action":record.action, "why":c.why, "learning":c.learning,
@@ -1981,8 +1988,10 @@ impl Engine<'_> {
         // attempt without any usable answer is over as well.
         let over = |rec: &Record, step| {
             rec.events.iter().any(|e| {
-                matches!(e["event"].as_str(), Some("check" | "no_valid_edit"))
-                    && e["detail"]["step"] == step
+                matches!(
+                    e["event"].as_str(),
+                    Some("check" | "no_valid_edit" | "looked")
+                ) && e["detail"]["step"] == step
             })
         };
         for step in 1..=attempts {
@@ -2003,6 +2012,13 @@ impl Engine<'_> {
                 }
                 break;
             };
+            if self.leads()
+                && step < attempts
+                && let Some(asked) = crate::lead::asks(&reply)
+            {
+                crate::lead::look(self, &mut rec, attempt, &asked)?;
+                continue;
+            }
             let mut files = self.files.clone();
             files.extend(reply.edits);
             let sha = hash(&files)?;
@@ -2041,7 +2057,7 @@ impl Engine<'_> {
                 }
                 rec.candidate_sha256 = Some(sha.clone());
                 rec.status = "verified".into();
-            } else if step == attempts {
+            } else if step == attempts || self.leads() {
                 rec.status = "failed".into();
             }
             let mut detail = json!({"step":step,"changed":changed,"passed":passed,
@@ -2057,7 +2073,7 @@ impl Engine<'_> {
                 detail["crashed"] = json!(how);
             }
             rec.event(dir, "check", detail)?;
-            if passed {
+            if passed || self.leads() {
                 break;
             }
             if step < attempts && rec.units > units_before && !attempt.checkpoint_requested()? {

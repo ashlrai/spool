@@ -12,6 +12,7 @@
 mod issues;
 mod look;
 mod ship;
+pub(crate) mod still;
 mod trial;
 use super::{
     tree::{Glance, Tree, Trial},
@@ -335,6 +336,10 @@ struct Progress {
     /// repaired or taken back.
     #[serde(default)]
     faults: (usize, usize),
+    /// Accounts whose calls ended before they had read what they were to judge.
+    /// Until then, others are asked.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    silent: Map<u64>,
     /// The last commit known to pass every check.
     #[serde(default)]
     sound: String,
@@ -440,6 +445,9 @@ struct Change {
     /// second then, and the last.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     first_judge: Option<String>,
+    /// A judge was asked, and its calls ended before it had read this.
+    #[serde(default, skip_serializing_if = "crate::spec::is_false")]
+    unheard: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -947,9 +955,12 @@ impl Round<'_> {
                 Some(None)
             }
             Status::Running => None,
-            // The queue never goes on with a job from before the pool changed, and
-            // this shift not with one that began with other options.
-            _ if entry.identity.pool_sha256 != hash(self.pool)?
+            // Something stopped it, and nobody may ever try it again. The queue never
+            // goes on with a job from before the pool changed, and this shift not with
+            // one that began with other options. One whose agent asked something waits
+            // for the answer.
+            _ if (entry.status == Status::Held && entry.reason.as_deref() != Some("asked"))
+                || entry.identity.pool_sha256 != hash(self.pool)?
                 || entry.reason.as_deref() == Some("requires_original_mode") =>
             {
                 self.q.control(job, false).is_ok().then_some(None)
@@ -973,6 +984,15 @@ impl Round<'_> {
             writer.is_some_and(|w| r.group != w.group) && (named.is_empty() || named.contains(id))
         });
         may.map(|(id, _)| id.clone()).collect()
+    }
+
+    /// Those whose last calls did not end before they had read anything.
+    fn awake(&self, judges: &[String]) -> Vec<String> {
+        let silent = |id: &&String| {
+            let until = self.progress.silent.get(&self.pool.resources[*id].group);
+            until.is_some_and(|until| *until > now())
+        };
+        judges.iter().filter(|id| !silent(id)).cloned().collect()
     }
 
     fn about(&self) -> String {
@@ -1001,6 +1021,9 @@ impl Round<'_> {
             self.progress.log[index].why = Some(NOBODY.into());
             return self.save();
         }
+        let judges = Some(self.awake(&judges))
+            .filter(|j| !j.is_empty())
+            .unwrap_or(judges);
         let diff = String::from_utf8(patch::diff(&before, &after)?)?;
         let mut files = Map::from([(DIFF.to_owned(), diff)]);
         for (name, text) in &after {
@@ -1135,6 +1158,7 @@ impl Round<'_> {
                 continue;
             };
             moved = true;
+            let had = change.state != State::Judging || look::had(self, job)?;
             if change.state == State::Writing
                 && let Some(rec) = self.q.get(job).ok().and_then(|e| self.q.record(&e))
             {
@@ -1147,11 +1171,13 @@ impl Round<'_> {
                 // Where a change lands without one, it goes on.
                 (State::Judging, None)
                     if !self.program.before(&change.area)
-                        || change.first_judge.is_none()
+                        || (change.first_judge.is_none() || !had)
                             && self.affords(2)
                             && self.has(&change.by) =>
                 {
-                    self.progress.log[index].first_judge = change.judge;
+                    if had {
+                        self.progress.log[index].first_judge = change.judge;
+                    }
                     let entry = self.q.get(&change.job)?;
                     self.judge(index, &entry)?;
                 }
@@ -1400,6 +1426,10 @@ fn view(
         row
     };
     let unread = || log.iter().filter(|c| c.unread());
+    let given_up = |c: &&Change| {
+        let why = c.why.as_deref();
+        c.state == State::Landed && (why == Some(NOBODY) || why == Some(UNFINISHED))
+    };
     let faulty = log.iter().filter(|c| look::faulty(log, c)).count();
     // Only its history is read, whatever its branch is called.
     let tree = Tree {
@@ -1431,7 +1461,8 @@ fn view(
         "nothing":count(State::Nothing), "broke":count(State::Broke),
         "overtaken":count(State::Overtaken), "granted_units":progress.granted,
         "lines":lines.sum::<i64>(),
-        "unread":{"changes":unread().count(), "since":unread().map(|c| c.at).min()},
+        "unread":{"changes":unread().count(), "since":unread().map(|c| c.at).min(),
+            "unheard":unread().filter(|c| c.unheard).count(), "given_up":log.iter().filter(given_up).count()},
         "faults":{"found":progress.faults.0, "repaired":progress.faults.1, "open":faulty},
         "open":log.iter().filter(|c| c.state.open()).map(row).collect::<Vec<_>>(),
         "recent":recent.into_iter().map(row).collect::<Vec<_>>(),
@@ -1607,7 +1638,12 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let mut found = issues::Watch::default();
     let end = Instant::now() + Duration::from_secs(opts.for_seconds);
     let generation = queue.stop_generation()?;
+    let mut looker = crate::still::Looker::new(state);
     let status = loop {
+        // A shift looks at both.
+        if !queue.consumer_active()? {
+            looker.look(pool, state, |_| 0);
+        }
         for item in fs::read_dir(&p.dir)?.filter_map(|e| e.ok()) {
             if item.file_name() != "ideas" {
                 continue;
@@ -1650,6 +1686,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             };
             let idea = Idea {
                 text: line(text, 2000),
+                urgent: true,
                 ..Idea::default()
             };
             let track = p.progress.areas.entry(area.id.clone()).or_default();

@@ -241,7 +241,7 @@ export function ProposalView({app,team}:{app:App;team:TeamReport}){
             {panel.kind==='offer'&&<>
               <ProposalFiles app={app} packet={panel.offer.request}/>
               <details className="proposalPins">
-                <summary>Proposal identifiers · SHA-256 · <code>{panel.offer.offer_sha256.slice(0,12)}</code></summary>
+                <summary>Proposal identifiers, SHA-256 <code>{panel.offer.offer_sha256.slice(0,12)}</code></summary>
                 <div className="proposalProof">
                   <div><b>Request</b><code>{panel.offer.request.request_sha256}</code></div>
                   <div><b>Offer</b><code>{panel.offer.offer_sha256}</code></div>
@@ -268,7 +268,7 @@ export function ProposalView({app,team}:{app:App;team:TeamReport}){
         {exportable&&saveStatus!==null&&<div className="proposalSave">
           {saveStatus==='unconfirmed'?<span role="alert" className="bad">Save unconfirmed. Check the destination before trying again.</span>:
             saveStatus==='cancelled'?<span role="status">Save canceled.</span>:
-              <span role="status" className="good">{review?'Verified patch':'Packet'} saved · {formatNum(saveStatus)} bytes</span>}
+              <span role="status" className="good">{review?'Verified patch':'Packet'} saved, {formatNum(saveStatus)} bytes</span>}
         </div>}
         <div className="modalActions">
           {working&&<span className="secondary" role="status">{review?.status==='submitted'?'Running local checks…':'Working…'}</span>}
