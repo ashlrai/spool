@@ -303,6 +303,11 @@ pub(crate) fn kept_queue(state: &Path, stops: u64) -> Option<Value> {
     Some(json!({"error":kept.failure()}))
 }
 
+/// Whether somebody still has to stop this, also if nothing runs at the moment.
+pub(crate) fn knows(state: &Path, name: &str) -> bool {
+    load(state).is_ok_and(|book| book.commands.contains_key(name))
+}
+
 /// Whether this is started again and again until somebody stops it.
 pub(crate) fn keeps(state: &Path, name: &str) -> bool {
     held(&state.join(LIFE))

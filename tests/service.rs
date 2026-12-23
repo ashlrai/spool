@@ -948,7 +948,15 @@ fn a_yes_to_other_projects_is_kept_going_until_it_is_taken_back() {
     );
 
     place.json(&["contribute", "--stop"]);
-    assert!(place.kept().is_empty() && !yes.exists());
+    assert!(!yes.exists());
+    place.until("end of the round", || place.kept().is_empty());
+
+    // Taken back while nothing runs, it does not begin again at the next sign-in either.
+    place.json(&begin);
+    place.system("power-off");
+    place.json(&["contribute", "--stop"]);
+    assert_eq!(place.kept(), Vec::<String>::new());
+    assert_eq!(place.entries(), Vec::<PathBuf>::new());
     let off = place.json(&["contribute", "--results"]);
     assert!(
         off["summary"]
