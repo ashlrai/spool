@@ -287,6 +287,9 @@ pub struct Ledger {
     /// Computers without room on their disk. Only a running shift knows them.
     #[serde(skip)]
     pub full: std::collections::BTreeSet<String>,
+    /// Computers that have no room for more work at this moment.
+    #[serde(skip)]
+    pub crowded: std::collections::BTreeSet<String>,
     /// Accounts whose plan is used up before it starts over anyway. Others go first, or
     /// what they have left would be lost.
     #[serde(skip)]

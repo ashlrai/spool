@@ -959,9 +959,6 @@ fn app(cli: Cli) -> Result<Value> {
         if let Some(pace) = &c.pace {
             report["pace"] = json!(pace);
         }
-        if let Some(load) = &c.compute {
-            report["compute"] = load.clone();
-        }
         if let Some((ledger, at)) = snapshot {
             report["forecast"] = queue::forecast(&e, &c, &ledger, at)?;
         }
