@@ -167,7 +167,10 @@ fn turn(cores: usize, locks: Vec<File>) -> Turn {
 pub(crate) fn take(cores: Option<usize>) -> Turn {
     let before = MINE.get();
     if before > 0 {
-        return Turn { before, _cores: vec![] };
+        return Turn {
+            before,
+            _cores: vec![],
+        };
     }
     let own = OWN.load(Ordering::Relaxed);
     let cores = cores.unwrap_or(if own > 0 { own } else { all() / 4 });
