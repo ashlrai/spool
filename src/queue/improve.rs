@@ -12,15 +12,17 @@
 mod issues;
 mod look;
 mod ship;
+mod trial;
 use super::{
     tree::{Glance, Tree, Trial},
     *,
 };
-use crate::{checks, flow, transport};
+use crate::{checks, cores, engine::billing, flow, pace, transport};
 pub(crate) use issues::{seen, unlinked};
 pub(crate) use ship::Hub;
 use std::{
     collections::{BTreeMap, BTreeSet},
+    slice::from_ref,
     sync::mpsc::{Receiver, channel},
     thread::{JoinHandle, sleep, spawn},
     time::{Duration, Instant},
@@ -70,6 +72,8 @@ const DIFF: &str = "change.diff";
 const NOBODY: &str = "No worker on another account could judge it.";
 const UNFINISHED: &str = "Its review was never finished.";
 const LOG: usize = 400;
+/// Changes at once, if the program does not say.
+const FEW: usize = 3;
 /// How long to wait when the checks fail without any new change.
 const RETRY: Duration = Duration::from_secs(300);
 
@@ -144,10 +148,11 @@ pub struct Program {
     /// When they do that. An area can have its own answer.
     #[serde(default)]
     judge: Judge,
-    /// Changes being written or judged at once.
-    #[serde(default = "backlog")]
+    /// Changes being written or judged at once. Without it three, and more while plans
+    /// have places that nobody uses.
+    #[serde(default)]
     #[schemars(range(min = 1, max = 32))]
-    backlog: usize,
+    backlog: Option<usize>,
     #[serde(default = "attempts")]
     #[schemars(range(min = 1, max = 8))]
     attempts: u8,
@@ -164,12 +169,13 @@ pub struct Program {
     #[serde(default)]
     #[schemars(length(min = 1, max = 50))]
     issues: Option<String>,
+    /// Find out whether a second try is better since it goes to the best agent and sees
+    /// what the first one changed. Until that is clear, half of them are as before.
+    #[serde(default)]
+    trial: bool,
 }
 fn branch() -> String {
     "spool/improve".into()
-}
-fn backlog() -> usize {
-    3
 }
 fn attempts() -> u8 {
     2
@@ -238,7 +244,7 @@ impl Program {
         let command = |c: &Vec<String>| crate::spec::command_ok(c);
         ensure!(
             (1..=256).contains(&p.areas.len())
-                && (1..=32).contains(&p.backlog)
+                && p.backlog.is_none_or(|n| (1..=32).contains(&n))
                 && (1..=8).contains(&p.attempts)
                 && (1000..=1_800_000).contains(&p.timeout_ms)
                 && p.aim.len() <= 4096,
@@ -343,6 +349,8 @@ struct Progress {
     delivery: ship::Delivery,
     #[serde(default)]
     tracker: issues::Tracker,
+    #[serde(default)]
+    trial: trial::SecondTries,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -497,6 +505,15 @@ impl Change {
     }
 }
 
+/// Whether at least half of the last changes to it landed and were no mistake.
+fn lands(log: &[Change], area: &Area) -> bool {
+    let ended = |c: &&Change| !c.state.open() && c.state != State::Overtaken;
+    let last = log.iter().rev().filter(|c| c.area == area.id).filter(ended);
+    let last: Vec<_> = last.take(6).collect();
+    let good = last.iter().filter(|c| c.state == State::Landed && !c.told);
+    !last.is_empty() && 2 * good.count() >= last.len()
+}
+
 /// How well an agent does depends most on the language, so each is a kind of job.
 fn kind(area: &Area) -> String {
     let language = area.files.first().map(Path::new).and_then(Path::extension);
@@ -646,6 +663,33 @@ impl Round<'_> {
             <= self.program.budget
     }
 
+    /// How many places of plans nobody uses and no change waits for. What such a plan has
+    /// left is lost in the end, unless it is used up before its reset anyway.
+    fn idle(&self) -> Result<usize> {
+        // More answers would only wait for their checks too.
+        if cores::waits() {
+            return Ok(0);
+        }
+        let (at, pool) = (now(), self.pool);
+        let ledger = Ledger::load(self.q.state)?;
+        let early = crate::leftover::early(pool, self.q.state, &ledger, at);
+        let mut idle = BTreeMap::new();
+        for (id, r) in solo(pool) {
+            if matches!(billing(pool, id), "subscription" | "credit")
+                && !early.contains(&r.group)
+                && ledger.clone().stage_at(pool, from_ref(id), at).is_ok()
+            {
+                idle.insert(&r.group, pace::writer(pool, &ledger, at, id).free_slots);
+            }
+        }
+        let open = self.progress.log.iter().filter(|c| c.state.open());
+        let waits = open.filter(|c| {
+            let job = self.q.get(c.judge.as_ref().unwrap_or(&c.job));
+            job.is_ok_and(|e| matches!(e.status, Status::Queued | Status::Paused))
+        });
+        Ok((idle.values().sum::<u64>() as usize).saturating_sub(waits.count()))
+    }
+
     /// The next area to ask about: urgent ideas first, then all others, then
     /// whoever waited longest. Areas being worked on are left alone, and so are
     /// any sharing a file.
@@ -658,7 +702,10 @@ impl Round<'_> {
             .collect();
         // What only waits to land keeps nobody busy.
         let out = open.iter().filter(|c| c.state != State::Landing);
-        if out.count() >= self.program.backlog {
+        // More than that only if somebody asked for it or it probably lands. Work that
+        // only fills a place uses up a plan for nothing.
+        let more = out.count() >= self.program.backlog.unwrap_or(FEW);
+        if more && (self.program.backlog.is_some() || self.idle()? == 0) {
             return Ok(None);
         }
         if !self.affords(u64::from(self.program.attempts) + 2) {
@@ -694,7 +741,9 @@ impl Round<'_> {
                 track.source = source;
                 track.tried = 0;
             }
-            if track.ideas.is_empty() && track.tried >= ANGLES.len() {
+            if track.ideas.is_empty()
+                && (track.tried >= ANGLES.len() || more && !lands(&self.progress.log, area))
+            {
                 continue;
             }
             let first = track.ideas.first();
@@ -879,9 +928,17 @@ impl Round<'_> {
         self.save()?;
         let at = self.tree.head()?;
         let memory = checks::home(&self.tree.dir)?;
-        let project = Some([self.tree.dir.as_path(), Path::new(&at), &memory]);
-        self.q
-            .improve(&job, self.pool, &path, &tests, "", project)?;
+        let project = [self.tree.dir.as_path(), Path::new(&at), &memory];
+        let on = self.program.trial;
+        let as_before = on.then(|| self.progress.trial.half(&job)).flatten();
+        self.q.improve(
+            &job,
+            self.pool,
+            &path,
+            &tests,
+            "",
+            Some((project, as_before)),
+        )?;
         Ok(Some(job))
     }
 
@@ -1098,6 +1155,11 @@ impl Round<'_> {
             };
             moved = true;
             let had = change.state != State::Judging || look::had(self, job)?;
+            if change.state == State::Writing
+                && let Some(rec) = self.q.get(job).ok().and_then(|e| self.q.record(&e))
+            {
+                self.progress.trial.count(&rec);
+            }
             match (change.state, ended) {
                 (State::Writing, Some(entry)) => self.judge(index, &entry)?,
                 (State::Judging, Some(entry)) => self.hear(index, &entry)?,
@@ -1402,6 +1464,7 @@ fn view(
         "workers":workers.iter().map(|(id, (landed, closed))| json!({"id":id, "landed":landed, "closed":closed})).collect::<Vec<_>>(),
         "branch":program.map(|p| &p.branch), "delivery":progress.delivery.view(&tree, all),
         "issues":progress.tracker.view(), "trouble":progress.trouble,
+        "trial":progress.trial.told(program.is_some_and(|p| p.trial)),
     });
     let resting = |t: &Track| t.missing.is_some() || t.ideas.is_empty() && t.tried >= ANGLES.len();
     if all {
@@ -1557,7 +1620,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         while let Some(one) = p.next()? {
             let id = p.program.areas[one.index].id.clone();
             next.push(json!({"area":id,"angle":one.angle,"goal":p.goal(&one)}));
-            if next.len() >= p.program.areas.len().min(p.program.backlog) {
+            if next.len() >= p.program.areas.len().min(p.program.backlog.unwrap_or(FEW)) {
                 break;
             }
             p.progress.areas.entry(id).or_default().asked_at = now();
