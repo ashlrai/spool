@@ -97,6 +97,7 @@ pub fn connect(
             limit: LIMIT,
             billing: "subscription".into(),
             expires_at: None,
+            spare: None,
         };
         let resource = Resource {
             target: None,
