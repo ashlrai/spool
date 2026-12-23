@@ -26,7 +26,7 @@ import time
 LIMIT = 2 * 1024 * 1024
 MAX_REPLACEMENTS = 32
 LOCAL = {"local": 8000, "ollama": 11434}
-API = {"openai": "api.openai.com", "anthropic": "api.anthropic.com", "xai": "api.grok.com"}
+API = {"openai": "api.openai.com", "anthropic": "api.anthropic.com", "xai": "api.grok.com", "meta": "api.meta.ai"}
 ANY = ("acp", "command")
 CLI = ("agy", "codex", "claude", "glm", "grok", "devin", *ANY)
 WINDOWS = os.name == "nt"
@@ -755,8 +755,8 @@ def api_request(args, task, role):
             if os.environ.get(env):
                 headers["OpenAI-" + name] = key(env)
         payload.update(store=False, max_completion_tokens=args.max_tokens)
-    elif provider == "xai":
-        headers["Authorization"] = "Bearer " + key("XAI_API_KEY")
+    elif provider in API:
+        headers["Authorization"] = "Bearer " + key(provider.upper() + "_API_KEY")
         payload["max_completion_tokens"] = args.max_tokens
     else:
         payload["max_tokens"] = args.max_tokens
@@ -2312,6 +2312,7 @@ def prerequisites(args):
         "OPENAI_MODEL",
         "ANTHROPIC_MODEL",
         "XAI_MODEL",
+        "META_MODEL",
     } or (args.devin_workspace and str(args.devin_workspace).startswith("/REPLACE/")):
         return "unavailable", "placeholder"
     if args.provider in LOCAL:

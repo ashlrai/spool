@@ -25,7 +25,7 @@ export type Row={
 }
 
 const makers:Record<string,Owner>={anthropic:'anthropic',claude:'anthropic','claude-code':'anthropic','claude-duet':'anthropic',openai:'openai',codex:'openai','chatgpt-dot':'openai',
-  gemini:'google','gemini-cli':'google',antigravity:'google',grok:'xai',grokbot:'xai',xai:'xai',devin:'cognition',zai:'zai'}
+  gemini:'google','gemini-cli':'google',antigravity:'google',grok:'xai',grokbot:'xai',xai:'xai',devin:'cognition',zai:'zai',meta:'meta',muse:'meta'}
 
 function kindOf(w:WorkerInfo):Kind{
   if(w.kind==='local_api'||(!w.kind&&w.billing==='local'))return 'local'
