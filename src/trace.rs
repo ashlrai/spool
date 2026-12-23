@@ -4,7 +4,7 @@
 //! run's record. What the model says and thinks is kept only for a question to the
 //! leader, where somebody waits for it.
 use crate::{
-    activity::{Call, MAX_RUNS, Mark, calls, scan, scan_dirs},
+    activity::{Call, MAX_RUNS, Mark, calls, run_dirs, scan, scan_dirs, select_recent},
     models::name::{Said, Use},
     prices::Used,
     show::hides,
@@ -703,8 +703,8 @@ pub(crate) fn evidence(state: &Path, files: &Map<String>, all: bool) -> String {
 }
 
 const RECENT_RUNS: usize = 100;
-const RECENT_FILE: &str = "last-time.json";
-const RECENT_LOCK: &str = "last-time.lock";
+const RECENT_FILE: &str = "recent-runs.json";
+const RECENT_LOCK: &str = "recent-runs.lock";
 
 #[derive(Deserialize, Serialize)]
 struct RecentRun {
@@ -713,24 +713,12 @@ struct RecentRun {
 }
 
 impl RecentRun {
-    fn from_dir(dir: &Path, record: &Record) -> Option<Self> {
+    fn finished(dir: &Path, record: &Record) -> bool {
         let id = &record.id;
-        if record.open()
-            || !id.starts_with("q-")
-            || crate::spec::identifier(id).is_err()
-            || dir.file_name()? != id.as_str()
-        {
-            return None;
-        }
-        Some(Self {
-            id: id.clone(),
-            modified: dir
-                .join("record.json")
-                .symlink_metadata()
-                .ok()?
-                .modified()
-                .ok()?,
-        })
+        !record.open()
+            && id.starts_with("q-")
+            && crate::spec::identifier(id).is_ok()
+            && dir.file_name().is_some_and(|name| name == id.as_str())
     }
 }
 
@@ -748,19 +736,27 @@ fn read_recent(path: &Path) -> Result<Vec<RecentRun>> {
 
 fn recent_runs(state: &Path) -> Result<Vec<PathBuf>> {
     let runs = state.join("runs");
-    fs::create_dir_all(&runs)?;
-    let path = runs.join(RECENT_FILE);
+    let path = state.join(RECENT_FILE);
     let recent = if let Ok(recent) = read_recent(&path) {
         recent
     } else {
-        let _lock = wait(&runs.join(RECENT_LOCK))?;
+        let _lock = wait(&state.join(RECENT_LOCK))?;
         match read_recent(&path) {
             Ok(recent) => recent,
             Err(_) => {
-                let (recent, ..) = scan(state, since(30), RECENT_RUNS, |dir, record, _| {
-                    RecentRun::from_dir(dir, &record)
-                })?;
-                let recent: Vec<_> = recent.into_iter().flatten().collect();
+                let mut dirs = run_dirs(state)?;
+                dirs.retain(|dir| {
+                    dir.file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|id| id.starts_with("q-"))
+                });
+                let recent =
+                    select_recent(&dirs, since(30), RECENT_RUNS, |dir, record, modified| {
+                        RecentRun::finished(dir, &record).then_some(RecentRun {
+                            id: record.id,
+                            modified,
+                        })
+                    });
                 let _ = save(&path, &recent);
                 recent
             }
@@ -770,22 +766,36 @@ fn recent_runs(state: &Path) -> Result<Vec<PathBuf>> {
 }
 
 pub(crate) fn remember_finished(dir: &Path, record: &Record) {
-    let Some(runs) = dir.parent().filter(|p| p.ends_with("runs")) else {
+    let Some(state) = dir
+        .parent()
+        .filter(|p| p.ends_with("runs"))
+        .and_then(Path::parent)
+    else {
         return;
     };
-    let Some(entry) = RecentRun::from_dir(dir, record) else {
+    if !RecentRun::finished(dir, record) {
+        return;
+    }
+    let Ok(modified) = dir
+        .join("record.json")
+        .symlink_metadata()
+        .and_then(|m| m.modified())
+    else {
         return;
     };
-    let Ok(_lock) = wait(&runs.join(RECENT_LOCK)) else {
+    let Ok(_lock) = wait(&state.join(RECENT_LOCK)) else {
         return;
     };
-    let path = runs.join(RECENT_FILE);
+    let path = state.join(RECENT_FILE);
     // Until a reader backfills the index, the record itself is enough.
     let Ok(mut recent) = read_recent(&path) else {
         return;
     };
-    recent.retain(|r| r.id != entry.id);
-    recent.push(entry);
+    recent.retain(|r| r.id != record.id);
+    recent.push(RecentRun {
+        id: record.id.clone(),
+        modified,
+    });
     recent.sort_unstable_by(|a, b| (Reverse(a.modified), &a.id).cmp(&(Reverse(b.modified), &b.id)));
     recent.truncate(RECENT_RUNS);
     if save(&path, &recent).is_err() {

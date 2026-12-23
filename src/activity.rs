@@ -277,6 +277,10 @@ pub(crate) fn scan<T: Send>(
     most: usize,
     read: impl Fn(&Path, Record, bool) -> T + Sync,
 ) -> Result<(Vec<T>, usize, bool)> {
+    Ok(scan_dirs(&run_dirs(state)?, since, most, read))
+}
+
+pub(crate) fn run_dirs(state: &Path) -> Result<Vec<PathBuf>> {
     let runs = state.join("runs");
     let mut dirs = Vec::new();
     if runs.try_exists()? {
@@ -285,7 +289,47 @@ pub(crate) fn scan<T: Send>(
             crate::io_counts::entry(false, true);
         }
     }
-    Ok(scan_dirs(&dirs, since, most, read))
+    Ok(dirs)
+}
+
+fn record_paths(
+    dirs: &[PathBuf],
+    since: u64,
+    include_live: bool,
+) -> Vec<(Reverse<SystemTime>, PathBuf, u64)> {
+    let floor = SystemTime::UNIX_EPOCH + Duration::from_secs(since);
+    // The longest time that a job gives a call.
+    let hour = Duration::from_secs(3600);
+    let found =
+        spread(dirs, |dir| {
+            let path = dir.join("record.json");
+            // Leftover files and half-made runs are not worth an error here.
+            let meta = path.symlink_metadata().ok().filter(|m| m.is_file())?;
+            let modified = meta.modified().ok()?;
+            // Nothing is written while an agent works, so ask who still does.
+            (modified >= floor || include_live && modified + hour >= floor && alive(dir))
+                .then_some((Reverse(modified), path, meta.len()))
+        });
+    let mut found: Vec<_> = found.into_iter().flatten().collect();
+    found.sort_unstable();
+    found
+}
+
+pub(crate) fn select_recent<T>(
+    dirs: &[PathBuf],
+    since: u64,
+    most: usize,
+    mut select: impl FnMut(&Path, Record, SystemTime) -> Option<T>,
+) -> Vec<T> {
+    record_paths(dirs, since, false)
+        .into_iter()
+        .filter(|(_, _, size)| *size <= MAX_BODY)
+        .filter_map(|(Reverse(modified), path, _)| {
+            let record = record_head(&path, MAX_BODY).ok()?;
+            select(path.parent()?, record, modified)
+        })
+        .take(most)
+        .collect()
 }
 
 pub(crate) fn scan_dirs<T: Send>(
@@ -294,23 +338,7 @@ pub(crate) fn scan_dirs<T: Send>(
     most: usize,
     read: impl Fn(&Path, Record, bool) -> T + Sync,
 ) -> (Vec<T>, usize, bool) {
-    let floor = SystemTime::UNIX_EPOCH + Duration::from_secs(since);
-    // The longest time that a job gives a call.
-    let hour = Duration::from_secs(3600);
-    let found = spread(dirs, |dir| {
-        let path = dir.join("record.json");
-        // Leftover files and half-made runs are not worth an error here.
-        let meta = path.symlink_metadata().ok().filter(|m| m.is_file())?;
-        let modified = meta.modified().ok()?;
-        // Nothing is written while an agent works, so ask who still does.
-        (modified >= floor || modified + hour >= floor && alive(dir)).then_some((
-            Reverse(modified),
-            path,
-            meta.len(),
-        ))
-    });
-    let mut found: Vec<_> = found.into_iter().flatten().collect();
-    found.sort_unstable();
+    let found = record_paths(dirs, since, true);
     let mut truncated = found.len() > most;
     let mut unreadable = 0;
     let mut left = MAX_SCAN;

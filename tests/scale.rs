@@ -3,6 +3,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::{Command, Output},
+    time::{Duration, SystemTime},
 };
 
 const WORKER: &str = r#"
@@ -61,7 +62,7 @@ impl Factory {
     }
 
     fn last_time_index(&self) -> PathBuf {
-        self.runs().join("last-time.json")
+        self.root().join(".spool/recent-runs.json")
     }
 
     fn command(&self, args: &[&str]) -> Command {
@@ -186,6 +187,23 @@ fn last_time_backfills_from_an_existing_run() {
     let original = fs::read(&path).unwrap();
     fs::remove_file(factory.last_time_index()).unwrap();
     fs::write(factory.root().join("capture-goal"), "").unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(3600))
+        .unwrap();
+    let mut unrelated: Value = serde_json::from_slice(&original).unwrap();
+    for (prefix, status) in [("q-open", "running"), ("standalone", "verified")] {
+        for n in 0..100 {
+            let id = format!("{prefix}-{n}");
+            let dir = factory.runs().join(&id);
+            fs::create_dir(&dir).unwrap();
+            unrelated["id"] = json!(id);
+            unrelated["status"] = json!(status);
+            fs::write(dir.join("record.json"), unrelated.to_string()).unwrap();
+        }
+    }
 
     factory.add("second");
     let (report, counts) = factory.measured_work();
@@ -202,6 +220,23 @@ fn last_time_backfills_from_an_existing_run() {
     assert_eq!(counts["run_dir_entries_read"], 0);
     let goal = fs::read_to_string(factory.root().join("goal")).unwrap();
     assert!(goal.contains("The job ended as verified."), "{goal}");
+}
+
+#[test]
+fn last_time_index_does_not_count_as_unreadable_run_history() {
+    let factory = Factory::new();
+    factory.add("first");
+    assert_eq!(factory.measured_work().0["counts"]["verified"], 1);
+    assert!(factory.last_time_index().is_file());
+    let analytics = Factory::report(
+        Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(factory.root())
+            .args(["--pool", "fleet.json", "analytics"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(analytics["coverage"]["unreadable"], 0, "{analytics}");
+    assert_eq!(analytics["workload"]["calls"], 1, "{analytics}");
 }
 
 #[test]
