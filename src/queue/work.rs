@@ -499,6 +499,7 @@ fn reserve_projection(queue: &Queue, ledger: &mut Ledger, pool: &Pool, e: &Entry
             role: "projection".into(),
             total_units: 0,
             until: None,
+            first: false,
         },
     );
 }

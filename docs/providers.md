@@ -50,14 +50,14 @@ profiles `grok`, with [a reader for the usage page](browser.md), and `devin-max`
 read [what all-in may spend](all-in.md) first. Without both, workers for plans and
 keys stay off, and each account is limited to five calls until you edit the pool.
 
-To give one worker no new calls for a while, and to let it go on later:
+To give one worker no new jobs for a while, and to let it go on later:
 
 ```sh
 spool pool --off codex
 spool pool --on codex
 ```
 
-A call that already runs finishes.
+A call that already runs finishes. The [leader](lead.md#who-answers) may still ask it.
 
 ## See who is signed in
 
