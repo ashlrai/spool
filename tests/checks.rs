@@ -255,6 +255,35 @@ fn files_that_groups_share_are_read_once() {
     assert_eq!(reads, 2, "{calls}");
 }
 
+#[test]
+fn committed_checks_need_no_filter_lookup_but_staging_does() {
+    let repo = Repo::new(each(), FILES);
+    let git = Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap();
+    let git = String::from_utf8(git.stdout).unwrap();
+    let calls = repo.0.path().join("calls");
+    repo.program(
+        "git",
+        &format!(
+            "#!/bin/sh\ncase \" $* \" in *' config --name-only --get-regexp '*) echo lookup >> '{}' ;; esac\nexec '{}' \"$@\"\n",
+            calls.display(),
+            git.trim()
+        ),
+    );
+    fs::write(&calls, "").unwrap();
+    let (ok, list) = repo.check(&["--jobs", "1", "--list", "--commit", "HEAD"]);
+    assert!(ok, "{list}");
+    assert_eq!(list["run"].as_array().unwrap().len(), 2);
+    assert_eq!(fs::read_to_string(&calls).unwrap(), "");
+
+    let (ok, list) = repo.check(&["--jobs", "1", "--list"]);
+    assert!(ok, "{list}");
+    assert_eq!(list["run"].as_array().unwrap().len(), 2);
+    assert!(fs::read_to_string(&calls).unwrap().lines().count() > 0);
+}
+
 /// Such as the same tests in another browser.
 #[test]
 fn agents_in_several_worktrees_can_begin_at_the_same_moment() {

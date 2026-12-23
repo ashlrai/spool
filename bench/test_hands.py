@@ -16,9 +16,13 @@ class WorkloadTests(unittest.TestCase):
         jobs = hands.load(hands.WORKLOAD)
         self.assertEqual([j["id"] for j in jobs],
                          ["add-an-order", "read-the-size-menu", "read-the-embedded-page",
-                          "load-the-delayed-preview", "read-the-empty-order", "find-the-last-item",
-                          "replace-the-order-summary",
-                          "update-the-details-window", "cancel-an-order", "confirm-an-order"])
+                          "read-the-empty-order", "find-the-last-item", "replace-the-order-summary",
+                          "update-the-details-window", "cancel-an-order", "confirm-an-order",
+                          "drop-an-item-from-its-menu", "load-the-delayed-preview"])
+        self.assertEqual(jobs[9]["steps"], [
+            {"args": ["see", "Item 8"], "contains": ['row "Item 8"']},
+            {"args": ["press", "Item 8", "Drop"], "contains": ['text "Dropped 8"']},
+        ])
 
     def test_delayed_preview_requires_the_loaded_control(self):
         job = next(job for job in hands.load(hands.WORKLOAD)

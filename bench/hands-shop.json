@@ -20,13 +20,6 @@
     ]
   },
   {
-    "id": "load-the-delayed-preview",
-    "steps": [
-      {"args": ["press", "Load preview"], "contains": ["button \"Load preview\" disabled"]},
-      {"args": ["wait", "Preview ready"], "contains": ["button \"Preview ready\" @"]}
-    ]
-  },
-  {
     "id": "read-the-empty-order",
     "steps": [
       {"args": ["see"], "contains": ["window \"Shop\"", "text \"Empty\""]}
@@ -75,6 +68,20 @@
       {"args": ["press", "Review"], "contains": ["button \"Confirm\" @", "button \"Cancel\" @"]},
       {"args": ["press", "Confirm"], "contains": ["button \"Confirm\" @"]},
       {"args": ["wait", "Small for Ada"], "contains": ["window \"Shop\"", "text \"Small for Ada\""]}
+    ]
+  },
+  {
+    "id": "drop-an-item-from-its-menu",
+    "steps": [
+      {"args": ["see", "Item 8"], "contains": ["row \"Item 8\""]},
+      {"args": ["press", "Item 8", "Drop"], "contains": ["text \"Dropped 8\""]}
+    ]
+  },
+  {
+    "id": "load-the-delayed-preview",
+    "steps": [
+      {"args": ["press", "Load preview"], "contains": ["button \"Load preview\" disabled"]},
+      {"args": ["wait", "Preview ready"], "contains": ["button \"Preview ready\" @"]}
     ]
   }
 ]
