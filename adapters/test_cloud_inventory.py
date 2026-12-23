@@ -435,6 +435,27 @@ class InventoryTests(unittest.TestCase):
             with self.assertRaises(cloud.Invalid):
                 cloud.help_fields("Usage: other.exe [OPTIONS]\n", "codex")
 
+    def test_windows_timeout_ignores_untrusted_systemroot(self):
+        real = subprocess.Popen
+        for bad in ("", "relative", r"\\evil\share"):
+            started = []
+
+            def popen(*args, **kw):
+                started.append(real(*args, **kw))
+                return started[-1]
+
+            with patch.dict(os.environ, SystemRoot=bad), \
+                    patch.object(cloud, "WINDOWS", True), patch.object(cloud, "MAC", False), \
+                    patch.object(subprocess, "CREATE_NO_WINDOW", 0, create=True), \
+                    patch.object(subprocess, "Popen", popen), \
+                    patch.object(subprocess, "run", return_value=None) as kill:
+                with self.assertRaises((TimeoutError, FutureTimeout)):
+                    cloud.run(sys.executable, ["-I", "-S", "-c", "import time;time.sleep(10)"],
+                              self.root, time.monotonic() + 0.2)
+            child, = started
+            self.assertNotEqual(child.wait(timeout=5), 0)
+            self.assertEqual(kill.call_args[0][0][0], str(Path(r"C:\Windows") / "System32/taskkill.exe"))
+
 
 if __name__ == "__main__":
     unittest.main()
