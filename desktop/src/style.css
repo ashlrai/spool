@@ -173,6 +173,12 @@ textarea{resize:vertical}
 .navList .railLink[aria-current=page]::before{background:none}
 .navList .railLink[aria-current=page] svg{color:#fff}
 .rail .push{flex:1 0 12px}
+/* In a usual window every account of the pool is in sight, so the places stand closer. */
+@media(max-height:920px){
+  .navList{--row:32px;--gap:0px}
+  .workspace,.railLink.command{min-height:32px}
+  .railLink.command{margin-bottom:8px}
+}
 .railTools{display:flex;justify-content:space-between;padding:0 4px}
 .railTools button{position:relative}
 .railTools .dot{position:absolute;right:4px;top:4px;box-shadow:0 0 0 2px var(--bg)}
@@ -274,16 +280,11 @@ tr:has(.rowButton):hover td{background-color:var(--float)}
 .waits+.waits{margin-top:16px}
 .waits .tableWrap{margin-left:16px}
 .waits .more{margin:4px 0 0 28px}
-.barCell{display:flex;align-items:center;gap:12px}
-.barCell b{min-width:53px;text-align:right;color:var(--text);font-weight:430}
 /* How much is left: the thread as long as that, over the lighter one behind it. */
 .meterBar{height:var(--thread-width);width:100%;min-width:36px;overflow:hidden;background:var(--thread-used);border-radius:2px}
 .meterBar span{display:block;height:100%;background:var(--thread-left);border-radius:inherit;transition:width .3s}
 .meterBar:is(.tight,.urgent) span{background:var(--thread-low)}
 .meterBar.unknown{background:repeating-linear-gradient(90deg,var(--thread-used),var(--thread-used) 5px,var(--clear) 5px,var(--clear) 9px)}
-.meters td:nth-child(2){width:35%;min-width:135px}
-.meters td:last-child{font-size:12px;max-width:162px}
-.meters td:last-child::first-letter{text-transform:uppercase}
 .empty,.loading{min-height:157px;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:8px;color:var(--soft);padding:24px}
 /* An empty place says what to do, where a page would begin. */
 .empty{align-items:flex-start;text-align:left;padding:24px 0}

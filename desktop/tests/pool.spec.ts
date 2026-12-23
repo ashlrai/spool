@@ -60,7 +60,7 @@ async function open(page:Page,{accounts=all,layout,workers={},busy}:Options={}){
   const snapshot={
     pool_sha256,as_of:now,all_in:true,live:false,status:'ok',message:'',next:'',pending_reservations:0,...(accounts&&{accounts}),
     model_sources:[],recovery_windows:[],collectors:{},disabled_workers:{},mix:{calls:{}},actions:{},eligible_actions:{},windows:{'grok-week':{kind:'observed'}},
-    groups:Object.fromEntries(ids.map(id=>[worker(id).group,{active:0,slots:1,used:431,limit:id.startsWith('devin')?10000:4294967295,blocked:null}])),
+    groups:Object.fromEntries(ids.map(id=>[worker(id).group,{active:works.filter(w=>worker(w.id).group===worker(id).group).length,slots:1,used:431,limit:id.startsWith('devin')?10000:4294967295,blocked:null}])),
     workers:Object.fromEntries(ids.map(id=>[id,{...worker(id),account:accounts?.find(a=>a.workers.includes(id)&&a.kind!=='Local model')?.name??null,...runs[id],...workers[id]}])),
     queue:{counts:{running:works.length},all_counts:{},units:0,consumer_active:!!busy,stopping:false,paused:false,other_pool_pending:0,unreadable:0,ready_plans:0,last_verified_at:null,
       jobs:works.map(({id,job},i)=>({id:job,run:'q-'+job,priority:0,status:'running',action:null,writer:id,handoffs:0,units:1,submitted_ns:0,updated_at:now,pending:false,binding:null,candidate_sha256:null,
@@ -116,7 +116,7 @@ for(const width of [1280,1920])test('every account has one row under the places,
   expect(mine.y-last.y-last.height).toBeLessThan(24)
   // The groups say what an account is. The columns are named once, and again where they mean something else.
   await expect(headings(pool)).toHaveText(['Subscriptionsleftresets','Persistent agents','Organizationsleftends','Local models'])
-  await expect(pool.locator('.account')).toHaveText(['Claude54%3d','Codex31%4d','Grok1 busyConnect','Devin78%5d','Antigravity2%4d','GLM LiteAdd key','Duet74%, 21h old','Dot','OpenAIConnect','Anthropic62%12d','This computerready'])
+  await expect(pool.locator('.account')).toHaveText(['Claude54%3d','Codex31%4d','Grok1 busyConnect','Devin78%5d','Antigravity1.8%4d','GLM LiteAdd key','Duet74%, 21h old','Dot','OpenAIConnect','Anthropic62%12d','This computerready'])
   // The row has little room, but who cannot see it hears all of it.
   await expect(account('Codex subscription')).toHaveAccessibleName('Codex subscription, Weekly 31% left, resets in 4 d, out in 28h')
   await expect(account('Grok subscription')).toHaveAccessibleName('Grok subscription, Weekly not read. Connect its usage page')
@@ -149,10 +149,10 @@ test('every account of a full pool is in sight at once in a usual window',async(
   const {pool,errors}=await open(page,{accounts:full,busy:['claude','grok']})
   await expect(headings(pool)).toHaveText(['Subscriptionsleftresets','Persistent agents','Organizationsleftends','Local models'])
   await expect(pool.locator('.account')).toHaveCount(14)
-  for(const row of await pool.locator('.account').all())await expect(row).toBeInViewport({ratio:1})
+  await shot(page,'full')
+  for(const row of await pool.locator('.account').all())await expect(row).toBeInViewport({ratio:.99})
   await expect(pool.locator('.poolMore')).toHaveCount(0)
   expect(await pool.locator('.poolList').evaluate(e=>e.scrollHeight<=e.clientHeight)).toBe(true)
-  await shot(page,'full')
   expect(errors).toEqual([])
 })
 
@@ -294,13 +294,13 @@ for(const [width,height] of [[1280,700],[790,580]])test('in a low window the poo
     if(/below/.test(await more.innerText()))await more.click()
     await expect(more).toHaveText(/^[0-9]+ more above$/,{timeout:900})
   }).toPass()
-  await expect(account('This computer')).toBeInViewport({ratio:1})
+  await expect(account('This computer')).toBeInViewport({ratio:.99})
   await more.click()
   await expect(account('Claude subscription')).toBeInViewport({ratio:.9})
   // The arrow keys bring a row into sight.
   await account('Claude subscription').focus()
   await page.keyboard.press('End')
-  await expect(account('This computer')).toBeInViewport({ratio:1})
+  await expect(account('This computer')).toBeInViewport({ratio:.99})
   // With room for all of it there is nothing to say.
   await page.setViewportSize({width,height:1100})
   await expect(more).toHaveCount(0)

@@ -149,6 +149,7 @@ export function Host({name}:{name?:string|null}){
   const Icon=name?Network:Monitor
   return <span className="inlineName"><Icon size={14}/><span>{name||'This computer'}</span></span>
 }
+export const patchTone=(line:string)=>line.startsWith('diff ')||line.startsWith('@@')?'hunk':line.startsWith('+')?'insert':line.startsWith('-')?'remove':''
 export function Validator({passed}:{passed:boolean}){
   return <span className={'status '+(passed?'good':'bad')}>{passed?<Check size={14}/>:<X size={14}/>}{passed?'Passed':'Failed'}</span>
 }

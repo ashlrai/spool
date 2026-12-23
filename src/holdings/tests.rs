@@ -118,19 +118,18 @@ fn every_account_and_limit_has_the_name_people_know() {
     assert_eq!(
         labels(&list),
         [
-            "xAI organization | API key | - | xAI | xai | ",
-            "This computer | Local model | - | - | ollama | ",
-            "shed | Computer | - | - | - | ",
-            // These wait for their first reading.
             "Claude subscription | Subscription | Claude Code | Anthropic | claude-code | 5 hours, Weekly, Fable weekly",
             "Codex subscription | Subscription | Codex | OpenAI | codex | 5 hours, Weekly",
-            "Antigravity | Subscription | Antigravity | Google | antigravity | 5 hours, Weekly",
             "Grok subscription | Subscription | Grok Build | xAI | grok | Weekly",
             "Devin | Subscription | Devin | Cognition | devin | Daily, Weekly",
+            "Antigravity | Subscription | Antigravity | Google | antigravity | 5 hours, Weekly",
             "GLM Lite | Subscription | Claude Code | Z.ai | zai | 5 hours, Weekly",
             "Claude Duet | Persistent agent | - | Anthropic | claude-duet | 24-hour credit, Weekly credit",
             "OpenAI organization | Organization | - | OpenAI | openai | Credit",
             "Anthropic organization | Organization | - | Anthropic | anthropic | Credit",
+            "xAI organization | Organization | - | xAI | xai | ",
+            "This computer | Local model | - | - | ollama | ",
+            "shed | Computer | - | - | - | ",
         ]
     );
     // Nobody has to know what `fable` means to see that it holds for one worker only.
@@ -573,12 +572,11 @@ fn an_account_nobody_can_use_says_why() {
     };
     let rest = [
         "Codex subscription ready",
+        "Grok subscription off",
         "This computer ready",
         "attic unchecked",
         "shed offline",
-        "Grok subscription off",
     ];
-    // A worker that is off is small and last, unless its account has a number.
     assert_eq!(
         states(&[]),
         [&["Claude subscription ready"][..], &rest].concat()
