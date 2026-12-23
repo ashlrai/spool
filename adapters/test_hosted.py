@@ -255,6 +255,25 @@ class CodexTests(unittest.TestCase):
             self.assertEqual(hosted.answer(args), dict(state="ended"))
         self.assertEqual(which.call_count, 0)
 
+    def test_codex_start_scans_path_once_for_the_cli(self):
+        args = hosted.argparse.Namespace(maker="codex", action="start", probe=False, environment=ENVIRONMENT,
+                                         seconds=10, routine=None, organization=None, most_acus=None, model=None)
+
+        class FakeRun:
+            stdin = io.BytesIO()
+            poll = staticmethod(lambda: None)
+
+        def start(argv, stdout, **options):
+            stdout.write(b'{"type": "thread.started", "thread_id": "0199-synthetic"}\n')
+            return FakeRun()
+
+        with patch.object(hosted.subprocess, "Popen", start), \
+                patch.object(hosted.shutil, "which", return_value=str(self.root / "codex")) as which, \
+                patch.object(sys, "stdin", io.StringIO(json.dumps(self.job))):
+            said = hosted.answer(args)
+        self.assertEqual(said, dict(state="started", id="0199-synthetic", url="https://chatgpt.com/codex"))
+        self.assertEqual(which.call_count, 1)
+
     def test_codex_only_parses_log_lines_for_needed_events(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()
