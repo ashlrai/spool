@@ -265,6 +265,7 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None):
     mapped = destinations(source, mappings)
     by_label = {}
     if source == "claude":
+        resets = {}
         require(isinstance(rows, (list, tuple)))
         for row in rows:
             meter_row(row)
@@ -279,7 +280,10 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None):
             row = by_label[key]
             require(row is not None)
             _, value, reset = row
-            bps, end = claude_meter(value), next_reset(reset, zone, now)
+            bps = claude_meter(value)
+            end = resets.get(reset)
+            if end is None:
+                end = resets[reset] = next_reset(reset, zone, now)
             if key == "24-hour limit":
                 require(end <= now + 86400)
         elif source == "grok":
