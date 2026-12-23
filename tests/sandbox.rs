@@ -396,6 +396,18 @@ fn a_sandbox_that_hides_the_temp_folder_uses_no_units() {
 
 #[test]
 #[cfg(unix)]
+fn a_sandbox_whose_temp_folder_is_a_file_uses_no_units() {
+    let mut lab = Lab::new();
+    // It looks writable to test -w, but a check could not make a temporary file in it.
+    let file = format!("TMPDIR={}", lab.root().join("code").display());
+    lab.pool["check_inside"] = json!(["env", file]);
+    let err = lab.text(&["run", "m.json", "--id", "run"], 2);
+    assert!(err.contains("have a temp folder it can write in"), "{err}");
+    assert_eq!((lab.asked(), lab.left()), (0, json!(9)));
+}
+
+#[test]
+#[cfg(unix)]
 fn a_sandbox_that_makes_the_folder_read_only_uses_no_units() {
     let user = Command::new("id").arg("-u").output().unwrap();
     if user.stdout == b"0\n" {
