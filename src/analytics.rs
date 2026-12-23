@@ -206,38 +206,24 @@ impl Receipt {
                 | "failed"
                 | "already_passing"
         ));
-        let first = self.events.first().context("plan")?;
-        let mut pools = self.events.iter().rev();
-        let pool_was = pools.find(|e| e.event == "pool_changed").unwrap_or(first);
-        ensure!(
-            first.event == "plan"
-                && first.detail.pool_sha256.as_deref().is_some_and(digest)
-                && pool_was.detail.pool_sha256.as_ref() == Some(&self.pool_sha256)
-        );
+        ensure!(self.events.first().is_some_and(|e| e.event == "plan"));
         let mut calls: Vec<Call> = Vec::new();
         let mut batch: Option<(usize, &Detail)> = None;
         let mut writer: Option<(usize, u8)> = None;
         let mut prior: Option<usize> = None;
         let mut transfer: Option<&Detail> = None;
-        let mut active = first
-            .detail
-            .pool_sha256
-            .as_deref()
-            .filter(|sha| *sha == self.pool_sha256)
-            .and(pool);
+        let mut pool_was = None;
+        let mut active = None;
         let mut charged = 0_u64;
         let mut verified = false;
         for (seq, event) in self.events.iter().enumerate() {
             ensure!(event.seq == seq && event.run == id && event.at > 0 && !verified);
             let d = &event.detail;
             match event.event.as_str() {
-                "pool_changed" => {
-                    ensure!(d.pool_sha256.as_deref().is_some_and(digest));
-                    active = d
-                        .pool_sha256
-                        .as_deref()
-                        .filter(|sha| *sha == self.pool_sha256)
-                        .and(pool);
+                "pool_changed" | "plan" if event.event == "pool_changed" || seq == 0 => {
+                    let sha = d.pool_sha256.as_deref().filter(|s| digest(s)).context("pool")?;
+                    pool_was = Some(sha);
+                    active = (*sha == self.pool_sha256).then_some(()).and(pool);
                 }
                 "handoff" => {
                     ensure!(batch.is_none() && writer.is_none() && transfer.is_none());
@@ -365,7 +351,9 @@ impl Receipt {
             }
         }
         ensure!(
-            verified == (self.status == "verified") && self.candidate_sha256.is_some() == verified
+            verified == (self.status == "verified")
+                && self.candidate_sha256.is_some() == verified
+                && pool_was == Some(self.pool_sha256.as_str())
         );
         ensure!(charged == self.units);
         Ok(calls)
