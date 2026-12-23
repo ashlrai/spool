@@ -1401,3 +1401,24 @@ fn stale_team_revision_reports_current_revision_and_status_command() {
         assert!(message.contains("spool team status"), "{message}");
     }
 }
+
+#[test]
+fn stale_inbox_revision_reports_current_revision() {
+    let f = Fixture::new();
+    f.init();
+    let stale = f.ok(&["status"])["revision"].to_string();
+    f.send("note", "operator", "a", None);
+    let current = f.ok(&["status"])["revision"].to_string();
+    assert_ne!(stale, current);
+    let out = f
+        .child(&["inbox", "--agent", "a", "--revision", &stale], None)
+        .wait_with_output()
+        .unwrap();
+    let message = String::from_utf8_lossy(&out.stderr).into_owned();
+    Fixture::result(out, false);
+    assert!(
+        message.contains(&format!("revision {current}")),
+        "{message}"
+    );
+    assert!(message.contains("restart from the first page"), "{message}");
+}
