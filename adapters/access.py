@@ -279,11 +279,13 @@ def inspect(tool, deadline):
 
 def observe():
     end = time.monotonic() + DEADLINE
-    probes = {name: background(inspect, name, end) for name in PROVIDERS}
+    # Only providers with a verified status probe launch subprocesses; the rest just check PATH.
+    probes = {name: background(inspect, name, end) for name in PROVIDERS if name in COMMANDS}
     providers = {}
-    for name, probe in probes.items():
+    for name in PROVIDERS:
         try:
-            providers[name] = probe.result(timeout=max(0, end + 0.5 - time.monotonic()))
+            providers[name] = (probes[name].result(timeout=max(0, end + 0.5 - time.monotonic()))
+                               if name in probes else inspect(name, end))
         except Exception:
             providers[name] = result()
     return {"version": 1, "observed_at": int(time.time()), "platform": PLATFORM, "providers": providers}

@@ -241,6 +241,14 @@ class Readiness(unittest.TestCase):
             report = access.observe()
         self.assertEqual(report["providers"], {**dict.fromkeys(access.PROVIDERS, MISSING), "codex": UNKNOWN})
 
+    def test_providers_without_status_probes_do_not_spawn_threads(self):
+        extra = tuple(f"tool-{index}" for index in range(50))
+        with patch.object(access, "PROVIDERS", access.PROVIDERS + extra), \
+                patch.object(access, "Thread", wraps=access.Thread) as thread:
+            report = access.observe()
+        self.assertEqual(report["providers"], dict.fromkeys(access.PROVIDERS + extra, MISSING))
+        self.assertEqual(thread.call_count, len(access.COMMANDS))
+
     def test_clean_environment_and_blocked_arbitrary_commands(self):
         sensitive = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "DEVIN_API_KEY",
                      "NODE_OPTIONS", "SSH_AUTH_SOCK", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "PYTHONPATH")
