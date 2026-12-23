@@ -27,7 +27,7 @@ const today:Record<string,Partial<Record<Rule,number>>>={
   Models:{size:2, weight:2, distance:9, press:1},
   Compute:{size:17, weight:11, distance:12},
   Analytics:{size:4, weight:3, distance:24, line:1, press:8},
-  Improve:{size:15, weight:8, distance:21, line:1},
+  Improve:{size:13, weight:6, distance:19, line:1},
   Updates:{size:12, weight:1, distance:29},
   Trace:{size:3, weight:3, distance:9},
 }

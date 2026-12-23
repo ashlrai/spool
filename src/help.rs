@@ -382,6 +382,7 @@ const EXAMPLES: &str = r#"spool up
 spool up trial --model qwen3:4b
 spool init factory --all-in --track claude-cli,codex --connect claude,codex
 spool init factory --model qwen3:4b
+spool init factory --connect opencode --project /absolute/path/to/repository
 spool docs
 spool docs queue
 spool docs --find "use two accounts"
@@ -485,6 +486,7 @@ spool usage --refresh --watch 120
 spool pool
 spool pool --off codex
 spool pool --on codex
+spool pool --connect opencode --project /absolute/path/to/repository
 spool providers
 spool providers --refresh --fleet
 spool models
