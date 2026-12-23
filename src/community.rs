@@ -399,6 +399,19 @@ pub(crate) fn practice(pool: &Pool) -> bool {
     })
 }
 
+// A directory we cannot create will never hold a mission. Check it before
+// reading a pool, which grows every time a resource is added.
+fn fresh(dir: &Path) -> Result<()> {
+    if dir.symlink_metadata().is_ok() {
+        bail!("choose a new directory for this challenge");
+    }
+    match folder(dir).metadata() {
+        Ok(meta) if meta.is_dir() => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        _ => bail!("cannot create the parent directory. Choose another path for the challenge."),
+    }
+}
+
 fn prepare(
     c: Challenge,
     dir: &Path,
@@ -406,6 +419,7 @@ fn prepare(
     budget: u32,
     source: &Path,
 ) -> Result<Prepared> {
+    fresh(dir)?;
     let exe = std::env::current_exe()?;
     let offline = resources.is_empty();
     let pool: Pool = if offline {
