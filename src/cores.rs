@@ -135,6 +135,15 @@ impl Drop for Turn {
     }
 }
 
+fn ready(cores: usize, shared: bool) -> Vec<File> {
+    // Without a place for the locks, the work still has to be done.
+    let turn = shared.then(|| folder().and_then(|dir| wait(&dir, cores, allowed, short)).ok());
+    while crate::crashes::closed() {
+        thread::sleep(Duration::from_secs(1));
+    }
+    turn.flatten().unwrap_or_default()
+}
+
 /// Wait until there is room for work that keeps so many cores busy. A quarter of
 /// them is a fair guess for a check that does not say.
 pub(crate) fn take(cores: Option<usize>) -> Turn {
@@ -142,14 +151,7 @@ pub(crate) fn take(cores: Option<usize>) -> Turn {
     if before == 0 {
         let own = OWN.load(Ordering::Relaxed);
         let cores = cores.unwrap_or(if own > 0 { own } else { all() / 4 });
-        if own == 0 {
-            let turn = folder().and_then(|dir| wait(&dir, cores, allowed, short));
-            // Without a place for the locks, the work still has to be done.
-            locks = turn.unwrap_or_default();
-        }
-        while crate::crashes::closed() {
-            thread::sleep(Duration::from_secs(1));
-        }
+        locks = ready(cores, own == 0);
         MINE.set(cores.clamp(1, jobs()));
     }
     Turn {
@@ -167,11 +169,7 @@ pub(crate) fn take_unless(cores: usize, gone: impl Fn() -> bool) -> Option<Turn>
     // It keeps its place in the line. If it comes for nobody, it is given back at once.
     let (tell, told) = mpsc::channel();
     thread::spawn(move || {
-        let turn = folder().and_then(|dir| wait(&dir, cores, allowed, short));
-        while crate::crashes::closed() {
-            thread::sleep(Duration::from_secs(1));
-        }
-        let _ = tell.send(turn.unwrap_or_default());
+        let _ = tell.send(ready(cores, true));
     });
     let locks = loop {
         match told.recv_timeout(Duration::from_millis(100)) {
