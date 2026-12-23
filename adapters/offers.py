@@ -51,10 +51,14 @@ def end_time(label, zone, now, *, pacific=False):
     else:
         require(minutes is not None)
     first = datetime.fromtimestamp(now, zone)
+    resolved = False
     for year in [first.year, first.year + 1]:
         end = _resolve_year(year, day, hour, minutes, am_pm, tz, zone, pacific)
-        if end is not None and now < end <= now + 100 * 86400:
-            return end
+        if end is not None:
+            resolved = True
+            if now < end <= now + 100 * 86400:
+                return end
+    require(resolved)
     raise ValueError("date not within 100 days")
 
 

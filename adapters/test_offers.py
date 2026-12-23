@@ -329,6 +329,18 @@ class OfferReaderTests(unittest.TestCase):
         self.assertIn(b"Read the Usage dialog again", bad.stderr)
         self.assertNotIn(b"Could not confirm", bad.stderr)
 
+    def test_invalid_offer_date_reports_format_error(self):
+        for bad_label in ("Feb 30, 1:00 PM EST", "Dec 25, 2:59 AM EDT"):
+            panel = labels()
+            panel.update(weekly_reset=bad_label, claim_by="", boost_until="")
+            with self.subTest(label=bad_label):
+                bad = subprocess.run([sys.executable, "-I", "-S", "-O", SCRIPT],
+                                     input=json.dumps(panel).encode(), capture_output=True, timeout=10)
+                self.assertEqual(bad.returncode, 1)
+                self.assertEqual(bad.stdout, b"")
+                self.assertIn(b"Could not confirm Claude offer labels.", bad.stderr)
+                self.assertNotIn(b"not within the next 100 days", bad.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
