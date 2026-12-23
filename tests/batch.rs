@@ -1270,3 +1270,27 @@ fn preflight_names_the_batch_id_when_missing_or_existing() {
     );
     assert_eq!(batch.calls(), "a writer\n");
 }
+
+#[test]
+fn preflight_names_the_job_when_a_mission_file_is_malformed() {
+    let batch = Batch::new(&[("one", "a"), ("two", "b")]);
+    fs::write(batch.root().join("queue/two/m.json"), "{not json").unwrap();
+    fs::write(
+        batch.root().join("queue/jobs.json"),
+        json!({"version":1,"jobs":batch.jobs}).to_string(),
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(batch.root())
+        .args(["batch", "queue/jobs.json", "--id", "tasks"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("cannot read the mission of job two"),
+        "{stderr}"
+    );
+    assert!(!batch.root().join(".spool").exists());
+    assert!(!batch.root().join("calls").exists());
+}
