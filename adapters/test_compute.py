@@ -875,3 +875,32 @@ class ComputeTests(unittest.TestCase):
         row = sample(unread)
         self.assertIsNone(row["model"])
         self.assertIsNone(row["processor"])
+
+    def test_windows_identity_keeps_readable_values_when_a_registry_entry_is_missing(self):
+        closed = []
+
+        class WinReg:
+            HKEY_LOCAL_MACHINE = 1
+
+            @staticmethod
+            def OpenKey(_hive, path):
+                return path
+
+            @staticmethod
+            def QueryValueEx(key, name):
+                if name == "SystemManufacturer":
+                    raise FileNotFoundError(name)
+                return {
+                    "SystemProductName": ("Surface Laptop 7", 1),
+                    "ProcessorNameString": ("Snapdragon X Elite", 1),
+                }[name]
+
+            @staticmethod
+            def CloseKey(key):
+                closed.append(key)
+
+        host = m.Windows.__new__(m.Windows)
+        with patch.object(m, "winreg", WinReg()):
+            said = host.identity()
+        self.assertEqual(said, {"model": "Surface Laptop 7, Snapdragon X Elite", "processor": "Snapdragon X Elite"})
+        self.assertEqual(len(closed), 3)

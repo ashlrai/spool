@@ -602,10 +602,15 @@ class Windows:
         def read(path, name):
             if winreg is None:
                 return None
-            key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path)
+            try:
+                key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path)
+            except OSError:
+                return None
             try:
                 value, _ = winreg.QueryValueEx(key, name)
                 return value
+            except OSError:
+                return None
             finally:
                 winreg.CloseKey(key)
 
