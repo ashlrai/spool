@@ -544,6 +544,24 @@ class ChatTests(unittest.TestCase):
                 chat.call("api.telegram.org", "GET", "/bot/getMe", {})
         self.assertEqual(make.call_count, 1)
 
+    def test_a_rejected_inbox_select_is_offline_and_closes_the_connection(self):
+        class FakeIMAP:
+            left = 0
+
+            def login(self, *_):
+                return ("OK", [b"logged in"])
+
+            def select(self, *_args, **_kwargs):
+                return ("NO", [b"mailbox unavailable"])
+
+            def logout(self):
+                self.left += 1
+
+        mail = FakeIMAP()
+        with patch.object(chat.imaplib, "IMAP4_SSL", return_value=mail):
+            self.trouble("offline", chat.Email(EMAIL).inbox)
+        self.assertEqual(mail.left, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

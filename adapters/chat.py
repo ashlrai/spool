@@ -417,7 +417,9 @@ class Email:
                                     timeout=20)
             box.login(self.me, self.secret)
             # Read only: a note to Spool must not change what is unread.
-            box.select("INBOX", readonly=True)
+            if box.select("INBOX", readonly=True)[0] != "OK":
+                self.leave(box)
+                raise Trouble("offline")
             return box
         except imaplib.IMAP4.error as e:
             if box:
