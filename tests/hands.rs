@@ -288,7 +288,11 @@ fn a_refusal_on_the_command_line_is_plain_text() {
             .2
             .starts_with("This worker may not use any app.")
     );
-    assert!(see("nobody").2.starts_with("unknown worker nobody"));
+    // A mistyped name leads to the list of those that work.
+    assert_eq!(
+        see("nobody").2,
+        "unknown worker nobody. Run spool hands status to see who may use apps.\n"
+    );
 }
 
 #[test]
@@ -384,6 +388,34 @@ fn a_list_that_can_be_pressed_keeps_each_of_its_texts() {
             assert!(shown.contains(line), "{role}: {shown}");
         }
     }
+}
+
+#[test]
+fn foreign_static_text_is_not_copied_into_an_unnamed_parent() {
+    let foreign_text = view::Part {
+        role: "StaticText".into(),
+        value: Some("secret.txt".into()),
+        foreign: true,
+        ..Default::default()
+    };
+    let row = view::Part {
+        role: "Row".into(),
+        kids: vec![foreign_text],
+        ..Default::default()
+    };
+    let window = view::Part {
+        role: "Window".into(),
+        name: "Shop".into(),
+        kids: vec![row],
+        ..Default::default()
+    };
+    let look = view::Look {
+        windows: vec![window],
+        ..Default::default()
+    };
+    let shown = view::View::new(look, 200).show(None);
+    assert!(!shown.contains("secret.txt"), "{shown}");
+    assert!(shown.contains("a panel of macOS"), "{shown}");
 }
 
 /// A window with a field, a password, a popup, a button, a text, a page and a list

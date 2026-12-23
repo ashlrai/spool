@@ -481,11 +481,18 @@ FileHandle.standardOutput.write(result)
 """
 
 
-# Elements of made-up processes are only keys here. These two functions replace
+# Elements of made-up processes are only keys here. These three functions replace
 # the ones that ask macOS, so no permission, app or window is involved.
 CLAUDE_FIXTURE = r"""
 var fields = [AXUIElement:[String:Any]](), page = AXUIElementCreateApplication(900_000)
-var reads = [AXUIElement:Int]()
+var reads = [AXUIElement:Int](), pressed = [AXUIElement](), modal = page
+func press(_ b: AXUIElement, _ area: AXUIElement) throws {
+    pressed.append(b)
+    if pressed.count > 1 { return }
+    let items = try children(area) + [modal]
+    fields[area]!["AXChildren"] = items
+    fields[modal]!["AXParent"] = area
+}
 func attr(_ node: AXUIElement, _ key: String) -> CFTypeRef? {
     if key == "AXRole" { reads[node,default:0] += 1 }
     return fields[node]?[key] as CFTypeRef?
@@ -557,6 +564,29 @@ for (zone,label) in [("America/New_York","Dec 25, 2:59 AM EST"),("Europe/Berlin"
     let view = try View()
     precondition(view.expiration == label && view.deadline == label && view.buttons == [reset])
 }
+// Confirm a free reset only if everything in its confirmation was read.
+let deadline = Int(Date().timeIntervalSince1970) + 86400
+let format = DateFormatter()
+format.locale = Locale(identifier:"en_US_POSIX")
+format.dateFormat = "MMM d, h:mm a z"
+let expires = "Expires " + format.string(from:Date(timeIntervalSince1970:TimeInterval(deadline)))
+func confirms(_ extra: [AXUIElement]) -> Bool {
+    let reset = node("AXButton",["AXDescription":"Reset for free Weekly reset","AXEnabled":true])
+    let offer = node("AXGroup",["AXSubrole":"AXApplicationGroup","AXDescription":"Weekly reset"],
+                     [reset] + ["Weekly reset",expires].map { node("AXStaticText",["AXValue":$0]) })
+    precondition(rows([["This week","100% used",week[2]]],[offer]) != nil)
+    let confirm = node("AXButton",["AXTitle":"Reset for free"])
+    modal = node("AXGroup",["AXSubrole":"AXApplicationAlertDialog"],
+                 [node("AXStaticText",["AXValue":"Use your weekly reset?"]),confirm] + extra)
+    pressed = []
+    let done = (try? redeem(View(),deadline:deadline,remaining:0)) != nil
+    precondition(pressed == (done ? [reset,confirm] : [reset]))
+    return done
+}
+precondition(confirms([]) && confirms([node("AXImage")]))
+for kind in ["AXRadioGroup","AXPopUpButton","AXTable"] {
+    precondition(!confirms([node(kind,[:],[node("AXRadioButton",["AXTitle":"Pay $5"])])]))
+}
 _ = rows([week,credit,unused])
 FileHandle.standardOutput.write(try panelData(View().payload()))
 """
@@ -571,8 +601,8 @@ class ClaudePanel(unittest.TestCase):
         self.assertEqual(self.run_fixture(FIXTURE), b"ok\n")
 
     def test_week_survives_an_unused_duet_but_not_a_loading_page(self):
-        native = r"(?s)\nfunc (?:attr|areas)\(.*?\n}\n"
-        self.assertEqual(len(re.findall(native, SOURCE)), 2)
+        native = r"(?s)\nfunc (?:attr|areas|press)\(.*?\n}\n"
+        self.assertEqual(len(re.findall(native, SOURCE)), 3)
         output = self.run_fixture(CLAUDE_FIXTURE, source=re.sub(native, "\n", SOURCE))
         offers = runpy.run_path(str(Path(__file__).with_name("offers.py")))
         panel = json.loads(output) | {"timezone": "America/New_York"}

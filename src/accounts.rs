@@ -188,13 +188,17 @@ fn load() -> Result<Accounts> {
     Ok(accounts)
 }
 
+/// Change the list while nobody else can. Written only if it did change.
 fn edit<T>(change: impl FnOnce(&mut Accounts, &Path) -> Result<T>) -> Result<T> {
     let home = home()?;
     fs::create_dir_all(&home)?;
     let _held = lock(&home.join("accounts.lock"))?;
     let mut accounts = load()?;
+    let before = json!(accounts);
     let done = change(&mut accounts, &home.join("accounts"))?;
-    save(&home.join("accounts.json"), &accounts)?;
+    if json!(accounts) != before {
+        save(&home.join("accounts.json"), &accounts)?;
+    }
     Ok(done)
 }
 
@@ -305,7 +309,9 @@ pub fn act(options: As) -> Result<Value> {
     let mut command = Command::new(program);
     command.args(&options.command[1..]);
     for (key, _) in std::env::vars_os() {
-        if key.to_str().is_none_or(ambient) {
+        if key.to_str().is_none_or(|k| {
+            ambient(k) || k.starts_with("GIT_CONFIG_KEY_") || k.starts_with("GIT_CONFIG_VALUE_")
+        }) {
             command.env_remove(key);
         }
     }

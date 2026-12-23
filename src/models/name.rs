@@ -128,7 +128,7 @@ pub fn fleet(pool: &Pool, ledger: &Ledger) -> Map<Value> {
 fn listed<'a>(r: &Resource, ledger: &'a Ledger) -> Option<&'a Listed> {
     // The list was read on this computer, and only a bundled worker is sure to
     // use the account it belongs to.
-    let provider = r.argument(|a| a.ends_with("worker.py"))?;
+    let provider = r.tool()?;
     ledger.listed.get(provider).filter(|_| r.host.is_none())
 }
 

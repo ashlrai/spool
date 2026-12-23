@@ -448,6 +448,22 @@ fn the_summary_says_where_time_went_and_what_was_done_again() {
 }
 
 #[test]
+fn a_read_after_an_edit_without_a_name_is_not_a_reread() {
+    let f = Factory::new();
+    let read = |n, at| step(n, "reading", at, at + 100, json!({"target":"src/a.rs"}));
+    f.steps(&[
+        read(1, 0),
+        read(2, 100),
+        step(3, "editing", 200, 300, json!({})),
+        read(4, 300),
+        read(5, 400),
+    ]);
+    f.work("app", "one");
+    assert_eq!(f.call("one")["steps"].as_array().unwrap().len(), 5);
+    assert_eq!(f.summary()["waste"], json!([]));
+}
+
+#[test]
 fn a_trace_without_a_run_sums_up_recent_ones() {
     let f = Factory::new();
     f.steps(&[json!("stop")]);
@@ -553,6 +569,39 @@ fn a_note_reads_the_steps_of_a_call_once() {
     let note = &f.goals()[1];
     let reads = (1..=9).filter(|n| note.contains(&format!("\"read {n}\"")));
     assert_eq!(reads.count(), 1, "{note}");
+}
+
+#[test]
+#[cfg(unix)]
+fn a_note_reads_no_old_file_that_the_job_does_not_have() {
+    let f = Factory::new();
+    fs::write(f.root().join("answer"), "wrong\n").unwrap();
+    fs::write(f.root().join("app/ahead"), CODE).unwrap();
+    let path = f.root().join("app/mission.json");
+    let only_code = fs::read_to_string(&path).unwrap();
+    let mut both: Value = serde_json::from_str(&only_code).unwrap();
+    both["files"] = json!(["ahead", "code"]);
+    both["writable"] = json!(["ahead", "code"]);
+    fs::write(&path, both.to_string()).unwrap();
+    f.work("app", "one");
+    fs::write(&path, only_code).unwrap();
+    let old = f.root().join(".spool/queue/jobs/one/source/ahead");
+    fs::remove_file(&old).unwrap();
+    let made = Command::new("mkfifo").arg(&old).status().unwrap();
+    assert!(made.success());
+    let (read, reads) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        // This opens when somebody reads, who then waits until it is counted.
+        while let Ok(_to) = fs::OpenOptions::new().write(true).open(&old) {
+            if read.send(()).is_err() {
+                return;
+            }
+        }
+    });
+    f.work("app", "two");
+    let note = &f.goals()[1];
+    assert!(note.contains("Recorded by Spool"), "{note}");
+    assert_eq!(reads.try_iter().count(), 0);
 }
 
 #[test]

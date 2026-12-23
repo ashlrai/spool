@@ -3,7 +3,7 @@ import { createContext, useContext, useLayoutEffect, useRef, useState, type Reac
 import { flushSync } from 'react-dom'
 import { Check, ChevronRight, CircleDot, Command, LoaderCircle, Monitor, Network, Search, X, type LucideIcon } from 'lucide-react'
 import { why } from './inventory'
-import { agentColor, jobState, pretty, usesOf, workerName, workerState, worksWith } from './model'
+import { agentColor, jobName, jobNumber, jobState, pretty, usesOf, workerName, workerState, worksWith } from './model'
 import type { Snapshot } from './types'
 import type { App } from './useSpool'
 
@@ -63,6 +63,11 @@ export function ModelLine({id}:{id:string}){
 export function RingThread({left,twin}:{left?:number|null;twin?:boolean}){
   return <svg className="ringThread" viewBox="0 0 36 36" aria-hidden="true">{(twin?[17,14]:[16]).map(r=><g key={r}><circle className={left==null?'unread':''} cx="18" cy="18" r={r}/>
     {!!left&&<circle className="left" cx="18" cy="18" r={r} pathLength="100" strokeDasharray={left+' 100'}/>}</g>)}</svg>
+}
+/** What a job is called. Those of a series differ in how they end, so a long name gives way before that. */
+export function JobName({id}:{id:string}){
+  const name=jobName(id),number=jobNumber(id),end=number||name.length<29?name.length:Math.max(name.lastIndexOf('-'),name.length-12)
+  return <span className="jobName"><span>{name.slice(0,end)}</span>{name.slice(end)}{number&&<small> {number}</small>}</span>
 }
 export function Dot({tone}:{tone:string}){return <i className={'dot '+tone} aria-hidden/>}
 export function Status({state}:{state:string}){

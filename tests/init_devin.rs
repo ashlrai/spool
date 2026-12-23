@@ -373,6 +373,38 @@ fn a_port_does_not_make_a_cloud_model_local() {
 }
 
 #[test]
+fn a_pinned_model_cannot_be_a_name_that_moves() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let connect = |id: &str, model: &str, code| {
+        let flag = format!("--{id}-model");
+        let args = [
+            "init",
+            "kit",
+            "--track",
+            id,
+            "--all-in",
+            "--connect",
+            id,
+            &flag,
+            model,
+        ];
+        invoke(root, &args, code)
+    };
+    for (id, model) in [
+        ("openai", "gpt-5-chat-latest"),
+        ("anthropic", "claude-sonnet-latest"),
+        ("glm", "GLM-latest"),
+    ] {
+        let err = connect(id, model, 2);
+        let text = err.as_str().unwrap();
+        assert!(text.contains("pin an exact model"), "{model}: {text}");
+        assert!(!root.join("kit").exists());
+    }
+    assert_eq!(connect("glm", "glm-4.7", 0)["enabled"], json!(["glm"]));
+}
+
+#[test]
 fn setup_contacts_the_local_model_once_with_or_without_a_team() {
     let tmp = tempfile::tempdir().unwrap();
     for (dir, peers, action) in [

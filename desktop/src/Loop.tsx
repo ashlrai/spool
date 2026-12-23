@@ -1,8 +1,8 @@
 import { useId, useLayoutEffect, useRef } from 'react'
 import { Plus } from 'lucide-react'
 import { Brand } from './brands'
-import type { Row } from './inventory'
-import { jobName, jobsOf } from './model'
+import type { AtWork, Row } from './inventory'
+import { jobName } from './model'
 import { openTrace } from './Trace'
 import { RingThread, useWidth } from './ui'
 import type { App } from './useSpool'
@@ -13,9 +13,9 @@ import './loop.css'
 const R=39, HALF=47, WIDE=198, HIGH=104, {PI,acos,cos,sin,sqrt}=Math
 const FRONT='M242 63A39 39 0 1 0 274.36 123.77L303.64 80.23A39 39 0 1 1 336 141', BEHIND='M242 63A39 39 0 0 1 274.36 80.23L303.64 123.77A39 39 0 0 0 336 141'
 const LEAN=acos(R/HALF), TURN=R*(1.5*PI-LEAN), ACROSS=2*sqrt(HALF*HALF-R*R), LONG=TURN+ACROSS+R*(PI/2-LEAN)
-/** Six steps a second, each less than a pixel, and round in three minutes. Every step costs the
- * same, and a timer costs less than an animation, for which the browser looks sixty times a second. */
-const STEP=1/1080, EVERY=1000/6
+/** Four steps a second, each less than a pixel, and round in four and a half minutes. Every step costs
+ * the same, and a timer costs less than an animation, for which the browser looks sixty times a second. */
+const STEP=1/1080, EVERY=250
 
 /** Where the thread is after this share of a round, from the middle of the drawing.
  * It begins on top of the left reel, and its second half mirrors the first. */
@@ -43,9 +43,8 @@ function useSeats(keys:string[]){
 
 /** Who works now, as beads on the thread, and beside it who could. The thread moves only
  * along itself, and only while agents work and somebody can see it. */
-export function Loop({app,agents}:{app:App;agents:Row[]}){
+export function Loop({app,agents,all}:{app:App;agents:Row[];all:AtWork}){
   const s=app.snapshot!, mask=useId(), [ref,width]=useWidth<HTMLDivElement>(340), scale=width/WIDE
-  const all=agents.flatMap(row=>jobsOf(s,row.worker!).map(job=>({key:row.worker+' '+job.id,row,job})))
   const beads=all.length>17?all.slice(0,16):all, more=all.length-beads.length
   const {of,by}=useSeats([...beads.map(b=>b.key),...more?['more']:[]])
   const size=(of>11?13:19)*scale, seats=[...by].join()
@@ -85,7 +84,7 @@ export function Loop({app,agents}:{app:App;agents:Row[]}){
         <path className="loopBack" mask={`url(#${mask})`} d={BEHIND}/><path className="loopFront" d={FRONT}/></svg>
       {beads.map(({key,row,job})=>{
         const what=row.name+', '+jobName(job.id)+(job.calling?job.calling.role==='reader'?', reviewing':'':', running checks')
-        return <button key={key} className="bead" data-seat={by.get(key)} style={place} title={what} aria-label={what+'. Show its steps'}
+        return <button key={key} className="bead" data-seat={by.get(key)} style={place} title={what+'\n'+job.id} aria-label={what+'. Show its steps'}
           onClick={()=>openTrace(app,job.run,job.calling&&{worker:row.worker!,step:job.calling.step,start:job.calling.at})}><Brand id={row.mark} size={mark}/></button>})}
       {more>0&&<button className="bead" data-seat={by.get('more')} style={place} title={more+' more in Live'} onClick={()=>app.navigate('live')}>+{more}</button>}
       {/* The button beside it says the same, so this one is for the pointer alone. */}

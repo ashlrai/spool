@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::{BufRead, BufReader, IsTerminal, Read, Write},
+    io::{BufRead, BufReader, ErrorKind, IsTerminal, Read, Write},
     net::{Ipv4Addr, TcpListener},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -243,11 +243,36 @@ const TAILSCALE: [&str; 2] = [
     "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
 ];
 
+/// The account's own home directory, even when HOME points elsewhere.
+/// macOS terminates the sandboxed Tailscale app when given another HOME.
+#[cfg(unix)]
+fn account_home() -> Option<String> {
+    let out = Command::new("/bin/sh")
+        .args(["-c", "u=$(id -un) && eval \"h=~$u\" && printf %s \"$h\""])
+        .output()
+        .ok()?;
+    let home = String::from_utf8(out.stdout).ok()?;
+    (out.status.success() && Path::new(&home).is_absolute()).then_some(home)
+}
+
+#[cfg(not(unix))]
+fn account_home() -> Option<String> {
+    None
+}
+
+fn tailscale_command(program: &str, args: &[&str]) -> Command {
+    let mut command = Command::new(program);
+    command.args(args);
+    if let Some(home) = account_home() {
+        command.env("HOME", home);
+    }
+    command
+}
+
 /// The first installed program that answers, with its answer.
 fn tailscale(args: &[&str]) -> Option<(&'static str, Value)> {
     TAILSCALE.into_iter().find_map(|program| {
-        let mut command = Command::new(program);
-        command.args(args);
+        let command = tailscale_command(program, args);
         let out = transport::run(command, b"", 5_000, 4 << 20).ok()?;
         Some((program, transport::object(&out.stdout)?))
     })
@@ -298,8 +323,7 @@ fn front(host: &str) -> Option<Front> {
 /// Run a serve change, but stop at once if Tailscale asks for its one-time
 /// approval, which only the network's owner can give on Tailscale's own page.
 fn change(program: &str, args: &[&str]) -> Result<Option<String>> {
-    let mut child = Command::new(program)
-        .args(args)
+    let mut child = tailscale_command(program, args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -579,11 +603,15 @@ fn serve(options: Serve, state: &Path, pool: &Path) -> Result<Value> {
     let _one = lock(&state.join("remote-serve.lock")).context("already serving this factory")?;
     // Loopback only. Reaching it from anywhere else takes a private network
     // that the operator set up themself.
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, options.port)).with_context(|| {
-        format!(
-            "port {} is in use. Pass another --port, and the same one to pair and connect",
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, options.port)).map_err(|err| {
+        let why = match err.kind() {
+            ErrorKind::AddrInUse => "is in use",
+            _ => "could not be opened",
+        };
+        anyhow::Error::new(err).context(format!(
+            "port {} {why}. Pass another --port, and the same one to pair and connect",
             options.port
-        )
+        ))
     })?;
     let port = listener.local_addr()?.port();
     let attached = options.attached;

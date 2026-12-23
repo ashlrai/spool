@@ -47,8 +47,11 @@ def packet(args, action, reviewed=None):
            args.expect_pool, action, "--id", args.id]
     if action == "claim":
         cmd.extend(["--expect", args.expect])
-    completed = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                               stderr=subprocess.DEVNULL, cwd="/", env={}, timeout=10, check=False)
+    try:
+        completed = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                   stderr=subprocess.DEVNULL, cwd="/", env={}, timeout=10, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        raise Hold("engine_unavailable") from None
     check(completed.returncode == 0, "local_hold")
     check(len(completed.stdout) <= 32 * 1024)
     try:
@@ -98,9 +101,10 @@ def bridge(args):
 
     check(args.action == "submit" and args.confirm == args.target
           and re.fullmatch(DIGEST, args.expect), "review_required")
-    check(available(name), "shortcuts_unavailable")
     reviewed = packet(args, "preview")
     check(reviewed["expect"] == args.expect, "preview_changed")
+    # List Shortcuts only for a message that can still be claimed.
+    check(available(name), "shortcuts_unavailable")
     # The engine writes the claim under its lock before returning the packet.
     # An interrupted or mismatching claim must never reach Shortcuts.
     try:

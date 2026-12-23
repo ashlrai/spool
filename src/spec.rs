@@ -235,6 +235,12 @@ impl Resource {
         let at = own.iter().position(|a| after(a))?;
         own.get(at + 1).map(String::as_str)
     }
+
+    /// What Spool's own worker runs. Another program's arguments are private, even if
+    /// its name ends alike.
+    pub fn tool(&self) -> Option<&str> {
+        self.argument(|a| a.rsplit(['/', '\\']).next() == Some("worker.py"))
+    }
 }
 
 // Keep pre-probe pool revisions valid for policies and recovery.
@@ -531,7 +537,9 @@ impl Mission {
         for (id, hint) in &self.verify_hints {
             identifier(id)?;
             ensure!(
-                !hint.trim().is_empty() && hint.len() <= 448 && !hint.chars().any(char::is_control),
+                !hint.trim().is_empty()
+                    && hint.chars().count() <= 448
+                    && !hint.chars().any(char::is_control),
                 "invalid verifier hint"
             );
         }

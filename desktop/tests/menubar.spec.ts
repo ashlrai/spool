@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { expect } from './app'
+import { expect, home } from './app'
 import { createFleet, dieDuringCall, test, type nativeBridge } from './native'
 
 type Native=ReturnType<typeof nativeBridge>
@@ -94,7 +94,7 @@ test('the item never offers to pause a pool that nobody trusted',async({page,nat
   native.cli('queue','add','mission.json','--id','held-job')
   expect((await glance(native))!.rows.map(r=>r.text)).toEqual(['No factory is open','','Open Spool','Quit Spool'])
   await native.load(page)
-  await expect(page.getByRole('heading',{name:'Fleet',level:1})).toBeVisible()
+  await expect(home(page)).toBeVisible()
   const view=(await glance(native))!
   expect(view.rows[0].text).toBe('Nothing is running, 1 waiting')
   expect(view.rows.filter(r=>/pause|resume/.test(r.id))).toEqual([])
@@ -108,7 +108,7 @@ test('a switch in the settings turns the item off, and that lasts',async({page,n
   await native.trust()
   await native.load(page)
   const open=async()=>{
-    await expect(page.getByRole('heading',{name:'Fleet',level:1})).toBeVisible()
+    await expect(home(page)).toBeVisible()
     await page.keyboard.press('ControlOrMeta+,')
   }
   const item=page.getByRole('checkbox',{name:/^Show Spool in the (menu bar|system tray)/})

@@ -378,3 +378,12 @@ class Dashboard(unittest.TestCase):
                     run(path, run_name="__main__")
                 self.assertIn("the command is invalid", raised.exception.code)
                 capture.assert_not_called()
+
+    def test_help_explains_credit_mapping_for_api_grants(self):
+        output = io.StringIO()
+        with mock.patch.object(D["sys"], "argv", ["dashboard.py", "--help"]), \
+                contextlib.redirect_stdout(output), \
+                self.assertRaises(SystemExit) as raised:
+            D["main"]()
+        self.assertEqual(raised.exception.code, 0)
+        self.assertIn("credit=WINDOW", output.getvalue())

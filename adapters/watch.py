@@ -131,7 +131,9 @@ class Mission:
         for name in files:
             require(all(p.lower() not in ("", ".", "..", ".git") for p in name.split("/")))
             self.sources.append(self.root / name)
-        self.definition = self.sent = self.last_error = None
+        self.definition = self.last_error = None
+        # One digest per accepted snapshot. Returning to old content needs no queue calls.
+        self.sent = set()
         self.cache = pins.cache
         self.previous = self.sample()
 
@@ -157,8 +159,8 @@ class Mission:
         previous, self.previous = self.previous, current
         if current is None or (app.once and current != previous):
             return "unstable", 1
-        contents = [digest for _, digest in current]
-        if current != previous or self.sent == contents:
+        contents = hashlib.sha256(b"".join(digest for _, digest in current)).digest()
+        if current != previous or contents in self.sent:
             return None, 0
 
         def queue(action, *args):
@@ -216,7 +218,7 @@ class Mission:
             return "add_failed", code
         require(receipt["id"] == job and all(receipt[k] == data[k] for k in FIELDS))
         require(receipt["accepted"] is True and type(receipt["duplicate"]) is bool)
-        self.sent = contents
+        self.sent.add(contents)
         event("duplicate" if receipt["duplicate"] else "queued", mission=index, id=job)
         return None, 0
 

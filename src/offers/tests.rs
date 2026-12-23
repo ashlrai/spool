@@ -394,6 +394,17 @@ fn expired_weekly_does_not_hide_an_active_boost() {
 }
 
 #[test]
+fn a_reading_is_stale_once_its_week_has_reset() {
+    let (p, mut l, view) = fixture();
+    let mut e = decide(&p, &mut l, &view, 100, false).unwrap();
+    e.reset_at = 150;
+    assert_eq!(e.state(149), "available");
+    assert_eq!(e.deadline(&p, WEEK, 149), Some(1200));
+    assert_eq!(e.state(150), "stale");
+    assert_eq!(e.deadline(&p, WEEK, 150), None);
+}
+
+#[test]
 fn a_reading_from_a_fast_clock_does_not_block_later_readings() {
     let (p, mut l, mut view) = fixture();
     let mut ahead = decide(&p, &mut l, &view, 100, true).unwrap();

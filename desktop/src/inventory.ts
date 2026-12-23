@@ -1,6 +1,6 @@
 import { identityMark, workerMarks } from './brands/catalog'
 import { owners, type Owner } from './layout'
-import { about, blockedBy, elapsed, formatNum, lastUsed, limitedUntil, meterName, modelName, modeOf, modes, otherCapabilities, ownName, percent, pretty, readingValid, targetLabel, time, workerName, workerState, type Mode } from './model'
+import { about, blockedBy, elapsed, formatNum, jobsOf, lastUsed, limitedUntil, meterName, modelName, modeOf, modes, otherCapabilities, ownName, percent, pretty, readingValid, targetLabel, time, workerName, workerState, type Mode } from './model'
 import { hostName, loginOf, nameOf } from './names'
 import type { Reading, Snapshot, TopologyNode, TopologyReport, Uses, Worker, WorkerInfo } from './types'
 
@@ -218,4 +218,8 @@ export function counts(rows:Row[],keep?:Mode|''){
   })
 }
 /** "2 working, 1 ready" */
+/** Each agent once for every job it has, the one that takes longest first. */
+export const atWork=(s:Snapshot,rows:Row[])=>rows.flatMap(row=>jobsOf(s,row.worker!).map(job=>({key:row.worker+' '+job.id,row,job,since:job.calling?.at??job.updated_at})))
+  .sort((a,b)=>a.since-b.since)
+export type AtWork=ReturnType<typeof atWork>
 export const tally=(rows:Row[])=>counts(rows).map(c=>c.text).join(', ')

@@ -79,7 +79,7 @@ STEPS = {
 TITLE = "What people install does not work on every system"
 # What an issue or a comment said last, for the next run to compare with. Nothing
 # in a log can look like it, because every line of a log is indented.
-STATE = re.compile(r"^<!-- newcomer (.*) -->$", re.M)
+STATE = re.compile(r"^<!-- newcomer (.*) -->\r?$", re.M)
 ESCAPES = re.compile(r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b[\]PX^_][^\x07\x1b\n]*(?:\x07|\x1b\\)?|\x1b.")
 
 

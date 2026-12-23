@@ -110,7 +110,9 @@ def parse(panel, now):
 if __name__ == "__main__":
     try:
         raw = sys.stdin.buffer.read(8193)
-        require(len(raw) <= 8192)
+        if len(raw) > 8192:
+            sys.exit("Claude offer labels were longer than 8192 bytes. "
+                     "Send only labels from the Usage dialog.")
         print(json.dumps(parse(json.loads(raw), int(time.time())), separators=(",", ":")))
     except (json.JSONDecodeError, UnicodeDecodeError):
         sys.exit("Claude offer labels arrived empty or cut short. Read the Usage dialog again.")

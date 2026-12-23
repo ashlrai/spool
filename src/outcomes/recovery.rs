@@ -128,6 +128,12 @@ pub(crate) fn record(engine: &Engine<'_>, rec: &Record) -> Result<bool> {
     }
     let dir = engine.state.join("recovery");
     fs::create_dir_all(&dir)?;
+    // Damaged history would refuse every later outcome. Keep it for inspection
+    // and start cold, so only new checked recoveries can earn a preference.
+    let history = dir.join("outcomes.json");
+    if history.is_file() && Snapshot::rows(&dir).is_err() {
+        fs::rename(&history, dir.join("damaged.json"))?;
+    }
     Snapshot::insert(
         &dir,
         Receipt {

@@ -321,6 +321,8 @@ impl Collected {
         ensure!(
             self.version == 1
                 && self.observed_at >= start
+                // A call during the poll must not excuse an impossible reading as late.
+                && self.windows.values().all(|r| r.remaining_bps <= 10_000)
                 && self.windows.len() + self.disabled_windows.len() == c.windows.len()
                 && c.windows.iter().all(|id| all.contains(id))
                 && (self.disabled_windows.is_empty()

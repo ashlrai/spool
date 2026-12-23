@@ -37,7 +37,9 @@
   --clear:#17191e00;--paper:#17191e;--bg:#121419;--float:#1c1e25;--hover:#252933;--rule:#282c37;--edge:#3b4050;--bead:#262a34;
   --ink:#f2f4fa;--text:#cbd0df;--soft:#a6acc4;--quiet:#9096b0;--faint:#626880;
   --teal:#74bfc0;--good:#6cc5a6;--ok-bg:#1a302a;--warn:#d9ab69;--warn-bg:#30271b;--bad:#ee97a2;--bad-bg:#331f25;
-  --line:#30343f;--link:#474f78;--dots:#282c37;--thread-low:#e0a552;
+  --line:#30343f;--link:#474f78;--dots:#282c37;
+  /* Here the marks shine and not the thread, so it is the darker of the two dyes. */
+  --thread-left:var(--link-strong);--thread-used:var(--tint);--thread-low:#e0a552;
 }
 :root[data-theme=dark][data-shade=dim]{
   --clear:#23262f00;--paper:#23262f;--bg:#1d1f27;--float:#282b35;--hover:#31353f;--rule:#343843;--edge:#494f60;--bead:#333743;
@@ -229,13 +231,20 @@ tr:has(.rowButton):hover td{background-color:var(--float)}
 .rowButton{color:var(--ink);display:inline-block;padding-block:1px;max-width:100%;overflow:hidden;text-overflow:ellipsis;text-align:left;white-space:nowrap;vertical-align:middle}
 .rowButton:focus-visible{outline-offset:0}
 .rowButton:hover{color:var(--brand)}
+/* A long name gives way before its end, where the jobs of a series differ. */
+.jobName{display:inline-flex;align-items:baseline;min-width:0;max-width:100%;white-space:pre;vertical-align:bottom}
+.jobName>span{overflow:hidden;text-overflow:ellipsis}
+.jobName small{color:var(--quiet);font-size:.88em;font-weight:430}
 /* The job takes the room that the short facts leave. */
 .jobs :is(th,td):first-child{width:64%}
+/* A line has only four things, so none is far from the next. */
+.results td:first-child{width:44%}
+.results td:last-child{color:var(--quiet);text-align:right}
 .jobs th:nth-last-child(3),.jobs .number{text-align:right}
 .jobs .secondary{font-size:inherit}
 .jobs td:last-child{color:var(--quiet);padding-left:1px}
-.jobs small{display:block;color:var(--soft);white-space:normal;font-size:12px;line-height:17px;font-weight:430}
-.jobs small:empty{display:none}
+.jobs td>small{display:block;color:var(--soft);overflow:hidden;text-overflow:ellipsis;font-size:12px;line-height:17px;font-weight:430}
+.jobs td>small:empty{display:none}
 .barCell{display:flex;align-items:center;gap:12px}
 .barCell b{min-width:53px;text-align:right;color:var(--text);font-weight:490}
 /* How much is left: the thread as long as that, over the lighter one behind it. */

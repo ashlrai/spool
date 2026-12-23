@@ -848,7 +848,9 @@ class Installer:
             require(not active, "already_managed")
         else:
             require(active and active.get("adopted"), "not_adopted")
-            require(not self.state["staged"], "update_staged")
+            # An older staged release can no longer be installed, so it must not block this.
+            staged = self.state["staged"]
+            require(not staged or tag_version(tag) > tag_version(staged["tag"]), "update_staged")
             require(self.managed and active["payload"] == replace, "destination_changed")
             require(tag_version(tag) > tag_version(active["tag"]), "version_not_newer")
             if app:
@@ -1062,6 +1064,7 @@ class Installer:
                 replacement()
             require(measure(path) == payload, "digest_mismatch")
             previous = self.state["previous"]
+            staged = self.state["staged"]
             installed = dict(row, payload=payload)
             if app:
                 # A confirmed desktop exit can compare the paired executables
@@ -1070,9 +1073,11 @@ class Installer:
                 installed.update(engine_sha256=digest(nested / "spool"),
                                  desktop_sha256=digest(nested / "spool-desktop"))
             self.save(installed=installed, previous=None if rollback else old, pending=None,
-                      staged=self.state["staged"] if rollback or adopted else None)
+                      # A local replacement is always newer than the staged release.
+                      staged=staged if rollback or adopted and not replacement else None)
             self.managed = True
             self.discard(old if rollback else previous)
+            self.discard(staged)
             status = "rolled_back" if rollback else "adopted" if adopted else "installed"
             return self.result(status, installed, path, verified=True)
         except Exception:

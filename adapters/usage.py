@@ -114,24 +114,20 @@ def codex_limits(data, limit_id):
     default = result.get("rateLimits")
     buckets = result.get("rateLimitsByLimitId")
     require(buckets is None or isinstance(buckets, dict))
-    if limit_id is None:
+    key = limit_id
+    if limit_id is None or buckets is None:
         require_codex_access(default)
         key = default.get("limitId")
+        # Legacy responses can be selected by ID only if the ID is explicit.
+        require(limit_id in (None, key))
         if not key or buckets is None or key not in buckets:
             return default, None
-        # Cross-check only a known alias. Never substitute a different bucket.
-        alias = buckets[key]
-        require_codex_access(alias)
-        require(alias.get("limitId", key) == key)
-        return default, alias
-    if buckets is None:
-        # Legacy responses can be selected by ID only if the ID is explicit.
-        require_codex_access(default)
-        require(default.get("limitId") == limit_id)
-        return default, None
-    bucket = buckets[limit_id]
+    # Cross-check only a known alias. Never substitute a different bucket.
+    bucket = buckets[key]
     require_codex_access(bucket)
-    require(bucket.get("limitId", limit_id) == limit_id)
+    require(bucket.get("limitId", key) == key)
+    if limit_id is None:
+        return default, bucket
     if isinstance(default, dict) and default.get("limitId") == limit_id:
         require_codex_access(default)
         return bucket, default
@@ -141,7 +137,8 @@ def codex_limits(data, limit_id):
 def codex_window(window, now):
     require_codex_access(window)
     duration = window.get("windowDurationMins")
-    require(duration is None or (type(duration) is int and duration > 0))
+    # The report repeats this number, so bound it like a reset time.
+    require(duration is None or (type(duration) is int and 0 < duration <= 253402300799))
     reset = window["resetsAt"]
     require(type(reset) is int and now < reset <= 253402300799)
     remaining = remaining_bps(window["usedPercent"])

@@ -100,6 +100,20 @@ test("resolve symlinked kits, including mixed argument failures, with a local SD
   const busy = run("--models");
   assert.equal(busy.status, 0, busy.stderr);
   assert.deepEqual(JSON.parse(busy.stdout).models, JSON.parse(sample.stdout).models);
+  // An error from the SDK is not late by its own word, and its text stays private.
+  writeFileSync(join(sdk, "read.mjs"), `
+    export function query() {
+      return {
+        async supportedModels() { throw Object.assign(new Error("PRIVATE"), { exitCode: 75 }) },
+        close() {},
+      };
+    }
+  `);
+  const foreign = run("--models");
+  assert.equal(foreign.status, 1, foreign.stderr);
+  assert.equal(foreign.stdout, "");
+  assert.match(foreign.stderr, /^No reliable Claude report/);
+  assert.ok(!foreign.stderr.includes("PRIVATE"));
 });
 
 test("Windows lookup skips cmd, bat, directories and links to non-exe files", (t) => {

@@ -223,7 +223,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         // A program that Spool does not know may have no model at all.
         let thinks = provider.is_some() && r.target.is_none();
         let uses = uses.remove(key).filter(|u| thinks || !u["model"].is_null());
-        let tool = r.argument(|a| a.ends_with("worker.py"));
+        let tool = r.tool();
         let model = r
             .follow
             .as_ref()
