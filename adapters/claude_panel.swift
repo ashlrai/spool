@@ -655,7 +655,7 @@ func opened<Element: Equatable>(
     var last: RenderedUsage<Element>?
     for _ in 0..<40 {
         pause()
-        guard let current = try lookup() else { continue }
+        guard let current = try lookup() else { last = nil; continue }
         try check(current.window == target.window && current.tab == target.tab && current.site == target.site)
         let next = current.loading ? nil : read(current.url)
         if let usage = next {

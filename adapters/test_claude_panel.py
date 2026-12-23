@@ -138,6 +138,8 @@ func opening(_ timeline: [UsageTab?], _ pages: [Screen?], expected: Screen? = ni
 }
 opening([nil,busy,tab,tab,tab,tab],[fresh,fresh],expected:fresh)
 opening([others[2],others[2],tab,tab,tab,tab],[fresh,later,later],expected:later)
+opening([tab,tab,nil,tab,tab],[fresh,fresh])
+opening([tab,tab,nil,tab,tab,tab,tab],[fresh,fresh,fresh],expected:fresh)
 opening([tab,tab],[fresh])
 opening([others[0]],[])
 opening([others[1]],[])
