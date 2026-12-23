@@ -380,6 +380,9 @@ class Storage:
         """What it holds and when it was last used. An error unless all of it
         can be read, belongs to this user and lies on one disk."""
         top = os.lstat(path)
+        if stat.S_ISLNK(top.st_mode):
+            # What was listed here is gone. To empty a link is to empty what it leads to.
+            raise FileNotFoundError(path)
         if not ours(top) or row.kind == "checks" and not stat.S_ISDIR(top.st_mode):
             raise PermissionError(path)
         # A lock is kept as what follows the folder's own path, which changes when it moves.

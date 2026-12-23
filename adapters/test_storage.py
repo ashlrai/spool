@@ -535,6 +535,21 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(told.remove(row), 0)
         self.assertTrue(folder.is_symlink())
 
+    @unittest.skipUnless(POSIX, "links")
+    def test_a_link_that_came_before_the_look_empties_no_other_folder(self):
+        folder, other = self.made(), self.made("spool-other")
+        self.addCleanup(os.close, storage.hold(str(other / "lock")))  # another job works there
+        told = storage.Storage(60)
+        row = next(row for row in told.work() if row.path == str(folder))
+        shutil.rmtree(folder)
+        folder.symlink_to(other, target_is_directory=True)
+        with self.later(24):
+            seen = told.look(row)
+        if seen:
+            told.remove(seen)
+        self.assertTrue((other / "t/output").exists())
+        self.assertIsNone(seen)
+
     def test_a_folder_that_changed_since_the_look_is_put_back(self):
         def build_started(folder):
             self.addCleanup(os.close, storage.hold(str(folder / "debug/.cargo-lock")))
