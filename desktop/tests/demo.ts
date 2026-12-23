@@ -93,8 +93,8 @@ const traceSummary={...head,since:now-7*day,runs:420,unreadable:0,truncated:fals
   waste:[['retry','python -m pytest'],['reread','src/dates.py'],['idle',null],['failed_check',null]].map(([kind,target],i)=>({kind,worker:pick(writers,i),target,count:40-i*7,ms:(30-i*6)*minute*1000,runs:over.slice(i,i+3).map(j=>j.run)}))}
 
 const change=(i:number,state:string,more={})=>({job:job(i,'',0).id,area:pick(areas,i),angle:'tests',at:now-i*900,state,title:pick(['Read dates with two digits for the year','Keep the order of equal results','Say which row has no price','Close the file when an export fails'],i),by:pick(writers,i),judged_by:pick(writers,i+1),...more})
-const improve={...head,paused:false,running:true,waiting:9,branch:'spool/improve',landed:148,refused:21,nothing:12,broke:4,overtaken:3,granted_units:410,lines:5200,
-  open:running.map((_,i)=>change(i,i%4===3?'judging':'writing',{title:undefined,by:undefined,judged_by:undefined})),landings:Array.from({length:24},(_,i)=>change(20+i,'landed',{why:'The new test fails without the change.',commit:'a1b2c3d4e5f6'})),
+const improve={...head,paused:false,running:true,waiting:9,branch:'spool/improve',landed:148,refused:21,nothing:12,broke:4,overtaken:3,granted_units:410,lines:5200,unread:{changes:7},faults:{found:9,repaired:8,open:1},
+  open:running.map((_,i)=>change(i,i%4===3?'landing':'writing',{title:undefined,by:undefined,judged_by:undefined})),landings:Array.from({length:24},(_,i)=>change(20+i,'landed',{commit:'a1b2c3d4e5f6',...i<7?{judged_by:undefined}:i===8&&{fault:'A date without a year: It reads the day as the year.'}})),
   refusals:Array.from({length:6},(_,i)=>change(50+i,'refused',{why:'The test passes with the old code too, so it proves nothing.'})),
   workers:writers.map((id,i)=>({id,landed:60>>i,closed:70>>i})),areas:areas.map((id,i)=>({id,landed:20-i,closed:24-i,resting:i%6===5,missing:i===9?'src/keys.py':null})),
   delivery:{stage:'merged',commit:'a1b2c3d4e5f6',number:41,merged:40,released:'0.4.1',then:'released',waits:['Keep the order of equal results','Say which row has no price'],last:{at:now-4*hour,titles:['Read dates with two digits for the year']}},
