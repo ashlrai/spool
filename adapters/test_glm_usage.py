@@ -594,6 +594,15 @@ class GlmTests(unittest.TestCase):
         self.assertEqual(len(rows), 2)
         self.assertLessEqual(check.call_count, 10)
 
+    def test_limits_reuses_json_decoder_across_calls(self):
+        raw = json.dumps(envelope(SHORT, WEEK)).encode()
+        with patch.object(
+            glm_usage.json, "JSONDecoder", wraps=glm_usage.json.JSONDecoder
+        ) as make_decoder:
+            for _ in range(3):
+                self.assertEqual(len(glm_usage.limits(raw)), 2)
+        self.assertEqual(make_decoder.call_count, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -132,17 +132,19 @@ def number(text):
     return value
 
 
+DECODER = json.JSONDecoder(
+    object_pairs_hook=unique,
+    parse_int=integer,
+    parse_float=Real,
+    parse_constant=constant,
+)
+
+
 def limits(raw):
     if len(raw) > MAX_BYTES:
         raise QuotaError("The quota response is too large.")
     require(len(raw) > 0)
-    data = json.loads(
-        raw.decode("utf-8"),
-        object_pairs_hook=unique,
-        parse_int=integer,
-        parse_float=Real,
-        parse_constant=constant,
-    )
+    data = DECODER.decode(raw.decode("utf-8"))
     require(isinstance(data, dict))
     require("code" in data or "success" in data)
     if "code" in data:
