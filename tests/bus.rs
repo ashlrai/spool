@@ -1350,3 +1350,30 @@ fn the_outbox_recomputes_reviewable_drafts_on_each_load_without_claims() {
     assert_eq!(state["deliveries"], json!([]));
     assert!(!s.0.path().join(".spool/capacity.json").exists());
 }
+
+#[test]
+fn preview_says_when_team_sharing_is_local_and_how_to_enable_it() {
+    let s = Workspace::new();
+    s.input(
+        "team send --from operator --to room --id work",
+        json!({"text":"PRIVATE_HANDOFF"}),
+        true,
+    );
+    let rev = s.ok("team status")["revision"].clone();
+    s.ok(&format!("team sharing local --revision {rev}"));
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(s.0.path())
+        .args(["bus", "preview", "--id", "work"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("team sharing is local, enable it with team sharing all"),
+        "{stderr}"
+    );
+    let rev = s.ok("team status")["revision"].clone();
+    s.ok(&format!("team sharing all --revision {rev}"));
+    assert_eq!(s.ok("bus preview --id work")["text"], "PRIVATE_HANDOFF");
+}

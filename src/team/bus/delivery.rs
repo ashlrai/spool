@@ -314,7 +314,11 @@ pub(super) fn bind(pool: &Pool, state: &Path, agent: String, d: Destination) -> 
 fn reviewed<'a>(team: &'a Team, id: &str) -> Result<(&'a Message, &'a Route, String)> {
     let m = team.messages.get(id).context("unknown message")?;
     ensure!(
-        team.share_all && m.from == OPERATOR && m.acknowledged_at.is_none(),
+        team.share_all,
+        "team sharing is local, enable it with team sharing all"
+    );
+    ensure!(
+        m.from == OPERATOR && m.acknowledged_at.is_none(),
         "select an unacknowledged operator message to an external agent"
     );
     let route = team
