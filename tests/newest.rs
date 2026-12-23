@@ -293,12 +293,27 @@ impl Factory {
         fs::read_to_string(self.root().join("changed")).unwrap_or_default()
     }
 
-    fn another_shift(&self) {
-        let path = ".spool/again/queue.json";
-        let mut note = self.read(path);
+    /// As if this one had ended after its change, with some of its time left.
+    fn ended(&self, name: &str, program: Option<PathBuf>) {
+        let path = format!(".spool/again/{name}.json");
+        let mut note = self.read(&path);
         note["back"] = json!(0);
-        self.save(path, note);
-        assert_eq!(self.json(&["queue", "again"])["started"], json!(["queue"]));
+        note["ends"] = json!(now() + 20);
+        if let Some(program) = program {
+            note["program"] = json!(program);
+        }
+        self.save(&path, note);
+    }
+
+    fn another_shift(&self) {
+        self.ended("queue", None);
+        // A loop that still runs can be faster, so this may find nothing to do.
+        self.json(&["queue", "again"]);
+        let began = Instant::now();
+        while self.read(".spool/again/queue.json")["tries"] == 0 {
+            assert!(began.elapsed() < Duration::from_secs(20), "no other shift");
+            thread::sleep(Duration::from_millis(100));
+        }
     }
 
     fn candidate(&self) -> PathBuf {
@@ -324,11 +339,7 @@ fn the_shift_changes_first_then_the_loop_and_both_can_go_back() {
 
     // The loop ended after the change, before it proved itself. Its old program
     // starts again with the same arguments and leaves a normal report.
-    let path = ".spool/again/improve-main.json";
-    let mut note = f.read(path);
-    note["program"] = json!(f.candidate());
-    note["back"] = json!(0);
-    f.save(path, note);
+    f.ended("improve-main", Some(f.candidate()));
     assert_eq!(
         f.json(&["queue", "again"])["started"],
         json!(["improve-main"])
@@ -336,6 +347,7 @@ fn the_shift_changes_first_then_the_loop_and_both_can_go_back() {
     assert_eq!(f.newest()["stage"], "back");
     f.another_shift();
     assert_eq!(f.changed(), "queue work\nimprove run\n");
+    f.json(&["queue", "stop"]);
 }
 
 #[test]
