@@ -88,6 +88,12 @@ fn known(id: &str) -> Option<(usize, &str)> {
         .map(|(_, n, rest)| (n, rest))
 }
 
+/// Who gave the key that this tool works with, if it needs one.
+pub(crate) fn key_from(tool: &str) -> Option<&'static str> {
+    let (n, _) = known(tool)?;
+    KNOWN[n].key.map(|_| KNOWN[n].maker)
+}
+
 /// An agent with a computer of its own. Nobody here starts it.
 fn persistent(n: usize) -> Option<&'static agents::Agent> {
     agents::get(KNOWN[n].ids[0]).filter(|agent| agent.persistent())

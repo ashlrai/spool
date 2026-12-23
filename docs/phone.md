@@ -43,6 +43,7 @@ spool remote pair
 | --- | --- |
 | See work, results, jobs, what is left, what the last 24 hours [cost](analytics.md#see-what-it-costs) and how your computers do | A paired phone |
 | Answer what [waits for you](inbox.md), and choose what Spool does by itself | A paired phone |
+| Sign in to [Codex or Grok](providers.md) again, with a code that you enter on the page of the provider | A paired phone |
 | Write to a job, pause, go on, stop, cancel or retry | A paired phone |
 | See what the [improvement loop](improve.md) released and what waits, and pause it | A paired phone |
 | Start work, for some hours or until the queue is empty | `--start` |
