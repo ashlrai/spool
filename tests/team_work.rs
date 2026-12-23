@@ -1389,6 +1389,7 @@ fn stale_team_revision_reports_current_revision_and_status_command() {
     for args in [
         vec!["sharing", "local", "--revision", &stale],
         vec!["add-client", "--id", "desk", "--revision", &stale],
+        vec!["work", "--agent", "a", "--live", "--revision", &stale],
     ] {
         let out = f.child(&args, None).wait_with_output().unwrap();
         let message = String::from_utf8_lossy(&out.stderr).into_owned();
