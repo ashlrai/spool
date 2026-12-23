@@ -159,7 +159,7 @@ export function Leader({app,state,close}:{app:App;state:LayoutState;close:()=>vo
   const box=useRef<HTMLTextAreaElement>(null)
   const asked=useAsked(app),who=asked.now,[picking,setPicking]=useState<HTMLElement|null>(null)
   const ready=app.session?.access.trusted&&(!!app.leaders.length||!!who)
-  const {next,passed}=who||!app.snapshot?{next:who?[who.m.name]:[],passed:[]}:order(app.snapshot,app.leaders,app.now),held=who&&obstacle(app.snapshot!,who,app.now)
+  const {next,passed,back}=who||!app.snapshot?{next:who?[who.m.name]:[],passed:[],back:''}:order(app.snapshot,app.leaders,app.now),held=who&&obstacle(app.snapshot!,who,app.now)
   const prompts=state.layout.prompts.filter(x=>x.trim())
   const shown=app.history.turns.slice(0,all?40:4).reverse()
   const latest=app.history.turns[0]?.id
@@ -218,7 +218,7 @@ export function Leader({app,state,close}:{app:App;state:LayoutState;close:()=>vo
         {picking&&<Picker app={app} state={state} asked={asked} near={picking} close={picked}/>}
       </div>:<button className="btn wideButton" onClick={pickRoute}><ListRestart size={16}/>Set up a leader</button>}
       {ready&&<details className="disclosure">
-        <summary>{next.length?next[0]+' answers.':'Nobody can answer now.'}{next[1]&&' Then '+next[1]+'.'} Data on your fleet and any notes you share with a team go along. <span className="link">Details</span></summary>
+        <summary>{next.length?next[0]+' answers.':'Nobody can answer now. '+back}{next[1]&&' Then '+next[1]+'.'} Data on your fleet and any notes you share with a team go along. <span className="link">Details</span></summary>
         {who&&<p>Nobody else gets it, even if {next[0]} cannot answer.</p>}
         {next.length>1&&<p>If one can’t, the next one gets the same: {next.join(', ')}.</p>}
         {passed.length>0&&<p>Passed over for now. {passed.map(x=>x.name+': '+x.why+'.').join(' ')}</p>}

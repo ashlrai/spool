@@ -341,7 +341,7 @@ export function useSpool(){
     // Shown at once. The next snapshot confirms it, or puts it back.
     setSnapshot(s=>s&&{...s,workers:{...s.workers,[id]:{...s.workers[id],off:!on}}})
     try{await call({op:'switch',worker:id,on})}finally{await pull()}
-    tell(workerName(id)+(on?' is on. It can get work again.':' is off. It gets no new work.'))
+    tell(workerName(id)+(on?' is on. It can get work again.':' is off. It gets no new jobs.'))
   })
   async function work(jobs:number,duration:number,keep:boolean){
     if(!requireTrust()||workingRef.current)return
