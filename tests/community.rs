@@ -1004,3 +1004,81 @@ fn changed_file_demo_returns_the_direct_example() {
     assert_eq!(record["evidence"]["before"], json!([4, 8]));
     assert_eq!(record["evidence"]["after"], json!([8, 4]));
 }
+
+#[cfg(unix)]
+#[test]
+fn prepare_does_not_read_the_pool_for_an_empty_resource() {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::process::Stdio;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let id = open(root);
+    let dest = "PRIVATE work";
+    let pool = root.join("counted-pool.json");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&pool)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let child = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .args([
+            "--pool",
+            "counted-pool.json",
+            "community",
+            "prepare",
+            &id,
+            dest,
+            "--resource",
+            "",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(child.wait_with_output());
+    });
+    // A pipe counts openings of a pool that an empty resource must not read.
+    let mut opened = 0;
+    let output = loop {
+        match rx.try_recv() {
+            Ok(done) => break done.unwrap(),
+            Err(mpsc::TryRecvError::Disconnected) => panic!("prepare watcher stopped"),
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+        let flag = if cfg!(target_os = "linux") { 0o4000 } else { 4 };
+        if let Ok(mut pipe) = fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(flag)
+            .open(&pool)
+        {
+            opened += 1;
+            let _ = pipe.write_all(&[b' '; 4096]);
+            drop(pipe);
+            break rx.recv().unwrap().unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    assert_eq!(
+        opened, 0,
+        "opened the pool {opened} times for an empty resource"
+    );
+    assert!(!root.join(dest).exists());
+    assert!(output.stdout.is_empty());
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(!stderr.contains("PRIVATE") && !stderr.contains(root.to_string_lossy().as_ref()));
+    let reply: Value = serde_json::from_str(&stderr).unwrap();
+    assert_eq!(
+        reply["error"],
+        "select distinct, enabled resources from --pool"
+    );
+}

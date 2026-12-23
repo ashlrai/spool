@@ -420,6 +420,10 @@ fn prepare(
     source: &Path,
 ) -> Result<Prepared> {
     fresh(dir)?;
+    ensure!(
+        resources.iter().all(|k| !k.is_empty()),
+        "select distinct, enabled resources from --pool"
+    );
     let exe = std::env::current_exe()?;
     let offline = resources.is_empty();
     let pool: Pool = if offline {
