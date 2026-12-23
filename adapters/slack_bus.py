@@ -312,7 +312,8 @@ def reconcile(local, token, msg, digest, stamp, sender):
     check(isinstance(rows, list) and len(rows) <= fields["limit"]
           and all(isinstance(row, dict) for row in rows))
     rows = [row for row in rows if row.get("ts") != root]
-    check(len(rows) == 1 and rows[0].get("ts") == stamp and rows[0].get("user") == user)
+    check(len(rows) == 1 and rows[0].get("ts") == stamp)
+    check(rows[0].get("user") == user, "different_sender")
     return local.call("deliver", msg, digest, proof(packet, rows[0]))
 
 
