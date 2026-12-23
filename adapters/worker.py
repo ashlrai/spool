@@ -2476,11 +2476,11 @@ def prerequisites(args):
         "META_MODEL",
     } or (args.devin_workspace and str(args.devin_workspace).startswith("/REPLACE/")):
         return "unavailable", "placeholder"
-    if args.models_in and not answers(args.port):  # The next call starts the server.
-        if not ollama_program():
-            return "unavailable", "server_unreachable"
-        return ("available", "model_listed") if on_disk(args) else ("unavailable", "model_missing")
     if args.provider in LOCAL:
+        if args.models_in and not answers(args.port):  # The next call starts the server.
+            if not ollama_program():
+                return "unavailable", "server_unreachable"
+            return ("available", "model_listed") if on_disk(args) else ("unavailable", "model_missing")
         import http.client
 
         try:
