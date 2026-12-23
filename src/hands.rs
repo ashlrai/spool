@@ -544,8 +544,13 @@ impl Hands {
             let (what, app) = verb.parts();
             let reason = error.to_string();
             let reason = reason.lines().next().unwrap_or_default();
-            let app: String = app.chars().take(80).collect();
-            self.note(what, &app, &[("failed", reason.into())])?;
+            let clean = |text: &str, limit: usize| -> String {
+                text.chars()
+                    .filter(|c| !c.is_control())
+                    .take(limit)
+                    .collect()
+            };
+            self.note(what, &clean(app, 80), &[("failed", clean(reason, 200))])?;
         }
         answer
     }

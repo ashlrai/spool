@@ -682,6 +682,23 @@ fn app_names_match_case_insensitively_beyond_ascii() {
 }
 
 #[test]
+fn failed_hands_logs_strip_control_characters_from_app_names() {
+    let project = Project::new();
+    let bad = "Mail\x1b[31m\r\nfake";
+    let (code, _, why) = project.spool(&["hands", "--worker", "maker", "see", bad]);
+    assert_eq!(code, 2);
+    assert!(why.contains("is not one of your apps"), "{why}");
+
+    let record = fs::read_to_string(project.path().join(".spool/hands.jsonl")).unwrap();
+    let event: Value = serde_json::from_str(record.trim()).unwrap();
+    let app = event["detail"]["app"].as_str().unwrap();
+    let failed = event["detail"]["failed"].as_str().unwrap();
+    assert_eq!(app, "Mail[31mfake");
+    assert!(!app.chars().any(char::is_control), "{app:?}");
+    assert!(!failed.chars().any(char::is_control), "{failed:?}");
+}
+
+#[test]
 fn text_is_found_as_it_is_on_screen_and_not_as_it_is_printed() {
     let part = |role: &str, value: &str| view::Part {
         role: role.into(),
