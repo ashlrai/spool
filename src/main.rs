@@ -8,6 +8,7 @@ mod browser;
 mod checks;
 mod community;
 mod compute;
+mod cores;
 mod engine;
 mod factories;
 mod feedback;
@@ -891,6 +892,34 @@ fn serve() -> std::process::ExitCode {
         Ok(cli) => cli,
         Err(code) => return code,
     };
+    use queue::{Command as Queue, improve::Action::Run as Improve};
+    let shift = matches!(
+        &cli.command,
+        Some(
+            Command::Queue {
+                command: Queue::Work(_)
+            } | Command::Improve { action: Improve(_) }
+        )
+    );
+    let work = matches!(
+        &cli.command,
+        Some(
+            Command::Check(_)
+                | Command::Prove(_)
+                | Command::Run { .. }
+                | Command::Resume { .. }
+                | Command::Batch(_)
+                | Command::Experiment { .. }
+                | Command::Cycle { .. }
+                | Command::Queue {
+                    command: Queue::Advance(_)
+                        | Queue::Discover(_)
+                        | Queue::Repair(_)
+                        | Queue::Land(_)
+                }
+        )
+    );
+    cores::begin(shift, work);
     let bus = matches!(cli.command, Some(Command::Bus(_)));
     let queue = matches!(cli.command, Some(Command::Queue { .. }));
     // A paused improvement pass finished on purpose. It is not a failed job.
