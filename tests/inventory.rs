@@ -831,7 +831,10 @@ fn one_allowlist_reading_checks_every_connector_name() {
     }
     assert!(goal >= 10, "{goal}");
     assert!(!catalog::known_connector("my-private-project"));
-    assert_eq!(catalog::LABEL_PARSES.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(
+        catalog::LABEL_PARSES.load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
 }
 
 #[test]
