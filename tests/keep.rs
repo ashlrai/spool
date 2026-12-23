@@ -846,6 +846,15 @@ fn the_other_computers_follow_once_this_one_has_the_new_version() {
     computer.json(&tool, &pause);
     assert_eq!(calls(), before);
 
+    // A newer Spool that does not get there yet does not say that its worker did.
+    fs::write(computer.path("away"), "").unwrap();
+    let record = computer.path(".spool/hosts.json");
+    let old = fs::read_to_string(&record).unwrap();
+    fs::write(record, old.replace(&newer(), "0.0.1")).unwrap();
+    computer.json(&tool, &pause);
+    assert_eq!(row()["has"], "Worker 0.0.1, command line 0.0.1");
+    fs::remove_file(computer.path("away")).unwrap();
+
     // Whoever turned it off there is left alone, and so is the worker.
     fs::write(computer.path("there/.local/share/spool/updates/off"), "").unwrap();
     fs::remove_file(home.join("fence.py")).unwrap();

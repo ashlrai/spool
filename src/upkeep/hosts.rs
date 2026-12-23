@@ -39,6 +39,8 @@ struct Host {
     waits: Option<String>,
     /// What `spool peer` would say about the worker, or `off`.
     worker: String,
+    /// The Spool that saw it, whose worker that is.
+    version: String,
     places: Vec<Place>,
 }
 
@@ -135,7 +137,7 @@ fn look_after(pool: &Pool, name: &str, host: &mut Host) -> Result<(), String> {
     if worker == "busy" {
         return Err(because("agent_works"));
     }
-    host.worker = worker.into();
+    (host.worker, host.version) = (worker.into(), VERSION.into());
     host.places = look
         .places
         .iter()
@@ -219,7 +221,7 @@ pub(super) fn rows(pool: &Pool, state: &Path) -> Vec<Value> {
                 return json!({"id":name,"has":"Not looked at yet","state":"current"});
             };
             let mut has: Vec<String> = match host.worker.as_str() {
-                "current" | "upgraded" => vec![format!("worker {}", record.version)],
+                "current" | "upgraded" => vec![format!("worker {}", host.version)],
                 "unmanaged" => vec!["a worker that you changed".into()],
                 "missing" => vec!["no worker yet".into()],
                 "off" => vec!["updates are turned off there".into()],
