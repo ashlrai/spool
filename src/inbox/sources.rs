@@ -2,7 +2,8 @@
 //! contacts nobody.
 use super::*;
 use crate::{
-    fleet::LOCAL, hands, kit, queue, service, sign_ins, store::Ledger, team, topology, upkeep,
+    access, fleet::LOCAL, hands, kit, queue, report::countdown, service, sign_ins, store::Ledger,
+    team, topology, upkeep,
 };
 use std::{cell::OnceCell, collections::BTreeMap, time::UNIX_EPOCH};
 
@@ -58,6 +59,22 @@ fn on(host: &str) -> String {
         LOCAL => "this computer".into(),
         host => host.into(),
     }
+}
+
+/// A person signs in in a terminal, which Spool opens where it can.
+fn sign_in(tool: &str, host: &str, done: String) -> Answer {
+    if !sign_ins::opens(tool) {
+        return Answer::open(
+            "Sign in",
+            "signin",
+            &["access", "--refresh", "--host", host],
+        );
+    }
+    let run = ["access", "--sign-in", tool, "--host", host];
+    let doing = "Sign in in the window that opened. Spool goes on when you are done.";
+    Answer::new("signin", "Sign in", &run)
+        .here()
+        .slow(doing, done)
 }
 
 impl<'a> See<'a> {
@@ -480,8 +497,8 @@ impl<'a> See<'a> {
                     "I signed in",
                 )
             };
-            let sign_in = Answer::open("Sign in", "signin", &check);
-            let mut answers = Vec::from_iter(key.is_none().then_some(sign_in));
+            let mut answers =
+                Vec::from_iter(key.is_none().then(|| sign_in(tool, host, done.clone())));
             answers.push(Answer::new("done", label, &check).slow("Checking…", done));
             let off = ["pool", "--off", &ids.join(",")];
             answers.push(Answer::new("off", "Do without it", &off));
@@ -494,7 +511,41 @@ impl<'a> See<'a> {
                 ..Entry::new("signin", &format!("{tool}-{host}"), ask, why)
             }
         };
-        out.into_iter().map(entry).collect()
+        let soon = self.sign_ins_that_end(&out);
+        out.into_iter().map(entry).chain(soon).collect()
+    }
+
+    /// Those that nobody has to renew yet, once, and early enough that no job waits.
+    fn sign_ins_that_end(&self, ended: &BTreeMap<(&str, &str), Vec<String>>) -> Vec<Entry> {
+        let ids = self.pool.resources.keys();
+        let used = ids.filter(|id| self.data["workers"][id]["off"] == false);
+        let places = used.filter_map(|id| sign_ins::place(self.pool, id));
+        let entry = |(host, tool)| {
+            let ends = access::ends_at(self.pool, self.state, host, tool)?;
+            if ended.contains_key(&(host, tool)) || ends > self.at + WEEK {
+                return None;
+            }
+            let (name, place) = (topology::title(tool), on(host));
+            let when = match ends.saturating_sub(self.at) {
+                0 => "at any moment".into(),
+                left => format!("in {}", countdown(left)),
+            };
+            let done = format!("The sign-in to {name} on {place} is new.");
+            Some(Entry {
+                due: Some(ends),
+                answers: vec![sign_in(tool, host, done), Answer::go("Later")],
+                provider: Some(tool.into()),
+                host: Some(host.into()),
+                ..Entry::new(
+                    "signin",
+                    &format!("{tool}-{host}-{ends}"),
+                    format!("Sign in to {name} on {place} again."),
+                    format!("The sign-in there can end {when}. Then its agents could not work."),
+                )
+            })
+        };
+        let places: BTreeSet<_> = places.collect();
+        places.into_iter().filter_map(entry).collect()
     }
 
     /// One entry for all jobs that the same would help.

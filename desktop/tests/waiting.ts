@@ -13,7 +13,7 @@ const held=(job:string,ago:number):Entry=>({id:'held-'+job,kind:'held',job,ask:'
 /** One of nearly each kind, in the order of the engine. */
 export const several:Entry[]=[
   {id:'signin-codex-local',kind:'signin',ask:'Sign in to Codex on this computer.',why:'Nobody is signed in there, so its agents cannot work.',provider:'codex',host:'local',waiting:4,since:now-2*hour,
-    answers:[{id:'open',label:'Sign in',open:'signin',away:false},{id:'done',label:'I signed in',doing:'Checking…',done:'Codex works again on this computer.',away:true},{id:'off',label:'Do without it',away:true}]},
+    answers:[{id:'signin',label:'Sign in',doing:'Sign in in the window that opened. Spool goes on when you are done.',done:'Codex works again on this computer.',away:false},{id:'done',label:'I signed in',doing:'Checking…',done:'Codex works again on this computer.',away:true},{id:'off',label:'Do without it',away:true}]},
   held('parser-errors',5*hour),held('date-format',3*hour),held('retry-logic',hour),
   {id:'question-1',kind:'question',from:'claude',job:'export-csv',ask:'Should the export keep the old column names? I would keep them and add the new ones beside them.',why:'Its job waits for your answer.',waiting:1,since:now-12*minute,
     answers:[{id:'1',label:'Keep both',away:true},{id:'2',label:'Only the new ones',away:true},{id:'yourself',label:'You decide',away:true}],text:{label:'Say something else'}},
