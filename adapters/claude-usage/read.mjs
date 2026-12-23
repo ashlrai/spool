@@ -188,6 +188,9 @@ function showsOnly({ type, subtype }) {
   return type && !["assistant", "user", "result", "rate_limit_event"].includes(type);
 }
 
+const namesUsage = (value) =>
+  typeof value === "string" && value.trim().replace(/^\/+/, "").toLowerCase() === "usage";
+
 export async function collect(query, options, config) {
   let approve;
   const gate = new Promise((done) => {
@@ -218,10 +221,16 @@ export async function collect(query, options, config) {
   let timer;
   const run = async () => {
     const commands = await stream.supportedCommands();
+    check(Array.isArray(commands));
     let usage;
     for (const item of commands) {
-      const exact = item.name === "usage";
-      if (!exact && !item.aliases?.includes("usage")) continue;
+      const name = item.name;
+      const exact = name === "usage";
+      if (!exact && !namesUsage(name)) {
+        if (item.aliases == null) continue;
+        check(Array.isArray(item.aliases));
+        if (!item.aliases.some(namesUsage)) continue;
+      }
       check(!usage && exact && item.builtin === true);
       usage = true;
     }

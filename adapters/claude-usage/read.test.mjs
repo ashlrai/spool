@@ -584,6 +584,28 @@ test("unsupported, custom and shadowed names close input without submitting a pr
   }
 });
 
+test("reject case, slash and whitespace variants that could shadow usage", async () => {
+  for (const commands of [
+    [builtin, { name: "Usage", builtin: false }],
+    [builtin, { name: "/usage", builtin: false }],
+    [builtin, { name: " usage ", builtin: false }],
+    [builtin, { name: "other", aliases: ["USAGE"] }],
+    [builtin, { name: "other", aliases: ["/usage"] }],
+    [builtin, { name: "other", aliases: [" /Usage "] }],
+    [{ name: "Usage", builtin: true }],
+    [{ name: "/usage", builtin: true }],
+    [builtin, { name: "other", aliases: "other" }],
+    "usage",
+  ]) {
+    const state = {};
+    await assert.rejects(
+      collect(mock(commands, events(), state), {}, {}),
+      (err) => err.constructor === Error,
+    );
+    assert.deepEqual(state, { closed: true });
+  }
+});
+
 test("stop scanning supported commands as soon as usage is custom or shadowed", async () => {
   const rest = Array.from({ length: 200 }, (_, i) => ({ name: `cmd-${i}`, aliases: ["other"] }));
   for (const [head, limit] of [
