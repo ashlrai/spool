@@ -399,6 +399,18 @@ fn a_sandbox_that_does_not_start_uses_no_units() {
 }
 
 #[test]
+fn a_sandbox_that_exits_7_without_running_the_check_uses_no_units() {
+    let lab = Lab::new();
+    fs::write(lab.root().join("broken"), "7").unwrap();
+    let err = lab.text(&["run", "m.json", "--id", "run"], 2);
+    assert!(
+        err.contains("code 7 without writing in the folder"),
+        "{err}"
+    );
+    assert_eq!((lab.asked(), lab.left()), (0, json!(9)));
+}
+
+#[test]
 fn a_sandbox_that_hides_the_folder_uses_no_units() {
     let mut lab = Lab::new();
     // It starts, but every check runs in another folder than its own.
