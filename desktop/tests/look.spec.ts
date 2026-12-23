@@ -6,7 +6,7 @@ import type { Job, Operation, Reading, Snapshot, Worker } from '../src/types'
 
 // A made-up fleet. No engine, account or provider is contacted.
 const now=Math.floor(Date.now()/1000)
-const agent=(group:string,more:Partial<Worker>={}):Worker=>({group,billing:'subscription',peer:null,remote:false,windows:[],probe:true,state:'ready',blocked:null,model:null,
+const agent=(group:string,more:Partial<Worker>={}):Worker=>({group,billing:'subscription',peer:null,remote:false,windows:[],probe:true,state:'ready',blocked:null,model:null,channel:null,
   capabilities:[],slot_limit:4,units:1,context_bytes:4096,observation:{state:'available',evidence:'worker_ready',checked_at:now-1},
   funding:{free_slots:1,funded:2,paused:false,spend_by:null,next_hour:null,limiting_groups:[],limiting_windows:[]},...more}) as Worker
 const reading=(bps:number)=>({kind:'observed',limit:10000,remaining:bps,used:10000-bps,observed_at:now-40,observed_remaining_bps:bps,reset_at:now+90000,expires_at:null,
@@ -27,7 +27,7 @@ async function countDates(page:Page){
 async function boot(page:Page,change:(s:Snapshot)=>void=()=>{},theme='light'){
   const asked:Operation[]=[]
   const snapshot={pool_sha256:'b'.repeat(64),as_of:now,all_in:true,live:false,status:'ok',message:'',next:'',pending_reservations:0,
-    recovery_windows:[],collectors:{},disabled_workers:{},mix:{calls:{}},actions:{},eligible_actions:{},groups:{},
+    model_sources:[],recovery_windows:[],collectors:{},disabled_workers:{},mix:{calls:{}},actions:{},eligible_actions:{},groups:{},
     windows:{'claude-week':reading(5400),'codex-primary':reading(0)},
     workers:{claude:agent('claude',{windows:['claude-week']}),grok:agent('grok'),codex:agent('codex',{windows:['codex-primary']}),sonnet:agent('claude',{windows:['claude-week']})},
     queue:{counts:{running:3},all_counts:{},units:0,consumer_active:true,stopping:false,paused:false,other_pool_pending:0,unreadable:0,ready_plans:0,last_verified_at:null,
